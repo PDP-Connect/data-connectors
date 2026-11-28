@@ -62,6 +62,7 @@ import {
 	classifyDetailOutcome,
 	classifyEmptyListPageDiagnostics,
 	collectAmazonProfile,
+	discoverYears,
 	detailPaceMs,
 	type EmitDeps,
 	emitOrderAndItems,
@@ -4092,6 +4093,30 @@ test("scrapeListPage: the forward walk's natural stopping page (no more cards) i
 		[],
 		"ordinary pagination exhaustion is a silent, expected terminal state",
 	);
+});
+
+test("Amazon year selection rejects a mistyped override without visiting a year", async (t) => {
+	const previous = process.env.PDPP_AMAZON_YEARS;
+	t.after(() => {
+		if (previous === undefined) delete process.env.PDPP_AMAZON_YEARS;
+		else process.env.PDPP_AMAZON_YEARS = previous;
+	});
+	let evaluations = 0;
+	let navigations = 0;
+	const page = {
+		evaluate: async () => (++evaluations % 2 === 1 ? ["year-2025"] : []),
+		goto: async () => { navigations++; },
+	} as unknown as Page;
+	process.env.PDPP_AMAZON_YEARS = "not-a-year";
+	await assert.rejects(discoverYears(page), /PDPP_AMAZON_YEARS must be comma-separated four-digit years/);
+	assert.equal(navigations, 0);
+	process.env.PDPP_AMAZON_YEARS = "2025, ";
+	await assert.rejects(discoverYears(page), /PDPP_AMAZON_YEARS must be comma-separated four-digit years/);
+	process.env.PDPP_AMAZON_YEARS = " 2025, 2024 ";
+	assert.deepEqual(await discoverYears(page), [2025]);
+	process.env.PDPP_AMAZON_YEARS = "2024";
+	assert.deepEqual(await discoverYears(page), []);
+	assert.equal(navigations, 0);
 });
 
 // ─── collectAmazonProfile ────────────────────────────────────────────────

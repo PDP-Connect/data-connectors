@@ -452,7 +452,12 @@ async function deepSessionCheck(
 
 // ─── Year discovery & pagination ─────────────────────────────────────────
 
-async function discoverYears(page: Page): Promise<number[]> {
+export async function discoverYears(page: Page, override = process.env.PDPP_AMAZON_YEARS): Promise<number[]> {
+	const tokens = override?.split(",").map((token) => token.trim());
+	if (tokens?.some((token) => !/^\d{4}$/.test(token))) {
+		throw new Error("PDPP_AMAZON_YEARS must be comma-separated four-digit years (for example, 2025,2024).");
+	}
+	const filter = tokens === undefined ? undefined : new Set(tokens.map(Number));
 	// Try select#time-filter first, then link patterns.
 	const fromSelect = await page
 		.evaluate((): string[] => {
@@ -486,7 +491,7 @@ async function discoverYears(page: Page): Promise<number[]> {
 	if (years.size === 0) {
 		years.add(current);
 	}
-	return [...years].sort((a, b) => b - a); // newest first
+	return [...years].filter((year) => !filter || filter.has(year)).sort((a, b) => b - a); // newest first
 }
 
 // ─── Per-order detail fetch ──────────────────────────────────────────────
@@ -2723,15 +2728,13 @@ if (isMainModule(import.meta.url)) {
 				: undefined;
 
 			await progress("Amazon session verified; discovering years");
-			const discoveredYears = await discoverYears(page);
+			const yearsOverride = process.env.PDPP_AMAZON_YEARS;
+			const discoveredYears = await discoverYears(page, yearsOverride);
 			let years: number[];
 			// Targeted-year override for spot checks and explicit backfills.
 			// Bypasses incremental planning entirely.
-			if (process.env.PDPP_AMAZON_YEARS) {
-				const filter = new Set(
-					process.env.PDPP_AMAZON_YEARS.split(",").map((y) => Number(y.trim())),
-				);
-				years = discoveredYears.filter((y) => filter.has(y));
+			if (yearsOverride !== undefined) {
+				years = discoveredYears;
 			} else {
 				// Incremental planning: bound the year set so historical years with
 				// prior scraped state are not re-scraped on every run.
@@ -2922,7 +2925,7 @@ if (isMainModule(import.meta.url)) {
 			// which store was read, so the person can pick theirs.
 			if (
 				wantsOrders &&
-				!process.env.PDPP_AMAZON_YEARS &&
+				yearsOverride === undefined &&
 				noOrdersOnStore(years, ordersSeen, yearsState)
 			) {
 				await emit({
