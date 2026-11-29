@@ -3402,7 +3402,25 @@ test("scrapeTargetingCategories keeps a View all that grows only list A from pro
 	assert.equal(result.reached, false, "list B has no count and View all never grew it");
 });
 
-test("scrapeTargetingCategories collects visible removable rows across all expanded dialog lists and completes once View all is exhausted", async () => {
+test("scrapeTargetingCategories keeps an unrelated appended list from proving an unchanged list complete", async () => {
+	const result = await withAccountsCenterPage(
+		htmlPage(
+			categoriesControl(`
+				${insertDialog('<div role="dialog"><div id="categories-a" role="list"><div role="listitem"><span>Category A</span><button role="button">Remove</button></div></div><button role="button" id="dialog-view-all">View all</button><div id="categories-b" role="list"><div role="listitem"><span>Category C</span><button role="button">Remove</button></div></div></div>')}
+				document.querySelector('#dialog-view-all').addEventListener('click', (event) => {
+					event.currentTarget.remove();
+					document.querySelector('#categories-a').insertAdjacentHTML('beforeend', '<div role="listitem"><span>Category B</span><button role="button">Remove</button></div>');
+					document.querySelector('[role="dialog"]').insertAdjacentHTML('beforeend', '<div id="categories-c" role="list"><div role="listitem"><span>Category D</span><button role="button">Remove</button></div></div>');
+				});`),
+		),
+		(page) => scrapeTargetingCategories(page, makeVirtualAdsClock()),
+	);
+
+	assert.deepEqual([...result.items.map(item => item.name)].sort(), ["Category A", "Category B", "Category C", "Category D"]);
+	assert.equal(result.reached, false, "list B was never reached; an appended list does not prove it");
+});
+
+test("scrapeTargetingCategories collects visible removable rows across all expanded dialog lists and withholds completion while list A stayed unchanged", async () => {
 	const result = await withAccountsCenterPage(
 		expandedCategoriesPage("", ""),
 		(page) => scrapeTargetingCategories(page, makeVirtualAdsClock()),
@@ -3413,8 +3431,9 @@ test("scrapeTargetingCategories collects visible removable rows across all expan
 			{ description: null, name: "Category A" },
 			{ description: null, name: "Category B" },
 		],
-		reached: true,
-		step: null,
+		// List A is visible and unchanged with no total: a new list B does not prove A complete.
+		reached: false,
+		step: "destination_list_not_found",
 		surface: "targeting_categories",
 	});
 });
@@ -3450,10 +3469,11 @@ test("scrapeTargetingCategories completes categories that carry a description", 
 	const result = await withAccountsCenterPage(
 		htmlPage(
 			categoriesControl(`
-				${insertDialog('<div role="dialog"><div role="list"><div role="listitem"><span>Category A</span><span>Based on activity</span><button role="button">Remove</button></div></div><button role="button" id="dialog-view-all">View all</button></div>')}
+				${insertDialog('<div role="dialog"><div id="first-screen" role="list"><div role="listitem"><span>Category A</span><span>Based on activity</span><button role="button">Remove</button></div></div><button role="button" id="dialog-view-all">View all</button></div>')}
 				document.querySelector('#dialog-view-all').addEventListener('click', (event) => {
 					event.currentTarget.style.display = 'none';
-					document.querySelector('[role="dialog"]').insertAdjacentHTML('beforeend', '<div role="list"><div role="listitem"><span>Category B</span><span>Based on activity</span><button role="button">Remove</button></div></div>');
+					document.querySelector('#first-screen').style.display = 'none';
+					document.querySelector('[role="dialog"]').insertAdjacentHTML('beforeend', '<div role="list"><div role="listitem"><span>Category A</span><span>Based on activity</span><button role="button">Remove</button></div><div role="listitem"><span>Category B</span><span>Based on activity</span><button role="button">Remove</button></div></div>');
 				});`),
 		),
 		(page) => scrapeTargetingCategories(page, makeVirtualAdsClock()),

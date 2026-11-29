@@ -2120,10 +2120,10 @@ function inspectDialogExpansion(args: {
   return {clicked: false, visible: false, failed: true, loading: false, coversDialog: false, rows: state.rows};
  }
  state.lists = lists;
- // Evidence that a control reached the whole dialog, not one list: it added a
- // list, or every list present at the start grew or was replaced (hidden).
- const coversDialog = lists.length > state.initialRowCounts.size ||
-  Array.from(state.initialRowCounts, ([list, before]) =>
+ // Evidence that a control reached the whole dialog, not one list: every list
+ // present at the start grew or was replaced (hidden). A new list proves nothing
+ // about a list that stayed unchanged.
+ const coversDialog = Array.from(state.initialRowCounts, ([list, before]) =>
    list.querySelectorAll('[role="listitem"]').length > before || !visible(list)).every(Boolean);
  const [normalize] = [(text: string) => text.replace(/\s+/g, " ").trim()] as const;
  const controls = Array.from(dialog.querySelectorAll('a, button, [role="button"], [role="link"]'))
