@@ -3626,7 +3626,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -9261,7 +9261,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.31",
+				"version": "0.2.32",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -9307,7 +9307,7 @@
 					}
 				},
 				"capabilities": {
-					"human_interaction": ["manual_action", "otp"],
+					"human_interaction": ["manual_action"],
 					"refresh_policy": {
 						"recommended_mode": "manual",
 						"minimum_interval_seconds": 3600,
@@ -12641,7 +12641,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.32",
+				"version": "0.2.33",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -14525,7 +14525,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -14858,7 +14858,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -16276,7 +16276,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "iMessage (macOS)",
 				"brand": {
 					"icon": "icon.svg",
@@ -17693,7 +17693,7 @@
 				},
 				"connector_key": "linkedin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/linkedin",
-				"version": "0.3.44",
+				"version": "0.3.46",
 				"display_name": "LinkedIn",
 				"brand": {
 					"icon": "icon.svg",
@@ -21992,7 +21992,7 @@
 				},
 				"connector_key": "readwise",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/readwise",
-				"version": "0.1.0",
+				"version": "0.1.1",
 				"display_name": "Readwise",
 				"brand": {
 					"icon": "icon.svg",
@@ -22036,6 +22036,7 @@
 						"recommended_mode": "automatic",
 						"recommended_interval_seconds": 86400,
 						"minimum_interval_seconds": 3600,
+						"maximum_staleness_seconds": 604800,
 						"interaction_posture": "none",
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "low",
@@ -26356,7 +26357,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.59",
+				"version": "0.1.60",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
@@ -29860,7 +29861,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.29",
+				"version": "0.2.30",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30187,7 +30188,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.10",
+				"version": "0.1.11",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
