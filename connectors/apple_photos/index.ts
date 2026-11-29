@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * PDPP Apple Photos Connector (v0.1.0)
+ * PDPP Apple Photos Connector
  *
  * Auth: none (file-based). User goes to Photos.app on macOS, selects
  * photos/an album, then File → Export → Export Unmodified Originals (or
@@ -69,7 +69,7 @@
 import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -77,7 +77,12 @@ import {
 	hydrateMediaBytes,
 	resolveMaxMediaBytes,
 } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
-import { advanceCursor, buildPhotoRecord, isBeforeCursor } from "./parsers.ts";
+import {
+	advanceCursor,
+	buildPhotoRecord,
+	hashId,
+	isBeforeCursor,
+} from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type { ApplePhotosState } from "./types.ts";
 import { walkDir } from "./walk.ts";
@@ -198,7 +203,15 @@ runConnector({
 			return;
 		}
 
-		const photosState = (state.photos ?? {}) as ApplePhotosState;
+		const photosState = (state.photos ?? {}) as ApplePhotosState & {
+			pending_blob_uploads?: string[];
+		};
+		const previousPending = new Set(
+			Array.isArray(photosState.pending_blob_uploads)
+				? photosState.pending_blob_uploads
+				: [],
+		);
+		const nextPending: string[] = [];
 		const since = photosState.last_modified;
 		let latest = since;
 		let fileCount = 0;
@@ -213,7 +226,14 @@ runConnector({
 
 		for await (const file of walkDir(dir, unsupported, since)) {
 			fileCount += 1;
-			if (isBeforeCursor(file.mtimeIso, since)) {
+			// Use a hashed relative path to distinguish equal timestamps or names
+			// in different albums without retaining filesystem paths in state.
+			const fingerprint = () =>
+				hashId(JSON.stringify([relative(dir, file.path), file.mtimeIso, file.sizeBytes]));
+			if (
+				isBeforeCursor(file.mtimeIso, since) &&
+				(previousPending.size === 0 || !previousPending.has(fingerprint()))
+			) {
 				continue;
 			}
 			const filename = basename(file.path);
@@ -227,6 +247,7 @@ runConnector({
 			const record = buildPhotoRecord(file, filename, hydration);
 			latest = advanceCursor(latest, file.mtimeIso);
 			await emitRecord("photos", { ...record });
+			if (hydration.retryable) nextPending.push(fingerprint());
 
 			if (fileCount % PROGRESS_INTERVAL_FILES === 0) {
 				connectorDiagnostic("apple_photos", "emit_scan", {
@@ -267,7 +288,12 @@ runConnector({
 		await emit({
 			type: "STATE",
 			stream: "photos",
-			cursor: { last_modified: latest },
+			cursor: {
+				last_modified: latest,
+				...(nextPending.length > 0
+					? { pending_blob_uploads: nextPending.sort() }
+					: {}),
+			},
 		});
 	},
 });

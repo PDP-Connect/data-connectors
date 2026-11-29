@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { opendir, rm } from "node:fs/promises";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
 import { assertUserFacingProgress } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
@@ -67,6 +69,7 @@ function runApplePhotos(
 	exportDir: string,
 	streams: string[],
 	state: Record<string, unknown> = {},
+	env: NodeJS.ProcessEnv = {},
 ) {
 	return runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -76,6 +79,7 @@ function runApplePhotos(
 			PDPP_OWNER_TOKEN: "",
 			PDPP_RS_URL: "",
 			RS_URL: "",
+			...env,
 		},
 		start: {
 			scope: { streams: streams.map((name) => ({ name })) },
@@ -463,6 +467,102 @@ test("apple_photos groups ordinary extensionless and unusual files without expos
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
+});
+
+async function checkTransientUploadRetry(transientStatus: number): Promise<void> {
+	const older = new Date("2024-06-01T00:00:00.000Z");
+	const newer = new Date("2024-06-10T00:00:00.000Z");
+	const dir = buildExportDirFixture([
+		{ relPath: "retry.jpg", contents: Buffer.from("retry"), mtime: older },
+		{ relPath: "rejected.jpg", contents: Buffer.from("rejected"), mtime: older },
+		{ relPath: "oversized.jpg", contents: Buffer.alloc(32), mtime: older },
+		{ relPath: "settled.jpg", contents: Buffer.from("settled"), mtime: newer },
+	]);
+	const retrySha = createHash("sha256").update("retry").digest("hex");
+	const rejectedSha = createHash("sha256").update("rejected").digest("hex");
+	const settledSha = createHash("sha256").update("settled").digest("hex");
+	const uploads: string[] = [];
+	let recover = false;
+	const server = createServer((request, response) => {
+		const key = new URL(request.url ?? "/", "http://localhost").searchParams.get(
+			"record_key",
+		);
+		const hash = createHash("sha256");
+		let size = 0;
+		request.on("data", (chunk: Buffer) => {
+			hash.update(chunk);
+			size += chunk.length;
+		});
+		request.on("end", () => {
+			uploads.push(key ?? "");
+			response.setHeader("Content-Type", "application/json");
+			if (key === rejectedSha || (key === retrySha && !recover)) {
+				response.statusCode = key === rejectedSha ? 415 : transientStatus;
+				response.end(JSON.stringify({ error: "synthetic upload rejection" }));
+				return;
+			}
+			response.end(JSON.stringify({
+				blob_id: "fixture-blob",
+				mime_type: "image/jpeg",
+				object: "blob",
+				sha256: hash.digest("hex"),
+				size_bytes: size,
+			}));
+		});
+	});
+	try {
+		await new Promise<void>((resolve, reject) => {
+			server.once("error", reject);
+			server.listen(0, "127.0.0.1", resolve);
+		});
+		const address = server.address();
+		assert.ok(address && typeof address !== "string");
+		const env = {
+			PDPP_APPLE_PHOTOS_MAX_PHOTO_BYTES: "16",
+			PDPP_OWNER_TOKEN: ["local", "fixture"].join("-"),
+			PDPP_RS_URL: `http://127.0.0.1:${address.port}`,
+		};
+		const first = await runApplePhotos(dir, ["photos"], {}, env);
+		const firstRecords = records(first.messages, "photos");
+		const failed = firstRecords.find((photo) => photo.filename === "retry.jpg");
+		assert.ok(failed);
+		assert.equal(failed.hydration_status, "failed");
+		assert.equal(firstRecords.find((photo) => photo.filename === "rejected.jpg")?.hydration_status, "failed");
+		assert.equal(firstRecords.find((photo) => photo.filename === "oversized.jpg")?.hydration_status, "skipped_too_large");
+		assert.equal(firstRecords.find((photo) => photo.filename === "settled.jpg")?.hydration_status, "hydrated");
+		assert.deepEqual(uploads.splice(0).sort(), [retrySha, rejectedSha, settledSha].sort());
+		const firstState = states(first.messages)[0];
+		assert.ok(firstState);
+
+		recover = true;
+		const second = await runApplePhotos(dir, ["photos"], { photos: firstState.cursor }, env);
+		const retried = records(second.messages, "photos");
+		assert.equal(retried.length, 1);
+		assert.equal(retried[0]?.filename, "retry.jpg");
+		assert.equal(retried[0]?.id, failed.id);
+		assert.equal(retried[0]?.hydration_status, "hydrated");
+		assert.deepEqual(uploads.splice(0), [retrySha]);
+		const secondState = states(second.messages)[0];
+		assert.ok(secondState);
+		const third = await runApplePhotos(dir, ["photos"], { photos: secondState.cursor }, env);
+		assert.equal(records(third.messages, "photos").length, 0);
+		assert.deepEqual(uploads, []);
+	} finally {
+		server.close();
+		await rm(dir, { force: true, recursive: true });
+	}
+}
+
+test("apple_photos retries a transient blob upload (503) without replaying settled files", async () => {
+	await checkTransientUploadRetry(503);
+});
+
+test("apple_photos retries a rate-limited blob upload (429) the same way", async () => {
+	await checkTransientUploadRetry(429);
+});
+
+test("apple_photos retries a blob upload that timed out (408) the same way", async () => {
+	await checkTransientUploadRetry(408);
 });
 
 test("apple_photos cursor carries forward: a second run with prior STATE only emits newer files", async () => {

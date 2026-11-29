@@ -17,6 +17,7 @@ import { readFile, stat } from "node:fs/promises";
 import type { ReferenceBlobRef } from "./reference-blob-uploader.ts";
 import {
 	makeReferenceBlobUploader,
+	ReferenceBlobUploadFailure,
 	runtimeBlobUploadAvailable,
 } from "./reference-blob-uploader.ts";
 
@@ -139,6 +140,8 @@ export interface MediaHydrationResult {
 	contentSha256: string | null;
 	hydrationError: string | null;
 	hydrationStatus: MediaHydrationStatus;
+	/** A transient upload failure; the same content can be offered again. */
+	retryable?: true;
 	sizeBytes: number | null;
 }
 
@@ -186,6 +189,12 @@ export async function hydrateMediaBytes(args: {
 				sizeBytes,
 			};
 		} catch (err) {
+			const retryable =
+				err instanceof ReferenceBlobUploadFailure &&
+				(err.kind === "transport" ||
+					err.kind === "http_5xx" ||
+					(err.kind === "http_4xx" &&
+						/^blob upload failed \((408|429)\):/.test(err.message)));
 			return {
 				blobRef: null,
 				contentSha256,
@@ -193,6 +202,7 @@ export async function hydrateMediaBytes(args: {
 					err instanceof Error ? err.message : String(err),
 				),
 				hydrationStatus: "failed",
+				...(retryable ? { retryable: true as const } : {}),
 				sizeBytes,
 			};
 		}
