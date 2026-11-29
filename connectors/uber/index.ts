@@ -339,20 +339,17 @@ async function retryTripDetail<T>(
 	}
 }
 
-/** An expired session needs the owner, so it must reach the runtime. */
-function isSessionExpiredError(error: unknown): boolean {
-	const message = error instanceof Error ? error.message : String(error);
-	return message.startsWith("uber_session_expired");
-}
-
 /**
- * A rate limit that outlasts its retries, or a dropped request, stops the
- * detail loop: the trips already emitted stay, and the rest are a
- * retryable gap instead of a failed run.
+ * A rate limit that outlasts its retries, a dropped request, or a 401/403
+ * on one trip's detail stops the detail loop: the trips already emitted
+ * stay, and the rest are a retryable gap instead of a failed run. Only a
+ * 401/403 on the Activities list itself means the session expired.
  */
 function stopsDetailLoop(error: unknown): boolean {
 	const message = error instanceof Error ? error.message : String(error);
-	return /^(uber_rate_limited|uber_transport_error)/.test(message);
+	return /^(uber_rate_limited|uber_transport_error|uber_session_expired)/.test(
+		message,
+	);
 }
 
 /**
@@ -581,9 +578,6 @@ export async function collectAllStreams(
 					delay,
 				);
 			} catch (error) {
-				if (isSessionExpiredError(error)) {
-					throw error;
-				}
 				if (stopsDetailLoop(error)) {
 					detailStopped = true;
 					break;
@@ -607,9 +601,6 @@ export async function collectAllStreams(
 					delay,
 				);
 			} catch (error) {
-				if (isSessionExpiredError(error)) {
-					throw error;
-				}
 				if (stopsDetailLoop(error)) {
 					detailStopped = true;
 					break;
@@ -672,7 +663,7 @@ export async function collectAllStreams(
 				reason: "trips_detail_interrupted",
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 				message:
-					"Uber rate-limited or dropped a trip detail request, so the remaining trips were not read; the next run tries again",
+					"Uber rate-limited, refused, or dropped a trip detail request, so the remaining trips were not read; the next run tries again",
 			});
 		}
 		if (detailTruncated) {

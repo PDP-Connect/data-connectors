@@ -926,34 +926,18 @@ const detailFailureFetch = (operation: string, status: number, transport: boolea
 };
 
 [
-	{ operation: "GetTrip", status: 401 },
-	{ operation: "GetReceipt", status: 403 },
-].forEach(({ operation, status }) => {
-	test(`collectAllStreams: ${operation} uber_session_expired stops the run before the next trip`, async () => {
-		const { calls, scripted } = detailFailureFetch(operation, status, false);
-		const { ctx, emitted, messages } = makeCtx(["trips", "receipts"]);
-		await assert.rejects(
-			collectAllStreams(ctx, scripted, NO_DELAY),
-			/^Error: uber_session_expired/,
-		);
-		assert.deepEqual(
-			calls,
-			operation === "GetTrip"
-				? ["Activities", "GetTrip:trip-1"]
-				: ["Activities", "GetTrip:trip-1", "GetReceipt:trip-1"],
-		);
-		assert.equal(emitted.length, operation === "GetTrip" ? 0 : 1);
-		assert.deepEqual(messages, []);
-	});
-});
-
-[
 	{ operation: "GetTrip", status: 429, transport: false, attempts: 3 },
 	{ operation: "GetReceipt", status: 429, transport: false, attempts: 3 },
 	{ operation: "GetTrip", status: 200, transport: true, attempts: 1 },
 	{ operation: "GetReceipt", status: 200, transport: true, attempts: 1 },
+	{ operation: "GetTrip", status: 401, transport: false, attempts: 1 },
+	{ operation: "GetReceipt", status: 403, transport: false, attempts: 1 },
 ].forEach(({ operation, status, transport, attempts }) => {
-	const failure = transport ? "a dropped request" : "a rate limit past its retries";
+	const failure = transport
+		? "a dropped request"
+		: status === 429
+			? "a rate limit past its retries"
+			: `a trip-level HTTP ${status}`;
 	test(`collectAllStreams: ${operation} with ${failure} keeps emitted trips and reports a retryable gap`, async () => {
 		const { calls, scripted } = detailFailureFetch(operation, status, transport);
 		const { ctx, emitted, messages } = makeCtx(["trips", "receipts"]);
