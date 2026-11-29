@@ -2792,6 +2792,21 @@ test("ads re-land: page-local topic totals do not hide the second page", async (
 	assert.equal(result.reached, false, "the source total contradicts three observed topics");
 });
 
+test("ads re-land: expanding one topics list does not prove a second list complete", async () => {
+	const result = await withAccountsCenterPage(`<html><body>
+		<div role="dialog">
+			<div role="list" id="topics-a"><div role="listitem">Travel</div></div>
+			<button id="topic-more">See more</button>
+			<div role="list" id="topics-b"><div role="listitem">Music</div></div>
+		</div>
+		<script>document.querySelector('#topic-more').addEventListener('click', (event) => {
+			event.currentTarget.remove();
+			document.querySelector('#topics-a').insertAdjacentHTML('beforeend', '<div role="listitem">Sports</div>');
+		});</script></body></html>`, (page) => scrapeAdTopics(page, makeVirtualAdsClock()));
+	assert.deepEqual([...result.items].sort(), ["Music", "Sports", "Travel"]);
+	assert.equal(result.reached, false, "list B has no count and was never expanded");
+});
+
 test("ads re-land: legacy advertisers expand without emitting the See more control", async () => {
 	const result = await withAccountsCenterPage(htmlPage(
 		advertisersControl('<div role="dialog"><div role="list"><div role="listitem"><button>Advertiser A</button></div><div role="listitem"><button id="legacy-more">See more</button></div></div></div>'),

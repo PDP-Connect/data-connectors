@@ -1567,10 +1567,12 @@ export function classifyAdsDialogInPage(args: {
 	/** Further exact copy the source uses for an empty list (live ad topics). */
 	alternateEmptyMessages?: readonly string[];
 	emptyMessage: string;
-	/** The scraper expanded the list until its own expansion control was gone, so
-	 *  a list with no ARIA totals is the whole list the source offers. Supplied
-	 *  totals still must agree. */
-	expansionExhausted?: true;
+	/** The scraper clicked the expansion control until it was gone, so a list
+	 *  with no ARIA totals is the whole list the source offers. "dialog": the
+	 *  control (View all) expands every list in the dialog. "list": the control
+	 *  (See more) extends one list, so it proves only a dialog with one list.
+	 *  Supplied totals still must agree. */
+	expansionExhausted?: "dialog" | "list";
 	traversalToken?: string;
 	requiredAffordance?: string;
 	/** Rows are themselves controls (live advertiser rows), so their text
@@ -1836,7 +1838,8 @@ export function classifyAdsDialogInPage(args: {
 						.every((position, index) => position === index + 1);
 		const totalProvesComplete =
 			advertisedCounts.length === 0
-				? args.expansionExhausted === true
+				? args.expansionExhausted === "dialog" ||
+					(args.expansionExhausted === "list" && lists.length === 1)
 				: sourceTotal !== null && sourceTotal === listItems.length;
 		allListsComplete &&= totalProvesComplete && positionsProveComplete;
 	}
@@ -2291,7 +2294,7 @@ async function scrapeExpandedAdsNames(
 		const traversal = await expandAdsDialog(page, "See more", clock, uiOnly);
 		const result = await scrapeDialogListItems(page, emptyMessage, uiOnly, clock, {
 			...extra, traversalToken: traversal.token,
-			...(traversal.exhausted ? { expansionExhausted: true as const } : {}),
+			...(traversal.exhausted ? { expansionExhausted: "list" as const } : {}),
 		}).catch(() => ({items: [] as string[], reached: false, step: "destination_list_not_found" as const}));
 		const final = await page.evaluate(inspectDialogExpansion, {
 			click: false, label: "See more", token: traversal.token, uiOnlyPatternSource: uiOnly.source,
@@ -2503,7 +2506,7 @@ export async function scrapeTargetingCategories(
 	const traversal = await expandAdsDialog(page, "View all", clock);
 	const finalCategories = await waitForStableAdsDialog(page, {
 		...classificationArgs, traversalToken: traversal.token,
-		...(traversal.exhausted ? {expansionExhausted: true as const} : {}),
+		...(traversal.exhausted ? {expansionExhausted: "dialog" as const} : {}),
 	}, clock).catch(() => null);
 	const final = await page.evaluate(inspectDialogExpansion, {click: false, label: "View all", token: traversal.token})
 		.catch(() => ({failed: true, loading: false, visible: false, rows: [] as AdsTraversalRow[]}));
