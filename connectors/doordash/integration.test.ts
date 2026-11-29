@@ -191,6 +191,16 @@ test("collectOrderNodes: an error envelope after a readable page is a failure, n
 	assert.equal(result.incompletePage, 1, "the first failed page is incomplete");
 });
 
+test("collectOrderNodes: an error reply after an unreadable first page still reports the first gap", async () => {
+	const result = await collectWithReplies([
+		{ kind: "unreadable" },
+		{ kind: "body", body: graphqlEnvelope([makeOrderNode("older-order")]) },
+		{ kind: "body", body: { errors: [{ message: "upstream unavailable" }] } },
+	]);
+	assert.deepEqual(result.nodes.map((node) => node.orderUuid), ["older-order"]);
+	assert.equal(result.incompletePage, 0, "the missing first page is the gap to report");
+});
+
 test("collectOrderNodes: a valid empty envelope after a readable page still ends the list", async () => {
 	const result = await collectWithReplies([
 		{ kind: "body", body: graphqlEnvelope([makeOrderNode("current-order")]) },

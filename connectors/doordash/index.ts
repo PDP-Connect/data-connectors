@@ -258,7 +258,8 @@ export async function collectOrderNodes(args: {
 			await scrollFn(page);
 		});
 		if (body.kind === "unreadable" || (body.kind === "body" && reportsGraphqlErrors(body.body))) {
-			return { nodes, incompletePage: pageNumber };
+			// Keep the first gap: a missing first page hides the newest orders.
+			return { nodes, incompletePage: initialUnseen ? 0 : pageNumber };
 		}
 		// Silence after an observed page is inconclusive, not a terminal reply.
 
