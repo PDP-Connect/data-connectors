@@ -2177,14 +2177,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/doordash/index.ts",
-			line: 320,
+			line: 321,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "collectAllStreams(): emit() record-level PROGRESS for an order node missing orderUuid: Collection Profile protocol emission requiring in-order delivery.",
 		},
 		{
 			path: "connectors/doordash/index.ts",
-			line: 353,
+			line: 354,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "emit each order_items record in Collection Profile order",
