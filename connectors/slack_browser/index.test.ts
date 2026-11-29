@@ -1148,6 +1148,40 @@ for (const mode of ["long", "empty", "repeat"] as const) {
 	});
 }
 
+test("channel inventory that never ends stops at the page backstop without committing", async () => {
+	const h = harness(["channels"]);
+	let pages = 0;
+	const api = fakeApi((call) => {
+		if (call.method !== "users.conversations") return undefined;
+		pages += 1;
+		assert.ok(pages <= 5000, "inventory must stop at its page backstop");
+		assert.equal(call.params.cursor, pages === 1 ? undefined : String(pages));
+		return {
+			ok: true,
+			channels: [],
+			response_metadata: { next_cursor: String(pages + 1) },
+		};
+	});
+	await run(h, api);
+	assert.equal(pages, 5000);
+	assert.equal(h.of("channels").length, 0);
+	assert.equal(h.state("channels"), undefined);
+	assert.equal(
+		h.coverage().some((entry) => entry.stream === "channels"),
+		false,
+	);
+	assert.ok(
+		h
+			.skips()
+			.some(
+				(entry) =>
+					entry.stream === "channels" &&
+					entry.reason === "collection_interrupted" &&
+					entry.message?.includes("(page_cap_reached)"),
+			),
+	);
+});
+
 test("conversation kinds and the allowlist narrow what is asked for", async () => {
 	const kinds = harness(["messages"]);
 	const kindsApi = await run(kinds, fakeApi(), { channelTypes: ["im"] });
