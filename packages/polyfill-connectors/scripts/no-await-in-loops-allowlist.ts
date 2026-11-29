@@ -6923,7 +6923,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/whatsapp/integration.test.ts",
-			line: 671,
+			line: 673,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "each oversized-entry case runs the entrypoint once and asserts its own output before the next case",

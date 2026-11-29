@@ -546,7 +546,9 @@ test("WhatsApp connector's collect() rejects an export past the message-count ca
 			(message): message is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
 				message.type === "SKIP_RESULT",
 		);
-		assert.equal(skips.length, 1);
+		// One skip per requested stream (chats and messages): neither is read.
+		assert.equal(skips.length, 2);
+		assert.deepEqual(skips.map((skip) => skip.stream).sort(), ["chats", "messages"]);
 		assert.equal(skips[0]?.reason, "import_exceeds_bounded_read_policy");
 		const done = result.messages.at(-1);
 		assert.equal(done?.type, "DONE");
@@ -665,7 +667,7 @@ test("WhatsApp ZIP chat entry cap reports omissions without losing the supported
 			1,
 			1,
 		],
-		["only oversized", [{ name: "large.txt", data: large }], 0, 1],
+		["only oversized", [{ name: "large.txt", data: large }], 0, 2],
 		["all small", [{ name: "small.txt", data: small }], 1, 0],
 	] as const) {
 		await t.test(label, async () => {
