@@ -118,7 +118,13 @@ export const MAX_SEARCH_PAGES = 100;
 /** How many conversations are read at once. */
 export const DEFAULT_CONCURRENCY = 3;
 const MAX_PAGES_PER_THREAD = 200;
-const MAX_LIST_PAGES = 500;
+const MAX_OTHER_LIST_PAGES = 500;
+/**
+ * Backstop for the channel inventory, which may page through empty pages:
+ * far above any real workspace, low enough that a source that keeps handing
+ * out fresh cursors cannot hold the run forever.
+ */
+const MAX_INVENTORY_PAGES = 5000;
 /** Slack allows up to 999 per history page; fewer round trips on busy channels. */
 const HISTORY_PAGE_LIMIT = "999";
 const LIST_PAGE_LIMIT = "200";
@@ -354,7 +360,13 @@ function countFullScan(
 	);
 }
 
-/** Every page of a cursor-paginated list method. */
+/**
+ * Every page of a cursor-paginated list method. A `"to_end"` listing (the
+ * channel inventory) follows fresh cursors until Slack stops returning one:
+ * Slack filters these pages server-side, so a page can be empty and still
+ * carry a new cursor. It refuses a repeated cursor, and stops at a large
+ * page backstop. Other listings keep their smaller page bound.
+ */
 async function listAll<
 	T extends {
 		response_metadata?: { next_cursor?: string | undefined } | undefined;
@@ -365,10 +377,16 @@ async function listAll<
 	method: string,
 	params: Record<string, string>,
 	schema: ZodType<T>,
+	extent: "bounded" | "to_end" = "bounded",
 ): Promise<T[]> {
 	const pages: T[] = [];
+	const seenCursors = new Set<string>();
 	let cursor = "";
-	for (let pageNo = 0; pageNo < MAX_LIST_PAGES; pageNo += 1) {
+	for (
+		let pageNo = 0;
+		pageNo < (extent === "to_end" ? MAX_INVENTORY_PAGES : MAX_OTHER_LIST_PAGES);
+		pageNo += 1
+	) {
 		const answer = parseAnswer(
 			schema,
 			method,
@@ -383,11 +401,14 @@ async function listAll<
 		if (cursor === "") {
 			return pages;
 		}
+		if (extent === "to_end") {
+			if (seenCursors.has(cursor)) {
+				throw new SlackApiError(method, PAGE_CAP_REASON, true, null);
+			}
+			seenCursors.add(cursor);
+		}
 	}
-	// The page cap ran out with a cursor still in hand: the list was not read
-	// to its end, and a STATE built on these pages would claim a boundary the
-	// source never named. The run fails instead; nothing moves past what was
-	// actually read.
+	// The page bound ran out before a terminal cursor; no partial checkpoint.
 	throw new SlackApiError(method, PAGE_CAP_REASON, true, null);
 }
 
@@ -491,6 +512,7 @@ async function listConversations(
 		"users.conversations",
 		{ types, limit: LIST_PAGE_LIMIT, exclude_archived: "false" },
 		conversationsListSchema,
+		"to_end",
 	);
 	const allowed = new Set(
 		run.options.channelAllowlist.map((entry) => entry.toLowerCase()),
