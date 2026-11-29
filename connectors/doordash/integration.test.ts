@@ -180,6 +180,38 @@ test("collectOrderNodes: an unreadable first page stays incomplete when two repl
 	assert.equal(result.incompletePage, 0);
 });
 
+test("collectOrderNodes: an error envelope after a readable page is a failure, not the end of the list", async () => {
+	const errorReply = { kind: "body", body: { errors: [{ message: "upstream unavailable" }], data: { consumer: { ordersWithDetails: { orders: [] } } } } } as const;
+	const result = await collectWithReplies([
+		{ kind: "body", body: graphqlEnvelope([makeOrderNode("current-order")]) },
+		errorReply,
+		errorReply,
+	]);
+	assert.deepEqual(result.nodes.map((node) => node.orderUuid), ["current-order"]);
+	assert.equal(result.incompletePage, 1, "the first failed page is incomplete");
+});
+
+test("collectOrderNodes: a valid empty envelope after a readable page still ends the list", async () => {
+	const result = await collectWithReplies([
+		{ kind: "body", body: graphqlEnvelope([makeOrderNode("current-order")]) },
+		{ kind: "body", body: graphqlEnvelope([]) },
+		{ kind: "body", body: graphqlEnvelope([]) },
+	]);
+	assert.equal(result.incompletePage, null);
+});
+
+test("waitForOrdersResponse: a failed HTTP status is unreadable even when the body decodes", async () => {
+	const page = {
+		waitForResponse: async () => ({
+			url: () => "https://www.doordash.com/graphql/getConsumerOrdersWithDetails",
+			ok: () => false,
+			json: async () => graphqlEnvelope([]),
+		}),
+	} as unknown as Page;
+	const reply = await waitForOrdersResponse(page, async () => undefined);
+	assert.deepEqual(reply, { kind: "unreadable" });
+});
+
 test("collectOrderNodes: readable first page followed by no response is partial", async () => {
 	const result = await collectWithReplies([
 		{ kind: "body", body: graphqlEnvelope([makeOrderNode("current-order")]) },
@@ -341,6 +373,7 @@ function capturePage(
 			const next = bodies[call++] ?? "none";
 			if (next === "none") throw new Error("synthetic timeout");
 			return {
+				ok: () => true,
 				json: async () => {
 					if (next === "unreadable")
 						throw new SyntaxError("synthetic non-JSON response");
@@ -469,6 +502,7 @@ async function runCollectAllStreamsWithNodes(
 		if (waitCalls === missingAtCall) throw new Error("synthetic missing response");
 		let resolved = false;
 		return {
+			ok: () => true,
 			json: async () => {
 				if (resolved) {
 					return null;

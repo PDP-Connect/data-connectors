@@ -153,11 +153,27 @@ export async function waitForOrdersResponse(
 	if (!response) {
 		return { kind: "none" };
 	}
+	// A failed HTTP status is not a page of orders, even when its body decodes.
+	if (!response.ok()) {
+		return { kind: "unreadable" };
+	}
 	try {
 		return { kind: "body", body: await response.json() };
 	} catch {
 		return { kind: "unreadable" };
 	}
+}
+
+/** A GraphQL reply that carries errors is a failure, not an empty page: it
+ *  often arrives with the usual envelope and no order nodes. */
+function reportsGraphqlErrors(body: unknown): boolean {
+	return (
+		typeof body === "object" &&
+		body !== null &&
+		"errors" in body &&
+		Array.isArray(body.errors) &&
+		body.errors.length > 0
+	);
 }
 
 // ─── Collect ─────────────────────────────────────────────────────────────
@@ -225,8 +241,9 @@ export async function collectOrderNodes(args: {
 	});
 	// A first reply that is missing or cannot be read means the newest orders may
 	// never have been seen, so a walk that later finds older orders is not complete.
-	const initialUnseen = initialBody.kind !== "body";
-	if (initialBody.kind === "body") {
+	const initialUnseen =
+		initialBody.kind !== "body" || reportsGraphqlErrors(initialBody.body);
+	if (initialBody.kind === "body" && !initialUnseen) {
 		addNodes(parseOrdersResponse(initialBody.body));
 	}
 	await progress?.("Fetched DoorDash orders page", {
@@ -240,7 +257,9 @@ export async function collectOrderNodes(args: {
 		const body = await waitForResponseFn(page, async () => {
 			await scrollFn(page);
 		});
-		if (body.kind === "unreadable") return { nodes, incompletePage: pageNumber };
+		if (body.kind === "unreadable" || (body.kind === "body" && reportsGraphqlErrors(body.body))) {
+			return { nodes, incompletePage: pageNumber };
+		}
 		// Silence after an observed page is inconclusive, not a terminal reply.
 
 		if (body.kind === "none") {
