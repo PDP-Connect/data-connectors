@@ -10,7 +10,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -74,7 +74,7 @@ async function runTakeoutImport(
 		entrypoint: GOOGLE_TAKEOUT_ENTRYPOINT,
 		env: {
 			GOOGLE_TAKEOUT_DIR: importRoot,
-			PDPP_OWNER_TOKEN: "",
+			PDPP_BLOB_UPLOAD_TOKEN: "",
 			PDPP_RS_URL: "",
 			RS_URL: "",
 			...env,
@@ -262,6 +262,75 @@ test("requested missing Takeout stores emit redacted coverage progress", async (
 	}
 });
 
+test("a malformed location store skips its stream without advancing its cursor or dropping search", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-malformed-"));
+	try {
+		const locationDir = join(importRoot, "Location History (Timeline)");
+		const searchDir = join(importRoot, "My Activity", "Search");
+		await mkdir(locationDir, { recursive: true });
+		await mkdir(searchDir, { recursive: true });
+		await writeFile(join(locationDir, "Records.json"), '{"locations":[');
+		const time = "2026-01-15T12:00:00.000Z";
+		await writeFile(
+			join(searchDir, "MyActivity.json"),
+			JSON.stringify([{ time, title: "Searched for example flowers" }]),
+		);
+
+		const { messages } = await runTakeoutImport(importRoot, [
+			"location_history",
+			"search_history",
+		]);
+
+		assert.deepEqual(
+			skipResults(messages).map(({ stream, reason }) => [stream, reason]),
+			[["location_history", "records_not_found"]],
+		);
+		assert.deepEqual(records(messages, "location_history"), []);
+		assert.equal(
+			messages.some(
+				(m) => m.type === "STATE" && m.stream === "location_history",
+			),
+			false,
+		);
+		assert.deepEqual(
+			records(messages, "search_history").map(({ query, timestamp }) => [
+				query,
+				timestamp,
+			]),
+			[["example flowers", time]],
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("an unreadable photo sidecar preserves the photo and uses its file timestamp", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-bad-sidecar-"));
+	try {
+		const photosDir = join(importRoot, "Photos");
+		await mkdir(photosDir, { recursive: true });
+		const photoPath = join(photosDir, "sample.jpg");
+		const mtime = new Date("2026-01-15T12:00:00.000Z");
+		await writeFile(photoPath, TINY_JPEG_A);
+		await utimes(photoPath, mtime, mtime);
+		await writeFile(join(photosDir, "sample.jpg.json"), '{"title":');
+
+		const { messages, photos } = await runPhotosImport(importRoot);
+
+		// No upload credential is given, so the run reports its blob gap; the sidecar itself adds no skip.
+		assert.deepEqual(
+			skipResults(messages).map(({ reason }) => reason),
+			["blob_upload_unavailable"],
+		);
+		assert.equal(photos.length, 1);
+		assert.equal(photos[0]?.filename, "sample.jpg");
+		assert.equal(photos[0]?.event_time, mtime.toISOString());
+		assert.equal(photos[0]?.title, null);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
 test("photos stream collapses duplicate album copies of the same photo to one record via content hash", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-dup-"));
 	try {
@@ -366,7 +435,7 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
 
 		await withBlobServer(
 			async (req) => {
-				assert.equal(req.headers.authorization, "Bearer owner-token");
+				assert.equal(req.headers.authorization, "Bearer upload-token");
 				assert.equal(req.headers["content-type"], "application/octet-stream");
 				const url = new URL(req.url ?? "", "http://127.0.0.1");
 				assert.equal(url.searchParams.get("mime_type"), "image/jpeg");
@@ -385,7 +454,7 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
 			},
 			async (baseUrl) => {
 				const { photos } = await runPhotosImport(importRoot, {
-					PDPP_OWNER_TOKEN: "owner-token",
+					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
 					PDPP_RS_URL: baseUrl,
 				});
 				assert.equal(photos.length, 1);
@@ -420,7 +489,7 @@ test("photos stream marks hydration failed (not fabricated deletion) when blob u
 			}),
 			async (baseUrl) => {
 				const { photos } = await runPhotosImport(importRoot, {
-					PDPP_OWNER_TOKEN: "owner-token",
+					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
 					PDPP_RS_URL: baseUrl,
 				});
 				assert.equal(
@@ -436,6 +505,47 @@ test("photos stream marks hydration failed (not fabricated deletion) when blob u
 					/IMG_2222|Photos from 2024/,
 				);
 			},
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("photos stream reports once per run that bytes were not uploaded when the runtime gave no blob upload credential", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-nogap-"));
+	try {
+		const photosDir = join(importRoot, "Photos", "Photos from 2024");
+		await mkdir(photosDir, { recursive: true });
+		await Promise.all(
+			(
+				[
+					["IMG_0001.jpg", TINY_JPEG_A],
+					["IMG_0002.jpg", TINY_JPEG_B],
+				] as const
+			).flatMap(([name, bytes]) => [
+				writeFile(join(photosDir, name), bytes),
+				writeFile(
+					join(photosDir, `${name}.json`),
+					JSON.stringify({ photoTakenTime: { timestamp: "1717600000" } }),
+				),
+			]),
+		);
+		const { messages, photos } = await runPhotosImport(importRoot, {
+			PDPP_OWNER_TOKEN: "legacy-owner-secret",
+			PDPP_RS_URL: "http://rs.local",
+		});
+		assert.equal(photos.length, 2);
+		for (const photo of photos) {
+			assert.equal(photo.hydration_status, "unavailable");
+		}
+		const gaps = skipResults(messages).filter(
+			(s) => s.reason === "blob_upload_unavailable",
+		);
+		assert.equal(gaps.length, 1, "exactly one gap per run, not per photo");
+		assert.equal(gaps[0]?.stream, "photos");
+		assert.ok(
+			!JSON.stringify(messages).includes("legacy-owner-secret"),
+			"token value leaked into the protocol stream",
 		);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });

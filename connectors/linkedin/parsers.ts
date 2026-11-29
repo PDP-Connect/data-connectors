@@ -403,8 +403,17 @@ function currentPositionReads(dash: unknown): {
  * Field reads for the owner's profile. Name, headline, and picture fall back
  * to `/me`. Fields only a full decoration carries (summary, industry,
  * location, current position) are unavailable from the basic fallback.
- * These dash-only fields must be present, even as `null`: the decoration
- * omitting them is not proof of an empty value.
+ *
+ * Summary and industry are optional in the decoration: LinkedIn leaves the
+ * key out for a member who has no About text or no industry (the legacy
+ * connector read `profileEl.summary || ''`; it never read industry). Within a
+ * full decoration an absent key is empty only when no key of the same family
+ * is present (`multiLocaleSummary`; `industryUrn`, `industryV2...`): then the
+ * value may live there, and the field stays unavailable. A present but
+ * malformed value still withholds the row. (Prod, 0.3.43-0.3.44, 2026-11-05..18:
+ * 203 of about 250 collected runs withheld the whole profile row for
+ * `summary:absent` and/or `industry:absent`; a profile-only request then
+ * failed outright.) Location and the current position stay strict.
  */
 export function profileFieldReads(src: ProfileSources): FieldReads {
 	const hasDash = isRecord(src.dash);
@@ -441,7 +450,7 @@ export function profileFieldReads(src: ProfileSources): FieldReads {
 		),
 		id: read(src.publicIdentifier),
 		industry: decoration(() =>
-			firstOf([textAt(src.dash, ["industry", "name"])], "unavailable"),
+			optionalDecorationText(src.dash, ["industry", "name"], /^industry/u),
 		),
 		location: decoration(() => locationRead(src.dash)),
 		profile_picture_url: firstOf(
@@ -464,9 +473,23 @@ export function profileFieldReads(src: ProfileSources): FieldReads {
 		),
 		public_url: read(profileUrlFor(src.publicIdentifier)),
 		summary: decoration(() =>
-			firstOf([textAt(src.dash, ["summary"])], "unavailable"),
+			optionalDecorationText(src.dash, ["summary"], /^(summary|multiLocaleSummary)$/u),
 		),
 	};
+}
+
+/** An optional decoration field: read when present; empty only when the
+ *  profile carries no key of its family at all. A sibling key alone (an
+ *  `industryUrn`, an `industryV2...`, a `multiLocaleSummary`) means the value
+ *  may live elsewhere, so the field stays unavailable rather than null. */
+function optionalDecorationText(dash: unknown, path: Path, family: RegExp): FieldRead<string> {
+	const value = textAt(dash, path);
+	if (value.kind !== "unavailable" || value.reason !== "absent") return value;
+	if (!isRecord(dash)) return value;
+	const top = path[0];
+	const siblings = Object.keys(dash).filter((key) => family.test(key) && key !== top);
+	if (Object.hasOwn(dash, top ?? "") || siblings.length > 0) return value;
+	return EMPTY;
 }
 
 const PROFILE_ROW = rowSpec(profileSchema, ["id"]);
@@ -552,7 +575,7 @@ export function buildExperienceRows(
 	const rows = emptyStreamRows<ExperienceRecord>();
 	const seenIds = new Set<unknown>();
 	for (const [groupIndex, group] of groups.entries()) {
-		for (const outcome of experienceRowsOf(group, groupIndex)) {
+		for (const outcome of experienceRowsOf(group, groupIndex, true)) {
 			if (outcome.kind === "assembled" && isCovered(outcome)) {
 				if (seenIds.has(outcome.record.id)) {
 					addOmittedRow(rows, "duplicate_experience_id");
@@ -568,7 +591,11 @@ export function buildExperienceRows(
 
 /** The experience row outcomes one source group yields: one per position,
  *  or one for the group itself when it has no positions. */
-function experienceRowsOf(group: unknown, groupIndex: number): RowOutcome[] {
+function experienceRowsOf(
+	group: unknown,
+	groupIndex: number,
+	requireSourceIdentity = false,
+): RowOutcome[] {
 	if (!isRecord(group)) return [{ kind: "omitted", reason: "malformed_row" }];
 	const positions = nestedPositions(group);
 	if (positions.kind !== "read") {
@@ -586,10 +613,16 @@ function experienceRowsOf(group: unknown, groupIndex: number): RowOutcome[] {
 		if (!EXPERIENCE_CONTENT.some((field) => own[field]?.kind === "read")) {
 			return { kind: "omitted", reason: "no_readable_content" };
 		}
-		return assembleRow(
-			EXPERIENCE_ROW,
-			positionReads(position, group, groupIndex, positionIndex),
-		);
+		const fields = positionReads(position, group, groupIndex, positionIndex);
+		const outcome = assembleRow(EXPERIENCE_ROW, fields);
+		// Keep existing unreadable-field diagnostics; only certify otherwise
+		// readable experience rows when the source itself supplied their ID.
+		return requireSourceIdentity && isCovered(outcome)
+			? assembleRow(EXPERIENCE_ROW, {
+					...fields,
+					id: textAt(position, ["entityUrn"]),
+				})
+			: outcome;
 	});
 }
 
@@ -641,7 +674,17 @@ export function buildEducationRows(
 			addOmittedRow(rows, "malformed_row");
 			return;
 		}
-		addRow(rows, assembleRow(EDUCATION_ROW, educationReads(education, index)));
+		const fields = educationReads(education, index);
+		const outcome = assembleRow(EDUCATION_ROW, fields);
+		addRow(
+			rows,
+			isCovered(outcome)
+				? assembleRow(EDUCATION_ROW, {
+						...fields,
+						id: textAt(education, ["entityUrn"]),
+					})
+				: outcome,
+		);
 	});
 	return rows;
 }
