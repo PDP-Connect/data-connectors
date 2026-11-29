@@ -84,7 +84,10 @@ class FakeJellyfinServer {
 		| "decreasing_total"
 		| "oversized"
 		| "no_content_length"
-		| "repeated_page" = "normal";
+		| "repeated_page"
+		| "changing_views"
+		| "items_unavailable" = "normal";
+	private viewsCount = 0;
 
 	start(): Promise<string> {
 		return new Promise((resolve, reject) => {
@@ -163,6 +166,7 @@ class FakeJellyfinServer {
 
 					// Libraries endpoint
 					if (path === "/Users/test-user-123/Views") {
+						this.viewsCount += 1;
 						if (!headers["x-emby-token"]) {
 							res.writeHead(401);
 							res.end("Unauthorized");
@@ -173,7 +177,9 @@ class FakeJellyfinServer {
 							JSON.stringify({
 								Items: [
 									{
-										Id: "lib1",
+										Id: this.responseMode === "changing_views" && this.viewsCount > 1
+											? "lib2"
+											: "lib1",
 										Name: "Movies",
 										CollectionType: "movies",
 										PrimaryImageTag: "tag1",
@@ -189,6 +195,12 @@ class FakeJellyfinServer {
 						if (!headers["x-emby-token"]) {
 							res.writeHead(401);
 							res.end("Unauthorized");
+							return;
+						}
+
+						if (this.responseMode === "items_unavailable") {
+							res.writeHead(503);
+							res.end("Unavailable");
 							return;
 						}
 
@@ -382,6 +394,52 @@ test("e2e: header auth (X-Emby-Token) and no query param credentials", async () 
 				`Request should carry the MediaBrowser Authorization token: ${req.path}`,
 			);
 		}
+	} finally {
+		await server.stop();
+	}
+});
+
+const JELLYFIN_FIXTURE_TOKEN = "example";
+
+test("e2e: libraries and items use one inventory per run", async () => {
+	const server = new FakeJellyfinServer();
+	server.setResponseMode("changing_views");
+	const baseUrl = await server.start();
+
+	try {
+		const { ctx, messages, records } = makeContext({
+			credentials: { base_url: baseUrl, secret: JELLYFIN_FIXTURE_TOKEN },
+			streams: [{ name: "libraries" }, { name: "items" }],
+		});
+		await collect(ctx);
+
+		const views = server.getRequestLog().filter(({ path }) => path.endsWith("/Views"));
+		assert.equal(views.length, 1);
+		const libraryIds = records.filter(({ stream }) => stream === "libraries")
+			.map(({ data }) => data.id);
+		assert.deepEqual(libraryIds, ["lib1"]);
+		const itemsState = messages.find((m) => m.type === "STATE" && m.stream === "items");
+		assert.ok(itemsState?.type === "STATE");
+		assert.ok(itemsState.cursor && typeof itemsState.cursor === "object");
+		assert.deepEqual(Object.keys(itemsState.cursor), libraryIds);
+	} finally {
+		await server.stop();
+	}
+});
+
+test("e2e: an items-only HTTP failure skips only items", async () => {
+	const server = new FakeJellyfinServer();
+	server.setResponseMode("items_unavailable");
+	const baseUrl = await server.start();
+
+	try {
+		const { ctx, messages } = makeContext({
+			credentials: { base_url: baseUrl, secret: JELLYFIN_FIXTURE_TOKEN },
+			streams: [{ name: "items" }],
+		});
+		await assert.rejects(collect(ctx), /503/);
+		const skips = messages.flatMap((m) => m.type === "SKIP_RESULT" ? [m.stream] : []);
+		assert.deepEqual(skips, ["items"]);
 	} finally {
 		await server.stop();
 	}

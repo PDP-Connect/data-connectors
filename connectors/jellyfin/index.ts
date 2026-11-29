@@ -862,15 +862,13 @@ async function fetchLibraries(
 }
 
 async function collectLibraries(
-	conn: JellyfinConn,
+	views: readonly Record<string, unknown>[],
 	ctx: Pick<CollectContext, "emit" | "emitRecord" | "progress" | "state">,
 	now: string,
 ): Promise<void> {
 	const { state, emitRecord, emit, progress } = ctx;
-	await progress("Fetching Jellyfin libraries", { stream: "libraries" });
 
 	const libraryCursor = openLibraryCursor(state);
-	const views = await fetchLibraries(conn);
 
 	for (const view of views) {
 		const rec = libraryRecord(view);
@@ -998,17 +996,16 @@ async function collectItemsForLibrary(
 
 async function collectItems(
 	conn: JellyfinConn,
+	views: readonly Record<string, unknown>[],
 	ctx: Pick<CollectContext, "emit" | "emitRecord" | "progress" | "state">,
 	now: string,
 ): Promise<void> {
 	const { state, emit, progress } = ctx;
-	await progress("Fetching Jellyfin items", { stream: "items" });
 
 	if (!state.items || typeof state.items !== "object") {
 		state.items = {};
 	}
 
-	const views = await fetchLibraries(conn);
 	let totalItemsCovered = 0;
 	let totalItemsConsidered = 0;
 	let overlap = false;
@@ -1069,7 +1066,7 @@ async function collectItems(
 	);
 }
 
-/** Map a collect() failure to a SKIP_RESULT reason for both streams. */
+/** Map a collect() failure to a SKIP_RESULT reason. */
 function skipReasonFor(message: string): { reason: string; message: string } {
 	if (message === "jellyfin_auth_failed") {
 		return {
@@ -1092,8 +1089,6 @@ function skipReasonFor(message: string): { reason: string; message: string } {
 		};
 	}
 	if (message.startsWith("jellyfin_http_")) {
-		// HTTP errors during libraries fetch affect both; during items affect only items.
-		// Since we can't easily distinguish, emit for both conservatively.
 		return {
 			reason: "jellyfin_http_error",
 			message: `Jellyfin HTTP error: ${message}`,
@@ -1104,11 +1099,12 @@ function skipReasonFor(message: string): { reason: string; message: string } {
 
 async function emitErrorSkipResults(
 	emit: CollectContext["emit"],
+	streams: ReadonlySet<string>,
 	error: unknown,
 ): Promise<void> {
 	const message = error instanceof Error ? error.message : String(error);
 	const { reason, message: skipMessage } = skipReasonFor(message);
-	for (const stream of ["libraries", "items"]) {
+	for (const stream of streams) {
 		await emit({ type: "SKIP_RESULT", stream, reason, message: skipMessage });
 	}
 }
@@ -1237,6 +1233,9 @@ async function collect(ctx: CollectContext): Promise<void> {
 	// it hands to `resolveConnection` is shared run-wide rather than reset per
 	// stream/library/page.
 	const repairBudget = createRepairBudget();
+	const remaining = new Set(
+		["libraries", "items"].filter((stream) => requested.has(stream)),
+	);
 
 	try {
 		const conn = await resolveConnection(
@@ -1249,14 +1248,27 @@ async function collect(ctx: CollectContext): Promise<void> {
 			repairBudget,
 		);
 
-		if (requested.has("libraries")) {
-			await collectLibraries(conn, ctx, now);
+		if (remaining.size === 0) {
+			return;
 		}
-		if (requested.has("items")) {
-			await collectItems(conn, ctx, now);
+
+		const firstStream = remaining.has("libraries") ? "libraries" : "items";
+		await progress(`Fetching Jellyfin ${firstStream}`, { stream: firstStream });
+		const views = await fetchLibraries(conn);
+
+		if (remaining.has("libraries")) {
+			await collectLibraries(views, ctx, now);
+			remaining.delete("libraries");
+		}
+		if (remaining.has("items")) {
+			if (firstStream !== "items") {
+				await progress("Fetching Jellyfin items", { stream: "items" });
+			}
+			await collectItems(conn, views, ctx, now);
+			remaining.delete("items");
 		}
 	} catch (error) {
-		await emitErrorSkipResults(emit, error);
+		await emitErrorSkipResults(emit, remaining, error);
 		throw error;
 	}
 }

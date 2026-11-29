@@ -315,15 +315,13 @@ test("discriminating oracle: repeated revocation across 3 libraries x 4 pages tr
 	}
 });
 
-test("cross-stream budget: a self-heal spent during the libraries stream is not available again during the items stream", async () => {
-	// libraryCount=1, pagesPerLibrary=1: Views 401s once (spending the budget's
-	// one self-heal), succeeds on retry with the fresh token, then that fresh
-	// token is immediately revoked. The items stream's own fetchLibraries call
-	// (a second Views request) and its item page request both hit that same
-	// revoked token — with a per-call (not run-scoped) budget, each of those
-	// would independently re-authenticate. With the shared budget, they must
-	// not: they exhaust it and fail.
-	const server = new FakeJellyfinRepeatedRevocationServer(1, 1);
+test("cross-stream budget: one self-heal is shared by every request of a run that asks for both streams", async () => {
+	// libraryCount=2, pagesPerLibrary=1: the run signs in, reads Views once, and
+	// that token is immediately revoked. The first library's item page 401s and
+	// spends the budget's one self-heal; the fresh token is revoked again after
+	// that page, so the second library's page 401s with no heal left and the
+	// run must fail. A per-call (not run-scoped) budget would heal again.
+	const server = new FakeJellyfinRepeatedRevocationServer(2, 1);
 	const baseUrl = await server.start();
 
 	try {
