@@ -476,3 +476,18 @@ test("collectAllStreams: never calls globalThis.fetch — every read goes throug
 		globalThis.fetch = original;
 	}
 });
+
+test("missing activity list is invalid, but an explicit empty list remains valid", async () => {
+	const absent = makeScriptedFetch({ activitiesPages: [{ body: JSON.stringify({ data: { activities: { past: {} } } }) }] });
+	await assert.rejects(fetchAllActivities(absent.fetchPath, NO_DELAY), /uber_activities_shape_invalid/);
+	const empty = makeScriptedFetch({ activitiesPages: [{ body: activitiesBody([]) }] });
+	assert.deepEqual(await fetchAllActivities(empty.fetchPath, NO_DELAY), { activities: [], truncated: false });
+});
+
+test("failed receipt hydration is visible on a receipts-only run", async () => {
+	const { fetchPath } = makeScriptedFetch({ activitiesPages: [{ body: activitiesBody([{ uuid: "trip-1" }]) }] });
+	const { ctx, emitted, messages } = makeCtx(["receipts"]);
+	await collectAllStreams(ctx, fetchPath, NO_DELAY);
+	assert.equal(emitted.length, 0);
+	assert.equal(messages.filter(m => m.type === "SKIP_RESULT" && m.stream === "receipts" && m.reason === "receipt_hydration_failed").length, 1);
+});

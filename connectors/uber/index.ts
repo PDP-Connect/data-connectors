@@ -345,7 +345,9 @@ export async function fetchAllActivities(
 			});
 			assertUberOk(status, body, "Activities");
 			const parsed = JSON.parse(body) as UberActivitiesResponse;
-			const page = parsed.data?.activities?.past?.activities ?? [];
+			const past = parsed.data?.activities?.past;
+			if (!Array.isArray(past?.activities)) throw new Error("uber_activities_shape_invalid");
+			const page = past.activities;
 			let newOnPage = 0;
 			for (const activity of page) {
 				const id = activityTripId(activity);
@@ -425,6 +427,7 @@ export async function collectAllStreams(
 
 	const tripsRequired: string[] = [];
 	const tripsHydrated: string[] = [];
+	let failedReceipts = 0;
 	for (const [index, tripId] of tripIds.entries()) {
 		if (wantTrips) {
 			tripsRequired.push(tripId);
@@ -451,7 +454,7 @@ export async function collectAllStreams(
 			try {
 				fareBreakdown = await fetchFareBreakdown(fetchPath, tripId);
 			} catch {
-				fareBreakdown = [];
+				failedReceipts += 1;
 			}
 			const receipt = receiptRecord(tripId, fareBreakdown);
 			if (receipt) {
@@ -465,6 +468,9 @@ export async function collectAllStreams(
 		}
 	}
 
+	if (failedReceipts > 0) {
+		await emit({ type: "SKIP_RESULT", stream: "receipts", reason: "receipt_hydration_failed", message: "Some Uber receipts could not be read.", diagnostics: { failed_count: failedReceipts } });
+	}
 	if (wantTrips) {
 		// `trips` is full_inventory / incremental: false (no source-side date
 		// or stop-at-seen filter is proven — see the manifest and this
