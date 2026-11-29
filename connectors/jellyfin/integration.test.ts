@@ -445,6 +445,26 @@ test("e2e: an items-only HTTP failure skips only items", async () => {
 	}
 });
 
+test("e2e: an items failure after libraries finished skips only items", async () => {
+	const server = new FakeJellyfinServer();
+	server.setResponseMode("items_unavailable");
+	const baseUrl = await server.start();
+
+	try {
+		const { ctx, messages, records } = makeContext({
+			credentials: { base_url: baseUrl, secret: JELLYFIN_FIXTURE_TOKEN },
+			streams: [{ name: "libraries" }, { name: "items" }],
+		});
+		await assert.rejects(collect(ctx), /503/);
+		assert.ok(records.some(({ stream }) => stream === "libraries"), "libraries were collected");
+		assert.ok(messages.some((m) => m.type === "STATE" && m.stream === "libraries"), "libraries state was saved");
+		const skips = messages.flatMap((m) => m.type === "SKIP_RESULT" ? [m.stream] : []);
+		assert.deepEqual(skips, ["items"], "the finished libraries stream is not reported skipped");
+	} finally {
+		await server.stop();
+	}
+});
+
 test("e2e: items coverage declares the server-reported TotalRecordCount as the denominator", async () => {
 	const server = new FakeJellyfinServer();
 	const baseUrl = await server.start();
