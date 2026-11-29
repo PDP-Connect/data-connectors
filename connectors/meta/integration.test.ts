@@ -3385,6 +3385,23 @@ const expandedCategoriesPage = (
 			});`),
 	);
 
+test("scrapeTargetingCategories keeps a View all that grows only list A from proving a second unchanged list complete", async () => {
+	const result = await withAccountsCenterPage(
+		htmlPage(
+			categoriesControl(`
+				${insertDialog('<div role="dialog"><div id="categories-a" role="list"><div role="listitem"><span>Category A</span><button role="button">Remove</button></div></div><button role="button" id="dialog-view-all">View all</button><div id="categories-b" role="list"><div role="listitem"><span>Category C</span><button role="button">Remove</button></div></div></div>')}
+				document.querySelector('#dialog-view-all').addEventListener('click', (event) => {
+					event.currentTarget.remove();
+					document.querySelector('#categories-a').insertAdjacentHTML('beforeend', '<div role="listitem"><span>Category B</span><button role="button">Remove</button></div>');
+				});`),
+		),
+		(page) => scrapeTargetingCategories(page, makeVirtualAdsClock()),
+	);
+
+	assert.deepEqual([...result.items.map(item => item.name)].sort(), ["Category A", "Category B", "Category C"]);
+	assert.equal(result.reached, false, "list B has no count and View all never grew it");
+});
+
 test("scrapeTargetingCategories collects visible removable rows across all expanded dialog lists and completes once View all is exhausted", async () => {
 	const result = await withAccountsCenterPage(
 		expandedCategoriesPage("", ""),
