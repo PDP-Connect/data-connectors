@@ -482,16 +482,22 @@ async function runCollectAllStreamsWithNodes(
 	return harness;
 }
 
-test("collectAllStreams: no reply to a later scroll ends the walk cleanly with what was read", async () => {
+test("collectAllStreams: no reply to a later scroll keeps what was read and reports the rest as unreadable", async () => {
 	const harness = await runCollectAllStreamsWithNodes(
 		[makeOrderNode("fixture-1")],
 		["orders", "order_items"],
 		4,
 		[[makeOrderNode("fixture-2")], [makeOrderNode("fixture-3")]],
 	);
+	// A silent tail is not proof that the list ended: each requested stream says so.
 	assert.deepEqual(
-		harness.protocolMessages.filter((message) => message.type === "SKIP_RESULT"),
-		[],
+		harness.protocolMessages
+			.filter((message) => message.type === "SKIP_RESULT")
+			.map((message) => [message.stream, message.reason]),
+		[
+			["orders", "doordash_orders_response_unreadable"],
+			["order_items", "doordash_orders_response_unreadable"],
+		],
 	);
 	assert.equal(
 		harness.emitted.filter((record) => record.stream === "orders").length,
