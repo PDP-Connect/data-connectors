@@ -25,6 +25,79 @@ import {
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { appleSecFromUnixMs, buildChatDbFixture } from "./fixtures.ts";
+import { validateRecord } from "./schemas.ts";
+
+const SYNTHETIC_MESSAGE_TIMES = {
+	id: "1",
+	chat_id: null,
+	handle: null,
+	service: null,
+	is_from_me: false,
+	text: null,
+	date: "2026-01-01T01:02:03.000Z",
+	date_read: null,
+	has_attachments: false,
+};
+
+test("iMessage record validation allows an unknown read time, not an unknown message time", () => {
+	assert.equal(validateRecord("messages", SYNTHETIC_MESSAGE_TIMES).ok, true);
+	assert.equal(
+		validateRecord("messages", { ...SYNTHETIC_MESSAGE_TIMES, date: null }).ok,
+		false,
+	);
+});
+
+test("iMessage record validation expects a normalized read time when present", () => {
+	assert.equal(
+		validateRecord("messages", {
+			...SYNTHETIC_MESSAGE_TIMES,
+			date_read: "2026-01-01T01:05:06.000Z",
+		}).ok,
+		true,
+	);
+	assert.equal(
+		validateRecord("messages", {
+			...SYNTHETIC_MESSAGE_TIMES,
+			date_read: "not observed",
+		}).ok,
+		false,
+	);
+});
+
+test("iMessage participant validation rejects a malformed chat identifier", () => {
+	const participant = {
+		id: "fixture-participant",
+		chat_id: "1",
+		handle: null,
+		is_from_me: false,
+	};
+	assert.equal(validateRecord("participants", participant).ok, true);
+	assert.equal(
+		validateRecord("participants", { ...participant, chat_id: "not-numeric" })
+			.ok,
+		false,
+	);
+});
+
+test("iMessage attachment validation rejects a fractional byte count", () => {
+	const attachment = {
+		id: "a".repeat(64),
+		message_id: null,
+		chat_id: null,
+		filename: "fixture.txt",
+		content_type: "text/plain",
+		size_bytes: 1,
+		content_sha256: null,
+		hydration_status: "deferred",
+		hydration_error: null,
+		blob_ref: null,
+	};
+	assert.equal(validateRecord("attachments", attachment).ok, true);
+	assert.equal(
+		validateRecord("attachments", { ...attachment, size_bytes: 1.5 }).ok,
+		false,
+	);
+});
 
 const ENTRYPOINT = connectorEntrypoint("imessage");
 
@@ -111,7 +184,7 @@ function runImessage(
 		entrypoint: ENTRYPOINT,
 		env: {
 			IMESSAGE_DB_PATH: dbPath,
-			PDPP_OWNER_TOKEN: "",
+			PDPP_BLOB_UPLOAD_TOKEN: "",
 			PDPP_RS_URL: "",
 			RS_URL: "",
 			...env,
@@ -577,7 +650,7 @@ test("iMessage hydrates a local attachment through the reference blob endpoint",
 
 		await withBlobServer(
 			async (req) => {
-				assert.equal(req.headers.authorization, "Bearer owner-token");
+				assert.equal(req.headers.authorization, "Bearer upload-token");
 				assert.equal(req.headers["content-type"], "application/octet-stream");
 				const url = new URL(req.url ?? "", "http://127.0.0.1");
 				assert.equal(url.searchParams.get("mime_type"), "image/jpeg");
@@ -606,7 +679,7 @@ test("iMessage hydrates a local attachment through the reference blob endpoint",
 			async (baseUrl) => {
 				const result = await runImessage(dbPath, ["attachments"], {
 					IMESSAGE_ATTACHMENTS_ROOT: attachmentsRootFor(dir),
-					PDPP_OWNER_TOKEN: "owner-token",
+					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
 					PDPP_RS_URL: baseUrl,
 				});
 				const attachments = records(result.messages, "attachments");
@@ -815,7 +888,7 @@ test("iMessage marks an attachment failed when blob upload fails, without losing
 			async (baseUrl) => {
 				const result = await runImessage(dbPath, ["attachments"], {
 					IMESSAGE_ATTACHMENTS_ROOT: attachmentsRootFor(dir),
-					PDPP_OWNER_TOKEN: "owner-token",
+					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
 					PDPP_RS_URL: baseUrl,
 				});
 				const [a] = records(result.messages, "attachments");
@@ -1210,7 +1283,7 @@ test("iMessage's production hydration path routes the fd-based read through read
 			async (baseUrl) => {
 				const result = await runImessage(dbPath, ["attachments"], {
 					IMESSAGE_ATTACHMENTS_ROOT: root,
-					PDPP_OWNER_TOKEN: "owner-token",
+					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
 					PDPP_RS_URL: baseUrl,
 				});
 				const [a] = records(result.messages, "attachments");
@@ -1455,4 +1528,60 @@ test("imessage.json declares incremental:false for attachments and participants,
 		true,
 		"messages IS genuinely incremental via the date cursor — unlike attachments/participants",
 	);
+});
+
+test("iMessage reports once per run that attachment bytes were not uploaded when the runtime gave no blob upload credential", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	const t0 = appleSecFromUnixMs(Date.parse("2024-06-05T13:00:00.000Z"));
+	try {
+		const first = await writeAttachmentFile(dir, "a.txt", Buffer.from("one"));
+		const second = await writeAttachmentFile(dir, "b.txt", Buffer.from("two"));
+		buildChatDbFixture(dbPath, {
+			attachments: [
+				{
+					filename: first,
+					messageRowid: 1,
+					mimeType: "text/plain",
+					rowid: 100,
+				},
+				{
+					filename: second,
+					messageRowid: 1,
+					mimeType: "text/plain",
+					rowid: 101,
+				},
+			],
+			chatIds: [1],
+			handles: [{ id: "+15551234567", rowid: 10 }],
+			messages: [
+				{
+					chatId: 1,
+					dateAppleSec: t0,
+					guid: "MSG-1",
+					handleRowid: 10,
+					isFromMe: false,
+					rowid: 1,
+					text: null,
+				},
+			],
+		});
+		const result = await runImessage(dbPath, ["attachments"], {
+			IMESSAGE_ATTACHMENTS_ROOT: attachmentsRootFor(dir),
+			PDPP_OWNER_TOKEN: "legacy-owner-secret",
+			PDPP_RS_URL: "http://rs.local",
+		});
+		assert.equal(records(result.messages, "attachments").length, 2);
+		const gaps = skips(result.messages).filter(
+			(s) => s.reason === "blob_upload_unavailable",
+		);
+		assert.equal(gaps.length, 1, "exactly one gap per run, not per attachment");
+		assert.equal(gaps[0]?.stream, "attachments");
+		assert.ok(
+			!JSON.stringify(result.messages).includes("legacy-owner-secret"),
+			"token value leaked into the protocol stream",
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
 });
