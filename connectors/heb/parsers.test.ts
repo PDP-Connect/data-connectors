@@ -17,9 +17,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { DOMParser } from "linkedom";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { DOMParser } from "linkedom";
 import {
 	buildNutritionRecord,
 	buildOrderItemRecord,
@@ -1263,20 +1263,46 @@ test("buildProfileRecord builds the fixed-literal-id profile record", () => {
 
 test("buildProfileRecord withholds unread address and primary observations", () => {
 	const fields = { email: "shopper@example.com", name: "Reader", phone: null };
-	assert.equal(buildProfileRecord({
-		...fields, deliveryAddresses: null,
-	}, "2026-10-18T00:00:00Z"), null);
-	assert.equal(buildProfileRecord({
-		...fields, deliveryAddresses: [{
-			address: "Austin, TX 78701", label: null, is_primary: null,
-		}],
-	}, "2026-10-18T00:00:00Z"), null);
+	assert.equal(
+		buildProfileRecord(
+			{
+				...fields,
+				deliveryAddresses: null,
+			},
+			"2026-10-18T00:00:00Z",
+		),
+		null,
+	);
+	assert.equal(
+		buildProfileRecord(
+			{
+				...fields,
+				deliveryAddresses: [
+					{
+						address: "Austin, TX 78701",
+						label: null,
+						is_primary: null,
+					},
+				],
+			},
+			"2026-10-18T00:00:00Z",
+		),
+		null,
+	);
 	for (const is_primary of [true, false]) {
-		const record = buildProfileRecord({
-			...fields, deliveryAddresses: [{
-				address: "Austin, TX 78701", label: null, is_primary,
-			}],
-		}, "2026-10-18T00:00:00Z");
+		const record = buildProfileRecord(
+			{
+				...fields,
+				deliveryAddresses: [
+					{
+						address: "Austin, TX 78701",
+						label: null,
+						is_primary,
+					},
+				],
+			},
+			"2026-10-18T00:00:00Z",
+		);
 		assert.equal(record?.delivery_addresses[0]?.is_primary, is_primary);
 	}
 });
@@ -1371,10 +1397,18 @@ test("isIncapsulaBlocked returns false for a plain text body", () => {
 	assert.equal(isIncapsulaBlocked("gateway unavailable"), false);
 });
 test("isIncapsulaBlocked does not classify an ordinary HTML page with an iframe as a block", () => {
-	assert.equal(isIncapsulaBlocked("<html><body><h3>Weekly ad</h3><iframe></iframe></body></html>"), false);
+	assert.equal(
+		isIncapsulaBlocked(
+			"<html><body><h3>Weekly ad</h3><iframe></iframe></body></html>",
+		),
+		false,
+	);
 });
 test("isIncapsulaBlocked returns false for raw JSON", () => {
-	assert.equal(isIncapsulaBlocked('{"incidentId":"1","hostName":"fixture"}'), false);
+	assert.equal(
+		isIncapsulaBlocked('{"incidentId":"1","hostName":"fixture"}'),
+		false,
+	);
 });
 test("isIncapsulaBlocked returns false for an empty body", () => {
 	assert.equal(isIncapsulaBlocked(""), false);
@@ -1393,5 +1427,8 @@ test("isIncapsulaBlocked returns false if the HTML parser throws", (t) => {
 });
 
 test("isIncapsulaBlocked still recognizes a small HTML block page", () => {
-	assert.equal(isIncapsulaBlocked("<html><body><iframe></iframe></body></html>"), true);
+	assert.equal(
+		isIncapsulaBlocked("<html><body><iframe></iframe></body></html>"),
+		true,
+	);
 });
