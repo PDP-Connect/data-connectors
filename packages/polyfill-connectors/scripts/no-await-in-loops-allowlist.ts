@@ -69,6 +69,13 @@ export interface NoAwaitInLoopsAllowlistEntry {
 export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[] =
 	[
 		{
+			path: "connectors/apple_photos/integration.test.ts",
+			line: 586,
+			column: 19,
+			category: "test_assertion_sequencing",
+			note: "future-dated cursor test: each saved cursor is replayed in turn and the next run is asserted against the same export",
+		},
+		{
 			path: "connectors/readwise/api.ts",
 			line: 159,
 			column: 17,
