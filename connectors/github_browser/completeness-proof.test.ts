@@ -552,16 +552,24 @@ test("full GitHub replay publishes every manifest stream in one offline collecto
 	assert.deepEqual((data("contributions").days as Array<{ date: string }>).map(day => day.date).sort(), replayDates("2023-01-01", "2026-01-01"));
 	assert.equal(data("contributions").totalContributionsLastYear, 365);
 	assert.deepEqual(data("contributions").yearTotals, [{ year: 2026, total: 365 }, { year: 2025, total: 365 }, { year: 2024, total: 366 }, { year: 2023, total: 365 }]);
-	assert.deepEqual(result.timeline.filter(item => item.kind === "sleep").map(item => item.milliseconds), [6500, 6500]);
-	assert.deepEqual(result.timeline.filter(item => item.url).map(({ kind, url }) => [kind, url]), [
+	// The replay answers carry no exhausted rate-limit headers, so the pacer never waits.
+	assert.deepEqual(result.timeline.filter(item => item.kind === "sleep").map(item => item.milliseconds), []);
+	// Browser streams, events and history run in separate lanes, so their
+	// requests interleave. Each lane keeps its own order.
+	const requests = result.timeline.filter(item => item.url).map(({ kind, url }) => [kind, url] as const);
+	const isEvents = (url: string) => url.startsWith("https://api.github.com/users/sample-user/events/");
+	const isHistory = (url: string) => url.startsWith("https://api.github.com/search/issues?");
+	assert.deepEqual(requests.filter(([, url]) => !isEvents(url) && !isHistory(url)), [
 		["html", "https://github.com/"], ["html", replayProfileUrl],
 		...[1, 2, 3].map(page => ["html", replayRepoUrl(page)]),
 		["html", starsUrl], ["html", cursorUrl("c1")], ["html", cursorUrl("c2")],
 		["json", "https://api.github.com/users/sample-user/starred?per_page=100&page=1"],
-		["json", replayEventsUrl(1)], ["json", replayEventsUrl(2)], ["html", replayProfileUrl],
+		["html", replayProfileUrl],
 		...[2025, 2024, 2023].map(year => ["html", replayYearUrl(year)]),
-		...["issue", "pr"].flatMap(type => [1, 2].map(page => ["json", replayHistoryUrl(type, page)])),
 	]);
+	assert.deepEqual(requests.filter(([, url]) => isEvents(url)), [["json", replayEventsUrl(1)], ["json", replayEventsUrl(2)]]);
+	assert.deepEqual(requests.filter(([, url]) => isHistory(url)),
+		["issue", "pr"].flatMap(type => [1, 2].map(page => ["json", replayHistoryUrl(type, page)])));
 });
 
 const replayFailures: Array<{ name: string; stream: string; cause: string; mutate: (routes: Awaited<ReturnType<typeof replayFixtures>>) => void }> = [
