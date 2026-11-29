@@ -522,6 +522,14 @@ test("a notes item whose ids or note flag do not add up is counted unreadable, n
 		page.replace(' data-has-note="true"', ' data-has-note="false"'),
 	);
 	assert.equal(contradicted.unreadable, 1);
+	// A malformed machine-readable total is no total, so it cannot prove the count.
+	for (const bad of ["-1", "1x", "3.5", "", "99999999999999999999"]) {
+		const malformed = parseReadingNotesPage(
+			page.replace('data-total-count="3"', `data-total-count="${bad}"`),
+		);
+		assert.equal(malformed.total, null, `total ${JSON.stringify(bad)} is not a count`);
+	}
+	assert.equal(parseReadingNotesPage(page).total, 3);
 	const unrecognised = parseReadingNotesPage("<html><body></body></html>");
 	assert.equal(unrecognised.recognised, false);
 	assert.equal(unrecognised.total, null);

@@ -2349,6 +2349,13 @@ test("the page probe: signed in is true; every other answer is false", async () 
 	);
 });
 
+test("the in-page sign-in probe gives up when the page never answers", async () => {
+	const hung = { evaluate: (() => new Promise(() => {})) as never };
+	const started = Date.now();
+	assert.equal(await probeGoodreadsPage(hung, 20), false);
+	assert.ok(Date.now() - started < 2_000, "the probe stopped waiting");
+});
+
 function sessionPage(
 	api: { status?: number; url?: string; location?: string } | "throws",
 	inPage: FetchAnswer | "network_error" = "network_error",

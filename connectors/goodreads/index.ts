@@ -72,6 +72,8 @@ import {
 
 export const LOGIN_URL = `${ORIGIN}/user/sign_in`;
 const LIST_URL = `${ORIGIN}/review/list`;
+/** Deadline for the in-page sign-in probe; its fetch aborts at this point. */
+const PAGE_PROBE_TIMEOUT_MS = 15_000;
 export const SIGN_IN_MESSAGE =
 	"Sign in to Goodreads (any method), tick Keep me signed in, then return here.";
 
@@ -112,14 +114,19 @@ function pathnameOf(url: string): string | null {
  */
 export async function probeGoodreadsPage(
 	page: Pick<Page, "evaluate">,
+	timeoutMs: number = PAGE_PROBE_TIMEOUT_MS,
 ): Promise<boolean> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		const result = (await page.evaluate(async (origin) => {
+		// A response whose body never finishes must not hold the sign-in check
+		// open: the in-page fetch aborts, and the host stops waiting too.
+		const asked = page.evaluate(async ([origin, budgetMs]) => {
 			if (location.origin !== origin) return { kind: "wrong_origin" };
 			try {
 				const response = await fetch("/review/list", {
 					credentials: "include",
 					headers: { Accept: "text/html,application/xhtml+xml" },
+					signal: AbortSignal.timeout(Number(budgetMs)),
 				});
 				const body = await response.text();
 				return {
@@ -133,7 +140,13 @@ export async function probeGoodreadsPage(
 			} catch {
 				return { kind: "network_error" };
 			}
-		}, ORIGIN)) as PageProbe | null;
+		}, [ORIGIN, timeoutMs] as const);
+		const result = (await Promise.race([
+			asked,
+			new Promise<null>((resolve) => {
+				timer = setTimeout(() => resolve(null), timeoutMs * 2);
+			}),
+		])) as PageProbe | null;
 		// A WAF challenge can answer 200 at the asked-for URL with an empty
 		// body, so the URL alone does not prove the page was served.
 		if (
@@ -149,6 +162,8 @@ export async function probeGoodreadsPage(
 		return OWN_LIST_PATH_RE.test(path) || result.hasSignOut;
 	} catch {
 		return false;
+	} finally {
+		if (timer !== undefined) clearTimeout(timer);
 	}
 }
 

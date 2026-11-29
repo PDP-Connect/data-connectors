@@ -40,6 +40,7 @@ const FAVORITES_NAME_RE = /^favorites\[|\]$/g;
 const WHITESPACE_RE = /\s+/g;
 const MARKS_RE = /[‎‏]/g;
 const DIGITS_RE = /(\d[\d,]*)/;
+const STRICT_COUNT_RE = /^\d+$/;
 const DECIMAL_RE = /(\d+(?:\.\d+)?)/;
 const REVIEW_ID_RE = /^review_(\d+)$/;
 const BOOK_PATH_RE = /\/book\/show\/(\d+)/;
@@ -157,6 +158,18 @@ function toInt(text: string | null | undefined): number | null {
 	return match
 		? Number.parseInt((match[1] ?? "").replace(COMMA_RE, ""), 10)
 		: null;
+}
+
+/**
+ * A machine-readable count must be the whole text: digits only and a safe
+ * integer. Anything else (a sign, a unit, trailing text) is no count, so a
+ * malformed attribute cannot pass as proof of a total.
+ */
+function strictCount(text: string | null | undefined): number | null {
+	const value = squash(text);
+	if (!STRICT_COUNT_RE.test(value)) return null;
+	const count = Number.parseInt(value, 10);
+	return Number.isSafeInteger(count) ? count : null;
 }
 
 function toDecimal(text: string | null | undefined): number | null {
@@ -862,7 +875,7 @@ export function parseReadingNotesPage(html: string): ReadingNotesPage {
 			: null,
 		notes,
 		recognised: Boolean(banner && column && bookId),
-		total: total === null || total === undefined ? null : toInt(total),
+		total: strictCount(total),
 		unreadable,
 	};
 }
