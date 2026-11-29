@@ -1388,13 +1388,17 @@ runConnector({
 				continue;
 			}
 			const exportOrdinal = index + 1;
+			const exportSkips: Extract<EmittedMessage, { type: "SKIP_RESULT" }>[] = [];
 			const {
 				closeSource,
 				result,
 				oversizedChatEntries = 0,
 			} = await parseExportFile(
 				f,
-				emit,
+				async message => {
+					if (message.type === "SKIP_RESULT") exportSkips.push(message);
+					else await emit(message);
+				},
 				progress,
 				exportOrdinal,
 				files.length,
@@ -1403,6 +1407,15 @@ runConnector({
 			skippedChatEntries += oversizedChatEntries;
 			// The file's existing slot accounts for one skipped entry if no chat was imported.
 			consideredExports += Math.max(0, oversizedChatEntries - (result ? 0 : 1));
+			for (const skip of exportSkips) {
+				if (result) {
+					await emit(skip);
+					continue;
+				}
+				for (const stream of STREAM_PRIORITY) {
+					if (requested.has(stream)) await emit({ ...skip, stream });
+				}
+			}
 			if (!result) {
 				closeSource();
 				continue;

@@ -446,6 +446,39 @@ test("WhatsApp connector declares attachment coverage from parsed media inventor
 	}
 });
 
+test("WhatsApp connector reports a rejected export on all requested affected streams", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-skip-"));
+	try {
+		await writeFile(
+			join(importRoot, "not-a-chat.txt"),
+			"not a WhatsApp export",
+		);
+		const result = await runConnectorProtocolSubprocess({
+			cwd: PACKAGE_ROOT,
+			entrypoint: WHATSAPP_ENTRYPOINT,
+			env: {
+				PDPP_OWNER_TOKEN: "",
+				PDPP_RS_URL: "",
+				RS_URL: "",
+				WHATSAPP_EXPORT_DIR: importRoot,
+			},
+			start: {
+				scope: { streams: [{ name: "chats" }, { name: "messages" }, { name: "attachments" }] },
+				type: "START",
+			},
+		});
+		const skips = result.messages.filter(
+			(message): message is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
+				message.type === "SKIP_RESULT",
+		);
+		assert.deepEqual(skips.map(skip => skip.stream).sort(), ["attachments", "chats", "messages"]);
+		assert.equal(skips[0]?.reason, "unsupported_export");
+		assert.doesNotMatch(skips[0]?.message ?? "", /not-a-chat/);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
 test("WhatsApp connector reports unsupported scoped imports on a declared stream", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-skip-"));
 	try {
