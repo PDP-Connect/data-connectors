@@ -317,7 +317,11 @@ test("an unreadable photo sidecar preserves the photo and uses its file timestam
 
 		const { messages, photos } = await runPhotosImport(importRoot);
 
-		assert.deepEqual(skipResults(messages), []);
+		// No upload credential is given, so the run reports its blob gap; the sidecar itself adds no skip.
+		assert.deepEqual(
+			skipResults(messages).map(({ reason }) => reason),
+			["blob_upload_unavailable"],
+		);
 		assert.equal(photos.length, 1);
 		assert.equal(photos[0]?.filename, "sample.jpg");
 		assert.equal(photos[0]?.event_time, mtime.toISOString());
