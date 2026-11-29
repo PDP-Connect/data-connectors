@@ -2877,14 +2877,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/goodreads/index.test.ts",
-			line: 2562,
+			line: 2569,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each Kindle notes list variant runs one collection in turn and asserts that no highlights are saved before the next.",
 		},
 		{
 			path: "connectors/goodreads/index.test.ts",
-			line: 2611,
+			line: 2618,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each notes page variant runs one collection in turn and asserts that no highlights are saved before the next.",
