@@ -1583,7 +1583,7 @@ async function extractAndShapeCheckOrders(
 	page: Page,
 	emit: EmitFn,
 	store: AmazonStore,
-): Promise<ListPageOrder[]> {
+): Promise<{ orders: ListPageOrder[]; rejectedCount: number }> {
 	const { droppedCardCount, orders: rawOrders } = await extractOrdersOnPage(
 		page,
 		store,
@@ -1625,7 +1625,7 @@ async function extractAndShapeCheckOrders(
 			});
 		}
 	}
-	return orders;
+	return { orders, rejectedCount: rawOrders.length - orders.length + (rawOrders.length > 0 ? droppedCardCount : 0) };
 }
 
 /**
@@ -1893,6 +1893,7 @@ export async function scrapeListPage(
 	emit: EmitFn,
 	priorOrdersEvidence: PriorOrdersEvidence = { hasPriorOrders: false },
 	store: AmazonStore = DEFAULT_AMAZON_STORE,
+	recordRejected?: (count: number) => void,
 ): Promise<ListPageOrder[]> {
 	const url = ordersListUrl(store, year, startIndex);
 	try {
@@ -1941,8 +1942,9 @@ export async function scrapeListPage(
 	if (capture && startIndex === 0) {
 		await capture.captureDom(page, `orders-list-${year}`);
 	}
-	const orders = await extractAndShapeCheckOrders(page, emit, store);
-	if (orders.length === 0) {
+	const { orders, rejectedCount } = await extractAndShapeCheckOrders(page, emit, store);
+	if (rejectedCount > 0) recordRejected?.(rejectedCount);
+	if (orders.length === 0 && rejectedCount === 0) {
 		await reportEmptyPageDiagnostics(
 			page,
 			year,
@@ -2348,6 +2350,7 @@ async function runYear(
 ): Promise<YearRunResult> {
 	let yearOrderCount = 0;
 	const acceptedOrderIds = new Set<string>();
+	let pageHadRejectedRows = false;
 	let unparseableDateCount = 0;
 	let pageCount = 0;
 	const walk = await walkPagesWithCeiling({
@@ -2368,8 +2371,10 @@ async function runYear(
 				deps.emit,
 				priorOrdersEvidence,
 				deps.store,
+				(count) => { if (count > 0) pageHadRejectedRows = true; },
 			);
 			if (orders.length === 0) {
+				if (pageHadRejectedRows) return false;
 				// EXIT A — honest completion: the year is exhausted.
 				await deps.progress(
 					`Amazon year ${year}: no more orders after ${yearOrderCount} seen`,
@@ -2446,7 +2451,7 @@ async function runYear(
 		orderIdDigest: createHash("sha256")
 			.update(JSON.stringify([...acceptedOrderIds].sort()))
 			.digest("hex"),
-		truncated: walk.truncated,
+		truncated: walk.truncated || pageHadRejectedRows,
 		unparseableDateCount,
 	};
 }
@@ -2811,11 +2816,14 @@ if (isMainModule(import.meta.url)) {
 			// that will not load), the orders already read are kept and the run
 			// ends with them, rather than failing and losing every one.
 			let ordersEmittedThisRun = 0;
+			let itemsEmittedThisRun = 0;
 			const yearDeps: EmitDeps = {
 				...deps,
 				emitRecord: async (stream, record, options) => {
+					const acknowledged = await deps.emitRecord(stream, record, options);
 					if (stream === "orders") ordersEmittedThisRun += 1;
-					return deps.emitRecord(stream, record, options);
+					if (stream === "order_items") itemsEmittedThisRun += 1;
+					return acknowledged;
 				},
 			};
 
@@ -2853,7 +2861,7 @@ if (isMainModule(import.meta.url)) {
 				} catch (error) {
 					const code = error instanceof Error ? error.message : "";
 					if (
-						ordersEmittedThisRun === 0 ||
+						ordersEmittedThisRun + itemsEmittedThisRun === 0 ||
 						!AMAZON_MID_WALK_STOP_RE.test(code)
 					) {
 						throw error;
@@ -2869,10 +2877,10 @@ if (isMainModule(import.meta.url)) {
 					});
 					await emit({
 						type: "SKIP_RESULT",
-						stream: "orders",
+						stream: wantsOrders ? "orders" : "order_items",
 						reason: "amazon_stopped_early",
-						message: `Amazon stopped the order history at ${year}; kept the ${ordersEmittedThisRun} orders read before it.`,
-						diagnostics: { code, year, orders_kept: ordersEmittedThisRun },
+						message: `Amazon stopped the order history at ${year}; kept ${ordersEmittedThisRun} orders and ${itemsEmittedThisRun} items read before it.`,
+						diagnostics: { code, year, orders_kept: ordersEmittedThisRun, items_kept: itemsEmittedThisRun },
 					});
 					// The orders read are real: never follow with "no orders on this store".
 					ordersSeen += ordersEmittedThisRun;

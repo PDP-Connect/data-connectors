@@ -987,10 +987,12 @@ test("scrapeListPage: a card with no parseable order id is dropped AND reported,
 		}),
 	});
 
+	const rejectedCounts: number[] = [];
 	const orders = await scrapeListPage(page, null, 2024, 0, (message) => {
 		messages.push(message);
 		return Promise.resolve();
-	});
+	}, undefined, undefined, count => { rejectedCounts.push(count); });
+	assert.deepEqual(rejectedCounts, [1], "pagination must preserve evidence of rejected order rows");
 
 	assert.equal(
 		orders.length,
