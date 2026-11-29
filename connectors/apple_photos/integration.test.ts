@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { opendir, rm } from "node:fs/promises";
+import { opendir, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
@@ -563,6 +563,35 @@ test("apple_photos retries a rate-limited blob upload (429) the same way", async
 
 test("apple_photos retries a blob upload that timed out (408) the same way", async () => {
 	await checkTransientUploadRetry(408);
+});
+
+test("apple_photos emits a future-dated file without hiding the next normal photo", async () => {
+	const normal = new Date("2024-06-01T00:00:00.000Z");
+	const later = new Date("2024-06-02T00:00:00.000Z");
+	const future = new Date("2040-06-01T00:00:00.000Z");
+	const dir = buildExportDirFixture([
+		{ relPath: "normal.jpg", contents: Buffer.from("normal"), mtime: normal },
+		{ relPath: "future.jpg", contents: Buffer.from("future"), mtime: future },
+	]);
+	try {
+		const first = await runApplePhotos(dir, ["photos"]);
+		assert.deepEqual(records(first.messages, "photos").map((row) => row.filename).sort(), ["future.jpg", "normal.jpg"]);
+		const checkpoint = states(first.messages)[0];
+		assert.ok(checkpoint);
+		assert.equal((checkpoint.cursor as { last_modified: string }).last_modified, normal.toISOString());
+		const newcomer = join(dir, "next.jpg");
+		await writeFile(newcomer, Buffer.from("next"));
+		await utimes(newcomer, later, later);
+		for (const cursor of [checkpoint.cursor, { last_modified: future.toISOString() }]) {
+			const second = await runApplePhotos(dir, ["photos"], { photos: cursor });
+			assert.ok(records(second.messages, "photos").some((row) => row.filename === "next.jpg"));
+			const next = states(second.messages)[0];
+			assert.ok(next);
+			assert.equal((next.cursor as { last_modified: string }).last_modified, later.toISOString());
+		}
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
 });
 
 test("apple_photos cursor carries forward: a second run with prior STATE only emits newer files", async () => {
