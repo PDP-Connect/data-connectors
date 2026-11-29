@@ -4886,7 +4886,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/uber/index.ts",
-			line: 436,
+			line: 439,
 			column: 15,
 			category: "provider_pacing_backpressure",
 			note: "fetchGetTrip()/fetchFareBreakdown() per trip id, and emitRecord('trips'|'receipts', ...) after each — one detail-fetch loop shared by both streams, politely paced between trips (D5 revised: trips hydrates from GetTrip, receipts from GetReceipt).",
@@ -5138,8 +5138,22 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/whatsapp/index.ts",
-			line: 1395,
+			line: 1396,
 			column: 8,
+			category: "dependent_file_cursor",
+			note: "parseExportFile(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
+		},
+		{
+			path: "connectors/whatsapp/index.ts",
+			line: 1416,
+			column: 33,
+			category: "dependent_file_cursor",
+			note: "parseExportFile(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
+		},
+		{
+			path: "connectors/whatsapp/index.ts",
+			line: 1412,
+			column: 6,
 			category: "dependent_file_cursor",
 			note: "parseExportFile(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
 		},
@@ -6909,7 +6923,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/whatsapp/integration.test.ts",
-			line: 638,
+			line: 671,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "each oversized-entry case runs the entrypoint once and asserts its own output before the next case",

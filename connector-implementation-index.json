@@ -28579,7 +28579,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.29",
+				"version": "1.0.30",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -29851,7 +29851,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.29",
+				"version": "0.2.30",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
