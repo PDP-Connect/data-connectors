@@ -180,13 +180,13 @@ test("collectOrderNodes: an unreadable first page stays incomplete when two repl
 	assert.equal(result.incompletePage, 0);
 });
 
-test("collectOrderNodes: readable first page followed by no response is complete", async () => {
+test("collectOrderNodes: readable first page followed by no response is partial", async () => {
 	const result = await collectWithReplies([
 		{ kind: "body", body: graphqlEnvelope([makeOrderNode("current-order")]) },
 		{ kind: "none" },
 	]);
 	assert.deepEqual(result.nodes.map((node) => node.orderUuid), ["current-order"]);
-	assert.equal(result.incompletePage, null);
+	assert.equal(result.incompletePage, 1);
 });
 
 test("collectOrderNodes: dedupes overlapping orderUuid across pages", async () => {
@@ -213,7 +213,7 @@ test("collectOrderNodes: dedupes overlapping orderUuid across pages", async () =
 		result.nodes.map((n) => n.orderUuid),
 		["order-1", "order-2", "order-3"],
 	);
-	assert.equal(result.incompletePage, null);
+	assert.equal(result.incompletePage, 3);
 });
 
 test("collectOrderNodes: walks 45 scrolls before an observed empty result", async () => {
@@ -302,7 +302,7 @@ test("collectOrderNodes: isolated duplicate pages do not stop or accumulate acro
 		result.nodes.map((node) => node.orderUuid),
 		["synthetic-1", "synthetic-2", "synthetic-3"],
 	);
-	assert.equal(result.incompletePage, null);
+	assert.equal(result.incompletePage, 5);
 	assert.equal(calls, 6);
 	assert.equal(scrolls, 5);
 });
@@ -319,14 +319,14 @@ test("collectOrderNodes: two consecutive zero-add pages end cleanly", async () =
 	assert.equal(calls, 3);
 });
 
-test("collectOrderNodes: no response on second scroll still ends cleanly", async () => {
+test("collectOrderNodes: no response on second scroll preserves rows and marks that page partial", async () => {
 	const { result, calls, scrolls } = await walkResponses([
 		responseWith("synthetic-1"),
 		responseWith("synthetic-2"),
 		{ kind: "none" },
 	]);
 	assert.equal(result.nodes.length, 2);
-	assert.equal(result.incompletePage, null);
+	assert.equal(result.incompletePage, 2);
 	assert.equal(calls, 3);
 	assert.equal(scrolls, 2);
 });

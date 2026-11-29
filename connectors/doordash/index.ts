@@ -241,9 +241,11 @@ export async function collectOrderNodes(args: {
 			await scrollFn(page);
 		});
 		if (body.kind === "unreadable") return { nodes, incompletePage: pageNumber };
-		// DoorDash stops firing the request once the list is exhausted, so no
-		// reply to a scroll ends the walk; a reply that cannot be read does not.
-		if (body.kind === "none") return { nodes, incompletePage: initialUnseen && nodes.length > 0 ? 0 : null };
+		// Silence after an observed page is inconclusive, not a terminal reply.
+
+		if (body.kind === "none") {
+			return { nodes, incompletePage: initialUnseen ? (nodes.length > 0 ? 0 : null) : pageNumber };
+		}
 		const added = addNodes(parseOrdersResponse(body.body));
 		await progress?.("Fetched DoorDash orders page", {
 			phase: "page",
