@@ -583,7 +583,9 @@ async function fetchProjectCount(
 			return null;
 		}
 	}, organizationId);
-	return typeof result === "number" && Number.isSafeInteger(result) && result >= 0
+	return typeof result === "number" &&
+		Number.isSafeInteger(result) &&
+		result >= 0
 		? result
 		: null;
 }
@@ -634,7 +636,20 @@ type RequestExportResult =
 			/** Top-level key names (never values) of a 2xx JSON body that
 			 * had neither `nonce` nor `data_files`. */
 			bodyKeys?: string[];
+			/** What a non-2xx body was, so a refusal names who refused. */
+			refusal?: ExportRefusal;
 	  };
+
+/** A refused `POST export_data`, classified in the page. A Cloudflare
+ * challenge and Claude's own JSON error are different failures with
+ * different fixes; without this both read as a bare "HTTP 403". */
+export interface ExportRefusal {
+	kind: "cloudflare_challenge" | "api_error" | "html" | "empty" | "other";
+	/** Claude's `error.type`, e.g. `permission_error`. */
+	errorType?: string;
+	/** Claude's `error.message`, with emails and UUIDs removed and capped. */
+	errorMessage?: string;
+}
 
 function isManifestDataFile(v: unknown): v is ManifestDataFile {
 	return (
@@ -675,10 +690,62 @@ async function requestExport(
 			);
 			if (!res.ok) {
 				const retryAfter = res.headers.get("retry-after");
+				// Self-contained: this runs in the page, not in the connector.
+				const classify = async (): Promise<ExportRefusal> => {
+					let text = "";
+					try {
+						text = (await res.text()).slice(0, 8192);
+					} catch {
+						return { kind: "other" };
+					}
+					if (
+						res.headers.get("cf-mitigated") === "challenge" ||
+						/challenge-platform|cf-chl-|Just a moment\.\.\./i.test(text)
+					) {
+						return { kind: "cloudflare_challenge" };
+					}
+					if (text.trim() === "") return { kind: "empty" };
+					let json: unknown;
+					try {
+						json = JSON.parse(text);
+					} catch {
+						return { kind: /<html|<!doctype/i.test(text) ? "html" : "other" };
+					}
+					const err =
+						typeof json === "object" && json !== null
+							? (json as { error?: unknown }).error
+							: undefined;
+					const errObj =
+						typeof err === "object" && err !== null
+							? (err as { type?: unknown; message?: unknown })
+							: {};
+					const out: ExportRefusal = { kind: "api_error" };
+					if (
+						typeof errObj.type === "string" &&
+						/^[a-z_]{1,48}$/.test(errObj.type)
+					) {
+						out.errorType = errObj.type;
+					}
+					if (typeof errObj.message === "string") {
+						const cleaned = errObj.message
+							.replace(/[^\s@]+@[^\s@]+/g, "[email]")
+							.replace(
+								/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
+								"[id]",
+							)
+							.replace(/\s+/g, " ")
+							.trim()
+							.slice(0, 80);
+						if (cleaned !== "") out.errorMessage = cleaned;
+					}
+					return out;
+				};
+				const refusal = await classify();
 				return {
 					ok: false as const,
 					status: res.status,
 					format: null,
+					refusal,
 					...(retryAfter === null ? {} : { retryAfter }),
 				};
 			}
@@ -805,11 +872,31 @@ export function classifyExportRequestFailure(
 		};
 	}
 	if (status === 401 || status === 403) {
+		const refusal = req.refusal;
+		const diagnostics: Record<string, number | string> = {
+			http_status: status,
+		};
+		let detail = "";
+		if (refusal) {
+			diagnostics.refusal_kind = refusal.kind;
+			if (refusal.errorType) diagnostics.error_type = refusal.errorType;
+			if (refusal.errorMessage)
+				diagnostics.error_message = refusal.errorMessage;
+			detail =
+				refusal.kind === "api_error"
+					? [
+							refusal.errorType,
+							refusal.errorMessage && `"${refusal.errorMessage}"`,
+						]
+							.filter(Boolean)
+							.join(": ") || "api_error"
+					: refusal.kind.replace("_", " ");
+		}
 		return {
 			reason: "export_auth_rejected",
-			message: `Claude rejected the export request (HTTP ${status}).`,
+			message: `Claude rejected the export request (HTTP ${status}${detail ? `, ${detail}` : ""}).`,
 			recoveryHint: { action: "refresh_credentials", retryable: false },
-			diagnostics: { http_status: status },
+			diagnostics,
 		};
 	}
 	if (req.bodyKeys !== undefined) {
@@ -1373,7 +1460,13 @@ export async function collectAnthropic({
 	// in a plan-only run). Enumerating plans must never request another export.
 	const emitAccountPlan = async (organizationId: string): Promise<void> => {
 		if (!hasReadablePlanOrganizationInventory(organizations)) {
-			await emit({ type: "SKIP_RESULT", stream: ACCOUNT_PLAN_STREAM, reason: "parse_error", message: "The organization list contains an unreadable entry.", recovery_hint: { action: "retry_by_runtime", retryable: true } });
+			await emit({
+				type: "SKIP_RESULT",
+				stream: ACCOUNT_PLAN_STREAM,
+				reason: "parse_error",
+				message: "The organization list contains an unreadable entry.",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			});
 			return;
 		}
 		const usable = usablePlanOrganizations(organizations);
@@ -2997,7 +3090,8 @@ export async function collectAnthropic({
 		if (
 			archiveManifestComplete &&
 			!dataFiles.some((part) => part.category === "projects") &&
-			(requested.has(PROJECTS_STREAM) || requested.has(PROJECT_DOCUMENTS_STREAM)) &&
+			(requested.has(PROJECTS_STREAM) ||
+				requested.has(PROJECT_DOCUMENTS_STREAM)) &&
 			(await fetchProjectCount(page, exportOrganizationId)) === 0
 		) {
 			projectsManifestBoundary = true;

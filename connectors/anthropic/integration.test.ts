@@ -2547,9 +2547,78 @@ for (const status of [401, 403]) {
 			action: "refresh_credentials",
 			retryable: false,
 		});
-		assert.deepEqual(skip.diagnostics, { http_status: status });
+		assert.deepEqual(skip.diagnostics, {
+			http_status: status,
+			refusal_kind: "empty",
+		});
+		assert.equal(
+			skip.message,
+			`Claude rejected the export request (HTTP ${status}, empty).`,
+		);
 	});
 }
+
+test("collectAnthropic: export_data 403 from a Cloudflare challenge says so", async () => {
+	const { skip } = await runExportRefusal(
+		() =>
+			new Response(
+				'<!DOCTYPE html><html><head><title>Just a moment...</title></head><body><script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script></body></html>',
+				{
+					status: 403,
+					headers: { "content-type": "text/html", "cf-mitigated": "challenge" },
+				},
+			),
+	);
+	assert.equal(skip.reason, "export_auth_rejected");
+	assert.deepEqual(skip.diagnostics, {
+		http_status: 403,
+		refusal_kind: "cloudflare_challenge",
+	});
+	assert.equal(
+		skip.message,
+		"Claude rejected the export request (HTTP 403, cloudflare challenge).",
+	);
+});
+
+test("collectAnthropic: export_data 403 with Claude's JSON error names its type and a redacted message", async () => {
+	const { skip } = await runExportRefusal(() =>
+		jsonResponse(403, {
+			type: "error",
+			error: {
+				type: "permission_error",
+				message:
+					"Export is not available for user@example.com in org 0f9e8d7c-1234-4abc-9def-0123456789ab",
+			},
+		}),
+	);
+	assert.equal(skip.reason, "export_auth_rejected");
+	assert.deepEqual(skip.diagnostics, {
+		http_status: 403,
+		refusal_kind: "api_error",
+		error_type: "permission_error",
+		error_message: "Export is not available for [email] in org [id]",
+	});
+	assert.equal(
+		skip.message,
+		'Claude rejected the export request (HTTP 403, permission_error: "Export is not available for [email] in org [id]").',
+	);
+	assert.ok(!JSON.stringify(skip).includes("user@example.com"));
+	assert.ok(!JSON.stringify(skip).includes("0f9e8d7c"));
+});
+
+test("collectAnthropic: export_data 403 with a JSON body lacking error.type stays api_error", async () => {
+	const { skip } = await runExportRefusal(() =>
+		jsonResponse(403, { detail: "nope" }),
+	);
+	assert.deepEqual(skip.diagnostics, {
+		http_status: 403,
+		refusal_kind: "api_error",
+	});
+	assert.equal(
+		skip.message,
+		"Claude rejected the export request (HTTP 403, api_error).",
+	);
+});
 
 test("collectAnthropic: export_data 2xx without nonce or data_files -> export_response_unrecognized with key names only", async () => {
 	const { skip } = await runExportRefusal(() =>
@@ -2731,8 +2800,6 @@ test("collectAnthropic: split-export manifest returned by POST export_data impor
 	});
 	assert.deepEqual(skipsOf(protocolMessages), []);
 });
-
-
 
 /** The split-export fixture without its projects part, as Claude delivers it
  * for an account with no projects (verified on a test account 2026-11-04). */
