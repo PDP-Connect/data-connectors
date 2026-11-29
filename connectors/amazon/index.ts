@@ -1583,18 +1583,19 @@ async function extractAndShapeCheckOrders(
 	page: Page,
 	emit: EmitFn,
 	store: AmazonStore,
+	startIndex: number,
 ): Promise<{ orders: ListPageOrder[]; rejectedCount: number }> {
 	const { droppedCardCount, orders: rawOrders } = await extractOrdersOnPage(
 		page,
 		store,
 	);
-	// Only report when the page also proved at least one real order: `.order-card`/
-	// `.js-order-card` is reused by Amazon's "Buy it again" recommendation carousel on
-	// a genuinely empty year (see the `orders-list-empty-year-with-carousel` fixture),
-	// so a page with ZERO real orders and only carousel cards is not evidence of loss —
-	// `reportEmptyPageDiagnostics` already owns that case. Gating on `rawOrders.length
-	// > 0` keeps this diagnostic scoped to "some cards parsed, but not all of them."
-	if (droppedCardCount > 0 && rawOrders.length > 0) {
+	// A first page with no real orders may contain only Buy it again cards.
+	// Once pagination has started, unreadable order cards are loss, not exhaustion.
+	const rejectedCards = rawOrders.length > 0 || startIndex > 0 ? droppedCardCount : 0;
+	if (rejectedCards > 0) {
+		// Count this loss even if no order on the later page could be parsed.
+		// Shape checks below only see cards that produced a raw order.
+		// Do not expose order identifiers in this diagnostic.
 		// A card matched `.order-card`/`.js-order-card` but `parseOrderCard`
 		// could not find a `.yohtmlc-order-id` on it, so it never became a raw
 		// order and never reached the shape-check below — with no fix here that
@@ -1625,7 +1626,7 @@ async function extractAndShapeCheckOrders(
 			});
 		}
 	}
-	return { orders, rejectedCount: rawOrders.length - orders.length + (rawOrders.length > 0 ? droppedCardCount : 0) };
+	return { orders, rejectedCount: rawOrders.length - orders.length + rejectedCards };
 }
 
 /**
@@ -1942,7 +1943,7 @@ export async function scrapeListPage(
 	if (capture && startIndex === 0) {
 		await capture.captureDom(page, `orders-list-${year}`);
 	}
-	const { orders, rejectedCount } = await extractAndShapeCheckOrders(page, emit, store);
+	const { orders, rejectedCount } = await extractAndShapeCheckOrders(page, emit, store, startIndex);
 	if (rejectedCount > 0) recordRejected?.(rejectedCount);
 	if (orders.length === 0 && rejectedCount === 0) {
 		await reportEmptyPageDiagnostics(
@@ -2179,15 +2180,17 @@ export async function processResolvedListOrder(
 }
 
 interface YearRunResult {
+	listRowsRejected: boolean;
 	orderCount: number;
 	orderIdDigest: string;
-	/** True when the year's walk stopped at `PAGE_LIMIT` with orders still
-	 *  arriving, rather than because the year ran out of pages. */
+	/** True when the page budget stopped the walk or list rows were rejected.
+	 *  Does not include an order-date rejection after a list row was read. */
 	truncated: boolean;
 	unparseableDateCount: number;
 }
 
 interface YearCompletionArgs {
+	listRowsRejected?: boolean;
 	newYearsState: YearsCursor;
 	prior: YearState | undefined;
 	progress: BrowserCollectContext["progress"];
@@ -2213,6 +2216,7 @@ function markYearIncomplete(
 }
 
 export async function applyYearCompletionState({
+	listRowsRejected = false,
 	newYearsState,
 	prior,
 	progress,
@@ -2232,12 +2236,14 @@ export async function applyYearCompletionState({
 		markYearIncomplete(newYearsState, year, prior);
 		connectorDiagnostic("amazon", "year_cursor_not_advanced", {
 			year,
-			reason: "page_limit",
-			page_limit: PAGE_LIMIT,
+			reason: listRowsRejected ? "rejected_list_rows" : "page_limit",
+			...(listRowsRejected ? {} : { page_limit: PAGE_LIMIT }),
 			orders_seen: yearOrderCount,
 		});
 		await progress(
-			`Amazon year ${year}: stopped after ${PAGE_LIMIT} pages of orders; some orders from this year were not read`,
+			listRowsRejected
+				? `Amazon year ${year}: could not read every listed order; the next run will retry this year`
+				: `Amazon year ${year}: stopped after ${PAGE_LIMIT} pages of orders; some orders from this year were not read`,
 			{ stream: "orders" },
 		);
 		return;
@@ -2451,6 +2457,7 @@ async function runYear(
 		orderIdDigest: createHash("sha256")
 			.update(JSON.stringify([...acceptedOrderIds].sort()))
 			.digest("hex"),
+		listRowsRejected: pageHadRejectedRows,
 		truncated: walk.truncated || pageHadRejectedRows,
 		unparseableDateCount,
 	};
@@ -2571,8 +2578,8 @@ export function amazonNoOrdersOnStoreMessage(store: AmazonStore): string {
 // Guarded so `import "./index.ts"` in tests doesn't spin up the runtime
 // and block the Node event loop on stdin. Only fires when this module
 // IS the process entry point (i.e. `tsx connectors/amazon/index.ts`).
-if (isMainModule(import.meta.url)) {
-	runConnector({
+export function createAmazonConnector() {
+	return {
 		name: "amazon",
 		validateRecord,
 		// See the chase declaration: without this the runtime resolves `{}`, never
@@ -2811,7 +2818,7 @@ if (isMainModule(import.meta.url)) {
 			// `continue`s before reaching the STATE emit.
 			let ordersStateEmitted = false;
 			let ordersSeen = 0;
-			// Orders handed to the host this run, counted at the emit call. When
+			// Records emitted to the host this run, not attempted SDK calls. When
 			// Amazon stops the walk part way (sign-in again, a challenge, a page
 			// that will not load), the orders already read are kept and the run
 			// ends with them, rather than failing and losing every one.
@@ -2820,9 +2827,16 @@ if (isMainModule(import.meta.url)) {
 			const yearDeps: EmitDeps = {
 				...deps,
 				emitRecord: async (stream, record, options) => {
-					const acknowledged = await deps.emitRecord(stream, record, options);
-					if (stream === "orders") ordersEmittedThisRun += 1;
-					if (stream === "order_items") itemsEmittedThisRun += 1;
+					let emitted = false;
+					const acknowledged = await deps.emitRecord(stream, record, {
+						...options,
+						beforeEmit: async (...args) => {
+							await options?.beforeEmit?.(...args);
+							emitted = true;
+						},
+					});
+					if (emitted && stream === "orders") ordersEmittedThisRun += 1;
+					if (emitted && stream === "order_items") itemsEmittedThisRun += 1;
 					return acknowledged;
 				},
 			};
@@ -2895,6 +2909,7 @@ if (isMainModule(import.meta.url)) {
 					break;
 				}
 				const {
+					listRowsRejected,
 					orderCount: yearOrderCount,
 					orderIdDigest: yearOrderIdDigest,
 					truncated,
@@ -2904,6 +2919,7 @@ if (isMainModule(import.meta.url)) {
 				ordersSeen += yearOrderCount;
 				if (truncated) yearSweepFinished = false;
 				await applyYearCompletionState({
+					listRowsRejected,
 					newYearsState,
 					prior,
 					progress,
@@ -2971,5 +2987,9 @@ if (isMainModule(import.meta.url)) {
 				await emitOrdersCoverage(deps, ordersCoverage);
 			}
 		},
-	});
+	} satisfies Parameters<typeof runConnector>[0];
+}
+
+if (isMainModule(import.meta.url)) {
+	runConnector(createAmazonConnector());
 }

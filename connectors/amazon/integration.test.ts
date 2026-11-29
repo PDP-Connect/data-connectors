@@ -29,7 +29,7 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
 import { parseHTML } from "linkedom";
@@ -62,6 +62,7 @@ import {
 	classifyDetailOutcome,
 	classifyEmptyListPageDiagnostics,
 	collectAmazonProfile,
+	createAmazonConnector,
 	discoverYears,
 	detailPaceMs,
 	type EmitDeps,
@@ -4006,6 +4007,105 @@ function makeListPageStub(html: string): Page {
 	});
 }
 
+function makeTwoPageCollectStub(second: "malformed" | "stopped"): Page {
+	let startIndex = 0;
+	// The ten-order fixture carries no order dates; give each card one so the walk keeps it.
+	const dated = '<ul><li class="order-header__header-list-item"><div><span class="a-color-secondary a-text-caps">Order placed</span><span>January 15, 2026</span></div></li></ul>';
+	const first = readFileSync(AMAZON_CURRENT_YEAR_TEN_ORDERS_FIXTURE, "utf8").replaceAll(
+		'<div class="order-header">',
+		`<div class="order-header">${dated}`,
+	);
+	const malformed = '<div class="order-card">Order one</div><div class="js-order-card">Order two</div>';
+	return Object.assign({} as Page, {
+		url: () => "https://www.amazon.com/your-orders/orders",
+		content: async () => startIndex === 0 ? first : malformed,
+		goto: async (url: string) => {
+			startIndex = Number(new URL(url).searchParams.get("startIndex"));
+			assert.ok(startIndex === 0 || startIndex === 10, "walk must stop on page two");
+			return null;
+		},
+		locator: () => ({
+			first: () => ({
+				waitFor: async () => {
+					if (second === "stopped" && startIndex === 10) {
+						throw new Error("fixture readiness timeout");
+					}
+				},
+			}),
+		}),
+		evaluate: async () => startIndex === 0 ? ["year-2026"] : makeEmptyPageDiagnostics({
+			any_card: 2,
+			order_cards: 2,
+		}),
+	});
+}
+
+function ordersOnlyCollectContext(
+	t: TestContext,
+	page: Page,
+	harness: ReturnType<typeof makeRecordingEmit>,
+): BrowserCollectContext {
+	const previousYears = process.env.PDPP_AMAZON_YEARS;
+	const previousSkip = process.env.PDPP_AMAZON_SKIP_DETAIL;
+	t.after(() => {
+		if (previousYears === undefined) delete process.env.PDPP_AMAZON_YEARS;
+		else process.env.PDPP_AMAZON_YEARS = previousYears;
+		if (previousSkip === undefined) delete process.env.PDPP_AMAZON_SKIP_DETAIL;
+		else process.env.PDPP_AMAZON_SKIP_DETAIL = previousSkip;
+	});
+	process.env.PDPP_AMAZON_YEARS = "2026";
+	process.env.PDPP_AMAZON_SKIP_DETAIL = "1";
+	return {
+		capture: null,
+		credentials: {},
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		emittedAt: "2026-04-22T12:00:00.000Z",
+		page,
+		progress: async () => {},
+		scope: { streams: [{ name: "orders" }] },
+		state: {},
+	} as unknown as BrowserCollectContext;
+}
+
+test("collect: a later page of unparseable cards leaves the year incomplete", async (t) => {
+	const harness = makeRecordingEmit(validateRecord);
+	const ctx = ordersOnlyCollectContext(t, makeTwoPageCollectStub("malformed"), harness);
+	await createAmazonConnector().collect(ctx);
+	assert.equal(harness.emitted.filter((record) => record.stream === "orders").length, 10);
+	const skip = harness.protocolMessages.find(
+		(message) => message.type === "SKIP_RESULT" && message.reason === "list_page_order_id_not_found",
+	);
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.deepEqual(skip.diagnostics, { dropped_card_count: 2 });
+	const state = harness.protocolMessages.find((message) => message.type === "STATE");
+	assert.ok(state?.type === "STATE");
+	const cursor = state.cursor as { years: YearsCursor };
+	assert.equal(cursor.years["2026"]?.incomplete, true);
+	assert.equal(cursor.years["2026"]?.last_scraped, "", "must not stamp a successful scrape");
+	assert.equal(harness.protocolMessages.some((message) => message.type === "DETAIL_COVERAGE"), false);
+});
+
+test("collect: a mid-walk stop is rethrown when all attempted rows fail validation", async (t) => {
+	const harness = makeRecordingEmit(validateRecord);
+	const ctx = ordersOnlyCollectContext(t, makeTwoPageCollectStub("stopped"), harness);
+	let rejected = 0;
+	await assert.rejects(createAmazonConnector().collect({
+		...ctx,
+		emitRecord: async (stream, record) => {
+			const invalid = { ...record, id: null };
+			assert.equal(validateRecord(stream, invalid).ok, false);
+			rejected += 1;
+			// The SDK resolves, but does not emit RECORD or invoke beforeEmit.
+		},
+	}), /amazon_list_page_readiness_timeout/);
+	assert.equal(rejected, 10, "the first page reached the runtime validation gate");
+	assert.equal(harness.emitted.length, 0);
+	assert.equal(harness.protocolMessages.some(
+		(message) => message.type === "SKIP_RESULT" && message.reason === "amazon_stopped_early",
+	), false);
+});
+
 test("scrapeListPage: a current-year page with ten orders yields all ten, not a truncated subset", async () => {
 	const html = readFileSync(AMAZON_CURRENT_YEAR_TEN_ORDERS_FIXTURE, "utf8");
 	const messages: EmittedMessage[] = [];
@@ -4112,8 +4212,11 @@ test("Amazon year selection rejects a mistyped override without visiting a year"
 	process.env.PDPP_AMAZON_YEARS = "not-a-year";
 	await assert.rejects(discoverYears(page), /PDPP_AMAZON_YEARS must be comma-separated four-digit years/);
 	assert.equal(navigations, 0);
+	assert.equal(evaluations, 0);
 	process.env.PDPP_AMAZON_YEARS = "2025, ";
 	await assert.rejects(discoverYears(page), /PDPP_AMAZON_YEARS must be comma-separated four-digit years/);
+	assert.equal(evaluations, 0);
+	assert.equal(navigations, 0);
 	process.env.PDPP_AMAZON_YEARS = " 2025, 2024 ";
 	assert.deepEqual(await discoverYears(page), [2025]);
 	process.env.PDPP_AMAZON_YEARS = "2024";
