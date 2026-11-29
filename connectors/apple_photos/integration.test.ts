@@ -594,6 +594,35 @@ test("apple_photos emits a future-dated file without hiding the next normal phot
 	}
 });
 
+test("apple_photos: a file dated a few hours ahead does not hide a photo that arrives after it", async () => {
+	const ahead = new Date(Date.now() + 20 * 60 * 60 * 1000);
+	const dir = buildExportDirFixture([
+		{ relPath: "ahead.jpg", contents: Buffer.from("ahead"), mtime: ahead },
+	]);
+	try {
+		const first = await runApplePhotos(dir, ["photos"]);
+		assert.deepEqual(records(first.messages, "photos").map((row) => row.filename), ["ahead.jpg"]);
+		const checkpoint = states(first.messages)[0];
+		assert.ok(checkpoint);
+		assert.equal(
+			(checkpoint.cursor as { last_modified?: string }).last_modified,
+			undefined,
+			"a time still in the future does not move the cutoff",
+		);
+		const arrived = new Date(Date.now() - 10 * 60 * 1000);
+		const newcomer = join(dir, "arrived.jpg");
+		await writeFile(newcomer, Buffer.from("arrived"));
+		await utimes(newcomer, arrived, arrived);
+		const second = await runApplePhotos(dir, ["photos"], { photos: checkpoint.cursor });
+		assert.ok(
+			records(second.messages, "photos").some((row) => row.filename === "arrived.jpg"),
+			"the photo that arrived after the ahead-dated file is imported",
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
 test("apple_photos cursor carries forward: a second run with prior STATE only emits newer files", async () => {
 	const older = new Date("2024-06-01T00:00:00.000Z");
 	const newer = new Date("2024-06-10T00:00:00.000Z");

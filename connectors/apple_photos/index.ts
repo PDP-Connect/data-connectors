@@ -89,7 +89,6 @@ import { walkDir } from "./walk.ts";
 
 const CONNECTOR_ID = "https://registry.pdpp.dev/connectors/apple-photos";
 const MAX_PHOTO_BYTES_ENV = "PDPP_APPLE_PHOTOS_MAX_PHOTO_BYTES";
-const CURSOR_CLOCK_SKEW_MS = 24 * 60 * 60 * 1000;
 
 // Progress cadence — emit a PROGRESS every N files so operators see motion
 // on large libraries.
@@ -215,7 +214,7 @@ runConnector({
 		const nextPending: string[] = [];
 		// Bad file clocks must not fence off normal imports, including an
 		// older installation whose saved cursor was already pushed ahead.
-		const latestAllowedMtime = Date.now() + CURSOR_CLOCK_SKEW_MS;
+		const latestAllowedMtime = Date.now();
 		const usableCursorMtime = (stamp: unknown): stamp is string =>
 			typeof stamp === "string" && Date.parse(stamp) <= latestAllowedMtime;
 		const since = usableCursorMtime(photosState.last_modified) ? photosState.last_modified : undefined;
