@@ -13,6 +13,11 @@ import { TerminalError } from "../../packages/polyfill-connectors/src/terminal-e
 import { classifyAdsDialogInPage, collectAllStreams } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
+// The scripted dialogs offer no expansion control.
+const NO_EXPANSION_CONTROL = { clicked: false, visible: false, failed: false, loading: false, rows: [] };
+const isExpansionProbe = (arg: unknown): boolean =>
+	typeof arg === "object" && arg !== null && "click" in arg && "token" in arg && "label" in arg;
+
 
 for (const wantsProfile of [false, true]) {
 	for (const { label, user, proven } of [
@@ -178,6 +183,7 @@ function setup(streams: string[], followingPages: unknown[] = []) {
 		}) as Page["off"],
 		waitForFunction: () => Promise.reject(new Error("no control")),
 		evaluate: ((fn: unknown, arg?: unknown) => {
+			if (isExpansionProbe(arg)) return Promise.resolve(NO_EXPANSION_CONTROL);
 			if (String(fn).includes("PolarisViewer")) {
 				return Promise.resolve({ id: "u1", username: "testuser" });
 			}
@@ -301,6 +307,7 @@ test("completion rule: ads cannot claim empty after a positive source count disa
 	page.waitForFunction = (() =>
 		Promise.resolve(true)) as unknown as Page["waitForFunction"];
 	page.evaluate = ((fn: unknown, arg?: unknown) => {
+		if (isExpansionProbe(arg)) return Promise.resolve(NO_EXPANSION_CONTROL);
 		if (arg && typeof arg === "object" && "emptyMessage" in arg) {
 			const message = String(arg.emptyMessage);
 			classifierCalls.set(message, (classifierCalls.get(message) ?? 0) + 1);
@@ -845,6 +852,7 @@ test("ads schema-rejected rows preserve readable records and suppress surface co
  const { ctx, failures, harness } = setup(["ads"]);
  ctx.page.waitForFunction = (() => Promise.resolve(true)) as unknown as Page["waitForFunction"];
  ctx.page.evaluate = ((fn: unknown, arg?: unknown) => {
+  if (isExpansionProbe(arg)) return Promise.resolve(NO_EXPANSION_CONTROL);
   if (arg && typeof arg === "object" && "emptyMessage" in arg) {
    return Promise.resolve(arg.emptyMessage === "No advertisers"
     ? { kind: "data", complete: true, items: ["Readable advertiser", "x".repeat(501)] }
@@ -975,6 +983,7 @@ for (const completeLooking of [true, false, undefined]) {
   const {ctx, harness} = setup(["ads"]);
   ctx.page.waitForFunction = (() => Promise.resolve(true)) as unknown as Page["waitForFunction"];
   ctx.page.evaluate = ((fn: unknown, arg?: unknown) => {
+   if (isExpansionProbe(arg)) return Promise.resolve(NO_EXPANSION_CONTROL);
    if (arg && typeof arg === "object" && "emptyMessage" in arg) {
     return Promise.resolve(arg.emptyMessage === "No advertisers" ?
      {kind: "data", complete: completeLooking, items: ["Read advertiser"]} : {kind: "verified_empty"});
