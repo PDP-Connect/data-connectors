@@ -556,7 +556,7 @@ test("full GitHub replay publishes every manifest stream in one offline collecto
 	assert.deepEqual(result.timeline.filter(item => item.kind === "sleep").map(item => item.milliseconds), []);
 	// Browser streams, events and history run in separate lanes, so their
 	// requests interleave. Each lane keeps its own order.
-	const requests = result.timeline.filter(item => item.url).map(({ kind, url }) => [kind, url] as const);
+	const requests = result.timeline.flatMap(({ kind, url }) => (url ? [[kind, url] as const] : []));
 	const isEvents = (url: string) => url.startsWith("https://api.github.com/users/sample-user/events/");
 	const isHistory = (url: string) => url.startsWith("https://api.github.com/search/issues?");
 	assert.deepEqual(requests.filter(([, url]) => !isEvents(url) && !isHistory(url)), [
