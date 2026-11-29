@@ -2764,6 +2764,69 @@ const CATEGORIES_UNAVAILABLE = {
 	surface: "targeting_categories",
 } as const;
 
+test("ads re-land: a reappearing expansion control keeps categories partial", async () => {
+	const result = await withAccountsCenterPage(htmlPage(categoriesControl(`
+		${insertDialog('<div role="dialog"><div role="list"><div role="listitem"><span>Category A</span><button role="button">Remove</button></div></div><button id="returning-control">View all</button></div>')}
+		const control = document.querySelector('#returning-control');
+		control.addEventListener('click', () => {
+			control.style.display = 'none';
+			document.querySelector('[role="list"]').insertAdjacentHTML('beforeend', '<div role="listitem"><span>Category B</span><button role="button">Remove</button></div>');
+			setTimeout(() => { control.style.display = ''; }, 2000);
+		});`)), (page) => scrapeTargetingCategories(page));
+	assert.deepEqual(result.items.map((item) => item.name), ["Category A", "Category B"]);
+	assert.equal(result.reached, false);
+	assert.equal(result.step, "destination_list_not_found");
+});
+
+test("ads re-land: page-local topic totals do not hide the second page", async () => {
+	const result = await withAccountsCenterPage(`<html><body>
+		<div role="dialog"><div role="list" aria-setsize="2">
+			<div role="listitem" aria-posinset="1" aria-setsize="2">Travel</div>
+			<div role="listitem" aria-posinset="2" aria-setsize="2">Sports</div>
+		</div><button id="topic-more">See more</button></div>
+		<script>document.querySelector('#topic-more').addEventListener('click', (event) => {
+			event.currentTarget.style.display = 'none';
+			document.querySelector('[role="list"]').insertAdjacentHTML('beforeend', '<div role="listitem">Music</div>');
+		});</script></body></html>`, (page) => scrapeAdTopics(page, makeVirtualAdsClock()));
+	assert.deepEqual(result.items, ["Travel", "Sports", "Music"]);
+	assert.equal(result.reached, false, "the source total contradicts three observed topics");
+});
+
+test("ads re-land: legacy advertisers expand without emitting the See more control", async () => {
+	const result = await withAccountsCenterPage(htmlPage(
+		advertisersControl('<div role="dialog"><div role="list"><div role="listitem"><button>Advertiser A</button></div><div role="listitem"><button id="legacy-more">See more</button></div></div></div>'),
+		`<script>document.addEventListener('click', (event) => {
+			if (event.target.id !== 'legacy-more') return;
+			event.target.closest('[role="listitem"]').remove();
+			document.querySelector('[role="list"]').insertAdjacentHTML('beforeend', '<div role="listitem"><button>Advertiser B</button></div>');
+		});</script>`,
+	), (page) => scrapeAdvertisers(page, makeVirtualAdsClock()));
+	assert.deepEqual(result.items, ["Advertiser A", "Advertiser B"]);
+	assert.equal(result.reached, true);
+});
+
+test("ads re-land: a failed ads emit preserves the following result", async () => {
+	const harness = makeRecordingEmit(validateRecord);
+	const { ctx } = makeCtx({
+		fetchScript: { "/api/v1/friendships/u1/following/": [{
+			json: { owner: {id: "u1", username: "testuser"}, has_more: false,
+				next_max_id: null, users: [{pk: "f1", username: "followed1"}] }, status: 200,
+		}] },
+		harness,
+		pageOptions: {categoriesAvailable: false, dialogComplete: [true, true],
+			dialogScrapes: [["Acme Corp"], ["Sports & Fitness"]]},
+		requestedStreams: ["following", "ads"],
+	});
+	const emitRecord = ctx.emitRecord;
+	ctx.emitRecord = async (stream, data) => {
+		if (stream === "ads") throw new Error("synthetic ads emit failure");
+		await emitRecord(stream, data);
+	};
+	await collectAllStreams(ctx, NO_DELAY, TEST_POSTS_CLOCK, makeVirtualAdsClock(), TEST_PROFILE_CLOCK);
+	assert.deepEqual(streamFailures(harness), ["ads"]);
+	assert.ok(harness.protocolMessages.some((item) => item.type === "STATE" && item.stream === "following"));
+});
+
 test("Meta browser-bound code does not use eval workarounds", async () => {
 	const source = await readFile(new URL("./index.ts", import.meta.url), "utf8");
 	assert.equal(source.includes("new Function"), false);
