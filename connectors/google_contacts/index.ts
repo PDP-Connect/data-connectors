@@ -401,9 +401,12 @@ export async function collectGoogleContacts(
 			(value) => ({ status: 200, value }),
 		);
 		const groupsCursor = openFingerprintCursor(state.contact_groups);
+		let covered = 0;
 		for (const group of groups.value) {
 			const record = contactGroupRecord(group);
-			if (groupsCursor.shouldEmit(record)) {
+			const valid = validateRecord("contact_groups", record).ok;
+			if (valid) covered += 1;
+			if (!valid || groupsCursor.shouldEmit(record)) {
 				await ctx.emitRecord("contact_groups", record);
 			}
 		}
@@ -412,6 +415,14 @@ export async function collectGoogleContacts(
 			type: "STATE",
 			stream: "contact_groups",
 			cursor: { fingerprints: groupsCursor.toState() },
+		});
+		await emitDetailCoverage(ctx, {
+			stream: "contact_groups",
+			stateStream: "contact_groups",
+			requiredKeys: [],
+			hydratedKeys: [],
+			considered: groups.value.length,
+			covered,
 		});
 	}
 

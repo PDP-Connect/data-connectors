@@ -629,6 +629,51 @@ export const APPLE_CONTACTS_AUTH_FAILURE_DRIVER: ConnectorDriver = {
 	run: driveAppleContactsAuthFailure,
 };
 
+async function driveGoogleContacts(): Promise<DriverResult> {
+	const { collectGoogleContacts } = await import("../google_contacts/index.ts");
+	const { GooglePeopleClient } = await import("../google_contacts/api.ts");
+	const { validateRecord } = await import("../google_contacts/schemas.ts");
+	const streams = [{ name: "contact_groups" }, { name: "people" }];
+	return runDirectImportDriver(validateRecord, async (harness) => {
+		await collectGoogleContacts(
+			{
+				...baseCollectContextStubs(harness),
+				credentials: {},
+				requested: new Map(streams.map((s) => [s.name, s])),
+				scope: { streams },
+				state: {},
+			},
+			{
+				getAccessToken: async () => ({ accessToken: "fixture", expiresAt: 0 }),
+				clientFactory: (accessToken) =>
+					new GooglePeopleClient({
+						accessToken,
+						fetch: async (url) => {
+							switch (new URL(url).pathname) {
+								case "/v1/contactGroups":
+									return Response.json({
+										contactGroups: [
+											{ resourceName: "contactGroups/example", memberCount: 2 },
+										],
+									});
+								case "/v1/people/me/connections":
+									return Response.json({
+										connections: [
+											{ resourceName: "people/one" },
+											{ resourceName: "people/two" },
+										],
+										nextSyncToken: "end",
+									});
+								default:
+									throw new Error("unexpected google_contacts route: " + url);
+							}
+						},
+					}),
+			},
+		);
+	});
+}
+
 // ─── Google Messages: real subprocess entrypoint against a fake gmcli binary ─
 //
 // The only registered `snapshot_import_receipt` driver. gmcli is wrapped
@@ -1252,6 +1297,10 @@ export const CONNECTOR_DRIVERS: Record<string, ConnectorDriver> = {
 		run: driveAppleContacts,
 	},
 	google_messages: { coveredStreams: ["messages"], run: driveGoogleMessages },
+	google_contacts: {
+		coveredStreams: ["contact_groups", "people"],
+		run: driveGoogleContacts,
+	},
 	groupme: GROUPME_ALL_STREAMS_DRIVER,
 	jellyfin: { coveredStreams: ["libraries", "items"], run: driveJellyfin },
 	reddit: {
@@ -1415,8 +1464,6 @@ export const KNOWN_UNEXERCISED_COVERAGE: ReadonlySet<string> = new Set([
 	"gmail.attachments",
 	"google_calendar.calendars",
 	"google_calendar.events",
-	"google_contacts.people",
-	"google_contacts.contact_groups",
 	// google_maps.timeline_points is no longer listed: it now declares
 	// `required: false` (matching its sibling timeline_segments), so it is not
 	// a required stream and this allowlist — which only tracks UNEXERCISED

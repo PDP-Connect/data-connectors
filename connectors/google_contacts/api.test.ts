@@ -73,6 +73,11 @@ test("listConnectionsPage sends syncToken and requestSyncToken, and parses a per
 	assert.equal(page.people[0]?.emailAddresses[0]?.value, "ada@example.com");
 	assert.equal(page.people[0]?.deleted, false);
 	assert.equal(page.nextSyncToken, "sync-abc");
+	assert.ok(
+		transport.calls.some(
+			(call) => new URL(call.url).pathname === "/v1/people/me/connections",
+		),
+	);
 	assert.ok(transport.calls[0]?.url.includes("syncToken=sync-prior"));
 	assert.ok(transport.calls[0]?.url.includes("requestSyncToken=true"));
 	assert.equal(
@@ -184,6 +189,11 @@ test("listContactGroups pages through contactGroups", async () => {
 		name: "My Contacts",
 		memberCount: 12,
 	});
+	assert.ok(
+		transport.calls.every(
+			(call) => new URL(call.url).pathname === "/v1/contactGroups",
+		),
+	);
 	assert.ok(transport.calls[1]?.url.includes("pageToken=page2"));
 });
 
@@ -256,5 +266,20 @@ test("a row without an identity is rejected while a minimal valid contact keeps 
 			deleted,
 		]),
 		[["people/fixture", ["contactGroups/fixture"], false]],
+	);
+});
+
+test("listContactGroups accepts an empty inventory and rejects a malformed response", async () => {
+	function list(body: unknown) {
+		return new GooglePeopleClient({
+			accessToken: "fixture",
+			fetch: makeFetch([jsonResponse(body)]).fetch,
+		}).listContactGroups();
+	}
+	assert.deepEqual(await list({}), []);
+	await Promise.all(
+		[null, [], { contactGroups: null }, { contactGroups: [{}] }].map((body) =>
+			assert.rejects(() => list(body), /invalid_contactGroups/),
+		),
 	);
 });

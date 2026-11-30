@@ -962,6 +962,29 @@ test("mutation: a driver's genuinely failed DONE (Apple Contacts, rejected crede
 	// passes.
 });
 
+test("google_contacts accounts for every requested stream at its measured boundary", async () => {
+	const driver = CONNECTOR_DRIVERS.google_contacts;
+	assert.ok(driver);
+	const result = await driver.run();
+	assert.ok(result.exercised);
+	const manifest = readManifest("google_contacts");
+	assert.ok(manifest);
+	for (const [stream, count] of [
+		["contact_groups", 1],
+		["people", 2],
+	] as const) {
+		const envelope = envelopeForDriverResult(result, stream);
+		assert.equal(envelope.collected, count);
+		assert.equal(envelope.considered, count, stream);
+		assert.equal(envelope.covered, count, stream);
+		assert.equal(
+			evaluateStreamCoherence(envelope, proofDeclarationFor(manifest, stream))
+				.proven,
+			true,
+		);
+	}
+});
+
 // ─── singleton_presence: YNAB `account_stats` ──────────────────────────────
 
 test("capability: YNAB's real ynabCollect path (via its DI request seam) proves under the shared oracle for a nonzero singleton_presence run", async () => {

@@ -303,12 +303,19 @@ export class GooglePeopleClient {
 			if (pageToken) {
 				url.searchParams.set("pageToken", pageToken);
 			}
-			const body = asObject(await this.request(url));
+			const response = await this.request(url);
+			const body = asObject(response);
+			if (
+				body !== response ||
+				(body.contactGroups !== undefined && !Array.isArray(body.contactGroups))
+			) {
+				throw new Error("google_contacts_invalid_contactGroups");
+			}
 			for (const item of asArray(body.contactGroups)) {
 				const group = toContactGroup(item);
-				if (group) {
-					out.push(group);
-				}
+				if (!group)
+					throw new Error("google_contacts_invalid_contactGroups_entry");
+				out.push(group);
 			}
 			pageToken = asString(body.nextPageToken) ?? undefined;
 		} while (pageToken);
@@ -324,6 +331,6 @@ export class GooglePeopleClient {
 		if (!response.ok) {
 			throw new PeopleApiError(response.status, text.slice(0, 500));
 		}
-		return text ? JSON.parse(text) : {};
+		return JSON.parse(text);
 	}
 }
