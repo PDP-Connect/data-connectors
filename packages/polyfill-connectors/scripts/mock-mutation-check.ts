@@ -20,10 +20,11 @@
  * `.includes("/foo")` — the shapes real fake-HTTP-server routing and
  * request-path assertions use in this repo). For each literal found,
  * write a scratch copy of the test file with that ONE literal corrupted
- * (a suffix appended, so it can never match a real request again), and
- * run the scratch file with `node --test`. If the suite still exits 0,
- * the literal was decorative — nothing in the suite actually depended on
- * it matching. If the suite fails, the literal is load-bearing.
+ * (a leading slash replaced by a fragment marker), and
+ * run the scratch file with `node --test`. The unmodified file must pass
+ * first. The mutation is load-bearing only if a previously passing test
+ * fails with an assertion. A passing mutation is decorative. A failed
+ * baseline, timeout, or other error leaves the trial inconclusive.
  *
  * Honesty contract:
  *   - A connector with zero detected path-literal matchers reports
@@ -58,18 +59,21 @@ import {
 	existsSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { isMainModule } from "@pdpp/connector-protocol";
+import { z } from "zod";
 import {
-	connectorsDir as CONNECTORS_DIR,
+	connectorDir,
 	packageRoot as PACKAGE_ROOT,
+	repoRoot,
 } from "../src/connector-paths.ts";
 
-// Some passing integration cases exercise more than 20 seconds of pacing.
-const TEST_TIMEOUT_MS = 120_000;
+const TEST_TIMEOUT_MS = 20_000;
+const REPORTER = join(PACKAGE_ROOT, "scripts", "mock-mutation-reporter.ts");
 
 // Matches the request-path-matcher shapes actually used across this repo's
 // connector tests: `identifier === "/foo"`, `identifier.startsWith("/foo")`,
@@ -89,13 +93,19 @@ export interface ConnectorMutationResult {
 	readonly connector: string;
 	readonly decorative: readonly PathLiteralSite[];
 	readonly detail: string;
+	readonly inconclusive: readonly InconclusiveTrial[];
 	readonly loadBearing: number;
 	readonly sites: readonly PathLiteralSite[];
 	readonly verdict: "PASS" | "WEAK" | "UNKNOWN";
 }
 
+interface InconclusiveTrial {
+	readonly site: PathLiteralSite;
+	readonly reason: string;
+}
+
 function listConnectors(): string[] {
-	return readdirSync(CONNECTORS_DIR, { withFileTypes: true })
+	return readdirSync(connectorDir("."), { withFileTypes: true })
 		.filter((e) => e.isDirectory())
 		.map((e) => e.name)
 		.sort();
@@ -103,20 +113,23 @@ function listConnectors(): string[] {
 
 const SCRATCH_PREFIX = "__mutation_scratch_";
 
-/** Remove leftovers from interrupted runs, while preserving live trials in this checkout. */
+/**
+ * Delete any scratch copies left behind by an interrupted run.
+ *
+ * The trial writes its scratch alongside the original (relative imports must
+ * resolve) and removes it in a `finally`. A hard kill — Ctrl-C, an OOM, a CI
+ * timeout — skips that `finally`, and the orphan then looks like a real test
+ * file to every later run AND to `npx tsx --test connectors/<c>/*.test.ts`,
+ * where it fails as a duplicate of the test it was copied from. Sweeping at
+ * startup makes an interrupted run self-healing instead of poisoning the next
+ * one.
+ */
 function sweepOrphanedScratchFiles(): number {
 	let removed = 0;
 	for (const connector of listConnectors()) {
-		const dir = join(CONNECTORS_DIR, connector);
+		const dir = connectorDir(connector);
 		for (const entry of readdirSync(dir)) {
-			const owner = /^__mutation_scratch_(\d+)_\d+(?:\.test)?\.ts$/.exec(entry);
-			if (owner?.[1]) {
-				try {
-					process.kill(Number(owner[1]), 0);
-					continue;
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
-				}
+			if (entry.startsWith(SCRATCH_PREFIX)) {
 				rmSync(join(dir, entry), { force: true });
 				removed += 1;
 			}
@@ -126,14 +139,18 @@ function sweepOrphanedScratchFiles(): number {
 }
 
 function listTestFiles(connector: string): string[] {
-	const dir = join(CONNECTORS_DIR, connector);
+	const dir = connectorDir(connector);
 	if (!existsSync(dir)) {
 		return [];
 	}
 	return (
 		readdirSync(dir)
 			.filter((f) => f.endsWith(".test.ts"))
-			// Older runs used a .test.ts suffix for temporary copies.
+			// Scratch copies are written alongside the original (relative imports must
+			// resolve) and therefore also end in `.test.ts`. Without this filter a
+			// leftover scratch from an interrupted run is collected as a real test
+			// file, and the next trial reads a path that its own `finally` already
+			// deleted — the run dies with ENOENT on a filename it invented itself.
 			.filter((f) => !f.startsWith(SCRATCH_PREFIX))
 			.map((f) => join(dir, f))
 			.sort()
@@ -187,7 +204,8 @@ export function findPathLiteralSites(
  */
 function mutateSource(source: string, literal: string): string {
 	const quoted = `"${literal}"`;
-	const mutated = `"${literal}__MUTATED__"`;
+	// Keep columns stable for tests registered on the same line as a matcher.
+	const mutated = `"#${literal.slice(1)}"`;
 	if (!source.includes(quoted)) {
 		throw new Error(
 			`literal ${quoted} not found for mutation (source may have changed since detection)`,
@@ -196,86 +214,74 @@ function mutateSource(source: string, literal: string): string {
 	return source.split(quoted).join(mutated);
 }
 
-function runTestFile(filePath: string, namePattern?: string) {
-	const reporter = join(PACKAGE_ROOT, "scripts", "mock-mutation-reporter.mjs");
+const testReceipt = z.object({
+	success: z.boolean(),
+	passedTests: z.array(z.string()),
+	failedAssertions: z.array(z.string()),
+	problem: z.string().optional(),
+});
+
+type TestRun =
+	| { readonly receipt: z.infer<typeof testReceipt> }
+	| { readonly problem: string };
+
+function runTestFile(filePath: string): TestRun {
+	let entryFile: string;
+	try {
+		// The source map resolves aliases such as /var to /private/var on macOS.
+		entryFile = realpathSync(filePath);
+	} catch {
+		return { problem: "could not resolve the test file" };
+	}
 	const result = spawnSync(
 		process.execPath,
 		[
+			"--enable-source-maps",
 			"--test",
 			"--import",
 			"tsx",
-			`--test-reporter=${reporter}`,
 			`--test-timeout=${TEST_TIMEOUT_MS}`,
-			...(namePattern ? [`--test-name-pattern=${namePattern}`] : []),
-			filePath,
+			"--test-reporter",
+			REPORTER,
+			entryFile,
 		],
 		{
 			cwd: PACKAGE_ROOT,
 			encoding: "utf8",
-			timeout: 300_000,
 			env: {
 				...process.env,
 				NODE_TEST_CONTEXT: undefined,
 				NODE_TEST_WORKER_ID: undefined,
 			},
+			timeout: TEST_TIMEOUT_MS * 4,
 		},
 	);
-	if (result.error || result.signal || result.status === null) {
-		throw new Error(
-			`mutation test runner could not finish ${filePath}: ${result.error?.message ?? result.signal}`,
-		);
+	if (result.error) {
+		const code = "code" in result.error ? result.error.code : undefined;
+		return {
+			problem:
+				code === "ETIMEDOUT"
+					? "test process timed out"
+					: `test process error: ${result.error.message}`,
+		};
 	}
-	const passed = new Set<string>();
-	const failed = new Set<string>();
-	for (const line of result.stdout.trim().split("\n").filter(Boolean)) {
-		const row = JSON.parse(line) as { passed?: string; failed?: string };
-		if (row.passed) passed.add(row.passed);
-		if (row.failed) failed.add(row.failed);
+	if (result.signal) {
+		return { problem: `test process stopped by ${result.signal}` };
 	}
-	return { ok: result.status === 0, passed, failed };
-}
-
-export function passingTestNames(file: string): Set<string> {
-	const result = runTestFile(file);
-	if (!result.ok || !result.passed.size) {
-		throw new Error(
-			`cannot measure mutations against a failing or empty baseline: ${file}`,
-		);
-	}
-	return result.passed;
-}
-
-// Test names near a literal are only a fast route to a witness. A positive
-// verdict always needs a named failure that passed on the unchanged file.
-function nearbyTests(
-	source: string,
-	literal: string,
-	baseline: Set<string>,
-): string | undefined {
-	const enclosing = new Set<string>();
-	const following = new Set<string>();
-	let current: string | undefined;
-	let sharedMatcher = false;
-	for (const line of source.split("\n")) {
-		const match = /^test\(\s*"([^"\\]+)"/.exec(line);
-		if (match?.[1]) {
-			current = match[1];
-			if (sharedMatcher && baseline.has(current)) following.add(current);
-			sharedMatcher = false;
+	try {
+		const receipt = testReceipt.parse(JSON.parse(result.stdout));
+		if (result.status !== (receipt.success ? 0 : 1)) {
+			return {
+				problem: `test process exited unexpectedly with status ${result.status}`,
+			};
 		}
-		if (line.startsWith("});")) current = undefined;
-		if (!line.includes(JSON.stringify(literal))) continue;
-		if (current && baseline.has(current)) enclosing.add(current);
-		else sharedMatcher = true;
+		if (receipt.problem) {
+			return { problem: receipt.problem };
+		}
+		return { receipt };
+	} catch {
+		return { problem: "test process did not produce a complete result" };
 	}
-	// A shared mock often serves the test immediately after it. Prefer tests
-	// that directly mention the route; the full file is always the fallback.
-	const candidates = [...enclosing, ...following].slice(0, 3);
-	if (!candidates.length) return undefined;
-	const escaped = candidates.map((name) =>
-		name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
-	);
-	return `^(?:${escaped.join("|")})$`;
 }
 
 /**
@@ -285,32 +291,41 @@ function nearbyTests(
  * The scratch file is written ALONGSIDE the original (not in system tmp)
  * because the connector's relative imports (`../../src/...`) must resolve.
  */
-export function runMutationTrial(
-	site: PathLiteralSite,
-	baseline: Set<string>,
-): boolean {
+function runMutationTrial(site: PathLiteralSite): TestRun {
 	const original = readFileSync(site.file, "utf8");
 	const mutated = mutateSource(original, site.literal);
 	const dir = dirname(site.file);
 	const scratchPath = join(
 		dir,
-		`${SCRATCH_PREFIX}${process.pid}_${Date.now()}.ts`,
+		`${SCRATCH_PREFIX}${process.pid}_${Date.now()}.test.ts`,
 	);
 	writeFileSync(scratchPath, mutated);
 	try {
-		const hint = nearbyTests(original, site.literal, baseline);
-		const hasWitness = (result: ReturnType<typeof runTestFile>) =>
-			!result.ok && [...result.failed].some((name) => baseline.has(name));
-		if (hint && hasWitness(runTestFile(scratchPath, hint))) return true;
-		const full = runTestFile(scratchPath);
-		if (full.ok) return false;
-		if (hasWitness(full)) return true;
-		throw new Error(
-			`inconclusive mutation at ${site.file}:${site.line}: no passing baseline test failed in its body`,
-		);
+		return runTestFile(scratchPath);
 	} finally {
 		rmSync(scratchPath, { force: true });
 	}
+}
+
+function runBaseline(file: string): TestRun {
+	const run = runTestFile(file);
+	if ("problem" in run) return run;
+	if (!run.receipt.success) {
+		return { problem: "unmodified test file failed" };
+	}
+	if (run.receipt.passedTests.length === 0) {
+		return { problem: "no tests ran and passed" };
+	}
+	return run;
+}
+
+function describeSite(site: PathLiteralSite): string {
+	return `${relative(repoRoot, site.file)}:${site.line} "${site.literal}"`;
+}
+
+function hasUniqueCase(cases: readonly string[], key: string): boolean {
+	const first = cases.indexOf(key);
+	return first !== -1 && first === cases.lastIndexOf(key);
 }
 
 function checkConnector(connector: string): ConnectorMutationResult {
@@ -342,6 +357,7 @@ function checkConnector(connector: string): ConnectorMutationResult {
 			sites: [],
 			loadBearing: 0,
 			decorative: [],
+			inconclusive: [],
 			detail:
 				testFiles.length === 0
 					? "no test files found"
@@ -349,34 +365,66 @@ function checkConnector(connector: string): ConnectorMutationResult {
 		};
 	}
 
+	const baselines = new Map<string, TestRun>();
 	const decorative: PathLiteralSite[] = [];
+	const inconclusive: InconclusiveTrial[] = [];
 	let loadBearing = 0;
-	const baselines = new Map<string, Set<string>>();
 	for (const site of uniqueSites) {
-		let baseline = baselines.get(site.file);
-		if (!baseline) {
-			baseline = passingTestNames(site.file);
-			baselines.set(site.file, baseline);
+		const baseline = baselines.get(site.file) ?? runBaseline(site.file);
+		baselines.set(site.file, baseline);
+		if ("problem" in baseline) {
+			inconclusive.push({ site, reason: `baseline: ${baseline.problem}` });
+			continue;
 		}
-		const isLoadBearing = runMutationTrial(site, baseline);
-		if (isLoadBearing) {
+		const result = runMutationTrial(site);
+		if ("problem" in result) {
+			inconclusive.push({ site, reason: result.problem });
+			continue;
+		}
+		const { receipt } = result;
+		if (receipt.success) {
+			if (receipt.passedTests.length > 0) {
+				decorative.push(site);
+			} else {
+				inconclusive.push({
+					site,
+					reason: "no tests ran and passed after mutation",
+				});
+			}
+			continue;
+		}
+		const assertions = receipt.failedAssertions;
+		if (
+			assertions.length > 0 &&
+			assertions.every(
+				(key) =>
+					hasUniqueCase(baseline.receipt.passedTests, key) &&
+					hasUniqueCase(assertions, key) &&
+					!receipt.passedTests.includes(key),
+			)
+		) {
 			loadBearing += 1;
-		} else {
-			decorative.push(site);
+			continue;
 		}
+		inconclusive.push({
+			site,
+			reason: "no failing assertion from a test that passed the baseline",
+		});
 	}
 
-	const verdict: ConnectorMutationResult["verdict"] =
-		decorative.length === 0 ? "PASS" : "WEAK";
-	const detail =
-		verdict === "PASS"
-			? `${loadBearing}/${uniqueSites.length} path literal(s) are load-bearing — mutating any of them breaks the suite`
-			: `${decorative.length}/${uniqueSites.length} path literal(s) are decorative — the suite still passes when they're corrupted, at ${decorative
-					.map(
-						(d) =>
-							`${d.file.replace(`${PACKAGE_ROOT}/`, "")}:${d.line} "${d.literal}"`,
-					)
-					.join("; ")}`;
+	let verdict: ConnectorMutationResult["verdict"] = "PASS";
+	let detail = `${loadBearing}/${uniqueSites.length} path literal(s) are load-bearing — each mutation failed a previously passing assertion`;
+	if (inconclusive.length > 0) {
+		verdict = "UNKNOWN";
+		detail = `${inconclusive.length}/${uniqueSites.length} path literal(s) are inconclusive: ${inconclusive
+			.map(({ site, reason }) => `${describeSite(site)} (${reason})`)
+			.join("; ")}`;
+	} else if (decorative.length > 0) {
+		verdict = "WEAK";
+		detail = `${decorative.length}/${uniqueSites.length} path literal(s) are decorative — the suite still passes when they're corrupted, at ${decorative
+			.map(describeSite)
+			.join("; ")}`;
+	}
 
 	return {
 		connector,
@@ -384,6 +432,7 @@ function checkConnector(connector: string): ConnectorMutationResult {
 		sites: uniqueSites,
 		loadBearing,
 		decorative,
+		inconclusive,
 		detail,
 	};
 }
