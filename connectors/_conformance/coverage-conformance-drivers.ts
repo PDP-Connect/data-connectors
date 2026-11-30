@@ -1251,6 +1251,21 @@ export const CONNECTOR_DRIVERS: Record<string, ConnectorDriver> = {
 		coveredStreams: ["address_books", "contacts", "contact_groups"],
 		run: driveAppleContacts,
 	},
+	chatgpt: {
+		coveredStreams: [
+			"conversations",
+			"messages",
+			"memories",
+			"custom_gpts",
+			"custom_instructions",
+			"shared_conversations",
+		],
+		run: async () => {
+			const { driveChatGpt } = await import("./drive-chatgpt.ts");
+			const { validateRecord } = await import("../chatgpt/schemas.ts");
+			return runDirectImportDriver(validateRecord, driveChatGpt);
+		},
+	},
 	google_messages: { coveredStreams: ["messages"], run: driveGoogleMessages },
 	groupme: GROUPME_ALL_STREAMS_DRIVER,
 	jellyfin: { coveredStreams: ["libraries", "items"], run: driveJellyfin },
@@ -1343,13 +1358,6 @@ export const KNOWN_UNEXERCISED_COVERAGE: ReadonlySet<string> = new Set([
 	"chase.transactions",
 	"chase.statements",
 	"chase.balances",
-	// ChatGPT (browser-session-backed; no credential-free fixture yet).
-	"chatgpt.conversations",
-	"chatgpt.memories",
-	"chatgpt.custom_gpts",
-	"chatgpt.shared_conversations",
-	"chatgpt.messages",
-	"chatgpt.custom_instructions",
 	// Local-device collectors — filesystem rollout scan, no comparable HTTP/
 	// browser boundary this gate's driver shapes cover yet.
 	"claude_code.sessions",

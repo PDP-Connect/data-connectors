@@ -53,7 +53,7 @@
  *   node --import tsx scripts/mock-mutation-check.ts --connector=jellyfin
  */
 
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import {
 	existsSync,
 	readdirSync,
@@ -68,7 +68,8 @@ import {
 	packageRoot as PACKAGE_ROOT,
 } from "../src/connector-paths.ts";
 
-const TEST_TIMEOUT_MS = 20_000;
+// Some passing integration cases exercise more than 20 seconds of pacing.
+const TEST_TIMEOUT_MS = 120_000;
 
 // Matches the request-path-matcher shapes actually used across this repo's
 // connector tests: `identifier === "/foo"`, `identifier.startsWith("/foo")`,
@@ -102,23 +103,20 @@ function listConnectors(): string[] {
 
 const SCRATCH_PREFIX = "__mutation_scratch_";
 
-/**
- * Delete any scratch copies left behind by an interrupted run.
- *
- * The trial writes its scratch alongside the original (relative imports must
- * resolve) and removes it in a `finally`. A hard kill — Ctrl-C, an OOM, a CI
- * timeout — skips that `finally`, and the orphan then looks like a real test
- * file to every later run AND to `npx tsx --test connectors/<c>/*.test.ts`,
- * where it fails as a duplicate of the test it was copied from. Sweeping at
- * startup makes an interrupted run self-healing instead of poisoning the next
- * one.
- */
+/** Remove leftovers from interrupted runs, while preserving live trials in this checkout. */
 function sweepOrphanedScratchFiles(): number {
 	let removed = 0;
 	for (const connector of listConnectors()) {
 		const dir = join(CONNECTORS_DIR, connector);
 		for (const entry of readdirSync(dir)) {
-			if (entry.startsWith(SCRATCH_PREFIX)) {
+			const owner = /^__mutation_scratch_(\d+)_\d+(?:\.test)?\.ts$/.exec(entry);
+			if (owner?.[1]) {
+				try {
+					process.kill(Number(owner[1]), 0);
+					continue;
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
+				}
 				rmSync(join(dir, entry), { force: true });
 				removed += 1;
 			}
@@ -135,11 +133,7 @@ function listTestFiles(connector: string): string[] {
 	return (
 		readdirSync(dir)
 			.filter((f) => f.endsWith(".test.ts"))
-			// Scratch copies are written alongside the original (relative imports must
-			// resolve) and therefore also end in `.test.ts`. Without this filter a
-			// leftover scratch from an interrupted run is collected as a real test
-			// file, and the next trial reads a path that its own `finally` already
-			// deleted — the run dies with ENOENT on a filename it invented itself.
+			// Older runs used a .test.ts suffix for temporary copies.
 			.filter((f) => !f.startsWith(SCRATCH_PREFIX))
 			.map((f) => join(dir, f))
 			.sort()
@@ -202,29 +196,75 @@ function mutateSource(source: string, literal: string): string {
 	return source.split(quoted).join(mutated);
 }
 
-function runTestFile(filePath: string): { passed: boolean; output: string } {
-	try {
-		const output = execFileSync(
-			process.execPath,
-			[
-				"--test",
-				"--import",
-				"tsx",
-				`--test-timeout=${TEST_TIMEOUT_MS}`,
-				filePath,
-			],
-			{
-				cwd: PACKAGE_ROOT,
-				encoding: "utf8",
-				stdio: "pipe",
-				timeout: TEST_TIMEOUT_MS * 4,
+function runTestFile(filePath: string, namePattern?: string) {
+	const reporter = join(PACKAGE_ROOT, "scripts", "mock-mutation-reporter.mjs");
+	const result = spawnSync(
+		process.execPath,
+		[
+			"--test",
+			"--import",
+			"tsx",
+			`--test-reporter=${reporter}`,
+			`--test-timeout=${TEST_TIMEOUT_MS}`,
+			...(namePattern ? [`--test-name-pattern=${namePattern}`] : []),
+			filePath,
+		],
+		{
+			cwd: PACKAGE_ROOT,
+			encoding: "utf8",
+			timeout: 300_000,
+			env: {
+				...process.env,
+				NODE_TEST_CONTEXT: undefined,
+				NODE_TEST_WORKER_ID: undefined,
 			},
+		},
+	);
+	if (result.error || result.signal || result.status === null) {
+		throw new Error(
+			`mutation test runner could not finish ${filePath}: ${result.error?.message ?? result.signal}`,
 		);
-		return { passed: true, output };
-	} catch (err) {
-		const e = err as { stdout?: string; stderr?: string };
-		return { passed: false, output: `${e.stdout ?? ""}\n${e.stderr ?? ""}` };
 	}
+	const passed = new Set<string>();
+	const failed = new Set<string>();
+	for (const line of result.stdout.trim().split("\n").filter(Boolean)) {
+		const row = JSON.parse(line) as { passed?: string; failed?: string };
+		if (row.passed) passed.add(row.passed);
+		if (row.failed) failed.add(row.failed);
+	}
+	return { ok: result.status === 0, passed, failed };
+}
+
+export function passingTestNames(file: string): Set<string> {
+	const result = runTestFile(file);
+	if (!result.ok || !result.passed.size) {
+		throw new Error(
+			`cannot measure mutations against a failing or empty baseline: ${file}`,
+		);
+	}
+	return result.passed;
+}
+
+// Test names near a literal are only a fast route to a witness. A positive
+// verdict always needs a named failure that passed on the unchanged file.
+function nearbyTests(
+	source: string,
+	literal: string,
+	baseline: Set<string>,
+): string | undefined {
+	let current: string | undefined;
+	for (const line of source.split("\n")) {
+		const match = /^test\(\s*"([^"\\]+)"/.exec(line);
+		if (match?.[1]) current = match[1];
+		if (
+			current &&
+			baseline.has(current) &&
+			line.includes(JSON.stringify(literal))
+		) {
+			return `^${current.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
+		}
+	}
+	return undefined;
 }
 
 /**
@@ -234,21 +274,29 @@ function runTestFile(filePath: string): { passed: boolean; output: string } {
  * The scratch file is written ALONGSIDE the original (not in system tmp)
  * because the connector's relative imports (`../../src/...`) must resolve.
  */
-function runMutationTrial(site: PathLiteralSite): {
-	loadBearing: boolean;
-	output: string;
-} {
+export function runMutationTrial(
+	site: PathLiteralSite,
+	baseline: Set<string>,
+): boolean {
 	const original = readFileSync(site.file, "utf8");
 	const mutated = mutateSource(original, site.literal);
 	const dir = dirname(site.file);
 	const scratchPath = join(
 		dir,
-		`${SCRATCH_PREFIX}${process.pid}_${Date.now()}.test.ts`,
+		`${SCRATCH_PREFIX}${process.pid}_${Date.now()}.ts`,
 	);
 	writeFileSync(scratchPath, mutated);
 	try {
-		const result = runTestFile(scratchPath);
-		return { loadBearing: !result.passed, output: result.output };
+		const hint = nearbyTests(original, site.literal, baseline);
+		const hasWitness = (result: ReturnType<typeof runTestFile>) =>
+			!result.ok && [...result.failed].some((name) => baseline.has(name));
+		if (hint && hasWitness(runTestFile(scratchPath, hint))) return true;
+		const full = runTestFile(scratchPath);
+		if (full.ok) return false;
+		if (hasWitness(full)) return true;
+		throw new Error(
+			`inconclusive mutation at ${site.file}:${site.line}: no passing baseline test failed in its body`,
+		);
 	} finally {
 		rmSync(scratchPath, { force: true });
 	}
@@ -292,8 +340,14 @@ function checkConnector(connector: string): ConnectorMutationResult {
 
 	const decorative: PathLiteralSite[] = [];
 	let loadBearing = 0;
+	const baselines = new Map<string, Set<string>>();
 	for (const site of uniqueSites) {
-		const { loadBearing: isLoadBearing } = runMutationTrial(site);
+		let baseline = baselines.get(site.file);
+		if (!baseline) {
+			baseline = passingTestNames(site.file);
+			baselines.set(site.file, baseline);
+		}
+		const isLoadBearing = runMutationTrial(site, baseline);
 		if (isLoadBearing) {
 			loadBearing += 1;
 		} else {

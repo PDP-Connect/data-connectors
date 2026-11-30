@@ -12247,7 +12247,7 @@ test("adaptive retry budget: a healthy account refills tokens so the run never d
 	assert.ok(
 		waitOuts.every(
 			(m) =>
-				m.message.includes("no-progress waits:") && m.message.includes("/8"),
+				/no-progress waits: [0-9]+\/8\b/.test(m.message),
 		),
 		"wait messages report the progress-based no-progress counter (N/8, resets on the next successful fetch)",
 	);
@@ -12672,7 +12672,7 @@ test("adaptive retry budget: no-budget fallback uses consecutiveWaitOutsWithoutS
 	assert.ok(
 		waitOuts.every(
 			(m) =>
-				m.message.includes("no-progress waits:") && m.message.includes("/8"),
+				/no-progress waits: [0-9]+\/8\b/.test(m.message),
 		),
 		"no-budget fallback wait messages display the progress-based N/8 counter that governs give-up",
 	);

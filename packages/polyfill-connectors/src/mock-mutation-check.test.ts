@@ -2,15 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Fast, deterministic test for the mock-mutation gate's pure detection
- * logic (`findPathLiteralSites`). Does NOT re-run the full mutation sweep
- * — spawning `node --test` once per detected literal across all 42
- * connectors takes minutes and belongs to the standalone script
- * (`node --import tsx scripts/mock-mutation-check.ts`), not this
- * package's normal `pnpm test` run. This file only proves the detector
- * finds the shapes real connector tests use, and that it stays silent on
- * shapes that aren't path matchers (so it doesn't waste a mutation trial
- * — or worse, report a false WEAK — on an unrelated string literal).
+ * Tests the detector and a small end-to-end mutation. The fleet sweep runs
+ * separately in scripts/mock-mutation-check.ts.
  *
  * THE RATCHET: this is also where a future PR pins specific connectors
  * from advisory (report-only) to blocking. Today nothing here fails the
@@ -24,8 +17,15 @@
  */
 
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { findPathLiteralSites } from "../scripts/mock-mutation-check.ts";
+import {
+	findPathLiteralSites,
+	passingTestNames,
+	runMutationTrial,
+} from "../scripts/mock-mutation-check.ts";
 
 test("findPathLiteralSites: detects === string-equality path matchers", () => {
 	const source = ['if (path === "/System/Info") {', "  respond();", "}"].join(
@@ -109,4 +109,28 @@ test("findPathLiteralSites: records the correct file and 1-indexed line for a mu
 			literal: "/Users/Me",
 		},
 	]);
+});
+
+test("a mutation requires a named failure from a passing baseline, even for a noisy test", (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "mock-mutation-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const file = join(dir, "fixture.test.ts");
+	const source = [
+		'import { test } from "node:test";',
+		'import assert from "node:assert/strict";',
+		'test("provider route", () => {',
+		'  process.stdout.write("a".repeat(2 * 1024 * 1024) + "\\n");',
+		'  const path = "/" + "records";',
+		'  assert.ok(path === "/records");',
+		'  void (path === "/unused");',
+		"});",
+	].join("\n");
+	writeFileSync(file, source);
+	const [required, unused] = findPathLiteralSites(file, source);
+	assert.ok(required && unused);
+	const baseline = passingTestNames(file);
+	assert.equal(runMutationTrial(required, baseline), true);
+	assert.equal(runMutationTrial(unused, baseline), false);
+	writeFileSync(file, 'throw new Error("fixture cannot load");');
+	assert.throws(() => passingTestNames(file), /failing or empty baseline/);
 });
