@@ -41,6 +41,24 @@ type ScopeEntriesPage = ShimPage & {
 	requestedScopeEntries?: () => unknown;
 };
 
+type CollectContext = Parameters<typeof collectChatGpt>[0];
+type ProgressFields = NonNullable<Parameters<CollectContext["progress"]>[1]>;
+
+function sendProgress(
+	page: ShimPage,
+	message: string,
+	phase: string,
+	fields: ProgressFields,
+): Promise<void> {
+	return page.setProgress({
+		message: message.slice(0, 4096),
+		phase: { label: phase },
+		...(fields.stream === undefined ? {} : { stream: fields.stream }),
+		...(fields.count === undefined ? {} : { count: fields.count }),
+		...(fields.total === undefined ? {} : { total: fields.total }),
+	});
+}
+
 async function probe(page: Facade): Promise<boolean> {
 	const authenticated = await page.evaluate(
 		`fetch("${CHATGPT_ORIGIN}/api/auth/session", { credentials: "include" })
@@ -68,16 +86,32 @@ const count = (scope: unknown): number => {
 		},
 		validateRecord,
 		probe: (facade) => probe(facade as never),
-		collect: (ctx) => {
-			const { requested } = ctx as unknown as {
-				requested: Map<string, { time_range?: { since?: string; until?: string } }>;
-			};
-			applyRequestedTimeRanges(
-				requested,
-				(page as ScopeEntriesPage).requestedScopeEntries?.(),
-				"chatgpt",
-			);
-			return collectChatGpt(ctx as never);
+		prepareRequested: (requested) => {
+			const entries = (page as ScopeEntriesPage).requestedScopeEntries?.();
+			applyRequestedTimeRanges(requested, entries, "chatgpt");
+			if (Array.isArray(entries)) {
+				for (const entry of entries) {
+					if (entry.resources !== undefined || entry.fields !== undefined) {
+						throw new Error(
+							`scope_not_supported: PageShim resource/field selection for ${entry.name}`,
+						);
+					}
+				}
+			}
+		},
+		collect: (context) => {
+			const ctx = context as unknown as CollectContext;
+			return collectChatGpt({
+				...ctx,
+				emit: (msg) =>
+					msg.type === "PROGRESS" && "phase" in msg && typeof msg.phase === "string"
+						? sendProgress(page, msg.message, msg.phase, msg)
+						: ctx.emit(msg),
+				progress: (message, fields) =>
+					fields && "phase" in fields && typeof fields.phase === "string"
+						? sendProgress(page, message, fields.phase, fields)
+						: ctx.progress(message, fields),
+			});
 		},
 		toScope: (_stream, records) => ({ records }),
 		streamScopeRecords: {
