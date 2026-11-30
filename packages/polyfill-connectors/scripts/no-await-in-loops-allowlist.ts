@@ -2829,7 +2829,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/google_calendar/api.ts",
 			line: 226,
-			column: 26,
+			column: 21,
 			category: "dependent_pagination",
 			note: "listCalendars(): next request depends on the prior page's cursor/offset/response",
 		},
@@ -2842,14 +2842,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_calendar/index.ts",
-			line: 354,
+			line: 357,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/google_calendar/index.ts",
-			line: 380,
+			line: 391,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "ctx.progress(): Collection Profile protocol emission requiring in-order delivery",

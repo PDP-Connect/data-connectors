@@ -422,6 +422,49 @@ async function driveRedditMalformed(): Promise<DriverResult> {
 		: result;
 }
 
+async function driveGoogleCalendar(): Promise<DriverResult> {
+	const { collectGoogleCalendar } = await import("../google_calendar/index.ts");
+	const { GoogleCalendarClient } = await import("../google_calendar/api.ts");
+	const { validateRecord } = await import("../google_calendar/schemas.ts");
+	const streams = [{ name: "calendars" }, { name: "events" }];
+	return runDirectImportDriver(validateRecord, async (harness) => {
+		await collectGoogleCalendar(
+			{
+				...baseCollectContextStubs(harness),
+				credentials: {},
+				requested: new Map(streams.map((s) => [s.name, s])),
+				scope: { streams },
+				state: {},
+			},
+			{
+				getAccessToken: async () => ({ accessToken: "fixture", expiresAt: 0 }),
+				clientFactory: (accessToken) =>
+					new GoogleCalendarClient({
+						accessToken,
+						fetch: async (url) => {
+							switch (new URL(url).pathname) {
+								case "/calendar/v3/users/me/calendarList":
+									return Response.json({
+										items: [{ id: "primary", primary: true }],
+									});
+								case "/calendar/v3/calendars/primary/events":
+									return Response.json({
+										items: [
+											{ id: "event-one", status: "confirmed" },
+											{ id: "event-two", status: "cancelled" },
+										],
+										nextSyncToken: "end",
+									});
+								default:
+									throw new Error("unexpected google_calendar route: " + url);
+							}
+						},
+					}),
+			},
+		);
+	});
+}
+
 // ─── Jellyfin: real subprocess entrypoint against a fake local HTTP server ──
 //
 // Jellyfin has no rate governor and no auth token exchange delay — the real
@@ -1251,6 +1294,10 @@ export const CONNECTOR_DRIVERS: Record<string, ConnectorDriver> = {
 		coveredStreams: ["address_books", "contacts", "contact_groups"],
 		run: driveAppleContacts,
 	},
+	google_calendar: {
+		coveredStreams: ["calendars", "events"],
+		run: driveGoogleCalendar,
+	},
 	google_messages: { coveredStreams: ["messages"], run: driveGoogleMessages },
 	groupme: GROUPME_ALL_STREAMS_DRIVER,
 	jellyfin: { coveredStreams: ["libraries", "items"], run: driveJellyfin },
@@ -1413,8 +1460,6 @@ export const KNOWN_UNEXERCISED_COVERAGE: ReadonlySet<string> = new Set([
 	"gmail.threads",
 	"gmail.labels",
 	"gmail.attachments",
-	"google_calendar.calendars",
-	"google_calendar.events",
 	"google_contacts.people",
 	"google_contacts.contact_groups",
 	// google_maps.timeline_points is no longer listed: it now declares

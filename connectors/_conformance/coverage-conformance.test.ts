@@ -442,6 +442,29 @@ async function runAndEvaluate(
 	return { envelope, result, verdict };
 }
 
+test("google_calendar accounts for every requested stream at its measured boundary", async () => {
+	const driver = CONNECTOR_DRIVERS.google_calendar;
+	assert.ok(driver);
+	const result = await driver.run();
+	assert.ok(result.exercised);
+	const manifest = readManifest("google_calendar");
+	assert.ok(manifest);
+	for (const [stream, count] of [
+		["calendars", 1],
+		["events", 1],
+	] as const) {
+		const envelope = envelopeForDriverResult(result, stream);
+		assert.equal(envelope.collected, stream === "events" ? 2 : count);
+		assert.equal(envelope.considered, count, stream);
+		assert.equal(envelope.covered, count, stream);
+		assert.equal(
+			evaluateStreamCoherence(envelope, proofDeclarationFor(manifest, stream))
+				.proven,
+			true,
+		);
+	}
+});
+
 // ─── The gate: run every registered driver once, evaluate every connector ──
 
 test("verified-coverage conformance: every exercised required stream proves coverage under the shared @pdpp/reference-contract oracle", async () => {

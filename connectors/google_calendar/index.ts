@@ -348,9 +348,12 @@ export async function collectGoogleCalendar(
 
 	const calendarsCursor = openFingerprintCursor(state.calendars);
 	if (wantsCalendars) {
+		let covered = 0;
 		for (const entry of calendars.value) {
 			const record = calendarRecord(entry);
-			if (calendarsCursor.shouldEmit(record)) {
+			const valid = validateRecord("calendars", record).ok;
+			if (valid) covered += 1;
+			if (!valid || calendarsCursor.shouldEmit(record)) {
 				await ctx.emitRecord("calendars", record);
 			}
 		}
@@ -359,6 +362,14 @@ export async function collectGoogleCalendar(
 			type: "STATE",
 			stream: "calendars",
 			cursor: { fingerprints: calendarsCursor.toState() },
+		});
+		await emitDetailCoverage(ctx, {
+			stream: "calendars",
+			stateStream: "calendars",
+			requiredKeys: [],
+			hydratedKeys: [],
+			considered: calendars.value.length,
+			covered,
 		});
 	}
 
