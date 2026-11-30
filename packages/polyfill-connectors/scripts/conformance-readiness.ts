@@ -340,6 +340,15 @@ export function checkVersion(
 	manifest: ReadinessManifest,
 	baseVersion: string | null | undefined,
 ): Step | null {
+	if (baseVersion === undefined) {
+		return {
+			name: "version",
+			verdict: "UNKNOWN",
+			advisory: true,
+			detail:
+				"Could not read the base connector version; cannot determine version history.",
+		};
+	}
 	if (baseVersion !== null) return null;
 	const version = typeof manifest.version === "string" ? manifest.version : "";
 	if (version === "0.1.0") {
@@ -403,7 +412,7 @@ export const SHARED_HELPER_RULES: readonly SharedHelperRule[] = [
  * error message; its default (/ECONN|ETIMEDOUT|timeout/i) matches neither.
  */
 const RETRYABLE_ERROR_THROWN =
-	/throw\s+new\s+\w*Error\(\s*[`'"][^`'"\n]*(?:rate_?limit|_5xx|http_\$\{|\b429\b|\b5\d\d\b)/i;
+	/throw\s+new\s+\w*Error\(\s*[`'"][^`'"\n]*(?:rate[-_ ]?limit|_5xx|http_\$\{|\b429\b|\b5\d\d\b)/i;
 /**
  * The governor throws ConnectorRateLimitedError (`<name>_rate_limited`) when
  * 429s persist. Unless the connector catches it, only `retryablePattern`
