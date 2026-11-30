@@ -1892,7 +1892,7 @@ test("collectAllStreams: a first-page following failure emits nothing and report
 
 // ─── Invariant 5: ads merges three DOM-scraped lists with a kind discriminator ──
 
-test("collectAllStreams: ads completes independently when profile web_info is unavailable", async () => {
+test("collectAllStreams: ads completes independently when profile web_info is unavailable, with every surface reached", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	const { calls, page, waitConditions } = makeFakePage({
 		categoriesAvailable: true,
@@ -1955,10 +1955,10 @@ test("collectAllStreams: ads completes independently when profile web_info is un
 	);
 	assert.deepEqual(streamFailures(harness), ["profile"]);
 	assert.equal(calls.includes("/accounts/web_info/"), true);
-	assertAdsUnproven(harness);
+	assertAdsComplete(harness, 3);
 });
 
-test("collectAllStreams: ads all reached with empty lists stays unproven without a source total", async () => {
+test("collectAllStreams: ads with every surface reached and verified empty is proven complete", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	const { page } = makeFakePage({
 		categoriesAvailable: true,
@@ -2003,9 +2003,9 @@ test("collectAllStreams: ads all reached with empty lists stays unproven without
 	);
 
 	assert.equal(harness.emitted.length, 0);
-	// Every section read as empty, but the dialogs state no exact total and no
-	// end signal, so the empty list is not proven.
-	assertAdsUnproven(harness);
+	// Every section shows its source-authored empty message, so each surface is
+	// reached and the empty ads inventory is proven complete.
+	assertAdsComplete(harness, 0);
 });
 
 test("collectAllStreams: positive advertiser source count vetoes stale empty copy", async () => {
@@ -2033,7 +2033,7 @@ test("collectAllStreams: positive advertiser source count vetoes stale empty cop
 	assertAdsStreamFailure(harness, "advertisers");
 });
 
-test("collectAllStreams: nonempty ads without source total emits records but is not proven complete", async () => {
+test("collectAllStreams: nonempty ads with one surface unreached emits records but skips as not proven complete", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	const { page } = makeFakePage({
 		categoriesAvailable: true,
@@ -2081,8 +2081,9 @@ test("collectAllStreams: nonempty ads without source total emits records but is 
 		"ad_topic",
 		"advertiser",
 	]);
-	// The rows upsert; without a source total the list is not proven.
-	assertAdsUnproven(harness);
+	// The rows upsert; a surface that was not reached keeps the list unproven.
+	const skip = assertAdsUnproven(harness);
+	assert.match(String((skip.diagnostics as { reason?: string } | undefined)?.reason), /sections not reached/);
 });
 
 test("scrapeAdvertisers waits for items that arrive after the list shell", async () => {
@@ -2691,8 +2692,36 @@ function assertAdsUnproven(
 		),
 		false,
 	);
-	assert.equal(adsCoverage(harness), undefined, "layout never earns coverage");
+	assert.equal(
+		adsCoverage(harness),
+		undefined,
+		"an unreached ads surface never earns coverage",
+	);
 	return skip;
+}
+
+/** Every ads surface reached: coverage and STATE are emitted, and no skip. */
+function assertAdsComplete(
+	harness: ReturnType<typeof makeRecordingEmit>,
+	read: number,
+): void {
+	const coverage = adsCoverage(harness);
+	assert.ok(coverage, "every ads surface reached must emit DETAIL_COVERAGE");
+	assert.equal(coverage.type === "DETAIL_COVERAGE" && coverage.considered, read);
+	assert.equal(
+		harness.protocolMessages.some(
+			(m) => m.type === "STATE" && m.stream === "ads",
+		),
+		true,
+		"every ads surface reached must emit STATE",
+	);
+	assert.equal(
+		harness.protocolMessages.some(
+			(m) => m.type === "SKIP_RESULT" && m.stream === "ads",
+		),
+		false,
+		"a proven ads scan must not skip the stream",
+	);
 }
 
 function assertAdsStreamFailure(
@@ -2735,6 +2764,84 @@ const CATEGORIES_UNAVAILABLE = {
 	surface: "targeting_categories",
 } as const;
 
+test("ads re-land: a reappearing expansion control keeps categories partial", async () => {
+	const result = await withAccountsCenterPage(htmlPage(categoriesControl(`
+		${insertDialog('<div role="dialog"><div role="list"><div role="listitem"><span>Category A</span><button role="button">Remove</button></div></div><button id="returning-control">View all</button></div>')}
+		const control = document.querySelector('#returning-control');
+		control.addEventListener('click', () => {
+			control.style.display = 'none';
+			document.querySelector('[role="list"]').insertAdjacentHTML('beforeend', '<div role="listitem"><span>Category B</span><button role="button">Remove</button></div>');
+			setTimeout(() => { control.style.display = ''; }, 2000);
+		});`)), (page) => scrapeTargetingCategories(page));
+	assert.deepEqual(result.items.map((item) => item.name), ["Category A", "Category B"]);
+	assert.equal(result.reached, false);
+	assert.equal(result.step, "destination_list_not_found");
+});
+
+test("ads re-land: page-local topic totals do not hide the second page", async () => {
+	const result = await withAccountsCenterPage(`<html><body>
+		<div role="dialog"><div role="list" aria-setsize="2">
+			<div role="listitem" aria-posinset="1" aria-setsize="2">Travel</div>
+			<div role="listitem" aria-posinset="2" aria-setsize="2">Sports</div>
+		</div><button id="topic-more">See more</button></div>
+		<script>document.querySelector('#topic-more').addEventListener('click', (event) => {
+			event.currentTarget.style.display = 'none';
+			document.querySelector('[role="list"]').insertAdjacentHTML('beforeend', '<div role="listitem">Music</div>');
+		});</script></body></html>`, (page) => scrapeAdTopics(page, makeVirtualAdsClock()));
+	assert.deepEqual(result.items, ["Travel", "Sports", "Music"]);
+	assert.equal(result.reached, false, "the source total contradicts three observed topics");
+});
+
+test("ads re-land: expanding one topics list does not prove a second list complete", async () => {
+	const result = await withAccountsCenterPage(`<html><body>
+		<div role="dialog">
+			<div role="list" id="topics-a"><div role="listitem">Travel</div></div>
+			<button id="topic-more">See more</button>
+			<div role="list" id="topics-b"><div role="listitem">Music</div></div>
+		</div>
+		<script>document.querySelector('#topic-more').addEventListener('click', (event) => {
+			event.currentTarget.remove();
+			document.querySelector('#topics-a').insertAdjacentHTML('beforeend', '<div role="listitem">Sports</div>');
+		});</script></body></html>`, (page) => scrapeAdTopics(page, makeVirtualAdsClock()));
+	assert.deepEqual([...result.items].sort(), ["Music", "Sports", "Travel"]);
+	assert.equal(result.reached, false, "list B has no count and was never expanded");
+});
+
+test("ads re-land: legacy advertisers expand without emitting the See more control", async () => {
+	const result = await withAccountsCenterPage(htmlPage(
+		advertisersControl('<div role="dialog"><div role="list"><div role="listitem"><button>Advertiser A</button></div><div role="listitem"><button id="legacy-more">See more</button></div></div></div>'),
+		`<script>document.addEventListener('click', (event) => {
+			if (event.target.id !== 'legacy-more') return;
+			event.target.closest('[role="listitem"]').remove();
+			document.querySelector('[role="list"]').insertAdjacentHTML('beforeend', '<div role="listitem"><button>Advertiser B</button></div>');
+		});</script>`,
+	), (page) => scrapeAdvertisers(page, makeVirtualAdsClock()));
+	assert.deepEqual(result.items, ["Advertiser A", "Advertiser B"]);
+	assert.equal(result.reached, true);
+});
+
+test("ads re-land: a failed ads emit preserves the following result", async () => {
+	const harness = makeRecordingEmit(validateRecord);
+	const { ctx } = makeCtx({
+		fetchScript: { "/api/v1/friendships/u1/following/": [{
+			json: { owner: {id: "u1", username: "testuser"}, has_more: false,
+				next_max_id: null, users: [{pk: "f1", username: "followed1"}] }, status: 200,
+		}] },
+		harness,
+		pageOptions: {categoriesAvailable: false, dialogComplete: [true, true],
+			dialogScrapes: [["Acme Corp"], ["Sports & Fitness"]]},
+		requestedStreams: ["following", "ads"],
+	});
+	const emitRecord = ctx.emitRecord;
+	ctx.emitRecord = async (stream, data) => {
+		if (stream === "ads") throw new Error("synthetic ads emit failure");
+		await emitRecord(stream, data);
+	};
+	await collectAllStreams(ctx, NO_DELAY, TEST_POSTS_CLOCK, makeVirtualAdsClock(), TEST_PROFILE_CLOCK);
+	assert.deepEqual(streamFailures(harness), ["ads"]);
+	assert.ok(harness.protocolMessages.some((item) => item.type === "STATE" && item.stream === "following"));
+});
+
 test("Meta browser-bound code does not use eval workarounds", async () => {
 	const source = await readFile(new URL("./index.ts", import.meta.url), "utf8");
 	assert.equal(source.includes("new Function"), false);
@@ -2752,6 +2859,21 @@ test("classifyAdsDialogInPage returns closed states for reviewer fixtures", asyn
 			body: '<div role="dialog"><h2>Ad topics</h2><div role="list" style="display:none"><div role="listitem">Travel</div></div></div>',
 			expected: { kind: "loading" },
 			name: "hidden list holding data",
+		},
+		{
+			body: '<main><form action="/accounts/login/"><input type="password"></form></main>',
+			expected: { kind: "unavailable" },
+			name: "login wall without a reached ads dialog",
+		},
+		{
+			body: '<main><form action="/challenge/"><h2>Confirm it is you</h2></form></main>',
+			expected: { kind: "unavailable" },
+			name: "challenge page without a reached ads dialog",
+		},
+		{
+			body: '<div role="dialog"><h2>Ad topics</h2><div role="list"><div role="listitem" aria-setsize="2" aria-posinset="1">Travel</div></div></div>',
+			expected: { complete: false, items: ["Travel"], kind: "data" },
+			name: "partial ads dialog without a continuation control",
 		},
 		{
 			body: '<div role="dialog"><div role="progressbar" aria-label="Loading ad topics"></div><div role="list" style="min-height:40px"></div></div>',
@@ -3263,7 +3385,42 @@ const expandedCategoriesPage = (
 			});`),
 	);
 
-test("scrapeTargetingCategories collects visible removable rows across all expanded dialog lists and completes once View all is exhausted", async () => {
+test("scrapeTargetingCategories keeps a View all that grows only list A from proving a second unchanged list complete", async () => {
+	const result = await withAccountsCenterPage(
+		htmlPage(
+			categoriesControl(`
+				${insertDialog('<div role="dialog"><div id="categories-a" role="list"><div role="listitem"><span>Category A</span><button role="button">Remove</button></div></div><button role="button" id="dialog-view-all">View all</button><div id="categories-b" role="list"><div role="listitem"><span>Category C</span><button role="button">Remove</button></div></div></div>')}
+				document.querySelector('#dialog-view-all').addEventListener('click', (event) => {
+					event.currentTarget.remove();
+					document.querySelector('#categories-a').insertAdjacentHTML('beforeend', '<div role="listitem"><span>Category B</span><button role="button">Remove</button></div>');
+				});`),
+		),
+		(page) => scrapeTargetingCategories(page, makeVirtualAdsClock()),
+	);
+
+	assert.deepEqual([...result.items.map(item => item.name)].sort(), ["Category A", "Category B", "Category C"]);
+	assert.equal(result.reached, false, "list B has no count and View all never grew it");
+});
+
+test("scrapeTargetingCategories keeps an unrelated appended list from proving an unchanged list complete", async () => {
+	const result = await withAccountsCenterPage(
+		htmlPage(
+			categoriesControl(`
+				${insertDialog('<div role="dialog"><div id="categories-a" role="list"><div role="listitem"><span>Category A</span><button role="button">Remove</button></div></div><button role="button" id="dialog-view-all">View all</button><div id="categories-b" role="list"><div role="listitem"><span>Category C</span><button role="button">Remove</button></div></div></div>')}
+				document.querySelector('#dialog-view-all').addEventListener('click', (event) => {
+					event.currentTarget.remove();
+					document.querySelector('#categories-a').insertAdjacentHTML('beforeend', '<div role="listitem"><span>Category B</span><button role="button">Remove</button></div>');
+					document.querySelector('[role="dialog"]').insertAdjacentHTML('beforeend', '<div id="categories-c" role="list"><div role="listitem"><span>Category D</span><button role="button">Remove</button></div></div>');
+				});`),
+		),
+		(page) => scrapeTargetingCategories(page, makeVirtualAdsClock()),
+	);
+
+	assert.deepEqual([...result.items.map(item => item.name)].sort(), ["Category A", "Category B", "Category C", "Category D"]);
+	assert.equal(result.reached, false, "list B was never reached; an appended list does not prove it");
+});
+
+test("scrapeTargetingCategories collects visible removable rows across all expanded dialog lists and withholds completion while list A stayed unchanged", async () => {
 	const result = await withAccountsCenterPage(
 		expandedCategoriesPage("", ""),
 		(page) => scrapeTargetingCategories(page, makeVirtualAdsClock()),
@@ -3274,8 +3431,9 @@ test("scrapeTargetingCategories collects visible removable rows across all expan
 			{ description: null, name: "Category A" },
 			{ description: null, name: "Category B" },
 		],
-		reached: true,
-		step: null,
+		// List A is visible and unchanged with no total: a new list B does not prove A complete.
+		reached: false,
+		step: "destination_list_not_found",
 		surface: "targeting_categories",
 	});
 });
@@ -3311,10 +3469,11 @@ test("scrapeTargetingCategories completes categories that carry a description", 
 	const result = await withAccountsCenterPage(
 		htmlPage(
 			categoriesControl(`
-				${insertDialog('<div role="dialog"><div role="list"><div role="listitem"><span>Category A</span><span>Based on activity</span><button role="button">Remove</button></div></div><button role="button" id="dialog-view-all">View all</button></div>')}
+				${insertDialog('<div role="dialog"><div id="first-screen" role="list"><div role="listitem"><span>Category A</span><span>Based on activity</span><button role="button">Remove</button></div></div><button role="button" id="dialog-view-all">View all</button></div>')}
 				document.querySelector('#dialog-view-all').addEventListener('click', (event) => {
 					event.currentTarget.style.display = 'none';
-					document.querySelector('[role="dialog"]').insertAdjacentHTML('beforeend', '<div role="list"><div role="listitem"><span>Category B</span><span>Based on activity</span><button role="button">Remove</button></div></div>');
+					document.querySelector('#first-screen').style.display = 'none';
+					document.querySelector('[role="dialog"]').insertAdjacentHTML('beforeend', '<div role="list"><div role="listitem"><span>Category A</span><span>Based on activity</span><button role="button">Remove</button></div><div role="listitem"><span>Category B</span><span>Based on activity</span><button role="button">Remove</button></div></div>');
 				});`),
 		),
 		(page) => scrapeTargetingCategories(page, makeVirtualAdsClock()),
@@ -3572,7 +3731,9 @@ test("collectAllStreams: category View all ignores hidden page-wide buttons afte
 		),
 	});
 
-	assertAdsUnproven(harness);
+	// Advertisers and ad topics are verified empty and categories load every
+	// row after "View all" is gone, so all three surfaces are reached.
+	assertAdsComplete(harness, 2);
 	assert.deepEqual(
 		harness.emitted
 			.filter((record) => record.stream === "ads")

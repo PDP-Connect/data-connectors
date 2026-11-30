@@ -490,6 +490,9 @@ test("scrapeAdTopics: waits through hidden-then-revealed topic fixture before co
 			},
 			NodeFilter: { SHOW_TEXT: 4 },
 		});
+		if (result === undefined) {
+			return Promise.resolve(undefined);
+		}
 		return Promise.resolve(JSON.parse(JSON.stringify(result)));
 	};
 	const page = {
