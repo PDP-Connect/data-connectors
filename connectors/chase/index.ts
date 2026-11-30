@@ -1587,6 +1587,7 @@ export async function emitAccountsStream(
 	deps: EmitDeps,
 	filteredAccounts: readonly ChaseAccount[],
 	fingerprintCursor?: FingerprintCursor,
+	pruneUnseen = true,
 ): Promise<void> {
 	// `covered` is the in-boundary accounts this run accounted for: emitted plus
 	// suppressed-because-unchanged. Counted independently at the loop site from
@@ -1642,9 +1643,8 @@ export async function emitAccountsStream(
 			covered,
 		}),
 	);
-	// Accounts enumeration is a full dashboard scan: prune fingerprints for
-	// accounts no longer present so a re-added account re-emits.
-	fingerprintCursor.dropUnseenIds();
+	// Only a full dashboard boundary can prove an unseen account was removed.
+	if (pruneUnseen) fingerprintCursor.dropUnseenIds();
 	const cursor: Record<string, unknown> = { fetched_at: deps.emittedAt };
 	if (fingerprintCursor.size() > 0) {
 		cursor.fingerprints = fingerprintCursor.toState();
@@ -3346,6 +3346,7 @@ if (isMainModule(import.meta.url)) {
 						deps,
 						filteredAccounts,
 						accountsFingerprintCursor,
+						!accountsResFilter?.size,
 					);
 				}
 
