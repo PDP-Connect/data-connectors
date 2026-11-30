@@ -31,7 +31,6 @@ import {
 	APP_URL,
 	collectGarminBrowser,
 	type GarminCollectContext,
-	MAX_RETRY_DAYS,
 	ORIGIN,
 	type Pacing,
 	type PageFetch,
@@ -3732,8 +3731,7 @@ test("collect: a run whose history maxDaysPerRun cuts short defers as before, th
 	});
 });
 
-test("collect: past MAX_RETRY_DAYS the oldest kept days are let go, and a second PROGRESS line counts the days, with no date", async () => {
-	assert.equal(MAX_RETRY_DAYS, 366);
+test("collect: a long kept list keeps every day, and no PROGRESS line counts days let go", async () => {
 	const fake = fakeGarmin(
 		site((data) => {
 			for (const day of daysFrom("2026-09-16", "2026-09-18")) {
@@ -3759,19 +3757,13 @@ test("collect: past MAX_RETRY_DAYS the oldest kept days are let go, and a second
 			count: 3,
 			message: "3 record(s) unreadable.",
 		},
-		{
-			stream: "daily_summaries",
-			count: 1,
-			message:
-				"1 day(s) of unreadable records could not be kept for another try.",
-		},
 	]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
 	assert.deepEqual(statesOf(h), {
 		daily_summaries: {
 			...FULL,
 			retry: [
-				span("2025-06-04", "2026-06-01"),
+				span("2025-06-03", "2026-06-01"),
 				span("2026-09-16", "2026-09-18"),
 			],
 		},
@@ -3779,7 +3771,7 @@ test("collect: past MAX_RETRY_DAYS the oldest kept days are let go, and a second
 	assertStateLast(h);
 });
 
-test("collect: a range stream past MAX_RETRY_DAYS lets the oldest kept days go as well: its window joins whole, so the days let go outnumber the nights", async () => {
+test("collect: a range stream with a long kept list keeps every day as well", async () => {
 	const fake = fakeGarmin(site((data) => nightOn(data, "2026-09-18", "5400")));
 	const h = await collect(fake, {
 		// A full list, outside the grant (whose first day is the floor): kept, never read.
@@ -3791,19 +3783,13 @@ test("collect: a range stream past MAX_RETRY_DAYS lets the oldest kept days go a
 	assert.deepEqual(idsOf(h, "sleep"), IDS.sleep);
 	assert.deepEqual(progressLines(h), [
 		{ stream: "sleep", count: 1, message: "1 record(s) unreadable." },
-		{
-			stream: "sleep",
-			count: 28,
-			message:
-				"28 day(s) of unreadable records could not be kept for another try.",
-		},
 	]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
 	assert.deepEqual(statesOf(h), {
 		sleep: {
 			...FULL,
 			retry: [
-				span("2025-06-29", "2026-06-01"),
+				span("2025-06-01", "2026-06-01"),
 				span("2026-08-24", "2026-09-20"),
 			],
 		},
@@ -3811,7 +3797,7 @@ test("collect: a range stream past MAX_RETRY_DAYS lets the oldest kept days go a
 	assertStateLast(h);
 });
 
-test("collect: at the cap, the list is cut once after the run: a kept day read again and still unreadable is let go once, and counted once", async () => {
+test("collect: a long kept list read again and still unreadable stays whole", async () => {
 	const kept = span("2025-09-01", "2026-09-01");
 	const fake = fakeGarmin(
 		site((data) => {
@@ -3837,18 +3823,12 @@ test("collect: at the cap, the list is cut once after the run: a kept day read a
 			count: 14,
 			message: "14 record(s) unreadable.",
 		},
-		{
-			stream: "daily_summaries",
-			count: 7,
-			message:
-				"7 day(s) of unreadable records could not be kept for another try.",
-		},
 	]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
 	assert.deepEqual(statesOf(h), {
 		daily_summaries: {
 			...FULL,
-			retry: [span("2025-09-08", "2026-09-01"), span("2026-09-15", TODAY)],
+			retry: [span("2025-09-01", "2026-09-01"), span("2026-09-15", TODAY)],
 			retry_next: "2025-09-08",
 		},
 	});

@@ -472,9 +472,8 @@ async function fetchJson(
 // ── Days and cursors ───────────────────────────────────────────────────────
 /**
  * Owner-local days, YYYY-MM-DD: `next_day` is the first not yet read, `floor` where the contiguous
- * read began. `retry` holds the days, as spans with both ends included, whose records did not all
- * read cleanly: later runs read them again until they do, as long as the list holds them
- * (MAX_RETRY_DAYS); with none, the key is absent. `retry_next` is the kept day the next run starts
+ * read cleanly: later runs read them again until they do. With none, the key is absent.
+ * `retry_next` is the kept day the next run starts
  * reading again from, round to the oldest: present only when a run stopped before reading every
  * kept day again. `since_at` and `until_at`, for a stream consented by instant, are the grant
  * instants its days are complete for: on the days from `floor` up to `next_day`, every record that
@@ -494,13 +493,6 @@ export interface DayCursor {
 	retry?: Window[];
 	retry_next?: string;
 }
-/**
- * The most days `retry` holds, and so the bound on reading kept days again until they read: past
- * it, the oldest are let go, and PROGRESS counts them. Kept days below a grant's start wait there
- * for a grant that reaches them, so under a start that moves on they count towards it until one
- * does.
- */
-export const MAX_RETRY_DAYS = 366;
 /** Days a run reads: on from the cursor, back before its floor, or again from `retry`. */
 type Segment =
 	| { kind: "forward"; from: string; to: string; since: string }
@@ -563,10 +555,7 @@ function subtract(spans: readonly Window[], cut: Window): Window[] {
 	});
 }
 
-/**
- * The retry list in its one form: sorted, spans that overlap or touch merged, and at most
- * MAX_RETRY_DAYS days, the oldest let go first. `dropped` counts the days let go.
- */
+/** Sorts retry spans and merges spans that overlap or touch, without dropping days. */
 export function normaliseRetry(spans: readonly Window[]): {
 	retry: Window[];
 	dropped: number;
@@ -583,20 +572,7 @@ export function normaliseRetry(spans: readonly Window[]): {
 			retry.push({ from, to });
 		}
 	}
-	const total = retry.reduce((days, span) => days + spanDays(span), 0);
-	const dropped = Math.max(0, total - MAX_RETRY_DAYS);
-	for (let excess = dropped; excess > 0; ) {
-		const oldest = retry[0] as Window;
-		const days = spanDays(oldest);
-		if (days <= excess) {
-			retry.shift();
-			excess -= days;
-		} else {
-			oldest.from = addDays(oldest.from, excess);
-			excess = 0;
-		}
-	}
-	return { retry, dropped };
+	return { retry, dropped: 0 };
 }
 
 /** `spans` from the first day at or after `day` on, then round from the oldest to the day before it. */
@@ -998,7 +974,7 @@ function mark(
 	cursor.retry = read.reduce((list, part) => subtract(list, part), spans);
 }
 
-/** Normalises and caps the retry list once a stream's reading is done. Answers how many days the cap let go. */
+/** Normalises the retry list once a stream's reading is done. No unreadable day is discarded. */
 function settle(cursor: DayCursor): number {
 	const { retry, dropped } = normaliseRetry(cursor.retry ?? []);
 	if (retry.length > 0) {
