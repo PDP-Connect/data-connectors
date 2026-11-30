@@ -481,6 +481,62 @@ for (const mode of ["incremental", "initial", "expired"] as const) {
 	});
 }
 
+test("full refresh starts at page one after a capped incremental event listing", async () => {
+	const client = new FakeCalendarClient({
+		calendars: [
+			{
+				id: "work",
+				summary: null,
+				primary: true,
+				accessRole: "owner",
+				timeZone: null,
+			},
+		],
+		onListEvents(_, { syncToken, pageToken }) {
+			const listing = syncToken ? "delta" : "inventory";
+			const id = pageToken ? `${listing}-tail` : `${listing}-first`;
+			return {
+				events: [makeEvent({ id })],
+				nextPageToken: pageToken ? null : "page-two",
+				nextSyncToken: pageToken ? "next-sync" : null,
+			};
+		},
+	});
+	async function run(
+		events: unknown,
+		collectionMode: "incremental" | "full_refresh",
+		maxPagesPerCalendar: number,
+	) {
+		const { ctx, messages, records } = makeContext({
+			state: { events },
+			streams: [{ name: "events" }],
+		});
+		await collectGoogleCalendar(
+			{ ...ctx, collectionMode },
+			{
+				...FAKE_TOKEN,
+				clientFactory: () => client,
+				maxPagesPerCalendar,
+			},
+		);
+		return {
+			state: lastStateCursor(messages, "events"),
+			ids: records.map(({ data }) => data.id),
+		};
+	}
+
+	const capped = await run(
+		{ work: { sync_token: "old-sync" } },
+		"incremental",
+		1,
+	);
+	assert.deepEqual(capped.ids, ["delta-first"]);
+	const resumed = await run(capped.state, "incremental", 1);
+	assert.deepEqual(resumed.ids, ["delta-tail"]);
+	const refreshed = await run(capped.state, "full_refresh", 2);
+	assert.deepEqual(refreshed.ids, ["inventory-first", "inventory-tail"]);
+});
+
 for (const status of [400, 410]) {
 	test(`Calendar restarts the listing when the saved continuation gets HTTP ${status}`, async () => {
 		const calls: Array<{ pageToken?: string; syncToken?: string }> = [];

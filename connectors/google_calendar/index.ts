@@ -386,7 +386,7 @@ export async function collectGoogleCalendar(
 				cursor: eventsCursor,
 				maxPages: maxPagesPerCalendar,
 			},
-			priorCalendarState,
+			ctx.collectionMode === "full_refresh" ? undefined : priorCalendarState,
 		);
 		// A syncToken response is a PARTIAL delta (only changed/deleted events
 		// surface), so pruning is only valid on the full-resync path — the same
