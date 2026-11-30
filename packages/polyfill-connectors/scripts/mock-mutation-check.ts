@@ -252,19 +252,30 @@ function nearbyTests(
 	literal: string,
 	baseline: Set<string>,
 ): string | undefined {
+	const enclosing = new Set<string>();
+	const following = new Set<string>();
 	let current: string | undefined;
+	let sharedMatcher = false;
 	for (const line of source.split("\n")) {
 		const match = /^test\(\s*"([^"\\]+)"/.exec(line);
-		if (match?.[1]) current = match[1];
-		if (
-			current &&
-			baseline.has(current) &&
-			line.includes(JSON.stringify(literal))
-		) {
-			return `^${current.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`;
+		if (match?.[1]) {
+			current = match[1];
+			if (sharedMatcher && baseline.has(current)) following.add(current);
+			sharedMatcher = false;
 		}
+		if (line.startsWith("});")) current = undefined;
+		if (!line.includes(JSON.stringify(literal))) continue;
+		if (current && baseline.has(current)) enclosing.add(current);
+		else sharedMatcher = true;
 	}
-	return undefined;
+	// A shared mock often serves the test immediately after it. Prefer tests
+	// that directly mention the route; the full file is always the fallback.
+	const candidates = [...enclosing, ...following].slice(0, 3);
+	if (!candidates.length) return undefined;
+	const escaped = candidates.map((name) =>
+		name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+	);
+	return `^(?:${escaped.join("|")})$`;
 }
 
 /**

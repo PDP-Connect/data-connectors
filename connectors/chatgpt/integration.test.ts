@@ -8195,12 +8195,8 @@ test("runConversationsAndMessagesStreams: retry-exhaustion wait envelope exhaust
 	// arm observedRecoverablePressure and defer the tail as durable gaps. This
 	// test verifies the lose-nothing fallback is preserved even after many waits.
 	//
-	// We run TWO separate conversations that both always throw
-	// ChatGptRecoverableRetryExhaustedError. convo-1 spends 8 cycles exhausting
-	// the no-progress counter (consecutiveWaitOutsWithoutSuccess reaches
-	// CHATGPT_CIRCUIT_WAIT_OUT_MAX_CYCLES). Then convo-2 hits the same error →
-	// envelope already spent → immediate latch on convo-2's first attempt.
-	// convo-3 is deferred as an upstream_pressure gap.
+	// The first detail never recovers. After eight waits and a final failed
+	// read, the remaining two details must be deferred without any requests.
 	const harness = makeRecordingEmit(validateRecord);
 	const listItems = [
 		makeConvo({ id: "c-exhaust-1", update_time: 1_700_001_001 }),
@@ -8223,11 +8219,7 @@ test("runConversationsAndMessagesStreams: retry-exhaustion wait envelope exhaust
 					},
 				});
 			}
-			// Both c-exhaust-1 and c-exhaust-2 always throw — permanently hostile.
-			if (
-				path === "/conversation/c-exhaust-1" ||
-				path === "/conversation/c-exhaust-2"
-			) {
+			if (path === "/conversation/c-exhaust-1") {
 				return Promise.reject(
 					new ChatGptRecoverableRetryExhaustedError(
 						`apiFetch got 429 on GET ${path} after retry budget exhausted bearer secret`,
@@ -8268,37 +8260,10 @@ test("runConversationsAndMessagesStreams: retry-exhaustion wait envelope exhaust
 		{ detailPacing: { random: () => 0, sleep: () => undefined } },
 	);
 
-	// c-exhaust-1: attempted 9 times (1 + 8 wait-out cycles exhausting the envelope).
-	assert.equal(
-		fetches.filter((p) => p === "/conversation/c-exhaust-1").length,
-		9,
-		"c-exhaust-1 must be retried 9 times before the bounded envelope is spent",
-	);
-	// c-exhaust-2 and c-exhaust-3: once observedRecoverablePressure is armed by
-	// c-exhaust-1's 9th failure, subsequent lane tasks are caught by the early
-	// guard before reaching the fetch attempt — no fetch is issued for either.
-	const detailPaths = fetches
-		.filter((path) =>
-			new URL(path, "https://chatgpt.test").pathname.startsWith(
-				"/conversation/",
-			),
-		)
-		.map((path) => {
-			const parsed = new URL(path, "https://chatgpt.test");
-			return {
-				hash: parsed.hash,
-				pathname: parsed.pathname,
-				search: parsed.search,
-			};
-		});
+	// The first failed read and its eight retries are the entire detail log.
 	assert.deepEqual(
-		detailPaths,
-		Array.from({ length: 9 }, () => ({
-			hash: "",
-			pathname: "/conversation/c-exhaust-1",
-			search: "",
-		})),
-		"only the exact c-exhaust-1 path may be fetched; parsed query and suffix mutants must fail this oracle",
+		fetches.filter((path) => path.startsWith("/conversation/")),
+		Array.from({ length: 9 }, () => "/conversation/c-exhaust-1"),
 	);
 
 	// Exactly 8 wait-out PROGRESS messages (all from c-exhaust-1's wait cycles)
@@ -8314,7 +8279,7 @@ test("runConversationsAndMessagesStreams: retry-exhaustion wait envelope exhaust
 		"exactly 8 plain wait-out PROGRESS messages (envelope cycle count)",
 	);
 
-	// Exactly 1 circuit-open latch (fires on c-exhaust-2's first attempt after envelope spent)
+	// The final failed read opens the circuit once.
 	assert.equal(
 		diagnostics.filter((l) => l.includes("opened upstream-pressure circuit"))
 			.length,

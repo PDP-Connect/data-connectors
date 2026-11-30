@@ -1066,8 +1066,14 @@ test("a full run of both streams emits valid records and leaks no canary anywher
 	for (const call of calls) {
 		assert.ok(PROJECTED_PATH.test(call.path), call.path);
 		assert.ok(call.projection, `${call.path} was read without a projection`);
-		assert.ok(!call.path.startsWith("/conversations/search"), call.path);
 	}
+	const conversationRoutes = calls
+		.map(({ path }) => new URL(path, "https://chatgpt.com").pathname)
+		.filter((path) => path.startsWith("/conversations"));
+	assert.deepEqual(
+		new Set(conversationRoutes),
+		new Set(["/conversations", "/conversations/batch"]),
+	);
 	// Records, protocol messages (PROGRESS, SKIP, STATE, coverage): nothing leaks.
 	assertNoLeak(harness.emitted, "emitted records");
 	assertNoLeak(harness.protocolMessages, "protocol messages");
