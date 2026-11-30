@@ -251,9 +251,9 @@ export async function collectGitHubBrowser(
 		else await incomplete("events", reason, { considered, covered });
 	});
 
-	// History and events read only the API, never the browser page, so each runs in
-	// its own lane beside the browser streams, and a rate-limit wait in one never
-	// holds up another. Each stream still emits its own records, checkpoint and
+	// History and events read only the API. When the API calls do not use the
+	// page, each runs in its own lane beside the browser streams, and a rate-limit
+	// wait in one never holds up another. Each stream still emits its own records, checkpoint and
 	// failure in order, and every message is one whole JSONL line, so the runtime
 	// sees streams interleave only between messages, never within one.
 	const collectHistory = () => runIsolated("history", async () => {
@@ -287,9 +287,9 @@ export async function collectGitHubBrowser(
 	// A failure in one lane never leaves the other emitting after the run reports it.
 	const settle = (work: Promise<void>): Promise<{ error: unknown } | null> =>
 		work.then(() => null, (error: unknown) => ({ error }));
-	const history = wants.has("history") ? settle(collectHistory()) : Promise.resolve(null);
-	const events = wants.has("events") ? settle(collectEvents()) : Promise.resolve(null);
-	const browserStreams = settle((async () => {
+	const runHistory = () => wants.has("history") ? settle(collectHistory()) : Promise.resolve(null);
+	const runEvents = () => wants.has("events") ? settle(collectEvents()) : Promise.resolve(null);
+	const runBrowserStreams = () => settle((async () => {
 		if (wants.has("profile")) {
 			await runIsolated("profile", async () => {
 				const url = `${GITHUB}/${username}`;
@@ -462,7 +462,13 @@ export async function collectGitHubBrowser(
 			});
 		}
 	})());
-	const outcomes = await Promise.all([browserStreams, history, events]);
+	// The lanes run side by side only when API calls leave from the user's own
+	// machine. When they go through the run's page (hosts that cannot send them
+	// from the connector), they share the page with the browser streams, which
+	// are navigating it, so events and history wait for the browser lane.
+	const outcomes = services.apiFromHost === true
+		? await Promise.all([runBrowserStreams(), runHistory(), runEvents()])
+		: [await runBrowserStreams(), await runEvents(), await runHistory()];
 	const failed = outcomes.find((outcome) => outcome !== null) ?? null;
 	if (failed !== null) throw failed.error;
 

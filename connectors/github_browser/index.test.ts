@@ -209,7 +209,7 @@ test("ready contribution windows remain complete with loading overlay calendars 
  assert.ok(messages.some(message => message.type === "DETAIL_COVERAGE"));
 });
 
-test("API calls leave the run page: cookie-less, with the rate-limit headers read", async () => {
+test("on the desktop runtime API calls leave from this process: cookie-less, with the rate-limit headers read", async () => {
  const { collect } = await import("./index.ts");
  const requests: Array<{ url: string; headers: Record<string, string> }> = [];
  const realFetch = globalThis.fetch;
@@ -229,6 +229,7 @@ test("API calls leave the run page: cookie-less, with the rate-limit headers rea
  try {
   await collect({
    emit: async message => { messages.push(message as never); }, emitRecord: async () => {},
+   browserSurface: "isolated_local",
    page: page as never, progress: async () => {}, requested: new Map([["events", {}]]) as never, state: {},
   });
  } finally { globalThis.fetch = realFetch; }
@@ -238,4 +239,40 @@ test("API calls leave the run page: cookie-less, with the rate-limit headers rea
  assert.equal(pageEvaluations, 1, "only the homepage check touched the page");
  const skip = messages.find(message => message.type === "SKIP_RESULT");
  assert.equal(skip?.diagnostics?.source_error, "http_403");
+});
+
+test("without the desktop runtime's signal, API calls go through the page and none leave from this process", async () => {
+ const { collect } = await import("./index.ts");
+ const hostRequests: string[] = [];
+ const realFetch = globalThis.fetch;
+ globalThis.fetch = (async (url: string) => {
+  hostRequests.push(url);
+  return new Response("[]", { status: 200 });
+ }) as typeof fetch;
+ const pageRequests: string[] = [];
+ let currentUrl = "";
+ const page = {
+  goto: async (url: string) => { currentUrl = url; },
+  waitForFunction: async () => undefined,
+  // Answers the page-side API fetch the way a signed-in browser would.
+  evaluate: async (_fn: unknown, argument?: unknown) => {
+   if (typeof argument !== "string") return currentUrl;
+   pageRequests.push(argument);
+   return { status: 403, responseUrl: argument, link: null, data: null,
+    headers: { remaining: "7", reset: null, retryAfter: null } };
+  },
+  content: async () => owner,
+ };
+ const messages: Array<{ type: string; diagnostics?: Record<string, unknown> }> = [];
+ try {
+  await collect({
+   emit: async message => { messages.push(message as never); }, emitRecord: async () => {},
+   page: page as never, progress: async () => {}, requested: new Map([["events", {}]]) as never, state: {},
+  });
+ } finally { globalThis.fetch = realFetch; }
+ assert.deepEqual(hostRequests, [], "no call left from this process");
+ assert.equal(pageRequests.length, 1);
+ assert.match(pageRequests[0]!, /^https:\/\/api\.github\.com\/users\/[^/]+\/events\/public/u);
+ const skip = messages.find(message => message.type === "SKIP_RESULT");
+ assert.equal(skip?.diagnostics?.source_error, "http_403", "a refusal read in the page is still reported as rate limiting");
 });

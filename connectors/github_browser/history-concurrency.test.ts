@@ -32,6 +32,7 @@ interface Harness {
 function start(overrides: {
 	emit?: (message: EmittedMessage) => Promise<void>;
 	failHistorySearch?: boolean;
+	apiFromHost?: boolean;
 } = {}): Harness {
 	const log: string[] = [];
 	const messages: EmittedMessage[] = [];
@@ -43,6 +44,7 @@ function start(overrides: {
 	let markEventsStarted = () => {};
 	const eventsStarted = new Promise<void>((resolve) => { markEventsStarted = resolve; });
 	const services: BrowserServices = {
+		apiFromHost: overrides.apiFromHost ?? true,
 		openPage: async (url) => {
 			if (isHomepage(url)) return { requestedUrl: url, currentUrl: url, html: owner };
 			log.push(`page:${url}`);
@@ -50,7 +52,7 @@ function start(overrides: {
 			return { requestedUrl: url, currentUrl: url, html: resolveFixture(url).body };
 		},
 		fetchPublicJson: async (url) => {
-			if (url.includes("/events/public")) markEventsStarted();
+			if (url.includes("/events/public")) { log.push("events:request"); markEventsStarted(); }
 			if (isHistory(url)) {
 				log.push("history:request");
 				markStarted();
@@ -150,4 +152,17 @@ test("a publication failure in a browser stream lets history finish before colle
 	const settled = harness.log.length;
 	await new Promise((resolve) => setTimeout(resolve, 30));
 	assert.equal(harness.log.length, settled, "nothing is emitted after collection rejects");
+});
+
+test("when API calls go through the page, events and history wait for the browser streams", async () => {
+	const harness = start({ apiFromHost: false });
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	assert.equal(harness.log.some((line) => line === "history:request"), false, "history sent a call while the page was busy");
+	assert.equal(harness.log.some((line) => line === "events:request"), false, "events sent a call while the page was busy");
+	harness.release();
+	await harness.run;
+	const firstApi = harness.log.findIndex((line) => line === "history:request");
+	const lastPage = harness.log.reduce((last, line, index) => (line.startsWith("page:") ? index : last), -1);
+	assert.ok(firstApi > lastPage, "every browser page was read before the first history call");
+	assert.deepEqual([...harness.records].sort(), [...ALL].sort());
 });

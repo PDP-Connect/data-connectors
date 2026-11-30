@@ -11,6 +11,13 @@ export type GitHubBrowserCollectContext = Pick<
 >;
 
 export interface BrowserServices {
+	/**
+	 * True when `fetchPublicJson` sends from the user's own machine, so it does
+	 * not use the run's page and can run beside the browser streams. Absent or
+	 * false means the calls go through the page: the collector then runs events
+	 * and history after the browser streams.
+	 */
+	apiFromHost?: boolean;
 	fetchPublicJson(url: string): Promise<{
 		readonly requestedUrl: string;
 		readonly responseUrl: string;

@@ -74,6 +74,9 @@ function rateLimitOf(value: unknown): RateLimitObservation | undefined {
 
 export function createRateLimitPacer({ now, sleep, maxTotalWaitMs = MAX_TOTAL_RATE_LIMIT_WAIT_MS }: PacerOptions) {
 	const windows = new Map<string, Window>();
+	// Secondary limits send retry-after with no spent window. The pause belongs to
+	// the resource, so every lane's next request waits it out, not only the refused one.
+	const cooldowns = new Map<string, number>();
 	let waitedMs = 0;
 
 	const nowMs = (): number => now().getTime();
@@ -118,6 +121,10 @@ export function createRateLimitPacer({ now, sleep, maxTotalWaitMs = MAX_TOTAL_RA
 				if (waitMs > 0 && !(await spend(waitMs))) break;
 				if (windows.get(resource) === spent) windows.delete(resource);
 			}
+			// A refusal on another lane may have set a cooldown while this lane waited.
+			for (let until = cooldowns.get(resource); until !== undefined && until > nowMs(); until = cooldowns.get(resource)) {
+				if (!(await spend(until - nowMs()))) break;
+			}
 			let result: T | undefined;
 			let failure: unknown;
 			try {
@@ -129,6 +136,9 @@ export function createRateLimitPacer({ now, sleep, maxTotalWaitMs = MAX_TOTAL_RA
 			const refused = observe(resource, rateLimit);
 			const status = result === undefined ? githubHttpStatus(failure) : result.status;
 			const waitMs = status !== undefined && LIMIT_STATUSES.has(status) ? refusalWaitMs(rateLimit) : null;
+			if (attempt === 0 && waitMs !== null) {
+				cooldowns.set(resource, Math.max(cooldowns.get(resource) ?? 0, nowMs() + waitMs));
+			}
 			if (attempt === 0 && waitMs !== null && (await spend(waitMs))) {
 				// Clear the refusal's own window; a newer spent one, if stored,
 				// is waited out before the retry.

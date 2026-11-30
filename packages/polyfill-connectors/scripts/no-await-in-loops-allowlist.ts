@@ -2548,21 +2548,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/github_browser/collector.ts",
-			line: 484,
+			line: 490,
 			column: 21,
 			category: "dependent_pagination",
 			note: "Fetch history search pages in order, paced by GitHub's rate-limit headers; InventoryEvidence issues each next page only after the previous page is observed.",
 		},
 		{
 			path: "connectors/github_browser/collector.ts",
-			line: 515,
+			line: 521,
 			column: 34,
 			category: "ordered_protocol_emission",
 			note: "Emit each validated history item before stream coverage can be reported.",
 		},
 		{
 			path: "connectors/github_browser/collector.ts",
-			line: 567,
+			line: 573,
 			column: 20,
 			category: "dependent_pagination",
 			note: "Enumerate REST starred pages in order; InventoryEvidence issues the next request only after a bound Link continuation.",
@@ -2583,10 +2583,17 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/github_browser/rate-limit.ts",
-			line: 118,
+			line: 121,
 			column: 25,
 			category: "bounded_retry_polling",
 			note: "Wait out a spent rate-limit window, again only if another lane observed a newer spent window meanwhile, before the request and its one refusal retry; the run's total wait budget bounds the waits.",
+		},
+		{
+			path: "connectors/github_browser/rate-limit.ts",
+			line: 126,
+			column: 11,
+			category: "bounded_retry_polling",
+			note: "Wait out a retry-after cooldown another lane set, again only if a later refusal extended it meanwhile, before this lane's request; the run's total wait budget bounds the waits.",
 		},
 		{
 			path: "connectors/github_browser/rate-limit.test.ts",

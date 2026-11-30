@@ -299,3 +299,37 @@ test("a refusal from an older window retries only after the newer stored window 
 	assert.deepEqual(clock.sleeps, [30_000 + RATE_LIMIT_RESET_MARGIN_MS, 60_000]);
 	assert.equal(retrySentAt, START_MS + 90_000 + RATE_LIMIT_RESET_MARGIN_MS);
 });
+
+test("a retry-after cooldown holds the other lanes' next requests, not only the refused one", async () => {
+	const { clock, now } = fakeClock();
+	const sleeps: number[] = [];
+	let wake = () => {};
+	const gate = new Promise<void>((resolve) => { wake = resolve; });
+	const sleep = async (ms: number) => {
+		sleeps.push(ms);
+		const target = clock.ms + ms;
+		await gate;
+		clock.ms = Math.max(clock.ms, target);
+	};
+	const pacer = createRateLimitPacer({ now, sleep });
+	const refusal = httpError(403, { remaining: 20, resetEpochSeconds: null, retryAfterSeconds: 30 });
+	const sentAt: Array<{ lane: string; at: number }> = [];
+	let laneAFirst = true;
+	const laneA = pacer.send(SEARCH_URL, async () => {
+		sentAt.push({ lane: "a", at: clock.ms - START_MS });
+		if (laneAFirst) { laneAFirst = false; throw refusal; }
+		return { status: 200 };
+	});
+	await new Promise((resolve) => setImmediate(resolve));
+	// Lane A is now sleeping out the cooldown; lane B asks to send meanwhile.
+	const laneB = pacer.send(SEARCH_URL, async () => {
+		sentAt.push({ lane: "b", at: clock.ms - START_MS });
+		return { status: 200 };
+	});
+	await new Promise((resolve) => setImmediate(resolve));
+	assert.deepEqual(sentAt.map((sent) => sent.lane), ["a"], "lane B waits for the cooldown");
+	wake();
+	await Promise.all([laneA, laneB]);
+	assert.equal(sentAt.find((sent) => sent.lane === "b")?.at, 30_000);
+	assert.equal(sentAt.find((sent) => sent.lane === "a" && sent.at > 0)?.at, 30_000);
+});
