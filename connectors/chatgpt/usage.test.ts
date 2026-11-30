@@ -407,7 +407,9 @@ test("list projection keeps timestamps and flags and drops title, snippet and ur
 		"/conversations?offset=0&limit=100&order=updated",
 		"conversation_list",
 	);
-	const raw = res.json as { items: Array<Record<string, unknown>> };
+	assert.equal(res.status, 200);
+	const raw = res.json as { items: Array<Record<string, unknown>> } | null;
+	assert.ok(raw, "the conversation list response has a projection");
 	assert.equal(raw.items.length, 2);
 	assert.deepEqual(Object.keys(raw.items[0] ?? {}).sort(), [
 		"create_time",
@@ -1246,7 +1248,7 @@ test("a deferred sample is labelled incomplete without failing the summary", asy
 	});
 	await run();
 	const [s] = records(harness, "usage_summary");
-	const sample = s?.detail_sample as Record<string, unknown>;
+	const sample = sub(s, "detail_sample");
 	assert.equal(sample.complete, false);
 	assert.equal(sample.n_read, 0);
 	assert.equal(
@@ -1591,8 +1593,9 @@ test("fixture capture of projected usage reads never names a raw id (index.ts ca
 	assert.equal(captured.length, 5);
 	// Bodies keep their shape (counts, flags) but no id or cursor.
 	const list = captured[2] as {
-		body: { items: Array<Record<string, unknown>> };
+		body: { items: Array<Record<string, unknown>> } | null;
 	};
+	assert.ok(list.body, "the capture contains the projected list body");
 	assert.equal(list.body.items[0]?.id, "{conversation_id}");
 	assert.equal(typeof list.body.items[0]?.update_time, "number");
 	const text = JSON.stringify(captured);
@@ -2164,7 +2167,13 @@ test("task keys come from the task id or creation time, never its text", async (
 				],
 			}),
 	});
-	const projected = (await inPage("/tasks", "task_stats")).json as { task_count: number; task_keys: string[] };
+	const response = await inPage("/tasks", "task_stats");
+	assert.equal(response.status, 200);
+	const projected = response.json as {
+		task_count: number;
+		task_keys: string[];
+	} | null;
+	assert.ok(projected, "the task response has a projection");
 	assert.equal(projected.task_count, 3);
 	assert.deepEqual(projected.task_keys, ["task-a", `created-${Date.parse("2026-10-02T00:00:00Z")}`]);
 	assert.equal(JSON.stringify(projected).includes("CANARY"), false);

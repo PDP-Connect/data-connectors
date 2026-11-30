@@ -6153,7 +6153,7 @@ test("runConversationsAndMessagesStreams: empty forward poll emits zero coverage
 					} as ChatGptJson,
 				};
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const deps: StreamDeps = {
@@ -6252,7 +6252,7 @@ test("runConversationsAndMessagesStreams: a malformed 200 on the shared /convers
 			if (path.startsWith("/conversations/search?")) {
 				return { status: 200, json: null };
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const deps: StreamDeps = {
@@ -6366,8 +6366,13 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 		return { harness, deps };
 	};
 
+	const collect = (deps: StreamDeps, state: CollectContext["state"]) =>
+		runConversationsAndMessagesStreams(deps, state, {
+			detailPacing: NO_DETAIL_WAITS,
+		});
+
 	const first = run(false);
-	await runConversationsAndMessagesStreams(first.deps, {});
+	await collect(first.deps, {});
 	const firstState = first.harness.protocolMessages.find(
 		(message) => message.type === "STATE" && message.stream === "conversations",
 	);
@@ -6380,7 +6385,7 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 	});
 
 	const second = run(true);
-	await runConversationsAndMessagesStreams(second.deps, {
+	await collect(second.deps, {
 		conversations: firstCursor,
 	});
 	const emittedIds = new Set(
@@ -6419,7 +6424,7 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 	);
 
 	const missingBoundaryRun = run(true, true);
-	await runConversationsAndMessagesStreams(missingBoundaryRun.deps, {
+	await collect(missingBoundaryRun.deps, {
 		conversations: firstCursor,
 	});
 	const partialState = missingBoundaryRun.harness.protocolMessages.find(
@@ -6457,7 +6462,7 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 	);
 
 	const suffixBackfillRun = run(true, true);
-	await runConversationsAndMessagesStreams(suffixBackfillRun.deps, {
+	await collect(suffixBackfillRun.deps, {
 		conversations: {
 			backfill: {
 				position_hint: 60,
@@ -6482,7 +6487,7 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 		"a suffix rescan with a missing boundary restarts from the list start",
 	);
 	const restartedSuffixRun = run(true, true);
-	await runConversationsAndMessagesStreams(restartedSuffixRun.deps, {
+	await collect(restartedSuffixRun.deps, {
 		conversations: suffixCursor,
 	});
 	// old-0 sits before the prior suffix cursor. It already has a record, so the
@@ -6513,7 +6518,7 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 	);
 
 	const rateLimitedRun = run(true, true, 30);
-	await runConversationsAndMessagesStreams(rateLimitedRun.deps, {
+	await collect(rateLimitedRun.deps, {
 		conversations: partialState.cursor as Record<string, unknown>,
 	});
 	const rateLimitedState = rateLimitedRun.harness.protocolMessages.find(
@@ -6535,7 +6540,7 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 	);
 
 	const resumedAfterRateLimit = run(true, true);
-	await runConversationsAndMessagesStreams(resumedAfterRateLimit.deps, {
+	await collect(resumedAfterRateLimit.deps, {
 		conversations: rateLimitedState.cursor as Record<string, unknown>,
 	});
 	const resumedState = resumedAfterRateLimit.harness.protocolMessages.find(
@@ -6690,7 +6695,7 @@ test("runConversationsAndMessagesStreams: CURSOR SAFETY — a truncated walk lea
 			if (path.startsWith("/conversation/")) {
 				return readConversationDetail(path);
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const run1Deps: StreamDeps = {
@@ -6785,7 +6790,7 @@ test("runConversationsAndMessagesStreams: CURSOR SAFETY — a truncated walk lea
 			if (path.startsWith("/conversation/")) {
 				return readConversationDetail(path);
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const run2Deps: StreamDeps = {
@@ -6873,7 +6878,7 @@ test("runConversationsAndMessagesStreams: a backlog-gap re-list that comes back 
 			if (path.startsWith("/conversations/search?")) {
 				return { status: 200, json: null };
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const deps: StreamDeps = {
@@ -6924,7 +6929,7 @@ for (const [label, body] of CHATGPT_WRONG_SHAPE_BODIES) {
 				if (path.startsWith("/conversations/search?")) {
 					return { status: 200, json: body };
 				}
-				throw new Error(`unexpected fetch ${path}`);
+				assert.fail(`unexpected fetch ${path}`);
 			},
 		};
 		const deps: StreamDeps = {
@@ -7019,7 +7024,7 @@ test("runConversationsAndMessagesStreams: an http_error on the SECOND /conversat
 			if (path.startsWith("/conversation/")) {
 				return emptyConversationDetail(path);
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const deps: StreamDeps = {
@@ -7100,7 +7105,7 @@ test("runConversationsAndMessagesStreams: a genuine empty /conversations page re
 			if (path.startsWith("/conversations/search?")) {
 				return { status: 200, json: { items: [] } };
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const deps: StreamDeps = {
@@ -7178,7 +7183,7 @@ test("runConversationsAndMessagesStreams: hitting the PAGINATION_SAFETY_LIMIT mi
 			if (path.startsWith("/conversation/")) {
 				return emptyConversationDetail(path);
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const deps: StreamDeps = {
@@ -7268,7 +7273,7 @@ test("conversation search slices resume past 5000 while a truncated head still l
 					} };
 				}
 				if (path.startsWith("/conversation/")) return emptyConversationDetail(path);
-				throw new Error(`unexpected fetch ${path}`);
+				assert.fail(`unexpected fetch ${path}`);
 			},
 		};
 		await runConversationsAndMessagesStreams({

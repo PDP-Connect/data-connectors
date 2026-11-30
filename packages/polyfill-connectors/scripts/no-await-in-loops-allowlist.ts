@@ -1120,7 +1120,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/chatgpt/integration.test.ts",
-			line: 7639,
+			line: 7644,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "runConversationsAndMessagesStreams(): test drives and asserts an ordered per-case side effect.",
@@ -1134,14 +1134,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/chatgpt/integration.test.ts",
-			line: 13_611,
+			line: 13_616,
 			column: 20,
 			category: "test_assertion_sequencing",
 			note: "oversize-text cases run one at a time because each sets the process-wide blob spool environment.",
 		},
 		{
 			path: "connectors/chatgpt/integration.test.ts",
-			line: 13_955,
+			line: 13_960,
 			column: 32,
 			category: "test_assertion_sequencing",
 			note: "tool-recipient cases run one at a time because each sets the process-wide blob spool environment.",
