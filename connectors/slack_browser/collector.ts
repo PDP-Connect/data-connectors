@@ -782,6 +782,33 @@ async function emitMessage(
 }
 
 /** A whole thread. The parent comes back as the first reply and is emitted only when asked. */
+const PAGINATION_INCOMPLETE_REASON = "pagination_incomplete";
+
+function markPageSeen(
+	method: string,
+	messages: readonly { ts: string }[],
+	seenPages: Set<string>,
+): void {
+	if (messages.length === 0) return;
+	const key = JSON.stringify(messages.map((message) => message.ts));
+	if (seenPages.has(key)) {
+		throw new SlackApiError(method, PAGINATION_INCOMPLETE_REASON, true, null);
+	}
+	seenPages.add(key);
+}
+
+function continuingCursor(
+	method: string,
+	cursor: string,
+	seenCursors: Set<string>,
+): string {
+	if (cursor === "" || seenCursors.has(cursor)) {
+		throw new SlackApiError(method, PAGINATION_INCOMPLETE_REASON, true, null);
+	}
+	seenCursors.add(cursor);
+	return cursor;
+}
+
 async function emitThread(
 	run: Run,
 	team: SignedInTeam,
@@ -790,6 +817,8 @@ async function emitThread(
 	includeParent: boolean,
 ): Promise<void> {
 	let cursor = "";
+	const seenPages = new Set<string>();
+	const seenCursors = new Set<string>();
 	for (let pageNo = 0; pageNo < MAX_PAGES_PER_THREAD; pageNo += 1) {
 		const params: Record<string, string> = {
 			channel: channelId,
@@ -826,15 +855,18 @@ async function emitThread(
 			}
 			throw error;
 		}
+		markPageSeen("conversations.replies", answer.messages ?? [], seenPages);
 		for (const reply of answer.messages ?? []) {
 			if (reply.ts !== parentTs || (includeParent && pageNo === 0)) {
 				await emitMessage(run, channelId, reply);
 			}
 		}
-		cursor = answer.response_metadata?.next_cursor ?? "";
-		if (!answer.has_more || cursor === "") {
-			return;
-		}
+		if (!answer.has_more) return;
+		cursor = continuingCursor(
+			"conversations.replies",
+			answer.response_metadata?.next_cursor ?? "",
+			seenCursors,
+		);
 	}
 	// The page cap ran out with `has_more` still true: the thread was not read
 	// to its end. Throwing sends the conversation to the gap handling instead
@@ -873,6 +905,8 @@ async function walkHistory(
 ): Promise<string | null> {
 	let cursor = "";
 	let newestTs: string | null = null;
+	const seenPages = new Set<string>();
+	const seenCursors = new Set<string>();
 	for (let pageNo = 0; pageNo < MAX_PAGES_PER_CONVERSATION; pageNo += 1) {
 		const answer = parseAnswer(
 			historySchema,
@@ -883,6 +917,7 @@ async function walkHistory(
 				historyParams(conversation.id, window, cursor),
 			),
 		);
+		markPageSeen("conversations.history", answer.messages ?? [], seenPages);
 		for (const message of answer.messages ?? []) {
 			const active =
 				isThreadParent(message) &&
@@ -906,10 +941,12 @@ async function walkHistory(
 			`${conversationLabel(conversation)}: ${run.messagesEmitted} messages read this run`,
 			{ count: run.messagesEmitted, stream: "messages" },
 		);
-		cursor = answer.response_metadata?.next_cursor ?? "";
-		if (!answer.has_more || cursor === "") {
-			return newestTs;
-		}
+		if (!answer.has_more) return newestTs;
+		cursor = continuingCursor(
+			"conversations.history",
+			answer.response_metadata?.next_cursor ?? "",
+			seenCursors,
+		);
 	}
 	await run.ctx.progress(
 		`${conversationLabel(conversation)}: stopped after ${MAX_PAGES_PER_CONVERSATION} pages with more history left`,
@@ -1113,7 +1150,8 @@ async function readConversation(
 			reason:
 				error.reason === "ratelimited"
 					? "rate_limited"
-					: error.reason === PAGE_CAP_REASON
+					: error.reason === PAGE_CAP_REASON ||
+							error.reason === PAGINATION_INCOMPLETE_REASON
 						? "temporary_unavailable"
 						: "retry_exhausted",
 		});
