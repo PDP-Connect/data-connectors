@@ -29,17 +29,6 @@
  * fixture path exists — the gate reports that honestly rather than asserting
  * anything about a stream it never touched.
  *
- * Deliberately excluded from the aggregate gate: YNAB's per-budget streams
- * that route through its real governed `ynab()` fetch. Its module-level HTTP
- * governor (`createConnectorHttpGovernor` in connectors/ynab/index.ts) paces
- * every request through a real GCRA bucket with a 20-second floor interval
- * and no test-mode bypass. `ynabCollect`'s own sanctioned DI seam — an
- * injected `request` function (see `driveYnabAccountStats` below) — avoids
- * the governor entirely without bypassing or weakening it, so `account_stats`
- * (this gate's `singleton_presence` driver) is driven through it; the
- * remaining YNAB streams stay off this gate and rely on YNAB's own dedicated
- * suites (e.g. scheduled-transactions-coverage.test.ts, budgets-considered.test.ts).
- *
  * This module intentionally covers only the connectors this gate can
  * currently drive cheaply (a few seconds, no real network pacing) without
  * live credentials. Every other production-ready connector's required
@@ -1125,31 +1114,22 @@ function ynabAccount(
 	};
 }
 
-/**
- * Drives `ynabCollect` with the given fake `request`, keyed by path suffix,
- * mirroring connectors/ynab/collect-terminal-coverage.test.ts's own
- * `fakeRequest`. Shared by both capability-pin scenarios below — only the
- * fake `request` differs:
- *   - nonzero: one budget with one account -> real `enumeration_boundary`.
- *   - zero-budget: `ynabCollect` never iterates a budget, so `account_stats`
- *     (a per-budget-derived stream) never stages a coverage claim at all.
- */
-async function driveYnabAccountStats(
+async function driveYnab(
 	request: <T>(path: string) => Promise<T>,
+	streams: readonly string[] = ["accounts", "account_stats"],
 ): Promise<DriverResult> {
 	const { ynabCollect } = await import("../ynab/index.ts");
 	const { validateRecord } = await import("../ynab/schemas.ts");
-
+	const scope = { streams: streams.map((name) => ({ name })) };
 	return runDirectImportDriver(validateRecord, async (harness) => {
 		await ynabCollect(
 			{
 				...baseCollectContextStubs(harness),
 				credentials: { YNAB_PERSONAL_ACCESS_TOKEN: "coverage-conformance" },
-				requested: new Map([
-					["accounts", { name: "accounts" }],
-					["account_stats", { name: "account_stats" }],
-				]),
-				scope: { streams: [{ name: "accounts" }, { name: "account_stats" }] },
+				requested: new Map(
+					scope.streams.map((stream) => [stream.name, stream]),
+				),
+				scope,
 				state: {},
 			},
 			request,
@@ -1157,20 +1137,133 @@ async function driveYnabAccountStats(
 	});
 }
 
-function fakeYnabRequestWithOneAccount<T>(path: string): Promise<T> {
-	if (path === "/budgets") {
-		return Promise.resolve({
-			data: { budgets: [{ id: YNAB_BUDGET, name: "Fixture Budget" }] },
-		} as T);
+const YNAB_STREAMS = [
+	"budgets",
+	"accounts",
+	"account_stats",
+	"category_groups",
+	"categories",
+	"payees",
+	"payee_locations",
+	"transactions",
+	"scheduled_transactions",
+	"months",
+	"month_categories",
+];
+const YNAB_GROUP = "22222222-2222-4222-8222-222222222222";
+const YNAB_PAYEE = "33333333-3333-4333-8333-333333333333";
+const YNAB_MONTH = {
+	month: "2026-04-01",
+	income: 50000,
+	budgeted: 30000,
+	activity: -1000,
+	to_be_budgeted: 20000,
+	deleted: false,
+};
+const YNAB_CATEGORY = {
+	id: "44444444-4444-4444-8444-444444444444",
+	name: "Food",
+	category_group_id: YNAB_GROUP,
+	hidden: false,
+	budgeted: 30000,
+	activity: -1000,
+	balance: 29000,
+	deleted: false,
+};
+const YNAB_ENDPOINTS = new Map<string, object>([
+	["/budgets", { budgets: [{ id: YNAB_BUDGET, name: "Fixture Budget" }] }],
+	[
+		`/budgets/${YNAB_BUDGET}/accounts`,
+		{ accounts: [ynabAccount(YNAB_ACCOUNT)], server_knowledge: 100 },
+	],
+	[
+		`/budgets/${YNAB_BUDGET}/categories`,
+		{
+			category_groups: [
+				{
+					id: YNAB_GROUP,
+					name: "Expenses",
+					hidden: false,
+					deleted: false,
+					categories: [YNAB_CATEGORY],
+				},
+			],
+			server_knowledge: 200,
+		},
+	],
+	[
+		`/budgets/${YNAB_BUDGET}/payees`,
+		{
+			payees: [{ id: YNAB_PAYEE, name: "Grocer", deleted: false }],
+			server_knowledge: 300,
+		},
+	],
+	[
+		`/budgets/${YNAB_BUDGET}/payee_locations`,
+		{
+			payee_locations: [
+				{
+					id: "55555555-5555-4555-8555-555555555555",
+					payee_id: YNAB_PAYEE,
+					latitude: "0.5",
+					longitude: "-1.5",
+					deleted: false,
+				},
+			],
+		},
+	],
+	[
+		`/budgets/${YNAB_BUDGET}/transactions`,
+		{
+			transactions: [
+				{
+					id: "66666666-6666-4666-8666-666666666666",
+					account_id: YNAB_ACCOUNT,
+					date: "2026-04-04",
+					amount: -1000,
+					cleared: "cleared",
+					approved: true,
+					deleted: false,
+				},
+			],
+			server_knowledge: 400,
+		},
+	],
+	[
+		`/budgets/${YNAB_BUDGET}/scheduled_transactions`,
+		{
+			scheduled_transactions: [
+				{
+					id: "77777777-7777-4777-8777-777777777777",
+					account_id: YNAB_ACCOUNT,
+					date_first: "2026-04-01",
+					date_next: "2026-05-01",
+					amount: -2000,
+					frequency: "monthly",
+					deleted: false,
+				},
+			],
+			server_knowledge: 500,
+		},
+	],
+	[
+		`/budgets/${YNAB_BUDGET}/months`,
+		{ months: [YNAB_MONTH], server_knowledge: 600 },
+	],
+	[
+		`/budgets/${YNAB_BUDGET}/months/${YNAB_MONTH.month}`,
+		{ month: { ...YNAB_MONTH, categories: [YNAB_CATEGORY] } },
+	],
+]);
+
+function fakeYnabRequest<T>(path: string): Promise<T> {
+	const data = YNAB_ENDPOINTS.get(path);
+	if (!data) {
+		return Promise.reject(
+			new Error(`unexpected YNAB fixture request: ${path}`),
+		);
 	}
-	if (path === `/budgets/${YNAB_BUDGET}/accounts`) {
-		return Promise.resolve({
-			data: { accounts: [ynabAccount(YNAB_ACCOUNT)], server_knowledge: 100 },
-		} as T);
-	}
-	return Promise.reject(
-		new Error(`ynab_http_404 [endpoint ${path}]: not_found`),
-	);
+	return Promise.resolve({ data } as T);
 }
 
 function fakeYnabRequestWithZeroBudgets<T>(path: string): Promise<T> {
@@ -1181,7 +1274,7 @@ function fakeYnabRequestWithZeroBudgets<T>(path: string): Promise<T> {
 
 export const YNAB_ACCOUNT_STATS_ZERO_BUDGETS_DRIVER: ConnectorDriver = {
 	coveredStreams: ["account_stats"],
-	run: () => driveYnabAccountStats(fakeYnabRequestWithZeroBudgets),
+	run: () => driveYnab(fakeYnabRequestWithZeroBudgets),
 };
 
 /**
@@ -1228,8 +1321,7 @@ function fakeYnabRequestWithTwoBudgetsOneMalformedAccount<T>(
 export const YNAB_ACCOUNT_STATS_TWO_BUDGETS_ONE_MALFORMED_DRIVER: ConnectorDriver =
 	{
 		coveredStreams: ["account_stats"],
-		run: () =>
-			driveYnabAccountStats(fakeYnabRequestWithTwoBudgetsOneMalformedAccount),
+		run: () => driveYnab(fakeYnabRequestWithTwoBudgetsOneMalformedAccount),
 	};
 
 export interface ConnectorDriver {
@@ -1271,8 +1363,8 @@ export const CONNECTOR_DRIVERS: Record<string, ConnectorDriver> = {
 		run: driveReddit,
 	},
 	ynab: {
-		coveredStreams: ["account_stats"],
-		run: () => driveYnabAccountStats(fakeYnabRequestWithOneAccount),
+		coveredStreams: YNAB_STREAMS,
+		run: () => driveYnab(fakeYnabRequest, YNAB_STREAMS),
 	},
 };
 
@@ -1533,21 +1625,4 @@ export const KNOWN_UNEXERCISED_COVERAGE: ReadonlySet<string> = new Set([
 	// Dedicated integration fixtures do not establish coverage in this gate.
 	"wholefoods.order_items",
 	"wholefoods.orders",
-	// YNAB: module-level paced HTTP governor (createConnectorHttpGovernor,
-	// 20s floor interval) for every stream except account_stats, which this
-	// gate drives through ynabCollect's own DI seam (see driveYnabAccountStats
-	// above). YNAB's own dedicated per-stream suites (accounts.test.ts,
-	// budgets-considered.test.ts, category-groups-checkpoint.test.ts,
-	// scheduled-transactions-coverage.test.ts, collect-terminal-coverage.test.ts,
-	// etc.) are the proof surface for the remaining streams.
-	"ynab.budgets",
-	"ynab.accounts",
-	"ynab.category_groups",
-	"ynab.categories",
-	"ynab.payees",
-	"ynab.payee_locations",
-	"ynab.transactions",
-	"ynab.scheduled_transactions",
-	"ynab.months",
-	"ynab.month_categories",
 ]);
