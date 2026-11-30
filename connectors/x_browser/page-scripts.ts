@@ -20,7 +20,7 @@
 /** The page global that holds the observer's buffer. */
 export const OBSERVER_GLOBAL = "__pdppXObserver";
 /** Bump when observer semantics change; incompatible wrappers need a fresh page. */
-const OBSERVER_VERSION = 4;
+const OBSERVER_VERSION = 5;
 
 export interface ObserverConfig {
 	/** How much of a non-200 body is kept for an operation that is not wanted. */
@@ -160,6 +160,7 @@ export function installObserverScript(config: ObserverConfig): string {
 		try {
 			const request = describe(url);
 			if (request) requests.set(this, request);
+			else requests.delete(this);
 		} catch (error) {}
 		return xhrOpen.apply(this, arguments);
 	};
