@@ -847,7 +847,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/chatgpt/download-speed-sim.test.ts",
-			line: 148,
+			line: 149,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "onFakeClock(): let pending work settle before advancing the fake clock one step.",

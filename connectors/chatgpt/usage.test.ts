@@ -1131,8 +1131,11 @@ test("the default run reads detail only for this run's 30 most recently updated 
 	});
 	await run();
 	assert.equal(resolveUsageDetailPlan({}).size, DEFAULT_DETAIL_SAMPLE);
-	const batches = calls.filter((c) => c.path === "/conversations/batch");
-	assert.equal(batches.length, DEFAULT_DETAIL_SAMPLE / 10);
+	const batches = calls.filter((call) => call.projection === "conversation_detail");
+	assert.deepEqual(
+		batches.map((call) => call.path),
+		Array.from({ length: DEFAULT_DETAIL_SAMPLE / 10 }, () => "/conversations/batch"),
+	);
 	const asked = batches.flatMap(
 		(c) => (c.body as { conversation_ids: string[] }).conversation_ids,
 	);
@@ -1140,7 +1143,6 @@ test("the default run reads detail only for this run's 30 most recently updated 
 		[...asked].sort(),
 		Array.from({ length: 30 }, (_, i) => rawConvId(i)).sort(),
 	);
-	assert.ok(!calls.some((c) => c.path.startsWith("/conversation/")));
 	const [summary] = records(harness, "usage_summary");
 	const sample = sub(summary, "detail_sample");
 	assert.equal(sample.n_conversations, 30);

@@ -62,6 +62,7 @@ interface SimResult {
 	detailMs: number;
 	conversations: number;
 	gaps: number;
+	covered: Record<string, number | undefined>;
 	peakBatchesInFlight: number;
 	peakSearchesInFlight: number;
 	batchStarts: { atMs: number; inFlight: number }[];
@@ -336,6 +337,11 @@ async function simulate(
 			listingMs: lastSearchDoneAt,
 			detailMs: endedAt - lastSearchDoneAt,
 			conversations: ids.size,
+			covered: Object.fromEntries(
+				harness.protocolMessages
+					.filter((message) => message.type === "DETAIL_COVERAGE")
+					.map((message) => [message.stream, message.covered]),
+			),
 			gaps: harness.protocolMessages.filter(
 				(message) => message.type === "DETAIL_GAP",
 			).length,
@@ -400,6 +406,10 @@ test("a 3,100-conversation first connect keeps pace with the reference at K=4 an
 	const k8 = await simulate(8);
 	report(t, "K=8", k8);
 	for (const result of [k4, k8]) {
+		assert.deepEqual(result.covered, {
+			conversations: CONVERSATIONS,
+			messages: CONVERSATIONS,
+		});
 		assert.equal(result.conversations, CONVERSATIONS);
 		assert.equal(result.gaps, 0);
 		assert.equal(
