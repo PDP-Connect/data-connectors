@@ -1,0 +1,15 @@
+{
+	"format": "pdpp.fixture-provenance/1",
+	"class": "synthetic-but-shape-real",
+	"derived_from": {
+		"conversations, messages": "The list item in __fixtures__/usage-account-endpoints-canary.json and the published conversation detail and message node formats at https://github.com/pionxzh/chatgpt-exporter/blob/master/src/api.ts. One invented conversation and message were collected through runConversationsAndMessagesStreams.",
+		"memories, custom_instructions": "The memory and user-system-message objects in __fixtures__/usage-account-endpoints-canary.json document field names and types observed on 2026-10-15. The pilot uses invented text, identifiers and dates.",
+		"custom_gpts": "integration.test.ts documents the info/list wrapper observed in UAT run_1786417045973. The parser projects the same wrapper with an invented private GPT.",
+		"shared_conversations": "The published listing response at https://github.com/terminalcommandnewsletter/everything-chatgpt#listing-shared-conversations supplies the id, conversation_id, title and ISO timestamp formats. All values are invented.",
+		"account_plan": "__fixtures__/accounts-check.json and accounts-check-pro.json preserve the structures of a lapsed subscription and a renewing subscription with placeholder identifiers and dates, as documented in parsers.test.ts.",
+		"account_profile, usage_summary": "The full two-stream example in usage.test.ts emits these aggregate records from the committed live-probe-shaped account endpoints, scrubbed accounts-check fixture and synthetic conversation export fixture. Counts describe those synthetic inputs."
+	},
+	"note": "These are independent examples of emitted row formats. No account was contacted and no private recording was read to prepare this pilot.",
+	"labeled_by": "Codex",
+	"labeled_at": "2026-11-30"
+}

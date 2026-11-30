@@ -5935,33 +5935,27 @@ test("runConversationsAndMessagesStreams: one run budget bounds the recovery pas
 	// reset between passes.
 	const harness = makeRecordingEmit(validateRecord);
 	const fetchedIds: string[] = [];
+	const etaMessages: string[] = [];
+	const forwardList = [
+		makeConvo({ id: "fwd-1", title: "f1", update_time: 1_700_000_300 }),
+		makeConvo({ id: "fwd-2", title: "f2", update_time: 1_700_000_200 }),
+	];
 	const api: ChatGptApi = {
 		auth: (): Promise<never> =>
 			Promise.reject(new Error("fakeApi.auth() unused in this test")),
 		fetch: async (path: string): Promise<ChatGptFetchResult> => {
 			await Promise.resolve();
-			if (path.startsWith("/conversations/search?")) {
-				// List walk: two new forward conversations, newest first.
+			if (
+				path.startsWith("/conversations/search?") ||
+				path.startsWith("/conversations?")
+			) {
+				// Both inventories agree. There is still no combined recovery and
+				// forward denominator, because the recovery pass happened first.
+				const params = new URL(path, "https://fixture.invalid").searchParams;
+				const start = Number(params.get("cursor") ?? params.get("offset"));
 				return {
 					status: 200,
-					json: {
-						items: [
-							{
-								id: "fwd-1",
-								title: "f1",
-								create_time: 1_700_000_300,
-								update_time: 1_700_000_300,
-								current_node: "a1",
-							},
-							{
-								id: "fwd-2",
-								title: "f2",
-								create_time: 1_700_000_200,
-								update_time: 1_700_000_200,
-								current_node: "a1",
-							},
-						],
-					} as ChatGptJson,
+					json: { items: forwardList.slice(start) },
 				};
 			}
 			fetchedIds.push(path);
@@ -5990,7 +5984,9 @@ test("runConversationsAndMessagesStreams: one run budget bounds the recovery pas
 		] as NonNullable<StreamDeps["detailGaps"]>,
 		emit: harness.emit,
 		emitRecord: harness.emitRecord,
-		progress: (): Promise<void> => Promise.resolve(),
+		progress: async (message) => {
+			etaMessages.push(message);
+		},
 		requested: new Map(
 			["conversations", "messages"].map((name) => [name, { name }]),
 		),
@@ -6021,6 +6017,14 @@ test("runConversationsAndMessagesStreams: one run budget bounds the recovery pas
 		true,
 		"the recovery pass spends budget before the forward pass",
 	);
+	assert.deepEqual(
+		progressTexts(harness.protocolMessages).filter((text) =>
+			text.startsWith("Synced "),
+		),
+		["Synced 1 conversation", "Synced 2 conversations"],
+		"recovery and forward detail completion produce one run-wide count",
+	);
+	assert.ok(etaMessages.every((text) => !/\d+ of \d+/.test(text)));
 
 	const gaps = harness.protocolMessages.filter(
 		(m): m is Extract<EmittedMessage, { type: "DETAIL_GAP" }> =>
@@ -6149,7 +6153,7 @@ test("runConversationsAndMessagesStreams: empty forward poll emits zero coverage
 					} as ChatGptJson,
 				};
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const deps: StreamDeps = {
@@ -6248,7 +6252,7 @@ test("runConversationsAndMessagesStreams: a malformed 200 on the shared /convers
 			if (path.startsWith("/conversations/search?")) {
 				return { status: 200, json: null };
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const deps: StreamDeps = {
@@ -6362,8 +6366,13 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 		return { harness, deps };
 	};
 
+	const collect = (deps: StreamDeps, state: CollectContext["state"]) =>
+		runConversationsAndMessagesStreams(deps, state, {
+			detailPacing: NO_DETAIL_WAITS,
+		});
+
 	const first = run(false);
-	await runConversationsAndMessagesStreams(first.deps, {});
+	await collect(first.deps, {});
 	const firstState = first.harness.protocolMessages.find(
 		(message) => message.type === "STATE" && message.stream === "conversations",
 	);
@@ -6376,7 +6385,7 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 	});
 
 	const second = run(true);
-	await runConversationsAndMessagesStreams(second.deps, {
+	await collect(second.deps, {
 		conversations: firstCursor,
 	});
 	const emittedIds = new Set(
@@ -6415,7 +6424,7 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 	);
 
 	const missingBoundaryRun = run(true, true);
-	await runConversationsAndMessagesStreams(missingBoundaryRun.deps, {
+	await collect(missingBoundaryRun.deps, {
 		conversations: firstCursor,
 	});
 	const partialState = missingBoundaryRun.harness.protocolMessages.find(
@@ -6453,7 +6462,7 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 	);
 
 	const suffixBackfillRun = run(true, true);
-	await runConversationsAndMessagesStreams(suffixBackfillRun.deps, {
+	await collect(suffixBackfillRun.deps, {
 		conversations: {
 			backfill: {
 				position_hint: 60,
@@ -6478,7 +6487,7 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 		"a suffix rescan with a missing boundary restarts from the list start",
 	);
 	const restartedSuffixRun = run(true, true);
-	await runConversationsAndMessagesStreams(restartedSuffixRun.deps, {
+	await collect(restartedSuffixRun.deps, {
 		conversations: suffixCursor,
 	});
 	// old-0 sits before the prior suffix cursor. It already has a record, so the
@@ -6509,7 +6518,7 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 	);
 
 	const rateLimitedRun = run(true, true, 30);
-	await runConversationsAndMessagesStreams(rateLimitedRun.deps, {
+	await collect(rateLimitedRun.deps, {
 		conversations: partialState.cursor as Record<string, unknown>,
 	});
 	const rateLimitedState = rateLimitedRun.harness.protocolMessages.find(
@@ -6531,7 +6540,7 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 	);
 
 	const resumedAfterRateLimit = run(true, true);
-	await runConversationsAndMessagesStreams(resumedAfterRateLimit.deps, {
+	await collect(resumedAfterRateLimit.deps, {
 		conversations: rateLimitedState.cursor as Record<string, unknown>,
 	});
 	const resumedState = resumedAfterRateLimit.harness.protocolMessages.find(
@@ -6686,7 +6695,7 @@ test("runConversationsAndMessagesStreams: CURSOR SAFETY — a truncated walk lea
 			if (path.startsWith("/conversation/")) {
 				return readConversationDetail(path);
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const run1Deps: StreamDeps = {
@@ -6781,7 +6790,7 @@ test("runConversationsAndMessagesStreams: CURSOR SAFETY — a truncated walk lea
 			if (path.startsWith("/conversation/")) {
 				return readConversationDetail(path);
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const run2Deps: StreamDeps = {
@@ -6869,7 +6878,7 @@ test("runConversationsAndMessagesStreams: a backlog-gap re-list that comes back 
 			if (path.startsWith("/conversations/search?")) {
 				return { status: 200, json: null };
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const deps: StreamDeps = {
@@ -6920,7 +6929,7 @@ for (const [label, body] of CHATGPT_WRONG_SHAPE_BODIES) {
 				if (path.startsWith("/conversations/search?")) {
 					return { status: 200, json: body };
 				}
-				throw new Error(`unexpected fetch ${path}`);
+				assert.fail(`unexpected fetch ${path}`);
 			},
 		};
 		const deps: StreamDeps = {
@@ -7015,7 +7024,7 @@ test("runConversationsAndMessagesStreams: an http_error on the SECOND /conversat
 			if (path.startsWith("/conversation/")) {
 				return emptyConversationDetail(path);
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const deps: StreamDeps = {
@@ -7096,7 +7105,7 @@ test("runConversationsAndMessagesStreams: a genuine empty /conversations page re
 			if (path.startsWith("/conversations/search?")) {
 				return { status: 200, json: { items: [] } };
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const deps: StreamDeps = {
@@ -7174,7 +7183,7 @@ test("runConversationsAndMessagesStreams: hitting the PAGINATION_SAFETY_LIMIT mi
 			if (path.startsWith("/conversation/")) {
 				return emptyConversationDetail(path);
 			}
-			throw new Error(`unexpected fetch ${path}`);
+			assert.fail(`unexpected fetch ${path}`);
 		},
 	};
 	const deps: StreamDeps = {
@@ -7264,7 +7273,7 @@ test("conversation search slices resume past 5000 while a truncated head still l
 					} };
 				}
 				if (path.startsWith("/conversation/")) return emptyConversationDetail(path);
-				throw new Error(`unexpected fetch ${path}`);
+				assert.fail(`unexpected fetch ${path}`);
 			},
 		};
 		await runConversationsAndMessagesStreams({
@@ -8191,12 +8200,8 @@ test("runConversationsAndMessagesStreams: retry-exhaustion wait envelope exhaust
 	// arm observedRecoverablePressure and defer the tail as durable gaps. This
 	// test verifies the lose-nothing fallback is preserved even after many waits.
 	//
-	// We run TWO separate conversations that both always throw
-	// ChatGptRecoverableRetryExhaustedError. convo-1 spends 8 cycles exhausting
-	// the no-progress counter (consecutiveWaitOutsWithoutSuccess reaches
-	// CHATGPT_CIRCUIT_WAIT_OUT_MAX_CYCLES). Then convo-2 hits the same error →
-	// envelope already spent → immediate latch on convo-2's first attempt.
-	// convo-3 is deferred as an upstream_pressure gap.
+	// The first detail never recovers. After eight waits and a final failed
+	// read, the remaining two details must be deferred without any requests.
 	const harness = makeRecordingEmit(validateRecord);
 	const listItems = [
 		makeConvo({ id: "c-exhaust-1", update_time: 1_700_001_001 }),
@@ -8219,11 +8224,7 @@ test("runConversationsAndMessagesStreams: retry-exhaustion wait envelope exhaust
 					},
 				});
 			}
-			// Both c-exhaust-1 and c-exhaust-2 always throw — permanently hostile.
-			if (
-				path === "/conversation/c-exhaust-1" ||
-				path === "/conversation/c-exhaust-2"
-			) {
+			if (path === "/conversation/c-exhaust-1") {
 				return Promise.reject(
 					new ChatGptRecoverableRetryExhaustedError(
 						`apiFetch got 429 on GET ${path} after retry budget exhausted bearer secret`,
@@ -8264,37 +8265,10 @@ test("runConversationsAndMessagesStreams: retry-exhaustion wait envelope exhaust
 		{ detailPacing: { random: () => 0, sleep: () => undefined } },
 	);
 
-	// c-exhaust-1: attempted 9 times (1 + 8 wait-out cycles exhausting the envelope).
-	assert.equal(
-		fetches.filter((p) => p === "/conversation/c-exhaust-1").length,
-		9,
-		"c-exhaust-1 must be retried 9 times before the bounded envelope is spent",
-	);
-	// c-exhaust-2 and c-exhaust-3: once observedRecoverablePressure is armed by
-	// c-exhaust-1's 9th failure, subsequent lane tasks are caught by the early
-	// guard before reaching the fetch attempt — no fetch is issued for either.
-	const detailPaths = fetches
-		.filter((path) =>
-			new URL(path, "https://chatgpt.test").pathname.startsWith(
-				"/conversation/",
-			),
-		)
-		.map((path) => {
-			const parsed = new URL(path, "https://chatgpt.test");
-			return {
-				hash: parsed.hash,
-				pathname: parsed.pathname,
-				search: parsed.search,
-			};
-		});
+	// The first failed read and its eight retries are the entire detail log.
 	assert.deepEqual(
-		detailPaths,
-		Array.from({ length: 9 }, () => ({
-			hash: "",
-			pathname: "/conversation/c-exhaust-1",
-			search: "",
-		})),
-		"only the exact c-exhaust-1 path may be fetched; parsed query and suffix mutants must fail this oracle",
+		fetches.filter((path) => path.startsWith("/conversation/")),
+		Array.from({ length: 9 }, () => "/conversation/c-exhaust-1"),
 	);
 
 	// Exactly 8 wait-out PROGRESS messages (all from c-exhaust-1's wait cycles)
@@ -8310,7 +8284,7 @@ test("runConversationsAndMessagesStreams: retry-exhaustion wait envelope exhaust
 		"exactly 8 plain wait-out PROGRESS messages (envelope cycle count)",
 	);
 
-	// Exactly 1 circuit-open latch (fires on c-exhaust-2's first attempt after envelope spent)
+	// The final failed read opens the circuit once.
 	assert.equal(
 		diagnostics.filter((l) => l.includes("opened upstream-pressure circuit"))
 			.length,
@@ -12243,7 +12217,7 @@ test("adaptive retry budget: a healthy account refills tokens so the run never d
 	assert.ok(
 		waitOuts.every(
 			(m) =>
-				m.message.includes("no-progress waits:") && m.message.includes("/8"),
+				/no-progress waits: [0-9]+\/8\b/.test(m.message),
 		),
 		"wait messages report the progress-based no-progress counter (N/8, resets on the next successful fetch)",
 	);
@@ -12668,7 +12642,7 @@ test("adaptive retry budget: no-budget fallback uses consecutiveWaitOutsWithoutS
 	assert.ok(
 		waitOuts.every(
 			(m) =>
-				m.message.includes("no-progress waits:") && m.message.includes("/8"),
+				/no-progress waits: [0-9]+\/8\b/.test(m.message),
 		),
 		"no-budget fallback wait messages display the progress-based N/8 counter that governs give-up",
 	);

@@ -10,6 +10,10 @@ import {
 	projectChatGptExport,
 	syntheticChatGptExport,
 } from "./chatgpt-replay.mjs";
+import {
+	chatGptProgressScenarios,
+	runChatGptProgressScenario,
+} from "./fixtures/chatgpt-progress.mjs";
 import { createChatGptReplayFixtures } from "./fixtures/chatgpt-replay.mjs";
 import { runHarness } from "./harness.mjs";
 
@@ -18,6 +22,204 @@ mkdirSync(out, { recursive: true });
 // Keep a failed run's bundle for debugging; remove it after a passing run.
 process.on("exit", (code) => {
 	if (code === 0) rmSync(out, { recursive: true, force: true });
+});
+
+test("chatgpt: PageShim counts selected details in completion order", {
+	timeout: 45_000,
+}, async () => {
+	const built = await buildPageshim({
+		connector: "chatgpt",
+		entryPoint: new URL(
+			"./test-fixtures/chatgpt-progress-entry.ts",
+			import.meta.url,
+		).pathname,
+		outfile: join(out, "chatgpt-progress.js"),
+	});
+	const syncPackets = (scenario) =>
+		scenario.packets.filter(({ message }) => message.startsWith("Synced "));
+	const concurrent = await runChatGptProgressScenario(
+		built.outfile,
+		chatGptProgressScenarios.outOfOrder,
+	);
+	assert.deepEqual([...new Set(concurrent.detailRequests)].sort(), [
+		"conv-0",
+		"conv-1",
+		"conv-2",
+	]);
+	assert.equal(
+		concurrent.inventory.at(-1),
+		"conv-2",
+		"the held detail was last in the provider queue",
+	);
+	assert.equal(
+		concurrent.completedIds[0],
+		"conv-2",
+		"the last queued detail must be first to finish",
+	);
+	assert.deepEqual([...concurrent.emittedConversationIds].sort(), [
+		"conv-0",
+		"conv-1",
+		"conv-2",
+	]);
+	assert.deepEqual([...concurrent.emittedMessageConversationIds].sort(), [
+		"conv-0",
+		"conv-1",
+		"conv-2",
+	]);
+	const first = concurrent.packets.findIndex(({ message }) =>
+		message.startsWith("Synced "),
+	);
+	assert.deepEqual(concurrent.packetObservations[first].detailIds, ["conv-2"]);
+	assert.ok(
+		concurrent.packetObservations.every(
+			({ packetIndex, detailIds }) =>
+				detailIds.length > 0 || !(concurrent.packets[packetIndex].count > 0),
+		),
+		"the initial list must not report completed reads",
+	);
+	assert.deepEqual(
+		syncPackets(concurrent).map(({ message }) => message),
+		["Synced 1 / 3 conversations", "Synced 3 / 3 conversations"],
+	);
+	for (const name of [
+		"replacement",
+		"capped",
+		"partial",
+		"mismatched",
+		"restricted",
+		"failedDetail",
+	]) {
+		const scenario = await runChatGptProgressScenario(
+			built.outfile,
+			chatGptProgressScenarios[name],
+		);
+		const expected = {
+			replacement: ["Synced 1 / 1 conversations"],
+			capped: ["Synced 1 / 3 conversations"],
+			partial: ["Synced 1 conversation", "Synced 3 conversations"],
+			mismatched: ["Synced 1 conversation", "Synced 3 conversations"],
+			restricted: ["Synced 1 conversation", "Synced 2 conversations"],
+			failedDetail: ["Synced 1 / 3 conversations"],
+		};
+		assert.deepEqual(
+			syncPackets(scenario).map(({ message }) => message),
+			expected[name],
+			name,
+		);
+		if (["partial", "mismatched", "restricted"].includes(name)) {
+			assert.ok(
+				scenario.packets.every(
+					({ message, total }) =>
+						!/(?:^|\s)\d+\s+(?:of|\/)\s+\d+/.test(message) &&
+						total === undefined,
+				),
+				`${name} leaks a denominator through a sibling progress message`,
+			);
+		}
+		if (name === "restricted") {
+			assert.deepEqual(
+				scenario.detailRequests,
+				["conv-1", "conv-2"],
+				"conversation-only date grant must restrict provider detail requests",
+			);
+			assert.deepEqual(scenario.emittedConversationIds, ["conv-1", "conv-2"]);
+		}
+		if (name === "capped") {
+			assert.deepEqual(scenario.completedIds, ["conv-0"]);
+			assert.ok(
+				scenario.packets.some(({ message }) =>
+					message.startsWith("Reached the limit for this run"),
+				),
+			);
+		}
+		if (name === "failedDetail") {
+			assert.deepEqual(scenario.completedIds, ["conv-2"]);
+			assert.equal(syncPackets(scenario)[0].stream, "conversations");
+		}
+	}
+	const unsupported = await runChatGptProgressScenario(
+		built.outfile,
+		chatGptProgressScenarios.unsupportedResource,
+	);
+	assert.deepEqual(unsupported.completedIds, []);
+	assert.deepEqual(unsupported.packets, []);
+	assert.match(JSON.stringify(unsupported.errors), /scope_not_supported/);
+});
+
+test("ChatGPT reconciles conversation dates before requesting details for a grant", async () => {
+	const built = await buildPageshim({
+		connector: "chatgpt",
+		outfile: join(out, "chatgpt-range.js"),
+	});
+	// The first two rows have evidence from only one listing. Two other rows
+	// disagree across the boundary and two have no usable date from either.
+	for (const timeRange of [
+		{ since: "2026-01-01T00:00:00Z" },
+		{ until: "2026-02-01T00:00:00Z" },
+	]) {
+		const inside = "2026-01-12T00:00:00Z";
+		const outside = timeRange.since ? "2025-12-31T00:00:00Z" : timeRange.until;
+		const dates = [
+			[inside, null, inside],
+			[null, inside, inside],
+			[null, null, inside],
+			[outside, outside, inside],
+			[inside, inside, outside],
+			[outside, inside, inside],
+			[inside, outside, inside],
+			["malformed", null, inside],
+		];
+		const run = await runChatGptProgressScenario(built.outfile, {
+			size: dates.length,
+			dates,
+			scopes: [{ name: "chatgpt.conversations", time_range: timeRange }],
+		});
+		assert.deepEqual([...new Set(run.detailRequests)].sort(), [
+			"conv-0",
+			"conv-1",
+			"conv-4",
+		]);
+		assert.deepEqual(run.emittedConversationIds.sort(), ["conv-0", "conv-1"]);
+		assert.ok(
+			run.errors.some(
+				({ scope, errorClass }) =>
+					scope === "chatgpt.conversations" && errorClass === "partial",
+			),
+		);
+		assert.deepEqual(
+			run.packets
+				.filter(({ message }) => message.startsWith("Synced "))
+				.map(({ count }) => count),
+			[1, 2],
+		);
+	}
+});
+
+test("a message grant with no selected records reports no completed reads", async () => {
+	const built = await buildPageshim({
+		connector: "chatgpt",
+		outfile: join(out, "chatgpt-empty-range.js"),
+	});
+	const run = await runChatGptProgressScenario(built.outfile, {
+		size: 3,
+		scopes: [
+			{
+				name: "chatgpt.messages",
+				time_range: { until: "2020-01-01T00:00:00Z" },
+			},
+		],
+	});
+	assert.deepEqual([...new Set(run.detailRequests)].sort(), [
+		"conv-0",
+		"conv-1",
+		"conv-2",
+	]);
+	assert.deepEqual(run.emittedMessageConversationIds, []);
+	assert.deepEqual(run.errors, []);
+	assert.deepEqual(
+		run.packets.filter(({ count, total }) => count > 0 || total !== undefined),
+		[],
+	);
 });
 
 test("reverse-projects retained ChatGPT records into list pages and details", () => {

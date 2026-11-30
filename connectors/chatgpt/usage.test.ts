@@ -407,7 +407,9 @@ test("list projection keeps timestamps and flags and drops title, snippet and ur
 		"/conversations?offset=0&limit=100&order=updated",
 		"conversation_list",
 	);
-	const raw = res.json as { items: Array<Record<string, unknown>> };
+	assert.equal(res.status, 200);
+	const raw = res.json as { items: Array<Record<string, unknown>> } | null;
+	assert.ok(raw, "the conversation list response has a projection");
 	assert.equal(raw.items.length, 2);
 	assert.deepEqual(Object.keys(raw.items[0] ?? {}).sort(), [
 		"create_time",
@@ -1066,8 +1068,14 @@ test("a full run of both streams emits valid records and leaks no canary anywher
 	for (const call of calls) {
 		assert.ok(PROJECTED_PATH.test(call.path), call.path);
 		assert.ok(call.projection, `${call.path} was read without a projection`);
-		assert.ok(!call.path.startsWith("/conversations/search"), call.path);
 	}
+	const conversationRoutes = calls
+		.map(({ path }) => new URL(path, "https://chatgpt.com").pathname)
+		.filter((path) => path.startsWith("/conversations"));
+	assert.deepEqual(
+		new Set(conversationRoutes),
+		new Set(["/conversations", "/conversations/batch"]),
+	);
 	// Records, protocol messages (PROGRESS, SKIP, STATE, coverage): nothing leaks.
 	assertNoLeak(harness.emitted, "emitted records");
 	assertNoLeak(harness.protocolMessages, "protocol messages");
@@ -1125,8 +1133,11 @@ test("the default run reads detail only for this run's 30 most recently updated 
 	});
 	await run();
 	assert.equal(resolveUsageDetailPlan({}).size, DEFAULT_DETAIL_SAMPLE);
-	const batches = calls.filter((c) => c.path === "/conversations/batch");
-	assert.equal(batches.length, DEFAULT_DETAIL_SAMPLE / 10);
+	const batches = calls.filter((call) => call.projection === "conversation_detail");
+	assert.deepEqual(
+		batches.map((call) => call.path),
+		Array.from({ length: DEFAULT_DETAIL_SAMPLE / 10 }, () => "/conversations/batch"),
+	);
 	const asked = batches.flatMap(
 		(c) => (c.body as { conversation_ids: string[] }).conversation_ids,
 	);
@@ -1134,7 +1145,6 @@ test("the default run reads detail only for this run's 30 most recently updated 
 		[...asked].sort(),
 		Array.from({ length: 30 }, (_, i) => rawConvId(i)).sort(),
 	);
-	assert.ok(!calls.some((c) => c.path.startsWith("/conversation/")));
 	const [summary] = records(harness, "usage_summary");
 	const sample = sub(summary, "detail_sample");
 	assert.equal(sample.n_conversations, 30);
@@ -1238,7 +1248,7 @@ test("a deferred sample is labelled incomplete without failing the summary", asy
 	});
 	await run();
 	const [s] = records(harness, "usage_summary");
-	const sample = s?.detail_sample as Record<string, unknown>;
+	const sample = sub(s, "detail_sample");
 	assert.equal(sample.complete, false);
 	assert.equal(sample.n_read, 0);
 	assert.equal(
@@ -1583,8 +1593,9 @@ test("fixture capture of projected usage reads never names a raw id (index.ts ca
 	assert.equal(captured.length, 5);
 	// Bodies keep their shape (counts, flags) but no id or cursor.
 	const list = captured[2] as {
-		body: { items: Array<Record<string, unknown>> };
+		body: { items: Array<Record<string, unknown>> } | null;
 	};
+	assert.ok(list.body, "the capture contains the projected list body");
 	assert.equal(list.body.items[0]?.id, "{conversation_id}");
 	assert.equal(typeof list.body.items[0]?.update_time, "number");
 	const text = JSON.stringify(captured);
@@ -2156,7 +2167,13 @@ test("task keys come from the task id or creation time, never its text", async (
 				],
 			}),
 	});
-	const projected = (await inPage("/tasks", "task_stats")).json as { task_count: number; task_keys: string[] };
+	const response = await inPage("/tasks", "task_stats");
+	assert.equal(response.status, 200);
+	const projected = response.json as {
+		task_count: number;
+		task_keys: string[];
+	} | null;
+	assert.ok(projected, "the task response has a projection");
 	assert.equal(projected.task_count, 3);
 	assert.deepEqual(projected.task_keys, ["task-a", `created-${Date.parse("2026-10-02T00:00:00Z")}`]);
 	assert.equal(JSON.stringify(projected).includes("CANARY"), false);
