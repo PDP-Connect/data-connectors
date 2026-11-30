@@ -54,6 +54,8 @@ import {
 	AMAZON_MID_WALK_STOP_RE,
 	AMAZON_NO_ORDERS_TEXT_PATTERN,
 	AMAZON_WALK_BUDGET_MS,
+	LIST_PAGE_READY_SELECTOR,
+	LIST_PAGE_WAIT_MS,
 	type AmazonRecoveryClass,
 	applyYearCompletionState,
 	buildOrderDetailGap,
@@ -840,9 +842,20 @@ test("scrapeListPage: list readiness timeout is bounded and explained before par
 	assert.equal(skip?.reason, "list_page_readiness_timeout");
 	assert.deepEqual(skip?.diagnostics, {
 		start_index: 0,
-		timeout_ms: 10_000,
+		timeout_ms: LIST_PAGE_WAIT_MS,
 		year: 2026,
 	});
+	assert.equal(LIST_PAGE_WAIT_MS, 25_000);
+	for (const selector of [
+		"#yourOrdersHeader",
+		'[data-component="orderCardList"]',
+		"#orderTypeMenuContainer",
+	]) {
+		assert.ok(
+			LIST_PAGE_READY_SELECTOR.includes(selector),
+			`LIST_PAGE_READY_SELECTOR must include ${selector} to stay aligned with AMAZON_SESSION_READY_SELECTOR`,
+		);
+	}
 });
 
 test("scrapeListPage accepts the signed-in current empty-orders shell without cards", async () => {
@@ -856,7 +869,7 @@ test("scrapeListPage accepts the signed-in current empty-orders shell without ca
 			first: () => ({
 				waitFor: (options: { timeout: number }) => {
 					readinessSelector = selector;
-					assert.equal(options.timeout, 10_000);
+					assert.equal(options.timeout, LIST_PAGE_WAIT_MS);
 					assert.match(selector, /your-orders-content-container/);
 					assert.match(selector, /searchOrdersInput/);
 					return Promise.resolve();

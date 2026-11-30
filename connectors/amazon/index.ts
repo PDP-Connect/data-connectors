@@ -201,7 +201,7 @@ const NAV_TIMEOUT_MS = 30_000;
 const DEEP_PROBE_WAIT_MS = 15_000;
 const DETAIL_WAIT_MS = 15_000;
 const PAGE_CONTENT_TIMEOUT_MS = 10_000;
-const LIST_PAGE_WAIT_MS = 10_000;
+export const LIST_PAGE_WAIT_MS = 25_000;
 const PAGE_LIMIT = 50;
 const START_INDEX_STEP = 10;
 const POLITE_DELAY_MS = 300;
@@ -264,8 +264,8 @@ const DETAIL_URL_RE =
 export const AMAZON_SESSION_READY_SELECTOR =
 	'form[name="signIn"], #orderTypeMenuContainer, #yourOrdersHeader, [data-component="orderCardList"], .your-orders-content-container, #searchOrdersInput, .order-card, .js-order-card';
 export const AMAZON_NO_ORDERS_TEXT_PATTERN = String.raw`you have not placed any orders|no orders found|0\s+orders\s+placed\s+in|looks like you didn['’]t place an order in`;
-const LIST_PAGE_READY_SELECTOR =
-	'.order-card, .js-order-card, .your-orders-content-container, #searchOrdersInput, #ordersContainer, #no-orders, [class*="no-orders" i]';
+export const LIST_PAGE_READY_SELECTOR =
+	'.order-card, .js-order-card, .your-orders-content-container, #yourOrdersHeader, [data-component="orderCardList"], #orderTypeMenuContainer, #searchOrdersInput, #ordersContainer, #no-orders, [class*="no-orders" i]';
 
 export type AmazonDetailGapReason =
 	| "retry_exhausted"

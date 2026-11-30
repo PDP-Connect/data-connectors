@@ -539,6 +539,38 @@ test("a shell that never acknowledges a result call fails with a timeout", {
 	assertCleanRun(run);
 });
 
+test("goto allows 2.5x the base bridge timeout for slow proxies while still bounding hung navigations", {
+	timeout: 180_000,
+}, async () => {
+	const bundle = await buildSyntheticBundle(
+		1, false, false, false, false, false, 0, 100_000, 50,
+	);
+	// 80ms exceeds the 50ms base bridge timeout (would have failed on the old
+	// 1x cap), but fits inside the 125ms (2.5x) goto bridge timeout.
+	const slowOk = await runHarness({
+		bundle,
+		fixtures,
+		scopes: ["chatgpt.conversations"],
+		resultStreaming: true,
+		gotoDelayMs: 80,
+		resultSpoolDirectory: join(root, "spool-slow-goto-ok"),
+	});
+	assert.deepEqual(slowOk.ret, { ok: true });
+	assertCleanRun(slowOk);
+
+	// 250ms exceeds the 125ms (2.5x) goto bridge timeout and still fails cleanly.
+	const hung = await runHarness({
+		bundle,
+		fixtures,
+		scopes: ["chatgpt.conversations"],
+		resultStreaming: true,
+		gotoDelayMs: 250,
+		resultSpoolDirectory: join(root, "spool-hung-goto"),
+	});
+	assert.equal(hung.data.error, "PageShim bridge call goto timed out after 125ms");
+	assertCleanRun(hung);
+});
+
 test("streaming bounds each transfer while spooling a 150 MB result", {
 	timeout: 600_000,
 }, async () => {
