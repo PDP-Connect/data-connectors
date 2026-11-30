@@ -162,14 +162,13 @@ export function createGithubHttpGovernor(
 	});
 }
 
-const DEFAULT_GITHUB_MAX_LIST_PAGES = 200;
-let maxGithubListPages = DEFAULT_GITHUB_MAX_LIST_PAGES;
+let maxGithubListPages = Number.POSITIVE_INFINITY;
 
 /** Runtime retry classification, including the governor's exhausted 5xx form. */
 export const GITHUB_RETRYABLE_PATTERN =
 	/github_malformed_response|rate(?:_| )limit(?:ed)?|ECONN|fetch failed|retryable status \d+/i;
 
-/** Test-only cap injection; production keeps the bounded default. */
+/** Test-only cap injection; production follows provider pagination to its end. */
 export function __setMaxGithubListPages(maxPages: number): void {
 	if (!Number.isInteger(maxPages) || maxPages <= 0) {
 		throw new Error("github_pagination_invalid_max_pages");
