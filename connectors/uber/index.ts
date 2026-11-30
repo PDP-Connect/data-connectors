@@ -345,7 +345,11 @@ export async function fetchAllActivities(
 			});
 			assertUberOk(status, body, "Activities");
 			const parsed = JSON.parse(body) as UberActivitiesResponse;
-			const page = parsed.data?.activities?.past?.activities ?? [];
+			const past = parsed.data?.activities?.past;
+			if (past && !Array.isArray(past.activities)) {
+				throw new Error("Malformed Activities data: activities is not a list");
+			}
+			const page = past?.activities ?? [];
 			let newOnPage = 0;
 			for (const activity of page) {
 				const id = activityTripId(activity);
