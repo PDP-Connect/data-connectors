@@ -379,6 +379,59 @@ for (const listing of ["incremental", "full"] as const) {
 	});
 }
 
+test("full refresh starts at page one after a capped incremental people listing", async () => {
+	const client = new FakePeopleClient({
+		onListConnections({ syncToken, pageToken }) {
+			const listing = syncToken ? "delta" : "inventory";
+			const id = pageToken ? `${listing}-tail` : `${listing}-first`;
+			return {
+				people: [makePerson({ resourceName: `people/${id}` })],
+				nextPageToken: pageToken ? null : "page-two",
+				nextSyncToken: pageToken ? "next-sync" : null,
+			};
+		},
+	});
+	async function run(
+		people: NonNullable<GoogleContactsState["people"]>,
+		collectionMode: "incremental" | "full_refresh",
+		maxPages: number,
+	) {
+		const { ctx, messages, records } = makeContext({
+			state: { people },
+			streams: [{ name: "people" }],
+		});
+		await collectGoogleContacts(
+			{ ...ctx, collectionMode },
+			{
+				...FAKE_TOKEN,
+				clientFactory: () => client,
+				maxPages,
+				now: () => FIXED_NOW,
+			},
+		);
+		const state = lastStateCursor(
+			messages,
+			"people",
+		) as GoogleContactsState["people"];
+		assert.ok(state);
+		return { state, ids: records.map(({ data }) => data.id) };
+	}
+
+	const capped = await run(
+		{ sync_token: "old-sync", synced_at: "2026-08-06T00:00:00Z" },
+		"incremental",
+		1,
+	);
+	assert.deepEqual(capped.ids, ["people/delta-first"]);
+	const resumed = await run(capped.state, "incremental", 1);
+	assert.deepEqual(resumed.ids, ["people/delta-tail"]);
+	const refreshed = await run(capped.state, "full_refresh", 2);
+	assert.deepEqual(refreshed.ids, [
+		"people/inventory-first",
+		"people/inventory-tail",
+	]);
+});
+
 test("carries forward the prior syncToken cursor on an incremental run", async () => {
 	const fakeClient = new FakePeopleClient({
 		connectionPages: [

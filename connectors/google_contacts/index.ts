@@ -427,7 +427,8 @@ export async function collectGoogleContacts(
 		ctx,
 		cursor: peopleCursor,
 		maxPages,
-		priorState: state.people,
+		priorState:
+			ctx.collectionMode === "full_refresh" ? undefined : state.people,
 		now,
 	});
 	const fingerprints = peopleCursor.toState();
