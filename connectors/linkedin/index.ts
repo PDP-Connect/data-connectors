@@ -330,7 +330,8 @@ async function fetchDashProfile(
 }
 
 const SKILLS_PAGE_SIZE = 20;
-const SKILLS_MAX_PAGES = 10;
+// Bound work even when the provider reports a nonsensical total or returns tiny pages.
+const SKILLS_MAX_PAGES = 100;
 
 interface SkillsWalk {
 	/** Every skill, when the walk proved the whole list; otherwise absent. */
