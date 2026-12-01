@@ -545,6 +545,12 @@ async function checkTransientUploadRetry(transientStatus: number): Promise<void>
 		const third = await runApplePhotos(dir, ["photos"], { photos: secondState.cursor }, env);
 		assert.equal(records(third.messages, "photos").length, 0);
 		assert.deepEqual(uploads, []);
+
+		// Upload debt for a file that is gone does not outlive the file.
+		await rm(join(dir, "retry.jpg"));
+		const gone = await runApplePhotos(dir, ["photos"], { photos: firstState.cursor }, env);
+		const goneCursor = states(gone.messages)[0]?.cursor as { pending_blob_uploads?: string[] };
+		assert.equal(goneCursor.pending_blob_uploads, undefined);
 	} finally {
 		server.close();
 		await rm(dir, { force: true, recursive: true });
@@ -682,6 +688,15 @@ test("apple_photos prunes deleted fingerprints and reimports an identical re-cre
 		await utimes(old, stamp, stamp);
 		const third = await runApplePhotos(dir, ["photos"], { photos: pruned });
 		assert.deepEqual(records(third.messages, "photos").map((photo) => photo.filename), ["old.jpg"]);
+
+		// A fully emptied export still clears the saved set instead of
+		// keeping fingerprints for files that are gone.
+		const settled = states(third.messages)[0]?.cursor as { emitted_file_fingerprints: string[] };
+		await rm(old);
+		await rm(remaining);
+		const fourth = await runApplePhotos(dir, ["photos"], { photos: settled });
+		const cleared = states(fourth.messages)[0]?.cursor as { emitted_file_fingerprints: string[] };
+		assert.deepEqual(cleared.emitted_file_fingerprints, []);
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}

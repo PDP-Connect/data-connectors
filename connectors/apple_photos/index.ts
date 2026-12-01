@@ -302,6 +302,14 @@ runConnector({
 			status: partial || walkFailures > 0 ? "partial" : "collected",
 		});
 
+		// A clean walk proves which files are gone, so their pending-upload
+		// debt goes with them; a partial walk keeps all prior debt.
+		if (walkFailures === 0) {
+			for (const key of nextPending) {
+				if (!seen.has(key.slice(0, 20))) nextPending.delete(key);
+			}
+		}
+
 		await emit({
 			type: "STATE",
 			stream: "photos",
