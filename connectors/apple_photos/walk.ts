@@ -32,12 +32,24 @@ function hasSupportedExtension(filename: string): boolean {
  * file. Uses async iteration over opendir so entries are streamed rather
  * than materialized into one giant array.
  */
+function skipError(error: unknown, onSkip?: () => void): boolean {
+	const code = (error as NodeJS.ErrnoException | null)?.code;
+	if (
+		code !== "ENOENT" &&
+		!(onSkip && (code === "EACCES" || code === "EPERM" || code === "ENOTDIR"))
+	)
+		return false;
+	onSkip?.();
+	return true;
+}
+
 export async function* walkDir(
 	dir: string,
 	unsupported: Map<string, number>,
 	since: string | undefined,
 	statFile: (path: string) => Promise<Pick<Stats, "mtime" | "size">> = stat,
 	openDir: (path: string) => Promise<Dir> = opendir,
+	onSkip?: () => void,
 ): AsyncGenerator<DiscoveredFile> {
 	// The root must open; a failure there is the caller's error to report.
 	yield* walkOpened(
@@ -47,6 +59,7 @@ export async function* walkDir(
 		since,
 		statFile,
 		openDir,
+		onSkip,
 	);
 }
 
@@ -57,6 +70,7 @@ async function* walkOpened(
 	since: string | undefined,
 	statFile: (path: string) => Promise<Pick<Stats, "mtime" | "size">>,
 	openDir: (path: string) => Promise<Dir>,
+	onSkip?: () => void,
 ): AsyncGenerator<DiscoveredFile> {
 	for await (const entry of handle) {
 		const entryPath = join(dir, entry.name);
@@ -70,7 +84,7 @@ async function* walkOpened(
 				child = await openDir(entryPath);
 			} catch (error) {
 				// A folder removed mid-walk is no longer there to read.
-				if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+				if (skipError(error, onSkip)) continue;
 				throw error;
 			}
 			yield* walkOpened(
@@ -80,6 +94,7 @@ async function* walkOpened(
 				since,
 				statFile,
 				openDir,
+				onSkip,
 			);
 			continue;
 		}
@@ -93,7 +108,7 @@ async function* walkOpened(
 					modified = (await statFile(entryPath)).mtime.toISOString();
 				} catch (error) {
 					// A file removed mid-walk is no longer there to skip.
-					if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+					if (skipError(error, onSkip)) continue;
 					throw error;
 				}
 				if (isBeforeCursor(modified, since)) continue;
@@ -113,7 +128,7 @@ async function* walkOpened(
 			st = await statFile(entryPath);
 		} catch (error) {
 			// A photo removed mid-walk is gone; any other stat failure is real.
-			if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+			if (skipError(error, onSkip)) continue;
 			throw error;
 		}
 		yield {
