@@ -354,7 +354,7 @@ test("apple_photos reports grouped unsupported extensions and partial coverage",
 	}
 });
 
-test("apple_photos does not repeat an unsupported skip at or before its returned cursor", async () => {
+test("apple_photos still diagnoses unsupported entries while known photos are skipped", async () => {
 	const older = new Date("2024-06-01T00:00:00.000Z");
 	const cursorTime = new Date("2024-06-10T00:00:00.000Z");
 	const dir = buildExportDirFixture([
@@ -376,17 +376,15 @@ test("apple_photos does not repeat an unsupported skip at or before its returned
 			(s) => s.stream === "photos",
 		);
 		assert.ok(checkpoint);
-		assert.deepEqual(checkpoint.cursor, {
-			last_modified: cursorTime.toISOString(),
-		});
+		assert.equal((checkpoint.cursor as { last_modified: string }).last_modified, cursorTime.toISOString());
 		const second = await runApplePhotos(dir, ["photos"], {
 			photos: checkpoint.cursor,
 		});
 		assert.equal(records(second.messages, "photos").length, 0);
-		assert.deepEqual(skips(second.messages), []);
+		assert.match(skips(second.messages)[0]?.message ?? "", /unsupported extensions/);
 		assert.match(
 			second.stderr,
-			/coverage \{"files_scanned":1,"reason":"collected","status":"collected","stream":"photos"\}/,
+			/coverage \{"files_scanned":2,"reason":"unsupported_extensions","status":"partial","stream":"photos"\}/,
 		);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
@@ -623,12 +621,13 @@ test("apple_photos: a file dated a few hours ahead does not hide a photo that ar
 	}
 });
 
-test("apple_photos cursor carries forward: a second run with prior STATE only emits newer files", async () => {
+test("apple_photos imports later-discovered older originals and migrates legacy state", async () => {
 	const older = new Date("2024-06-01T00:00:00.000Z");
 	const newer = new Date("2024-06-10T00:00:00.000Z");
 	const dir = buildExportDirFixture([
 		{ relPath: "old.jpg", contents: Buffer.from("old"), mtime: older },
 		{ relPath: "new.jpg", contents: Buffer.from("new"), mtime: newer },
+		{ relPath: ".Trashes/ignored.jpg", contents: Buffer.from("ignored"), mtime: newer },
 	]);
 	try {
 		const first = await runApplePhotos(dir, ["photos"]);
@@ -643,14 +642,16 @@ test("apple_photos cursor carries forward: a second run with prior STATE only em
 			newer.toISOString(),
 		);
 
-		// Second run seeded with a cursor between old and new mtimes should
-		// only re-emit the newer file.
-		const second = await runApplePhotos(dir, ["photos"], {
-			photos: { last_modified: older.toISOString() },
-		});
-		const secondPhotos = records(second.messages, "photos");
-		assert.equal(secondPhotos.length, 1);
-		assert.equal(secondPhotos[0]?.filename, "new.jpg");
+		await writeFile(join(dir, "late.jpg"), Buffer.from("late"));
+		await utimes(join(dir, "late.jpg"), older, older);
+		const second = await runApplePhotos(dir, ["photos"], { photos: firstState.cursor });
+		assert.deepEqual(records(second.messages, "photos").map(row => row.filename), ["late.jpg"]);
+		const next = states(second.messages)[0];
+		assert.ok(next);
+		const third = await runApplePhotos(dir, ["photos"], { photos: next.cursor });
+		assert.deepEqual(records(third.messages, "photos"), []);
+		const migrated = await runApplePhotos(dir, ["photos"], { photos: { last_modified: newer.toISOString() } });
+		assert.deepEqual(records(migrated.messages, "photos").map(row => row.filename).sort(), ["late.jpg", "new.jpg", "old.jpg"]);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}

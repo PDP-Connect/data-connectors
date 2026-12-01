@@ -81,7 +81,6 @@ import {
 	advanceCursor,
 	buildPhotoRecord,
 	hashId,
-	isBeforeCursor,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type { ApplePhotosState } from "./types.ts";
@@ -122,7 +121,8 @@ async function emitCoverageProgress(
 			| "collected"
 			| "export_dir_empty"
 			| "export_dir_missing"
-			| "unsupported_extensions";
+			| "unsupported_extensions"
+			| "unreadable_entries";
 		status: "collected" | "missing" | "partial";
 	},
 ): Promise<void> {
@@ -146,7 +146,8 @@ function coverageMessage(
 		| "collected"
 		| "export_dir_empty"
 		| "export_dir_missing"
-		| "unsupported_extensions",
+		| "unsupported_extensions"
+		| "unreadable_entries",
 	photosFound: number,
 	filesSkipped: number,
 ): string {
@@ -211,7 +212,7 @@ runConnector({
 				? photosState.pending_blob_uploads
 				: [],
 		);
-		const nextPending: string[] = [];
+		const nextPending = new Set(previousPending);
 		// Bad file clocks must not fence off normal imports, including an
 		// older installation whose saved cursor was already pushed ahead.
 		const latestAllowedMtime = Date.now();
@@ -219,6 +220,9 @@ runConnector({
 			typeof stamp === "string" && Date.parse(stamp) <= latestAllowedMtime;
 		const since = usableCursorMtime(photosState.last_modified) ? photosState.last_modified : undefined;
 		let latest = since;
+		const known = new Set(Array.isArray(photosState.emitted_file_fingerprints)
+			? photosState.emitted_file_fingerprints : []);
+		let walkFailures = 0;
 		let fileCount = 0;
 		const unsupported = new Map<string, number>();
 		const maxBytes = resolveMaxMediaBytes(MAX_PHOTO_BYTES_ENV);
@@ -229,18 +233,12 @@ runConnector({
 		});
 		await progress("Reading your exported photos");
 
-		for await (const file of walkDir(dir, unsupported, since)) {
-			fileCount += 1;
-			// Use a hashed relative path to distinguish equal timestamps or names
-			// in different albums without retaining filesystem paths in state.
-			const fingerprint = () =>
-				hashId(JSON.stringify([relative(dir, file.path), file.mtimeIso, file.sizeBytes]));
-			if (
-				isBeforeCursor(file.mtimeIso, since) &&
-				(previousPending.size === 0 || !previousPending.has(fingerprint()))
-			) {
-				continue;
-			}
+		for await (const file of walkDir(dir, unsupported, undefined, undefined, undefined, () => { walkFailures++; })) {
+			// Keep full pending-upload keys compatible with checkpoints from older builds.
+			const fingerprint = hashId(JSON.stringify([relative(dir, file.path), file.mtimeIso, file.sizeBytes]));
+			const compact = fingerprint.slice(0, 20);
+			if (known.has(compact) && !previousPending.has(fingerprint)) continue;
+			fileCount++;
 			const filename = basename(file.path);
 			const hydration = await hydrateMediaBytes({
 				connectorId: CONNECTOR_ID,
@@ -254,7 +252,9 @@ runConnector({
 				latest = advanceCursor(latest, file.mtimeIso);
 			}
 			await emitRecord("photos", { ...record });
-			if (hydration.retryable) nextPending.push(fingerprint());
+			known.add(compact);
+			if (hydration.retryable) nextPending.add(fingerprint);
+			else nextPending.delete(fingerprint);
 
 			if (fileCount % PROGRESS_INTERVAL_FILES === 0) {
 				connectorDiagnostic("apple_photos", "emit_scan", {
@@ -285,11 +285,19 @@ runConnector({
 				message: `Skipped ${count} ${count === 1 ? "file" : "files"} with unsupported extensions: ${details.join(", ")}`,
 			});
 		}
+		if (walkFailures > 0) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "photos",
+				reason: "source_incomplete",
+				message: `Could not read ${walkFailures} export entries. Check access to the export folder and sync again.`,
+			});
+		}
 		await emitCoverageProgress(emit, {
 			photosFound: fileCount,
 			filesSkipped: count,
-			reason: partial ? "unsupported_extensions" : "collected",
-			status: partial ? "partial" : "collected",
+			reason: partial ? "unsupported_extensions" : walkFailures > 0 ? "unreadable_entries" : "collected",
+			status: partial || walkFailures > 0 ? "partial" : "collected",
 		});
 
 		await emit({
@@ -297,8 +305,9 @@ runConnector({
 			stream: "photos",
 			cursor: {
 				last_modified: latest,
-				...(nextPending.length > 0
-					? { pending_blob_uploads: nextPending.sort() }
+				emitted_file_fingerprints: [...known].sort(),
+				...(nextPending.size > 0
+					? { pending_blob_uploads: [...nextPending].sort() }
 					: {}),
 			},
 		});

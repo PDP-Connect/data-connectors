@@ -11,7 +11,9 @@ import type {
 } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
 
 export interface ApplePhotosState {
+	/** Last usable mtime observed; not an ingestion cursor. */
 	last_modified?: string;
+	emitted_file_fingerprints?: string[];
 }
 
 /** A single file discovered under the export directory. */
