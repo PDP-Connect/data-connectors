@@ -44,6 +44,9 @@ const FIELD_ROLES = new Set([
 ]);
 const STRING_ROLES = new Set(["primary-title", "secondary", "actor", "media"]);
 const FEED_ROLES = new Set(["row", "part", "facet", "account"]);
+// A part shows inside one parent: under a feed item (row) or inside a
+// container's own view (facet), never under an account summary or another part.
+const PART_PARENT_ROLES = new Set<unknown>(["row", "facet"]);
 
 function schemaTypes(schema: JsonSchema): string[] {
 	const { type } = schema;
@@ -68,7 +71,7 @@ function readManifest(file: string): ConnectorManifest {
 	) as ConnectorManifest;
 }
 
-test("connector manifest streams declare a feed role and parts declare a parent", () => {
+test("connector manifest streams declare a feed role and parts declare a row or facet parent", () => {
 	const violations: string[] = [];
 
 	for (const file of manifestFiles()) {
@@ -95,12 +98,15 @@ test("connector manifest streams declare a feed role and parts declare a parent"
 					) &&
 					typeof relation.stream === "string" &&
 					streams.some(
-						(parent) => parent !== stream && parent.name === relation.stream,
+						(parent) =>
+							parent !== stream &&
+							parent.name === relation.stream &&
+							PART_PARENT_ROLES.has(parent.display?.feed_role),
 					),
 			);
 			if (!hasParent) {
 				violations.push(
-					`${key}: part must declare a has_one link to its parent stream`,
+					`${key}: part must declare a has_one link to a row or facet parent stream`,
 				);
 			}
 		}
