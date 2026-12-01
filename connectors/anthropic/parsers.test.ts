@@ -26,9 +26,9 @@ import {
 	classifyManifestPartEntries,
 	createPipelinedJsonEntryReader,
 	flattenMessageText,
-	messageOmissionTimestamp,
 	INLINE_TEXT_MAX_UNITS,
 	isoOrNull,
+	messageOmissionTimestamp,
 	omittedFieldCountOf,
 	oversizeTextOf,
 	parseClassifiedExport,
@@ -67,6 +67,48 @@ test("parseJsonArrayChunks reads bounded UTF-16 chunks and emits one value at a 
 	]);
 	assert.ok(calls.length > 1);
 	assert.ok(calls.every(([, length]) => length <= 8));
+});
+
+test("chunked export parsing propagates a mid-entry read failure without emitting an unread value", async () => {
+	const source = "[1,2]";
+	const failure = new Error("synthetic export reader interrupted");
+	const seen: unknown[] = [];
+	const offsets: number[] = [];
+	await assert.rejects(
+		parseJsonArrayChunks(
+			async (_name, offset, length) => {
+				offsets.push(offset);
+				if (offset > 0) throw failure;
+				return source.slice(offset, offset + length);
+			},
+			{ name: "synthetic.json", size: source.length },
+			(value) => {
+				seen.push(value);
+			},
+			3,
+		),
+		(error) => error === failure,
+	);
+	assert.deepEqual(seen, [1]);
+	assert.deepEqual(offsets, [0, 3]);
+});
+
+test("chunked export parsing stops after the consumer fails to accept a value", async () => {
+	const source = "[1,2,3]";
+	const failure = new Error("synthetic record sink interrupted");
+	const seen: unknown[] = [];
+	await assert.rejects(
+		parseJsonArrayChunks(
+			async (_name, offset, length) => source.slice(offset, offset + length),
+			{ name: "synthetic.json", size: source.length },
+			async (value) => {
+				seen.push(value);
+				if (value === 2) throw failure;
+			},
+		),
+		(error) => error === failure,
+	);
+	assert.deepEqual(seen, [1, 2]);
 });
 
 test("pipelined entry reader overlaps calls, preserves order, and restarts after short reads", async () => {
