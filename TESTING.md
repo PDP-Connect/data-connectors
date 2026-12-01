@@ -10,6 +10,7 @@ Run `npm run test:fast` while you edit, `npm run verify` and `npm test` before y
 | Same, against any base | `npm run test:related -- <base>` (in `packages/polyfill-connectors`) | The same selection against `<base>`. When the selector cannot trust the import graph, it runs both polyfill lanes. | |
 | Before a PR | `npm run verify` (in `packages/polyfill-connectors`) | Typecheck, Biome, library metadata, and the no-await-in-loops, credential-env and condition checks. | |
 | Before a PR | `npm test` (root) | Every lane in turn (below). | about 28 min, 16 of them PageShim |
+| Connector review | `npm run conformance -- <key> --json` (root) | Full report; required gaps fail conformance. [Base/head review](AUTHORING.md#review-an-existing-connector-with-inherited-gaps) handles unchanged inherited maintenance gaps without calling them a pass. Static CI summaries cannot replace it. | connector-dependent |
 
 The selector for `test:fast` follows the static import graph and adds every test in the same `connectors/<name>/` directory. Namespace tests run in their own lane. The selector runs the whole sandboxed lane when it cannot trust the graph, for example after a change under `packages/polyfill-connectors/scripts/related-tests/` or a deleted file.
 

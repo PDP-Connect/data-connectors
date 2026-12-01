@@ -11,5 +11,5 @@ test("refuses a null trip list but accepts a genuinely empty history", async () 
 		async () => {},
 	);
 	await assert.rejects(read(null), /Malformed Activities data/);
-	assert.deepEqual(await read([]), { activities: [], truncated: false });
+	assert.deepEqual(await read([]), { activities: [], truncated: false, incomplete: false });
 });

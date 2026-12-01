@@ -31,11 +31,13 @@ import {
 	type XCollectOptions,
 } from "./index.ts";
 import {
+	ACCOUNT_SWITCHER_SELECTOR,
 	DRAWER_DIALOG_SELECTOR,
 	DRAWER_OPEN_SELECTORS,
 	drawerProfileSelector,
 	LAYOUT_CONTAINER_SELECTOR,
 	LAYOUT_CONTROL_CAP,
+	SWITCHER_AVATAR_SELECTOR,
 } from "./page-scripts.ts";
 import { parseRequestVariables, parseXDate } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
@@ -226,6 +228,12 @@ interface AppRequest {
 }
 
 interface AppOptions {
+	/**
+	 * The account switcher button at the foot of the navigation carries the
+	 * owner's avatar, whose test id ends in the handle (the wide layout with no
+	 * Profile entry, seen at 1280 px on 2026-12-01).
+	 */
+	accountSwitcher?: boolean;
 	/** The narrow layout still renders a link named Profile. */
 	profileLink?: boolean;
 	/** The narrow layout renders an avatar control that opens the drawer. */
@@ -530,6 +538,26 @@ class FakeWebApp {
 		}
 		if (selector === DRAWER_DIALOG_SELECTOR) {
 			return drawer ? this.dialog() : null;
+		}
+		if (selector === ACCOUNT_SWITCHER_SELECTOR) {
+			if (!(this.options.accountSwitcher === true && this.signedIn)) {
+				return null;
+			}
+			return {
+				tagName: "BUTTON",
+				getAttribute: (name: string) =>
+					name === "data-testid" ? "SideNav_AccountSwitcher_Button" : null,
+				querySelector: (inner: string) =>
+					inner === SWITCHER_AVATAR_SELECTOR
+						? {
+								tagName: "DIV",
+								getAttribute: (name: string) =>
+									name === "data-testid"
+										? `UserAvatar-Container-${HANDLE}`
+										: null,
+							}
+						: null,
+			};
 		}
 		// The wide layout's own navigation, with its test id and accessible
 		// name. The observed drawer renders neither.
@@ -1639,6 +1667,26 @@ test("phone layout: the avatar drawer gives the handle, and later views reopen i
 	);
 	assert.match(run ?? "", /"nav":"[^"]*drawer:2/);
 	assert.doesNotMatch(run ?? "", /already_open/);
+	assert.ok(!lines.some((line) => /sample_owner|19\d{17}/.test(line)));
+});
+
+test("wide layout with no Profile entry: the account switcher's avatar gives the handle", async () => {
+	const app = new FakeWebApp({ sidebar: false, accountSwitcher: true });
+	const h = harness(app);
+	const lines = await captureDiagnostics(() => collectXBrowser(h.ctx, FAST));
+	assert.deepEqual(h.ids("profile"), [OWNER_ID]);
+	assert.deepEqual(h.ids("posts"), POST_IDS);
+	assert.deepEqual(h.ids("bookmarks"), BOOKMARK_IDS);
+	assert.deepEqual(h.ids("likes"), LIKE_IDS);
+	assert.deepEqual(h.skips(), {});
+	// No link to the profile or History: both are opened by the history
+	// fallback, and the tabs inside them by the app's own links.
+	assert.deepEqual(app.historyPushes, [`/${HANDLE}`, "/i/history"]);
+	assert.deepEqual(app.clicks, [`/${HANDLE}/with_replies`, "/i/history/likes"]);
+	assert.ok(
+		lines.some((line) => line.includes('"via":"account_switcher"')),
+		"the handle came from the account switcher",
+	);
 	assert.ok(!lines.some((line) => /sample_owner|19\d{17}/.test(line)));
 });
 

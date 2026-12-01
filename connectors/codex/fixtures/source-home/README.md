@@ -34,5 +34,5 @@ name is irrelevant to behavior and a plain name keeps the fixtures committable.
 
 `sessions/` here intentionally contains no rollout `*.jsonl` content; the
 inventory, rules/prompts/skills, shell-snapshot, and diagnostics paths are what
-these fixtures cover. Rollout-shape coverage lives in the existing
-`fixtures/codex/pilot-real-shape/` and `records/` fixtures.
+these fixtures cover. Rollout-shape coverage lives at
+`connectors/codex/fixtures/scrubbed/pilot-real-shape/records/`.

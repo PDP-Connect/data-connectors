@@ -3,10 +3,15 @@
 
 /**
  * Shape-lock test over the SYNTHETIC fixtures in `__fixtures__/synthetic/`
- * (see that directory's README) — NOT a real-derived capture. Locks the
- * connector's emitted-record shape against schema drift until a real,
- * scrubbed, reviewed capture exists under
- * `fixtures/uber/scrubbed/pilot-real-shape/` (see pilot-fixture.test.ts).
+ * (see that directory's README): hand-authored rows, not derived from a
+ * real account capture. It locks the connector's emitted-record shape
+ * against schema drift and establishes no live-account result.
+ *
+ * It overlaps the pilot fixture check. pilot-fixture.test.ts replays its own
+ * rows for the same two streams, under
+ * `connectors/uber/fixtures/scrubbed/pilot-real-shape/records/`, through the
+ * same validateRecord. That check permits labeled synthetic rows; a live run
+ * is not a prerequisite for it, and neither test is live-capture proof.
  */
 
 import assert from "node:assert/strict";

@@ -34,6 +34,6 @@ committable.
   colliding.
 
 `projects/` here intentionally contains no `*.jsonl` transcript content; the
-inventory and skills/commands/file-history/diagnostics paths are what these
-fixtures cover. Transcript-shape coverage lives in the existing
-`fixtures/claude_code/pilot-real-shape/` and `records/` fixtures.
+  inventory and skills/commands/file-history/diagnostics paths are what these
+  fixtures cover. Transcript-shape coverage lives in the synthetic rows at
+  `connectors/claude_code/fixtures/scrubbed/pilot-real-shape/records/`.

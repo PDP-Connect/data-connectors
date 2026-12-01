@@ -58,6 +58,10 @@ import {
 	type StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
+	buildLocalCollectionCoverage,
+	type LocalCollectionCoverage,
+} from "../../packages/polyfill-connectors/src/local-collection-coverage.ts";
+import {
 	isLocalJsonlPhysicalCursorV1,
 	type LocalJsonlScanResult,
 	LocalJsonlSourceReadError,
@@ -975,6 +979,7 @@ async function parseJsonlFile(
 // ─── Skills + slash commands ────────────────────────────────────────────
 
 interface EmitSkillsArgs {
+	coverage?: LocalCollectionCoverage | undefined;
 	claudeHome: string;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	fileMtimes: Record<string, number>;
@@ -1061,6 +1066,7 @@ async function readBoundedUtf8(path: string): Promise<string | null> {
 }
 
 interface EmitUsageArgs {
+	coverage?: LocalCollectionCoverage | undefined;
 	claudeHome: string;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	fileMtimes: Record<string, number>;
@@ -1077,42 +1083,37 @@ interface EmitUsageArgs {
  * pattern: one record, gated on the one file's content).
  */
 async function emitUsage({
+	coverage,
 	claudeHome,
 	requested,
 	emitRecord,
 	fileMtimes,
 	newMtimes,
 }: EmitUsageArgs): Promise<void> {
-	if (!requested.has("usage")) {
-		return;
-	}
+	if (!requested.has("usage")) return;
 	const statsPath = join(claudeHome, "stats-cache.json");
 	const raw = await readBoundedUtf8(statsPath);
-	// A missing file is an honest "no usage stats yet", not a read failure:
-	// buildUsageRecord(null) emits the same source="stats-cache-missing"
-	// record legacy's buildUsage returned for this case.
-	if (raw === null) {
-		if (markFileContentAndShouldSkip(fileMtimes, newMtimes, statsPath, "")) {
+	let parsed: unknown = null;
+	if (raw !== null) {
+		try {
+			parsed = JSON.parse(raw);
+		} catch {
+			coverage?.incomplete("usage");
 			return;
 		}
-		await emitRecord("usage", buildUsageRecord(null));
+	}
+	const record = buildUsageRecord(parsed);
+	if (
+		markFileContentAndShouldSkip(fileMtimes, newMtimes, statsPath, raw ?? "")
+	) {
+		coverage?.unchanged("usage", record);
 		return;
 	}
-	if (markFileContentAndShouldSkip(fileMtimes, newMtimes, statsPath, raw)) {
-		return;
-	}
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch {
-		// Malformed JSON is a shape anomaly, not a missing-file case: don't
-		// claim stats-cache-missing for a file that exists but doesn't parse.
-		return;
-	}
-	await emitRecord("usage", buildUsageRecord(parsed));
+	await emitRecord("usage", record);
 }
 
 async function emitSkills({
+	coverage,
 	claudeHome,
 	requested,
 	emitRecord,
@@ -1140,6 +1141,7 @@ async function emitSkills({
 		try {
 			st = statSync(skillPath);
 		} catch {
+			coverage?.incomplete("skills");
 			continue;
 		}
 		// Read BEFORE gating: the gate is a fact about content, so the bytes must
@@ -1148,29 +1150,31 @@ async function emitSkills({
 		try {
 			raw = await readBoundedUtf8(skillPath);
 		} catch {
+			coverage?.incomplete("skills");
 			continue;
 		}
 		if (raw === null) {
-			continue;
-		}
-		if (markFileContentAndShouldSkip(fileMtimes, newMtimes, skillPath, raw)) {
+			coverage?.incomplete("skills");
 			continue;
 		}
 		const { frontmatter, body } = parseFrontmatter(raw);
-		await emitRecord(
-			"skills",
-			buildSkillRecord({
-				name: ent.name,
-				frontmatter,
-				body,
-				path: skillPath,
-				mtimeMs: st.mtimeMs,
-			}),
-		);
+		const record = buildSkillRecord({
+			name: ent.name,
+			frontmatter,
+			body,
+			path: skillPath,
+			mtimeMs: st.mtimeMs,
+		});
+		if (markFileContentAndShouldSkip(fileMtimes, newMtimes, skillPath, raw)) {
+			coverage?.unchanged("skills", record);
+			continue;
+		}
+		await emitRecord("skills", record);
 	}
 }
 
 interface ProcessSlashCommandArgs {
+	coverage?: LocalCollectionCoverage | undefined;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	fileMtimes: Record<string, number>;
 	full: string;
@@ -1190,17 +1194,31 @@ async function processSlashCommandFile(
 	try {
 		st = statSync(args.full);
 	} catch {
+		args.coverage?.incomplete("slash_commands");
 		return;
 	}
 	// Content gate, not mtime — see `markFileContentAndShouldSkip`. Read first.
 	try {
 		raw = await readBoundedUtf8(args.full);
 	} catch {
+		args.coverage?.incomplete("slash_commands");
 		return;
 	}
 	if (raw === null) {
+		args.coverage?.incomplete("slash_commands");
 		return;
 	}
+	const { frontmatter, body } = parseFrontmatter(raw);
+	const base = basename(args.name, ".md");
+	const idPath = args.prefix ? `${args.prefix}/${base}` : base;
+	const record = buildSlashCommandRecord({
+		idPath,
+		base,
+		frontmatter,
+		body,
+		path: args.full,
+		mtimeMs: st.mtimeMs,
+	});
 	if (
 		markFileContentAndShouldSkip(
 			args.fileMtimes,
@@ -1209,25 +1227,14 @@ async function processSlashCommandFile(
 			raw,
 		)
 	) {
+		args.coverage?.unchanged("slash_commands", record);
 		return;
 	}
-	const { frontmatter, body } = parseFrontmatter(raw);
-	const base = basename(args.name, ".md");
-	const idPath = args.prefix ? `${args.prefix}/${base}` : base;
-	await args.emitRecord(
-		"slash_commands",
-		buildSlashCommandRecord({
-			idPath,
-			base,
-			frontmatter,
-			body,
-			path: args.full,
-			mtimeMs: st.mtimeMs,
-		}),
-	);
+	await args.emitRecord("slash_commands", record);
 }
 
 async function emitSlashCommands({
+	coverage,
 	claudeHome,
 	requested,
 	emitRecord,
@@ -1259,6 +1266,7 @@ async function emitSlashCommands({
 				continue;
 			}
 			await processSlashCommandFile({
+				coverage,
 				full,
 				name: ent.name,
 				prefix,
@@ -1274,6 +1282,7 @@ async function emitSlashCommands({
 // ─── Project memory notes ───────────────────────────────────────────────
 
 interface EmitProjectMemoryNotesArgs {
+	coverage?: LocalCollectionCoverage | undefined;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	fileMtimes: Record<string, number>;
 	newMtimes: Record<string, number>;
@@ -1283,6 +1292,7 @@ interface EmitProjectMemoryNotesArgs {
 }
 
 async function emitProjectMemoryNotes({
+	coverage,
 	emitRecord,
 	fileMtimes,
 	newMtimes,
@@ -1305,32 +1315,34 @@ async function emitProjectMemoryNotes({
 		try {
 			st = statSync(fullPath);
 		} catch {
+			coverage?.incomplete("memory_notes");
 			continue;
 		}
 		// Content gate, not mtime — see `markFileContentAndShouldSkip`. Read first.
 		try {
 			raw = await readBoundedUtf8(fullPath);
 		} catch {
+			coverage?.incomplete("memory_notes");
 			continue;
 		}
 		if (raw === null) {
-			continue;
-		}
-		if (markFileContentAndShouldSkip(fileMtimes, newMtimes, fullPath, raw)) {
+			coverage?.incomplete("memory_notes");
 			continue;
 		}
 		const { frontmatter, body } = parseFrontmatter(raw);
-		await emitRecord(
-			"memory_notes",
-			buildMemoryNoteRecord({
-				projectDir,
-				relPath,
-				frontmatter,
-				body,
-				path: fullPath,
-				mtimeMs: st.mtimeMs,
-			}),
-		);
+		const record = buildMemoryNoteRecord({
+			projectDir,
+			relPath,
+			frontmatter,
+			body,
+			path: fullPath,
+			mtimeMs: st.mtimeMs,
+		});
+		if (markFileContentAndShouldSkip(fileMtimes, newMtimes, fullPath, raw)) {
+			coverage?.unchanged("memory_notes", record);
+			continue;
+		}
+		await emitRecord("memory_notes", record);
 	}
 }
 
@@ -1341,6 +1353,7 @@ type SymlinkSkipped = (path: string) => Promise<void>;
 type DirectoryReadFailure = (path: string, error: unknown) => Promise<void>;
 
 export interface ScanProjectDirsArgs {
+	coverage?: LocalCollectionCoverage | undefined;
 	/** Artifact spool + outbox for full-fidelity body capture. Null disables it. */
 	captureContext?: ArtifactCaptureContext | null;
 	/** Bodies still owed, kept off the file-mtime checkpoint so they retry. */
@@ -1520,6 +1533,7 @@ async function scanProjectDir(
 		(args.buildOnly || args.skipJsonl)
 	) {
 		await emitProjectMemoryNotes({
+			coverage: args.coverage,
 			projectDir,
 			projectPath,
 			requested: args.requested,
@@ -2418,6 +2432,7 @@ async function scanChildSource(input: {
 }
 
 async function emitChangedSessions(input: {
+	coverage: LocalCollectionCoverage;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	next: Map<string, SessionAccumulator>;
 	prior: Record<string, SessionAccumulator>;
@@ -2432,6 +2447,8 @@ async function emitChangedSessions(input: {
 			canonicalJson(input.prior[id]) !== canonicalJson(aggregate)
 		) {
 			await input.emitRecord("sessions", { ...aggregate });
+		} else {
+			input.coverage.unchanged("sessions", { ...aggregate });
 		}
 	}
 }
@@ -2489,6 +2506,7 @@ async function assertRequestedClaudeSources(input: {
  *  stale ids are pruned: a store that disappears drops out and re-appears as a
  *  fresh emit. */
 async function emitGatedInventoryStream(input: {
+	coverage: LocalCollectionCoverage;
 	emit: CollectContext["emit"];
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	priorState: unknown;
@@ -2499,6 +2517,8 @@ async function emitGatedInventoryStream(input: {
 	for (const record of input.records) {
 		if (cursor.shouldEmit(record)) {
 			await input.emitRecord(input.stream, record);
+		} else {
+			input.coverage.unchanged(input.stream, record);
 		}
 	}
 	cursor.dropUnseenIds();
@@ -2514,6 +2534,7 @@ async function emitGatedInventoryStream(input: {
 }
 
 async function emitLocalInventoryStreams(input: {
+	coverage: LocalCollectionCoverage;
 	claudeHome: string;
 	emit: CollectContext["emit"];
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
@@ -2529,6 +2550,7 @@ async function emitLocalInventoryStreams(input: {
 			continue;
 		}
 		await emitGatedInventoryStream({
+			coverage: input.coverage,
 			emit: input.emit,
 			emitRecord: input.emitRecord,
 			priorState: input.state[stream],
@@ -2546,6 +2568,7 @@ async function emitLocalInventoryStreams(input: {
 			reason: "metadata-only until payload contract is approved",
 		});
 		await emitGatedInventoryStream({
+			coverage: input.coverage,
 			emit: input.emit,
 			emitRecord: input.emitRecord,
 			priorState: input.state.file_history,
@@ -2561,6 +2584,7 @@ async function emitLocalInventoryStreams(input: {
 // ─── collect() wrapper ──────────────────────────────────────────────────
 
 async function runSkillsAndCommands(
+	coverage: LocalCollectionCoverage,
 	claudeHome: string,
 	requested: Map<string, StreamScope>,
 	emit: CollectContext["emit"],
@@ -2583,6 +2607,7 @@ async function runSkillsAndCommands(
 	let usageScanned = true;
 	try {
 		await emitSkills({
+			coverage,
 			claudeHome,
 			requested,
 			emitRecord,
@@ -2601,6 +2626,7 @@ async function runSkillsAndCommands(
 	}
 	try {
 		await emitSlashCommands({
+			coverage,
 			claudeHome,
 			requested,
 			emitRecord,
@@ -2619,6 +2645,7 @@ async function runSkillsAndCommands(
 	}
 	try {
 		await emitUsage({
+			coverage,
 			claudeHome,
 			requested,
 			emitRecord,
@@ -2739,10 +2766,27 @@ function matchesLegacyJsonlMtime(
 // and block the Node event loop on stdin. Only fires when this module
 // IS the process entry point (i.e. `tsx connectors/claude_code/index.ts`).
 if (isMainModule(import.meta.url)) {
+	let isSelected: CollectContext["isRecordSelected"];
+	const coverage = buildLocalCollectionCoverage(
+		validateRecord,
+		(stream, data) => isSelected?.(stream, data) ?? true,
+		{ messages: "sessions", attachments: "sessions", memory_notes: "sessions" },
+	);
 	runConnector({
 		name: "claude_code",
-		validateRecord,
-		async collect({ state, requested, emit, emitRecord }) {
+		validateRecord: coverage.validateRecord,
+		async collect({
+			state,
+			requested,
+			emit: rawEmit,
+			emitRecord,
+			isRecordSelected,
+		}) {
+			isSelected = isRecordSelected;
+			const emit: CollectContext["emit"] = async (message) => {
+				if (message.type === "SKIP_RESULT") coverage.incomplete(message.stream);
+				await rawEmit(message);
+			};
 			const reportedGaps = new Set<string>();
 			const reportGaps = async (gaps: ClaudeJsonlGap[] | undefined) => {
 				for (const gap of gaps ?? []) {
@@ -2967,6 +3011,7 @@ if (isMainModule(import.meta.url)) {
 				const newUsageMtimes: Record<string, number> = { ...usageMtimes };
 
 				await emitLocalInventoryStreams({
+					coverage,
 					claudeHome,
 					emit,
 					emitRecord,
@@ -2975,14 +3020,21 @@ if (isMainModule(import.meta.url)) {
 					state: typedState,
 				});
 
-				await runSkillsAndCommands(claudeHome, requested, emit, emitRecord, {
-					skillsMtimes,
-					newSkillsMtimes,
-					slashCommandMtimes,
-					newSlashCommandMtimes,
-					usageMtimes,
-					newUsageMtimes,
-				});
+				await runSkillsAndCommands(
+					coverage,
+					claudeHome,
+					requested,
+					emit,
+					emitRecord,
+					{
+						skillsMtimes,
+						newSkillsMtimes,
+						slashCommandMtimes,
+						newSlashCommandMtimes,
+						usageMtimes,
+						newUsageMtimes,
+					},
+				);
 
 				// The parent-first state machine intentionally keeps the temporal
 				// ordering visible here: session records/state, non-JSONL attachments,
@@ -3206,6 +3258,7 @@ if (isMainModule(import.meta.url)) {
 							await reportGaps(cursor.jsonl_gaps);
 						await reportSourceGaps(["sessions"], sessionSourceGaps);
 						await emitChangedSessions({
+							coverage,
 							emitRecord,
 							next: sessionAccumulators,
 							// A legacy checkpoint has no aggregate snapshot. Treat only the
@@ -3247,6 +3300,7 @@ if (isMainModule(import.meta.url)) {
 							? sessionFileMtimes
 							: messageFileMtimes;
 						await scanProjectDirs({
+							coverage,
 							baseDir,
 							buildOnly: requested.has("memory_notes"),
 							captureContext,
@@ -3395,15 +3449,14 @@ if (isMainModule(import.meta.url)) {
 							JSON.stringify(cursor),
 							"utf8",
 						);
-						await emit({
-							type: "STATE",
-							stream: "messages",
-							cursor,
-						});
+						await emit({ type: "STATE", stream: "messages", cursor });
 					}
 					await emitLocalJsonlTelemetry(emit, telemetry);
 				};
 				await collectProjectStreams();
+				if (captureLedger.size > 0) coverage.incomplete("attachments");
+				for (const message of coverage.messages(requested.keys()))
+					await emit(message);
 				if (captureLedger.size > 0) {
 					// Visible, and retried: these files' mtimes were withheld above, so
 					// the next run re-examines exactly them.

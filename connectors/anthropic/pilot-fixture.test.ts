@@ -9,7 +9,7 @@ registerPilotFixtureTests({
 	evidence: "shape-only",
 	exemptStreams: {
 		account_plan:
-			"No reviewed real-derived capture yet. schemas.test.ts, parsers.test.ts and integration.test.ts cover its shape with labeled synthetic records.",
+			"No canonical pilot row yet. schemas.test.ts, parsers.test.ts and integration.test.ts cover its shape with labeled synthetic records; consolidate a reviewed representative row before removing this exemption.",
 	},
 	validateRecord,
 });

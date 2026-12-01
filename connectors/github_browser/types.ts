@@ -3,6 +3,7 @@
 
 import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type { BrowserPageObservation } from "./page-evidence.ts";
+import type { RateLimitObservation } from "./rate-limit.ts";
 
 export type GitHubBrowserCollectContext = Pick<
 	BrowserCollectContext,
@@ -10,6 +11,13 @@ export type GitHubBrowserCollectContext = Pick<
 >;
 
 export interface BrowserServices {
+	/**
+	 * True when `fetchPublicJson` sends from the user's own machine, so it does
+	 * not use the run's page and can run beside the browser streams. Absent or
+	 * false means the calls go through the page: the collector then runs events
+	 * and history after the browser streams.
+	 */
+	apiFromHost?: boolean;
 	fetchPublicJson(url: string): Promise<{
 		readonly requestedUrl: string;
 		readonly responseUrl: string;
@@ -17,6 +25,8 @@ export interface BrowserServices {
 		readonly data: unknown;
 		/** Observed HTTP Link header; undefined means headers were not captured. */
 		readonly link?: string | null | undefined;
+		/** Observed `x-ratelimit-*` headers; undefined means they were not captured. */
+		readonly rateLimit?: RateLimitObservation | undefined;
 	}>;
 	now(): Date;
 	openPage(url: string): Promise<BrowserPageObservation>;

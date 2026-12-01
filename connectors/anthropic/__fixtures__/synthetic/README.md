@@ -22,7 +22,11 @@ Regenerate it with:
 node --import tsx connectors/anthropic/__fixtures__/synthetic/build-fixture.ts
 ```
 
-This archive is not proof from a real export. If a reviewed capture is needed,
-follow the [connector authoring guide](../../../../packages/polyfill-connectors/docs/connector-authoring-guide.md#91-capturing-fixtures-from-a-live-run)
-and keep that fixture under `fixtures/anthropic/scrubbed/pilot-real-shape/`,
-not in this synthetic directory.
+This archive is not proof from a real export. The current conformance pilot
+fixture is a separate schema-drift check and permits labeled synthetic rows at
+`connectors/anthropic/fixtures/scrubbed/pilot-real-shape/records/`; it does not
+establish the historical cutover gate's live-capture requirement above. If a
+reviewed live capture is needed, follow the
+[connector authoring guide](../../../../packages/polyfill-connectors/docs/connector-authoring-guide.md#91-capturing-fixtures-from-a-live-run)
+and retain scrubbed real-run evidence under a run-specific
+`connectors/anthropic/fixtures/scrubbed/<runId>/` path.

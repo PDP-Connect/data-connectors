@@ -1,0 +1,26 @@
+{
+  "schema": "pdpp.connector-claim/1",
+  "connector": "codex",
+  "captured_at": "2026-11-30T22:32:34.523Z",
+  "verified_at": "2026-11-30T22:32:34.880Z",
+  "claim": "diagnostic_replay",
+  "limitations": [
+    "network isolation: process-local only - descendant escape not excluded",
+    "no recorded provider interaction - driver evidence for recorded-http not satisfied"
+  ],
+  "coverage": [],
+  "runs": 1,
+  "drivers": [
+    "recorded-http"
+  ],
+  "captured_with": {
+    "source_digest": "0d27a442878d6a9587a4318e8e1a056626a496540064b5b193b6f622b907cc8e",
+    "declaration_digest": "efd421e06bb60ceb2340f8495692fb46c858a5d9debc62c48d808928ae089390"
+  },
+  "verified_subject": {
+    "source_digest": "0d27a442878d6a9587a4318e8e1a056626a496540064b5b193b6f622b907cc8e",
+    "declaration_digest": "efd421e06bb60ceb2340f8495692fb46c858a5d9debc62c48d808928ae089390"
+  },
+  "scenario_path": "codex.scenario.json",
+  "scenario_status": "candidate oracle"
+}

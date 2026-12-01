@@ -3904,13 +3904,15 @@ test("meta: independent streams preserve posts gaps, WebCrypto ids and accepted 
   assert.equal(r.data.error, undefined);
   assert.match(r.data.status, /^Partial:/);
   const result = resultStreaming ? r.streamDone : r.result;
-  assert.deepEqual(result.errors.map(e => e.scope), ["instagram.posts", "instagram.post_likes", "instagram.ads"]);
+  // The fixture's ads dialogs carry source totals that match their rows, so ads is complete.
+  assert.deepEqual(result.errors.map(e => e.scope), ["instagram.posts", "instagram.post_likes"]);
   assert.ok(result.errors.every(e => /not proven complete/.test(e.reason)));
-  for (const error of result.errors.slice(0, 2)) {
+  for (const error of result.errors) {
    assert.match(error.reason, /passive GraphQL.*page-minted/);
   }
-  assert.deepEqual(r.stateMessages.map(m => m.stream), ["instagram.following"]);
+  assert.deepEqual(r.stateMessages.map(m => m.stream), ["instagram.following", "instagram.ads"]);
   assert.deepEqual(r.states["instagram.following"], {});
+  assert.deepEqual(r.states["instagram.ads"], {});
   const scope = async name => resultStreaming
    ? JSON.parse(await readFile(r.streamScopeFiles["instagram." + name], "utf8"))
    : r.result["instagram." + name];

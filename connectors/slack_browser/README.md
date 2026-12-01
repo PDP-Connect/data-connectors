@@ -79,3 +79,11 @@ node --import tsx scripts/conformance.ts slack_browser
 The first run opens a browser window on the Slack sign-in page. Sign in
 there (Google, SSO or password); the connector notices the live session and
 continues on its own.
+
+The `scripts/conformance.ts` command above exits nonzero until this connector
+has a coverage driver: `workspace`, `channels` and `users` are listed in
+`KNOWN_UNEXERCISED_COVERAGE` in
+`connectors/_conformance/coverage-conformance-drivers.ts`, and full
+conformance fails on that required `coverage` step. Until then, a change here
+is reviewed under
+[Review an existing connector with inherited gaps](../../AUTHORING.md#review-an-existing-connector-with-inherited-gaps).

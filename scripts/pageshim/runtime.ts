@@ -82,6 +82,12 @@ const EVALUATE_RESULT_MAX_UNITS = 64 * 1024 * 1024;
 const ERROR_TEXT_MAX_UNITS = 4 * 1024;
 const EVALUATE_RESULT_STORE = "__pdppPageshimEvaluateResults";
 const DEFAULT_BRIDGE_CALL_TIMEOUT_MS = 30_000;
+// Navigation (`goto`) on slow residential proxies can legitimately exceed 30s
+// (RSS bounds page.goto with a 45-60s floor). Scale `goto` to 2.5x the base
+// bridge timeout (75s at default 30s) so slow loads are bounded by the host's
+// own nav timeout while hung bridges still fail cleanly (and fast test overrides
+// like 50ms stay fast at 125ms).
+const GOTO_BRIDGE_TIMEOUT_MULTIPLIER = 2.5;
 
 declare const PAGESHIM_BRIDGE_CALL_TIMEOUT_MS: number;
 
@@ -89,7 +95,16 @@ declare const PAGESHIM_BRIDGE_CALL_TIMEOUT_MS: number;
 // its own login wait, so the per-call bridge timeout does not apply.
 const USER_WAIT_CALLS = new Set<PropertyKey>(["promptUser"]);
 
-function withBridgeCallTimeout(
+export function bridgeCallTimeoutFor(
+	property: PropertyKey,
+	baseTimeoutMs: number,
+): number {
+	return property === "goto"
+		? Math.round(baseTimeoutMs * GOTO_BRIDGE_TIMEOUT_MULTIPLIER)
+		: baseTimeoutMs;
+}
+
+export function withBridgeCallTimeout(
 	shim: ShimPage,
 	onBridgeCall: (
 		method: string,
@@ -97,12 +112,15 @@ function withBridgeCallTimeout(
 		result: unknown,
 		elapsedMs: number,
 	) => void,
+	overrideTimeoutMs?: number,
 ): ShimPage {
-	const timeoutMs =
-		typeof PAGESHIM_BRIDGE_CALL_TIMEOUT_MS === "number" &&
-		PAGESHIM_BRIDGE_CALL_TIMEOUT_MS > 0
-			? PAGESHIM_BRIDGE_CALL_TIMEOUT_MS
-			: DEFAULT_BRIDGE_CALL_TIMEOUT_MS;
+	const baseTimeoutMs =
+		typeof overrideTimeoutMs === "number" && overrideTimeoutMs > 0
+			? overrideTimeoutMs
+			: typeof PAGESHIM_BRIDGE_CALL_TIMEOUT_MS === "number" &&
+					PAGESHIM_BRIDGE_CALL_TIMEOUT_MS > 0
+				? PAGESHIM_BRIDGE_CALL_TIMEOUT_MS
+				: DEFAULT_BRIDGE_CALL_TIMEOUT_MS;
 	return new Proxy(shim, {
 		get(target, property, receiver) {
 			const value = Reflect.get(target, property, receiver);
@@ -117,6 +135,7 @@ function withBridgeCallTimeout(
 						result = await value.apply(target, args);
 						return result;
 					}
+					const callTimeoutMs = bridgeCallTimeoutFor(property, baseTimeoutMs);
 					result = await Promise.race([
 						value.apply(target, args),
 						new Promise<never>((_, reject) => {
@@ -124,10 +143,10 @@ function withBridgeCallTimeout(
 								() =>
 									reject(
 										new Error(
-											`PageShim bridge call ${String(property)} timed out after ${timeoutMs}ms`,
+											`PageShim bridge call ${String(property)} timed out after ${callTimeoutMs}ms`,
 										),
 									),
-								timeoutMs,
+								callTimeoutMs,
 							);
 						}),
 					]);

@@ -601,7 +601,7 @@ registerPilotFixtureTests({ connector: "<key>", validateRecord });
 
 The helper (`packages/polyfill-connectors/src/pilot-fixture-test-helper.ts`) registers these checks:
 
-1. The `records/` directory holds exactly one `<stream>.jsonl` file for every manifest stream. `exemptStreams: { <stream>: "<reason>" }` excludes a stream that has no reviewed real-derived capture yet. Cover an exempt stream with a test fixture that is labeled synthetic and lives outside `pilot-real-shape/`.
+1. The `records/` directory holds exactly one `<stream>.jsonl` file for every manifest stream. The rows are synthetic with real field formats, as AUTHORING.md and the connector checklist require. `exemptStreams: { <stream>: "<reason>" }` excludes a stream that has no reviewed representative row yet; remove the exemption when that row is available. A live-account capture is not required for this schema-drift check.
 2. Each stream file has at least one row, and `validateRecord(stream, row).ok` is true for every row.
 3. A missing fixture directory fails the test. `expectMissing: true` opts out and needs a justification.
 
@@ -693,7 +693,7 @@ When a stream carries binary payload (attachments, statement PDFs, uploaded file
 The uploader helper behaves as follows.
 
 1. It hashes the stream inline and returns `{ blob_id, mime_type, sha256, size_bytes }`. It fails when the server's hash or size differs from its own.
-2. It reads the server address from `PDPP_RS_URL` (or `RS_URL`) and the token from `PDPP_OWNER_TOKEN`. `runtimeBlobUploadAvailable()` reports whether both are set.
+2. It reads the server address from `PDPP_RS_URL` (or `RS_URL`) and the run-scoped upload credential from `PDPP_BLOB_UPLOAD_TOKEN`. `runtimeBlobUploadAvailable()` reports whether both are set.
 3. It takes `connectorInstanceId` (`PDPP_CONNECTOR_INSTANCE_ID`) when the run is connection-scoped, so blobs land with the same connection as record ingest and state checkpoints.
 4. It accepts any `AsyncIterable` or `Iterable` of `Buffer | Uint8Array | string`.
 

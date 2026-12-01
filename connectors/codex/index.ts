@@ -90,6 +90,10 @@ import {
 	type CarryForwardCursor,
 	openCarryForwardCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	buildLocalCollectionCoverage,
+	type LocalCollectionCoverage,
+} from "../../packages/polyfill-connectors/src/local-collection-coverage.ts";
 import { LocalJsonlMalformedLineError } from "../../packages/polyfill-connectors/src/local-jsonl-cursor.ts";
 import {
 	buildLocalSourceInventory,
@@ -685,7 +689,10 @@ function isThreadRow(row: unknown): row is ThreadRow {
 	);
 }
 
-function* queryThreadsRows(db: DatabaseSync): Iterable<ThreadRow> {
+function* queryThreadsRows(
+	db: DatabaseSync,
+	coverage?: LocalCollectionCoverage,
+): Iterable<ThreadRow> {
 	try {
 		for (const row of db.prepare(THREADS_QUERY).iterate()) {
 			if (isThreadRow(row)) {
@@ -693,6 +700,7 @@ function* queryThreadsRows(db: DatabaseSync): Iterable<ThreadRow> {
 			}
 		}
 	} catch {
+		coverage?.incomplete("sessions");
 		connectorDiagnostic("codex", "state_db_query_failed", {
 			fallback: "rollouts_only",
 		});
@@ -728,6 +736,7 @@ async function statAndRead(path: string): Promise<LoadedFile | null> {
 async function emitRulesStream(
 	rulesDir: string,
 	emitRecord: (stream: string, data: RecordData) => void,
+	coverage: LocalCollectionCoverage,
 ): Promise<void> {
 	const entries = await listIfExists(rulesDir);
 	if (entries === null) {
@@ -740,6 +749,7 @@ async function emitRulesStream(
 		const p = join(rulesDir, f);
 		const loaded = await statAndRead(p);
 		if (!loaded) {
+			coverage.incomplete("rules");
 			continue;
 		}
 		const mtime = Math.floor(loaded.mtimeMs / 1000);
@@ -763,6 +773,7 @@ async function emitRulesStream(
 async function emitPromptsStream(
 	promptsDir: string,
 	emitRecord: (stream: string, data: RecordData) => void,
+	coverage: LocalCollectionCoverage,
 ): Promise<void> {
 	const entries = await listIfExists(promptsDir);
 	if (entries === null) {
@@ -775,6 +786,7 @@ async function emitPromptsStream(
 		const p = join(promptsDir, f);
 		const loaded = await statAndRead(p);
 		if (!loaded) {
+			coverage.incomplete("prompts");
 			continue;
 		}
 		const { meta, body } = parseFrontmatter(loaded.text);
@@ -808,6 +820,7 @@ async function isDirectoryPath(p: string): Promise<boolean> {
 async function emitSkillsStream(
 	skillsDir: string,
 	emitRecord: (stream: string, data: RecordData) => void,
+	coverage: LocalCollectionCoverage,
 ): Promise<void> {
 	// Each skill is a subdirectory with SKILL.md at its root. Follows symlinks
 	// (skills are often symlinked from dotfiles). Skips hidden dirs (.system).
@@ -839,6 +852,7 @@ async function emitSkillsStream(
 		const skillMdPath = join(dirPath, "SKILL.md");
 		const loaded = await statAndRead(skillMdPath);
 		if (!loaded) {
+			coverage.incomplete("skills");
 			continue;
 		}
 		const { meta, body } = parseFrontmatter(loaded.text);
@@ -1410,6 +1424,7 @@ export function emitSessionsFromMaps({
 }
 
 interface EmitSessionsFromRowsArgs {
+	coverage: LocalCollectionCoverage;
 	cursor: CarryForwardCursor<ThreadFingerprint>;
 	durableCapture: (id: string) => SessionCaptureState | undefined;
 	emitRecord: (stream: string, data: RecordData) => void;
@@ -1420,6 +1435,7 @@ interface EmitSessionsFromRowsArgs {
 }
 
 function emitSessionsFromRows({
+	coverage,
 	threadsRows,
 	rolloutAggregates,
 	emitRecord,
@@ -1434,6 +1450,11 @@ function emitSessionsFromRows({
 		const durable = durableCapture(t.id);
 		if (shouldReemitThreadSession(t, agg, prior, forceReemit.has(t.id))) {
 			emitRecord(
+				"sessions",
+				buildThreadSessionRecord(t.id, t, agg, prior, durable),
+			);
+		} else {
+			coverage.unchanged(
 				"sessions",
 				buildThreadSessionRecord(t.id, t, agg, prior, durable),
 			);
@@ -1677,6 +1698,7 @@ interface ScanRolloutsArgs {
 }
 
 interface ScanRolloutsResult {
+	deferredFiles?: number;
 	functionCallsEmitted: number;
 	functionCallsExamined: number;
 	messagesEmitted: number;
@@ -1829,7 +1851,7 @@ async function processRolloutEntry(
 	},
 	args: ScanRolloutsArgs,
 	rolloutOrdinal: number,
-): Promise<"missing" | "parsed" | "skipped" | "duplicate"> {
+): Promise<"missing" | "parsed" | "skipped" | "duplicate" | "deferred"> {
 	let st: Stats;
 	try {
 		st = statSync(entry.path);
@@ -1958,7 +1980,7 @@ async function processRolloutEntry(
 		if (cursor) {
 			args.newFileCursors[cursorKey] = cursor;
 		}
-		return "skipped";
+		return "deferred";
 	}
 
 	const isAppend = action.kind === "append";
@@ -2234,6 +2256,7 @@ export async function scanRollouts(
 
 	let totalRollouts = 0;
 	let parsedRollouts = 0;
+	let deferredFiles = 0;
 	let scanOutcome: "complete" | "unreadable" | "parse_error" = anyUnreadable
 		? "unreadable"
 		: "complete";
@@ -2258,6 +2281,7 @@ export async function scanRollouts(
 						{ ...args, emitRecord: countingEmit },
 						totalRollouts,
 					);
+					if (result === "deferred") deferredFiles += 1;
 					if (result === "parsed") {
 						parsedRollouts += 1;
 					}
@@ -2267,12 +2291,16 @@ export async function scanRollouts(
 					// A "duplicate" (mid-move-race second sighting of the same UUID this
 					// scan) contributes nothing: its cursor was already counted at first
 					// sighting, so adding it again would double-count the file.
-					if (result === "parsed" || result === "skipped") {
+					if (
+						result === "parsed" ||
+						result === "skipped" ||
+						result === "deferred"
+					) {
 						const gaps =
 							args.newFileCursors[cursorKeyForEntry(entry)]?.jsonl_gaps ?? [];
 						if (gaps.length > 0) {
 							scanOutcome = "parse_error";
-							if (result === "skipped") {
+							if (result === "skipped" || result === "deferred") {
 								for (const gap of gaps)
 									await reportMalformedRolloutGap(args.requested, gap);
 							}
@@ -2329,6 +2357,7 @@ export async function scanRollouts(
 	await waitForEmitDrain();
 
 	return {
+		deferredFiles,
 		parsedFiles: parsedRollouts,
 		messagesEmitted,
 		messagesExamined,
@@ -2389,6 +2418,7 @@ async function reportMalformedRolloutGap(
 // ─── Session emission ───────────────────────────────────────────────────
 
 interface EmitSessionsArgs {
+	coverage: LocalCollectionCoverage;
 	cursor: CarryForwardCursor<ThreadFingerprint>;
 	durableCapture: (id: string) => SessionCaptureState | undefined;
 	emitRecord: (stream: string, data: RecordData) => void;
@@ -2398,6 +2428,7 @@ interface EmitSessionsArgs {
 }
 
 function emitSessions({
+	coverage,
 	stateDbPath,
 	rolloutAggregates,
 	emitRecord,
@@ -2410,6 +2441,7 @@ function emitSessions({
 	// thread/session id — the same UUID is used by both sources.
 	const db = openThreadsDb(stateDbPath);
 	if (!db) {
+		coverage.incomplete("sessions");
 		for (const [id, agg] of rolloutAggregates) {
 			emitRecord(
 				"sessions",
@@ -2421,7 +2453,8 @@ function emitSessions({
 
 	try {
 		emitSessionsFromRows({
-			threadsRows: queryThreadsRows(db),
+			coverage,
+			threadsRows: queryThreadsRows(db, coverage),
 			rolloutAggregates,
 			emitRecord,
 			cursor,
@@ -2808,16 +2841,6 @@ function emitStateCursors({
 	// gate (emitLocalInventoryStreams) and must NOT get a bare clobbering STATE
 }
 
-function readPriorSessionsSourceMtimeMs(startMsg: StartMessage): number | null {
-	const state = startMsg.state || {};
-	const { sessions } = state;
-	const value =
-		sessions && typeof sessions === "object" && !Array.isArray(sessions)
-			? (sessions as Record<string, unknown>).source_mtime_ms
-			: null;
-	return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
 function nullableFiniteNumber(value: unknown): number | null {
 	return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
@@ -2893,6 +2916,7 @@ function fileMtimeMs(path: string): number {
  *  stale ids are pruned: a store that disappears drops out and re-appears as a
  *  fresh emit. */
 async function emitGatedInventoryStream(input: {
+	coverage: LocalCollectionCoverage;
 	emitRecord: (stream: string, data: RecordData) => void;
 	nowIso: () => string;
 	priorState: unknown;
@@ -2904,6 +2928,8 @@ async function emitGatedInventoryStream(input: {
 		if (cursor.shouldEmit(record)) {
 			input.emitRecord(input.stream, record);
 			await waitForEmitDrain();
+		} else {
+			input.coverage.unchanged(input.stream, record);
 		}
 	}
 	cursor.dropUnseenIds();
@@ -2952,6 +2978,7 @@ async function resolveGatedInventoryRecords(
 }
 
 async function emitLocalInventoryStreams(input: {
+	coverage: LocalCollectionCoverage;
 	codexHome: string;
 	emitRecord: (stream: string, data: RecordData) => void;
 	inventory: Awaited<ReturnType<typeof buildLocalSourceInventory>>;
@@ -2972,6 +2999,7 @@ async function emitLocalInventoryStreams(input: {
 			input.inventory,
 		);
 		await emitGatedInventoryStream({
+			coverage: input.coverage,
 			emitRecord: input.emitRecord,
 			nowIso: input.nowIso,
 			priorState: input.state[stream],
@@ -2983,6 +3011,7 @@ async function emitLocalInventoryStreams(input: {
 
 /** Factory: returns the emitRecord closure + a live-updating emitted-count ref. */
 function makeCodexEmitRecord(deps: {
+	coverage: LocalCollectionCoverage;
 	emittedAt: string;
 	resFilters: ReadonlyMap<string, ReadonlySet<string> | null>;
 }): {
@@ -2999,7 +3028,7 @@ function makeCodexEmitRecord(deps: {
 		if (resSet && !resSet.has(String(d.id))) {
 			return;
 		}
-		const validation = validateRecord(s, d);
+		const validation = deps.coverage.validateRecord(s, d);
 		if (!validation.ok) {
 			const message = `${String(d.id)}: ${validation.issues.map((i) => `${i.path}: ${i.message}`).join("; ")}`;
 			emit({
@@ -3068,6 +3097,14 @@ async function collect({
 	const captureLedger = new CodexArtifactLedger({
 		enabled: captureContext !== null,
 	});
+	const coverage = buildLocalCollectionCoverage(
+		validateRecord,
+		(stream, data) => {
+			const resources = resFilters.get(stream);
+			return !resources || resources.has(String(data.id));
+		},
+		{ messages: "sessions", function_calls: "sessions" },
+	);
 	const dirs = resolveCodexDirs();
 	const fileMtimes = readFileMtimes(startMsg);
 	const fileCursors = readPriorFileCursors(startMsg);
@@ -3075,6 +3112,7 @@ async function collect({
 	const nowIso = (): string => new Date().toISOString();
 	const emittedAt = nowIso();
 	const { counters, emitRecord } = makeCodexEmitRecord({
+		coverage,
 		emittedAt,
 		resFilters,
 	});
@@ -3096,7 +3134,6 @@ async function collect({
 		readPriorSourceGaps(startMsg);
 	const scanStartedAtMs = Date.now();
 	const sessionsSourceMtimeMs = fileMtimeMs(dirs.stateDbPath);
-	let parsedRolloutFiles = 0;
 	// Prior per-thread fingerprints (from last STATE cursor) gate which
 	// thread sessions actually need to re-emit, and provide the count
 	// fallback that prevents `message_count: null` overwrites when this
@@ -3145,6 +3182,7 @@ async function collect({
 	}
 
 	await emitLocalInventoryStreams({
+		coverage,
 		codexHome: dirs.codexHome,
 		emitRecord,
 		inventory,
@@ -3182,21 +3220,16 @@ async function collect({
 			seenCursorKeysThisScan: new Set<string>(),
 			scope: enumerationScope,
 		});
-		parsedRolloutFiles = rolloutScan.parsedFiles;
 	}
 
-	// A skip-path backfill parses nothing and may leave state_5 untouched, so
-	// neither ordinary trigger fires — yet the stored session row is now stale
-	// against a body this run durably holds. That is the targeted update: the
-	// same emission path, entered for the sessions whose reference just changed.
+	// Capture-only backfills refresh the retained session reference even when
+	// none of the thread's counts or metadata changed.
 	const backfilledSessions = captureLedger.backfilled;
-	if (
-		requested.has("sessions") &&
-		(parsedRolloutFiles > 0 ||
-			backfilledSessions.size > 0 ||
-			readPriorSessionsSourceMtimeMs(startMsg) !== sessionsSourceMtimeMs)
-	) {
+	// Read the source inventory on every measured pass. Fingerprints still
+	// suppress unchanged records; a prior mtime alone cannot establish coverage.
+	if (requested.has("sessions")) {
 		emitSessions({
+			coverage,
 			stateDbPath: dirs.stateDbPath,
 			rolloutAggregates,
 			emitRecord,
@@ -3213,13 +3246,13 @@ async function collect({
 	}
 
 	if (requested.has("rules")) {
-		await emitRulesStream(dirs.rulesDir, emitRecord);
+		await emitRulesStream(dirs.rulesDir, emitRecord, coverage);
 	}
 	if (requested.has("prompts")) {
-		await emitPromptsStream(dirs.promptsDir, emitRecord);
+		await emitPromptsStream(dirs.promptsDir, emitRecord, coverage);
 	}
 	if (requested.has("skills")) {
-		await emitSkillsStream(dirs.skillsDir, emitRecord);
+		await emitSkillsStream(dirs.skillsDir, emitRecord, coverage);
 	}
 
 	emitStateCursors({
@@ -3265,6 +3298,16 @@ async function collect({
 	}
 	await waitForEmitDrain();
 
+	if (
+		rolloutScan.scanOutcome !== "complete" ||
+		(rolloutScan.deferredFiles ?? 0) > 0
+	) {
+		for (const stream of ["sessions", "messages", "function_calls"])
+			coverage.incomplete(stream);
+	}
+	if (captureLedger.size > 0) coverage.incomplete("sessions");
+	for (const message of coverage.messages(requested.keys())) emit(message);
+	await waitForEmitDrain();
 	emit({ type: "DONE", status: "succeeded", records_emitted: counters.total });
 	flushAndExit(0);
 }

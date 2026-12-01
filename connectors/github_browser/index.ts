@@ -14,6 +14,8 @@ import type { BrowserPageObservation } from "./page-evidence.ts";
 import { probeGitHubBrowserSession } from "./probe.ts";
 import { validateRecord } from "./schemas.ts";
 
+const GITHUB_API_USER_AGENT = "pdp-connect-github-browser";
+const GITHUB_API_TIMEOUT_MS = 30_000;
 const CONTRIBUTION_CALENDAR_SELECTOR =
 	"td.ContributionCalendar-day[data-date], rect.day[data-date]";
 const CONTRIBUTION_CALENDAR_MINIMUM_DAYS = 365;
@@ -124,7 +126,90 @@ async function ensureSession({
 	if (!ready) throw new Error("github_browser_session_missing");
 }
 
+interface ApiReply {
+	readonly status: number;
+	readonly responseUrl: string;
+	readonly link: string | null;
+	/** Raw `x-ratelimit-*` and `retry-after` header values. */
+	readonly headers: {
+		readonly remaining: string | null;
+		readonly reset: string | null;
+		readonly retryAfter: string | null;
+	};
+	/** Parsed body of a 2xx reply; null otherwise. */
+	readonly data: unknown;
+}
+
+/** Turn one reply into the collector's result, or a typed error for a refusal. */
+function toApiResult(url: string, reply: ApiReply) {
+	const number = (value: string | null): number | null =>
+		value !== null && /^\d+$/u.test(value) ? Number(value) : null;
+	const rateLimit = {
+		remaining: number(reply.headers.remaining),
+		resetEpochSeconds: number(reply.headers.reset),
+		retryAfterSeconds: number(reply.headers.retryAfter),
+	};
+	// Carry status for the collector and backoff hints for the pacer.
+	if (reply.status < 200 || reply.status > 299)
+		throw Object.assign(new Error(`github_browser_http_${reply.status}`), { status: reply.status, rateLimit });
+	return {
+		requestedUrl: url,
+		responseUrl: reply.responseUrl,
+		status: reply.status,
+		link: reply.link,
+		rateLimit,
+		data: reply.data,
+	};
+}
+
+/** The call leaves from this process, cookie-less. */
+async function fetchFromHost(url: string): Promise<ApiReply> {
+	const response = await fetch(url, {
+		headers: {
+			Accept: "application/vnd.github+json",
+			"User-Agent": GITHUB_API_USER_AGENT,
+			"X-GitHub-Api-Version": "2022-11-28",
+		},
+		signal: AbortSignal.timeout(GITHUB_API_TIMEOUT_MS),
+	});
+	return {
+		status: response.status,
+		responseUrl: response.url,
+		link: response.headers.get("Link"),
+		headers: {
+			remaining: response.headers.get("x-ratelimit-remaining"),
+			reset: response.headers.get("x-ratelimit-reset"),
+			retryAfter: response.headers.get("retry-after"),
+		},
+		data: response.ok ? await response.json() : null,
+	};
+}
+
+/** The call leaves from the run's page, so it uses the user's own browser and address. */
+function fetchFromPage(page: BrowserCollectContext["page"], url: string): Promise<ApiReply> {
+	return page.evaluate(async (target) => {
+		const response = await fetch(target, {
+			headers: {
+				Accept: "application/vnd.github+json",
+				"X-GitHub-Api-Version": "2022-11-28",
+			},
+		});
+		return {
+			status: response.status,
+			responseUrl: response.url,
+			link: response.headers.get("Link"),
+			headers: {
+				remaining: response.headers.get("x-ratelimit-remaining"),
+				reset: response.headers.get("x-ratelimit-reset"),
+				retryAfter: response.headers.get("retry-after"),
+			},
+			data: response.ok ? await response.json() : null,
+		};
+	}, url);
+}
+
 export async function collect({
+	browserSurface,
 	emit,
 	emitRecord,
 	page,
@@ -134,6 +219,7 @@ export async function collect({
 	state,
 }: Pick<
 	BrowserCollectContext,
+	| "browserSurface"
 	| "emit"
 	| "emitRecord"
 	| "page"
@@ -142,25 +228,17 @@ export async function collect({
 	| "requested"
 	| "state"
 >): Promise<void> {
+	// Only the desktop runtime sets `browserSurface`: the connector runs on the
+	// user's own machine, so a call from this process is the user's call. A host
+	// that runs the connector elsewhere (PageShim, including the server-side
+	// streaming host) does not set it, and there a Node-side fetch would leave
+	// from the host's address and share GitHub's anonymous limits across users.
+	// Without the signal, keep the calls in the page.
+	const apiFromHost = browserSurface !== undefined;
 	const services = {
+		apiFromHost,
 		fetchPublicJson: async (url: string) =>
-			page.evaluate(async (target) => {
-				const response = await fetch(target, {
-					headers: {
-						Accept: "application/vnd.github+json",
-						"X-GitHub-Api-Version": "2022-11-28",
-					},
-				});
-				if (!response.ok)
-					throw new Error(`github_browser_http_${response.status}`);
-				return {
-					requestedUrl: target,
-					responseUrl: response.url,
-					status: response.status,
-					link: response.headers.get("Link"),
-					data: await response.json(),
-				};
-			}, url),
+			toApiResult(url, await (apiFromHost ? fetchFromHost(url) : fetchFromPage(page, url))),
 		now: () => new Date(),
 		openPage: async (url: string) => openGitHubPage(page, url),
 		openContributionPage: async (url: string) =>
