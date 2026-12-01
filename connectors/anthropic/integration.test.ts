@@ -57,6 +57,7 @@ after(() => {
 });
 
 const { collectAnthropic } = await import("./index.ts");
+type ConfirmIdentity = import("./index.ts").ConfirmIdentity;
 const { BufferMeter } = await import("./oversize-conversation.ts");
 const { validateRecord } = await import("./schemas.ts");
 const { decodeEscapedText } = await import("./safe-escape.ts");
@@ -86,6 +87,11 @@ class FakePage extends EventEmitter {
 	private fetchStub: FetchStub;
 	menuSpans: string[] = [];
 	gotoCalls: string[] = [];
+	/** Visible buttons page.evaluate sees, and the labels pressed in order. */
+	buttons: { text: string; onClick?: () => void }[] = [];
+	pressed: string[] = [];
+	/** URLs the fake page's resource timing reports. */
+	resourceUrls: string[] = [];
 
 	constructor(fetchStub: FetchStub) {
 		super();
@@ -108,9 +114,35 @@ class FakePage extends EventEmitter {
 			"document",
 		);
 		const spans = this.menuSpans.map((textContent) => ({ textContent }));
+		const priorPerformance = Object.getOwnPropertyDescriptor(
+			globalThis,
+			"performance",
+		);
+		Object.defineProperty(globalThis, "performance", {
+			configurable: true,
+			value: {
+				setResourceTimingBufferSize: () => {},
+				clearResourceTimings: () => {
+					this.resourceUrls = [];
+				},
+				getEntriesByType: () => this.resourceUrls.map((name) => ({ name })),
+			},
+		});
+		const buttons = this.buttons.map((b) => ({
+			textContent: b.text,
+			disabled: false,
+			getClientRects: () => [{}],
+			click: () => {
+				this.pressed.push(b.text);
+				b.onClick?.();
+			},
+		}));
 		Object.defineProperty(globalThis, "document", {
 			configurable: true,
 			value: {
+				querySelectorAll: (selector: string) =>
+					selector === "button" ? buttons : [],
+				dispatchEvent: () => true,
 				querySelector: () =>
 					spans.length
 						? {
@@ -126,6 +158,8 @@ class FakePage extends EventEmitter {
 			return await fn(arg as A);
 		} finally {
 			globalThis.fetch = realFetch;
+			if (priorPerformance)
+				Object.defineProperty(globalThis, "performance", priorPerformance);
 			if (priorDocument)
 				Object.defineProperty(globalThis, "document", priorDocument);
 			else Reflect.deleteProperty(globalThis, "document");
@@ -2547,9 +2581,220 @@ for (const status of [401, 403]) {
 			action: "refresh_credentials",
 			retryable: false,
 		});
-		assert.deepEqual(skip.diagnostics, { http_status: status });
+		assert.deepEqual(skip.diagnostics, {
+			http_status: status,
+			refusal_kind: "empty",
+		});
+		assert.equal(
+			skip.message,
+			`Claude rejected the export request (HTTP ${status}, empty).`,
+		);
 	});
 }
+
+test("collectAnthropic: export_data 403 from a Cloudflare challenge says so", async () => {
+	const { skip } = await runExportRefusal(
+		() =>
+			new Response(
+				'<!DOCTYPE html><html><head><title>Just a moment...</title></head><body><script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script></body></html>',
+				{
+					status: 403,
+					headers: { "content-type": "text/html", "cf-mitigated": "challenge" },
+				},
+			),
+	);
+	assert.equal(skip.reason, "export_auth_rejected");
+	assert.deepEqual(skip.diagnostics, {
+		http_status: 403,
+		refusal_kind: "cloudflare_challenge",
+	});
+	assert.equal(
+		skip.message,
+		"Claude rejected the export request (HTTP 403, cloudflare challenge).",
+	);
+});
+
+test("collectAnthropic: export_data 403 with Claude's JSON error names its type and a redacted message", async () => {
+	const { skip } = await runExportRefusal(() =>
+		jsonResponse(403, {
+			type: "error",
+			error: {
+				type: "permission_error",
+				message:
+					"Export is not available for user@example.com in org 0f9e8d7c-1234-4abc-9def-0123456789ab",
+			},
+		}),
+	);
+	assert.equal(skip.reason, "export_auth_rejected");
+	assert.deepEqual(skip.diagnostics, {
+		http_status: 403,
+		refusal_kind: "api_error",
+		error_type: "permission_error",
+		error_message: "Export is not available for [email] in org [id]",
+	});
+	assert.equal(
+		skip.message,
+		'Claude rejected the export request (HTTP 403, permission_error: "Export is not available for [email] in org [id]").',
+	);
+	assert.ok(!JSON.stringify(skip).includes("user@example.com"));
+	assert.ok(!JSON.stringify(skip).includes("0f9e8d7c"));
+});
+
+test("collectAnthropic: export_data 403 with a JSON body lacking error.type stays api_error", async () => {
+	const { skip } = await runExportRefusal(() =>
+		jsonResponse(403, { detail: "nope" }),
+	);
+	assert.deepEqual(skip.diagnostics, {
+		http_status: 403,
+		refusal_kind: "api_error",
+	});
+	assert.equal(
+		skip.message,
+		"Claude rejected the export request (HTTP 403, api_error).",
+	);
+});
+
+const IDENTITY_REQUIRED_BODY = {
+	type: "error",
+	error: {
+		type: "permission_error",
+		message:
+			"To confirm it's you, do this in a web browser at claude.ai or the Claude Console.",
+		details: {
+			challenge_id: "connectorChallenge01",
+			surface: "start_data_export",
+			error_visibility: "user_facing",
+			error_code: "action_verification_required",
+		},
+	},
+};
+
+/** Claude's export dialog on the fake page: Send code makes the page fetch
+ * its challenge, as claude.ai does. */
+function addClaudeExportDialog(page: FakePage): void {
+	page.buttons = [
+		{ text: "Export data" },
+		{ text: "Export" },
+		{
+			text: "Send code",
+			onClick: () =>
+				page.resourceUrls.push(
+					"https://claude.ai/api/auth/action_verification/challenges/uiChallenge0001/start",
+				),
+		},
+		{ text: "Close" },
+	];
+}
+
+async function runIdentityConfirmation(opts: {
+	secondExport: () => Response;
+	verified: boolean;
+	confirmIdentity?: ConfirmIdentity;
+}) {
+	let exportPosts = 0;
+	const challengeReads: string[] = [];
+	const fetchStub: FetchStub = async (url) => {
+		if (url.includes("/export_data")) {
+			exportPosts += 1;
+			return exportPosts === 1
+				? jsonResponse(403, IDENTITY_REQUIRED_BODY)
+				: opts.secondExport();
+		}
+		if (url.includes("/action_verification/challenges/")) {
+			challengeReads.push(url);
+			return jsonResponse(200, {
+				status: opts.verified ? "verified" : "pending",
+			});
+		}
+		if (url.includes("/api/organizations")) {
+			return jsonResponse(200, ORG_RESPONSE);
+		}
+		throw new Error(`unexpected fetch: ${url}`);
+	};
+	const { ctx, page, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		fetchStub,
+	});
+	addClaudeExportDialog(page);
+	await collectAnthropic(
+		opts.confirmIdentity
+			? Object.assign(ctx, { confirmIdentity: opts.confirmIdentity })
+			: ctx,
+	);
+	const skips = protocolMessages.filter(
+		(m): m is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
+			m.type === "SKIP_RESULT",
+	);
+	return { skips, exportPosts, challengeReads, page };
+}
+
+test("collectAnthropic: 'Confirm it's you' sends the code, waits for the person, then requests the export again", async () => {
+	const asked: string[] = [];
+	const { skips, exportPosts, challengeReads, page } =
+		await runIdentityConfirmation({
+			verified: true,
+			// The retried request reaching Claude is what this test proves; a
+			// rate limit ends the run there without a download.
+			secondExport: () =>
+				new Response("{}", { status: 429, headers: { "retry-after": "60" } }),
+			confirmIdentity: async ({ message, isConfirmed }) => {
+				asked.push(message);
+				return await isConfirmed();
+			},
+		});
+	assert.equal(exportPosts, 2);
+	assert.equal(asked.length, 1);
+	assert.match(asked[0] ?? "", /emailed an 8-digit code/);
+	assert.deepEqual(page.pressed, [
+		"Export data",
+		"Export",
+		"Send code",
+		"Close",
+	]);
+	assert.ok(
+		page.gotoCalls.includes("https://claude.ai/settings/data-privacy-controls"),
+	);
+	assert.ok(challengeReads.every((u) => u.endsWith("/uiChallenge0001")));
+	assert.equal(skips.length, 1);
+	assert.equal(skips[0]?.reason, "export_rate_limited");
+});
+
+test("collectAnthropic: 'Confirm it's you' left unfinished -> export_identity_confirmation_required, no second request", async () => {
+	const { skips, exportPosts } = await runIdentityConfirmation({
+		verified: false,
+		secondExport: () => {
+			throw new Error("no second export request expected");
+		},
+		confirmIdentity: async ({ isConfirmed }) => await isConfirmed(),
+	});
+	assert.equal(exportPosts, 1);
+	assert.equal(skips.length, 1);
+	const [skip] = skips;
+	assert.equal(skip?.reason, "export_identity_confirmation_required");
+	assert.deepEqual(skip?.recovery_hint, {
+		action: "manual_action_required",
+		retryable: true,
+	});
+	assert.deepEqual(skip?.diagnostics, {
+		http_status: 403,
+		refusal_kind: "api_error",
+		error_code: "action_verification_required",
+	});
+	assert.match(skip?.message ?? "", /Settings > Privacy > Export data/);
+	assert.ok(!JSON.stringify(skip).includes("connectorChallenge01"));
+});
+
+test("collectAnthropic: 'Confirm it's you' with no one to ask (interaction refused) reports the step", async () => {
+	// makeContext's sendInteraction throws, as a host without a person does.
+	const { skips, exportPosts } = await runIdentityConfirmation({
+		verified: false,
+		secondExport: () => {
+			throw new Error("no second export request expected");
+		},
+	});
+	assert.equal(exportPosts, 1);
+	assert.equal(skips[0]?.reason, "export_identity_confirmation_required");
+});
 
 test("collectAnthropic: export_data 2xx without nonce or data_files -> export_response_unrecognized with key names only", async () => {
 	const { skip } = await runExportRefusal(() =>
@@ -2731,8 +2976,6 @@ test("collectAnthropic: split-export manifest returned by POST export_data impor
 	});
 	assert.deepEqual(skipsOf(protocolMessages), []);
 });
-
-
 
 /** The split-export fixture without its projects part, as Claude delivers it
  * for an account with no projects (verified on a test account 2026-11-04). */

@@ -32,7 +32,19 @@ let mintErrorStatus = 410;
 let spent = new Set();
 /** "old": export_data returns {nonce}. "new": a multi-part manifest. */
 let format = "old";
+/** Claude asks "Confirm it's you" before the first export request. */
+let identityCheck = false;
+/** The person entered the emailed code (here: Send code was pressed). */
+let identityVerified = false;
 export const counts = { exportRequests: 0, mints: 0 };
+
+const IDENTITY_CHALLENGE = "uiChallenge0001";
+// Claude's settings dialog, reduced to its buttons. Send code makes the page
+// fetch its challenge, as claude.ai does; the fixture then treats the code as
+// entered.
+const SETTINGS_PAGE = `<button>Export data</button><button>Export</button>
+<button onclick="fetch('/api/auth/action_verification/challenges/${IDENTITY_CHALLENGE}/start',{method:'POST'})">Send code</button>
+<button>Close</button>`;
 
 export const setLoggedIn = (v) => {
 	loggedIn = v;
@@ -44,7 +56,10 @@ export function reset({
 	mintFailureStatus = 410,
 	spentNonces = [],
 	exportFormat = "old",
+	confirmIdentity = false,
 } = {}) {
+	identityCheck = confirmIdentity;
+	identityVerified = false;
 	archive = zip;
 	mintRefusals = notReadyPolls;
 	mintError = mintFailure;
@@ -72,6 +87,8 @@ export function resolveFixture(raw) {
 	if (url.hostname === "storage.claude-export.test")
 		return { status: 200, contentType: "application/zip", body: archive };
 	if (p === "/login") return html('<form><input name="email"></form>');
+	if (p === "/settings/data-privacy-controls" && loggedIn)
+		return html(SETTINGS_PAGE);
 	if (!p.startsWith("/api/"))
 		return html(
 			loggedIn
@@ -89,8 +106,36 @@ export function resolveFixture(raw) {
 				created_at: ORG_CREATED_AT,
 			},
 		]);
+	if (
+		p === `/api/auth/action_verification/challenges/${IDENTITY_CHALLENGE}/start`
+	) {
+		identityVerified = true;
+		return json({ challenge_id: IDENTITY_CHALLENGE, status: "pending" });
+	}
+	if (p === `/api/auth/action_verification/challenges/${IDENTITY_CHALLENGE}`)
+		return json({
+			challenge_id: IDENTITY_CHALLENGE,
+			status: identityVerified ? "verified" : "pending",
+		});
 	if (p === `/api/organizations/${ORG}/export_data`) {
 		counts.exportRequests += 1;
+		if (identityCheck && !identityVerified)
+			return json(
+				{
+					type: "error",
+					error: {
+						type: "permission_error",
+						message:
+							"To confirm it's you, do this in a web browser at claude.ai.",
+						details: {
+							challenge_id: "connectorChallenge01",
+							surface: "start_data_export",
+							error_code: "action_verification_required",
+						},
+					},
+				},
+				403,
+			);
 		if (format === "new")
 			return json({
 				version: "1",
