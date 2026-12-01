@@ -959,6 +959,14 @@ async function hydrateChat(
 			sinceMs !== null &&
 			page.events.length > 0 &&
 			page.events.every((e) => e.occurred_at_ms < sinceMs);
+		if (fresh.length === 0 && (page.events.length > 0 || page.hasMore)) {
+			return {
+				kind: "gap",
+				errorClass: "muse_history_page_repeated",
+				message:
+					"chat.history returned no new messages on a nonempty or continuing page",
+			};
+		}
 		if (!page.hasMore || pastSince) {
 			// the source's end signal. When a continuation page did not report
 			// the revision, one more first-page read confirms the chat did not
@@ -980,13 +988,6 @@ async function hydrateChat(
 				if (latest !== revision) revisionMoved = true;
 			}
 			return finish();
-		}
-		if (fresh.length === 0) {
-			return {
-				kind: "gap",
-				errorClass: "muse_history_page_repeated",
-				message: "chat.history returned no new messages while has_more",
-			};
 		}
 		let smallest: number | null = null;
 		for (const e of page.events) {
@@ -1963,6 +1964,11 @@ async function walkLibrary(gateway: MuseGateway): Promise<LibraryWalk> {
 			seen.add(entry.path);
 			entries.push(entry);
 		}
+		if (fresh.length === 0 && (page.entries.length > 0 || page.hasMore)) {
+			throw new StreamFailure(
+				"Muse's file library returned no new files on a nonempty or continuing page; nothing was checkpointed.",
+			);
+		}
 		if (!page.hasMore) {
 			if (total !== null && total !== entries.length) {
 				throw new StreamFailure(
@@ -1970,11 +1976,6 @@ async function walkLibrary(gateway: MuseGateway): Promise<LibraryWalk> {
 				);
 			}
 			return { entries, pages: pageIndex + 1 };
-		}
-		if (page.entries.length === 0 || fresh.length === 0) {
-			throw new StreamFailure(
-				"Muse's file library said it had more files but returned no new ones; nothing was checkpointed.",
-			);
 		}
 		offset += page.entries.length;
 	}
