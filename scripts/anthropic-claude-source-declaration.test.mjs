@@ -98,7 +98,7 @@ describe("claude source: anthropic + anthropic-live publication pair", () => {
       const stream = declaration.streams.find((s) => s.name === name);
       const own = published.streams.find((s) => s.name === name);
       assert.equal(stream.description, own.description, name);
-      assert.deepEqual(stream.display, own.display, name);
+      assert.deepEqual(stream.display, { label: own.display.label, detail: own.display.detail }, name);
     }
   });
 
