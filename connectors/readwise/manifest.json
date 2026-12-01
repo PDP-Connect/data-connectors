@@ -74,7 +74,7 @@
 			"required": true,
 			"description": "Books, articles and other sources the owner has highlighted in Readwise.",
 			"display": {
-				"feed_role": "row",
+				"feed_role": "facet",
 				"label": "Your Readwise sources",
 				"detail": "Titles, authors, category, source, cover image, links, document notes and tags."
 			},
@@ -170,7 +170,7 @@
 			"required": true,
 			"description": "Every Readwise highlight with its note, tags, location and source book.",
 			"display": {
-				"feed_role": "part",
+				"feed_role": "row",
 				"label": "Your Readwise highlights",
 				"detail": "Highlighted text, your notes, tags, colour, favourite flag, location, and the title and author of the source."
 			},
