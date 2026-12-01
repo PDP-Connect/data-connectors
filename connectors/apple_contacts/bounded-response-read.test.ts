@@ -134,6 +134,27 @@ test("readBoundedText: rejects across multiple chunks, not just a single oversiz
 	assert.notEqual(outcome.kind, "ok");
 });
 
+test("bounded-read error copy identifies a stream limit without a declared length", () => {
+	assert.equal(
+		describeBoundedReadRejection({
+			kind: "content_length_missing_stream_exceeded",
+			maxBytes: 20,
+		}),
+		"response body exceeded cap 20 with no Content-Length header",
+	);
+});
+
+test("bounded-read error copy distinguishes declared length from the actual stream limit", () => {
+	assert.equal(
+		describeBoundedReadRejection({
+			kind: "content_length_understated_stream_exceeded",
+			declaredBytes: 12,
+			maxBytes: 20,
+		}),
+		"response body exceeded cap 20 (declared Content-Length 12 understated the real size)",
+	);
+});
+
 test("describeBoundedReadRejection: produces a size-only message with no body content", () => {
 	const msg = describeBoundedReadRejection({
 		kind: "content_length_exceeded",
