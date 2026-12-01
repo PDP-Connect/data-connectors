@@ -5075,7 +5075,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/venmo/index.ts",
-			line: 966,
+			line: 964,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
@@ -5096,21 +5096,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/venmo/integration.test.ts",
-			line: 1945,
+			line: 1986,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "collectAllStreams(): each missing-field case runs against its own context and asserts before the next",
 		},
 		{
 			path: "connectors/venmo/integration.test.ts",
-			line: 2012,
+			line: 2053,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "collectAllStreams(): each stream's missing-field case runs against its own context and asserts before the next",
 		},
 		{
 			path: "connectors/venmo/integration.test.ts",
-			line: 2042,
+			line: 2083,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "collectAllStreams(): each stream runs against its own context and asserts before the next",
