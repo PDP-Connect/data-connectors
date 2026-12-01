@@ -1888,3 +1888,23 @@ test("real Shop navigation preserves read failures alongside withheld rows", asy
 		});
 	}
 });
+
+import { parseOrderRef } from "./parsers.ts";
+
+test("Shopify parser retains an explicit zero total instead of using a fallback total", () => {
+	const order = parseOrderRef({ "Order:fixture": {
+		id: "fixture", createdAt: null, displayStatus: null, shop: null, lineItems: null, totalItemCount: 0,
+		effectiveTotalPrice: { amount: 0, currencyCode: "USD" },
+		totalPriceAfterOfferApplied: { amount: 1, currencyCode: "USD" },
+	} }, "Order:fixture");
+	assert.equal(order?.totalCents, 0);
+	assert.equal(order?.itemCount, 0);
+});
+
+test("Shopify parser distinguishes explicit empty line items from unresolved references", () => {
+	const core = { id: "fixture", createdAt: null, displayStatus: null, shop: null, totalItemCount: null, effectiveTotalPrice: null };
+	const empty = parseOrderRef({ "Order:fixture": { ...core, lineItems: { nodes: [] } } }, "Order:fixture");
+	const unresolved = parseOrderRef({ "Order:fixture": { ...core, lineItems: { nodes: [{ __ref: "LineItem:missing" }] } } }, "Order:fixture");
+	assert.deepEqual(empty?.lineItemTitles, []);
+	assert.equal(unresolved, null);
+});
