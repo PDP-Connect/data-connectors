@@ -28585,7 +28585,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.33",
+				"version": "1.0.32",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",

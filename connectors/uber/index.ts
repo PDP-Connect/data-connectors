@@ -449,7 +449,8 @@ export async function fetchAllActivities(
 				typeof past !== "object" ||
 				past === null ||
 				Array.isArray(past) ||
-				!Array.isArray(past.activities)
+				(past.activities !== null && !Array.isArray(past.activities)) ||
+				(hasErrors && !Array.isArray(past.activities))
 			) {
 				if (all.length > 0) {
 					incomplete = true;

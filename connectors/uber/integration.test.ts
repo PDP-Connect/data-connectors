@@ -582,17 +582,9 @@ test("fetchAllActivities: HTTP 200 GraphQL failures reject instead of certifying
 	});
 });
 
-test("fetchAllActivities: refuses a null trip list instead of recording an empty history", async () => {
-	const { fetchPath } = makeScriptedFetch({
-		activitiesPages: [{ body: JSON.stringify({ data: { activities: { past: { activities: null } } } }) }],
-	});
-	await assert.rejects(fetchAllActivities(fetchPath, NO_DELAY), {
-		message: "uber_graphql_error [endpoint Activities]: Malformed Activities data",
-	});
-});
-
 [
 	{ activities: { past: { activities: [] } } },
+	{ activities: { past: { activities: null } } },
 ].forEach((data) => {
 	test(`fetchAllActivities: preserves empty history ${JSON.stringify(data)}`, async () => {
 		const { fetchPath } = makeScriptedFetch({
