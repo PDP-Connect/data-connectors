@@ -129,3 +129,31 @@ test("validateRecord routes both streams and passes unknown streams through", ()
 	assert.equal(validateRecord("transcripts", TRANSCRIPT_RECORD).ok, true);
 	assert.equal(validateRecord("unknown_stream", { x: 1 }).ok, true);
 });
+
+test("videos schema distinguishes an unknown count from zero and rejects fractional counts", () => {
+	for (const view_count of [null, 0]) {
+		assert.equal(
+			videosSchema.safeParse({ ...VIDEO_RECORD, view_count }).success,
+			true,
+		);
+	}
+	assert.equal(
+		videosSchema.safeParse({ ...VIDEO_RECORD, view_count: 0.5 }).success,
+		false,
+	);
+});
+
+test("transcripts schema requires a nonempty bounded video reference even with no text", () => {
+	const record = {
+		id: "fixture-transcript",
+		video_id: "v".repeat(128),
+		text: null,
+	};
+	assert.equal(transcriptsSchema.safeParse(record).success, true);
+	for (const video_id of ["", "v".repeat(129)]) {
+		assert.equal(
+			transcriptsSchema.safeParse({ ...record, video_id }).success,
+			false,
+		);
+	}
+});
