@@ -76,6 +76,38 @@ for (const { body, stream } of missingArrayCases) {
 	});
 }
 
+test("steam: owned_games for an account that owns nothing is a well-formed empty answer", async () => {
+	// GetOwnedGames for a zero-game account: {"response":{"game_count":0}}, no
+	// `games` key. It must succeed with zero records, not throw
+	// steam_response_malformed.
+	globalThis.fetch = async () => jsonResponse({ response: { game_count: 0 } });
+	const { ctx, messages } = makeContext(["owned_games"]);
+
+	await steamCollect(ctx);
+	assert.equal(
+		messages.filter(
+			(message) => message.type === "STATE" && message.stream === "owned_games",
+		).length,
+		1,
+		"an empty inventory must still advance its cursor",
+	);
+	const coverage = messages.find(
+		(
+			message,
+		): message is Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }> =>
+			message.type === "DETAIL_COVERAGE" && message.stream === "owned_games",
+	);
+	assert.ok(coverage);
+	assert.equal(coverage.considered, 0);
+	assert.equal(coverage.covered, 0);
+});
+
+test("steam: owned_games with no list and no count (private game details) is still malformed", async () => {
+	globalThis.fetch = async () => jsonResponse({ response: {} });
+	const { ctx } = makeContext(["owned_games"]);
+	await assert.rejects(() => steamCollect(ctx), /steam_response_malformed/);
+});
+
 test("steam: recently_played_games with games entirely absent is a well-formed empty answer, not malformed", async () => {
 	// GetRecentlyPlayedGames documented shape when the account played nothing
 	// in the trailing two-week window: {"response":{"total_count":0}}, no

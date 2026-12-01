@@ -593,10 +593,15 @@ async function collectOwnedGames(
 		{ stream: "owned_games" },
 	);
 	const response = requireSteamResponse(gamesRes);
-	const games = requireSteamArray<SteamOwnedGame>(
-		response.games,
-		"response.games",
-	);
+	// An account that owns nothing gets `{"response":{"game_count":0}}` with no
+	// `games` key (observed 2026-12-01 on a fresh canary account). That is a
+	// well-formed empty inventory. An absent list with any other count, or with
+	// no count at all (Steam's answer when game details are private), is still
+	// malformed and throws.
+	const games =
+		response.games === undefined && response.game_count === 0
+			? []
+			: requireSteamArray<SteamOwnedGame>(response.games, "response.games");
 	// Steam's own inventory size for this account. Load-bearing as the coverage
 	// denominator below so a truncated `games` array cannot read as complete.
 	const declaredTotal = steamDeclaredTotal(
