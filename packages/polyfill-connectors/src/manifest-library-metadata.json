@@ -402,6 +402,7 @@
 			"reason_display_messages": {
 				"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
 				"history_not_found": "We couldn't find any history to import",
+				"photo_event_time_missing": "Some photos or videos were skipped because they have no usable date or time",
 				"photos_not_found": "We couldn't find your Google Photos export",
 				"records_not_found": "We didn't find any records to import"
 			}
