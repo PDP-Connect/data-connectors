@@ -656,3 +656,33 @@ test("apple_photos imports later-discovered older originals and migrates legacy 
 		await rm(dir, { force: true, recursive: true });
 	}
 });
+
+test("apple_photos prunes deleted fingerprints and reimports an identical re-created original", async () => {
+	const dir = buildEmptyExportDirFixture();
+	try {
+		const old = join(dir, "old.jpg");
+		const remaining = join(dir, "remaining.jpg");
+		const stamp = new Date("2024-06-01T00:00:00.000Z");
+		const contents = Buffer.from("stable fixture");
+		await writeFile(old, contents);
+		await utimes(old, stamp, stamp);
+		await writeFile(remaining, Buffer.from("other fixture"));
+
+		const first = await runApplePhotos(dir, ["photos"]);
+		const initial = states(first.messages)[0]?.cursor as { emitted_file_fingerprints: string[] };
+		assert.equal(initial.emitted_file_fingerprints.length, 2);
+
+		await rm(old);
+		const second = await runApplePhotos(dir, ["photos"], { photos: initial });
+		const pruned = states(second.messages)[0]?.cursor as { emitted_file_fingerprints: string[] };
+		assert.equal(pruned.emitted_file_fingerprints.length, 1);
+		assert.equal(records(second.messages, "photos").length, 0);
+
+		await writeFile(old, contents);
+		await utimes(old, stamp, stamp);
+		const third = await runApplePhotos(dir, ["photos"], { photos: pruned });
+		assert.deepEqual(records(third.messages, "photos").map((photo) => photo.filename), ["old.jpg"]);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});

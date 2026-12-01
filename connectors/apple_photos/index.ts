@@ -184,7 +184,7 @@ runConnector({
 			return;
 		}
 
-		if (await isEmptyDir(dir)) {
+		if (await isEmptyDir(dir) && !(state.photos as ApplePhotosState | undefined)?.emitted_file_fingerprints?.length) {
 			await emitCoverageProgress(emit, {
 				reason: "export_dir_empty",
 				status: "missing",
@@ -222,6 +222,7 @@ runConnector({
 		let latest = since;
 		const known = new Set(Array.isArray(photosState.emitted_file_fingerprints)
 			? photosState.emitted_file_fingerprints : []);
+		const seen = new Set<string>();
 		let walkFailures = 0;
 		let fileCount = 0;
 		const unsupported = new Map<string, number>();
@@ -237,6 +238,7 @@ runConnector({
 			// Keep full pending-upload keys compatible with checkpoints from older builds.
 			const fingerprint = hashId(JSON.stringify([relative(dir, file.path), file.mtimeIso, file.sizeBytes]));
 			const compact = fingerprint.slice(0, 20);
+			seen.add(compact);
 			if (known.has(compact) && !previousPending.has(fingerprint)) continue;
 			fileCount++;
 			const filename = basename(file.path);
@@ -305,7 +307,7 @@ runConnector({
 			stream: "photos",
 			cursor: {
 				last_modified: latest,
-				emitted_file_fingerprints: [...known].sort(),
+				emitted_file_fingerprints: [...(walkFailures === 0 ? seen : Array.isArray(photosState.emitted_file_fingerprints) ? photosState.emitted_file_fingerprints : [])].sort(),
 				...(nextPending.size > 0
 					? { pending_blob_uploads: [...nextPending].sort() }
 					: {}),
