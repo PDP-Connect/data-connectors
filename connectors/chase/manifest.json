@@ -81,6 +81,7 @@
 				"exclude_keys": ["fetched_at"]
 			},
 			"display": {
+				"feed_role": "account",
 				"label": "Your Chase accounts",
 				"detail": "Account names, types, last-four, current balance, and status. Credit card accounts additionally surface available credit and statement balance."
 			},
@@ -165,6 +166,7 @@
 				"representative_policy": "current"
 			},
 			"display": {
+				"feed_role": "row",
 				"label": "Your Chase transactions",
 				"detail": "Date, signed amount in cents, cleaned payee name, original memo, Chase-assigned transaction type (DEBIT/CREDIT/CHECK/XFER/PAYMENT/FEE/etc.), check number, and FITID (Chase's stable transaction identifier). Pending transactions are not included — QFX delivers posted transactions only."
 			},
@@ -301,6 +303,7 @@
 				"exclude_keys": ["fetched_at"]
 			},
 			"display": {
+				"feed_role": "account",
 				"label": "Your current Chase activity",
 				"detail": "Pending and current-cycle activity visible in Chase's account UI. Use this for freshness, not reconciliation. Posted ledger identity remains in the QFX-only transactions stream."
 			},
@@ -431,6 +434,7 @@
 				}
 			},
 			"display": {
+				"feed_role": "row",
 				"label": "Your Chase statements",
 				"detail": "PDF monthly statements across all Chase accounts. Metadata is always captured (title, delivery date, account reference); PDF bytes are downloaded and stored locally with a content hash when blob hydration runs. The same hash reappears across runs so downloads are idempotent."
 			},
@@ -517,6 +521,7 @@
 			"name": "balances",
 			"description": "Point-in-time balance snapshots per account. One record per QFX response per account. Useful for reconstructing historical balances between statement dates.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Chase balance snapshots",
 				"detail": "Ledger and available balance per account, timestamped to the QFX response's balance-as-of date. Each run produces one snapshot per account; snapshots accumulate rather than replace, preserving the history."
 			},

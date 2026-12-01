@@ -9,7 +9,7 @@
 	},
 	"connector_key": "loom",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/loom",
-	"version": "0.1.26",
+	"version": "0.1.27",
 	"display_name": "Loom",
 	"brand": {
 		"icon": "icon.svg",
@@ -45,6 +45,7 @@
 			"name": "videos",
 			"description": "Loom videos the user has recorded.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Loom videos",
 				"detail": "Video titles, descriptions, duration, view counts, timestamps, transcript availability."
 			},
@@ -111,6 +112,7 @@
 			"name": "transcripts",
 			"description": "Transcript text per video.",
 			"display": {
+				"feed_role": "part",
 				"label": "Your Loom transcripts",
 				"detail": "Per-video transcript text with word-level timings when available."
 			},

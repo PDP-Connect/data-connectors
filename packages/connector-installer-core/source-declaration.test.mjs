@@ -109,6 +109,18 @@ describe("buildSourceDeclaration", () => {
     }
   });
 
+  it("keeps feed placement in the profile and consent copy in the declaration", () => {
+    const profile = structuredClone(validProfile);
+    profile.streams[0].display.feed_role = "row";
+    const declaration = buildSourceDeclaration([profile]);
+    assert.deepEqual(declaration, buildSourceDeclaration([validProfile]));
+    assert.equal(profile.streams[0].display.feed_role, "row");
+    assert.deepEqual(profileDeclarationErrors(profile, declaration), []);
+
+    profile.streams[0].display = { feed_role: "row" };
+    assert.equal(buildSourceDeclaration([profile]).streams[0].display, undefined);
+  });
+
   it("is deterministic: the same manifest always derives the same declaration", () => {
     assert.deepEqual(buildSourceDeclaration([validProfile]), buildSourceDeclaration([validProfile]));
   });

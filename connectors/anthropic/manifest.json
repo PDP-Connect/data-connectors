@@ -60,6 +60,7 @@
 			"description": "Claude account profile name, browser plan label, and export organization.",
 			"required": false,
 			"display": {
+				"feed_role": "account",
 				"label": "Your Claude account",
 				"detail": "Account display name, plan label, and export organization identity."
 			},
@@ -115,6 +116,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "account",
 				"label": "Your Claude plan",
 				"detail": "Which plan each chat-capable organization is on (free, Pro, Max, Team…) and when the organization was created, read from the account's organization list. No name, email, billing or message data. Other than record identity and is_default, every other field of this stream is empty here; the live-session connector fills the subscription dates and the card-issuing country (payment_country); an export has no payment data."
 			},
@@ -225,6 +227,7 @@
 			"description": "Claude.ai conversations.",
 			"required": false,
 			"display": {
+				"feed_role": "row",
 				"label": "Your Claude conversations",
 				"detail": "Conversation titles, create/update times, project membership, message counts."
 			},
@@ -296,6 +299,7 @@
 			"description": "Messages within Claude conversations.",
 			"required": false,
 			"display": {
+				"feed_role": "part",
 				"label": "Your Claude messages",
 				"detail": "Role, content, model, creation time, per-conversation ordering."
 			},
@@ -388,6 +392,7 @@
 			"description": "Claude Projects the user has created.",
 			"required": false,
 			"display": {
+				"feed_role": "facet",
 				"label": "Your Claude projects",
 				"detail": "Project names, descriptions, create times, associated conversation counts."
 			},
@@ -518,6 +523,7 @@
 			"description": "Documents attached to Claude Projects (project knowledge files).",
 			"required": false,
 			"display": {
+				"feed_role": "part",
 				"label": "Your Claude project documents",
 				"detail": "Filenames and content of documents attached to your Claude projects."
 			},

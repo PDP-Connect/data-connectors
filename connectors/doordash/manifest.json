@@ -75,6 +75,7 @@
 			"required": true,
 			"description": "DoorDash food-delivery orders.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your DoorDash orders",
 				"detail": "Order date, restaurant, items, prices, tips, tax, delivery status, delivery address, fee breakdown."
 			},
@@ -155,6 +156,7 @@
 			"required": false,
 			"description": "Individual items within DoorDash orders.",
 			"display": {
+				"feed_role": "part",
 				"label": "Your DoorDash order items",
 				"detail": "Item name, quantity, unit price, customizations."
 			},

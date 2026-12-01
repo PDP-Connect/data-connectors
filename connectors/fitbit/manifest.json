@@ -72,6 +72,7 @@
 			"required": false,
 			"description": "Exercises Fitbit logged, read from the exercise files in the owner's Google Takeout export. Start times are UTC; no local time is read. Links to route files, heart rate, calories and device details are excluded at the schema. An exercise name is published only as the code of a Fitbit exercise type this import lists, so a name the owner typed is left out unless it matches one.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Fitbit exercise",
 				"detail": "Each exercise Fitbit logged: its kind, when it is one of the common Fitbit exercise types this import recognises (a name you typed yourself shows as a type only when it matches one), the start date and time (UTC), distance and elapsed time. Each keeps Fitbit's own log id. No other exercise names, no route or route link, no local start times, no heart rate or calories, and no device details."
 			},
@@ -163,6 +164,7 @@
 			"required": false,
 			"description": "One record per local day with activity data, read from the steps, distance, active minutes and resting heart rate files in the owner's Google Takeout export. Days that carry only zeros, such as the days Fitbit pads its files with after the export date, are not records.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Fitbit daily activity",
 				"detail": "For each day: steps, distance, lightly, moderately and very active minutes, and resting heart rate. Steps and distance are added up by day in the time zone set in your Fitbit profile when you exported, so on days you spent in another time zone they can differ from the totals the Fitbit app showed. No calories, floors or heart rate through the day, and no location."
 			},
@@ -254,6 +256,7 @@
 			"required": false,
 			"description": "One record per sleep Fitbit logged, naps included, read from the sleep files and the sleep score file in the owner's Google Takeout export, and dated by the day the sleep ended. Bedtimes and wake times are excluded at the schema.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Fitbit sleep",
 				"detail": "For each sleep Fitbit logged, dated by the day you woke: whether it was your main sleep, its sleep score, time asleep and awake, and time in deep, light and REM sleep. Not when you went to bed or woke up."
 			},

@@ -46,6 +46,7 @@
 			"required": true,
 			"description": "WHOOP account, owner profile, and membership identity fields.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your WHOOP profile",
 				"detail": "Account identity, location, profile preferences, and membership status."
 			},
@@ -108,6 +109,7 @@
 			"required": true,
 			"description": "WHOOP body measurements and heart-rate bounds.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your WHOOP body measurements",
 				"detail": "Height, weight, maximum, minimum, and resting heart rate."
 			},
@@ -149,6 +151,7 @@
 			"required": true,
 			"description": "WHOOP physiological cycles and day strain summaries.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your WHOOP cycles",
 				"detail": "Cycle interval, strain, energy, and day heart-rate summary."
 			},
@@ -193,6 +196,7 @@
 			"required": true,
 			"description": "WHOOP cycle recovery measurements.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your WHOOP recoveries",
 				"detail": "Recovery score, HRV, resting heart rate, blood oxygen, and skin temperature."
 			},
@@ -241,6 +245,7 @@
 			"required": true,
 			"description": "WHOOP sleep activities and stage durations.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your WHOOP sleeps",
 				"detail": "Sleep interval, score, respiratory rate, and sleep-stage durations in milliseconds."
 			},
@@ -288,6 +293,7 @@
 			"required": true,
 			"description": "WHOOP workout activities.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your WHOOP workouts",
 				"detail": "Workout interval, sport ID, energy, timezone, and heart-rate summary."
 			},

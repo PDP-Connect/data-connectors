@@ -79,6 +79,7 @@
 			"name": "profile",
 			"description": "Steam account profile information.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Steam profile",
 				"detail": "Public profile data: username, avatar, personalization state, account creation date, region."
 			},
@@ -153,6 +154,7 @@
 			"name": "owned_games",
 			"description": "Games in the Steam owned-game response visible to this API key. Steam privacy settings can hide games or make playtime appear as zero, so this is not a complete ownership or playtime proof.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your owned games",
 				"detail": "Steam-returned games: name, provider-reported total playtime, platform playtimes, last-played timestamp (where available), and community stats availability. Visibility limits are preserved as provider response semantics."
 			},
@@ -222,6 +224,7 @@
 			"name": "recently_played_games",
 			"description": "Recently played games returned by Steam for the provider-defined recent-play window.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your recently played games",
 				"detail": "Steam-returned recent games: name, 2-week and provider-reported total playtime, platform playtimes, and last-played timestamp. Visibility limits are preserved as provider response semantics."
 			},
@@ -285,6 +288,7 @@
 			"name": "friends",
 			"description": "Your Steam friends list.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your Steam friends",
 				"detail": "Steam friends: friend steamid, relationship type, friend-since timestamp, and (when the friend's profile is visible) display name, avatar, and profile URL."
 			},
@@ -342,6 +346,7 @@
 			"name": "steam_level",
 			"description": "Account Steam level.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Steam level",
 				"detail": "Account level, calculated from badges, achievements, and playtime."
 			},

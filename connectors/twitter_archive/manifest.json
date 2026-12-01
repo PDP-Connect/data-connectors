@@ -42,6 +42,7 @@
 			"name": "tweets",
 			"description": "Tweets (posts) authored by the user.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your tweets",
 				"detail": "Tweet text, timestamps, reply/retweet/quote relationships, media counts."
 			},
@@ -114,6 +115,7 @@
 			"name": "direct_messages",
 			"description": "Direct messages to/from the user.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your DMs",
 				"detail": "Sender, recipient, timestamp, text per DM."
 			},

@@ -63,6 +63,7 @@
 			"required": true,
 			"description": "Signal Desktop messages, read via sigtop's decrypted export-database SQLite copy.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Signal messages",
 				"detail": "Sender, conversation, text content, timestamp, message type, has_attachments/is_edited flags derived from Signal Desktop's own per-message JSON envelope."
 			},
@@ -123,6 +124,7 @@
 			"required": false,
 			"description": "Signal Desktop conversations (direct and group), read via sigtop's decrypted export-database SQLite copy.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your Signal conversations",
 				"detail": "Conversation type (private/group), title. member_count is always null: Signal Desktop's schema exposes no flat member-count field this connector can honestly derive without fabrication (see connectors/signal/parsers.ts's buildConversationRecord)."
 			},
@@ -167,6 +169,7 @@
 			"required": false,
 			"description": "Emoji reactions to Signal Desktop messages, derived from each message row's own JSON envelope (Signal Desktop has no standalone reactions table).",
 			"display": {
+				"feed_role": "part",
 				"label": "Your Signal message reactions",
 				"detail": "Emoji, reacting participant, and the message reacted to."
 			},
@@ -218,6 +221,7 @@
 			"required": false,
 			"description": "Attachment metadata and bytes exported via `sigtop export-attachments`, joined against Signal Desktop's message_attachments table when available (schema version >= 1360 only).",
 			"display": {
+				"feed_role": "part",
 				"label": "Your Signal attachments",
 				"detail": "Filename, MIME type, size, linked message when the join succeeds, and a blob reference when the local file was hydrated. Bytes are read only from inside sigtop's own decrypted export directory (a connector-controlled trusted root \u2014 canonicalized and verified before any read, rejecting `../` traversal and a symlink that escapes the root) since Signal Desktop encrypts attachment blobs at rest and only sigtop knows how to decrypt them. Optional: on a Signal Desktop schema older than version 1360 (no message_attachments table), attachment bytes still hydrate but message_id/content_type degrade to null/best-effort rather than the stream failing."
 			},

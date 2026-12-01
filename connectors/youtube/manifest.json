@@ -49,6 +49,7 @@
 			"required": false,
 			"description": "Signed-in owner account identity from the account menu, plus channel fields when YouTube exposes an owner channel.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your YouTube channel",
 				"detail": "The owner channel ID, URL, title, handle and avatar when visible, plus the signed-in account email when visible."
 			},
@@ -124,6 +125,7 @@
 			"required": false,
 			"description": "Channels visible in the signed-in subscriptions page.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your subscriptions",
 				"detail": "Channel titles, links, badges and notification settings when the corresponding controls are visible."
 			},
@@ -191,6 +193,7 @@
 			"required": false,
 			"description": "Owner library playlists visible in the browser.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your playlists",
 				"detail": "Playlist titles, URLs and visible header metadata."
 			},
@@ -248,10 +251,19 @@
 			"required": false,
 			"description": "Videos visible in those playlists, up to 20 scroll rounds per playlist.",
 			"display": {
+				"feed_role": "part",
 				"label": "Your playlist items",
 				"detail": "Video titles and URLs from each visible playlist. Scrolling is bounded."
 			},
 			"semantics": "mutable_state",
+			"relationships": [
+				{
+					"name": "playlist",
+					"stream": "playlists",
+					"foreign_key": "playlist_id",
+					"cardinality": "has_one"
+				}
+			],
 			"schema": {
 				"type": "object",
 				"properties": {
@@ -307,6 +319,7 @@
 			"required": false,
 			"description": "Videos visible in the signed-in Liked Videos (LL) playlist.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your liked videos",
 				"detail": "Liked video titles and URLs from the signed-in playlist. Scrolling is bounded."
 			},
@@ -363,6 +376,7 @@
 			"required": false,
 			"description": "Videos visible in the signed-in Watch Later (WL) playlist.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your watch later list",
 				"detail": "Saved video titles and URLs from Watch Later. Scrolling is bounded."
 			},
@@ -419,6 +433,7 @@
 			"required": false,
 			"description": "Observed history entries keyed by video and normalized viewing date, reconciled from the signed-in browser list. Scheduled runs stream bounded backfill batches and refresh the recent head; completion covers the observed traversal, while YouTube history can change between runs. Watch dates have day precision.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your watch history",
 				"detail": "Observed viewing dates are upserted by video and viewing date while history is traversed and the recent head is refreshed. A date is recorded when its section label can be resolved; no watch time is invented."
 			},

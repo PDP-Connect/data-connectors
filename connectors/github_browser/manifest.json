@@ -58,6 +58,9 @@
 	"streams": [
 		{
 			"name": "profile",
+			"display": {
+				"feed_role": "account"
+			},
 			"required": true,
 			"description": "Legacy GitHub profile, pinned repositories, organization links, achievements, and displayed contribution count, collected from the signed-in profile page.",
 			"semantics": "mutable_state",
@@ -228,6 +231,9 @@
 		},
 		{
 			"name": "repositories",
+			"display": {
+				"feed_role": "facet"
+			},
 			"required": true,
 			"description": "Repositories displayed in the signed-in user's repositories tab.",
 			"semantics": "mutable_state",
@@ -310,6 +316,9 @@
 		},
 		{
 			"name": "starred",
+			"display": {
+				"feed_role": "account"
+			},
 			"required": true,
 			"description": "Repositories displayed in the signed-in user's starred list.",
 			"semantics": "mutable_state",
@@ -383,6 +392,9 @@
 		},
 		{
 			"name": "events",
+			"display": {
+				"feed_role": "account"
+			},
 			"required": true,
 			"description": "One legacy aggregate snapshot of public events. A full 300-event cap is partial and never advances completion.",
 			"semantics": "mutable_state",
@@ -488,6 +500,9 @@
 		},
 		{
 			"name": "contributions",
+			"display": {
+				"feed_role": "account"
+			},
 			"required": true,
 			"description": "One legacy aggregate of contribution days and available summaries. Missing or blocked year views retain readable days without completion; completion requires all four views.",
 			"semantics": "mutable_state",
@@ -610,6 +625,9 @@
 		},
 		{
 			"name": "history",
+			"display": {
+				"feed_role": "account"
+			},
 			"required": true,
 			"description": "One legacy aggregate snapshot of authored issues and pull requests. Each type completes after exactly min(stable total_count, 1000) valid distinct items; totals above 1000 describe a bounded search window. Otherwise the snapshot and checkpoint are withheld.",
 			"semantics": "mutable_state",

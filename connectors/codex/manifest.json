@@ -76,6 +76,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "row",
 				"label": "Your Codex CLI sessions",
 				"detail": "Title, working directory, git commit/branch, model provider, CLI version, approval mode, sandbox policy, token usage, and counts."
 			},
@@ -192,6 +193,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "part",
 				"label": "Your Codex messages",
 				"detail": "Role (user/assistant), text content, timestamp, session reference. Reasoning traces are referenced but content is encrypted and not stored."
 			},
@@ -265,6 +267,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "part",
 				"label": "Codex tool calls",
 				"detail": "Tool name, arguments, call_id, and output preview. Includes shell commands Codex ran and their results."
 			},
@@ -340,6 +343,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "account",
 				"label": "Your Codex approval rules",
 				"detail": "Each rule line (e.g. prefix_rule / decision=allow) from your .rules files, with ruleset and position."
 			},
@@ -397,6 +401,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "account",
 				"label": "Your Codex prompts",
 				"detail": "Name, description, body, and source path for each prompt template."
 			},
@@ -454,6 +459,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "account",
 				"label": "Your Codex skills",
 				"detail": "Name, description, body, and source path for each skill."
 			},
@@ -506,6 +512,9 @@
 		},
 		{
 			"name": "history",
+			"display": {
+				"feed_role": "account"
+			},
 			"description": "Metadata-only inventory for Codex history.jsonl. Prompt-history payloads are not collected in this tranche.",
 			"compaction_fingerprint": {
 				"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -568,6 +577,9 @@
 		},
 		{
 			"name": "session_index",
+			"display": {
+				"feed_role": "account"
+			},
 			"description": "Metadata-only inventory for Codex session_index.jsonl.",
 			"compaction_fingerprint": {
 				"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -630,6 +642,9 @@
 		},
 		{
 			"name": "shell_snapshots",
+			"display": {
+				"feed_role": "account"
+			},
 			"description": "Metadata-only inventory for Codex shell snapshots; shell content is not collected.",
 			"compaction_fingerprint": {
 				"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -692,6 +707,9 @@
 		},
 		{
 			"name": "config_inventory",
+			"display": {
+				"feed_role": "account"
+			},
 			"description": "Metadata-only inventory for non-secret Codex configuration; raw config payloads are not collected.",
 			"compaction_fingerprint": {
 				"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -754,6 +772,9 @@
 		},
 		{
 			"name": "cache_inventory",
+			"display": {
+				"feed_role": "account"
+			},
 			"description": "Metadata-only inventory for Codex cache stores; raw cache payloads are not collected.",
 			"compaction_fingerprint": {
 				"exclude_keys": ["mtime_epoch", "size_bytes"]

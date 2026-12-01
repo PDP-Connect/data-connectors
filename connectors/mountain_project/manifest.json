@@ -67,6 +67,7 @@
 			"required": false,
 			"description": "The owner's own Mountain Project profile: name, location, join date, picture and the profile's tick and to-do counts. Age, gender and points are not collected.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Mountain Project profile",
 				"detail": "Display name, profile location, member-since date, profile picture link, and how many ticks and to-dos the profile counts."
 			},
@@ -148,6 +149,7 @@
 			"required": true,
 			"description": "Every climb the owner logged (ticked) on Mountain Project, one record per tick, read from the site's own tick CSV export: the day, the route with its grade, type, location and length, how it was climbed, pitches, the owner's notes, stars and suggested grade. Every run re-reads the whole export. The time range applies to the tick's day.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your ticks",
 				"detail": "Each climb you logged: date, route, grade, route type, location, style and lead style, pitches, your notes, your stars and your suggested grade."
 			},
@@ -294,6 +296,7 @@
 			"required": false,
 			"description": "The routes on the owner's Mountain Project to-do list, one record per route, read from the site's own to-do CSV export: the route with its grade, type, location, length and pitch count, plus the owner's stars and suggested grade when given. Every run re-reads the whole list. A route the owner removes from the list is not reported as deleted.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your to-do list",
 				"detail": "Each route on your to-do list: name, grade, route type, location, length, pitches, average stars, and your own stars and grade if you gave them."
 			},

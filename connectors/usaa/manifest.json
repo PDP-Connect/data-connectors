@@ -80,6 +80,7 @@
 				"exclude_keys": ["fetched_at"]
 			},
 			"display": {
+				"feed_role": "account",
 				"label": "Your USAA accounts",
 				"detail": "Account names, types, last-four, and open/closed status. Current and historical balances are in the daily `account_stats` stream."
 			},
@@ -125,6 +126,7 @@
 			"name": "account_stats",
 			"description": "Daily balance snapshot for each USAA account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your USAA account balances (daily)",
 				"detail": "Daily snapshot of balance and available balance (cents). Each record covers one calendar day for one account."
 			},
@@ -192,6 +194,7 @@
 				"exclude_keys": ["fetched_at"]
 			},
 			"display": {
+				"feed_role": "row",
 				"label": "Your USAA transactions",
 				"detail": "Date, signed amount in cents, cleaned payee name, original statement description, USAA-assigned category, check number (parsed from original description), and running balance when available. Pending transactions included if visible."
 			},
@@ -322,6 +325,7 @@
 				}
 			},
 			"display": {
+				"feed_role": "row",
 				"label": "Your USAA statements",
 				"detail": "Monthly statements across all accounts: document title, delivery date, and account reference. PDF download URL, local path, and content hash are populated when blob hydration has run; otherwise null."
 			},
@@ -410,6 +414,7 @@
 				"exclude_keys": ["fetched_at"]
 			},
 			"display": {
+				"feed_role": "row",
 				"label": "Your USAA inbox",
 				"detail": "Messages from USAA (statement alerts, new documents, service notices). Read/unread status and previews captured; full message bodies deferred."
 			},
@@ -469,6 +474,7 @@
 				"exclude_keys": ["fetched_at"]
 			},
 			"display": {
+				"feed_role": "account",
 				"label": "Your credit card billing details",
 				"detail": "For each USAA-issued credit card: nickname, credit limit, APRs, and card holder names. Current and historical balances, available credit, rewards, and minimum-payment status are in the daily `credit_card_billing_stats` stream."
 			},
@@ -530,6 +536,7 @@
 			"name": "credit_card_billing_stats",
 			"description": "Daily per-cycle billing snapshot for each credit card, keyed by {card_id}:{YYYY-MM-DD} (UTC). One record per card per calendar day; re-running on the same day with the same values is idempotent. Preserves a balance/rewards/billing-status time series without creating false entity-version churn on the credit_card_billing stream.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your credit card balances (daily)",
 				"detail": "Daily snapshot of current balance, available credit, cash rewards (cents), and the cycle billing status / minimum-payment-met flag. Each record covers one calendar day for one card."
 			},

@@ -59,6 +59,7 @@
 			"required": true,
 			"description": "The signed-in person's own Facebook profile.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Facebook profile",
 				"detail": "Name, profile link, and the intro you filled in (bio and the lines you chose to show, such as where you live or work)."
 			},
@@ -112,6 +113,7 @@
 			"required": false,
 			"description": "Posts the person published on their own timeline. Attachments are described by kind and title; media files are not downloaded.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your posts",
 				"detail": "Your own words, the post's context line (such as a share or a profile picture update), the text of a post you shared, time, link, audience, and each attachment's kind and title."
 			},
@@ -200,6 +202,7 @@
 			"required": false,
 			"description": "The person's Facebook friends.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your friends",
 				"detail": "Each friend's name and profile link."
 			},
@@ -239,6 +242,7 @@
 			"required": false,
 			"description": "Facebook groups the person joined.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your groups",
 				"detail": "Each group's name and link, and when you joined it if Facebook shows it."
 			},
@@ -285,6 +289,7 @@
 			"required": false,
 			"description": "Likes and reactions from the person's activity log.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your likes and reactions",
 				"detail": "When you liked or reacted, what Facebook says you reacted to, and the post's link and text."
 			},
@@ -350,6 +355,7 @@
 			"required": false,
 			"description": "Comments from the person's activity log.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your comments",
 				"detail": "When you commented, your comment's text, and the post it was on."
 			},

@@ -9,7 +9,7 @@
 	},
 	"connector_key": "slack",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
-	"version": "0.7.3",
+	"version": "0.7.4",
 	"display_name": "Slack",
 	"brand": {
 		"icon": "icon.svg",
@@ -126,6 +126,7 @@
 				"exclude_keys": ["fetched_at"]
 			},
 			"display": {
+				"feed_role": "account",
 				"label": "Slack workspace",
 				"detail": "Workspace name, domain, team ID, the authenticated user (whose session this is), and enterprise parent (if any)."
 			},
@@ -194,6 +195,7 @@
 			"compaction_class": "point_in_time_real_field",
 			"compaction_class_note": "num_members is a point-in-time sample carried on this record; retained history is never compactable.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your Slack channels",
 				"detail": "Channel name, type flags (is_im/is_mpim/is_private/is_shared/is_archived), creator, topic and purpose (with last-set time), created-at. Member counts are in channel_stats."
 			},
@@ -338,6 +340,7 @@
 			"name": "channel_stats",
 			"description": "Sampled member counts per channel, keyed by {channel_id}:{YYYY-MM-DD}. One record per channel per calendar day (UTC); re-running on the same day is idempotent. Preserves a time series of membership volume without creating false entity-version churn on the channels stream.",
 			"display": {
+				"feed_role": "account",
 				"label": "Slack channel member counts (daily)",
 				"detail": "Daily snapshot of num_members for each channel. Each record covers one calendar day."
 			},
@@ -400,6 +403,7 @@
 				"exclude_keys": ["fetched_at"]
 			},
 			"display": {
+				"feed_role": "facet",
 				"label": "Channel memberships",
 				"detail": "For each channel we could see the membership of, one row per user. Includes DMs (channel member is the DM counterpart)."
 			},
@@ -451,6 +455,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "facet",
 				"label": "People and bots in your Slack workspace",
 				"detail": "Username, real name, display name, email (when visible), timezone, bot flag, admin/owner flags, deletion status."
 			},
@@ -595,6 +600,7 @@
 			"name": "messages",
 			"description": "All messages across visible channels. Thread structure preserved via thread_ts. Slack marks deletions with subtype='tombstone' so messages stream is effectively mutable despite the append-only semantic class.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Slack messages",
 				"detail": "Channel, author, timestamp, text, thread parent, reply count + reply_user_ids (who replied), edited-at, client_msg_id (dedup), subtype (joins/leaves/bot/tombstone), pinned status, block-kit metadata."
 			},
@@ -795,6 +801,7 @@
 			"required": false,
 			"description": "Link-preview unfurls and bot-generated rich attachments inlined on messages. One row per (message, attachment index).",
 			"display": {
+				"feed_role": "part",
 				"label": "Link previews and message attachments",
 				"detail": "Unfurled links (URL, title, description, source service, thumbnail) and bot-generated rich attachments on messages."
 			},
@@ -891,6 +898,7 @@
 			"required": false,
 			"description": "Reactions as (message, emoji, user) triples.",
 			"display": {
+				"feed_role": "part",
 				"label": "Slack reactions",
 				"detail": "One row per (message, emoji, user). Emoji name, reacting user, reacted-to message."
 			},
@@ -949,6 +957,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "row",
 				"label": "Files shared in Slack",
 				"detail": "Filename, mimetype, size, upload time, uploader, public/private flags, title."
 			},
@@ -1050,6 +1059,7 @@
 			"name": "canvases",
 			"description": "Slack Canvas documents attached to channels (mimetype application/vnd.slack-docs, filetype 'quip'). Archive captures canvas metadata; content bodies live behind files.slack.com authenticated URLs and are not materialized here.",
 			"display": {
+				"feed_role": "row",
 				"label": "Slack canvases",
 				"detail": "For each channel canvas: canvas file ID, host channel, author, size, is_empty flag, quip thread ID (Slack's internal doc ID), title, created/updated time, permalink. Document bodies are not in this export."
 			},
@@ -1170,6 +1180,7 @@
 			"required": false,
 			"description": "Messages, files, or channels the user has starred/saved. Collected via a direct stars.list call using the connector's existing session credential (slackdump's archive mode does not call this method, but the credential it already captures does).",
 			"display": {
+				"feed_role": "row",
 				"label": "Your starred and saved items",
 				"detail": "Messages, files, and channels you starred or saved in Slack."
 			},
@@ -1230,6 +1241,7 @@
 			"required": false,
 			"description": "Workspace user groups (@engineering, @design, etc.): handle, description, members. Collected via a direct usergroups.list call using the connector's existing session credential (slackdump's archive mode does not call this method, but the credential it already captures does).",
 			"display": {
+				"feed_role": "facet",
 				"label": "Slack user groups",
 				"detail": "Group handles like @engineering, their names, descriptions, and membership."
 			},
@@ -1313,6 +1325,7 @@
 			"required": false,
 			"description": "User-owned Slack reminders. Collected via a direct reminders.list call using the connector's existing session credential (slackdump's archive mode does not call this method, but the credential it already captures does).",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Slack reminders",
 				"detail": "Reminders you set in Slack: text, trigger time, target user or channel, completion state."
 			},
@@ -1386,6 +1399,7 @@
 			"required": false,
 			"description": "Per-DM last_read timestamps (conversations.info last_read / unread_count_display). Collected via direct conversations.info calls scoped to DM/MPIM channels, using the connector's existing session credential (slackdump's archive mode strips these fields, but the credential it already captures can call the method directly).",
 			"display": {
+				"feed_role": "account",
 				"label": "DM read states",
 				"detail": "For each direct message or multi-party DM, the last message timestamp the user has read and the unread count."
 			},

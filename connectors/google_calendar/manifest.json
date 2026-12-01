@@ -108,6 +108,7 @@
 			"name": "calendars",
 			"description": "Calendars visible to the owner's Google account, via the official Calendar API — distinct from the generic .ics-based `ical` connector.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your Google calendars",
 				"detail": "Calendar id, display name, time zone, and the owner's access role for each calendar visible on the account."
 			},
@@ -159,6 +160,7 @@
 			"name": "events",
 			"description": "Calendar events from the official Google Calendar API: recurrence, attendees, and syncToken-based incremental sync with in-band deletion tombstones (status: cancelled).",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Google Calendar events",
 				"detail": "Event title, description, location, start/end time, all-day flag, organizer, attendees with RSVP status, recurrence rule, and update timestamp. Deleted events are recorded as deletions."
 			},

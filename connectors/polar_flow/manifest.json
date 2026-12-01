@@ -69,6 +69,7 @@
 			"required": false,
 			"description": "The owner's Polar Flow profile: name, country, birthday, sex, training background, body measurements and the heart rate, VO2max, power and sleep settings Polar uses for zones and feedback, with the account's UTC offset, unit system and language. The login e-mail and profile picture are not read.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Polar Flow profile",
 				"detail": "Name, country, birthday, body measurements, heart rate and training settings."
 			},
@@ -219,6 +220,7 @@
 			"required": false,
 			"description": "Training sessions in Polar Flow, from a watch, a sensor or entered by hand: the sport, when each started on the owner's local clock, its duration, distance, calories, average and highest heart rate, training load, the device that recorded it, its name, the owner's note, and its heart rate sample by sample (every second on a recorded session). GPS routes, the other samples (speed, power, altitude, cadence), laps and zones are not read.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Polar training sessions",
 				"detail": "Sport, start time, duration, distance, calories, training load and second-by-second heart rate for each session. No routes or locations."
 			},
@@ -406,6 +408,7 @@
 			"required": false,
 			"description": "Polar's 24/7 activity summary for each of the owner's local calendar days a Polar device recorded: steps, active time, distance from steps, calories, progress toward the daily activity goal, inactivity alerts, time in each activity level, the day's and night's lowest and highest heart rate, and when the device last synced. A day no device recorded has no record.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Polar daily activity",
 				"detail": "Steps, active time, calories, activity goal and heart rate range for each day."
 			},
@@ -560,6 +563,7 @@
 			"required": false,
 			"description": "Polar's record of each night's sleep from a device with Sleep Plus Stages, dated by the day the owner woke: when the night began and ended on the owner's local clock, the offsets to falling asleep and waking, time in bed, the sleep score, continuity, sleep cycles and the owner's own rating. A night no device recorded has no record.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Polar sleep",
 				"detail": "Bedtime and wake time, sleep score, continuity and cycles for each night."
 			},
@@ -677,6 +681,7 @@
 			"required": false,
 			"description": "Polar's Nightly Recharge for each night a device measured it, dated by the day the owner woke: the Nightly Recharge status, the ANS charge and its rating against the owner's usual, and the night's average beat-to-beat interval, heart rate variability (RMSSD) and breathing interval, each beside its 28-day average. A night without a measurement has no record.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Polar Nightly Recharge",
 				"detail": "Nightly Recharge status, ANS charge, heart rate variability and breathing for each night."
 			},

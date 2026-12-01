@@ -78,6 +78,7 @@
 			"required": false,
 			"description": "Workouts recorded on Strava, read from the owner's account export. Location data and free text are excluded at the schema.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Strava activities",
 				"detail": "Sport, start time, distance, moving and elapsed time, elevation gain, average and maximum heart rate, calories and gear. No route, no GPS coordinates, no activity titles or notes."
 			},

@@ -85,6 +85,7 @@
 			"required": false,
 			"description": "Netflix viewing activity from either the immediate Download all export or the full data export.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Netflix viewing history",
 				"detail": "Titles watched, with date (day-only from the immediate export, full timestamp/device/duration from the full data export). watched_at_precision and source_schema say which source each record came from."
 			},

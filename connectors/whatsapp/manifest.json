@@ -93,6 +93,7 @@
 			"name": "chats",
 			"description": "Imported WhatsApp chats (one per .txt export).",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your WhatsApp chats",
 				"detail": "Chat title (derived from export filename), participant list, message count, date range."
 			},
@@ -154,6 +155,7 @@
 			"name": "messages",
 			"description": "Messages from WhatsApp chat exports.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your WhatsApp messages",
 				"detail": "Author, timestamp, text content per message. Media attachments are represented in the attachments stream when the export includes them."
 			},
@@ -222,6 +224,7 @@
 			"name": "attachments",
 			"description": "Media files included in WhatsApp chat export zip files.",
 			"display": {
+				"feed_role": "part",
 				"label": "Your WhatsApp media attachments",
 				"detail": "Filename, MIME type, size, linked chat/message when detectable, and a blob reference when the media file was retained."
 			},

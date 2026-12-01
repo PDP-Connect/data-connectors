@@ -49,6 +49,7 @@
 			"name": "messages",
 			"description": "iMessage + SMS messages from ~/Library/Messages/chat.db (macOS).",
 			"display": {
+				"feed_role": "row",
 				"label": "Your iMessages",
 				"detail": "Sender/recipient, text content, timestamp, service (iMessage or SMS), is_from_me flag, attachment presence."
 			},
@@ -112,6 +113,7 @@
 			"required": false,
 			"description": "Group-chat and one-to-one chat membership from chat_handle_join (undocumented, reverse-engineered chat.db schema). Optional: older macOS chat.db schema versions may not expose chat_handle_join, in which case this stream degrades to a labeled SKIP_RESULT instead of failing the run.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your iMessage chat participants",
 				"detail": "Chat and counterparty handle. is_from_me reports whether that handle has ever sent a message in the chat (a participant-level 'has this contact spoken here' marker) — not the per-message sender flag used in the messages stream, and best-effort only: the device owner's own handle is frequently absent from chat_handle_join entirely."
 			},
@@ -149,6 +151,7 @@
 			"required": false,
 			"description": "Attachment metadata and bytes from ~/Library/Messages, joined via message_attachment_join (undocumented, reverse-engineered chat.db schema). Bytes are read only from inside a trusted attachments root (default ~/Library/Messages/Attachments, override via IMESSAGE_ATTACHMENTS_ROOT) — the raw path recorded in chat.db is canonicalized and verified to resolve inside that root before any read, rejecting `../` traversal, an absolute path outside the root, and a symlink that escapes the root, and uploaded as a BlobRef when the runtime has blob-upload bindings. The local filesystem path itself never leaves the connector process. Optional: older macOS chat.db schema versions may not expose attachment/message_attachment_join, in which case this stream degrades to a labeled SKIP_RESULT instead of failing the run.",
 			"display": {
+				"feed_role": "part",
 				"label": "Your iMessage attachments",
 				"detail": "Filename, MIME type, size, linked message/chat when detectable, and a blob reference when the local file was hydrated."
 			},

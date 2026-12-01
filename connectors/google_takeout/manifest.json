@@ -48,6 +48,7 @@
 			"name": "location_history",
 			"description": "Location history from Google Maps Timeline.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Google location history",
 				"detail": "Places you've been with timestamps, lat/lon, accuracy, activity type when available. Parsed from Google Takeout Records.json."
 			},
@@ -108,6 +109,7 @@
 			"name": "youtube_watch_history",
 			"description": "YouTube watch history.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your YouTube watch history",
 				"detail": "Videos watched with watch time, video URL, title, channel name."
 			},
@@ -167,6 +169,7 @@
 			"name": "search_history",
 			"description": "Google search queries from My Activity. Only entries that are searches are imported; visited result pages, notification digests and other notices in the same Search activity file are left out.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Google search history",
 				"detail": "Search queries with timestamps and products (Search, Maps, Images, etc.). Pages you visited from results and Search notifications are not included."
 			},
@@ -220,6 +223,7 @@
 			"name": "photos",
 			"description": "Photos and videos from Google Takeout.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Google photos and videos",
 				"detail": "Photos/videos with metadata: timestamps, title, description, geolocation when available. Full-resolution media. Parsed from the Google Takeout Google Photos/ directory (Photos/ in older exports)."
 			},

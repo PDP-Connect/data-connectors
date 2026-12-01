@@ -74,6 +74,7 @@
 			"description": "Claude.ai conversations, read live from the signed-in session.",
 			"required": false,
 			"display": {
+				"feed_role": "row",
 				"label": "Your Claude conversations",
 				"detail": "Conversation titles, create/update times, project membership, starred flag and the conversation's current model. The message count is filled in only when messages are collected in the same run. One organization per account; temporary chats and conversations deleted on claude.ai are not included or retracted."
 			},
@@ -151,6 +152,7 @@
 			"description": "Messages within Claude conversations, all branches. Claude records the model on the conversation, not on a message: model is the conversation's model when the message was collected, on assistant messages only.",
 			"required": false,
 			"display": {
+				"feed_role": "part",
 				"label": "Your Claude messages",
 				"detail": "Role, text content, parent message, create/update times and attachments for every message, including edited branches. Thinking and tool-call blocks are not included in the text. The model is the conversation's model at collection time (model_source says so), so it can be wrong for messages written before the model was switched."
 			},
@@ -252,6 +254,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "account",
 				"label": "Your Claude plan",
 				"detail": "Which plan the organization is on (free, Pro, Max, Team…), its rate-limit tier, whether the subscription is active, its billing period and renewal date, and when the organization was created. will_renew is inferred for an active subscription only (a next charge and no end date) and is empty otherwise. cancels_at and scheduled_plan_change are always empty: Claude exposes no source for them. Usage limits are in usage_limits. payment_country is the country that issued the card on file (a two-letter code); no other payment detail is collected, and billing identifiers are not collected. One record per chat-capable organization; only conversations and usage remain scoped to the original selected organization."
 			},
@@ -363,6 +366,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "account",
 				"label": "Your Claude usage limits",
 				"detail": "One record per limit Claude reports (the current session, the week, and any per-model weekly limit): percent used, reset time, severity and whether it is currently the binding limit. Claude reports percentages, not absolute caps. Extra-usage spend and credit balances are not collected."
 			},

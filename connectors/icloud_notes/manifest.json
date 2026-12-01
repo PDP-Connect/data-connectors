@@ -52,6 +52,7 @@
 			"name": "profile",
 			"description": "The signed-in iCloud account from the existing session validate response. The optional user_name is dsInfo.fullName, omitted when absent or unreadable; no additional network request or inferred fallback is used.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your iCloud account",
 				"detail": "Account identity and source-stated display name."
 			},
@@ -85,6 +86,7 @@
 			"name": "notes",
 			"description": "Notes in iCloud Notes, queried from the CloudKit private database's 'recents' search index. The legacy folder-name projection depends on the folders stream; collection fetches that dependency even when only notes are requested.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your iCloud notes",
 				"detail": "Note title, snippet, best-effort extracted body text, pin state, folder name and assignment, attachment flag, and created/modified timestamps."
 			},
@@ -170,6 +172,7 @@
 			"name": "folders",
 			"description": "Folders used to organize iCloud Notes, queried from the CloudKit private database's 'parentless' search index.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your iCloud notes folders",
 				"detail": "Folder name and CloudKit record identity."
 			},
