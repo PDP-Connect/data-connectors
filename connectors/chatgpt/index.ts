@@ -3507,9 +3507,6 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 			// completion coincided, so this is honest completion, not truncation.
 			break;
 		}
-		if (!page.items.length) {
-			break;
-		}
 	} while (cursor);
 	if (!anyError) {
 		deps.emit({
