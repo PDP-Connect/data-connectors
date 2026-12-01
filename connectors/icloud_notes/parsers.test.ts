@@ -136,6 +136,16 @@ test("readNoteRecord and readFolderRecord: invalid UTF-8 in a title, snippet or 
 
 // ─── epochMsToIso ────────────────────────────────────────────────────────
 
+test("CloudKit text rejects noncanonical base64 pad bits instead of accepting an alias", () => {
+	assert.equal(decodeBase64Text("YQ=="), "a");
+	assert.equal(decodeBase64Text("YR=="), null);
+});
+
+test("CloudKit text distinguishes a wrapped base64 value from a plain unpadded value", () => {
+	assert.equal(decodeBase64Text("YWI"), "ab");
+	assert.equal(decodeBase64Text("YW\nI"), null);
+});
+
 test("epochMsToIso: converts a positive epoch-ms number to ISO-8601", async () => {
 	assert.equal(epochMsToIso(1_700_000_000_000), "2023-11-14T22:13:20.000Z");
 });
