@@ -598,6 +598,36 @@ test("syncCollectionReport: reports enumerated members that carry no inlined add
 	assert.equal(result.deletedHrefs.length, 0);
 });
 
+test("vCard keeps escaped address delimiters inside their component", () => {
+	const raw = [
+		"BEGIN:VCARD",
+		"VERSION:3.0",
+		"FN:Fixture",
+		String.raw`ADR;TYPE=work:;;Suite\; 2\, West;Example City;EX;00000;Example Land`,
+		"END:VCARD",
+	].join("\r\n");
+	const [card] = parseVCards(raw);
+	assert.equal(card?.addresses[0]?.street, "Suite; 2, West");
+	assert.equal(card?.addresses[0]?.city, "Example City");
+	assert.equal(card?.addresses[0]?.country, "Example Land");
+	assert.deepEqual(card?.addresses[0]?.types, ["WORK"]);
+});
+
+test("vCard preserves repeated labelled communications without treating PREF as a kind", () => {
+	const raw = [
+		"BEGIN:VCARD",
+		"VERSION:3.0",
+		"FN:Fixture",
+		"EMAIL;TYPE=home,pref:home@example.invalid",
+		"EMAIL;TYPE=work:work@example.invalid",
+		"END:VCARD",
+	].join("\r\n");
+	assert.deepEqual(parseVCards(raw)[0]?.emails, [
+		{ types: ["HOME"], value: "home@example.invalid" },
+		{ types: ["WORK"], value: "work@example.invalid" },
+	]);
+});
+
 test("addressbookMultiget: fetches vCard bodies for explicitly requested hrefs", async () => {
 	const server = await startFakeCardDavServer({
 		username: USERNAME,
