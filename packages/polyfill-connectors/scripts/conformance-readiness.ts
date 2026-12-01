@@ -111,12 +111,14 @@ export function declaredNoHttpExemption(source: string): string | undefined {
 		source.match(
 			/^(?:#![^\n]*(?:\n|$))?\s*(?:(?:\/\/[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)\s*)*/,
 		)?.[0] ?? "";
-	const reason = header
-		.match(
-			/(?:^|\n)[\t ]*(?:\*|\/\/|\/\*)[\t ]*@conformance-no-http[\t ]+([^\r\n]+)/,
-		)?.[1]
-		?.replace(/\*\/\s*$/, "")
-		.trim();
+	const match = header.match(
+		/(?:^|\n)[\t ]*(\*|\/\/|\/\*)[\t ]*@conformance-no-http[\t ]+([^\r\n]+)/,
+	);
+	if (!match) return undefined;
+	const raw = match[2] ?? "";
+	const reason = (
+		match[1] === "//" ? raw : (raw.split("*/", 1)[0] ?? "")
+	).trim();
 	return reason || undefined;
 }
 
