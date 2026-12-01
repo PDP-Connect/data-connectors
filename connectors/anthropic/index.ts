@@ -649,7 +649,14 @@ export interface ExportRefusal {
 	errorType?: string;
 	/** Claude's `error.message`, with emails and UUIDs removed and capped. */
 	errorMessage?: string;
+	/** Claude's `error.details.error_code`, e.g. `action_verification_required`. */
+	errorCode?: string;
 }
+
+/** Claude's step-up check: before an export it emails the account an
+ * 8-digit code ("Confirm it's you"). Entering it grants about 7 days in
+ * which `POST export_data` succeeds unchanged. Observed 2026-11-30. */
+export const ACTION_VERIFICATION_REQUIRED = "action_verification_required";
 
 function isManifestDataFile(v: unknown): v is ManifestDataFile {
 	return (
@@ -725,6 +732,17 @@ async function requestExport(
 						/^[a-z_]{1,48}$/.test(errObj.type)
 					) {
 						out.errorType = errObj.type;
+					}
+					const details = (errObj as { details?: unknown }).details;
+					const errorCode =
+						typeof details === "object" && details !== null
+							? (details as { error_code?: unknown }).error_code
+							: undefined;
+					if (
+						typeof errorCode === "string" &&
+						/^[a-z_]{1,64}$/.test(errorCode)
+					) {
+						out.errorCode = errorCode;
 					}
 					if (typeof errObj.message === "string") {
 						const cleaned = errObj.message
@@ -819,6 +837,7 @@ interface ExportRequestFailure {
 	reason:
 		| "export_rate_limited"
 		| "export_auth_rejected"
+		| "export_identity_confirmation_required"
 		| "export_response_unrecognized"
 		| "export_request_failed";
 	message: string;
@@ -871,6 +890,25 @@ export function classifyExportRequestFailure(
 			retryNotBefore,
 		};
 	}
+	if (
+		status === 403 &&
+		req.refusal?.errorCode === ACTION_VERIFICATION_REQUIRED
+	) {
+		return {
+			reason: "export_identity_confirmation_required",
+			message:
+				"Claude asks you to confirm it's you before it starts an export. " +
+				"On claude.ai, open Settings > Privacy > Export data > Export, " +
+				"press Send code and enter the 8-digit code Claude emails you. " +
+				"The confirmation lasts about 7 days; run the export again after it.",
+			recoveryHint: { action: "manual_action_required", retryable: true },
+			diagnostics: {
+				http_status: status,
+				refusal_kind: "api_error",
+				error_code: ACTION_VERIFICATION_REQUIRED,
+			},
+		};
+	}
 	if (status === 401 || status === 403) {
 		const refusal = req.refusal;
 		const diagnostics: Record<string, number | string> = {
@@ -882,6 +920,7 @@ export function classifyExportRequestFailure(
 			if (refusal.errorType) diagnostics.error_type = refusal.errorType;
 			if (refusal.errorMessage)
 				diagnostics.error_message = refusal.errorMessage;
+			if (refusal.errorCode) diagnostics.error_code = refusal.errorCode;
 			detail =
 				refusal.kind === "api_error"
 					? [
@@ -916,6 +955,170 @@ export function classifyExportRequestFailure(
 		recoveryHint: { action: "retry_by_runtime", retryable: true },
 		diagnostics: { http_status: status },
 	};
+}
+
+/**
+ * Asks a person to finish Claude's "Confirm it's you" step in the browser
+ * and resolves whether it is done. `isConfirmed` reads Claude's challenge
+ * status and has no side effect, so a host may poll it. PageShim binds this
+ * to `promptUser`; the desktop runtime to a `manual_action` interaction.
+ */
+export type ConfirmIdentity = (step: {
+	message: string;
+	isConfirmed: () => Promise<boolean>;
+}) => Promise<boolean>;
+
+const EXPORT_SETTINGS_URL = `${CLAUDE_ORIGIN}/settings/data-privacy-controls`;
+
+/** Press the visible button whose whole label is `label`. In-page. */
+async function pressButton(
+	page: BrowserCollectContext["page"],
+	label: string,
+	timeoutMs: number,
+): Promise<boolean> {
+	const deadline = Date.now() + timeoutMs;
+	for (;;) {
+		const pressed = await page
+			.evaluate((text: string) => {
+				const buttons = Array.from(document.querySelectorAll("button"));
+				const button = buttons.find(
+					(b) =>
+						(b.textContent ?? "").replace(/\s+/g, " ").trim() === text &&
+						!b.disabled &&
+						b.getClientRects().length > 0,
+				);
+				if (!button) return false;
+				button.click();
+				return true;
+			}, label)
+			.catch(() => false);
+		if (pressed) return true;
+		if (Date.now() >= deadline) return false;
+		await politeDelay(500);
+	}
+}
+
+/**
+ * Open Claude's own export dialog and let it raise "Confirm it's you":
+ * Settings > Privacy > Export data > Export, then Send code, which emails
+ * the code. The check reads the challenge ids Claude's page fetched, so
+ * the resource-timing buffer is cleared and widened first. Returns whether
+ * the code was sent; when a step is missing the person does it by hand.
+ */
+async function openIdentityConfirmation(
+	page: BrowserCollectContext["page"],
+): Promise<boolean> {
+	await page
+		.goto(EXPORT_SETTINGS_URL, {
+			waitUntil: "domcontentloaded",
+			timeout: 30_000,
+		})
+		.catch((): undefined => undefined);
+	await page
+		.evaluate(() => {
+			performance.setResourceTimingBufferSize(5000);
+			performance.clearResourceTimings();
+		})
+		.catch(() => undefined);
+	return (
+		(await pressButton(page, "Export data", 20_000)) &&
+		(await pressButton(page, "Export", 10_000)) &&
+		(await pressButton(page, "Send code", 15_000))
+	);
+}
+
+/** Whether any "Confirm it's you" challenge this page fetched is verified. */
+async function identityConfirmed(
+	page: BrowserCollectContext["page"],
+): Promise<boolean> {
+	const verified = await page
+		.evaluate(async () => {
+			const ids = new Set<string>();
+			for (const entry of performance.getEntriesByType("resource")) {
+				const m =
+					/\/api\/auth\/action_verification\/challenges\/([A-Za-z0-9_-]{8,64})(?:[/?]|$)/.exec(
+						entry.name,
+					);
+				if (m?.[1]) ids.add(m[1]);
+			}
+			for (const id of ids) {
+				const res = await fetch(
+					`/api/auth/action_verification/challenges/${id}`,
+					{ credentials: "include", headers: { accept: "application/json" } },
+				);
+				if (!res.ok) continue;
+				const json = (await res.json().catch(() => null)) as {
+					status?: unknown;
+				} | null;
+				if (json?.status === "verified") return true;
+			}
+			return false;
+		})
+		.catch(() => false);
+	return verified === true;
+}
+
+/** Close Claude's "Confirmed. Press the button again" dialog without
+ * pressing Export there: the connector sends its own request. */
+async function closeIdentityDialog(
+	page: BrowserCollectContext["page"],
+): Promise<void> {
+	if (await pressButton(page, "Close", 2_000)) return;
+	await page
+		.evaluate(() => {
+			document.dispatchEvent(
+				new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+			);
+		})
+		.catch(() => undefined);
+}
+
+/**
+ * Claude refused the export until the person confirms it's them. Drive
+ * Claude's dialog to the code entry, hand the code to the person, and on
+ * success request the export once more. Null when there is no one to ask
+ * or the step was not finished; the caller then reports the refusal.
+ */
+async function requestExportAfterIdentityConfirmation(
+	page: BrowserCollectContext["page"],
+	organizationId: string,
+	confirmIdentity: ConfirmIdentity,
+	progress: BrowserCollectContext["progress"],
+): Promise<RequestExportResult | null> {
+	await progress("Claude asks to confirm it's you before an export...", {
+		stream: CONVERSATIONS_STREAM,
+	});
+	const codeSent = await openIdentityConfirmation(page);
+	const message = codeSent
+		? "Claude needs to confirm it's you before it starts an export. It just " +
+			"emailed an 8-digit code to the address on your Claude account. Enter " +
+			"the code in the Claude window and press Continue. Don't press Export " +
+			"again afterwards: the export starts on its own."
+		: "Claude needs to confirm it's you before it starts an export. In the " +
+			"Claude window, open Settings > Privacy > Export data > Export, press " +
+			"Send code, enter the 8-digit code Claude emails you and press " +
+			"Continue. Don't press Export again afterwards: the export starts on " +
+			"its own.";
+	let confirmed = false;
+	try {
+		confirmed = await confirmIdentity({
+			message,
+			isConfirmed: () => identityConfirmed(page),
+		});
+	} catch {
+		confirmed = false;
+	}
+	if (!confirmed && !(await identityConfirmed(page))) return null;
+	await closeIdentityDialog(page);
+	return await requestExport(page, organizationId);
+}
+
+function isIdentityConfirmationRequired(req: RequestExportResult): boolean {
+	return (
+		!req.ok &&
+		req.status === 403 &&
+		req.refusal?.errorCode === ACTION_VERIFICATION_REQUIRED
+	);
 }
 
 function exportDownloadUrl(organizationId: string, nonce: string): string {
@@ -1417,7 +1620,12 @@ export async function collectAnthropic({
 	storeSourceRecords = true,
 	bufferMeter = new BufferMeter(),
 	testOverrides,
+	confirmIdentity,
+	sendInteraction,
 }: BrowserCollectContext & {
+	/** Hands Claude's "Confirm it's you" step to a person. PageShim sets it;
+	 * without it the desktop runtime's `sendInteraction` is used. */
+	confirmIdentity?: ConfirmIdentity;
 	readZipEntryChunk?: AnthropicZipEntryChunkReader;
 	entriesValidated?: boolean;
 	storeSourceRecords?: boolean;
@@ -2710,7 +2918,28 @@ export async function collectAnthropic({
 	await progress("Requesting Claude data export...", {
 		stream: CONVERSATIONS_STREAM,
 	});
-	const req = await requestExport(page, org.uuid);
+	let req = await requestExport(page, org.uuid);
+	const askPerson: ConfirmIdentity | undefined =
+		confirmIdentity ??
+		(sendInteraction
+			? async ({ message, isConfirmed }) => {
+					await sendInteraction({
+						kind: "manual_action",
+						message,
+						timeout_seconds: 900,
+					});
+					return await isConfirmed();
+				}
+			: undefined);
+	if (askPerson && isIdentityConfirmationRequired(req)) {
+		req =
+			(await requestExportAfterIdentityConfirmation(
+				page,
+				org.uuid,
+				askPerson,
+				progress,
+			)) ?? req;
+	}
 	if (!req.ok) {
 		const failure = classifyExportRequestFailure(req, Date.now());
 		if (failure.retryNotBefore || failure.exportMayHaveStarted) {

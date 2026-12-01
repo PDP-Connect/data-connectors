@@ -1627,6 +1627,18 @@ test("anthropic: export paths on the PageShim host", {
 		assert.deepEqual(pageshimRecords(r), desktop);
 	});
 
+	await t.test("Claude's 'Confirm it's you' step: code sent, person prompted, export requested again", async () => {
+		const r = await run({ confirmIdentity: true });
+		assertCleanRun(r);
+		assert.deepEqual(r.result.errors, []);
+		assert.equal(r.calls.promptUser, 1);
+		assert.deepEqual(fx.counts, { exportRequests: 2, mints: 1 });
+		assert.equal(
+			r.result["claude.conversations"].records.length,
+			c.exportSummary.details.conversations,
+		);
+	});
+
 	await t.test("streamed result records deep-equal Desktop", async () => {
 		const streamBundle = await buildPageshim({
 			connector: "anthropic",

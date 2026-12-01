@@ -83,6 +83,23 @@ const count = (scope: unknown): number => {
 				...ctx,
 				page: withExportDownloads(ctx.page as object),
 				readZipEntryChunk: readSavedZipEntryChunk,
+				// Claude's "Confirm it's you" code goes to the person's email;
+				// they enter it in Claude's own dialog. The check has no side
+				// effect, so promptUser may poll it.
+				confirmIdentity: async ({
+					message,
+					isConfirmed,
+				}: {
+					message: string;
+					isConfirmed: () => Promise<boolean>;
+				}) => {
+					await page.showBrowser();
+					try {
+						return await page.promptUser(message, isConfirmed, 3000);
+					} finally {
+						await page.goHeadless();
+					}
+				},
 				entriesValidated: true,
 				storeSourceRecords: false,
 			} as never);
