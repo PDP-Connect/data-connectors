@@ -674,7 +674,7 @@ test("version: a new connector above 0.1.0 is flagged; 0.1.0 and existing connec
 	assert.match(flagged?.nextAction ?? "", /"version": "0\.1\.0"/);
 	assert.equal(checkVersion({ version: "0.1.0" }, null)?.verdict, "PASS");
 	assert.equal(checkVersion({ version: "2.3.0" }, "2.2.0"), null);
-	assert.equal(checkVersion({ version: "2.3.0" }, undefined), null);
+	assert.equal(checkVersion({ version: "2.3.0" }, undefined)?.verdict, "UNKNOWN");
 });
 
 // ─── shared helpers ───────────────────────────────────────────────────────

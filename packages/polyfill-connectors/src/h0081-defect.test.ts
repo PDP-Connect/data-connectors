@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { declaredNoHttpExemption } from "./conformance-readiness.ts";
+import { declaredNoHttpExemption } from "../scripts/conformance-readiness.ts";
 
 test("an empty conformance block does not borrow the following comment as a reason", () => {
 	assert.equal(
