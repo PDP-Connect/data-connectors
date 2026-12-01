@@ -231,6 +231,7 @@ function parseOrderCard(
 // Unknown or item-level wording must not become a guessed order state.
 const CANCELLED_RE = /^(?:this|your) order has been cancelled[.!]?$/i;
 const ITEM_CANCELLED_RE = /^one item has been cancelled[.!]?$/i;
+const STATUS_MARKUP_RE = /<\/?[A-Za-z][^<>]*>/;
 const PAY_PREFIX_RE = /^Payment method\s*/i;
 const PAY_SUFFIX_RE = /\s*View related transactions.*$/i;
 const CARD_PATCH_RE =
@@ -719,7 +720,11 @@ export function parseOrderDetailDom(
 	} else {
 		const alertsEl = od.querySelector('[data-component="alerts"]');
 		const alertText = normText(alertsEl);
-		if (alertText && alertText.length < STATUS_MAX_LEN) {
+		if (
+			alertText &&
+			alertText.length < STATUS_MAX_LEN &&
+			!STATUS_MARKUP_RE.test(alertText)
+		) {
 			status_detail = alertText;
 		}
 	}
