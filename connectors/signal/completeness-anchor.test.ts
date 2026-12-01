@@ -134,6 +134,26 @@ test("mergeEmittedIds keeps an empty prior set intact on a cold start", () => {
 	assert.deepEqual(mergeEmittedIds(new Set(), ["a", "b"]), ["a", "b"]);
 });
 
+test("mergeEmittedIds preserves the oldest id when the merged length is exactly the cap", () => {
+	const prior = new Set(
+		Array.from({ length: 199_999 }, (_, i) => `fixture-${i}`),
+	);
+	const merged = mergeEmittedIds(prior, ["newest"]);
+	assert.equal(merged.length, 200_000);
+	assert.equal(merged[0], "fixture-0");
+	assert.equal(merged.at(-1), "newest");
+});
+
+test("a merged cursor is independent from prior and current inputs", () => {
+	const prior = new Set(["prior"]);
+	const current = ["current"];
+	const merged = mergeEmittedIds(prior, current);
+	merged[0] = "changed";
+	assert.deepEqual([...prior], ["prior"]);
+	assert.deepEqual(current, ["current"]);
+	assert.deepEqual(mergeEmittedIds(prior, current), ["prior", "current"]);
+});
+
 test("mergeEmittedIds truncates to the newest ids when the cursor cap binds", () => {
 	// 200_000 is the cap; build one over it and assert the OLDEST are dropped,
 	// never the newest — the watermark advances, so the newest ids are the
