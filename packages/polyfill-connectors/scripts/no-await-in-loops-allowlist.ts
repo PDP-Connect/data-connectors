@@ -2968,7 +2968,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_calendar/api.ts",
-			line: 252,
+			line: 254,
 			column: 28,
 			category: "dependent_pagination",
 			note: "listCalendars(): next request depends on the prior page's cursor/offset/response",
