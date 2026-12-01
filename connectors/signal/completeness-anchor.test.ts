@@ -30,7 +30,11 @@ import {
 	resolveMaxAttachmentBytes,
 	validateSourceTotal,
 } from "./index.ts";
-import { buildMessageRecord } from "./parsers.ts";
+import {
+	buildConversationRecord,
+	buildMessageRecord,
+	extractReactionsFromMessageJson,
+} from "./parsers.ts";
 
 // ─── validateSourceTotal: fail closed ────────────────────────────────────
 
@@ -40,6 +44,33 @@ test("validateSourceTotal accepts a normal non-negative integer", () => {
 
 test("validateSourceTotal accepts a proven-empty zero", () => {
 	assert.equal(validateSourceTotal(0, "messages"), 0);
+});
+
+test("conversation projection does not guess an unfamiliar conversation kind or member count", () => {
+	assert.deepEqual(
+		buildConversationRecord({
+			id: "fixture-id",
+			type: "future-kind",
+			name: null,
+			e164: null,
+			groupId: null,
+			serviceId: null,
+		}),
+		{ id: "fixture-id", type: null, title: null, member_count: null },
+	);
+});
+
+test("reaction extraction keeps valid entries alongside rows with missing fields", () => {
+	assert.deepEqual(
+		extractReactionsFromMessageJson("fixture-id", {
+			reactions: [
+				{ emoji: "", fromId: "fixture-a" },
+				{ emoji: "👍", fromId: "fixture-b" },
+				{ emoji: "👍", fromId: "" },
+			],
+		}),
+		[{ messageId: "fixture-id", emoji: "👍", fromId: "fixture-b" }],
+	);
 });
 
 test("validateSourceTotal throws on undefined rather than defaulting to zero", () => {
