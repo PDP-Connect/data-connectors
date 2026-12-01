@@ -1033,6 +1033,47 @@ test("collectTransactions: legacy STATE.before_id is ignored at the head", async
 	assert.equal(emitted.length, 1);
 });
 
+test("an empty first saved backfill page ends the transaction walk", async () => {
+	const history = Array.from({ length: 100 }, (_, index) =>
+		story(String(8000 - index), "2026-07-02T00:00:00Z"),
+	);
+	const backfill = nth(history, history.length - 1).id;
+	const { fetchPath, calls } = makeStatefulVenmoFetch(history);
+	const { ctx, messages } = makeCtx(
+		{
+			transactions: {
+				backfill_before_id: backfill,
+				head_anchor_id: nth(history, 0).id,
+			},
+		},
+		["transactions"],
+	);
+
+	await collectAllStreams(ctx, fetchPath, OWNER_ID, accountUser(), NO_DELAY);
+
+	assert.ok(calls.some((call) => call.includes(`before_id=${backfill}`)));
+	const state = messages.find(
+		(message) => message.type === "STATE" && message.stream === "transactions",
+	);
+	assert.ok(state && state.type === "STATE");
+	assert.ok(
+		!("backfill_before_id" in (state.cursor as Record<string, unknown>)),
+	);
+	const coverage = messages.find(
+		(message) =>
+			message.type === "DETAIL_COVERAGE" && message.stream === "transactions",
+	);
+	assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
+	assert.equal(coverage.considered, history.length);
+	assert.equal(coverage.covered, history.length);
+	assert.ok(
+		!messages.some(
+			(message) =>
+				message.type === "SKIP_RESULT" && message.stream === "transactions",
+		),
+	);
+});
+
 test("collectAllStreams: an exhausted walk omits the legacy before_id and backfill position", async () => {
 	const TRANSACTIONS_PAGE_SIZE = 50;
 	const fullPage = Array.from({ length: TRANSACTIONS_PAGE_SIZE }, (_, i) =>
