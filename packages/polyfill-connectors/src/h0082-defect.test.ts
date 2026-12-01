@@ -3,7 +3,10 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkSharedHelpers, checkVersion } from "../scripts/conformance-readiness.ts";
+import {
+	checkSharedHelpers,
+	checkVersion,
+} from "../scripts/conformance-readiness.ts";
 
 test("reports an unreadable base without treating a missing connector as unknown", () => {
 	const manifest = { version: "0.1.0" };
