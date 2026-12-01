@@ -13318,7 +13318,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.25",
+				"version": "0.1.26",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -25156,7 +25156,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.7",
+				"version": "0.1.8",
 				"display_name": "Slack (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -28398,7 +28398,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.27",
+				"version": "0.1.28",
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",
@@ -28560,7 +28560,9 @@
 					}
 				],
 				"reason_display_messages": {
-					"archive_not_found": "We couldn't find an export archive to read"
+					"archive_not_found": "We couldn't find an export archive to read",
+					"archive_malformed": "The archive file is malformed. Retry with a complete export.",
+					"archive_unreadable_rows": "Some archive entries were unreadable. Retry with a complete export."
 				}
 			}
 		},
