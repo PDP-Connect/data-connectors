@@ -400,7 +400,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.70",
+				"version": "0.2.71",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -654,7 +654,8 @@
 								},
 								"create_time": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"update_time": {
 									"type": ["string", "null"],
@@ -857,7 +858,8 @@
 								},
 								"create_time": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"update_time": {
 									"type": ["string", "null"],
@@ -1028,7 +1030,8 @@
 								},
 								"create_time": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"update_time": {
 									"type": ["string", "null"],
@@ -1115,7 +1118,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.3.24",
+				"version": "0.3.25",
 				"display_name": "Claude (Live Session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -1198,7 +1201,8 @@
 								},
 								"create_time": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"update_time": {
 									"type": ["string", "null"],
