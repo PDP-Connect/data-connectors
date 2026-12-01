@@ -540,6 +540,37 @@ test("readNoteRecord: CloudKit sparse optional fields use legacy empty defaults"
 	assert.equal(result.record?.text_content, null);
 });
 
+const folderReadFixture: CloudKitRecord = {
+	recordName: "fixture-note",
+	recordType: "Note",
+	fields: {
+		TitleEncrypted: { value: null },
+		Folder: { value: { recordName: "fixture-folder" } },
+		IsPinned: { value: null },
+		Attachments: { value: [] },
+		TextDataEncrypted: { value: "" },
+	},
+};
+
+test("an incomplete folder scan retains the note's folder reference and marks the name pending", async () => {
+	const result = await readNoteRecord(folderReadFixture);
+	assert.equal(result.record?.folder_id, "fixture-folder");
+	assert.equal(result.record?.folder_name, null);
+	assert.equal(result.unavailableFields.find(({ field }) => field === "folder_name")?.reason,
+		"folder_projection_incomplete");
+});
+
+test("a known unreadable folder is distinct from a missing folder after a complete scan", async () => {
+	const result = await readNoteRecord(folderReadFixture, new Map(), {
+		folderScanComplete: true,
+		unavailableFolderIds: new Set(["fixture-folder"]),
+	});
+	assert.equal(result.record?.folder_id, "fixture-folder");
+	assert.equal(result.record?.folder_name, null);
+	assert.equal(result.unavailableFields.find(({ field }) => field === "folder_name")?.reason,
+		"folder_name_unavailable");
+});
+
 test("readNoteRecord: an unresolved folder reference leaves folder_name unavailable", async () => {
 	const result = await readNoteRecord(
 		{
