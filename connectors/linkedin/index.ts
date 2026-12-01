@@ -128,7 +128,8 @@ const LINKEDIN_FEED_URL = "https://www.linkedin.com/feed/";
 const LINKEDIN_LOGIN_URL = "https://www.linkedin.com/login";
 const SESSION_COOKIE = /li_at|JSESSIONID/;
 const CONNECTIONS_PAGE_SIZE = 40;
-const CONNECTIONS_MAX = 2000;
+// LinkedIn caps first-degree connections at 30,000; still read the empty boundary.
+const CONNECTIONS_MAX = 30_000;
 const RESOLVE_BATCH_SIZE = 20;
 const PAGE_DELAY_MS = 500;
 
@@ -440,7 +441,7 @@ async function fetchConnections(
 		...(error ? { error } : {}),
 	});
 
-	while (start < CONNECTIONS_MAX) {
+	while (start <= CONNECTIONS_MAX) {
 		const result = await voyagerFetch<VoyagerConnectionsResponse>(
 			page,
 			`/voyager/api/relationships/dash/connections?count=${CONNECTIONS_PAGE_SIZE}&q=search&sortType=RECENTLY_ADDED&start=${start}`,
