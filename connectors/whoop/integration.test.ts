@@ -189,6 +189,21 @@ test("collectWhoop rejects bootstrap and aggregate schema drift", async () => {
 	);
 });
 
+test("collectWhoop names a page transport failure as a network error", async () => {
+	const harness = makeRecordingEmit(validateRecord);
+	await assert.rejects(
+		collectWhoop({
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			fetchPath: async () => ({ status: 0, json: null }),
+			now: NOW,
+			requested: new Set(["cycles"]),
+			state: {},
+		}),
+		/whoop_network_error: bootstrap/u,
+	);
+});
+
 test("manual login re-probes source truth and unattended repair does not prompt", async () => {
 	const bootstrap = await fixture("bootstrap.json");
 	let fetchCount = 0;

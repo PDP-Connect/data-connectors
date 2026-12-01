@@ -227,6 +227,9 @@ function assertSourceResponse(
 	result: WhoopFetchResult,
 	endpoint: string,
 ): unknown {
+	if (result.status === 0) {
+		throw new Error(`whoop_network_error: ${endpoint}`);
+	}
 	if (result.status === 401 || result.status === 403) {
 		throw new Error(
 			`whoop_owner_repair_required: ${String(result.status)} on ${endpoint}`,
@@ -509,7 +512,7 @@ if (isMainModule(import.meta.url)) {
 		name: "whoop",
 		validateRecord,
 		retryablePattern:
-			/ECONN|ETIMEDOUT|timeout|whoop_rate_limited|whoop_http_5\d\d/i,
+			/ECONN|ETIMEDOUT|timeout|whoop_rate_limited|whoop_network_error|whoop_http_5\d\d/i,
 		browser: { profileName: "whoop" },
 		async ensureSession({
 			assist,

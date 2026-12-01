@@ -882,7 +882,9 @@
 		"manifest": {
 			"connector_key": "twitter-archive",
 			"reason_display_messages": {
-				"archive_not_found": "We couldn't find an export archive to read"
+				"archive_not_found": "We couldn't find an export archive to read",
+				"archive_malformed": "The archive file is malformed. Retry with a complete export.",
+				"archive_unreadable_rows": "Some archive entries were unreadable. Retry with a complete export."
 			}
 		}
 	},
