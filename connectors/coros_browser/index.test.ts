@@ -18,6 +18,7 @@ import {
 	type PageFetch,
 	pageFetch,
 	planDays,
+	probeOnPage,
 	probeSession,
 	readCursor,
 	schedulePath,
@@ -826,4 +827,41 @@ test("collect: daily history fits the default budget, and mixed history resumes 
 	assert.match(dailyPaths(resumePage.paths)[0] ?? "", new RegExp(`startDay=${resumeFrom}&`));
 	assert.deepEqual(skipsOf(resume.messages), []);
 	assert.deepEqual(statesOf(resume.messages).daily_metrics, statesOf(daily.messages).daily_metrics);
+});
+
+test("probeOnPage treats throttle and outage as unavailable, not sign-in", async () => {
+	const data = fixtureData();
+	for (const status of [429, 503] as const) {
+		data.probeStatus = status;
+		const { page, gotos } = fakePage(corosApi(data));
+		assert.equal(await probeOnPage(page), true);
+		assert.deepEqual(gotos, []);
+	}
+});
+
+test("collect: retries an empty nonterminal page once without advancing the cursor", async () => {
+	const data = fixtureData();
+	const base = data.activities[1] as Record<string, unknown>;
+	data.activities = Array.from({ length: 111 }, (_, i) => ({
+		...base,
+		labelId: `47600000000000${String(1000 + i)}`,
+		startTime: 1794151800 - i * 60,
+	}));
+	data.emptyActivityPage = 2;
+	const { page, paths } = fakePage(corosApi(data));
+	const saved = { v: 1, floor: "2016-01-01", next_day: "2026-11-09" };
+	const { ctx, messages, records } = context(page, { activities: undefined }, { activities: saved });
+	await collectCorosBrowser(ctx, FAST, NOW);
+	assert.equal(paths.filter((p) => p.includes("pageNumber=2")).length, 2);
+	assert.ok(skipsOf(messages).some(([stream, reason]) => stream === "activities" && reason === "collection_interrupted"));
+	assert.deepEqual(idsOf(records, "activities"), []);
+	assert.deepEqual(statesOf(messages).activities, saved);
+});
+
+test("collect: a shortened activity grant supersedes a previously later cursor", async () => {
+	const { page } = fakePage(corosApi());
+	const saved = { v: 1, floor: "2016-01-01", next_day: "2026-11-10" };
+	const { ctx, messages } = context(page, { activities: { until: "2026-11-09T00:00:00Z" } }, { activities: saved });
+	await collectCorosBrowser(ctx, FAST, NOW);
+	assert.deepEqual(statesOf(messages).activities, { ...saved, next_day: "2026-11-08" });
 });

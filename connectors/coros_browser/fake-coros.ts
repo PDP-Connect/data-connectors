@@ -23,6 +23,8 @@ export interface SiteData {
 	dashboard: unknown;
 	/** Activity rows, newest first, each with its local `date`. */
 	activities: unknown[];
+	probeStatus?: 429 | 503;
+	emptyActivityPage?: number;
 	/** Day rows (`happenDay`). */
 	days: unknown[];
 	/** The calendar: entries (`happenDay`) and the workouts they point at. */
@@ -87,7 +89,10 @@ export function corosApi(
 		const url = new URL(path, "https://teamapi.coros.com");
 		const at = url.pathname;
 		const query = url.searchParams;
-		if (at === "/account/query") return ok(data.account);
+		if (at === "/account/query") {
+			if (data.probeStatus !== undefined) return { status: data.probeStatus, contentType: "text/plain", body: "retry" };
+			return ok(data.account);
+		}
 		if (at === "/dashboard/query") return ok(data.dashboard);
 		if (at === "/activity/query") {
 			const from = query.get("startDay") ?? "";
@@ -110,7 +115,7 @@ export function corosApi(
 				count: rows.length,
 				pageNumber,
 				totalPage: Math.ceil(rows.length / size),
-				dataList: rows.slice(start, start + size),
+				dataList: pageNumber === data.emptyActivityPage ? [] : rows.slice(start, start + size),
 			});
 		}
 		if (at === "/analyse/dayDetail/query") {

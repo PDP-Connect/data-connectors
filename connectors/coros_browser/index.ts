@@ -355,13 +355,15 @@ export function classify(r: PageFetch, now = Date.now()): Outcome {
 }
 
 const isLive = (r: PageFetch): boolean => classify(r).ok;
+const isSessionReady = (r: PageFetch): boolean =>
+	isLive(r) || (r.kind === "response" && (r.status === 429 || r.status >= 500));
 
 // ── Probes and sign-in ─────────────────────────────────────────────────────
 /** Readiness: never navigates, because it polls the page the owner is typing into. */
 export async function probeOnPage(
 	page: Pick<Page, "evaluate">,
 ): Promise<boolean> {
-	return isLive(await pageFetch(page, PROBE_PATH));
+	return isSessionReady(await pageFetch(page, PROBE_PATH));
 }
 
 /**
@@ -372,11 +374,7 @@ export async function probeOnPage(
 export async function probeSession(
 	page: Pick<Page, "evaluate" | "goto">,
 ): Promise<boolean> {
-	const r = await readOnOrigin(page, PROBE_PATH);
-	return (
-		isLive(r) ||
-		(r.kind === "response" && (r.status === 429 || r.status >= 500))
-	);
+	return isSessionReady(await readOnOrigin(page, PROBE_PATH));
 }
 
 /** How long to let the freshly loaded app renew an expired token before asking the owner to sign in. */
@@ -431,7 +429,7 @@ export function makeEnsureSession(
 			isProbeSuccessful: (ok) => ok === true,
 			message:
 				"Sign in to COROS Training Hub in the secure browser. The import continues on its own once you are signed in.",
-			probe: async () => isLive(await readOnOrigin(page, PROBE_PATH)),
+			probe: async () => isSessionReady(await readOnOrigin(page, PROBE_PATH)),
 			readinessProbe: probeOnPage,
 			// The fifth of five streamed options; without all five the owner gets a Continue button.
 			readinessProbeOnHandoffPage: true,
@@ -686,19 +684,30 @@ async function readWindow(
 	}
 	const built: Array<RecordData | null> = [];
 	for (let pageNumber = 1; ; pageNumber += 1) {
-		const outcome = await fetchData(
-			ctx.page,
-			activitiesPath(window, pageNumber),
-			p,
-			run,
-		);
+		const path = activitiesPath(window, pageNumber);
+		const outcome = await fetchData(ctx.page, path, p, run);
 		if (!outcome.ok) return outcome;
-		const listed = activityPage(outcome.data);
+		let listed = activityPage(outcome.data);
 		if (listed === null) return SHAPELESS("An activity-list answer");
+		if (
+			listed.rows.length === 0 &&
+			listed.totalPage !== null &&
+			pageNumber < listed.totalPage
+		) {
+			const reread = await fetchData(ctx.page, path, p, run);
+			if (!reread.ok) return reread;
+			listed = activityPage(reread.data);
+			if (listed === null) return SHAPELESS("An activity-list answer");
+			if (listed.rows.length === 0) {
+				return {
+					ok: false,
+					reason: "collection_interrupted",
+					message: "COROS returned an empty activity page before the end. Sync again to complete this period.",
+				};
+			}
+		}
 		built.push(...listed.rows.map(activityRecord));
-		// An empty page always ends the window. When COROS says how many pages there are, that
-		// count decides, so a server that caps the page below PAGE_SIZE still reads every page;
-		// only when it does not say does a short page end the window.
+		// A declared page count wins over the usual short-page rule.
 		if (listed.rows.length === 0) return { ok: true, built };
 		if (listed.totalPage !== null) {
 			if (pageNumber >= listed.totalPage) return { ok: true, built };
@@ -814,7 +823,7 @@ async function collectDays(
 			? beyond
 			: readThrough;
 	const next =
-		plan.kept !== undefined && (reached === undefined || plan.kept > reached)
+		beyond === null && plan.kept !== undefined && (reached === undefined || plan.kept > reached)
 			? plan.kept
 			: reached;
 	if (next !== undefined) {
