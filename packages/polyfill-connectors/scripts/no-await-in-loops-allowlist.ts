@@ -791,7 +791,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/chase/index.ts",
-			line: 1613,
+			line: 1614,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "deps.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
