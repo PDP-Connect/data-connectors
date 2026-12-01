@@ -1008,15 +1008,34 @@ test("mutation: a driver's genuinely failed DONE (Apple Contacts, rejected crede
 
 // ─── singleton_presence: YNAB `account_stats` ──────────────────────────────
 
-test("capability: YNAB's real ynabCollect path (via its DI request seam) proves under the shared oracle for a nonzero singleton_presence run", async () => {
-	const { envelope, verdict } = await runAndEvaluate(
-		CONNECTOR_DRIVERS.ynab,
-		"account_stats",
-		"ynab",
-	);
-	assert.equal(verdict.proven, true, `expected proven, got ${verdict.reason}`);
-	assert.equal(envelope.considered, 1);
-	assert.equal(envelope.covered, 1);
+test("YNAB enumerates and covers a nonempty source response for every declared stream", async () => {
+	const manifest = readManifest("ynab");
+	assert.ok(manifest);
+	const driver = CONNECTOR_DRIVERS.ynab;
+	assert.ok(driver);
+	const result = await driver.run();
+	assert.ok(result.exercised);
+	assert.ok(manifest.streams?.length);
+	for (const { name } of manifest.streams) {
+		assert.ok(typeof name === "string");
+		assert.ok(
+			driver.coveredStreams.includes(name),
+			`unregistered YNAB stream: ${name}`,
+		);
+		const envelope = envelopeForDriverResult(result, name);
+		assert.equal(
+			envelope.collected,
+			1,
+			`ynab.${name} fixture must emit a valid record`,
+		);
+		assert.equal(envelope.considered, 1, `ynab.${name} enumerated boundary`);
+		assert.equal(envelope.covered, 1, `ynab.${name} covered boundary`);
+		const verdict = evaluateStreamCoherence(
+			envelope,
+			proofDeclarationFor(manifest, name),
+		);
+		assert.equal(verdict.proven, true, `ynab.${name}: ${verdict.reason}`);
+	}
 });
 
 test("mutation: a zero-budget YNAB run emits no account_stats coverage — absence of evidence must not be laundered into proven", async () => {
@@ -1080,30 +1099,6 @@ test("mutation: a real two-budget YNAB run with one malformed account leaves acc
 	// packages/reference-contract/test/evidence-coherence.test.ts's
 	// "an explicit covered shortfall on a closed window..." cases.
 	assert.equal(verdict.reason, "unresolved_attempt");
-});
-
-test("capability: the ynab ratchet correctly names every remaining real required stream (account_stats is now driven; the rest stay undriven by design)", () => {
-	const manifest = readManifest("ynab");
-	assert.ok(manifest);
-	const requiredStreams = proofRequiredStreams(manifest);
-	assert.ok(
-		requiredStreams.length > 0,
-		"ynab must declare required proof-demanding streams for this pin to be meaningful",
-	);
-	assert.equal(
-		"ynab" in CONNECTOR_DRIVERS,
-		true,
-		"ynab.account_stats is now driven via ynabCollect's DI seam",
-	);
-	for (const stream of requiredStreams) {
-		if (CONNECTOR_DRIVERS.ynab?.coveredStreams.includes(stream)) {
-			continue;
-		}
-		assert.ok(
-			KNOWN_UNEXERCISED_COVERAGE.has(`ynab.${stream}`),
-			`ynab.${stream} is required but missing from KNOWN_UNEXERCISED_COVERAGE`,
-		);
-	}
 });
 
 // ─── GroupMe required streams: terminal evidence capability pins ───────────

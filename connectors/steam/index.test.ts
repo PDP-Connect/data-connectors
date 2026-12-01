@@ -556,10 +556,10 @@ test("steamCollect - resolves a custom profile name before sending SteamID64 dow
 	globalThis.fetch = (input) => {
 		const url = new URL(String(input));
 		requests.push(url);
-		if (url.pathname.endsWith("/ResolveVanityURL/v0001")) {
+		if (url.pathname === "/ISteamUser/ResolveVanityURL/v0001") {
 			return Promise.resolve(new Response(vanityFixture, { status: 200 }));
 		}
-		if (url.pathname.endsWith("/GetPlayerSummaries/v0002")) {
+		if (url.pathname === "/ISteamUser/GetPlayerSummaries/v0002") {
 			return Promise.resolve(new Response(profileFixture, { status: 200 }));
 		}
 		throw new Error(`unexpected Steam fixture request: ${url.pathname}`);
@@ -647,28 +647,34 @@ function startSteamFixtureServer(
 	return new Promise((resolveServer, rejectServer) => {
 		const server = createServer((req: IncomingMessage, res: ServerResponse) => {
 			const path = req.url?.split("?", 1)[0] ?? "";
-			if (requiredEndpoint401 && path.endsWith("/GetPlayerSummaries/v0002")) {
+			if (
+				requiredEndpoint401 &&
+				path === "/ISteamUser/GetPlayerSummaries/v0002"
+			) {
 				res.writeHead(401).end();
 				return;
 			}
-			if (path.endsWith("/GetFriendList/v0001")) {
+			if (path === "/ISteamUser/GetFriendList/v0001") {
 				res.writeHead(401).end();
 				return;
 			}
 			let body: Record<string, unknown>;
-			if (path.endsWith("/GetPlayerSummaries/v0002")) {
+			if (path === "/ISteamUser/GetPlayerSummaries/v0002") {
 				body = {
 					response: {
 						players: [{ steamid: "76561198012345678", personaname: "UAT" }],
 					},
 				};
 			} else if (
-				path.endsWith("/GetOwnedGames/v0001") ||
-				path.endsWith("/GetRecentlyPlayedGames/v0001")
+				path === "/IPlayerService/GetOwnedGames/v0001" ||
+				path === "/IPlayerService/GetRecentlyPlayedGames/v0001"
 			) {
 				body = { response: { games: [] } };
-			} else {
+			} else if (path === "/IPlayerService/GetSteamLevel/v0001") {
 				body = { response: { player_level: 7 } };
+			} else {
+				res.writeHead(404).end();
+				return;
 			}
 			res
 				.writeHead(200, { "content-type": "application/json" })
