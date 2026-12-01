@@ -55,6 +55,39 @@ test("videos schema accepts a minimal record (only id, rest null)", () => {
 	assert.ok(result.success, JSON.stringify(result.error?.issues));
 });
 
+test("video title length matches the declared 1,000 character cap", () => {
+	assert.equal(
+		videosSchema.safeParse({ ...VIDEO_RECORD, title: "a".repeat(1000) })
+			.success,
+		true,
+	);
+	const rejected = videosSchema.safeParse({
+		...VIDEO_RECORD,
+		title: "a".repeat(1001),
+	});
+	assert.equal(rejected.success, false);
+	if (!rejected.success)
+		assert.deepEqual(
+			rejected.error.issues.map((issue) => issue.path),
+			[["title"]],
+		);
+});
+
+test("unknown video duration is nullable, but the field cannot be omitted", () => {
+	assert.equal(
+		videosSchema.safeParse({ ...VIDEO_RECORD, duration_seconds: null }).success,
+		true,
+	);
+	const { duration_seconds: _duration, ...missingDuration } = VIDEO_RECORD;
+	const rejected = videosSchema.safeParse(missingDuration);
+	assert.equal(rejected.success, false);
+	if (!rejected.success)
+		assert.deepEqual(
+			rejected.error.issues.map((issue) => issue.path),
+			[["duration_seconds"]],
+		);
+});
+
 test("transcripts schema accepts a contract-shaped record", () => {
 	const result = transcriptsSchema.safeParse(TRANSCRIPT_RECORD);
 	assert.ok(result.success, JSON.stringify(result.error?.issues));
