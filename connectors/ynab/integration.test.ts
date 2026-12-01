@@ -14,6 +14,112 @@ import {
 	monthCategoryRecord,
 	rewindOneMonth,
 } from "./index.ts";
+import { validateRecord } from "./schemas.ts";
+
+test("YNAB datetime validation accepts offsets and precision without accepting impossible timestamps", () => {
+	const id = "00000000-0000-4000-8000-000000000000";
+	const rows = [
+		[
+			"budgets",
+			"last_modified_on",
+			{
+				id,
+				name: "Fixture",
+				first_month: null,
+				last_month: null,
+				currency_iso_code: null,
+				currency_symbol: null,
+				currency_symbol_first: null,
+				currency_decimal_digits: null,
+				currency_decimal_separator: null,
+				currency_group_separator: null,
+				date_format_string: null,
+				deleted: false,
+			},
+		],
+		[
+			"accounts",
+			"last_reconciled_at",
+			{
+				id,
+				budget_id: id,
+				type: "checking",
+				name: "Fixture",
+				on_budget: true,
+				closed: false,
+				transfer_payee_id: null,
+				direct_import_linked: null,
+				direct_import_in_error: null,
+				note: null,
+				debt_interest_rates: null,
+				debt_minimum_payments: null,
+				debt_escrow_amounts: null,
+				deleted: false,
+			},
+		],
+		[
+			"categories",
+			"goal_snoozed_at",
+			{
+				id,
+				budget_id: id,
+				category_group_id: id,
+				category_group_name: null,
+				name: "Fixture",
+				hidden: false,
+				budgeted: 0,
+				activity: 0,
+				balance: 0,
+				note: null,
+				goal_type: null,
+				goal_needs_whole_amount: null,
+				goal_day: null,
+				goal_cadence: null,
+				goal_cadence_frequency: null,
+				goal_creation_month: null,
+				goal_target: null,
+				goal_target_date: null,
+				goal_percentage_complete: null,
+				goal_months_to_budget: null,
+				goal_under_funded: null,
+				goal_overall_funded: null,
+				goal_overall_left: null,
+				deleted: false,
+			},
+		],
+	] as const;
+
+	for (const [stream, field, fixture] of rows) {
+		for (const stamp of [
+			"2026-01-01T00:00:00Z",
+			"2026-01-01T00:00:00+00:00",
+			"2024-02-29T23:59:59.123456-05:30",
+			"2026-01-01T00:00:00.1Z",
+		]) {
+			assert.equal(
+				validateRecord(stream, { ...fixture, [field]: stamp }).ok,
+				true,
+				stamp,
+			);
+		}
+		for (const stamp of [
+			"2026-02-29T00:00:00Z",
+			"2026-04-31T00:00:00Z",
+			"2026-13-45T25:00:00Z",
+			"2026-01-01T24:00:00Z",
+			"2026-01-01T00:60:00Z",
+			"2026-01-01T00:00:00+24:00",
+			"2026-01-01T00:00:00+12:60",
+			"2026-01-01T00:00:00",
+		]) {
+			assert.equal(
+				validateRecord(stream, { ...fixture, [field]: stamp }).ok,
+				false,
+				stamp,
+			);
+		}
+	}
+});
 
 type MonthCategoryInput = Parameters<typeof monthCategoryRecord>[0];
 

@@ -29,14 +29,28 @@ const MONTHS_ID_RE =
 	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\|/;
 // ISO dates (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ)
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+const ISO_DATETIME_RE =
+	/^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+const MONTH_LENGTHS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+function isIsoDatetime(value: string): boolean {
+	const match = ISO_DATETIME_RE.exec(value);
+	if (!match) return false;
+	const year = Number(match[1]);
+	const month = Number(match[2]);
+	const day = Number(match[3]);
+	const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+	return (
+		day <= (month === 2 && leapYear ? 29 : (MONTH_LENGTHS[month - 1] ?? 0))
+	);
+}
 
 export const budgetsSchema = z.object({
 	id: z.string().regex(UUID_RE, "id must be UUID v4"),
 	name: z.string(),
 	last_modified_on: z
 		.string()
-		.regex(ISO_DATETIME_RE, "last_modified_on must be ISO-8601 datetime")
+		.refine(isIsoDatetime, "last_modified_on must be ISO-8601 datetime")
 		.nullable(),
 	first_month: z
 		.string()
@@ -74,7 +88,7 @@ export const accountsSchema = z.object({
 	direct_import_in_error: z.boolean().nullable(),
 	last_reconciled_at: z
 		.string()
-		.regex(ISO_DATETIME_RE, "last_reconciled_at must be ISO-8601 datetime")
+		.refine(isIsoDatetime, "last_reconciled_at must be ISO-8601 datetime")
 		.nullable(),
 	note: z.string().nullable(),
 	debt_interest_rates: z.record(z.string(), z.unknown()).nullable(),
@@ -146,7 +160,7 @@ export const categoriesSchema = z.object({
 	goal_overall_left: z.number().int().nullable(),
 	goal_snoozed_at: z
 		.string()
-		.regex(ISO_DATETIME_RE, "goal_snoozed_at must be ISO-8601 datetime")
+		.refine(isIsoDatetime, "goal_snoozed_at must be ISO-8601 datetime")
 		.nullable(),
 	deleted: z.boolean(),
 });
