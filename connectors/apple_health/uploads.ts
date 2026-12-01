@@ -515,7 +515,11 @@ interface Walk {
 
 function scanDirectory(dir: string, walk: Walk): void {
 	const real = realpathOrNull(dir);
-	if (real === null || walk.seen.has(real)) {
+	if (real === null) {
+		walk.onUnreadableDirectory(dir);
+		return;
+	}
+	if (walk.seen.has(real)) {
 		return;
 	}
 	walk.seen.add(real);

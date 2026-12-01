@@ -296,6 +296,24 @@ const PAIRS: ReadonlyArray<[string, z.ZodObject<z.ZodRawShape>]> = [
 	["coverage_diagnostics", coverageDiagnosticsSchema],
 ];
 
+test("upload discovery distinguishes an unresolvable import directory from an empty one", async () => {
+	const { mkdtempSync, rmSync } = await import("node:fs");
+	const { tmpdir } = await import("node:os");
+	const { join } = await import("node:path");
+	const { resolveUploadedExport } = await import("./uploads.ts");
+	const empty = mkdtempSync(join(tmpdir(), "synthetic-upload-discovery-"));
+	try {
+		assert.deepEqual(await resolveUploadedExport(empty), { kind: "none" });
+		assert.deepEqual(await resolveUploadedExport(join(empty, "missing")), {
+			kind: "failed",
+			message:
+				"The folder holding your uploads could not be read, so nothing was imported.",
+		});
+	} finally {
+		rmSync(empty, { recursive: true, force: true });
+	}
+});
+
 test("the copy for uploads past the limit names the limit the code applies", () => {
 	const parsed = JSON.parse(
 		readFileSync(manifestPath("apple_health"), "utf8"),

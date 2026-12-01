@@ -770,7 +770,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/apple_health/uploads.ts",
-			line: 988,
+			line: 992,
 			column: 22,
 			category: "shared_mutable_accumulator",
 			note: "resolveUploadedExport(): uploads inspected one at a time against the leading export so far, whose zip descriptor stays open for extraction while every other is closed",
