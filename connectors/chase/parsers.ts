@@ -377,7 +377,10 @@ function parseVisibleAmount(text: string): number | null {
 	if (!match?.[0]) {
 		return null;
 	}
-	const [raw] = match;
+	return amountTokenCents(match[0], text);
+}
+
+function amountTokenCents(raw: string, text: string): number | null {
 	const leading = raw.trimStart()[0];
 	const sign =
 		leading === "-" ||
@@ -471,7 +474,9 @@ function parseMdsActivityDataValues(
 		firstComma >= 0 && PENDING_RE.test(normalizedRaw.slice(0, firstComma))
 			? firstComma + 1
 			: 0;
-	const amountMatch = AMOUNT_RE.exec(normalizedRaw.slice(searchStart));
+	const afterDate = normalizedRaw.slice(searchStart);
+	let amountMatch: RegExpExecArray | undefined;
+	for (const found of afterDate.matchAll(new RegExp(AMOUNT_RE.source, "g"))) amountMatch = found;
 	if (!amountMatch) return null;
 	const amountOffset = searchStart + amountMatch.index;
 	// Extract before splitting: commas inside a dollar amount are not columns.
@@ -516,7 +521,7 @@ function parseMdsActivityDataValues(
 		return null;
 	}
 
-	const amountCents = parseVisibleAmount(normalizedRaw.slice(searchStart));
+	const amountCents = amountTokenCents(amountMatch[0], afterDate);
 	if (amountCents === null) {
 		return null;
 	}
