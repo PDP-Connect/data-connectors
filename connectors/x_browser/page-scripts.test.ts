@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
 import {
+	ACCOUNT_SWITCHER_SELECTOR,
 	DRAWER_DIALOG_SELECTOR,
 	DRAWER_OPEN_SELECTORS,
 	drawerProfileSelector,
@@ -17,6 +18,7 @@ import {
 	OWNER_HANDLE_SCRIPT,
 	openDrawerScript,
 	POLL_SCRIPT,
+	SWITCHER_AVATAR_SELECTOR,
 	scrollScript,
 } from "./page-scripts.ts";
 
@@ -54,6 +56,8 @@ function fakePage(
 		innerHeight?: number;
 		innerWidth?: number;
 		links?: Record<string, { href: string; tagName?: string }>;
+		/** The test id of the avatar inside the account switcher button. */
+		switcherAvatarTestId?: string;
 		/** Controls inside a nav-like container. */
 		navControls?: FakeControl[];
 		/** Controls anywhere else in the document. */
@@ -134,6 +138,21 @@ function fakePage(
 			name === "href" ? new URL(link.href).pathname : null,
 		tagName: "A",
 	}));
+	const switcher =
+		options.switcherAvatarTestId === undefined
+			? null
+			: {
+					tagName: "BUTTON",
+					querySelector: (selector: string) =>
+						selector === SWITCHER_AVATAR_SELECTOR
+							? {
+									getAttribute: (name: string) =>
+										name === "data-testid"
+											? options.switcherAvatarTestId
+											: null,
+								}
+							: null,
+				};
 	const dialog =
 		options.drawerLinks === undefined
 			? null
@@ -153,7 +172,9 @@ function fakePage(
 			querySelector: (selector: string) =>
 				selector === DRAWER_DIALOG_SELECTOR
 					? dialog
-					: (links.get(selector) ?? null),
+					: selector === ACCOUNT_SWITCHER_SELECTOR
+						? switcher
+						: (links.get(selector) ?? null),
 			querySelectorAll: (selector: string) =>
 				selector === LAYOUT_CONTAINER_SELECTOR
 					? [{ querySelectorAll: () => containerControls }]
@@ -528,6 +549,37 @@ test("the owner handle comes only from the app's own links", () => {
 		handle: null,
 		via: "none",
 	});
+	// The wide layout with no Profile entry: the account switcher's avatar
+	// test id ends in the handle.
+	const switcher = fakePage({
+		switcherAvatarTestId: "UserAvatar-Container-sample_owner",
+	});
+	assert.deepEqual(switcher.run(OWNER_HANDLE_SCRIPT), {
+		handle: "sample_owner",
+		via: "account_switcher",
+	});
+	// The profile link still wins when both are present.
+	const both = fakePage({
+		switcherAvatarTestId: "UserAvatar-Container-other_owner",
+		links: {
+			'a[data-testid="AppTabBar_Profile_Link"]': {
+				href: "https://x.com/sample_owner",
+			},
+		},
+	});
+	assert.equal(both.run(OWNER_HANDLE_SCRIPT).via, "profile_link");
+	// A test id that is not a handle is not a handle.
+	for (const testid of [
+		"UserAvatar-Container-unknown/path",
+		"UserAvatar-Container-",
+		"UserAvatar-Container-a_handle_far_too_long",
+	]) {
+		assert.equal(
+			fakePage({ switcherAvatarTestId: testid }).run(OWNER_HANDLE_SCRIPT)
+				.handle,
+			null,
+		);
+	}
 	// No link: no handle. Page state is not consulted (x.com has none).
 	const bare = fakePage({ cookie: "twid=u%3D7; ct0=abc" });
 	bare.window["__INITIAL_STATE__"] = {

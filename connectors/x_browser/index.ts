@@ -636,6 +636,7 @@ type PageReading = z.infer<typeof pollSchema>;
 
 /** The `via` values the page scripts report; anything else is not a script. */
 const HANDLE_VIAS = [
+	"account_switcher",
 	"drawer_following",
 	"none",
 	"profile_label",
