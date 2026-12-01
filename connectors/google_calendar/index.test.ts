@@ -11,7 +11,7 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type { CalendarEvent, CalendarListEntry, EventsPage } from "./api.ts";
-import { CalendarSyncTokenExpiredError } from "./api.ts";
+import { CalendarSyncTokenExpiredError, GoogleCalendarClient } from "./api.ts";
 import { collectGoogleCalendar } from "./index.ts";
 
 class FakeCalendarClient {
@@ -486,6 +486,122 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 	assert.equal(cursor.primary?.sync_token, "sync-fresh");
 	// The stale fingerprint from the discarded cursor must be pruned on a full resync.
 	assert.equal(cursor.primary?.fingerprints?.stale, undefined);
+});
+
+const visibleCalendar = {
+	id: "primary",
+	summary: "Work",
+	primary: true,
+	accessRole: "owner",
+	timeZone: null,
+};
+
+test("an incremental walk resumes from its saved page and only commits the terminal sync cursor", async () => {
+	const callOptions: unknown[] = [];
+	const fake = new FakeCalendarClient({
+		calendars: [visibleCalendar],
+		onListEvents: (_id, options) => {
+			callOptions.push(options);
+			if (!options.pageToken) {
+				return { events: [makeEvent({ id: "first" })], nextPageToken: "more", nextSyncToken: null };
+			}
+			assert.equal(options.pageToken, "more");
+			return { events: [makeEvent({ id: "last" })], nextPageToken: null, nextSyncToken: "new-cursor" };
+		},
+	});
+	const opts = { clientFactory: () => fake, maxPagesPerCalendar: 1, ...FAKE_TOKEN };
+	const first = makeContext({ state: { events: { primary: { sync_token: "old-cursor" } } } });
+	await collectGoogleCalendar(first.ctx, opts);
+	const saved = lastStateCursor(first.messages, "events") as Record<string, { sync_token: string }>;
+	assert.equal(saved.primary?.sync_token, "old-cursor");
+	assert.ok(first.messages.some((msg) => msg.type === "SKIP_RESULT" && msg.reason === "older_pages_deferred_page_budget"));
+	const second = makeContext({ state: { events: saved } });
+	await collectGoogleCalendar(second.ctx, opts);
+	assert.deepEqual(callOptions, [{ syncToken: "old-cursor" }, { syncToken: "old-cursor", pageToken: "more" }]);
+	assert.deepEqual(second.records.filter((r) => r.stream === "events").map((r) => r.data.id), ["last"]);
+	assert.equal((lastStateCursor(second.messages, "events") as typeof saved).primary?.sync_token, "new-cursor");
+	assert.ok(!second.messages.some((msg) => msg.type === "SKIP_RESULT"));
+});
+
+test("full resync preserves early page fingerprints and prunes stale ones only at completion", async () => {
+	const fake = new FakeCalendarClient({
+		calendars: [visibleCalendar],
+		onListEvents: (_id, options) => {
+			if (options.syncToken) {
+				throw new CalendarSyncTokenExpiredError();
+			}
+			return options.pageToken
+				? { events: [makeEvent({ id: "last" })], nextPageToken: null, nextSyncToken: "new-cursor" }
+				: { events: [makeEvent({ id: "first" })], nextPageToken: "more", nextSyncToken: null };
+		},
+	});
+	const opts = { clientFactory: () => fake, maxPagesPerCalendar: 1, ...FAKE_TOKEN };
+	const first = makeContext({ state: { events: { primary: { sync_token: "expired", fingerprints: { stale: "old" } } } } });
+	await collectGoogleCalendar(first.ctx, opts);
+	type State = Record<string, { fingerprints: Record<string, string> }>;
+	const saved = lastStateCursor(first.messages, "events") as State;
+	assert.equal(saved.primary?.fingerprints.stale, "old");
+	const second = makeContext({ state: { events: saved } });
+	await collectGoogleCalendar(second.ctx, opts);
+	const complete = lastStateCursor(second.messages, "events") as State;
+	assert.deepEqual(Object.keys(complete.primary?.fingerprints ?? {}).sort(), ["first", "last"]);
+});
+
+test("an event checkpoint bound to another sync cursor is not sent", async () => {
+	const fake = new FakeCalendarClient({
+		calendars: [visibleCalendar],
+		onListEvents: (_id, options) => {
+			assert.deepEqual(options, { syncToken: "current" });
+			return { events: [], nextPageToken: null, nextSyncToken: "finished" };
+		},
+	});
+	const events = { primary: { sync_token: "current", checkpoint: { sync_token: "different", page_token: "foreign-page" } } };
+	const run = makeContext({ state: { events } });
+	await collectGoogleCalendar(run.ctx, { clientFactory: () => fake, ...FAKE_TOKEN });
+	assert.equal(fake.calls.filter((call) => call.method === "listEventsPage").length, 1);
+});
+
+test("a malformed successful events page retains the prior cursor, unlike a valid empty page", async () => {
+	let malformed = true;
+	const client = new GoogleCalendarClient({
+		accessToken: "fixture",
+		fetch: (url) => Promise.resolve(Response.json(new URL(url).pathname.endsWith("calendarList")
+			? { items: [visibleCalendar] }
+			: { items: malformed ? {} : [], nextSyncToken: "new-cursor" })),
+	});
+	const events = { primary: { sync_token: "old-cursor", fingerprints: { unchanged: "keep" } } };
+	const bad = makeContext({ state: { events } });
+	await collectGoogleCalendar(bad.ctx, { clientFactory: () => client, ...FAKE_TOKEN });
+	assert.deepEqual(lastStateCursor(bad.messages, "events"), events);
+	assert.ok(bad.messages.some((msg) => msg.type === "SKIP_RESULT" && msg.stream === "events"));
+	malformed = false;
+	const good = makeContext({ state: { events } });
+	await collectGoogleCalendar(good.ctx, { clientFactory: () => client, ...FAKE_TOKEN });
+	assert.deepEqual(lastStateCursor(good.messages, "events"), {
+		primary: { sync_token: "new-cursor", fingerprints: { unchanged: "keep" } },
+	});
+});
+
+test("a repeated calendar-list continuation stops and never claims a full list", async () => {
+	let requests = 0;
+	const client = new GoogleCalendarClient({
+		accessToken: "fixture",
+		fetch: (url) => {
+			assert.ok(new URL(url).pathname.endsWith("calendarList"));
+			requests += 1;
+			assert.ok(requests <= 2, "calendar-list loop did not stop");
+			return Promise.resolve(Response.json({ items: [visibleCalendar], nextPageToken: "loop" }));
+		},
+	});
+	const run = makeContext();
+	await collectGoogleCalendar(run.ctx, { clientFactory: () => client, ...FAKE_TOKEN });
+	assert.equal(requests, 2);
+	assert.deepEqual(run.records, []);
+	assert.equal(lastStateCursor(run.messages, "calendars"), undefined);
+	assert.equal(lastStateCursor(run.messages, "events"), undefined);
+	assert.deepEqual(run.messages.flatMap((msg) =>
+		msg.type === "SKIP_RESULT" && msg.reason === "calendar_list_repeated_page_token" ? [msg.stream] : []
+	), ["calendars", "events"]);
 });
 
 test("no-op when neither calendars nor events streams are requested", async () => {

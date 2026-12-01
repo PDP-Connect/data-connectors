@@ -52,6 +52,7 @@ import { google_calendarPacingProfile } from "../../packages/polyfill-connectors
 import {
 	type CalendarEvent,
 	type CalendarListEntry,
+	CalendarListingError,
 	CalendarSyncTokenExpiredError,
 	GoogleCalendarClient,
 } from "./api.ts";
@@ -86,7 +87,14 @@ const httpGovernor = createConnectorHttpGovernor({
 	profile: google_calendarPacingProfile(),
 });
 
+interface EventPageCheckpoint {
+	readonly page_token: string;
+	readonly sync_token: string | null;
+	readonly seen_ids?: readonly string[];
+}
+
 interface EventsCalendarState {
+	readonly checkpoint?: EventPageCheckpoint;
 	readonly fingerprints?: Record<string, string>;
 	readonly sync_token?: string;
 }
@@ -150,10 +158,40 @@ function eventRecord(calendarId: string, event: CalendarEvent): RecordData {
  *  bookkeeping); the rest of the record is the real content signal. */
 const EVENT_FINGERPRINT_EXCLUDE = ["updated"] as const;
 
-interface EventsSyncResult {
-	readonly fullResync: boolean;
-	readonly nextSyncToken: string | null;
-	readonly truncated: boolean;
+type EventsSyncResult =
+	| { readonly checkpoint: EventPageCheckpoint; readonly kind: "deferred" }
+	| {
+			readonly kind: "complete";
+			readonly nextSyncToken: string | null;
+			readonly seenIds: ReadonlySet<string> | undefined;
+	  }
+	| { readonly kind: "malformed"; readonly reason: string };
+
+function listingError(error: unknown): CalendarListingError | undefined {
+	const cause =
+		error instanceof Error && "originalCause" in error
+			? error.originalCause
+			: error;
+	return cause instanceof CalendarListingError ? cause : undefined;
+}
+
+function validCheckpoint(state: EventsCalendarState | undefined): EventPageCheckpoint | undefined {
+	const checkpoint = state?.checkpoint;
+	if (
+		!checkpoint ||
+		typeof checkpoint.page_token !== "string" ||
+		!checkpoint.page_token.trim() ||
+		checkpoint.sync_token !== (state?.sync_token ?? null)
+	) {
+		return undefined;
+	}
+	if (checkpoint.sync_token === null && (
+		!Array.isArray(checkpoint.seen_ids) ||
+		!checkpoint.seen_ids.every((id) => typeof id === "string")
+	)) {
+		return undefined;
+	}
+	return checkpoint;
 }
 
 /**
@@ -171,10 +209,13 @@ async function pageThroughEvents(args: {
 	readonly cursor: FingerprintCursor;
 	readonly maxPages: number;
 	readonly syncToken: string | undefined;
-}): Promise<{ nextSyncToken: string | null; truncated: boolean }> {
-	const { calendarId, client, ctx, cursor, maxPages, syncToken } = args;
-	let pageToken: string | undefined;
+	readonly checkpoint?: EventPageCheckpoint;
+}): Promise<EventsSyncResult> {
+	const { calendarId, client, ctx, cursor, maxPages, syncToken, checkpoint } = args;
+	let pageToken = checkpoint?.page_token;
 	let nextSyncToken: string | null = null;
+	const seenPageTokens = new Set(pageToken ? [pageToken] : []);
+	const seenIds = syncToken ? undefined : new Set(checkpoint?.seen_ids);
 	const walk = await walkPagesWithCeiling({
 		maxPages,
 		fetchPage: async (pageNumber) => {
@@ -194,20 +235,35 @@ async function pageThroughEvents(args: {
 				},
 			);
 			for (const event of page.value.events) {
+				seenIds?.add(event.id);
 				const record = eventRecord(calendarId, event);
 				if (cursor.shouldEmit(record)) {
 					await ctx.emitRecord("events", record);
 				}
 			}
 			pageToken = page.value.nextPageToken ?? undefined;
-			nextSyncToken = page.value.nextSyncToken ?? nextSyncToken;
+			if (pageToken) {
+				if (seenPageTokens.has(pageToken)) {
+					throw new CalendarListingError("calendar_events_repeated_page_token");
+				}
+				seenPageTokens.add(pageToken);
+			} else {
+				nextSyncToken = page.value.nextSyncToken;
+			}
 			return Boolean(pageToken);
 		},
 	});
-	return {
-		nextSyncToken: walk.truncated ? (syncToken ?? null) : nextSyncToken,
-		truncated: walk.truncated,
-	};
+	if (walk.truncated && pageToken) {
+		return {
+			kind: "deferred",
+			checkpoint: {
+				page_token: pageToken,
+				sync_token: syncToken ?? null,
+				...(seenIds ? { seen_ids: [...seenIds] } : {}),
+			},
+		};
+	}
+	return { kind: "complete", nextSyncToken: nextSyncToken ?? syncToken ?? null, seenIds };
 }
 
 async function syncCalendarEvents(args: {
@@ -216,37 +272,28 @@ async function syncCalendarEvents(args: {
 	readonly ctx: CollectContext;
 	readonly cursor: FingerprintCursor;
 	readonly maxPages: number;
-	readonly priorSyncToken: string | undefined;
+	readonly priorState: EventsCalendarState | undefined;
 }): Promise<EventsSyncResult> {
-	const { calendarId, client, ctx, cursor, maxPages, priorSyncToken } = args;
+	const checkpoint = validCheckpoint(args.priorState);
 	try {
-		const result = await pageThroughEvents({
-			calendarId,
-			client,
-			ctx,
-			cursor,
-			maxPages,
-			syncToken: priorSyncToken,
-		});
-		return { fullResync: false, ...result };
+		try {
+			return await pageThroughEvents({
+				...args,
+				syncToken: args.priorState?.sync_token,
+				...(checkpoint ? { checkpoint } : {}),
+			});
+		} catch (error) {
+			if (!isSyncTokenExpired(error) || !(checkpoint || args.priorState?.sync_token)) {
+				throw error;
+			}
+			return await pageThroughEvents({ ...args, syncToken: undefined });
+		}
 	} catch (error) {
-		if (!isSyncTokenExpired(error)) {
+		const issue = listingError(error);
+		if (!issue) {
 			throw error;
 		}
-		// Expired-token full-resync: discard the syncToken and prior
-		// fingerprints, re-list from scratch. This connector treats the
-		// discarded cursor as a fresh full scan, so dropUnseenIds() below (in the
-		// caller) is safe — a partial-scan cursor must not prune; a full resync
-		// may.
-		const result = await pageThroughEvents({
-			calendarId,
-			client,
-			ctx,
-			cursor,
-			maxPages,
-			syncToken: undefined,
-		});
-		return { fullResync: !result.truncated, ...result };
+		return { kind: "malformed", reason: issue.reason };
 	}
 }
 
@@ -259,10 +306,17 @@ async function persistCalendarEventsResult(args: {
 	readonly result: EventsSyncResult;
 }): Promise<boolean> {
 	const { ctx, calendarId, cursor, maxPages, nextEventsState, result } = args;
-	if (result.fullResync) {
-		cursor.dropUnseenIds();
+	if (result.kind === "malformed") {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "events",
+			reason: result.reason,
+			message: "A Google Calendar event page was invalid; retrying from the previous cursor.",
+			diagnostics: { calendar_id: calendarId, unread_pages: 1 },
+		});
+		return false;
 	}
-	if (result.truncated) {
+	if (result.kind === "deferred") {
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream: "events",
@@ -277,12 +331,22 @@ async function persistCalendarEventsResult(args: {
 				unread_pages: 1,
 			},
 		});
+		nextEventsState[calendarId] = {
+			checkpoint: result.checkpoint,
+			...(result.checkpoint.sync_token ? { sync_token: result.checkpoint.sync_token } : {}),
+			fingerprints: cursor.toState(),
+		};
+		return false;
 	}
+	const fingerprints = cursor.toState();
+	const seenIds = result.seenIds;
 	nextEventsState[calendarId] = {
 		...(result.nextSyncToken ? { sync_token: result.nextSyncToken } : {}),
-		fingerprints: cursor.toState(),
+		fingerprints: seenIds
+			? Object.fromEntries(Object.entries(fingerprints).filter(([id]) => seenIds.has(id)))
+			: fingerprints,
 	};
-	return !result.truncated;
+	return true;
 }
 
 /** Structural shape the connector needs from a Calendar client — lets tests
@@ -302,6 +366,38 @@ interface CalendarCollectOptions {
 	/** Test seam: lowers the page ceiling so truncation is reachable without
 	 *  standing up {@link MAX_PAGES_PER_CALENDAR} pages of fixtures. */
 	readonly maxPagesPerCalendar?: number;
+}
+
+async function listCalendarsOrReportPartial(
+	ctx: CollectContext,
+	client: CalendarClientLike,
+): Promise<CalendarListEntry[] | null> {
+	try {
+		const response = await httpGovernor.request(
+			() => client.listCalendars(),
+			(value) => ({ status: 200, value }),
+		);
+		return response.value;
+	} catch (error) {
+		const issue = listingError(error);
+		if (!issue) {
+			throw error;
+		}
+		const report = (stream: string) => ctx.emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: issue.reason,
+			message: "Google Calendar did not return a complete calendar list; retrying without advancing the cursor.",
+			diagnostics: { unread_pages: 1 },
+		});
+		if (ctx.requested.has("calendars")) {
+			await report("calendars");
+		}
+		if (ctx.requested.has("events")) {
+			await report("events");
+		}
+		return null;
+	}
 }
 
 export async function collectGoogleCalendar(
@@ -343,14 +439,14 @@ export async function collectGoogleCalendar(
 		: new GoogleCalendarClient({ accessToken });
 
 	const state = (ctx.state as GoogleCalendarState) ?? {};
-	const calendars = await httpGovernor.request(
-		() => client.listCalendars(),
-		(value) => ({ status: 200, value }),
-	);
+	const calendars = await listCalendarsOrReportPartial(ctx, client);
+	if (calendars === null) {
+		return;
+	}
 
 	const calendarsCursor = openFingerprintCursor(state.calendars);
 	if (wantsCalendars) {
-		for (const entry of calendars.value) {
+		for (const entry of calendars) {
 			const record = calendarRecord(entry);
 			if (calendarsCursor.shouldEmit(record)) {
 				await ctx.emitRecord("calendars", record);
@@ -371,10 +467,10 @@ export async function collectGoogleCalendar(
 	const nextEventsState: Record<string, EventsCalendarState> = {
 		...(state.events ?? {}),
 	};
-	const requiredCalendarIds = calendars.value.map((c) => c.id);
+	const requiredCalendarIds = calendars.map((c) => c.id);
 	const coveredCalendarIds: string[] = [];
 
-	for (const entry of calendars.value) {
+	for (const entry of calendars) {
 		const priorCalendarState = state.events?.[entry.id];
 		const eventsCursor = openFingerprintCursor(priorCalendarState, {
 			excludeFromFingerprint: [...EVENT_FINGERPRINT_EXCLUDE],
@@ -386,7 +482,7 @@ export async function collectGoogleCalendar(
 			ctx,
 			cursor: eventsCursor,
 			maxPages: maxPagesPerCalendar,
-			priorSyncToken: priorCalendarState?.sync_token,
+			priorState: priorCalendarState,
 		});
 		// A syncToken response is a PARTIAL delta (only changed/deleted events
 		// surface), so pruning is only valid on the full-resync path — the same
