@@ -44,6 +44,28 @@ test("a snowflake is a decimal id, compared as a number and dated by its bits", 
 	assert.equal(snowflakeInstant(OWNER), "2019-03-04T10:15:00.000Z");
 });
 
+test("Discord distinguishes an unreadable connection envelope from an empty list", async () => {
+	const { buildConnectionRecords } = await import("./parsers.ts");
+	assert.deepEqual(buildConnectionRecords({ connections: [] }), { ok: false });
+	assert.deepEqual(buildConnectionRecords([]), {
+		ok: true,
+		records: [],
+		unreadable: 0,
+	});
+});
+
+test("Discord reports malformed connections rather than treating them as an empty list", async () => {
+	const { buildConnectionRecords } = await import("./parsers.ts");
+	assert.deepEqual(
+		buildConnectionRecords([null, [], { id: 12, type: false }]),
+		{
+			ok: true,
+			records: [],
+			unreadable: 3,
+		},
+	);
+});
+
 test("the profile record keeps named fields only", () => {
 	const record = buildProfileRecord(fixture("user-me.json"));
 	assert.deepEqual(record, {
