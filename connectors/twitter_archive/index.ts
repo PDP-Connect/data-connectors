@@ -16,6 +16,7 @@
  *   data/direct-messages.js
  */
 
+import { isMainModule } from "@pdpp/connector-protocol";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
@@ -57,7 +58,7 @@ interface TweetsContext {
 	state: StreamState | undefined;
 }
 
-async function runTweetsStream(ctx: TweetsContext): Promise<void> {
+export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 	const { emit, emitRecord, importDir, state } = ctx;
 	const path = resolveTweetArchivePath(importDir);
 	if (!path) {
@@ -83,12 +84,14 @@ async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 		message: "Reading your tweets",
 	});
 	let itemOrdinal = 0;
+	let unreadable = 0;
 	try {
 		for await (const raw of streamJsArchive(path)) {
 			itemOrdinal += 1;
 			const tweet = unwrapTweetEntry(raw);
 			const rec = buildTweetRecord(tweet);
-			if (!rec) {
+			if (!rec?.id) {
+				unreadable += 1;
 				continue;
 			}
 			if (isBeforeCursor(rec.created_at, since)) {
@@ -110,22 +113,47 @@ async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 				});
 			}
 		}
-	} catch (err) {
-		// A present-but-malformed archive (not a window.YTD assignment, truncated,
-		// or non-array body) is reported as a missing archive, matching the prior
-		// whole-file parser that returned null for any non-array body.
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "tweets",
-			reason: "archive_not_found",
-			message: `Twitter archive tweets data could not be parsed: ${(err as Error).message}`,
-		});
+	} catch {
+		await reportUnreadableArchive(emit, "tweets");
 		return;
+	}
+	// Entries with no usable id or time cannot be ordered, so holding the
+	// cursor would only repeat the same unreadable entries; report them.
+	if (unreadable > 0) {
+		await reportUnreadableRows(emit, "tweets", unreadable);
 	}
 	await emit({
 		type: "STATE",
 		stream: "tweets",
 		cursor: { last_created_at: latest },
+	});
+}
+
+type ArchiveStream = "tweets" | "direct_messages";
+
+async function reportUnreadableArchive(
+	emit: TweetsContext["emit"],
+	stream: ArchiveStream,
+): Promise<void> {
+	await emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason: "archive_malformed",
+		message: "The archive file is malformed. Retry with a complete export.",
+	});
+}
+
+async function reportUnreadableRows(
+	emit: TweetsContext["emit"],
+	stream: ArchiveStream,
+	unreadable: number,
+): Promise<void> {
+	await emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason: "archive_unreadable_rows",
+		message: `Skipped ${unreadable} unreadable archive entries. Retry with a complete export.`,
+		diagnostics: { unreadable_rows: unreadable, retryable: true },
 	});
 }
 
@@ -138,6 +166,7 @@ interface DmsContext {
 
 /** Cursor box threaded through the per-message loop. */
 interface DmCursor {
+	unreadable: number;
 	latest: string | undefined;
 	since: string | undefined;
 }
@@ -148,9 +177,17 @@ async function emitDmConversation(
 	emitRecord: DmsContext["emitRecord"],
 ): Promise<void> {
 	const conversation = unwrapDmConversation(rawConvo);
+	if (!conversation || (conversation.messages != null && !Array.isArray(conversation.messages))) {
+		cursor.unreadable += 1;
+		return;
+	}
 	const convId = conversation.conversationId || null;
-	for (const msg of conversation.messages || []) {
+	for (const msg of conversation.messages ?? []) {
 		const mm = unwrapDmMessage(msg);
+		if (!mm) {
+			cursor.unreadable += 1;
+			continue;
+		}
 		const rec = buildDmRecord(mm, convId);
 		if (!rec) {
 			continue;
@@ -163,7 +200,7 @@ async function emitDmConversation(
 	}
 }
 
-async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
+export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 	const { emit, emitRecord, importDir, state } = ctx;
 	const path = join(importDir, "data", "direct-messages.js");
 	if (!archiveExists(path)) {
@@ -177,6 +214,7 @@ async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 		return;
 	}
 	const cursor: DmCursor = {
+		unreadable: 0,
 		since: state?.last_created_at,
 		latest: state?.last_created_at,
 	};
@@ -209,14 +247,12 @@ async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 				});
 			}
 		}
-	} catch (err) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "direct_messages",
-			reason: "archive_not_found",
-			message: `Twitter archive direct-message data could not be parsed: ${(err as Error).message}`,
-		});
+	} catch {
+		await reportUnreadableArchive(emit, "direct_messages");
 		return;
+	}
+	if (cursor.unreadable > 0) {
+		await reportUnreadableRows(emit, "direct_messages", cursor.unreadable);
 	}
 	await emit({
 		type: "STATE",
@@ -225,31 +261,33 @@ async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 	});
 }
 
-runConnector({
-	name: "twitter_archive",
-	validateRecord,
-	async collect({ state, requested, emit, emitRecord }) {
-		const importDir =
-			process.env.TWITTER_ARCHIVE_DIR ||
-			join(homedir(), ".pdpp/imports/twitter_archive");
-		const typedState = state as Record<string, StreamState | undefined>;
+if (isMainModule(import.meta.url)) {
+	runConnector({
+		name: "twitter_archive",
+		validateRecord,
+		async collect({ state, requested, emit, emitRecord }) {
+			const importDir =
+				process.env.TWITTER_ARCHIVE_DIR ||
+				join(homedir(), ".pdpp/imports/twitter_archive");
+			const typedState = state as Record<string, StreamState | undefined>;
 
-		if (requested.has("tweets")) {
-			await runTweetsStream({
-				importDir,
-				state: typedState.tweets,
-				emit,
-				emitRecord,
-			});
-		}
+			if (requested.has("tweets")) {
+				await runTweetsStream({
+					importDir,
+					state: typedState.tweets,
+					emit,
+					emitRecord,
+				});
+			}
 
-		if (requested.has("direct_messages")) {
-			await runDirectMessagesStream({
-				importDir,
-				state: typedState.direct_messages,
-				emit,
-				emitRecord,
-			});
-		}
-	},
-});
+			if (requested.has("direct_messages")) {
+				await runDirectMessagesStream({
+					importDir,
+					state: typedState.direct_messages,
+					emit,
+					emitRecord,
+				});
+			}
+		},
+	});
+}
