@@ -330,6 +330,26 @@ test("parseTransactionStory treats a payment without an action as unfinished, no
 	});
 });
 
+test("transaction actor and target project only the documented counterparty fields", () => {
+	const actor = { ...RAW_USER, phone: "+15555550199", about: "Synthetic note" };
+	const record = validTransactionRecord({
+		...RAW_PAY_STORY,
+		payment: { ...RAW_PAY_STORY.payment, actor, target: { user: actor } },
+	}, RAW_USER.id);
+	const expected = { id: actor.id, username: actor.username, display_name: actor.display_name };
+	assert.deepEqual(record.actor, expected);
+	assert.deepEqual(record.target, expected);
+});
+
+test("transaction device preserves explicit null but omits an unreported app", () => {
+	const missingApp = { ...RAW_PAY_STORY };
+	delete missingApp.app;
+	assert.equal("device_used" in validTransactionRecord(missingApp, RAW_USER.id), false);
+	const unavailable = validTransactionRecord({ ...RAW_PAY_STORY, app: null }, RAW_USER.id);
+	assert.equal("device_used" in unavailable, true);
+	assert.equal(unavailable.device_used, null);
+});
+
 test("optional payment note remains absent rather than a source null", () => {
 	const payment = { ...RAW_PAY_STORY.payment };
 	delete payment.note;
