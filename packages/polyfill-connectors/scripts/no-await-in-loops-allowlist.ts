@@ -4284,7 +4284,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/shopify/order-history-api.ts",
-			line: 297,
+			line: 298,
 			column: 11,
 			category: "dependent_pagination",
 			note: "read(): walk order-history pages in cursor order, checking before and after each request that the page still belongs to the bound navigation.",
