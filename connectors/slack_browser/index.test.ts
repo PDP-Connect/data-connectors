@@ -911,6 +911,32 @@ test("a replies answer this connector cannot parse fails the run closed", async 
 	);
 });
 
+for (const [method, channel] of [
+	["conversations.history", "C0987654321"],
+	["conversations.replies", "C0123456789"],
+] as const) {
+	test(`${method} with more pages but no cursor is a gap, not a checkpoint`, async () => {
+		const h = harness(ALL_STREAMS);
+		await run(
+			h,
+			fakeApi((call) =>
+				call.method === method && call.params.channel === channel
+					? {
+							ok: true,
+							messages: [{ type: "message", ts: "1790450000.000700" }],
+							has_more: true,
+						}
+					: undefined,
+			),
+		);
+		const [gap] = h.gaps();
+		assert.equal(gap?.record_key, channel);
+		assert.equal(gap?.reason, "retry_exhausted");
+		const cursor = h.state("messages")?.channel_last_ts as Record<string, string>;
+		assert.equal(cursor[channel], undefined, "the unread tail must stay eligible");
+	});
+}
+
 test("a conversation whose history never says it ends is a gap, not a cursor", async () => {
 	const h = harness(ALL_STREAMS);
 	await run(
