@@ -588,3 +588,43 @@ test("a large archive of small elements is bounded by one element, not by archiv
 		rmSync(dir, { force: true, recursive: true });
 	}
 });
+
+test("an absent Timeline file rejects without emitting a shape or element", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pdpp-google-maps-missing-"));
+	try {
+		const events: unknown[] = [];
+		await assert.rejects(
+			() =>
+				streamGoogleMapsExport(join(dir, "absent.json"), (event) => {
+					events.push(event);
+				}),
+			{ code: "ENOENT" },
+		);
+		assert.deepEqual(events, []);
+	} finally {
+		rmSync(dir, { force: true, recursive: true });
+	}
+});
+
+test("an element consumer rejection propagates and stops later callbacks", async () => {
+	const { dir, path } = writeTmpFile(
+		JSON.stringify({ locations: [{ n: 1 }, { n: 2 }] }),
+	);
+	const failure = new Error("synthetic consumer failure");
+	try {
+		let elements = 0;
+		await assert.rejects(
+			() =>
+				streamGoogleMapsExport(path, async (event) => {
+					if (event.kind === "element") {
+						elements += 1;
+						throw failure;
+					}
+				}),
+			(error: unknown) => error === failure,
+		);
+		assert.equal(elements, 1);
+	} finally {
+		rmSync(dir, { force: true, recursive: true });
+	}
+});
