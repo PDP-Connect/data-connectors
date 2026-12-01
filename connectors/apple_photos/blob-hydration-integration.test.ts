@@ -25,6 +25,8 @@ import {
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
 
+import { buildPhotoRecord } from "./parsers.ts";
+
 const ENTRYPOINT = connectorEntrypoint("apple_photos");
 
 // Bounded fixture bytes: small deterministic buffers, never real photo data.
@@ -185,6 +187,62 @@ test("photos stream marks hydration failed (not fabricated deletion) when blob u
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
+});
+
+test("hydrated media keeps the blob descriptor's exact byte count", () => {
+	const sha256 = "b".repeat(64);
+	const blobRef = {
+		blob_id: `blob_sha256_${sha256}`,
+		mime_type: "image/jpeg",
+		sha256,
+		size_bytes: 8,
+	};
+	const record = buildPhotoRecord(
+		{ path: "unused", sizeBytes: 12, mtimeIso: "2025-01-02T03:00:00.000Z" },
+		"fixture.jpg",
+		{
+			blobRef,
+			contentSha256: sha256,
+			hydrationError: null,
+			hydrationStatus: "hydrated",
+			sizeBytes: 12,
+		},
+	);
+	assert.equal(record.size_bytes, 8);
+	assert.deepEqual(record.blob_ref, blobRef);
+});
+
+test("a hydrated movie keeps its QuickTime type without inventing capture metadata", () => {
+	const sha256 = "c".repeat(64);
+	const blobRef = {
+		blob_id: `blob_sha256_${sha256}`,
+		mime_type: "video/quicktime",
+		sha256,
+		size_bytes: 10,
+	};
+	const record = buildPhotoRecord(
+		{ path: "unused", sizeBytes: 10, mtimeIso: "2025-01-02T03:00:00.000Z" },
+		"fixture.MOV",
+		{
+			blobRef,
+			contentSha256: sha256,
+			hydrationError: null,
+			hydrationStatus: "hydrated",
+			sizeBytes: 10,
+		},
+	);
+	assert.equal(record.content_type, "video/quicktime");
+	assert.equal(record.file_modified_at, "2025-01-02T03:00:00.000Z");
+	assert.deepEqual(
+		[
+			record.taken_at,
+			record.latitude,
+			record.longitude,
+			record.camera_make,
+			record.camera_model,
+		],
+		[null, null, null, null, null],
+	);
 });
 
 test("photos stream skips oversized files without dropping the record", async () => {
