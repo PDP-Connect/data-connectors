@@ -265,6 +265,23 @@ const advertisersArgs = {
 	uiOnlyPatternSource: "\\bRemove\\b",
 } satisfies ClassifierArgs;
 
+test("classifyAdsDialogInPage: a style-hidden spinner does not override visible empty evidence", () => {
+	const result = classify(
+		'<section role="dialog"><div style="display:none"><div role="progressbar"></div></div><div role="list"></div><p>No advertisers</p></section>',
+		advertisersArgs,
+	);
+	assert.deepEqual(result, { kind: "verified_empty" });
+});
+
+test("classifyAdsDialogInPage: a hidden mirror does not duplicate a counted row", () => {
+	const row = '<div role="listitem" aria-posinset="1">Invented Shop <button>Remove</button></div>';
+	const result = classify(
+		`<section role="dialog"><div role="list" aria-setsize="1">${row}</div><div role="list" style="display:none">${row}</div></section>`,
+		advertisersArgs,
+	);
+	assert.deepEqual(result, { kind: "data", complete: true, items: ["Invented Shop"] });
+});
+
 test("classifyAdsDialogInPage: visible explicit empty message is verified empty", () => {
 	assert.deepEqual(
 		classify(
