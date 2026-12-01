@@ -534,7 +534,7 @@ export function inferDirectHistoryDateOrder(
 			continue;
 		}
 		const order = unambiguousOrderFor(components);
-		if (order) {
+		if (order && parseDirectHistoryDate(trimmed, order) !== null) {
 			if (inferredOrder && inferredOrder !== order) {
 				conflicting = true;
 			}
