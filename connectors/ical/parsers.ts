@@ -17,6 +17,7 @@ const RECORD_ID_HASH_LENGTH = 24;
 // ─── Module-scoped regexes (Biome useTopLevelRegex) ─────────────────────
 
 export const ICAL_LINE_FOLD_RE = /\r?\n[ \t]/g;
+const ICAL_DATE_ONLY_RE = /^\d{8}$/;
 export const ICAL_DATETIME_UTC_RE = /^\d{8}T\d{6}Z$/;
 export const ICAL_DATETIME_LOCAL_RE = /^\d{8}T\d{6}$/;
 export const ICAL_MAILTO_RE = /mailto:([^>]+)/i;
@@ -45,27 +46,24 @@ export function unescapeIcsText(value: string): string {
 	);
 }
 
-export function parseIcsDate(
-	raw: string | undefined,
-	isDateOnly: boolean,
-): string | null {
-	if (!raw) {
-		return null;
+/** Validate calendar fields independently of the host time zone. */
+export function isValidCalendarTimestamp(value: string): boolean {
+	const prefix = value.slice(0, 19);
+	const date = new Date(`${prefix}Z`);
+	return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 19) === prefix;
+}
+
+export function parseIcsDate(raw: string | undefined, isDateOnly: boolean): string | null {
+	if (!raw) return null;
+	if (isDateOnly && !ICAL_DATE_ONLY_RE.test(raw)) return null;
+	if (isDateOnly || ICAL_DATETIME_UTC_RE.test(raw) || ICAL_DATETIME_LOCAL_RE.test(raw)) {
+		const date = `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`;
+		const time = isDateOnly ? "00:00:00" : `${raw.slice(9, 11)}:${raw.slice(11, 13)}:${raw.slice(13, 15)}`;
+		const normalized = `${date}T${time}${isDateOnly || raw.endsWith("Z") ? "Z" : ""}`;
+		return isValidCalendarTimestamp(normalized) ? normalized : null;
 	}
-	if (isDateOnly) {
-		return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}T00:00:00Z`;
-	}
-	if (ICAL_DATETIME_UTC_RE.test(raw)) {
-		return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}T${raw.slice(9, 11)}:${raw.slice(11, 13)}:${raw.slice(13, 15)}Z`;
-	}
-	if (ICAL_DATETIME_LOCAL_RE.test(raw)) {
-		return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}T${raw.slice(9, 11)}:${raw.slice(11, 13)}:${raw.slice(13, 15)}`;
-	}
-	const d = new Date(raw);
-	if (!Number.isNaN(d.getTime())) {
-		return d.toISOString();
-	}
-	return null;
+	const date = new Date(raw);
+	return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
 /**
@@ -233,13 +231,6 @@ export function buildEventRecord(
 		rrule: event.rrule ?? null,
 		uid: event.uid,
 	};
-}
-
-export function isBeforeCursor(
-	start: string,
-	since: string | undefined,
-): boolean {
-	return Boolean(since && start <= since);
 }
 
 export function advanceCursor(prev: string | undefined, next: string): string {

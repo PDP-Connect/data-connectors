@@ -14,7 +14,6 @@ import {
 	applyIcsProperty,
 	buildEventRecord,
 	hashId,
-	isBeforeCursor,
 	parseIcs,
 	parseIcsDate,
 	parseIcsLine,
@@ -267,24 +266,6 @@ test("buildEventRecord: same calendar+uid+start → stable id", () => {
 
 // ─── Cursor helpers ─────────────────────────────────────────────────────
 
-test("isBeforeCursor: no cursor → false (keep)", () => {
-	assert.equal(isBeforeCursor("2024-06-05T13:00:00Z", undefined), false);
-});
-
-test("isBeforeCursor: equal → true (skip already-emitted)", () => {
-	assert.equal(
-		isBeforeCursor("2024-06-05T13:00:00Z", "2024-06-05T13:00:00Z"),
-		true,
-	);
-});
-
-test("isBeforeCursor: strictly after → false (keep)", () => {
-	assert.equal(
-		isBeforeCursor("2024-06-06T13:00:00Z", "2024-06-05T13:00:00Z"),
-		false,
-	);
-});
-
 test("advanceCursor: monotonic max", () => {
 	assert.equal(
 		advanceCursor(undefined, "2024-06-05T13:00:00Z"),
@@ -307,4 +288,11 @@ test("hashId: deterministic 24-char hex", () => {
 	assert.match(id, /^[0-9a-f]{24}$/);
 	assert.equal(id, hashId("a|b|c"));
 	assert.notEqual(id, hashId("a|b|d"));
+});
+
+test("parseIcsDate rejects invalid dates and overflow times", () => {
+	assert.equal(parseIcsDate("20240230T250000Z", false), null);
+	assert.equal(parseIcsDate("20240230", true), null);
+	assert.equal(parseIcsDate("20230229T120000", false), null);
+	assert.equal(parseIcsDate("20240229T120000Z", false), "2024-02-29T12:00:00Z");
 });

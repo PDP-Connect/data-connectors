@@ -34,12 +34,13 @@
 import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
 import { z } from "zod";
 import { makeValidateRecord } from "../../packages/polyfill-connectors/src/schema-registry.ts";
+import { isValidCalendarTimestamp } from "./parsers.ts";
 
 // Module-scoped regexes (Biome useTopLevelRegex).
 const ICAL_ID_RE = /^[0-9a-f]{24}$/; // hashId: 24-char sha256 hex slice
 // parseIcsDate emits UTC (...Z), local (...T..:..:.. no offset), or
 // toISOString (...T..:..:...000Z). Match the date+time prefix; do not force Z.
-const ICAL_DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+const ICAL_DATE_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|\.\d{3}Z)?$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+$/; // permissive; mailto: payloads are loose
 
 const icalIdSchema = z
@@ -47,7 +48,8 @@ const icalIdSchema = z
 	.regex(ICAL_ID_RE, "must be a 24-char hex iCal record id");
 const icalDateSchema = z
 	.string()
-	.regex(ICAL_DATE_RE, "must be an ISO-8601 datetime prefix");
+	.regex(ICAL_DATE_RE, "must be an ISO-8601 datetime")
+	.refine(isValidCalendarTimestamp, "must be a valid calendar date and time");
 const emailSchema = z
 	.string()
 	.regex(EMAIL_RE, "must look like an email address")

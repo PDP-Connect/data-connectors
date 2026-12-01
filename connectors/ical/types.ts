@@ -32,7 +32,7 @@ export interface IcsSource {
 }
 
 export interface IcalState {
-	events?: { latest_start?: string };
+	events?: { latest_start?: string; emitted_event_ids?: string[] };
 }
 
 /** One parsed key/value line from inside a VEVENT block. */
