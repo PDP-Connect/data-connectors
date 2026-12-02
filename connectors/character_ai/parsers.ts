@@ -114,16 +114,13 @@ export function parseTurnsPage(json: unknown, chatId: string): Page<ApiTurn> {
 	if (!parsed.success) {
 		throw new CharacterAiPayloadError("turns", issuesOf(parsed.error));
 	}
-	const foreign = parsed.data.turns.find(
-		(turn) => turn.turn_key.chat_id !== chatId,
-	);
-	if (foreign) {
-		throw new CharacterAiPayloadError(
-			"turns",
-			"a turn belongs to a different chat than the one requested",
-		);
-	}
-	return { items: parsed.data.turns, nextToken: nextTokenOf(parsed.data.meta) };
+	const items = parsed.data.turns.filter((turn) => turn.turn_key.chat_id === chatId);
+	const foreign = parsed.data.turns.length - items.length;
+	return {
+		items,
+		nextToken: nextTokenOf(parsed.data.meta),
+		...(foreign > 0 ? { unkeyed: foreign } : {}),
+	};
 }
 
 /**
@@ -296,7 +293,6 @@ export type TurnCheck =
 			candidate: ApiTurn["candidates"][number];
 	  }
 	| { ok: false; kind: "generating" | "unreadable"; detail: string };
-
 export function checkTurn(turn: ApiTurn): TurnCheck {
 	const primaryId = turn.primary_candidate_id;
 	const candidate = primaryId

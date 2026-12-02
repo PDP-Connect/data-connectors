@@ -182,9 +182,13 @@ export function neoFetch(
 			const match = (document.cookie || "").match(
 				/(?:^|;\s*)HTTP_AUTHORIZATION=([^;]+)/,
 			);
-			token = match?.[1]
-				? decodeURIComponent(match[1]).replace(/^"|"$/g, "")
-				: null;
+			try {
+				token = match?.[1]
+					? decodeURIComponent(match[1]).replace(/^"|"$/g, "")
+					: null;
+			} catch {
+				token = null;
+			}
 		}
 		if (typeof token !== "string" || token.length === 0) {
 			return { ...empty, noToken: true };
@@ -768,7 +772,7 @@ interface GapOutcome {
 	message: string;
 }
 
-type TurnsOutcome = { ok: true; turns: ApiTurn[] } | GapOutcome;
+type TurnsOutcome = { ok: true; turns: ApiTurn[]; foreignTurns: number } | GapOutcome;
 
 function gapOutcome(
 	reason: GapReason,
@@ -836,7 +840,7 @@ async function fetchTurns(
 			`turn list ${walk.reason}`,
 		);
 	}
-	return { ok: true, turns: walk.items };
+	return { ok: true, turns: walk.items, foreignTurns: walk.unkeyed };
 }
 
 interface TurnSort {
@@ -1164,21 +1168,24 @@ async function processChat(
 		}
 		return { status: "withheld", recordInScope, recordEmitted: false };
 	}
-	const { turns } = outcome;
+	const { turns, foreignTurns } = outcome;
 	// A chat outside the chats scope is read only for its messages: its
 	// record is not emitted (the runtime would drop it, and a dropped record
-	// holds back the run's bounded progress).
-	const recordEmitted = recordInScope && wholeInWindow(scope, turns);
+	// holds back the run's bounded progress). A turn still generating does not
+	// change the record: its hydration describes the complete turn walk, and
+	// only the messages are retried. A walk that included rows of another chat
+	// cannot vouch for this chat's summary, so its record is held back.
+	const recordEmitted = recordInScope && wholeInWindow(scope, turns) && foreignTurns === 0;
 	if (recordEmitted) {
 		const parent = chat.character_name
 			? chat
 			: { ...chat, character_name: characterNameFromTurns(chat, turns) };
 		await ctx.emitRecord("chats", buildChatRecord(parent, hydrationOf(turns)));
-	} else if (recordInScope) {
+	} else if (recordInScope && foreignTurns === 0) {
 		connectorDiagnostic("character_ai", "chat_record_past_window", {});
 	}
 	if (!scope.wantMessages) {
-		return { status: "emitted", recordInScope, recordEmitted };
+		return { status: foreignTurns > 0 ? "withheld" : "emitted", recordInScope, recordEmitted };
 	}
 	deps.tally.turnsRead += turns.length;
 	const sorted = sortTurns(scopedTurns(scope, turns));
@@ -1190,6 +1197,13 @@ async function processChat(
 	// stored as it is keeps the chat as a gap (it is not covered), but no
 	// longer holds back the rest of the chat.
 	await emitTurns(ctx, sorted.storable);
+	if (foreignTurns > 0) {
+		await recordGap(ctx, chat.chat_id, gapOutcome(
+			"retry_exhausted", "chat_turns_unreadable",
+			`${foreignTurns} turn(s) belonged to a different chat and were skipped`,
+		), deps);
+		return { status: "withheld", recordInScope, recordEmitted: false };
+	}
 	const [unstorable] = sorted.unstorable;
 	if (unstorable) {
 		await recordGap(

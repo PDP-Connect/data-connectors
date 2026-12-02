@@ -27,7 +27,6 @@ import {
 import {
 	buildChatRecord,
 	buildMessageRecord,
-	CharacterAiPayloadError,
 	checkTurn,
 	compareTimes,
 	latestTime,
@@ -373,17 +372,20 @@ test("chat list fixture parses; an empty next_token ends the list", () => {
 	assert.equal(record.character_name, "Synthetic character_name 4 lorem");
 });
 
-test("turns fixture parses with a next token, and turns from another chat are refused", () => {
-	const page = parseTurnsPage(
-		fixture("get-neo-turns-uuid.json"),
-		FIXTURE_CHAT_ID,
-	);
+test("turns fixture keeps current-chat rows and counts mismatched rows", () => {
+	const raw = fixture("get-neo-turns-uuid.json") as {
+		turns: Array<{ turn_key: { chat_id: string; turn_id: string } }>;
+	};
+	const page = parseTurnsPage(raw, FIXTURE_CHAT_ID);
 	assert.equal(page.items.length, 3);
 	assert.ok(page.nextToken);
-	assert.throws(
-		() => parseTurnsPage(fixture("get-neo-turns-uuid.json"), CHAT_IDS[1] ?? ""),
-		CharacterAiPayloadError,
-	);
+	const [first] = raw.turns;
+	assert.ok(first);
+	const foreign = { ...first, turn_key: { ...first.turn_key, chat_id: CHAT_IDS[1] } };
+	const mixed = parseTurnsPage({ ...raw, turns: [...raw.turns, foreign] }, FIXTURE_CHAT_ID);
+	assert.equal(mixed.items.length, 3);
+	assert.equal(mixed.unkeyed, 1);
+	assert.equal(mixed.nextToken, page.nextToken);
 	assert.throws(
 		() => parseTurnsPage({ turns: "nope" }, FIXTURE_CHAT_ID),
 		/character_ai_invalid_payload/,
