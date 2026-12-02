@@ -58,7 +58,8 @@ const WHITESPACE_RE = /\s+/g;
 // "Try Prime" upsell shown to non-members.
 const NAV_GREETING_RE = /Hello,\s*(.+)/;
 const ZERO_WIDTH_RE = /[\u200b-\u200f\u2060\ufeff]/g;
-const NAV_SIGN_IN_RE = /sign in/i;
+// Match the signed-out greeting exactly; an account label can contain "sign in".
+const NAV_SIGN_IN_RE = /^hello,\s*sign in[.!]?$/i;
 const PRIME_MEMBER_TEXT_RE = /your prime|prime benefits/i;
 // The nav's inline config, on every signed-in page of every store:
 // `$Nav.declare('config.isPrimeMember',true)` and the menu args'
