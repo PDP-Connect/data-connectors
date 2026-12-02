@@ -20,8 +20,8 @@ export interface FixtureHandle {
 export interface FixtureMessage {
 	chatId: number;
 	/** null simulates a chat.db row with message.date = NULL. */
-	dateAppleSec: number | null;
-	dateReadAppleSec?: number | null;
+	dateAppleSec: number | bigint | null;
+	dateReadAppleSec?: number | bigint | null;
 	guid: string;
 	handleRowid: number | null;
 	hasAttachments?: boolean;
@@ -108,6 +108,8 @@ function createSchema(db: Database.Database, opts: ChatDbFixtureOptions): void {
  * Apple epoch is seconds/nanos since 2001-01-01. Fixtures use plain seconds
  * (the "older macOS" branch of the heuristic in index.ts's appleDateToIso).
  */
+export const ADJACENT_APPLE_NANOS = [800_000_000_000_000_001n, 800_000_000_000_000_002n] as const;
+
 export function appleSecFromUnixMs(unixMs: number): number {
 	const APPLE_EPOCH_SEC = 978_307_200;
 	return Math.floor(unixMs / 1000) - APPLE_EPOCH_SEC;

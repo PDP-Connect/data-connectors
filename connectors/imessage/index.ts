@@ -89,8 +89,8 @@ import { validateRecord } from "./schemas.ts";
 interface MessageRow {
 	cache_has_attachments: number | null;
 	chat_id: number | null;
-	date: number | null;
-	date_read: number | null;
+	date: string | null;
+	date_read: string | null;
 	guid: string | null;
 	handle: string | null;
 	id: number;
@@ -118,9 +118,10 @@ interface AttachmentRow {
 
 // Apple cocoa epoch offset: seconds from 1970 to 2001-01-01 UTC.
 const APPLE_EPOCH_SEC = 978_307_200;
-const APPLE_NANOS_THRESHOLD = 1e10;
-const APPLE_NANOS_DIVISOR = 1e9;
-const MS_PER_SEC = 1000;
+const APPLE_NANOS_THRESHOLD = 10_000_000_000n;
+const NANOS_PER_MS = 1_000_000n;
+const MS_PER_SEC = 1000n;
+const MAX_SQLITE_INTEGER = 9_223_372_036_854_775_807n;
 // Messages are a lightweight row scan (no I/O beyond the SQLite read), so a
 // wide interval keeps PROGRESS noise low on large histories. Attachments
 // each do a stat + read + network blob upload — much more expensive per
@@ -219,17 +220,19 @@ function resolveSafeAttachmentPath(
 	return { ok: true, path: realCandidate };
 }
 
-function appleDateToIso(raw: number | null | undefined): string | null {
-	if (!raw) {
-		return null;
-	}
-	// Newer macOS: nanoseconds; older: seconds. Heuristic: > 1e10 → nanos.
-	const n = Number(raw);
-	if (!Number.isFinite(n)) {
-		return null;
-	}
-	const sec = n > APPLE_NANOS_THRESHOLD ? n / APPLE_NANOS_DIVISOR : n;
-	return new Date((APPLE_EPOCH_SEC + sec) * MS_PER_SEC).toISOString();
+function parseAppleInteger(raw: unknown): bigint | null {
+	if (typeof raw === "number") return Number.isSafeInteger(raw) ? BigInt(raw) : null;
+	if (typeof raw !== "string" || !/^-?\d{1,19}$/.test(raw)) return null;
+	const value = BigInt(raw);
+	return value >= -MAX_SQLITE_INTEGER - 1n && value <= MAX_SQLITE_INTEGER ? value : null;
+}
+
+function appleDateToIso(value: bigint | null): string | null {
+	if (value === null || value === 0n) return null;
+	// Only the display conversion loses sub-millisecond precision; the cursor never does.
+	const appleMs = value > APPLE_NANOS_THRESHOLD ? value / NANOS_PER_MS : value * MS_PER_SEC;
+	const date = new Date(Number(BigInt(APPLE_EPOCH_SEC) * MS_PER_SEC + appleMs));
+	return Number.isFinite(date.valueOf()) ? date.toISOString() : null;
 }
 
 // Returns true when `table` exists in the opened database. chat.db's schema
@@ -262,13 +265,13 @@ function tableExists(db: DatabaseSync, table: string): boolean {
 // that's still strictly better than never surfacing it at all.
 function queryMessageRows(
 	db: DatabaseSync,
-	since: number,
+	since: bigint,
 ): IterableIterator<MessageRow> {
 	return db
 		.prepare(
 			`
         SELECT m.ROWID as id, m.guid, m.handle_id, m.service, m.is_from_me,
-               m.text, m.date, m.date_read, m.cache_has_attachments,
+               m.text, CAST(m.date AS TEXT) AS date, CAST(m.date_read AS TEXT) AS date_read, m.cache_has_attachments,
                h.id as handle,
                cmj.chat_id as chat_id
         FROM message m
@@ -349,14 +352,15 @@ async function emitMessageRows({
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	progress: (message: string, extra?: Record<string, unknown>) => Promise<void>;
 	rows: Iterable<MessageRow>;
-	since: number;
-}): Promise<number> {
+	since: bigint;
+}): Promise<bigint> {
 	let latestApple = since;
 	let itemOrdinal = 0;
 	let skippedNullDate = 0;
 	for (const r of rows) {
 		itemOrdinal += 1;
-		const isoDate = appleDateToIso(r.date);
+		const appleDate = parseAppleInteger(r.date);
+		const isoDate = appleDateToIso(appleDate);
 		if (isoDate === null) {
 			// A message row with an unusable date (NULL, zero, or a non-finite
 			// value) has no honest cursor position. Substituting the run's wall
@@ -376,12 +380,10 @@ async function emitMessageRows({
 			is_from_me: Boolean(r.is_from_me),
 			text: r.text ?? null,
 			date: isoDate,
-			date_read: appleDateToIso(r.date_read),
+			date_read: appleDateToIso(parseAppleInteger(r.date_read)),
 			has_attachments: Boolean(r.cache_has_attachments),
 		});
-		if (r.date && Number(r.date) > latestApple) {
-			latestApple = Number(r.date);
-		}
+		if (appleDate !== null && appleDate > latestApple) latestApple = appleDate;
 		if (itemOrdinal % PROGRESS_INTERVAL_ROWS === 0) {
 			connectorDiagnostic("imessage", "stage_progress", {
 				phase: "emit",
@@ -765,9 +767,10 @@ if (isMainModule(import.meta.url)) {
 
 			if (requested.has("messages")) {
 				const messagesState = (state.messages ?? {}) as {
-					last_apple_date?: number;
+					last_apple_date?: string | number;
 				};
-				const since = messagesState.last_apple_date ?? 0;
+				// Unsafe legacy numeric cursors cannot identify an exact checkpoint; replay by stable ID.
+				const since = parseAppleInteger(messagesState.last_apple_date) ?? 0n;
 				connectorDiagnostic("imessage", "stage_progress", {
 					phase: "index",
 					pass: "index",
@@ -781,7 +784,7 @@ if (isMainModule(import.meta.url)) {
 				// Row iteration is lazy: query errors surface while stepping the iterator,
 				// so the emit loop runs inside the failure boundary that maps any query
 				// failure to `imessage_db_query_failed` (and leaves STATE unemitted).
-				let latestApple: number;
+				let latestApple: bigint;
 				try {
 					const rows = queryMessageRows(db, since);
 					connectorDiagnostic("imessage", "stage_progress", {
@@ -808,7 +811,7 @@ if (isMainModule(import.meta.url)) {
 				await emit({
 					type: "STATE",
 					stream: "messages",
-					cursor: { last_apple_date: latestApple },
+					cursor: { last_apple_date: latestApple.toString() },
 				});
 			}
 

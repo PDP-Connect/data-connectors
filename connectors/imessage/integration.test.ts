@@ -24,7 +24,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
-import { appleSecFromUnixMs, buildChatDbFixture } from "./fixtures.ts";
+import { ADJACENT_APPLE_NANOS, appleSecFromUnixMs, buildChatDbFixture } from "./fixtures.ts";
 
 const ENTRYPOINT = connectorEntrypoint("imessage");
 
@@ -211,8 +211,8 @@ test("iMessage emits a one-to-one conversation and a monotonic date cursor", asy
 
 		const state = states(result.messages).find((s) => s.stream === "messages");
 		assert.ok(state, "expected a messages STATE checkpoint");
-		const cursor = state.cursor as { last_apple_date: number };
-		assert.equal(cursor.last_apple_date, t0 + 60);
+		const cursor = state.cursor as { last_apple_date: string };
+		assert.equal(cursor.last_apple_date, String(t0 + 60));
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -264,9 +264,9 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 			(s) => s.stream === "messages",
 		);
 		assert.ok(firstState, "expected a messages STATE checkpoint");
-		const cursor = (firstState.cursor as { last_apple_date: number })
+		const cursor = (firstState.cursor as { last_apple_date: string })
 			.last_apple_date;
-		assert.equal(cursor, t0 + 120);
+		assert.equal(cursor, String(t0 + 120));
 
 		const second = await runImessage(
 			dbPath,
@@ -277,6 +277,37 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 		const secondMsgs = records(second.messages, "messages");
 		assert.equal(secondMsgs.length, 1);
 		assert.equal(secondMsgs[0]?.id, "MSG-2");
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage preserves adjacent integer nanoseconds across a real cursor resume", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-nanos-"));
+	const firstPath = join(dir, "first.db");
+	const nextPath = join(dir, "next.db");
+	const messages = ADJACENT_APPLE_NANOS.map((date, i) => ({
+		chatId: 1, dateAppleSec: date, dateReadAppleSec: date,
+		guid: "NANO-" + (i + 1), handleRowid: 10, isFromMe: false, rowid: i + 1, text: "fixture",
+	}));
+	const fixture = { chatIds: [1], handles: [{ id: "+15551234567", rowid: 10 }] };
+	try {
+		buildChatDbFixture(firstPath, { ...fixture, messages: messages.slice(0, 1) });
+		buildChatDbFixture(nextPath, { ...fixture, messages });
+		const first = await runImessage(firstPath, ["messages"], {});
+		const records1 = records(first.messages, "messages");
+		assert.deepEqual(records1.map((r) => r.id), ["NANO-1"]);
+		const state1 = states(first.messages).find((s) => s.stream === "messages");
+		assert.ok(state1);
+		assert.deepEqual(state1.cursor, { last_apple_date: "800000000000000001" });
+
+		const second = await runImessage(nextPath, ["messages"], {}, { messages: state1.cursor });
+		const records2 = records(second.messages, "messages");
+		assert.deepEqual(records2.map((r) => r.id), ["NANO-2"]);
+		assert.equal(records2[0]?.date, records1[0]?.date, "display precision does not control the cursor");
+		assert.equal(records2[0]?.date_read, records2[0]?.date);
+		assert.deepEqual(states(second.messages).find((s) => s.stream === "messages")?.cursor,
+			{ last_apple_date: "800000000000000002" });
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -327,9 +358,9 @@ test("iMessage skips a null-date message deterministically instead of stamping t
 		// Cursor is unaffected by the skipped row (stays at the dated message).
 		const state = states(result.messages).find((s) => s.stream === "messages");
 		assert.ok(state, "expected a messages STATE checkpoint");
-		const cursor = (state.cursor as { last_apple_date: number })
+		const cursor = (state.cursor as { last_apple_date: string })
 			.last_apple_date;
-		assert.equal(cursor, t0);
+		assert.equal(cursor, String(t0));
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
