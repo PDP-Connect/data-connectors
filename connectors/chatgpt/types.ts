@@ -120,6 +120,12 @@ export interface ChatGptAuth {
 
 export interface ChatGptFetchResult {
 	deferredDueToPressure?: true;
+	/**
+	 * The conversation exists, but no response carried its full history: the
+	 * batch endpoint did not return it and `GET /conversation/{id}` serves a
+	 * view without hidden nodes. The detail is not used.
+	 */
+	fullHistoryUnavailable?: true;
 	headers?: Record<string, string | undefined>;
 	json: ChatGptJson | null;
 	providerFetchMs?: number;
@@ -155,7 +161,14 @@ export interface ChatGptApi {
 			projection?: ChatGptUsageProjection | undefined;
 		},
 	) => Promise<ChatGptFetchResult>;
-	fetchBatch?: (ids: readonly string[]) => Promise<ChatGptFetchResult[]>;
+	/**
+	 * `POST /conversations/batch`, the only endpoint that returns a
+	 * conversation's full mapping. Ids the source does not return are absent.
+	 */
+	fetchBatch?: (
+		ids: readonly string[],
+		opts?: { laneContext?: AdaptiveLaneRunContext | undefined },
+	) => Promise<ChatGptFetchResult[]>;
 	fetchStatus?: (
 		path: string,
 		opts?: { method?: string; body?: unknown },

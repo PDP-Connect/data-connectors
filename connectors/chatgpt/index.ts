@@ -5,9 +5,11 @@
 
 /**
  * PDPP ChatGPT Connector (v0.2.0)
- * Change note: conversation detail hydration prefers ChatGPT's capped batch
- * endpoint and falls back to the existing per-id detail fetch for omissions or
- * endpoint unavailability.
+ * Change note: conversation detail hydration reads ChatGPT's capped batch
+ * endpoint, the only one that returns a conversation's full mapping. A
+ * conversation a lane batch does not return is requested in a batch of its
+ * own; `GET /conversation/{id}` is read only for its status, because it leaves
+ * out hidden nodes.
  *
  * Uses an isolated Patchright profile under the deployment-owned profile root
  * (host default `~/.pdpp/profiles/chatgpt/`) via `acquireIsolatedBrowser`. Initial credentialing happens through the
@@ -2060,7 +2062,12 @@ export function createChatGptApi({
 				projection,
 			});
 		},
-		async fetchBatch(ids: readonly string[]): Promise<ChatGptFetchResult[]> {
+		async fetchBatch(
+			ids: readonly string[],
+			{
+				laneContext,
+			}: { laneContext?: AdaptiveLaneRunContext | undefined } = {},
+		): Promise<ChatGptFetchResult[]> {
 			const conversationIds = Array.from(ids);
 			if (conversationIds.length > CHATGPT_CONVERSATION_BATCH_MAX_IDS) {
 				throw new Error(
@@ -2071,8 +2078,11 @@ export function createChatGptApi({
 				return [];
 			}
 			const result = await fetchWithRetry("/conversations/batch", {
-				body: { conversation_ids: conversationIds },
+				// The full mapping, hidden nodes included. The web app sends
+				// `false` when it needs only the conversation's metadata.
+				body: { conversation_ids: conversationIds, include_full_history: true },
 				captureResult: true,
+				laneContext,
 				method: "POST",
 				parseJson: true,
 			});
@@ -2939,6 +2949,18 @@ export async function processConversationDetail(
 			performance.now() - processingStarted,
 		);
 	};
+	if (detail.fullHistoryUnavailable) {
+		// The source answered for the conversation, but only with the view that
+		// leaves out hidden nodes. Emit no message from it: the retryable gap
+		// keeps the whole conversation owed.
+		reportProcessingTime();
+		await emitConversation(c, null);
+		const reason = "detail_full_history_unavailable";
+		if (!deps.conversationDetailOnly) {
+			await deps.emit(makeIncompleteConversationDetailGap(c, reason));
+		}
+		return { complete: false, reason };
+	}
 	if (detail.status !== 200 || !detail.json?.mapping) {
 		chatGptDiagnostic(
 			`${detail.status === 200 ? "missing_mapping" : "http_error"}: a conversation detail returned http ${detail.status}`,
@@ -5813,6 +5835,7 @@ function conversationListItemFromGap(
 
 export type ConversationDetailIncompleteReason =
 	| "branch_structurally_incomplete"
+	| "detail_full_history_unavailable"
 	| "detail_http_error"
 	| "detail_mapping_missing"
 	| "message_shape_rejected";
@@ -7025,14 +7048,64 @@ export async function runMessagesAndConversationsWithDetail(
 		// CHATGPT_CIRCUIT_WAIT_OUT_MAX_CYCLES consecutive waits with no success.
 		for (;;) {
 			try {
-				return await deps.api.fetch(
-					`/conversation/${encodeURIComponent(c.id)}`,
-					{ laneContext },
-				);
+				return await fetchConversationDetailAlone(c, laneContext);
 			} catch (err) {
 				await handleCircuitOpenForWaitOut(err);
 			}
 		}
+	}
+
+	/**
+	 * Read one conversation's full detail outside a lane batch: a batch
+	 * request for this id alone.
+	 *
+	 * `GET /conversation/{id}` is not a full detail. It leaves out the hidden
+	 * nodes (system and context messages, hidden tool calls) and relinks the
+	 * remaining nodes' parents across the gaps; nothing in the response says
+	 * so. Live, it returned 3 of 18 nodes for one conversation the batch
+	 * returned whole. It is read only for its status when the batch does not
+	 * return the conversation: 404 or 410 means the conversation is gone, any
+	 * other failure stays a failure, and a 200 marks the detail
+	 * `fullHistoryUnavailable` so the conversation is reported incomplete
+	 * instead of emitted short.
+	 *
+	 * An API without `fetchBatch` (test fakes only; the production API has
+	 * it) keeps the single read.
+	 */
+	async function fetchConversationDetailAlone(
+		c: ConversationListItem,
+		laneContext: AdaptiveLaneRunContext,
+	): Promise<ChatGptFetchResult> {
+		const singlePath = `/conversation/${encodeURIComponent(c.id)}`;
+		const { fetchBatch } = deps.api;
+		if (!fetchBatch) {
+			return deps.api.fetch(singlePath, { laneContext });
+		}
+		let batchServed = true;
+		try {
+			const ownId = new Set([c.id]);
+			const detail = (await fetchBatch([c.id], { laneContext })).find(
+				(item) => cachedBatchDetailId(item, ownId) !== null,
+			);
+			if (detail) return detail;
+		} catch (err) {
+			// Source pressure and planned deferrals keep their own handling (wait
+			// out, or defer the tail). Any other failure is a batch the source did
+			// not serve, as in a lane batch.
+			if (
+				err instanceof ChatGptRecoverableRetryExhaustedError ||
+				err instanceof ChatGptPlannedProviderBudgetDeferredError
+			) {
+				throw err;
+			}
+			batchServed = false;
+		}
+		const single = await deps.api.fetch(singlePath, { laneContext });
+		if (single.status !== 200) return single;
+		chatGptDiagnostic(
+			`full_history_unavailable: a conversation the ${batchServed ? "batch endpoint did not return" : "batch endpoint failed for"} answered the single read; its detail is reported incomplete, not emitted without its hidden nodes`,
+		);
+		return { status: 200, json: null, fullHistoryUnavailable: true };
 	}
 
 	// Request batches before the lane's first launch, and again as each

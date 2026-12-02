@@ -1056,7 +1056,7 @@ test("createChatGptApi.fetchBatch posts capped conversation batch requests", asy
 	assert.deepEqual(backendCalls, [
 		{
 			auth: { accessToken: "fake-token", deviceId: "fake-device" },
-			body: { conversation_ids: ["c1", "c2"] },
+			body: { conversation_ids: ["c1", "c2"], include_full_history: true },
 			method: "POST",
 			parseJson: true,
 			path: "/conversations/batch",
@@ -3627,7 +3627,7 @@ test("runMessagesAndConversationsWithDetail: capped batch requests hold the same
 	}
 });
 
-test("runMessagesAndConversationsWithDetail: batch omissions fall back only for omitted ids", async () => {
+test("runMessagesAndConversationsWithDetail: an id a lane batch omits is requested in a batch of its own", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	const batchCalls: string[][] = [];
 	const fetches: string[] = [];
@@ -3643,7 +3643,7 @@ test("runMessagesAndConversationsWithDetail: batch omissions fall back only for 
 			batchCalls.push([...ids]);
 			return Promise.resolve(
 				ids
-					.filter((id) => id !== "convo-2")
+					.filter((id) => id !== "convo-2" || ids.length === 1)
 					.map((id) => makeDetailOkForConversation(id)),
 			);
 		},
@@ -3669,12 +3669,11 @@ test("runMessagesAndConversationsWithDetail: batch omissions fall back only for 
 		{ random: () => 0, sleep: () => undefined },
 	);
 
-	assert.deepEqual(batchCalls, [["convo-1", "convo-2", "convo-3"]]);
-	assert.deepEqual(
-		fetches,
-		["/conversation/convo-2"],
-		"only the omitted id falls back to per-id GET",
-	);
+	assert.deepEqual(batchCalls, [
+		["convo-1", "convo-2", "convo-3"],
+		["convo-2"],
+	]);
+	assert.deepEqual(fetches, [], "no detail comes from the single read");
 	assert.deepEqual(coverage.hydratedKeys, ["convo-1", "convo-2", "convo-3"]);
 	assert.deepEqual(coverage.gapKeys, []);
 });
@@ -3895,7 +3894,8 @@ test("runMessagesAndConversationsWithDetail: a short batch or served 429 resets 
 			});
 			await new Promise((resolve) => setImmediate(resolve));
 			activeBatchRequests -= 1;
-			if (ids[0] === "convo-41") {
+			if (ids[0] === "convo-41" && ids.length > 1) {
+				// The lane batch omits convo-41; its own batch returns it.
 				return ids.slice(1).map((id) => makeDetailOkForConversation(id));
 			}
 			if (ids[0] === "convo-51") {
@@ -3951,7 +3951,7 @@ test("runMessagesAndConversationsWithDetail: a short batch or served 429 resets 
 	assert.deepEqual(coverage.gapKeys, []);
 });
 
-test("runMessagesAndConversationsWithDetail: unavailable batch endpoint degrades to existing GET path", async () => {
+test("runMessagesAndConversationsWithDetail: an unavailable batch endpoint reports conversations incomplete, not short", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	const batchCalls: string[][] = [];
 	const fetches: string[] = [];
@@ -3989,14 +3989,24 @@ test("runMessagesAndConversationsWithDetail: unavailable batch endpoint degrades
 		{ random: () => 0, sleep: () => undefined },
 	);
 
-	assert.deepEqual(batchCalls, [["convo-1", "convo-2", "convo-3"]]);
-	assert.deepEqual(fetches, [
-		"/conversation/convo-1",
-		"/conversation/convo-2",
-		"/conversation/convo-3",
+	assert.deepEqual(batchCalls, [
+		["convo-1", "convo-2", "convo-3"],
+		["convo-1"],
+		["convo-2"],
+		["convo-3"],
 	]);
-	assert.deepEqual(coverage.hydratedKeys, ["convo-1", "convo-2", "convo-3"]);
-	assert.deepEqual(coverage.gapKeys, []);
+	assert.deepEqual(
+		fetches,
+		["/conversation/convo-1", "/conversation/convo-2", "/conversation/convo-3"],
+		"the single read only tells a present conversation from a gone one",
+	);
+	assert.deepEqual(coverage.hydratedKeys, []);
+	assert.deepEqual(coverage.gapKeys, ["convo-1", "convo-2", "convo-3"]);
+	assert.equal(
+		harness.emitted.some((record) => record.stream === "messages"),
+		false,
+		"no message comes from the single read, which leaves out hidden nodes",
+	);
 	assert.deepEqual(
 		diagnostics.filter((line) => line.includes("batch conversation-detail")),
 		[
@@ -4030,9 +4040,12 @@ test("runMessagesAndConversationsWithDetail: planned provider deferrals of batch
 		},
 		fetchBatch: (ids: readonly string[]): Promise<ChatGptFetchResult[]> => {
 			batchCalls.push([...ids]);
-			// The circuit is open for the first three requests. Each is deferred
-			// before it reaches the endpoint.
-			if (batchCalls.length <= 3) {
+			// The circuit is open for the first three lane batches. Each is
+			// deferred before it reaches the endpoint.
+			if (
+				ids.length > 1 &&
+				batchCalls.filter((call) => call.length > 1).length <= 3
+			) {
 				return Promise.reject(
 					new ChatGptPlannedProviderBudgetDeferredError(
 						"ChatGPT provider budget gate closed (circuit_open); deferring remaining conversation details",
@@ -4062,17 +4075,18 @@ test("runMessagesAndConversationsWithDetail: planned provider deferrals of batch
 	);
 
 	assert.deepEqual(
-		batchCalls,
+		batchCalls.filter((call) => call.length > 1),
 		Array.from({ length: 6 }, (_, chunk) =>
 			ids.slice(chunk * 10, chunk * 10 + 10),
 		),
 		"every chunk is still requested as a batch",
 	);
 	assert.deepEqual(
-		fetches,
-		ids.slice(0, 30).map((id) => `/conversation/${id}`),
-		"only the deferred chunks are fetched one at a time",
+		batchCalls.filter((call) => call.length === 1),
+		ids.slice(0, 30).map((id) => [id]),
+		"only the deferred chunks are requested one conversation at a time",
 	);
+	assert.deepEqual(fetches, [], "no detail comes from the single read");
 	assert.deepEqual(coverage.hydratedKeys, ids);
 	assert.deepEqual(coverage.gapKeys, []);
 	assert.deepEqual(
@@ -13922,8 +13936,13 @@ async function collectWithOversizeMessage(
 					},
 				});
 			}
-			if (path.endsWith("/big-convo")) {
-				return Promise.resolve({ status: 200, json: detail });
+			// The full detail comes from the batch endpoint; the single read
+			// leaves out hidden nodes and is never the message source.
+			if (path === "/conversations/batch") {
+				return Promise.resolve({
+					status: 200,
+					json: [{ ...detail, id: "big-convo" }],
+				});
 			}
 			return Promise.resolve({ status: 404, json: null });
 		}) as Page["evaluate"],
