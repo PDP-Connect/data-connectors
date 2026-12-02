@@ -105,6 +105,8 @@ if [ "\${1:-}" = "scripts/generate-connector-catalog.mjs" ] && [ "\${REAL_GENERA
       mkdir -p "$(dirname "$2")"
       if [ "\${SAME_CONTENT:-}" = "1" ]; then
         cp "$RUNNER_TEMP/connector-catalog/previous/catalog.json" "$2"
+      elif [ -n "\${TEST_CATALOG_JSON:-}" ]; then
+        printf '%s' "$TEST_CATALOG_JSON" > "$2"
       else
         printf '{"connectors":[]}' > "$2"
       fi
@@ -787,5 +789,41 @@ test("a manual dispatch of an excluded connector is refused before anything publ
     assert.doesNotMatch(readFileSync(output, "utf8"), /selected=true/);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("catalog publish appends catalog digest and newly added connector entries to GITHUB_STEP_SUMMARY", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "catalog-step-summary-"));
+  const summaryPath = join(scratch, "step-summary.md");
+  writeFileSync(summaryPath, "");
+  const testCatalog = JSON.stringify({
+    connectors: [
+      {
+        connector_key: "chase",
+        versions: [
+          { version: "0.2.25", digest: `sha256:${"c".repeat(64)}` },
+        ],
+      },
+    ],
+  });
+  const run = runCatalogPublish({
+    LOOKUP_OUTCOME: "present",
+    GITHUB_STEP_SUMMARY: summaryPath,
+    TEST_CATALOG_JSON: testCatalog,
+  });
+  try {
+    assert.equal(run.result.status, 0, run.result.stderr);
+    const summary = readFileSync(summaryPath, "utf8");
+    assert.match(
+      summary,
+      new RegExp(`ghcr\\.io/pdp-connect/connector-catalog@${catalogDigest}`),
+    );
+    assert.match(
+      summary,
+      new RegExp(`\\| \`chase\` \\| \`0\\.2\\.25\` \\| \`sha256:${"c".repeat(64)}\` \\|`),
+    );
+  } finally {
+    run.cleanup();
+    rmSync(scratch, { recursive: true, force: true });
   }
 });

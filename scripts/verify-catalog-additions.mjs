@@ -19,11 +19,29 @@ function releasesByVersion(connector) {
   return releases;
 }
 
+/** Return sorted `{ connector, version, digest }` entries present in `catalog` and absent from `previousCatalog`. */
+export function catalogAdditions(catalog, previousCatalog) {
+  assertCatalog(catalog);
+  if (previousCatalog !== null) assertCatalog(previousCatalog);
+  const previousByKey = new Map((previousCatalog?.connectors ?? []).map(connector => [connector.connector_key, connector]));
+  const additions = [];
+  for (const connector of catalog.connectors) {
+    const before = previousByKey.get(connector.connector_key);
+    const prior = before ? releasesByVersion(before) : new Map();
+    const next = releasesByVersion(connector);
+    for (const [version, digest] of next) {
+      if (!prior.has(version)) additions.push({ connector: connector.connector_key, version, digest });
+    }
+  }
+  return additions.sort((a, b) => a.connector.localeCompare(b.connector) || a.version.localeCompare(b.version));
+}
+
 /** The previous catalog must already have passed its signature check. */
 export async function verifyCatalogAdditions(catalog, previousCatalog, { fetchArtifact = fetchResolvedArtifact } = {}) {
   assertCatalog(catalog);
   if (previousCatalog !== null) assertCatalog(previousCatalog);
   const previousByKey = new Map((previousCatalog?.connectors ?? []).map(connector => [connector.connector_key, connector]));
+  const additions = [];
   for (const connector of catalog.connectors) {
     const before = previousByKey.get(connector.connector_key);
     const prior = before ? releasesByVersion(before) : new Map();
@@ -45,8 +63,10 @@ export async function verifyCatalogAdditions(catalog, previousCatalog, { fetchAr
           artifact.manifest?.connector_key !== key || artifact.manifest?.version !== version) {
         throw new Error(`${key}@${version}: verified profile identity differs from the catalog`);
       }
+      additions.push({ connector: key, version, digest });
     }
   }
+  return additions.sort((a, b) => a.connector.localeCompare(b.connector) || a.version.localeCompare(b.version));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -58,7 +78,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     }
     const catalog = JSON.parse(readFileSync(args[1], "utf8"));
     const previous = args.length === 4 ? JSON.parse(readFileSync(args[3], "utf8")) : null;
-    await verifyCatalogAdditions(catalog, previous);
+    const additions = await verifyCatalogAdditions(catalog, previous);
+    for (const { connector, version, digest } of additions) {
+      console.log(`  ${connector}@${version}  ${digest}`);
+    }
     console.log("New catalog releases passed digest, signature and source declaration verification.");
   } catch (error) {
     console.error(`catalog verification failed: ${error.message}`);
