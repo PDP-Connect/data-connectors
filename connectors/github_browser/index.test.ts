@@ -306,3 +306,28 @@ for (const route of ["host", "page"] as const) {
   assert.equal((await read(JSON.stringify({ message: "Resource not accessible by integration" }))).secondaryRateLimit, false);
  });
 }
+test("collect passes the runtime's emittedAt to the collector for record and checkpoint times", async () => {
+ const { collect } = await import("./index.ts");
+ const emittedAt = "2025-09-24T12:00:00.000Z";
+ const realFetch = globalThis.fetch;
+ globalThis.fetch = (async (url: string) => Object.defineProperty(
+  new Response("[]", { status: 200, headers: { "content-type": "application/json" } }), "url", { value: url })) as typeof fetch;
+ let currentUrl = "";
+ const page = {
+  goto: async (url: string) => { currentUrl = url; },
+  waitForFunction: async () => undefined,
+  evaluate: async () => currentUrl,
+  content: async () => owner,
+ };
+ const messages: Array<{ type: string; cursor?: Record<string, unknown> }> = [];
+ const records: Array<Record<string, unknown>> = [];
+ try {
+  await collect({
+   emit: async message => { messages.push(message as never); }, emitRecord: async (_stream, data) => { records.push(data); },
+   emittedAt, browserSurface: "isolated_local",
+   page: page as never, progress: async () => {}, requested: new Map([["events", {}]]) as never, state: {},
+  });
+ } finally { globalThis.fetch = realFetch; }
+ assert.deepEqual(records.map(record => record.fetchedAt), [emittedAt]);
+ assert.deepEqual(messages.filter(message => message.type === "STATE").map(message => message.cursor?.fetched_at), [emittedAt]);
+});

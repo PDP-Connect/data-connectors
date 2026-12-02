@@ -116,6 +116,55 @@ test("collector uses the contribution page loader that waits for rendered calend
 });
 
 
+// Replay feeds recorded clock values in read order. Record and checkpoint times
+// must come from the run's single reading, not from however many reads a run makes.
+test("record and checkpoint times come from the run's emittedAt, never a fresh clock read", async () => {
+	const emittedAt = "2025-09-24T12:00:00.000Z";
+	const runDay = new Date(emittedAt);
+	let clock = Date.parse("2026-12-02T21:51:48.000Z");
+	const contributionPageLoads: string[] = [];
+	const states: Array<{ stream: string; cursor: Record<string, unknown> }> = [];
+	const records: Array<{ stream: string; data: Record<string, unknown> }> = [];
+	const calendar = (start: string, end: string): string => {
+		let html = '<h2 id="js-contribution-activity-description" class="f4 text-normal mb-2">0 contributions</h2>';
+		for (let date = new Date(`${start}T00:00:00Z`); date.toISOString().slice(0, 10) <= end; date.setUTCDate(date.getUTCDate() + 1))
+			html += `<td class="ContributionCalendar-day" data-date="${date.toISOString().slice(0, 10)}" data-count="0" data-level="0"></td>`;
+		return html;
+	};
+	const rollingStart = new Date(runDay);
+	rollingStart.setUTCDate(rollingStart.getUTCDate() - 364);
+	await collectGitHubBrowser(
+		{
+			emit: async (message) => {
+				if (message.type === "STATE") states.push({ stream: message.stream, cursor: message.cursor as Record<string, unknown> });
+			},
+			emitRecord: async (stream, data) => { records.push({ stream, data }); },
+			emittedAt,
+			progress: async () => {},
+			requested: new Set(["contributions", "events"]),
+			state: {},
+		},
+		{
+			fetchPublicJson: async (url) => ({ ...apiObservation(url, []), link: null }),
+			// Every read returns a later time, as the live clock does.
+			now: () => { clock += 1_000; return new Date(clock); },
+			openPage: async (url) => pageObservation(url, profilePlaceholder),
+			openContributionPage: async (url) => {
+				contributionPageLoads.push(url);
+				const year = Number(/from=(\d{4})/u.exec(url)?.[1] ?? runDay.getUTCFullYear());
+				return pageObservation(url, withOwner(year === runDay.getUTCFullYear()
+					? calendar(rollingStart.toISOString().slice(0, 10), emittedAt.slice(0, 10))
+					: calendar(`${year}-01-01`, `${year}-12-31`)));
+			},
+			sleep: async () => {},
+		},
+	);
+	assert.equal(contributionPageLoads[0], "https://github.com/sample-user");
+	assert.deepEqual(contributionPageLoads.slice(1).map((url) => /from=(\d{4})/u.exec(url)?.[1]), ["2024", "2023", "2022"]);
+	assert.deepEqual(records.map(({ stream, data }) => [stream, data.fetchedAt]).sort(), [["contributions", emittedAt], ["events", emittedAt]]);
+	assert.deepEqual(states.map(({ stream, cursor }) => [stream, cursor.fetched_at]).sort(), [["contributions", emittedAt], ["events", emittedAt]]);
+});
+
 test("collector skips contribution snapshots when any year view is unavailable", async () => {
 	const profile = await readFixture("profile.html");
 	let current = '<h2 class="f4 text-normal mb-2">3 contributions</h2>';

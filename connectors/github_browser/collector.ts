@@ -41,6 +41,8 @@ export interface BrowserCollectionPort {
 	emit(message: EmittedMessage): Promise<void>;
 	emitRecord(stream: string, record: RecordData): Promise<void>;
 	progress(message: string): Promise<void>;
+	/** The run's one clock reading (`ctx.emittedAt`), for every record and checkpoint time. */
+	emittedAt?: string;
 	requested: ReadonlySet<string>;
 	state: Record<string, unknown>;
 }
@@ -84,6 +86,12 @@ export async function collectGitHubBrowser(
 				...(status === undefined ? {} : { status }) });
 		}
 	};
+	// Record and checkpoint times use one reading per run, never a fresh clock
+	// read: replay feeds recorded clock values in read order, and the number of
+	// pacing reads (and their order across concurrent lanes) varies by run. The
+	// runtime always supplies emittedAt; without it the clock is read once, on first use.
+	let fallbackRunAt: string | undefined;
+	const runAt = (): string => context.emittedAt ?? (fallbackRunAt ??= services.now().toISOString());
 	// Every API call is paced from GitHub's own rate-limit headers.
 	const pacer = createRateLimitPacer({ now: () => services.now(), sleep: (ms) => services.sleep(ms) });
 	const fetchJson = async (url: string, counts: CoverageCounts = { considered: 0, covered: 0 }) => {
@@ -119,7 +127,7 @@ export async function collectGitHubBrowser(
 		const rows = pending.get(stream) ?? [];
 		if (rows.length === 0 && !allowEmpty) return false;
 		let data: RecordData;
-		const fetchedAt = services.now().toISOString();
+		const fetchedAt = runAt();
 		if (stream === "profile") data = { ...rows[0], id: snapshotId(stream) };
 		else if (stream === "repositories" || stream === "starred")
 			data = { id: snapshotId(stream), [stream]: rows.map(({ id: _id, ...row }) => row) };
@@ -157,7 +165,7 @@ export async function collectGitHubBrowser(
 			return;
 		}
 		await checkpoint(stream, {
-			fetched_at: services.now().toISOString(),
+			fetched_at: runAt(),
 			...metadata,
 		}, counts);
 		await emitMessage(fullInventoryCoverage(stream, { kind: "enumerated", complete: true, considered: 1, covered: 1 }));
@@ -327,7 +335,7 @@ export async function collectGitHubBrowser(
 				// Singleton presence only, with readable embedded collections.
 				// Never issue self coverage or derive deletes from these fields.
 				if (await flush("profile")) {
-					await checkpoint("profile", { fetched_at: services.now().toISOString() }, { considered: 1, covered: 1 });
+					await checkpoint("profile", { fetched_at: runAt() }, { considered: 1, covered: 1 });
 				} else await incomplete("profile", "invalid_snapshot_shape");
 			});
 		}
@@ -371,7 +379,7 @@ export async function collectGitHubBrowser(
 
 		if (wants.has("contributions")) {
 			await runIsolated("contributions", async () => {
-				const year = services.now().getUTCFullYear();
+				const year = new Date(runAt()).getUTCFullYear();
 				const graphs: Array<{
 					days: LegacyContributionDay[];
 					total: number;
@@ -408,10 +416,7 @@ export async function collectGitHubBrowser(
 					rejected += graph.rejectedDays;
 					graphs.push({ ...graph, year: itemYear });
 				}
-				const snapshot = buildContributionSnapshot(
-					graphs,
-					services.now().toISOString(),
-				);
+				const snapshot = buildContributionSnapshot(graphs, runAt());
 				const days = new Map<string, LegacyContributionDay>();
 				for (const graph of graphs) {
 					for (const day of graph.days) {

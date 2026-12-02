@@ -223,6 +223,7 @@ export async function collect({
 	browserSurface,
 	emit,
 	emitRecord,
+	emittedAt,
 	page,
 	progress,
 	reportStreamFailure,
@@ -238,7 +239,7 @@ export async function collect({
 	| "reportStreamFailure"
 	| "requested"
 	| "state"
->): Promise<void> {
+> & Partial<Pick<BrowserCollectContext, "emittedAt">>): Promise<void> {
 	// Only the desktop runtime sets `browserSurface`: the connector runs on the
 	// user's own machine, so a call from this process is the user's call. A host
 	// that runs the connector elsewhere (PageShim, including the server-side
@@ -262,6 +263,7 @@ export async function collect({
 		{
 			emit,
 			emitRecord,
+			...(emittedAt === undefined ? {} : { emittedAt }),
 			progress,
 			...(reportStreamFailure === undefined ? {} : { reportStreamFailure }),
 			requested: new Set(requested.keys()),
