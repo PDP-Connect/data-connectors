@@ -2770,14 +2770,13 @@ export async function collectProfile(
 			timeout: NAV_TIMEOUT_MS,
 		});
 		responseSucceeded = response?.ok() === true;
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
+	} catch {
 		await deps.emit({
 			type: "SKIP_RESULT",
 			stream: "profile",
 			reason: "profile_navigation_failed",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
-			message: `H-E-B profile page navigation failed: ${message.slice(0, 160)}`,
+			message: "H-E-B profile page navigation failed.",
 		});
 		return;
 	}
