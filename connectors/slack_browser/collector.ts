@@ -734,11 +734,13 @@ async function emitMessage(
 		run.now().toISOString(),
 	);
 	const messageKey = family.message.id;
-	if (
-		typeof messageKey === "string" &&
-		messageKey !== "" &&
-		!run.messagesSeen.has(messageKey)
-	) {
+	if (typeof messageKey === "string" && messageKey !== "") {
+		// A Slack Connect channel seen by two signed-in teams, or a message
+		// reached both from history and from a thread, passes here more than
+		// once in a run: record it and its detail records once.
+		if (run.messagesSeen.has(messageKey)) {
+			return;
+		}
 		run.messagesSeen.add(messageKey);
 		run.messagesRead.push(messageKey);
 		if (family.fileGaps > 0) {

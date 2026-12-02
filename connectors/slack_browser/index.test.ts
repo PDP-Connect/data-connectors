@@ -2067,3 +2067,22 @@ test("an explicit 90-day max backfill still limits a 200-day cursor gap", async 
 		),
 	);
 });
+
+test("a message reached through two signed-in teams is emitted once with its detail records", async () => {
+	const h = harness(ALL_STREAMS);
+	const api = fakeApi();
+	await collectSlackBrowser(
+		h.ctx,
+		{ api, concurrency: 1, now: () => FIXTURE_NOW },
+		[TEAM, { ...TEAM, id: "T0000000002" }],
+		{ ...DEFAULT_OPTIONS },
+	);
+	const ids = h.of("messages").map((m) => m.id);
+	assert.equal(new Set(ids).size, ids.length, "each message id is emitted once");
+	for (const stream of ["reactions", "message_attachments", "files"]) {
+		const detailIds = h.of(stream).map((r) => JSON.stringify(r));
+		assert.equal(new Set(detailIds).size, detailIds.length, `${stream} records are emitted once`);
+	}
+	assert.equal(h.of("reactions").length, 3);
+	assert.equal(h.of("message_attachments").length, 2);
+});
