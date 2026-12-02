@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.30",
+				"version": "0.2.31",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -1571,7 +1571,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -1981,7 +1981,7 @@
 				},
 				"connector_key": "apple-health",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
-				"version": "0.2.10",
+				"version": "0.2.11",
 				"display_name": "Apple Health",
 				"brand": {
 					"icon": "icon.svg",
@@ -3788,7 +3788,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.9",
+				"version": "0.1.10",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
