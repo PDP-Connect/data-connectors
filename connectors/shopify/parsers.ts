@@ -74,9 +74,13 @@ function cardText(node: Node): string {
 			const fragment = current.nodeValue ?? "";
 			// SHOP_MONEY_RE accepts $ as its only currency symbol. A completed
 			// fraction or a block boundary must not absorb the next numeric field.
-			const continuesPrice = /(?:^|\s)\$[\d,]*(?:\.\d{0,1})?$/.test(text)
+			const continuesDollarPrice = /(?:^|\s)\$[\d,]*(?:\.\d{0,1})?$/.test(text)
 				&& /^[\d.]/.test(fragment);
-			if (!continuesPrice) text += " ";
+			// An integer amount followed by ".50 USD" in the next inline fragment
+			// is one price: joining keeps the cents and the currency unit.
+			const continuesIsoPrice = /(?:^|\s)[\d,]+$/.test(text)
+				&& /^\.\d{1,2}\s*(?:USD|EUR|GBP|CAD)\b/i.test(fragment);
+			if (!continuesDollarPrice && !continuesIsoPrice) text += " ";
 			text += fragment;
 			return;
 		}
