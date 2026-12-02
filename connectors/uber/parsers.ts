@@ -179,8 +179,9 @@ export function tripRecord(
 		requested_at: parseIsoDateTime(trip.beginTripTime),
 		completed_at: parseIsoDateTime(trip.dropoffTime),
 		pickup_address: waypoints[0] ?? null,
+		// One waypoint is the pickup only; a drop-off needs a second one.
 		dropoff_address:
-			waypoints.length > 0 ? waypoints[waypoints.length - 1] : null,
+			waypoints.length > 1 ? waypoints[waypoints.length - 1] : null,
 		driver_name: trip.driver || null,
 		fare_total: trip.fare ?? null,
 		fare_total_cents: parseCurrencyCents(trip.fare),

@@ -491,3 +491,32 @@ test("failed receipt hydration is visible on a receipts-only run", async () => {
 	assert.equal(emitted.length, 0);
 	assert.equal(messages.filter(m => m.type === "SKIP_RESULT" && m.stream === "receipts" && m.reason === "receipt_hydration_failed").length, 1);
 });
+
+test("an HTTP 500 and malformed JSON on GetReceipt are counted and reported as retryable", async () => {
+	const { fetchPath } = makeScriptedFetch({
+		activitiesPages: [{ body: activitiesBody([{ uuid: "trip-1" }, { uuid: "trip-2" }]) }],
+		getReceipt: {
+			"trip-1": { status: 500, body: "boom" },
+			"trip-2": { body: "{not json" },
+		},
+	});
+	const { ctx, messages } = makeCtx(["receipts"]);
+	await collectAllStreams(ctx, fetchPath, NO_DELAY);
+	const skip = messages.find((m) => m.type === "SKIP_RESULT" && m.stream === "receipts");
+	assert.ok(skip && skip.type === "SKIP_RESULT");
+	assert.equal(skip.reason, "receipt_hydration_failed");
+	assert.deepEqual(skip.diagnostics, { failed_count: 2 });
+	assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
+});
+
+test("a session that expires during receipts ends the run instead of counting every receipt as unreadable", async () => {
+	const { fetchPath } = makeScriptedFetch({
+		activitiesPages: [{ body: activitiesBody([{ uuid: "trip-1" }, { uuid: "trip-2" }]) }],
+		getReceipt: {
+			"trip-1": { status: 401, body: "" },
+			"trip-2": { body: getReceiptBody(RECEIPT_HTML("$20.00")) },
+		},
+	});
+	const { ctx } = makeCtx(["receipts"]);
+	await assert.rejects(collectAllStreams(ctx, fetchPath, NO_DELAY), /uber_session_expired/);
+});

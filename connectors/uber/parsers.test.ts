@@ -288,3 +288,13 @@ test("receiptRecord: falls back to null fare_total when no fare_total line exist
 test("receiptRecord: returns null with no fare-breakdown evidence at all", () => {
 	assert.equal(receiptRecord("trip-3", []), null);
 });
+
+test("tripRecord: a single waypoint is the pickup only, not also the drop-off", () => {
+	const record = tripRecord("trip-wp", { waypoints: ["12 Main St"] }, undefined);
+	assert.ok(record);
+	assert.equal(record.pickup_address, "12 Main St");
+	assert.equal(record.dropoff_address, null);
+	const two = tripRecord("trip-wp2", { waypoints: ["12 Main St", "99 Oak Ave"] }, undefined);
+	assert.ok(two);
+	assert.equal(two.dropoff_address, "99 Oak Ave");
+});

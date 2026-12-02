@@ -385,7 +385,7 @@ async function fetchGetTrip(
 	return parsed.data?.getTrip;
 }
 
-/** One trip's fare-breakdown lines from GetReceipt. Never throws; an empty array is the honest "not hydrated" signal `receiptRecord` treats as absent evidence. */
+/** One trip's fare-breakdown lines from GetReceipt. Throws on any failed read; the caller counts the failure. An empty array is the honest "not hydrated" signal `receiptRecord` treats as absent evidence. */
 async function fetchFareBreakdown(
 	fetchPath: UberPageFetch,
 	tripId: string,
@@ -453,7 +453,17 @@ export async function collectAllStreams(
 			let fareBreakdown: ReturnType<typeof parseFareBreakdown> = [];
 			try {
 				fareBreakdown = await fetchFareBreakdown(fetchPath, tripId);
-			} catch {
+			} catch (error) {
+				// A dead session, a rate limit or a transport fault ends the run:
+				// carrying on would report every later receipt as unreadable.
+				if (
+					error instanceof Error &&
+					/uber_session_expired|uber_rate_limited|uber_transport_error/i.test(
+						error.message,
+					)
+				) {
+					throw error;
+				}
 				failedReceipts += 1;
 			}
 			const receipt = receiptRecord(tripId, fareBreakdown);
@@ -469,7 +479,7 @@ export async function collectAllStreams(
 	}
 
 	if (failedReceipts > 0) {
-		await emit({ type: "SKIP_RESULT", stream: "receipts", reason: "receipt_hydration_failed", message: "Some Uber receipts could not be read.", diagnostics: { failed_count: failedReceipts } });
+		await emit({ type: "SKIP_RESULT", stream: "receipts", reason: "receipt_hydration_failed", message: "Some Uber receipts could not be read. Run again to retry them.", recovery_hint: { action: "retry_by_runtime", retryable: true }, diagnostics: { failed_count: failedReceipts } });
 	}
 	if (wantTrips) {
 		// `trips` is full_inventory / incremental: false (no source-side date
