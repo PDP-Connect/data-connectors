@@ -266,17 +266,22 @@ function tableExists(db: DatabaseSync, table: string): boolean {
 function queryMessageRows(
 	db: DatabaseSync,
 	since: bigint,
+	hasChatJoin: boolean,
 ): IterableIterator<MessageRow> {
+	const chatIdSelect = hasChatJoin ? "cmj.chat_id as chat_id" : "NULL as chat_id";
+	const chatJoin = hasChatJoin
+		? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID"
+		: "";
 	return db
 		.prepare(
 			`
         SELECT m.ROWID as id, m.guid, m.handle_id, m.service, m.is_from_me,
                m.text, CAST(m.date AS TEXT) AS date, CAST(m.date_read AS TEXT) AS date_read, m.cache_has_attachments,
                h.id as handle,
-               cmj.chat_id as chat_id
+               ${chatIdSelect}
         FROM message m
         LEFT JOIN handle h ON m.handle_id = h.ROWID
-        LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
+        ${chatJoin}
         WHERE m.date > ? OR m.date IS NULL
         ORDER BY m.date ASC
       `,
@@ -764,6 +769,9 @@ if (isMainModule(import.meta.url)) {
 			}
 
 			const db = new DatabaseSync(dbPath, { readOnly: true });
+			let hasChatJoin: boolean | undefined;
+			const canReadConversationLinks = () =>
+				(hasChatJoin ??= tableExists(db, "chat_message_join"));
 
 			if (requested.has("messages")) {
 				const messagesState = (state.messages ?? {}) as {
@@ -786,7 +794,7 @@ if (isMainModule(import.meta.url)) {
 				// failure to `imessage_db_query_failed` (and leaves STATE unemitted).
 				let latestApple: bigint;
 				try {
-					const rows = queryMessageRows(db, since);
+					const rows = queryMessageRows(db, since, canReadConversationLinks());
 					connectorDiagnostic("imessage", "stage_progress", {
 						phase: "emit",
 						pass: "emit",
@@ -815,7 +823,19 @@ if (isMainModule(import.meta.url)) {
 				});
 			}
 
-			if (requested.has("participants")) {
+			if ((requested.has("messages") || requested.has("participants")) && !canReadConversationLinks()) {
+				await emit({
+					type: "SKIP_RESULT",
+					stream: requested.has("participants") ? "participants" : "messages",
+					reason: "chat_message_join_table_missing",
+					message: requested.has("messages")
+						? "Messages were read without their conversation links."
+						: "Conversation links could not be read from this message archive.",
+					recovery_hint: { action: "retry_by_runtime", retryable: true },
+				});
+			}
+
+			if (requested.has("participants") && canReadConversationLinks()) {
 				connectorDiagnostic("imessage", "stage_progress", {
 					phase: "index",
 					pass: "index",

@@ -15,6 +15,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { assertUserFacingProgress } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
@@ -551,6 +552,44 @@ test("iMessage SKIP_RESULTs the participants stream when chat_handle_join is abs
 		);
 		assert.ok(skip, "expected a participants SKIP_RESULT");
 		assert.equal(skip?.reason, "chat_handle_join_table_missing");
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage keeps messages when their conversation links table is missing", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	const t0 = appleSecFromUnixMs(Date.parse("2024-06-05T13:00:00.000Z"));
+	try {
+		buildChatDbFixture(dbPath, {
+			chatIds: [1],
+			handles: [{ id: "+15551234567", rowid: 10 }],
+			messages: [
+				{ chatId: 1, dateAppleSec: t0, guid: "MSG-1", handleRowid: 10, isFromMe: false, rowid: 1, text: "first" },
+				{ chatId: 1, dateAppleSec: t0 + 1, guid: "MSG-2", handleRowid: 10, isFromMe: false, rowid: 2, text: "second" },
+			],
+		});
+		const db = new DatabaseSync(dbPath);
+		try {
+			db.exec("DROP TABLE chat_message_join");
+		} finally {
+			db.close();
+		}
+
+		const { messages } = await runImessage(dbPath, ["messages", "participants"]);
+		assert.deepEqual(records(messages, "messages").map((r) => r.chat_id), [null, null]);
+		const messageState = states(messages).find((s) => s.stream === "messages");
+		assert.ok(messageState);
+		const cursor = messageState.cursor as { last_apple_date?: unknown };
+		assert.equal(typeof cursor.last_apple_date, "string");
+		assert.ok(BigInt(String(cursor.last_apple_date)) > 0n);
+		assert.equal(records(messages, "participants").length, 0);
+		assert.equal(states(messages).some((s) => s.stream === "participants"), false);
+		const unavailable = skips(messages).filter((s) => s.reason === "chat_message_join_table_missing");
+		assert.equal(unavailable.length, 1);
+		assert.equal(unavailable[0]?.stream, "participants");
+		assert.deepEqual(unavailable[0]?.recovery_hint, { action: "retry_by_runtime", retryable: true });
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
