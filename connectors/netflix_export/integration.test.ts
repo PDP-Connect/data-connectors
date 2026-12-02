@@ -724,7 +724,7 @@ function assertImportSucceeded(
 	assert.equal(done.records_emitted, count);
 }
 
-test("Netflix direct_history replays the cursor day with stable occurrence ids but excludes earlier days", async () => {
+test("Netflix direct_history replays the cursor day with stable occurrence ids and keeps earlier days", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-netflix-cursor-day-"));
 	try {
 		const path = join(importRoot, "NetflixViewingHistory.csv");
@@ -757,15 +757,18 @@ test("Netflix direct_history replays the cursor day with stable occurrence ids b
 
 		await writeFile(path, "Title,Date\nInvented Moon,2024-06-04\n", "utf8");
 		const older = await runNetflixImport(importRoot, state);
-		assertImportSucceeded(older.messages, 0);
-		assert.deepEqual(records(older.messages, "viewing_activity"), []);
+		assertImportSucceeded(older.messages, 1);
+		assert.deepEqual(
+			records(older.messages, "viewing_activity").map((r) => r.watched_at),
+			["2024-06-04T00:00:00.000Z"],
+		);
 		assert.deepEqual(viewingActivityState(older.messages), state);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}
 });
 
-test("Netflix direct_history replays the day of a full_export instant cursor", async () => {
+test("Netflix direct_history after a full_export imports every row, including days before its cursor", async () => {
 	const importRoot = await mkdtemp(
 		join(tmpdir(), "pdpp-netflix-cross-schema-cursor-"),
 	);
@@ -792,14 +795,14 @@ test("Netflix direct_history replays the day of a full_export instant cursor", a
 			"utf8",
 		);
 		const second = await runNetflixImport(importRoot, state);
-		assertImportSucceeded(second.messages, 1);
+		assertImportSucceeded(second.messages, 2);
 		const replayed = records(second.messages, "viewing_activity");
-		assert.equal(replayed.length, 1);
-		assert.equal(replayed[0]?.title, "Invented Evening Comet");
-		assert.equal(replayed[0]?.watched_at, "2024-06-15T00:00:00.000Z");
-		assert.equal(typeof replayed[0]?.id, "string");
-		assert.ok(
-			replayed.every((record) => record.title !== "Invented Earlier Nebula"),
+		assert.deepEqual(
+			replayed.map((record) => `${record.watched_at} ${record.title}`),
+			[
+				"2024-06-15T00:00:00.000Z Invented Evening Comet",
+				"2024-06-14T00:00:00.000Z Invented Earlier Nebula",
+			],
 		);
 		assert.deepEqual(viewingActivityState(second.messages), state);
 	} finally {
@@ -807,7 +810,7 @@ test("Netflix direct_history replays the day of a full_export instant cursor", a
 	}
 });
 
-test("Netflix full_export still excludes an exact timestamp equal to its emitted cursor", async () => {
+test("Netflix full_export re-imports a row at its emitted cursor under the same id", async () => {
 	const importRoot = await mkdtemp(
 		join(tmpdir(), "pdpp-netflix-exact-cursor-"),
 	);
@@ -820,11 +823,50 @@ test("Netflix full_export still excludes an exact timestamp equal to its emitted
 		);
 		const first = await runNetflixImport(importRoot);
 		assertImportSucceeded(first.messages, 1);
-		assert.equal(records(first.messages, "viewing_activity").length, 1);
+		const original = records(first.messages, "viewing_activity");
+		assert.equal(original.length, 1);
 		const state = viewingActivityState(first.messages);
 		const second = await runNetflixImport(importRoot, state);
-		assertImportSucceeded(second.messages, 0);
-		assert.deepEqual(records(second.messages, "viewing_activity"), []);
+		assertImportSucceeded(second.messages, 1);
+		assert.deepEqual(
+			records(second.messages, "viewing_activity").map((r) => r.id),
+			[original[0]?.id],
+		);
+		assert.deepEqual(viewingActivityState(second.messages), state);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("Netflix imports a second profile's viewing history that is older than the first profile's cursor", async () => {
+	// The direct "Download all" CSV is per profile, but the stream keeps one
+	// cursor. Importing profile A's file and then profile B's must keep every
+	// row of B, even rows dated before A's newest day.
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-netflix-profiles-"));
+	try {
+		const path = join(importRoot, "NetflixViewingHistory.csv");
+		await writeFile(path, "Title,Date\nInvented Moon,2024-06-05\n", "utf8");
+		const first = await runNetflixImport(importRoot);
+		assertImportSucceeded(first.messages, 1);
+		const state = viewingActivityState(first.messages);
+
+		await writeFile(
+			path,
+			"Title,Date\nInvented Cartoon,2024-06-05\nInvented Cartoon,2024-06-01\nInvented Puppets,2024-05-20\n",
+			"utf8",
+		);
+		const second = await runNetflixImport(importRoot, state);
+		assertImportSucceeded(second.messages, 3);
+		assert.deepEqual(
+			records(second.messages, "viewing_activity").map(
+				(record) => `${record.watched_at} ${record.title}`,
+			),
+			[
+				"2024-06-05T00:00:00.000Z Invented Cartoon",
+				"2024-06-01T00:00:00.000Z Invented Cartoon",
+				"2024-05-20T00:00:00.000Z Invented Puppets",
+			],
+		);
 		assert.deepEqual(viewingActivityState(second.messages), state);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
