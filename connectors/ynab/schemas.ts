@@ -115,6 +115,9 @@ export const accountStatsSchema = z.object({
 	balance: z.number().int(),
 	cleared_balance: z.number().int(),
 	uncleared_balance: z.number().int(),
+}).refine((row) => row.id === `${row.account_id}:${row.observed_on}`, {
+	path: ["id"],
+	message: "id must match account_id and observed_on",
 });
 
 export const categoryGroupsSchema = z.object({
@@ -275,6 +278,9 @@ export const monthsSchema = z.object({
 	age_of_money: z.number().int().nullable(),
 	note: z.string().nullable(),
 	deleted: z.boolean(),
+}).refine((row) => row.id === `${row.budget_id}|${row.month}`, {
+	path: ["id"],
+	message: "id must match budget_id and month",
 });
 
 export const monthCategoriesSchema = z.object({
@@ -310,6 +316,9 @@ export const monthCategoriesSchema = z.object({
 	hidden: z.boolean(),
 	note: z.string().nullable(),
 	deleted: z.boolean(),
+}).refine((row) => row.id === `${row.budget_id}:${row.month}:${row.category_id}`, {
+	path: ["id"],
+	message: "id must match budget_id, month and category_id",
 });
 
 export const SCHEMAS: Record<string, z.ZodTypeAny> = {

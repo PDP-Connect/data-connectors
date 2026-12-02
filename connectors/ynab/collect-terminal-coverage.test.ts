@@ -779,3 +779,42 @@ test("ynabCollect: an account present in run 1 and absent from run 2's full list
 // only the `request` boundary faked; this file intentionally keeps their
 // count to the minimum the distinct scenarios (fresh/zero/malformed/
 // incremental) require.
+
+test("composite ids must match the record's own components", () => {
+	const category = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+	const month = {
+		id: `${BUDGET_A}|2026-08-01`,
+		budget_id: BUDGET_A,
+		month: "2026-08-01",
+		income: 0,
+		budgeted: 0,
+		activity: 0,
+		to_be_budgeted: 0,
+		age_of_money: null,
+		note: null,
+		deleted: false,
+	};
+	assert.equal(validateRecord("months", month).ok, true);
+	assert.equal(validateRecord("months", { ...month, id: `${BUDGET_A}|not-a-date` }).ok, false);
+	assert.equal(validateRecord("months", { ...month, id: `${BUDGET_B}|2026-08-01` }).ok, false);
+
+	const stats = {
+		id: `${ACCOUNT_1}:2026-08-10`,
+		account_id: ACCOUNT_1,
+		budget_id: BUDGET_A,
+		observed_on: "2026-08-10",
+		balance: 0,
+		cleared_balance: 0,
+		uncleared_balance: 0,
+	};
+	assert.equal(validateRecord("account_stats", stats).ok, true);
+	assert.equal(validateRecord("account_stats", { ...stats, id: `${ACCOUNT_2}:2026-08-10` }).ok, false);
+
+	const monthCategory = validateRecord("month_categories", {
+		id: `${BUDGET_B}:2026-08-01:${category}`,
+		budget_id: BUDGET_A,
+		month: "2026-08-01",
+		category_id: category,
+	});
+	assert.equal(monthCategory.ok, false);
+});
