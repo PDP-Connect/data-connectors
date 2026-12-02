@@ -4062,7 +4062,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.25",
+				"version": "0.2.26",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -13318,7 +13318,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -16276,7 +16276,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "iMessage (macOS)",
 				"brand": {
 					"icon": "icon.svg",
@@ -23109,7 +23109,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.43",
+				"version": "0.2.44",
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -27249,7 +27249,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.35",
+				"version": "1.0.36",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
