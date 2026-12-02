@@ -151,9 +151,10 @@ The rules behind each step are in the [connector authoring guide](packages/polyf
 8. Run the conformance report.
 
    ```bash
-   npm run conformance -- <key> --json
+   npm --silent run conformance -- <key> --json
    ```
 
+   `--silent` keeps npm's command banner off stdout so the output parses as JSON.
    Run it when you start changing an existing connector as well as on the final
    source, so inherited required gaps are visible before you promise delivery.
    Full mode exits nonzero when any `required_for_review` result is not `PASS`,

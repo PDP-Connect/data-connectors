@@ -10,7 +10,7 @@ Run `npm run test:fast` while you edit, `npm run verify` and `npm test` before y
 | Same, against any base | `npm run test:related -- <base>` (in `packages/polyfill-connectors`) | The same selection against `<base>`. When the selector cannot trust the import graph, it runs both polyfill lanes. | |
 | Before a PR | `npm run verify` (in `packages/polyfill-connectors`) | Typecheck, Biome, library metadata, and the no-await-in-loops, credential-env and condition checks. | |
 | Before a PR | `npm test` (root) | Every lane in turn (below). | about 28 min, 16 of them PageShim |
-| Connector review | `npm run conformance -- <key> --json` (root) | Full report; required gaps fail conformance. [Base/head review](AUTHORING.md#review-an-existing-connector-with-inherited-gaps) handles unchanged inherited maintenance gaps without calling them a pass. Static CI summaries cannot replace it. | connector-dependent |
+| Connector review | `npm --silent run conformance -- <key> --json` (root) | Full report; required gaps fail conformance. [Base/head review](AUTHORING.md#review-an-existing-connector-with-inherited-gaps) handles unchanged inherited maintenance gaps without calling them a pass. Static CI summaries cannot replace it. | connector-dependent |
 
 The selector for `test:fast` follows the static import graph and adds every test in the same `connectors/<name>/` directory. Namespace tests run in their own lane. The selector runs the whole sandboxed lane when it cannot trust the graph, for example after a change under `packages/polyfill-connectors/scripts/related-tests/` or a deleted file.
 
@@ -41,6 +41,8 @@ The root `npm test` runs these lanes. The index check and `legacy-shapes:check` 
 The lanes above run through `scripts/test-sandbox/test-sandbox`, a vendored copy of the host-wide test governor. `scripts/test-sandbox/README.md` describes it, including what it does on macOS and on GitHub runners. Conformance checks and `npm run verify` call `node` directly.
 
 Each sandboxed run gets a systemd scope under the shared `agent-tests.slice` with 400% CPU, 8 GB and 4096 tasks, one of the host-wide slots, a loopback-only network unless the lane opts out, and a private `/tmp`. Stopping the scope kills every descendant. Each run prints a JSON receipt (wall, CPU, peak memory) on stderr. The receipt names each layer that the host cannot provide and the run skips.
+
+On macOS and non-UTC hosts, a handful of `test:sandboxed` tests that assume Linux `/proc` RSS metrics, `/tmp` canonical paths, or UTC date boundaries fail locally. Run focused connector suites locally, and compare any wider sandbox failures against `origin/main` or rely on Linux CI.
 
 ## Test isolation
 
