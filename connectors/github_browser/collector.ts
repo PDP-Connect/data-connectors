@@ -71,6 +71,12 @@ interface HistoryTypeResult extends CoverageCounts {
 	capped: boolean;
 }
 
+// The browser lane reads these, in this order, through the run's page.
+const BROWSER_LANE_STREAMS = ["profile", "repositories", "starred", "contributions"] as const;
+// The order streams publish in. It is the sequential order (browser lane, then
+// events, then history), so both lane layouts emit the same message order.
+const PUBLICATION_ORDER = [...BROWSER_LANE_STREAMS, "events", "history"] as const;
+
 export async function collectGitHubBrowser(
 	context: BrowserCollectionPort,
 	services: BrowserServices,
@@ -155,11 +161,35 @@ export async function collectGitHubBrowser(
 		flushed.set(stream, true);
 		return true;
 	};
-	const complete = async (
+	// Streams publish (record, checkpoint, then coverage or failure) in this
+	// fixed order, also when their lanes run side by side: the events and
+	// history lanes finish their reads in whatever order GitHub answers, then
+	// wait their turn. Without it the order of the streams' terminal messages
+	// varied from run to run, so a replay could not match the recording.
+	const publicationOrder = PUBLICATION_ORDER.filter((stream) => wants.has(stream));
+	const published = new Map<string, () => void>();
+	const turns = new Map<string, Promise<void>>();
+	let previousTurn: Promise<void> = Promise.resolve();
+	for (const stream of publicationOrder) {
+		let release = (): void => undefined;
+		const own = new Promise<void>((resolve) => { release = resolve; });
+		published.set(stream, release);
+		turns.set(stream, previousTurn);
+		previousTurn = previousTurn.then(() => own);
+	}
+	const releaseTurns = (streams: readonly string[]): void => {
+		for (const stream of streams) published.get(stream)?.();
+	};
+	const inTurn = async (stream: string, publish: () => Promise<void>): Promise<void> => {
+		await turns.get(stream);
+		try { await publish(); }
+		finally { releaseTurns([stream]); }
+	};
+	const complete = (
 		stream: string,
 		counts: CoverageCounts,
 		metadata: Record<string, unknown> = {},
-	): Promise<void> => {
+	): Promise<void> => inTurn(stream, async () => {
 		if (!(await flush(stream, true, counts))) {
 			await incomplete(stream, "invalid_snapshot_shape", counts);
 			return;
@@ -169,12 +199,12 @@ export async function collectGitHubBrowser(
 			...metadata,
 		}, counts);
 		await emitMessage(fullInventoryCoverage(stream, { kind: "enumerated", complete: true, considered: 1, covered: 1 }));
-	};
-	const incomplete = async (
+	});
+	const incomplete = (
 		stream: string,
 		reason: string | CollectionFailure,
 		counts: CoverageCounts = { considered: 0, covered: 0 },
-	): Promise<void> => {
+	): Promise<void> => inTurn(stream, async () => {
 		const failure: CollectionFailure = typeof reason === "string"
 			? { origin: "source", cause: reason, ...counts } : reason;
 		const enumeration = { kind: "enumerated" as const, complete: false,
@@ -212,7 +242,7 @@ export async function collectGitHubBrowser(
 			}
 		}
 		await emitMessage(message, failure);
-	};
+	});
 	const emitEntity = async (stream: string, data: object): Promise<boolean> => {
 		const record = data as RecordData;
 		const validated = validateEntity(stream, record);
@@ -263,9 +293,9 @@ export async function collectGitHubBrowser(
 
 	// History and events read only the API. When the API calls do not use the
 	// page, each runs in its own lane beside the browser streams, and a rate-limit
-	// wait in one never holds up another. Each stream still emits its own records, checkpoint and
-	// failure in order, and every message is one whole JSONL line, so the runtime
-	// sees streams interleave only between messages, never within one.
+	// wait in one never holds up another's reads. Each stream then publishes its
+	// record, checkpoint and coverage or failure in its turn (`inTurn`), so the
+	// streams never interleave and their order does not depend on timing.
 	const collectHistory = () => runIsolated("history", async () => {
 		const issueResult = await collectHistoryType("issue");
 		if (issueResult.failure !== null) {
@@ -297,8 +327,11 @@ export async function collectGitHubBrowser(
 	// A failure in one lane never leaves the other emitting after the run reports it.
 	const settle = (work: Promise<void>): Promise<{ error: unknown } | null> =>
 		work.then(() => null, (error: unknown) => ({ error }));
-	const runHistory = () => wants.has("history") ? settle(collectHistory()) : Promise.resolve(null);
-	const runEvents = () => wants.has("events") ? settle(collectEvents()) : Promise.resolve(null);
+	// A lane that ends, normally or not, gives up its streams' turns.
+	const runHistory = () => wants.has("history")
+		? settle(collectHistory().finally(() => releaseTurns(["history"]))) : Promise.resolve(null);
+	const runEvents = () => wants.has("events")
+		? settle(collectEvents().finally(() => releaseTurns(["events"]))) : Promise.resolve(null);
 	const runBrowserStreams = () => settle((async () => {
 		if (wants.has("profile")) {
 			await runIsolated("profile", async () => {
@@ -334,9 +367,11 @@ export async function collectGitHubBrowser(
 				}
 				// Singleton presence only, with readable embedded collections.
 				// Never issue self coverage or derive deletes from these fields.
-				if (await flush("profile")) {
-					await checkpoint("profile", { fetched_at: runAt() }, { considered: 1, covered: 1 });
-				} else await incomplete("profile", "invalid_snapshot_shape");
+				await inTurn("profile", async () => {
+					if (await flush("profile")) {
+						await checkpoint("profile", { fetched_at: runAt() }, { considered: 1, covered: 1 });
+					} else await incomplete("profile", "invalid_snapshot_shape");
+				});
 			});
 		}
 
@@ -468,7 +503,7 @@ export async function collectGitHubBrowser(
 				await complete("contributions", { considered: covered, covered });
 			});
 		}
-	})());
+	})().finally(() => releaseTurns(BROWSER_LANE_STREAMS)));
 	// The lanes run side by side only when API calls leave from the user's own
 	// machine. When they go through the run's page (hosts that cannot send them
 	// from the connector), they share the page with the browser streams, which

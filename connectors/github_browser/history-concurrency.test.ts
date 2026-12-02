@@ -166,3 +166,24 @@ test("when API calls go through the page, events and history wait for the browse
 	assert.ok(firstApi > lastPage, "every browser page was read before the first history call");
 	assert.deepEqual([...harness.records].sort(), [...ALL].sort());
 });
+
+test("streams publish in one fixed order however the lanes finish, the same order as the sequential layout", async () => {
+	const order = (messages: EmittedMessage[]) => messages
+		.filter((message) => message.type === "STATE" || message.type === "DETAIL_COVERAGE" || message.type === "SKIP_RESULT")
+		.map((message) => `${message.type}:${streamOf(message)}`);
+	// The API lanes finish their reads while every browser page is still pending.
+	const parallel = start();
+	await Promise.race([Promise.all([parallel.historyStarted, parallel.eventsStarted]), timeout(1_000, "API lanes did not start")]);
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	assert.equal(parallel.messages.length, 0, "no stream publishes before the streams ahead of it");
+	parallel.release();
+	await parallel.run;
+	const sequential = start({ apiFromHost: false });
+	sequential.release();
+	await sequential.run;
+	assert.deepEqual(order(parallel.messages), order(sequential.messages));
+	assert.deepEqual(
+		[...new Set(order(parallel.messages).map((entry) => entry.split(":")[1]))],
+		["profile", "repositories", "starred", "contributions", "events", "history"],
+	);
+});
