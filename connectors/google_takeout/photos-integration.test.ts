@@ -441,3 +441,65 @@ test("photos stream marks hydration failed (not fabricated deletion) when blob u
 		await rm(importRoot, { force: true, recursive: true });
 	}
 });
+
+test("photos stream invalidates the scan when a discovered photo disappears before stat", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-vanished-"));
+	try {
+		const photosDir = join(importRoot, "Photos", "Photos from 2024");
+		await mkdir(photosDir, { recursive: true });
+		// No sidecars: event time must come from stat, so removing the
+		// not-yet-processed photo makes its stat fail after enumeration.
+		await writeFile(join(photosDir, "IMG_A.jpg"), TINY_JPEG_A);
+		await writeFile(join(photosDir, "IMG_B.jpg"), TINY_JPEG_B);
+
+		await withBlobServer(
+			async (req) => {
+				const body = await readRequestBody(req);
+				// Whichever photo uploads first, remove the other one: it was
+				// discovered by enumeration but has not been stat'd yet.
+				const other = body.equals(TINY_JPEG_A) ? "IMG_B.jpg" : "IMG_A.jpg";
+				await rm(join(photosDir, other), { force: true });
+				const sha256 = createHash("sha256").update(body).digest("hex");
+				return {
+					body: {
+						blob_id: `blob_sha256_${sha256}`,
+						mime_type: "image/jpeg",
+						object: "blob",
+						sha256,
+						size_bytes: body.byteLength,
+					},
+					status: 200,
+				};
+			},
+			async (baseUrl) => {
+				const { messages, photos, stderr } = await runPhotosImport(importRoot, {
+					PDPP_OWNER_TOKEN: "owner-token",
+					PDPP_RS_URL: baseUrl,
+				});
+
+				// The record emitted before the failure stays valid and replays
+				// safely on the next run.
+				assert.equal(photos.length, 1);
+				const skips = skipResults(messages);
+				assert.equal(skips.length, 1);
+				assert.equal(skips[0]?.stream, "photos");
+				assert.equal(skips[0]?.reason, "directory_read_failed");
+				assert.equal(
+					messages.filter((message) => message.type === "STATE").length,
+					0,
+					"no photos checkpoint is written for an invalidated scan",
+				);
+				assert.doesNotMatch(
+					progressMessages(messages, "photos").join("\n"),
+					/Found \d+ photos in your Takeout export/,
+				);
+				assert.doesNotMatch(
+					stderr,
+					/\[google_takeout-diagnostic\] coverage \{[^}]*"reason":"collected"[^}]*"stream":"photos"/,
+				);
+			},
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});

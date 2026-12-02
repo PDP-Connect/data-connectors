@@ -347,10 +347,11 @@ async function resolveSidecarMetadata(
  * Resolve a media file's event timestamp. Prefers sidecar metadata; falls
  * back to filesystem mtime (stable across re-runs) rather than "now" when
  * no sidecar or usable timestamp exists — a missing sidecar is expected
- * (edited variants, export gaps), not an error. Returns null when the file
- * can't be stat'd either: `event_time` is the manifest's semantic-time
- * source, so the run clock would date the photo to the import, not the
- * moment it was taken. Caller skips the file.
+ * (edited variants, export gaps), not an error. A stat failure (the file
+ * was removed or became unreadable after enumeration) propagates, so the
+ * caller invalidates the scan instead of silently dropping a discovered
+ * photo while the checkpoint advances. Returns null only for an
+ * out-of-range mtime, which cannot be represented as an event time.
  */
 async function resolvePhotoEventTimeMs(
 	file: DiscoveredPhotoFile,
@@ -360,15 +361,19 @@ async function resolvePhotoEventTimeMs(
 	if (fromMetadata) {
 		return fromMetadata;
 	}
-	const stats = await stat(join(file.dir, file.name)).catch(() => null);
-	return stats?.mtimeMs ?? null;
+	const stats = await stat(join(file.dir, file.name));
+	return Number.isFinite(stats.mtimeMs) &&
+		Math.abs(stats.mtimeMs) <= 8_640_000_000_000_000
+		? stats.mtimeMs
+		: null;
 }
 
 /**
  * Build one photos record for a discovered media file: locate its sidecar
  * (best-effort, tolerant of missing/mismatched-suffix sidecars), resolve
- * event time, and hydrate bytes to a blob within the size cap. Null when the
- * file has no resolvable event time (see resolvePhotoEventTimeMs).
+ * event time, and hydrate bytes to a blob within the size cap. Null only
+ * when the mtime is out of range (see resolvePhotoEventTimeMs); a stat
+ * failure propagates and invalidates the scan.
  */
 async function buildPhotoRecordForFile(
 	file: DiscoveredPhotoFile,
@@ -524,14 +529,6 @@ async function collectPhotos(
 	try {
 		const { jsonFilenamesByDir, mediaEntries, unsupportedCount } =
 			await discoverPhotoFiles(photosDir);
-		await emitCoverageProgress(emit, {
-			items: mediaEntries.length,
-			reason: "collected",
-			status: "collected",
-			stream,
-			unsupportedFiles: unsupportedCount,
-		});
-
 		diagnoseEmitStart(stream, mediaEntries.length, unsupportedCount);
 
 		const { latest } = await emitPhotos(
@@ -541,6 +538,16 @@ async function collectPhotos(
 			since,
 			maxBytes,
 		);
+		// Coverage claims "collected" only once the whole walk succeeded; a
+		// stat failure above lands in the catch as directory_read_failed with
+		// no photos checkpoint, so the next run replays the scan.
+		await emitCoverageProgress(emit, {
+			items: mediaEntries.length,
+			reason: "collected",
+			status: "collected",
+			stream,
+			unsupportedFiles: unsupportedCount,
+		});
 		await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
 	} catch (err) {
 		// fs errors (e.g. readdir ENOENT/EACCES) embed the local path; never
