@@ -154,6 +154,29 @@ test("the run starts under the shipped manifest: no timeRangeField override", ()
 	assert.equal(resolver("channels"), null);
 });
 
+test("a message and its details are emitted once when two teams see the same channel", async () => {
+	const streams = ["messages", "message_attachments", "reactions", "files"];
+	const single = harness(streams);
+	const singleApi = await run(single);
+	const shared = harness(streams);
+	const api = fakeApi();
+	await collectSlackBrowser(
+		shared.ctx,
+		{ api, concurrency: 1, now: () => FIXTURE_NOW },
+		[TEAM, { ...TEAM, id: "T0987654321" }],
+		DEFAULT_OPTIONS,
+	);
+	// The fixture exposes the same history independently to both teams.
+	const channel = "C0123456789";
+	assert.equal(historyCalls(api, channel).length, 2 * historyCalls(singleApi, channel).length);
+	for (const stream of ["messages", "message_attachments", "reactions", "files"]) {
+		assert.ok(single.of(stream).length > 0, stream);
+		assert.deepEqual(shared.of(stream).map((row) => row.id), single.of(stream).map((row) => row.id), stream);
+	}
+	assert.ok(shared.of("messages").some((record) => record.id === "C0123456789:1790450000.000200"));
+	assert.ok(shared.of("messages").some((record) => record.id === "C0123456789:1790400000.000100"));
+});
+
 test("a first run reads the window, active threads, and the directory, then checkpoints", async () => {
 	const h = harness(ALL_STREAMS);
 	const api = await run(h);

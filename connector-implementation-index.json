@@ -25156,7 +25156,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.8",
+				"version": "0.1.9",
 				"display_name": "Slack (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -32622,7 +32622,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.28",
+				"version": "0.3.29",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
