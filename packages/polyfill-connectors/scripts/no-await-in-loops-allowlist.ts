@@ -924,15 +924,15 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 3451,
+			line: 3461,
 			column: 15,
 			category: "dependent_pagination",
 			note: "runCustomGptsStream(): each list request uses the prior response cursor.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 3474,
-			column: 5,
+			line: 3491,
+			column: 4,
 			category: "ordered_protocol_emission",
 			note: "runCustomGptsStream(): emit custom GPT records in provider page order.",
 		},
@@ -945,7 +945,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 3608,
+			line: 3609,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "runSharedConversationsStream(): emit shared conversation records in page order.",

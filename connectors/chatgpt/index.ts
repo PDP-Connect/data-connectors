@@ -3424,6 +3424,19 @@ function buildChatGptRejectAwareFullScanCoverageMessage(
 	});
 }
 
+function reportOwnedListStalled(
+	deps: StreamDeps,
+	stream: "custom_gpts" | "shared_conversations",
+): void {
+	deps.emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason: "owned_list_stalled",
+		message: "The source repeated part of the list, so this run couldn't verify the full list.",
+		recovery_hint: { action: "retry_by_runtime", retryable: true },
+	});
+}
+
 export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 	deps.emit({
 		type: "PROGRESS",
@@ -3433,17 +3446,14 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 	let cursor: string | null = null;
 	let pages = 0;
 	let anyError = false;
-	// The enumerated boundary: every gizmo `/gizmos/mine` listed across all pages,
-	// counted here at the enumeration site. Deliberately NOT the emitted count —
-	// a raw item `buildGizmoRecord` drops is still an item the source listed, and
-	// aliasing the two would let a run that dropped everything read as complete
-	// (`DetailCoverageParams.considered`).
-	let considered = 0;
-	// Items actually emitted. A rejected item (no usable id) is neither emitted
-	// nor suppressed-as-unchanged (no fingerprint gate on this stream), so it
-	// does NOT count toward `covered` — leaving `considered > covered` on any
-	// run with a reject, per `DetailCoverageParams.covered`'s contract.
-	let covered = 0;
+	// Distinct ids the source listed, so a page that only repeats ids already
+	// seen is not counted as progress.
+	const seen = new Set<string>();
+	const cursors = new Set<string>();
+	// Listed items with no usable id: still part of what the source listed
+	// (`considered`) but never emitted, so they do not count toward `covered`
+	// (`DetailCoverageParams.covered`'s contract) and the run reads partial.
+	let rejected = 0;
 	do {
 		const qs = cursor
 			? `?cursor=${encodeURIComponent(cursor)}&limit=100`
@@ -3467,21 +3477,29 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 			anyError = true;
 			break;
 		}
-		considered += page.items.length;
+		const before = seen.size;
+		const rejectedBefore = rejected;
 		for (const raw of page.items) {
 			const rec = buildGizmoRecord(raw);
-			if (rec) {
-				await deps.emitRecord("custom_gpts", rec);
-				covered += 1;
-			} else {
+			if (!rec || typeof rec.id !== "string" || !rec.id.trim()) {
+				rejected += 1;
 				emitChatGptShapeCheckFailed("custom_gpts", raw, "missing id");
+				continue;
 			}
+			if (seen.has(rec.id)) continue;
+			seen.add(rec.id);
+			await deps.emitRecord("custom_gpts", rec);
 		}
-		// Cursor pagination is gizmo-specific (the other list endpoints in this
-		// file use offset/limit), so it is read directly off the parsed body
-		// here rather than folded into the shared classifier's generic item shape.
-		cursor = (res.json?.cursor as string | null | undefined) ?? null;
+		const next = res.json?.cursor;
+		cursor = typeof next === "string" && next ? next : null;
 		pages += 1;
+		if ((cursor && cursors.has(cursor)) ||
+			(page.items.length > 0 && seen.size === before && rejected === rejectedBefore)) {
+			reportOwnedListStalled(deps, "custom_gpts");
+			anyError = true;
+			break;
+		}
+		if (cursor) cursors.add(cursor);
 		if (pages > GIZMO_MAX_PAGES) {
 			if (cursor !== null) {
 				// The source handed back another cursor — there is genuinely more to
@@ -3498,16 +3516,13 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 						action: "retry_on_connector_upgrade",
 						retryable: false,
 					},
-					diagnostics: { pages, considered },
+					diagnostics: { pages, considered: seen.size + rejected },
 				});
 				anyError = true;
 			}
 			// cursor === null here means the last page ALSO happened to be the
 			// final one (no more cursor to follow) — the cap and natural
 			// completion coincided, so this is honest completion, not truncation.
-			break;
-		}
-		if (!page.items.length) {
 			break;
 		}
 	} while (cursor);
@@ -3517,19 +3532,13 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 			stream: "custom_gpts",
 			cursor: { fetched_at: nowIso() },
 		});
-		// `custom_gpts` is a full scan with no detail-hydration phase, so the
-		// enumerated boundary is its own coverage. Emitting this only on a clean
-		// pass is the point: an account that owns zero gizmos then proves
-		// considered === covered === 0 instead of leaving a committed checkpoint
-		// with no positive evidence behind it, while every failure path above
-		// breaks out before reaching here and proves nothing. `covered` may be
-		// strictly less than `considered` when a listed gizmo was rejected for a
-		// missing id — see the reject-tracking comment above.
+		// A clean walk proves coverage of each distinct owned ID once; a listed
+		// item rejected for a missing id keeps `covered` below `considered`.
 		deps.emit(
 			buildChatGptRejectAwareFullScanCoverageMessage(
 				"custom_gpts",
-				considered,
-				covered,
+				seen.size + rejected,
+				seen.size,
 			),
 		);
 	}
@@ -3557,18 +3566,9 @@ export async function runSharedConversationsStream(
 	const limit = 100;
 	let sawError = false;
 	let page = 0;
-	// The enumerated boundary: every share `/shared_conversations` listed across
-	// all pages, counted here at the enumeration site. Deliberately NOT the
-	// emitted count — a share the fingerprint gate suppressed as unchanged was
-	// still genuinely observed, and aliasing the two would make a byte-identical
-	// no-op re-list read as an incomplete scan (`DetailCoverageParams.considered`).
-	let considered = 0;
-	// Items accounted for: emitted OR fingerprint-suppressed-as-unchanged (both
-	// are genuinely observed outcomes). A share `buildSharedConversationRecord`
-	// rejects (no usable id) is neither and does NOT count toward `covered` —
-	// leaving `considered > covered` on any run with a reject, per
-	// `DetailCoverageParams.covered`'s contract.
-	let covered = 0;
+	const seen = new Set<string>();
+	// Listed shares with no usable id: counted as considered, never covered.
+	let rejected = 0;
 	for (;;) {
 		const classified = classifyChatGptListPage<RawSharedConversation>(
 			await deps.api.fetch(
@@ -3589,24 +3589,30 @@ export async function runSharedConversationsStream(
 			break;
 		}
 		const { items } = classified;
-		considered += items.length;
-		if (!items.length) {
-			break;
-		}
-		for (const s of items) {
-			const rec = buildSharedConversationRecord(s);
-			if (!rec) {
+		const before = seen.size;
+		const rejectedBefore = rejected;
+		if (!items.length) break;
+		for (const item of items) {
+			const rec = item && typeof item === "object" ? buildSharedConversationRecord(item) : null;
+			if (!rec || typeof rec.id !== "string" || !rec.id.trim()) {
+				rejected += 1;
 				emitChatGptShapeCheckFailed(
 					"shared_conversations",
-					s,
+					item,
 					"missing id/share_id",
 				);
 				continue;
 			}
-			covered += 1;
+			if (seen.has(rec.id)) continue;
+			seen.add(rec.id);
 			if (fingerprintCursor.shouldEmit(rec)) {
 				await deps.emitRecord("shared_conversations", rec);
 			}
+		}
+		if (items.length >= limit && seen.size === before && rejected === rejectedBefore) {
+			reportOwnedListStalled(deps, "shared_conversations");
+			sawError = true;
+			break;
 		}
 		if (items.length < limit) {
 			break;
@@ -3628,7 +3634,7 @@ export async function runSharedConversationsStream(
 					action: "retry_on_connector_upgrade",
 					retryable: false,
 				},
-				diagnostics: { offset, considered },
+				diagnostics: { offset, considered: seen.size + rejected },
 			});
 			sawError = true;
 			break;
@@ -3646,19 +3652,13 @@ export async function runSharedConversationsStream(
 				fingerprints: fingerprintCursor.toState(),
 			},
 		});
-		// `shared_conversations` is a full scan with no detail-hydration phase, so
-		// the enumerated boundary is its own coverage. Emitting this only on a
-		// clean pass is the point: an account with zero shares then proves
-		// considered === covered === 0 instead of leaving a committed checkpoint
-		// with no positive evidence behind it, while every failure path above
-		// breaks out before reaching here and proves nothing. `covered` may be
-		// strictly less than `considered` when a listed share was rejected for a
-		// missing id/share_id — see the reject-tracking comment above.
+		// Fingerprint-suppressed records were still observed and counted once; a
+		// listed share rejected for a missing id keeps `covered` below `considered`.
 		deps.emit(
 			buildChatGptRejectAwareFullScanCoverageMessage(
 				"shared_conversations",
-				considered,
-				covered,
+				seen.size + rejected,
+				seen.size,
 			),
 		);
 	}

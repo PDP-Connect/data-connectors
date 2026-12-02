@@ -10,6 +10,8 @@ import { makePagingApi } from "./__fixtures__/paging-conversation-api.ts";
 import {
 	ChatGptRecoverableRetryExhaustedError,
 	runConversationsAndMessagesStreams,
+	runCustomGptsStream,
+	runSharedConversationsStream,
 } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 import type {
@@ -201,4 +203,66 @@ test("ChatGPT conversation history drains four primary pages and a page-three re
 		"each ID appears once across both runs",
 	);
 	assert.deepEqual(resumed.cursor, complete.cursor);
+});
+
+async function runOwnedList(
+	stream: "custom_gpts" | "shared_conversations",
+	pages: readonly ChatGptFetchResult[],
+) {
+	const harness = makeRecordingEmit(validateRecord);
+	const requests: string[] = [];
+	const api: ChatGptApi = {
+		...makePagingApi({ list: () => [], detail: (id) => makeDetail(id, 0) }),
+		async fetch(path) {
+			requests.push(path);
+			const response = pages[requests.length - 1];
+			assert.ok(response, "unexpected extra listing request");
+			return response;
+		},
+	};
+	const deps = {
+		api,
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		progress: () => Promise.resolve(),
+		requested: new Map([[stream, { name: stream }]]),
+	};
+	if (stream === "custom_gpts") await runCustomGptsStream(deps);
+	else await runSharedConversationsStream(deps);
+	return { requests, messages: harness.protocolMessages, records: harness.emitted };
+}
+
+const ownedPage = (items: unknown[], cursor?: string): ChatGptFetchResult => ({
+	status: 200,
+	json: { items, ...(cursor === undefined ? {} : { cursor }) },
+});
+
+test("custom GPT inventory follows a fresh cursor after an empty page", async () => {
+	const r = await runOwnedList("custom_gpts", [
+		ownedPage([], "next"),
+		ownedPage([{ id: "g-fixture" }]),
+	]);
+	assert.equal(r.requests.length, 2);
+	assert.match(r.requests[1] ?? "", /cursor=next/);
+	assert.deepEqual(r.records.map((row) => row.data.id), ["g-fixture"]);
+	assert.ok(r.messages.some((m) => m.type === "STATE"));
+});
+
+test("an empty custom GPT page with no cursor proves genuinely empty inventory", async () => {
+	const r = await runOwnedList("custom_gpts", [ownedPage([])]);
+	assert.equal(r.requests.length, 1);
+	assert.ok(r.messages.some((m) => m.type === "STATE"));
+});
+
+test("duplicate-only pages are incomplete, but overlapping pages with new IDs can finish", async () => {
+	const full = Array.from({ length: 100 }, (_, i) => ({ id: `fixture-${i}` }));
+	const repeated = await runOwnedList("shared_conversations", [ownedPage(full), ownedPage(full)]);
+	assert.equal(repeated.records.length, 100);
+	assert.equal(repeated.messages.some((m) => m.type === "STATE"), false);
+	const overlapping = await runOwnedList("shared_conversations", [
+		ownedPage(full),
+		ownedPage([full[99], { id: "fixture-100" }]),
+	]);
+	assert.equal(overlapping.records.length, 101);
+	assert.ok(overlapping.messages.some((m) => m.type === "STATE"));
 });
