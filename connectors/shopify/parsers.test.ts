@@ -25,6 +25,7 @@ import {
 	hasOrderCountMismatch,
 	hasVerifiedOrdersEnd,
 	parseDomOrderCards,
+	parseDomOrderCardsWithCoverage,
 	parseOrderRef,
 } from "./parsers.ts";
 import type { ApolloCache } from "./types.ts";
@@ -105,9 +106,19 @@ test("parseDomOrderCards does not join an ISO fraction across blocks or onto a c
 test("parseDomOrderCards keeps two orders that read the same but have different order links", () => {
 	const card = (id: string) =>
 		`<div class="order-card"><a href="/orders/${id}">Acme Goods</a><div><span>$12.50</span> <span>2 items</span></div><div>Delivered</div></div>`;
-	const orders = parseDomOrderCards(`<main>${card("same-a")}${card("same-b")}</main>`);
+	const { orders, unkeyedCardCount } = parseDomOrderCardsWithCoverage(`<main>${card("same-a")}${card("same-b")}</main>`);
+	assert.equal(unkeyedCardCount, 0);
 	assert.equal(orders.length, 2);
 	assert.equal(new Set(orders.map((order) => order.id)).size, 2);
+});
+
+test("Shop DOM cards without their own order link are counted once and never emitted", () => {
+	const html = `<main>
+		<div class="order-card"><a href="/account/order-history">Acme Goods</a><a href="/merchant/acme">Store</a><div>2 items · $12.50</div></div>
+		<div class="order-card"><div>2 items · $12.50</div></div>
+	</main>`;
+	assert.deepEqual(parseDomOrderCardsWithCoverage(html), { orders: [], unkeyedCardCount: 2 });
+	assert.deepEqual(parseDomOrderCards(html), []);
 });
 
 test("parseDomOrderCards reads status after a nested order summary", () => {

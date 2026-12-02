@@ -103,8 +103,20 @@ function cardText(node: Node): string {
  * walk and maps only fields that the visible card supports; item titles and
  * dates stay absent instead of being inferred.
  */
+export interface DomOrderCoverage {
+	orders: ParsedOrder[];
+	unkeyedCardCount: number;
+}
+
 export function parseDomOrderCards(html: string): ParsedOrder[] {
+	return parseDomOrderCardsWithCoverage(html).orders;
+}
+
+export function parseDomOrderCardsWithCoverage(html: string): DomOrderCoverage {
 	const { document } = parseHTML(html);
+	const cardSelector = '.order-card, [data-testid*="order-card"], [data-test*="order-card"]';
+	const cards = new Set<Element>(document.querySelectorAll(cardSelector));
+	let unkeyedCardCount = 0;
 	const orders: ParsedOrder[] = [];
 	const seen = new Set<string>();
 	for (const link of document.querySelectorAll<HTMLAnchorElement>(
@@ -118,23 +130,25 @@ export function parseDomOrderCards(html: string): ParsedOrder[] {
 			continue;
 		}
 		if (!isShopOrigin(url.origin)) continue;
-		const card =
-			link.closest<HTMLElement>(
-				'.order-card, [data-testid*="order"], [data-test*="order"], div[class]',
-			) ?? link;
+		const card = link.closest(cardSelector) ?? link.closest<HTMLElement>(
+			'[data-testid*="order"], [data-test*="order"], div[class]',
+		) ?? link;
+		cards.add(card);
+	}
+	for (const card of cards) {
 		const text = cardText(card);
 		if (text.length < 10) continue;
 		const money = text.match(SHOP_MONEY_RE);
 		const itemCount = text.match(SHOP_ITEM_COUNT_RE);
 		if (!money && !itemCount) continue;
 
-		const orderUrl = resolveCardOrderUrl(card, url);
-		// Two orders can read the same (same shop, same total, same item count);
-		// their order links are what tell them apart, so key on the link and use
-		// the visible text only when the card has no order link of its own.
-		const key = /\/orders?\//.test(orderUrl.pathname)
-			? canonicalShopUrl(orderUrl.href)
-			: text.slice(0, 120);
+		const orderUrl = resolveCardOrderUrl(card);
+		if (orderUrl === null) {
+			unkeyedCardCount += 1;
+			continue;
+		}
+		// Equal visible text does not make two order links the same order.
+		const key = canonicalShopUrl(orderUrl.href);
 		if (seen.has(key)) continue;
 		seen.add(key);
 
@@ -167,7 +181,7 @@ export function parseDomOrderCards(html: string): ParsedOrder[] {
 			totalCents: Number.isFinite(amount) ? Math.round(amount * 100) : null,
 		});
 	}
-	return orders;
+	return { orders, unkeyedCardCount };
 }
 
 
@@ -193,10 +207,10 @@ function readDomOrderStatus(card: Element): string | null {
 	return phrase && !/^not shipped$/i.test(phrase) ? phrase : null;
 }
 
-function resolveCardOrderUrl(card: Element, fallback: URL): URL {
-	for (const cardLink of card.querySelectorAll<HTMLAnchorElement>(
-		"a[href]",
-	)) {
+function resolveCardOrderUrl(card: Element): URL | null {
+	const links: Element[] = Array.from(card.querySelectorAll("a[href]"));
+	if (card.matches("a[href]")) links.unshift(card);
+	for (const cardLink of links) {
 		const href = cardLink.getAttribute("href") ?? "";
 		let url: URL;
 		try {
@@ -204,11 +218,11 @@ function resolveCardOrderUrl(card: Element, fallback: URL): URL {
 		} catch {
 			continue;
 		}
-		if (isShopOrigin(url.origin) && /\/orders?\//.test(url.pathname)) {
+		if (isShopOrigin(url.origin) && /\/orders?\/[^/]+/.test(url.pathname)) {
 			return url;
 		}
 	}
-	return fallback;
+	return null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
