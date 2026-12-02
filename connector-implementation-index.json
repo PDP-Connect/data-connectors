@@ -14525,7 +14525,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -23109,7 +23109,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.41",
+				"version": "0.2.43",
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -27456,7 +27456,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.49",
+				"version": "0.1.50",
 				"display_name": "Strava (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -31009,7 +31009,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
