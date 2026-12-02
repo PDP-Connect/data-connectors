@@ -128,6 +128,31 @@ test("an explicitly empty option value names the missing value", async () => {
   assert.equal(result.stderr.trim(), "Missing value for --lock");
 });
 
+test("install and verify refuse competing sources before reading either", async () => {
+  await withTempDir(async (dir) => {
+    const root = join(dir, "install");
+    const missing = join(dir, "missing.lock");
+    // Give the parser an invalid reference first; the baseline takes its parsing path,
+    // not the explicit local exclusivity decision. No test case needs a registry.
+    const env = { NODE_OPTIONS: "--import=data:text/javascript,globalThis.fetch=()=>{throw%20new%20Error('unexpected%20network%20in%20fixture')}" };
+    for (const command of ["install", "verify"]) {
+      const tail = ["--install-root", root, "--layout", "snapshot"];
+      for (const reference of ["not an OCI reference", "ghcr.io/example/connector@sha256:" + "a".repeat(64)]) {
+        const both = await runCli([command, "--lock", missing, "--oci", reference, ...tail], { env });
+        assert.equal(both.code, 1, both.stderr);
+        assert.match(both.stderr, /--lock and --oci are mutually exclusive/);
+        assert.equal(both.stdout, "");
+        assert.equal(existsSync(root), false);
+      }
+      for (const only of [["--lock", missing], ["--oci", "not an OCI reference"]]) {
+        const result = await runCli([command, ...only, ...tail], { env });
+        assert.equal(result.code, 1, result.stderr);
+        assert.doesNotMatch(result.stderr, /mutually exclusive/);
+      }
+    }
+  });
+});
+
 for (const command of ["lock", "updates"]) {
   test(`\`${command}\` is not a command`, async () => {
     const result = await runCli([command]);
