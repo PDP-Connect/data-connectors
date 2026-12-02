@@ -130,6 +130,11 @@ import {
 	evaluateClaimEligibility,
 } from "../src/scenario/claims.ts";
 import {
+	connectorSettingsPolicy,
+	connectorSettingsShapeError,
+	resolveReplayConnectorSettings,
+} from "../src/scenario/connector-settings.ts";
+import {
 	emptyDetailGapsPage,
 	isDetailGapsPageRequestLine,
 } from "../src/scenario/detail-gaps-page.ts";
@@ -1227,6 +1232,10 @@ export function createInactivityWatchdog(
 function runReplaySubprocess(args: {
 	bridgeUrl?: string;
 	connectorPath: string;
+	/** The scenario's recorded `connector_settings` knobs, already checked
+	 *  against the shell by `resolveConnectorSettingsForVerify` — set on the
+	 *  child so replay runs with the recording's settings. */
+	connectorSettings: Readonly<Record<string, string>>;
 	/** Extra directories to bind read-only into the sandbox, beyond
 	 *  `filesystemInput`'s own directory — currently only the
 	 *  `recorded-browser` driver's evidence directory (the scenario file's
@@ -1281,6 +1290,7 @@ function runReplaySubprocess(args: {
 		const { preloadPath } = args;
 		const childEnv: NodeJS.ProcessEnv = {
 			...subprocessEnv(),
+			...args.connectorSettings,
 			// Sandbox-local HOME/TMPDIR/XDG_CACHE_HOME (P1-2, ninth review) —
 			// only when isolation is actually active (`args.isolate` truthy);
 			// `sandboxScratchEnv` itself already no-ops to `{}` when
@@ -2042,6 +2052,52 @@ function resolveDeclaredFilesystemInputForVerify(
 		: resolveFilesystemInput(args.connector, declared, process.env);
 }
 
+/**
+ * Resolves the connector tuning knobs replay runs with (see
+ * src/scenario/connector-settings.ts). A scenario that recorded them replays
+ * with exactly those values, and a shell value that contradicts the recording
+ * throws — the replay would follow a different request plan than the oracle.
+ * A scenario recorded before the field existed gets the shell's environment,
+ * as before, and says so.
+ */
+function resolveConnectorSettingsForVerify(
+	args: CliArgs,
+	scenario: ConnectorScenario,
+): Readonly<Record<string, string>> {
+	const policy = connectorSettingsPolicy(
+		args.connector,
+		args.entrypoint ? undefined : readManifest(args.connector),
+	);
+	const shapeError = connectorSettingsShapeError(
+		policy,
+		scenario.connector_settings,
+	);
+	if (shapeError !== undefined) {
+		throw new Error(shapeError);
+	}
+	const resolved = resolveReplayConnectorSettings(
+		policy,
+		scenario,
+		process.env,
+	);
+	if (resolved.legacy) {
+		process.stdout.write(
+			"  connector settings: not recorded (scenario predates connector_settings); the shell's environment is passed through\n",
+		);
+		return resolved.apply;
+	}
+	if (resolved.conflicts.length > 0) {
+		throw new Error(
+			`the shell's connector settings contradict the recording; unset them or record again:\n  ${resolved.conflicts.join("\n  ")}`,
+		);
+	}
+	const entries = Object.entries(resolved.apply);
+	process.stdout.write(
+		`  connector settings: ${entries.length === 0 ? "(none recorded)" : entries.map(([n, v]) => `${n}=${v}`).join(", ")} (from the scenario)\n`,
+	);
+	return resolved.apply;
+}
+
 async function main(): Promise<void> {
 	const args = parseArgs(process.argv.slice(2));
 	const connectorPath = resolveConnectorPath(args);
@@ -2051,6 +2107,7 @@ async function main(): Promise<void> {
 	// and presence-guarded in the pre-flight tier below — see
 	// src/scenario/filesystem-input.ts.
 	let filesystemInput: ResolvedFilesystemInput | undefined;
+	let connectorSettings: Readonly<Record<string, string>> = {};
 
 	// FIX 3: identity binding — fails BEFORE any subprocess is spawned.
 	// Errors here are treated the same as the loadScenario/parseArgs failures
@@ -2062,6 +2119,7 @@ async function main(): Promise<void> {
 		// above, fails before any subprocess is spawned.
 		assertSupportedEnvironmentDrivers(scenario);
 		filesystemInput = resolveDeclaredFilesystemInputForVerify(args);
+		connectorSettings = resolveConnectorSettingsForVerify(args, scenario);
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		process.stderr.write(`[scenario-verify] FATAL: ${message}\n`);
@@ -2321,6 +2379,7 @@ async function main(): Promise<void> {
 		};
 		try {
 			result = await runReplaySubprocess({
+				connectorSettings,
 				connectorPath,
 				preloadPath,
 				// The scenario's own evidence directory (holding har_path and
@@ -2423,6 +2482,7 @@ async function main(): Promise<void> {
 			};
 			try {
 				result = await runReplaySubprocess({
+					connectorSettings,
 					connectorPath,
 					bridgeUrl: bridge.url,
 					...(filesystemInput === undefined ? {} : { filesystemInput }),

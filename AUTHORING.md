@@ -121,7 +121,7 @@ The rules behind each step are in the [connector authoring guide](packages/polyf
    node --import tsx packages/polyfill-connectors/bin/scenario-record.ts <key>
    ```
 
-   It prints the path of the scenario file, under `packages/polyfill-connectors/runs/<key>/`. The scenario holds your account data and stays on your machine. For a browser connector, add `--record-har`. It also saves the HTTP archive (HAR) and the browser's storage state, and without them a browser scenario cannot replay.
+   It prints the path of the scenario file, under `packages/polyfill-connectors/runs/<key>/`. The scenario holds your account data and stays on your machine. It also stores the tuning settings the run used, such as `PDPP_CHATGPT_MAX_DETAIL_FETCHES_PER_RUN=40`: variables named `PDPP_<KEY>_*` or listed in the manifest's `runtime_requirements.environment_variables`, with a number or boolean value and no credential, location or endpoint word in the name. Step 6 replays with those values and stops if your shell sets a different one. The command names, without values, any other such variable it did not store. For a browser connector, add `--record-har`. It also saves the HTTP archive (HAR) and the browser's storage state, and without them a browser scenario cannot replay.
 
 6. Replay the scenario against your code.
 

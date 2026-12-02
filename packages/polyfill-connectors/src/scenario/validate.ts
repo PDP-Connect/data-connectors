@@ -22,6 +22,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { connectorSettingsShapeError } from "./connector-settings.ts";
 import type {
 	ConnectorScenario,
 	ScenarioInteraction,
@@ -59,6 +60,16 @@ function fail(reason: string, detail: string): never {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function validateConnectorSettings(scenario: ConnectorScenario): void {
+	const error = connectorSettingsShapeError(
+		undefined,
+		(scenario as { connector_settings?: unknown }).connector_settings,
+	);
+	if (error !== undefined) {
+		fail("invalid_connector_settings", error);
+	}
 }
 
 function validateFormat(scenario: ConnectorScenario): void {
@@ -385,6 +396,7 @@ export function validateScenario(scenario: ConnectorScenario): void {
 	validateFormat(scenario);
 	validateCapture(scenario);
 	validateConnectorRef(scenario);
+	validateConnectorSettings(scenario);
 	validateRunsNonEmpty(scenario);
 	validateStateFromRun(scenario);
 	scenario.runs.forEach((run, runIndex) => {

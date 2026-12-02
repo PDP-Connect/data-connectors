@@ -5718,3 +5718,155 @@ test("scenario-record and scenario-verify answer DETAIL_GAPS_PAGE_REQUEST with a
 		rmSync(tmpDir, { recursive: true, force: true });
 	}
 });
+
+// ─── connector_settings: replay runs with the recording's tuning knobs ─────
+
+const SETTINGS_STUB_CONNECTOR_PATH = join(
+	PACKAGE_ROOT,
+	"src",
+	"test-fixtures",
+	"scenario-settings-stub-connector.ts",
+);
+
+test("scenario-record captures allowlisted connector tuning knobs (never secret-shaped ones) and scenario-verify replays with them, failing on a contradicting shell value", async () => {
+	const stubProvider = await startStubProvider();
+	const tmpDir = mkdtempSync(join(tmpdir(), "scenario-cli-settings-"));
+	const scenarioPath = join(tmpDir, "settings.scenario.json");
+	const verifyArgs = [
+		"scenario-settings-stub",
+		"--entrypoint",
+		SETTINGS_STUB_CONNECTOR_PATH,
+		scenarioPath,
+	];
+	try {
+		const recordResult = runRecordCli(
+			[
+				"scenario-settings-stub",
+				"--entrypoint",
+				SETTINGS_STUB_CONNECTOR_PATH,
+				"--out",
+				scenarioPath,
+			],
+			{
+				PDPP_SCENARIO_STUB_BASE_URL: stubProvider.url,
+				PDPP_SCENARIO_SETTINGS_STUB_PAGE_SIZE: "7",
+				// In the connector's namespace but credential-shaped: never captured.
+				PDPP_SCENARIO_SETTINGS_STUB_API_TOKEN: "77",
+				PDPP_SCENARIO_SETTINGS_STUB_REMOTE_CDP_URL: "http://127.0.0.1:9",
+				// Knob-shaped name, non-knob value: never captured.
+				PDPP_SCENARIO_SETTINGS_STUB_MODE: "secret-looking-value",
+			},
+		);
+		assert.equal(
+			recordResult.code,
+			0,
+			`scenario-record failed: stdout=${recordResult.stdout} stderr=${recordResult.stderr}`,
+		);
+		assert.match(
+			recordResult.stdout,
+			/connector settings captured: PDPP_SCENARIO_SETTINGS_STUB_PAGE_SIZE=7\n/,
+		);
+		assert.match(
+			recordResult.stdout,
+			/connector settings NOT captured .*: PDPP_SCENARIO_SETTINGS_STUB_API_TOKEN, PDPP_SCENARIO_SETTINGS_STUB_MODE, PDPP_SCENARIO_SETTINGS_STUB_REMOTE_CDP_URL - scenario-verify does not set these/,
+		);
+		const raw = readFileSync(scenarioPath, "utf8");
+		const scenario = JSON.parse(raw) as ConnectorScenario;
+		assert.deepEqual(scenario.connector_settings, {
+			env: [["PDPP_SCENARIO_SETTINGS_STUB_PAGE_SIZE", "7"]],
+		});
+		assert.doesNotMatch(raw, /secret-looking-value|API_TOKEN|CDP_URL/);
+		await stubProvider.close();
+
+		// The regression: replay WITHOUT the knob in the shell must PASS.
+		const plain = runVerifyCli(verifyArgs, {
+			PDPP_SCENARIO_STUB_BASE_URL: stubProvider.url,
+		});
+		assert.equal(
+			plain.code,
+			0,
+			`replay without the knob set failed: stdout=${plain.stdout} stderr=${plain.stderr}`,
+		);
+		assert.match(
+			plain.stdout,
+			/connector settings: PDPP_SCENARIO_SETTINGS_STUB_PAGE_SIZE=7 \(from the scenario\)/,
+		);
+		assert.match(plain.stdout, /run 0: PASS/);
+		assert.match(plain.stdout, /run 1: PASS/);
+
+		// The same value in the shell is not a conflict.
+		const same = runVerifyCli(verifyArgs, {
+			PDPP_SCENARIO_STUB_BASE_URL: stubProvider.url,
+			PDPP_SCENARIO_SETTINGS_STUB_PAGE_SIZE: "7",
+		});
+		assert.equal(same.code, 0, `stdout=${same.stdout} stderr=${same.stderr}`);
+
+		// A contradicting shell value fails before any subprocess, naming it.
+		const conflict = runVerifyCli(verifyArgs, {
+			PDPP_SCENARIO_STUB_BASE_URL: stubProvider.url,
+			PDPP_SCENARIO_SETTINGS_STUB_PAGE_SIZE: "3",
+		});
+		assert.equal(conflict.code, 1, `stdout=${conflict.stdout}`);
+		assert.match(
+			conflict.stderr,
+			/FATAL: the shell's connector settings contradict the recording.*\n.*PDPP_SCENARIO_SETTINGS_STUB_PAGE_SIZE: the shell sets "3" but the scenario was recorded with "7"/,
+		);
+		assert.doesNotMatch(conflict.stdout, /run 0:/);
+
+		// A knob the recording did not have is a conflict too.
+		const extra = runVerifyCli(verifyArgs, {
+			PDPP_SCENARIO_STUB_BASE_URL: stubProvider.url,
+			PDPP_SCENARIO_SETTINGS_STUB_MAX_ITEMS: "5",
+		});
+		assert.equal(extra.code, 1, `stdout=${extra.stdout}`);
+		assert.match(
+			extra.stderr,
+			/PDPP_SCENARIO_SETTINGS_STUB_MAX_ITEMS: the shell sets "5" but the scenario was recorded without it/,
+		);
+
+		// A scenario recorded before the field existed still replays, with the
+		// shell's environment passed through.
+		const legacyPath = join(tmpDir, "legacy.scenario.json");
+		const { connector_settings: _dropped, ...legacy } = scenario;
+		writeFileSync(legacyPath, `${JSON.stringify(legacy, null, 2)}\n`);
+		const legacyArgs = [...verifyArgs.slice(0, -1), legacyPath];
+		const legacyWithEnv = runVerifyCli(legacyArgs, {
+			PDPP_SCENARIO_STUB_BASE_URL: stubProvider.url,
+			PDPP_SCENARIO_SETTINGS_STUB_PAGE_SIZE: "7",
+		});
+		assert.equal(
+			legacyWithEnv.code,
+			0,
+			`stdout=${legacyWithEnv.stdout} stderr=${legacyWithEnv.stderr}`,
+		);
+		assert.match(
+			legacyWithEnv.stdout,
+			/connector settings: not recorded \(scenario predates connector_settings\)/,
+		);
+		const legacyWithoutEnv = runVerifyCli(legacyArgs, {
+			PDPP_SCENARIO_STUB_BASE_URL: stubProvider.url,
+		});
+		assert.notEqual(legacyWithoutEnv.code, 0);
+
+		// A scenario is untrusted input: a name outside the allowlist is refused.
+		const injectedPath = join(tmpDir, "injected.scenario.json");
+		writeFileSync(
+			injectedPath,
+			JSON.stringify({
+				...scenario,
+				connector_settings: { env: [["NODE_OPTIONS", "1"]] },
+			}),
+		);
+		const injected = runVerifyCli([...verifyArgs.slice(0, -1), injectedPath], {
+			PDPP_SCENARIO_STUB_BASE_URL: stubProvider.url,
+		});
+		assert.equal(injected.code, 1);
+		assert.match(
+			injected.stderr,
+			/NODE_OPTIONS, which is not a capturable setting of this connector/,
+		);
+	} finally {
+		await stubProvider.close().catch(() => undefined);
+		rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
