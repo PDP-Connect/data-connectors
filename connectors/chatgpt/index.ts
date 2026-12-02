@@ -2484,6 +2484,20 @@ function stateFetchedAt(deps: Pick<StreamDeps, "emittedAt">): string {
 	return deps.emittedAt ?? nowIso();
 }
 
+/**
+ * The clock the messages STATE reads for `pacing_recorded_at_ms`: the run's
+ * emittedAt, for the reason `StreamDeps.emittedAt` gives. The warm-start
+ * staleness guard then measures from the start of the run that learned the
+ * interval, which can only make a learned interval look older, never fresher.
+ */
+function statePacingClock(
+	deps: Pick<StreamDeps, "emittedAt">,
+): () => number {
+	const emittedAtMs =
+		deps.emittedAt === undefined ? Number.NaN : Date.parse(deps.emittedAt);
+	return Number.isFinite(emittedAtMs) ? () => emittedAtMs : Date.now;
+}
+
 /** Mutable holder shared by the recovery and forward detail passes of one run. */
 export interface ChatGptBatchFallbackLog {
 	logged: boolean;
@@ -6335,14 +6349,17 @@ export async function runMessagesAndConversationsWithDetail(
 		);
 	}
 
-	function conversationIdsWithinDetailBudget(): string[] {
-		const remainingDetailBudget = Number.isFinite(runBudget.maxFetches)
-			? Math.max(0, runBudget.maxFetches - runBudget.count)
-			: convosToSync.length;
-		return convosToSync
-			.slice(0, remainingDetailBudget)
-			.map((conversation) => conversation.id);
-	}
+	// Batch requests cover only conversations the run cap can still hydrate.
+	// The lane hydrates in list order and spends one unit of the cap per
+	// hydration, so that is the first `remaining` conversations of this pass,
+	// fixed here when the pass starts. Reading the cap again when each batch is
+	// sent made a batch's ids depend on how far the lane had got by then: the
+	// same run sent different batches depending on response timing, and its
+	// recording could not be replayed. A conversation past this end that the
+	// lane still reaches (an earlier one did not spend the cap) is read alone.
+	const batchBudgetEnd = Number.isFinite(runBudget.maxFetches)
+		? Math.max(0, runBudget.maxFetches - runBudget.count)
+		: convosToSync.length;
 
 	function cachedBatchDetailId(
 		detail: ChatGptFetchResult,
@@ -6461,11 +6478,9 @@ export async function runMessagesAndConversationsWithDetail(
 		) {
 			const start = nextBatchStart;
 			nextBatchStart = start + CHATGPT_CONVERSATION_BATCH_MAX_IDS;
-			const budgetIds = new Set(conversationIdsWithinDetailBudget());
 			const chunkIds = convosToSync
-				.slice(start, nextBatchStart)
-				.map((conversation) => conversation.id)
-				.filter((id) => budgetIds.has(id));
+				.slice(start, Math.min(nextBatchStart, batchBudgetEnd))
+				.map((conversation) => conversation.id);
 			if (chunkIds.length === 0) continue;
 			const request = fetchConversationDetailBatch(
 				fetchBatch,
@@ -7585,7 +7600,10 @@ function persistChatGptPacingStateOnly(
 	// The updated 404 obligations, or null when the run changed none.
 	notFoundTable: NotFoundTable | null,
 ): void {
-	const pacingFields = buildChatGptPacingStateFields(deps.providerBudget);
+	const pacingFields = buildChatGptPacingStateFields(
+		deps.providerBudget,
+		statePacingClock(deps),
+	);
 	if (Object.keys(pacingFields).length === 0 && notFoundTable === null) {
 		return;
 	}
@@ -8367,7 +8385,10 @@ async function emitMessagesCoverageAndState(
 			last_update_time: maxMessagesUpdate,
 			...(backfill === null ? {} : { backfill }),
 			...notFoundCursorFields(notFoundTable),
-			...buildChatGptPacingStateFields(deps.providerBudget),
+			...buildChatGptPacingStateFields(
+				deps.providerBudget,
+				statePacingClock(deps),
+			),
 		},
 	});
 }

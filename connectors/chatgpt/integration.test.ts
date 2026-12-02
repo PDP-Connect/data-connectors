@@ -3564,6 +3564,69 @@ test("runMessagesAndConversationsWithDetail: batch detail happy path avoids per-
 	assert.deepEqual(coverage.gapKeys, []);
 });
 
+test("runMessagesAndConversationsWithDetail: capped batch requests hold the same ids whatever the response timing", async () => {
+	// Replay serves recorded batch responses by request body, so a capped run
+	// must send the same batches however fast the provider answers. Each batch
+	// covers the conversations the cap can still hydrate when the pass starts.
+	const runWithBatchDelays = async (delaysMs: readonly number[]) => {
+		const harness = makeRecordingEmit(validateRecord);
+		const batchCalls: string[][] = [];
+		const fetches: string[] = [];
+		const api: ChatGptApi = {
+			auth: (): Promise<never> =>
+				Promise.reject(new Error("fakeApi.auth() unused in this test")),
+			fetch: (path: string): Promise<ChatGptFetchResult> => {
+				fetches.push(path);
+				return Promise.resolve(
+					makeDetailOkForConversation(path.replace("/conversation/", "")),
+				);
+			},
+			fetchBatch: async (
+				ids: readonly string[],
+			): Promise<ChatGptFetchResult[]> => {
+				const delayMs = delaysMs[batchCalls.length] ?? 0;
+				batchCalls.push([...ids]);
+				await new Promise((resolve) => setTimeout(resolve, delayMs));
+				return ids.map((id) => makeDetailOkForConversation(id));
+			},
+		};
+		const deps: StreamDeps = {
+			api,
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			progress: (): Promise<void> => Promise.resolve(),
+			requested: new Map(
+				["conversations", "messages"].map((name) => [name, { name }]),
+			),
+		};
+		const coverage = await runMessagesAndConversationsWithDetail(
+			deps,
+			Array.from({ length: 40 }, (_, i) => makeConvo({ id: `convo-${i}` })),
+			makeEmitConversation(deps),
+			{
+				random: () => 0,
+				sleep: () => undefined,
+				runBudget: new ChatGptRunBudget({ maxFetches: 35 }),
+				batchMaxParallelism: 4,
+			},
+		);
+		return { batchCalls, fetches, hydrated: coverage.hydratedKeys };
+	};
+	const ids = (from: number, to: number) =>
+		Array.from({ length: to - from }, (_, i) => `convo-${from + i}`);
+	// The second batch answers last, after the lane has hydrated the first.
+	for (const delaysMs of [[0, 0, 0, 0], [0, 30, 0, 0]]) {
+		const run = await runWithBatchDelays(delaysMs);
+		assert.deepEqual(
+			run.batchCalls,
+			[ids(0, 10), ids(10, 20), ids(20, 30), ids(30, 35)],
+			`batch ids with batch response delays ${delaysMs.join(",")} ms`,
+		);
+		assert.deepEqual(run.fetches, [], "every hydrated conversation came from a batch");
+		assert.deepEqual(run.hydrated, ids(0, 35));
+	}
+});
+
 test("runMessagesAndConversationsWithDetail: batch omissions fall back only for omitted ids", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	const batchCalls: string[][] = [];

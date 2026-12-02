@@ -44,9 +44,13 @@ const ROUTES: Array<[RegExp, unknown]> = [
 	],
 	[/^\/gizmos\/mine/, { items: [], cursor: null }],
 	[/^\/shared_conversations\?/, { items: [], total: 0 }],
+	[/^\/conversations\/search\?/, { items: [] }],
+	[/^\/conversations\?/, { items: [], total: 0 }],
 ];
 
-test("collectChatGpt: every fetched_at in STATE is the run's emittedAt", async () => {
+async function collectStates(
+	streams: readonly string[],
+): Promise<EmittedMessage[]> {
 	const messages: EmittedMessage[] = [];
 	const fakePage = {
 		evaluate: ((fn: unknown, arg?: unknown): Promise<unknown> => {
@@ -65,13 +69,6 @@ test("collectChatGpt: every fetched_at in STATE is the run's emittedAt", async (
 		goto: () => Promise.resolve(null),
 		waitForFunction: () => Promise.resolve(null),
 	};
-	const streams = [
-		"memories",
-		"custom_gpts",
-		"custom_instructions",
-		"shared_conversations",
-		"account_plan",
-	];
 	const requested = new Map(streams.map((name) => [name, { name }]));
 	const emit = (msg: EmittedMessage): Promise<void> => {
 		messages.push(msg);
@@ -100,7 +97,18 @@ test("collectChatGpt: every fetched_at in STATE is the run's emittedAt", async (
 		requested,
 		state: {},
 	} as unknown as Parameters<typeof collectChatGpt>[0]);
+	return messages;
+}
 
+test("collectChatGpt: every fetched_at in STATE is the run's emittedAt", async () => {
+	const streams = [
+		"memories",
+		"custom_gpts",
+		"custom_instructions",
+		"shared_conversations",
+		"account_plan",
+	];
+	const messages = await collectStates(streams);
 	const fetchedAt = Object.fromEntries(
 		messages.flatMap((m) =>
 			m.type === "STATE"
@@ -112,4 +120,17 @@ test("collectChatGpt: every fetched_at in STATE is the run's emittedAt", async (
 		fetchedAt,
 		Object.fromEntries(streams.map((s) => [s, EMITTED_AT])),
 	);
+});
+
+test("collectChatGpt: messages STATE records pacing at the run's emittedAt", async () => {
+	const messages = await collectStates(["conversations", "messages"]);
+	const cursors = messages.flatMap((m) =>
+		m.type === "STATE" && m.stream === "messages"
+			? [m.cursor as { pacing_recorded_at_ms?: unknown }]
+			: [],
+	);
+	assert.ok(cursors.length > 0, "the run emits a messages STATE");
+	for (const cursor of cursors) {
+		assert.equal(cursor.pacing_recorded_at_ms, Date.parse(EMITTED_AT));
+	}
 });
