@@ -187,6 +187,10 @@ test("resolveAmazonStore: request, then page, then the one signed-in store, then
 
 test("postal codes in each store country's shape, normalized", () => {
 	assert.equal(
+		matchPostalCode("12345 Main St, Seattle, WA 98101", store("com")),
+		"98101",
+	);
+	assert.equal(
 		matchPostalCode("Seattle, WA 98101-1234", store("com")),
 		"98101-1234",
 	);
