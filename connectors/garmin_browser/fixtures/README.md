@@ -3,7 +3,7 @@
 Synthetic. No real Garmin data.
 
 The envelopes, the key names and each value's JSON type follow what connect.garmin.com served a
-signed-in browser page on 3 October 2026 for every endpoint below except HRV; every value is
+signed-in browser page on 3 October 2026 for every endpoint below except HRV and daily heart rate; every value is
 invented. Most keys the connector never reads are trimmed. Kept on purpose, unread: the handle
 (`displayName`, `ownerDisplayName`), account and device ids, names, coordinates and places, the
 `local*` sleep times, and near-miss keys a parser must be seen to ignore:
@@ -28,6 +28,7 @@ first night in `sleep-stats.json` has no `spO2`).
 | `training-status.json`, `training-status-empty.json` | `/gc-api/metrics-service/metrics/trainingstatus/daily/{day}` |
 | `activities.json` | `/gc-api/activitylist-service/activities/search/activities?startDate=…&endDate=…&start=…&limit=100` |
 | `daily-summaries-range.json` | `/gc-api/usersummary-service/v2/dailysummaries?startDate=…&endDate=…` |
+| `daily-heart-rate.json`, `daily-heart-rate-empty.json` | `/gc-api/wellness-service/wellness/dailyHeartRate?date=…` |
 
 `daily-summaries-range.json` was not observed on a live account, nor seen loaded by the web app.
 Its envelope and groups follow Garmin's own Personal API client (`garmin/connect-personal-api-python`,
@@ -37,6 +38,16 @@ the fields read here: GoldenCheetah (`src/Cloud/GarminPersonalAPI.cpp`: `heartRa
 (`MBombeck/HealthLog`, `src/lib/garmin/wire-types.ts`: `stress.avgLevel`, a day without data as an
 entry whose fields are all null, up to 365 days per request). Its first day carries the values of
 `daily-summary.json`, so both build the same record.
+
+`daily-heart-rate.json` and `daily-heart-rate-empty.json` were not observed on a live account
+either. Their keys follow the recorded responses of the same endpoint, read with the owner's handle
+in the path, in garth's test cassettes (`matin/garth`) and in `cyberjunky/python-garminconnect`
+(`get_heart_rates`): `restingHeartRate`, `minHeartRate`, `maxHeartRate`,
+`lastSevenDaysAvgRestingHeartRate`, `heartRateValueDescriptors` and `heartRateValues` as
+`[epoch_ms, bpm | null]` pairs two minutes apart. The connector reads the path without the handle,
+as it does for the daily summary; that the web app answers it so has not been checked on a live
+account. The day carries the resting and lowest heart rate of `daily-summary.json`, a null sample
+the parser must leave out, and the highest heart rate of the ride.
 
 The owner's account never recorded HRV Status, so its HRV window always answered 204 and the shape
 of `hrv-daily.json` was not observed on a live account. It follows the recorded responses in

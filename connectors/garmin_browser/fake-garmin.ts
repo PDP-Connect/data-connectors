@@ -30,6 +30,8 @@ export interface SiteData {
 	hrv: unknown[];
 	/** Activity rows, newest first. */
 	activities: unknown[];
+	/** Daily heart rate by day; any other day answers one with no values dated that day. */
+	heartRate: Record<string, unknown>;
 	/**
 	 * Whether `v2/dailysummaries` answers: off, it is a path the fake does not know (404), as the
 	 * live web app was not seen to load it. On, it answers `daily` in Garmin's documented range
@@ -58,6 +60,7 @@ export function fixtureData(): SiteData {
 		sleep: field(fixture("sleep-stats.json"), "individualStats") as unknown[],
 		hrv: field(fixture("hrv-daily.json"), "hrvSummaries") as unknown[],
 		activities: fixture("activities.json") as unknown[],
+		heartRate: { "2026-09-16": fixture("daily-heart-rate.json") },
 	};
 }
 
@@ -153,6 +156,16 @@ export function garminApi(
 			return json(
 				data.daily[day] ?? {
 					...(fixture("daily-summary-empty.json") as Obj),
+					calendarDate: day,
+				},
+			);
+		}
+		if (at === "/gc-api/wellness-service/wellness/dailyHeartRate") {
+			const day = query.get("date") ?? "";
+			if (!DAY.test(day)) return BAD_RANGE;
+			return json(
+				data.heartRate[day] ?? {
+					...(fixture("daily-heart-rate-empty.json") as Obj),
 					calendarDate: day,
 				},
 			);

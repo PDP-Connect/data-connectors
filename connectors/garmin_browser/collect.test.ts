@@ -67,6 +67,7 @@ const IDS: Record<Stream, string[]> = {
 	hrv: ["2026-09-14", "2026-09-15", "2026-09-16"],
 	training_status: ["2026-09-16"],
 	activities: ["41000101", "41000102"],
+	heart_rate: ["2026-09-16"],
 };
 const COUNTS = Object.fromEntries(
 	STREAMS.map((stream) => [stream, IDS[stream].length]),
@@ -138,6 +139,7 @@ const TRAINING = "/gc-api/metrics-service/metrics/trainingstatus/daily/";
 const SLEEP = "/gc-api/sleep-service/stats/sleep/daily/";
 const HRV = "/gc-api/hrv-service/hrv/daily/";
 const ACTIVITIES = "/gc-api/activitylist-service/activities/search/activities?";
+const HEART_RATE = "/gc-api/wellness-service/wellness/dailyHeartRate?date=";
 /** AGAIN's sleep and HRV reads. */
 const SLEEP_AGAIN = AGAIN.map(([from, to]) => `${SLEEP}${from}/${to}`);
 const HRV_AGAIN = AGAIN.map(([from, to]) => `${HRV}${from}/${to}`);
@@ -147,6 +149,7 @@ const PREFIX: Record<Stream, string> = {
 	hrv: HRV,
 	training_status: TRAINING,
 	activities: ACTIVITIES,
+	heart_rate: HEART_RATE,
 };
 /** The daily summaries' range read, which daily_summaries asks for before its days. */
 const SUMMARY_RANGE = "/gc-api/usersummary-service/v2/dailysummaries?";
@@ -420,6 +423,10 @@ test("collect: reads settings once, then each day of the daily streams and 28-da
 		days.map((day) => `${TRAINING}${day}`),
 	);
 	assert.deepEqual(
+		pathsOf(fake, "heart_rate"),
+		days.map((day) => `${HEART_RATE}${day}`),
+	);
+	assert.deepEqual(
 		pathsOf(fake, "sleep"),
 		WINDOWS.map(([from, to]) => `${SLEEP}${from}/${to}`),
 	);
@@ -440,7 +447,7 @@ test("collect: reads settings once, then each day of the daily streams and 28-da
 		fake.paths.filter((path) => path.startsWith(SUMMARY_RANGE)),
 		[`${SUMMARY_RANGE}startDate=2026-09-16&endDate=2026-09-20`],
 	);
-	assert.equal(fake.paths.length, 1 + 1 + 90 + 4 + 4 + 90 + 4);
+	assert.equal(fake.paths.length, 1 + 1 + 90 + 4 + 4 + 90 + 4 + 90);
 	// Streams one after another, in manifest order.
 	const order = fake.paths
 		.map(streamOf)
@@ -467,7 +474,7 @@ test("collect: pauses before each read after the first, never after the last", a
 	const fake = fakeGarmin();
 	await collect(fake, { pacing: { requestDelayMs: 5 } });
 	assert.equal(fake.log[0], "read settings");
-	assert.equal(fake.log.at(-1), "read activities");
+	assert.equal(fake.log.at(-1), "read heart_rate");
 	for (let i = 1; i < fake.log.length; i += 1) {
 		const pair = [fake.log[i - 1], fake.log[i]];
 		assert.ok(
@@ -785,6 +792,7 @@ test("collect: a stream whose first read fails saves no cursor, and the next str
 			"sleep",
 			"training_status",
 			"activities",
+			"heart_rate",
 		]),
 	);
 });
@@ -797,9 +805,10 @@ test("collect: sign-in lost partway skips that stream and every later one with r
 	assertSkips(h, "sign_in_required", SIGN_IN, [
 		"training_status",
 		"activities",
+		"heart_rate",
 	]);
 	assert.deepEqual(
-		pathsOf(fake, "activities"),
+		[...pathsOf(fake, "activities"), ...pathsOf(fake, "heart_rate")],
 		[],
 		"nothing read after the sign-in was lost",
 	);
@@ -811,7 +820,7 @@ test("collect: sign-in lost partway skips that stream and every later one with r
 		hrv: FULL,
 		training_status: { next_day: "2026-09-17", floor: FLOOR },
 	});
-	assert.deepEqual(countsOf(h), { ...COUNTS, activities: 0 });
+	assert.deepEqual(countsOf(h), { ...COUNTS, activities: 0, heart_rate: 0 });
 });
 
 test("collect: a range read that lands on Garmin's sign-in host skips it and every later stream", async () => {
@@ -827,6 +836,7 @@ test("collect: a range read that lands on Garmin's sign-in host skips it and eve
 		"hrv",
 		"training_status",
 		"activities",
+		"heart_rate",
 	]);
 	assert.deepEqual(statesOf(h), {
 		daily_summaries: FULL,
@@ -885,6 +895,7 @@ test("collect: the reload is spent once per run: a second 403 later asks for sig
 		"hrv",
 		"training_status",
 		"activities",
+		"heart_rate",
 	]);
 	assert.deepEqual(statesOf(h), {
 		daily_summaries: FULL,
@@ -1766,6 +1777,7 @@ function readsOf(fake: Fake): Record<Stream, unknown> {
 		}),
 		training_status: pathsOf(fake, "training_status").map(dayOf),
 		activities: piecesOf(fake),
+		heart_rate: pathsOf(fake, "heart_rate").map(dayOf),
 	};
 }
 
@@ -1779,6 +1791,7 @@ test("collect: a run from the last STATE re-reads the last week of each daily st
 		hrv: REREAD.windows,
 		training_status: REREAD.days,
 		activities: REREAD.windows,
+		heart_rate: REREAD.days,
 	});
 	assert.deepEqual(
 		statesOf(h),
@@ -1811,6 +1824,7 @@ test("collect: a night, an HRV night and an activity that reach Garmin 20 days l
 		hrv: REREAD.windows,
 		training_status: REREAD.days,
 		activities: REREAD.windows,
+		heart_rate: REREAD.days,
 	});
 	assert.deepEqual(idsOf(h, "sleep"), [late, ...IDS.sleep]);
 	assert.deepEqual(idsOf(h, "hrv"), [late, ...IDS.hrv]);
@@ -1863,6 +1877,7 @@ test("collect: a night, an HRV night and an activity that reach Garmin four week
 		hrv: windows,
 		training_status: days,
 		activities: windows,
+		heart_rate: days,
 	});
 	assert.deepEqual(idsOf(h, "sleep"), [late, ...IDS.sleep]);
 	assert.deepEqual(idsOf(h, "hrv"), [late, ...IDS.hrv]);
@@ -2222,6 +2237,7 @@ test("collect: a saved cursor whose re-read reaches back past its grant's start 
 			hrv: { since: "2026-09-10T00:00:00.000Z" },
 			training_status: { since: "2026-09-17T00:00:00.000Z" },
 			activities: { since: "2026-09-10T00:00:00.000Z" },
+			heart_rate: { since: "2026-09-17T00:00:00.000Z" },
 		},
 	});
 	assert.deepEqual(
@@ -2230,6 +2246,10 @@ test("collect: a saved cursor whose re-read reaches back past its grant's start 
 	);
 	assert.deepEqual(
 		pathsOf(fake, "training_status").map(dayOf),
+		daysFrom("2026-09-17", TODAY),
+	);
+	assert.deepEqual(
+		pathsOf(fake, "heart_rate").map(dayOf),
 		daysFrom("2026-09-17", TODAY),
 	);
 	// Consented by day: from the grant's first day.
@@ -2242,6 +2262,7 @@ test("collect: a saved cursor whose re-read reaches back past its grant's start 
 		...COUNTS,
 		daily_summaries: 0,
 		training_status: 0,
+		heart_rate: 0,
 	});
 	assert.deepEqual(messagesOf(h, "PROGRESS"), []);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
@@ -2253,6 +2274,7 @@ test("collect: a saved cursor whose re-read reaches back past its grant's start 
 		hrv: { ...FULL, reread: "2026-08-24" },
 		training_status: { ...FULL, reread: "2026-09-15" },
 		activities: { ...FULL, since_at },
+		heart_rate: { ...FULL, reread: "2026-09-15" },
 	});
 });
 

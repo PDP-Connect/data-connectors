@@ -850,6 +850,7 @@ test("planDays re-reads the overlap it is given before the cursor, never before 
 		hrv: 29,
 		training_status: 7,
 		activities: 29,
+		heart_rate: 7,
 	});
 	const forward = (
 		overlap: number,

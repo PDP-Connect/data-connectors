@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Pure builders from the JSON connect.garmin.com loads to the five streams' records. Every field
+ * Pure builders from the JSON connect.garmin.com loads to the six streams' records. Every field
  * is set by hand: the runtime ships the object passed to emitRecord, not Zod's parsed copy.
  *
  * Tolerant of what Garmin leaves out (it omits a key rather than send null, so an absent metric
@@ -35,7 +35,10 @@ export interface Window {
 	to: string;
 }
 
-export type DayStream = Extract<Stream, "daily_summaries" | "training_status">;
+export type DayStream = Extract<
+	Stream,
+	"daily_summaries" | "training_status" | "heart_rate"
+>;
 export type RangeStream = Extract<Stream, "sleep" | "hrv" | "activities">;
 
 const EMPTY: Built = { kind: "empty" };
@@ -240,14 +243,112 @@ export function trainingStatus(day: string, json: unknown): Built {
 	return built(record);
 }
 
+/** The most samples one day's heart rate may hold: one every 30 seconds. Garmin's are two minutes apart. */
+export const MAX_HEART_RATE_SAMPLES = 2880;
+
+/**
+ * Where a heart rate sample keeps its instant and its value: `heartRateValueDescriptors` names
+ * them. Absent, Garmin's documented order, `[timestamp, heartrate]`; present without either key,
+ * or naming them otherwise, a shape this parser does not know.
+ */
+function sampleIndexes(
+	value: unknown,
+): { at: number; bpm: number } | typeof DRIFT {
+	if (value === null || value === undefined) return { at: 0, bpm: 1 };
+	if (!Array.isArray(value)) return DRIFT;
+	const index = (key: string): number | undefined => {
+		const found = value.find(
+			(descriptor) => isObj(descriptor) && descriptor.key === key,
+		);
+		return isObj(found) &&
+			typeof found.index === "number" &&
+			Number.isSafeInteger(found.index) &&
+			found.index >= 0
+			? found.index
+			: undefined;
+	};
+	const at = index("timestamp");
+	const bpm = index("heartrate");
+	return at === undefined || bpm === undefined || at === bpm
+		? DRIFT
+		: { at, bpm };
+}
+
+/**
+ * A day's intraday samples, oldest first, each an instant and beats per minute. A sample with a
+ * null value is a gap Garmin recorded (the watch off the wrist): it is left out. A value that is
+ * not a number, an instant that does not parse, or more samples than one day can hold is a shape
+ * this parser does not know.
+ */
+function heartRateSamples(
+	rows: unknown,
+	descriptors: unknown,
+): Field<{ at: string; bpm: number }[]> {
+	if (rows === null || rows === undefined) return null;
+	if (!Array.isArray(rows)) return DRIFT;
+	const indexes = sampleIndexes(descriptors);
+	if (indexes === DRIFT) return DRIFT;
+	const samples: { at: string; bpm: number }[] = [];
+	for (const row of rows) {
+		if (!Array.isArray(row)) return DRIFT;
+		const bpm = number(row[indexes.bpm]);
+		if (bpm === DRIFT) return DRIFT;
+		if (bpm === null) continue;
+		const at = epochInstant(row[indexes.at]);
+		if (typeof at !== "string") return DRIFT;
+		samples.push({ at, bpm });
+	}
+	if (samples.length > MAX_HEART_RATE_SAMPLES) return DRIFT;
+	return samples.toSorted((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+}
+
+/**
+ * One day's heart rate, from `wellness-service/wellness/dailyHeartRate`: the day's resting, lowest
+ * and highest heart rate, Garmin's seven-day average resting heart rate, and the intraday samples.
+ * A day with no value and no sample is a day Garmin holds nothing for.
+ */
+export function dailyHeartRate(day: string, json: unknown): Built {
+	if (!isObj(json)) return UNREADABLE;
+	const samples = heartRateSamples(
+		json.heartRateValues,
+		json.heartRateValueDescriptors,
+	);
+	const metrics = {
+		resting_heart_rate_bpm: number(json.restingHeartRate),
+		min_heart_rate_bpm: number(json.minHeartRate),
+		max_heart_rate_bpm: number(json.maxHeartRate),
+		seven_day_average_resting_heart_rate_bpm: number(
+			json.lastSevenDaysAvgRestingHeartRate,
+		),
+	};
+	const noSamples =
+		samples === null || (Array.isArray(samples) && samples.length === 0);
+	if (
+		noSamples &&
+		metrics.resting_heart_rate_bpm === null &&
+		metrics.min_heart_rate_bpm === null &&
+		metrics.max_heart_rate_bpm === null
+	) {
+		return EMPTY;
+	}
+	// Another day's heart rate under this day's date would be data placed wrong.
+	if (json.calendarDate !== day) return UNREADABLE;
+	return built({
+		id: day,
+		date: day,
+		...metrics,
+		samples: samples === null ? [] : samples,
+	});
+}
+
 export function dayRecord(
 	stream: DayStream,
 	day: string,
 	json: unknown,
 ): Built {
-	return stream === "daily_summaries"
-		? dailySummary(day, json)
-		: trainingStatus(day, json);
+	if (stream === "daily_summaries") return dailySummary(day, json);
+	if (stream === "heart_rate") return dailyHeartRate(day, json);
+	return trainingStatus(day, json);
 }
 
 // ── One request per window ─────────────────────────────────────────────────

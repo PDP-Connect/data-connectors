@@ -65,6 +65,7 @@ export const OVERLAP: Record<Stream, number> = {
 	hrv: RANGE_OVERLAP_DAYS,
 	training_status: OVERLAP_DAYS,
 	activities: RANGE_OVERLAP_DAYS,
+	heart_rate: OVERLAP_DAYS,
 };
 /** The activities one request asks for, a size Garmin honours. An answer this full may have left some out. */
 export const PAGE_SIZE = 100;
@@ -83,6 +84,7 @@ export const TIME_RANGE_FIELD: Record<Stream, "date" | "start_at"> = {
 	hrv: "date",
 	training_status: "date",
 	activities: "start_at",
+	heart_rate: "date",
 };
 
 export interface Pacing {
@@ -121,9 +123,13 @@ export const PACING: Pacing = {
 
 // ── Paths: every one a GET, none carrying the owner's handle ──────────────
 export function dayPath(stream: DayStream, day: string): string {
-	return stream === "daily_summaries"
-		? `/gc-api/usersummary-service/usersummary/daily?calendarDate=${day}`
-		: `/gc-api/metrics-service/metrics/trainingstatus/daily/${day}`;
+	if (stream === "daily_summaries") {
+		return `/gc-api/usersummary-service/usersummary/daily?calendarDate=${day}`;
+	}
+	if (stream === "heart_rate") {
+		return `/gc-api/wellness-service/wellness/dailyHeartRate?date=${day}`;
+	}
+	return `/gc-api/metrics-service/metrics/trainingstatus/daily/${day}`;
 }
 
 /** Many days' summaries in one request, as Garmin's Personal API documents it. */
@@ -1458,7 +1464,9 @@ async function walkWindows(s: StreamRun, stream: RangeStream): Promise<Walk> {
 }
 
 const isDayStream = (stream: Stream): stream is DayStream =>
-	stream === "daily_summaries" || stream === "training_status";
+	stream === "daily_summaries" ||
+	stream === "training_status" ||
+	stream === "heart_rate";
 
 /**
  * Reads each requested stream in turn, from one page that stays on the app. The settings read
