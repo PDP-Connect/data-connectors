@@ -549,6 +549,23 @@ export function nextTag(buf: string, from: number): ScannedTag | null {
 		if (tag !== null) {
 			return tag;
 		}
+		// Keep fully framed but undecodable elements in the coverage tally.
+		// A > inside an attribute value isn't the end of the tag.
+		let quote: string | undefined;
+		for (let at = headEnd; at < buf.length; at += 1) {
+			const char = buf[at];
+			if (char === "<") break;
+			if (quote !== undefined) {
+				if (char === quote) quote = undefined;
+			} else if (char === '"' || char === "'") {
+				quote = char;
+			} else if (char === ">") {
+				return {
+					attrs: null, close, end: at + 1, open,
+					selfClosing: buf[at - 1] === "/",
+				};
+			}
+		}
 		re.lastIndex = m.index + 1;
 	}
 	return null;
@@ -810,9 +827,13 @@ function workoutTotal(
 	table: Readonly<Record<string, number>>,
 	field: string,
 ): number | null {
-	if (raw !== undefined && raw.trim() !== "") {
+	const stated = raw !== undefined && raw.trim() !== "";
+	if (stated && Number.isFinite(Number(raw))) {
 		return convertQuantity(raw, unit, table, el.pending, field);
 	}
+	// A stated total that is not a number falls through to the statistics, but
+	// when they cannot supply it either the figure was stated and unreadable,
+	// so the field is named rather than reported as never stated.
 	const p = el.pending;
 	const complete =
 		p.statisticsTruncated === 0 &&
@@ -831,6 +852,7 @@ function workoutTotal(
 		return null;
 	}
 	if (statistics.length === 0) {
+		if (stated) noteField(p, field);
 		return null;
 	}
 	let total = 0;
@@ -930,10 +952,10 @@ export function buildWorkoutEvent(
 	// them, so the type is held as a bounded copy, as a statistic's is.
 	return {
 		type: attrs.type
-			? heldForSchema(
+			? (heldForSchema(
 					attrs.type.replace(APPLE_HEALTH_WORKOUT_EVENT_PREFIX_RE, ""),
 					MAX_TYPE_LENGTH,
-				)
+				) || null)
 			: null,
 		date: isoDate(attrs.date),
 		duration_minutes: convertQuantity(
@@ -1125,7 +1147,7 @@ export function buildWorkoutRecord(
 	const endDate = isoDate(attrs.endDate);
 	const published = {
 		workout_activity_type: attrs.workoutActivityType
-			? attrs.workoutActivityType.replace(APPLE_HEALTH_WORKOUT_PREFIX_RE, "")
+			? (attrs.workoutActivityType.replace(APPLE_HEALTH_WORKOUT_PREFIX_RE, "") || null)
 			: null,
 		device: normaliseDevice(attrs.device, el.pending),
 		// Bounded at attach time in index.ts, with a tally per kind; nothing is
