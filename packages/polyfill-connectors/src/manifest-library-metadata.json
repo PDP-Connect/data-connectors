@@ -405,7 +405,8 @@
 				"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
 				"photo_event_time_missing": "We skipped some photos or videos that have no usable date or time",
 				"photos_not_found": "We couldn't find your Google Photos export",
-				"records_not_found": "We didn't find any records to import"
+				"records_not_found": "We didn't find any records to import",
+				"timeline_kept_on_device": "Your Google Timeline is kept on your phone, so this Takeout export has no location history"
 			}
 		}
 	},

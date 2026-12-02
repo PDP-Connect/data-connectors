@@ -10,7 +10,9 @@
  * ~/.pdpp/imports/google_takeout/).
  *
  * Streams:
- *   - location_history (Location History/Records.json)
+ *   - location_history (Location History/Records.json). A current export
+ *     whose Timeline is kept on the phone has only Timeline/Settings.json,
+ *     which holds no location records; that is reported, not parsed.
  *   - youtube_watch_history (YouTube and YouTube Music/history/watch-history.json)
  *   - search_history (My Activity/Search/MyActivity.json; searches only)
  *   - photos (Photos/ directory tree)
@@ -173,6 +175,26 @@ async function collectLocationHistory(
 	const stream = "location_history";
 	const file = resolveLocationFile(importDir);
 	const json = (file ? await readJsonIf(file) : null) as LocationFile | null;
+	if (!file && existsSync(join(importDir, "Timeline"))) {
+		// Google moved Timeline to the owner's phone: Maps keeps the data on
+		// the device, with only an optional encrypted backup on Google's
+		// servers. Takeout's Timeline folder then holds Timeline settings
+		// (Settings.json) and no location records. Say so instead of
+		// reporting that the records went missing.
+		await emitCoverageProgress(emit, {
+			reason: "records_not_found",
+			status: "missing",
+			stream,
+		});
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "timeline_kept_on_device",
+			message:
+				"This Google Takeout export has a Timeline folder with Timeline settings but no location records: Google Maps keeps Timeline on your phone, and Takeout does not include it",
+		});
+		return;
+	}
 	if (json?.locations === undefined) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
