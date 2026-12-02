@@ -34,6 +34,7 @@ export interface SearchHistoryEntry {
 	header?: string;
 	time?: string;
 	title?: string;
+	titleUrl?: string;
 }
 
 export interface StreamTimestampState {

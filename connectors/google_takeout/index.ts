@@ -12,7 +12,7 @@
  * Streams:
  *   - location_history (Location History/Records.json)
  *   - youtube_watch_history (YouTube and YouTube Music/history/watch-history.json)
- *   - search_history (My Activity/Search/MyActivity.json)
+ *   - search_history (My Activity/Search/MyActivity.json; searches only)
  *   - photos (Photos/ directory tree)
  *
  * A Takeout archive is a full snapshot, and a later archive can hold entries
@@ -48,6 +48,7 @@ import {
 	matchSidecarFilename,
 	photoEventTimeMs,
 	readJsonIf,
+	searchQuery,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type {
@@ -303,16 +304,31 @@ async function collectSearchHistory(
 		});
 		return;
 	}
+	// The Search activity file also holds visited pages, notification
+	// digests and notices; only searches belong in this stream.
+	const searches = json.filter((e) => searchQuery(e) !== null);
+	const notSearches = json.length - searches.length;
+	connectorDiagnostic("google_takeout", "search_activity", {
+		not_searches: notSearches,
+		searches: searches.length,
+	});
 	await emitCoverageProgress(emit, {
-		items: json.length,
+		items: searches.length,
 		reason: "collected",
 		status: "collected",
 		stream,
 	});
+	if (notSearches > 0) {
+		await emit({
+			type: "PROGRESS",
+			stream,
+			message: `Left out ${notSearches} other Search activity ${notSearches === 1 ? "entry" : "entries"}, such as visited pages and notifications`,
+		});
+	}
 	let latest: string | undefined = streamState?.last_timestamp;
-	diagnoseEmitStart(stream, json.length);
+	diagnoseEmitStart(stream, searches.length);
 	let itemOrdinal = 0;
-	for (const e of json) {
+	for (const e of searches) {
 		itemOrdinal += 1;
 		const record = buildSearchRecord(e);
 		if (!record) {
@@ -320,7 +336,7 @@ async function collectSearchHistory(
 		}
 		await emitRecord(stream, { ...record });
 		if (itemOrdinal % 10_000 === 0) {
-			await emitImportStep(emit, stream, itemOrdinal, json.length);
+			await emitImportStep(emit, stream, itemOrdinal, searches.length);
 		}
 		if (!latest || record.timestamp > latest) {
 			latest = record.timestamp;

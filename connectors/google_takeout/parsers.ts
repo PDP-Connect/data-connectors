@@ -27,6 +27,7 @@ const RECORD_ID_HASH_LENGTH = 24;
 
 // Module-level regex (Biome useTopLevelRegex).
 export const SEARCHED_FOR_PREFIX_RE = /^Searched for /;
+const GOOGLE_HOST_RE = /^(?:www\.)?google\.[a-z]{2,3}(?:\.[a-z]{2})?$/;
 
 export function hashId(s: string): string {
 	return createHash("sha256")
@@ -105,16 +106,53 @@ export function buildWatchHistoryRecord(
 	return sharedBuildWatchHistoryRecord(e);
 }
 
+function queryFromSearchUrl(url: string | undefined): string | null {
+	if (!url) {
+		return null;
+	}
+	let parsed: URL;
+	try {
+		parsed = new URL(url);
+	} catch {
+		return null;
+	}
+	if (!GOOGLE_HOST_RE.test(parsed.hostname) || parsed.pathname !== "/search") {
+		return null;
+	}
+	return parsed.searchParams.get("q") || null;
+}
+
+/**
+ * The query of a My Activity → Search entry, or null when the entry is not
+ * a search. The Search activity file also holds visited result pages
+ * ("Visited …", linking to google.com/url), notification digests ("2
+ * notifications") and Google notices, none of which is a query. An English
+ * export titles a search "Searched for <query>"; any export links it to
+ * google.<tld>/search?q=<query>, which also covers localized titles. The
+ * English title wins when both exist, so ids of searches imported before
+ * stay the same.
+ */
+export function searchQuery(e: SearchHistoryEntry): string | null {
+	const title = e.title ?? "";
+	if (SEARCHED_FOR_PREFIX_RE.test(title)) {
+		return title.replace(SEARCHED_FOR_PREFIX_RE, "");
+	}
+	return queryFromSearchUrl(e.titleUrl);
+}
+
 /**
  * Build a search_history record from a raw SearchHistoryEntry. Returns null
- * if the entry is missing a timestamp.
+ * if the entry is missing a timestamp or is not a search (see searchQuery).
  */
 export function buildSearchRecord(e: SearchHistoryEntry): SearchRecord | null {
 	const ts = e.time || null;
 	if (!ts) {
 		return null;
 	}
-	const query = (e.title || "").replace(SEARCHED_FOR_PREFIX_RE, "");
+	const query = searchQuery(e);
+	if (query === null) {
+		return null;
+	}
 	return {
 		id: hashId(`gs|${ts}|${query}`),
 		timestamp: ts,

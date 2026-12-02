@@ -14681,10 +14681,10 @@
 					},
 					{
 						"name": "search_history",
-						"description": "Google search queries from My Activity.",
+						"description": "Google search queries from My Activity. Only entries that are searches are imported; visited result pages, notification digests and other notices in the same Search activity file are left out.",
 						"display": {
 							"label": "Your Google search history",
-							"detail": "Search queries with timestamps and products (Search, Maps, Images, etc.)."
+							"detail": "Search queries with timestamps and products (Search, Maps, Images, etc.). Pages you visited from results and Search notifications are not included."
 						},
 						"semantics": "append_only",
 						"schema": {
