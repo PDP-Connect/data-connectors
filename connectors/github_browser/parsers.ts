@@ -1234,6 +1234,17 @@ export function parseLegacyEventPageItem(raw: unknown): ParsedItem<EventRow> {
 			unreadableFields.push(key);
 		}
 	};
+	// The Events API returns a compact PR reference without title/body on pull
+	// request and review events. Accept that known source shape; arbitrary
+	// missing detail still vetoes.
+	const compactPullRequest = (expectedNumber: unknown): boolean =>
+		pr.title === undefined && pr.body === undefined &&
+		typeof pr.id === "number" && Number.isSafeInteger(pr.id) && pr.id > 0 &&
+		typeof pr.number === "number" && Number.isSafeInteger(pr.number) && pr.number > 0 &&
+		expectedNumber === pr.number &&
+		pr.url === `https://api.github.com/repos/${value.repo}/pulls/${pr.number}` &&
+		typeof objectValue(pr.head).ref === "string" && objectValue(pr.head).ref !== "" &&
+		typeof objectValue(pr.base).ref === "string" && objectValue(pr.base).ref !== "";
 	switch (value.type) {
 		case "PushEvent": {
 			const commits = Array.isArray(payload.commits) ? payload.commits : undefined;
@@ -1255,16 +1266,8 @@ export function parseLegacyEventPageItem(raw: unknown): ParsedItem<EventRow> {
 				pr.html_url === `${htmlPrefix}${htmlNumber}` &&
 				(pr.number === undefined || pr.number === htmlNumber) &&
 				(payload.number === undefined || payload.number === htmlNumber);
-			// The Events API also returns a compact PR reference without title/body.
-			// Accept that known source shape; arbitrary missing detail still vetoes.
-			const compact = pr.title === undefined && pr.body === undefined &&
-				typeof pr.id === "number" && Number.isSafeInteger(pr.id) && pr.id > 0 &&
-				validNumber &&
-				payload.number === pr.number &&
-				pr.url === expectedApiUrl &&
-				(pr.html_url === undefined || matchingHtmlUrl) &&
-				typeof objectValue(pr.head).ref === "string" && objectValue(pr.head).ref !== "" &&
-				typeof objectValue(pr.base).ref === "string" && objectValue(pr.base).ref !== "";
+			const compact = compactPullRequest(payload.number) &&
+				(pr.html_url === undefined || matchingHtmlUrl);
 			requireField("action", typeof payload.action === "string");
 			requireField("title", compact || nullableText(pr.title));
 			if (pr.title === null) row.title = null;
@@ -1277,7 +1280,9 @@ export function parseLegacyEventPageItem(raw: unknown): ParsedItem<EventRow> {
 		}
 		case "PullRequestReviewEvent":
 			requireField("action", typeof review.state === "string");
-			requireField("title", nullableText(pr.title));
+			// A review payload has no top-level number; the PR reference carries it.
+			requireField("title", compactPullRequest(pr.number) || nullableText(pr.title));
+			if (pr.title === null) row.title = null;
 			requireField("body", nullableText(review.body));
 			requireField("url", nullableText(review.html_url));
 			break;
@@ -1366,6 +1371,13 @@ function legacyEventValues(raw: unknown): LegacyEvent | null {
 			? rawRef.slice("refs/heads/".length)
 			: rawRef;
 	};
+	// A compact PR reference has no title; name the PR by number and head branch.
+	const pullRequestTitle = (): string | null => {
+		const number = numberValue(pullRequest.number);
+		const prBranch = stringValue(objectValue(pullRequest.head).ref);
+		return stringValue(pullRequest.title) ??
+			(number === null ? null : `PR #${number}${prBranch ? ` (${prBranch})` : ""}`);
+	};
 	const firstCommit = Array.isArray(payload.commits)
 		? objectValue(payload.commits[0])
 		: {};
@@ -1382,15 +1394,10 @@ function legacyEventValues(raw: unknown): LegacyEvent | null {
 				: numberValue(payload.size);
 			break;
 		case "PullRequestEvent": {
-			const head = objectValue(pullRequest.head);
-			const prBranch = stringValue(head.ref);
+			const prBranch = stringValue(objectValue(pullRequest.head).ref);
 			const number = numberValue(pullRequest.number);
 			extras.action = stringValue(payload.action);
-			extras.title =
-				stringValue(pullRequest.title) ??
-				(number === null
-					? null
-					: `PR #${number}${prBranch ? ` (${prBranch})` : ""}`);
+			extras.title = pullRequestTitle();
 			extras.body = stringValue(pullRequest.body)?.slice(0, 280) ?? null;
 			extras.url =
 				stringValue(pullRequest.html_url) ??
@@ -1401,7 +1408,7 @@ function legacyEventValues(raw: unknown): LegacyEvent | null {
 		}
 		case "PullRequestReviewEvent":
 			extras.action = stringValue(review.state)?.toLowerCase() ?? null;
-			extras.title = stringValue(pullRequest.title);
+			extras.title = pullRequestTitle();
 			extras.body = stringValue(review.body)?.slice(0, 280) ?? null;
 			extras.url = stringValue(review.html_url);
 			break;

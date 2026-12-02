@@ -706,6 +706,86 @@ test("compact pull-request event payloads publish the observed events window", a
 	);
 });
 
+// Scrubbed from a live Events API page: review events carry the same compact PR
+// reference as PullRequestEvent, with no title, body or html_url.
+const compactReviewEvent = (id: string, state: string) => ({
+	id,
+	type: "PullRequestReviewEvent",
+	actor: { id: 1001, login: "sample-user", display_login: "sample-user", gravatar_id: "", url: "https://api.github.com/users/sample-user", avatar_url: "https://avatars.githubusercontent.com/u/1001?" },
+	repo: { id: 2002, name: "sample-owner/demo", url: "https://api.github.com/repos/sample-owner/demo" },
+	payload: {
+		action: "created",
+		review: {
+			id: 3003,
+			node_id: "PRR_sample",
+			user: { login: "sample-user", id: 1001, type: "User", site_admin: false },
+			body: null,
+			commit_id: "abc",
+			state,
+			html_url: "https://github.com/sample-owner/demo/pull/7#pullrequestreview-3003",
+			pull_request_url: "https://api.github.com/repos/sample-owner/demo/pulls/7",
+			_links: {
+				html: { href: "https://github.com/sample-owner/demo/pull/7#pullrequestreview-3003" },
+				pull_request: { href: "https://api.github.com/repos/sample-owner/demo/pulls/7" },
+			},
+			submitted_at: "2026-10-19T12:00:00Z",
+			updated_at: "2026-10-19T12:00:00Z",
+		},
+		pull_request: {
+			url: "https://api.github.com/repos/sample-owner/demo/pulls/7",
+			id: 77,
+			number: 7,
+			head: { ref: "feature", sha: "abc", repo: { id: 2002, url: "https://api.github.com/repos/sample-owner/demo", name: "demo" } },
+			base: { ref: "main", sha: "def", repo: { id: 2002, url: "https://api.github.com/repos/sample-owner/demo", name: "demo" } },
+		},
+	},
+	public: true,
+	created_at: "2026-10-19T12:00:00Z",
+});
+
+test("compact pull-request review events no longer withhold the events window", async () => {
+	const messages: Array<{ type: string }> = [];
+	const records: Array<{ stream: string; data: Record<string, unknown> }> = [];
+	await collectGitHubBrowser(
+		{
+			emit: async (message) => {
+				messages.push(message);
+			},
+			emitRecord: async (stream, data) => {
+				records.push({ stream, data });
+			},
+			progress: async () => {},
+			requested: new Set(["events"]),
+			state: {},
+		},
+		{
+			fetchPublicJson: async (url) => ({
+				...apiObservation(url, [
+					compactReviewEvent("201", "commented"),
+					compactReviewEvent("202", "approved"),
+				]),
+				link: null,
+			}),
+			now: () => new Date("2026-10-20T17:00:00Z"),
+			openPage: async (url) => pageObservation(url, profilePlaceholder),
+			sleep: async () => {},
+		},
+	);
+	assert.deepEqual(
+		messages.map((message) => message.type),
+		["STATE", "DETAIL_COVERAGE"],
+	);
+	assert.equal(records.length, 1);
+	const events = records[0]?.data.events as Array<Record<string, unknown>>;
+	assert.deepEqual(
+		events.map(({ id, action, title, body, url }) => ({ id, action, title, body, url })),
+		[
+			{ id: "201", action: "commented", title: "PR #7 (feature)", body: null, url: "https://github.com/sample-owner/demo/pull/7#pullrequestreview-3003" },
+			{ id: "202", action: "approved", title: "PR #7 (feature)", body: null, url: "https://github.com/sample-owner/demo/pull/7#pullrequestreview-3003" },
+		],
+	);
+});
+
 test("two-identity starred cards cannot publish with terminal pagination and no counter", async () => {
 	const messages: EmittedMessage[] = [];
 	const prior = { starred: { fetched_at: "2026-10-01T00:00:00Z" } };

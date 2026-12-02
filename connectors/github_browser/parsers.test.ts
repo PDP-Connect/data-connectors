@@ -771,6 +771,38 @@ test("compact PR acceptance still rejects wrong repositories and missing details
 	}
 });
 
+test("review events accept the compact PR reference and reject drift outside that shape", () => {
+	const pr = { id: 77, number: 7, url: "https://api.github.com/repos/sample-owner/demo/pulls/7", head: { ref: "feature", sha: "abc" }, base: { ref: "main", sha: "def" } };
+	const review = { id: 3003, body: null, state: "COMMENTED", html_url: "https://github.com/sample-owner/demo/pull/7#pullrequestreview-3003" };
+	const event = (pull_request: unknown) => parseLegacyEventPageItem({ id: "123", type: "PullRequestReviewEvent", public: true, created_at: "2026-10-19T12:00:00Z", repo: { name: "sample-owner/demo" }, payload: { action: "created", review, pull_request } });
+	const compact = event(pr);
+	assert.equal(compact.complete, true);
+	assert.deepEqual(compact.unreadableFields, []);
+	assert.equal(compact.row?.title, "PR #7 (feature)");
+	assert.equal(compact.row?.action, "commented");
+	assert.equal(compact.row?.url, review.html_url);
+	assert.equal(event({ ...pr, title: "Full title" }).row?.title, "Full title");
+	const untitled = event({ ...pr, title: null });
+	assert.equal(untitled.complete, true);
+	assert.equal(untitled.row?.title, null);
+	for (const pull_request of [
+		{ ...pr, url: "https://api.github.com/repos/other-owner/demo/pulls/7" },
+		{ ...pr, url: "https://api.github.com/repos/sample-owner/demo/pulls/8" },
+		{ ...pr, number: "7" },
+		{ ...pr, number: 0 },
+		{ ...pr, id: undefined },
+		{ ...pr, head: {} },
+		{ ...pr, base: { ref: "" } },
+		{ ...pr, body: "Source supplied body but no title" },
+		{ ...pr, title: 7 },
+		undefined,
+	]) {
+		const parsed = event(pull_request);
+		assert.equal(parsed.complete, false);
+		assert.deepEqual(parsed.unreadableFields, ["title"]);
+	}
+});
+
 test("starred cards reject multiple repository identities and nested candidate cards", () => {
 	const heading = '<h3><a href="/sample-owner/demo">sample-owner/demo</a></h3>';
 	const card = (body: string) => `<div class="col-12 d-block width-full border-bottom">${body}<relative-time datetime="2026-10-19T00:00:00Z"></relative-time></div>`;
