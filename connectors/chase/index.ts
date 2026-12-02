@@ -1770,6 +1770,13 @@ export function readPriorTransactionFingerprints(
  *   - cursor's max_seen_date is the MAX of the input dates (string
  *     compare is safe on ISO yyyy-mm-dd),
  *   - emittedAt propagates into every record's fetched_at.
+ *
+ * Returns how many records failed the stream schema. The runtime drops such
+ * a record and reports it as `shape_check_failed`, but nothing in that path
+ * reaches the account's coverage or cursor, so the caller must not credit the
+ * account or advance its cursor when this is non-zero. A rejected record is
+ * still handed to `emitRecord` for that report; it does not move the cursor
+ * and is not fingerprinted.
  */
 export async function emitTransactionsForAccount(
 	deps: EmitDeps,
@@ -1777,9 +1784,10 @@ export async function emitTransactionsForAccount(
 	activity: ActivityKind,
 	transactions: ReturnType<typeof extractFromQfx>["transactions"],
 	fingerprintCursor?: FingerprintCursor,
-): Promise<void> {
+): Promise<number> {
 	const prior = deps.maxSeenByAccount[account.internal_id];
 	let maxDate: string | null = prior?.max_seen_date ?? null;
+	let rejected = 0;
 	for (const t of transactions) {
 		if (!t.date) {
 			continue;
@@ -1799,6 +1807,11 @@ export async function emitTransactionsForAccount(
 			reference_number: t.reference_number,
 			source: `qfx_download_${activity}_${t.date}`,
 		};
+		if (!validateRecord("transactions", record).ok) {
+			rejected += 1;
+			await deps.emitRecord("transactions", record);
+			continue;
+		}
 		// Gate on a per-transaction fingerprint that excludes run/acquisition
 		// metadata (`fetched_at`, `source`). A posted transaction's identity
 		// (id = account_id|fitid) and its fields (date, amount, name, memo, …)
@@ -1827,6 +1840,7 @@ export async function emitTransactionsForAccount(
 			last_fetched_at: deps.emittedAt,
 		};
 	}
+	return rejected;
 }
 
 export async function emitCurrentActivityForAccount(
@@ -2462,23 +2476,30 @@ export async function processParsedAccountQfx(
 	progressLabel = "?/?",
 ): Promise<AccountDetailOutcome> {
 	const { transactions, balance, integrity } = extractFromQfx(parsed);
-	const partial =
-		deps.wantsTransactions &&
-		(!integrity.sourceShapeValid || integrity.malformedCount > 0);
-	// Keep valid records, but never advance this account past an unknown row.
-	// An isolated cursor map also preserves the absence of a first-run cursor.
-	const transactionDeps = partial
-		? { ...deps, maxSeenByAccount: { ...deps.maxSeenByAccount } }
-		: deps;
-
+	// Keep valid records, but never advance this account past a row that was
+	// not read (malformed) or not accepted (rejected by the stream schema).
+	// Rows are emitted against an isolated cursor map that is copied back only
+	// when neither happened; that also preserves the absence of a first-run
+	// cursor.
+	const scratchCursors = { ...deps.maxSeenByAccount };
+	let rejectedCount = 0;
 	if (deps.wantsTransactions) {
-		await emitTransactionsForAccount(
-			transactionDeps,
+		rejectedCount = await emitTransactionsForAccount(
+			{ ...deps, maxSeenByAccount: scratchCursors },
 			account,
 			activity,
 			transactions,
 			deps.transactionsFingerprintCursor,
 		);
+	}
+	const partial =
+		deps.wantsTransactions &&
+		(!integrity.sourceShapeValid ||
+			integrity.malformedCount > 0 ||
+			rejectedCount > 0);
+	const advancedCursor = scratchCursors[account.internal_id];
+	if (deps.wantsTransactions && !partial && advancedCursor) {
+		deps.maxSeenByAccount[account.internal_id] = advancedCursor;
 	}
 
 	let balanceEmitted = false;
@@ -2513,7 +2534,7 @@ export async function processParsedAccountQfx(
 			message:
 				"Some transaction rows could not be read; the account's saved position was kept",
 			recovery_hint: "retry_on_connector_upgrade",
-			diagnostics: { ...integrity },
+			diagnostics: { ...integrity, rejectedCount },
 		});
 		return {
 			kind: "gap",

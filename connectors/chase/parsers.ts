@@ -863,8 +863,19 @@ function transactionCurrency(
 	if (stated === undefined) {
 		return statementCurrency;
 	}
-	const symbol = (ofxString(ofxGet(stated, "CURSYM")) ?? "").trim();
+	const symbol = normalizeCurrencyCode(
+		ofxString(ofxGet(stated, "CURSYM")) ?? "",
+	);
 	return QFX_CURRENCY_SYMBOL_RE.test(symbol) ? symbol : null;
+}
+
+/**
+ * ISO 4217 codes are upper case, but OFX writers do not all follow that
+ * (`<CURDEF>usd`). Compare and emit them in upper case so a lower-case code
+ * names the same currency instead of failing the records' `^[A-Z]{3}$` check.
+ */
+export function normalizeCurrencyCode(code: string): string {
+	return code.trim().toUpperCase();
 }
 
 function extractTransactions(
@@ -1001,7 +1012,8 @@ export function extractFromQfx(
 		};
 	}
 
-	const currency = ofxString(ofxGet(stmt, "CURDEF")) ?? "USD";
+	const curdef = ofxString(ofxGet(stmt, "CURDEF"));
+	const currency = curdef === null ? "USD" : normalizeCurrencyCode(curdef);
 	const { transactions, integrity } = extractTransactions(stmt, currency);
 	const balance = extractBalance(stmt);
 	return { transactions, balance, integrity };
