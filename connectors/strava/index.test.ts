@@ -382,15 +382,15 @@ test("a second run resumes from the cursor rather than re-reading everything", a
 				| undefined;
 			assert.equal(state?.cursor?.last_start_time, "2024-06-01T06:00:00Z");
 
-			// Same archive, second import: everything is at or before the cursor.
+			// Same archive, second import: everything before the cursor collapses.
+			// An activity at the cursor's own instant is read again by id, since a
+			// later export may add a different activity with the same start time.
 			const second = await run(dir, {
 				activities: { last_start_time: "2024-06-01T06:00:00Z" },
 			});
-			assert.equal(
-				recordsOf(second, "activities").length,
-				0,
-				"an overlapping re-import must collapse, not double-count",
-			);
+			const again = recordsOf(second, "activities");
+			assert.equal(again.length, 1, "only the boundary-instant activity repeats");
+			assert.equal(again[0]?.start_time, "2024-06-01T06:00:00Z");
 		},
 	);
 });
@@ -434,8 +434,8 @@ test("a full refresh ignores the cursor, so edits at source can propagate", asyn
 		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${ROW_RIDE}\n` },
 		async (dir) => {
 			const state = { activities: { last_start_time: "2024-06-01T06:00:00Z" } };
-			// Incremental: everything is at or before the cursor, so nothing moves.
-			assert.equal(recordsOf(await run(dir, state), "activities").length, 0);
+			// Incremental: only the activity at the cursor's own instant is read again.
+			assert.equal(recordsOf(await run(dir, state), "activities").length, 1);
 			// Full refresh: the owner is asking for the archive re-read whole,
 			// which is the only way a renamed or re-typed activity ever reaches a
 			// reader — an edit does not move the activity in time.

@@ -72,6 +72,8 @@ import {
 	buildActivityRecord,
 	type ColumnIndex,
 	resolveColumns,
+	startIsAfter,
+	startIsBefore,
 	streamCsvRows,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
@@ -340,7 +342,9 @@ async function collectActivities(
 			// The cursor makes a re-import of an overlapping archive cheap: Strava's
 			// activity ids are stable across exports, so the second archive collapses
 			// onto the first rather than double-counting.
-			if (since && record.start_time <= since) {
+			// Strictly before: an activity at the cursor's own instant may be new
+			// (ids make a re-emit idempotent). Compared as instants, not text.
+			if (since && startIsBefore(record.start_time, since)) {
 				return;
 			}
 			if (timeRange && record.start_date_local === null) {
@@ -354,13 +358,13 @@ async function collectActivities(
 			// this guard so emitted activities obey the requested period.
 			await emitRecord(ACTIVITIES_STREAM, { ...record });
 			emitted += 1;
-			if (!earliest || record.start_time < earliest) {
+			if (!earliest || startIsBefore(record.start_time, earliest)) {
 				earliest = record.start_time;
 			}
-			if (!coveredLatest || record.start_time > coveredLatest) {
+			if (!coveredLatest || startIsAfter(record.start_time, coveredLatest)) {
 				coveredLatest = record.start_time;
 			}
-			if (!cursorLatest || record.start_time > cursorLatest) {
+			if (!cursorLatest || startIsAfter(record.start_time, cursorLatest)) {
 				cursorLatest = record.start_time;
 			}
 			if (emitted % 250 === 0) {

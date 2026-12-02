@@ -22,6 +22,9 @@ import {
 	parseActivityDate,
 	parseCsvRows,
 	resolveColumns,
+	startInstantMs,
+	startIsAfter,
+	startIsBefore,
 	streamCsvRows,
 } from "./parsers.ts";
 
@@ -530,4 +533,14 @@ test("export dates preserve the stated clock and distinguish known local offsets
 			assert.equal(record.start_date_local, record.start_date, source);
 		}
 	}
+});
+
+test("start times compare as instants across offset formats, not as text", () => {
+	// 06:00+05:00 is 01:00Z, so 02:00Z is later even though it sorts earlier as text.
+	assert.equal(startIsBefore("2024-06-01T06:00:00+05:00", "2024-06-01T02:00:00Z"), true);
+	assert.equal(startIsAfter("2024-06-01T02:00:00Z", "2024-06-01T06:00:00+05:00"), true);
+	assert.equal(startIsBefore("2024-06-01T06:00:00+0500", "2024-06-01T02:00:00Z"), true);
+	assert.equal(startIsBefore("2024-06-01T02:00:00Z", "2024-06-01T02:00:00Z"), false);
+	assert.equal(startIsBefore("2024-06-01T02:00:00", "2024-06-01T02:00:00Z"), false);
+	assert.equal(startInstantMs("not a date"), null);
 });
