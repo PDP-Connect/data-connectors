@@ -15,9 +15,15 @@
  *   - search_history (My Activity/Search/MyActivity.json)
  *   - photos (Photos/ directory tree)
  *
- * Incremental: track latest timestamp per stream in state. Photos is full-snapshot,
- * not truly incremental (Takeout is not incremental); cursor tracks latest-seen
- * for range-filter efficiency only.
+ * A Takeout archive is a full snapshot, and a later archive can hold entries
+ * that are no newer than the newest entry of an earlier one: a device that
+ * was offline uploads its history late, and two entries can share a
+ * timestamp. So location_history, youtube_watch_history and search_history
+ * emit every entry of the archive on every run and never filter on the saved
+ * cursor. Record ids are derived from the entry's own content, so an entry
+ * imported before upserts itself. STATE still carries the latest timestamp
+ * seen, for continuity with saved state; nothing reads it to skip entries.
+ * Photos still skips files at or before its cursor.
  */
 
 import { existsSync } from "node:fs";
@@ -197,8 +203,7 @@ async function collectLocationHistory(
 		status: "collected",
 		stream,
 	});
-	const since = streamState?.last_timestamp;
-	let latest: string | undefined = since;
+	let latest: string | undefined = streamState?.last_timestamp;
 	diagnoseEmitStart(stream, json.locations.length);
 	let itemOrdinal = 0;
 	for (const loc of json.locations) {
@@ -208,9 +213,6 @@ async function collectLocationHistory(
 			continue;
 		}
 		const ts = new Date(tsUnixMs).toISOString();
-		if (since && ts <= since) {
-			continue;
-		}
 		await emitRecord(stream, { ...buildLocationRecord(loc, ts) });
 		if (itemOrdinal % 10_000 === 0) {
 			await emitImportStep(emit, stream, itemOrdinal, json.locations.length);
@@ -257,17 +259,13 @@ async function collectYoutubeWatchHistory(
 		status: "collected",
 		stream,
 	});
-	const since = streamState?.last_timestamp;
-	let latest: string | undefined = since;
+	let latest: string | undefined = streamState?.last_timestamp;
 	diagnoseEmitStart(stream, json.length);
 	let itemOrdinal = 0;
 	for (const e of json) {
 		itemOrdinal += 1;
 		const record = buildWatchHistoryRecord(e);
 		if (!record) {
-			continue;
-		}
-		if (since && record.watched_at <= since) {
 			continue;
 		}
 		await emitRecord(stream, { ...record });
@@ -311,17 +309,13 @@ async function collectSearchHistory(
 		status: "collected",
 		stream,
 	});
-	const since = streamState?.last_timestamp;
-	let latest: string | undefined = since;
+	let latest: string | undefined = streamState?.last_timestamp;
 	diagnoseEmitStart(stream, json.length);
 	let itemOrdinal = 0;
 	for (const e of json) {
 		itemOrdinal += 1;
 		const record = buildSearchRecord(e);
 		if (!record) {
-			continue;
-		}
-		if (since && record.timestamp <= since) {
 			continue;
 		}
 		await emitRecord(stream, { ...record });

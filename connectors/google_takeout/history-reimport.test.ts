@@ -1,0 +1,274 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * A second Takeout archive, imported with the state the first import saved,
+ * must yield every entry it holds. A Takeout archive is a full snapshot, so
+ * the second one can add entries that are not newer than the saved cursor:
+ * one that shares the cursor's timestamp, and one that Google received late
+ * from another device. Runs the real connector subprocess over the protocol.
+ */
+
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+	connectorEntrypoint,
+	packageRoot as PACKAGE_ROOT,
+} from "../../packages/polyfill-connectors/src/connector-paths.ts";
+import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+
+const STREAMS = [
+	"location_history",
+	"youtube_watch_history",
+	"search_history",
+] as const;
+
+interface TakeoutExport {
+	locations: Array<{
+		latitudeE7: number;
+		longitudeE7: number;
+		timestamp: string;
+	}>;
+	searches: Array<{ header: string; time: string; title: string }>;
+	watches: Array<{ time: string; title: string; titleUrl: string }>;
+}
+
+const FIRST_EXPORT: TakeoutExport = {
+	locations: [
+		{
+			timestamp: "2024-06-04T12:30:41.000Z",
+			latitudeE7: 377793000,
+			longitudeE7: -1224192000,
+		},
+		{
+			timestamp: "2024-06-05T13:45:22.000Z",
+			latitudeE7: 407128000,
+			longitudeE7: -740060000,
+		},
+	],
+	watches: [
+		{
+			time: "2024-06-05T20:10:00.123Z",
+			title: "Watched How to make sourdough",
+			titleUrl: "https://www.youtube.com/watch?v=sour0000001",
+		},
+		{
+			time: "2024-06-04T07:42:19.551Z",
+			title: "Watched Trail running basics",
+			titleUrl: "https://www.youtube.com/watch?v=trail000002",
+		},
+	],
+	searches: [
+		{
+			header: "Search",
+			time: "2024-06-05T21:00:00.917Z",
+			title: "Searched for best hiking boots",
+		},
+		{
+			header: "Search",
+			time: "2024-06-04T09:11:03.402Z",
+			title: "Searched for sourdough hydration ratio",
+		},
+	],
+};
+
+// What the second archive adds, per stream: an entry at the first archive's
+// newest timestamp, an older entry, and a newer entry.
+const ADDED: TakeoutExport = {
+	locations: [
+		{
+			timestamp: "2024-06-05T13:45:22.000Z",
+			latitudeE7: 407306000,
+			longitudeE7: -739352000,
+		},
+		{
+			timestamp: "2024-06-04T18:02:10.000Z",
+			latitudeE7: 340522000,
+			longitudeE7: -1182437000,
+		},
+		{
+			timestamp: "2024-06-09T09:00:00.000Z",
+			latitudeE7: 515074000,
+			longitudeE7: -1278000,
+		},
+	],
+	watches: [
+		{
+			time: "2024-06-05T20:10:00.123Z",
+			title: "Watched Lofi beats radio",
+			titleUrl: "https://www.youtube.com/watch?v=lofi0000004",
+		},
+		{
+			time: "2024-06-04T21:30:00.250Z",
+			title: "Watched Documentary: deep sea vents",
+			titleUrl: "https://www.youtube.com/watch?v=deep0000005",
+		},
+		{
+			time: "2024-06-09T10:00:00.400Z",
+			title: "Watched Bike chain maintenance",
+			titleUrl: "https://www.youtube.com/watch?v=bike0000006",
+		},
+	],
+	searches: [
+		{
+			header: "Search",
+			time: "2024-06-05T21:00:00.917Z",
+			title: "Searched for boot waterproofing wax",
+		},
+		{
+			header: "Search",
+			time: "2024-06-04T15:45:12.660Z",
+			title: "Searched for flight status UA 512",
+		},
+		{
+			header: "Search",
+			time: "2024-06-09T08:30:00.005Z",
+			title: "Searched for train times london",
+		},
+	],
+};
+
+async function writeExport(root: string, data: TakeoutExport): Promise<void> {
+	const files: Array<[string[], unknown]> = [
+		[
+			["Location History (Timeline)", "Records.json"],
+			{ locations: data.locations },
+		],
+		[
+			["YouTube and YouTube Music", "history", "watch-history.json"],
+			data.watches,
+		],
+		[["My Activity", "Search", "MyActivity.json"], data.searches],
+	];
+	await Promise.all(
+		files.map(async ([segments, value]) => {
+			await mkdir(join(root, ...segments.slice(0, -1)), { recursive: true });
+			await writeFile(join(root, ...segments), JSON.stringify(value));
+		}),
+	);
+}
+
+async function runImport(
+	root: string,
+	state: Record<string, unknown>,
+): Promise<EmittedMessage[]> {
+	const { messages } = await runConnectorProtocolSubprocess({
+		cwd: PACKAGE_ROOT,
+		entrypoint: connectorEntrypoint("google_takeout"),
+		env: { GOOGLE_TAKEOUT_DIR: root },
+		start: {
+			scope: { streams: STREAMS.map((name) => ({ name })) },
+			state,
+			type: "START",
+		},
+	});
+	return messages;
+}
+
+function finalState(
+	messages: readonly EmittedMessage[],
+): Record<string, unknown> {
+	const state: Record<string, unknown> = {};
+	for (const message of messages) {
+		if (message.type === "STATE") {
+			state[message.stream] = message.cursor;
+		}
+	}
+	return state;
+}
+
+/** One sortable label per emitted record of a stream. */
+function emitted(
+	messages: readonly EmittedMessage[],
+	stream: string,
+	describe: (data: Record<string, unknown>) => string,
+): string[] {
+	return messages
+		.filter(
+			(message): message is Extract<EmittedMessage, { type: "RECORD" }> =>
+				message.type === "RECORD" && message.stream === stream,
+		)
+		.map((message) => describe(message.data))
+		.sort();
+}
+
+function ids(messages: readonly EmittedMessage[]): Set<string> {
+	const out = new Set<string>();
+	for (const message of messages) {
+		if (message.type === "RECORD") {
+			out.add(`${message.stream}/${String(message.data.id)}`);
+		}
+	}
+	return out;
+}
+
+test("a later Takeout archive yields entries at or before the saved cursor", async () => {
+	const root = await mkdtemp(join(tmpdir(), "takeout-reimport-"));
+	try {
+		await writeExport(root, FIRST_EXPORT);
+		const first = await runImport(root, {});
+		const state = finalState(first);
+		assert.deepEqual(state, {
+			location_history: { last_timestamp: "2024-06-05T13:45:22.000Z" },
+			search_history: { last_timestamp: "2024-06-05T21:00:00.917Z" },
+			youtube_watch_history: { last_timestamp: "2024-06-05T20:10:00.123Z" },
+		});
+
+		const secondExport: TakeoutExport = {
+			locations: [...FIRST_EXPORT.locations, ...ADDED.locations],
+			searches: [...FIRST_EXPORT.searches, ...ADDED.searches],
+			watches: [...FIRST_EXPORT.watches, ...ADDED.watches],
+		};
+		await writeExport(root, secondExport);
+		const second = await runImport(root, state);
+
+		assert.deepEqual(
+			emitted(
+				second,
+				"location_history",
+				(d) => `${String(d.timestamp)} ${String(d.latitude)}`,
+			),
+			secondExport.locations
+				.map((l) => `${l.timestamp} ${l.latitudeE7 / 1e7}`)
+				.sort(),
+		);
+		assert.deepEqual(
+			emitted(
+				second,
+				"youtube_watch_history",
+				(d) => `${String(d.watched_at)} ${String(d.video_title)}`,
+			),
+			secondExport.watches.map((w) => `${w.time} ${w.title}`).sort(),
+		);
+		assert.deepEqual(
+			emitted(
+				second,
+				"search_history",
+				(d) => `${String(d.timestamp)} ${String(d.query)}`,
+			),
+			secondExport.searches
+				.map((s) => `${s.time} ${s.title.replace("Searched for ", "")}`)
+				.sort(),
+		);
+
+		// An entry present in both archives keeps its id, so the second import
+		// replaces it by primary key instead of duplicating it.
+		const secondIds = ids(second);
+		for (const id of ids(first)) {
+			assert.ok(secondIds.has(id), `${id} changed between imports`);
+		}
+		assert.equal(secondIds.size, 15);
+
+		assert.deepEqual(finalState(second), {
+			location_history: { last_timestamp: "2024-06-09T09:00:00.000Z" },
+			search_history: { last_timestamp: "2024-06-09T08:30:00.005Z" },
+			youtube_watch_history: { last_timestamp: "2024-06-09T10:00:00.400Z" },
+		});
+	} finally {
+		await rm(root, { force: true, recursive: true });
+	}
+});
