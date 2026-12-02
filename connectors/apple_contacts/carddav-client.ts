@@ -320,15 +320,15 @@ export async function syncCollectionReport(args: {
 		};
 	}
 	if (res.status === 507) {
-		// Insufficient storage / token too old (RFC 6578 §3.6): server wants a
-		// full resync. Signal via empty sync token so the caller re-derives.
+		// A stale token permits one retry. A 507 without a prior token
+		// cannot prove inventory, so use the addressbook-query fallback.
 		return {
 			resources: [],
 			deletedHrefs: [],
 			hrefsMissingBodies: [],
-			supportsSyncCollection: true,
+			supportsSyncCollection: priorSyncToken !== "",
 			truncated: false,
-			syncToken: "",
+			...(priorSyncToken ? { syncToken: "" } : {}),
 		};
 	}
 	if (res.status < 200 || res.status >= 300) {
