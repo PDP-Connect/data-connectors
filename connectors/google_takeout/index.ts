@@ -343,14 +343,16 @@ async function resolveSidecarMetadata(
 	)) as PhotoMetadataFile | null;
 }
 
+const MAX_DATE_MS = 8_640_000_000_000_000;
+
 /**
  * Resolve a media file's event timestamp. Prefers sidecar metadata; falls
  * back to filesystem mtime (stable across re-runs) rather than "now" when
  * no sidecar or usable timestamp exists — a missing sidecar is expected
  * (edited variants, export gaps), not an error. Returns null when the file
- * can't be stat'd either: `event_time` is the manifest's semantic-time
+ * has an unusable mtime: `event_time` is the manifest's semantic-time
  * source, so the run clock would date the photo to the import, not the
- * moment it was taken. Caller skips the file.
+ * moment it was taken. Caller skips the file. A stat failure throws.
  */
 async function resolvePhotoEventTimeMs(
 	file: DiscoveredPhotoFile,
@@ -360,8 +362,15 @@ async function resolvePhotoEventTimeMs(
 	if (fromMetadata) {
 		return fromMetadata;
 	}
-	const stats = await stat(join(file.dir, file.name)).catch(() => null);
-	return stats?.mtimeMs ?? null;
+	// A discovered file that cannot be stat'd (removed or unreadable mid-run)
+	// is an incomplete scan, not a photo without a time: let the error reach
+	// collectPhotos so the run reports it and writes no checkpoint.
+	const stats = await stat(join(file.dir, file.name));
+	// An mtime outside the Date range would throw on conversion; skip the file.
+	return Number.isFinite(stats.mtimeMs) &&
+		Math.abs(stats.mtimeMs) <= MAX_DATE_MS
+		? stats.mtimeMs
+		: null;
 }
 
 /**
@@ -524,14 +533,6 @@ async function collectPhotos(
 	try {
 		const { jsonFilenamesByDir, mediaEntries, unsupportedCount } =
 			await discoverPhotoFiles(photosDir);
-		await emitCoverageProgress(emit, {
-			items: mediaEntries.length,
-			reason: "collected",
-			status: "collected",
-			stream,
-			unsupportedFiles: unsupportedCount,
-		});
-
 		diagnoseEmitStart(stream, mediaEntries.length, unsupportedCount);
 
 		const { latest } = await emitPhotos(
@@ -541,6 +542,14 @@ async function collectPhotos(
 			since,
 			maxBytes,
 		);
+		// Only a walk that read every discovered photo may claim "collected".
+		await emitCoverageProgress(emit, {
+			items: mediaEntries.length,
+			reason: "collected",
+			status: "collected",
+			stream,
+			unsupportedFiles: unsupportedCount,
+		});
 		await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
 	} catch (err) {
 		// fs errors (e.g. readdir ENOENT/EACCES) embed the local path; never
@@ -550,6 +559,7 @@ async function collectPhotos(
 			stream,
 			reason: "directory_read_failed",
 			message: `Google Takeout Photos directory could not be read: ${sanitizeHydrationError(err instanceof Error ? err.message : String(err))}`,
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	}
 }

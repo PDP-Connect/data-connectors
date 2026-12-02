@@ -10,7 +10,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -397,6 +397,65 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
 					sha256: photos[0]?.content_sha256,
 					size_bytes: TINY_JPEG_A.byteLength,
 				});
+			},
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("photos stream invalidates the scan when a discovered photo disappears before stat", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-vanish-"));
+	try {
+		const photosDir = join(importRoot, "Photos", "Photos from 2024");
+		await mkdir(photosDir, { recursive: true });
+		const pathA = join(photosDir, "IMG_A.jpg");
+		const pathB = join(photosDir, "IMG_B.jpg");
+		await writeFile(pathA, TINY_JPEG_A);
+		await writeFile(pathB, TINY_JPEG_B);
+
+		await withBlobServer(
+			async (req) => {
+				const body = await readRequestBody(req);
+				// The first photo to upload removes the other one: after discovery,
+				// before that photo's own stat.
+				await unlink(body.equals(TINY_JPEG_A) ? pathB : pathA);
+				const sha256 = createHash("sha256").update(body).digest("hex");
+				return {
+					body: {
+						blob_id: `blob_sha256_${sha256}`,
+						mime_type: "image/jpeg",
+						object: "blob",
+						sha256,
+						size_bytes: body.byteLength,
+					},
+					status: 200,
+				};
+			},
+			async (baseUrl) => {
+				const { messages, photos, stderr } = await runPhotosImport(importRoot, {
+					PDPP_OWNER_TOKEN: "owner-token",
+					PDPP_RS_URL: baseUrl,
+				});
+				assert.equal(photos.length, 1);
+				const skips = skipResults(messages);
+				assert.equal(skips.length, 1);
+				assert.equal(skips[0]?.stream, "photos");
+				assert.equal(skips[0]?.reason, "directory_read_failed");
+				assert.deepEqual(skips[0]?.recovery_hint, {
+					action: "retry_by_runtime",
+					retryable: true,
+				});
+				assert.equal(
+					messages.some((message) => message.type === "STATE"),
+					false,
+					"no photos checkpoint after an incomplete scan",
+				);
+				assert.doesNotMatch(
+					progressMessages(messages, "photos").join("\n"),
+					/Found \d+ photos/,
+				);
+				assert.doesNotMatch(stderr, /"reason":"collected"/);
 			},
 		);
 	} finally {
