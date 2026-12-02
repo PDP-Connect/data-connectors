@@ -377,6 +377,50 @@ test("starred cursor to another path fails the walk", async () => {
 	assert.deepEqual(result.state, { starred: prior });
 });
 
+// Scrubbed from the live stars tab: GitHub copies the walk's first `page=1` into
+// every cursor link, Next and Previous alike, on every page of the walk.
+const echoedCursorUrl = (value: string) => `https://github.com/sample-user?after=${value}&page=1&tab=stars`;
+const echoedPrev = (value: string) => cursorPrev(`https://github.com/sample-user?before=${value}&page=1&tab=stars`);
+
+test("starred cursor Next that carries the current page's echoed page number is bound", () => {
+	const html = starredPage(ids(0), disabledControl("Previous") + cursorNext(echoedCursorUrl("Y3Vyc29y")));
+	const proof = inspectInventoryPage({ requestedUrl: starsUrl, currentUrl: starsUrl, html }, "starred", "sample-user", 1, 30, 0);
+	assert.equal(proof.reason, "remaining_continuation");
+	assert.deepEqual(proof.continuation, { kind: "next", url: echoedCursorUrl("Y3Vyc29y"), cursor: "Y3Vyc29y" });
+	const later = starredPage(ids(30), echoedPrev("p1") + cursorNext(echoedCursorUrl("c2")));
+	const next = inspectInventoryPage({ requestedUrl: echoedCursorUrl("c1"), currentUrl: echoedCursorUrl("c1"), html: later }, "starred", "sample-user", 2, 60, 0);
+	assert.equal(next.reason, "remaining_continuation");
+	assert.deepEqual(next.continuation, { kind: "next", url: echoedCursorUrl("c2"), cursor: "c2" });
+});
+
+for (const [name, current, href] of ([
+	["a page number the current page does not carry", starsUrl, "https://github.com/sample-user?after=Y3Vyc29y&page=2&tab=stars"],
+	["a page number on a page requested without one", cursorUrl("c0"), echoedCursorUrl("Y3Vyc29y")],
+	["a repeated page number", starsUrl, "https://github.com/sample-user?after=Y3Vyc29y&page=1&page=1&tab=stars"],
+] as const)) {
+	test(`starred cursor Next stays unknown: ${name}`, () => {
+		const html = starredPage(ids(0), cursorNext(href));
+		const proof = inspectInventoryPage({ requestedUrl: current, currentUrl: current, html }, "starred", "sample-user", 1, 30, 0);
+		assert.equal(proof.reason, "unknown_continuation");
+	});
+}
+
+test("starred collects every page when cursor links echo the first page number", async () => {
+	const requests: string[] = [];
+	const pages = new Map([
+		[starsUrl, starredPage(ids(0), disabledControl("Previous") + cursorNext(echoedCursorUrl("c1")))],
+		[echoedCursorUrl("c1"), starredPage(ids(30), echoedPrev("p1") + cursorNext(echoedCursorUrl("c2")))],
+		[echoedCursorUrl("c2"), starredPage(ids(60, 5), echoedPrev("p2") + disabledControl("Next"))],
+	]);
+	const result = await collect("starred", url => {
+		requests.push(url);
+		return url === "https://github.com/" ? owner : pages.get(url) ?? owner;
+	}, restList([...ids(0), ...ids(30), ...ids(60, 5)]));
+	assert.equal((result.records[0] as { starred: unknown[] }).starred.length, 65);
+	assert.deepEqual(result.messages.map(message => message.type), ["STATE", "DETAIL_COVERAGE"]);
+	assert.deepEqual(requests.filter(url => url !== "https://github.com/"), [starsUrl, echoedCursorUrl("c1"), echoedCursorUrl("c2")]);
+});
+
 test("InventoryEvidence follows a bound cursor and rejects an unbound one", () => {
 	const page = (continuation: Continuation, i: number) =>
 		({ ids: [String(i)], rowsComplete: true, rejectedRows: 0, continuation });

@@ -5,7 +5,7 @@ import { parseHTML } from "linkedom";
 import { z } from "zod";
 import { type CollectionBoundary, type Continuation, InventoryEvidence, type InventoryTerminalProof } from "./inventory-evidence.ts";
 import type { BrowserPageObservation } from "./page-evidence.ts";
-import { type InventoryEndResult, boundCursor, inspectInventoryEnd } from "./page-evidence.ts";
+import { type InventoryEndResult, boundCursor, carriesCurrentPage, inspectInventoryEnd } from "./page-evidence.ts";
 import type {
 	LegacyContributionDay,
 	LegacyContributions,
@@ -973,8 +973,8 @@ export function inspectInventoryPage(
 		return url.origin === current.origin && url.pathname === current.pathname &&
 			url.searchParams.get("tab") === current.searchParams.get("tab") &&
 			url.hash === "" && url.searchParams.getAll("before").length === 1 &&
-			(url.searchParams.get("before") ?? "").trim() !== "" &&
-			Array.from(url.searchParams.keys()).every(key => key === "before" || key === "tab");
+			(url.searchParams.get("before") ?? "").trim() !== "" && carriesCurrentPage(url, current) &&
+			Array.from(url.searchParams.keys()).every(key => key === "before" || key === "tab" || key === "page");
 	};
 	const nextUrl = cursorNext !== null ? null : next !== null && !disabled ? githubUrl(next.getAttribute("href")) : null;
 	const foreignPagination = Array.from(pagination?.querySelectorAll("a[href]") ?? []).filter(link =>
