@@ -42,7 +42,7 @@
  * UNKNOWN and WEAK. Static mode remains inspection, never review readiness.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { isMainModule } from "@pdpp/connector-protocol";
@@ -117,7 +117,7 @@ export function checkManifest(connector: string): Step {
 	}
 }
 
-function checkTests(connector: string): Step {
+export function checkTests(connector: string): Step {
 	const dir = join(CONNECTORS_DIR, connector);
 	if (!existsSync(dir)) {
 		return {
@@ -139,33 +139,29 @@ function checkTests(connector: string): Step {
 			verdict: "UNKNOWN",
 		};
 	}
-	try {
-		execFileSync(
-			process.execPath,
-			["--test", "--import", "tsx", ...testFiles.map((f) => join(dir, f))],
-			{
-				cwd: PACKAGE_ROOT,
-				encoding: "utf8",
-				// A passing suite can print more than the 1 MB default (chatgpt's
-				// diagnostics run to ~3 MB), and ENOBUFS would read as a failure.
-				maxBuffer: 64 * 1024 * 1024,
-				stdio: "pipe",
-				timeout: 300_000,
-			},
-		);
+	// Only the exit status decides this step, so the suite's output is
+	// discarded rather than buffered. Any buffer bound is one a passing suite
+	// can outgrow: chatgpt's prints about 72 MB, past the 64 MB this used to
+	// hold, and the overflow (ENOBUFS) read as a failing suite.
+	const run = spawnSync(
+		process.execPath,
+		["--test", "--import", "tsx", ...testFiles.map((f) => join(dir, f))],
+		{ cwd: PACKAGE_ROOT, stdio: "ignore", timeout: 300_000 },
+	);
+	if (run.status === 0 && !run.error) {
 		return {
 			detail: `${testFiles.length} test file(s) pass`,
 			name: "tests",
 			verdict: "PASS",
 		};
-	} catch {
-		return {
-			detail: `suite FAILS — run: npx tsx --test connectors/${connector}/*.test.ts`,
-			name: "tests",
-			nextAction: `run \`npx tsx --test connectors/${connector}/*.test.ts\` locally and fix the failing assertion(s) before anything else here matters`,
-			verdict: "FAIL",
-		};
 	}
+	const how = run.error ? `did not finish (${run.error.message})` : "FAILS";
+	return {
+		detail: `suite ${how} — run: npx tsx --test connectors/${connector}/*.test.ts`,
+		name: "tests",
+		nextAction: `run \`npx tsx --test connectors/${connector}/*.test.ts\` locally and fix the failing assertion(s) before anything else here matters`,
+		verdict: "FAIL",
+	};
 }
 
 const PILOT_GUIDE =
