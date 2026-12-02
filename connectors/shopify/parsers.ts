@@ -74,8 +74,14 @@ function cardText(node: Node): string {
 			const fragment = current.nodeValue ?? "";
 			// SHOP_MONEY_RE accepts $ as its only currency symbol. A completed
 			// fraction or a block boundary must not absorb the next numeric field.
-			const continuesPrice = /(?:^|\s)\$[\d,]*(?:\.\d{0,1})?$/.test(text)
+			const continuesDollarPrice = /(?:^|\s)\$[\d,]*(?:\.\d{0,1})?$/.test(text)
 				&& /^[\d.]/.test(fragment);
+			// An ISO-suffix amount split as "12" + ".50 USD" keeps its cents:
+			// integer at the previous boundary, fraction and unit in the next
+			// fragment. A block boundary leaves a space, so it cannot join.
+			const continuesIsoPrice = /(?:^|\s)[\d,]+$/.test(text)
+				&& /^\.\d{1,2}\s*(?:USD|EUR|GBP|CAD)\b/i.test(fragment);
+			const continuesPrice = continuesDollarPrice || continuesIsoPrice;
 			if (!continuesPrice) text += " ";
 			text += fragment;
 			return;

@@ -23109,7 +23109,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.40",
+				"version": "0.2.41",
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -32622,7 +32622,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.28",
+				"version": "0.3.29",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",

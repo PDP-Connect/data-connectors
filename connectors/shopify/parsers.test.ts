@@ -81,6 +81,28 @@ for (const [label, price] of [
 	});
 }
 
+test("parseDomOrderCards keeps cents and unit for a split ISO-suffix price", () => {
+	const orders = parseDomOrderCards(
+		'<div class="order-card"><a href="/orders/split-iso">Acme Goods</a><div><span>12</span><span>.50 USD</span></div><div>Shipped</div></div>',
+	);
+	assert.equal(orders.length, 1);
+	assert.equal(orders[0]?.totalCents, 1250);
+	assert.equal(orders[0]?.currency, "USD");
+	assert.equal(orders[0]?.status, "Shipped");
+});
+
+test("parseDomOrderCards does not join an ISO fraction across blocks or onto a complete price", () => {
+	const blocked = parseDomOrderCards(
+		'<div class="order-card"><a href="/orders/blocked-iso">Acme Goods</a><div>12</div><div>.50 USD</div><div>Shipped</div></div>',
+	);
+	assert.notEqual(blocked[0]?.totalCents, 1250);
+	const complete = parseDomOrderCards(
+		'<div class="order-card"><a href="/orders/complete-iso">Acme Goods</a><div><span>$12.34</span><span>.50 USD</span></div><div>Shipped</div></div>',
+	);
+	assert.equal(complete[0]?.totalCents, 1234);
+	assert.equal(complete[0]?.currency, "USD");
+});
+
 test("parseDomOrderCards reads status after a nested order summary", () => {
 	const orders = parseDomOrderCards(
 		'<div class="order-card"><a href="/orders/nested-summary">Acme Goods</a><div><span>$5.00</span> <span>2 items</span></div><div>Delivered</div></div>',
