@@ -17,13 +17,13 @@
  *
  * A Takeout archive is a full snapshot, and a later archive can hold entries
  * that are no newer than the newest entry of an earlier one: a device that
- * was offline uploads its history late, and two entries can share a
- * timestamp. So location_history, youtube_watch_history and search_history
- * emit every entry of the archive on every run and never filter on the saved
- * cursor. Record ids are derived from the entry's own content, so an entry
+ * was offline uploads its history late, an old photo is uploaded or scanned
+ * later, a shared album is joined later, and two entries can share a
+ * timestamp. So every stream emits every entry of the archive on every run
+ * and never filters on the saved cursor. Record ids are derived from the
+ * entry's own content (a photo's from its file's content hash), so an entry
  * imported before upserts itself. STATE still carries the latest timestamp
  * seen, for continuity with saved state; nothing reads it to skip entries.
- * Photos still skips files at or before its cursor.
  */
 
 import { existsSync } from "node:fs";
@@ -419,15 +419,14 @@ async function emitPhotos(
 	ctx: CollectContext,
 	mediaEntries: DiscoveredPhotoFile[],
 	jsonFilenamesByDir: Map<string, string[]>,
-	since: string | undefined,
+	savedLatest: string | undefined,
 	maxBytes: number,
 ): Promise<{ latest: string | undefined; processedItems: number }> {
 	const { emit, emitRecord } = ctx;
 	const stream = "photos";
-	let latest: string | undefined = since;
+	let latest: string | undefined = savedLatest;
 	let processedItems = 0;
 	let missingTimeCount = 0;
-	let previouslyCoveredCount = 0;
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "google_takeout",
 		emit,
@@ -444,11 +443,6 @@ async function emitPhotos(
 		);
 		if (!record) {
 			missingTimeCount += 1;
-			continue;
-		}
-
-		if (since && record.event_time <= since) {
-			previouslyCoveredCount += 1;
 			continue;
 		}
 
@@ -472,7 +466,6 @@ async function emitPhotos(
 				"Google Takeout skipped photos or videos with no usable date or time.",
 			diagnostics: {
 				missing_time_count: missingTimeCount,
-				previously_covered_count: previouslyCoveredCount,
 			},
 		});
 	}
@@ -551,7 +544,7 @@ async function collectPhotos(
 		return;
 	}
 
-	const since = streamState?.last_timestamp;
+	const savedLatest = streamState?.last_timestamp;
 	const maxBytes = maxPhotoBytes();
 
 	try {
@@ -571,7 +564,7 @@ async function collectPhotos(
 			ctx,
 			mediaEntries,
 			jsonFilenamesByDir,
-			since,
+			savedLatest,
 			maxBytes,
 		);
 		await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });

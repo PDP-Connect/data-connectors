@@ -20,7 +20,7 @@ const emitPhotos = runInNewContext(
 	},
 );
 
-test("reports photos with no date separately from already covered photos", async () => {
+test("reports photos with no date and imports photos at or before the saved cursor", async () => {
 	const since = "2026-01-02T00:00:00.000Z";
 	const newer = "2026-01-03T00:00:00.000Z";
 	const events: Record<string, unknown>[] = [];
@@ -40,13 +40,13 @@ test("reports photos with no date separately from already covered photos", async
 		1024,
 	);
 	assert.equal(result.latest, newer);
-	assert.equal(records.length, 1);
-	assert.equal(records[0]?.event_time, newer);
+	assert.equal(records.length, 2);
+	assert.equal(records[0]?.event_time, "2026-01-01T00:00:00.000Z");
+	assert.equal(records[1]?.event_time, newer);
 	assert.equal(events.length, 1);
 	assert.equal(events[0]?.type, "SKIP_RESULT");
 	assert.equal(events[0]?.reason, "photo_event_time_missing");
 	assert.deepEqual(JSON.parse(JSON.stringify(events[0]?.diagnostics)), {
 		missing_time_count: 1,
-		previously_covered_count: 1,
 	});
 });
