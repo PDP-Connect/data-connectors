@@ -53,6 +53,27 @@ export function parseIcsDate(
 		return null;
 	}
 	if (isDateOnly) {
+		if (!/^\d{8}$/.test(raw)) return null;
+		const year = Number(raw.slice(0, 4));
+		const month = Number(raw.slice(4, 6));
+		const day = Number(raw.slice(6, 8));
+		const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+		const monthDays = [
+			31,
+			leap ? 29 : 28,
+			31,
+			30,
+			31,
+			30,
+			31,
+			31,
+			30,
+			31,
+			30,
+			31,
+		];
+		if (month < 1 || month > 12 || day < 1 || day > monthDays[month - 1]!)
+			return null;
 		return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}T00:00:00Z`;
 	}
 	if (ICAL_DATETIME_UTC_RE.test(raw)) {
