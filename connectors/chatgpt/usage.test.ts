@@ -972,6 +972,7 @@ function runHarness(
 		routes?: Record<string, Route>;
 		throwing?: Throwing;
 		state?: CollectContext["state"];
+		emittedAt?: string;
 	} = {},
 ) {
 	const harness = makeRecordingEmit(validateRecord);
@@ -995,6 +996,7 @@ function runHarness(
 	};
 	const deps: StreamDeps = {
 		api,
+		...(opts.emittedAt === undefined ? {} : { emittedAt: opts.emittedAt }),
 		emit: harness.emit,
 		emitRecord: harness.emitRecord,
 		progress: () => Promise.resolve(),
@@ -2160,4 +2162,25 @@ test("task keys come from the task id or creation time, never its text", async (
 	assert.equal(projected.task_count, 3);
 	assert.deepEqual(projected.task_keys, ["task-a", `created-${Date.parse("2026-10-02T00:00:00Z")}`]);
 	assert.equal(JSON.stringify(projected).includes("CANARY"), false);
+});
+
+test("STATE fetched_at is the run's emittedAt, not a fresh clock read", async () => {
+	// Replay returns recorded clock values in read order; a fresh read here
+	// would shift whenever replay reads the clock a different number of times.
+	const emittedAt = "2001-02-03T04:05:06.000Z";
+	const { run, harness } = runHarness(["account_profile", "usage_summary"], {
+		emittedAt,
+	});
+	await run();
+	const fetchedAt = Object.fromEntries(
+		harness.protocolMessages.flatMap((m) =>
+			m.type === "STATE"
+				? [[m.stream, (m.cursor as { fetched_at?: unknown }).fetched_at]]
+				: [],
+		),
+	);
+	assert.deepEqual(fetchedAt, {
+		account_profile: emittedAt,
+		usage_summary: emittedAt,
+	});
 });

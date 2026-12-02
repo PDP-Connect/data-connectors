@@ -2406,6 +2406,13 @@ export {
 
 export interface StreamDeps {
 	api: ChatGptApi;
+	/**
+	 * The run's `emittedAt` (read once per run), used for every STATE
+	 * timestamp. Replay returns recorded clock values in read order, so a fresh
+	 * clock read late in a run gets a different value whenever replay reads the
+	 * clock a different number of times, and `final_state` stops matching.
+	 */
+	emittedAt?: string;
 	/** Optional clock seam for deterministic list retry tests. */
 	sleep?: (milliseconds: number) => Promise<void>;
 	detailGaps?: CollectContext["detailGaps"];
@@ -2470,6 +2477,11 @@ export interface StreamDeps {
 		c: ConversationListItem,
 		outcome: "settled" | "retry",
 	) => Promise<void>;
+}
+
+/** The `fetched_at` a STATE cursor stores: the run's emittedAt. */
+function stateFetchedAt(deps: Pick<StreamDeps, "emittedAt">): string {
+	return deps.emittedAt ?? nowIso();
 }
 
 /** Mutable holder shared by the recovery and forward detail passes of one run. */
@@ -2553,7 +2565,7 @@ export async function runMemoriesStream(deps: StreamDeps): Promise<void> {
 	deps.emit({
 		type: "STATE",
 		stream: "memories",
-		cursor: { fetched_at: nowIso() },
+		cursor: { fetched_at: stateFetchedAt(deps) },
 	});
 	deps.emit(
 		buildChatGptRejectAwareFullScanCoverageMessage(
@@ -2640,7 +2652,7 @@ export async function runCustomInstructionsStream(
 	deps.emit({
 		type: "STATE",
 		stream: "custom_instructions",
-		cursor: { fetched_at: nowIso(), fingerprints: fingerprintCursor.toState() },
+		cursor: { fetched_at: stateFetchedAt(deps), fingerprints: fingerprintCursor.toState() },
 	});
 	// A singleton full scan: the account has exactly one custom-instructions
 	// boundary, and reaching here means it was successfully observed (readable
@@ -2760,7 +2772,7 @@ export async function runAccountPlanStream(
 	deps.emit({
 		type: "STATE",
 		stream: "account_plan",
-		cursor: { fetched_at: nowIso(), fingerprints: fingerprintCursor.toState() },
+		cursor: { fetched_at: stateFetchedAt(deps), fingerprints: fingerprintCursor.toState() },
 	});
 	deps.emit(buildFullScanCoverageMessage("account_plan", records.length));
 }
@@ -3512,7 +3524,7 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 		deps.emit({
 			type: "STATE",
 			stream: "custom_gpts",
-			cursor: { fetched_at: nowIso() },
+			cursor: { fetched_at: stateFetchedAt(deps) },
 		});
 		// `custom_gpts` is a full scan with no detail-hydration phase, so the
 		// enumerated boundary is its own coverage. Emitting this only on a clean
@@ -3639,7 +3651,7 @@ export async function runSharedConversationsStream(
 			type: "STATE",
 			stream: "shared_conversations",
 			cursor: {
-				fetched_at: nowIso(),
+				fetched_at: stateFetchedAt(deps),
 				fingerprints: fingerprintCursor.toState(),
 			},
 		});
@@ -8507,6 +8519,7 @@ export async function collectChatGpt(
 
 	const deps: StreamDeps = {
 		api,
+		emittedAt: ctx.emittedAt,
 		sleep: (milliseconds) =>
 			new Promise((resolve) => setTimeout(resolve, milliseconds)),
 		detailGaps: ctx.detailGaps,
