@@ -158,6 +158,26 @@ async function tokenRequest(page: Page, grant: Record<string, string>, clientId:
 	} finally { await response.dispose(); }
 }
 
+/** What a token-status answer proves: only a 2xx proves the token valid. */
+export type OuraTokenValidity = "valid" | "invalid" | "unverifiable";
+
+/**
+ * Classify a token-status HTTP status (0 when the request itself failed).
+ * 401/403 mean the token is invalid; a network failure, a 5xx, or any other
+ * non-2xx answer proves nothing either way, so the token is unverifiable
+ * and the caller should retry later instead of reusing or discarding it.
+ */
+export function classifyOuraTokenStatus(status: number): OuraTokenValidity {
+	if (status >= 200 && status < 300) return "valid";
+	if (status === 401 || status === 403) return "invalid";
+	return "unverifiable";
+}
+
+function tokenUnverifiable(): Error {
+	// "network" keeps this inside the connector's retryable-error pattern.
+	return new Error("oura_token_unverifiable: network or server failure; retryable");
+}
+
 async function tokenStatus(page: Page, accessToken: string): Promise<number> {
 	const today = new Date().toISOString().slice(0, 10);
 	const response = await page.context().request.get(
@@ -290,8 +310,10 @@ async function reusableCachedAccess(page: Page, session: PortalSession): Promise
 	if (!cached || session.status === "unknown" ||
 		(session.status === "signed_in" && session.account !== cached.account)) return null;
 	if (cached.expiresAt > Date.now() + 600_000) {
-		const status = await tokenStatus(page, cached.accessToken).catch(() => 0);
-		if (status !== 401 && status !== 403) return { accessToken: cached.accessToken, account: cached.account };
+		const validity = classifyOuraTokenStatus(
+			await tokenStatus(page, cached.accessToken).catch(() => 0));
+		if (validity === "valid") return { accessToken: cached.accessToken, account: cached.account };
+		if (validity === "unverifiable") throw tokenUnverifiable();
 	}
 	if (cached.refreshToken) {
 		try {
@@ -299,9 +321,20 @@ async function reusableCachedAccess(page: Page, session: PortalSession): Promise
 				grant_type: "refresh_token", refresh_token: cached.refreshToken,
 			}, cached.clientId, cached.clientSecret, cached.account);
 			await saveToken(page, renewed);
-			const status = await tokenStatus(page, renewed.accessToken).catch(() => 0);
-			if (status !== 401 && status !== 403) return { accessToken: renewed.accessToken, account: renewed.account };
-		} catch { /* A revoked grant needs owner authorization. */ }
+			const validity = classifyOuraTokenStatus(
+				await tokenStatus(page, renewed.accessToken).catch(() => 0));
+			if (validity === "valid") return { accessToken: renewed.accessToken, account: renewed.account };
+			if (validity === "unverifiable") throw tokenUnverifiable();
+		} catch (error) {
+			// A network failure or a 5xx from the token endpoint proves nothing
+			// about the grant, so it is unverifiable (retryable), not revoked.
+			const message = error instanceof Error ? error.message : "";
+			if (message.startsWith("oura_token_unverifiable") ||
+				/^oura_token_(?:429|5\d\d)$/.test(message) ||
+				/fetch failed|network|timeout|aborted/i.test(message))
+				throw tokenUnverifiable();
+			/* A revoked grant needs owner authorization. */
+		}
 	}
 	return null;
 }

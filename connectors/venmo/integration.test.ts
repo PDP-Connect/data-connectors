@@ -2199,3 +2199,23 @@ test("genuinely empty feed completes but error plus empty data does not", async 
 		/venmo_invalid_response/,
 	);
 });
+
+test("makePageFetch distinguishes unreadable success from unreadable HTTP denial", async (t) => {
+	const { makePageFetch, VENMO_RETRYABLE_PATTERN } = await import("./index.ts");
+	let status = 200;
+	t.mock.method(globalThis, "fetch", async () => ({
+		status,
+		text: async () => { throw new Error("inert body read failure"); },
+	} as unknown as Response));
+	const page = {
+		evaluate: <T>(callback: (url: string) => Promise<T>, url: string) => callback(url),
+	} as unknown as Parameters<typeof makePageFetch>[0];
+	const fetchPage = makePageFetch(page);
+	await assert.rejects(fetchPage("/fixture"), (error: unknown) =>
+		error instanceof Error &&
+		error.message.includes("venmo_transport_error") &&
+		VENMO_RETRYABLE_PATTERN.test(error.message)
+	);
+	status = 401;
+	assert.deepEqual(await fetchPage("/fixture"), { status: 401, body: "" });
+});

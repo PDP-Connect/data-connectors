@@ -113,9 +113,25 @@ export async function ensureOuraSession(args: EnsureSessionArgs): Promise<void> 
   });
 }
 
+/** Why a collection read failed, when the kind is known safely. */
+export type CollectionFailure = "transport" | "invalid_json";
+
+/**
+ * The safe diagnostic for a failed collection read: the endpoint and the
+ * failure kind only, never a response body or a token value, so a transport
+ * failure and an unparseable body stay distinguishable in the diagnostics.
+ */
+export function collectionFailureDiagnostic(
+  endpoint: string,
+  failure: CollectionFailure,
+): { endpoint: string; failure: CollectionFailure } {
+  return { endpoint, failure };
+}
+
 interface CollectionResult<T> {
   rows: T[];
   complete: boolean;
+  failure?: CollectionFailure;
 }
 
 async function fetchCollection<T extends { id: string; day: string }>(page: BrowserCollectContext["page"], token: string,
@@ -133,12 +149,21 @@ async function fetchCollection<T extends { id: string; day: string }>(page: Brow
         timeout: 30_000,
       });
     } catch {
-      return { rows, complete: false };
+      connectorDiagnostic("oura_browser", "collection_failed",
+        collectionFailureDiagnostic(endpoint, "transport"));
+      return { rows, complete: false, failure: "transport" };
     }
     try {
       if (response.status() === 401 || response.status() === 403) return { rows, complete: false };
       if (!response.ok()) return { rows, complete: false };
-      const value: unknown = await response.json().catch(() => null);
+      let value: unknown;
+      try {
+        value = await response.json();
+      } catch {
+        connectorDiagnostic("oura_browser", "collection_failed",
+          collectionFailureDiagnostic(endpoint, "invalid_json"));
+        return { rows, complete: false, failure: "invalid_json" };
+      }
       if (!value || typeof value !== "object" || Array.isArray(value)) return { rows, complete: false };
       const payload = value as Record<string, unknown>;
       if (!Array.isArray(payload.data)) return { rows, complete: false };

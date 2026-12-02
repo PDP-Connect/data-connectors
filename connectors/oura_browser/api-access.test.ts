@@ -192,3 +192,70 @@ test("an OTP page survives a cached-token probe during sign-in", async () => {
     else Reflect.deleteProperty(globalThis, "location");
   }
 });
+
+test("only a 2xx token-status answer proves a token valid", async () => {
+  const { classifyOuraTokenStatus } = await import("./api-access.ts");
+  assert.equal(classifyOuraTokenStatus(200), "valid");
+  assert.equal(classifyOuraTokenStatus(204), "valid");
+  assert.equal(classifyOuraTokenStatus(401), "invalid");
+  assert.equal(classifyOuraTokenStatus(403), "invalid");
+  // 0 is a failed request (network failure); 5xx/429 prove nothing either way.
+  assert.equal(classifyOuraTokenStatus(0), "unverifiable");
+  assert.equal(classifyOuraTokenStatus(500), "unverifiable");
+  assert.equal(classifyOuraTokenStatus(503), "unverifiable");
+  assert.equal(classifyOuraTokenStatus(429), "unverifiable");
+});
+
+test("a cached token is reused only on a 2xx, never on a network failure or 5xx", async () => {
+  const previousLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const previousFetch = globalThis.fetch;
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const storage = new Map<string, string>([["vana:oura-connector:token", JSON.stringify({
+    accessToken: "cached-access", refreshToken: null,
+    expiresAt: Date.now() + 3_600_000,
+    clientId: "synthetic-app", clientSecret: "synthetic-secret", account: ACCOUNT,
+  })]]);
+  Object.defineProperty(globalThis, "location", { configurable: true, get: () => new URL(PORTAL) });
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+    removeItem: (key: string) => { storage.delete(key); },
+  } });
+  globalThis.fetch = async (input) =>
+    String(input) === "/api/auth/get-session"
+      ? Response.json({ user: { email: "synthetic@example.test" } })
+      : Response.json({}, { status: 404 });
+  let status: number | "network" = 200;
+  const page = Object.assign(Object.create(null) as Page, {
+    evaluate: async (fn: (arg?: unknown) => unknown, arg?: unknown) => fn(arg),
+    context: () => ({ request: {
+      get: async () => {
+        if (status === "network") throw new Error("fetch failed");
+        return { status: () => status, dispose: async () => {} };
+      },
+    } }),
+  });
+  try {
+    assert.equal(await probeOuraCachedApiAccess(page), "cached-access");
+    for (const failing of [401, 403, 500, 503, "network"] as const) {
+      status = failing;
+      assert.equal(await probeOuraCachedApiAccess(page), null,
+        `status ${String(failing)} must not reuse the cached token`);
+    }
+  } finally {
+    globalThis.fetch = previousFetch;
+    if (previousLocation) Object.defineProperty(globalThis, "location", previousLocation);
+    else Reflect.deleteProperty(globalThis, "location");
+    if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
+test("transport and invalid_json collection failures are distinguishable in diagnostics", async () => {
+  const { collectionFailureDiagnostic } = await import("./index.ts");
+  const transport = collectionFailureDiagnostic("daily_sleep", "transport");
+  const invalidJson = collectionFailureDiagnostic("daily_sleep", "invalid_json");
+  assert.deepEqual(transport, { endpoint: "daily_sleep", failure: "transport" });
+  assert.deepEqual(invalidJson, { endpoint: "daily_sleep", failure: "invalid_json" });
+  assert.notDeepEqual(transport, invalidJson);
+});
