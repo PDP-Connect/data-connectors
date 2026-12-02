@@ -5,7 +5,7 @@
  * End-to-end tests for the YouTube Takeout connector, driven through the
  * real connector protocol as a subprocess: proves START -> RECORD -> STATE
  * -> DONE, scope filtering (a stream absent from scope.streams emits
- * nothing), and cursor behavior for watch history.
+ * nothing), and that watch history re-reads the whole archive on every run.
  */
 
 import assert from "node:assert/strict";
@@ -145,7 +145,6 @@ test("watch_history: a real-shaped watch-history.json emits RECORD -> STATE for 
 				expected_file_present: true,
 				emitted_count: 1,
 				enumerated_count: 2,
-				resumed_from_cursor: false,
 			});
 			assert.doesNotMatch(
 				result.stderr,
@@ -178,17 +177,55 @@ test("watch_history: a real-shaped watch-history.json emits RECORD -> STATE for 
 	);
 });
 
-test("watch_history: a second run resumes from the cursor rather than re-emitting", async () => {
+test("watch_history: a later archive yields entries at or before the saved cursor", async () => {
+	// A Takeout archive is a full snapshot. The second one holds the first
+	// one's entry, one more at the saved cursor's time, one older entry that
+	// arrived late, and one newer entry; all four must be emitted.
+	const cursor = "2024-06-05T13:45:22.123Z";
+	const watch = (time: string, id: string) => ({
+		header: "YouTube",
+		title: `Watched video ${id}`,
+		titleUrl: `https://www.youtube.com/watch?v=${id}`,
+		time,
+	});
+	const first = [watch(cursor, "first000001")];
+	const second = [
+		...first,
+		watch(cursor, "samets00002"),
+		watch("2024-06-01T08:00:00.500Z", "older000003"),
+		watch("2024-06-09T10:00:00.400Z", "newer000004"),
+	];
 	await withExportDir(
 		{
 			"YouTube and YouTube Music/history/watch-history.json":
-				WATCH_HISTORY_JSON,
+				JSON.stringify(first),
 		},
 		async (dir) => {
-			const second = await run(dir, ["watch_history"], {
-				watch_history: { last_timestamp: "2024-06-05T13:45:22.123Z" },
+			const firstRun = await run(dir, ["watch_history"]);
+			const firstIds = recordsOf(firstRun, "watch_history").map((r) => r.id);
+			assert.equal(firstIds.length, 1);
+
+			await writeFile(
+				join(dir, "YouTube and YouTube Music/history/watch-history.json"),
+				JSON.stringify(second),
+				"utf8",
+			);
+			const secondRun = await run(dir, ["watch_history"], {
+				watch_history: { last_timestamp: cursor },
 			});
-			assert.equal(recordsOf(second, "watch_history").length, 0);
+			const records = recordsOf(secondRun, "watch_history");
+			assert.deepEqual(records.map((r) => String(r.video_id)).sort(), [
+				"first000001",
+				"newer000004",
+				"older000003",
+				"samets00002",
+			]);
+			// The entry both archives hold keeps its id, so the store upserts it.
+			assert.ok(records.some((r) => r.id === firstIds[0]));
+			const state = messagesOf(secondRun, "STATE").find(
+				(m) => (m as { stream?: string }).stream === "watch_history",
+			) as { cursor?: Record<string, unknown> } | undefined;
+			assert.equal(state?.cursor?.last_timestamp, "2024-06-09T10:00:00.400Z");
 		},
 	);
 });

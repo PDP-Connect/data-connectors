@@ -73,7 +73,6 @@ type CoverageFact = {
 	expected_file_present?: boolean;
 	emitted_count: number;
 	enumerated_count?: number;
-	resumed_from_cursor?: boolean;
 };
 
 function makeCoverageFacts(ctx: CollectContext): Map<string, CoverageFact> {
@@ -438,10 +437,7 @@ async function collectWatchHistory(
 	const path = join(root, "history", "watch-history.json");
 	const json = (await readJsonIf(path)) as WatchHistoryEntry[] | null;
 	const fact = coverage.get(WATCH_HISTORY_STREAM);
-	if (fact) {
-		fact.expected_file_present = Array.isArray(json);
-		fact.resumed_from_cursor = Boolean(streamState?.last_timestamp);
-	}
+	if (fact) fact.expected_file_present = Array.isArray(json);
 	if (!Array.isArray(json)) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
@@ -451,8 +447,13 @@ async function collectWatchHistory(
 		});
 		return;
 	}
-	const since = streamState?.last_timestamp;
-	let latest: string | undefined = since;
+	// A Takeout archive is a full snapshot, and a later archive can hold
+	// entries no newer than the newest entry of an earlier one (history a
+	// device uploads late, entries that share a timestamp). So every entry is
+	// emitted on every run; ids derive from the entry's content, so an entry
+	// imported before upserts itself. The cursor only records the latest
+	// time seen.
+	let latest: string | undefined = streamState?.last_timestamp;
 	if (fact) fact.enumerated_count = json.length;
 	connectorDiagnostic("youtube_takeout", "watch_history_emit_start", {
 		phase: "emit",
@@ -468,9 +469,6 @@ async function collectWatchHistory(
 	for (const entry of json) {
 		const record = buildWatchHistoryRecordFromEntry(entry);
 		if (!record) {
-			continue;
-		}
-		if (since && record.watched_at <= since) {
 			continue;
 		}
 		await ctx.emitRecord(WATCH_HISTORY_STREAM, { ...record });
