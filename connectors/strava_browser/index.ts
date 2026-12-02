@@ -317,7 +317,26 @@ async function fetchActivityResource(
 	pathname: string,
 	accept: string,
 ): Promise<ListResponse> {
-	const result = await page.evaluate(
+	let result: unknown;
+	try {
+		result = await evaluateActivityResource(page, pathname, accept);
+	} catch {
+		return { kind: "network_error", message: "the browser bridge could not read an activity resource" };
+	}
+	return (
+		(result as ListResponse | null) ?? {
+			kind: "network_error",
+			message: "the page did not return an activity detail result",
+		}
+	);
+}
+
+function evaluateActivityResource(
+	page: StravaCollectContext["page"],
+	pathname: string,
+	accept: string,
+) {
+	return page.evaluate(
 		async ({ accept, origin, pathname }) => {
 			if (location.origin !== origin) {
 				return { kind: "wrong_origin", origin: location.origin };
@@ -352,12 +371,6 @@ async function fetchActivityResource(
 			}
 		},
 		{ accept, origin: ORIGIN, pathname },
-	);
-	return (
-		(result as ListResponse | null) ?? {
-			kind: "network_error",
-			message: "the page did not return an activity detail result",
-		}
 	);
 }
 
@@ -481,6 +494,13 @@ async function fetchActivityRecordFields(
 	if (!heartRate.ok) return heartRate;
 	const gearId = activityGearId(model);
 	const gear = gearId ? await resolveGearName(gearId) : { name: null };
+	if (gear.reason === "gear_bridge_interrupted") {
+		return {
+			ok: false,
+			reason: "collection_interrupted",
+			message: "Strava could not be reached while reading gear settings.",
+		};
+	}
 	return {
 		ok: true,
 		...(gear.reason ? { gearReason: gear.reason } : {}),
@@ -503,7 +523,11 @@ type GearLookup =
 async function fetchGearNames(
 	page: StravaCollectContext["page"],
 ): Promise<GearLookup> {
-	await page.goto(`${ORIGIN}/settings/gear`, { waitUntil: "domcontentloaded" });
+	try {
+		await page.goto(`${ORIGIN}/settings/gear`, { waitUntil: "domcontentloaded" });
+	} catch {
+		return { ok: false, reason: "gear_bridge_interrupted" };
+	}
 	const readPaths = () =>
 		page.evaluate(() => {
 			const found = new Set<string>();
@@ -521,7 +545,12 @@ async function fetchGearNames(
 		});
 	const categories = new Map<string, string>();
 	for (let attempt = 0; attempt < 20; attempt += 1) {
-		const paths = await readPaths();
+		let paths: Awaited<ReturnType<typeof readPaths>>;
+		try {
+			paths = await readPaths();
+		} catch {
+			return { ok: false, reason: "gear_bridge_interrupted" };
+		}
 		for (const path of paths ?? []) {
 			const match = /^\/athletes\/\d+\/gear\/(bikes|shoes)$/.exec(path);
 			if (match?.[1]) categories.set(match[1], path);
@@ -714,6 +743,8 @@ export async function collectStravaBrowser(
 	let earliest: string | null = null;
 	let latest: string | null = null;
 	let previousFirstId: string | null = null;
+	let advertisedTotal = 0;
+	const sourceIds = new Set<string>();
 	let failure: { reason: CoverageReason; message: string } | null = null;
 	let listFinished = false;
 	let gearLookupPromise: Promise<GearLookup> | null = null;
@@ -752,8 +783,16 @@ export async function collectStravaBrowser(
 			break;
 		}
 		pagesRead += 1;
+		advertisedTotal = Math.max(advertisedTotal, parsed.total);
 		if (parsed.models.length === 0) {
-			listFinished = true;
+			if (sourceIds.size < advertisedTotal) {
+				failure = {
+					reason: "collection_interrupted",
+					message: "Strava ended the activity list before all reported activities were read.",
+				};
+			} else {
+				listFinished = true;
+			}
 			break;
 		}
 		const records = parsed.models.map((model) => ({
@@ -776,6 +815,9 @@ export async function collectStravaBrowser(
 				unreadable += 1;
 				continue;
 			}
+			// Count source IDs before consent filtering; never use an excluded row as the known boundary.
+			if (sourceIds.has(record.id)) continue;
+			sourceIds.add(record.id);
 			// The runtime's rule for the consent field start_date_local, applied
 			// here too so the coverage record describes the records the run keeps.
 			// An activity with no local day cannot be placed in the range.
@@ -815,13 +857,15 @@ export async function collectStravaBrowser(
 		const detailTargetsFound = detailTargets.every((id) => modelsById.has(id));
 		if (
 			(!fullListWalk && pageHasKnown && detailTargetsFound) ||
-			pageNumber * parsed.perPage >= parsed.total
+			sourceIds.size >= advertisedTotal
 		) {
 			listFinished = true;
 			break;
 		}
 		pageNumber += 1;
 	}
+	// Inventory completion is independent from a later detail/gear failure.
+	const listComplete = listFinished && !failure && unreadable === 0 && unplaced === 0;
 
 	// Also when nothing was listed: a streaming host would otherwise store an
 	// empty `{ activities }` for a list it could not read (sign-in, HTML, a new
@@ -934,7 +978,6 @@ export async function collectStravaBrowser(
 		await ctx.reportStreamFailure?.(ACTIVITIES_STREAM, message);
 	}
 
-	const listComplete = wasInventoryComplete || (listFinished && !failure);
 	const requestedSince = rangeSince;
 	const cursor: ActivitiesState = {
 		known_ids: [...knownIds],
@@ -945,7 +988,7 @@ export async function collectStravaBrowser(
 	const requestedFrom = timeRange?.since ?? "none";
 	const requestedTo = timeRange?.until ?? "none";
 	const coverageStatus =
-		failure || unreadable > 0 || unplaced > 0
+		!listComplete || failure
 			? "partial"
 			: listed.length === 0
 				? "empty"

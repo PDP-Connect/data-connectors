@@ -274,6 +274,64 @@ const FAST = {
 };
 const BOTH = ["activities"];
 
+test("a short nonfinal page does not complete the Strava inventory", async () => {
+	const models = JSON.parse(syntheticActivityPages(3)["1"] as string).models;
+	const page = (n: number, rows: unknown[]) => JSON.stringify({ models: rows, page: n, perPage: 20, total: 3 });
+	const h = harness(BOTH);
+	const log: string[] = [];
+	await withStrava(listFetcher({ "1": page(1, models.slice(0, 1)), "2": page(2, models.slice(1)) }, log), () =>
+		collectStravaBrowser(h.ctx, FAST),
+	);
+	assert.equal(log.length, 2);
+	assert.equal(h.of("activities").length, 3);
+	assert.equal((h.cursor() as {list_complete: boolean}).list_complete, true);
+});
+
+test("an empty page below the distinct advertised count leaves a retryable partial checkpoint", async () => {
+	const models = JSON.parse(syntheticActivityPages(3)["1"] as string).models;
+	const page = (n: number, rows: unknown[]) => JSON.stringify({ models: rows, page: n, perPage: 2, total: 3 });
+	const h = harness(BOTH);
+	await withStrava(listFetcher({ "1": page(1, models.slice(0, 2)), "2": page(2, [models[1]]), "3": page(3, []) }), () =>
+		collectStravaBrowser(h.ctx, FAST),
+	);
+	assert.equal(h.of("activities").length, 2);
+	assert.equal((h.cursor() as {list_complete: boolean}).list_complete, false);
+	assert.ok(h.skips().some(skip => skip.reason === "collection_interrupted" &&
+		typeof skip.recovery_hint === "object" && skip.recovery_hint.retryable === true));
+});
+
+for (const phase of ["detail evaluate", "gear navigation"] as const) {
+	test(`a rejected Strava ${phase} emits a retryable skip and keeps detail work`, async () => {
+		const initial = harness(BOTH);
+		await withStrava(listFetcher(), () => collectStravaBrowser(initial.ctx, FAST));
+		const h = harness(BOTH, { activities: initial.cursor() });
+		const page = fakePage();
+		const evaluate = page.evaluate.bind(page);
+		const goto = page.goto.bind(page);
+		h.ctx.page = {
+			...page,
+			evaluate: (fn: unknown, arg: unknown) => {
+				if (phase === "detail evaluate" && typeof (arg as {pathname?: unknown} | undefined)?.pathname === "string") {
+					return Promise.reject(new Error("fixture bridge timed out"));
+				}
+				return (evaluate as (fn: unknown, arg: unknown) => Promise<unknown>)(fn, arg);
+			},
+			goto: (url: string, opts: unknown) => {
+				if (phase === "gear navigation" && url.endsWith("/settings/gear")) {
+					return Promise.reject(new Error("fixture bridge timed out"));
+				}
+				return (goto as (url: string, opts: unknown) => Promise<unknown>)(url, opts);
+			},
+		} as unknown as StravaCollectContext["page"];
+		await withStrava(listFetcher(), () => collectStravaBrowser(h.ctx, FAST));
+		const cursor = h.cursor() as { pending_detail_ids: string[]; list_complete: boolean };
+		assert.equal(cursor.list_complete, true);
+		assert.ok(cursor.pending_detail_ids.includes("90000000005"));
+		assert.ok(h.skips().some(skip => skip.reason === "collection_interrupted" &&
+			typeof skip.recovery_hint === "object" && skip.recovery_hint.retryable === true));
+	});
+}
+
 test("shares the strava source and its stream names", () => {
 	// The contract identity is asserted against the published declaration in
 	// packages/connector-installer-core/source-declaration.test.mjs.
