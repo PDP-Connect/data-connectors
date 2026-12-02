@@ -30,6 +30,7 @@
  */
 
 import { isMainModule } from "@pdpp/connector-protocol";
+import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
 	type CollectContext,
@@ -94,6 +95,7 @@ interface EventPageCheckpoint {
 }
 
 interface EventsCalendarState {
+	readonly id_scope?: "calendar";
 	readonly checkpoint?: EventPageCheckpoint;
 	readonly fingerprints?: Record<string, string>;
 	readonly sync_token?: string;
@@ -119,10 +121,10 @@ function isAllDay(event: CalendarEvent): boolean {
 	return Boolean(event.start?.date && !event.start?.dateTime);
 }
 
-function eventRecord(calendarId: string, event: CalendarEvent): RecordData {
+function eventRecord(calendarId: string, id: string, event: CalendarEvent): RecordData {
 	const deleted = event.status === "cancelled";
 	return {
-		id: event.id,
+		id,
 		calendar_id: calendarId,
 		summary: event.summary,
 		description: event.description,
@@ -204,6 +206,7 @@ function validCheckpoint(state: EventsCalendarState | undefined): EventPageCheck
  */
 async function pageThroughEvents(args: {
 	readonly calendarId: string;
+	readonly primary: boolean;
 	readonly client: CalendarClientLike;
 	readonly ctx: CollectContext;
 	readonly cursor: FingerprintCursor;
@@ -211,7 +214,7 @@ async function pageThroughEvents(args: {
 	readonly syncToken: string | undefined;
 	readonly checkpoint?: EventPageCheckpoint;
 }): Promise<EventsSyncResult> {
-	const { calendarId, client, ctx, cursor, maxPages, syncToken, checkpoint } = args;
+	const { calendarId, primary, client, ctx, cursor, maxPages, syncToken, checkpoint } = args;
 	let pageToken = checkpoint?.page_token;
 	let nextSyncToken: string | null = null;
 	const seenPageTokens = new Set(pageToken ? [pageToken] : []);
@@ -235,8 +238,9 @@ async function pageThroughEvents(args: {
 				},
 			);
 			for (const event of page.value.events) {
-				seenIds?.add(event.id);
-				const record = eventRecord(calendarId, event);
+				const id = primary ? event.id : `${calendarId}/${event.id}`;
+				seenIds?.add(id);
+				const record = eventRecord(calendarId, id, event);
 				if (cursor.shouldEmit(record)) {
 					await ctx.emitRecord("events", record);
 				}
@@ -268,6 +272,7 @@ async function pageThroughEvents(args: {
 
 async function syncCalendarEvents(args: {
 	readonly calendarId: string;
+	readonly primary: boolean;
 	readonly client: CalendarClientLike;
 	readonly ctx: CollectContext;
 	readonly cursor: FingerprintCursor;
@@ -300,12 +305,14 @@ async function syncCalendarEvents(args: {
 async function persistCalendarEventsResult(args: {
 	readonly ctx: CollectContext;
 	readonly calendarId: string;
+	readonly primary: boolean;
 	readonly cursor: FingerprintCursor;
 	readonly maxPages: number;
 	readonly nextEventsState: Record<string, EventsCalendarState>;
 	readonly result: EventsSyncResult;
 }): Promise<boolean> {
-	const { ctx, calendarId, cursor, maxPages, nextEventsState, result } = args;
+	const { ctx, calendarId, primary, cursor, maxPages, nextEventsState, result } = args;
+	const idScope = primary ? {} : { id_scope: "calendar" as const };
 	if (result.kind === "malformed") {
 		await ctx.emit({
 			type: "SKIP_RESULT",
@@ -332,6 +339,7 @@ async function persistCalendarEventsResult(args: {
 			},
 		});
 		nextEventsState[calendarId] = {
+			...idScope,
 			checkpoint: result.checkpoint,
 			...(result.checkpoint.sync_token ? { sync_token: result.checkpoint.sync_token } : {}),
 			fingerprints: cursor.toState(),
@@ -341,6 +349,7 @@ async function persistCalendarEventsResult(args: {
 	const fingerprints = cursor.toState();
 	const seenIds = result.seenIds;
 	nextEventsState[calendarId] = {
+		...idScope,
 		...(result.nextSyncToken ? { sync_token: result.nextSyncToken } : {}),
 		fingerprints: seenIds
 			? Object.fromEntries(Object.entries(fingerprints).filter(([id]) => seenIds.has(id)))
@@ -469,15 +478,21 @@ export async function collectGoogleCalendar(
 	};
 	const requiredCalendarIds = calendars.map((c) => c.id);
 	const coveredCalendarIds: string[] = [];
+	let migrationNoted = false;
 
 	for (const entry of calendars) {
-		const priorCalendarState = state.events?.[entry.id];
+		const stored = state.events?.[entry.id];
+		const primary = entry.primary === true;
+		const upgrading = !primary && stored !== undefined && stored.id_scope !== "calendar";
+		// The old token would skip events that have not changed, leaving their new IDs absent.
+		const priorCalendarState = upgrading ? undefined : stored;
 		const eventsCursor = openFingerprintCursor(priorCalendarState, {
 			excludeFromFingerprint: [...EVENT_FINGERPRINT_EXCLUDE],
 		});
 		await ctx.progress("Syncing Google Calendar events", { stream: "events" });
 		const result = await syncCalendarEvents({
 			calendarId: entry.id,
+			primary,
 			client,
 			ctx,
 			cursor: eventsCursor,
@@ -491,6 +506,7 @@ export async function collectGoogleCalendar(
 			await persistCalendarEventsResult({
 				ctx,
 				calendarId: entry.id,
+				primary,
 				cursor: eventsCursor,
 				maxPages: maxPagesPerCalendar,
 				nextEventsState,
@@ -504,6 +520,13 @@ export async function collectGoogleCalendar(
 			stream: "events",
 			cursor: nextEventsState,
 		});
+		if (upgrading && result.kind !== "malformed" && !migrationNoted) {
+			migrationNoted = true;
+			connectorDiagnostic("google_calendar", "event_id_scope_upgraded", {
+				stream: "events",
+				message: "Shared calendars now use calendar-qualified event IDs. Older unqualified rows, if any, remain as stale rows and were not deleted.",
+			});
+		}
 	}
 
 	await emitDetailCoverage(ctx, {

@@ -496,6 +496,40 @@ const visibleCalendar = {
 	timeZone: null,
 };
 
+test("calendar-local event IDs cannot collide or cancel another calendar's record", async () => {
+	const shared = { ...visibleCalendar, id: "shared", primary: false };
+	const old = { events: { shared: { sync_token: "legacy", fingerprints: { same: "old" } } } };
+	const calls: Array<{ calendar: string; syncToken?: string }> = [];
+	const first = makeContext({ state: old, streams: [{ name: "events" }] });
+	const fake = new FakeCalendarClient({
+		calendars: [visibleCalendar, shared],
+		onListEvents(calendar, options) {
+			calls.push({ calendar, ...options });
+			return { events: [makeEvent({ id: "same" })], nextPageToken: null, nextSyncToken: "fresh" };
+		},
+	});
+	await collectGoogleCalendar(first.ctx, { clientFactory: () => fake, env: ENV, ...FAKE_TOKEN });
+	assert.deepEqual(first.records.map((r) => r.data.id), ["same", "shared/same"]);
+	assert.equal(calls.find((c) => c.calendar === "shared")?.syncToken, undefined, "legacy delta must restart");
+	assert.equal(first.messages.some((m) => m.type === "SKIP_RESULT"), false);
+	const prior = lastStateCursor(first.messages, "events") as Record<string, { fingerprints: Record<string, string> }>;
+	assert.deepEqual(Object.keys(prior.shared!.fingerprints), ["shared/same"]);
+
+	const second = makeContext({ state: { events: prior }, streams: [{ name: "events" }] });
+	const delta = new FakeCalendarClient({
+		calendars: [visibleCalendar, shared],
+		onListEvents(calendar, options) {
+			assert.equal(options.syncToken, "fresh");
+			return {
+				events: calendar === "shared" ? [makeEvent({ id: "same", status: "cancelled" })] : [],
+				nextPageToken: null, nextSyncToken: "second",
+			};
+		},
+	});
+	await collectGoogleCalendar(second.ctx, { clientFactory: () => delta, env: ENV, ...FAKE_TOKEN });
+	assert.deepEqual(second.records.map((r) => [r.data.id, r.data.deleted]), [["shared/same", true]]);
+});
+
 test("an incremental walk resumes from its saved page and only commits the terminal sync cursor", async () => {
 	const callOptions: unknown[] = [];
 	const fake = new FakeCalendarClient({
