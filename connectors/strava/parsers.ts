@@ -380,6 +380,13 @@ export function startInstantMs(iso: string): number | null {
 	return Number.isNaN(ms) ? null : ms;
 }
 
+/** Store a checkpoint at an unambiguous instant without changing the record's source clock. */
+export function canonicalStartCursor(iso: string | null | undefined): string | null {
+	if (!iso) return null;
+	const ms = startInstantMs(iso);
+	return ms === null ? null : new Date(ms).toISOString().replace(/\.000Z$/, "Z");
+}
+
 /** True when `start` is strictly before `cursor` in time. Unreadable times fall back to string order. */
 export function startIsBefore(start: string, cursor: string): boolean {
 	const a = startInstantMs(start);

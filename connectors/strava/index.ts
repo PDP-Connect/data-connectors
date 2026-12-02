@@ -72,6 +72,7 @@ import {
 	buildActivityRecord,
 	type ColumnIndex,
 	resolveColumns,
+	canonicalStartCursor,
 	startIsAfter,
 	startIsBefore,
 	streamCsvRows,
@@ -229,7 +230,8 @@ async function collectActivities(
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
 	const fullRefresh = ctx.collectionMode === "full_refresh";
-	const since = fullRefresh ? undefined : state?.last_start_time;
+	// Legacy naked/offset cursors remain usable. An unreadable old cursor cannot withhold a record.
+	const since = fullRefresh ? null : canonicalStartCursor(state?.last_start_time);
 	const timeRange = ctx.requested.get(ACTIVITIES_STREAM)?.time_range;
 
 	let canonicalDir: string;
@@ -364,8 +366,9 @@ async function collectActivities(
 			if (!coveredLatest || startIsAfter(record.start_time, coveredLatest)) {
 				coveredLatest = record.start_time;
 			}
-			if (!cursorLatest || startIsAfter(record.start_time, cursorLatest)) {
-				cursorLatest = record.start_time;
+			const checkpoint = canonicalStartCursor(record.start_time);
+			if (checkpoint && (!cursorLatest || startIsAfter(checkpoint, cursorLatest))) {
+				cursorLatest = checkpoint;
 			}
 			if (emitted % 250 === 0) {
 				connectorDiagnostic("strava", "emit_batch", {
