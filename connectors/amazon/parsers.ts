@@ -267,6 +267,37 @@ function parseShipments(card: HTMLElement): ListPageShipment[] {
 		: [];
 }
 
+/** `listPageOrderShape` caps deliveryStatus at 200 characters. */
+const DELIVERY_STATUS_MAX_LEN = 200;
+
+/**
+ * The order's delivery status from its shipment boxes, the same whatever
+ * order Amazon lists the boxes in (it reorders them from one load to the
+ * next, live amazon.ca 2026-12, so "the first box" flipped between runs).
+ * Boxes without a status line are ignored. Shipments that went back are
+ * left out when another shipment has a status, because refunded_shipment_count
+ * reports them. Distinct statuses are sorted and joined with "; "; if that
+ * exceeds the schema's cap, the first of them.
+ */
+export function cardDeliveryStatus(card: HTMLElement): string | null {
+	const boxes = [...card.querySelectorAll<HTMLElement>(".delivery-box")];
+	const read = (boxes.length > 0 ? boxes : [card])
+		.map((unit) => ({
+			refunded: parseShipment(unit).refunded,
+			status: normText(unit.querySelector(SHIPMENT_STATUS_SELECTOR)),
+		}))
+		.filter((s) => s.status.length > 0);
+	const delivered = read.filter((s) => !s.refunded);
+	const statuses = [
+		...new Set((delivered.length > 0 ? delivered : read).map((s) => s.status)),
+	].sort();
+	const joined = statuses.join("; ");
+	if (joined.length <= DELIVERY_STATUS_MAX_LEN) {
+		return joined || null;
+	}
+	return statuses[0]?.slice(0, DELIVERY_STATUS_MAX_LEN) ?? null;
+}
+
 function readsRefundWording(storeName: string | null | undefined): boolean {
 	return REFUND_WORDING_STORES.has(storeName ?? DEFAULT_AMAZON_STORE.name);
 }
@@ -323,18 +354,11 @@ function parseOrderCard(
 	const orderTotal =
 		totalRaw && TOTAL_VALUE_RE.test(totalRaw) ? totalRaw : null;
 
-	const primaryStatusEl = card.querySelector<HTMLElement>(
-		".yohtmlc-shipment-status-primaryText, .delivery-box__primary-text",
-	);
-	const deliveryStatus = primaryStatusEl
-		? textOf(primaryStatusEl).replace(WHITESPACE_RE, " ").trim() || null
-		: null;
-
 	return {
 		orderId,
 		orderDateRaw,
 		orderTotal,
-		deliveryStatus,
+		deliveryStatus: cardDeliveryStatus(card),
 		items: collectListPageItems(card, store),
 		shipments: parseShipments(card),
 		store: store.name,

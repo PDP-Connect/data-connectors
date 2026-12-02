@@ -54,11 +54,13 @@ import {
 	AMAZON_MID_WALK_STOP_RE,
 	AMAZON_NO_ORDERS_TEXT_PATTERN,
 	AMAZON_WALK_BUDGET_MS,
+	AMAZON_WALK_PAGE_BUDGET,
 	LIST_PAGE_READY_SELECTOR,
 	LIST_PAGE_WAIT_MS,
 	type AmazonRecoveryClass,
 	applyYearCompletionState,
 	buildOrderDetailGap,
+	calendarYearOf,
 	classifyAmazonDetailFailure,
 	classifyDetailOutcome,
 	classifyEmptyListPageDiagnostics,
@@ -83,9 +85,11 @@ import {
 	recoverPendingOrderItemDetailGaps,
 	recoverPendingOrderItemDetailGapsBeforeForwardRun,
 	redactAmazonListPageDiagnostics,
+	runYear,
 	safeUrlPath,
 	scrapeListPage,
 	shouldEmitTrailingOrdersState,
+	walkPagesSpent,
 	walkTimeSpent,
 	type YearsCursor,
 } from "./index.ts";
@@ -505,7 +509,7 @@ test("collect path does not advance a year cursor after unparseable order-date d
 	const src = readFileSync(AMAZON_INDEX_PATH, "utf8");
 	assert.match(
 		src,
-		/if \(unparseableDateCount === 0\) \{[\s\S]*?last_scraped:\s*nowIso\(\),[\s\S]*?\} else \{[\s\S]*?year_cursor_not_advanced/,
+		/if \(unparseableDateCount === 0\) \{[\s\S]*?last_scraped:\s*emittedAt,[\s\S]*?\} else \{[\s\S]*?year_cursor_not_advanced/,
 		"last_scraped must only advance on a year with zero required-row drops",
 	);
 });
@@ -724,6 +728,94 @@ test("the walk stops at its own time budget, detail pages earlier, and keeps the
 	assert.match("amazon_walk_time_budget", AMAZON_MID_WALK_STOP_RE);
 	// Sign-in (several minutes for a code) plus the walk stays under the host's 14 minute ceiling.
 	assert(AMAZON_WALK_BUDGET_MS <= 2 * 60_000);
+});
+
+test("the walk stops at its list-page budget, whatever the clock says, and keeps the orders read", async () => {
+	// A replay feeds the recorded clock values in call order, and sign-in
+	// polling reads the clock a speed-dependent number of times, so a wall
+	// clock budget stopped a replay on another page than the recording. The
+	// page budget stops on the same page every time.
+	const html = readFileSync(
+		new URL(
+			"./__fixtures__/orders-list-returns-real-shape.html",
+			import.meta.url,
+		),
+		"utf8",
+	);
+	const starts: string[] = [];
+	const page = Object.assign(makeListPageStub(html), {
+		goto: (url: string): Promise<null> => {
+			starts.push(new URL(url).searchParams.get("startIndex") ?? "");
+			return Promise.resolve(null);
+		},
+	});
+	const { deps, emitted } = makeRecordingDeps({ skipDetail: true });
+	const flags: RunFlags = {
+		...makeRunFlags(),
+		listPagesRead: 0,
+		maxListPages: 3,
+		// Time to spare: the page budget, not the clock, ends a normal walk.
+		walkDeadlineAt: Number.MAX_SAFE_INTEGER,
+	};
+	await assert.rejects(
+		runYear(page, deps, flags, 2026),
+		/^Error: amazon_walk_page_budget$/,
+	);
+	assert.deepEqual(starts, ["0", "10", "20"]);
+	assert.equal(flags.listPagesRead, 3);
+	assert.equal(
+		emitted.filter((r) => r.stream === "orders").length,
+		21,
+		"the orders on the pages read are emitted before the stop",
+	);
+	// The next year opens no page once the budget is spent.
+	await assert.rejects(
+		runYear(page, deps, flags, 2025),
+		/amazon_walk_page_budget/,
+	);
+	assert.equal(starts.length, 3);
+	assert.match("amazon_walk_page_budget", AMAZON_MID_WALK_STOP_RE);
+	assert.equal(walkPagesSpent({ listPagesRead: 19, maxListPages: 20 }), false);
+	assert.equal(walkPagesSpent({ listPagesRead: 20, maxListPages: 20 }), true);
+	assert.equal(walkPagesSpent({}), false);
+	// collect() sets it for every run; 20 pages read at least what the 30 s
+	// wall-clock budget read live (15 to 18 pages on amazon.ca).
+	assert.equal(AMAZON_WALK_PAGE_BUDGET, 20);
+	assert.match(
+		readFileSync(AMAZON_INDEX_PATH, "utf8"),
+		/listPagesRead: 0,\s*maxListPages: AMAZON_WALK_PAGE_BUDGET,/,
+	);
+});
+
+test("year state uses the run's clock: the run's own year is never frozen", async () => {
+	const newYearsState: YearsCursor = {};
+	await applyYearCompletionState({
+		emittedAt: "2025-12-31T12:00:00.000Z",
+		newYearsState,
+		prior: {
+			frozen: false,
+			last_scraped: "2025-06-01T00:00:00.000Z",
+			order_count: 40,
+		},
+		progress: (() =>
+			Promise.resolve()) as unknown as BrowserCollectContext["progress"],
+		truncated: false,
+		unparseableDateCount: 0,
+		year: 2025,
+		yearOrderCount: 40,
+	});
+	assert.deepEqual(newYearsState["2025"], {
+		order_count: 40,
+		frozen: false,
+		last_scraped: "2025-12-31T12:00:00.000Z",
+	});
+	assert.equal(calendarYearOf("2026-07-01T12:00:00.000Z"), 2026);
+	// No fresh clock read may reach STATE or year planning.
+	const code = readFileSync(AMAZON_INDEX_PATH, "utf8")
+		.split("\n")
+		.filter((line) => !/^\s*(\*|\/\/|\/\*)/.test(line))
+		.join("\n");
+	assert.doesNotMatch(code, /nowIso\(\)|new Date\(\)/);
 });
 
 test("stop diagnostics keep the URL path only, ids masked", () => {
@@ -3678,6 +3770,7 @@ test("applyYearCompletionState: a page-ceiling-truncated year is never recorded,
 	setConnectorDiagnosticSink((line) => diagnosticLines.push(line));
 	try {
 		await applyYearCompletionState({
+			emittedAt: "2026-06-01T12:00:00.000Z",
 			newYearsState,
 			prior: {
 				frozen: false,
@@ -3726,6 +3819,7 @@ test("applyYearCompletionState: an honest (untruncated) stable past year still f
 		Promise.resolve()) as unknown as BrowserCollectContext["progress"];
 
 	await applyYearCompletionState({
+		emittedAt: "2026-06-01T12:00:00.000Z",
 		newYearsState,
 		prior: {
 			frozen: false,
@@ -3740,9 +3834,14 @@ test("applyYearCompletionState: an honest (untruncated) stable past year still f
 	});
 
 	const recorded = newYearsState["2024"] as
-		| { frozen: boolean; order_count: number }
+		| { frozen: boolean; last_scraped: string; order_count: number }
 		| undefined;
 	assert.equal(recorded?.order_count, 312, "an honest year is still recorded");
+	assert.equal(
+		recorded?.last_scraped,
+		"2026-06-01T12:00:00.000Z",
+		"last_scraped is the run's clock, so a replay writes the same STATE",
+	);
 	assert.equal(
 		recorded?.frozen,
 		true,

@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { parseHTML } from "linkedom";
 
 import {
 	buildOrderItemRecord,
@@ -141,7 +142,9 @@ test("a product in a kept and a returned shipment is not flagged as returned", (
 	const { order, items } = records("111-0000003-0000003");
 	assert.equal(order.shipment_count, 2);
 	assert.equal(order.refunded_shipment_count, 1);
-	assert.equal(order.delivery_status, null);
+	// The kept shipment's box has no status line, so the only status the
+	// card shows is the returned one, whichever box Amazon lists first.
+	assert.equal(order.delivery_status, "Return complete");
 	assert.deepEqual(itemFlags(items), [
 		{ asin: "B0FAKE0301", returned: false, refund_status: null },
 	]);
@@ -201,4 +204,58 @@ test("an order card without shipment boxes reports no shipment counts", () => {
 	const record = buildOrderRecord(order, null, "2026-01-01", "");
 	assert.equal(record.shipment_count, null);
 	assert.equal(record.refunded_shipment_count, null);
+});
+
+/** The list page with every card's shipment boxes in reverse order, as
+ *  Amazon serves them on another load (live amazon.ca, 2026-12). */
+function withBoxesReversed(html: string): string {
+	const { document } = parseHTML(html);
+	for (const card of document.querySelectorAll(".order-card")) {
+		const boxes = [...card.querySelectorAll(".delivery-box")];
+		const clones = boxes.map((box) => box.cloneNode(true));
+		boxes.forEach((box, i) => {
+			const clone = clones[boxes.length - 1 - i];
+			if (clone) box.replaceWith(clone);
+		});
+	}
+	return document.toString();
+}
+
+test("delivery_status does not depend on the order Amazon lists the shipment boxes in", () => {
+	const reversed = parseOrdersListDom(withBoxesReversed(listHtml), CA);
+	assert.equal(reversed.length, listOrders.length);
+	for (const order of listOrders) {
+		const other = reversed.find((o) => o.orderId === order.orderId);
+		assert.equal(other?.deliveryStatus, order.deliveryStatus, order.orderId);
+	}
+	// A returned shipment listed first does not hide the delivered ones.
+	assert.equal(
+		reversed.find((o) => o.orderId === "111-0000001-0000001")?.deliveryStatus,
+		"Delivered 27 October",
+	);
+});
+
+test("delivery_status lists different delivery statuses, sorted, and caps its length", () => {
+	const box = (status: string) =>
+		`<div class="delivery-box"><span class="delivery-box__primary-text">${status}</span></div>`;
+	const statusOf = (boxes: string) =>
+		parseOrdersListDom(
+			`<div class="order-card"><div class="yohtmlc-order-id"><span>111-0000009-0000009</span></div>${boxes}</div>`,
+			CA,
+		)[0]?.deliveryStatus;
+	assert.equal(
+		statusOf(box("Delivered 9 October") + box("Arriving Friday")),
+		"Arriving Friday; Delivered 9 October",
+	);
+	assert.equal(
+		statusOf(box("Arriving Friday") + box("Delivered 9 October")),
+		"Arriving Friday; Delivered 9 October",
+	);
+	assert.equal(
+		statusOf(box("Refunded") + box("Return complete")),
+		"Refunded; Return complete",
+	);
+	assert.equal(statusOf(box("") + box("")), null);
+	const long = "x".repeat(150);
+	assert.equal(statusOf(box(`a${long}`) + box(`b${long}`)), `a${long}`);
 });

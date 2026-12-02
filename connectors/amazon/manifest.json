@@ -103,7 +103,8 @@
 						"type": ["integer", "null"]
 					},
 					"delivery_status": {
-						"type": ["string", "null"]
+						"type": ["string", "null"],
+						"description": "The status line of the order's shipments on the Your Orders list, such as \"Delivered 27 October\". Shipments whose status says they were returned or refunded are left out when another shipment has a status (refunded_shipment_count counts them). Several different statuses are sorted and joined with \"; \". Null when no shipment shows a status."
 					},
 					"status_detail": {
 						"type": ["string", "null"],

@@ -33,7 +33,6 @@ import {
 	type BrowserCollectContext,
 	type DetailGapMessage,
 	emitDetailCoverage,
-	nowIso,
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -224,16 +223,44 @@ const AMAZON_DETAIL_PAGES_PER_RUN = 1;
 /** Upper bound when a caller sets no per-run limit (tests, other hosts). */
 const MAX_DETAIL_ATTEMPTS_PER_RUN = 60;
 /**
- * The order walk's own time budget. The host cuts a run off at 14 minutes,
- * sign-in included (a code by SMS can take several), and a cut-off run loses
- * every record. Live 2026-11-19 (amazon.ca): sign-in 2 min, then the walk
- * reached 2022 and the run was killed at 14 min with nothing kept. A demo
- * also wants the order list in about 30 seconds. The walk stops opening detail
- * pages 10 s before this and list pages at it, and the run ends with the
- * orders read.
+ * The order walk's budget, in list pages. A demo wants the order list in
+ * about 30 seconds, and the host cuts a run off at 14 minutes, sign-in
+ * included, losing every record. The walk stops before list page
+ * AMAZON_WALK_PAGE_BUDGET + 1 and the run ends with the orders read.
+ *
+ * It counts pages, not seconds, so a run's output does not depend on how
+ * fast Amazon answered: a replay of the run stops at the same page. A wall
+ * clock budget did not: replay feeds the connector the recorded clock
+ * values in call order, but sign-in polling reads the clock a number of
+ * times that depends on speed, so the walk's reads got other values and
+ * replay asked for a list page the recording never loaded
+ * (list_page_navigation_failed).
+ *
+ * 20 pages is 200 orders. Live amazon.ca, 2026-12-02: a list page took 1.1
+ * to 2.5 s with its 300 ms pause, and the 30 s budget this replaces read 15
+ * to 18 pages, so 20 reads at least as much in about the same time.
  */
-export const AMAZON_WALK_BUDGET_MS = 30_000;
+export const AMAZON_WALK_PAGE_BUDGET = 20;
+/**
+ * A safety net for a walk whose pages are very slow: it stops at this wall
+ * clock budget even before AMAZON_WALK_PAGE_BUDGET pages, so sign-in plus the
+ * walk stays under the host's 14 minute limit. Live 2026-11-19 (amazon.ca):
+ * with no budget, sign-in took 2 min, the walk reached 2022 and the run was
+ * killed at 14 min with nothing kept. A normal walk ends on the page budget
+ * well before this, so it does not decide what a normal run reads. Detail
+ * pages stop 10 s before it.
+ */
+export const AMAZON_WALK_BUDGET_MS = 120_000;
 const DETAIL_STOP_BEFORE_DEADLINE_MS = 10_000;
+/** True once the walk has read its list-page budget for the run. */
+export function walkPagesSpent(
+	flags: Pick<RunFlags, "listPagesRead" | "maxListPages">,
+): boolean {
+	return (
+		flags.maxListPages !== undefined &&
+		(flags.listPagesRead ?? 0) >= flags.maxListPages
+	);
+}
 export function walkTimeSpent(
 	flags: Pick<RunFlags, "walkDeadlineAt">,
 	marginMs = 0,
@@ -249,7 +276,7 @@ const RETRYABLE_ERROR_RE = /timeout|ECONN|ETIMEDOUT|net::|5\d\d/i;
 const SIGNIN_URL_RE = /\/ap\/(signin|challenge|mfa)/;
 /** Stops part way through the order walk where the orders already read are kept. */
 export const AMAZON_MID_WALK_STOP_RE =
-	/^amazon_(empty_list_page_(source_auth_or_challenge|empty_first_page_without_terminal_signal|selector_drift)|list_page_navigation_failed|list_page_readiness_timeout|walk_time_budget)$/;
+	/^amazon_(empty_list_page_(source_auth_or_challenge|empty_first_page_without_terminal_signal|selector_drift)|list_page_navigation_failed|list_page_readiness_timeout|walk_page_budget|walk_time_budget)$/;
 /** Amazon's own challenge forms: the character image, CVF and puzzle pages. */
 export const AMAZON_CHALLENGE_SELECTOR =
 	'form[action*="validateCaptcha"], input#captchacharacters, input[name="cvf_captcha_input"], form.cvf-widget-form-captcha, input#auth-captcha-guess, img#auth-captcha-image, awswaf-captcha, #cvf-aamation-challenge-iframe, [id^="aacb-captcha"]';
@@ -436,7 +463,15 @@ async function deepSessionCheck(
 
 // ─── Year discovery & pagination ─────────────────────────────────────────
 
-async function discoverYears(page: Page): Promise<number[]> {
+/** The local calendar year of the run's clock (`emittedAt`); not a clock read. */
+export function calendarYearOf(emittedAt: string): number {
+	return new Date(emittedAt).getFullYear();
+}
+
+async function discoverYears(
+	page: Page,
+	currentYear: number,
+): Promise<number[]> {
 	// Try select#time-filter first, then link patterns.
 	const fromSelect = await page
 		.evaluate((): string[] => {
@@ -466,9 +501,8 @@ async function discoverYears(page: Page): Promise<number[]> {
 			years.add(Number(m[1]));
 		}
 	}
-	const current = new Date().getFullYear();
 	if (years.size === 0) {
-		years.add(current);
+		years.add(currentYear);
 	}
 	return [...years].sort((a, b) => b - a); // newest first
 }
@@ -621,6 +655,10 @@ export interface RunFlags {
 	 *  list pages, so the run ends with what it read before the host's run
 	 *  deadline cuts it off (and every record with it). Absent: no limit. */
 	walkDeadlineAt?: number;
+	/** List pages this run has opened, across years. */
+	listPagesRead?: number;
+	/** List pages this run may open; absent: no limit. */
+	maxListPages?: number;
 	/** Detail pages this run may open; absent: MAX_DETAIL_ATTEMPTS_PER_RUN. */
 	maxDetailAttempts?: number;
 	detailCaptured: boolean;
@@ -2083,6 +2121,10 @@ interface YearRunResult {
 }
 
 interface YearCompletionArgs {
+	/** The run's clock, read once before `collect()`: `last_scraped` and the
+	 *  current-year test use it instead of a fresh clock read, so a replay of
+	 *  the run writes the same STATE (AUTHORING.md step 6). */
+	emittedAt: string;
 	newYearsState: YearsCursor;
 	prior: YearState | undefined;
 	progress: BrowserCollectContext["progress"];
@@ -2094,6 +2136,7 @@ interface YearCompletionArgs {
 }
 
 export async function applyYearCompletionState({
+	emittedAt,
 	newYearsState,
 	prior,
 	progress,
@@ -2133,8 +2176,8 @@ export async function applyYearCompletionState({
 			prior !== undefined && prior.order_count === yearOrderCount;
 		newYearsState[String(year)] = {
 			order_count: yearOrderCount,
-			frozen: year < new Date().getFullYear() && stableCount,
-			last_scraped: nowIso(),
+			frozen: year < calendarYearOf(emittedAt) && stableCount,
+			last_scraped: emittedAt,
 		};
 	} else {
 		connectorDiagnostic("amazon", "year_cursor_not_advanced", {
@@ -2216,7 +2259,7 @@ export function priorOrdersEvidenceForYear(
  * order count seen for the year (used for freeze-once-stable policy) and the
  * count of rows we could not emit because their order date was unparseable.
  */
-async function runYear(
+export async function runYear(
 	page: Page,
 	deps: EmitDeps,
 	flags: RunFlags,
@@ -2229,9 +2272,13 @@ async function runYear(
 	const walk = await walkPagesWithCeiling({
 		maxPages: PAGE_LIMIT,
 		fetchPage: async () => {
+			if (walkPagesSpent(flags)) {
+				throw new Error("amazon_walk_page_budget");
+			}
 			if (walkTimeSpent(flags)) {
 				throw new Error("amazon_walk_time_budget");
 			}
+			flags.listPagesRead = (flags.listPagesRead ?? 0) + 1;
 			await deps.progress(
 				`Amazon year ${year}: scanning page ${pageCount + 1}`,
 				{ stream: "orders" },
@@ -2520,6 +2567,8 @@ if (isMainModule(import.meta.url)) {
 			const flags: RunFlags = {
 				detailAttempts: 0,
 				walkDeadlineAt: Date.now() + AMAZON_WALK_BUDGET_MS,
+				listPagesRead: 0,
+				maxListPages: AMAZON_WALK_PAGE_BUDGET,
 				maxDetailAttempts: AMAZON_DETAIL_PAGES_PER_RUN,
 				detailCaptured: false,
 				failedDetailCaptured: false,
@@ -2589,7 +2638,10 @@ if (isMainModule(import.meta.url)) {
 				: undefined;
 
 			await progress("Amazon session verified; discovering years");
-			const discoveredYears = await discoverYears(page);
+			const discoveredYears = await discoverYears(
+				page,
+				calendarYearOf(emittedAt),
+			);
 			let years: number[];
 			// Targeted-year override for spot checks and explicit backfills.
 			// Bypasses incremental planning entirely.
@@ -2601,7 +2653,7 @@ if (isMainModule(import.meta.url)) {
 			} else {
 				// Incremental planning: bound the year set so historical years with
 				// prior scraped state are not re-scraped on every run.
-				const currentYear = new Date().getFullYear();
+				const currentYear = calendarYearOf(emittedAt);
 				const { planned, skipped } = planIncrementalYears(
 					discoveredYears,
 					yearsState,
@@ -2752,6 +2804,7 @@ if (isMainModule(import.meta.url)) {
 				ordersSeen += yearOrderCount;
 				if (truncated) yearSweepFinished = false;
 				await applyYearCompletionState({
+					emittedAt,
 					newYearsState,
 					prior,
 					progress,
