@@ -964,9 +964,11 @@ for (const { stream, sourceStatus, label, services } of [
 		);
 		assert.equal(reports.length, 1);
 		assert.equal(reports[0]?.stream, stream);
+		// A 429 is GitHub's rate limit and is reported as one; other failures are generic.
+		const cause = sourceStatus === "http_429" ? "http_rate_limited" : "source_request_failed";
 		assert.equal(
 			reports[0]?.message,
-			"GitHub requests for this stream failed: source_request_failed.",
+			`GitHub requests for this stream failed: ${cause}.`,
 		);
 		const options = reports[0]?.options as {
 			recoveryHint: unknown;
@@ -976,7 +978,7 @@ for (const { stream, sourceStatus, label, services } of [
 			action: "retry_by_runtime",
 			retryable: true,
 		});
-		assert.equal(options.diagnostics.reason, "source_request_failed");
+		assert.equal(options.diagnostics.reason, cause);
 		assert.equal(
 			options.diagnostics.source_error,
 			sourceStatus,

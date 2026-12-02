@@ -17,6 +17,8 @@ export interface RateLimitObservation {
 	readonly resetEpochSeconds: number | null;
 	/** `retry-after`: seconds, sent with secondary limits instead of a reset. */
 	readonly retryAfterSeconds: number | null;
+	/** The refusal's body names GitHub's secondary rate limit. */
+	readonly secondary?: boolean;
 }
 
 /** `x-ratelimit-reset` has whole-second resolution; wait one second past it. */
@@ -30,6 +32,12 @@ export const RATE_LIMIT_RESET_MARGIN_MS = 1_000;
  * skipped and the request reports GitHub's own failure.
  */
 export const MAX_TOTAL_RATE_LIMIT_WAIT_MS = 180_000;
+
+/**
+ * A secondary-limit refusal often carries neither `retry-after` nor a spent
+ * window. GitHub's guidance is then to wait at least one minute before retrying.
+ */
+export const SECONDARY_RATE_LIMIT_WAIT_MS = 60_000;
 
 interface PacerOptions {
 	now(): Date;
@@ -64,6 +72,13 @@ export function githubHttpStatus(error: unknown): number | undefined {
 	const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
 	const match = /(?:^|[^\w])github_browser_http_([1-5]\d{2})(?![\w])/u.exec(message);
 	return match === null ? undefined : Number(match[1]);
+}
+
+/** A refusal GitHub sent because of a rate limit, not because of access. */
+export function isRateLimitRefusal(error: unknown): boolean {
+	const status = githubHttpStatus(error);
+	const rateLimit = rateLimitOf(error);
+	return status === 429 || (status === 403 && (rateLimit?.secondary === true || rateLimit?.remaining === 0));
 }
 
 function rateLimitOf(value: unknown): RateLimitObservation | undefined {
@@ -107,6 +122,7 @@ export function createRateLimitPacer({ now, sleep, maxTotalWaitMs = MAX_TOTAL_RA
 		if (rateLimit.retryAfterSeconds !== null) return rateLimit.retryAfterSeconds * 1000;
 		if (rateLimit.remaining === 0 && rateLimit.resetEpochSeconds !== null)
 			return Math.max(0, rateLimit.resetEpochSeconds * 1000 - nowMs()) + RATE_LIMIT_RESET_MARGIN_MS;
+		if (rateLimit.secondary === true) return SECONDARY_RATE_LIMIT_WAIT_MS;
 		return null;
 	};
 

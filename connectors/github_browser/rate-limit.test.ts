@@ -9,6 +9,7 @@ import { collectGitHubBrowser } from "./collector.ts";
 import {
 	MAX_TOTAL_RATE_LIMIT_WAIT_MS,
 	RATE_LIMIT_RESET_MARGIN_MS,
+	SECONDARY_RATE_LIMIT_WAIT_MS,
 	createRateLimitPacer,
 	type RateLimitObservation,
 } from "./rate-limit.ts";
@@ -333,3 +334,80 @@ test("a retry-after cooldown holds the other lanes' next requests, not only the 
 	assert.equal(sentAt.find((sent) => sent.lane === "b")?.at, 30_000);
 	assert.equal(sentAt.find((sent) => sent.lane === "a" && sent.at > 0)?.at, 30_000);
 });
+
+// Scrubbed from live search refusals: a secondary limit sends 403 with allowance
+// left in an unspent window and no retry-after; only the body names the limit.
+const secondary = (remaining: number): RateLimitObservation => ({ ...limit(remaining, 30), secondary: true });
+
+test("a secondary-limit 403 with allowance left waits one minute and retries once", async () => {
+	const { clock, now, sleep } = fakeClock();
+	const pacer = createRateLimitPacer({ now, sleep });
+	let sent = 0;
+	const result = await pacer.send(SEARCH_URL, async () => {
+		sent += 1;
+		if (sent === 1) throw httpError(403, secondary(7));
+		return { status: 200, rateLimit: limit(6, 90) };
+	});
+	assert.equal(result.status, 200);
+	assert.equal(sent, 2);
+	assert.equal(SECONDARY_RATE_LIMIT_WAIT_MS, 60_000);
+	assert.deepEqual(clock.sleeps, [SECONDARY_RATE_LIMIT_WAIT_MS]);
+});
+
+test("a secondary limit that persists after the wait reports the refusal", async () => {
+	const { clock, now, sleep } = fakeClock();
+	const pacer = createRateLimitPacer({ now, sleep });
+	let sent = 0;
+	await assert.rejects(pacer.send(SEARCH_URL, async () => { sent += 1; throw httpError(403, secondary(7)); }), /http_403/u);
+	assert.equal(sent, 2);
+	assert.deepEqual(clock.sleeps, [SECONDARY_RATE_LIMIT_WAIT_MS]);
+});
+
+for (const persistent of [false, true]) {
+	test(`history ${persistent ? "reports a persisting secondary limit as rate limiting" : "completes after a secondary limit clears"}`, async () => {
+		const source = (await fixture("history-issue.json")).items[0];
+		const { clock, now, sleep } = fakeClock();
+		const reports: Array<{ message: string; diagnostics: unknown }> = [];
+		const messages: string[] = [];
+		const records: unknown[] = [];
+		let refused = 0;
+		const services: BrowserServices = {
+			openPage: async (url) => ({ requestedUrl: url, currentUrl: url, html: '<meta name="user-login" content="sample-user">' }),
+			fetchPublicJson: async (url) => {
+				const page = Number(new URL(url).searchParams.get("page"));
+				const type = url.includes("type%3Apr") ? "pr" : "issue";
+				if (type === "pr" && page === 2 && (persistent || refused === 0)) {
+					refused += 1;
+					throw Object.assign(new Error("github_browser_http_403"), { status: 403, rateLimit: secondary(7) });
+				}
+				const last = type === "pr" ? 3 : 1;
+				return {
+					requestedUrl: url, responseUrl: url, status: 200, link: githubLink(url, last),
+					rateLimit: limit(8, 30),
+					data: { total_count: last * 100, incomplete_results: false,
+						items: Array.from({ length: 100 }, (_, i) => ({ ...source, id: (type === "pr" ? 100_000 : 0) + page * 1000 + i, number: page * 1000 + i, ...(type === "pr" ? { draft: false, pull_request: { merged_at: null } } : {}) })) },
+				};
+			},
+			now, sleep,
+		};
+		await collectGitHubBrowser({
+			emit: async (message) => { messages.push(message.type); },
+			emitRecord: async (_s, data) => { records.push(data); },
+			reportStreamFailure: async (_stream, message, options) => { reports.push({ message, diagnostics: options?.diagnostics }); },
+			progress: async () => {}, requested: new Set(["history"]), state: {},
+		}, services);
+		assert.deepEqual(clock.sleeps, [SECONDARY_RATE_LIMIT_WAIT_MS]);
+		if (persistent) {
+			assert.equal(refused, 2);
+			assert.deepEqual(records, []);
+			assert.equal(reports.length, 1);
+			assert.equal(reports[0]?.message, "GitHub requests for this stream failed: http_rate_limited.");
+			assert.equal((reports[0]?.diagnostics as { source_error?: string }).source_error, "http_403");
+		} else {
+			assert.equal(refused, 1);
+			assert.equal(records.length, 1);
+			assert.deepEqual(reports, []);
+			assert.deepEqual(messages, ["STATE", "DETAIL_COVERAGE"]);
+		}
+	});
+}

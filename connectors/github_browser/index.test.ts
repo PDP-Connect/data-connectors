@@ -276,3 +276,33 @@ test("without the desktop runtime's signal, API calls go through the page and no
  const skip = messages.find(message => message.type === "SKIP_RESULT");
  assert.equal(skip?.diagnostics?.source_error, "http_403", "a refusal read in the page is still reported as rate limiting");
 });
+
+// Scrubbed from a live search refusal: a 403 with allowance left and no
+// retry-after, whose body alone names the secondary rate limit.
+const secondaryLimitBody = JSON.stringify({
+ message: "You have exceeded a secondary rate limit. Please wait a few minutes before you try again. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service).",
+ documentation_url: "https://docs.github.com/free-pro-team@latest/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits",
+});
+const searchHeaders = { "x-ratelimit-limit": "10", "x-ratelimit-remaining": "7", "x-ratelimit-reset": "1796241308", "x-ratelimit-resource": "search" };
+
+for (const route of ["host", "page"] as const) {
+ test(`a secondary-limit refusal read ${route === "host" ? "from this process" : "in the page"} is marked as one; other refusals are not`, async () => {
+  const { fetchFromHost, fetchFromPage } = await import("./index.ts");
+  const realFetch = globalThis.fetch;
+  const read = async (body: string) => {
+   globalThis.fetch = (async () => new Response(body, { status: 403, headers: searchHeaders })) as typeof fetch;
+   try {
+    const page = { evaluate: async (fn: (target: string) => unknown, target: string) => fn(target) };
+    return route === "host"
+     ? await fetchFromHost("https://api.github.com/search/issues?q=a&page=1")
+     : await fetchFromPage(page as never, "https://api.github.com/search/issues?q=a&page=1");
+   } finally { globalThis.fetch = realFetch; }
+  };
+  const refused = await read(secondaryLimitBody);
+  assert.equal(refused.status, 403);
+  assert.equal(refused.secondaryRateLimit, true);
+  assert.equal(refused.headers.remaining, "7");
+  assert.equal(refused.headers.retryAfter, null);
+  assert.equal((await read(JSON.stringify({ message: "Resource not accessible by integration" }))).secondaryRateLimit, false);
+ });
+}

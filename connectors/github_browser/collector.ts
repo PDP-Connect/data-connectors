@@ -26,7 +26,7 @@ import {
 	parseRepositoriesPage,
 	parseStarredPage,
 } from "./parsers.ts";
-import { createRateLimitPacer, githubHttpStatus } from "./rate-limit.ts";
+import { createRateLimitPacer, githubHttpStatus, isRateLimitRefusal } from "./rate-limit.ts";
 import { validateEntity, validateRecord } from "./schemas.ts";
 import type { BrowserServices, LegacyContributionDay } from "./types.ts";
 
@@ -78,7 +78,9 @@ export async function collectGitHubBrowser(
 		catch (error) {
 			if (error instanceof CollectionError) throw error;
 			const status = githubHttpStatus(error);
-			throw new CollectionError({ ...counts, origin: "source", cause: "source_request_failed",
+			// A refusal the pacer could not wait out is reported as the rate limit it is.
+			throw new CollectionError({ ...counts, origin: "source",
+				cause: isRateLimitRefusal(error) ? "http_rate_limited" : "source_request_failed",
 				...(status === undefined ? {} : { status }) });
 		}
 	};

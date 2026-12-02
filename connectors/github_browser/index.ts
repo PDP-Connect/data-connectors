@@ -16,6 +16,9 @@ import { validateRecord } from "./schemas.ts";
 
 const GITHUB_API_USER_AGENT = "pdp-connect-github-browser";
 const GITHUB_API_TIMEOUT_MS = 30_000;
+// GitHub names a secondary-limit refusal only in its body message.
+const SECONDARY_LIMIT_STATUSES = [403, 429];
+const SECONDARY_LIMIT_MESSAGE = /secondary rate limit/iu;
 const CONTRIBUTION_CALENDAR_SELECTOR =
 	"td.ContributionCalendar-day[data-date], rect.day[data-date]";
 const CONTRIBUTION_CALENDAR_MINIMUM_DAYS = 365;
@@ -138,6 +141,8 @@ interface ApiReply {
 	};
 	/** Parsed body of a 2xx reply; null otherwise. */
 	readonly data: unknown;
+	/** A 403 or 429 whose body names GitHub's secondary rate limit. */
+	readonly secondaryRateLimit?: boolean;
 }
 
 /** Turn one reply into the collector's result, or a typed error for a refusal. */
@@ -148,6 +153,7 @@ function toApiResult(url: string, reply: ApiReply) {
 		remaining: number(reply.headers.remaining),
 		resetEpochSeconds: number(reply.headers.reset),
 		retryAfterSeconds: number(reply.headers.retryAfter),
+		...(reply.secondaryRateLimit === true ? { secondary: true } : {}),
 	};
 	// Carry status for the collector and backoff hints for the pacer.
 	if (reply.status < 200 || reply.status > 299)
@@ -163,7 +169,7 @@ function toApiResult(url: string, reply: ApiReply) {
 }
 
 /** The call leaves from this process, cookie-less. */
-async function fetchFromHost(url: string): Promise<ApiReply> {
+export async function fetchFromHost(url: string): Promise<ApiReply> {
 	const response = await fetch(url, {
 		headers: {
 			Accept: "application/vnd.github+json",
@@ -182,11 +188,13 @@ async function fetchFromHost(url: string): Promise<ApiReply> {
 			retryAfter: response.headers.get("retry-after"),
 		},
 		data: response.ok ? await response.json() : null,
+		secondaryRateLimit: !response.ok && SECONDARY_LIMIT_STATUSES.includes(response.status) &&
+			SECONDARY_LIMIT_MESSAGE.test(await response.text().catch(() => "")),
 	};
 }
 
 /** The call leaves from the run's page, so it uses the user's own browser and address. */
-function fetchFromPage(page: BrowserCollectContext["page"], url: string): Promise<ApiReply> {
+export function fetchFromPage(page: BrowserCollectContext["page"], url: string): Promise<ApiReply> {
 	return page.evaluate(async (target) => {
 		const response = await fetch(target, {
 			headers: {
@@ -204,6 +212,9 @@ function fetchFromPage(page: BrowserCollectContext["page"], url: string): Promis
 				retryAfter: response.headers.get("retry-after"),
 			},
 			data: response.ok ? await response.json() : null,
+			// Mirrors SECONDARY_LIMIT_STATUSES and SECONDARY_LIMIT_MESSAGE; the page has no imports.
+			secondaryRateLimit: !response.ok && (response.status === 403 || response.status === 429) &&
+				/secondary rate limit/iu.test(await response.text().catch(() => "")),
 		};
 	}, url);
 }
