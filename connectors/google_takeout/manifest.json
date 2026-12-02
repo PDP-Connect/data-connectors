@@ -221,7 +221,7 @@
 			"description": "Photos and videos from Google Takeout.",
 			"display": {
 				"label": "Your Google photos and videos",
-				"detail": "Photos/videos with metadata: timestamps, title, description, geolocation when available. Full-resolution media. Parsed from Google Takeout Photos/ directory."
+				"detail": "Photos/videos with metadata: timestamps, title, description, geolocation when available. Full-resolution media. Parsed from the Google Takeout Google Photos/ directory (Photos/ in older exports)."
 			},
 			"semantics": "append_only",
 			"schema": {

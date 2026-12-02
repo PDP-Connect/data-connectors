@@ -15,7 +15,7 @@
  *     which holds no location records; that is reported, not parsed.
  *   - youtube_watch_history (YouTube and YouTube Music/history/watch-history.json)
  *   - search_history (My Activity/Search/MyActivity.json; searches only)
- *   - photos (Photos/ directory tree)
+ *   - photos (Google Photos/ directory tree; Photos/ in older exports)
  *
  * A Takeout archive is a full snapshot, and a later archive can hold entries
  * that are no newer than the newest entry of an earlier one: a device that
@@ -557,6 +557,21 @@ async function discoverPhotoFiles(photosDir: string): Promise<{
 	return { jsonFilenamesByDir, mediaEntries, unsupportedCount };
 }
 
+/**
+ * A current English Takeout export puts Google Photos under
+ * "Google Photos/"; older exports used "Photos/". Localized folder names
+ * are not handled: this change has no evidence for them.
+ */
+function resolvePhotosDir(importDir: string): string | null {
+	for (const name of ["Google Photos", "Photos"]) {
+		const dir = join(importDir, name);
+		if (existsSync(dir)) {
+			return dir;
+		}
+	}
+	return null;
+}
+
 async function collectPhotos(
 	ctx: CollectContext,
 	importDir: string,
@@ -564,9 +579,9 @@ async function collectPhotos(
 ): Promise<void> {
 	const { emit } = ctx;
 	const stream = "photos";
-	const photosDir = join(importDir, "Photos");
+	const photosDir = resolvePhotosDir(importDir);
 
-	if (!existsSync(photosDir)) {
+	if (!photosDir) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
 			status: "missing",
@@ -577,7 +592,7 @@ async function collectPhotos(
 			stream,
 			reason: "photos_not_found",
 			message:
-				"Google Takeout Photos directory was not found in the configured import directory",
+				"No Google Photos (or Photos) folder was found in the configured Google Takeout import directory",
 		});
 		return;
 	}

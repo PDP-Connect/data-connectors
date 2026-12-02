@@ -382,6 +382,40 @@ test("a photo's event time comes from its sidecar's Unix-seconds timestamp, not 
 	}
 });
 
+test("photos are found under the Google Photos folder of a current export", async () => {
+	const importRoot = await mkdtemp(
+		join(tmpdir(), "pdpp-takeout-google-photos-"),
+	);
+	try {
+		// The layout of a real December 2026 export: Takeout/Google Photos/<album>/.
+		const albumDir = join(importRoot, "Google Photos", "Photos from 2018");
+		await mkdir(albumDir, { recursive: true });
+		await writeFile(join(albumDir, "VID_0001.mp4"), TINY_JPEG_A);
+		await writeFile(
+			join(albumDir, "VID_0001.mp4.supplemental-metadata.json"),
+			JSON.stringify({
+				title: "VID_0001.mp4",
+				photoTakenTime: {
+					timestamp: "1517600000",
+					formatted: "Feb 2, 2018, 7:33:20 PM UTC",
+				},
+			}),
+		);
+
+		const { messages, photos } = await runPhotosImport(importRoot);
+
+		assert.equal(
+			skipResults(messages).some(({ reason }) => reason === "photos_not_found"),
+			false,
+		);
+		assert.equal(photos.length, 1);
+		assert.equal(photos[0]?.filename, "VID_0001.mp4");
+		assert.equal(photos[0]?.event_time, "2018-02-02T19:33:20.000Z");
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
 test("photos stream collapses duplicate album copies of the same photo to one record via content hash", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-dup-"));
 	try {
