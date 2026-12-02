@@ -230,6 +230,26 @@ test("the reader gives up on an endpoint that never returns a usable first page"
 	assert.equal(calls, 3);
 });
 
+test("a Shop outage that outlasts three reads does not stop the reader from recovering", async () => {
+	let calls = 0;
+	const reader = createOrderHistoryApiReader({
+		fetchPage: async ({ after }) => {
+			calls += 1;
+			if (calls <= 3) return { status: 503, body: null };
+			return after === null
+				? reply([orderNode(ORDER_A)], { hasNextPage: false })
+				: { status: 500, body: null };
+		},
+	});
+	assert.equal(await reader.read(), null);
+	assert.equal(await reader.read(), null);
+	assert.equal(await reader.read(), null);
+	const cache = await reader.read();
+	assert.ok(cache);
+	assert.equal(extractOrdersWithCoverage(cache).orders.length, 1);
+	assert.equal(hasVerifiedOrdersEnd(cache), true);
+});
+
 test("a page that says more exist but repeats its cursor ends the walk unproven", async () => {
 	let calls = 0;
 	const reader = createOrderHistoryApiReader({

@@ -242,6 +242,10 @@ export function orderHistoryPagesToCache(pages: readonly OrderHistoryApiPage[]):
 	return cache;
 }
 
+function isTransientOrderHistoryStatus(status: number): boolean {
+	return status === 0 || status === 429 || status >= 500;
+}
+
 export interface OrderHistoryApiReader {
 	/** Fetches further pages within a small time box and returns the cache read so far. */
 	read(): Promise<ApolloCache | null>;
@@ -300,7 +304,11 @@ export function createOrderHistoryApiReader({
 				if (!(await ownsPage())) return null;
 				const connection = readOrderHistoryConnection(reply);
 				if (!connection) {
-					consecutiveFailures += 1;
+					// A dropped request, a rate limit or a Shop server error is
+					// temporary: leave the cursor where it is and try this page again
+					// on the next read(). Only a usable reply that is wrong (signed
+					// out, error envelope) counts toward giving up.
+					if (!isTransientOrderHistoryStatus(reply.status)) consecutiveFailures += 1;
 					break;
 				}
 				consecutiveFailures = 0;
