@@ -372,12 +372,11 @@ export function parseDashboardAccountsDom(html: string): ChaseAccount[] {
 	return results;
 }
 
-function parseVisibleAmount(text: string): number | null {
-	const match = AMOUNT_RE.exec(text.replace(/\u2212/g, "-"));
-	if (!match?.[0]) {
+function parseVisibleAmount(text: string, selectedRaw?: string): number | null {
+	const raw = selectedRaw ?? AMOUNT_RE.exec(text.replace(/\u2212/g, "-"))?.[0];
+	if (!raw) {
 		return null;
 	}
-	const [raw] = match;
 	const leading = raw.trimStart()[0];
 	const sign =
 		leading === "-" ||
@@ -471,8 +470,13 @@ function parseMdsActivityDataValues(
 		firstComma >= 0 && PENDING_RE.test(normalizedRaw.slice(0, firstComma))
 			? firstComma + 1
 			: 0;
-	const amountMatch = AMOUNT_RE.exec(normalizedRaw.slice(searchStart));
-	if (!amountMatch) return null;
+	// The Amount column follows the description, so a price quoted inside the
+	// description must not win: take the rightmost money-shaped match.
+	const amountText = normalizedRaw.slice(searchStart);
+	const amountMatch = [
+		...amountText.matchAll(new RegExp(AMOUNT_RE.source, "g")),
+	].at(-1);
+	if (amountMatch?.index === undefined) return null;
 	const amountOffset = searchStart + amountMatch.index;
 	// Extract before splitting: commas inside a dollar amount are not columns.
 	const beforeAmount = normalizedRaw.slice(0, amountOffset);
@@ -516,7 +520,7 @@ function parseMdsActivityDataValues(
 		return null;
 	}
 
-	const amountCents = parseVisibleAmount(normalizedRaw.slice(searchStart));
+	const amountCents = parseVisibleAmount(amountText, amountMatch[0]);
 	if (amountCents === null) {
 		return null;
 	}

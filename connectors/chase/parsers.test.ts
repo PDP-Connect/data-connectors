@@ -761,6 +761,16 @@ test("parseCurrentActivityDom: explicit signs beat debit wording in both row lay
 	}
 });
 
+test("parseCurrentActivityDom: a price in the description is not the amount", () => {
+	const [row] = parseCurrentActivityDom(
+		'<table><tr class="mds-activity-table__row" data-values="Apr 13, 2026, Synthetic debit offer $3.00, +$19.25, Posted"></tr></table>',
+		"2026-05-15",
+	);
+	assert.ok(row);
+	assert.equal(row.amount_cents, 1925);
+	assert.equal(row.description, "Synthetic debit offer");
+});
+
 test("parseCurrentActivityDom: pending counts are not amounts or debit signs", () => {
 	assert.deepEqual(
 		parseCurrentActivityDom(
