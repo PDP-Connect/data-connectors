@@ -115,6 +115,14 @@ export const orderSchema = z.object({
 	// unknown, and a non-nullable count can only express that as `0` — which
 	// reads as a proven-empty order. See `resolveItemCount`.
 	item_count: z.number().int().min(0).nullable(),
+	// Read from the list card's shipment boxes; null when it shows none (see
+	// `shipmentCounts`). Additive labels: order_total keeps the gross charge.
+	shipment_count: z.number().int().min(1).nullable(),
+	refunded_shipment_count: z.number().int().min(0).nullable(),
+	// The detail page's "Refund Total" row; null when that page was not read
+	// or shows no refund.
+	refund_total: currencyStringSchema,
+	refund_total_cents: centsSchema,
 });
 
 export const orderItemSchema = z.object({
@@ -154,6 +162,15 @@ export const listPageOrderShape = z.object({
 			asin: asinSchema,
 		}),
 	),
+	shipments: z
+		.array(
+			z.object({
+				status: z.string().max(200).nullable(),
+				refunded: z.boolean(),
+				asins: z.array(z.string().regex(ASIN_RE)),
+			}),
+		)
+		.optional(),
 	store: z.string().regex(STORE_NAME_RE).nullable().optional(),
 });
 

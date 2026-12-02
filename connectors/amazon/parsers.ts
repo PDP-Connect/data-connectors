@@ -16,6 +16,7 @@ import type {
 	DetailItem,
 	ListPageItem,
 	ListPageOrder,
+	ListPageShipment,
 	MergedItem,
 	OrderDetail,
 	OrderItemRecord,
@@ -195,6 +196,119 @@ function collectListPageItems(
 	return items;
 }
 
+// ─── Shipments and refunds on a list card ───────────────────────────────
+//
+// Every shipment on a Your Orders card is its own `.delivery-box` with its
+// own status line, and a returned shipment says so in that box (live
+// amazon.ca, 2026-12):
+//
+//   .delivery-box__primary-text    "Return complete"   | "Refunded"
+//   .delivery-box__secondary-text  "Your return is complete. Your refund has been issued."
+//                                | "Your return is in transit. Your refund has been issued."
+//
+// beside boxes still reading "Delivered 27 October" on the same card. A
+// replacement reads "Replacement complete" ("Your replacement is complete.")
+// and an approved but unfinished return "Return request approved"; neither
+// issued a refund. Only English wording is recognised.
+const SHIPMENT_REFUNDED_STATUS_RE =
+	/^(?:return complete|refunded|refund issued)\b/i;
+const SHIPMENT_REFUND_ISSUED_RE = /\byour refund has been issued\b/i;
+/** Stores whose order pages are in English, where the wording above applies. */
+const REFUND_WORDING_STORES: ReadonlySet<string> = new Set([
+	"amazon.com",
+	"amazon.ca",
+	"amazon.co.uk",
+	"amazon.com.au",
+	"amazon.in",
+]);
+const SHIPMENT_STATUS_SELECTOR =
+	".delivery-box__primary-text, .yohtmlc-shipment-status-primaryText";
+
+function shipmentAsins(box: Element): string[] {
+	const asins = new Set<string>();
+	for (const link of box.querySelectorAll(
+		'a[href*="/dp/"], a[href*="/gp/product/"]',
+	)) {
+		const asin = link.getAttribute("href")?.match(ASIN_HREF_RE)?.[1];
+		if (asin) {
+			asins.add(asin);
+		}
+	}
+	return [...asins];
+}
+
+function parseShipment(box: Element): ListPageShipment {
+	const statusText = normText(box.querySelector(SHIPMENT_STATUS_SELECTOR));
+	const status =
+		statusText && statusText.length < STATUS_MAX_LEN ? statusText : null;
+	const secondary = normText(
+		box.querySelector(".delivery-box__secondary-text"),
+	);
+	return {
+		status,
+		refunded:
+			SHIPMENT_REFUNDED_STATUS_RE.test(statusText) ||
+			SHIPMENT_REFUND_ISSUED_RE.test(secondary),
+		asins: shipmentAsins(box),
+	};
+}
+
+/**
+ * The card's shipments. A card without `.delivery-box` wrappers but with a
+ * status line is read as one shipment holding the whole card.
+ */
+function parseShipments(card: HTMLElement): ListPageShipment[] {
+	const boxes = [...card.querySelectorAll(".delivery-box")];
+	if (boxes.length > 0) {
+		return boxes.map(parseShipment);
+	}
+	return card.querySelector(SHIPMENT_STATUS_SELECTOR)
+		? [parseShipment(card)]
+		: [];
+}
+
+function readsRefundWording(storeName: string | null | undefined): boolean {
+	return REFUND_WORDING_STORES.has(storeName ?? DEFAULT_AMAZON_STORE.name);
+}
+
+/**
+ * The status of the refunded shipment an item was in, or null when the card
+ * does not tie the item to one. An item is tied to a refund only when every
+ * shipment box linking its ASIN was refunded and holds no other product; a
+ * box with several products says nothing about which of them went back.
+ * When no box links any product, a one-shipment, one-item order ties its
+ * item to that shipment.
+ */
+export function shipmentRefundStatus(
+	listOrder: ListPageOrder,
+	item: Pick<MergedItem, "asin">,
+	itemCount: number,
+): string | null {
+	const shipments = listOrder.shipments ?? [];
+	if (shipments.length === 0 || !readsRefundWording(listOrder.store)) {
+		return null;
+	}
+	const holding = item.asin
+		? shipments.filter((s) => s.asins.includes(item.asin as string))
+		: [];
+	if (holding.length > 0) {
+		return holding.every((s) => s.refunded && s.asins.length === 1)
+			? (holding[0]?.status ?? null)
+			: null;
+	}
+	const [only] = shipments;
+	if (
+		shipments.length === 1 &&
+		only &&
+		only.refunded &&
+		only.asins.length === 0 &&
+		itemCount === 1
+	) {
+		return only.status;
+	}
+	return null;
+}
+
 function parseOrderCard(
 	card: HTMLElement,
 	store: AmazonStore,
@@ -222,6 +336,7 @@ function parseOrderCard(
 		orderTotal,
 		deliveryStatus,
 		items: collectListPageItems(card, store),
+		shipments: parseShipments(card),
 		store: store.name,
 	};
 }
@@ -343,6 +458,26 @@ function parseGrandTotal(chargeEl: Element | null): string | null {
 	const m2 = textOf(chargeEl).replace(WHITESPACE_RE, " ").match(GRAND_TOTAL_RE);
 	if (m2?.[1]) {
 		return m2[1].trim();
+	}
+	return null;
+}
+
+// A refunded order's charge summary ends with its own row after Grand Total
+// (live amazon.ca, 2026-12): "Refund Total" with the amount refunded so far.
+// Its "Item(s) refund" / "Tax refund" breakdown sits only in a popover's
+// data attribute, never in the row text.
+const REFUND_TOTAL_RE =
+	/^Refund Total:?\s*((?:[A-Z]{1,3}\s?)?(?:[$£€₹]|R\$)?\s?\d[\d.,\s  ]*[.,]\d{2}(?:\s?€)?)$/i;
+
+function parseRefundTotal(chargeEl: Element | null): string | null {
+	if (!chargeEl) {
+		return null;
+	}
+	for (const row of chargeEl.querySelectorAll(".od-line-item-row")) {
+		const m = normText(row).match(REFUND_TOTAL_RE);
+		if (m?.[1]) {
+			return m[1].trim();
+		}
 	}
 	return null;
 }
@@ -708,6 +843,7 @@ export function parseOrderDetailDom(
 
 	const chargeEl = od.querySelector('[data-component="chargeSummary"]');
 	const grand_total = parseGrandTotal(chargeEl);
+	const refund_total = parseRefundTotal(chargeEl);
 
 	let status_detail: string | null = null;
 	if (isCancelled) {
@@ -767,6 +903,7 @@ export function parseOrderDetailDom(
 		shipping_postal_code,
 		payment_method_summary,
 		grand_total,
+		refund_total,
 		gift_order,
 		digital_order,
 		items,
@@ -1133,7 +1270,16 @@ export function mergeOrderItems(
 			push(di);
 		}
 	}
-	return out;
+	// Amazon prints a returned item's status on its shipment, not on the item
+	// (the detail page's per-item return line is empty for it), so an item
+	// without a status of its own takes its refunded shipment's status.
+	return out.map((item) => {
+		if (item.refund_status) {
+			return item;
+		}
+		const carried = shipmentRefundStatus(listOrder, item, out.length);
+		return carried ? { ...item, refund_status: carried } : item;
+	});
 }
 
 /** Build the emitted OrderItemRecord for a single merged item. */
@@ -1204,6 +1350,28 @@ function resolveItemCount(
 	return detail ? 0 : null;
 }
 
+/**
+ * Shipment counts from the list card: how many shipment boxes it shows and
+ * how many of them say a refund was issued. Both null when the card shows no
+ * shipment box; the refunded count is also null on a store whose wording is
+ * not recognised, where 0 would claim "no refund" without evidence.
+ */
+function shipmentCounts(listOrder: ListPageOrder): {
+	refunded_shipment_count: number | null;
+	shipment_count: number | null;
+} {
+	const shipments = listOrder.shipments ?? [];
+	if (shipments.length === 0) {
+		return { refunded_shipment_count: null, shipment_count: null };
+	}
+	return {
+		refunded_shipment_count: readsRefundWording(listOrder.store)
+			? shipments.filter((s) => s.refunded).length
+			: null,
+		shipment_count: shipments.length,
+	};
+}
+
 export function buildOrderRecord(
 	listOrder: ListPageOrder,
 	detail: OrderDetail | null,
@@ -1218,6 +1386,7 @@ export function buildOrderRecord(
 	_emittedAt: string,
 ): OrdersRecord {
 	const orderTotalRaw = detail?.grand_total || listOrder.orderTotal || null;
+	const refundTotalRaw = detail?.refund_total || null;
 	return {
 		id: listOrder.orderId,
 		order_date: orderDate,
@@ -1233,5 +1402,8 @@ export function buildOrderRecord(
 		gift_order: detail?.gift_order ?? false,
 		digital_order: detail?.digital_order ?? false,
 		item_count: resolveItemCount(listOrder, detail),
+		...shipmentCounts(listOrder),
+		refund_total: refundTotalRaw,
+		refund_total_cents: parseCurrencyCents(refundTotalRaw),
 	};
 }
