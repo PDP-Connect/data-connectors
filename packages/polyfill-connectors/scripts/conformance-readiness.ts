@@ -374,9 +374,9 @@ export interface SharedHelperRule {
 }
 
 /**
- * One row per job the shared package already does well. Add a row whenever
- * a practice is extracted from a good connector into
- * packages/polyfill-connectors, so every later connector is checked for it.
+ * One row per job the shared package already does well. Add a row only when a
+ * shared helper replaces a hand-rolled pattern that a static regex can detect
+ * reliably without false positives.
  */
 export const SHARED_HELPER_RULES: readonly SharedHelperRule[] = [
 	{

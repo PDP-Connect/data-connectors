@@ -27,7 +27,7 @@ No check shows that the platform serves what the code expects for an account you
 
 Post two lists. First the changes the proposed tier needs, each with `file:line` and the failure it causes. Then follow-ups. Ask only for what the proposed tier needs.
 
-If you find a defect that other connectors can also have, and a check can find it in the code, add a follow-up to write the check in `packages/polyfill-connectors/scripts/conformance-readiness.ts` with a test. A rule about a shared helper goes in `SHARED_HELPER_RULES` there. The check does not block the merge.
+If you find a defect that other connectors can also have, and a check can find it in the code, add a follow-up to write the check in `packages/polyfill-connectors/scripts/conformance-readiness.ts` with a test. When a hand-rolled copy can be detected statically, add a rule to `SHARED_HELPER_RULES` there. The check does not block the merge.
 
 ## Merge and publish
 

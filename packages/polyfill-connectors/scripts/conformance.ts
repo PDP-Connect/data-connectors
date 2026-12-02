@@ -563,6 +563,7 @@ export function jsonReport(
 		});
 	}
 
+	// `pdpp.conformance-report/1` permits additive fields; consumers validate known fields and ignore unknown keys.
 	return {
 		schema: "pdpp.conformance-report/1",
 		base_revision: baseline?.revision ?? null,
