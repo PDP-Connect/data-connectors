@@ -220,7 +220,7 @@ function resolveSafeAttachmentPath(
 	return { ok: true, path: realCandidate };
 }
 
-function appleDateToIso(raw: number | null | undefined): string | null {
+export function appleDateToIso(raw: number | null | undefined): string | null {
 	if (!raw) {
 		return null;
 	}
@@ -230,7 +230,8 @@ function appleDateToIso(raw: number | null | undefined): string | null {
 		return null;
 	}
 	const sec = n > APPLE_NANOS_THRESHOLD ? n / APPLE_NANOS_DIVISOR : n;
-	return new Date((APPLE_EPOCH_SEC + sec) * MS_PER_SEC).toISOString();
+	const date = new Date((APPLE_EPOCH_SEC + sec) * MS_PER_SEC);
+	return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 // Returns true when `table` exists in the opened database. chat.db's schema
