@@ -102,6 +102,14 @@ test("parseDomOrderCards does not join an ISO fraction across blocks or onto a c
 	assert.equal(complete[0]?.totalCents, 1234);
 });
 
+test("parseDomOrderCards keeps two orders that read the same but have different order links", () => {
+	const card = (id: string) =>
+		`<div class="order-card"><a href="/orders/${id}">Acme Goods</a><div><span>$12.50</span> <span>2 items</span></div><div>Delivered</div></div>`;
+	const orders = parseDomOrderCards(`<main>${card("same-a")}${card("same-b")}</main>`);
+	assert.equal(orders.length, 2);
+	assert.equal(new Set(orders.map((order) => order.id)).size, 2);
+});
+
 test("parseDomOrderCards reads status after a nested order summary", () => {
 	const orders = parseDomOrderCards(
 		'<div class="order-card"><a href="/orders/nested-summary">Acme Goods</a><div><span>$5.00</span> <span>2 items</span></div><div>Delivered</div></div>',

@@ -124,14 +124,19 @@ export function parseDomOrderCards(html: string): ParsedOrder[] {
 			) ?? link;
 		const text = cardText(card);
 		if (text.length < 10) continue;
-		const key = text.slice(0, 120);
-		if (seen.has(key)) continue;
 		const money = text.match(SHOP_MONEY_RE);
 		const itemCount = text.match(SHOP_ITEM_COUNT_RE);
 		if (!money && !itemCount) continue;
-		seen.add(key);
 
 		const orderUrl = resolveCardOrderUrl(card, url);
+		// Two orders can read the same (same shop, same total, same item count);
+		// their order links are what tell them apart, so key on the link and use
+		// the visible text only when the card has no order link of its own.
+		const key = /\/orders?\//.test(orderUrl.pathname)
+			? canonicalShopUrl(orderUrl.href)
+			: text.slice(0, 120);
+		if (seen.has(key)) continue;
+		seen.add(key);
 
 		const merchantName =
 			(card.textContent ?? "")
