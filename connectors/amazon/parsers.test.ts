@@ -996,6 +996,28 @@ test("mergeDetailByKey: buckets by ASIN first, name second", () => {
 	assert.equal(byName.get("gadget")?.name, "Gadget");
 });
 
+for (const greeting of ["Hallo,", "Bonjour", "Ciao,", "Hola,", "Olá,", "こんにちは、"]) {
+	test(`parseAmazonProfileDom: named account after ${greeting}`, () => {
+		const html = `<div id="nav-link-accountList"><span class="nav-line-1">${greeting} Ada Example</span></div>`;
+		assert.equal(parseAmazonProfileDom(html).name, "Ada Example");
+	});
+}
+
+for (const labels of [
+	[["Total", "$10.50"], ["Total savings", "$1.20"]],
+	[["Total savings", "$1.20"], ["Total:", "$10.50"], ["Subtotal", "$8.00"]],
+	[["Subtotal", "$8.00"], ["Total", "$10.50"], ["Total", "$1.20"]],
+]) {
+	test(`parseOrderDetailDom: finds the first exact total after ${labels[0]?.[0]}`, () => {
+		const rows = labels.map(([label, value]) => `<div class="a-row"><dt>${label}</dt><dd>${value}</dd></div>`).join("");
+		const fixture = readFixture("order-detail-ufpo-minimal.html").replace(
+			/(<dl[^>]*ufpo-order-summary-list[^>]*>)[\s\S]*?(<\/dl>)/,
+			(_match, open, close) => open + rows + close,
+		);
+		assert.equal(parseOrderDetailDom(fixture)?.grand_total, "$10.50");
+	});
+}
+
 test("parseAmazonProfileDom: signed-in Prime member nav bar", () => {
 	const html = `<html><body>
 		<div id="nav-link-accountList"><span class="nav-line-1">Hello, Jane Doe</span></div>

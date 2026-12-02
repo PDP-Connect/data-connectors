@@ -525,10 +525,10 @@ export function matchPostalCode(
 	if (!clean) {
 		return null;
 	}
-	const m = new RegExp(s.postal.source, s.postal.flags.replace("g", "")).exec(
-		clean,
-	);
-	return m ? normalizePostal(s.country, m) : null;
+	const pattern = new RegExp(s.postal.source, s.postal.flags.replace(/[gy]/g, "") + "g");
+	let last: RegExpExecArray | undefined;
+	for (const match of clean.matchAll(pattern)) last = match;
+	return last ? normalizePostal(s.country, last) : null;
 }
 
 /**
