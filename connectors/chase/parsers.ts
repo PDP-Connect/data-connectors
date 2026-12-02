@@ -939,7 +939,10 @@ function extractTransactions(
 	};
 }
 
-function extractBalance(stmt: OfxValue): QfxBalance | null {
+function extractBalance(
+	stmt: OfxValue,
+	currency: string,
+): QfxBalance | null {
 	const ledgerBal = ofxGet(stmt, "LEDGERBAL");
 	const availBal = ofxGet(stmt, "AVAILBAL");
 	if (!(ledgerBal || availBal)) {
@@ -959,6 +962,7 @@ function extractBalance(stmt: OfxValue): QfxBalance | null {
 			ledgerAmt === null ? null : Math.round(ledgerAmt * CENTS_MULTIPLIER),
 		available_cents:
 			availAmt === null ? null : Math.round(availAmt * CENTS_MULTIPLIER),
+		currency,
 	};
 }
 
@@ -1015,7 +1019,7 @@ export function extractFromQfx(
 	const curdef = ofxString(ofxGet(stmt, "CURDEF"));
 	const currency = curdef === null ? "USD" : normalizeCurrencyCode(curdef);
 	const { transactions, integrity } = extractTransactions(stmt, currency);
-	const balance = extractBalance(stmt);
+	const balance = extractBalance(stmt, currency);
 	return { transactions, balance, integrity };
 }
 

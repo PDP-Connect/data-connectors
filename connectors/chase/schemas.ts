@@ -156,6 +156,7 @@ export const balanceSchema = z.object({
 	as_of: dateTimeString,
 	ledger_balance_cents: cents.nullable(),
 	available_balance_cents: cents.nullable(),
+	currency: z.string().regex(/^[A-Z]{3}$/, "must be ISO-4217 3-letter code"),
 });
 
 // ─── Registry ───────────────────────────────────────────────────────────

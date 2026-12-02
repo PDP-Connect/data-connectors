@@ -111,6 +111,8 @@ export interface QfxTransaction {
 export interface QfxBalance {
 	as_of: string;
 	available_cents: number | null;
+	/** The statement's CURDEF, which BALAMT is denominated in. */
+	currency: string;
 	ledger_cents: number | null;
 }
 

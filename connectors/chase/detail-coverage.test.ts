@@ -853,6 +853,31 @@ test("real QFX: lower-case CURDEF and CURSYM are read as the upper-case ISO code
 	);
 });
 
+for (const [curdef, expected] of [
+	["<CURDEF>CAD</CURDEF>", "CAD"],
+	["<CURDEF>cad</CURDEF>", "CAD"],
+	// No CURDEF keeps the connector's existing USD default.
+	["", "USD"],
+] as const) {
+	test(`real QFX: a balance snapshot carries the statement currency (${curdef || "no CURDEF"})`, async () => {
+		const { emitted, messages } = await runQfxFixture(VALID_QFX_ROW, {
+			body: `<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS>${curdef}<BANKTRANLIST>${VALID_QFX_ROW}</BANKTRANLIST><LEDGERBAL><BALAMT>125.50</BALAMT><DTASOF>20260422120000</DTASOF></LEDGERBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`,
+			wantsBalances: true,
+		});
+		assert.deepEqual(
+			emitted
+				.filter((m) => m.stream === "balances")
+				.map((m) => [m.data.ledger_balance_cents, m.data.currency]),
+			[[12_550, expected]],
+		);
+		const coverage = messages.find(
+			(m) => m.type === "DETAIL_COVERAGE" && m.stream === "balances",
+		);
+		assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
+		assert.deepEqual(coverage.hydrated_keys, [QFX_ACCOUNT.internal_id]);
+	});
+}
+
 // 81 characters: parses as a row, then fails the transactions schema's
 // 80-character FITID bound when emitted.
 const SCHEMA_REJECTED_QFX_ROW = qfxRowWith("9".repeat(81), "");

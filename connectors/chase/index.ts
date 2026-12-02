@@ -2512,6 +2512,7 @@ export async function processParsedAccountQfx(
 				as_of: balance.as_of,
 				ledger_balance_cents: balance.ledger_cents,
 				available_balance_cents: balance.available_cents,
+				currency: balance.currency,
 			},
 			{
 				beforeEmit: async () => {
