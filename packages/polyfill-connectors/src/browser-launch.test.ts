@@ -9,7 +9,7 @@ import { createServer as createNetServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { chromium } from "playwright";
+import { chromium, type Page } from "playwright";
 import {
 	acquireBrowserForConnector,
 	acquireIsolatedBrowser,
@@ -18,6 +18,7 @@ import {
 	closeRemoteCdpPageTargets,
 	configuredBrowserChannel,
 	connectOverCdpWithRetry,
+	DISABLE_SERVICE_WORKER_NETWORK_ENV,
 	decideContainerHeadedBrowserGate,
 	fetchPageTargetWsUrl,
 	fileFlushOutcome,
@@ -2079,5 +2080,231 @@ test("HAR_RECORD_PATH_ENV and STORAGE_STATE_RECORD_PATH_ENV have stable names", 
 	assert.equal(
 		STORAGE_STATE_RECORD_PATH_ENV,
 		"PDPP_SCENARIO_STORAGE_STATE_RECORD_PATH",
+	);
+});
+
+// ─── HAR export with a navigation-preload service worker ─────────────────
+//
+// A service worker's navigation-preload request never gets its raw headers,
+// and Playwright's HAR export at context.close() waited for them forever
+// (see DISABLE_SERVICE_WORKER_NETWORK_ENV). These tests serve a site whose
+// worker loads every page through navigation preload, the way Amazon's order
+// pages load, and bound release() so a regression fails instead of hanging.
+
+const PRELOAD_SERVICE_WORKER = `
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (event) => {
+	event.waitUntil(
+		Promise.all([
+			self.registration.navigationPreload.enable(),
+			self.clients.claim(),
+		]),
+	);
+});
+self.addEventListener("fetch", (event) => {
+	if (event.request.mode === "navigate") {
+		event.respondWith(
+			(async () => (await event.preloadResponse) || fetch(event.request))(),
+		);
+	}
+});
+`;
+
+async function startNavigationPreloadSite(): Promise<{
+	origin: string;
+	close: () => Promise<void>;
+}> {
+	const site = createHttpServer((req, res) => {
+		if (req.url === "/sw.js") {
+			res.writeHead(200, { "content-type": "text/javascript" });
+			res.end(PRELOAD_SERVICE_WORKER);
+			return;
+		}
+		res.writeHead(200, { "content-type": "text/html" });
+		res.end(
+			`<html><body>orders-fixture ${req.url ?? ""}<script>` +
+				"navigator.serviceWorker.register('/sw.js')" +
+				".then(() => navigator.serviceWorker.ready)" +
+				".then(() => { document.title = 'sw-ready'; });" +
+				"</script></body></html>",
+		);
+	});
+	await new Promise<void>((resolve) => {
+		site.listen(0, "127.0.0.1", resolve);
+	});
+	const address = site.address();
+	const port = typeof address === "object" && address ? address.port : 0;
+	return {
+		origin: `http://127.0.0.1:${String(port)}`,
+		close: () =>
+			new Promise<void>((resolve) => {
+				site.closeAllConnections();
+				site.close(() => resolve());
+			}),
+	};
+}
+
+/** Load a page through the worker's navigation preload. */
+async function visitThroughPreloadWorker(
+	page: Page,
+	origin: string,
+): Promise<void> {
+	await page.goto(`${origin}/`);
+	await page.waitForFunction(() => document.title === "sw-ready");
+	await page.goto(`${origin}/orders?page=2`);
+	assert.equal(
+		await page.evaluate(() => navigator.serviceWorker.controller !== null),
+		true,
+		"the worker must control the page, or the test does not exercise it",
+	);
+}
+
+async function settlesWithin(
+	work: Promise<unknown>,
+	ms: number,
+): Promise<boolean> {
+	let timer: NodeJS.Timeout | undefined;
+	const timedOut = new Promise<false>((resolve) => {
+		timer = setTimeout(() => resolve(false), ms);
+	});
+	try {
+		return await Promise.race([work.then(() => true), timedOut]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
+async function harBodiesFor(
+	harPath: string,
+	suffix: string,
+): Promise<string[]> {
+	const har = JSON.parse(await readFile(harPath, "utf8")) as {
+		log: {
+			entries: {
+				request: { url: string };
+				response: { content?: { encoding?: string; text?: string } };
+			}[];
+		};
+	};
+	return har.log.entries
+		.filter((entry) => entry.request.url.endsWith(suffix))
+		.map((entry) => {
+			const content = entry.response.content;
+			return content?.encoding === "base64" && content.text
+				? Buffer.from(content.text, "base64").toString("utf8")
+				: (content?.text ?? "");
+		});
+}
+
+function restoreServiceWorkerNetworkEnv(previous: string | undefined): void {
+	if (previous === undefined) {
+		delete process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV];
+	} else {
+		process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV] = previous;
+	}
+}
+
+test("local HAR recording finishes when a service worker loads pages through navigation preload", {
+	timeout: 120_000,
+}, async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-har-sw-preload-"));
+	const site = await startNavigationPreloadSite();
+	const previousRoot = process.env.PDPP_BROWSER_PROFILE_ROOT;
+	const previousSwEnv = process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV];
+	delete process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV];
+	process.env.PDPP_BROWSER_PROFILE_ROOT = dir;
+	let browserPid: number | undefined;
+	t.after(async () => {
+		// Still set only when release() hung with the browser alive.
+		if (browserPid !== undefined) {
+			try {
+				process.kill(browserPid, "SIGKILL");
+			} catch {
+				/* already gone */
+			}
+		}
+		if (previousRoot === undefined) {
+			delete process.env.PDPP_BROWSER_PROFILE_ROOT;
+		} else {
+			process.env.PDPP_BROWSER_PROFILE_ROOT = previousRoot;
+		}
+		restoreServiceWorkerNetworkEnv(previousSwEnv);
+		await site.close();
+		await rm(dir, { recursive: true, force: true });
+	});
+	const harPath = join(dir, "capture.har");
+	const handle = await acquireIsolatedBrowser({
+		profileName: "har_sw_preload",
+		headless: true,
+		harRecording: { path: harPath },
+	});
+	const browser = handle.context.browser();
+	if (browser) {
+		const cdp = await browser.newBrowserCDPSession();
+		const { processInfo } = await cdp.send("SystemInfo.getProcessInfo");
+		browserPid = processInfo.find((entry) => entry.type === "browser")?.id;
+		await cdp.detach();
+	}
+	const page = handle.context.pages()[0] ?? (await handle.context.newPage());
+	await visitThroughPreloadWorker(page, site.origin);
+
+	assert.equal(
+		await settlesWithin(handle.release(), 20_000),
+		true,
+		"release() must export the HAR instead of hanging at context.close()",
+	);
+	browserPid = undefined;
+	assert.deepEqual(await handle.harRecordingOutcome?.(), {
+		flushed: true,
+		path: harPath,
+	});
+	const bodies = await harBodiesFor(harPath, "/orders?page=2");
+	assert.ok(
+		bodies.some((body) => body.includes("orders-fixture /orders?page=2")),
+		"the HAR must keep the body of the page the worker served",
+	);
+});
+
+test("remote CDP HAR recording finishes when a service worker loads pages through navigation preload", {
+	timeout: 120_000,
+}, async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-remote-har-sw-preload-"));
+	const site = await startNavigationPreloadSite();
+	const previousSwEnv = process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV];
+	delete process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV];
+	const cdpPort = await freeLoopbackPort();
+	const remote = await chromium.launchPersistentContext(join(dir, "profile"), {
+		args: [`--remote-debugging-port=${String(cdpPort)}`],
+	});
+	t.after(async () => {
+		// Closing the remote browser also ends a release() that hung.
+		await remote.close().catch(() => undefined);
+		restoreServiceWorkerNetworkEnv(previousSwEnv);
+		await site.close();
+		await rm(dir, { recursive: true, force: true });
+	});
+	const harPath = join(dir, "remote.har");
+	const handle = await acquireIsolatedBrowser({
+		profileName: "remote_har_sw_preload",
+		remoteCdpUrl: `http://127.0.0.1:${String(cdpPort)}`,
+		preserveRemotePagesOnAcquire: true,
+		harRecording: { path: harPath },
+	});
+	const page = await handle.context.newPage();
+	await visitThroughPreloadWorker(page, site.origin);
+
+	assert.equal(
+		await settlesWithin(handle.release(), 20_000),
+		true,
+		"release() must export the HAR instead of hanging at context.close()",
+	);
+	assert.deepEqual(await handle.harRecordingOutcome?.(), {
+		flushed: true,
+		path: harPath,
+	});
+	const bodies = await harBodiesFor(harPath, "/orders?page=2");
+	assert.ok(
+		bodies.some((body) => body.includes("orders-fixture /orders?page=2")),
+		"the HAR must keep the body of the page the worker served",
 	);
 });

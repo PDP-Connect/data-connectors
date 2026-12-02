@@ -73,6 +73,28 @@ export const HAR_RECORD_PATH_ENV = "PDPP_SCENARIO_HAR_RECORD_PATH";
  */
 export const STORAGE_STATE_RECORD_PATH_ENV =
 	"PDPP_SCENARIO_STORAGE_STATE_RECORD_PATH";
+/**
+ * Playwright switch, read in-process each time the driver attaches to a
+ * service worker, that stops it reporting the worker's own network requests.
+ *
+ * A HAR recording needs it. The HAR recorder writes the file at
+ * `context.close()`, and first waits for the raw headers and sizes of every
+ * response it saw. Each wait ends early only when the page or worker that
+ * made the request closes. A service worker's navigation-preload request
+ * (Amazon's order pages load through one) is reported on the worker, but
+ * its `Network.*ExtraInfo` events never reach the worker's session, so its
+ * raw headers never arrive. The worker stays alive while the driver is attached to it,
+ * and the HAR export runs before the context closes any page or worker, so
+ * `context.close()` never returns: the run never reaches DONE and leaves no
+ * HAR. Playwright 1.63 has this on a local launch and on a CDP attach alike.
+ *
+ * The page still reports the same request, with the body the worker gave
+ * it, so the HAR keeps every response the connector's pages received.
+ * Replay blocks service workers (`browser-har-replay.ts`), so it serves
+ * those page-level entries and never used the worker's own entries.
+ */
+export const DISABLE_SERVICE_WORKER_NETWORK_ENV =
+	"PLAYWRIGHT_DISABLE_SERVICE_WORKER_NETWORK";
 const SANDBOX_INITIALIZATION_FAILED_RE =
 	/sandbox initialization failed: Operation not permitted/;
 // The two halves of the transient remote-CDP-attach race signature. See
@@ -1497,6 +1519,11 @@ async function acquireIsolatedBrowserWithClock({
 }: AcquireIsolatedBrowserOptions): Promise<IsolatedBrowser> {
 	if (!(profileName && PROFILE_NAME_RE.test(profileName))) {
 		throw new Error("profileName required, must be [A-Za-z0-9_-]+");
+	}
+	if (harRecording) {
+		// Before launch or attach, so it covers every worker the driver
+		// attaches to. See `DISABLE_SERVICE_WORKER_NETWORK_ENV`.
+		process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV] = "1";
 	}
 	// Remote-CDP attach: skip the entire local-launch path. The remote
 	// browser owns its own profile and lifecycle (e.g. the n.eko container);
