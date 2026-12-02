@@ -1219,10 +1219,9 @@ export function createInactivityWatchdog(
  * patchright's `launchPersistentContext` instead of `node:http`/`fetch`)
  * while every other concern in this function — spawn, the inactivity
  * watchdog, stdout protocol accounting, and scripted-interaction replay —
- * is completely driver-agnostic and must not be duplicated. `bridgeUrl`/
- * `udsPath` remain fetch-bridge-specific (unused, and simply omitted from
- * env, for a browser-driven run — see `runCollector`'s
- * `browserPreloadPath` branch).
+ * is completely driver-agnostic and must not be duplicated. `bridgeUrl` is
+ * fetch-bridge-specific; `udsPath` is set for either driver when the
+ * subprocess is namespace-isolated and a fetch bridge serves its own fetch.
  */
 function runReplaySubprocess(args: {
 	bridgeUrl?: string;
@@ -2260,10 +2259,10 @@ async function main(): Promise<void> {
 	};
 
 	/**
-	 * Runs one run's replay via the recorded-browser driver — no fetch-bridge
-	 * server at all (this driver's traffic never touches the connector Node
-	 * process's own fetch/http/net; see browser-har-replay.ts's module doc
-	 * comment), just `writeBrowserHarReplayPreload`'s patchright-launch patch.
+	 * Runs one run's replay via the recorded-browser driver:
+	 * `writeBrowserHarReplayPreload`'s patchright-launch patch serves the
+	 * browser's traffic from the HAR, and a fetch bridge serves the connector
+	 * process's own `fetch` calls from the run's recorded `interactions`.
 	 * Pre-flight evidence resolution (`resolveBrowserEvidence`) runs BEFORE
 	 * any subprocess spawns, same tier as this file's other pre-flight checks
 	 * — a `BrowserReplayEvidenceError` here is a diagnosed verdict, not a
@@ -2271,7 +2270,11 @@ async function main(): Promise<void> {
 	 */
 	const runBrowserCollector = async (
 		runIndex: number,
-		collectorArgs: { emit: RunCollectorEmit; state: unknown },
+		collectorArgs: {
+			emit: RunCollectorEmit;
+			fetch: typeof fetch;
+			state: unknown;
+		},
 	): Promise<void> => {
 		const run = scenario.runs[runIndex];
 		if (!run) {
@@ -2307,9 +2310,22 @@ async function main(): Promise<void> {
 			isolationWorkspace.dir,
 			`clock-trace-run${String(runIndex)}.json`,
 		);
+		// The connector process's own fetch calls (a browser connector that
+		// also calls an API from the host, such as github_browser) were
+		// recorded as this run's `interactions`, beside the HAR. Serve them
+		// through the same matcher the recorded-http driver uses, so they are
+		// replayed and checked for leftovers instead of reaching the network.
+		const udsPath = isolationCapability.available
+			? join(isolationWorkspace.dir, `bridge-${String(runIndex)}.sock`)
+			: undefined;
+		const bridge = await startFetchBridgeServer(collectorArgs.fetch, udsPath);
 		const preloadPath = writeBrowserHarReplayPreload(evidence, {
 			fallbackReportPath,
 			clockReportPath,
+			hostFetchBridge: {
+				url: bridge.url,
+				...(udsPath === undefined ? {} : { udsPath }),
+			},
 			...(run.clock?.trace === undefined
 				? {}
 				: { clockTrace: run.clock.trace }),
@@ -2323,6 +2339,7 @@ async function main(): Promise<void> {
 			result = await runReplaySubprocess({
 				connectorPath,
 				preloadPath,
+				...(udsPath === undefined ? {} : { udsPath }),
 				// The scenario's own evidence directory (holding har_path and
 				// storage_state_path) — see runReplaySubprocess's
 				// `extraReadOnlyBinds` doc comment. Deduplicated by
@@ -2351,6 +2368,7 @@ async function main(): Promise<void> {
 			}
 			throw err;
 		} finally {
+			await bridge.close();
 			rmSync(preloadPath, { force: true });
 			// Best-effort: a report that was never written (old preload crash
 			// before any context.request call, or no context.request traffic

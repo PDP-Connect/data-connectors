@@ -778,6 +778,12 @@ export function writeBrowserHarReplayPreload(
 		/** Written on exit with `{ beyondTraceCount }` — see
 		 *  `createTraceReplayClock`'s doc comment. */
 		clockReportPath?: string;
+		/** The caller's fetch bridge (subprocess-fetch-preloads.ts's
+		 *  `startFetchBridgeServer`) serving this run's recorded
+		 *  `interactions`: the connector process's own `fetch` calls go
+		 *  there instead of the network. `udsPath` when the subprocess is
+		 *  network-namespace-isolated. */
+		hostFetchBridge?: { udsPath?: string; url: string };
 	} = {},
 ): string {
 	const preloadFileName = `browser-har-replay-preload-${String(process.pid)}-${String(Date.now())}.mjs`;
@@ -871,6 +877,67 @@ const FIXED_NOW_ISO = ${JSON.stringify(evidence.fixedNowIso ?? null)} ?? process
 const CLOCK_TRACE = ${JSON.stringify(options.clockTrace ?? null)};
 const CLOCK_REPORT_PATH = ${JSON.stringify(options.clockReportPath ?? null)};
 
+// ── Host-process fetch → recorded interactions. A browser connector can
+// also call the API from this Node process (github_browser sends its
+// api.github.com calls from the host on the desktop runtime). The recorder
+// captures those calls as the run's \`interactions\`, beside the HAR, so
+// replay must serve them from there through the caller's fetch bridge —
+// the same matcher and leftover check the recorded-http driver uses.
+// Without this, they reached the live network (or failed closed under
+// isolation) and the recorded interactions went unconsumed. Patchright
+// never calls globalThis.fetch, so this patch only sees the connector's
+// own calls.
+const HOST_FETCH_BRIDGE_URL = ${JSON.stringify(options.hostFetchBridge?.url ?? null)};
+const HOST_FETCH_BRIDGE_UDS_PATH = ${JSON.stringify(options.hostFetchBridge?.udsPath ?? null)};
+if (HOST_FETCH_BRIDGE_URL !== null) {
+  const realHostFetch = globalThis.fetch;
+  const bridgeOverUds = (payload) => new Promise((resolve, reject) => {
+    const req = nodeHttp.request({ socketPath: HOST_FETCH_BRIDGE_UDS_PATH, path: "/", method: "POST", headers: { "content-type": "application/json" } }, (res) => {
+      let data = "";
+      res.on("data", (chunk) => { data += chunk; });
+      res.on("end", () => resolve(data));
+    });
+    req.on("error", reject);
+    req.end(payload);
+  });
+  const bridgeRequest = async (payload) => {
+    if (HOST_FETCH_BRIDGE_UDS_PATH !== null) return bridgeOverUds(payload);
+    const bridged = await realHostFetch(HOST_FETCH_BRIDGE_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: payload,
+    });
+    return bridged.text();
+  };
+  // Same envelope as subprocess-fetch-preloads.ts's writeReplayBridgePreload
+  // (necessarily duplicated: this generated module cannot import it).
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const bodyText = request.body === null ? undefined : await request.clone().text();
+    const envelope = JSON.parse(await bridgeRequest(JSON.stringify({
+      method: request.method,
+      url: request.url,
+      body: bodyText,
+    })));
+    if (envelope.error) throw new Error(envelope.error);
+    const headers = {};
+    if (envelope.content_type) headers["content-type"] = envelope.content_type;
+    for (const [name, value] of envelope.headers ?? []) headers[name] = value;
+    const serialized = envelope.is_raw_text || typeof envelope.body === "string"
+      ? envelope.body
+      : JSON.stringify(envelope.body);
+    const response = new Response(envelope.body === null ? null : serialized, {
+      status: envelope.status,
+      ...(Object.keys(headers).length > 0 ? { headers } : {}),
+    });
+    // A constructed Response has url "". The matcher served the recorded
+    // reply to exactly this request URL, so report it, as a live fetch
+    // without a redirect would (a connector may check response.url).
+    Object.defineProperty(response, "url", { value: request.url });
+    return response;
+  };
+}
+
 // ── Node-process clock pin — VALUE only (Date.now()/new Date()), no
 // setTimeout/setInterval scaling. See this file's module doc comment,
 // "THIS DRIVER DOES NOT SCALE setTimeout/setInterval", for the reproduced
@@ -957,6 +1024,7 @@ if (FIXED_NOW_ISO) {
 // replay run must not be able to read from or mutate live session cookies).
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import nodeHttp from "node:http";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 
