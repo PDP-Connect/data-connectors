@@ -48,7 +48,7 @@ const pages: Record<string, string> = {
 	"/feed/channels":
 		'<ytd-channel-renderer><ytd-channel-name><yt-formatted-string id="text">Creator</yt-formatted-string><badge-shape></badge-shape></ytd-channel-name><a id="main-link" href="/channel/UCcreator"></a><div id="metadata"><span id="video-count">1.2K subscribers</span></div><button aria-label="All notifications"></button></ytd-channel-renderer>',
 	"/feed/playlists": '<a href="/playlist?list=PL1">My playlist</a>',
-	"/playlist?list=PL1": '<h1 id="title">My playlist</h1>' + card,
+	"/playlist?list=PL1": '<button id="avatar-btn"></button><h1 id="title">My playlist</h1>' + card,
 	"/playlist?list=LL": card,
 	"/playlist?list=WL": card,
 	"/feed/history":
@@ -376,7 +376,7 @@ test("current empty lockup playlist index, liked message and subscription data c
 		const pages: Record<string, string> = {
 			"/feed/playlists": fixture("playlist-index-builtins-only.html"),
 			"/playlist?list=LL": fixture("liked-videos-empty-tab.html"),
-			"/feed/channels": fixture("subscriptions-four-source-items.html"),
+			"/feed/channels": fixture("subscriptions-four-source-items.html").replace("<body>", '<body><button id="avatar-btn"></button>'),
 		};
 		await page.route("https://www.youtube.com/**", async (route) => {
 			const url = new URL(route.request().url());

@@ -163,7 +163,9 @@ async function hostMain({
 				typeof scope === "string" ? scope : scope.name,
 			),
 		requestedScopeEntries: () =>
-			includeScopeEntries ? scopes : undefined,
+			includeScopeEntries
+				? scopes.map((scope) => typeof scope === "string" ? { name: scope } : scope)
+				: undefined,
 		// Opaque run input from the web layer; null for catalog runs.
 		...(thinHost ? { input: () => null } : {}),
 		evaluate: (code) => call("evaluate", [String(code)]),

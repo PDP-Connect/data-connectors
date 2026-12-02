@@ -183,8 +183,8 @@ function hostAcceptsStreamedResults(page: ShimPage): boolean {
 	}
 }
 
-/** Legacy hosts expose only requestedScopes. A broken metadata reader
- * cannot authorize a whole-inventory report. */
+/** Legacy hosts expose only requestedScopes. Whole-inventory reports require
+ * affirmative selection metadata from the host. */
 function readHostScopeEntries(page: ShimPage): unknown {
 	let read: ShimPage["requestedScopeEntries"];
 	try {
@@ -200,7 +200,6 @@ function readHostScopeEntries(page: ShimPage): unknown {
 }
 
 function hostScopeIsUnrestricted(entries: unknown, scope: string): boolean {
-	if (entries === undefined) return true;
 	if (!Array.isArray(entries)) return false;
 	const matching = entries.filter(
 		(entry: unknown) =>
@@ -213,7 +212,7 @@ function hostScopeIsUnrestricted(entries: unknown, scope: string): boolean {
 	return (
 		matching.length > 0 &&
 		matching.every(
-			(entry) => typeof entry === "string" || isUnrestrictedInventoryScope(entry),
+			(entry) => typeof entry !== "string" && isUnrestrictedInventoryScope(entry),
 		)
 	);
 }
@@ -423,6 +422,8 @@ export interface PageshimConnector {
 	toScope: (stream: string, records: Rec[]) => unknown;
 	/** Generic collectors use successful STATE to acknowledge empty covered ranges. */
 	emptyScopeFromCheckpoint?: boolean;
+	/** Keep checkpoint-backed empty payloads on the one-message host. */
+	legacyEmptyScopeFromCheckpoint?: boolean;
 	/** Optional incremental form for connectors whose scope value is one record array. */
 	streamScopeRecords?: {
 		/** Large streams first; the connector's other streams follow in scope order. Later streams remain buffered until the active scope closes. */
@@ -1120,7 +1121,9 @@ export async function runOnPageShim(
 		for (const stream of finalized.streams) {
 			if (
 				stream.wholeStreamEvidence?.covered === 0 ||
-				(connector.emptyScopeFromCheckpoint && stream.emptyFromCheckpoint)
+				(stream.emptyFromCheckpoint &&
+					(connector.emptyScopeFromCheckpoint ||
+						(!streamingHost && connector.legacyEmptyScopeFromCheckpoint)))
 			)
 				scopes[stream.scope] ??= connector.toScope(stream.stream, []);
 		}

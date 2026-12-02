@@ -22,8 +22,10 @@ export type ListKind =
 
 export interface ListEndRequest {
 	readonly kind: ListKind;
-	/** The page-local session probe is false when auth was lost after navigation. */
-	readonly sessionPresent?: boolean;
+	/** A positive account marker on the current list page. */
+	readonly sessionPresent: boolean;
+	readonly navigation?: { readonly url: string; readonly status: number } | undefined;
+	readonly playlistId?: string | undefined;
 	/** Latest completed history-list response observed during this traversal. */
 	readonly latestHistoryResponse?: HistoryResponseEvidence | null;
 }
@@ -180,14 +182,15 @@ const ITEM_KEYS_FOR_HISTORY = new Set([
 /**
  * True only when the source proves exhaustion: a verified empty list has no
  * rows, a readable list has no data or DOM continuation and all source entries
- * were read, a followed continuation disappeared, or the page showed an
- * explicit end marker. A blocked page vetoes all of these. Missing controls,
+ * were read, or the page showed an explicit end marker. An observed continuation
+ * requires a correlated terminal response. A blocked page vetoes every signal.
+ * Missing controls,
  * mismatched totals and row growth alone are not evidence.
  */
 export function enumerationEnded(
 	end: ListEnd | null | undefined,
 	renderedCount: number,
-	continuationFollowed = false,
+	continuationObserved = false,
 	discardedRows = 0,
 ): boolean {
 	if (!end || end.pageBlocked !== false) return false;
@@ -214,6 +217,7 @@ export function enumerationEnded(
 		end.declaredTotal !== renderedCount;
 	if (
 		discardedRows > 0 ||
+		(continuationObserved && !(historyResponseIsCurrent && latestHistoryResponse.requestedContinuation)) ||
 		(!historyResponseIsCurrent && end.domHasContinuation) ||
 		dataHasContinuation ||
 		knownRowsExceedEmitted ||
@@ -225,14 +229,15 @@ export function enumerationEnded(
 	)
 		return false;
 	if (historyResponseIsCurrent) return true;
-	if (end.domHasEndMarker || continuationFollowed) return true;
+	if (end.domHasEndMarker && renderedCount > 0 && end.declaredTotal === renderedCount)
+		return true;
 	if (
 		end.dataReadable &&
 		!end.dataHasContinuation &&
 		!end.domHasContinuation &&
 		end.dataItemCount > 0 &&
-		renderedCount >= end.dataItemCount &&
-		(end.domItemCount === null || renderedCount >= end.domItemCount)
+		renderedCount === end.dataItemCount &&
+		(end.domItemCount === null || renderedCount === end.domItemCount)
 	)
 		return true;
 	if (end.verifiedEmpty) return renderedCount === 0;
@@ -306,14 +311,35 @@ const PAGE_DATA_HELPERS = String.raw`
 		return url?.pathname === "/playlist" && Boolean(url.searchParams.get("list"));
 	};
 	const onSubscriptionsPage = () => targetLocation()?.pathname === "/feed/channels";
-	const onTargetRoute = (kind) => {
+	const onTargetRoute = (kind, playlistId) => {
 		const url = targetLocation();
-		if (kind === "history") return url?.pathname === "/feed/history";
-		if (kind === "playlist") return url?.pathname === "/playlist" && Boolean(url.searchParams.get("list"));
-		if (kind === "playlist-index") return onPlaylistIndexPage();
-		if (kind === "subscriptions") return onSubscriptionsPage();
+		if (url?.origin !== BASE) return false;
+		if (kind === "history") return url.pathname === "/feed/history" && url.search === "" &&
+			!Array.from(document.querySelectorAll('input[placeholder*="search watch history" i], input[aria-label*="search watch history" i]')).some((input) => input.value);
+		if (kind === "playlist") {
+			const ids = url.searchParams.getAll("list");
+			return Boolean(playlistId) && url.pathname === "/playlist" && ids.length === 1 && ids[0] === playlistId;
+		}
+		if (kind === "playlist-index") return onPlaylistIndexPage() && url.search === "";
+		if (kind === "subscriptions") return onSubscriptionsPage() && url.search === "";
 		return false;
 	};
+	const isSuccessfulStatus = (status) => Number.isInteger(status) && status >= 200 && status < 300;
+	const hasSuccessfulNavigation = (explicit) => {
+		const entry = explicit ? null : window.performance?.getEntriesByType?.("navigation")?.[0];
+		const navigation = explicit ?? (entry && { url: entry.name, status: entry.responseStatus });
+		const url = targetLocation();
+		if (!navigation || !url || !isSuccessfulStatus(navigation.status)) return false;
+		url.hash = "";
+		return navigation.url === url.href;
+	};
+	const browseRequests = () =>
+		(window.performance?.getEntriesByType?.("resource") ?? []).filter((entry) =>
+			entry.name.startsWith(BASE + "/youtubei/v1/browse"));
+	const hasListRetry = () => Array.from(document.querySelectorAll(
+		'ytd-message-renderer, yt-message-renderer, #contents #message, ytd-expanded-shelf-contents-renderer, button[aria-label*="try again" i]'
+	)).some((node) => isVisible(node) && /something went wrong|try again|error loading/i.test(
+		(node.textContent ?? "") + " " + (node.getAttribute("aria-label") ?? "")));
 	const isVisible = (node) => {
 		if (node.closest('[hidden], [aria-hidden="true"]')) return false;
 		const style = typeof window.getComputedStyle === "function" ? window.getComputedStyle(node) : null;
@@ -487,7 +513,7 @@ const PAGE_DATA_HELPERS = String.raw`
 				!facts.items && !facts.continuation && !facts.loading && !facts.rejectedMessage;
 			facts.historyEmpty = Array.isArray(sectionContents) && sectionContents.length === 1 &&
 				isObject(sectionContents[0]?.messageRenderer) &&
-				isRecognizedEmptyText(textFragments(sectionContents[0].messageRenderer).join(" ")) &&
+				/^(?:no watch history|you have no watch history|no videos in your watch history|you haven['’]t watched any videos yet)[.!]?$/i.test(textFragments(sectionContents[0].messageRenderer).join(" ").trim()) &&
 				!facts.items && !facts.continuation && !facts.loading && !facts.rejectedMessage;
 		}
 		return facts;
@@ -527,10 +553,15 @@ const PAGE_READINESS_FUNCTION = `({ content, empty, playlistIndex }) => {
 
 const LIST_END_FUNCTION = `(request) => {
 	${PAGE_DATA_HELPERS}
-	const kind = typeof request === "string" ? request : request.kind;
-	const sessionPresent = typeof request === "string" ? true : request.sessionPresent !== false;
+	const { kind, playlistId, sessionPresent } = request;
 	const facts = pageDataFacts(kind === "playlist-index");
 	const historyFacts = kind === "history" ? historyDataFacts() : [];
+	const browse = browseRequests();
+	const pageBlocked = sessionPresent !== true || !hasSuccessfulNavigation(request.navigation) ||
+		!onTargetRoute(kind, playlistId) || hasPageWall() || hasDomLoading() || hasListRetry() ||
+		browse.some((entry) => !isSuccessfulStatus(entry.responseStatus)) ||
+		(kind !== "history" && browse.length > 0) ||
+		facts.some((f) => f.rejectedMessage || f.loading);
 	let declaredTotal = null;
 	if (kind === "playlist") {
 		const nodes = document.querySelectorAll(".yt-content-metadata-view-model__metadata-text, .ytContentMetadataViewModelMetadataText");
@@ -573,7 +604,7 @@ const LIST_END_FUNCTION = `(request) => {
 		// neither a last page nor a next page, so it is not readable evidence.
 		dataReadable: kind === "history"
 			? historyFacts.some((f) => f.bounded && f.items > 0)
-			: facts.some((f) => f.items > 0),
+			: facts.some((f) => f.selectedTabContent && f.items > 0),
 		dataItemCount: kind === "history"
 			? historyFacts.reduce((most, f) => Math.max(most, f.items), 0)
 			: facts.reduce((most, f) => Math.max(most, f.items), 0),
@@ -589,13 +620,9 @@ const LIST_END_FUNCTION = `(request) => {
 		declaredTotal,
 		domItemCount,
 		domHasEndMarker: /(?:no more (?:videos|items)|end of (?:the )?list|you(?:'|’)ve reached the end)/i.test(endText),
-		pageBlocked: !sessionPresent || hasPageWall() || hasDomLoading() || !onTargetRoute(kind) ||
-			facts.some((f) => f.rejectedMessage || f.loading),
-		latestHistoryResponse:
-			kind === "history" && typeof request !== "string"
-				? request.latestHistoryResponse ?? null
-				: null,
-		verifiedEmpty: sessionPresent && !hasPageWall() && !hasDomLoading() && facts.length > 0 &&
+		pageBlocked,
+		latestHistoryResponse: kind === "history" ? request.latestHistoryResponse ?? null : null,
+		verifiedEmpty: !pageBlocked && facts.length > 0 &&
 			(kind === "playlist-index"
 				? onPlaylistIndexPage() && hasOnlyBuiltInPlaylistCards() && facts.every((f) => f.playlistIndexEmpty)
 				: kind === "playlist"
@@ -603,7 +630,7 @@ const LIST_END_FUNCTION = `(request) => {
 					: kind === "subscriptions"
 						? onSubscriptionsPage() && facts.every((f) => f.selectedTabContent && f.lists > 0 && f.emptyMessage && f.emptyLists === f.lists && f.items === 0 && !f.continuation && !f.loading && !f.rejectedMessage)
 						: kind === "history"
-							? sessionPresent && !hasPageWall() && !hasDomLoading() && onTargetRoute(kind) && facts.every((f) => f.historyEmpty)
+							? facts.every((f) => f.historyEmpty)
 							: false),
 	};
 }`;
@@ -626,4 +653,4 @@ export const readListEnd = Object.defineProperty(
 	new Function("request", `return (${LIST_END_FUNCTION})(request);`),
 	"name",
 	{ value: "readListEnd" },
-) as (request: ListKind | ListEndRequest) => ListEnd;
+) as (request: ListEndRequest) => ListEnd;

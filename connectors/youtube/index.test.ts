@@ -101,6 +101,7 @@ class FixturePage {
 	}
 	async goto(url: string) {
 		this.url = url;
+		return { status: () => 200, url: () => url };
 	}
 	locator() {
 		return {
@@ -815,7 +816,7 @@ test("a normal target-list continuation is not a blocked page", () => {
 	withBrowserGlobals(
 		html,
 		() => {
-			end = readListEnd({ kind: "history", sessionPresent: true });
+			end = readListEnd({ kind: "history", sessionPresent: true, navigation: { url: window.location.href, status: 200 } });
 		},
 		"https://www.youtube.com/feed/history",
 	);
@@ -1922,6 +1923,7 @@ class DocumentPage {
 		this.url = url;
 		for (const response of this.historyResponsesOnGoto.splice(0))
 			this.emitHistoryResponse(response.requested, response.next);
+		return { status: () => 200, url: () => url };
 	}
 	private emitHistoryResponse(
 		requested: string,
@@ -2621,7 +2623,7 @@ test("verified empty list evidence is vetoed by current DOM rows or continuation
 		withBrowserGlobals(
 			`${currentDom}${pageData(tabbedData({ sectionListRenderer: { contents: [{ messageRenderer: { text: { simpleText: "No subscriptions" } } }, { richGridRenderer: { contents: [] } }] } }))}`,
 			() =>
-				assert.equal(enumerationEnded(readListEnd("subscriptions"), 0), false),
+				assert.equal(enumerationEnded(readListEnd({ kind: "subscriptions", sessionPresent: true, navigation: { url: window.location.href, status: 200 } }), 0), false),
 			"https://www.youtube.com/feed/channels",
 		);
 		const { outcome } = await collectFromDocuments(
@@ -2646,7 +2648,7 @@ test("verified empty video evidence is vetoed by current DOM rows or continuatio
 					playlistVideoListRenderer: { contents: [] },
 				}),
 			)}`,
-			() => assert.equal(readListEnd("playlist").verifiedEmpty, false),
+			() => assert.equal(readListEnd({ kind: "playlist", sessionPresent: true, navigation: { url: window.location.href, status: 200 }, playlistId: "LL" }).verifiedEmpty, false),
 		);
 		const { outcome } = await collectFromDocuments(
 			() =>
@@ -3040,7 +3042,7 @@ test("unsupported watch history range still flushes completed likes coverage", a
 	const goto = page.goto.bind(page);
 	page.goto = async (url: string) => {
 		assert.ok(!url.includes("/feed/history"), "unsupported history must not be read");
-		await goto(url);
+		return goto(url);
 	};
 	const streams: string[] = [];
 	const coverage: string[] = [];

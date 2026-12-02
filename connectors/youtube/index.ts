@@ -32,8 +32,8 @@ import {
 	enumerationEnded,
 	readHistoryResponseEvidence,
 	type ListEnd,
-	type ListKind,
 	type ListEndRequest,
+	type ListKind,
 	type HistoryResponseEvidence,
 	readListEnd,
 	readPageReadiness,
@@ -467,6 +467,7 @@ async function scroll(
 	settleMilliseconds: number,
 ): Promise<boolean> {
 	let unchangedRounds = 0;
+	let continuationObserved = false;
 	for (let i = 0; i < rounds; i += 1) {
 		const before = await page.locator(selector).count();
 		const continuationBefore = await page.locator(continuationSelector).count();
@@ -488,13 +489,14 @@ async function scroll(
 		const after = await page.locator(selector).count();
 		unchangedRounds = after === before ? unchangedRounds + 1 : 0;
 		const continuationAfter = await page.locator(continuationSelector).count();
+		continuationObserved ||= continuationBefore > 0 || continuationAfter > 0;
 		if (continuationBefore > 0 && continuationAfter === 0) {
 			await page.waitForTimeout(settleMilliseconds);
-			if ((await page.locator(continuationSelector).count()) === 0) return true;
+			if ((await page.locator(continuationSelector).count()) === 0) break;
 		}
 		if (unchangedRounds >= 2) break;
 	}
-	return false;
+	return continuationObserved;
 }
 
 const EMPTY_STATE =
@@ -682,7 +684,6 @@ async function emitVerifiedEmptyState(
 
 type ExhaustionEvidence = {
 	readonly kind:
-		| "continuation-removed"
 		| "explicit-end-marker"
 		| "latest-history-response"
 		| "page-data-empty"
@@ -700,12 +701,12 @@ interface ListRead<T> {
 function exhaustionEvidence(
 	page: ListEnd | null,
 	renderedCount: number,
-	continuationRemoved: boolean,
+	continuationObserved: boolean,
 	discardedRows = 0,
 ): ExhaustionEvidence {
 	if (
 		!page ||
-		!enumerationEnded(page, renderedCount, continuationRemoved, discardedRows)
+		!enumerationEnded(page, renderedCount, continuationObserved, discardedRows)
 	)
 		return { kind: "unproven", page };
 	// Only page data that says the list is empty proves zero rows. An end
@@ -718,13 +719,12 @@ function exhaustionEvidence(
 	)
 		return { kind: "latest-history-response", page };
 	if (page.domHasEndMarker) return { kind: "explicit-end-marker", page };
-	if (continuationRemoved) return { kind: "continuation-removed", page };
 	if (
 		page.dataReadable &&
 		!page.dataHasContinuation &&
 		!page.domHasContinuation &&
 		page.dataItemCount > 0 &&
-		renderedCount >= page.dataItemCount
+		renderedCount === page.dataItemCount
 	)
 		return { kind: "readable-data", page };
 	if (page.verifiedEmpty) return { kind: "page-data-empty", page };
@@ -734,12 +734,30 @@ function exhaustionEvidence(
 	};
 }
 
+function listNavigation(response: Response | null): ListEndRequest["navigation"] {
+	return response ? { url: response.url(), status: response.status() } : undefined;
+}
+
+async function readPlaylistEnd(
+	page: BrowserCollectContext["page"],
+	playlistId: string | undefined,
+	navigation: ListEndRequest["navigation"],
+): Promise<ListEnd> {
+	return page.evaluate<ListEnd, ListEndRequest>(readListEnd, {
+		kind: "playlist",
+		sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
+		navigation,
+		playlistId,
+	});
+}
+
 async function readSubscriptionsList(
 	page: BrowserCollectContext["page"],
 	state: "content" | "empty",
+	navigation: ListEndRequest["navigation"],
 ): Promise<ListRead<Awaited<ReturnType<typeof readSubscriptions>>[number]>> {
 	const selector = "ytd-channel-renderer";
-	const continuationRemoved =
+	const continuationObserved =
 		state === "content"
 			? await scroll(
 					page,
@@ -755,14 +773,15 @@ async function readSubscriptionsList(
 			: await page.evaluate(
 					readSubscriptions as () => ReturnType<typeof readSubscriptions>,
 				);
-	const pageEnd = await page.evaluate<ListEnd, ListKind>(
-		readListEnd,
-		"subscriptions",
-	);
+	const pageEnd = await page.evaluate<ListEnd, ListEndRequest>(readListEnd, {
+		kind: "subscriptions",
+		sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
+		navigation,
+	});
 	const evidence = exhaustionEvidence(
 		pageEnd,
 		items.length,
-		continuationRemoved,
+		continuationObserved,
 	);
 	return {
 		items,
@@ -774,10 +793,11 @@ async function readSubscriptionsList(
 async function readPlaylistIndex(
 	page: BrowserCollectContext["page"],
 	state: "content" | "empty",
+	navigation: ListEndRequest["navigation"],
 ): Promise<ListRead<Awaited<ReturnType<typeof readPlaylistLinks>>[number]>> {
 	const selector =
 		'ytd-playlist-renderer a[href*="list="], ytd-grid-playlist-renderer a[href*="list="], ytd-compact-playlist-renderer a[href*="list="], yt-lockup-view-model a[href*="list="], a[href*="list="]';
-	const continuationRemoved =
+	const continuationObserved =
 		state === "content"
 			? await scroll(
 					page,
@@ -793,17 +813,15 @@ async function readPlaylistIndex(
 			: await page.evaluate(
 					readPlaylistLinks as () => ReturnType<typeof readPlaylistLinks>,
 				);
-	const pageEnd = await page.evaluate<
-		ListEnd,
-		{ kind: ListKind; sessionPresent: boolean }
-	>(readListEnd, {
+	const pageEnd = await page.evaluate<ListEnd, ListEndRequest>(readListEnd, {
 		kind: "playlist-index",
 		sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
+		navigation,
 	});
 	const evidence = exhaustionEvidence(
 		pageEnd,
 		items.length,
-		continuationRemoved,
+		continuationObserved,
 	);
 	return {
 		items,
@@ -1020,10 +1038,22 @@ async function readHistoryVideoList(
 ): Promise<VideoReadResult> {
 	const startedAt = performance.now();
 	const responseTracker = new HistoryResponseTracker(page);
-	await page.goto(url, {
+	const response = await page.goto(url, {
 		waitUntil: "domcontentloaded",
 		timeout: HISTORY_TIME_BUDGET_MS,
 	});
+	const navigation = listNavigation(response);
+	let continuationObserved = false;
+	const readEnd = async (latestHistoryResponse = responseTracker.latest) => {
+		const end = await page.evaluate<ListEnd, ListEndRequest>(readListEndInBrowser, {
+			kind: "history",
+			sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
+			navigation,
+			latestHistoryResponse,
+		});
+		continuationObserved ||= end.domHasContinuation || end.dataHasContinuation;
+		return end;
+	};
 	let remainingMs = HISTORY_TIME_BUDGET_MS - (performance.now() - startedAt);
 	if (remainingMs <= 0) {
 		responseTracker.dispose();
@@ -1041,21 +1071,13 @@ async function readHistoryVideoList(
 		throw new Error("youtube_history_page_unreadable");
 	}
 	await capture?.captureDom(page, "youtube-watch-history");
-	let currentEnd = await page.evaluate(readListEndInBrowser, {
-		kind: "history" as const,
-		sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
-		latestHistoryResponse: responseTracker.latest,
-	});
+	let currentEnd = await readEnd();
 	responseTracker.seed(
 		currentEnd.historyBootstrapContinuationTokens ?? [],
 		currentEnd,
 	);
 	await responseTracker.flush();
-	currentEnd = await page.evaluate(readListEndInBrowser, {
-		kind: "history" as const,
-		sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
-		latestHistoryResponse: responseTracker.latest,
-	});
+	currentEnd = await readEnd();
 	const headOnly =
 		cursor?.complete === true && collectionMode !== "full_refresh";
 	const rowsSeen = new Set<string>();
@@ -1125,11 +1147,7 @@ async function readHistoryVideoList(
 		}
 		if (offset >= totalRows) {
 			await responseTracker.flush();
-			currentEnd = await page.evaluate(readListEndInBrowser, {
-				kind: "history" as const,
-				sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
-				latestHistoryResponse: responseTracker.latest,
-			});
+			currentEnd = await readEnd();
 			if (currentEnd.pageBlocked) {
 				blocked = true;
 				stopReason = "blocked-page";
@@ -1141,7 +1159,7 @@ async function readHistoryVideoList(
 				break;
 			}
 			if (totalRows === 0) {
-				const emptyEvidence = exhaustionEvidence(currentEnd, 0, false);
+				const emptyEvidence = exhaustionEvidence(currentEnd, 0, continuationObserved);
 				if (emptyEvidence.kind === "page-data-empty") {
 					verifiedEmpty = true;
 					sourceEnded = true;
@@ -1164,7 +1182,7 @@ async function readHistoryVideoList(
 				lastAccounted = null;
 				continue;
 			}
-			const end = exhaustionEvidence(currentEnd, parsedCount, false);
+			const end = exhaustionEvidence(currentEnd, parsedCount, continuationObserved);
 			if (end.kind !== "unproven" && parsedCount === totalRows) {
 				sourceEnded = true;
 				evidence = end;
@@ -1193,11 +1211,7 @@ async function readHistoryVideoList(
 				},
 			);
 			const afterScroll = decodeHistoryVideoPage(afterScrollRaw);
-			currentEnd = await page.evaluate(readListEndInBrowser, {
-				kind: "history" as const,
-				sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
-				latestHistoryResponse: responseTracker.latest,
-			});
+			currentEnd = await readEnd();
 			const latestAfterScroll = responseTracker.latest;
 			if (currentEnd.pageBlocked) {
 				blocked = true;
@@ -1209,7 +1223,7 @@ async function readHistoryVideoList(
 				break;
 			}
 			if (afterScroll && parsedCount === afterScroll.totalRows) {
-				const refreshedEnd = exhaustionEvidence(currentEnd, parsedCount, false);
+				const refreshedEnd = exhaustionEvidence(currentEnd, parsedCount, continuationObserved);
 				if (refreshedEnd.kind !== "unproven") {
 					sourceEnded = true;
 					evidence = refreshedEnd;
@@ -1299,11 +1313,7 @@ async function readHistoryVideoList(
 			version: responseTracker.version,
 			latest: responseTracker.latest,
 		};
-		currentEnd = await page.evaluate(readListEndInBrowser, {
-			kind: "history" as const,
-			sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
-			latestHistoryResponse: snapshot.latest,
-		});
+		currentEnd = await readEnd(snapshot.latest);
 		await responseTracker.flush();
 		if (
 			responseTracker.version === snapshot.version &&
@@ -1320,7 +1330,7 @@ async function readHistoryVideoList(
 		sourceEnded = false;
 	}
 	if (sourceEnded) {
-		evidence = exhaustionEvidence(currentEnd, parsedCount, false);
+		evidence = exhaustionEvidence(currentEnd, parsedCount, continuationObserved);
 		if (
 			evidence.kind === "unproven" ||
 			(verifiedEmpty && evidence.kind !== "page-data-empty")
@@ -1383,7 +1393,10 @@ async function readVideoList(
 	mode: "playlist",
 	capture?: BrowserCollectContext["capture"],
 ): Promise<VideoReadResult> {
-	await page.goto(url, { waitUntil: "domcontentloaded" });
+	const response = await page.goto(url, { waitUntil: "domcontentloaded" });
+	const navigation = listNavigation(response);
+	const playlistId = new URL(url).searchParams.get("list") ?? undefined;
+	const readEnd = () => readPlaylistEnd(page, playlistId, navigation);
 	await page.waitForTimeout(PAGE_HYDRATION_WAIT_MS);
 	const state = await waitForContent(
 		page,
@@ -1396,10 +1409,7 @@ async function readVideoList(
 		url.includes("list=LL") ? "youtube-liked-videos" : "youtube-playlist-items",
 	);
 	if (state === "empty") {
-		const end = await page.evaluate(readListEndInBrowser, {
-			kind: "playlist" as const,
-			sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
-		});
+		const end = await readEnd();
 		const evidence = exhaustionEvidence(end, 0, false);
 		return {
 			items: [],
@@ -1411,7 +1421,7 @@ async function readVideoList(
 	}
 	const seen = new Set<string>();
 	const out: BrowserVideo[] = [];
-	let continuationRemoved = false;
+	let continuationObserved = false;
 	let noChangeRounds = 0;
 	const selector =
 		"yt-lockup-view-model, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer";
@@ -1428,27 +1438,24 @@ async function readVideoList(
 		noChangeRounds = out.length === previousCount ? noChangeRounds + 1 : 0;
 		if (noChangeRounds >= 2) break;
 		if (round < rounds)
-			continuationRemoved =
+			continuationObserved =
 				(await scroll(
 					page,
 					1,
 					selector,
 					LIST_CONTINUATION_SELECTORS.playlist,
 					1_500,
-				)) || continuationRemoved;
+				)) || continuationObserved;
 	}
 	if (out.length === 0) throw new Error("youtube_video_parse_mismatch");
-	const pageEnd = await page.evaluate(readListEndInBrowser, {
-		kind: "playlist" as const,
-		sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
-	});
+	const pageEnd = await readEnd();
 	await capture?.captureDom(
 		page,
 		url.includes("list=LL")
 			? "youtube-liked-videos-after-scroll"
 			: "youtube-playlist-items-after-scroll",
 	);
-	const evidence = exhaustionEvidence(pageEnd, out.length, continuationRemoved);
+	const evidence = exhaustionEvidence(pageEnd, out.length, continuationObserved);
 	return {
 		items: out,
 		exhausted: evidence.kind !== "unproven",
@@ -1740,7 +1747,7 @@ export async function collectYoutubeBrowser(
 	}
 	if (requested.has("subscriptions")) {
 		try {
-			await page.goto(`${HOME}feed/channels`, {
+			const response = await page.goto(`${HOME}feed/channels`, {
 				waitUntil: "domcontentloaded",
 			});
 			await page.waitForTimeout(PAGE_HYDRATION_WAIT_MS);
@@ -1752,7 +1759,7 @@ export async function collectYoutubeBrowser(
 					"YouTube did not expose readable subscription cards.",
 				);
 			else {
-				const result = await readSubscriptionsList(page, state);
+				const result = await readSubscriptionsList(page, state, listNavigation(response));
 				await ctx.capture?.captureDom(
 					page,
 					"youtube-subscriptions-after-scroll",
@@ -1799,7 +1806,7 @@ export async function collectYoutubeBrowser(
 	let playlistItemsExhausted = true;
 	if (requested.has("playlists") || requested.has("playlist_items")) {
 		try {
-			await page.goto(`${HOME}feed/playlists`, {
+			const response = await page.goto(`${HOME}feed/playlists`, {
 				waitUntil: "domcontentloaded",
 			});
 			await page.waitForTimeout(PAGE_HYDRATION_WAIT_MS);
@@ -1813,7 +1820,7 @@ export async function collectYoutubeBrowser(
 					"YouTube did not expose a readable playlist index.",
 				);
 			} else {
-				const result = await readPlaylistIndex(page, state);
+				const result = await readPlaylistIndex(page, state, listNavigation(response));
 				await ctx.capture?.captureDom(
 					page,
 					"youtube-playlist-index-after-scroll",
@@ -1850,12 +1857,13 @@ export async function collectYoutubeBrowser(
 		for (const playlist of playlistLinks) {
 			if (requested.has("playlists")) {
 				try {
-					await page.goto(playlist.url, { waitUntil: "domcontentloaded" });
+					const response = await page.goto(playlist.url, { waitUntil: "domcontentloaded" });
 					if (
 						(await waitForContent(
 							page,
 							"yt-dynamic-text-view-model h1 span, .yt-page-header-view-model__page-header-title h1 span, h1#title, h1 yt-formatted-string",
-						)) !== "content"
+						)) !== "content" ||
+						(await readPlaylistEnd(page, playlist.id, listNavigation(response))).pageBlocked
 					) {
 						await streams.fail(
 							"playlists",
@@ -2063,6 +2071,7 @@ export async function collectYoutubeBrowser(
 			if (
 				result.exhausted &&
 				priorCursor === undefined &&
+				result.historyDiagnostics?.non2xxResponseCount === 0 &&
 				unresolvedDateCount === 0
 			)
 				await reportFullInventory("watch_history");

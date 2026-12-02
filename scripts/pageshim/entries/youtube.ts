@@ -34,6 +34,7 @@ function scopeEntries(page: ShimPage): unknown {
 		if (ctx.requested.has("watch_history")) await collectYoutubeHistoryPageShim({ ...ctx, page: adapted });
 	},
 	toScope: (_stream, records) => ({ records }),
+	legacyEmptyScopeFromCheckpoint: true,
 	summarize: (scopes) => {
 		const details = Object.fromEntries(streams.map((stream) => [stream,
 			(scopes["youtube." + stream] as { records?: unknown[] } | undefined)?.records?.length ?? 0]));

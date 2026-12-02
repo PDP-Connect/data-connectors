@@ -32,16 +32,25 @@ function setPageLocation(window: object, url: string) {
 	});
 }
 
+function readFixtureList(kind: Parameters<typeof readListEnd>[0]["kind"]) {
+	return readListEnd({
+		kind,
+		sessionPresent: true,
+		navigation: { url: window.location.href, status: 200 },
+		playlistId: kind === "playlist" ? new URL(window.location.href).searchParams.get("list") ?? undefined : undefined,
+	});
+}
+
 test("enumeration ends only on positive page terminal evidence", () => {
 	const ended = (
 		end: Partial<ListEnd> | null,
 		rendered: number,
-		continuationFollowed = false,
+		continuationObserved = false,
 	) =>
 		enumerationEnded(
 			end ? { ...NO_EVIDENCE, ...end } : null,
 			rendered,
-			continuationFollowed,
+			continuationObserved,
 		);
 	assert.equal(ended(null, 3), false, "no evidence read");
 	assert.equal(ended({}, 3), false, "unreadable page data is not evidence");
@@ -105,13 +114,18 @@ test("enumeration ends only on positive page terminal evidence", () => {
 			7,
 			true,
 		),
-		true,
-		"a followed continuation with no remaining token reached the end",
+		false,
+		"a vanished continuation without a correlated terminal response remains unproven",
 	);
 	assert.equal(
 		ended({ domHasEndMarker: true }, 3),
+		false,
+		"an end message without source counts does not prove all rows arrived",
+	);
+	assert.equal(
+		ended({ domHasEndMarker: true, declaredTotal: 3 }, 3),
 		true,
-		"an explicit rendered end marker proves exhaustion",
+		"an explicit rendered end marker and matching total prove exhaustion",
 	);
 	assert.equal(
 		ended(
@@ -176,7 +190,7 @@ test("a page-data region with no recognized entry is not readable evidence", () 
 		"https://www.youtube.com/playlist?list=PL_SYNTHETIC_TARGET_001",
 	);
 	try {
-		assert.equal(readListEnd("playlist").dataReadable, false);
+		assert.equal(readFixtureList("playlist").dataReadable, false);
 	} finally {
 		globals.document = undefined;
 		globals.window = undefined;
@@ -197,7 +211,7 @@ test("an unrelated empty message without a list renderer cannot prove an empty p
 	globals.window = window;
 	setPageLocation(window, "https://www.youtube.com/playlist?list=LL");
 	try {
-		assert.equal(readListEnd("playlist").verifiedEmpty, false);
+		assert.equal(readFixtureList("playlist").verifiedEmpty, false);
 	} finally {
 		globals.document = undefined;
 		globals.window = undefined;
@@ -245,7 +259,7 @@ test("the selected liked-videos tab's recognized empty message proves an empty l
 	globals.window = window;
 	setPageLocation(window, "https://www.youtube.com/playlist?list=LL");
 	try {
-		assert.equal(readListEnd("playlist").verifiedEmpty, true);
+		assert.equal(readFixtureList("playlist").verifiedEmpty, true);
 	} finally {
 		globals.document = undefined;
 		globals.window = undefined;
@@ -297,7 +311,7 @@ test("the selected playlist index is empty of owner playlists when only built-in
 	globals.window = window;
 	setPageLocation(window, "https://www.youtube.com/feed/playlists");
 	try {
-		assert.equal(readListEnd("playlist-index").verifiedEmpty, true);
+		assert.equal(readFixtureList("playlist-index").verifiedEmpty, true);
 	} finally {
 		globals.document = undefined;
 		globals.window = undefined;
@@ -337,7 +351,7 @@ test("each LL wall fixture is the verified empty baseline plus exactly one block
 		globals.window = page.window;
 		setPageLocation(page.window, "https://www.youtube.com/playlist?list=LL");
 		try {
-			return readListEnd("playlist").verifiedEmpty;
+			return readFixtureList("playlist").verifiedEmpty;
 		} finally {
 			globals.document = undefined;
 			globals.window = undefined;
@@ -406,7 +420,7 @@ function assertFixtureUnproven(
 			: "https://www.youtube.com/playlist?list=LL",
 	);
 	try {
-		assert.equal(readListEnd(kind).verifiedEmpty, false);
+		assert.equal(readFixtureList(kind).verifiedEmpty, false);
 	} finally {
 		globals.document = undefined;
 		globals.window = undefined;
@@ -458,7 +472,7 @@ test("a rejected message inside a playlist index vetoes built-in-only empty evid
 			}),
 			"content",
 		);
-		assert.equal(readListEnd("playlist-index").verifiedEmpty, false);
+		assert.equal(readFixtureList("playlist-index").verifiedEmpty, false);
 	} finally {
 		globals.document = undefined;
 		globals.window = undefined;
@@ -491,7 +505,7 @@ test("current empty-liked and four-subscription source shapes prove their captur
 		globals.window = page.window;
 		setPageLocation(page.window, url);
 		try {
-			const end = readListEnd(kind);
+			const end = readFixtureList(kind);
 			assert.equal(end.dataReadable, true);
 			assert.equal(end.dataItemCount, expectedCount);
 			assert.equal(end.domItemCount, expectedCount);
@@ -515,7 +529,7 @@ test("current empty-liked and four-subscription source shapes prove their captur
 	globals.window = liked.window;
 	setPageLocation(liked.window, "https://www.youtube.com/playlist?list=LL");
 	try {
-		const end = readListEnd("playlist");
+		const end = readFixtureList("playlist");
 		assert.equal(end.verifiedEmpty, true);
 		assert.equal(enumerationEnded(end, 0), true);
 	} finally {
@@ -536,7 +550,7 @@ test("current empty-liked and four-subscription source shapes prove their captur
 	globals.window = subscriptions.window;
 	setPageLocation(subscriptions.window, "https://www.youtube.com/feed/channels");
 	try {
-		const end = readListEnd("subscriptions");
+		const end = readFixtureList("subscriptions");
 		assert.equal(end.dataReadable, true);
 		assert.equal(end.dataItemCount, 4);
 		assert.equal(end.domItemCount, 4);
@@ -576,7 +590,7 @@ test("readListEnd reads the header total, continuation and row count from the pa
 	globals.document = document;
 	globals.window = window;
 	try {
-		assert.deepEqual(readListEnd("playlist"), {
+		assert.deepEqual(readFixtureList("playlist"), {
 			dataReadable: true,
 			dataItemCount: 1,
 			dataHasContinuation: true,
@@ -589,9 +603,9 @@ test("readListEnd reads the header total, continuation and row count from the pa
 			pageBlocked: true,
 			latestHistoryResponse: null,
 		});
-		assert.equal(readListEnd("history").declaredTotal, null);
-		assert.equal(readListEnd("history").domItemCount, 0);
-		assert.equal(readListEnd("subscriptions").domItemCount, 1);
+		assert.equal(readFixtureList("history").declaredTotal, null);
+		assert.equal(readFixtureList("history").domItemCount, 0);
+		assert.equal(readFixtureList("subscriptions").domItemCount, 1);
 	} finally {
 		globals.document = undefined;
 		globals.window = undefined;
@@ -631,6 +645,7 @@ test("latest history continuation response overrides stale bootstrap continuatio
 		const end = readListEnd({
 			kind: "history",
 			sessionPresent: true,
+			navigation: { url: window.location.href, status: 200 },
 			latestHistoryResponse: finalResponse,
 		});
 		assert.equal(end.dataHasContinuation, true, "bootstrap still contains its old token");
@@ -701,7 +716,7 @@ test("only an authenticated selected history empty message proves a zero-row end
 	globals.window = window;
 	setPageLocation(window, "https://www.youtube.com/feed/history");
 	try {
-		const end = readListEnd({ kind: "history", sessionPresent: true });
+		const end = readListEnd({ kind: "history", sessionPresent: true, navigation: { url: window.location.href, status: 200 } });
 		assert.equal(end.verifiedEmpty, true);
 		assert.equal(end.pageBlocked, false);
 		assert.equal(enumerationEnded(end, 0), true);

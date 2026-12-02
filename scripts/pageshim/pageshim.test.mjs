@@ -3786,6 +3786,127 @@ test("youtube: streamed results carry the payload and whole inventory report for
 	}
 });
 
+test("youtube: incomplete reads cannot certify a whole inventory", { timeout: 180_000 }, async (t) => {
+	const { emptyPlaylistFixture, resolveFixture, youtubeFixtures } = await import("./fixtures/youtube.mjs");
+	const { outfile } = await buildPageshim({ connector: "youtube", outfile: join(out, "youtube-inventory-vetoes.js") });
+	const emptySubscriptions = {
+		status: 200,
+		contentType: "text/html",
+		body: `<ytd-message-renderer>No subscriptions</ytd-message-renderer><script>window.ytInitialData = ${JSON.stringify({
+			contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: {
+				selected: true,
+				content: { sectionListRenderer: { contents: [
+					{ messageRenderer: { text: { simpleText: "No subscriptions" } } },
+					{ richGridRenderer: { contents: [] } },
+				] } },
+			} }] } },
+		})}</script>`,
+	};
+	const scenarios = [
+		{
+			name: "Likes redirects to empty Watch Later",
+			stream: "likes",
+			resolve: (raw, url) => {
+				const fixture = emptyPlaylistFixture(raw);
+				return url.searchParams.get("list") === "LL" ? {
+					...fixture,
+					body: fixture.body.replace("</body>", '<script>history.replaceState(null, "", "/playlist?list=WL");</script></body>'),
+				} : fixture;
+			},
+		},
+		{
+			name: "playlist header redirects to a different owned playlist",
+			stream: "playlists",
+			resolve: (raw, url) => {
+				const fixture = resolveFixture(raw);
+				return url.pathname === "/playlist" ? {
+					...fixture,
+					body: fixture.body.replace("</body>", '<script>history.replaceState(null, "", "/playlist?list=PL_OTHER");</script></body>'),
+				} : fixture;
+			},
+		},
+		{
+			name: "subscription continuation returns 429 and vanishes",
+			stream: "subscriptions",
+			resolve: (raw, url) => {
+				if (url.pathname === "/youtubei/v1/browse") return { status: 429, contentType: "application/json", body: "{}" };
+				const fixture = resolveFixture(raw);
+				if (url.pathname !== "/feed/channels") return fixture;
+				return { ...fixture, body: fixture.body.replace("</body>", `
+					<ytd-expanded-shelf-contents-renderer><ytd-continuation-item-renderer></ytd-continuation-item-renderer></ytd-expanded-shelf-contents-renderer>
+					<script>
+					window.scrollBy = async () => {
+						const response = await fetch("/youtubei/v1/browse");
+						if (response.status !== 429) return;
+						document.querySelector("ytd-continuation-item-renderer")?.replaceWith("Something went wrong. Try again.");
+					};
+					</script></body>`) };
+			},
+		},
+		{
+			name: "search results say no videos match",
+			stream: "watch_history",
+			resolve: (raw, url) => {
+				const fixture = resolveFixture(raw);
+				return url.pathname === "/feed/history"
+					? { ...fixture, body: fixture.body.replaceAll("No watch history", "No videos match your search") }
+					: fixture;
+			},
+		},
+		{
+			name: "empty history body returns HTTP 503",
+			stream: "watch_history",
+			resolve: (raw, url) => url.pathname === "/feed/history"
+				? { ...resolveFixture(raw), status: 503 }
+				: resolveFixture(raw),
+		},
+		{
+			name: "subscriptions has no account marker",
+			stream: "subscriptions",
+			resolve: (raw, url) => url.pathname === "/feed/channels" ? emptySubscriptions : resolveFixture(raw),
+		},
+		{
+			name: "thin host hides a limit by omitting scope metadata",
+			stream: "likes",
+			scope: { name: "youtube.likes", limit: 1 },
+			missingScopeEntries: true,
+			resolve: emptyPlaylistFixture,
+		},
+	];
+	for (const [index, scenario] of scenarios.entries()) {
+		await t.test(scenario.name, async () => {
+			const scope = `youtube.${scenario.stream}`;
+			const run = await runHarness({
+				bundle: outfile,
+				fixtures: { ...youtubeFixtures, resolve: (raw) => scenario.resolve(raw, new URL(raw)) },
+				scopes: [scenario.scope ?? scope],
+				resultStreaming: true,
+				missingScopeEntries: scenario.missingScopeEntries,
+				resultSpoolDirectory: join(out, `youtube-inventory-veto-${index}`),
+			});
+			assertCleanRun(run);
+			assert.ok(run.pageNavigations.length > 1, "signed-in collection must attempt the target page");
+			assert.equal(run.streamDone?.wholeStreamEvidence?.[scope], undefined);
+		});
+	}
+});
+
+test("youtube: a legacy host keeps the empty payload without a whole inventory report", { timeout: 60_000 }, async () => {
+	const { emptyPlaylistFixture, youtubeFixtures } = await import("./fixtures/youtube.mjs");
+	const { outfile } = await buildPageshim({ connector: "youtube", outfile: join(out, "youtube-legacy-empty.js") });
+	const run = await runHarness({
+		bundle: outfile,
+		fixtures: { ...youtubeFixtures, resolve: emptyPlaylistFixture },
+		scopes: ["youtube.likes"],
+		missingScopeEntries: true,
+	});
+	assertCleanRun(run);
+	assert.deepEqual(run.result["youtube.likes"], { records: [] });
+	assert.deepEqual(run.result.errors, []);
+	assert.equal(run.result.wholeStreamEvidence, undefined);
+	assert.ok(run.states["youtube.likes"]);
+});
+
 for (const kind of ["login-wall", "consent-wall", "evidence-mid-read", "session-mid-read"]) {
 	test(`youtube: empty history rejects ${kind} on both hosts`, { timeout: 180_000 }, async () => {
 		const fx = await import("./fixtures/youtube.mjs");
