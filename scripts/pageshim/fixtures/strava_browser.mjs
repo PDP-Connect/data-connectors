@@ -100,6 +100,7 @@ export const stravaBrowserFixtures = {
 export const pageshimCase = {
 	fixtures: stravaBrowserFixtures,
 	scopes: ["strava.activities"],
+	keyedRecords: true,
 	exportSummary: { count: 5, label: "activities", details: { activities: 5 } },
 	emptyExportSummary: {
 		count: 0,

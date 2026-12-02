@@ -123,6 +123,9 @@ export const githubBrowserFixtures = {
 /** What pageshim.test.mjs needs to gate github_browser. */
 export const pageshimCase = {
 	fixtures: githubBrowserFixtures,
+	keyedRecords: true,
+	// Each snapshot record carries the run's wall-clock time.
+	volatileRecordFields: ["fetchedAt"],
 	scopes: [
 		"profile",
 		"repositories",

@@ -1,16 +1,16 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-// strava_browser on PageShim. Each scope is `{ activities }`, matching Vana's
-// stored Strava payload. The mobile host stores each `{ activities }` payload
-// as the newest whole version: it merges only keyed `{ records }` scopes, so
-// this one is delivered as is. Every run is therefore a full inventory of
+// strava_browser on PageShim. Each scope is a keyed `{ records }` list of
+// activities, each keyed by its `id`. The phone's stream sync stores only a
+// scope's `records` array; the app's read side projects the records to the
+// legacy `{ activities }` shape. Every run is still a full inventory of
 // activity summaries. The saved cursor is not given to the collector: with
-// it, a later run emits only new activities or a detail batch, and that
-// subset would replace the stored list (or, with nothing new, store nothing
-// and fail the run as no data). A list walk that stops early (a 503 or a 429
-// after the retries) fails the run for the same reason: an emitted prefix
-// would replace the stored list.
+// it, a later run emits only new activities or a detail batch, and a host
+// that keeps the newest whole version would replace the stored list with
+// that subset (or, with nothing new, store nothing and fail the run as no
+// data). A list walk that stops early (a 503 or a 429 after the retries)
+// fails the run for the same reason.
 //
 // The STATE checkpoint is still sent, since the runtime uses it to tell an
 // account with no activities (a confirmed empty list) from a run that
@@ -67,7 +67,7 @@ function compactCursor(cursor: unknown): unknown {
  * The mobile host parses it into scope counts on a failed run, which is the
  * only way it can tell an account with no activities (found 0, ok) from a
  * connector that could not read the list: both arrive as an empty
- * `{ activities }` scope and the host reports no data. Sent only after
+ * `{ records }` scope and the host reports no data. Sent only after
  * collect returned; never fails the run.
  */
 async function reportScopeCounts(
@@ -160,10 +160,9 @@ async function reportScopeCounts(
 				);
 				await reportScopeCounts(page, found, answered);
 			},
-			toScope: (_stream, records) => ({ activities: records }),
+			toScope: (_stream, records) => ({ records }),
 			streamScopeRecords: {
 				order: ["activities"],
-				arrayKey: "activities",
 				summarizeCounts: (counts) => {
 					const activities = counts.activities ?? 0;
 					return {
@@ -177,9 +176,9 @@ async function reportScopeCounts(
 				const activities =
 					(
 						scopes["strava.activities"] as
-							| { activities?: unknown[] }
+							| { records?: unknown[] }
 							| undefined
-					)?.activities?.length ?? 0;
+					)?.records?.length ?? 0;
 				return {
 					count: activities,
 					label: activities === 1 ? "activity" : "activities",

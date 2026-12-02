@@ -80,5 +80,5 @@ export async function desktopScopePayload(resolveFixture) {
 		.filter((event) => event.kind === "message")
 		.filter((event) => event.message.type === "RECORD")
 		.map((event) => event.message.data);
-	return { activities };
+	return { records: activities };
 }

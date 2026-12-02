@@ -182,6 +182,21 @@ for (const name of pageShimConnectors(
 			const r = await run({ scopes: c.scopes });
 			assertComplete(r);
 			assert.equal(r.calls.showBrowser, undefined, "must not ask for login");
+			// The phone's stream sync stores only a scope's `records` array: a
+			// scope in any other shape syncs nothing.
+			for (const scope of c.scopes)
+				assert.ok(
+					Array.isArray(r.result[scope]?.records),
+					`${scope} has no records array`,
+				);
+			// Keyed connectors: stream sync keys each record by its id.
+			if (c.keyedRecords)
+				for (const scope of c.scopes)
+					for (const record of r.result[scope].records)
+						assert.ok(
+							typeof record.id === "string" && record.id.length > 0,
+							`${scope} record without an id: ${JSON.stringify(record).slice(0, 120)}`,
+						);
 		});
 
 		await t.test("thin host: every scope streams and matches the one-message result", async () => {
@@ -2438,7 +2453,7 @@ test("strava_browser: records and fail-closed paths on the PageShim host", {
 			assertCleanRun(r);
 			assert.deepEqual(r.result.errors, []);
 			assert.deepEqual(
-				r.result["strava.activities"].activities.map((a) => [
+				r.result["strava.activities"].records.map((a) => [
 					a.id,
 					a.start_date_local,
 				]),
@@ -2499,8 +2514,8 @@ test("strava_browser: records and fail-closed paths on the PageShim host", {
 		assertCleanRun(r);
 		assert.deepEqual(r.result.errors, []);
 		const scopePayload = r.result["strava.activities"];
-		assert.deepEqual(Object.keys(scopePayload), ["activities"]);
-		const activities = scopePayload.activities;
+		assert.deepEqual(Object.keys(scopePayload), ["records"]);
+		const activities = scopePayload.records;
 		assert.deepEqual(
 			activities.map((a) => [a.id, a.activity_type, a.freshness]),
 			[
@@ -2618,7 +2633,7 @@ test("strava_browser: records and fail-closed paths on the PageShim host", {
 				JSON.parse(
 					await readFile(r.streamScopeFiles["strava.activities"], "utf8"),
 				),
-				{ activities: [] },
+				{ records: [] },
 			);
 			// The mobile host reads this to tell an empty account from a list
 			// it could not read: both arrive as an empty scope.
@@ -2771,7 +2786,7 @@ test("strava_browser: every PageShim run delivers the whole activity list, even 
 	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
 	assertCleanRun(first);
 	assert.deepEqual(first.result.errors, []);
-	assert.equal(first.result["strava.activities"].activities.length, 205);
+	assert.equal(first.result["strava.activities"].records.length, 205);
 	assert.deepEqual(first.data.scopeCounts, {
 		"strava.activities": { found: 205, ok: true },
 	});
@@ -2831,7 +2846,7 @@ test("strava_browser: every PageShim run delivers the whole activity list, even 
 		assert.deepEqual(next.ret, { ok: true }, next.log.slice(-20).join("\n"));
 		assertCleanRun(next);
 		assert.deepEqual(next.result.errors, []);
-		const ids = next.result["strava.activities"].activities.map((a) => a.id);
+		const ids = next.result["strava.activities"].records.map((a) => a.id);
 		assert.equal(ids.length, 205, `the ${label} run must deliver every activity`);
 		assert.equal(new Set(ids).size, 205, `the ${label} run must not repeat an id`);
 		assert.deepEqual(
@@ -2953,7 +2968,7 @@ test("strava_browser: a large activity list streams only when the host offers pa
 		"utf8",
 	);
 	assert.ok(scope.length > 125 * 1024, `${scope.length}`);
-	assert.equal(JSON.parse(scope).activities.length, 2000);
+	assert.equal(JSON.parse(scope).records.length, 2000);
 	// The checkpoint stays small however long the list is: the id lists the
 	// collector keeps for desktop detail work are not sent to the host.
 	assert.deepEqual(large.states["strava.activities"], {
@@ -2989,7 +3004,7 @@ test("strava_browser: old shell without initialState does not receive STATE", {
 	});
 	assert.deepEqual(run.ret, { ok: true }, run.log.slice(-20).join("\n"));
 	assertCleanRun(run);
-	assert.ok(run.result["strava.activities"].activities.length > 0);
+	assert.ok(run.result["strava.activities"].records.length > 0);
 	assert.deepEqual(run.stateMessages, []);
 });
 
