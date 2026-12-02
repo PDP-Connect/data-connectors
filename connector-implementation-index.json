@@ -20447,7 +20447,7 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.55",
+				"version": "0.1.56",
 				"display_name": "Oura (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -23109,7 +23109,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.40",
+				"version": "0.2.41",
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -25156,7 +25156,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.8",
+				"version": "0.1.9",
 				"display_name": "Slack (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -27249,7 +27249,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.34",
+				"version": "1.0.35",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -27407,7 +27407,7 @@
 							]
 						},
 						"primary_key": ["id"],
-						"cursor_field": "start_date",
+						"cursor_field": "start_time",
 						"consent_time_field": "start_date_local",
 						"selection": {
 							"fields": true,
@@ -28581,7 +28581,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.30",
+				"version": "1.0.31",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -29457,7 +29457,7 @@
 				},
 				"connector_key": "venmo",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-				"version": "0.2.33",
+				"version": "0.2.34",
 				"display_name": "Venmo",
 				"brand": {
 					"icon": "icon.svg",
@@ -32622,7 +32622,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.28",
+				"version": "0.3.29",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
@@ -34034,7 +34034,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.49",
+				"version": "0.2.50",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",

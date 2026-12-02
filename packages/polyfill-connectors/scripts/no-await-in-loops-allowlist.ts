@@ -5859,7 +5859,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/youtube/pageshim.ts",
-			line: 73,
+			line: 84,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collectYoutubeMobile(): emits each history row in source position order so the bounded prefix and its fingerprints stay ordered",
