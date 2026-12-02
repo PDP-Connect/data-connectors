@@ -334,6 +334,54 @@ test("an unreadable photo sidecar preserves the photo and uses its file timestam
 	}
 });
 
+test("a photo's event time comes from its sidecar's Unix-seconds timestamp, not the file's mtime", async () => {
+	const importRoot = await mkdtemp(
+		join(tmpdir(), "pdpp-takeout-sidecar-time-"),
+	);
+	try {
+		const photosDir = join(importRoot, "Photos", "Photos from 2024");
+		await mkdir(photosDir, { recursive: true });
+		const photoPath = join(photosDir, "IMG_0002.jpg");
+		const mtime = new Date("2026-01-15T12:00:00.000Z");
+		await writeFile(photoPath, TINY_JPEG_A);
+		await utimes(photoPath, mtime, mtime);
+		// The keys and value shapes of a real Takeout sidecar: `timestamp` is
+		// a string of Unix seconds beside a human-readable `formatted` string.
+		await writeFile(
+			join(photosDir, "IMG_0002.jpg.supplemental-metadata.json"),
+			JSON.stringify({
+				title: "IMG_0002.jpg",
+				description: "",
+				imageViews: "0",
+				creationTime: {
+					timestamp: "1717700000",
+					formatted: "Jun 6, 2024, 6:53:20 PM UTC",
+				},
+				photoTakenTime: {
+					timestamp: "1717600000",
+					formatted: "Jun 5, 2024, 3:06:40 PM UTC",
+				},
+				geoData: {
+					latitude: 0,
+					longitude: 0,
+					altitude: 0,
+					latitudeSpan: 0,
+					longitudeSpan: 0,
+				},
+				url: "https://photos.google.com/photo/invented",
+				googlePhotosOrigin: { mobileUpload: { deviceType: "ANDROID_PHONE" } },
+			}),
+		);
+
+		const { photos } = await runPhotosImport(importRoot);
+
+		assert.equal(photos.length, 1);
+		assert.equal(photos[0]?.event_time, "2024-06-05T15:06:40.000Z");
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
 test("photos stream collapses duplicate album copies of the same photo to one record via content hash", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-dup-"));
 	try {

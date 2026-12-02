@@ -228,6 +228,30 @@ test("photoEventTimeMs prefers photoTakenTime over creationTime", () => {
 	assert.ok(iso.startsWith("2024-06-05"));
 });
 
+test("photoEventTimeMs reads a Takeout timestamp of Unix seconds", () => {
+	assert.equal(
+		photoEventTimeMs({
+			photoTakenTime: {
+				timestamp: "1717600000",
+				formatted: "Jun 5, 2024, 3:06:40 PM UTC",
+			},
+			creationTime: { timestamp: "1717700000" },
+		}),
+		1_717_600_000_000,
+	);
+});
+
+test("photoEventTimeMs falls back to creationTime when photoTakenTime is unusable", () => {
+	assert.equal(
+		photoEventTimeMs({
+			photoTakenTime: { timestamp: "not a time" },
+			creationTime: { timestamp: "1717700000" },
+		}),
+		1_717_700_000_000,
+	);
+	assert.equal(photoEventTimeMs({ photoTakenTime: { timestamp: "" } }), null);
+});
+
 test("photos schema rejects out-of-range latitude", () => {
 	const rec = {
 		id: "a".repeat(24),

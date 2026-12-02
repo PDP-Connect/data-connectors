@@ -162,22 +162,33 @@ export function buildSearchRecord(e: SearchHistoryEntry): SearchRecord | null {
 }
 
 /**
+ * Parse one Takeout sidecar time object. Takeout writes `timestamp` as a
+ * string of Unix seconds ("1717600000") beside a human-readable
+ * `formatted` string. `Date.parse` reads a string of digits as NaN, so the
+ * seconds are read first; an ISO 8601 `timestamp` is still accepted.
+ */
+function sidecarTimeMs(
+	time: PhotoMetadataFile["photoTakenTime"],
+): number | null {
+	const ts = time?.timestamp?.trim();
+	if (!ts) {
+		return null;
+	}
+	if (/^-?\d+$/.test(ts)) {
+		const ms = Number(ts) * 1000;
+		return Number.isSafeInteger(ms) && ms !== 0 ? ms : null;
+	}
+	const n = Date.parse(ts);
+	return Number.isNaN(n) ? null : n;
+}
+
+/**
  * Extract event timestamp from Google Takeout photo metadata.
  * Prefers photoTakenTime (EXIF) over creationTime (upload).
  * Returns null if neither is present or valid.
  */
 export function photoEventTimeMs(meta: PhotoMetadataFile): number | null {
-	let ts: string | undefined;
-	if (meta.photoTakenTime?.timestamp) {
-		ts = meta.photoTakenTime.timestamp;
-	} else if (meta.creationTime?.timestamp) {
-		ts = meta.creationTime.timestamp;
-	}
-	if (!ts) {
-		return null;
-	}
-	const n = Date.parse(ts);
-	return Number.isNaN(n) ? null : n;
+	return sidecarTimeMs(meta.photoTakenTime) ?? sidecarTimeMs(meta.creationTime);
 }
 
 /**
