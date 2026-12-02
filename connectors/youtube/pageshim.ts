@@ -23,9 +23,20 @@ export function youtubePageShimAdapter(facade: Pick<Page, "goto" | "evaluate" | 
 		}),
 		waitForFunction: async (fn: Parameters<Page["evaluate"]>[0], arg: unknown, options?: { timeout?: number }) => {
 			const handle = await facade.waitForFunction(fn as never, arg, options);
-			// The facade only returns dispose; reread rather than claiming the
-			// unsupported JSHandle.jsonValue capability.
-			return { dispose: () => handle.dispose(), jsonValue: () => facade.evaluate(fn, arg) };
+			// The facade only returns dispose, not the waited-for value. Read the
+			// value once, right after the wait succeeds, and hand that back, so a
+			// caller never sees a value read long after the condition held. If
+			// that one read fails, a later jsonValue() reads again.
+			let captured: { value: unknown } | undefined;
+			try {
+				captured = { value: await facade.evaluate(fn, arg) };
+			} catch {
+				captured = undefined;
+			}
+			return {
+				dispose: () => handle.dispose(),
+				jsonValue: async () => (captured ? captured.value : facade.evaluate(fn, arg)),
+			};
 		},
 	} as unknown as Page;
 }
@@ -66,7 +77,7 @@ export async function collectYoutubeHistoryPageShim(ctx: Parameters<typeof colle
 		const date = new Date(browserDate[0]!, browserDate[1]!, browserDate[2]!, 12);
 		const seen = new Set<string>();
 		for (const [position, video] of batch.rows.entries()) {
-			if (!video) break;
+			if (!video) continue;
 			const identity = videoIdentity(video);
 			if (seen.has(identity)) continue;
 			seen.add(identity);
