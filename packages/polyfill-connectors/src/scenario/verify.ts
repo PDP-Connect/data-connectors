@@ -1562,6 +1562,11 @@ export interface VerifyFailure {
 		 */
 		| "trace_normalization_error"
 		/**
+		 * A `DETAIL_COVERAGE` message named one or more `gap_keys` without a
+		 * matching same-stream `status: "pending"` `DETAIL_GAP` in the same run.
+		 */
+		| "unbacked_detail_coverage_gap"
+		/**
 		 * The ACTUAL run's `op` at a given index disagrees with
 		 * `run.expected.records[stream].ops` at that same index (a delete
 		 * replayed as an upsert, or vice versa, or any other literal mismatch).
@@ -1806,6 +1811,91 @@ function verifyRunProtocolTrace(
 			},
 		];
 	}
+}
+
+export interface UnbackedDetailCoverageGap {
+	key: string | number;
+	stream: string;
+}
+
+/**
+ * Returns every `(stream, key)` entry in a run's `DETAIL_COVERAGE.gap_keys`
+ * that lacks a matching same-stream `status: "pending"` `DETAIL_GAP` in the
+ * same run. Without a matching `DETAIL_GAP`, the runtime rejects checkpoint
+ * commits for that stream.
+ */
+export function findUnbackedDetailCoverageGapKeys(
+	messages: readonly RawTraceMessage[],
+): UnbackedDetailCoverageGap[] {
+	const pendingGapKeysByStream = new Map<string, Set<string | number>>();
+	for (const message of messages) {
+		if (
+			message.type !== "DETAIL_GAP" ||
+			message.status !== "pending" ||
+			typeof message.stream !== "string" ||
+			(typeof message.record_key !== "string" &&
+				typeof message.record_key !== "number")
+		) {
+			continue;
+		}
+		let keys = pendingGapKeysByStream.get(message.stream);
+		if (!keys) {
+			keys = new Set();
+			pendingGapKeysByStream.set(message.stream, keys);
+		}
+		keys.add(message.record_key);
+	}
+
+	const unbacked: UnbackedDetailCoverageGap[] = [];
+	const seen = new Set<string>();
+	for (const message of messages) {
+		if (
+			message.type !== "DETAIL_COVERAGE" ||
+			typeof message.stream !== "string" ||
+			!Array.isArray(message.gap_keys)
+		) {
+			continue;
+		}
+		const backedKeys = pendingGapKeysByStream.get(message.stream);
+		for (const key of message.gap_keys) {
+			if (typeof key !== "string" && typeof key !== "number") {
+				continue;
+			}
+			if (backedKeys?.has(key)) {
+				continue;
+			}
+			const dedupKey = `${message.stream}\0${typeof key}:${String(key)}`;
+			if (seen.has(dedupKey)) {
+				continue;
+			}
+			seen.add(dedupKey);
+			unbacked.push({ stream: message.stream, key });
+		}
+	}
+	return unbacked;
+}
+
+function verifyRunGapKeyBacking(
+	runIndex: number,
+	rawTraceMessages: readonly RawTraceMessage[],
+): VerifyFailure[] {
+	const unbackedByStream = new Map<string, Array<string | number>>();
+	for (const { stream, key } of findUnbackedDetailCoverageGapKeys(
+		rawTraceMessages,
+	)) {
+		let keys = unbackedByStream.get(stream);
+		if (!keys) {
+			keys = [];
+			unbackedByStream.set(stream, keys);
+		}
+		keys.push(key);
+	}
+	return Array.from(unbackedByStream, ([stream, keys]) => ({
+		kind: "unbacked_detail_coverage_gap" as const,
+		runIndex,
+		stream,
+		detail: `DETAIL_COVERAGE.gap_keys contains keys with no matching pending DETAIL_GAP on stream ${JSON.stringify(stream)}: ${JSON.stringify(keys)}`,
+	}));
 }
 
 /** Sum of every declared stream's `count` for one run's expectations — "did
@@ -2110,6 +2200,7 @@ async function verifyRun(
 	// `trace_normalization_error` instead of silently dropping — see
 	// `verifyRunProtocolTrace`.
 	failures.push(...verifyRunProtocolTrace(runIndex, run, rawTraceMessages));
+	failures.push(...verifyRunGapKeyBacking(runIndex, rawTraceMessages));
 
 	return {
 		failures,

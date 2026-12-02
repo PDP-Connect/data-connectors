@@ -3373,3 +3373,139 @@ test("P2-2 negative control: DETAIL_GAP_ATTEMPTED with a numeric gap_id (wrong n
 	];
 	assert.throws(() => buildProtocolTrace(malformed), TraceNormalizationError);
 });
+
+test("DETAIL_COVERAGE.gap_keys requires matching same-stream pending DETAIL_GAP in the same run", async () => {
+	const scenario: ConnectorScenario = {
+		format: SCENARIO_FORMAT,
+		connector: { id: "gap-parity-fixture" },
+		capture: {
+			captured_at: "2026-08-01T00:00:00.000Z",
+			evidence_class: "synthetic-spike",
+			privacy_class: "local-only",
+			recorder_version: "test",
+			complete: true,
+		},
+		runs: [
+			{
+				start: { scope: { streams: [{ name: "widgets" }] }, state: null },
+				interactions: [widgetsInteraction(1, "w1")],
+				expected: {
+					records: {
+						widgets: {
+							count: 1,
+							ids: ["w1"],
+							ops: ["upsert"],
+							record_sha256s: [canonicalHash({ id: "w1", name: "Widget w1" })],
+						},
+					},
+					final_state: { widgets: { last_id: "w1" } },
+				},
+			},
+		],
+	};
+	const runWithMessages =
+		(traceMessages: RawTraceMessage[]): RunCollector =>
+		async (_runIndex, { fetch: toyFetch, emit }) => {
+			const res = await toyFetch("https://toy.example/widgets");
+			const body = (await res.json()) as { id: string; name: string };
+			emit({ type: "RECORD", stream: "widgets", id: body.id, data: body });
+			emit({ type: "STATE", stream: "widgets", cursor: { last_id: body.id } });
+			for (const raw of traceMessages) {
+				const { type: rawType, ...rest } = raw;
+				emit({ type: "TRACE", rawType, ...rest });
+			}
+		};
+
+	const backed = await verifyScenario(
+		scenario,
+		runWithMessages([
+			{
+				type: "DETAIL_GAP",
+				stream: "balances",
+				parent_stream: "widgets",
+				record_key: "acc-1",
+				status: "pending",
+				reason: "temporary_unavailable",
+				retryable: true,
+				reference_only: true,
+				detail_locator: {
+					source: "toy-api",
+					endpoint_or_url: "/balances/acc-1",
+					record_key: "acc-1",
+				},
+			},
+			{
+				type: "DETAIL_COVERAGE",
+				stream: "balances",
+				state_stream: "widgets",
+				reference_only: true,
+				required_keys: ["acc-1"],
+				hydrated_keys: [],
+				gap_keys: ["acc-1"],
+			},
+		]),
+	);
+	assert.equal(backed.pass, true, JSON.stringify(backed.failures));
+
+	const unbacked = await verifyScenario(
+		scenario,
+		runWithMessages([
+			{
+				type: "DETAIL_COVERAGE",
+				stream: "balances",
+				state_stream: "widgets",
+				reference_only: true,
+				required_keys: ["acc-1"],
+				hydrated_keys: [],
+				gap_keys: ["acc-1"],
+			},
+		]),
+	);
+	assert.equal(unbacked.pass, false);
+	assert.ok(
+		unbacked.failures.some(
+			(f) =>
+				f.kind === "unbacked_detail_coverage_gap" && f.stream === "balances",
+		),
+		`expected unbacked_detail_coverage_gap on balances; got ${JSON.stringify(unbacked.failures)}`,
+	);
+
+	// Cross-stream mismatch: DETAIL_GAP emitted on `transactions` does not back `balances` gap_keys.
+	const wrongStream = await verifyScenario(
+		scenario,
+		runWithMessages([
+			{
+				type: "DETAIL_GAP",
+				stream: "transactions",
+				parent_stream: "widgets",
+				record_key: "acc-1",
+				status: "pending",
+				reason: "temporary_unavailable",
+				retryable: true,
+				reference_only: true,
+				detail_locator: {
+					source: "toy-api",
+					endpoint_or_url: "/transactions/acc-1",
+					record_key: "acc-1",
+				},
+			},
+			{
+				type: "DETAIL_COVERAGE",
+				stream: "balances",
+				state_stream: "widgets",
+				reference_only: true,
+				required_keys: ["acc-1"],
+				hydrated_keys: [],
+				gap_keys: ["acc-1"],
+			},
+		]),
+	);
+	assert.equal(wrongStream.pass, false);
+	assert.ok(
+		wrongStream.failures.some(
+			(f) =>
+				f.kind === "unbacked_detail_coverage_gap" && f.stream === "balances",
+		),
+		`expected unbacked_detail_coverage_gap on balances; got ${JSON.stringify(wrongStream.failures)}`,
+	);
+});
