@@ -3,7 +3,6 @@
 
 import { parseHTML } from "linkedom";
 import { z } from "zod";
-import { eventRecord } from "../github/parsers.ts";
 import { type CollectionBoundary, type Continuation, InventoryEvidence, type InventoryTerminalProof } from "./inventory-evidence.ts";
 import type { BrowserPageObservation } from "./page-evidence.ts";
 import { type InventoryEndResult, boundCursor, inspectInventoryEnd } from "./page-evidence.ts";
@@ -1342,14 +1341,17 @@ export function parseLegacyEventPageItem(raw: unknown): ParsedItem<EventRow> {
 function legacyEventValues(raw: unknown): LegacyEvent | null {
 	const parsed = eventApiSchema.safeParse(raw);
 	if (!parsed.success) return null;
-	const current = eventRecord({
-		id: parsed.data.id,
-		type: parsed.data.type,
-		created_at: parsed.data.created_at,
-		repo: parsed.data.repo,
-		...(parsed.data.public === undefined ? {} : { public: parsed.data.public }),
-	});
-	if (!current) return null;
+	// The schema accepts empty strings; an event without these four is unreadable.
+	if (
+		!(
+			parsed.data.id &&
+			parsed.data.type &&
+			parsed.data.created_at &&
+			parsed.data.repo.name
+		)
+	) {
+		return null;
+	}
 	const payload = objectValue(parsed.data.payload);
 	const pullRequest = objectValue(payload.pull_request);
 	const issue = objectValue(payload.issue);
@@ -1480,7 +1482,7 @@ function legacyEventValues(raw: unknown): LegacyEvent | null {
 		commits: extras.commits ?? null,
 		createdAt: parsed.data.created_at,
 		id: parsed.data.id,
-		isPublic: current.is_public === true,
+		isPublic: parsed.data.public ?? true,
 		repo: parsed.data.repo.name,
 		repoUrl: `https://github.com/${parsed.data.repo.name}`,
 		title: extras.title ?? null,
