@@ -21,12 +21,6 @@ const UUID_RE =
 	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const TRANSACTION_ID_RE =
 	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(_t)?(_\d{4}-\d{2}-\d{2})?$/;
-// month_categories.id is composite: budget_id:month:category_id
-const MONTH_CATEGORY_ID_RE =
-	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:\d{4}-\d{2}-\d{2}:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-// months.id is composite: budget_id|month
-const MONTHS_ID_RE =
-	/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\|/;
 // ISO dates (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SSZ)
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_DATETIME_RE =
@@ -100,22 +94,22 @@ export const accountsSchema = z.object({
 // Append-keyed daily balance observation. `id` is `{account_id}:{observed_on}`,
 // so one record covers one account per UTC calendar day. Balances are YNAB
 // milliunit integers (debits negative).
-export const accountStatsSchema = z.object({
-	id: z
-		.string()
-		.regex(
-			/^[0-9a-f-]{36}:\d{4}-\d{2}-\d{2}$/,
-			"id must be {account_id}:{YYYY-MM-DD}",
-		),
-	account_id: z.string().regex(UUID_RE, "account_id must be UUID v4"),
-	budget_id: z.string().regex(UUID_RE, "budget_id must be UUID v4"),
-	observed_on: z
-		.string()
-		.regex(ISO_DATE_RE, "observed_on must be ISO-8601 date"),
-	balance: z.number().int(),
-	cleared_balance: z.number().int(),
-	uncleared_balance: z.number().int(),
-});
+export const accountStatsSchema = z
+	.object({
+		id: z.string(),
+		account_id: z.string().regex(UUID_RE, "account_id must be UUID v4"),
+		budget_id: z.string().regex(UUID_RE, "budget_id must be UUID v4"),
+		observed_on: z
+			.string()
+			.regex(ISO_DATE_RE, "observed_on must be ISO-8601 date"),
+		balance: z.number().int(),
+		cleared_balance: z.number().int(),
+		uncleared_balance: z.number().int(),
+	})
+	.refine((row) => row.id === `${row.account_id}:${row.observed_on}`, {
+		message: "id must be {account_id}:{YYYY-MM-DD}",
+		path: ["id"],
+	});
 
 export const categoryGroupsSchema = z.object({
 	id: z.string().regex(UUID_RE, "id must be UUID v4"),
@@ -264,53 +258,61 @@ export const scheduledTransactionsSchema = z.object({
 	deleted: z.boolean(),
 });
 
-export const monthsSchema = z.object({
-	id: z.string().regex(MONTHS_ID_RE, "months.id must be budget_id|month"),
-	budget_id: z.string().regex(UUID_RE, "budget_id must be UUID v4"),
-	month: z.string().regex(ISO_DATE_RE, "month must be ISO-8601 date"),
-	income: z.number().int(),
-	budgeted: z.number().int(),
-	activity: z.number().int(),
-	to_be_budgeted: z.number().int(),
-	age_of_money: z.number().int().nullable(),
-	note: z.string().nullable(),
-	deleted: z.boolean(),
-});
+export const monthsSchema = z
+	.object({
+		id: z.string(),
+		budget_id: z.string().regex(UUID_RE, "budget_id must be UUID v4"),
+		month: z.string().regex(ISO_DATE_RE, "month must be ISO-8601 date"),
+		income: z.number().int(),
+		budgeted: z.number().int(),
+		activity: z.number().int(),
+		to_be_budgeted: z.number().int(),
+		age_of_money: z.number().int().nullable(),
+		note: z.string().nullable(),
+		deleted: z.boolean(),
+	})
+	.refine((row) => row.id === `${row.budget_id}|${row.month}`, {
+		message: "months.id must be budget_id|month",
+		path: ["id"],
+	});
 
-export const monthCategoriesSchema = z.object({
-	id: z
-		.string()
-		.regex(
-			MONTH_CATEGORY_ID_RE,
-			"month_categories.id must be budget_id:month:category_id",
-		),
-	budget_id: z.string().regex(UUID_RE, "budget_id must be UUID v4"),
-	month: z.string().regex(ISO_DATE_RE, "month must be ISO-8601 date"),
-	category_id: z.string().regex(UUID_RE, "category_id must be UUID v4"),
-	category_name: z.string(),
-	category_group_id: z
-		.string()
-		.regex(UUID_RE, "category_group_id must be UUID v4")
-		.nullable(),
-	category_group_name: z.string().nullable(),
-	budgeted: z.number().int(),
-	activity: z.number().int(),
-	balance: z.number().int(),
-	goal_type: z.string().nullable(),
-	goal_target: z.number().int().nullable(),
-	goal_percentage_complete: z.number().int().nullable(),
-	goal_months_to_budget: z.number().int().nullable(),
-	goal_creation_month: z
-		.string()
-		.regex(ISO_DATE_RE, "goal_creation_month must be ISO-8601 date")
-		.nullable(),
-	goal_under_funded: z.number().int().nullable(),
-	goal_overall_funded: z.number().int().nullable(),
-	goal_overall_left: z.number().int().nullable(),
-	hidden: z.boolean(),
-	note: z.string().nullable(),
-	deleted: z.boolean(),
-});
+export const monthCategoriesSchema = z
+	.object({
+		id: z.string(),
+		budget_id: z.string().regex(UUID_RE, "budget_id must be UUID v4"),
+		month: z.string().regex(ISO_DATE_RE, "month must be ISO-8601 date"),
+		category_id: z.string().regex(UUID_RE, "category_id must be UUID v4"),
+		category_name: z.string(),
+		category_group_id: z
+			.string()
+			.regex(UUID_RE, "category_group_id must be UUID v4")
+			.nullable(),
+		category_group_name: z.string().nullable(),
+		budgeted: z.number().int(),
+		activity: z.number().int(),
+		balance: z.number().int(),
+		goal_type: z.string().nullable(),
+		goal_target: z.number().int().nullable(),
+		goal_percentage_complete: z.number().int().nullable(),
+		goal_months_to_budget: z.number().int().nullable(),
+		goal_creation_month: z
+			.string()
+			.regex(ISO_DATE_RE, "goal_creation_month must be ISO-8601 date")
+			.nullable(),
+		goal_under_funded: z.number().int().nullable(),
+		goal_overall_funded: z.number().int().nullable(),
+		goal_overall_left: z.number().int().nullable(),
+		hidden: z.boolean(),
+		note: z.string().nullable(),
+		deleted: z.boolean(),
+	})
+	.refine(
+		(row) => row.id === `${row.budget_id}:${row.month}:${row.category_id}`,
+		{
+			message: "month_categories.id must be budget_id:month:category_id",
+			path: ["id"],
+		},
+	);
 
 export const SCHEMAS: Record<string, z.ZodTypeAny> = {
 	budgets: budgetsSchema,
