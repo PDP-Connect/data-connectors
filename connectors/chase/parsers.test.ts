@@ -21,6 +21,7 @@ import {
 	ofxNumber,
 	ofxString,
 	parseCurrentActivityDom,
+	parseCurrentActivityDomWithCoverage,
 	parseDashboardAccountsDom,
 	parseDateDelivered,
 	parseStatementsListDom,
@@ -694,6 +695,8 @@ test("parseCurrentActivityDom: extracts Chase MDS dashboard rows from data-value
 test("parseCurrentActivityDom: MDS grouped amounts retain their complete cents and clean description", () => {
 	for (const [amount, expected] of [
 		["$1,234.56", 123456],
+		["1,234.56", 123456],
+		["1234.56", 123456],
 		["-$1,234.56", -123456],
 		["−$1,234.56", -123456],
 		["($12.00)", -1200],
@@ -748,6 +751,9 @@ test("parseCurrentActivityDom: explicit signs beat debit wording in both row lay
 		["Synthetic refund", "($12.34)", -1234],
 		["Synthetic debit", "$12.34", -1234],
 		["Synthetic refund", "$12.34", 1234],
+		["WAL-MART Purchase Return", "$42.50", 4250],
+		["Debit card refund", "$12.34", 1234],
+		["SYNTHETIC PURCHASE REVERSAL", "−$12.34", -1234],
 	] as const) {
 		for (const html of [
 			`<table><tr><td>Apr 13, 2026</td> <td>${description}</td> <td>${amount}</td> <td>Posted</td></tr></table>`,
@@ -759,6 +765,15 @@ test("parseCurrentActivityDom: explicit signs beat debit wording in both row lay
 			assert.equal(rows[0]?.description, description, html);
 		}
 	}
+});
+
+test("current activity coverage reports dated rows whose amount is absent", () => {
+	const html = `<table><tr class="mds-activity-table__row" data-values="Apr 13, 2026, NO AMOUNT, Posted"></tr>
+		<tr><td>Apr 14, 2026</td> <td>UNPRICEABLE PURCHASE</td> <td>Posted</td></tr>
+		<tr class="mds-activity-table__row" data-values="Apr 15, 2026, VALID PURCHASE, 1,234.56, Posted"></tr></table>`;
+	const result = parseCurrentActivityDomWithCoverage(html, "2026-05-15");
+	assert.equal(result.unreadableRows, 2);
+	assert.deepEqual(result.rows.map((row) => row.amount_cents), [-123456]);
 });
 
 test("parseCurrentActivityDom: a price in the description is not the amount", () => {
@@ -1002,6 +1017,14 @@ test("chooseActivity: STALE cursor max_seen_date → bounded date_range", () => 
 	);
 	assert.equal(choice.activity, "date_range");
 	assert.deepEqual(choice.dateRange, { from: "2026-03-01", to: "2026-08-13" });
+});
+
+test("chooseActivity: unparseable explicit dates do not throw", () => {
+	const requested = new Map([["transactions", { time_range: { since: "not-a-date" } }]]);
+	const state = { per_account: { ID: { max_seen_date: "2026-01-01" } } };
+	assert.deepEqual(chooseActivity(requested, state, "transactions", "ID", "2026-08-13T12:00:00Z"), {
+		activity: "date_range", dateRange: { from: "2026-01-01", to: "2026-08-13" },
+	});
 });
 
 test("chooseActivity: no hints → all (bootstrap)", () => {

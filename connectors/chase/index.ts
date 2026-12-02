@@ -98,10 +98,12 @@ import {
 	errMessage,
 	extractFromQfx,
 	fileUrl,
+	hasInvalidActivityTimeRange,
 	isOfxRecord,
 	isoToPacked,
 	isUsablePdfBuffer,
 	parseCurrentActivityDom,
+	parseCurrentActivityDomWithCoverage,
 	parseDashboardAccountsDom,
 	parseDateDelivered,
 	parseStatementsListDom,
@@ -1831,8 +1833,10 @@ export async function emitCurrentActivityForAccount(
 	account: ChaseAccount,
 	html: string,
 	fingerprintCursor?: FingerprintCursor,
+	parsedRows?: ReturnType<typeof parseCurrentActivityDom>,
 ): Promise<number> {
-	const rows = parseCurrentActivityDom(html, deps.emittedAt.slice(0, 10));
+	const rows =
+		parsedRows ?? parseCurrentActivityDom(html, deps.emittedAt.slice(0, 10));
 	for (const row of rows) {
 		const record = {
 			id: currentActivityId(account.internal_id, row),
@@ -2387,10 +2391,21 @@ async function processAccountDownload(
 	account: ChaseAccount,
 	accountProgress?: { index: number; total: number },
 ): Promise<AccountDetailOutcome> {
+	const scopeStream = deps.wantsTransactions ? "transactions" : "balances";
+	if (
+		hasInvalidActivityTimeRange(deps.requested.get(scopeStream)?.time_range)
+	) {
+		return {
+			kind: "gap",
+			accountId: account.internal_id,
+			reason: "temporary_unavailable",
+			errorClass: "invalid_time_range",
+		};
+	}
 	const activityChoice = chooseActivity(
 		deps.requested,
 		deps.txState,
-		deps.wantsTransactions ? "transactions" : "balances",
+		scopeStream,
 		account.internal_id,
 		deps.emittedAt,
 	);
@@ -2846,12 +2861,28 @@ export async function runCurrentActivity(
 	} as const;
 	await deps.emit(progressMsg);
 
+	const { rows, unreadableRows } = parseCurrentActivityDomWithCoverage(
+		dashboardHtml,
+		deps.emittedAt.slice(0, 10),
+	);
 	const emitted = await emitCurrentActivityForAccount(
 		deps,
 		account,
 		dashboardHtml,
 		fingerprintCursor,
+		rows,
 	);
+	if (unreadableRows > 0) {
+		await deps.emit({
+			type: "SKIP_RESULT",
+			stream: "current_activity",
+			reason: "selectors_pending",
+			message: `${unreadableRows} Chase activity rows could not be read. Retry to collect them.`,
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			diagnostics: { unreadable_rows: unreadableRows },
+		});
+		return;
+	}
 	if (emitted === 0) {
 		// Zero parsed rows is never distinguishable here from a parse/render
 		// failure (the dashboard overview always shows something when it loads

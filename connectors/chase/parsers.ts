@@ -58,7 +58,10 @@ const AMOUNT_RE =
 const DATE_NUMERIC_RE = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/;
 const DATE_MONTH_RE =
 	/\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?:,\s*(\d{4}))?\b/i;
-const ACTIVITY_DEBIT_WORD_RE = /\bwithdrawal\b|\bpurchase\b|\bdebit\b/i;
+const ACTIVITY_DEBIT_WORD_RE = /\b(?:withdrawal|purchase|debit)\b/i;
+const ACTIVITY_CREDIT_WORD_RE = /\b(?:refund|return|credit|reversal|deposit|payment received)\b/i;
+// A bare MDS amount is an entire final data-value field, before optional status.
+const MDS_BARE_AMOUNT_RE = /,\s*([+-]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})\s*(?=,\s*(?:(?:Posted|Completed|Pending)\s*,?)?\s*$|$)/gi;
 const PENDING_RE = /\bpending\b/i;
 const POSTED_RE = /\bposted\b|\bcompleted\b/i;
 const MONTH_DOT_RE = /\.$/;
@@ -372,16 +375,19 @@ export function parseDashboardAccountsDom(html: string): ChaseAccount[] {
 	return results;
 }
 
-function parseVisibleAmount(text: string, selectedRaw?: string): number | null {
-	const raw = selectedRaw ?? AMOUNT_RE.exec(text.replace(/\u2212/g, "-"))?.[0];
+function parseVisibleAmount(text: string, selectedRaw?: string, description?: string): number | null {
+	const normalizedText = text.replace(/\u2212/g, "-");
+	const match = selectedRaw === undefined ? AMOUNT_RE.exec(normalizedText) : null;
+	const raw = selectedRaw ?? match?.[0];
 	if (!raw) {
 		return null;
 	}
 	const leading = raw.trimStart()[0];
+	const cue = description ?? normalizedText.slice(0, match?.index ?? 0);
 	const sign =
 		leading === "-" ||
 		leading === "(" ||
-		(leading !== "+" && ACTIVITY_DEBIT_WORD_RE.test(text))
+		(leading !== "+" && !ACTIVITY_CREDIT_WORD_RE.test(cue) && ACTIVITY_DEBIT_WORD_RE.test(cue))
 			? -1
 			: 1;
 	const normalized = raw.replace(/[$,\s+()\-]/g, "");
@@ -473,15 +479,21 @@ function parseMdsActivityDataValues(
 	// The Amount column follows the description, so a price quoted inside the
 	// description must not win: take the rightmost money-shaped match.
 	const amountText = normalizedRaw.slice(searchStart);
-	const amountMatch = [
-		...amountText.matchAll(new RegExp(AMOUNT_RE.source, "g")),
-	].at(-1);
-	if (amountMatch?.index === undefined) return null;
-	const amountOffset = searchStart + amountMatch.index;
+	const marked = [...amountText.matchAll(new RegExp(AMOUNT_RE.source, "g"))].at(-1);
+	const bare = [...amountText.matchAll(MDS_BARE_AMOUNT_RE)].at(-1);
+	const bareIndex = bare ? bare.index + bare[0].indexOf(bare[1]!) : -1;
+	const markedEnd = marked ? marked.index + marked[0].length : -1;
+	// A comma within a marked amount is not a column delimiter. The rightmost
+	// complete field wins over an amount quoted in an earlier description.
+	const useBare = bare && bareIndex >= markedEnd &&
+		(bare[0][1] === " " || !/\d/.test(amountText[bare.index - 1] ?? ""));
+	const amountRaw = useBare ? bare[1] : marked?.[0];
+	if (!amountRaw) return null;
+	const amountOffset = searchStart + (useBare ? bareIndex : marked!.index);
 	// Extract before splitting: commas inside a dollar amount are not columns.
 	const beforeAmount = normalizedRaw.slice(0, amountOffset);
 	const withoutAmount =
-		beforeAmount + normalizedRaw.slice(amountOffset + amountMatch[0].length);
+		beforeAmount + normalizedRaw.slice(amountOffset + amountRaw.length);
 	const parts = withoutAmount
 		.split(",")
 		.map((part) => normWhitespace(part))
@@ -520,15 +532,9 @@ function parseMdsActivityDataValues(
 		return null;
 	}
 
-	const amountCents = parseVisibleAmount(amountText, amountMatch[0]);
-	if (amountCents === null) {
-		return null;
-	}
-
-	const description = normalizeDescription(
-		parts.slice(descriptionStart, amountIndex).join(", "),
-	);
-	if (!description || description.length > 240) {
+	const description = normalizeDescription(parts.slice(descriptionStart, amountIndex).join(", "));
+	const amountCents = parseVisibleAmount(amountText, amountRaw, description);
+	if (amountCents === null || !description || description.length > 240) {
 		return null;
 	}
 
@@ -675,8 +681,16 @@ export function parseCurrentActivityDom(
 	html: string,
 	referenceDateIso: string,
 ): CurrentActivityRow[] {
+	return parseCurrentActivityDomWithCoverage(html, referenceDateIso).rows;
+}
+
+export function parseCurrentActivityDomWithCoverage(
+	html: string,
+	referenceDateIso: string,
+): { rows: CurrentActivityRow[]; unreadableRows: number } {
 	const { document } = parseHTML(html);
 	const rows: CurrentActivityRow[] = [];
+	let unreadableRows = 0;
 	const seen = new Set<string>();
 	for (const el of document.querySelectorAll<HTMLElement>(
 		CURRENT_ACTIVITY_MDS_ROW_SELECTOR,
@@ -684,6 +698,10 @@ export function parseCurrentActivityDom(
 		const row = parseMdsCurrentActivityRow(el, referenceDateIso);
 		if (row) {
 			addCurrentActivityRow(rows, seen, row);
+		} else {
+			const [first = "", second = "", ...rest] = (el.getAttribute("data-values") ?? "").split(",");
+			const description = /^\s*\d{4}\s*$/.test(second) ? rest.join(",") : [second, ...rest].join(",");
+			if ((PENDING_RE.test(first) || parseVisibleDate(first, referenceDateIso)) && /\p{L}/u.test(normalizeDescription(description))) unreadableRows++;
 		}
 	}
 
@@ -699,9 +717,12 @@ export function parseCurrentActivityDom(
 		const row = parseGenericCurrentActivityRow(el, referenceDateIso);
 		if (row) {
 			addCurrentActivityRow(rows, seen, row);
+		} else if (el.matches("tr") && !el.querySelector(CURRENT_ACTIVITY_SELECTOR)) {
+			const text = normWhitespace(textOf(el));
+			if (parseVisibleDate(text, referenceDateIso) && /\p{L}/u.test(normalizeDescription(text))) unreadableRows++;
 		}
 	}
-	return rows;
+	return { rows, unreadableRows };
 }
 
 // ─── Statements DOM parsing ──────────────────────────────────────────────
@@ -1025,6 +1046,10 @@ export function cursorAgeInDays(
  * A stale cursor now produces a bounded `date_range` export that starts
  * where collection actually left off.
  */
+export function hasInvalidActivityTimeRange(range: StreamScopeLike["time_range"]): boolean {
+	return [range?.since, range?.until].some((value) => Boolean(value) && !Number.isFinite(Date.parse(value!)));
+}
+
 export function chooseActivity(
 	requested: Map<string, StreamScopeLike>,
 	state: TransactionsStateShape,
@@ -1034,7 +1059,7 @@ export function chooseActivity(
 ): ActivityChoice {
 	const streamScope = requested.get(stream);
 	const timeRange = streamScope?.time_range;
-	if (timeRange?.since || timeRange?.until) {
+	if ((timeRange?.since || timeRange?.until) && !hasInvalidActivityTimeRange(timeRange)) {
 		return {
 			activity: "date_range",
 			dateRange: {
