@@ -184,9 +184,18 @@ class ErrorSummaries {
 	}
 }
 
+type WholeStreamEvidence = {
+	state_stream: string;
+	considered: number;
+	covered: number;
+	required_keys: [];
+	hydrated_keys: [];
+};
+
 type StreamEvidence = {
 	stream: string;
 	checkpoint?: { cursor: unknown };
+	wholeStreamEvidence?: WholeStreamEvidence;
 	checkpointBlocked: boolean;
 	skipped: boolean;
 	uncovered: boolean;
@@ -199,7 +208,8 @@ export type FinalStreamOutcome = {
 	partial: boolean;
 	checkpoint: { cursor: unknown } | undefined;
 	emptyFromCheckpoint: boolean;
-	confirmedEmptyInventory: boolean;
+	emptyFromUnboundedCheckpoint: boolean;
+	wholeStreamEvidence: WholeStreamEvidence | undefined;
 };
 
 /** Owns coverage and candidate checkpoints for a run. Serializers only consume
@@ -286,6 +296,31 @@ export class CollectionOutcome {
 			const stream = this.stream(String(message.stream));
 			stream.uncovered = true;
 			stream.checkpointBlocked = true;
+			return;
+		}
+		const stream = this.streams.get(String(message.stream));
+		const { considered, covered, state_stream, required_keys, hydrated_keys } =
+			message;
+		if (
+			stream &&
+			message.reference_only === true &&
+			state_stream === stream.stream &&
+			typeof considered === "number" &&
+			Number.isSafeInteger(considered) &&
+			considered >= 0 &&
+			covered === considered &&
+			Array.isArray(required_keys) &&
+			required_keys.length === 0 &&
+			Array.isArray(hydrated_keys) &&
+			hydrated_keys.length === 0
+		) {
+			stream.wholeStreamEvidence = {
+				state_stream,
+				considered,
+				covered,
+				required_keys: [],
+				hydrated_keys: [],
+			};
 		}
 	}
 	detailGap(stream: string): void {
@@ -293,10 +328,15 @@ export class CollectionOutcome {
 		evidence.detailGap = true;
 		evidence.checkpointBlocked = true;
 	}
-	finalize(
-		boundedStreams: ReadonlySet<string>,
-		withheldAtOrAfterUntil: ReadonlySet<string> = new Set(),
-	): {
+	finalize({
+		timeBoundedStreams,
+		withheldAtOrAfterUntil,
+		inventoryRestrictedStreams,
+	}: {
+		timeBoundedStreams: ReadonlySet<string>;
+		withheldAtOrAfterUntil: ReadonlySet<string>;
+		inventoryRestrictedStreams: ReadonlySet<string>;
+	}): {
 		streams: FinalStreamOutcome[];
 		errors: ConnectorError[];
 		partial: boolean;
@@ -323,10 +363,17 @@ export class CollectionOutcome {
 				partial,
 				checkpoint,
 				emptyFromCheckpoint: checkpoint !== undefined,
-				confirmedEmptyInventory:
+				emptyFromUnboundedCheckpoint:
 					checkpoint !== undefined &&
 					!partial &&
-					!boundedStreams.has(stream.stream),
+					!timeBoundedStreams.has(stream.stream),
+				wholeStreamEvidence:
+					!partial &&
+					!inventoryRestrictedStreams.has(stream.stream) &&
+					!withheldAtOrAfterUntil.has(stream.stream) &&
+					stream.wholeStreamEvidence?.covered === (this.counts[stream.stream] ?? 0)
+						? stream.wholeStreamEvidence
+						: undefined,
 			};
 		});
 		const errors = this.receipts.finish().map((error) => ({

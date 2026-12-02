@@ -185,6 +185,10 @@ test("bounded history reports its date precision as unsupported", async () => {
 	);
 	assert.equal(records.length, 0);
 	assert.equal(
+		result.messages.some((message) => message.type === "DETAIL_COVERAGE"),
+		false,
+	);
+	assert.equal(
 		result.messages.filter(
 			(message) =>
 				message.type === "SKIP_RESULT" &&

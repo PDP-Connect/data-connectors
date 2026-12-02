@@ -3751,6 +3751,41 @@ test("youtube: verified empty history commits STATE only on a state-capable host
 	}
 });
 
+test("youtube: streamed results carry the payload and whole inventory report for each complete list", { timeout: 180_000 }, async () => {
+	const { emptyPlaylistFixture, youtubeFixtures } = await import("./fixtures/youtube.mjs");
+	const { outfile } = await buildPageshim({ connector: "youtube", outfile: join(out, "youtube-inventory.js") });
+	const scopes = ["youtube.likes", "youtube.watch_later", "youtube.watch_history", "youtube.subscriptions"];
+	for (const emptyPlaylists of [true, false]) {
+		const run = await runHarness({
+			bundle: outfile,
+			fixtures: emptyPlaylists ? { ...youtubeFixtures, resolve: emptyPlaylistFixture } : youtubeFixtures,
+			scopes,
+			resultStreaming: true,
+			resultSpoolDirectory: join(out, `youtube-inventory-${emptyPlaylists}`),
+		});
+		assertCleanRun(run);
+		assert.equal(run.data.error, undefined);
+		assert.equal(run.streamResult.completed, true);
+		assert.deepEqual(run.streamDone.errors, []);
+		const expectedCounts = [emptyPlaylists ? 0 : 2, emptyPlaylists ? 0 : 2, 0, 4];
+		const reports = {};
+		for (const [index, scope] of scopes.entries()) {
+			const payload = JSON.parse(await readFile(run.streamScopeFiles[scope], "utf8"));
+			const count = expectedCounts[index];
+			assert.equal(payload.records.length, count, scope);
+			if (count === 0) assert.deepEqual(payload, { records: [] }, scope);
+			reports[scope] = {
+				state_stream: scope.split(".")[1],
+				considered: count,
+				covered: count,
+				required_keys: [],
+				hydrated_keys: [],
+			};
+		}
+		assert.deepEqual(run.streamDone.wholeStreamEvidence, reports);
+	}
+});
+
 for (const kind of ["login-wall", "consent-wall", "evidence-mid-read", "session-mid-read"]) {
 	test(`youtube: empty history rejects ${kind} on both hosts`, { timeout: 180_000 }, async () => {
 		const fx = await import("./fixtures/youtube.mjs");
@@ -3781,6 +3816,7 @@ for (const kind of ["login-wall", "consent-wall", "evidence-mid-read", "session-
 				: run.result?.["youtube.watch_history"];
 			assert.deepEqual(scope?.records ?? [], []);
 			assert.equal(result?.exportSummary.count ?? 0, 0);
+			assert.equal(result?.wholeStreamEvidence, undefined);
 			assert.deepEqual(run.stateMessages, []);
 			assert.deepEqual(run.states, prior);
 			assert.ok(/^Partial:/.test(run.data.status ?? "") || Boolean(run.data.error), "loss must not report completion");

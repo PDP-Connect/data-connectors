@@ -1,7 +1,8 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { buildFullScanCoverageMessage, type BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { isUnrestrictedInventoryScope } from "../../packages/polyfill-connectors/src/full-inventory-scope.ts";
 
 // Connector-local adapters use only the documented PageShim facade. They do
 // not probe absent members (which the mobile harness records as stub hits).
@@ -34,11 +35,12 @@ import { collectYoutubeBrowser, hasYoutubeSession, youtubeRecordId, parseCount, 
 import { readVideos } from "./browser-dom.ts";
 import { readListEnd, enumerationEnded } from "./page-evidence.ts";
 
-// Without correlated response/DOM evidence, history is a bounded prefix, not
-// an inventory. No cursor is emitted for this partial mobile read.
+// History reads only a visible prefix on PageShim. The only whole inventory
+// this path can prove is a signed-in, explicitly empty page.
 export async function collectYoutubeHistoryPageShim(ctx: Parameters<typeof collectYoutubeBrowser>[0]): Promise<void> {
 	const stream = "watch_history";
-	if (ctx.requested.get(stream)?.time_range) {
+	const scope = ctx.requested.get(stream);
+	if (scope?.time_range) {
 		await ctx.emit({ type: "SKIP_RESULT", stream, reason: "scope_not_supported",
 			message: "Watch history provides dates without watch times, so a time_range cannot be applied.",
 			recovery_hint: { action: "not_retriable", retryable: false } });
@@ -71,6 +73,8 @@ export async function collectYoutubeHistoryPageShim(ctx: Parameters<typeof colle
 			}) as unknown as ReturnType<typeof readListEnd>;
 			if (!finalEnd.verifiedEmpty || !enumerationEnded(finalEnd, 0)) { await incomplete(); return; }
 			await ctx.emit({ type: "STATE", stream, cursor: { verified_empty_at: new Date().toISOString(), evidence: "youtube_page_data_empty" } });
+			if (scope && !ctx.recoveryOnly && isUnrestrictedInventoryScope(scope))
+				await ctx.emit(buildFullScanCoverageMessage(stream, 0));
 			return;
 		}
 		const browserDate = await ctx.page.evaluate(() => { const d = new Date(); return [d.getFullYear(), d.getMonth(), d.getDate()]; });

@@ -30,6 +30,12 @@ export const pageshimCase = {
 	exportSummary: { count: 12, label: "records", details },
 	emptyExportSummary: { count: 0, label: "records", details: Object.fromEntries(Object.keys(details).map((s) => [s, 0])) },
 };
+export function emptyPlaylistFixture(raw) {
+	const url = new URL(raw);
+	if (url.pathname === "/playlist" && ["LL", "WL"].includes(url.searchParams.get("list")))
+		return html(sample("liked-videos-empty-tab"));
+	return resolveFixture(raw);
+}
 export function historyPrefixFixture(count = 1) {
 	const videos = Array.from({ length: count }, (_, index) => ({ videoRenderer: { videoId: count === 1 ? "synthetic-history" : `synthetic-history-${index}` } }));
 	const rows = videos.map(({ videoRenderer: { videoId } }) => `<ytd-video-renderer><a href="/watch?v=${videoId}"></a><h3>Synthetic history</h3></ytd-video-renderer>`).join("");

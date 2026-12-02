@@ -757,6 +757,7 @@ test("history reconciliation emits a re-watched row beyond the head window", asy
 	const state = messages.find((message) => message.type === "STATE")
 		?.cursor as Record<string, unknown>;
 	assert.equal(state?.complete, true);
+	assert.equal(messages.some(({ type }) => type === "DETAIL_COVERAGE"), false);
 });
 
 test("history anchor re-watch is reconciled instead of skipped", async () => {
@@ -1349,6 +1350,10 @@ test("empty YouTube page data completes requested empty browser lists", async ()
 		"watch_history",
 	])
 		assert.equal(records.get(stream)?.length ?? 0, 0, stream);
+	for (const report of messages.filter(({ type }) => type === "DETAIL_COVERAGE")) {
+		assert.equal(report.considered, 0);
+		assert.equal(report.covered, 0);
+	}
 	assert.deepEqual(
 		messages.map((message) => [
 			message.type,
@@ -1357,11 +1362,15 @@ test("empty YouTube page data completes requested empty browser lists", async ()
 		]),
 		[
 			["STATE", "playlists", "youtube_page_data_empty"],
+			["DETAIL_COVERAGE", "playlists", undefined],
 			["STATE", "playlist_items", "youtube_page_data_empty"],
 			["DETAIL_COVERAGE", "playlist_items", undefined],
 			["STATE", "likes", "youtube_page_data_empty"],
+			["DETAIL_COVERAGE", "likes", undefined],
 			["STATE", "watch_later", "youtube_page_data_empty"],
+			["DETAIL_COVERAGE", "watch_later", undefined],
 			["STATE", "watch_history", "youtube_page_data_empty"],
+			["DETAIL_COVERAGE", "watch_history", undefined],
 		],
 	);
 });
@@ -2083,7 +2092,8 @@ async function collectFromDocuments(
 			) as never,
 			requested: new Map(streams.map((name) => [name, { name }])) as never,
 			state,
-			emitRecord: async (stream, data) => {
+			emitRecord: async (stream, data, options) => {
+				await options?.beforeEmit?.();
 				records.set(stream, [...(records.get(stream) ?? []), data]);
 			},
 			emit: async (message) => {
@@ -2138,14 +2148,18 @@ test("a playlist index and each playlist with explicit end markers complete", as
 		url.includes("feed/playlists")
 			? `${SIGNED_IN}<a href="/playlist?list=PL1">My list</a>${pageData(tabbedData({ gridRenderer: { items: [{ gridPlaylistRenderer: { playlistId: "PL1" } }] } }))}${END_OF_PLAYLIST_INDEX}`
 			: `${SIGNED_IN}<h1><yt-formatted-string>My list</yt-formatted-string></h1>${playlistRow}${headerTotal("1 video")}${playlistPageData(1)}${END_OF_LIST}`;
-	const { records, outcome } = await collectFromDocuments(pages, [
+	const { records, messages, outcome } = await collectFromDocuments(pages, [
 		"playlists",
 		"playlist_items",
 	]);
 	assert.equal(records.get("playlists")?.length, 1);
 	assert.equal(records.get("playlist_items")?.length, 1);
-	assert.deepEqual(outcome("playlists"), []);
-	assert.deepEqual(outcome("playlist_items"), []);
+	assert.deepEqual(outcome("playlists"), ["DETAIL_COVERAGE"]);
+	assert.deepEqual(outcome("playlist_items"), ["DETAIL_COVERAGE"]);
+	for (const message of messages) {
+		assert.equal(message.considered, 1);
+		assert.equal(message.covered, 1);
+	}
 });
 
 test("playlist item collection continues when playlist header details are unreadable", async () => {
@@ -2159,7 +2173,7 @@ test("playlist item collection continues when playlist header details are unread
 	assert.equal(records.get("playlists")?.length, undefined);
 	assert.equal(records.get("playlist_items")?.length, 1);
 	assert.deepEqual(outcome("playlists"), ["stream_collection_failed"]);
-	assert.deepEqual(outcome("playlist_items"), []);
+	assert.deepEqual(outcome("playlist_items"), ["DETAIL_COVERAGE"]);
 });
 
 test("finding 1: a list with a next page still pending fails with stream_collection_failed", async () => {
@@ -2194,7 +2208,7 @@ test("history streams all loaded rows and uses latest target response for end ev
 		["watch_history"],
 	);
 	assert.equal(records.get("watch_history")?.length, 60);
-	assert.deepEqual(outcome("watch_history"), ["STATE"]);
+	assert.deepEqual(outcome("watch_history"), ["STATE", "DETAIL_COVERAGE"]);
 	assert.equal(
 		(
 			messages.find((message) => message.type === "STATE")?.cursor as Record<
@@ -2235,7 +2249,7 @@ test("latest history response can prove end despite stale bootstrap row counts",
 			},
 		);
 		assert.equal(records.get("watch_history")?.length, 60);
-		assert.deepEqual(outcome("watch_history"), ["STATE"]);
+		assert.deepEqual(outcome("watch_history"), ["STATE", "DETAIL_COVERAGE"]);
 		assert.equal(
 			(
 				messages.find((message) => message.type === "STATE")?.cursor as Record<
@@ -2258,7 +2272,7 @@ test("HTML history bootstrap with one complete page proves end without a browse 
 		{},
 	);
 	assert.equal(records.get("watch_history")?.length, videoIds.length);
-	assert.deepEqual(outcome("watch_history"), ["STATE"]);
+	assert.deepEqual(outcome("watch_history"), ["STATE", "DETAIL_COVERAGE"]);
 	assert.equal(
 		(
 			messages.find((message) => message.type === "STATE")?.cursor as Record<
@@ -2278,7 +2292,7 @@ test("HTML history bootstrap accounts for legacy videoRenderer rows", async () =
 		["watch_history"],
 	);
 	assert.equal(records.get("watch_history")?.length, 1);
-	assert.deepEqual(outcome("watch_history"), ["STATE"]);
+	assert.deepEqual(outcome("watch_history"), ["STATE", "DETAIL_COVERAGE"]);
 	assert.equal(
 		(
 			messages.find((message) => message.type === "STATE")?.cursor as Record<
@@ -2303,7 +2317,7 @@ test("HTML history continuation chain is correlated and terminal response beats 
 		},
 	);
 	assert.equal(records.get("watch_history")?.length, videoIds.length);
-	assert.deepEqual(outcome("watch_history"), ["STATE"]);
+	assert.deepEqual(outcome("watch_history"), ["STATE", "DETAIL_COVERAGE"]);
 	assert.equal(
 		(
 			messages.find((message) => message.type === "STATE")?.cursor as Record<
@@ -2333,7 +2347,7 @@ test("history responses received during navigation are replayed after HTML token
 		},
 	);
 	assert.equal(records.get("watch_history")?.length, videoIds.length);
-	assert.deepEqual(outcome("watch_history"), ["STATE"]);
+	assert.deepEqual(outcome("watch_history"), ["STATE", "DETAIL_COVERAGE"]);
 	assert.equal(
 		(
 			messages.find((message) => message.type === "STATE")?.cursor as Record<
@@ -2509,7 +2523,7 @@ test("second unchanged scroll rechecks newly arrived terminal continuation evide
 		},
 	);
 	assert.equal(records.get("watch_history")?.length, videoIds.length);
-	assert.deepEqual(outcome("watch_history"), ["STATE"]);
+	assert.deepEqual(outcome("watch_history"), ["STATE", "DETAIL_COVERAGE"]);
 	assert.equal(
 		(
 			messages.find((message) => message.type === "STATE")?.cursor as Record<
@@ -2852,7 +2866,7 @@ test("built-in lists plus page-data empty evidence complete both playlist stream
 		stream: "playlist_items", state_stream: "playlist_items",
 		required_keys: [], hydrated_keys: [], considered: 0, covered: 0,
 	});
-	assert.deepEqual(outcome("playlists"), ["STATE"]);
+	assert.deepEqual(outcome("playlists"), ["STATE", "DETAIL_COVERAGE"]);
 	assert.deepEqual(outcome("playlist_items"), ["STATE", "DETAIL_COVERAGE"]);
 	assert.equal(
 		messages.some((message) => message.reason === "stream_collection_failed"),
@@ -3062,4 +3076,25 @@ test("unsupported watch history range still flushes completed likes coverage", a
 		coverage.some((line) => line.includes('"stream":"likes"') && line.includes('"emitted_count":1')),
 		"completed likes coverage must be reported",
 	);
+});
+
+test("a scoped YouTube read cannot certify an empty whole list", async () => {
+	const messages: Record<string, unknown>[] = [];
+	await collectYoutubeBrowser({
+		page: new FixturePage(["json-empty", "json-empty"]) as never,
+		requested: new Map([
+			["likes", { name: "likes", fields: ["id"] }],
+			["watch_later", { name: "watch_later", resources: ["synthetic-id"] }],
+		]),
+		emitRecord: async () => assert.fail("empty fixtures have no rows"),
+		emit: async (message) => {
+			messages.push(message as Record<string, unknown>);
+		},
+		reportStreamFailure: failureReporter(messages),
+		progress: async () => undefined,
+	});
+	assert.deepEqual(messages.map(({ type, stream }) => [type, stream]), [
+		["STATE", "likes"],
+		["STATE", "watch_later"],
+	]);
 });

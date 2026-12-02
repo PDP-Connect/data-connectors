@@ -13,6 +13,7 @@ import {
 	type EnsureSessionArgs,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { isUnrestrictedInventoryScope } from "../../packages/polyfill-connectors/src/full-inventory-scope.ts";
 import {
 	type BrowserVideo,
 	CHANNEL_TITLE_SELECTOR,
@@ -642,6 +643,7 @@ interface StreamReporter {
 	 * `STATE` follows.
 	 */
 	fail(stream: string, message?: string): Promise<void>;
+	hasFailed(stream: string): boolean;
 }
 
 const END_NOT_OBSERVED_MESSAGE =
@@ -659,6 +661,7 @@ function createStreamReporter(ctx: BrowserContext): StreamReporter {
 			await ctx.reportStreamFailure(stream, message, { retryable: true });
 			failed.add(stream);
 		},
+		hasFailed: (stream) => failed.has(stream),
 	};
 }
 
@@ -675,8 +678,6 @@ async function emitVerifiedEmptyState(
 			evidence: "youtube_page_data_empty",
 		},
 	});
-	if (stream === "playlist_items")
-		await ctx.emit(buildFullScanCoverageMessage(stream, 0));
 }
 
 type ExhaustionEvidence = {
@@ -1531,6 +1532,7 @@ type BrowserContext = Pick<
 	| "page"
 	| "requested"
 	| "collectionMode"
+	| "recoveryOnly"
 	| "emitRecord"
 	| "emit"
 	| "progress"
@@ -1587,10 +1589,31 @@ export async function collectYoutubeBrowser(
 			},
 		]),
 	);
+	const withheldRecords = new Set<string>();
 	const emit = async (stream: string, record: Record<string, unknown>) => {
 		const fact = coverage.get(stream);
+		let retained = false;
+		await ctx.emitRecord(stream, record, {
+			beforeEmit: async () => {
+				retained = true;
+			},
+		});
+		if (!retained) withheldRecords.add(stream);
 		if (fact) fact.emitted_count += 1;
-		await ctx.emitRecord(stream, record);
+	};
+	const reportFullInventory = async (stream: string): Promise<void> => {
+		const scope = requested.get(stream);
+		const fact = coverage.get(stream);
+		if (
+			!scope ||
+			!fact ||
+			!isUnrestrictedInventoryScope(scope) ||
+			ctx.recoveryOnly ||
+			streams.hasFailed(stream) ||
+			withheldRecords.has(stream)
+		)
+			return;
+		await ctx.emit(buildFullScanCoverageMessage(stream, fact.emitted_count));
 	};
 	if (requested.has("profile")) {
 		await page.goto(HOME, { waitUntil: "domcontentloaded" });
@@ -1763,6 +1786,7 @@ export async function collectYoutubeBrowser(
 						is_verified: channel.is_verified,
 						notifications: channel.notifications,
 					});
+				if (result.exhausted) await reportFullInventory("subscriptions");
 			}
 		} catch {
 			await streams.fail("subscriptions");
@@ -1771,7 +1795,8 @@ export async function collectYoutubeBrowser(
 	let playlistLinks: Array<{ id: string; url: string }> = [];
 	let playlistIndexReadable = true;
 	let playlistIndexVerifiedEmpty = false;
-	let playlistItemsEmptyProven = false;
+	let playlistIndexExhausted = false;
+	let playlistItemsExhausted = true;
 	if (requested.has("playlists") || requested.has("playlist_items")) {
 		try {
 			await page.goto(`${HOME}feed/playlists`, {
@@ -1794,7 +1819,7 @@ export async function collectYoutubeBrowser(
 					"youtube-playlist-index-after-scroll",
 				);
 				playlistLinks = result.items;
-				playlistItemsEmptyProven = result.exhausted;
+				playlistIndexExhausted = result.exhausted;
 				for (const stream of ["playlists", "playlist_items"]) {
 					if (!requested.has(stream)) continue;
 					if (
@@ -1869,8 +1894,7 @@ export async function collectYoutubeBrowser(
 						SCROLLS.playlist_items,
 						"playlist_items",
 					);
-					playlistItemsEmptyProven = playlistItemsEmptyProven &&
-						result !== null && result.exhausted && result.items.length === 0;
+					playlistItemsExhausted &&= result?.exhausted === true;
 					if (result) {
 						for (const video of result.items) {
 							await emit("playlist_items", {
@@ -1881,7 +1905,7 @@ export async function collectYoutubeBrowser(
 						}
 					}
 				} catch {
-					playlistItemsEmptyProven = false;
+					playlistItemsExhausted = false;
 					await streams.fail(
 						"playlist_items",
 						`YouTube playlist ${playlist.id} items could not be collected.`,
@@ -1890,14 +1914,18 @@ export async function collectYoutubeBrowser(
 			}
 		}
 	}
-	if (playlistIndexVerifiedEmpty) {
-		for (const stream of ["playlists", "playlist_items"])
-			if (requested.has(stream))
-				await emitVerifiedEmptyState(ctx, stream, capturedAt);
+	if (playlistIndexReadable && playlistIndexExhausted) {
+		if (requested.has("playlists")) {
+			if (playlistIndexVerifiedEmpty)
+				await emitVerifiedEmptyState(ctx, "playlists", capturedAt);
+			await reportFullInventory("playlists");
+		}
+		if (requested.has("playlist_items") && playlistItemsExhausted) {
+			if (coverage.get("playlist_items")?.emitted_count === 0)
+				await emitVerifiedEmptyState(ctx, "playlist_items", capturedAt);
+			await reportFullInventory("playlist_items");
+		}
 	}
-	if (!playlistIndexVerifiedEmpty && playlistIndexReadable &&
-		playlistItemsEmptyProven && requested.has("playlist_items"))
-		await emitVerifiedEmptyState(ctx, "playlist_items", capturedAt);
 	for (const [stream, list] of [
 		["likes", "LL"],
 		["watch_later", "WL"],
@@ -1918,6 +1946,7 @@ export async function collectYoutubeBrowser(
 			});
 		if (result.verifiedEmpty)
 			await emitVerifiedEmptyState(ctx, stream, capturedAt);
+		if (result.exhausted) await reportFullInventory(stream);
 	}
 	if (requested.get("watch_history")?.time_range) {
 		await ctx.emit({
@@ -2031,6 +2060,12 @@ export async function collectYoutubeBrowser(
 					},
 				});
 			}
+			if (
+				result.exhausted &&
+				priorCursor === undefined &&
+				unresolvedDateCount === 0
+			)
+				await reportFullInventory("watch_history");
 		}
 	}
 	await emitCoverageProgress(ctx, "youtube", coverage.values());

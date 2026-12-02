@@ -37,7 +37,7 @@ const assertCleanRun = (run) =>
 		"runtime used no missing shim members or Node stubs",
 	);
 
-async function runCoverageOutcome(messages, { resultStreaming = true, streamRecords = true, ...hostOptions } = {}) {
+async function runCoverageOutcome(messages, { resultStreaming = true, streamRecords = true, record = true, ...hostOptions } = {}) {
 	await mkdir(root, { recursive: true });
 	const bundle = join(root, "outcome.js");
 	await buildPageshim({
@@ -47,7 +47,7 @@ async function runCoverageOutcome(messages, { resultStreaming = true, streamReco
 		extraDefines: {
 			PAGESHIM_COVERAGE_MESSAGES: JSON.stringify(messages),
 			PAGESHIM_COVERAGE_THROW: "false",
-			PAGESHIM_COVERAGE_RECORD: "true",
+			PAGESHIM_COVERAGE_RECORD: String(record),
 			PAGESHIM_COVERAGE_STREAM: String(streamRecords),
 		},
 	});
@@ -55,6 +55,74 @@ async function runCoverageOutcome(messages, { resultStreaming = true, streamReco
 		initialState: { "chatgpt.conversations": { checkpoint: "previous" } },
 		resultStreaming, resultSpoolDirectory: join(root, `outcome-${resultStreaming}-${streamRecords}`), ...hostOptions });
 }
+
+test("record streaming carries explicit zero inventory without STATE", { timeout: 60_000 }, async () => {
+	const scope = "chatgpt.conversations";
+	const evidence = {
+		state_stream: "conversations",
+		considered: 0,
+		covered: 0,
+		required_keys: [],
+		hydrated_keys: [],
+	};
+	const report = { type: "DETAIL_COVERAGE", stream: "conversations", reference_only: true, ...evidence };
+
+	const complete = await runCoverageOutcome([report], { record: false });
+	assertCleanRun(complete);
+	assert.equal(complete.streamResult.completed, true);
+	assert.deepEqual(JSON.parse(await readFile(complete.streamScopeFiles[scope], "utf8")), { records: [] });
+	assert.deepEqual(complete.streamDone.wholeStreamEvidence, { [scope]: evidence });
+	assert.deepEqual(complete.stateMessages, []);
+
+	const partial = await runCoverageOutcome([
+		report,
+		{ type: "SKIP_RESULT", stream: "conversations", reason: "page_unreadable" },
+	], { record: false });
+	assertCleanRun(partial);
+	assert.equal(partial.streamDone.wholeStreamEvidence, undefined);
+	assert.match(partial.data.status, /^Partial:/);
+});
+
+test("record streaming retains the empty checkpoint payload without a whole inventory report", { timeout: 60_000 }, async () => {
+	const scope = "chatgpt.conversations";
+	const cursor = { checkpoint: "next" };
+	const run = await runCoverageOutcome([
+		{ type: "STATE", stream: "conversations", cursor },
+	], { record: false });
+	assertCleanRun(run);
+	assert.equal(run.streamResult.completed, true);
+	assert.deepEqual(JSON.parse(await readFile(run.streamScopeFiles[scope], "utf8")), { records: [] });
+	assert.deepEqual(run.stateMessages, [{ type: "STATE", stream: scope, cursor }]);
+	assert.equal(run.streamDone.wholeStreamEvidence, undefined);
+});
+
+test("PageShim withholds whole inventory evidence for host-restricted empty scopes", { timeout: 60_000 }, async () => {
+	const scope = "chatgpt.memories";
+	const report = {
+		type: "DETAIL_COVERAGE",
+		stream: "memories",
+		reference_only: true,
+		state_stream: "memories",
+		considered: 0,
+		covered: 0,
+		required_keys: [],
+		hydrated_keys: [],
+	};
+	for (const restriction of [
+		{ time_range: { since: "2026-10-22T00:00:00Z" } },
+		{ resources: ["synthetic-id"] },
+		{ fields: ["id"] },
+		{ limit: 1 },
+	]) {
+		const run = await runCoverageOutcome([report], {
+			scopes: ["chatgpt.conversations", { name: scope, ...restriction }],
+		});
+		assertCleanRun(run);
+		assert.equal(run.streamResult.completed, true);
+		assert.equal(run.streamDone.wholeStreamEvidence, undefined);
+		assert.deepEqual(Object.keys(run.streamScopeFiles), ["chatgpt.conversations"]);
+	}
+});
 
 for (const bounded of [false, true]) {
 	for (const resultStreaming of [false, true]) {

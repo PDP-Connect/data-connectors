@@ -20,6 +20,7 @@ import {
 	makeEmitRecord,
 	withholdsBoundedProgress,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { isUnrestrictedInventoryScope } from "../../packages/polyfill-connectors/src/full-inventory-scope.ts";
 import { timeRangeUnsupportedReason } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	CollectionOutcome,
@@ -33,6 +34,7 @@ declare const PAGESHIM_CONNECTOR_MANIFEST: string | undefined;
 /** The subset of the PageShim page API this adapter calls. */
 export interface ShimPage {
 	requestedScopes: () => string[];
+	requestedScopeEntries?: () => unknown;
 	evaluate: (code: string) => Promise<unknown>;
 	goto: (url: string) => Promise<null>;
 	sleep: (ms: number) => Promise<void>;
@@ -179,6 +181,41 @@ function hostAcceptsStreamedResults(page: ShimPage): boolean {
 	} catch {
 		return false;
 	}
+}
+
+/** Legacy hosts expose only requestedScopes. A broken metadata reader
+ * cannot authorize a whole-inventory report. */
+function readHostScopeEntries(page: ShimPage): unknown {
+	let read: ShimPage["requestedScopeEntries"];
+	try {
+		read = page.requestedScopeEntries;
+	} catch {
+		return undefined;
+	}
+	try {
+		return read?.call(page);
+	} catch {
+		return null;
+	}
+}
+
+function hostScopeIsUnrestricted(entries: unknown, scope: string): boolean {
+	if (entries === undefined) return true;
+	if (!Array.isArray(entries)) return false;
+	const matching = entries.filter(
+		(entry: unknown) =>
+			entry === scope ||
+			(entry !== null &&
+				typeof entry === "object" &&
+				"name" in entry &&
+				entry.name === scope),
+	);
+	return (
+		matching.length > 0 &&
+		matching.every(
+			(entry) => typeof entry === "string" || isUnrestrictedInventoryScope(entry),
+		)
+	);
 }
 
 function boundedPageEvaluate(shim: ShimPage) {
@@ -898,6 +935,7 @@ export async function runOnPageShim(
 	const result = (
 		scopes: Record<string, unknown>,
 		resultErrors: ConnectorError[],
+		evidence: { wholeStreamEvidence?: Record<string, unknown> } = {},
 	) => ({
 		requestedScopes: [...requestedScopes],
 		timestamp: new Date().toISOString(),
@@ -905,6 +943,7 @@ export async function runOnPageShim(
 		platform: connector.platform,
 		exportSummary: connector.summarize(scopes),
 		errors: resultErrors,
+		...evidence,
 		...scopes,
 	});
 
@@ -995,8 +1034,20 @@ export async function runOnPageShim(
 					message: unsupported,
 				});
 		}
-		const finalized = outcome.finalize(
-			new Set(
+		// Some collectors copy only time ranges into requested. Check the host
+		// selection too so an ignored option cannot certify a whole inventory.
+		const hostScopeEntries = readHostScopeEntries(pageShim);
+		const inventoryRestrictedStreams = new Set(
+			[...requested]
+				.filter(
+					([stream, scope]) =>
+						!isUnrestrictedInventoryScope(scope) ||
+						!hostScopeIsUnrestricted(hostScopeEntries, `${prefix}${stream}`),
+				)
+				.map(([stream]) => stream),
+		);
+		const finalized = outcome.finalize({
+			timeBoundedStreams: new Set(
 				[...requested]
 					.filter(
 						([, scope]) =>
@@ -1004,9 +1055,16 @@ export async function runOnPageShim(
 					)
 					.map(([stream]) => stream),
 			),
-			emitRecord.withheldAtOrAfterUntil,
-		);
+			withheldAtOrAfterUntil: emitRecord.withheldAtOrAfterUntil,
+			inventoryRestrictedStreams,
+		});
 		const errors = finalized.errors;
+		const reports = finalized.streams.flatMap(({ scope, wholeStreamEvidence }) =>
+			wholeStreamEvidence ? [[scope, wholeStreamEvidence] as const] : [],
+		);
+		const evidence = reports.length > 0
+			? { wholeStreamEvidence: Object.fromEntries(reports) }
+			: {};
 		const outcomesByStream = new Map(
 			finalized.streams.map((stream) => [stream.stream, stream]),
 		);
@@ -1028,14 +1086,14 @@ export async function runOnPageShim(
 			await finishStreamScope();
 			for (const stream of streamOrder) {
 				const buffered = pendingRecords[stream] ?? [];
-				// A confirmed-empty stream still sends its scope, empty, so the
-				// host can tell "collected, none" from "not collected". A
-				// windowed stream is not: no rows in the window says nothing
-				// about older ones.
-				const confirmedEmpty =
-					outcomesByStream.get(stream)?.confirmedEmptyInventory === true &&
+				const streamOutcome = outcomesByStream.get(stream);
+				// Continue to deliver the empty payload for collectors that use a
+				// checkpoint receipt. Only an explicit report asserts inventory.
+				const hasEmptyPayload =
+					(streamOutcome?.wholeStreamEvidence?.covered === 0 ||
+						streamOutcome?.emptyFromUnboundedCheckpoint === true) &&
 					!streamedStreams.has(stream);
-				if (buffered.length === 0 && !confirmedEmpty) continue;
+				if (buffered.length === 0 && !hasEmptyPayload) continue;
 				await beginStreamScope(stream);
 				for (const record of buffered) await appendStreamRecord(stream, record);
 				await finishStreamScope();
@@ -1047,6 +1105,7 @@ export async function runOnPageShim(
 					scopeCount: streamedScopeCount,
 					exportSummary,
 					errors,
+					...evidence,
 				});
 				await shim.setData("status", completionStatus(exportSummary));
 				return;
@@ -1059,7 +1118,10 @@ export async function runOnPageShim(
 		// rows exist in it. An empty scope is only this run's payload; requested
 		// bounds and deferred/partial errors still describe its coverage.
 		for (const stream of finalized.streams) {
-			if (connector.emptyScopeFromCheckpoint && stream.emptyFromCheckpoint)
+			if (
+				stream.wholeStreamEvidence?.covered === 0 ||
+				(connector.emptyScopeFromCheckpoint && stream.emptyFromCheckpoint)
+			)
 				scopes[stream.scope] ??= connector.toScope(stream.stream, []);
 		}
 		// An omitted scope still carries its incomplete outcome on thin hosts.
@@ -1094,11 +1156,12 @@ export async function runOnPageShim(
 				scopeCount: scopeEntries.length,
 				exportSummary,
 				errors,
+				...evidence,
 			});
 			await shim.setData("status", completionStatus(exportSummary));
 			return;
 		}
-		const done = result(scopes, errors);
+		const done = result(scopes, errors, evidence);
 		const serialized = JSON.stringify(done);
 		if (serialized.length > RESULT_CHUNK_MAX_UNITS) {
 			throw new Error(
