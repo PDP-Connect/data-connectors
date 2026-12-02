@@ -113,17 +113,6 @@ export function buildPhotoRecord(
 
 // ─── Cursor / watermark helpers ────────────────────────────────────────
 
-/**
- * Return true if `modifiedAt` falls on or before the incremental cursor
- * `since`. index.ts uses this to skip already-emitted files.
- */
-export function isBeforeCursor(
-	modifiedAt: string,
-	since: string | undefined,
-): boolean {
-	return Boolean(since && modifiedAt <= since);
-}
-
 /** Monotonic max of an existing cursor and a new ISO date string. */
 export function advanceCursor(prev: string | undefined, next: string): string {
 	if (!prev || next > prev) {

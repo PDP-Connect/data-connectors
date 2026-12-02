@@ -81,7 +81,6 @@ import {
 import {
 	advanceCursor,
 	buildPhotoRecord,
-	isBeforeCursor,
 	SUPPORTED_EXTENSIONS,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
@@ -186,13 +185,12 @@ function coverageMessage(
 async function* walkDir(
 	dir: string,
 	unsupported: Map<string, number>,
-	since: string | undefined,
 ): AsyncGenerator<DiscoveredFile> {
 	const handle = await opendir(dir);
 	for await (const entry of handle) {
 		const entryPath = join(dir, entry.name);
 		if (entry.isDirectory()) {
-			yield* walkDir(entryPath, unsupported, since);
+			yield* walkDir(entryPath, unsupported);
 			continue;
 		}
 		if (!entry.isFile()) {
@@ -201,10 +199,6 @@ async function* walkDir(
 		if (!hasSupportedExtension(entry.name)) {
 			if (NON_MEDIA_MACOS_METADATA.has(entry.name)) {
 				continue;
-			}
-			if (since !== undefined) {
-				const modified = (await stat(entryPath)).mtime.toISOString();
-				if (isBeforeCursor(modified, since)) continue;
 			}
 			const extension = extname(entry.name).toLowerCase();
 			// Do not put arbitrary suffix text, names, or paths in a diagnostic.
@@ -266,9 +260,13 @@ runConnector({
 			return;
 		}
 
+		// The export folder is a snapshot, not a feed: a file added later can
+		// carry an mtime at or before the newest one seen (Finder, ditto,
+		// cp -p and unzip all keep a file's original mtime). So every file is
+		// read on every run, and the cursor only records the latest mtime
+		// seen. Ids derive from content, so a file read before upserts itself.
 		const photosState = (state.photos ?? {}) as ApplePhotosState;
-		const since = photosState.last_modified;
-		let latest = since;
+		let latest = photosState.last_modified;
 		let fileCount = 0;
 		const unsupported = new Map<string, number>();
 		const maxBytes = resolveMaxMediaBytes(MAX_PHOTO_BYTES_ENV);
@@ -285,11 +283,8 @@ runConnector({
 		});
 		await progress("Reading your exported photos");
 
-		for await (const file of walkDir(dir, unsupported, since)) {
+		for await (const file of walkDir(dir, unsupported)) {
 			fileCount += 1;
-			if (isBeforeCursor(file.mtimeIso, since)) {
-				continue;
-			}
 			const filename = basename(file.path);
 			const hydration = await hydrateMediaBytes({
 				connectorId: CONNECTOR_ID,

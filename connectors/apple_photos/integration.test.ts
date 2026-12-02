@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { utimesSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
@@ -322,7 +323,7 @@ test("apple_photos reports grouped unsupported extensions and partial coverage",
 	}
 });
 
-test("apple_photos does not repeat an unsupported skip at or before its returned cursor", async () => {
+test("apple_photos re-reads files and unsupported files at or before its returned cursor", async () => {
 	const older = new Date("2024-06-01T00:00:00.000Z");
 	const cursorTime = new Date("2024-06-10T00:00:00.000Z");
 	const dir = buildExportDirFixture([
@@ -340,6 +341,7 @@ test("apple_photos does not repeat an unsupported skip at or before its returned
 			skips(first.messages)[0]?.message,
 			"Skipped 2 files with unsupported extensions: .dng 1, .xyz 1",
 		);
+		const firstPhotos = records(first.messages, "photos");
 		const checkpoint = states(first.messages).find(
 			(s) => s.stream === "photos",
 		);
@@ -350,13 +352,19 @@ test("apple_photos does not repeat an unsupported skip at or before its returned
 		const second = await runApplePhotos(dir, ["photos"], {
 			photos: checkpoint.cursor,
 		});
-		assert.equal(records(second.messages, "photos").length, 0);
-		assert.deepEqual(skips(second.messages), []);
-		// Nothing past the cursor qualifies, so the run reports no upload gap.
-		assert.deepEqual(uploadGaps(second.messages), []);
-		assert.match(
-			second.stderr,
-			/coverage \{"files_scanned":1,"reason":"collected","status":"collected","stream":"photos"\}/,
+		// The folder still holds the same files, so the run reads them again
+		// under the same ids and still reports the unsupported ones.
+		assert.deepEqual(
+			records(second.messages, "photos").map((r) => r.id),
+			firstPhotos.map((r) => r.id),
+		);
+		assert.equal(
+			skips(second.messages)[0]?.message,
+			"Skipped 2 files with unsupported extensions: .dng 1, .xyz 1",
+		);
+		assert.deepEqual(
+			states(second.messages).find((s) => s.stream === "photos")?.cursor,
+			checkpoint.cursor,
 		);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
@@ -482,34 +490,45 @@ test("photo identity is unchanged when deferred bytes later get a blob reference
 	assert.equal(before.id, after.id);
 });
 
-test("apple_photos cursor carries forward: a second run with prior STATE only emits newer files", async () => {
-	const older = new Date("2024-06-01T00:00:00.000Z");
+test("apple_photos imports a file added after the last run whose mtime is older than the cursor", async () => {
+	// Finder, ditto, cp -p and unzip keep a copied file's original mtime, so
+	// a photo added to the export folder later can predate the cursor.
+	const older = new Date("1998-07-01T09:00:00.000Z");
 	const newer = new Date("2024-06-10T00:00:00.000Z");
 	const dir = buildExportDirFixture([
-		{ relPath: "old.jpg", contents: Buffer.from("old"), mtime: older },
 		{ relPath: "new.jpg", contents: Buffer.from("new"), mtime: newer },
 	]);
 	try {
 		const first = await runApplePhotos(dir, ["photos"]);
 		const firstPhotos = records(first.messages, "photos");
-		assert.equal(firstPhotos.length, 2);
+		assert.equal(firstPhotos.length, 1);
 		const firstState = states(first.messages).find(
 			(s) => s.stream === "photos",
 		);
 		assert.ok(firstState, "expected a photos STATE checkpoint");
-		assert.equal(
-			(firstState.cursor as { last_modified: string }).last_modified,
-			newer.toISOString(),
-		);
+		assert.deepEqual(firstState.cursor, {
+			last_modified: newer.toISOString(),
+		});
 
-		// Second run seeded with a cursor between old and new mtimes should
-		// only re-emit the newer file.
+		const added = join(dir, "scan-1998.jpg");
+		writeFileSync(added, "scan");
+		utimesSync(added, older, older);
 		const second = await runApplePhotos(dir, ["photos"], {
-			photos: { last_modified: older.toISOString() },
+			photos: firstState.cursor,
 		});
 		const secondPhotos = records(second.messages, "photos");
-		assert.equal(secondPhotos.length, 1);
-		assert.equal(secondPhotos[0]?.filename, "new.jpg");
+		assert.deepEqual(secondPhotos.map((p) => p.filename).sort(), [
+			"new.jpg",
+			"scan-1998.jpg",
+		]);
+		assert.equal(
+			secondPhotos.find((p) => p.filename === "new.jpg")?.id,
+			firstPhotos[0]?.id,
+		);
+		assert.deepEqual(
+			states(second.messages).find((s) => s.stream === "photos")?.cursor,
+			firstState.cursor,
+		);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
