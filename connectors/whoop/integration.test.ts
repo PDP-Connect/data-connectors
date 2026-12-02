@@ -130,6 +130,44 @@ test("collectWhoop filters unrequested streams and carries incremental overlap",
 	);
 });
 
+test("collectWhoop keeps valid workouts, reports one without an activity id, and holds the workouts cursor", async () => {
+	const cycles = structuredClone(await fixture("cycles.json")) as Array<{
+		workouts?: Array<Record<string, unknown>>;
+	}>;
+	const withWorkouts = cycles.find((cycle) => (cycle.workouts ?? []).length > 0);
+	assert.ok(withWorkouts?.workouts);
+	const keptCount = withWorkouts.workouts.length;
+	withWorkouts.workouts.push({ activity_id: null, during: null });
+	const source = scriptedFetch(await fixture("bootstrap.json"), cycles);
+	const harness = makeRecordingEmit(validateRecord);
+	await collectWhoop({
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		fetchPath: source.fetch,
+		now: NOW,
+		requested: new Set(["cycles", "workouts"]),
+		state: {},
+	});
+	assert.ok(keptCount >= 1);
+	assert.equal(
+		harness.emitted.filter((record) => record.stream === "workouts").length,
+		keptCount,
+	);
+	const skip = harness.protocolMessages.find(
+		(message) => message.type === "SKIP_RESULT",
+	);
+	assert.equal(skip?.stream, "workouts");
+	assert.deepEqual(skip?.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+	const stateStreams = harness.protocolMessages
+		.filter((message) => message.type === "STATE")
+		.map((message) => message.stream);
+	assert.equal(stateStreams.includes("workouts"), false);
+	assert.equal(stateStreams.includes("cycles"), true);
+});
+
 for (const [label, result, pattern] of [
 	["401", { status: 401, json: null }, /owner_repair_required/u],
 	["403", { status: 403, json: null }, /owner_repair_required/u],
