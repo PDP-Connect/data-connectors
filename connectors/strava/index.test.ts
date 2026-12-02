@@ -395,6 +395,32 @@ test("a second run resumes from the cursor rather than re-reading everything", a
 	);
 });
 
+test("incremental import keeps offset siblings and newly added same-instant activities", async () => {
+	const boundary = ROW_RIDE.replace("11385479491", "11385479492")
+		.replace("2024-06-01T06:00:00Z", "2024-06-01T03:00:00+0200");
+	const later = ROW_RIDE.replace("11385479491", "11385479493")
+		.replace("2024-06-01T06:00:00Z", "2024-06-01T02:00:00Z");
+	await withImportDir({ "activities.csv": `${HEADER}\n${ROW_RUN}\n${boundary}\n${later}\n` }, async (dir) => {
+		const result = await run(dir, { activities: { last_start_time: "2024-06-01T06:00:00+05:00" } });
+		const rows = recordsOf(result, "activities");
+		assert.equal(rows.length, 2);
+		assert.ok(rows.some((r) => r.start_time === "2024-06-01T02:00:00Z"));
+		assert.ok(rows.some((r) => String(r.start_time).startsWith("2024-06-01T03:00:00")));
+		const state = messagesOf(result, "STATE").at(-1) as { cursor?: Record<string, unknown> };
+		assert.equal(state.cursor?.last_start_time, "2024-06-01T02:00:00Z");
+	});
+});
+
+test("an offset-bearing record produces a canonical checkpoint, preserving its source offset", async () => {
+	const offset = ROW_RIDE.replace("2024-06-01T06:00:00Z", "2024-06-01T06:00:00+05:00");
+	await withImportDir({ "activities.csv": `${HEADER}\n${offset}\n` }, async (dir) => {
+		const result = await run(dir);
+		assert.equal(recordsOf(result, "activities")[0]?.start_time, "2024-06-01T06:00:00+05:00");
+		const state = messagesOf(result, "STATE").at(-1) as { cursor?: Record<string, unknown> };
+		assert.equal(state.cursor?.last_start_time, "2024-06-01T01:00:00Z");
+	});
+});
+
 test("unreadable rows do NOT stall the cursor — they fail identically next run", async () => {
 	const broken = "not-an-id,,,,,,,,,,,,,,,,,,";
 	await withImportDir(
@@ -406,7 +432,7 @@ test("unreadable rows do NOT stall the cursor — they fail identically next run
 			// Holding here would stall for ever: those rows are unreadable on every
 			// future import too, so the connector would re-read the whole archive
 			// each time and "the second run resumes" would never be true.
-			assert.equal(state?.cursor?.last_start_time, "2024-05-20T13:05:32");
+			assert.equal(state?.cursor?.last_start_time, "2024-05-20T13:05:32Z");
 		},
 	);
 });
