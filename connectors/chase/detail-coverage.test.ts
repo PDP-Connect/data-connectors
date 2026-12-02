@@ -780,6 +780,51 @@ for (const amount of ["0", "-0.00", "+12.34", "-12.34", "0.01"]) {
 		assert.equal(records[0]?.amount, Math.round(Number(amount) * 100));
 	});
 }
+const qfxRowWith = (fitid: string, extra: string): string =>
+	`<STMTTRN><TRNTYPE>DEBIT</TRNTYPE><DTPOSTED>20260415</DTPOSTED><TRNAMT>-50.00</TRNAMT><FITID>${fitid}</FITID>${extra}</STMTTRN>`;
+
+test("real QFX: a transaction that states its own currency is labelled with it, not the statement default", async () => {
+	const { outcome, records } = await runQfxFixture(
+		VALID_QFX_ROW +
+			qfxRowWith(
+				"stated-eur",
+				"<CURRENCY><CURRATE>1.0837</CURRATE><CURSYM>EUR</CURSYM></CURRENCY>",
+			) +
+			qfxRowWith(
+				"converted-from-eur",
+				"<ORIGCURRENCY><CURRATE>1.0837</CURRATE><CURSYM>EUR</CURSYM></ORIGCURRENCY>",
+			),
+	);
+	assert.equal(outcome.kind, "hydrated");
+	assert.deepEqual(
+		records.map((r) => [r.fitid, r.amount, r.currency]),
+		[
+			["valid-1", -1234, "USD"],
+			// CURRENCY: TRNAMT is in CURSYM.
+			["stated-eur", -5000, "EUR"],
+			// ORIGCURRENCY: TRNAMT is already converted to CURDEF.
+			["converted-from-eur", -5000, "USD"],
+		],
+	);
+});
+
+test("real QFX: a transaction with an unreadable stated currency is a partial parse, not a statement-default amount", async () => {
+	const { deps, outcome, records, messages } = await runQfxFixture(
+		VALID_QFX_ROW +
+			qfxRowWith("no-symbol", "<CURRENCY><CURRATE>1.0837</CURRATE></CURRENCY>"),
+	);
+	assert.equal(outcome.kind, "gap");
+	assert.deepEqual(
+		records.map((r) => r.fitid),
+		["valid-1"],
+	);
+	assert.deepEqual(
+		deps.maxSeenByAccount[QFX_ACCOUNT.internal_id],
+		PRIOR_QFX_CURSOR,
+	);
+	assert.deepEqual(coverageOf(messages)?.gap_keys, [QFX_ACCOUNT.internal_id]);
+});
+
 test("production balance no-hook rejection remains unaccounted, not hydrated or an invented gap", async () => {
 	const bad =
 		"<STMTTRN><DTPOSTED>20260410</DTPOSTED><TRNAMT>8.00</TRNAMT></STMTTRN>";

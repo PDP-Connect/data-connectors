@@ -201,7 +201,7 @@
 					},
 					"currency": {
 						"type": "string",
-						"description": "Always 'USD' for Chase retail accounts. QFX CURDEF."
+						"description": "ISO 4217 code of the currency `amount` is in: the transaction's own QFX CURRENCY/CURSYM when it states one, otherwise the statement's CURDEF. 'USD' when the statement names no currency."
 					},
 					"type": {
 						"type": ["string", "null"],

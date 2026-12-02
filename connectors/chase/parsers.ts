@@ -30,6 +30,7 @@ import type {
 const HASH_SLUG_LEN = 32;
 const CENTS_MULTIPLIER = 100;
 const QFX_TRANSACTION_AMOUNT_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+const QFX_CURRENCY_SYMBOL_RE = /^[A-Z]{3}$/;
 
 // ─── Shared module-scope regexes (Biome useTopLevelRegex) ────────────────
 // These were hoisted from page.evaluate() callbacks when we moved DOM
@@ -844,6 +845,28 @@ export interface QfxExtractionIntegrity {
 	sourceShapeValid: boolean;
 }
 
+/**
+ * The currency TRNAMT is denominated in. OFX lets a STMTTRN override the
+ * statement's CURDEF with a <CURRENCY> aggregate, whose CURSYM then names
+ * the amount's currency. <ORIGCURRENCY> is the opposite case: TRNAMT is
+ * already converted to CURDEF, so it does not change the label.
+ *
+ * Returns null when the row states a currency that cannot be read: labelling
+ * that amount with the statement default would assert a currency the source
+ * contradicts.
+ */
+function transactionCurrency(
+	txn: OfxValue,
+	statementCurrency: string,
+): string | null {
+	const stated = ofxGet(txn, "CURRENCY");
+	if (stated === undefined) {
+		return statementCurrency;
+	}
+	const symbol = (ofxString(ofxGet(stated, "CURSYM")) ?? "").trim();
+	return QFX_CURRENCY_SYMBOL_RE.test(symbol) ? symbol : null;
+}
+
 function extractTransactions(
 	stmt: OfxValue,
 	currency: string,
@@ -867,8 +890,10 @@ function extractTransactions(
 		const fitid = ofxString(ofxGet(t, "FITID")) ?? "";
 		const date = ofxDateToIso(ofxGet(t, "DTPOSTED"));
 		const parsedDate = date ? Date.parse(`${date}T00:00:00.000Z`) : Number.NaN;
+		const txnCurrency = transactionCurrency(t, currency);
 		if (
 			!(
+				txnCurrency &&
 				QFX_TRANSACTION_AMOUNT_RE.test(amtStr) &&
 				Number.isFinite(Number(amtStr)) &&
 				Number.isSafeInteger(amountCents) &&
@@ -884,7 +909,7 @@ function extractTransactions(
 			fitid,
 			date,
 			amount_cents: amountCents,
-			currency,
+			currency: txnCurrency,
 			type: ofxString(ofxGet(t, "TRNTYPE")),
 			name: ofxString(ofxGet(t, "NAME")),
 			memo: ofxString(ofxGet(t, "MEMO")),
