@@ -106,9 +106,8 @@ function extractFromObject(obj: {
 	content?: unknown;
 	text?: unknown;
 }): string | null {
-	if (obj.content) {
-		return extractContent(obj.content);
-	}
+	const nested = extractContent(obj.content);
+	if (nested !== null) return nested;
 	if (typeof obj.text === "string") {
 		return obj.text;
 	}
