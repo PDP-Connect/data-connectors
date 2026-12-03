@@ -111,6 +111,20 @@ test("parseDurationSeconds: parses an hours-and-minutes display string", () => {
 	assert.equal(parseDurationSeconds("1 hour 12 minutes"), 4320);
 });
 
+test("parseDurationSeconds recognises receipt abbreviations", () => {
+	assert.equal(parseDurationSeconds("1 hr 5 min"), 3900);
+	assert.equal(parseDurationSeconds("2 hrs"), 7200);
+	assert.equal(parseDurationSeconds("45 mins"), 2700);
+});
+
+test("parseIsoDateTime rejects impossible clock and offset components", () => {
+	for (const value of ["24:00:00+01:30", "25:00:00+01:30", "12:59:60+01:30", "12:59:00+24:00", "12:59:00+99:99", "12:59:00+01:60", "12:59:00-24:00"]) {
+		assert.equal(parseIsoDateTime(`2026-04-15T${value}`), null, value);
+	}
+	assert.equal(parseIsoDateTime("2026-04-15T23:59:59+01:30"), "2026-04-15T22:29:59.000Z");
+	assert.equal(parseIsoDateTime("2026-04-15T00:30:00+01:30"), "2026-04-14T23:00:00.000Z");
+});
+
 test("parseDurationSeconds: returns null for empty/unparseable input", () => {
 	assert.equal(parseDurationSeconds(null), null);
 	assert.equal(parseDurationSeconds(""), null);
@@ -218,6 +232,7 @@ test("tripRecord: keeps the source's distance unit and duration text as display 
 	assert.ok(record);
 	assert.equal(record.distance_display, "12.3 miles");
 	assert.equal(record.duration_display, "1 hr 5 min");
+	assert.equal(record.duration_seconds, 3900);
 });
 
 test("tripRecord: leaves distance_display null for an unrecognised unit", () => {
