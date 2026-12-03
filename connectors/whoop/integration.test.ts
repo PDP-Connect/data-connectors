@@ -1032,7 +1032,7 @@ test("collectWhoop withholds aggregate coverage and checkpoints after a later wi
 test("collectWhoop splits saturated windows instead of silently losing cycles at the provider cap", async () => {
 	const bootstrap = await fixture("bootstrap.json");
 	const [complete] = parseCyclesResponse(await fixture("cycles.json"));
-	assert.ok(complete);
+	assert.ok(complete?.recovery);
 	const records = Array.from({ length: 101 }, (_, index) => {
 		const start = new Date(
 			Date.parse("2026-04-01T00:00:00.000Z") + index * 86_400_000,
@@ -1040,6 +1040,24 @@ test("collectWhoop splits saturated windows instead of silently losing cycles at
 		const end = new Date(start.getTime() + 86_400_000);
 		return {
 			...complete,
+			recovery:
+				index === 9
+					? { ...complete.recovery, created_at: "2026-04-10T06:00:00.000Z" }
+					: null,
+			sleeps:
+				index === 9
+					? complete.sleeps.map((sleep) => ({
+							...sleep,
+							during: "['2026-04-09T22:00:00.000Z','2026-04-10T06:00:00.000Z')",
+						}))
+					: [],
+			workouts:
+				index === 9
+					? complete.workouts?.map((workout) => ({
+							...workout,
+							during: "['2026-04-10T08:00:00.000Z','2026-04-10T09:00:00.000Z')",
+						}))
+					: [],
 			cycle: {
 				...complete.cycle,
 				id: 2000 + index,
@@ -1066,15 +1084,25 @@ test("collectWhoop splits saturated windows instead of silently losing cycles at
 						const day = Date.parse(record.cycle.days.slice(2, 12)) + 43_200_000;
 						return day + 86_400_000 > start && day < end;
 					})
-					.slice(0, 100),
+					.slice(0, 100)
+					.map((record) =>
+						Date.parse("2026-04-10T06:00:00.000Z") >= start &&
+						Date.parse("2026-04-10T06:00:00.000Z") < end
+							? record
+							: { ...record, recovery: null, sleeps: [], workouts: [] },
+					),
 			};
 		},
 		now: NOW,
-		requested: new Set(["cycles"]),
+		requested: new Set(["cycles", "recoveries", "sleeps", "workouts"]),
 		state: {},
 	});
 	assert.equal(
-		new Set(harness.emitted.map((record) => record.data.id)).size,
+		new Set(
+			harness.emitted
+				.filter((record) => record.stream === "cycles")
+				.map((record) => record.data.id),
+		).size,
 		101,
 	);
 	assert.ok(calls.every((url) => url.searchParams.get("limit") === "100"));
@@ -1084,6 +1112,19 @@ test("collectWhoop splits saturated windows instead of silently losing cycles at
 	assert.ok(receipt?.type === "DETAIL_COVERAGE");
 	assert.equal(receipt.considered, 101);
 	assert.equal(receipt.covered, 101);
+	for (const stream of ["recoveries", "sleeps", "workouts"]) {
+		assert.equal(
+			harness.emitted.filter((record) => record.stream === stream).length,
+			1,
+		);
+		const boundary = harness.protocolMessages.find(
+			(message) =>
+				message.type === "DETAIL_COVERAGE" && message.stream === stream,
+		);
+		assert.ok(boundary?.type === "DETAIL_COVERAGE");
+		assert.equal(boundary.considered, 1);
+		assert.equal(boundary.covered, 1);
+	}
 });
 
 test("collectWhoop backfills a newly requested stream even when another stream already has a cursor", async () => {

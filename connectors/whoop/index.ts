@@ -484,20 +484,37 @@ async function emitAggregateRecord(
 }
 
 export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
-	const counts: Record<WhoopStream, { considered: number; covered: number }> = {
-		profile: { considered: 0, covered: 0 },
-		body: { considered: 0, covered: 0 },
-		cycles: { considered: 0, covered: 0 },
-		recoveries: { considered: 0, covered: 0 },
-		sleeps: { considered: 0, covered: 0 },
-		workouts: { considered: 0, covered: 0 },
+	const newBoundary = () => ({
+		considered: new Set<string>(),
+		covered: new Set<string>(),
+	});
+	const counts = {
+		profile: newBoundary(),
+		body: newBoundary(),
+		cycles: newBoundary(),
+		recoveries: newBoundary(),
+		sleeps: newBoundary(),
+		workouts: newBoundary(),
+	};
+	const consider = (stream: WhoopStream, id: string | number): void => {
+		if (args.requested.has(stream)) counts[stream].considered.add(String(id));
 	};
 	const emitSelected = async (
 		stream: WhoopStream,
 		data: RecordData,
 	): Promise<void> => {
-		if (args.isRecordSelected?.(stream, data) === false) return;
-		counts[stream].considered += 1;
+		const key = String(data.id);
+		const boundary = counts[stream];
+		if (args.isRecordSelected?.(stream, data) === false) {
+			if (!boundary.covered.has(key)) boundary.considered.delete(key);
+			return;
+		}
+		if (boundary.covered.has(key)) return;
+		if (!boundary.considered.has(key)) {
+			throw new Error(
+				`whoop_schema_drift: ${stream} output identity was not enumerated`,
+			);
+		}
 		let accepted = false;
 		await args.emitRecord(stream, data, {
 			beforeEmit: () => {
@@ -505,13 +522,14 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 				return Promise.resolve();
 			},
 		});
-		if (accepted) counts[stream].covered += 1;
+		if (accepted) boundary.covered.add(key);
 	};
 	const commitBoundary = async (
 		stream: WhoopStream,
 		cursor: Record<string, string>,
 	): Promise<void> => {
-		const { considered, covered } = counts[stream];
+		const considered = counts[stream].considered.size;
+		const covered = counts[stream].covered.size;
 		await args.emit(
 			buildDetailCoverageMessage({
 				stream,
@@ -529,10 +547,12 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 	};
 	const bootstrap = await fetchBootstrap(args.fetchPath);
 	if (args.requested.has("profile")) {
+		consider("profile", bootstrap.user.id);
 		await emitSelected("profile", profileRecord(bootstrap));
 		await commitBoundary("profile", { observed_at: args.now.toISOString() });
 	}
 	if (args.requested.has("body")) {
+		consider("body", bootstrap.user.id);
 		await emitSelected("body", bodyRecord(bootstrap));
 		await commitBoundary("body", { observed_at: args.now.toISOString() });
 	}
@@ -576,7 +596,6 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 		return [...left, ...(await readWindow(middle, end))];
 	};
 	let windows = 0;
-	const seenCycles = new Set<number>();
 	while (start < args.now) {
 		if (windows >= MAX_WINDOWS) {
 			throw new Error(
@@ -587,25 +606,14 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 			Math.min(addDays(start, WINDOW_DAYS).getTime(), args.now.getTime()),
 		);
 		const records = await readWindow(start, end);
-		// WHOOP includes cycles intersecting a date window, so both halves
-		// can contain the boundary cycle. Prefer its later response within
-		// this window, and never emit/count it again in the next window.
-		const cyclesById = new Map<number, WhoopCycleRecord>();
-		for (const record of records) cyclesById.set(record.cycle.id, record);
-		for (const record of cyclesById.values()) {
-			if (seenCycles.has(record.cycle.id)) continue;
-			seenCycles.add(record.cycle.id);
-			if (
-				args.requested.has("recoveries") &&
-				record.recovery &&
-				"state" in record.recovery
-			) {
-				counts.recoveries.considered += 1;
-			}
-			if (args.requested.has("sleeps")) {
-				counts.sleeps.considered += record.sleeps.filter(
-					(sleep) => "state" in sleep,
-				).length;
+		for (const record of records) {
+			// A boundary cycle can occur in both windows with different nested
+			// measurements. Enumerate and deduplicate each stream independently.
+			consider("cycles", record.cycle.id);
+			if (record.recovery) consider("recoveries", record.cycle.id);
+			for (const sleep of record.sleeps) consider("sleeps", sleep.activity_id);
+			for (const workout of record.workouts ?? []) {
+				if (workout.activity_id) consider("workouts", workout.activity_id);
 			}
 			await emitAggregateRecord(record, args.requested, emitSelected);
 		}
