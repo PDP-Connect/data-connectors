@@ -44,6 +44,7 @@
 
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join, relative } from "node:path";
 import { isMainModule } from "@pdpp/connector-protocol";
 import { KNOWN_SCAFFOLD_CONNECTORS } from "../src/connector-conformance-roster.ts";
@@ -74,6 +75,7 @@ import {
 } from "./conformance-readiness.ts";
 import { evaluateConnectorEvidence } from "./connector-evidence-summary.ts";
 import type { ConnectorMutationResult } from "./mock-mutation-check.ts";
+import { testCommands } from "./test-dispatch.mjs";
 
 export function checkManifest(connector: string): Step {
 	const file = manifestPath(connector);
@@ -117,9 +119,24 @@ export function checkManifest(connector: string): Step {
 	}
 }
 
+/** Runs one test command and reports how it ended, so tests can pass a fake. */
+export type TestRunner = (
+	command: string,
+	args: readonly string[],
+	options: { cwd: string; env: NodeJS.ProcessEnv },
+) => { status: number | null; error?: Error };
+
+// Only the exit status decides this step, so the suite's output is
+// discarded rather than buffered. Any buffer bound is one a passing suite
+// can outgrow: chatgpt's prints about 72 MB, past the 64 MB this used to
+// hold, and the overflow (ENOBUFS) read as a failing suite.
+const spawnTestCommand: TestRunner = (command, args, { cwd, env }) =>
+	spawnSync(command, args, { cwd, env, stdio: "ignore", timeout: 300_000 });
+
 export function checkTests(
 	connector: string,
 	connectorsRoot: string = CONNECTORS_DIR,
+	run: TestRunner = spawnTestCommand,
 ): Step {
 	const dir = join(connectorsRoot, connector);
 	if (!existsSync(dir)) {
@@ -142,23 +159,32 @@ export function checkTests(
 			verdict: "UNKNOWN",
 		};
 	}
-	// Only the exit status decides this step, so the suite's output is
-	// discarded rather than buffered. Any buffer bound is one a passing suite
-	// can outgrow: chatgpt's prints about 72 MB, past the 64 MB this used to
-	// hold, and the overflow (ENOBUFS) read as a failing suite.
-	const run = spawnSync(
-		process.execPath,
-		["--test", "--import", "tsx", ...testFiles.map((f) => join(dir, f))],
-		{ cwd: PACKAGE_ROOT, stdio: "ignore", timeout: 300_000 },
-	);
-	if (run.status === 0 && !run.error) {
+	// Files registered in VITEST_TESTS import vitest and cannot run under
+	// node --test; testCommands sends each file to its own runner.
+	let failed: { status: number | null; error?: Error } | undefined;
+	for (const command of testCommands(
+		testFiles.map((f) => join(dir, f)),
+		String(Math.max(1, availableParallelism() - 1)),
+	)) {
+		const result = run(command.command, command.args, {
+			cwd: PACKAGE_ROOT,
+			env: { ...process.env, ...command.env },
+		});
+		if (result.status !== 0 || result.error) {
+			failed = result;
+			break;
+		}
+	}
+	if (!failed) {
 		return {
 			detail: `${testFiles.length} test file(s) pass`,
 			name: "tests",
 			verdict: "PASS",
 		};
 	}
-	const how = run.error ? `did not finish (${run.error.message})` : "FAILS";
+	const how = failed.error
+		? `did not finish (${failed.error.message})`
+		: "FAILS";
 	return {
 		detail: `suite ${how} — run: npx tsx --test connectors/${connector}/*.test.ts`,
 		name: "tests",

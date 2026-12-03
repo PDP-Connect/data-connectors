@@ -400,7 +400,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.71",
+				"version": "0.2.72",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -1088,7 +1088,8 @@
 					"export_conversations_missing": "Your Claude data export has no conversations file in a format this connector recognizes, so conversations and messages were not imported. Your existing data was not changed.",
 					"export_manifest_incomplete": "Your Claude export is incomplete or inconsistent. Affected data was not marked as fully imported.",
 					"export_conversations_incomplete": "Your Claude export is missing some conversation files. Conversations and messages were not marked as fully imported.",
-					"export_projects_missing": "Your Claude export has no complete projects section. Projects and project documents were not marked as fully imported."
+					"export_projects_missing": "Your Claude export has no complete projects section. Projects and project documents were not marked as fully imported.",
+					"anthropic_manifest_too_large": "Your Claude export manifest is larger than this connector can read safely, so nothing was imported. Your existing data was not changed."
 				},
 				"mobile": {
 					"pageshim": {
@@ -4062,7 +4063,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.29",
+				"version": "0.2.30",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -28913,7 +28914,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.28",
+				"version": "0.2.30",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",

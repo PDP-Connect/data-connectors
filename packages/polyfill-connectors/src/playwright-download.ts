@@ -120,6 +120,7 @@ export async function savePlaywrightDownloadDetailed(
 		return { bytes: mirrored, source: "saveAs" };
 	}
 	let saveAsError: string | undefined;
+	let saveErr: unknown;
 	try {
 		await download.saveAs(targetPath);
 		const size = await statSize(targetPath);
@@ -127,15 +128,17 @@ export async function savePlaywrightDownloadDetailed(
 			return { bytes: size, source: "saveAs" };
 		}
 		saveAsError = "saveAs_returned_zero_bytes";
-	} catch (saveErr) {
-		saveAsError = downloadErrorMessage(saveErr);
+	} catch (err) {
+		saveErr = err;
+		saveAsError = downloadErrorMessage(err);
 	}
 	if (!download.createReadStream) {
 		const failure = download.failure
 			? await download.failure().catch((): null => null)
 			: null;
-		throw new Error(
+		throw downloadSaveError(
 			`download.saveAs failed (${saveAsError})${failure ? `; download.failure=${failure}` : ""}`,
+			saveErr,
 		);
 	}
 	try {
@@ -147,11 +150,11 @@ export async function savePlaywrightDownloadDetailed(
 		const failure = download.failure
 			? await download.failure().catch((): null => null)
 			: null;
-		throw new Error(
+		throw downloadSaveError(
 			`download.saveAs failed (${saveAsError}); createReadStream failed (${downloadErrorMessage(
 				streamErr,
 			)})${failure ? `; download.failure=${failure}` : ""}`,
-			{ cause: streamErr },
+			streamErr,
 		);
 	}
 }
@@ -223,6 +226,20 @@ async function statSize(path: string): Promise<number> {
 	} catch {
 		return 0;
 	}
+}
+
+/**
+ * Wrap a download persistence failure without dropping a string `code`
+ * the runtime binding set on it (for example a spent one-shot export
+ * link): callers dispatch on that code, so wrapping must preserve it.
+ */
+function downloadSaveError(message: string, cause: unknown): Error {
+	const error = new Error(message, { cause });
+	const code = (cause as { code?: unknown } | null)?.code;
+	if (typeof code === "string") {
+		(error as Error & { code: string }).code = code;
+	}
+	return error;
 }
 
 function downloadErrorMessage(err: unknown): string {

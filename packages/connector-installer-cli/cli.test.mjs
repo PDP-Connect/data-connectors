@@ -128,6 +128,31 @@ test("an explicitly empty option value names the missing value", async () => {
   assert.equal(result.stderr.trim(), "Missing value for --lock");
 });
 
+test("install and verify refuse competing sources before reading either", async () => {
+  await withTempDir(async (dir) => {
+    const root = join(dir, "install");
+    const missing = join(dir, "missing.lock");
+    // Give the parser an invalid reference first; the baseline takes its parsing path,
+    // not the explicit local exclusivity decision. No test case needs a registry.
+    const env = { NODE_OPTIONS: "--import=data:text/javascript,globalThis.fetch=()=>{throw%20new%20Error('unexpected%20network%20in%20fixture')}" };
+    for (const command of ["install", "verify"]) {
+      const tail = ["--install-root", root, "--layout", "snapshot"];
+      for (const reference of ["not an OCI reference", "ghcr.io/example/connector@sha256:" + "a".repeat(64)]) {
+        const both = await runCli([command, "--lock", missing, "--oci", reference, ...tail], { env });
+        assert.equal(both.code, 1, both.stderr);
+        assert.match(both.stderr, /--lock and --oci are mutually exclusive/);
+        assert.equal(both.stdout, "");
+        assert.equal(existsSync(root), false);
+      }
+      for (const only of [["--lock", missing], ["--oci", "not an OCI reference"]]) {
+        const result = await runCli([command, ...only, ...tail], { env });
+        assert.equal(result.code, 1, result.stderr);
+        assert.doesNotMatch(result.stderr, /mutually exclusive/);
+      }
+    }
+  });
+});
+
 for (const command of ["lock", "updates"]) {
   test(`\`${command}\` is not a command`, async () => {
     const result = await runCli([command]);
@@ -256,3 +281,72 @@ test("verify with an unreadable lock file fails before verification and emits no
     assert.equal(existsSync(installRoot), false);
   });
 });
+
+// A flag that does not apply to the chosen command or lock source must be
+// refused, not silently ignored: otherwise a caller can believe it changed
+// what gets installed or verified when it changed nothing.
+for (const { name, command, extra, message } of [
+  {
+    name: "install refuses --connector-id without --oci",
+    command: "install",
+    extra: ["--connector-id", "acme"],
+    message: "--connector-id requires --oci",
+  },
+  {
+    name: "verify refuses --version without --oci",
+    command: "verify",
+    extra: ["--version", "1.2.3"],
+    message: "--version requires --oci",
+  },
+  {
+    name: "install refuses --connector-id and --version without --oci",
+    command: "install",
+    extra: ["--connector-id", "acme", "--version", "1.2.3"],
+    message: "--connector-id and --version require --oci",
+  },
+  {
+    name: "install refuses --lock combined with --oci",
+    command: "install",
+    extra: ["--oci", `ghcr.io/pdp-connect/connector/ynab@sha256:${"a".repeat(64)}`],
+    message: "--lock and --oci are mutually exclusive",
+  },
+  {
+    name: "verify refuses --lock combined with --oci",
+    command: "verify",
+    extra: ["--oci", `ghcr.io/pdp-connect/connector/ynab@sha256:${"a".repeat(64)}`],
+    message: "--lock and --oci are mutually exclusive",
+  },
+  {
+    name: "verify refuses --prune",
+    command: "verify",
+    extra: ["--prune"],
+    message: "--prune cannot be used with verify",
+  },
+  {
+    name: "verify refuses --connector-id without --oci and --prune together",
+    command: "verify",
+    extra: ["--connector-id", "acme", "--prune"],
+    message: "--connector-id requires --oci; --prune cannot be used with verify",
+  },
+]) {
+  test(name, async () => {
+    await withTempDir(async (dir) => {
+      const lockPath = writeLock(dir, { lockVersion: "2.0", connectors: [] });
+      const installRoot = join(dir, "install");
+      const result = await runCli([
+        command,
+        "--lock",
+        lockPath,
+        ...extra,
+        "--install-root",
+        installRoot,
+        "--layout",
+        "snapshot",
+      ]);
+      assert.equal(result.code, 1);
+      assert.equal(result.stdout, "");
+      assert.equal(result.stderr.trim(), message);
+      assert.equal(existsSync(installRoot), false);
+    });
+  });
+}

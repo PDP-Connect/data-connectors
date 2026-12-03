@@ -12,6 +12,7 @@
 //   attachDownloadQueue -> goto(/export/{org}/download/{nonce})
 //   -> waitForNextDownload -> mkdtemp -> savePlaywrightDownload(zip file)
 //   -> openSync/statSync -> readZipEntriesFromFile -> closeSync -> rm
+//   (readManifestDownload: openSync -> fstatSync -> readSync -> closeSync)
 // PageShim flow, same calls:
 //   goto(download URL) is not navigated; the URL is kept.
 //   waitForNextDownload -> page.captureDownload(url): the host mints the
@@ -20,7 +21,7 @@
 //   savePlaywrightDownload -> page.extractZipEntries(): the host inflates
 //     the .json entries. The result is kept in memory under the zip path.
 //   readZipEntriesFromFile -> entries from that result.
-//   readManifestDownload -> always "not a manifest" (see readFileSync).
+//   readManifestDownload -> always "not a manifest" (see readSync).
 // A host error that will not clear on retry (spent nonce, auth, bad URL,
 // unreadable archive) is thrown from savePlaywrightDownload. A spent link
 // gets code EXPORT_LINK_SPENT, which index.ts handles: it drops a resumed
@@ -248,15 +249,34 @@ export function statSync(path: string): { size: number } {
 	if (!archives.has(path)) throw new Error(`ENOENT: ${path}`);
 	return { size: 0 };
 }
-// readManifestDownload (index.ts) reads a small nonce download to see if it
-// is a split-export manifest instead of a ZIP. On this host that cannot
-// happen: captureDownload reports ready only for a body that starts with
-// "PK", and any other body (a manifest JSON too) is "not ready". So a saved
-// path here is always a ZIP, and only its magic bytes are returned. The
-// statSync size of 0 already makes index.ts skip this call.
-export function readFileSync(path: string): Uint8Array {
-	if (!archives.has(path)) throw new Error(`ENOENT: ${path}`);
-	return new Uint8Array([0x50, 0x4b]);
+export function fstatSync(fd: number): { size: number } {
+	const path = openFiles.get(fd);
+	if (path === undefined || !archives.has(path))
+		throw new Error(`EBADF: ${fd}`);
+	return { size: 0 };
+}
+// readManifestDownload (index.ts) sniffs a nonce download to see if it is a
+// split-export manifest instead of a ZIP. On this host that cannot happen:
+// captureDownload reports ready only for a body that starts with "PK", and
+// any other body (a manifest JSON too) is "not ready". So a saved file here
+// is always a ZIP, and a read returns its magic bytes. The fstatSync size of
+// 0 already makes index.ts return before this call.
+export function readSync(
+	fd: number,
+	buffer: Uint8Array,
+	offset: number,
+	length: number,
+	position: number,
+): number {
+	const path = openFiles.get(fd);
+	if (path === undefined || !archives.has(path))
+		throw new Error(`EBADF: ${fd}`);
+	const magic = [0x50, 0x4b];
+	let read = 0;
+	for (; read < length && position + read < magic.length; read += 1) {
+		buffer[offset + read] = magic[position + read] as number;
+	}
+	return read;
 }
 export function closeSync(fd: number): void {
 	openFiles.delete(fd);
