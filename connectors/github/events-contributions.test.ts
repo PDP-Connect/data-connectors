@@ -215,6 +215,28 @@ test("collectEvents: stops at the stored cursor without an upstream since param 
 	);
 });
 
+test("collectEvents: an earlier upper bound does not rewind the saved event cursor", async (t: TestContext) => {
+	const prior = "2026-06-02T00:00:00Z";
+	installEventsFetch(t, [
+		[eventItem("3", "WatchEvent", "2026-06-03T00:00:00Z")],
+	]);
+	const { ctx, states } = makeCtx(["events"], {
+		events: { last_created_at: prior },
+	});
+	await collectEvents({
+		...ctx,
+		requested: new Map([
+			[
+				"events",
+				{ name: "events", time_range: { until: "2026-06-01T00:00:00Z" } },
+			],
+		]),
+	});
+	assert.deepEqual(states.find((state) => state.stream === "events")?.cursor, {
+		last_created_at: prior,
+	});
+});
+
 test("collectEvents: malformed entries are dropped and surfaced as one bounded SKIP_RESULT", async (t: TestContext) => {
 	installEventsFetch(t, [
 		[
