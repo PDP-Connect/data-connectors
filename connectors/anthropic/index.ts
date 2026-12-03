@@ -153,7 +153,13 @@
  * retries the same nonce and does not request a new export.
  */
 
-import { closeSync, openSync, readFileSync, statSync } from "node:fs";
+import {
+	closeSync,
+	openSync,
+	readFileSync,
+	readSync,
+	statSync,
+} from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1097,8 +1103,12 @@ async function readManifestPartZipChunks(
 	}
 }
 
-/** A nonce download larger than this is never a manifest. */
-const MAX_MANIFEST_BYTES = 1024 * 1024;
+/**
+ * Safety bound for a manifest JSON download. Size does not decide the
+ * format (the ZIP magic bytes do); this only caps how much JSON is read
+ * into memory. A non-ZIP file larger than this is not read as a manifest.
+ */
+const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
 
 /**
  * Claude's nonce download can deliver the split-export manifest JSON
@@ -1109,13 +1119,25 @@ const MAX_MANIFEST_BYTES = 1024 * 1024;
  */
 export function readManifestDownload(path: string): ExportManifest | null {
 	const size = statSync(path).size;
-	if (size === 0 || size > MAX_MANIFEST_BYTES) {
+	if (size === 0) {
+		return null;
+	}
+	// Sniff only the first two bytes: ZIP magic (PK) means not a manifest
+	// at any size, without reading the whole archive as JSON.
+	const fd = openSync(path, "r");
+	try {
+		const magic = Buffer.alloc(2);
+		readSync(fd, magic, 0, 2, 0);
+		if (magic[0] === 0x50 && magic[1] === 0x4b) {
+			return null;
+		}
+	} finally {
+		closeSync(fd);
+	}
+	if (size > MAX_MANIFEST_BYTES) {
 		return null;
 	}
 	const bytes = readFileSync(path);
-	if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
-		return null;
-	}
 	const json = safeJsonParse(bytes.toString("utf8"));
 	if (!isPlainObject(json) || !Array.isArray(json.data_files)) {
 		return null;
