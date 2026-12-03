@@ -15,9 +15,11 @@
  *   - search_history (My Activity/Search/MyActivity.json)
  *   - photos (Photos/ directory tree)
  *
- * Incremental: track latest timestamp per stream in state. Photos is full-snapshot,
- * not truly incremental (Takeout is not incremental); cursor tracks latest-seen
- * for range-filter efficiency only.
+ * Incremental: track latest timestamp per stream in state. Photos is
+ * full-snapshot, not truly incremental (Takeout is not incremental): photos
+ * are re-read and every dated photo is emitted on each run (records are keyed
+ * by content hash, so re-emitting is an upsert). The photos cursor records
+ * the latest photo time seen; it does not filter.
  */
 
 import { existsSync } from "node:fs";
@@ -425,15 +427,14 @@ async function emitPhotos(
 	ctx: CollectContext,
 	mediaEntries: DiscoveredPhotoFile[],
 	jsonFilenamesByDir: Map<string, string[]>,
-	since: string | undefined,
+	previousCursor: string | undefined,
 	maxBytes: number,
 ): Promise<{ latest: string | undefined; processedItems: number }> {
 	const { emit, emitRecord } = ctx;
 	const stream = "photos";
-	let latest: string | undefined = since;
+	let latest: string | undefined = previousCursor;
 	let processedItems = 0;
 	let missingTimeCount = 0;
-	let previouslyCoveredCount = 0;
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "google_takeout",
 		emit,
@@ -450,11 +451,6 @@ async function emitPhotos(
 		);
 		if (!record) {
 			missingTimeCount += 1;
-			continue;
-		}
-
-		if (since && record.event_time <= since) {
-			previouslyCoveredCount += 1;
 			continue;
 		}
 
@@ -478,7 +474,6 @@ async function emitPhotos(
 				"Google Takeout skipped photos or videos with no usable date or time.",
 			diagnostics: {
 				missing_time_count: missingTimeCount,
-				previously_covered_count: previouslyCoveredCount,
 			},
 		});
 	}
