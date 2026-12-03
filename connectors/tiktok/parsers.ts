@@ -466,16 +466,21 @@ export function collectionItemCount(collection: Collection): number | null {
 
 // ─── records ─────────────────────────────────────────────────────────────
 
-/** An RFC 3339 UTC instant from Unix seconds. */
-export function secondsToInstant(seconds: number): string {
-	return new Date(seconds * 1000).toISOString();
+/** An RFC 3339 UTC instant from Unix seconds, or null when out of range. */
+export function secondsToInstant(seconds: number): string | null {
+	const date = new Date(seconds * 1000);
+	return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 function httpsUrl(value: unknown): string | null {
 	if (typeof value !== "string" || value.length > 2000) return null;
 	try {
 		const url = new URL(value);
-		return url.protocol === "https:" ? value : null;
+		return url.protocol === "https:" &&
+			url.username === "" &&
+			url.password === ""
+			? value
+			: null;
 	} catch {
 		return null;
 	}

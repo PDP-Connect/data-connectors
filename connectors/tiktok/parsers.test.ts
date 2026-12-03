@@ -2909,3 +2909,28 @@ test("collection counts distinguish proven zero, a large exact count, and unknow
 		null,
 	);
 });
+
+test("an out-of-range Unix time is null, not a throw, and its record is unreadable", () => {
+	assert.equal(secondsToInstant(1e15), null);
+	assert.equal(secondsToInstant(Number.NaN), null);
+	assert.equal(secondsToInstant(86_400), "1970-01-02T00:00:00.000Z");
+	const record = buildVideoRecord(
+		{ id: "90001", createTime: 1e15 },
+		newTextNotes(),
+	);
+	assert.equal(record.created_at, null);
+	assert.equal(validateRecord("videos", record).ok, false);
+});
+
+test("an avatar URL carrying credentials is dropped; a plain https one is kept", () => {
+	const avatarUrl = (avatar_url: string) =>
+		parseAccount({
+			data: { user_id_str: "100007", sec_user_id: "synthetic", avatar_url },
+		})?.avatarUrl;
+	assert.equal(avatarUrl("https://user:pass@example.com/a.png"), null);
+	assert.equal(avatarUrl("https://user@example.com/a.png"), null);
+	assert.equal(
+		avatarUrl("https://example.com/a.png"),
+		"https://example.com/a.png",
+	);
+});
