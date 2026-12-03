@@ -329,7 +329,7 @@ function coreStatedOf(stated: Record<CoreRow, Stated | null>): CoreRow[] {
 const IN_STORE_ITEM_LIST_SELECTOR = "#f3_food_ItemList";
 // "Qty: 1 @ $7.99 each" | "Qty: 2.17 lb @ $6.99/lb"
 const IN_STORE_QTY_RE =
-	/Qty:\s*(\d+(?:\.\d+)?)(?:\s+([A-Za-z]+))?\s*@\s*\$(\d+(?:\.\d+)?)/i;
+	/Qty:\s*(\d+(?:\.\d+)?)(?:\s+([A-Za-z]+))?\s*@\s*\$(\d+(?:\.\d+)?)(?:\s*\/(lb|oz|kg|g)\b|\s+(each)\b)?/i;
 
 /** Elements that show an order-detail page has finished rendering: legacy
  *  item grid, cancelled order, sign-in form, in-store list, or delivery items. */
@@ -864,6 +864,7 @@ function parseInStoreItems(document: Document): OrderDetailItem[] | null {
 			textOf(row.querySelector(".a-column.a-span2.a-span-last")),
 		)?.[1];
 		const unitPrice = qty?.[3];
+		const priceUnit = (qty?.[4] ?? qty?.[5])?.toLowerCase() ?? null;
 		items.push({
 			imageUrl: img?.getAttribute("src") ?? null,
 			lineTotalDollars: lineTotal ? Number(lineTotal) : null,
@@ -871,10 +872,8 @@ function parseInStoreItems(document: Document): OrderDetailItem[] | null {
 			productId,
 			productUrl: productId ? absoluteAmazonUrl(href) : null,
 			quantity: qty?.[1] ? Number(qty[1]) : null,
-			quantityUnit: qty?.[2] ?? (/\beach\b/i.test(rowText) ? "each" : null),
-			priceUnit:
-				/\/(lb|oz|kg|g)\b/i.exec(rowText)?.[1]?.toLowerCase() ??
-				(/\beach\b/i.test(rowText) ? "each" : null),
+			quantityUnit: qty?.[2] ?? (priceUnit === "each" ? "each" : null),
+			priceUnit,
 			unitPriceDollars: unitPrice ? Number(unitPrice) : null,
 		});
 	}
