@@ -62,8 +62,10 @@ function isValidShopDateTime(value: unknown): value is string {
 }
 const PAGINATED_LIST_KEY_RE = /^deliveriesOrdersList:/;
 const CURSOR_LIST_KEY_RE = /^deliveriesOrdersList\(/;
+// An ISO amount may start at its decimal point (".50 USD"); the lookbehind
+// keeps a match from starting inside a longer number.
 const SHOP_MONEY_RE =
-	/(?:\$\s*([\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?)\s*(USD|EUR|GBP|CAD)\b)/i;
+	/(?:\$\s*([\d,]+(?:\.\d{1,2})?)|(?<![\d.,])([\d,]*\.\d{1,2}|[\d,]+)\s*(USD|EUR|GBP|CAD)\b)/i;
 const SHOP_ITEM_COUNT_RE = /\b(\d+)\s*items?\b/i;
 const SHOP_STATUS_RE =
 	/^(delivered|shipped|in transit|processing|cancelled|canceled|fulfilled|partially fulfilled|not shipped)$/i;
@@ -79,15 +81,13 @@ const CARD_HIDDEN_TAGS = new Set(["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT"]);
 // Separate fields unless adjacent inline fragments continue an unfinished price.
 function cardText(node: Node): string {
 	let text = "";
+	let lastFragment = "";
 	const fields: string[] = [];
 	const finishInline = (): void => {
 		if (!text) return;
-		// Match only where the suffix proves the split fraction belongs to money.
-		fields.push(text.replace(
-			/(^|\s)([\d,]+)\s+(\.\d{1,2})(?=\s*(?:USD|EUR|GBP|CAD)\b)/gi,
-			"$1$2$3",
-		));
+		fields.push(text);
 		text = "";
+		lastFragment = "";
 	};
 	const walk = (current: Node): void => {
 		if (current.nodeType === 3) {
@@ -96,8 +96,16 @@ function cardText(node: Node): string {
 			// fraction or a block boundary must not absorb the next numeric field.
 			const continuesPrice = /(?:^|\s)\$[\d,]*(?:\.\d{0,1})?$/.test(text)
 				&& /^[\d.]/.test(fragment);
-			if (!continuesPrice) text += " ";
+			// An ISO price split into fragments (<span>12</span><span>.50 USD</span>
+			// or <span>12</span><span>.50</span><span>USD</span>): join only when
+			// the whole previous fragment is the integer and this fragment is
+			// only the fraction, with or without its code. "Order 12" followed
+			// by ".50 USD" stays apart; SHOP_MONEY_RE then needs the code.
+			const continuesIsoPrice = /^[\d,]+$/.test(lastFragment)
+				&& /^\.\d{1,2}(?:\s*(?:USD|EUR|GBP|CAD)\b|$)/i.test(fragment);
+			if (!continuesPrice && !continuesIsoPrice) text += " ";
 			text += fragment;
+			lastFragment = fragment;
 			return;
 		}
 		const tag = current.nodeType === 1

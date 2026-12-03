@@ -101,8 +101,22 @@ test("parseDomOrderCards does not join a number to a decimal price across blocks
 	const [order] = parseDomOrderCards(
 		'<div class="order-card"><a href="/orders/separate-blocks">Shop</a><div>12</div><div>.50 USD</div></div>',
 	);
-	assert.notEqual(order?.totalCents, 1250);
+	assert.equal(order?.totalCents, 50);
 	assert.equal(order?.currency, "USD");
+});
+
+test("parseDomOrderCards joins a split ISO price only when the integer is its own fragment", () => {
+	for (const { fields, totalCents } of [
+		{ fields: "<span>12</span><span>.50 USD</span>", totalCents: 1250 },
+		{ fields: "<span>Order 12</span><span>.50 USD</span>", totalCents: 50 },
+		{ fields: "<span>.50 USD</span>", totalCents: 50 },
+	]) {
+		const [order] = parseDomOrderCards(
+			`<div class="order-card"><a href="/orders/split-fragments">Shop</a><div>${fields}</div></div>`,
+		);
+		assert.equal(order?.totalCents, totalCents, fields);
+		assert.equal(order?.currency, "USD");
+	}
 });
 
 test("parseDomOrderCards reads status after a nested order summary", () => {
