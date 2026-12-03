@@ -273,13 +273,61 @@ test("failed nutrition evidence cannot become absence or partial panel", () => {
 		status: "error",
 		cause: "panel_partial",
 	});
-	for (const answers of [
-		[absent, panel, failed],
-		[failed, panel, absent],
-	]) {
-		assert.equal(pageEvidence(answers), "unknown");
-		assert.deepEqual(noMatch(answers), failed.failure);
+	const failed2 = {
+		kind: "unknown",
+		failure: { status: "error", cause: "http_error" },
+	} as const;
+	const blocked = {
+		kind: "unknown",
+		failure: { status: "blocked", cause: "robot_check" },
+	} as const;
+	const assertUnknown = (
+		answers: Parameters<typeof pageEvidence>[0],
+		failure:
+			| typeof failed.failure
+			| typeof failed2.failure
+			| typeof blocked.failure,
+	) => {
+		const order = JSON.stringify(answers);
+		assert.equal(pageEvidence(answers), "unknown", order);
+		assert.deepEqual(noMatch(answers), failure, order);
+	};
+
+	const samples = [absent, panel, failed] as const;
+	for (const [i, first] of samples.entries()) {
+		for (const [j, second] of samples.entries()) {
+			if (i === j) continue;
+			const third = samples.find((_, k) => k !== i && k !== j);
+			assert.ok(third);
+			assertUnknown([first, second, third], failed.failure);
+		}
 	}
+	for (const answers of [[failed], [absent, failed], [failed, absent]]) {
+		assertUnknown(answers, failed.failure);
+	}
+	assertUnknown([failed, failed2], failed.failure);
+	assertUnknown([failed2, failed], failed2.failure);
+
+	const mixed = [absent, panel, failed, blocked];
+	for (const answers of [
+		[failed, blocked],
+		[blocked, failed],
+		mixed,
+		[...mixed].reverse(),
+	]) {
+		assertUnknown(answers, blocked.failure);
+	}
+
+	assert.equal(pageEvidence([panel, panel]), "partial");
+	assert.deepEqual(noMatch([panel, panel]), {
+		status: "error",
+		cause: "panel_partial",
+	});
+	assert.equal(pageEvidence([absent, absent]), "none");
+	assert.deepEqual(noMatch([absent, absent]), {
+		status: "not_found",
+		cause: "no_match",
+	});
 });
 
 test("panel selection skips an incomplete first panel and retains a stated upper bound", () => {
