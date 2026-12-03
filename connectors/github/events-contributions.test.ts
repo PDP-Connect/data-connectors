@@ -28,6 +28,7 @@ import {
 	contributionDayRecord,
 	eventRecord,
 	flattenContributionDays,
+	pinnedRepositoryRecord,
 } from "./parsers.ts";
 
 // Same rationale as index.test.ts: resolve pacing waits instantly so these
@@ -432,6 +433,46 @@ test("collectPinnedRepositories: a node missing identity is dropped and surfaced
 	assert.equal(records.length, 1);
 	const skip = skips.find((s) => s.stream === "pinned_repositories");
 	assert.equal(skip?.reason, "github_pinned_item_missing_identity");
+});
+
+test("collectPinnedRepositories: a numeric nameWithOwner is a missing-identity gap, not a covered record", async (t: TestContext) => {
+	installPinnedFetch(t, [
+		{ nameWithOwner: "octocat/hello", name: "hello" },
+		{ nameWithOwner: 42, name: "numeric" },
+	]);
+	const { ctx, records, skips, coverages } = makeCtx(["pinned_repositories"]);
+	await collectPinnedRepositories(ctx);
+
+	assert.deepEqual(
+		records.map((r) => r.data.id),
+		["octocat/hello"],
+	);
+	const skip = skips.find((s) => s.stream === "pinned_repositories");
+	assert.equal(skip?.reason, "github_pinned_item_missing_identity");
+	assert.deepEqual(coverages, [
+		{ stream: "pinned_repositories", considered: 2, covered: 1 },
+	]);
+});
+
+test("pinnedRepositoryRecord: numeric and object nameWithOwner values return null", () => {
+	assert.equal(
+		pinnedRepositoryRecord(
+			{ nameWithOwner: 42 } as unknown as Parameters<
+				typeof pinnedRepositoryRecord
+			>[0],
+			0,
+		),
+		null,
+	);
+	assert.equal(
+		pinnedRepositoryRecord(
+			{ nameWithOwner: { owner: "octocat" } } as unknown as Parameters<
+				typeof pinnedRepositoryRecord
+			>[0],
+			0,
+		),
+		null,
+	);
 });
 
 test("collectPinnedRepositories: empty pin list emits no records and no SKIP_RESULT", async (t: TestContext) => {
