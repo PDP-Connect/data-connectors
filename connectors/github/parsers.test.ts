@@ -813,6 +813,28 @@ test("flattenPinnedRepositories: filters out null nodes", () => {
 	);
 });
 
+test("flattenPinnedRepositories: ignores non-repository pins without shifting repository positions", () => {
+	const gist = { id: "gist", description: "a pinned gist" };
+	const connection: GitHubPinnableItemsConnection = {
+		nodes: [{ nameWithOwner: "a/a" }, gist, { nameWithOwner: "b/b" }],
+	};
+	assert.deepEqual(
+		flattenPinnedRepositories(connection).map((node) => node.nameWithOwner),
+		["a/a", "b/b"],
+	);
+});
+
+test("flattenPinnedRepositories: ignores non-repository pins without shifting repository positions", () => {
+	const gist = { id: "gist", description: "a pinned gist" };
+	const connection: GitHubPinnableItemsConnection = {
+		nodes: [{ nameWithOwner: "a/a" }, gist, { nameWithOwner: "b/b" }],
+	};
+	assert.deepEqual(
+		flattenPinnedRepositories(connection).map((node) => node.nameWithOwner),
+		["a/a", "b/b"],
+	);
+});
+
 test("flattenPinnedRepositories: tolerates a null/undefined connection", () => {
 	assert.deepEqual(flattenPinnedRepositories(null), []);
 	assert.deepEqual(flattenPinnedRepositories(undefined), []);
