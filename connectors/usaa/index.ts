@@ -65,6 +65,7 @@ import {
 	type FingerprintCursor,
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { waitForSelectorCountStable } from "../../packages/polyfill-connectors/src/page-wait.ts";
 import { readPlaywrightDownloadBufferDetailed } from "../../packages/polyfill-connectors/src/playwright-download.ts";
 import { statementFingerprintExcludeKeys } from "../../packages/polyfill-connectors/src/statement-content-fingerprint.ts";
 import {
@@ -206,6 +207,16 @@ const USAA_TRANSACTION_MARKER_SELECTOR =
 	'table[aria-label*="transaction" i], [data-testid*="transaction" i], [id*="transaction" i]';
 const USAA_NAVIGATION_MARKER_SELECTOR =
 	'a[href*="/my/credit-card"], a[role="tab"], [role="tab"]';
+/** Rows of the documents and inbox tables. The two scrapers read the first
+ *  table on the page, so the wait selector is `table tbody tr`. */
+interface TableSelectors {
+	row: string;
+	table: string;
+}
+const DOCUMENTS_TABLE_SELECTORS: TableSelectors = {
+	row: "tbody tr",
+	table: "table",
+};
 const USAA_EXPORT_AFFORDANCE_SELECTOR =
 	"button.ent-as-utility-bar__item.export, button.as_credit__utility-bar-item.as_credit__export";
 
@@ -222,6 +233,8 @@ const INBOX_NAV_TIMEOUT_MS = 25_000;
 const CC_SETTLE_DELAY_MS = 6000;
 const EXPORT_DIALOG_DELAY_MS = 2500;
 const EXPORT_STATE_DELAY_MS = 1500;
+/** How long a page must hold still before a once-per-run settle ends early. */
+const SETTLE_QUIET_MS = 500;
 const EXPORT_CLICK_TIMEOUT_MS = 5000;
 const DOWNLOAD_TIMEOUT_MS = 45_000;
 const RESPONSE_FALLBACK_GRACE_MS = 3000;
@@ -1130,7 +1143,13 @@ export async function extractAccounts(
 			timeout: DASHBOARD_SELECTOR_TIMEOUT_MS,
 		})
 		.catch((): undefined => undefined);
-	await politeDelay(DASHBOARD_SETTLE_DELAY_MS);
+	await waitForSelectorCountStable(page, {
+		selector: ACCOUNT_URL_PREFIXES,
+		quietMs: SETTLE_QUIET_MS,
+		timeoutMs: DASHBOARD_SETTLE_DELAY_MS,
+		reason: "usaa_dashboard_settle",
+		fallbackSleep: (ms) => politeDelay(ms, "usaa_dashboard_settle_fallback"),
+	});
 	return page.evaluate((linkSelector: string): DashboardAccount[] => {
 		// biome-ignore-start lint/performance/useTopLevelRegex: runs in browser context (page.evaluate); module-scoped regexes in Node cannot cross the bridge.
 		const WHITESPACE_RE = /\s+/g;
@@ -1425,7 +1444,7 @@ async function settleOnAccountPage(
 	} catch {
 		return false;
 	}
-	await politeDelay(settleDelayMs);
+	await politeDelay(settleDelayMs, "usaa_offer_escape_settle");
 	await assertSessionAlive();
 	return true;
 }
@@ -1451,7 +1470,7 @@ async function locateExportPage(
 		} catch {
 			continue;
 		}
-		await politeDelay(settleDelayMs);
+		await politeDelay(settleDelayMs, "usaa_account_settle");
 		if (!(await settleOnAccountPage(page, url, settleDelayMs))) {
 			continue;
 		}
@@ -1574,7 +1593,9 @@ async function openExportDialog(
 			await page.keyboard.press("Escape").catch((): undefined => undefined);
 			return false;
 		}
-		await politeDelay(EXPORT_STATE_DELAY_MS);
+		// Left fixed: the date fields are usually in the dialog before the
+		// selection, so their presence does not show the selection took effect.
+		await politeDelay(EXPORT_STATE_DELAY_MS, "usaa_export_select_settle");
 	}
 
 	const startInput = dialog
@@ -1634,8 +1655,8 @@ async function fillExportDateRange(
 	await endIn.pressSequentially(mmddyyyy(untilDate), {
 		delay: KEY_TYPE_DELAY_MS,
 	});
-	await politeDelay(EXPORT_STATE_DELAY_MS);
-	await politeDelay(EXPORT_STATE_DELAY_MS);
+	await politeDelay(EXPORT_STATE_DELAY_MS, "usaa_export_fill_settle");
+	await politeDelay(EXPORT_STATE_DELAY_MS, "usaa_export_fill_settle");
 }
 
 async function tryFillExportDateRange(
@@ -3170,8 +3191,21 @@ function withTransactionFingerprints(
 
 // ─── Statements stream helpers ──────────────────────────────────────────
 
+/** Wait for the documents or inbox table to have rows that held still, capped
+ *  at the fixed sleep this replaces. An empty table takes the full time, as
+ *  before. */
+function waitForDocumentsTable(page: Page, reason: string): Promise<unknown> {
+	return waitForSelectorCountStable(page, {
+		selector: `${DOCUMENTS_TABLE_SELECTORS.table} ${DOCUMENTS_TABLE_SELECTORS.row}`,
+		quietMs: SETTLE_QUIET_MS,
+		timeoutMs: DOCUMENTS_SETTLE_DELAY_MS,
+		reason,
+		fallbackSleep: (ms) => politeDelay(ms, `${reason}_fallback`),
+	});
+}
+
 function scrapeStatementsIndex(page: Page): Promise<DocRow[]> {
-	return page.evaluate((): DocRow[] => {
+	return page.evaluate((selectors: TableSelectors): DocRow[] => {
 		// biome-ignore-start lint/performance/useTopLevelRegex: runs in browser context (page.evaluate); module-scoped regexes in Node cannot cross the bridge.
 		const WS_RE = /\s+/g;
 		// biome-ignore-end lint/performance/useTopLevelRegex: runs in browser context (page.evaluate); module-scoped regexes in Node cannot cross the bridge.
@@ -3181,11 +3215,11 @@ function scrapeStatementsIndex(page: Page): Promise<DocRow[]> {
 			querySelectorAll: (s: string) => El[];
 		}
 
-		const t = document.querySelector("table") as El | null;
+		const t = document.querySelector(selectors.table) as El | null;
 		if (!t) {
 			return [];
 		}
-		return [...t.querySelectorAll("tbody tr")].map(
+		return [...t.querySelectorAll(selectors.row)].map(
 			(tr: El, rowIndex: number) => {
 				const cells = [...tr.querySelectorAll("td")] as El[];
 				const [c0, c1, c2] = cells;
@@ -3197,7 +3231,7 @@ function scrapeStatementsIndex(page: Page): Promise<DocRow[]> {
 				};
 			},
 		);
-	});
+	}, DOCUMENTS_TABLE_SELECTORS);
 }
 
 async function hydratePdfsForIndex(
@@ -3445,7 +3479,7 @@ export async function runStatementsStream(
 			});
 			return false;
 		}
-		await politeDelay(DOCUMENTS_SETTLE_DELAY_MS);
+		await waitForDocumentsTable(deps.page, "usaa_documents_settle");
 
 		const docs = await scrapeStatementsIndex(deps.page);
 		const indexRows = buildIndexRows(docs, accounts);
@@ -3491,7 +3525,7 @@ export async function runStatementsStream(
 // ─── Inbox stream ───────────────────────────────────────────────────────
 
 function scrapeInboxRows(page: Page): Promise<InboxRow[]> {
-	return page.evaluate((): InboxRow[] => {
+	return page.evaluate((selectors: TableSelectors): InboxRow[] => {
 		// biome-ignore-start lint/performance/useTopLevelRegex: runs in browser context (page.evaluate); module-scoped regexes in Node cannot cross the bridge.
 		const WS_RE = /\s+/g;
 		// biome-ignore-end lint/performance/useTopLevelRegex: runs in browser context (page.evaluate); module-scoped regexes in Node cannot cross the bridge.
@@ -3501,11 +3535,11 @@ function scrapeInboxRows(page: Page): Promise<InboxRow[]> {
 			querySelectorAll: (s: string) => El[];
 		}
 
-		const t = document.querySelector("table") as El | null;
+		const t = document.querySelector(selectors.table) as El | null;
 		if (!t) {
 			return [];
 		}
-		return [...t.querySelectorAll("tbody tr")].map((tr: El) => {
+		return [...t.querySelectorAll(selectors.row)].map((tr: El) => {
 			const cells = [...tr.querySelectorAll("td")] as El[];
 			const [c0, c1, c2] = cells;
 			return {
@@ -3514,7 +3548,7 @@ function scrapeInboxRows(page: Page): Promise<InboxRow[]> {
 				preview: (c2?.innerText || "").replace(WS_RE, " ").trim(),
 			};
 		});
-	});
+	}, DOCUMENTS_TABLE_SELECTORS);
 }
 
 /**
@@ -3561,7 +3595,7 @@ export async function runInboxStream(
 			});
 			return false;
 		}
-		await politeDelay(DOCUMENTS_SETTLE_DELAY_MS);
+		await waitForDocumentsTable(page, "usaa_inbox_settle");
 		// Diagnostic-only DOM/ARIA/screenshot snapshot of the inbox table before
 		// the fixed-position [c0,c1,c2] scrape below. Every buildInboxMessageRecord
 		// failure (empty date_short) traces back to this scrape's column mapping,
@@ -3904,7 +3938,7 @@ async function emitCreditCardBillingForCard(
 	options: CreditCardBillingEmitOptions,
 ): Promise<void> {
 	const { emitEntity, emitStats, fingerprintCursor, observedOn } = options;
-	await politeDelay(CC_SETTLE_DELAY_MS);
+	await politeDelay(CC_SETTLE_DELAY_MS, "usaa_credit_card_settle");
 	const billing = await scrapeCreditCardBilling(page);
 	if (emitEntity) {
 		const rec = buildCreditCardBillingRecord(a, billing, nowIso());
