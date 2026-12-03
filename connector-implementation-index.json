@@ -4062,7 +4062,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.27",
+				"version": "0.2.28",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -4607,7 +4607,7 @@
 								},
 								"currency": {
 									"type": "string",
-									"description": "ISO 4217 code of the currency both balances are in: the statement's QFX CURDEF. 'USD' when the statement names no currency. Absent on snapshots collected before connector 0.2.26."
+									"description": "ISO 4217 code of the currency both balances are in: the statement's QFX CURDEF. 'USD' when the statement names no currency. Absent on snapshots collected before connector 0.2.28."
 								}
 							},
 							"required": ["id", "account_id", "as_of"]
