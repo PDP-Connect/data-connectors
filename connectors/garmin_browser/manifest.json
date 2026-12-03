@@ -499,6 +499,7 @@
 			"required": false,
 			"description": "Garmin's heart rate for each of the owner's local calendar days: the day's resting, lowest and highest heart rate, Garmin's seven-day average resting heart rate, and every intraday sample the watch recorded, usually one every two minutes. A day the watch recorded no heart rate for has no record.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Garmin heart rate",
 				"detail": "Resting, lowest and highest heart rate for each day, and the heart rate measured through the day, usually every two minutes."
 			},
