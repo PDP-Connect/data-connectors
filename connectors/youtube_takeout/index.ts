@@ -440,7 +440,7 @@ async function collectWatchHistory(
 	const fact = coverage.get(WATCH_HISTORY_STREAM);
 	if (fact) {
 		fact.expected_file_present = Array.isArray(json);
-		fact.resumed_from_cursor = Boolean(streamState?.last_timestamp);
+		fact.resumed_from_cursor = false;
 	}
 	if (!Array.isArray(json)) {
 		await ctx.emit({
@@ -451,8 +451,8 @@ async function collectWatchHistory(
 		});
 		return;
 	}
-	const since = streamState?.last_timestamp;
-	let latest: string | undefined = since;
+	// The saved timestamp is a reporting high-water mark, not an input filter.
+	let latest: string | undefined = streamState?.last_timestamp;
 	if (fact) fact.enumerated_count = json.length;
 	connectorDiagnostic("youtube_takeout", "watch_history_emit_start", {
 		phase: "emit",
@@ -470,9 +470,9 @@ async function collectWatchHistory(
 		if (!record) {
 			continue;
 		}
-		if (since && record.watched_at <= since) {
-			continue;
-		}
+		// A replacement export can include older and equal-time entries.
+		// Emit each parsed entry and let its stable ID deduplicate repeats.
+
 		await ctx.emitRecord(WATCH_HISTORY_STREAM, { ...record });
 		if (fact) fact.emitted_count += 1;
 		if (!latest || record.watched_at > latest) {

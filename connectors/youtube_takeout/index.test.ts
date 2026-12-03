@@ -178,17 +178,43 @@ test("watch_history: a real-shaped watch-history.json emits RECORD -> STATE for 
 	);
 });
 
-test("watch_history: a second run resumes from the cursor rather than re-emitting", async () => {
-	await withExportDir(
+test("emits backfilled and same-timestamp history", async () => {
+	const saved = "2026-01-02T00:00:00.000Z";
+	const earlier = "2026-01-01T00:00:00.000Z";
+	const records = JSON.stringify([
 		{
-			"YouTube and YouTube Music/history/watch-history.json":
-				WATCH_HISTORY_JSON,
+			header: "YouTube",
+			title: "Watched Equal",
+			titleUrl: "https://www.youtube.com/watch?v=abc123XYZ0",
+			time: saved,
 		},
+		{
+			header: "YouTube",
+			title: "Watched Earlier",
+			titleUrl: "https://www.youtube.com/watch?v=xyz789ABC1",
+			time: earlier,
+		},
+	]);
+	await withExportDir(
+		{ "YouTube and YouTube Music/history/watch-history.json": records },
 		async (dir) => {
-			const second = await run(dir, ["watch_history"], {
-				watch_history: { last_timestamp: "2024-06-05T13:45:22.123Z" },
+			const result = await run(dir, ["watch_history"], {
+				watch_history: { last_timestamp: saved },
 			});
-			assert.equal(recordsOf(second, "watch_history").length, 0);
+			const watched = recordsOf(result, "watch_history");
+			assert.deepEqual(watched.map((entry) => entry.watched_at).sort(), [
+				earlier,
+				saved,
+			]);
+			assert.equal(new Set(watched.map((entry) => entry.id)).size, 2);
+			const state = messagesOf(result, "STATE").find(
+				(message) => message.stream === "watch_history",
+			);
+			assert.deepEqual(state?.cursor, { last_timestamp: saved });
+			assert.equal(
+				diagnosticLines(result.stderr, "coverage")[0]?.resumed_from_cursor,
+				false,
+			);
 		},
 	);
 });
