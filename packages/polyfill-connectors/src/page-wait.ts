@@ -20,6 +20,10 @@ export async function pausePage(
 	reason: string,
 ): Promise<void> {
 	const started = performance.now();
-	await page.waitForTimeout(ms);
-	recordWait(reason, performance.now() - started);
+	try {
+		await page.waitForTimeout(ms);
+	} finally {
+		// A page that closes mid-pause still spent this time waiting.
+		recordWait(reason, performance.now() - started);
+	}
 }

@@ -31,6 +31,22 @@ test("a page pause waits its full time and is recorded under its reason", async 
 	assert.equal(total?.timeouts, 0);
 });
 
+test("a pause cut short by a closed page is still recorded, and its error still ends the run", async () => {
+	clearTotals();
+	const page = {
+		waitForTimeout: async (_ms: number) => {
+			await new Promise((resolve) => setTimeout(resolve, 30));
+			throw new Error("Target page, context or browser has been closed");
+		},
+	};
+	await assert.rejects(pausePage(page, 1_000, "test_pause"), /has been closed/);
+	const [total] = waitTotals();
+	assert.equal(total?.reason, "test_pause");
+	assert.equal(total?.waits, 1);
+	assert.ok((total?.ms ?? 0) >= 20);
+	assert.equal(total?.timeouts, 0);
+});
+
 test("the run's wait totals are written as one diagnostic line per reason, longest first", () => {
 	clearTotals();
 	recordWait("short", 100);
