@@ -1577,7 +1577,7 @@ async function emitGistsPage(
  * most recent 90 days" of a user's public activity, capped at 300 events /
  * 10 pages of 100 (in practice 3 pages cover the whole window). There is no
  * `since` query param, so incrementality is emit-side: skip any event whose
- * `created_at` is at or before the stored cursor rather than asking the API
+ * `created_at` is strictly before the stored cursor (an event at the saved second is re-emitted under its stable id, so a late tie is not lost) rather than asking the API
  * to filter. History older than 90 days is genuinely unavailable — this is
  * stated honestly in the manifest description, not silently truncated.
  */
@@ -1599,7 +1599,7 @@ function emitEventsPage(
 	let droppedMalformed = 0;
 	const emitted: Promise<void>[] = [];
 	for (const e of items) {
-		if (priorCreatedAt && e.created_at && e.created_at <= priorCreatedAt) {
+		if (priorCreatedAt && e.created_at && e.created_at < priorCreatedAt) {
 			return { droppedMalformed, emitted, latest, stop: true };
 		}
 		const rec = eventRecord(e);
