@@ -179,7 +179,7 @@ function collectListPageItems(
 	store: AmazonStore,
 ): ListPageItem[] {
 	const items: ListPageItem[] = [];
-	const seenAsins = new Set<string>();
+	const asinRowsByName = new Map<string, number>();
 	for (const titleEl of card.querySelectorAll<HTMLElement>(
 		".yohtmlc-product-title",
 	)) {
@@ -188,14 +188,15 @@ function collectListPageItems(
 			continue;
 		}
 		if (item.asin) {
-			if (seenAsins.has(item.asin)) {
-				continue;
-			}
-			seenAsins.add(item.asin);
+			const name = normalizeItemName(item.name);
+			asinRowsByName.set(name, (asinRowsByName.get(name) ?? 0) + 1);
 		}
 		items.push(item);
 	}
-	return items;
+	// A name-only row is redundant only if exactly one identified row matches.
+	return items.filter(
+		(item) => item.asin || asinRowsByName.get(normalizeItemName(item.name)) !== 1,
+	);
 }
 
 function parseOrderCard(

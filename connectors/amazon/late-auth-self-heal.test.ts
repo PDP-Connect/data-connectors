@@ -68,6 +68,7 @@ const NEVER_CALLED_SEND_INTERACTION: BrowserCollectContext["sendInteraction"] =
 function makeSequencedDetailPage(
 	landedUrls: string[],
 	html = "<html><body>no order details</body></html>",
+	redirectDuringSelectorWait = false,
 ): {
 	gotoCalls: string[];
 	page: Page;
@@ -87,7 +88,16 @@ function makeSequencedDetailPage(
 					};
 				}
 				if (prop === "waitForSelector") {
-					return (): Promise<null> => Promise.resolve(null);
+					return (selector: string): Promise<null> => {
+						if (redirectDuringSelectorWait) {
+							current = SIGNIN_URL;
+						}
+						const isSignIn = current.includes("/ap/signin");
+						const wantsSignIn = selector === 'form[name="signIn"]';
+						return isSignIn === wantsSignIn
+							? Promise.resolve(null)
+							: Promise.reject(new Error("Timeout waiting for selector"));
+					};
 				}
 				if (prop === "content") {
 					return (): Promise<string> => Promise.resolve(html);
@@ -240,6 +250,15 @@ test("processListOrder: reauthenticate returns false (repair itself failed) → 
 		1,
 		"a failed repair must not spend a retry navigation",
 	);
+	assert.equal(flags.sessionRepairRequired, true);
+});
+
+test("processListOrder: a redirect during selector wait requires repair without retry", async () => {
+	const { deps } = makeDeps();
+	const flags = makeRunFlags();
+	const { gotoCalls, page } = makeSequencedDetailPage([DETAIL_URL], undefined, true);
+	await processListOrder(page, deps, flags, makeListOrder());
+	assert.deepEqual(gotoCalls, [DETAIL_URL]);
 	assert.equal(flags.sessionRepairRequired, true);
 });
 

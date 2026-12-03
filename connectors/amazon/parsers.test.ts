@@ -285,6 +285,36 @@ test("countOrderCardsWithoutOrderId: counts a card with no .yohtmlc-order-id tha
 	assert.equal(countOrderCardsWithoutOrderId(html), 1);
 });
 
+test("parseOrdersListDom: drops only an unambiguous name-only copy", () => {
+	const row = (name: string, asin?: string) =>
+		`<div class="item-box"><div class="yohtmlc-product-title">${
+			asin ? `<a href="/dp/${asin}">${name}</a>` : name
+		}</div></div>`;
+	const orders = parseOrdersListDom(`
+		<div id="ordersContainer"><div class="order-card js-order-card">
+			<div class="yohtmlc-order-id"><span>111-2222222-3333333</span></div>
+			${row("  single   product ")}
+			${row("Single Product", "B01ABCDEFG")}
+			${row("Shared", "B02ABCDEFG")}
+			${row("Shared", "B03ABCDEFG")}
+			${row("Shared")}
+			${row("Name only")}
+			${row("Repeated", "B04ABCDEFG")}
+			${row("Repeated", "B04ABCDEFG")}
+		</div></div>
+	`);
+	assert.equal(orders.length, 1);
+	assert.deepEqual(orders[0]?.items.map(({ name, asin }) => [name, asin]), [
+		["Single Product", "B01ABCDEFG"],
+		["Shared", "B02ABCDEFG"],
+		["Shared", "B03ABCDEFG"],
+		["Shared", null],
+		["Name only", null],
+		["Repeated", "B04ABCDEFG"],
+		["Repeated", "B04ABCDEFG"],
+	]);
+});
+
 test("parseOrdersListDom: local real fixture parses ≥5 orders with ids + dates", {
 	skip: !existsSync(LOCAL_RAW_DIR),
 }, () => {
