@@ -285,12 +285,18 @@ function heartRateSamples(
 	descriptors: unknown,
 ): Field<{ at: string; bpm: number }[]> {
 	if (rows === null || rows === undefined) return null;
-	if (!Array.isArray(rows)) return DRIFT;
+	if (!Array.isArray(rows) || rows.length > MAX_HEART_RATE_SAMPLES)
+		return DRIFT;
 	const indexes = sampleIndexes(descriptors);
 	if (indexes === DRIFT) return DRIFT;
 	const samples: { at: string; bpm: number }[] = [];
 	for (const row of rows) {
-		if (!Array.isArray(row)) return DRIFT;
+		if (
+			!Array.isArray(row) ||
+			indexes.at >= row.length ||
+			indexes.bpm >= row.length
+		)
+			return DRIFT;
 		const bpm = number(row[indexes.bpm]);
 		if (bpm === DRIFT) return DRIFT;
 		if (bpm === null) continue;
@@ -298,7 +304,6 @@ function heartRateSamples(
 		if (typeof at !== "string") return DRIFT;
 		samples.push({ at, bpm });
 	}
-	if (samples.length > MAX_HEART_RATE_SAMPLES) return DRIFT;
 	return samples.toSorted((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }
 
@@ -327,7 +332,8 @@ export function dailyHeartRate(day: string, json: unknown): Built {
 		noSamples &&
 		metrics.resting_heart_rate_bpm === null &&
 		metrics.min_heart_rate_bpm === null &&
-		metrics.max_heart_rate_bpm === null
+		metrics.max_heart_rate_bpm === null &&
+		metrics.seven_day_average_resting_heart_rate_bpm === null
 	) {
 		return EMPTY;
 	}
