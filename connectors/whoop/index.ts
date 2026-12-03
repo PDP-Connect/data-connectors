@@ -576,6 +576,7 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 		return [...left, ...(await readWindow(middle, end))];
 	};
 	let windows = 0;
+	const seenCycles = new Set<number>();
 	while (start < args.now) {
 		if (windows >= MAX_WINDOWS) {
 			throw new Error(
@@ -586,7 +587,14 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 			Math.min(addDays(start, WINDOW_DAYS).getTime(), args.now.getTime()),
 		);
 		const records = await readWindow(start, end);
-		for (const record of records) {
+		// WHOOP includes cycles intersecting a date window, so both halves
+		// can contain the boundary cycle. Prefer its later response within
+		// this window, and never emit/count it again in the next window.
+		const cyclesById = new Map<number, WhoopCycleRecord>();
+		for (const record of records) cyclesById.set(record.cycle.id, record);
+		for (const record of cyclesById.values()) {
+			if (seenCycles.has(record.cycle.id)) continue;
+			seenCycles.add(record.cycle.id);
 			if (
 				args.requested.has("recoveries") &&
 				record.recovery &&

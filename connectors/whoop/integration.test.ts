@@ -1063,8 +1063,8 @@ test("collectWhoop splits saturated windows instead of silently losing cycles at
 				status: 200,
 				json: records
 					.filter((record) => {
-						const day = Date.parse(record.cycle.days.slice(2, 12));
-						return day >= start && day < end;
+						const day = Date.parse(record.cycle.days.slice(2, 12)) + 43_200_000;
+						return day + 86_400_000 > start && day < end;
 					})
 					.slice(0, 100),
 			};
@@ -1111,4 +1111,28 @@ test("collectWhoop backfills a newly requested stream even when another stream a
 		state: { cycles: { through: NOW.toISOString() } },
 	});
 	assert.ok(harness.emitted.some((record) => record.stream === "workouts"));
+});
+
+test("collectWhoop counts overlapping cycles once across adjacent history windows", async () => {
+	const bootstrap = await fixture("bootstrap.json");
+	const cycles = await fixture("cycles.json");
+	const harness = makeRecordingEmit(validateRecord);
+	await collectWhoop({
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		fetchPath: async (path) => ({
+			status: 200,
+			json: path.startsWith("/users-service") ? bootstrap : cycles,
+		}),
+		now: NOW,
+		requested: new Set(["cycles"]),
+		state: {},
+	});
+	assert.equal(harness.emitted.length, 2);
+	const receipt = harness.protocolMessages.find(
+		(message) => message.type === "DETAIL_COVERAGE",
+	);
+	assert.ok(receipt?.type === "DETAIL_COVERAGE");
+	assert.equal(receipt.considered, 2);
+	assert.equal(receipt.covered, 2);
 });
