@@ -50,6 +50,7 @@ import {
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { google_calendarPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import {
+	CalendarApiError,
 	type CalendarEvent,
 	type CalendarListEntry,
 	CalendarSyncTokenExpiredError,
@@ -166,6 +167,8 @@ interface EventsSyncResult {
  * syncToken is sent, so factoring the loop out keeps each call site's own
  * cognitive complexity within the lint ceiling.
  */
+class SavedCalendarPageRejected extends Error {}
+
 async function pageThroughEvents(args: {
 	readonly calendarId: string;
 	readonly client: CalendarClientLike;
@@ -183,10 +186,27 @@ async function pageThroughEvents(args: {
 		fetchPage: async (pageNumber) => {
 			const page = await httpGovernor.request(
 				() =>
-					client.listEventsPage(calendarId, {
-						...(syncToken ? { syncToken } : {}),
-						...(pageToken ? { pageToken } : {}),
-					}),
+					Promise.resolve()
+						.then(() =>
+							client.listEventsPage(calendarId, {
+								...(syncToken ? { syncToken } : {}),
+								...(pageToken ? { pageToken } : {}),
+							}),
+						)
+						.catch((error: unknown) => {
+							if (
+								pageNumber === 1 &&
+								args.startPageToken &&
+								error instanceof CalendarApiError &&
+								error.status === 400
+							) {
+								throw new SavedCalendarPageRejected(
+									"Google Calendar rejected the saved page position",
+									{ cause: error },
+								);
+							}
+							throw error;
+						}),
 				(value) => ({ status: 200, value }),
 			);
 			await ctx.progress(
@@ -236,14 +256,19 @@ async function syncCalendarEvents(args: {
 		});
 		return { fullResync: false, ...result };
 	} catch (error) {
-		if (!isSyncTokenExpired(error)) {
+		const original =
+			error instanceof Error && "originalCause" in error
+				? error.originalCause
+				: error;
+		if (
+			!isSyncTokenExpired(error) &&
+			!(original instanceof SavedCalendarPageRejected)
+		) {
 			throw error;
 		}
-		// Expired-token full-resync: discard the syncToken and prior
-		// fingerprints, re-list from scratch. This connector treats the
-		// discarded cursor as a fresh full scan, so dropUnseenIds() below (in the
-		// caller) is safe — a partial-scan cursor must not prune; a full resync
-		// may.
+		// Expired-token full-resync: discard the saved page and sync tokens. Keep prior
+		// fingerprints while re-listing to avoid emitting duplicates. The caller
+		// drops unseen IDs only if this fresh listing was not truncated.
 		const result = await pageThroughEvents({
 			calendarId,
 			client,

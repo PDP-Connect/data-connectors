@@ -11,7 +11,7 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type { CalendarEvent, CalendarListEntry, EventsPage } from "./api.ts";
-import { CalendarSyncTokenExpiredError } from "./api.ts";
+import { CalendarApiError, CalendarSyncTokenExpiredError } from "./api.ts";
 import { collectGoogleCalendar } from "./index.ts";
 import { calendarsSchema } from "./schemas.ts";
 
@@ -556,6 +556,42 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 	// The stale fingerprint from the discarded cursor must be pruned on a full resync.
 	assert.equal(cursor.primary?.fingerprints?.stale, undefined);
 });
+
+for (const mode of ["recovered", "fresh-400", "no-saved-page", "later-page-400"] as const) {
+	test(`a Google Calendar 400 only restarts the first request with a saved page token: ${mode}`, async () => {
+		const optionsSeen: Array<{ syncToken?: string; pageToken?: string }> = [];
+		const fake = new FakeCalendarClient({
+			calendars: [{ id: "primary", summary: "Work", primary: true, accessRole: "owner", timeZone: null }],
+			onListEvents: (_id, options) => {
+				optionsSeen.push(options);
+				if (mode === "later-page-400" && optionsSeen.length === 1) {
+					return { events: [], nextPageToken: "later", nextSyncToken: null };
+				}
+				if (mode !== "recovered" || optionsSeen.length === 1) {
+					throw new CalendarApiError(400, "synthetic invalid page");
+				}
+				return { events: [makeEvent({ id: "fresh-event" })], nextPageToken: null, nextSyncToken: "fresh-sync" };
+			},
+		});
+		const { ctx, messages, records } = makeContext({
+			state: { events: { primary: { sync_token: "old-sync", ...(mode === "no-saved-page" ? {} : { next_page_token: "saved-page" }) } } },
+		});
+		const collect = () => collectGoogleCalendar(ctx, { clientFactory: () => fake, env: ENV, ...FAKE_TOKEN });
+		if (mode === "recovered") {
+			await collect();
+			assert.equal(records.filter((r) => r.stream === "events").length, 1);
+			assert.deepEqual(optionsSeen, [{ syncToken: "old-sync", pageToken: "saved-page" }, {}]);
+			const cursor = lastStateCursor(messages, "events") as { primary: { sync_token?: string; next_page_token?: string } };
+			assert.equal(cursor.primary.sync_token, "fresh-sync");
+			assert.equal(cursor.primary.next_page_token, undefined);
+		} else {
+			await assert.rejects(collect);
+			assert.equal(optionsSeen.length, mode === "no-saved-page" ? 1 : 2);
+			if (mode === "fresh-400") assert.deepEqual(optionsSeen[1], {});
+			if (mode === "later-page-400") assert.equal(optionsSeen[1]?.pageToken, "later");
+		}
+	});
+}
 
 test("no-op when neither calendars nor events streams are requested", async () => {
 	const fakeClient = new FakeCalendarClient({ calendars: [] });
