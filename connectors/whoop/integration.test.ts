@@ -130,6 +130,63 @@ test("collectWhoop filters unrequested streams and carries incremental overlap",
 	);
 });
 
+for (const [label, requested, state, fullHistory] of [
+	[
+		"new workouts beside existing cycles",
+		["cycles", "workouts"],
+		{ cycles: { through: "2026-08-10T00:00:00.000Z" } },
+		true,
+	],
+	[
+		"invalid workouts cursor beside existing cycles",
+		["cycles", "workouts"],
+		{
+			cycles: { through: "2026-08-10T00:00:00.000Z" },
+			workouts: { through: "invalid" },
+		},
+		true,
+	],
+	[
+		"two incremental streams",
+		["cycles", "workouts"],
+		{
+			cycles: { through: "2026-08-10T00:00:00.000Z" },
+			workouts: { through: "2026-08-12T00:00:00.000Z" },
+		},
+		false,
+	],
+	["cycles first sync", ["cycles"], {}, true],
+] as const) {
+	test(`collectWhoop aggregate history: ${label}`, async () => {
+		const bootstrap = await fixture("bootstrap.json");
+		const createdAt = (bootstrap as { account: { created_at?: string } })
+			.account.created_at;
+		const expected = fullHistory
+			? createdAt && Number.isFinite(Date.parse(createdAt))
+				? new Date(createdAt).toISOString()
+				: "2015-09-01T00:00:00.000Z"
+			: "2026-08-03T00:00:00.000Z";
+		const source = scriptedFetch(bootstrap, {
+			records: await fixture("cycles.json"),
+		});
+		const harness = makeRecordingEmit(validateRecord);
+		await collectWhoop({
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			fetchPath: source.fetch,
+			now: NOW,
+			requested: new Set(requested),
+			state,
+		});
+		const first = source.calls.find((path) => path.includes("cycles/details"));
+		assert.ok(first);
+		assert.equal(
+			new URL(first, "https://fixture.invalid").searchParams.get("startTime"),
+			expected,
+		);
+	});
+}
+
 for (const [label, result, pattern] of [
 	["401", { status: 401, json: null }, /owner_repair_required/u],
 	["403", { status: 403, json: null }, /owner_repair_required/u],

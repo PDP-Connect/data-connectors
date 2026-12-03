@@ -385,11 +385,15 @@ function earliestAggregateCursor(
 	state: Record<string, unknown>,
 	requested: ReadonlySet<string>,
 ): string | null {
-	const values = AGGREGATE_STREAMS.filter((stream) => requested.has(stream))
-		.map((stream) => cursorThrough(state, stream))
-		.filter((value): value is string => value !== null)
-		.sort((left, right) => left.localeCompare(right));
-	return values[0] ?? null;
+	const values: string[] = [];
+	for (const stream of AGGREGATE_STREAMS) {
+		if (!requested.has(stream)) continue;
+		const cursor = cursorThrough(state, stream);
+		// A newly selected stream still needs its full history.
+		if (cursor === null) return null;
+		values.push(cursor);
+	}
+	return values.sort((left, right) => left.localeCompare(right))[0] ?? null;
 }
 
 function historyStart(bootstrap: WhoopBootstrap, cursor: string | null): Date {
