@@ -13,6 +13,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { evaluateStreamCoherence } from "@pdpp/reference-contract/evidence";
 import type {
 	EmittedMessage,
 	StreamScope,
@@ -4653,4 +4654,190 @@ test("collect: a range whose values drift on its oldest days, every metric prese
 		}),
 	);
 	assert.deepEqual(shipped(h), shipped(dayByDay.h));
+});
+
+// ── heart_rate coverage ────────────────────────────────────────────────────
+const HR_STRATEGY = { coverage_strategy: "checkpoint_window" } as const;
+const coverageOf = (h: RecordingEmit) =>
+	messagesOf(h, "DETAIL_COVERAGE").map(
+		({ stream, state_stream, considered, covered }) => ({
+			stream,
+			state_stream,
+			considered,
+			covered,
+		}),
+	);
+/** The shared oracle's verdict on heart_rate, from this run's messages, as the conformance gate derives it. */
+function heartRateVerdict(h: RecordingEmit) {
+	const coverage = messagesOf(h, "DETAIL_COVERAGE").filter(
+		(m) => m.stream === "heart_rate",
+	);
+	const skip = messagesOf(h, "SKIP_RESULT").find(
+		(m) => m.stream === "heart_rate",
+	);
+	return evaluateStreamCoherence(
+		{
+			checkpoint: messagesOf(h, "STATE").some((m) => m.stream === "heart_rate")
+				? "committed"
+				: null,
+			collected: idsOf(h, "heart_rate").length,
+			considered: coverage[0]?.considered ?? null,
+			covered: coverage[0]?.covered ?? null,
+			pending_detail_gaps: 0,
+			skipped: skip ? { reason: skip.reason } : null,
+		},
+		HR_STRATEGY,
+	);
+}
+/** Garmin's answer for a day the account holds no heart rate for, as a watch-less account was seen to get it. */
+const emptyHeartRateDay = (day: string) => ({
+	userProfilePK: 41001,
+	calendarDate: day,
+	startTimestampGMT: null,
+	endTimestampGMT: null,
+	startTimestampLocal: null,
+	endTimestampLocal: null,
+	maxHeartRate: null,
+	minHeartRate: null,
+	restingHeartRate: null,
+	lastSevenDaysAvgRestingHeartRate: null,
+	heartRateValueDescriptors: null,
+	heartRateValues: null,
+});
+
+test("heart_rate coverage: a first run reports every day it read as considered and covered, after its records and before its STATE, and no other stream reports coverage", async () => {
+	const h = await collect(fakeGarmin());
+	assert.deepEqual(coverageOf(h), [
+		{
+			stream: "heart_rate",
+			state_stream: "heart_rate",
+			considered: 90,
+			covered: 90,
+		},
+	]);
+	const at = h.events.findIndex(
+		(event) =>
+			event.kind === "message" && event.message.type === "DETAIL_COVERAGE",
+	);
+	const lastRecord = h.events.findLastIndex(
+		(event) => event.kind === "record" && event.stream === "heart_rate",
+	);
+	const state = h.events.findIndex(
+		(event) =>
+			event.kind === "message" &&
+			event.message.type === "STATE" &&
+			event.message.stream === "heart_rate",
+	);
+	assert.ok(lastRecord < at && at < state);
+	assert.deepEqual(heartRateVerdict(h), {
+		proven: true,
+		reason: "enumeration_boundary",
+	});
+});
+
+test("heart_rate coverage: a watch-less account, every day answered with all heart rate fields null, is verified empty: no record, 90 of 90 days covered", async () => {
+	const fake = fakeGarmin(
+		except(site(), isStream("heart_rate"), (path) =>
+			json(emptyHeartRateDay(dayOf(path))),
+		),
+	);
+	const h = await collect(fake, { streams: ["heart_rate"] });
+	assert.equal(pathsOf(fake, "heart_rate").length, 90);
+	assert.deepEqual(idsOf(h, "heart_rate"), []);
+	assert.deepEqual(h.skipped, []);
+	assert.deepEqual(messagesOf(h, "PROGRESS"), []);
+	assert.deepEqual(coverageOf(h), [
+		{
+			stream: "heart_rate",
+			state_stream: "heart_rate",
+			considered: 90,
+			covered: 90,
+		},
+	]);
+	assert.deepEqual(statesOf(h), { heart_rate: FULL });
+	assert.deepEqual(heartRateVerdict(h), {
+		proven: true,
+		reason: "enumeration_boundary",
+	});
+});
+
+test("heart_rate coverage: an unreadable day is considered but not covered, so the oracle reads a shortfall, and the retry list keeps the day", async () => {
+	const bad = "2026-09-10";
+	const fake = fakeGarmin(
+		except(site(), isPath(`${HEART_RATE}${bad}`), () =>
+			json({ ...emptyHeartRateDay(bad), restingHeartRate: "52" }),
+		),
+	);
+	const h = await collect(fake, { streams: ["heart_rate"] });
+	assert.deepEqual(coverageOf(h), [
+		{
+			stream: "heart_rate",
+			state_stream: "heart_rate",
+			considered: 90,
+			covered: 89,
+		},
+	]);
+	assert.deepEqual(statesOf(h), {
+		heart_rate: { ...FULL, retry: [span(bad)] },
+	});
+	assert.deepEqual(heartRateVerdict(h), {
+		proven: false,
+		reason: "boundary_shortfall",
+	});
+});
+
+test("heart_rate coverage: a later run reports the days it read again", async () => {
+	const fake = fakeGarmin();
+	const h = await collect(fake, {
+		state: { heart_rate: FULL },
+		streams: ["heart_rate"],
+	});
+	const read = pathsOf(fake, "heart_rate").length;
+	assert.ok(read > 0 && read < 90);
+	assert.deepEqual(coverageOf(h), [
+		{
+			stream: "heart_rate",
+			state_stream: "heart_rate",
+			considered: read,
+			covered: read,
+		},
+	]);
+});
+
+test("heart_rate coverage: a read that fails, one cut short by the per-run day limit, or one stopped by the retry cap reports no coverage", async () => {
+	const failed = await collect(
+		fakeGarmin(
+			except(site(), isPath(`${HEART_RATE}2026-09-01`), response(500)),
+		),
+		{ streams: ["heart_rate"] },
+	);
+	assert.deepEqual(coverageOf(failed), []);
+	assert.equal(heartRateVerdict(failed).proven, false);
+
+	const deferred = await collect(fakeGarmin(), {
+		streams: ["heart_rate"],
+		pacing: { maxDaysPerRun: 20 },
+	});
+	assert.deepEqual(coverageOf(deferred), []);
+	assert.equal(heartRateVerdict(deferred).proven, false);
+
+	const kept = daysFrom("2026-08-01", "2026-08-10");
+	const capped = await collect(
+		fakeGarmin(
+			except(
+				site(),
+				(path) => isStream("heart_rate")(path) && kept.includes(dayOf(path)),
+				(path) =>
+					json({ ...emptyHeartRateDay(dayOf(path)), restingHeartRate: "52" }),
+			),
+		),
+		{
+			state: {
+				heart_rate: { ...FULL, retry: [span("2026-08-01", "2026-08-10")] },
+			},
+			streams: ["heart_rate"],
+		},
+	);
+	assert.ok(messagesOf(capped, "STATE").length === 1);
+	assert.deepEqual(coverageOf(capped), []);
 });

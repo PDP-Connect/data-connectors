@@ -14,6 +14,7 @@ import type { Page } from "playwright";
 import { manualBrowserLogin } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import {
 	type BrowserCollectContext,
+	buildDetailCoverageMessage,
 	type EnsureSessionArgs,
 	politeDelay,
 	type RecordData,
@@ -86,6 +87,13 @@ export const TIME_RANGE_FIELD: Record<Stream, "date" | "start_at"> = {
 	activities: "start_at",
 	heart_rate: "date",
 };
+
+/**
+ * The streams that report DETAIL_COVERAGE once their reading completes: the days the run read
+ * (considered) and those that read cleanly, a record or a day Garmin holds nothing for (covered).
+ * An unreadable day is considered but not covered, and the retry list keeps it for the next run.
+ */
+export const COVERAGE_STREAMS: ReadonlySet<Stream> = new Set(["heart_rate"]);
 
 export interface Pacing {
 	maxDaysPerRun: number;
@@ -1066,7 +1074,9 @@ async function deliver(
 
 /**
  * What a stream's reading came to. `progressed` counts days (or windows) read in full; `retried`,
- * those of them read again that still did not read cleanly.
+ * those of them read again that still did not read cleanly. `days`, for a day stream, counts the
+ * days whose answer was read, and `unreadable` the records (for a day stream, days) that did not
+ * read cleanly. `complete`, for a day stream, says it read every day it planned, kept days too.
  */
 interface Walk {
 	failure: Failure | null;
@@ -1074,6 +1084,8 @@ interface Walk {
 	progressed: number;
 	retried: number;
 	unreadable: number;
+	days: number;
+	complete: boolean;
 }
 const walkFrom = (failure: Failure | null = null): Walk => ({
 	failure,
@@ -1081,6 +1093,8 @@ const walkFrom = (failure: Failure | null = null): Walk => ({
 	progressed: 0,
 	retried: 0,
 	unreadable: 0,
+	days: 0,
+	complete: false,
 });
 
 /**
@@ -1330,6 +1344,7 @@ async function walkDays(s: StreamRun, stream: DayStream): Promise<Walk> {
 				walk.failure = outcome;
 				return walk;
 			}
+			walk.days += 1;
 			const built: Built =
 				outcome.json === null
 					? { kind: "empty" }
@@ -1344,6 +1359,7 @@ async function walkDays(s: StreamRun, stream: DayStream): Promise<Walk> {
 	}
 	// Every kept day was read again: the next run starts from the oldest.
 	delete plan.cursor.retry_next;
+	walk.complete = true;
 	return walk;
 }
 
@@ -1522,6 +1538,19 @@ export async function collectGarminBrowser(
 				count: dropped,
 				message: `${dropped} day(s) of unreadable records could not be kept for another try.`,
 			});
+		}
+		// Only after the stream read every day it planned: a failed, deferred or capped read proves no boundary.
+		if (COVERAGE_STREAMS.has(stream) && walk.complete) {
+			await ctx.emit(
+				buildDetailCoverageMessage({
+					stream,
+					stateStream: stream,
+					requiredKeys: [],
+					hydratedKeys: [],
+					considered: walk.days,
+					covered: walk.days - walk.unreadable,
+				}),
+			);
 		}
 		const reason: Reason | null = walk.failure
 			? walk.failure.reason

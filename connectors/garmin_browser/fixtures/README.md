@@ -39,15 +39,16 @@ the fields read here: GoldenCheetah (`src/Cloud/GarminPersonalAPI.cpp`: `heartRa
 entry whose fields are all null, up to 365 days per request). Its first day carries the values of
 `daily-summary.json`, so both build the same record.
 
-`daily-heart-rate.json` and `daily-heart-rate-empty.json` were not observed on a live account
-either. Their keys follow the recorded responses of the same endpoint, read with the owner's handle
-in the path, in garth's test cassettes (`matin/garth`) and in `cyberjunky/python-garminconnect`
-(`get_heart_rates`): `restingHeartRate`, `minHeartRate`, `maxHeartRate`,
-`lastSevenDaysAvgRestingHeartRate`, `heartRateValueDescriptors` and `heartRateValues` as
-`[epoch_ms, bpm | null]` pairs two minutes apart. The connector reads the path without the handle,
-as it does for the daily summary; that the web app answers it so has not been checked on a live
-account. The day carries the resting and lowest heart rate of `daily-summary.json`, a null sample
-the parser must leave out, and the highest heart rate of the ride.
+`daily-heart-rate-empty.json` has the shape a live account with no watch got for every day on
+3 December 2026, from the path without the owner's handle: only `userProfilePK` and
+`calendarDate` set, every heart rate key null. `daily-heart-rate.json`, a day with samples, was not
+observed on a live account. Its keys follow the recorded responses of the same endpoint, read with
+the owner's handle in the path, in garth's test cassettes (`matin/garth`) and in
+`cyberjunky/python-garminconnect` (`get_heart_rates`): `restingHeartRate`, `minHeartRate`,
+`maxHeartRate`, `lastSevenDaysAvgRestingHeartRate`, `heartRateValueDescriptors` and
+`heartRateValues` as `[epoch_ms, bpm | null]` pairs two minutes apart. The day carries the resting
+and lowest heart rate of `daily-summary.json`, a null sample the parser must leave out, and the
+highest heart rate of the ride.
 
 The owner's account never recorded HRV Status, so its HRV window always answered 204 and the shape
 of `hrv-daily.json` was not observed on a live account. It follows the recorded responses in
