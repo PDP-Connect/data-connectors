@@ -103,6 +103,35 @@ test("parseDomOrderCards does not join an ISO fraction across blocks or onto a c
 	assert.equal(complete[0]?.currency, "USD");
 });
 
+for (const [label, price] of [
+	["trailing whitespace", "<span>12 </span><span>.50 USD</span>"],
+	["leading whitespace", "<span>12</span><span> .50 USD</span>"],
+	["contiguous", "<span>12</span><span>.50 USD</span>"],
+]) {
+	test(`parseDomOrderCards keeps a complete ISO total at an inline ${label} seam`, () => {
+		const [order] = parseDomOrderCards(
+			`<div class="order-card"><a href="/orders/split-iso">Acme Goods</a><div>${price}</div><div>Shipped</div></div>`,
+		);
+		assert.equal(order?.totalCents, 1250);
+		assert.equal(order?.currency, "USD");
+	});
+}
+
+for (const [label, fields] of [
+	["leading fraction", "<span>.50 USD</span>"],
+	["invalid precision", "<span>12</span><span> .501 USD</span>"],
+	["block seam", "<div>Order #12</div><div>.50 USD</div>"],
+]) {
+	test(`parseDomOrderCards omits a total for ${label}`, () => {
+		const [order] = parseDomOrderCards(
+			`<div class="order-card"><a href="/orders/no-total">Acme Goods</a>${fields}<div>2 items</div></div>`,
+		);
+		assert.equal(order?.itemCount, 2);
+		assert.equal(order?.totalCents, null);
+		assert.equal(order?.currency, null);
+	});
+}
+
 test("parseDomOrderCards keeps two orders that read the same but have different order links", () => {
 	const card = (id: string) =>
 		`<div class="order-card"><a href="/orders/${id}">Acme Goods</a><div><span>$12.50</span> <span>2 items</span></div><div>Delivered</div></div>`;

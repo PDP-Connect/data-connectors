@@ -63,7 +63,7 @@ function isValidShopDateTime(value: unknown): value is string {
 const PAGINATED_LIST_KEY_RE = /^deliveriesOrdersList:/;
 const CURSOR_LIST_KEY_RE = /^deliveriesOrdersList\(/;
 const SHOP_MONEY_RE =
-	/(?:\$\s*([\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?)\s*(USD|EUR|GBP|CAD)\b)/i;
+	/(?:\$\s*([\d,]+(?:\.\d{1,2})?)|(?<![\d.,])([\d,]+(?:\.\d{1,2})?)\s*(USD|EUR|GBP|CAD)\b)/i;
 const SHOP_ITEM_COUNT_RE = /\b(\d+)\s*items?\b/i;
 const SHOP_STATUS_RE =
 	/^(delivered|shipped|in transit|processing|cancelled|canceled|fulfilled|partially fulfilled|not shipped)$/i;
@@ -79,6 +79,7 @@ const CARD_HIDDEN_TAGS = new Set(["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT"]);
 // Separate fields unless adjacent inline fragments continue an unfinished price.
 function cardText(node: Node): string {
 	let text = "";
+	let isoAdjacent = false;
 	const walk = (current: Node): void => {
 		if (current.nodeType === 3) {
 			const fragment = current.nodeValue ?? "";
@@ -88,12 +89,18 @@ function cardText(node: Node): string {
 				&& /^[\d.]/.test(fragment);
 			// An ISO-suffix amount split as "12" + ".50 USD" keeps its cents:
 			// integer at the previous boundary, fraction and unit in the next
-			// fragment. A block boundary leaves a space, so it cannot join.
-			const continuesIsoPrice = /(?:^|\s)[\d,]+$/.test(text)
-				&& /^\.\d{1,2}\s*(?:USD|EUR|GBP|CAD)\b/i.test(fragment);
-			const continuesPrice = continuesDollarPrice || continuesIsoPrice;
-			if (!continuesPrice) text += " ";
-			text += fragment;
+			// fragment. Strip whitespace only across an inline seam, never a block.
+			const isoLeft = text.trimEnd();
+			const isoRight = fragment.trimStart();
+			const continuesIsoPrice = isoAdjacent && /(?:^|\s)[\d,]+$/.test(isoLeft)
+				&& /^\.\d{1,2}\s*(?:USD|EUR|GBP|CAD)\b/i.test(isoRight);
+			if (continuesIsoPrice) {
+				text = isoLeft + isoRight;
+			} else {
+				if (!continuesDollarPrice) text += " ";
+				text += fragment;
+			}
+			if (fragment.trim()) isoAdjacent = true;
 			return;
 		}
 		const tag = current.nodeType === 1
@@ -101,9 +108,9 @@ function cardText(node: Node): string {
 			: "";
 		if (CARD_HIDDEN_TAGS.has(tag)) return;
 		const block = CARD_BLOCK_TAGS.has(tag);
-		if (block) text += " ";
+		if (block) { text += " "; isoAdjacent = false; }
 		for (const child of current.childNodes) walk(child);
-		if (block) text += " ";
+		if (block) { text += " "; isoAdjacent = false; }
 	};
 	walk(node);
 	return text.replace(/\s+/g, " ").trim();
