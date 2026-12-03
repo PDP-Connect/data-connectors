@@ -1726,18 +1726,27 @@ query($login: String!, $from: DateTime!, $to: DateTime!) {
  * account's creation year, one calendar-year window per request, newest
  * first — mirroring `resolvePrSearchWindows`'s per-year partitioning for the
  * same reason (a provider-side window cap, not a search-result cap here, but
- * the same "one window per calendar year" shape applies). An incremental run
- * uses a single window from the stored cursor date to now.
+ * the same "one window per calendar year" shape applies). Incremental runs
+ * clip the newest and oldest windows to now and the stored cursor day.
  */
 export function resolveContributionWindows(
 	sinceDate: string | null,
 	accountCreatedAt: string | null | undefined,
 	now: Date = new Date(),
 ): Array<{ from: string; to: string }> {
-	if (sinceDate) {
-		return [{ from: `${sinceDate}T00:00:00Z`, to: now.toISOString() }];
-	}
 	const currentYear = now.getUTCFullYear();
+	if (sinceDate) {
+		const sinceYear = isoYear(sinceDate);
+		if (sinceYear === null || sinceYear >= currentYear) {
+			return [{ from: `${sinceDate}T00:00:00Z`, to: now.toISOString() }];
+		}
+		return prCreatedWindows(currentYear, sinceYear).map(
+			({ from, to }, index) => ({
+				from: `${from < sinceDate ? sinceDate : from}T00:00:00Z`,
+				to: index === 0 ? now.toISOString() : `${to}T23:59:59Z`,
+			}),
+		);
+	}
 	const floorYear = isoYear(accountCreatedAt) ?? currentYear;
 	return prCreatedWindows(currentYear, floorYear).map(({ from, to }) => ({
 		from: `${from}T00:00:00Z`,
@@ -1767,6 +1776,7 @@ export async function collectContributions(ctx: StreamCtx): Promise<void> {
 
 	let latestDate: string | null | undefined = priorDate;
 	let totalConsidered = 0;
+	const emittedDates = new Set<string>();
 	for (const window of windows) {
 		const pageExtra = {
 			stream: "contributions",
@@ -1783,10 +1793,17 @@ export async function collectContributions(ctx: StreamCtx): Promise<void> {
 		const days = flattenContributionDays(
 			response.data?.user?.contributionsCollection,
 		);
+		const fromDay = window.from.slice(0, 10);
+		const toDay = window.to.slice(0, 10);
 		for (const day of days) {
-			if (priorDate && day.date <= priorDate) {
+			if (
+				(priorDate && day.date <= priorDate) ||
+				(sinceDate && (day.date < fromDay || day.date > toDay)) ||
+				emittedDates.has(day.date)
+			) {
 				continue;
 			}
+			emittedDates.add(day.date);
 			totalConsidered += 1;
 			await ctx.emitRecord(
 				"contributions",
