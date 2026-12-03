@@ -289,6 +289,12 @@ for (const { name, command, extra, message } of [
     message: "--lock and --oci cannot be combined",
   },
   {
+    name: "verify refuses --lock combined with --oci",
+    command: "verify",
+    extra: ["--oci", `ghcr.io/pdp-connect/connector/ynab@sha256:${"a".repeat(64)}`],
+    message: "--lock and --oci cannot be combined",
+  },
+  {
     name: "verify refuses --prune",
     command: "verify",
     extra: ["--prune"],
