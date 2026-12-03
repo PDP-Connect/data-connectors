@@ -308,13 +308,13 @@ for (const { name, command, extra, message } of [
     name: "install refuses --lock combined with --oci",
     command: "install",
     extra: ["--oci", `ghcr.io/pdp-connect/connector/ynab@sha256:${"a".repeat(64)}`],
-    message: "--lock and --oci cannot be combined",
+    message: "--lock and --oci are mutually exclusive",
   },
   {
     name: "verify refuses --lock combined with --oci",
     command: "verify",
     extra: ["--oci", `ghcr.io/pdp-connect/connector/ynab@sha256:${"a".repeat(64)}`],
-    message: "--lock and --oci cannot be combined",
+    message: "--lock and --oci are mutually exclusive",
   },
   {
     name: "verify refuses --prune",

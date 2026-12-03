@@ -100,7 +100,7 @@ function parseArgs(argv) {
   if (command === "install" || command === "verify") {
     const violations = [];
     if (options.lock && options.oci) {
-      violations.push("--lock and --oci cannot be combined");
+      violations.push("--lock and --oci are mutually exclusive");
     }
     if (!options.oci) {
       if (options.connectorId && options.version) {
@@ -134,10 +134,6 @@ async function main() {
     process.exit(1);
   }
 
-  if ((options.command === "install" || options.command === "verify") && options.lock && options.oci) {
-    console.error("--lock and --oci are mutually exclusive");
-    process.exit(1);
-  }
 
   if (options.command === "install") {
     if (!((options.lock || options.oci) && options.installRoot && options.layout)) {
