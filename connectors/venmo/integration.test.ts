@@ -1350,6 +1350,7 @@ test("fetchAllFriends: a short non-empty page does not terminate the walk", asyn
 });
 
 test("collectAllStreams: a capped Venmo friends walk is partial and holds its fingerprint checkpoint", async () => {
+	// Each page holds different friends: a repeated page ends the walk early.
 	const page = Array.from({ length: 200 }, (_, i) => ({
 		id: String(30_000 + i),
 		username: `friend${i}`,
@@ -1358,7 +1359,14 @@ test("collectAllStreams: a capped Venmo friends walk is partial and holds its fi
 	const { fetchPath, calls } = makeScriptedFetch({
 		[`/users/${OWNER_ID}/friends`]: Array.from(
 			{ length: MAX_FRIENDS_PAGES },
-			() => ({ body: { data: page } }),
+			(_, pageIndex) => ({
+				body: {
+					data: page.map((friend) => ({
+						...friend,
+						id: String(Number(friend.id) + pageIndex * page.length),
+					})),
+				},
+			}),
 		),
 	});
 	const { ctx, messages } = makeCtx(
