@@ -61,3 +61,29 @@ test("billing does not label unmet or absent minimum payment evidence as met", (
 		assert.equal(result.cash_rewards_cents, -110);
 	}
 });
+
+test("not yet met is not met", () => {
+	const account = { account_id_raw: "fixture-account" } as Parameters<
+		typeof buildCreditCardBillingStatsRecord
+	>[0];
+	for (const [status, expected] of [
+		["Minimum payment not yet met", false],
+		["Minimum payment has not been fully met", false],
+		["Not due yet. Minimum payment met", true],
+	] as const) {
+		assert.equal(
+			buildCreditCardBillingStatsRecord(
+				account,
+				{ "Billing Information": status },
+				"2026-08-05",
+			).minimum_payment_met,
+			expected,
+		);
+	}
+});
+
+test("dollar then space then parenthesis is negative", () => {
+	assert.equal(currencyToCents("$ (123.45)"), -12345);
+	assert.equal(currencyToCents(" $(1,234.56) "), -123456);
+	assert.equal(currencyToCents("$ 123.45"), 12345);
+});
