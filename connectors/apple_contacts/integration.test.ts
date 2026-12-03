@@ -46,6 +46,89 @@ function recordsOf(messages: EmittedMessage[], stream: string): RecordData[] {
 		.map((m) => m.data);
 }
 
+test("apple_contacts retries an unread changed contact before advancing its token", async () => {
+	let unavailable = false;
+	const server = await startFakeCardDavServer({
+		username: USERNAME,
+		password: PASSWORD,
+		syncCollectionOmitsAddressData: true,
+		omitMultigetBody: (href) => unavailable && href.endsWith("/missing.vcf"),
+	});
+	const run = (state: Record<string, unknown> = {}) =>
+		runConnectorProtocolSubprocess({
+			cwd: CWD,
+			entrypoint: ENTRYPOINT,
+			start: startMessage(state),
+			env: {
+				APPLE_ID: USERNAME,
+				APPLE_APP_SPECIFIC_PASSWORD: PASSWORD,
+				APPLE_CARDDAV_ORIGIN: server.origin,
+			},
+		});
+	const stateOf = (messages: EmittedMessage[]) => {
+		const event = messages.findLast(
+			(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
+				m.type === "STATE" && m.stream === "contacts",
+		);
+		assert.ok(event);
+		return event.cursor as Record<string, { sync_token?: string }>;
+	};
+	const tokenOf = (state: ReturnType<typeof stateOf>) =>
+		Object.values(state)[0]?.sync_token;
+	try {
+		const initial = stateOf((await run()).messages);
+		const token = tokenOf(initial);
+		assert.ok(token);
+		for (const name of ["readable", "missing"]) {
+			server.contacts.set(name, {
+				uid: name,
+				href: `/addressbooks/owner/card/${name}.vcf`,
+				vcard: buildVCard({ uid: name, fn: name }),
+			});
+		}
+		server.markChanged();
+		unavailable = true;
+		const partial = await run({ contacts: initial });
+		const saved = stateOf(partial.messages);
+		assert.equal(
+			tokenOf(saved),
+			token,
+			"an unread body must not advance the token",
+		);
+		assert.deepEqual(
+			recordsOf(partial.messages, "contacts").map((r) => r.display_name),
+			["readable"],
+		);
+		assert.equal(
+			partial.messages.some(
+				(m) => m.type === "DETAIL_COVERAGE" && m.stream === "contacts",
+			),
+			false,
+		);
+		assert.ok(
+			partial.messages.some(
+				(m) =>
+					m.type === "PROGRESS" &&
+					m.stream === "contacts" &&
+					m.message === "Some contacts could not be read and were skipped" &&
+					m.count === 1 &&
+					m.total === 2,
+			),
+		);
+		unavailable = false;
+		const recovered = await run({ contacts: saved });
+		assert.deepEqual(
+			recordsOf(recovered.messages, "contacts").map((r) => r.display_name),
+			["missing"],
+		);
+		const next = tokenOf(stateOf(recovered.messages));
+		assert.ok(next);
+		assert.notEqual(next, token);
+	} finally {
+		await server.close();
+	}
+});
+
 test("apple_contacts integration: discovers, syncs via sync-collection, and emits typed contacts + groups", async () => {
 	const server = await startFakeCardDavServer({
 		username: USERNAME,
