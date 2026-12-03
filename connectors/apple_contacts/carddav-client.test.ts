@@ -228,13 +228,14 @@ test("addressbookQueryAll: bounded full snapshot fallback returns every contact"
 			fetchImpl,
 			trustedOrigins: [server.origin],
 		});
-		const resources = await addressbookQueryAll({
+		const { resources, unreadable } = await addressbookQueryAll({
 			bookUrl: books[0]?.url as string,
 			authHeader: AUTH_HEADER,
 			fetchImpl,
 			trustedOrigins: [server.origin],
 		});
 		assert.equal(resources.length, 2);
+		assert.equal(unreadable, 0);
 		const names = resources.map((r) => r.vcardText).join("\n");
 		assert.equal(names.includes("Carol Example"), true);
 		assert.equal(names.includes("Dave Example"), true);
@@ -255,7 +256,7 @@ test("addressbookQueryAll: decodes iCloud numeric line-break entities before par
         </D:prop></D:propstat>
       </D:response>
     </D:multistatus>`;
-	const resources = await addressbookQueryAll({
+	const { resources } = await addressbookQueryAll({
 		authHeader: AUTH_HEADER,
 		bookUrl,
 		fetchImpl: async () => syntheticResponse(207, {}, xml),
@@ -644,4 +645,36 @@ test("addressbookMultiget: fetches vCard bodies for explicitly requested hrefs",
 	} finally {
 		await server.close();
 	}
+});
+
+test("addressbookQueryAll does not interpret a successful non-DAV body as an empty book", async () => {
+	await assert.rejects(
+		addressbookQueryAll({
+			bookUrl: "https://carddav.example.test/book/",
+			authHeader: AUTH_HEADER,
+			fetchImpl: async () => syntheticResponse(200, {}, "<html><body>Maintenance</body></html>"),
+			trustedOrigins: ["https://carddav.example.test"],
+		}),
+		CardDavStructuralError,
+	);
+});
+
+test("addressbookQueryAll retains unreadable members in snapshot accounting", async () => {
+	const card = buildVCard({ uid: "fixture", fn: "Fixture Person" }).trim();
+	const response = (name: string, value: string) =>
+		`<d:response><d:href>/book/${name}.vcf</d:href><d:propstat><d:prop>${value}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`;
+	const body = `<d:multistatus xmlns:d="DAV:" xmlns:a="urn:ietf:params:xml:ns:carddav">${response("one", `<a:address-data>${card}</a:address-data>`)}${response("missing", "")}${response("two", `<a:address-data>${card}</a:address-data>`)}</d:multistatus>`;
+	const result = await addressbookQueryAll({
+		bookUrl: "https://carddav.example.test/book/",
+		authHeader: AUTH_HEADER,
+		fetchImpl: async () => syntheticResponse(207, {}, body),
+		trustedOrigins: ["https://carddav.example.test"],
+	});
+	assert.deepEqual(result, {
+		resources: [
+			{ href: "https://carddav.example.test/book/one.vcf", vcardText: card },
+			{ href: "https://carddav.example.test/book/two.vcf", vcardText: card },
+		],
+		unreadable: 1,
+	});
 });

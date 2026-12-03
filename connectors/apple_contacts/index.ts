@@ -547,7 +547,7 @@ async function loadFullGroupSnapshot(args: {
 	complete: boolean;
 }> {
 	const { authHeader, bookUrl, fetchImpl, trustedOrigins } = args;
-	const resources = await addressbookQueryAll({
+	const { resources, unreadable } = await addressbookQueryAll({
 		bookUrl,
 		authHeader,
 		fetchImpl,
@@ -556,7 +556,7 @@ async function loadFullGroupSnapshot(args: {
 		throw classifyCardDavRequestFailure(err, { retryableByDefault: true });
 	});
 	const cards: Array<{ card: ParsedVCard; uid: string }> = [];
-	let complete = true;
+	let complete = unreadable === 0;
 	for (const resource of resources) {
 		const [card] = parseVCards(resource.vcardText);
 		if (!card) {
@@ -813,7 +813,7 @@ export async function collectAddressBook(
 		// original string-pattern behavior) or one of davRequest's structural
 		// CardDavStructuralError shapes (never retryable — see
 		// classifyCardDavRequestFailure).
-		const resources = await addressbookQueryAll({
+		const { resources, unreadable } = await addressbookQueryAll({
 			bookUrl: book.url,
 			authHeader,
 			fetchImpl,
@@ -824,9 +824,9 @@ export async function collectAddressBook(
 		for (const resource of resources) {
 			await emitContactRecord(resource);
 		}
-		// Full-scan source: prune ids the server no longer returns so a real
-		// deletion tombstones instead of silently no-opping forever.
-		entityCursor.dropUnseenIds();
+		resourcesEnumerated += unreadable;
+		unparseableResources += unreadable;
+		if (unparseableResources === 0) entityCursor.dropUnseenIds();
 		connectorDiagnostic("apple_contacts", "address_book_synced", {
 			path: "bounded_full_snapshot",
 			contacts: contactCount,

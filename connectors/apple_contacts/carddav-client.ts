@@ -454,6 +454,31 @@ export async function addressbookMultiget(args: {
 	return resources;
 }
 
+function addressbookSnapshotBlocks(xml: string): string[] {
+	const document = xml.trim().replace(/^<\?xml\s[^?]*\?>\s*/, "");
+	const root = /^<((?:[A-Za-z_][\w.-]*:)?multistatus)(\s[^<>]*)?(?:\/>|>([\s\S]*)<\/\1\s*>)$/.exec(document);
+	const prefix = root?.[1]?.split(":") ?? [];
+	const attributes = root?.[2] ?? "";
+	const namespace = prefix.length === 2 ? "xmlns:" + prefix[0] : "xmlns";
+	const dav = attributes.matchAll(/\s(xmlns(?::[A-Za-z_][\w.-]*)?)\s*=\s*(["'])([^"']*)\2/g);
+	if (!root || ![...dav].some(([, key, , value]) => key === namespace && value === "DAV:")) {
+		throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
+	}
+	const blocks: string[] = [];
+	const body = (root[3] ?? "").replace(/<!--[\s\S]*?-->/g, "");
+	const unmatched = body.replace(
+		/<((?:[A-Za-z_][\w.-]*:)?response)(?:\s[^<>]*)?>([\s\S]*?)<\/\1\s*>/g,
+		(_full, _tag: string, block: string) => {
+			blocks.push(block);
+			return "";
+		},
+	).trim();
+	if (unmatched) {
+		throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
+	}
+	return blocks;
+}
+
 /** Bounded full snapshot via `addressbook-query` (RFC 6352 §8.6) — the
  *  fallback path when sync-collection is unsupported. "Bounded" here means
  *  the caller (index.ts) applies the fingerprint cursor to the full result;
@@ -466,7 +491,7 @@ export async function addressbookQueryAll(args: {
 	bookUrl: string;
 	fetchImpl: DiscoveryFetch;
 	trustedOrigins: string[];
-}): Promise<VCardResource[]> {
+}): Promise<{ resources: VCardResource[]; unreadable: number }> {
 	const { authHeader, bookUrl, fetchImpl, trustedOrigins } = args;
 	const res = await davRequest(
 		fetchImpl,
@@ -483,20 +508,29 @@ export async function addressbookQueryAll(args: {
 		);
 	}
 	const resources: VCardResource[] = [];
-	for (const block of extractAllHrefBlocks(res.text)) {
+	let unreadable = 0;
+	for (const block of addressbookSnapshotBlocks(res.text)) {
 		const href = extractTag(block, "href");
+		if (!href) {
+			unreadable += 1;
+			continue;
+		}
+		const absoluteHref = new URL(href, res.finalUrl).toString();
+		if (isSameCollection(absoluteHref, res.finalUrl)) continue;
 		const vcardText = extractTag(block, "address-data");
-		if (!(href && vcardText)) {
+		const status = statusCodeOf(block);
+		if (!vcardText || (status !== null && (status < 200 || status >= 300))) {
+			unreadable += 1;
 			continue;
 		}
 		const etag = extractTag(block, "getetag");
 		resources.push({
-			href: new URL(href, res.finalUrl).toString(),
+			href: absoluteHref,
 			...(etag ? { etag } : {}),
 			vcardText: decodeXmlEntities(vcardText),
 		});
 	}
-	return resources;
+	return { resources, unreadable };
 }
 
 const NUMERIC_XML_ENTITY_RE = /&#(?:x([0-9a-fA-F]+)|([0-9]+));/g;
