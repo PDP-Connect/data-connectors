@@ -2301,7 +2301,6 @@ export async function collectAnthropic({
 		if (!readZipEntryChunk)
 			throw new Error("Anthropic incremental export reader is unavailable");
 		const readChunk = readZipEntryChunk;
-		const entryReader = createPipelinedJsonEntryReader(readChunk, entry);
 		// The conversations entry is not a JSON array. Projects do not depend
 		// on it, so they still import; only an archive with no projects either
 		// is unrecognized.
@@ -2324,7 +2323,13 @@ export async function collectAnthropic({
 		};
 		if (!entriesValidated) {
 			try {
-				await parseJsonArrayChunks(entryReader, entry, () => {});
+				// Validation consumes its own forward-only reader. Record emission
+				// starts with a fresh reader even when the validated array is empty.
+				await parseJsonArrayChunks(
+					createPipelinedJsonEntryReader(readChunk, entry),
+					entry,
+					() => {},
+				);
 			} catch (error) {
 				if ((error as { code?: string })?.code !== "INVALID_JSON_ARRAY")
 					throw error;
@@ -2485,7 +2490,7 @@ export async function collectAnthropic({
 		};
 		try {
 			await parseJsonArrayChunks(
-				entryReader,
+				createPipelinedJsonEntryReader(readChunk, entry),
 				entry,
 				processConversation,
 				JSON_ENTRY_READ_CHUNK_UNITS,

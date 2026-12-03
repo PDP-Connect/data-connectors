@@ -4827,6 +4827,28 @@ async function runOldFormat(
 	return context;
 }
 
+test("collectAnthropic: an unvalidated streaming empty ZIP completes and retires its nonce", async () => {
+	let result: Awaited<ReturnType<typeof runOldFormat>> | undefined;
+	await assert.doesNotReject(async () => {
+		result = await runOldFormat(
+			[{ name: "conversations.json", content: [] }],
+			{ streams: ["conversations", "messages"], streaming: true, entriesValidated: false },
+		);
+	});
+	assert.ok(result);
+	assert.equal(result.emitted.length, 0);
+	assert.equal(skipsOf(result.protocolMessages).length, 0);
+	for (const stream of ["conversations", "messages"]) {
+		const state = statesOf(result.protocolMessages).findLast((m) => m.stream === stream);
+		const cursor = state?.cursor as Record<string, unknown> | undefined;
+		assert.equal(typeof cursor?.synced_at, "string");
+		assert.ok(cursor && !("pending_export" in cursor));
+		if (stream === "conversations") {
+			assert.equal((cursor.consumed_export as { nonce: string }).nonce, "nonce-layout");
+		}
+	}
+});
+
 /**
  * Measures the largest string the connector builds while collecting: the
  * longest `Array.prototype.join` result and the longest `JSON.parse` input.
