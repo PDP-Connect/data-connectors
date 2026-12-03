@@ -655,22 +655,23 @@ export async function fetchAttachmentBlobOutcome(
 	}
 }
 
-function convertTimestamp(
+export function convertTimestamp(
 	unixSeconds: number | undefined | null,
 	context = "unknown",
 ): string {
-	if (!(unixSeconds && Number.isFinite(unixSeconds) && unixSeconds > 0)) {
+	const timestamp = convertOptionalTimestamp(unixSeconds);
+	if (timestamp === null)
 		throw new Error(`groupme_missing_timestamp: ${context}`);
-	}
-	return new Date(unixSeconds * 1000).toISOString();
+	return timestamp;
 }
 
-function convertOptionalTimestamp(
+export function convertOptionalTimestamp(
 	unixSeconds: number | undefined | null,
 ): string | null {
-	return unixSeconds && Number.isFinite(unixSeconds) && unixSeconds > 0
-		? new Date(unixSeconds * 1000).toISOString()
-		: null;
+	if (!(unixSeconds && Number.isFinite(unixSeconds) && unixSeconds > 0))
+		return null;
+	const date = new Date(unixSeconds * 1000);
+	return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 interface NormalizedAttachment {
