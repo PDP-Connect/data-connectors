@@ -21,8 +21,9 @@
  *   - pull_requests via updated_at (search ordered desc)
  *   - gists via `since` + updated_at
  *   - events via created_at (emit-side skip; the Events API has no `since`
- *     param). Provider-side 90-day rolling window: history older than that
- *     is genuinely unavailable, not a connector gap.
+ *     param). GitHub.com's public events timeline returns at most 300
+ *     events from the past 30 days; older history is not available from
+ *     GitHub to any caller, not a connector gap.
  *   - contributions via date (daily counts, GraphQL `contributionsCollection`)
  *   - pinned_repositories, organizations: no cursor. Both are small
  *     (pins capped at 6 by GitHub; org membership lists are typically small)
@@ -1014,7 +1015,8 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 		| undefined;
 	const priorUpdated = issuesState?.last_updated_at;
 	// Prefer explicit scope time_range.since over stored cursor (narrower wins).
-	const sinceParam = req?.time_range?.since || priorUpdated || null;
+	const explicitSince = req?.time_range?.since;
+	const sinceParam = explicitSince || priorUpdated || null;
 	const until = req?.time_range?.until || null;
 	let latestUpdated: string | null | undefined = priorUpdated;
 	const qs = [
@@ -1025,7 +1027,16 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 		"direction=desc",
 	];
 	if (sinceParam) {
-		qs.push(`since=${encodeURIComponent(sinceParam)}`);
+		// GitHub's `since` is exclusive and timestamps have one-second
+		// resolution, so a stored cursor is shifted back one second: an issue
+		// edited in the cursor's second is re-read (idempotent) instead of
+		// being excluded forever. An explicit time_range window is not moved.
+		const cursorMs = Date.parse(sinceParam);
+		const querySince =
+			explicitSince || !Number.isFinite(cursorMs)
+				? sinceParam
+				: new Date(cursorMs - 1000).toISOString().replace(/\.000Z$/, "Z");
+		qs.push(`since=${encodeURIComponent(querySince)}`);
 	}
 	let path: string | null = `/issues?${qs.join("&")}`;
 	let pageIndex = 0;
@@ -1465,6 +1476,24 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		pageIndex = result.pageIndexEnd;
 	}
 
+	// Stream-level evidence that some PR records are degraded: the search summary
+	// was emitted but the per-PR detail fetch failed (merged_at, commit/diff
+	// stats, reviewers are absent on those records). One bounded summary per run
+	// (count only — no repo/PR identifiers). Records are NOT dropped, so this is
+	// a coverage-degradation marker, not a terminal skip of the items.
+	if (detailFailedTotal > 0) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "pull_requests",
+			reason: "pr_detail_fetch_failed",
+			message: `${String(detailFailedTotal)} of ${String(emittedCount)} pull request record(s) emitted without detail fields (per-PR detail fetch failed)`,
+			diagnostics: {
+				detail_failed: detailFailedTotal,
+				total_emitted: emittedCount,
+				total_seen: fetchedTotal,
+			},
+		});
+	}
 	// Terminal-gap evidence: a window whose reported total exceeded the search
 	// cap could not be fully drained, so the oldest PRs in that window were never
 	// emitted. One bounded summary per run (counts only — no PR identifiers). The
@@ -1491,24 +1520,6 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		});
 	}
 
-	// Stream-level evidence that some PR records are degraded: the search summary
-	// was emitted but the per-PR detail fetch failed (merged_at, commit/diff
-	// stats, reviewers are absent on those records). One bounded summary per run
-	// (count only — no repo/PR identifiers). Records are NOT dropped, so this is
-	// a coverage-degradation marker, not a terminal skip of the items.
-	if (detailFailedTotal > 0) {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: "pull_requests",
-			reason: "pr_detail_fetch_failed",
-			message: `${String(detailFailedTotal)} of ${String(emittedCount)} pull request record(s) emitted without detail fields (per-PR detail fetch failed)`,
-			diagnostics: {
-				detail_failed: detailFailedTotal,
-				total_emitted: emittedCount,
-				total_seen: fetchedTotal,
-			},
-		});
-	}
 	// Declare the enumerated inventory as `considered` ONLY when every window
 	// drained fully. A cap-truncated window could not see its oldest results, so
 	// the run's true denominator is unknowable — leave `considered` unknown and
@@ -1573,13 +1584,12 @@ async function emitGistsPage(
 }
 
 /**
- * GitHub's Events API is a rolling window: the docs state it returns "the
- * most recent 90 days" of a user's public activity, capped at 300 events /
- * 10 pages of 100 (in practice 3 pages cover the whole window). There is no
- * `since` query param, so incrementality is emit-side: skip any event whose
- * `created_at` is at or before the stored cursor rather than asking the API
- * to filter. History older than 90 days is genuinely unavailable — this is
- * stated honestly in the manifest description, not silently truncated.
+ * GitHub.com's public events timeline returns at most 300 events from the
+ * past 30 days; older history is not available from GitHub to any caller.
+ * There is no `since` query param, so incrementality is emit-side: skip any
+ * event whose `created_at` is at or before the stored cursor rather than
+ * asking the API to filter. This limit is stated honestly in the manifest
+ * description, not silently truncated.
  */
 const GITHUB_EVENTS_MAX_PAGES = 3;
 const GITHUB_EVENTS_PER_PAGE = 100;
@@ -1677,7 +1687,7 @@ export async function collectEvents(ctx: StreamCtx): Promise<void> {
 		});
 	}
 	// The provider's own window is the honest boundary here (there is no
-	// larger inventory to compare against — everything older than 90 days is
+	// larger inventory to compare against — everything older than 30 days is
 	// unavailable to any caller, not just this connector), so a full,
 	// non-early-stopped walk of the window can declare `considered` against
 	// what was actually enumerated this run.
