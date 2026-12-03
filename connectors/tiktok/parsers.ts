@@ -43,6 +43,8 @@ function text(
 
 const digitString = z.string().regex(DIGITS);
 const count = z.number().int().nonnegative();
+/** Unix seconds a JavaScript Date can hold (its range ends at 8.64e15 ms). */
+const unixSeconds = count.max(8_640_000_000_000);
 
 /** TikTok's envelope: a status code of 0 means the call succeeded. */
 const envelopeSchema = z.object({
@@ -201,7 +203,7 @@ const authorSchema = z.object({
 
 const itemSchema = z.object({
 	id: digitString,
-	createTime: count,
+	createTime: unixSeconds,
 	desc: z.string().optional(),
 	author: authorSchema.optional(),
 	authorStats: authorStatsSchema,

@@ -2910,7 +2910,7 @@ test("collection counts distinguish proven zero, a large exact count, and unknow
 	);
 });
 
-test("an out-of-range Unix time is null, not a throw, and its record is unreadable", () => {
+test("an out-of-range Unix time is null, not a throw, and fails the record shape", () => {
 	assert.equal(secondsToInstant(1e15), null);
 	assert.equal(secondsToInstant(Number.NaN), null);
 	assert.equal(secondsToInstant(86_400), "1970-01-02T00:00:00.000Z");
@@ -2920,6 +2920,25 @@ test("an out-of-range Unix time is null, not a throw, and its record is unreadab
 	);
 	assert.equal(record.created_at, null);
 	assert.equal(validateRecord("videos", record).ok, false);
+});
+
+test("an item whose time is out of range is counted unreadable and never emitted", () => {
+	const page = parseItemPage({
+		hasMore: true,
+		cursor: "1767225600000",
+		total: 2,
+		itemList: [
+			{ id: "90001", createTime: 1e15 },
+			{ id: "90002", createTime: 1_767_225_600 },
+		],
+	});
+	assert.ok(page);
+	assert.deepEqual(
+		page.items.map((item) => item.id),
+		["90002"],
+	);
+	assert.equal(page.unreadable, 1);
+	assert.ok(page.failed.includes("createTime"), page.failed.join(","));
 });
 
 test("an avatar URL carrying credentials is dropped; a plain https one is kept", () => {
