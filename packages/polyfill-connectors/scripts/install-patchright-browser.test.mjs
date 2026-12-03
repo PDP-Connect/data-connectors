@@ -115,3 +115,39 @@ test("macOS dependency installation skips bundled Chromium without needing a ski
 	// copy-assertion-ok: skipped bundled download must explain the required macOS system-Chrome installation.
 	assert.match(result.stdout, /Chrome.*Applications/);
 });
+
+for (const failure of ["missing executable", "nonzero exit"]) {
+	for (const required of [false, true]) {
+		test(`optional Chromium download: ${failure}, required=${required}`, () => {
+			const url = new URL("./install-patchright-browser.mjs", import.meta.url);
+			const script = fileURLToPath(url);
+			const program = `
+				import cp from "node:child_process";
+				import { syncBuiltinESMExports } from "node:module";
+				Object.defineProperty(process, "platform", { value: "linux" });
+				cp.spawnSync = () => (${
+					failure === "missing executable"
+						? "{ error: new Error('spawn patchright ENOENT') }"
+						: "{ status: 1 }"
+				});
+				syncBuiltinESMExports();
+				delete process.env.PATCHRIGHT_SKIP_BROWSER_DOWNLOAD;
+				delete process.env.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD;
+				delete process.env.PDPP_REQUIRE_PATCHRIGHT_BROWSER_DOWNLOAD;
+				if (${required}) process.env.PDPP_REQUIRE_PATCHRIGHT_BROWSER_DOWNLOAD = "1";
+				process.argv[1] = ${JSON.stringify(script)};
+				await import(${JSON.stringify(url.href)});
+			`;
+			const result = spawnSync(
+				process.execPath,
+				["--input-type=module", "--eval", program],
+				{ encoding: "utf8" },
+			);
+			assert.equal(result.status, required ? 1 : 0, result.stderr);
+			if (!required) {
+				assert.match(result.stderr, /patchright install chromium/);
+				assert.match(result.stderr, /PDPP_REQUIRE_PATCHRIGHT_BROWSER_DOWNLOAD/);
+			}
+		});
+	}
+}

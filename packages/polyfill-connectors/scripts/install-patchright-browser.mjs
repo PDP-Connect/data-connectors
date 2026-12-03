@@ -57,12 +57,20 @@ const main = () => {
 		stdio: "inherit",
 	});
 
-	if (result.error) {
-		console.error(result.error.message);
-		process.exit(1);
-	}
+	if (!result.error && result.status === 0) return;
 
-	process.exit(result.status ?? 1);
+	const reason =
+		result.error?.message ??
+		(result.signal
+			? `installer interrupted by ${result.signal}`
+			: `installer exited with status ${result.status ?? "unknown"}`);
+	if (isTruthyEnv(process.env.PDPP_REQUIRE_PATCHRIGHT_BROWSER_DOWNLOAD)) {
+		console.error(`Patchright browser download failed: ${reason}`);
+		process.exit(result.status || 1);
+	}
+	console.warn(
+		`Patchright browser download skipped after a failure: ${reason}. Run patchright install chromium later. Set PDPP_REQUIRE_PATCHRIGHT_BROWSER_DOWNLOAD=1 to require it during installation.`,
+	);
 };
 
 // Run only when invoked directly (`node scripts/install-patchright-browser.mjs`),
