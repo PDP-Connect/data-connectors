@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
 	CalendarApiError,
+	CalendarListUnreadableError,
 	CalendarSyncTokenExpiredError,
 	GoogleCalendarClient,
 } from "./api.ts";
@@ -78,6 +79,72 @@ test("listCalendars pages through calendarList and sends a bearer token", async 
 		"Bearer ya29.access",
 	);
 	assert.ok(transport.calls[1]?.url.includes("pageToken=page2"));
+});
+
+test("listCalendars rejects a wrong-shaped calendar list instead of resolving an empty list", async () => {
+	for (const body of [
+		{ items: { id: "primary" } },
+		{ items: "nope" },
+		{ items: 5 },
+		{ items: null },
+		[],
+	]) {
+		const transport = makeFetch([jsonResponse(body)]);
+		const client = new GoogleCalendarClient({
+			accessToken: "synthetic-token",
+			fetch: transport.fetch,
+		});
+		await assert.rejects(
+			() => client.listCalendars(),
+			(error: unknown) =>
+				error instanceof CalendarListUnreadableError &&
+				error.message === "google_calendar_unreadable_calendar_list",
+		);
+		assert.equal(transport.calls.length, 1);
+	}
+});
+
+test("listCalendars rejects a wrong-shaped second page instead of returning the first page", async () => {
+	const transport = makeFetch([
+		jsonResponse({
+			items: [{ id: "primary", summary: "Work" }],
+			nextPageToken: "page-2",
+		}),
+		jsonResponse({ items: "nope" }),
+	]);
+	const client = new GoogleCalendarClient({
+		accessToken: "synthetic-token",
+		fetch: transport.fetch,
+	});
+	await assert.rejects(
+		() => client.listCalendars(),
+		(error: unknown) => error instanceof CalendarListUnreadableError,
+	);
+	assert.equal(transport.calls.length, 2);
+});
+
+test("listCalendars still resolves empty for an omitted items field and drops entries without an id", async () => {
+	for (const body of [{}, { nextPageToken: null }]) {
+		const transport = makeFetch([jsonResponse(body)]);
+		const client = new GoogleCalendarClient({
+			accessToken: "synthetic-token",
+			fetch: transport.fetch,
+		});
+		assert.deepEqual(await client.listCalendars(), []);
+		assert.equal(transport.calls.length, 1);
+	}
+	const transport = makeFetch([
+		jsonResponse({ items: [{ summary: "No id" }, { id: "cal2" }] }),
+	]);
+	const client = new GoogleCalendarClient({
+		accessToken: "synthetic-token",
+		fetch: transport.fetch,
+	});
+	const calendars = await client.listCalendars();
+	assert.deepEqual(
+		calendars.map((calendar) => calendar.id),
+		["cal2"],
+	);
 });
 
 test("listEventsPage sends syncToken when provided and parses recurrence/attendees", async () => {

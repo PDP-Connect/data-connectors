@@ -55,6 +55,16 @@ export class CalendarSyncTokenExpiredError extends Error {
 	}
 }
 
+/** Thrown when a calendarList response has the wrong shape, so it cannot
+ *  be told apart from a genuinely empty list. The message never echoes
+ *  the response body. */
+export class CalendarListUnreadableError extends Error {
+	constructor() {
+		super("google_calendar_unreadable_calendar_list");
+		this.name = "CalendarListUnreadableError";
+	}
+}
+
 export interface CalendarListEntry {
 	readonly accessRole: string | null;
 	readonly id: string;
@@ -223,7 +233,14 @@ export class GoogleCalendarClient {
 			if (pageToken) {
 				url.searchParams.set("pageToken", pageToken);
 			}
-			const body = asObject(await this.request(url));
+			const raw: unknown = await this.request(url);
+			if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+				throw new CalendarListUnreadableError();
+			}
+			const body = raw as Record<string, unknown>;
+			if ("items" in body && !Array.isArray(body.items)) {
+				throw new CalendarListUnreadableError();
+			}
 			for (const item of asArray(body.items)) {
 				const entry = toCalendarListEntry(item);
 				if (entry) {
