@@ -1,0 +1,11 @@
+{
+	"format": "pdpp.fixture-provenance/1",
+	"class": "synthetic",
+	"labeled_by": "Google connector contributor",
+	"labeled_at": "2026-11-30",
+	"description": "Emitted by the connector from hand-authored Google API response examples. All values are synthetic. The resource references describe the input field formats.",
+	"references": [
+		"https://developers.google.com/workspace/calendar/api/v3/reference/calendarList",
+		"https://developers.google.com/workspace/calendar/api/v3/reference/events"
+	]
+}

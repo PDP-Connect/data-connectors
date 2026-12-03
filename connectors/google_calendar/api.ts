@@ -223,12 +223,18 @@ export class GoogleCalendarClient {
 			if (pageToken) {
 				url.searchParams.set("pageToken", pageToken);
 			}
-			const body = asObject(await this.request(url));
+			const response = await this.request(url);
+			const body = asObject(response);
+			if (
+				body !== response ||
+				(body.items !== undefined && !Array.isArray(body.items))
+			) {
+				throw new Error("google_calendar_invalid_items");
+			}
 			for (const item of asArray(body.items)) {
 				const entry = toCalendarListEntry(item);
-				if (entry) {
-					out.push(entry);
-				}
+				if (!entry) throw new Error("google_calendar_invalid_items_entry");
+				out.push(entry);
 			}
 			pageToken = asString(body.nextPageToken) ?? undefined;
 		} while (pageToken);
@@ -295,6 +301,6 @@ export class GoogleCalendarClient {
 		if (!response.ok) {
 			throw new CalendarApiError(response.status, text.slice(0, 500));
 		}
-		return text ? JSON.parse(text) : {};
+		return JSON.parse(text);
 	}
 }
