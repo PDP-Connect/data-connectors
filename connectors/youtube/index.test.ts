@@ -77,8 +77,6 @@ class FixturePage {
 		"content" | "empty" | "json-empty" | "unreadable"
 	>;
 	private lastWaitState: "content" | "empty" | "json-empty" = "content";
-	/** A pause since the last read: a second read of the same page sees it again. */
-	private pausedOnPage = false;
 	on(_event: "response", listener: (response: never) => void): this {
 		this.responseListeners.add(listener);
 		return this;
@@ -103,7 +101,6 @@ class FixturePage {
 	}
 	async goto(url: string) {
 		this.url = url;
-		this.pausedOnPage = false;
 	}
 	locator() {
 		return {
@@ -113,15 +110,8 @@ class FixturePage {
 	}
 	async waitForTimeout() {
 		/* fixture has no renderer delay */
-		this.pausedOnPage = true;
 	}
 	async waitForFunction() {
-		if (this.pausedOnPage) {
-			this.pausedOnPage = false;
-			const again =
-				this.lastWaitState === "json-empty" ? "empty" : this.lastWaitState;
-			return { jsonValue: async () => again, dispose: async () => undefined };
-		}
 		const state = this.waitStates.shift() ?? "content";
 		if (state === "unreadable") throw new Error("fixture page read timed out");
 		this.lastWaitState = state;
@@ -130,8 +120,6 @@ class FixturePage {
 		return { jsonValue: async () => state, dispose: async () => undefined };
 	}
 	async evaluate(fn: Function, arg?: unknown): Promise<unknown> {
-		// The fixture has no renderer delay: a wait for new rows finds none.
-		if (fn.name === "waitForCountChangeInBrowser") return "timeout";
 		if (fn.name === "hasYoutubeSessionOnCurrentPage") return true;
 		if (
 			fn.name === "readListEnd" ||
@@ -2025,11 +2013,6 @@ class DocumentPage {
 		return { jsonValue: async () => value, dispose: async () => undefined };
 	}
 	async evaluate(fn: Function, arg?: unknown) {
-		// The wait after a scroll is when the page answers it.
-		if (fn.name === "waitForCountChangeInBrowser") {
-			await this.waitForTimeout();
-			return "timeout";
-		}
 		if (fn.name === "readListEnd") {
 			this.readListEndCount += 1;
 			if (

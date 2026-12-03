@@ -13,11 +13,7 @@ import {
 	type EnsureSessionArgs,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import {
-	pausePage,
-	waitForSelectorCountChange,
-} from "../../packages/polyfill-connectors/src/page-wait.ts";
-import { recordWait } from "../../packages/polyfill-connectors/src/wait-ledger.ts";
+import { pausePage } from "../../packages/polyfill-connectors/src/page-wait.ts";
 import {
 	type BrowserVideo,
 	CHANNEL_TITLE_SELECTOR,
@@ -53,11 +49,7 @@ const HISTORY_READ_BATCH_SIZE = 50;
 const HISTORY_MAX_SCROLL_ROUNDS = 400;
 const HISTORY_DEDUP_WINDOW = 500;
 const HISTORY_TIME_BUDGET_MS = 180_000;
-/** The longest wait for new rows after one scroll of the history page. */
 const HISTORY_SCROLL_WAIT_MS = 1_000;
-const HISTORY_ROW_SELECTOR =
-	"ytd-item-section-renderer yt-lockup-view-model, ytd-item-section-renderer ytd-video-renderer";
-/** How long an empty-list message may be a page that has not hydrated yet. */
 const PAGE_HYDRATION_WAIT_MS = 2_000;
 const SCROLLS = {
 	subscriptions: 3,
@@ -530,34 +522,6 @@ async function waitForContent(
 	} catch {
 		return "unreadable";
 	}
-}
-
-/**
- * Wait for a list page after navigation. Content returns as soon as it
- * renders; the list walk that follows reads rows as they arrive. An empty
- * answer is checked again once PAGE_HYDRATION_WAIT_MS has passed, because an
- * empty-list message can show before the list hydrates. The total patience
- * is the same as the fixed hydration pause plus waitForContent's limit.
- */
-async function waitForListPage(
-	page: BrowserCollectContext["page"],
-	selector: string,
-	options: { playlistIndex?: boolean; timeoutMs?: number } = {},
-): Promise<"content" | "empty" | "unreadable"> {
-	const started = performance.now();
-	const timeoutMs = (options.timeoutMs ?? 10_000) + PAGE_HYDRATION_WAIT_MS;
-	let state = await waitForContent(page, selector, { ...options, timeoutMs });
-	const left = PAGE_HYDRATION_WAIT_MS - (performance.now() - started);
-	if (state === "empty" && left > 0) {
-		await pausePage(page, left, "youtube_empty_recheck");
-		state = await waitForContent(page, selector, { ...options, timeoutMs });
-	}
-	recordWait(
-		"youtube_list_page_ready",
-		performance.now() - started,
-		state === "unreadable",
-	);
-	return state;
 }
 
 async function readSwitchAccountEmail(
@@ -1042,14 +1006,11 @@ async function scrollHistoryOnce(
 		windowHeight: null,
 		windowScrollY: null,
 	};
-	await waitForSelectorCountChange(page, {
-		selector: HISTORY_ROW_SELECTOR,
-		// Any continuation item: YouTube loads the next page when one nears the
-		// viewport, wherever it sits in the history page's tree.
-		loadingSelector: "ytd-continuation-item-renderer",
-		timeoutMs: Math.min(HISTORY_SCROLL_WAIT_MS, remainingMs),
-		reason: "youtube_history_scroll",
-	});
+	await pausePage(
+		page,
+		Math.max(0, Math.min(HISTORY_SCROLL_WAIT_MS, remainingMs)),
+		"youtube_history_scroll",
+	);
 	return geometry;
 }
 
@@ -1072,12 +1033,17 @@ async function readHistoryVideoList(
 		responseTracker.dispose();
 		throw new Error("youtube_history_page_unreadable");
 	}
-	const state = await waitForListPage(page, HISTORY_ROW_SELECTOR, {
-		timeoutMs: Math.max(
-			1,
-			Math.min(10_000, remainingMs - PAGE_HYDRATION_WAIT_MS),
-		),
-	});
+	await pausePage(
+		page,
+		Math.min(PAGE_HYDRATION_WAIT_MS, remainingMs),
+		"youtube_list_hydration",
+	);
+	remainingMs = HISTORY_TIME_BUDGET_MS - (performance.now() - startedAt);
+	const state = await waitForContent(
+		page,
+		"ytd-item-section-renderer yt-lockup-view-model, ytd-item-section-renderer ytd-video-renderer",
+		{ timeoutMs: Math.max(1, Math.min(10_000, remainingMs)) },
+	);
 	if (state === "unreadable") {
 		responseTracker.dispose();
 		throw new Error("youtube_history_page_unreadable");
@@ -1426,7 +1392,8 @@ async function readVideoList(
 	capture?: BrowserCollectContext["capture"],
 ): Promise<VideoReadResult> {
 	await page.goto(url, { waitUntil: "domcontentloaded" });
-	const state = await waitForListPage(
+	await pausePage(page, PAGE_HYDRATION_WAIT_MS, "youtube_list_hydration");
+	const state = await waitForContent(
 		page,
 		"yt-lockup-view-model, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer",
 	);
@@ -1857,7 +1824,8 @@ export async function collectYoutubeBrowser(
 			await page.goto(`${HOME}feed/channels`, {
 				waitUntil: "domcontentloaded",
 			});
-			const state = await waitForListPage(page, "ytd-channel-renderer");
+			await pausePage(page, PAGE_HYDRATION_WAIT_MS, "youtube_list_hydration");
+			const state = await waitForContent(page, "ytd-channel-renderer");
 			await ctx.capture?.captureDom(page, "youtube-subscriptions");
 			if (state === "unreadable")
 				await streams.fail(
@@ -1913,7 +1881,8 @@ export async function collectYoutubeBrowser(
 			await page.goto(`${HOME}feed/playlists`, {
 				waitUntil: "domcontentloaded",
 			});
-			const state = await waitForListPage(page, 'a[href*="list="]', {
+			await pausePage(page, PAGE_HYDRATION_WAIT_MS, "youtube_list_hydration");
+			const state = await waitForContent(page, 'a[href*="list="]', {
 				playlistIndex: true,
 			});
 			await ctx.capture?.captureDom(page, "youtube-playlist-index");
