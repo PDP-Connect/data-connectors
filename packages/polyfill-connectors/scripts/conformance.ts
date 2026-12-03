@@ -42,7 +42,10 @@
  * UNKNOWN and WEAK. Static mode remains inspection, never review readiness.
  */
 
-import { execFileSync } from "node:child_process";
+import {
+	type ExecFileSyncOptionsWithStringEncoding,
+	execFileSync,
+} from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { isMainModule } from "@pdpp/connector-protocol";
@@ -74,6 +77,7 @@ import {
 } from "./conformance-readiness.ts";
 import { evaluateConnectorEvidence } from "./connector-evidence-summary.ts";
 import type { ConnectorMutationResult } from "./mock-mutation-check.ts";
+import { testCommands } from "./test-dispatch.mjs";
 
 export function checkManifest(connector: string): Step {
 	const file = manifestPath(connector);
@@ -117,7 +121,21 @@ export function checkManifest(connector: string): Step {
 	}
 }
 
-function checkTests(connector: string): Step {
+/**
+ * The execFileSync call shape checkTests uses, so tests can inject a
+ * recording runner instead of executing a connector's suite. Deliberately
+ * narrower than `typeof execFileSync`: a fake needs no cast.
+ */
+export type TestCommandRunner = (
+	file: string,
+	args: readonly string[],
+	options: ExecFileSyncOptionsWithStringEncoding,
+) => string;
+
+export function checkTests(
+	connector: string,
+	run: TestCommandRunner = execFileSync,
+): Step {
 	const dir = join(CONNECTORS_DIR, connector);
 	if (!existsSync(dir)) {
 		return {
@@ -140,19 +158,25 @@ function checkTests(connector: string): Step {
 		};
 	}
 	try {
-		execFileSync(
-			process.execPath,
-			["--test", "--import", "tsx", ...testFiles.map((f) => join(dir, f))],
-			{
+		// Dispatch through the repo test dispatcher: files registered in
+		// VITEST_TESTS (scripts/test-lanes.mjs) import vitest and cannot run
+		// under `node --test`, so they get the dispatcher's vitest command
+		// instead. Only the (at most two) commands testCommands builds from
+		// this connector's own test files ever run — nothing here accepts a
+		// command or path from user input.
+		const files = testFiles.map((f) => join(dir, f));
+		for (const command of testCommands(files, "1")) {
+			run(command.command, command.args, {
 				cwd: PACKAGE_ROOT,
 				encoding: "utf8",
+				env: { ...process.env, ...command.env },
 				// A passing suite can print more than the 1 MB default (chatgpt's
 				// diagnostics run to ~3 MB), and ENOBUFS would read as a failure.
 				maxBuffer: 64 * 1024 * 1024,
 				stdio: "pipe",
 				timeout: 300_000,
-			},
-		);
+			});
+		}
 		return {
 			detail: `${testFiles.length} test file(s) pass`,
 			name: "tests",

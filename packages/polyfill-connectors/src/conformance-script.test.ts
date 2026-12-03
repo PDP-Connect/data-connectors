@@ -17,8 +17,10 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import {
 	checkManifest,
+	checkTests,
 	jsonReport,
 	readinessSteps,
+	type TestCommandRunner,
 } from "../scripts/conformance.ts";
 import {
 	checkCoverageProof,
@@ -863,4 +865,68 @@ test("API pilot scope accepts only required network-only declarations", () => {
 			isApiSubmissionPilot({ runtime_requirements: { bindings } }),
 			false,
 		);
+});
+
+// ─── checkTests dispatch ──────────────────────────────────────────────────
+
+type RecordedCall = { file: string; args: readonly string[] };
+
+function recordingRunner(calls: RecordedCall[]): TestCommandRunner {
+	return (file, args, options) => {
+		assert.equal(options.encoding, "utf8");
+		calls.push({ file, args });
+		return "";
+	};
+}
+
+test("checkTests: groupme vitest-registered files run via vitest, never node --test", () => {
+	const calls: RecordedCall[] = [];
+	const step = checkTests("groupme", recordingRunner(calls));
+	assert.equal(step.verdict, "PASS");
+	// Every groupme test file is registered in VITEST_TESTS and imports
+	// vitest, so no call may hand one to `node --test`.
+	for (const call of calls) {
+		if (call.args.includes("--test")) {
+			assert.ok(
+				!call.args.some((arg) => arg.includes("groupme")),
+				`node --test call must not include groupme files: ${call.args.join(" ")}`,
+			);
+		}
+	}
+	const vitestCalls = calls.filter((call) => call.args.includes("run"));
+	assert.equal(vitestCalls.length, 1);
+	const groupmePaths =
+		vitestCalls[0]?.args.filter((arg) => arg.endsWith(".test.ts")) ?? [];
+	assert.ok(
+		groupmePaths.length > 1,
+		"vitest call carries the groupme test paths",
+	);
+	assert.ok(
+		groupmePaths.every((arg) => arg.includes(join("connectors", "groupme"))),
+	);
+});
+
+test("checkTests: an all-node connector makes exactly one node --test call", () => {
+	const calls: RecordedCall[] = [];
+	const step = checkTests("venmo", recordingRunner(calls));
+	assert.equal(step.verdict, "PASS");
+	assert.equal(calls.length, 1);
+	assert.ok(calls[0]?.args.includes("--test"));
+	const importIndex = calls[0]?.args.indexOf("--import") ?? -1;
+	assert.equal(calls[0]?.args[importIndex + 1], "tsx");
+	assert.ok(
+		calls[0]?.args.some(
+			(arg) =>
+				arg.includes(join("connectors", "venmo")) && arg.endsWith(".test.ts"),
+		),
+	);
+});
+
+test("checkTests: a throwing runner fails the step; a returning runner passes", () => {
+	const failing = checkTests("venmo", () => {
+		throw new Error("synthetic suite failure");
+	});
+	assert.equal(failing.verdict, "FAIL");
+	const passing = checkTests("venmo", () => "");
+	assert.equal(passing.verdict, "PASS");
 });
