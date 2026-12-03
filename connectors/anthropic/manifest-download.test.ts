@@ -2,11 +2,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	closeSync,
+	ftruncateSync,
+	mkdtempSync,
+	openSync,
+	rmSync,
+	writeFileSync,
+	writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { readManifestDownload } from "./index.ts";
+import {
+	ANTHROPIC_MANIFEST_TOO_LARGE_CODE,
+	MAX_MANIFEST_BYTES,
+	ManifestTooLargeError,
+	readManifestDownload,
+} from "./index.ts";
 
 function withTempFile(
 	content: string | Buffer,
@@ -16,6 +29,29 @@ function withTempFile(
 	try {
 		const path = join(dir, "download.bin");
 		writeFileSync(path, content);
+		fn(path);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+/** Create a sparse file of `size` bytes starting with `prefix`, so the
+ * 64 MiB boundary cases do not write 64 MiB of synthetic content. */
+function withSparseFile(
+	size: number,
+	prefix: string,
+	fn: (path: string) => void,
+): void {
+	const dir = mkdtempSync(join(tmpdir(), "manifest-download-"));
+	try {
+		const path = join(dir, "download.bin");
+		const fd = openSync(path, "w");
+		try {
+			writeSync(fd, prefix);
+			ftruncateSync(fd, size);
+		} finally {
+			closeSync(fd);
+		}
 		fn(path);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -64,6 +100,35 @@ test("readManifestDownload controls: small manifest, empty, ZIP, wrong shape, no
 		assert.equal(readManifestDownload(path), null);
 	});
 	withTempFile("not json at all", (path) => {
+		assert.equal(readManifestDownload(path), null);
+	});
+});
+
+test("readManifestDownload: oversize non-ZIP throws distinct code", () => {
+	withSparseFile(MAX_MANIFEST_BYTES + 1, "{", (path) => {
+		assert.throws(
+			() => readManifestDownload(path),
+			(err: unknown) => {
+				assert.ok(err instanceof ManifestTooLargeError);
+				assert.equal(err.code, ANTHROPIC_MANIFEST_TOO_LARGE_CODE);
+				assert.equal(err.code, "anthropic_manifest_too_large");
+				return true;
+			},
+		);
+	});
+});
+
+test("readManifestDownload: exactly MAX_MANIFEST_BYTES of JSON parses", () => {
+	const { text, count } = manifestText(MAX_MANIFEST_BYTES);
+	withTempFile(text, (path) => {
+		const manifest = readManifestDownload(path);
+		assert.ok(manifest);
+		assert.equal(manifest.data_files.length, count);
+	});
+});
+
+test("readManifestDownload: PK over 1 MiB is still a ZIP", () => {
+	withSparseFile(MAX_MANIFEST_BYTES + 1, "PK", (path) => {
 		assert.equal(readManifestDownload(path), null);
 	});
 });

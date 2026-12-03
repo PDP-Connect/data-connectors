@@ -155,8 +155,8 @@
 
 import {
 	closeSync,
+	fstatSync,
 	openSync,
-	readFileSync,
 	readSync,
 	statSync,
 } from "node:fs";
@@ -1108,41 +1108,79 @@ async function readManifestPartZipChunks(
  * format (the ZIP magic bytes do); this only caps how much JSON is read
  * into memory. A non-ZIP file larger than this is not read as a manifest.
  */
-const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
+export const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
+
+export const ANTHROPIC_MANIFEST_TOO_LARGE_CODE =
+	"anthropic_manifest_too_large";
+
+/** Distinct outcome for a non-ZIP manifest over the safety bound, so the
+ * caller can tell the user why instead of treating it as a ZIP archive. */
+export class ManifestTooLargeError extends Error {
+	readonly code = ANTHROPIC_MANIFEST_TOO_LARGE_CODE;
+
+	constructor() {
+		super(
+			`Claude export manifest exceeds ${MAX_MANIFEST_BYTES} bytes ` +
+				`(${ANTHROPIC_MANIFEST_TOO_LARGE_CODE})`,
+		);
+		this.name = "ManifestTooLargeError";
+	}
+}
 
 /**
  * Claude's nonce download can deliver the split-export manifest JSON
  * (`{ data_files: [...] }`) instead of one ZIP. The owner's 2026-09-22
  * export arrived this way: a `manifest-<org>-...json` file plus one ZIP per
  * category. Returns the manifest, or null when the file is a ZIP or any
- * other content. Exported for tests only.
+ * other content. Throws ManifestTooLargeError for a non-ZIP file over
+ * MAX_MANIFEST_BYTES. Exported for tests only.
  */
 export function readManifestDownload(path: string): ExportManifest | null {
-	const size = statSync(path).size;
-	if (size === 0) {
-		return null;
-	}
-	// Sniff only the first two bytes: ZIP magic (PK) means not a manifest
-	// at any size, without reading the whole archive as JSON.
 	const fd = openSync(path, "r");
 	try {
+		const size = fstatSync(fd).size;
+		if (size === 0) {
+			return null;
+		}
+		// Sniff only the first two bytes: ZIP magic (PK) means not a manifest
+		// at any size, without reading the whole archive as JSON.
 		const magic = Buffer.alloc(2);
 		readSync(fd, magic, 0, 2, 0);
 		if (magic[0] === 0x50 && magic[1] === 0x4b) {
 			return null;
 		}
+		if (size > MAX_MANIFEST_BYTES) {
+			throw new ManifestTooLargeError();
+		}
+		// Read through the open descriptor with a hard byte bound: a file
+		// that grows after the size check can add at most the one byte that
+		// proves it is oversize, never an unbounded in-memory copy.
+		const chunks: Buffer[] = [];
+		let total = 0;
+		while (total <= MAX_MANIFEST_BYTES) {
+			const chunk = Buffer.alloc(
+				Math.min(1024 * 1024, MAX_MANIFEST_BYTES + 1 - total),
+			);
+			const read = readSync(fd, chunk, 0, chunk.length, total);
+			if (read === 0) {
+				break;
+			}
+			chunks.push(chunk.subarray(0, read));
+			total += read;
+			if (total > MAX_MANIFEST_BYTES) {
+				throw new ManifestTooLargeError();
+			}
+		}
+		const json = safeJsonParse(
+			Buffer.concat(chunks, total).toString("utf8"),
+		);
+		if (!isPlainObject(json) || !Array.isArray(json.data_files)) {
+			return null;
+		}
+		return json as unknown as ExportManifest;
 	} finally {
 		closeSync(fd);
 	}
-	if (size > MAX_MANIFEST_BYTES) {
-		return null;
-	}
-	const bytes = readFileSync(path);
-	const json = safeJsonParse(bytes.toString("utf8"));
-	if (!isPlainObject(json) || !Array.isArray(json.data_files)) {
-		return null;
-	}
-	return json as unknown as ExportManifest;
 }
 
 function safeJsonParse(text: string): unknown {
@@ -1286,6 +1324,40 @@ async function emitLayoutUnrecognizedSkip(
 			message:
 				"The Claude export archive has no recognized conversations or projects content. " +
 				"No data was imported, and this run does not claim the account is empty.",
+			recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
+		});
+	}
+}
+
+/**
+ * The downloaded manifest JSON is over the safety bound. Report the stable
+ * code once per requested stream instead of falling through to the ZIP
+ * reader, which kept the pending export and retried it silently.
+ */
+async function emitManifestTooLargeSkip(
+	emit: (msg: EmittedMessage) => Promise<void>,
+	progress: BrowserCollectContext["progress"],
+	requested: Map<string, unknown>,
+): Promise<void> {
+	connectorDiagnostic("anthropic", ANTHROPIC_MANIFEST_TOO_LARGE_CODE, {
+		max_manifest_bytes: MAX_MANIFEST_BYTES,
+	});
+	await progress(
+		"The Claude export manifest was too large to read safely, so no data was imported",
+		{ stream: CONVERSATIONS_STREAM },
+	);
+	for (const stream of ALL_STREAMS) {
+		if (!requested.has(stream)) {
+			continue;
+		}
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: ANTHROPIC_MANIFEST_TOO_LARGE_CODE,
+			message:
+				"The Claude export manifest exceeded the size this connector " +
+				"can read safely. No data was imported, and this run does " +
+				"not claim the account is empty.",
 			recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
 		});
 	}
@@ -2789,7 +2861,16 @@ export async function collectAnthropic({
 			await progress("Reading downloaded export...", {
 				stream: CONVERSATIONS_STREAM,
 			});
-			const manifest = readManifestDownload(attempt.zipPath);
+			let manifest: ExportManifest | null;
+			try {
+				manifest = readManifestDownload(attempt.zipPath);
+			} catch (err) {
+				if (!(err instanceof ManifestTooLargeError)) {
+					throw err;
+				}
+				await emitManifestTooLargeSkip(emit, progress, requested);
+				return "done";
+			}
 			if (manifest) {
 				// No STATE until the parts are read: pending_export stays, so a
 				// failed part download retries this nonce, not a new export.
