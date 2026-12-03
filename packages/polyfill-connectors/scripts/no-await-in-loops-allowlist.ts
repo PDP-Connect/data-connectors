@@ -5047,14 +5047,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/whatsapp/index.ts",
-			line: 1283,
+			line: 1308,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emitStateForCursor(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/whatsapp/index.ts",
-			line: 1368,
+			line: 1393,
 			column: 36,
 			category: "dependent_file_cursor",
 			note: "parseExportFile(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",

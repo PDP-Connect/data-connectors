@@ -1001,9 +1001,34 @@ function mergeAliasMapFrom(
 	for (const [identityKey, aliasListRaw] of Object.entries(
 		raw as Record<string, unknown>,
 	)) {
-		if (!map.has(identityKey)) {
-			map.set(identityKey, decodeAliasList(aliasListRaw));
+		// An empty (or wholly invalid) decoded list carries no evidence:
+		// never store it, or it would shadow valid aliases for the same
+		// identityKey saved under a later stream and the chat would be
+		// minted a new id. Valid sibling lists merge instead of
+		// first-stream-wins, deduped by chatId; a repeated chatId keeps
+		// the union of its fingerprint samples.
+		const decoded = decodeAliasList(aliasListRaw);
+		if (decoded.length === 0) {
+			continue;
 		}
+		const existing = map.get(identityKey) ?? [];
+		for (const alias of decoded) {
+			const priorIndex = existing.findIndex(
+				(candidate) => candidate.chatId === alias.chatId,
+			);
+			const prior = existing[priorIndex];
+			if (!prior) {
+				existing.push(alias);
+				continue;
+			}
+			existing[priorIndex] = {
+				chatId: prior.chatId,
+				fingerprintSample: [
+					...new Set([...prior.fingerprintSample, ...alias.fingerprintSample]),
+				],
+			};
+		}
+		map.set(identityKey, existing);
 	}
 }
 

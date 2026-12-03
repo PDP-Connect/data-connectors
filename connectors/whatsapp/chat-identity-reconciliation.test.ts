@@ -372,3 +372,56 @@ test("overlap sampling keeps all evidence below the cap and none at zero capacit
 	assert.deepEqual(sampleUniform(fingerprints, 3), fingerprints);
 	assert.deepEqual(sampleUniform(fingerprints, 0), []);
 });
+
+test("an empty higher-priority alias list cannot shadow valid sibling evidence", async () => {
+	const { mintChatId, scanWhatsAppChatIdentity } = await import("./parsers.ts");
+	const lines = [
+		"[6/5/24, 9:15:22 AM] Alice: Hey Bob, are we still on for the trip?",
+		"[6/5/24, 9:16:00 AM] Bob: Yes! See you at 10.",
+	];
+	const summary = scanWhatsAppChatIdentity("chat.txt", lines);
+	// A synthetic canonical alias id, distinct from the provisional id a
+	// first-sight export would mint, so reusing it proves the saved alias
+	// was actually consulted.
+	const canonicalChatId = mintChatId(summary.identityKey, "1");
+	assert.notEqual(canonicalChatId, summary.chatId);
+	const importRoot = await mkdtemp(
+		join(tmpdir(), "pdpp-whatsapp-empty-alias-shadow-"),
+	);
+	try {
+		await writeFile(join(importRoot, "chat.txt"), lines.join("\n"));
+		// "chats" is checked before "messages": its empty list for this
+		// identityKey must not hide the valid alias saved under "messages".
+		const priorState = {
+			chats: {
+				chat_identity: { aliases: { [summary.identityKey]: [] } },
+			},
+			messages: {
+				chat_identity: {
+					aliases: {
+						[summary.identityKey]: [
+							{
+								chat_id: canonicalChatId,
+								fingerprint_sample: summary.messageFingerprintSample,
+							},
+						],
+					},
+				},
+			},
+		};
+		const { messages } = await runImport(importRoot, priorState);
+		const chats = chatRecords(messages);
+		assert.equal(chats.length, 1);
+		assert.equal(
+			chats[0]?.id,
+			canonicalChatId,
+			"the valid sibling alias must be used, keeping the canonical chat id",
+		);
+		assert.ok(
+			messageRecords(messages).every((m) => m.chat_id === canonicalChatId),
+			"messages must carry the canonical chat id",
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
