@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.33",
+				"version": "0.2.34",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -87,6 +87,7 @@
 							"exclude_keys": ["fetched_at"]
 						},
 						"display": {
+							"feed_role": "row",
 							"label": "Your Amazon orders",
 							"detail": "Order IDs, dates, totals, delivery status, shipping summaries, the shipping address postal code (ZIP or postal code only), payment method summary, recipient name, and the Amazon store. Per-item breakdowns live in the order_items stream."
 						},
@@ -214,6 +215,7 @@
 						"name": "order_items",
 						"description": "Line items within Amazon orders.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your order line items",
 							"detail": "Product titles, ASINs, per-unit prices, quantities, sellers, product URLs, item-level return/refund status."
 						},
@@ -304,6 +306,7 @@
 						"name": "profile",
 						"description": "Best-effort account profile read from the Amazon nav bar (display name, Prime membership, default delivery postal code, store).",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Amazon account",
 							"detail": "Display name, Prime membership status, the postal code of the default delivery address (no street address), and the Amazon store, as shown in the Amazon nav bar. Each is null when not observable, never guessed."
 						},
@@ -400,7 +403,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.71",
+				"version": "0.2.72",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -456,6 +459,7 @@
 						"description": "Claude account profile name, browser plan label, and export organization.",
 						"required": false,
 						"display": {
+							"feed_role": "account",
 							"label": "Your Claude account",
 							"detail": "Account display name, plan label, and export organization identity."
 						},
@@ -526,6 +530,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your Claude plan",
 							"detail": "Which plan each chat-capable organization is on (free, Pro, Max, Team…) and when the organization was created, read from the account's organization list. No name, email, billing or message data. Other than record identity and is_default, every other field of this stream is empty here; the live-session connector fills the subscription dates and the card-issuing country (payment_country); an export has no payment data."
 						},
@@ -636,6 +641,7 @@
 						"description": "Claude.ai conversations.",
 						"required": false,
 						"display": {
+							"feed_role": "row",
 							"label": "Your Claude conversations",
 							"detail": "Conversation titles, create/update times, project membership, message counts."
 						},
@@ -723,6 +729,7 @@
 						"description": "Messages within Claude conversations.",
 						"required": false,
 						"display": {
+							"feed_role": "part",
 							"label": "Your Claude messages",
 							"detail": "Role, content, model, creation time, per-conversation ordering."
 						},
@@ -833,6 +840,7 @@
 						"description": "Claude Projects the user has created.",
 						"required": false,
 						"display": {
+							"feed_role": "facet",
 							"label": "Your Claude projects",
 							"detail": "Project names, descriptions, create times, associated conversation counts."
 						},
@@ -981,6 +989,7 @@
 						"description": "Documents attached to Claude Projects (project knowledge files).",
 						"required": false,
 						"display": {
+							"feed_role": "part",
 							"label": "Your Claude project documents",
 							"detail": "Filenames and content of documents attached to your Claude projects."
 						},
@@ -1115,7 +1124,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.3.26",
+				"version": "0.3.27",
 				"display_name": "Claude (Live Session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -1180,6 +1189,7 @@
 						"description": "Claude.ai conversations, read live from the signed-in session.",
 						"required": false,
 						"display": {
+							"feed_role": "row",
 							"label": "Your Claude conversations",
 							"detail": "Conversation titles, create/update times, project membership, starred flag and the conversation's current model. The message count is filled in only when messages are collected in the same run. One organization per account; temporary chats and conversations deleted on claude.ai are not included or retracted."
 						},
@@ -1267,6 +1277,7 @@
 						"description": "Messages within Claude conversations, all branches. Claude records the model on the conversation, not on a message: model is the conversation's model when the message was collected, on assistant messages only.",
 						"required": false,
 						"display": {
+							"feed_role": "part",
 							"label": "Your Claude messages",
 							"detail": "Role, text content, parent message, create/update times and attachments for every message, including edited branches. Thinking and tool-call blocks are not included in the text. The model is the conversation's model at collection time (model_source says so), so it can be wrong for messages written before the model was switched."
 						},
@@ -1380,6 +1391,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your Claude plan",
 							"detail": "Which plan the organization is on (free, Pro, Max, Team…), its rate-limit tier, whether the subscription is active, its billing period and renewal date, and when the organization was created. will_renew is inferred for an active subscription only (a next charge and no end date) and is empty otherwise. cancels_at and scheduled_plan_change are always empty: Claude exposes no source for them. Usage limits are in usage_limits. payment_country is the country that issued the card on file (a two-letter code); no other payment detail is collected, and billing identifiers are not collected. One record per chat-capable organization; only conversations and usage remain scoped to the original selected organization."
 						},
@@ -1493,6 +1505,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your Claude usage limits",
 							"detail": "One record per limit Claude reports (the current session, the week, and any per-model weekly limit): percent used, reset time, severity and whether it is currently the binding limit. Claude reports percentages, not absolute caps. Extra-usage spend and credit balances are not collected."
 						},
@@ -1571,7 +1584,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.27",
+				"version": "0.1.28",
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -1639,6 +1652,7 @@
 						"name": "address_books",
 						"description": "CardDAV address book collections discovered under the account's addressbook-home-set.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your address books",
 							"detail": "Address book collection URLs and display names, plus whether the server honors incremental sync-collection for this collection."
 						},
@@ -1684,6 +1698,7 @@
 						"name": "contacts",
 						"description": "Contacts (vCards) within each discovered address book. Full typed fields where the source vCard provides them: emails, phones, addresses, org/title, notes, birthday, and an inline photo where present.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your contacts",
 							"detail": "Name, organization/title, notes, birthday, typed emails/phones/addresses (home/work/etc.), and an embedded photo when the vCard carries one. Group membership is projected separately via the contact_groups stream."
 						},
@@ -1890,6 +1905,7 @@
 						"name": "contact_groups",
 						"description": "Group membership derived from each contact's standard vCard CATEGORIES field (RFC 6350 §6.7.1). Apple's proprietary group-vCard collection mechanism is not modeled since its iCloud wire behavior is unconfirmed; CATEGORIES is the standards-based signal every CardDAV server honors.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your contact groups",
 							"detail": "Group name and the member contact UIDs, derived from vCard CATEGORIES."
 						},
@@ -1981,7 +1997,7 @@
 				},
 				"connector_key": "apple-health",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
-				"version": "0.2.13",
+				"version": "0.2.14",
 				"display_name": "Apple Health",
 				"brand": {
 					"icon": "icon.svg",
@@ -2053,6 +2069,7 @@
 						"required": false,
 						"description": "Apple Health records of the types HealthKit's documentation groups under Activity, such as steps, distances, energy burned, flights climbed, exercise, move and stand time, stand hours, running, cycling, rowing and paddling metrics, workout effort, VO2 max and low cardio fitness notifications. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your activity",
 							"detail": "Readings such as steps; walking, running, cycling, swimming, wheelchair, rowing, paddling, skating and snow-sports distances; flights climbed; active and resting energy; exercise, move and stand minutes and stand hours; running and cycling speed, power, cadence and form; workout effort; VO2 max, and notifications of low cardio fitness. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
@@ -2152,6 +2169,7 @@
 						"required": false,
 						"description": "Apple Health records of the types HealthKit's documentation groups under Body measurements: height, body mass, body mass index, lean body mass, body fat percentage, waist circumference and sleeping wrist temperature, which Apple also uses to estimate menstrual cycles. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your body measurements",
 							"detail": "Height, weight, body mass index, lean body mass, body fat percentage, waist circumference, and the wrist temperature your Apple Watch measures while you sleep, which Apple also uses to estimate your menstrual cycle. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
@@ -2251,6 +2269,7 @@
 						"required": false,
 						"description": "Apple Health records of the types HealthKit's documentation groups under Reproductive health: menstrual flow and bleeding, cycle irregularity notifications, cervical mucus, basal body temperature, ovulation, progesterone and pregnancy test results, sexual activity, contraceptive use, pregnancy, lactation and menopause. It also carries the three symptoms HealthKit's documentation files under Reproduction (breast pain, pelvic pain and vaginal dryness). That is a deliberate deviation from Apple's grouping, which lists them among the symptoms: it keeps reproductive information behind this stream's own grant, so a grant of the symptoms stream never carries it. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your reproductive health",
 							"detail": "Cycle tracking and reproductive health: menstrual flow and spotting, cycle irregularity notifications, cervical mucus, basal body temperature, ovulation, progesterone and pregnancy test results, sexual activity, contraceptive use, pregnancy, lactation, menopause, and bleeding after menopause or during or after pregnancy. It also includes three reproduction-related symptoms, breast pain, pelvic pain and vaginal dryness, which are kept here rather than with your other symptoms so that they are shared only if you share this. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
@@ -2350,6 +2369,7 @@
 						"required": false,
 						"description": "Apple Health records of the types HealthKit's documentation groups under Hearing: environmental and headphone audio exposure, environmental sound reduction, and loud-environment and headphone-level notifications. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your hearing and sound exposure",
 							"detail": "Environmental sound levels, headphone audio levels, the sound reduction your headphones applied, and notifications of loud environments and loud headphone audio. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
@@ -2449,6 +2469,7 @@
 						"required": false,
 						"description": "Apple Health records of the types HealthKit's documentation groups under Vital signs: heart rate, resting and walking heart rate, heart rate variability, heart rate recovery, AFib burden, oxygen saturation, body temperature, blood pressure, respiratory rate, and high, low and irregular heart rhythm and hypertension notifications. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your vital signs",
 							"detail": "Heart rate, resting and walking heart rate, heart rate variability, heart rate recovery, AFib history, blood oxygen, body temperature, blood pressure and respiratory rate, and notifications of a high, low or irregular heart rhythm and of possible hypertension. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
@@ -2548,6 +2569,7 @@
 						"required": false,
 						"description": "Apple Health records of the types HealthKit's documentation groups under Lab and test results: blood glucose, insulin delivery, inhaler usage, forced vital capacity, forced expiratory volume, peak expiratory flow rate, electrodermal activity, peripheral perfusion index and number of times fallen. Clinical records from healthcare providers, which Health keeps apart from these, are not included. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your lab and test results",
 							"detail": "Blood glucose, insulin delivery, inhaler use, lung function (forced vital capacity, FEV1 and peak expiratory flow), electrodermal activity, peripheral perfusion index, and the number of times you fell. Health records that a doctor, clinic or hospital shared with Health are not included. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
@@ -2647,6 +2669,7 @@
 						"required": false,
 						"description": "Apple Health sleep records: sleep analysis, sleep apnea notifications and sleeping breathing disturbances, from the types HealthKit's documentation groups under Mindfulness and sleep, and the export's sleep duration goal. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your sleep",
 							"detail": "Sleep stages and time in bed, breathing disturbances while you sleep, sleep apnea notifications, and your sleep duration goal. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
@@ -2746,6 +2769,7 @@
 						"required": false,
 						"description": "Apple Health mindful sessions, the mindfulness type HealthKit's documentation groups under Mindfulness and sleep. Kept apart from sleep so that each has its own grant. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your mindful minutes",
 							"detail": "Your mindful minutes: when each mindfulness session began and ended. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
@@ -2845,6 +2869,7 @@
 						"required": false,
 						"description": "Apple Health records of the types HealthKit's documentation groups under Nutrition: dietary energy, macronutrients, vitamins, minerals, caffeine and water. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your nutrition",
 							"detail": "What you logged eating and drinking: energy, carbohydrates, fat, protein, sugar and fibre, vitamins and minerals, caffeine and water. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
@@ -2944,6 +2969,7 @@
 						"required": false,
 						"description": "Apple Health records of the types HealthKit's documentation groups under Alcohol consumption: blood alcohol content and number of alcoholic beverages. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your alcohol consumption",
 							"detail": "Blood alcohol content and the number of alcoholic drinks you logged. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
@@ -3043,6 +3069,7 @@
 						"required": false,
 						"description": "Apple Health records of the types HealthKit's documentation groups under Mobility: walking steadiness and its notifications, six-minute walk distance, walking speed, step length, asymmetry and double support, and stair ascent and descent speed. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your mobility",
 							"detail": "Walking steadiness and its notifications, walking speed, step length, walking asymmetry and double support time, stair ascent and descent speed, and six-minute walk distance. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
@@ -3142,6 +3169,7 @@
 						"required": false,
 						"description": "Apple Health symptom records, the types HealthKit's documentation lists as symptom type identifiers, except the three it files under Reproduction (breast pain, pelvic pain and vaginal dryness), which are in reproductive_health. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your symptoms",
 							"detail": "Symptoms you logged, such as headache, fatigue, fever, coughing, nausea, dizziness, mood changes, sleep changes, skin and hair changes and bladder incontinence. Breast pain, pelvic pain and vaginal dryness are in Reproductive health instead. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
@@ -3241,6 +3269,7 @@
 						"required": false,
 						"description": "Apple Health records of every type no other stream carries: UV exposure, time in daylight, underwater depth, water temperature, toothbrushing and handwashing, and any type this version does not assign to an area, such as one added to HealthKit later. A record is never dropped for having an unfamiliar type; this stream's receipt counts such records under records_type_unrecognized. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your other Health data",
 							"detail": "Everything that belongs to none of the other areas: UV exposure, time in daylight, underwater depth, water temperature, toothbrushing and handwashing, and any kind of Health data this version does not recognise yet, such as one Apple adds in a later iOS release, whatever it measures. Nothing is dropped for having an unfamiliar type, and the import receipt says how many such readings arrived. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
 						},
@@ -3340,6 +3369,7 @@
 						"required": false,
 						"description": "Apple Health workouts. Not incremental: every import re-sends every workout in the export under an id derived from its type, start and end, so a workout already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edited workout replaces the one already held, unless the edit changed its type, start or end; it then arrives as a new workout beside the old one.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your workouts",
 							"detail": "Workout type, with duration in minutes, energy in kilocalories and distance in kilometres, each converted from whatever unit the export stated, plus start and end dates, the time-zone offset where it began, which shows when you were in another time zone, and up to 500 pause or segment markers and up to 500 per-metric statistics per workout, which summarise readings taken during it, such as its average, minimum and maximum heart rate; a workout with more of either has that list cut at 500, and the import receipt names which list under fields_unavailable. On iPhones running iOS 16 or later, a workout can also carry separate detail for each activity within it; that per-activity detail is not included, and the activities' statistics are used only to add up the workout's totals where the workout's own do not. Such exports typically state no total distance or energy for a workout, so those are added up from the workout's own statistics, or from its activities' where those record a kind the workout's own lack, never from both; where each records a kind of distance the other lacks, the total is left empty and the import receipt says so. A quantity that is not a number, or whose unit could not be converted, is left empty rather than guessed, and the import receipt says so. Application and source names are excluded, as is the workout's weather block and any GPS route, because weather on a known date reconstructs location. The device's maker, model, and hardware, firmware and software versions are kept; its name and identifiers are not. Workouts are told apart by their type, start and end only: two of the same type with the same start and end arrive once, whatever their duration, distance, energy or device, and the import receipt counts the second as a duplicate; on a very large export this stops once 100,000 different workouts have been remembered, and the workouts import receipt says so. Every import brings in everything in your export again, and a workout you already have is updated rather than duplicated; a workout you delete in Health is not removed here."
 						},
@@ -3477,6 +3507,7 @@
 						"required": false,
 						"description": "One receipt per requested data stream per import, saying what was covered and why it ends where it does. Like any stream, it honours a resource list: a request for specific receipt ids receives only those.",
 						"display": {
+							"feed_role": "account",
 							"label": "What was imported",
 							"detail": "A short receipt for each kind of data in each import: whether everything in your export was read, how many records arrived and the earliest and latest dates among them, how many duplicates were discarded, how many entries could not be read or were of a kind this version does not recognise, the names of any fields left empty, and the date your export was taken. The receipts alone therefore show, for each kind of data, whether you have any, how many, and over what dates: for example, whether your export holds reproductive-health records, how many, and from when to when."
 						},
@@ -3626,7 +3657,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -3662,6 +3693,7 @@
 						"required": true,
 						"description": "File-level metadata AND hydrated bytes for images and videos exported from Photos.app, within a configured size cap. Uses the same shared local-media blob hydration module as google_takeout's photos stream (src/local-media-blob-hydration.ts) — bounded local read, sha256 content hash, MIME-by-extension, and upload through the runtime's reference-blob-uploader when blob-upload bindings are configured. A record's `id` is derived from content_sha256 alone, so the same photo present in more than one Photos.app export collapses to one record rather than duplicating.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your exported photos and videos",
 							"detail": "Filename, size, content hash, MIME type, file-modified timestamp, and (within the size cap) hydrated bytes for each file found in the Photos.app export directory. hydration_status/hydration_error explain when bytes are absent (oversized or unreadable) without dropping the record. EXIF/XMP fields (taken date, GPS, camera) are present in the schema but not populated in this cut — a bounded, explicit omission, not silently missing coverage."
 						},
@@ -3788,7 +3820,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.12",
+				"version": "0.1.13",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -3831,6 +3863,7 @@
 						"name": "chats",
 						"description": "Every chat the Character.AI chat list returns, one record per chat. Last interaction time and turn count come from the chat's own turns; a chat whose turns could not be read this run is not emitted, so its stored values stay as last read. Last interaction time is null only for a chat with no turns. The time range applies to when the chat was created; a chat with turns after the range's end is not emitted, so its stored values are never lowered and no later turn shows through them.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your chats",
 							"detail": "Per chat: the character's id and name, chat type and state, when the chat was created, when its latest message was sent, and how many messages it has."
 						},
@@ -3914,6 +3947,7 @@
 						"name": "messages",
 						"description": "Every turn of every chat, one record per turn, with the text of the turn's currently selected (primary) candidate. Turns are read to the end of each chat's turn list. Collected only together with chats. A turn that cannot be stored as it is is left out, the rest of its chat is stored, and the chat is read again next time. Mutable: when the owner swipes a turn to another candidate, the next run replaces that turn's record with the newly selected candidate's text.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your messages",
 							"detail": "Each message in each chat: whether you or the character wrote it, the author's name, the message text, and when it was sent."
 						},
@@ -4062,7 +4096,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.29",
+				"version": "0.2.30",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -4134,6 +4168,7 @@
 							"exclude_keys": ["fetched_at"]
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your Chase accounts",
 							"detail": "Account names, types, last-four, current balance, and status. Credit card accounts additionally surface available credit and statement balance."
 						},
@@ -4218,6 +4253,7 @@
 							"representative_policy": "current"
 						},
 						"display": {
+							"feed_role": "row",
 							"label": "Your Chase transactions",
 							"detail": "Date, signed amount in cents, cleaned payee name, original memo, Chase-assigned transaction type (DEBIT/CREDIT/CHECK/XFER/PAYMENT/FEE/etc.), check number, and FITID (Chase's stable transaction identifier). Pending transactions are not included — QFX delivers posted transactions only."
 						},
@@ -4361,6 +4397,7 @@
 							"exclude_keys": ["fetched_at"]
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your current Chase activity",
 							"detail": "Pending and current-cycle activity visible in Chase's account UI. Use this for freshness, not reconciliation. Posted ledger identity remains in the QFX-only transactions stream."
 						},
@@ -4491,6 +4528,7 @@
 							}
 						},
 						"display": {
+							"feed_role": "row",
 							"label": "Your Chase statements",
 							"detail": "PDF monthly statements across all Chase accounts. Metadata is always captured (title, delivery date, account reference); PDF bytes are downloaded and stored locally with a content hash when blob hydration runs. The same hash reappears across runs so downloads are idempotent."
 						},
@@ -4577,6 +4615,7 @@
 						"name": "balances",
 						"description": "Point-in-time balance snapshots per account. One record per QFX response per account. Useful for reconstructing historical balances between statement dates.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Chase balance snapshots",
 							"detail": "Ledger and available balance per account, timestamped to the QFX response's balance-as-of date. Each run produces one snapshot per account; snapshots accumulate rather than replace, preserving the history."
 						},
@@ -4670,7 +4709,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.24",
+				"version": "0.3.25",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -4724,6 +4763,7 @@
 						"required": true,
 						"description": "ChatGPT conversations.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your conversations",
 							"detail": "Conversation list with titles, create/update times, archived/starred flags, workspace (if enterprise), current-branch tip, and the count of assistant replies per model on the current branch (model names only; tool calls and other intermediate steps are not counted). Messages are a separate stream."
 						},
@@ -4806,6 +4846,7 @@
 						"required": true,
 						"description": "Messages within conversations, flattened from ChatGPT's tree structure to the current-branch path. When filtering removes intermediate nodes, parent_id links to the nearest retained ancestor. The filtered message count is reported through PROGRESS.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your messages",
 							"detail": "Each message on the current branch of every conversation: role, content, model, create time, tool calls, citations, attachment IDs. Alt branches are not exported. When filtering removes intermediate nodes, parent_id links to the nearest retained ancestor; the filtered count is reported through PROGRESS."
 						},
@@ -4939,6 +4980,7 @@
 						"name": "memories",
 						"description": "Saved memories ChatGPT has about the user.",
 						"display": {
+							"feed_role": "account",
 							"label": "ChatGPT memories",
 							"detail": "Saved facts ChatGPT remembers about you, with created/updated timestamps. Deletions detected via diff — API does not emit tombstones."
 						},
@@ -4997,6 +5039,7 @@
 						"name": "custom_gpts",
 						"description": "Custom GPTs (gizmos) the user has authored via the GPT builder.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your custom GPTs",
 							"detail": "Custom GPTs you built: name, description, system instructions, enabled tools (code_interpreter, browse, dalle), welcome message, author, visibility, and share URL slug."
 						},
@@ -5098,6 +5141,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your custom instructions",
 							"detail": "The two free-text fields from Settings → Personalization → Custom Instructions: 'about you' context and preferred response style, plus whether they're currently enabled. Singleton — only one set per user."
 						},
@@ -5157,6 +5201,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "part",
 							"label": "Your shared conversations",
 							"detail": "Share records for conversations you've made public: the share ID, the underlying conversation, the public URL, anonymous flag, and any highlighted text."
 						},
@@ -5234,6 +5279,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your ChatGPT plan",
 							"detail": "Which plan the signed-in account is on (free, Plus, Pro, Team…), whether the subscription is active and set to renew, its billing period, the renewal/expiry/cancellation dates, any scheduled plan change, and when the account was created. Usage limits are not included. Payment details and billing identifiers are not collected. One record per usable account, without changing the account used for conversations."
 						},
@@ -5342,6 +5388,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your ChatGPT account profile",
 							"detail": "When the account was created and how long you have had it, your country and region code (or the network country, labelled, when the account has none), billing currency, whether MFA is on, subscription facts such as a complimentary or trial plan, data residency, which beta features are switched on, whether custom instructions, memory and a personality are set (not their contents), how many memories, projects, project files and scheduled tasks you have. Your email, name, phone, picture, ids, region name, organisation names and all text are not collected. Plan, renewal and cancellation dates are in the account plan stream. Singleton."
 						},
@@ -5657,6 +5704,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your ChatGPT usage summary",
 							"detail": "How many conversations you have and how many are archived, pinned, shared, temporary or automated; how much you use custom GPTs and projects; conversations per month, active days and longest streak; when in the day and week you start conversations; and, for your most recent conversations only, how many messages were sent, which models answered and which tools were used. Account and settings facts are in the account profile stream; plan details in the account plan stream. No text, titles or ids are collected. Singleton."
 						},
@@ -6292,7 +6340,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.33",
+				"version": "0.3.34",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -6352,6 +6400,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "row",
 							"label": "Your Claude Code sessions",
 							"detail": "Session start time, duration, project directory, git branch, Claude Code version, total message count."
 						},
@@ -6456,6 +6505,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "part",
 							"label": "Your Claude Code messages",
 							"detail": "Role (user/assistant), text content, timestamp, parent message (for threading), session reference, subagent id when the message came from a sidechain run."
 						},
@@ -6559,6 +6609,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "part",
 							"label": "Claude Code events",
 							"detail": "System events attached to sessions: tool calls, hook outputs, file-history snapshots, permission-mode changes, and persisted tool-result files."
 						},
@@ -6677,6 +6728,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your Claude Code skills",
 							"detail": "Skill name, description, full SKILL.md body, frontmatter, and on-disk path."
 						},
@@ -6741,6 +6793,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your Claude Code memory notes",
 							"detail": "Project path, note path, name, description, body, frontmatter, and on-disk path."
 						},
@@ -6814,6 +6867,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your custom slash commands",
 							"detail": "Command name, description, full command body, frontmatter, and on-disk path."
 						},
@@ -6876,6 +6930,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your Claude Code usage",
 							"detail": "Total sessions and messages, per-model token and cost totals, daily activity, hour-of-day distribution, and your longest session."
 						},
@@ -7043,6 +7098,9 @@
 					},
 					{
 						"name": "file_history",
+						"display": {
+							"feed_role": "account"
+						},
 						"description": "Metadata-only inventory for Claude Code file-history stores. Does not emit file-history payload content.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -7105,6 +7163,9 @@
 					},
 					{
 						"name": "cache_inventory",
+						"display": {
+							"feed_role": "account"
+						},
 						"description": "Metadata-only inventory for Claude Code cache stores; raw cache payloads are not collected.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -7167,6 +7228,9 @@
 					},
 					{
 						"name": "backup_inventory",
+						"display": {
+							"feed_role": "account"
+						},
 						"description": "Metadata-only inventory for Claude Code backup stores; raw backup payloads are not collected.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -7229,6 +7293,9 @@
 					},
 					{
 						"name": "config_inventory",
+						"display": {
+							"feed_role": "account"
+						},
 						"description": "Metadata-only inventory for non-secret Claude Code configuration; raw config payloads are not collected.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -7398,7 +7465,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.19",
+				"version": "0.3.20",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -7465,6 +7532,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "row",
 							"label": "Your Codex CLI sessions",
 							"detail": "Title, working directory, git commit/branch, model provider, CLI version, approval mode, sandbox policy, token usage, and counts."
 						},
@@ -7581,6 +7649,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "part",
 							"label": "Your Codex messages",
 							"detail": "Role (user/assistant), text content, timestamp, session reference. Reasoning traces are referenced but content is encrypted and not stored."
 						},
@@ -7654,6 +7723,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "part",
 							"label": "Codex tool calls",
 							"detail": "Tool name, arguments, call_id, and output preview. Includes shell commands Codex ran and their results."
 						},
@@ -7729,6 +7799,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your Codex approval rules",
 							"detail": "Each rule line (e.g. prefix_rule / decision=allow) from your .rules files, with ruleset and position."
 						},
@@ -7786,6 +7857,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your Codex prompts",
 							"detail": "Name, description, body, and source path for each prompt template."
 						},
@@ -7843,6 +7915,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your Codex skills",
 							"detail": "Name, description, body, and source path for each skill."
 						},
@@ -7895,6 +7968,9 @@
 					},
 					{
 						"name": "history",
+						"display": {
+							"feed_role": "account"
+						},
 						"description": "Metadata-only inventory for Codex history.jsonl. Prompt-history payloads are not collected in this tranche.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -7957,6 +8033,9 @@
 					},
 					{
 						"name": "session_index",
+						"display": {
+							"feed_role": "account"
+						},
 						"description": "Metadata-only inventory for Codex session_index.jsonl.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -8019,6 +8098,9 @@
 					},
 					{
 						"name": "shell_snapshots",
+						"display": {
+							"feed_role": "account"
+						},
 						"description": "Metadata-only inventory for Codex shell snapshots; shell content is not collected.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -8081,6 +8163,9 @@
 					},
 					{
 						"name": "config_inventory",
+						"display": {
+							"feed_role": "account"
+						},
 						"description": "Metadata-only inventory for non-secret Codex configuration; raw config payloads are not collected.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -8143,6 +8228,9 @@
 					},
 					{
 						"name": "cache_inventory",
+						"display": {
+							"feed_role": "account"
+						},
 						"description": "Metadata-only inventory for Codex cache stores; raw cache payloads are not collected.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -8282,7 +8370,7 @@
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.5",
+				"version": "0.1.6",
 				"display_name": "COROS (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -8321,6 +8409,7 @@
 						"required": false,
 						"description": "The owner's COROS account: their user id, nickname, region and unit system, how many activities COROS holds, and their current resting, threshold and maximum heart rate. No email address, birthday or body measurements are read.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your COROS profile",
 							"detail": "Nickname, region, units, activity count and current heart-rate thresholds."
 						},
@@ -8397,6 +8486,7 @@
 						"required": false,
 						"description": "Activities in the owner's COROS Training Hub activity list: the sport, when each started (UTC) and on which local day, total and active time, distance, calories, average heart rate, COROS training load, ascent and descent, average power and cadence, steps and the device name. Activity names, routes, GPS tracks and laps are not read.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your COROS activities",
 							"detail": "Sport, start time, duration, distance, calories, heart rate and training load for each activity. No names, routes or locations."
 						},
@@ -8557,6 +8647,7 @@
 						"required": false,
 						"description": "COROS's training and recovery metrics for each of the owner's days: resting heart rate, overnight heart rate variability and its normal range, the day's training load, acute and chronic load, fatigue and load ratio, VO2max, threshold heart rate and pace, and COROS's stamina level. A day COROS holds nothing for has no record.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your COROS daily metrics",
 							"detail": "Resting heart rate, HRV, training load, fatigue, VO2max and threshold values for each day."
 						},
@@ -8699,6 +8790,7 @@
 						"required": false,
 						"description": "Workouts on the owner's COROS Training Hub calendar, past and up to four weeks ahead: the day, the workout's name and sport, its planned training load, how much of it was completed and the activity that completed it.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your COROS training calendar",
 							"detail": "Planned workouts by day, with their sport, planned load and completion."
 						},
@@ -8805,7 +8897,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.23",
+				"version": "0.1.24",
 				"display_name": "Discord (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -8847,6 +8939,7 @@
 						"required": false,
 						"description": "The owner's own Discord account profile. The email address, phone number and sign-in security settings are not collected.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Discord profile",
 							"detail": "Username, display name, avatar and banner hashes, bio, language and Nitro level. Not your email address, phone number or sign-in security settings."
 						},
@@ -8944,6 +9037,7 @@
 						"required": false,
 						"description": "The servers (guilds) the owner is a member of. Names and settings of the server itself only; no member lists and no channels.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your Discord servers",
 							"detail": "Server name, icon hash, whether you own it, your permissions in it, and its feature flags."
 						},
@@ -9019,6 +9113,7 @@
 						"required": false,
 						"description": "Accounts on other services the owner linked to their Discord profile. Access tokens for those services are never collected.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your linked accounts",
 							"detail": "The linked service, your account name and id on it, and its visibility and sync settings."
 						},
@@ -9098,6 +9193,7 @@
 						"required": false,
 						"description": "Messages the owner themselves wrote in servers, from the most recent 90 days. Other people's messages are never collected, and neither are direct messages or group DMs. A run saves at most about 1,000 messages from at most 25 servers; later runs continue with the remaining servers. Discord's search listing stops at offset 9,975, accepted as a server's range end; a server whose walk is cut short by an interruption, an unreadable group, the budget or a refusal is read from its newest message again on the next run.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your messages in servers",
 							"detail": "The text you wrote, when you sent and edited it, the server and channel, and the names and sizes of files you attached. No direct messages, and nothing written by anyone else."
 						},
@@ -9265,7 +9361,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.34",
+				"version": "0.2.35",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -9331,6 +9427,7 @@
 						"required": true,
 						"description": "DoorDash food-delivery orders.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your DoorDash orders",
 							"detail": "Order date, restaurant, items, prices, tips, tax, delivery status, delivery address, fee breakdown."
 						},
@@ -9411,6 +9508,7 @@
 						"required": false,
 						"description": "Individual items within DoorDash orders.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your DoorDash order items",
 							"detail": "Item name, quantity, unit price, customizations."
 						},
@@ -9485,7 +9583,7 @@
 				},
 				"connector_key": "facebook",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-				"version": "0.1.15",
+				"version": "0.1.16",
 				"display_name": "Facebook",
 				"brand": {
 					"icon": "icon.svg",
@@ -9535,6 +9633,7 @@
 						"required": true,
 						"description": "The signed-in person's own Facebook profile.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Facebook profile",
 							"detail": "Name, profile link, and the intro you filled in (bio and the lines you chose to show, such as where you live or work)."
 						},
@@ -9588,6 +9687,7 @@
 						"required": false,
 						"description": "Posts the person published on their own timeline. Attachments are described by kind and title; media files are not downloaded.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your posts",
 							"detail": "Your own words, the post's context line (such as a share or a profile picture update), the text of a post you shared, time, link, audience, and each attachment's kind and title."
 						},
@@ -9676,6 +9776,7 @@
 						"required": false,
 						"description": "The person's Facebook friends.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your friends",
 							"detail": "Each friend's name and profile link."
 						},
@@ -9715,6 +9816,7 @@
 						"required": false,
 						"description": "Facebook groups the person joined.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your groups",
 							"detail": "Each group's name and link, and when you joined it if Facebook shows it."
 						},
@@ -9761,6 +9863,7 @@
 						"required": false,
 						"description": "Likes and reactions from the person's activity log.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your likes and reactions",
 							"detail": "When you liked or reacted, what Facebook says you reacted to, and the post's link and text."
 						},
@@ -9826,6 +9929,7 @@
 						"required": false,
 						"description": "Comments from the person's activity log.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your comments",
 							"detail": "When you commented, your comment's text, and the post it was on."
 						},
@@ -9917,7 +10021,7 @@
 				},
 				"connector_key": "fitbit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/fitbit",
-				"version": "0.1.12",
+				"version": "0.1.13",
 				"display_name": "Fitbit",
 				"brand": {
 					"icon": "icon.svg",
@@ -9980,6 +10084,7 @@
 						"required": false,
 						"description": "Exercises Fitbit logged, read from the exercise files in the owner's Google Takeout export. Start times are UTC; no local time is read. Links to route files, heart rate, calories and device details are excluded at the schema. An exercise name is published only as the code of a Fitbit exercise type this import lists, so a name the owner typed is left out unless it matches one.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Fitbit exercise",
 							"detail": "Each exercise Fitbit logged: its kind, when it is one of the common Fitbit exercise types this import recognises (a name you typed yourself shows as a type only when it matches one), the start date and time (UTC), distance and elapsed time. Each keeps Fitbit's own log id. No other exercise names, no route or route link, no local start times, no heart rate or calories, and no device details."
 						},
@@ -10071,6 +10176,7 @@
 						"required": false,
 						"description": "One record per local day with activity data, read from the steps, distance, active minutes and resting heart rate files in the owner's Google Takeout export. Days that carry only zeros, such as the days Fitbit pads its files with after the export date, are not records.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Fitbit daily activity",
 							"detail": "For each day: steps, distance, lightly, moderately and very active minutes, and resting heart rate. Steps and distance are added up by day in the time zone set in your Fitbit profile when you exported, so on days you spent in another time zone they can differ from the totals the Fitbit app showed. No calories, floors or heart rate through the day, and no location."
 						},
@@ -10162,6 +10268,7 @@
 						"required": false,
 						"description": "One record per sleep Fitbit logged, naps included, read from the sleep files and the sleep score file in the owner's Google Takeout export, and dated by the day the sleep ended. Bedtimes and wake times are excluded at the schema.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Fitbit sleep",
 							"detail": "For each sleep Fitbit logged, dated by the day you woke: whether it was your main sleep, its sleep score, time asleep and awake, and time in deep, light and REM sleep. Not when you went to bed or woke up."
 						},
@@ -10281,7 +10388,7 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.13",
+				"version": "0.1.14",
 				"display_name": "Garmin (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -10320,6 +10427,7 @@
 						"required": false,
 						"description": "Garmin's summary of each of the owner's local calendar days: steps, resting and lowest heart rate, average stress, and the day's highest and lowest Body Battery. A day the watch recorded nothing for has no record.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Garmin daily summaries",
 							"detail": "Steps, resting and lowest heart rate, average stress and the Body Battery range for each day."
 						},
@@ -10413,6 +10521,7 @@
 						"required": false,
 						"description": "Garmin's record of each night's sleep, dated by the day the owner woke: when sleep began and ended, time in deep, light and REM sleep and awake, the sleep score and its rating, breathing rate and, on watches with Pulse Ox, blood oxygen. A night the watch did not record has no record.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Garmin sleep",
 							"detail": "Bedtime and wake time, sleep stages, sleep score, breathing rate and blood oxygen for each night."
 						},
@@ -10540,6 +10649,7 @@
 						"required": false,
 						"description": "Garmin's overnight heart rate variability for each night a watch with HRV Status measured it, dated by the day the owner woke: last night's average, the seven-day average and the HRV status Garmin assigns. Watches without HRV Status have no records here.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Garmin HRV status",
 							"detail": "Last night's HRV, its seven-day average and Garmin's HRV status for each night."
 						},
@@ -10612,6 +10722,7 @@
 						"required": false,
 						"description": "Garmin's training status for each of the owner's local calendar days: the status it assigned, its numeric code, the week's training load and whether training status was paused. A day without a status of its own has no record, and watches that do not compute training status have none.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Garmin training status",
 							"detail": "Training status, weekly training load and whether it was paused, for each day."
 						},
@@ -10685,6 +10796,7 @@
 						"required": false,
 						"description": "Activities recorded in Garmin Connect: the sport, when each started (UTC) and on which local day, elapsed and moving time, distance, calories and heart rate. Activity names, routes, coordinates, places and device details are not read.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Garmin activities",
 							"detail": "Sport, start time, duration, distance, calories and heart rate for each activity. No names, routes or locations."
 						},
@@ -10912,7 +11024,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.9",
+				"version": "0.7.10",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -10980,6 +11092,7 @@
 						"compaction_class": "point_in_time_real_field",
 						"compaction_class_note": "follower/repo/gist counts are point-in-time samples carried on this record; retained history is never compactable.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your GitHub profile",
 							"detail": "Username, display name, bio, email if public, company, location, blog, twitter_username, avatar, created_at and updated_at, achievement badges. Follower/following/repo counts are in user_stats."
 						},
@@ -11098,6 +11211,7 @@
 						"name": "user_stats",
 						"description": "Sampled metrics for the authenticated user, keyed by {user_id}:{YYYY-MM-DD}. One record per calendar day (UTC); re-running on the same day is idempotent. Preserves a time series of follower/following/repo counts without creating false entity-version churn on the user stream.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your GitHub profile metrics (daily)",
 							"detail": "Daily snapshot of public_repos, public_gists, followers, following counts. Each record covers one calendar day."
 						},
@@ -11160,6 +11274,7 @@
 						"name": "repositories",
 						"description": "Repositories owned or contributed to by the user.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your repositories",
 							"detail": "Full repo metadata: name, description, languages, topics, stars, forks, open issues, default branch, visibility, fork/archive status, created/updated/pushed timestamps."
 						},
@@ -11289,6 +11404,7 @@
 						"name": "starred",
 						"description": "Repositories the user has starred, with starred_at timestamp.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your starred repositories",
 							"detail": "Full repo metadata for every star you've given, plus the time you starred it."
 						},
@@ -11353,6 +11469,7 @@
 						"name": "issues",
 						"description": "Issues and pull requests across all repos the user has access to, authored by or assigned to them. GitHub's /issues endpoint returns both issues and PRs; the is_pull_request flag lets downstream consumers split them.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your issues and PRs",
 							"detail": "Issue/PR number, title, body, labels, assignees, milestone, reactions, comment count, repository, state, timestamps, and a flag indicating which are pull requests."
 						},
@@ -11481,6 +11598,7 @@
 						"name": "pull_requests",
 						"description": "Pull requests authored by the user, with PR-specific detail (merge state, diff stats, base/head refs, reviewers). Sourced via the GitHub search API (type:pr author:<you>); PRs the user only reviewed are NOT included — that requires a follow-up reviewer: query.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your pull requests",
 							"detail": "PRs you authored, including merge timestamp and committer, additions/deletions, changed files count, base and head refs, requested reviewers, and review-comment counts."
 						},
@@ -11646,6 +11764,7 @@
 						"name": "gists",
 						"description": "Gists the user has created (public and secret).",
 						"display": {
+							"feed_role": "row",
 							"label": "Your gists",
 							"detail": "Gist description, visibility, URL, up to 10 files per gist with filename/language/size/raw URL, comment count, created/updated timestamps."
 						},
@@ -11743,6 +11862,7 @@
 						"required": true,
 						"description": "The authenticated user's public activity (pushes, PRs, issues, stars, releases, and similar). GitHub's Events API only retains roughly the last 90 days; history older than that is not available from GitHub to any caller and is not a gap in this connector.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your recent activity",
 							"detail": "Event type, timestamp, and repository for each public activity event, limited to GitHub's ~90-day retention window."
 						},
@@ -11801,6 +11921,7 @@
 						"required": true,
 						"description": "Daily contribution counts from the authenticated user's contribution graph, one record per calendar day (UTC), collected via the GitHub GraphQL contributionsCollection.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your contribution history",
 							"detail": "One record per day with the total contribution count for that day, keyed by user and date."
 						},
@@ -11852,6 +11973,7 @@
 						"required": true,
 						"description": "The authenticated user's curated pinned-repository list (GraphQL user.pinnedItems, Repository nodes only; GitHub caps this at 6). Fully re-fetched each run to reflect current curation; there is no upstream cursor for a pin list.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your pinned repositories",
 							"detail": "Repository full name, description, URL, languages, star/fork counts, and the user's chosen display position."
 						},
@@ -11922,6 +12044,7 @@
 						"required": true,
 						"description": "GitHub organizations the authenticated user is a member of (GET /user/orgs, requires the read:org scope). Fully re-fetched each run to reflect current membership.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your organization memberships",
 							"detail": "Organization login, description, and avatar URL."
 						},
@@ -12050,7 +12173,7 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.28",
+				"version": "0.3.29",
 				"display_name": "GitHub (browser session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -12095,6 +12218,9 @@
 				"streams": [
 					{
 						"name": "profile",
+						"display": {
+							"feed_role": "account"
+						},
 						"required": true,
 						"description": "Legacy GitHub profile, pinned repositories, organization links, achievements, and displayed contribution count, collected from the signed-in profile page.",
 						"semantics": "mutable_state",
@@ -12231,6 +12357,9 @@
 					},
 					{
 						"name": "repositories",
+						"display": {
+							"feed_role": "facet"
+						},
 						"required": true,
 						"description": "Repositories displayed in the signed-in user's repositories tab.",
 						"semantics": "mutable_state",
@@ -12302,6 +12431,9 @@
 					},
 					{
 						"name": "starred",
+						"display": {
+							"feed_role": "account"
+						},
 						"required": true,
 						"description": "Repositories displayed in the signed-in user's starred list.",
 						"semantics": "mutable_state",
@@ -12364,6 +12496,9 @@
 					},
 					{
 						"name": "events",
+						"display": {
+							"feed_role": "account"
+						},
 						"required": true,
 						"description": "One legacy aggregate snapshot of public events. A full 300-event cap is partial and never advances completion.",
 						"semantics": "mutable_state",
@@ -12441,6 +12576,9 @@
 					},
 					{
 						"name": "contributions",
+						"display": {
+							"feed_role": "account"
+						},
 						"required": true,
 						"description": "One legacy aggregate of contribution days and available summaries. Missing or blocked year views retain readable days without completion; completion requires all four views.",
 						"semantics": "mutable_state",
@@ -12536,6 +12674,9 @@
 					},
 					{
 						"name": "history",
+						"display": {
+							"feed_role": "account"
+						},
 						"required": true,
 						"description": "One legacy aggregate snapshot of authored issues and pull requests. Each type completes after exactly min(stable total_count, 1000) valid distinct items; totals above 1000 describe a bounded search window. Otherwise the snapshot and checkpoint are withheld.",
 						"semantics": "mutable_state",
@@ -12749,7 +12890,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.34",
+				"version": "0.2.35",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -12825,6 +12966,7 @@
 						"name": "messages",
 						"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your messages",
 							"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references."
 						},
@@ -13048,6 +13190,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "facet",
 							"label": "Your conversations",
 							"detail": "One row per email thread: participants, message counts, first/last dates, labels, unread/flagged counts."
 						},
@@ -13128,6 +13271,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "facet",
 							"label": "Your labels",
 							"detail": "Standard Gmail labels (INBOX, Sent, Starred, etc.) and user-created labels."
 						},
@@ -13172,6 +13316,7 @@
 						"name": "message_bodies",
 						"description": "Full text and/or HTML body of each message, keyed 1:1 with messages. Kept in a separate stream so body content (sensitive, large) is independently grantable from headers/metadata.",
 						"display": {
+							"feed_role": "part",
 							"label": "The text of your emails",
 							"detail": "This is the stream that carries the actual written content of each email — the plain-text body and, when present, the HTML body. It is separate from 'Your messages' (which holds only headers like sender, subject, and date). Granting this stream gives a client access to what your emails say, not just who they're from."
 						},
@@ -13254,6 +13399,7 @@
 						"name": "attachments",
 						"description": "Attachment metadata and, when hydrated, a blob reference for the attachment file bytes.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your attachments",
 							"detail": "Filename, content-type, size, inline/attached disposition, and hydration status. When `blob_ref` is granted, clients can fetch the actual attachment file bytes through the blob endpoint."
 						},
@@ -13426,7 +13572,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.27",
+				"version": "0.1.28",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -13525,6 +13671,7 @@
 						"name": "calendars",
 						"description": "Calendars visible to the owner's Google account, via the official Calendar API — distinct from the generic .ics-based `ical` connector.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your Google calendars",
 							"detail": "Calendar id, display name, time zone, and the owner's access role for each calendar visible on the account."
 						},
@@ -13576,6 +13723,7 @@
 						"name": "events",
 						"description": "Calendar events from the official Google Calendar API: recurrence, attendees, and syncToken-based incremental sync with in-band deletion tombstones (status: cancelled).",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Google Calendar events",
 							"detail": "Event title, description, location, start/end time, all-day flag, organizer, attendees with RSVP status, recurrence rule, and update timestamp. Deleted events are recorded as deletions."
 						},
@@ -13702,7 +13850,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.27",
+				"version": "0.1.28",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -13797,6 +13945,7 @@
 						"name": "people",
 						"description": "Contacts from the official Google People API: names, emails, phones, addresses, organizations, and syncToken-based incremental sync with in-band deletion tombstones (PersonMetadata.deleted).",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your Google contacts",
 							"detail": "Contact name(s), email addresses, phone numbers, physical addresses, organizations, biography, nickname, photo URL, and contact group membership. Deleted contacts are recorded as deletions."
 						},
@@ -13881,6 +14030,7 @@
 						"name": "contact_groups",
 						"description": "Contact groups (labels) from the official Google People API.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your Google contact groups",
 							"detail": "Contact group name and member count."
 						},
@@ -13944,7 +14094,7 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.27",
+				"version": "0.1.28",
 				"display_name": "Google Maps Timeline Import",
 				"brand": {
 					"icon": "icon.svg",
@@ -14030,6 +14180,7 @@
 						"required": false,
 						"description": "Timestamped Google Maps Timeline location points.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Google Maps location points",
 							"detail": "Timestamped latitude/longitude observations from Google Maps Timeline exports, including source format and activity hints when available."
 						},
@@ -14120,6 +14271,7 @@
 						"required": false,
 						"description": "Google Maps Timeline visits, activities, and path segments.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Google Maps visits and activities",
 							"detail": "Normalized Timeline visits, activities, and movement segments when the export provides semantic Timeline entries."
 						},
@@ -14225,7 +14377,7 @@
 				},
 				"connector_key": "google-maps-data-portability",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps-data-portability",
-				"version": "0.1.27",
+				"version": "0.1.28",
 				"display_name": "Google Maps Data Portability",
 				"brand": {
 					"icon": "icon.svg",
@@ -14382,6 +14534,7 @@
 						"name": "archive_jobs",
 						"description": "Google Data Portability archive job status for documented Maps resource groups.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Google Maps export jobs",
 							"detail": "Archive lifecycle evidence from Google's Data Portability API: requested resource group, job id, access type, state, and export time. This is not Timeline location history."
 						},
@@ -14469,7 +14622,7 @@
 				},
 				"connector_key": "google-messages",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-				"version": "0.1.3",
+				"version": "0.1.4",
 				"display_name": "Google Messages (via gmcli)",
 				"brand": {
 					"icon": "icon.svg",
@@ -14519,6 +14672,7 @@
 						"required": true,
 						"description": "Google Messages read from the paired Android device's local gmcli archive: `gmcli --json --full chats list --limit <M>` enumerates conversations (M = GMCLI_MAX_CHATS + 1 — an explicit --limit is always passed, never left to gmcli's own default of 50, which would otherwise silently cap enumeration upstream of this connector's own bounding), then `gmcli messages list --conv <id> --json --full --limit <N> --order desc` fetches each conversation's NEWEST messages, up to the bound (Message rows — verified from github.com/johnlindquist/gmkit's internal/store/messages.go source: message_id, conversation_id, source_platform, sender_id, body, timestamp_ms, is_from_me). `--order desc` (not asc): with a flat --limit and no pagination cursor, a full page always drops whatever falls outside the fetched N — newest-first keeps a growing conversation's new activity observable on every run, at the cost of older history beyond the fetched window (a `gmcli_per_chat_limit_reached` SKIP_RESULT surfaces that honestly; it is not a claim of eventual historical convergence). This is a different, complete-listing command from `messages search` (which requires a query term and returns a different struct meant for keyword search) — this connector never uses search for archive collection. No exotic fields (reactions, media, reply-threading, RCS-vs-SMS transport distinction) are claimed. Media attachments are not downloaded (gmcli media download is out of scope). BOUNDED: gmcli's CLI exposes only a flat --limit (no pagination cursor) — this connector caps messages per conversation (GMCLI_MESSAGES_PER_CHAT_LIMIT, default 500) and conversations scanned per run (GMCLI_MAX_CHATS, default 200). gmcli's own `chats list` already returns conversations sorted newest-active-first server-side (`last_message_ts DESC, updated_at DESC`); this connector re-sorts by last_message_time_ms descending with a conversation_id tie-break for a documented total order it does not have to trust gmcli's own secondary-sort behavior to guarantee. A conversation that returns a full page is flagged via a `gmcli_per_chat_limit_reached` SKIP_RESULT, and a chat-list truncation (the probed M+1-th row present) is flagged via a separate `gmcli_chat_scan_limit_reached` SKIP_RESULT that reports only a lower-bound total ('at least N conversations exist') — neither is ever silently presented as complete history. Resume is best-effort only — gmcli's exact resume-cursor semantics were not independently verified from source.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Google Messages",
 							"detail": "Message id, conversation id/name, sender identifier, body text, sent timestamp, and direction (from/to you) for each message in the gmcli-synced archive, bounded per conversation. Requires the Android device to have been QR-paired via `gmcli auth` (run manually by you) and to remain online for gmcli to sync."
 						},
@@ -14633,7 +14787,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.32",
+				"version": "0.1.33",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -14672,6 +14826,7 @@
 						"name": "location_history",
 						"description": "Location history from Google Maps Timeline.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Google location history",
 							"detail": "Places you've been with timestamps, lat/lon, accuracy, activity type when available. Parsed from Google Takeout Records.json."
 						},
@@ -14732,6 +14887,7 @@
 						"name": "youtube_watch_history",
 						"description": "YouTube watch history.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your YouTube watch history",
 							"detail": "Videos watched with watch time, video URL, title, channel name."
 						},
@@ -14791,6 +14947,7 @@
 						"name": "search_history",
 						"description": "Google search queries from My Activity. Only entries that are searches are imported; visited result pages, notification digests and other notices in the same Search activity file are left out.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Google search history",
 							"detail": "Search queries with timestamps and products (Search, Maps, Images, etc.). Pages you visited from results and Search notifications are not included."
 						},
@@ -14844,6 +15001,7 @@
 						"name": "photos",
 						"description": "Photos and videos from Google Takeout.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Google photos and videos",
 							"detail": "Photos/videos with metadata: timestamps, title, description, geolocation when available. Full-resolution media. Parsed from the Google Takeout Google Photos/ directory (Photos/ in older exports)."
 						},
@@ -14969,7 +15127,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -15030,6 +15188,7 @@
 						"name": "groups",
 						"description": "GroupMe groups (group chats) the authenticated user participates in.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your GroupMe groups",
 							"detail": "Group ID, name, description, avatar URL, creation time, and member count."
 						},
@@ -15097,6 +15256,7 @@
 						"name": "group_messages",
 						"description": "Messages in GroupMe groups.",
 						"display": {
+							"feed_role": "row",
 							"label": "Messages from your GroupMe groups",
 							"detail": "Message ID, sender, text, creation timestamp, attachments (images/files/emojis), and like count. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."
 						},
@@ -15188,6 +15348,7 @@
 						"name": "direct_messages",
 						"description": "Direct messages between the authenticated user and other GroupMe users.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your GroupMe direct messages",
 							"detail": "Conversation ID, last message, recipient name/ID, avatar, and most recent message timestamp."
 						},
@@ -15236,6 +15397,7 @@
 						"name": "direct_chat_messages",
 						"description": "Individual messages in GroupMe direct chats.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your GroupMe direct messages",
 							"detail": "Message ID, sender, text, creation timestamp, and attachments. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."
 						},
@@ -15315,6 +15477,7 @@
 						"name": "attachments",
 						"description": "Image and file attachments referenced by GroupMe group and direct messages.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your GroupMe attachments",
 							"detail": "Filename, content type, size, and a blob reference when the attachment was retained."
 						},
@@ -15430,7 +15593,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.35",
+				"version": "0.6.36",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -15500,6 +15663,7 @@
 						"required": true,
 						"description": "H-E-B curbside/delivery orders scraped from Your Orders. Preferred source is the order-list page's embedded structured data when present and trustworthy; the rendered-DOM parser is a fail-safe fallback for a page or row where structured data is absent, malformed, or untrustworthy. In-store purchases are not available from heb.com and do not appear here.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your H-E-B orders",
 							"detail": "Order date, total, fulfillment method (curbside/delivery), fulfillment location, status, item count, and (when the structured source supplies them) status code, timeslot, store name, and unfulfilled-item count. Curbside/delivery orders only; in-store purchases are not available from heb.com. Per-item breakdowns live in the order_items stream."
 						},
@@ -15649,6 +15813,7 @@
 						"required": true,
 						"description": "Line items within H-E-B orders. Curbside/delivery orders only; in-store purchases are not available from heb.com. product_id is the H-E-B provider/catalog identifier observed on the order-detail purchase line, not a global product identity (GTIN/UPC/EAN); no such field is collected because no live-evidenced H-E-B response has been shown to carry one on the purchase line, and this connector does not crawl product pages to obtain one.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your H-E-B order line items",
 							"detail": "Product name, department, H-E-B product id, product URL, image, quantity, line total, denormalized order date."
 						},
@@ -15739,6 +15904,7 @@
 						"required": false,
 						"description": "H-E-B account profile for this connection, scraped from My Account. Mirrors the wholefoods.profile shape (name, email) per the cutover capability map's lead_decision for heb.profile, extended with phone and delivery_addresses to close the legacy heb.profile parity gap.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your H-E-B profile",
 							"detail": "Name, email, phone, and delivery addresses on file for your H-E-B account."
 						},
@@ -15801,6 +15967,7 @@
 						"required": false,
 						"description": "Nutrition facts and lookup outcomes per unique H-E-B product ordered. Product URLs are retained from order-item source evidence; Unread, loading, mismatched or blocked product responses remain retryable unknown lookups; safely observed product fields are retained. Common nutrient field names (calories, protein_g, carbs_g, fat_g, sodium_mg, fiber_g, sugar_g, serving_size, servings_per_container) share the wholefoods.nutrition contract shape per the cutover capability map's lead_decision for heb.nutrition; H-E-B's extra legacy fields (vitamins, minerals, upc, ingredients, allergens, category, highlights) are additional optional fields.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your H-E-B product nutrition",
 							"detail": "Calories, macros, vitamins/minerals, serving size, ingredients, and allergens for products in your orders."
 						},
@@ -16030,7 +16197,7 @@
 				},
 				"connector_key": "ical",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "Calendar (iCal)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16063,6 +16230,7 @@
 						"name": "events",
 						"description": "Calendar events from .ics files.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your calendar events",
 							"detail": "Event title, start/end time, location, attendees, organizer, description."
 						},
@@ -16163,7 +16331,7 @@
 				},
 				"connector_key": "icloud-notes",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
-				"version": "0.1.50",
+				"version": "0.1.51",
 				"display_name": "iCloud Notes",
 				"brand": {
 					"icon": "icon.svg",
@@ -16207,6 +16375,7 @@
 						"name": "profile",
 						"description": "The signed-in iCloud account from the existing session validate response. The optional user_name is dsInfo.fullName, omitted when absent or unreadable; no additional network request or inferred fallback is used.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your iCloud account",
 							"detail": "Account identity and source-stated display name."
 						},
@@ -16240,6 +16409,7 @@
 						"name": "notes",
 						"description": "Notes in iCloud Notes, queried from the CloudKit private database's 'recents' search index. The legacy folder-name projection depends on the folders stream; collection fetches that dependency even when only notes are requested.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your iCloud notes",
 							"detail": "Note title, snippet, best-effort extracted body text, pin state, folder name and assignment, attachment flag, and created/modified timestamps."
 						},
@@ -16325,6 +16495,7 @@
 						"name": "folders",
 						"description": "Folders used to organize iCloud Notes, queried from the CloudKit private database's 'parentless' search index.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your iCloud notes folders",
 							"detail": "Folder name and CloudKit record identity."
 						},
@@ -16387,7 +16558,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.29",
+				"version": "0.1.30",
 				"display_name": "iMessage (macOS)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16430,6 +16601,7 @@
 						"name": "messages",
 						"description": "iMessage + SMS messages from ~/Library/Messages/chat.db (macOS).",
 						"display": {
+							"feed_role": "row",
 							"label": "Your iMessages",
 							"detail": "Sender/recipient, text content, timestamp, service (iMessage or SMS), is_from_me flag, attachment presence."
 						},
@@ -16493,6 +16665,7 @@
 						"required": false,
 						"description": "Group-chat and one-to-one chat membership from chat_handle_join (undocumented, reverse-engineered chat.db schema). Optional: older macOS chat.db schema versions may not expose chat_handle_join, in which case this stream degrades to a labeled SKIP_RESULT instead of failing the run.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your iMessage chat participants",
 							"detail": "Chat and counterparty handle. is_from_me reports whether that handle has ever sent a message in the chat (a participant-level 'has this contact spoken here' marker) — not the per-message sender flag used in the messages stream, and best-effort only: the device owner's own handle is frequently absent from chat_handle_join entirely."
 						},
@@ -16530,6 +16703,7 @@
 						"required": false,
 						"description": "Attachment metadata and bytes from ~/Library/Messages, joined via message_attachment_join (undocumented, reverse-engineered chat.db schema). Bytes are read only from inside a trusted attachments root (default ~/Library/Messages/Attachments, override via IMESSAGE_ATTACHMENTS_ROOT) — the raw path recorded in chat.db is canonicalized and verified to resolve inside that root before any read, rejecting `../` traversal, an absolute path outside the root, and a symlink that escapes the root, and uploaded as a BlobRef when the runtime has blob-upload bindings. The local filesystem path itself never leaves the connector process. Optional: older macOS chat.db schema versions may not expose attachment/message_attachment_join, in which case this stream degrades to a labeled SKIP_RESULT instead of failing the run.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your iMessage attachments",
 							"detail": "Filename, MIME type, size, linked message/chat when detectable, and a blob reference when the local file was hydrated."
 						},
@@ -16633,7 +16807,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.13",
+				"version": "0.1.14",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -16677,6 +16851,7 @@
 						"required": true,
 						"description": "The Instinct account holder: identity, sign-in phone, roles, enabled feature flags, and the two privacy preferences Instinct exposes.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Instinct profile",
 							"detail": "Your name, email, sign-in phone number, account roles, onboarding state, which Instinct features are switched on for you, whether you opted out of training-data use, whether Instinct holds location data, and whether other people's Instincts may reach yours."
 						},
@@ -16770,6 +16945,7 @@
 						"required": true,
 						"description": "The addresses Instinct assigned to the owner's agent: its SMS number, voice number, WhatsApp number, and agent mailbox.",
 						"display": {
+							"feed_role": "account",
 							"label": "How you reach your Instinct",
 							"detail": "The phone numbers and email address your Instinct agent answers on - SMS, voice, WhatsApp, and its @mail.instinct.com mailbox - plus whether voice calls and agent mail are switched on."
 						},
@@ -16849,6 +17025,7 @@
 						"required": false,
 						"description": "Third-party accounts the owner connected to Instinct so the agent can act in them, one record per connected account.",
 						"display": {
+							"feed_role": "account",
 							"label": "Services connected to your Instinct",
 							"detail": "Every outside account you linked - Google Workspace, Outlook, Linear, Notion, GitHub, Slack, Granola, Shop wallet, WHOOP, Stripe Link, WhatsApp, iMessage - with the account identity, whether it is the default for its provider, whether access was revoked, and for Google Workspace which individual services (Gmail, Calendar, Drive, ...) are switched on."
 						},
@@ -16945,6 +17122,7 @@
 						"required": false,
 						"description": "Devices the owner enrolled with Instinct so the agent can drive them.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your enrolled devices",
 							"detail": "Each phone or computer registered with Instinct: its name, hostname, OS version, device type, when it was enrolled, and its last reported connection and battery state."
 						},
@@ -17033,6 +17211,7 @@
 						"required": false,
 						"description": "The owner's agent-to-agent trust list: people whose Instinct may reach theirs, people they blocked, and pending requests in both directions.",
 						"display": {
+							"feed_role": "facet",
 							"label": "People your Instinct trusts",
 							"detail": "Everyone on your agent-to-agent list - trusted, blocked, asking to connect, or asked by you - with their display name, the phone numbers the request came from, when it was created, and when a pending request expires."
 						},
@@ -17121,6 +17300,7 @@
 						"required": false,
 						"description": "Inventory of what the owner's Instinct vault holds. Metadata only - entry kind, label, and which fields are filled. Never the stored values.",
 						"display": {
+							"feed_role": "account",
 							"label": "What your Instinct vault holds",
 							"detail": "One row per saved vault item - logins, cards, addresses, phone numbers - showing its kind, its label, whether your agent put it there, and which of that kind's fields are filled in. The secret values themselves are never read or exported."
 						},
@@ -17190,6 +17370,7 @@
 						"required": true,
 						"description": "The owner's chats with their Instinct agent, as listed by the app's /agent page. A time range selects chats by last_event_at, the time of their newest event: a chat with events inside the range but a newer event after its end is not included, although its events in the range are. A chat with no events has no last_event_at, so while any chat has none, a run with an end time does not save its progress for chats and chat events.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your chats with your agent",
 							"detail": "Each chat Instinct keeps with your agent (for example the main chat that gathers every channel, and a WhatsApp channel chat): its title, source, status, and whether a turn is in progress."
 						},
@@ -17263,6 +17444,7 @@
 						"required": true,
 						"description": "Every event in the owner's chats with their Instinct agent: the owner's messages and the agent's tool calls, tool responses, interactions, thinking, and errors. The agent's replies over WhatsApp and SMS are sent through tool calls, so they appear in tool_arguments rather than as message events. Message text, draft field values, interactions, thinking, and tool arguments and results are copied as the app shows them, so they can hold anything the agent typed or read, including values it took from the vault. A regular run reads only events newer than those already collected, so a change Instinct makes to an older event later, such as read_at or an answer to an interaction, is picked up only by a full refresh or when that part of the history is read again.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your conversations with your agent",
 							"detail": "Each event in your chats: messages you sent and their read time, the tools your agent called with their arguments and responses, approvals it asked for and your answers, and errors. Attachments are listed by name, type, and size; their download links are not kept. Message text, form values, approvals, and tool inputs and outputs are kept as the app shows them, so they can include anything your agent typed or read, such as details it filled in from your vault."
 						},
@@ -17544,7 +17726,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.24",
+				"version": "0.2.25",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -17638,6 +17820,7 @@
 						"name": "libraries",
 						"description": "Jellyfin media libraries (Movies, TV Shows, Music, Collections, etc.). One record per library the user can access.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your Jellyfin libraries",
 							"detail": "Library names, types (Movies, Series, Music, etc.), and collection paths. Does not include individual items."
 						},
@@ -17677,6 +17860,7 @@
 						"name": "items",
 						"description": "Items (content) across all Jellyfin libraries. Includes movies, TV episodes, music tracks, photos, etc. One record per item with current playback state (LastPlayedDate, PlayCount, and Played when UserData is available; null means unavailable). Does not include session-level watch history—use PlaybackReporting plugin for that if available on your instance.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Jellyfin items",
 							"detail": "Item names, types, library, playback state (LastPlayedDate, PlayCount, Played when available), genres, release date, and external provider IDs (IMDb, TVDB, TMDB). Includes a relative cover-art URL when Jellyfin provides a primary-image tag; this connector does not upload media blobs."
 						},
@@ -17804,7 +17988,7 @@
 				},
 				"connector_key": "linkedin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/linkedin",
-				"version": "0.3.50",
+				"version": "0.3.51",
 				"display_name": "LinkedIn",
 				"brand": {
 					"icon": "icon.svg",
@@ -17856,6 +18040,7 @@
 						"required": true,
 						"description": "The user's LinkedIn profile.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your LinkedIn profile",
 							"detail": "Name, headline, summary, location, industry, current position, URL."
 						},
@@ -17929,6 +18114,7 @@
 						"required": true,
 						"description": "Work experience entries.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your work experience",
 							"detail": "Title, company, start/end dates, location, description per role."
 						},
@@ -17994,6 +18180,7 @@
 						"required": true,
 						"description": "Education entries.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your education",
 							"detail": "School, degree, field of study, start/end dates."
 						},
@@ -18050,6 +18237,7 @@
 						"name": "skills",
 						"description": "Skills listed on the profile.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your skills",
 							"detail": "Skill names plus endorsement counts if visible."
 						},
@@ -18089,6 +18277,7 @@
 						"required": true,
 						"description": "Languages listed on the profile.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your languages",
 							"detail": "Language name plus proficiency level, if visible."
 						},
@@ -18128,6 +18317,7 @@
 						"required": true,
 						"description": "The owner's first-degree LinkedIn connections.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your connections",
 							"detail": "Name, headline, profile URL, and date connected."
 						},
@@ -18268,7 +18458,7 @@
 				},
 				"connector_key": "loom",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/loom",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "Loom",
 				"brand": {
 					"icon": "icon.svg",
@@ -18304,6 +18494,7 @@
 						"name": "videos",
 						"description": "Loom videos the user has recorded.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Loom videos",
 							"detail": "Video titles, descriptions, duration, view counts, timestamps, transcript availability."
 						},
@@ -18370,6 +18561,7 @@
 						"name": "transcripts",
 						"description": "Transcript text per video.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your Loom transcripts",
 							"detail": "Per-video transcript text with word-level timings when available."
 						},
@@ -18434,7 +18626,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.46",
+				"version": "0.4.47",
 				"display_name": "Instagram (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -18480,6 +18672,7 @@
 						"required": true,
 						"description": "The user's Instagram profile.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Instagram profile",
 							"detail": "Username, name, bio, follower/following counts, post count."
 						},
@@ -18549,6 +18742,7 @@
 						"required": false,
 						"description": "Posts on the user's own timeline.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your posts",
 							"detail": "Caption, media type, timestamp, like/comment counts, location if tagged."
 						},
@@ -18615,10 +18809,19 @@
 						"required": false,
 						"description": "Likers of the user's own posts (bounded top-likers sample per post; Instagram exposes no full-likers listing endpoint from a logged-in web session).",
 						"display": {
+							"feed_role": "part",
 							"label": "Likes on your posts",
 							"detail": "Post id, liker id, username and profile picture. Sample, not a full likers list."
 						},
 						"semantics": "mutable_state",
+						"relationships": [
+							{
+								"name": "post",
+								"stream": "posts",
+								"foreign_key": "post_id",
+								"cardinality": "has_one"
+							}
+						],
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -18667,6 +18870,7 @@
 						"required": false,
 						"description": "Accounts the user follows.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Accounts you follow",
 							"detail": "Username, name, private/verified status."
 						},
@@ -18715,6 +18919,7 @@
 						"required": false,
 						"description": "Advertisers, ad topics, and targeting categories from Meta Accounts Center.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Instagram ad preferences",
 							"detail": "Advertisers who have your info, ad topics, and categories used to reach you."
 						},
@@ -18786,7 +18991,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.5",
+				"version": "0.1.6",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",
@@ -18844,6 +19049,7 @@
 						"required": false,
 						"description": "The owner's own Mountain Project profile: name, location, join date, picture and the profile's tick and to-do counts. Age, gender and points are not collected.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Mountain Project profile",
 							"detail": "Display name, profile location, member-since date, profile picture link, and how many ticks and to-dos the profile counts."
 						},
@@ -18925,6 +19131,7 @@
 						"required": true,
 						"description": "Every climb the owner logged (ticked) on Mountain Project, one record per tick, read from the site's own tick CSV export: the day, the route with its grade, type, location and length, how it was climbed, pitches, the owner's notes, stars and suggested grade. Every run re-reads the whole export. The time range applies to the tick's day.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your ticks",
 							"detail": "Each climb you logged: date, route, grade, route type, location, style and lead style, pitches, your notes, your stars and your suggested grade."
 						},
@@ -19071,6 +19278,7 @@
 						"required": false,
 						"description": "The routes on the owner's Mountain Project to-do list, one record per route, read from the site's own to-do CSV export: the route with its grade, type, location, length and pitch count, plus the owner's stars and suggested grade when given. Every run re-reads the whole list. A route the owner removes from the list is not reported as deleted.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your to-do list",
 							"detail": "Each route on your to-do list: name, grade, route type, location, length, pitches, average stars, and your own stars and grade if you gave them."
 						},
@@ -19211,7 +19419,7 @@
 				},
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-				"version": "0.1.17",
+				"version": "0.1.18",
 				"display_name": "Muse (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -19249,6 +19457,7 @@
 						"name": "conversations",
 						"description": "Muse chats: the main chat and side chats, active and archived, as sessions.list reports them. A time window selects chats by their last update.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Muse chats",
 							"detail": "Chat title, snippet of the latest message, create and update times, and whether the chat is the main chat, a thread, archived or pinned."
 						},
@@ -19323,6 +19532,7 @@
 						"name": "messages",
 						"description": "Messages in Muse chats, yours and the agent's, from chat.history, paged back to the start of each chat, or to the start of the requested time window. Collected only together with conversations (each message's chat record is emitted before it, unless the chat record itself is outside the requested window or resources); a request for messages without conversations is answered with scope_not_supported. A message is emitted again under the same id when its chat's transcript changes.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your Muse messages",
 							"detail": "Role, message text, time, the message it replies to, source and visibility."
 						},
@@ -19406,6 +19616,7 @@
 						"name": "activities",
 						"description": "What the agent did, from Muse's activity log: tasks it ran, searches, reminders it set, files it changed.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Muse agent activity",
 							"detail": "Activity type, title, status, the task it belonged to and when it happened."
 						},
@@ -19475,6 +19686,7 @@
 						"name": "goals",
 						"description": "Goals you set in Muse and goals the agent tracks for you.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Muse goals",
 							"detail": "Goal title, summary, description, status and momentum, whether you or the agent set it, and its times."
 						},
@@ -19557,6 +19769,7 @@
 						"name": "scheduled_tasks",
 						"description": "Scheduled tasks and reminders the agent runs for you, from tasks.list.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Muse scheduled tasks",
 							"detail": "Task title, schedule, mode, whether it is enabled, next run time, time zone and cadence."
 						},
@@ -19634,6 +19847,7 @@
 						"name": "memory_files",
 						"description": "The agent's memory and profile files (MEMORY.md, USER.md, SOUL.md, IDENTITY.md, PROACTIVE_PREFERENCES.md) at the root of its workspace. No other file is read.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Muse agent's memory",
 							"detail": "Full text of what the agent remembers about you, its profile of you, and its own identity and preferences, with each file's size and modified time."
 						},
@@ -19695,6 +19909,7 @@
 						"name": "files",
 						"description": "Recent files in your Muse library (uploaded or produced by the agent): metadata only, no file contents.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Muse files",
 							"detail": "File name, path, size and modified time."
 						},
@@ -19752,6 +19967,7 @@
 						"name": "connected_apps",
 						"description": "Services you connected to Muse (or that need you to reconnect them). Available but unconnected services are not included.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Muse connected apps",
 							"detail": "Service id and name, connection state, how it is managed, and whether it needs re-authorization."
 						},
@@ -19828,7 +20044,7 @@
 				},
 				"connector_key": "netflix-export",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
-				"version": "0.1.35",
+				"version": "0.1.36",
 				"display_name": "Netflix Export",
 				"brand": {
 					"icon": "icon.svg",
@@ -19904,6 +20120,7 @@
 						"required": false,
 						"description": "Netflix viewing activity from either the immediate Download all export or the full data export.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Netflix viewing history",
 							"detail": "Titles watched, with date (day-only from the immediate export, full timestamp/device/duration from the full data export). watched_at_precision and source_schema say which source each record came from."
 						},
@@ -20003,7 +20220,7 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-				"version": "0.1.29",
+				"version": "0.1.30",
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
@@ -20064,6 +20281,7 @@
 						"name": "pages",
 						"description": "Notion pages and database items accessible to the integration.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Notion pages",
 							"detail": "Page title, parent, archived flag, created/edited timestamps, URL. Block content (rich text) is fetched per-page separately."
 						},
@@ -20139,6 +20357,7 @@
 						"name": "databases",
 						"description": "Notion databases.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your Notion databases",
 							"detail": "Database titles, parent, property schema."
 						},
@@ -20222,7 +20441,7 @@
 				},
 				"connector_key": "oura",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -20283,6 +20502,7 @@
 						"name": "sleep",
 						"description": "Daily sleep sessions.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your sleep sessions",
 							"detail": "Per-night: total sleep duration, stages (REM, deep, light), heart rate range, HRV, temperature deviation, efficiency, latency, timing."
 						},
@@ -20396,6 +20616,7 @@
 						"name": "readiness",
 						"description": "Daily readiness scores.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your readiness",
 							"detail": "Daily readiness score with contributing factors (activity balance, recovery index, HRV balance, etc.)."
 						},
@@ -20457,6 +20678,7 @@
 						"name": "activity",
 						"description": "Daily activity and movement.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your activity",
 							"detail": "Daily steps, active calories, total calories, inactive/low/medium/high activity time, target progress."
 						},
@@ -20562,7 +20784,7 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.56",
+				"version": "0.1.57",
 				"display_name": "Oura (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -20606,6 +20828,7 @@
 						"name": "sleep",
 						"description": "Daily sleep sessions and one record per daily sleep score, including score-only days and multiple score documents for one date. A session carries its day's score fields only when that day has exactly one score document. Initial collection covers the most recent 90 days; earlier days require a requested time range.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your sleep sessions",
 							"detail": "Per-night: total sleep duration, awake time, stages (REM, deep, light), heart rate range, HRV, temperature deviation, efficiency, latency, timing, and daily score contributors."
 						},
@@ -20719,6 +20942,7 @@
 						"name": "readiness",
 						"description": "Daily readiness scores. Initial collection covers the most recent 90 days; earlier days require a requested time range.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your readiness",
 							"detail": "Daily readiness score with contributing factors (activity balance, recovery index, HRV balance, etc.)."
 						},
@@ -20780,6 +21004,7 @@
 						"name": "activity",
 						"description": "Daily activity and movement. Initial collection covers the most recent 90 days; earlier days require a requested time range.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your activity",
 							"detail": "Daily steps, active calories, total calories, inactive/low/medium/high activity time, target progress."
 						},
@@ -20900,7 +21125,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.13",
+				"version": "0.1.14",
 				"display_name": "Perplexity (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -20947,6 +21172,7 @@
 						"required": true,
 						"description": "Threads (question-and-answer conversations) in the owner's Perplexity library. One record per thread, keyed by Perplexity's stable thread context uuid.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Perplexity threads",
 							"detail": "Each thread in your library: title, search mode, model, last activity time, entry count and access level. Questions and answers are the separate messages stream."
 						},
@@ -21036,6 +21262,7 @@
 						"required": false,
 						"description": "The questions and answers inside each Perplexity thread. Every entry becomes two records: the user's question and the assistant's answer, including the citations the answer used. A thread is read again when it changes or when a run asks for messages outside the time range or resources it was collected under. A full refresh limited to a time range re-reads the threads inside it and keeps what earlier runs collected about threads outside it.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your Perplexity messages",
 							"detail": "Each question you asked and each answer Perplexity gave, with the model, the time, and the web citations behind the answer."
 						},
@@ -21204,6 +21431,7 @@
 						"name": "items",
 						"description": "Saved articles/links in Pocket.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Pocket saves",
 							"detail": "Titles, URLs, tags, time added, archive status, favorite flag, reading time estimate."
 						},
@@ -21300,7 +21528,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.4",
+				"version": "0.1.5",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -21360,6 +21588,7 @@
 						"required": false,
 						"description": "The owner's Polar Flow profile: name, country, birthday, sex, training background, body measurements and the heart rate, VO2max, power and sleep settings Polar uses for zones and feedback, with the account's UTC offset, unit system and language. The login e-mail and profile picture are not read.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Polar Flow profile",
 							"detail": "Name, country, birthday, body measurements, heart rate and training settings."
 						},
@@ -21510,6 +21739,7 @@
 						"required": false,
 						"description": "Training sessions in Polar Flow, from a watch, a sensor or entered by hand: the sport, when each started on the owner's local clock, its duration, distance, calories, average and highest heart rate, training load, the device that recorded it, its name, the owner's note, and its heart rate sample by sample (every second on a recorded session). GPS routes, the other samples (speed, power, altitude, cadence), laps and zones are not read.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Polar training sessions",
 							"detail": "Sport, start time, duration, distance, calories, training load and second-by-second heart rate for each session. No routes or locations."
 						},
@@ -21697,6 +21927,7 @@
 						"required": false,
 						"description": "Polar's 24/7 activity summary for each of the owner's local calendar days a Polar device recorded: steps, active time, distance from steps, calories, progress toward the daily activity goal, inactivity alerts, time in each activity level, the day's and night's lowest and highest heart rate, and when the device last synced. A day no device recorded has no record.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Polar daily activity",
 							"detail": "Steps, active time, calories, activity goal and heart rate range for each day."
 						},
@@ -21851,6 +22082,7 @@
 						"required": false,
 						"description": "Polar's record of each night's sleep from a device with Sleep Plus Stages, dated by the day the owner woke: when the night began and ended on the owner's local clock, the offsets to falling asleep and waking, time in bed, the sleep score, continuity, sleep cycles and the owner's own rating. A night no device recorded has no record.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Polar sleep",
 							"detail": "Bedtime and wake time, sleep score, continuity and cycles for each night."
 						},
@@ -21968,6 +22200,7 @@
 						"required": false,
 						"description": "Polar's Nightly Recharge for each night a device measured it, dated by the day the owner woke: the Nightly Recharge status, the ANS charge and its rating against the owner's usual, and the night's average beat-to-beat interval, heart rate variability (RMSSD) and breathing interval, each beside its 28-day average. A night without a measurement has no record.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Polar Nightly Recharge",
 							"detail": "Nightly Recharge status, ANS charge, heart rate variability and breathing for each night."
 						},
@@ -22103,7 +22336,7 @@
 				},
 				"connector_key": "readwise",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/readwise",
-				"version": "0.1.3",
+				"version": "0.1.4",
 				"display_name": "Readwise",
 				"brand": {
 					"icon": "icon.svg",
@@ -22168,6 +22401,7 @@
 						"required": true,
 						"description": "Books, articles and other sources the owner has highlighted in Readwise.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your Readwise sources",
 							"detail": "Titles, authors, category, source, cover image, links, document notes and tags."
 						},
@@ -22263,6 +22497,7 @@
 						"required": true,
 						"description": "Every Readwise highlight with its note, tags, location and source book.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Readwise highlights",
 							"detail": "Highlighted text, your notes, tags, colour, favourite flag, location, and the title and author of the source."
 						},
@@ -22425,7 +22660,7 @@
 				},
 				"connector_key": "reddit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/reddit",
-				"version": "0.4.12",
+				"version": "0.4.13",
 				"display_name": "Reddit",
 				"brand": {
 					"icon": "icon.svg",
@@ -22511,6 +22746,7 @@
 						},
 						"description": "Posts submitted by the user.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Reddit posts",
 							"detail": "Subreddit, title, permalink, selftext, created time. Score and comment count are in your Reddit post stats."
 						},
@@ -22585,6 +22821,7 @@
 						"name": "submitted_stats",
 						"description": "Current source-reported metrics for the posts in submitted, keyed by the same post id. Latest values only; when they were read is run metadata, not a field.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Reddit post stats",
 							"detail": "Score, comment count, upvote ratio and gilded count for each of your posts."
 						},
@@ -22644,6 +22881,7 @@
 						},
 						"description": "Comments by the user.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Reddit comments",
 							"detail": "Subreddit, comment body, parent post ID, created time. Score is in your Reddit comment stats."
 						},
@@ -22712,6 +22950,7 @@
 						"name": "comments_stats",
 						"description": "Current source-reported metrics for the comments in comments, keyed by the same comment id. Latest values only; when they were read is run metadata, not a field.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Reddit comment stats",
 							"detail": "Score and gilded count for each of your comments."
 						},
@@ -22764,6 +23003,7 @@
 						},
 						"description": "Items the user has saved.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your saved Reddit items",
 							"detail": "Posts and comments you've saved; mix of link posts and comments."
 						},
@@ -22839,6 +23079,7 @@
 						},
 						"description": "Posts and comments the user has upvoted.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your upvoted Reddit items",
 							"detail": "Posts and comments you've upvoted; owner-only preference signal."
 						},
@@ -22911,6 +23152,7 @@
 						"name": "upvoted_stats",
 						"description": "Current source-reported metrics for the items in upvoted, keyed by the same post or comment id. Latest values only; when they were read is run metadata, not a field.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your upvoted Reddit item stats",
 							"detail": "Score and comment count for each item."
 						},
@@ -22964,6 +23206,7 @@
 						},
 						"description": "Posts and comments the user has downvoted.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your downvoted Reddit items",
 							"detail": "Posts and comments you've downvoted; owner-only preference signal."
 						},
@@ -23036,6 +23279,7 @@
 						"name": "downvoted_stats",
 						"description": "Current source-reported metrics for the items in downvoted, keyed by the same post or comment id. Latest values only; when they were read is run metadata, not a field.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your downvoted Reddit item stats",
 							"detail": "Score and comment count for each item."
 						},
@@ -23089,6 +23333,7 @@
 						},
 						"description": "Posts and comments the user has hidden.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your hidden Reddit items",
 							"detail": "Posts and comments you've hidden; owner-only preference signal."
 						},
@@ -23161,6 +23406,7 @@
 						"name": "hidden_stats",
 						"description": "Current source-reported metrics for the items in hidden, keyed by the same post or comment id. Latest values only; when they were read is run metadata, not a field.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your hidden Reddit item stats",
 							"detail": "Score and comment count for each item."
 						},
@@ -23225,7 +23471,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.43",
+				"version": "0.2.44",
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -23261,6 +23507,7 @@
 						"name": "orders",
 						"description": "Orders placed across merchants via the Shop app.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Shop app orders",
 							"detail": "Order date, merchant, item titles, totals, and status."
 						},
@@ -23414,6 +23661,7 @@
 						"required": true,
 						"description": "Signal Desktop messages, read via sigtop's decrypted export-database SQLite copy.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Signal messages",
 							"detail": "Sender, conversation, text content, timestamp, message type, has_attachments/is_edited flags derived from Signal Desktop's own per-message JSON envelope."
 						},
@@ -23474,6 +23722,7 @@
 						"required": false,
 						"description": "Signal Desktop conversations (direct and group), read via sigtop's decrypted export-database SQLite copy.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your Signal conversations",
 							"detail": "Conversation type (private/group), title. member_count is always null: Signal Desktop's schema exposes no flat member-count field this connector can honestly derive without fabrication (see connectors/signal/parsers.ts's buildConversationRecord)."
 						},
@@ -23518,6 +23767,7 @@
 						"required": false,
 						"description": "Emoji reactions to Signal Desktop messages, derived from each message row's own JSON envelope (Signal Desktop has no standalone reactions table).",
 						"display": {
+							"feed_role": "part",
 							"label": "Your Signal message reactions",
 							"detail": "Emoji, reacting participant, and the message reacted to."
 						},
@@ -23569,6 +23819,7 @@
 						"required": false,
 						"description": "Attachment metadata and bytes exported via `sigtop export-attachments`, joined against Signal Desktop's message_attachments table when available (schema version >= 1360 only).",
 						"display": {
+							"feed_role": "part",
 							"label": "Your Signal attachments",
 							"detail": "Filename, MIME type, size, linked message when the join succeeds, and a blob reference when the local file was hydrated. Bytes are read only from inside sigtop's own decrypted export directory (a connector-controlled trusted root — canonicalized and verified before any read, rejecting `../` traversal and a symlink that escapes the root) since Signal Desktop encrypts attachment blobs at rest and only sigtop knows how to decrypt them. Optional: on a Signal Desktop schema older than version 1360 (no message_attachments table), attachment bytes still hydrate but message_id/content_type degrade to null/best-effort rather than the stream failing."
 						},
@@ -23673,7 +23924,7 @@
 				},
 				"connector_key": "slack",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
-				"version": "0.7.3",
+				"version": "0.7.4",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
@@ -23790,6 +24041,7 @@
 							"exclude_keys": ["fetched_at"]
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Slack workspace",
 							"detail": "Workspace name, domain, team ID, the authenticated user (whose session this is), and enterprise parent (if any)."
 						},
@@ -23858,6 +24110,7 @@
 						"compaction_class": "point_in_time_real_field",
 						"compaction_class_note": "num_members is a point-in-time sample carried on this record; retained history is never compactable.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your Slack channels",
 							"detail": "Channel name, type flags (is_im/is_mpim/is_private/is_shared/is_archived), creator, topic and purpose (with last-set time), created-at. Member counts are in channel_stats."
 						},
@@ -24007,6 +24260,7 @@
 						"name": "channel_stats",
 						"description": "Sampled member counts per channel, keyed by {channel_id}:{YYYY-MM-DD}. One record per channel per calendar day (UTC); re-running on the same day is idempotent. Preserves a time series of membership volume without creating false entity-version churn on the channels stream.",
 						"display": {
+							"feed_role": "account",
 							"label": "Slack channel member counts (daily)",
 							"detail": "Daily snapshot of num_members for each channel. Each record covers one calendar day."
 						},
@@ -24069,6 +24323,7 @@
 							"exclude_keys": ["fetched_at"]
 						},
 						"display": {
+							"feed_role": "facet",
 							"label": "Channel memberships",
 							"detail": "For each channel we could see the membership of, one row per user. Includes DMs (channel member is the DM counterpart)."
 						},
@@ -24120,6 +24375,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "facet",
 							"label": "People and bots in your Slack workspace",
 							"detail": "Username, real name, display name, email (when visible), timezone, bot flag, admin/owner flags, deletion status."
 						},
@@ -24264,6 +24520,7 @@
 						"name": "messages",
 						"description": "All messages across visible channels. Thread structure preserved via thread_ts. Slack marks deletions with subtype='tombstone' so messages stream is effectively mutable despite the append-only semantic class.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Slack messages",
 							"detail": "Channel, author, timestamp, text, thread parent, reply count + reply_user_ids (who replied), edited-at, client_msg_id (dedup), subtype (joins/leaves/bot/tombstone), pinned status, block-kit metadata."
 						},
@@ -24464,6 +24721,7 @@
 						"required": false,
 						"description": "Link-preview unfurls and bot-generated rich attachments inlined on messages. One row per (message, attachment index).",
 						"display": {
+							"feed_role": "part",
 							"label": "Link previews and message attachments",
 							"detail": "Unfurled links (URL, title, description, source service, thumbnail) and bot-generated rich attachments on messages."
 						},
@@ -24560,6 +24818,7 @@
 						"required": false,
 						"description": "Reactions as (message, emoji, user) triples.",
 						"display": {
+							"feed_role": "part",
 							"label": "Slack reactions",
 							"detail": "One row per (message, emoji, user). Emoji name, reacting user, reacted-to message."
 						},
@@ -24618,6 +24877,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "row",
 							"label": "Files shared in Slack",
 							"detail": "Filename, mimetype, size, upload time, uploader, public/private flags, title."
 						},
@@ -24719,6 +24979,7 @@
 						"name": "canvases",
 						"description": "Slack Canvas documents attached to channels (mimetype application/vnd.slack-docs, filetype 'quip'). Archive captures canvas metadata; content bodies live behind files.slack.com authenticated URLs and are not materialized here.",
 						"display": {
+							"feed_role": "row",
 							"label": "Slack canvases",
 							"detail": "For each channel canvas: canvas file ID, host channel, author, size, is_empty flag, quip thread ID (Slack's internal doc ID), title, created/updated time, permalink. Document bodies are not in this export."
 						},
@@ -24839,6 +25100,7 @@
 						"required": false,
 						"description": "Messages, files, or channels the user has starred/saved. Collected via a direct stars.list call using the connector's existing session credential (slackdump's archive mode does not call this method, but the credential it already captures does).",
 						"display": {
+							"feed_role": "row",
 							"label": "Your starred and saved items",
 							"detail": "Messages, files, and channels you starred or saved in Slack."
 						},
@@ -24899,6 +25161,7 @@
 						"required": false,
 						"description": "Workspace user groups (@engineering, @design, etc.): handle, description, members. Collected via a direct usergroups.list call using the connector's existing session credential (slackdump's archive mode does not call this method, but the credential it already captures does).",
 						"display": {
+							"feed_role": "facet",
 							"label": "Slack user groups",
 							"detail": "Group handles like @engineering, their names, descriptions, and membership."
 						},
@@ -24982,6 +25245,7 @@
 						"required": false,
 						"description": "User-owned Slack reminders. Collected via a direct reminders.list call using the connector's existing session credential (slackdump's archive mode does not call this method, but the credential it already captures does).",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Slack reminders",
 							"detail": "Reminders you set in Slack: text, trigger time, target user or channel, completion state."
 						},
@@ -25055,6 +25319,7 @@
 						"required": false,
 						"description": "Per-DM last_read timestamps (conversations.info last_read / unread_count_display). Collected via direct conversations.info calls scoped to DM/MPIM channels, using the connector's existing session credential (slackdump's archive mode strips these fields, but the credential it already captures can call the method directly).",
 						"display": {
+							"feed_role": "account",
 							"label": "DM read states",
 							"detail": "For each direct message or multi-party DM, the last message timestamp the user has read and the unread count."
 						},
@@ -25272,7 +25537,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.13",
+				"version": "0.1.14",
 				"display_name": "Slack (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -25323,6 +25588,7 @@
 							"exclude_keys": ["fetched_at"]
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Slack workspace",
 							"detail": "Workspace name, domain, team ID, the signed-in user (whose session this is), and enterprise parent (if any)."
 						},
@@ -25391,6 +25657,7 @@
 						"compaction_class": "point_in_time_real_field",
 						"compaction_class_note": "num_members is a point-in-time sample carried on this record; retained history is never compactable.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your Slack channels",
 							"detail": "Channel name, type flags (is_im/is_mpim/is_private/is_shared/is_archived), creator, topic and purpose (with last-set time), created-at. Only conversations you are a member of."
 						},
@@ -25544,6 +25811,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "facet",
 							"label": "People and bots in your Slack workspace",
 							"detail": "Username, real name, display name, email (when visible), timezone, bot flag, admin/owner flags, deletion status."
 						},
@@ -25688,6 +25956,7 @@
 						"name": "messages",
 						"description": "Messages in the conversations you belong to, read from the same Web API the Slack web client uses: the lookback window on a conversation's first read, then everything since its checkpoint. Thread replies are read for every thread that got a reply in that time, including replies to older parents. Thread structure preserved via thread_ts.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Slack messages",
 							"detail": "Channel, author, timestamp, text, thread parent, reply count + reply_user_ids (who replied), edited-at, client_msg_id (dedup), subtype (joins/leaves/bot/tombstone), pinned status, block-kit metadata."
 						},
@@ -25889,6 +26158,7 @@
 						"required": false,
 						"description": "Link-preview unfurls and bot-generated rich attachments inlined on the messages this run read. One row per (message, attachment index).",
 						"display": {
+							"feed_role": "part",
 							"label": "Link previews and message attachments",
 							"detail": "Unfurled links (URL, title, description, source service, thumbnail) and bot-generated rich attachments on messages."
 						},
@@ -25985,6 +26255,7 @@
 						"required": false,
 						"description": "Reactions on the messages this run read, as (message, emoji, user) triples.",
 						"display": {
+							"feed_role": "part",
 							"label": "Slack reactions",
 							"detail": "One row per (message, emoji, user). Emoji name, reacting user, reacted-to message."
 						},
@@ -26043,6 +26314,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "row",
 							"label": "Files shared in Slack",
 							"detail": "Filename, mimetype, size, upload time, uploader, public/private flags, title."
 						},
@@ -26145,6 +26417,7 @@
 						"required": false,
 						"description": "Workspace user groups (@engineering, @design, etc.): handle, description, members. Read with usergroups.list over the signed-in session.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Slack user groups",
 							"detail": "Group handles like @engineering, their names, descriptions, and membership."
 						},
@@ -26232,6 +26505,7 @@
 						"required": false,
 						"description": "Reminders the signed-in user set. Read with reminders.list over the signed-in session; empty when the workspace no longer serves that method.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Slack reminders",
 							"detail": "Reminders you set in Slack: text, trigger time, target user or channel, completion state."
 						},
@@ -26302,6 +26576,7 @@
 						"required": false,
 						"description": "Messages, files, or channels the signed-in user has starred or saved. Read with stars.list over the signed-in session.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your starred and saved items",
 							"detail": "Messages, files, and channels you starred or saved in Slack."
 						},
@@ -26468,7 +26743,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.62",
+				"version": "0.1.63",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
@@ -26509,6 +26784,7 @@
 						"name": "playlists",
 						"description": "User's playlists.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your playlists",
 							"detail": "Playlist names, ownership, public/collaborative flags, track counts, snapshot IDs."
 						},
@@ -26578,6 +26854,7 @@
 						"name": "playlist_items",
 						"description": "Tracks within the user's playlists (D3 child stream of playlists).",
 						"display": {
+							"feed_role": "part",
 							"label": "Your playlist tracks",
 							"detail": "One record per track in a playlist: playlist, track identity, position, when and by whom it was added."
 						},
@@ -26660,6 +26937,7 @@
 						"name": "saved_tracks",
 						"description": "User's saved/liked tracks.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your saved tracks",
 							"detail": "Liked tracks, when they were added, artist/album context."
 						},
@@ -26737,6 +27015,7 @@
 						"name": "profile",
 						"description": "The authenticated Spotify account's profile from the web player.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Spotify profile",
 							"detail": "Account id, display name, follower count."
 						},
@@ -26785,6 +27064,7 @@
 						"name": "recently_played_contexts",
 						"description": "Recently played playback contexts and each context’s last played track. Spotify returns contexts, not individual play events. The connector saves checkpoint state when Spotify ends the list (a short page, or an empty 404 past the end or at the start) and withholds it at its 20-page cap.",
 						"display": {
+							"feed_role": "row",
 							"label": "Recently played contexts",
 							"detail": "Album, playlist, or artist context URI, its most recently played track, and last played time."
 						},
@@ -26830,6 +27110,7 @@
 						"name": "top_artists",
 						"description": "Spotify’s ranked artists for short-term or long-term affinity windows. The connector requests at most 100 ranking rows per window; this is a bounded ranking snapshot, not a full inventory.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your top artists",
 							"detail": "Spotify affinity ranking for each time window, limited to at most 100 rows per window. This is not a full inventory."
 						},
@@ -26885,6 +27166,7 @@
 						"name": "top_tracks",
 						"description": "Spotify’s ranked tracks for short-term or long-term affinity windows. The connector requests at most 100 ranking rows per window; this is a bounded ranking snapshot, not a full inventory.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your top tracks",
 							"detail": "Spotify affinity ranking for each time window, limited to at most 100 rows per window. This is not a full inventory."
 						},
@@ -26973,7 +27255,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -27043,6 +27325,7 @@
 						"name": "profile",
 						"description": "Steam account profile information.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Steam profile",
 							"detail": "Public profile data: username, avatar, personalization state, account creation date, region."
 						},
@@ -27120,6 +27403,7 @@
 						"name": "owned_games",
 						"description": "Games in the Steam owned-game response visible to this API key. Steam privacy settings can hide games or make playtime appear as zero, so this is not a complete ownership or playtime proof.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your owned games",
 							"detail": "Steam-returned games: name, provider-reported total playtime, platform playtimes, last-played timestamp (where available), and community stats availability. Visibility limits are preserved as provider response semantics."
 						},
@@ -27192,6 +27476,7 @@
 						"name": "recently_played_games",
 						"description": "Recently played games returned by Steam for the provider-defined recent-play window.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your recently played games",
 							"detail": "Steam-returned recent games: name, 2-week and provider-reported total playtime, platform playtimes, and last-played timestamp. Visibility limits are preserved as provider response semantics."
 						},
@@ -27258,6 +27543,7 @@
 						"name": "friends",
 						"description": "Your Steam friends list.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your Steam friends",
 							"detail": "Steam friends: friend steamid, relationship type, friend-since timestamp, and (when the friend's profile is visible) display name, avatar, and profile URL."
 						},
@@ -27318,6 +27604,7 @@
 						"name": "steam_level",
 						"description": "Account Steam level.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Steam level",
 							"detail": "Account level, calculated from badges, achievements, and playtime."
 						},
@@ -27365,7 +27652,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.36",
+				"version": "1.0.37",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -27434,6 +27721,7 @@
 						"required": false,
 						"description": "Workouts recorded on Strava, read from the owner's account export. Location data and free text are excluded at the schema.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Strava activities",
 							"detail": "Sport, start time, distance, moving and elapsed time, elevation gain, average and maximum heart rate, calories and gear. No route, no GPS coordinates, no activity titles or notes."
 						},
@@ -27572,7 +27860,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.54",
+				"version": "0.1.55",
 				"display_name": "Strava (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -27617,6 +27905,7 @@
 						"required": false,
 						"description": "Activities read from the owner's signed-in strava.com activity list. Every run emits summaries; on desktop, later runs can enrich them from activity detail pages, heart-rate streams and gear lists. Mobile runs collect summaries only, so heart rate, calories and gear stay null there. Emitted records exclude routes, GPS coordinates, activity titles and notes.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Strava activities",
 							"detail": "Sport, start time, distance, moving and elapsed time, elevation gain, plus average and maximum heart rate, calories and gear where available (desktop detail collection only; mobile collects summaries without them). No route, no GPS coordinates, no activity titles or notes."
 						},
@@ -27772,7 +28061,7 @@
 				},
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-				"version": "0.3.17",
+				"version": "0.3.18",
 				"display_name": "TikTok (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -27814,6 +28103,7 @@
 						"required": false,
 						"description": "The signed-in owner's own TikTok profile. Follower, following, like and video counts come from the owner's own videos, so they are null for an account that has posted none. The email address, phone number and sign-in settings are not collected.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your TikTok profile",
 							"detail": "Your user id, handle, nickname, bio, avatar, whether the account is private, and your follower, following, like and video counts."
 						},
@@ -27927,6 +28217,7 @@
 						"required": false,
 						"description": "Videos the owner posted, newest first, with their caption, length, who may see them, and their counts when collected. Every run reads the whole list again so the counts stay current; a run limited to a start date stops once TikTok's newest-first list has passed it, and a run limited to chosen videos stops once all of them were read. The video files are not collected.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your TikTok videos",
 							"detail": "Each video's caption, when you posted it, its length, who can see it, and its views, likes, comments, shares, saves and reposts."
 						},
@@ -28038,6 +28329,7 @@
 						"required": false,
 						"description": "Videos the owner liked, in the order TikTok lists them: who posted each and its caption. TikTok does not say when a video was liked, so this stream cannot be limited to a date range. Every run reads the whole list again to TikTok's own end signal (a run limited to chosen videos stops once all of them were read), so a caption or author name can change between runs; a video unliked since an earlier run is no longer listed and is not reported as removed. The video files are not collected.",
 						"display": {
+							"feed_role": "row",
 							"label": "Videos you liked on TikTok",
 							"detail": "The videos you liked: who posted each, its caption and when it was posted."
 						},
@@ -28118,6 +28410,7 @@
 						"required": false,
 						"description": "Videos the owner saved to Favorites, in the order TikTok lists them: who posted each and its caption. TikTok does not say when a video was saved, so this stream cannot be limited to a date range. Every run reads the whole list again to TikTok's own end signal (a run limited to chosen videos stops once all of them were read), so a caption or author name can change between runs; a video removed from Favorites since an earlier run is no longer listed and is not reported as removed. The video files are not collected.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your TikTok Favorites",
 							"detail": "The videos you saved to Favorites: who posted each, its caption and when it was posted."
 						},
@@ -28198,6 +28491,7 @@
 						"required": false,
 						"description": "The collections the owner made in Favorites: name and how many videos each holds. Covers, owner id and owner name are not collected. Every run reads the whole list again to TikTok's own end signal.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your TikTok Favorites collections",
 							"detail": "The name of each collection you made in Favorites and how many videos it holds."
 						},
@@ -28250,11 +28544,20 @@
 						"required": false,
 						"description": "Which saved videos sit in which Favorites collection: one record per video in a collection, with who posted it and its caption. Each collection is read to TikTok's own end signal (a run limited to chosen collections or videos reads only the collections they name); a collection whose list TikTok did not finish is retried on the next run, and one whose answer cannot be read fails the stream. The video files are not collected.",
 						"display": {
+							"feed_role": "part",
 							"label": "Videos in your TikTok Favorites collections",
 							"detail": "For each collection, the videos in it: who posted each, its caption and when it was posted."
 						},
 						"semantics": "mutable_state",
 						"parent_streams": ["favorite_collections"],
+						"relationships": [
+							{
+								"name": "collection",
+								"stream": "favorite_collections",
+								"foreign_key": "collection_id",
+								"cardinality": "has_one"
+							}
+						],
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -28333,6 +28636,7 @@
 						"required": false,
 						"description": "Accounts the owner follows: handle, display name and id. Every run reads the whole list again (a run limited to chosen accounts stops once all of them were read); the stream fails rather than reports complete when TikTok cuts the list short.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Accounts you follow on TikTok",
 							"detail": "Each account's handle, display name and id, and whether it is verified or private."
 						},
@@ -28403,6 +28707,7 @@
 						"required": false,
 						"description": "Accounts that follow the owner: handle, display name and id. Every run reads the whole list again (a run limited to chosen accounts stops once all of them were read); the stream fails rather than reports complete when TikTok cuts the list short.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your TikTok followers",
 							"detail": "Each follower's handle, display name and id, and whether it is verified or private."
 						},
@@ -28514,7 +28819,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",
@@ -28547,6 +28852,7 @@
 						"name": "tweets",
 						"description": "Tweets (posts) authored by the user.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your tweets",
 							"detail": "Tweet text, timestamps, reply/retweet/quote relationships, media counts."
 						},
@@ -28619,6 +28925,7 @@
 						"name": "direct_messages",
 						"description": "Direct messages to/from the user.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your DMs",
 							"detail": "Sender, recipient, timestamp, text per DM."
 						},
@@ -28695,7 +29002,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.34",
+				"version": "1.0.35",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -28732,6 +29039,7 @@
 						"required": true,
 						"description": "Uber trips, one record per trip hydrated from the GetTrip GraphQL operation (status, requested/completed times, pickup/dropoff addresses, driver, distance, duration, product type, fare total). The Activities list feed only supplies trip identity (see capability-map.json's lead_decision_live).",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Uber trips",
 							"detail": "Trip status, date, pickup/dropoff addresses, driver name, distance, duration, vehicle type, and fare total."
 						},
@@ -28822,6 +29130,7 @@
 						"required": false,
 						"description": "Per-trip receipt detail: itemized fare breakdown, currency, and receipt totals. 1:1 with trips. Fetched from GetReceipt only.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your Uber receipts",
 							"detail": "Itemized fare breakdown, currency, and the receipt's headline total. Fetched per-trip, so this stream is only populated when explicitly requested — a trips-only grant performs no GetReceipt calls."
 						},
@@ -28914,7 +29223,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.28",
+				"version": "0.2.29",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -28985,6 +29294,7 @@
 							"exclude_keys": ["fetched_at"]
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your USAA accounts",
 							"detail": "Account names, types, last-four, and open/closed status. Current and historical balances are in the daily `account_stats` stream."
 						},
@@ -29030,6 +29340,7 @@
 						"name": "account_stats",
 						"description": "Daily balance snapshot for each USAA account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your USAA account balances (daily)",
 							"detail": "Daily snapshot of balance and available balance (cents). Each record covers one calendar day for one account."
 						},
@@ -29097,6 +29408,7 @@
 							"exclude_keys": ["fetched_at"]
 						},
 						"display": {
+							"feed_role": "row",
 							"label": "Your USAA transactions",
 							"detail": "Date, signed amount in cents, cleaned payee name, original statement description, USAA-assigned category, check number (parsed from original description), and running balance when available. Pending transactions included if visible."
 						},
@@ -29227,6 +29539,7 @@
 							}
 						},
 						"display": {
+							"feed_role": "row",
 							"label": "Your USAA statements",
 							"detail": "Monthly statements across all accounts: document title, delivery date, and account reference. PDF download URL, local path, and content hash are populated when blob hydration has run; otherwise null."
 						},
@@ -29315,6 +29628,7 @@
 							"exclude_keys": ["fetched_at"]
 						},
 						"display": {
+							"feed_role": "row",
 							"label": "Your USAA inbox",
 							"detail": "Messages from USAA (statement alerts, new documents, service notices). Read/unread status and previews captured; full message bodies deferred."
 						},
@@ -29374,6 +29688,7 @@
 							"exclude_keys": ["fetched_at"]
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your credit card billing details",
 							"detail": "For each USAA-issued credit card: nickname, credit limit, APRs, and card holder names. Current and historical balances, available credit, rewards, and minimum-payment status are in the daily `credit_card_billing_stats` stream."
 						},
@@ -29435,6 +29750,7 @@
 						"name": "credit_card_billing_stats",
 						"description": "Daily per-cycle billing snapshot for each credit card, keyed by {card_id}:{YYYY-MM-DD} (UTC). One record per card per calendar day; re-running on the same day with the same values is idempotent. Preserves a balance/rewards/billing-status time series without creating false entity-version churn on the credit_card_billing stream.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your credit card balances (daily)",
 							"detail": "Daily snapshot of current balance, available credit, cash rewards (cents), and the cycle billing status / minimum-payment-met flag. Each record covers one calendar day for one card."
 						},
@@ -29576,7 +29892,7 @@
 				},
 				"connector_key": "venmo",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-				"version": "0.2.35",
+				"version": "0.2.36",
 				"display_name": "Venmo",
 				"brand": {
 					"icon": "icon.svg",
@@ -29658,6 +29974,7 @@
 						"required": true,
 						"description": "The authenticated owner's own Venmo account.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Venmo profile",
 							"detail": "Display name, username, phone, profile picture, about text, join date, and whether the account is a business account. No balance or payment-method data."
 						},
@@ -29734,6 +30051,7 @@
 						"required": true,
 						"description": "The owner's Venmo friends list.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your Venmo friends",
 							"detail": "Display name, username, phone (when visible), profile picture, about text, join date, and whether the entry is a group or an active user. No payment history."
 						},
@@ -29814,6 +30132,7 @@
 						"required": true,
 						"description": "Payments sent, requested, and received that are visible to the owner. Amounts in USD cents. Refunds, bank transfers, top-ups, card authorizations/withdrawals, and disbursements are not modeled (see connector header for why).",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Venmo transactions",
 							"detail": "Date, amount (USD cents), payment type (pay/charge), audience (private/friends/public), status, note, device used, and the counterparty (actor/target) on each side of the payment."
 						},
@@ -29972,7 +30291,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.31",
+				"version": "0.2.32",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30056,6 +30375,7 @@
 						"name": "chats",
 						"description": "Imported WhatsApp chats (one per .txt export).",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your WhatsApp chats",
 							"detail": "Chat title (derived from export filename), participant list, message count, date range."
 						},
@@ -30117,6 +30437,7 @@
 						"name": "messages",
 						"description": "Messages from WhatsApp chat exports.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your WhatsApp messages",
 							"detail": "Author, timestamp, text content per message. Media attachments are represented in the attachments stream when the export includes them."
 						},
@@ -30185,6 +30506,7 @@
 						"name": "attachments",
 						"description": "Media files included in WhatsApp chat export zip files.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your WhatsApp media attachments",
 							"detail": "Filename, MIME type, size, linked chat/message when detectable, and a blob reference when the media file was retained."
 						},
@@ -30299,7 +30621,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.13",
+				"version": "0.1.14",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30343,6 +30665,7 @@
 						"required": true,
 						"description": "Every chat the signed-in account has, from the page's own chat collection.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your WhatsApp chats",
 							"detail": "Chat kind (user, group or other), title, last activity, archive, pin, mute, unread and read-only state, and whether more messages remain on the phone."
 						},
@@ -30446,6 +30769,7 @@
 						"required": true,
 						"description": "Every message of every chat, read from the page's local message store with one on-demand history request per chat that says more messages remain on the phone.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your WhatsApp messages",
 							"detail": "Message text or caption, who sent it, when, whether it was forwarded or starred, media metadata, calls, polls and locations."
 						},
@@ -30595,6 +30919,7 @@
 						"required": false,
 						"description": "Only contacts that appear in the user's chats or groups.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your WhatsApp contacts",
 							"detail": "Contact name, short name, push name, and business identity when one is known."
 						},
@@ -30665,6 +30990,7 @@
 						"required": false,
 						"description": "The group metadata of every group chat: subject, when it was created, its owner and the participants with their admin status.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your WhatsApp groups",
 							"detail": "Group subject, creation time, owner, and the participants with their admin and super-admin status."
 						},
@@ -30779,7 +31105,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.51",
+				"version": "0.3.52",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",
@@ -30816,6 +31142,7 @@
 						"required": false,
 						"description": "The Amazon account used to place Whole Foods orders.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your Amazon account",
 							"detail": "Name and email of the Amazon account whose order history was scraped."
 						},
@@ -30855,6 +31182,7 @@
 						"required": true,
 						"description": "Whole Foods orders via Amazon.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your Whole Foods orders",
 							"detail": "Order date, order URL, total, item count, status. Uses your Amazon login."
 						},
@@ -30910,10 +31238,19 @@
 						"required": true,
 						"description": "Items within Whole Foods orders, each with a source Amazon product ID. Nutrition joins on `product_id`.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your Whole Foods items",
 							"detail": "Product name, quantity, price."
 						},
 						"semantics": "mutable_state",
+						"relationships": [
+							{
+								"name": "order",
+								"stream": "orders",
+								"foreign_key": "order_id",
+								"cardinality": "has_one"
+							}
+						],
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -30974,6 +31311,7 @@
 						"required": false,
 						"description": "Nutrition facts per ordered product, read from the Amazon product page and the Whole Foods product pages the order links to, keyed by `product_id` and joinable to `order_items`. A product whose Nutrition Facts panel could not be read, or that has none, has no record: the connector collects only what these pages show, and it does not look nutrition up anywhere else. Records written by connector 0.3.34 may also carry `source` = `usda_fdc`, `not_found`, `error` or `blocked`; this connector writes none of those.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Nutrition facts",
 							"detail": "Nutrition facts for each ordered product whose Nutrition Facts panel was read. A product whose panel could not be read has no row."
 						},
@@ -31128,7 +31466,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -31169,6 +31507,7 @@
 						"required": true,
 						"description": "WHOOP account, owner profile, and membership identity fields.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your WHOOP profile",
 							"detail": "Account identity, location, profile preferences, and membership status."
 						},
@@ -31267,6 +31606,7 @@
 						"required": true,
 						"description": "WHOOP body measurements and heart-rate bounds.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your WHOOP body measurements",
 							"detail": "Height, weight, maximum, minimum, and resting heart rate."
 						},
@@ -31327,6 +31667,7 @@
 						"required": true,
 						"description": "WHOOP physiological cycles and day strain summaries.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your WHOOP cycles",
 							"detail": "Cycle interval, strain, energy, and day heart-rate summary."
 						},
@@ -31394,6 +31735,7 @@
 						"required": true,
 						"description": "WHOOP cycle recovery measurements.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your WHOOP recoveries",
 							"detail": "Recovery score, HRV, resting heart rate, blood oxygen, and skin temperature."
 						},
@@ -31462,6 +31804,7 @@
 						"required": true,
 						"description": "WHOOP sleep activities and stage durations.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your WHOOP sleeps",
 							"detail": "Sleep interval, score, respiratory rate, and sleep-stage durations in milliseconds."
 						},
@@ -31538,6 +31881,7 @@
 						"required": true,
 						"description": "WHOOP workout activities.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your WHOOP workouts",
 							"detail": "Workout interval, sport ID, energy, timezone, and heart-rate summary."
 						},
@@ -31622,7 +31966,7 @@
 				},
 				"connector_key": "whoop-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-				"version": "0.1.10",
+				"version": "0.1.11",
 				"display_name": "WHOOP (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -31661,6 +32005,7 @@
 						"required": true,
 						"description": "WHOOP physiological cycles: each runs from one sleep's start to the next, with its day strain, energy and heart rate.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your WHOOP cycles",
 							"detail": "Each cycle's start and end, strain, energy and heart rate."
 						},
@@ -31747,6 +32092,7 @@
 						"required": true,
 						"description": "WHOOP recovery for each cycle, scored from the sleep that opens it: recovery score, heart rate variability, resting heart rate, blood oxygen and skin temperature.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your WHOOP recoveries",
 							"detail": "Recovery score, HRV, resting heart rate, SpO2 and skin temperature for each cycle."
 						},
@@ -31827,6 +32173,7 @@
 						"required": true,
 						"description": "WHOOP sleeps, naps included: when each began and ended, its sleep-stage durations, sleep performance and respiratory rate.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your WHOOP sleeps",
 							"detail": "Sleep and nap times, stage durations, sleep performance and respiratory rate."
 						},
@@ -31934,6 +32281,7 @@
 						"required": true,
 						"description": "WHOOP workouts and other activities: when each began and ended, its sport, strain, energy and heart rate.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your WHOOP workouts",
 							"detail": "Activity times, sport, strain, energy and heart rate."
 						},
@@ -32042,7 +32390,7 @@
 				},
 				"connector_key": "x-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "X (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -32084,6 +32432,7 @@
 						"required": false,
 						"description": "The signed-in owner's own X profile, as x.com shows it to them.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your X profile",
 							"detail": "Handle, display name, bio, location, website, profile and banner image addresses, when the account was created, and your follower, following, post and like counts."
 						},
@@ -32187,6 +32536,7 @@
 						"required": false,
 						"description": "Posts the signed-in owner wrote on X: original posts, replies and quotes, and reposts where X lists them. Other people's posts in the same threads are not saved. The first run reads at most about 100 of the newest; later runs add what is newer than the last run. Older history is not read: use the X archive for that.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your X posts",
 							"detail": "Your posts and replies: text, when you posted, what it replied to or quoted, links, hashtags, mentions, media addresses, and like, repost, reply, quote, bookmark and view counts. No direct messages."
 						},
@@ -32360,6 +32710,7 @@
 						"required": false,
 						"description": "Posts the signed-in owner liked on X, with who wrote each and its text. X does not say when a post was liked, so this stream cannot be limited to a date range. The first run reads at most about 100 of the newest; later runs add what is newer than the last run. Older history is not read: use the X archive for that.",
 						"display": {
+							"feed_role": "row",
 							"label": "Posts you liked on X",
 							"detail": "The posts you liked: who wrote each, its text, when it was posted, links, hashtags, mentions, media addresses and its counts."
 						},
@@ -32531,6 +32882,7 @@
 						"required": false,
 						"description": "Posts the signed-in owner bookmarked on X, with who wrote each and its text. X does not say when a post was bookmarked, so this stream cannot be limited to a date range. The first run reads at most about 100 of the newest; later runs add what is newer than the last run. Older history is not read: use the X archive for that.",
 						"display": {
+							"feed_role": "row",
 							"label": "Posts you bookmarked on X",
 							"detail": "The posts you bookmarked: who wrote each, its text, when it was posted, links, hashtags, mentions, media addresses and its counts."
 						},
@@ -32741,7 +33093,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.29",
+				"version": "0.3.30",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
@@ -32810,6 +33162,7 @@
 							"exclude_keys": ["last_month", "last_modified_on"]
 						},
 						"display": {
+							"feed_role": "account",
 							"label": "Your budgets",
 							"detail": "Budget names, currency locale (ISO code, symbol, separators), date format, and first/last month. No transaction data."
 						},
@@ -32921,6 +33274,7 @@
 						"compaction_class": "point_in_time_real_field",
 						"compaction_class_note": "balance/cleared_balance/uncleared_balance are point-in-time samples carried on this record; retained history is never compactable.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your accounts",
 							"detail": "Account names, types, on-budget status, balances, last reconciliation, direct-import status, and loan-specific details (interest rates, minimum payments, escrow). No individual transactions."
 						},
@@ -33050,6 +33404,7 @@
 						"name": "account_stats",
 						"description": "Daily balance snapshot for each account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
 						"display": {
+							"feed_role": "account",
 							"label": "Account balances (daily)",
 							"detail": "Daily snapshot of balance, cleared_balance, and uncleared_balance (YNAB milliunits). Each record covers one calendar day for one account."
 						},
@@ -33127,6 +33482,7 @@
 						"required": true,
 						"description": "Category groups within each budget.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your budget category groups",
 							"detail": "Group names (Fixed Expenses, Wants, etc.) and hidden/deleted flags. Group-level note if set."
 						},
@@ -33177,6 +33533,7 @@
 						"required": true,
 						"description": "Categories within each budget, including budgeted/activity/balance snapshots and goal state.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your budget categories",
 							"detail": "Category names, group memberships, budgeted/activity/balance amounts, and goal tracking (target, cadence, percentage complete, underfunding)."
 						},
@@ -33313,6 +33670,7 @@
 						"required": true,
 						"description": "Payees within each budget.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your payees",
 							"detail": "Names of merchants, people, and accounts you've transacted with. Transfer payees (linking to your own accounts) included."
 						},
@@ -33361,6 +33719,7 @@
 							"exclude_keys": []
 						},
 						"display": {
+							"feed_role": "part",
 							"label": "Payee GPS locations",
 							"detail": "Latitude/longitude coordinates linked to payees, typically added via the YNAB mobile app. Useful for matching transactions to merchant locations."
 						},
@@ -33411,6 +33770,7 @@
 						"name": "transactions",
 						"description": "Transactions across all selected budgets and accounts. Amounts in YNAB milliunits (1000 milliunits = 1 currency unit).",
 						"display": {
+							"feed_role": "row",
 							"label": "Your transactions",
 							"detail": "Date, amount (milliunits), payee, category, memo, cleared status (cleared/uncleared/reconciled), approved flag, flag color/name, transfer details, import dedup IDs, original statement payee name, and any subtransactions (splits) nested on the parent. Does not include bank statements or receipts."
 						},
@@ -33655,6 +34015,7 @@
 						"required": true,
 						"description": "Recurring and one-time scheduled transactions (upcoming bills, salary, rent, etc.).",
 						"display": {
+							"feed_role": "account",
 							"label": "Your scheduled transactions",
 							"detail": "Upcoming recurring transactions with frequency (daily, weekly, monthly, etc.), next occurrence date, account, payee, category, amount, and any subtransactions."
 						},
@@ -33778,6 +34139,7 @@
 						"required": true,
 						"description": "Monthly budget aggregates (income, budgeted, activity, age of money).",
 						"display": {
+							"feed_role": "account",
 							"label": "Monthly budget summaries",
 							"detail": "For each budget month: income received, total assigned, activity (spending), to-be-budgeted, and age of money. Useful for budget analytics and trend analysis."
 						},
@@ -33857,6 +34219,7 @@
 						"required": true,
 						"description": "Per-month snapshot of every category's budgeted/activity/balance and goal progress. This is the real budget history matrix — historical months are frozen in YNAB, the current month mutates. Amounts in YNAB milliunits (1000 milliunits = 1 currency unit).",
 						"display": {
+							"feed_role": "account",
 							"label": "Monthly category history",
 							"detail": "For each (budget, month, category): how much was assigned (budgeted), how much was spent (activity), leftover balance, and goal progress (type, target, percent complete, underfunding) as it stood in that month. Useful for budget trend analysis and answering 'what did I budget for groceries last March?'."
 						},
@@ -34153,7 +34516,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.59",
+				"version": "0.2.60",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",
@@ -34203,6 +34566,7 @@
 						"required": false,
 						"description": "Signed-in owner account identity from the account menu, plus channel fields when YouTube exposes an owner channel.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your YouTube channel",
 							"detail": "The owner channel ID, URL, title, handle and avatar when visible, plus the signed-in account email when visible."
 						},
@@ -34278,6 +34642,7 @@
 						"required": false,
 						"description": "Channels visible in the signed-in subscriptions page.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your subscriptions",
 							"detail": "Channel titles, links, badges and notification settings when the corresponding controls are visible."
 						},
@@ -34345,6 +34710,7 @@
 						"required": false,
 						"description": "Owner library playlists visible in the browser.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your playlists",
 							"detail": "Playlist titles, URLs and visible header metadata."
 						},
@@ -34402,10 +34768,19 @@
 						"required": false,
 						"description": "Videos visible in those playlists, up to 20 scroll rounds per playlist.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your playlist items",
 							"detail": "Video titles and URLs from each visible playlist. Scrolling is bounded."
 						},
 						"semantics": "mutable_state",
+						"relationships": [
+							{
+								"name": "playlist",
+								"stream": "playlists",
+								"foreign_key": "playlist_id",
+								"cardinality": "has_one"
+							}
+						],
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -34461,6 +34836,7 @@
 						"required": false,
 						"description": "Videos visible in the signed-in Liked Videos (LL) playlist.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your liked videos",
 							"detail": "Liked video titles and URLs from the signed-in playlist. Scrolling is bounded."
 						},
@@ -34517,6 +34893,7 @@
 						"required": false,
 						"description": "Videos visible in the signed-in Watch Later (WL) playlist.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your watch later list",
 							"detail": "Saved video titles and URLs from Watch Later. Scrolling is bounded."
 						},
@@ -34573,6 +34950,7 @@
 						"required": false,
 						"description": "Observed history entries keyed by video and normalized viewing date, reconciled from the signed-in browser list. Scheduled runs stream bounded backfill batches and refresh the recent head; completion covers the observed traversal, while YouTube history can change between runs. Watch dates have day precision.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your watch history",
 							"detail": "Observed viewing dates are upserted by video and viewing date while history is traversed and the recent head is refreshed. A date is recorded when its section label can be resolved; no watch time is invented."
 						},
@@ -34674,7 +35052,7 @@
 				},
 				"connector_key": "youtube-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube-takeout",
-				"version": "0.1.4",
+				"version": "0.1.5",
 				"display_name": "YouTube Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -34736,6 +35114,7 @@
 						"required": false,
 						"description": "The owner's YouTube channel identity, from the Takeout channel export. UNVERIFIED: no confirmed real export has proven this file's path or columns.",
 						"display": {
+							"feed_role": "account",
 							"label": "Your YouTube channel",
 							"detail": "Channel id and URL from the Takeout channel export. Title, handle, join date, and stats are not present in that file and stay null."
 						},
@@ -34808,6 +35187,7 @@
 						"required": false,
 						"description": "Channels the owner is subscribed to, from the Takeout subscriptions export. UNVERIFIED path/columns.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your subscriptions",
 							"detail": "Channel id, URL, and title. Handle, avatar, subscriber count, verification, and notification state are not present in the export file this connector reads and stay null."
 						},
@@ -34871,6 +35251,7 @@
 						"required": false,
 						"description": "Playlists the owner created, from the Takeout playlists index. UNVERIFIED path/columns.",
 						"display": {
+							"feed_role": "facet",
 							"label": "Your playlists",
 							"detail": "Playlist id and name. URL, owner, visibility, video count, and view count are not present in the index file this connector reads and stay null."
 						},
@@ -34928,10 +35309,19 @@
 						"required": false,
 						"description": "Videos inside the owner's playlists, one record per (playlist, video). UNVERIFIED path/columns.",
 						"display": {
+							"feed_role": "part",
 							"label": "Your playlist items",
 							"detail": "Video id and a derived watch URL per playlist entry. Title, channel, duration, and thumbnail are not present in the per-playlist export file this connector reads and stay null."
 						},
 						"semantics": "mutable_state",
+						"relationships": [
+							{
+								"name": "playlist",
+								"stream": "playlists",
+								"foreign_key": "playlist_id",
+								"cardinality": "has_one"
+							}
+						],
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -34983,6 +35373,7 @@
 						"required": false,
 						"description": "Videos the owner liked, from the Takeout \"Liked videos\" playlist export. UNVERIFIED path/columns.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your liked videos",
 							"detail": "Video id and a derived watch URL. Title, channel, duration, and thumbnail are not present in the export file this connector reads and stay null."
 						},
@@ -35035,6 +35426,7 @@
 						"required": false,
 						"description": "Videos saved to Watch Later, from the Takeout \"Watch later\" playlist export. UNVERIFIED path/columns.",
 						"display": {
+							"feed_role": "row",
 							"label": "Your watch later list",
 							"detail": "Video id and a derived watch URL. Title, channel, duration, and thumbnail are not present in the export file this connector reads and stay null."
 						},
@@ -35087,6 +35479,7 @@
 						"required": false,
 						"description": "Videos the owner watched, from the Takeout watch-history.json export. VERIFIED: same file format and parser as google_takeout.youtube_watch_history (src/youtube-watch-history.ts).",
 						"display": {
+							"feed_role": "row",
 							"label": "Your watch history",
 							"detail": "Watched timestamp, video id, video URL, title, and channel. View count and description are not present in the Takeout history export and stay null."
 						},
