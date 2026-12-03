@@ -12,7 +12,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -88,6 +88,7 @@ async function withBlobServer<T>(
 async function runApplePhotos(
 	exportDir: string,
 	env: Record<string, string> = {},
+	since?: string,
 ): Promise<{ messages: EmittedMessage[]; photos: Record<string, unknown>[] }> {
 	const result = await runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -101,7 +102,7 @@ async function runApplePhotos(
 		},
 		start: {
 			scope: { streams: [{ name: "photos" }] },
-			state: {},
+			state: since ? { photos: { last_modified: since } } : {},
 			type: "START",
 		},
 	});
@@ -180,6 +181,55 @@ test("photos stream marks hydration failed (not fabricated deletion) when blob u
 				assert.deepEqual(photos[0]?.blob_ref, null);
 				assert.match(String(photos[0]?.hydration_error), /500/);
 				assert.doesNotMatch(String(photos[0]?.hydration_error), /IMG_2222/);
+			},
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("photos retries the earliest failed upload without skipping later records", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-retry-"));
+	const times = ["2026-01-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z", "2026-01-03T00:00:00.000Z"];
+	const fixture = async (index: number) => {
+		const file = join(dir, `fixture-${index}.jpg`);
+		await writeFile(file, Buffer.concat([TINY_JPEG_A, Buffer.from([index])]));
+		const mtime = new Date(times[index] as string);
+		await utimes(file, mtime, mtime);
+	};
+	let failMiddle = true;
+	try {
+		await Promise.all([fixture(2), fixture(0), fixture(1)]);
+		await withBlobServer(
+			async (req) => {
+				const body = await readRequestBody(req);
+				if (failMiddle && body.at(-1) === 1) {
+					return { status: 500, body: { error: "synthetic upload failure" } };
+				}
+				const sha256 = createHash("sha256").update(body).digest("hex");
+				return { status: 200, body: { blob_id: `blob_sha256_${sha256}`, sha256, size_bytes: body.length, mime_type: "image/jpeg", object: "blob" } };
+			},
+			async (url) => {
+				const env = { PDPP_BLOB_UPLOAD_TOKEN: "upload-token", PDPP_RS_URL: url };
+				const checkpoint = (messages: EmittedMessage[]) =>
+					messages.find((m): m is Extract<EmittedMessage, { type: "STATE" }> =>
+						m.type === "STATE" && m.stream === "photos",
+					)?.cursor;
+				const first = await runApplePhotos(dir, env);
+				assert.equal(first.photos.length, 3);
+				assert.equal(first.photos.find((p) => p.filename === "fixture-1.jpg")?.hydration_status, "failed");
+				assert.deepEqual(checkpoint(first.messages), { last_modified: times[0] });
+				const gaps = first.messages.filter((m): m is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
+					m.type === "SKIP_RESULT" && m.reason === "blob_upload_incomplete",
+				);
+				assert.equal(gaps.length, 1);
+				const hint = gaps[0]?.recovery_hint;
+				assert.equal(typeof hint === "object" ? hint.retryable : undefined, true);
+				assert.doesNotMatch(JSON.stringify(gaps), /fixture-\d/);
+				failMiddle = false;
+				const second = await runApplePhotos(dir, env, times[0]);
+				assert.equal(second.photos.find((p) => p.filename === "fixture-1.jpg")?.hydration_status, "hydrated");
+				assert.deepEqual(checkpoint(second.messages), { last_modified: times[2] });
 			},
 		);
 	} finally {

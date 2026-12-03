@@ -276,6 +276,9 @@ runConnector({
 		const photosState = (state.photos ?? {}) as ApplePhotosState;
 		const since = photosState.last_modified;
 		let latest = since;
+		let earliestFailed: string | undefined;
+		let failedUploads = 0;
+		const observedMtimes = new Set<string>();
 		let fileCount = 0;
 		const unsupported = new Map<string, number>();
 		const maxBytes = resolveMaxMediaBytes(MAX_PHOTO_BYTES_ENV);
@@ -305,6 +308,13 @@ runConnector({
 				maxBytes,
 				stream: "photos",
 			});
+			observedMtimes.add(file.mtimeIso);
+			if (hydration.hydrationStatus === "failed") {
+				failedUploads += 1;
+				if (earliestFailed === undefined || file.mtimeIso < earliestFailed) {
+					earliestFailed = file.mtimeIso;
+				}
+			}
 			if (hydration.hydrationStatus === "unavailable") {
 				await reportBlobUploadGap();
 			}
@@ -348,6 +358,21 @@ runConnector({
 			status: partial ? "partial" : "collected",
 		});
 
+		if (earliestFailed !== undefined) {
+			// Export traversal is not sorted by modification time. Retain only
+			// progress before the first file whose bytes still need uploading.
+			latest = since;
+			for (const mtime of observedMtimes) {
+				if (mtime < earliestFailed) latest = advanceCursor(latest, mtime);
+			}
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "photos",
+				reason: "blob_upload_incomplete",
+				message: `${failedUploads} photo upload(s) could not finish and will be retried.`,
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			});
+		}
 		await emit({
 			type: "STATE",
 			stream: "photos",
