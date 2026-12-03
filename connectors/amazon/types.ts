@@ -35,6 +35,8 @@ export interface ListPageOrder {
 	shipments?: ListPageShipment[];
 	/** The store the order was listed on (`amazon.ca`). Absent on rows built before stores. */
 	store?: string | null;
+	/** The card is a subscription charge ("Subscription charged on"). Absent on rows built before subscription charges were read. */
+	subscriptionCharge?: boolean;
 }
 
 export interface DetailItem {
@@ -96,6 +98,7 @@ export interface OrdersRecord {
 	shipping_postal_code: string | null;
 	status_detail: string | null;
 	store: string | null;
+	subscription_order: boolean;
 	[field: string]: unknown;
 }
 

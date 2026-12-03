@@ -39,11 +39,17 @@ const ITEM_ID_WHITESPACE_RE = /\s+/g;
 // Shared regexes for orders-list DOM parsing (hoisted from the old in-browser
 // callback — we now parse in Node via linkedom so module-scoped regexes are
 // fine).
-const ORDER_ID_RE = /^\d{3}-\d{7}-\d{7}$/;
+// A retail order is "701-1234567-1234567"; a digital order, such as a
+// subscription charge, is "D01-1234567-1234567" (live amazon.ca, 2026-12).
+const ORDER_ID_RE = /^(?:\d{3}|D\d{2})-\d{7}-\d{7}$/;
+const DIGITAL_ORDER_ID_RE = /^D\d{2}-/;
 // The list card's header labels, in each store's language (the value spans
 // are language-neutral). English first: amazon.com/.ca/.co.uk/.com.au/.in.
+// A subscription charge's card dates itself "Subscription charged on" where
+// an order reads "Order placed" (live amazon.ca, 2026-12).
+const HEADER_SUBSCRIPTION_DATE_RE = /^SUBSCRIPTION CHARGED ON$/i;
 const HEADER_DATE_RE =
-	/^(ORDER PLACED|ORDER DATE|PLACED|BESTELLUNG AUFGEGEBEN|BESTELLT AM|COMMANDE EFFECTU[ÉE]E|COMMANDE PASS[ÉE]E|ORDINE EFFETTUATO|PEDIDO REALIZADO|PEDIDO FEITO|DATA DO PEDIDO|注文日|注文確定日)$/i;
+	/^(ORDER PLACED|SUBSCRIPTION CHARGED ON|ORDER DATE|PLACED|BESTELLUNG AUFGEGEBEN|BESTELLT AM|COMMANDE EFFECTU[ÉE]E|COMMANDE PASS[ÉE]E|ORDINE EFFETTUATO|PEDIDO REALIZADO|PEDIDO FEITO|DATA DO PEDIDO|注文日|注文確定日)$/i;
 const HEADER_TOTAL_RE = /^(TOTAL|SUMME|GESAMT|GESAMTSUMME|TOTALE|合計)$/i;
 // A whole money amount: optional currency (symbol and/or code) on either
 // side, digits with any grouping, two decimals; or a whole yen amount.
@@ -350,6 +356,8 @@ function parseOrderCard(
 	}
 
 	const orderDateRaw = findHeaderValue(card, HEADER_DATE_RE);
+	const subscriptionCharge =
+		findHeaderValue(card, HEADER_SUBSCRIPTION_DATE_RE) !== null;
 	const totalRaw = findHeaderValue(card, HEADER_TOTAL_RE);
 	const orderTotal =
 		totalRaw && TOTAL_VALUE_RE.test(totalRaw) ? totalRaw : null;
@@ -362,6 +370,7 @@ function parseOrderCard(
 		items: collectListPageItems(card, store),
 		shipments: parseShipments(card),
 		store: store.name,
+		subscriptionCharge,
 	};
 }
 
@@ -381,8 +390,10 @@ const CARD_ONLY_RE =
 const UNABLE_RE = /Unable to display payment details/i;
 // Script or markup that reached a text node is never a payment method.
 const CODE_LIKE_RE = /[{};<>]|=>|\bfunction\b|\bwindow\.|\bdocument\./;
+// A subscription charge's summary ends "Total for this Order:" where an
+// order's reads "Grand Total:" (live amazon.ca, 2026-12).
 const GRAND_TOTAL_RE =
-	/Grand Total:?\s*((?:[A-Z]{1,3}\s?)?(?:[$£€₹]|R\$)?\s?\d[\d.,\s\u00a0\u202f]*[.,]\d{2}(?:\s?€)?)/i;
+	/(?:Grand Total|Total for this Order):?\s*((?:[A-Z]{1,3}\s?)?(?:[$£€₹]|R\$)?\s?\d[\d.,\s\u00a0\u202f]*[.,]\d{2}(?:\s?€)?)/i;
 const ASIN_RE = /\/(?:gp\/product|dp)\/([A-Z0-9]{10})/;
 const SOLD_BY_RE = /^Sold by:?\s*(.+)$/i;
 const DOLLAR_RE =
@@ -1424,7 +1435,10 @@ export function buildOrderRecord(
 		store: listOrder.store ?? null,
 		payment_method_summary: detail?.payment_method_summary || null,
 		gift_order: detail?.gift_order ?? false,
-		digital_order: detail?.digital_order ?? false,
+		digital_order:
+			(detail?.digital_order ?? false) ||
+			DIGITAL_ORDER_ID_RE.test(listOrder.orderId),
+		subscription_order: listOrder.subscriptionCharge ?? false,
 		item_count: resolveItemCount(listOrder, detail),
 		...shipmentCounts(listOrder),
 		refund_total: refundTotalRaw,

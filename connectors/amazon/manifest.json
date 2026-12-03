@@ -76,13 +76,13 @@
 		{
 			"name": "orders",
 			"required": true,
-			"description": "Amazon retail orders scraped from Your Orders, on the Amazon store the account shops on (amazon.com, amazon.ca, amazon.co.uk, ...), every year the store lists.",
+			"description": "Amazon orders, including subscription charges, scraped from Your Orders, on the Amazon store the account shops on (amazon.com, amazon.ca, amazon.co.uk, ...), every year the store lists.",
 			"compaction_fingerprint": {
 				"exclude_keys": ["fetched_at"]
 			},
 			"display": {
 				"label": "Your Amazon orders",
-				"detail": "Order IDs, dates, totals, delivery status, shipping summaries, the shipping address postal code (ZIP or postal code only), payment method summary, recipient name, the Amazon store, and how many shipments were refunded, with the refund total when the order page shows one. Per-item breakdowns live in the order_items stream."
+				"detail": "Order IDs, dates, totals, delivery status, shipping summaries, the shipping address postal code (ZIP or postal code only), payment method summary, recipient name, the Amazon store, whether the order is a subscription charge, and how many shipments were refunded, with the refund total when the order page shows one. Per-item breakdowns live in the order_items stream."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -128,7 +128,12 @@
 						"type": "boolean"
 					},
 					"digital_order": {
-						"type": "boolean"
+						"type": "boolean",
+						"description": "True for a digital order, whose order number starts with D (\"D01-...\"), such as a subscription charge."
+					},
+					"subscription_order": {
+						"type": "boolean",
+						"description": "True when Your Orders lists the order as a subscription charge (\"Subscription charged on\"), such as a monthly Prime Video channel. Its order_date is the charge date and order_total the amount charged."
 					},
 					"item_count": {
 						"type": ["integer", "null"]
@@ -194,6 +199,7 @@
 						"payment_method_summary",
 						"gift_order",
 						"digital_order",
+						"subscription_order",
 						"item_count",
 						"store",
 						"shipment_count",
