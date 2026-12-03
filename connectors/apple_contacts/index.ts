@@ -885,6 +885,18 @@ export async function collectAddressBook(
 		total: Math.max(groupAnchor.serverGroupVCards, groupsEmitted),
 	});
 
+	// A full-boundary run (full_refresh, a legacy cursor, a stale-token
+	// resync, or the initial sync) that could not read every enumerated
+	// contact has not completed the initial sync: the token restored for
+	// the unread contact predates that enumeration, so saving it as a
+	// completed sync would let the next incremental delta skip the
+	// unread, unchanged contact until it happens to change. Clearing the
+	// marker makes the next run withhold the token and re-read the book.
+	// An incremental run keeps the prior marker, so its restored token
+	// still retries the unread change.
+	const initialSyncCompleted = contactsBoundaryEstablished
+		? unparseableResources === 0
+		: priorSync?.initial_sync_completed === true;
 	const contactsState =
 		(newState.contacts as Record<
 			string,
@@ -900,8 +912,7 @@ export async function collectAddressBook(
 			: resolvedSyncResult.syncToken;
 	contactsState[bookKey] = {
 		fingerprints: entityCursor.toState(),
-		initial_sync_completed:
-			priorSync?.initial_sync_completed === true || contactsBoundaryEstablished,
+		initial_sync_completed: initialSyncCompleted,
 		...(supportsSync && safeSyncToken ? { sync_token: safeSyncToken } : {}),
 	};
 	newState.contacts = contactsState;
