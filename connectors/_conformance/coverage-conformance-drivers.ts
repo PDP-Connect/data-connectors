@@ -47,6 +47,7 @@
  * broken.
  */
 
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { driveLocalFiles, LOCAL_REQUIRED_STREAMS } from "./local-files-driver.ts";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
@@ -54,6 +55,7 @@ import { REDDIT_JSON_ORIGIN } from "../../packages/polyfill-connectors/src/auto-
 import {
 	connectorDir,
 	connectorEntrypoint,
+	fixturesDir,
 	packageRoot as PACKAGE_ROOT,
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import {
@@ -1241,7 +1243,63 @@ export interface ConnectorDriver {
 	run: () => Promise<DriverResult>;
 }
 
+async function driveWhoop(): Promise<DriverResult> {
+	const { collectWhoop } = await import("../whoop/index.ts");
+	const { validateRecord } = await import("../whoop/schemas.ts");
+	const [bootstrap, cycles] = await Promise.all(
+		["bootstrap.json", "cycles.json"].map(
+			async (name): Promise<unknown> =>
+				JSON.parse(await readFile(join(fixturesDir("whoop"), name), "utf8")),
+		),
+	);
+	const streams = [
+		"profile",
+		"body",
+		"cycles",
+		"recoveries",
+		"sleeps",
+		"workouts",
+	];
+	const recording = makeRecordingEmit(validateRecord);
+	let windows = 0;
+	await collectWhoop({
+		emit: recording.emit,
+		emitRecord: recording.emitRecord,
+		fetchPath: async (path) => {
+			if (path.startsWith("/users-service"))
+				return { status: 200, json: bootstrap };
+			windows += 1;
+			return { status: 200, json: windows === 1 ? cycles : [] };
+		},
+		now: new Date("2026-08-13T00:00:00.000Z"),
+		requested: new Set(streams),
+		state: {},
+	});
+	return {
+		exercised: true,
+		messages: recording.protocolMessages,
+		skippedRecords: recording.skipped,
+		emittedCounts: Object.fromEntries(
+			streams.map((stream) => [
+				stream,
+				recording.emitted.filter((record) => record.stream === stream).length,
+			]),
+		),
+	};
+}
+
 export const CONNECTOR_DRIVERS: Record<string, ConnectorDriver> = {
+	whoop: {
+		coveredStreams: [
+			"profile",
+			"body",
+			"cycles",
+			"recoveries",
+			"sleeps",
+			"workouts",
+		],
+		run: driveWhoop,
+	},
 	claude_code: {
 		coveredStreams: LOCAL_REQUIRED_STREAMS.claude_code,
 		run: () => driveLocalFiles("claude_code"),
@@ -1499,14 +1557,6 @@ export const KNOWN_UNEXERCISED_COVERAGE: ReadonlySet<string> = new Set([
 	"instinct.agent_contact",
 	"instinct.chats",
 	"instinct.chat_events",
-	// WHOOP (Preview): the owner-visible browser connector has a real
-	// integration suite, but no credential-free coverage driver yet.
-	"whoop.profile",
-	"whoop.cycles",
-	"whoop.recoveries",
-	"whoop.sleeps",
-	"whoop.workouts",
-	"whoop.body",
 	// WHOOP browser-session profile (development): auth-walled app.whoop.com
 	// collection with no credential-free coverage driver yet.
 	"whoop_browser.cycles",

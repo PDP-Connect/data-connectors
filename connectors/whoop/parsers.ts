@@ -80,7 +80,7 @@ export function cycleRecord(source: WhoopCycleRecord): RecordData {
 }
 
 export function recoveryRecord(source: WhoopCycleRecord): RecordData | null {
-	if (!source.recovery) {
+	if (!source.recovery || "state" in source.recovery) {
 		return null;
 	}
 	return {
@@ -96,20 +96,22 @@ export function recoveryRecord(source: WhoopCycleRecord): RecordData | null {
 }
 
 export function sleepRecords(source: WhoopCycleRecord): RecordData[] {
-	return source.sleeps.map((sleep) => ({
-		id: sleep.activity_id,
-		cycle_id: source.cycle.id,
-		during: sleep.during,
-		start_at: rangeStart(sleep.during),
-		end_at: rangeEnd(sleep.during),
-		time_in_bed: sleep.time_in_bed,
-		light_sleep_duration: sleep.light_sleep_duration,
-		slow_wave_sleep_duration: sleep.slow_wave_sleep_duration,
-		rem_sleep_duration: sleep.rem_sleep_duration,
-		wake_duration: sleep.wake_duration,
-		respiratory_rate: sleep.respiratory_rate ?? null,
-		score: sleep.score ?? null,
-	}));
+	return source.sleeps
+		.filter((sleep) => !("state" in sleep))
+		.map((sleep) => ({
+			id: sleep.activity_id,
+			cycle_id: source.cycle.id,
+			during: sleep.during,
+			start_at: rangeStart(sleep.during),
+			end_at: rangeEnd(sleep.during),
+			time_in_bed: sleep.time_in_bed,
+			light_sleep_duration: sleep.light_sleep_duration,
+			slow_wave_sleep_duration: sleep.slow_wave_sleep_duration,
+			rem_sleep_duration: sleep.rem_sleep_duration,
+			wake_duration: sleep.wake_duration,
+			respiratory_rate: sleep.respiratory_rate ?? null,
+			score: sleep.score ?? null,
+		}));
 }
 
 export function workoutRecords(source: WhoopCycleRecord): RecordData[] {

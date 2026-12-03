@@ -8,6 +8,7 @@ import type { Page } from "playwright";
 import { manualBrowserLogin } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import {
 	type BrowserCollectContext,
+	buildDetailCoverageMessage,
 	type EmittedMessage,
 	type EnsureSessionArgs,
 	type RecordData,
@@ -37,6 +38,8 @@ const HISTORY_FALLBACK = "2015-09-01T00:00:00.000Z";
 const WINDOW_DAYS = 200;
 const OVERLAP_DAYS = 7;
 const MAX_WINDOWS = 40;
+const CYCLE_PAGE_LIMIT = 100;
+const MAX_WINDOW_REQUESTS = MAX_WINDOWS * 16;
 const DAY_MS = 86_400_000;
 const AGGREGATE_STREAMS = [
 	"cycles",
@@ -44,6 +47,8 @@ const AGGREGATE_STREAMS = [
 	"sleeps",
 	"workouts",
 ] as const;
+
+type WhoopStream = "profile" | "body" | (typeof AGGREGATE_STREAMS)[number];
 
 function isNavigationRace(error: unknown): boolean {
 	return (
@@ -58,7 +63,8 @@ export type WhoopFetch = (path: string) => Promise<WhoopFetchResult>;
 
 interface CollectWhoopArgs {
 	emit: (message: EmittedMessage) => Promise<void>;
-	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	emitRecord: BrowserCollectContext["emitRecord"];
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	fetchPath: WhoopFetch;
 	now: Date;
 	requested: ReadonlySet<string>;
@@ -416,11 +422,15 @@ function earliestAggregateCursor(
 	state: Record<string, unknown>,
 	requested: ReadonlySet<string>,
 ): string | null {
-	const values = AGGREGATE_STREAMS.filter((stream) => requested.has(stream))
-		.map((stream) => cursorThrough(state, stream))
-		.filter((value): value is string => value !== null)
-		.sort((left, right) => left.localeCompare(right));
-	return values[0] ?? null;
+	const values = AGGREGATE_STREAMS.filter((stream) =>
+		requested.has(stream),
+	).map((stream) => cursorThrough(state, stream));
+	if (values.includes(null)) return null;
+	return (
+		values
+			.filter((value): value is string => value !== null)
+			.sort((left, right) => left.localeCompare(right))[0] ?? null
+	);
 }
 
 function historyStart(bootstrap: WhoopBootstrap, cursor: string | null): Date {
@@ -440,6 +450,7 @@ function historyStart(bootstrap: WhoopBootstrap, cursor: string | null): Date {
 function cyclesPath(userId: number, start: Date, end: Date): string {
 	const query = new URLSearchParams({
 		id: String(userId),
+		limit: String(CYCLE_PAGE_LIMIT),
 		startTime: start.toISOString(),
 		endTime: end.toISOString(),
 	});
@@ -449,7 +460,7 @@ function cyclesPath(userId: number, start: Date, end: Date): string {
 async function emitAggregateRecord(
 	record: WhoopCycleRecord,
 	requested: ReadonlySet<string>,
-	emitRecord: CollectWhoopArgs["emitRecord"],
+	emitRecord: (stream: WhoopStream, data: RecordData) => Promise<void>,
 ): Promise<void> {
 	if (requested.has("cycles")) {
 		await emitRecord("cycles", cycleRecord(record));
@@ -473,22 +484,57 @@ async function emitAggregateRecord(
 }
 
 export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
+	const counts: Record<WhoopStream, { considered: number; covered: number }> = {
+		profile: { considered: 0, covered: 0 },
+		body: { considered: 0, covered: 0 },
+		cycles: { considered: 0, covered: 0 },
+		recoveries: { considered: 0, covered: 0 },
+		sleeps: { considered: 0, covered: 0 },
+		workouts: { considered: 0, covered: 0 },
+	};
+	const emitSelected = async (
+		stream: WhoopStream,
+		data: RecordData,
+	): Promise<void> => {
+		if (args.isRecordSelected?.(stream, data) === false) return;
+		counts[stream].considered += 1;
+		let accepted = false;
+		await args.emitRecord(stream, data, {
+			beforeEmit: () => {
+				accepted = true;
+				return Promise.resolve();
+			},
+		});
+		if (accepted) counts[stream].covered += 1;
+	};
+	const commitBoundary = async (
+		stream: WhoopStream,
+		cursor: Record<string, string>,
+	): Promise<void> => {
+		const { considered, covered } = counts[stream];
+		await args.emit(
+			buildDetailCoverageMessage({
+				stream,
+				stateStream: stream,
+				requiredKeys: [],
+				hydratedKeys: [],
+				considered,
+				covered,
+			}),
+		);
+		// A pending measurement or rejected row keeps the previous cursor so
+		// completion outside the normal seven-day overlap is still revisited.
+		if (covered === considered)
+			await args.emit({ type: "STATE", stream, cursor });
+	};
 	const bootstrap = await fetchBootstrap(args.fetchPath);
 	if (args.requested.has("profile")) {
-		await args.emitRecord("profile", profileRecord(bootstrap));
-		await args.emit({
-			type: "STATE",
-			stream: "profile",
-			cursor: { observed_at: args.now.toISOString() },
-		});
+		await emitSelected("profile", profileRecord(bootstrap));
+		await commitBoundary("profile", { observed_at: args.now.toISOString() });
 	}
 	if (args.requested.has("body")) {
-		await args.emitRecord("body", bodyRecord(bootstrap));
-		await args.emit({
-			type: "STATE",
-			stream: "body",
-			cursor: { observed_at: args.now.toISOString() },
-		});
+		await emitSelected("body", bodyRecord(bootstrap));
+		await commitBoundary("body", { observed_at: args.now.toISOString() });
 	}
 
 	const requestedAggregates = AGGREGATE_STREAMS.filter((stream) =>
@@ -502,6 +548,33 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 		bootstrap,
 		earliestAggregateCursor(args.state, args.requested),
 	);
+	let windowRequests = 0;
+	const readWindow = async (
+		start: Date,
+		end: Date,
+	): Promise<WhoopCycleRecord[]> => {
+		if (++windowRequests > MAX_WINDOW_REQUESTS) {
+			throw new Error(
+				"whoop_incomplete_pagination: saturated windows exceeded request guard",
+			);
+		}
+		const records = parseCyclesResponse(
+			assertSourceResponse(
+				await args.fetchPath(cyclesPath(bootstrap.user.id, start, end)),
+				"cycles/details",
+			),
+		);
+		if (records.length < CYCLE_PAGE_LIMIT) return records;
+		const midpoint = Math.floor((start.getTime() + end.getTime()) / 2);
+		if (midpoint <= start.getTime() || midpoint >= end.getTime()) {
+			throw new Error(
+				"whoop_incomplete_pagination: indivisible saturated history window",
+			);
+		}
+		const middle = new Date(midpoint);
+		const left = await readWindow(start, middle);
+		return [...left, ...(await readWindow(middle, end))];
+	};
 	let windows = 0;
 	while (start < args.now) {
 		if (windows >= MAX_WINDOWS) {
@@ -512,23 +585,28 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 		const end = new Date(
 			Math.min(addDays(start, WINDOW_DAYS).getTime(), args.now.getTime()),
 		);
-		const path = cyclesPath(bootstrap.user.id, start, end);
-		const records = parseCyclesResponse(
-			assertSourceResponse(await args.fetchPath(path), "cycles/details"),
-		);
+		const records = await readWindow(start, end);
 		for (const record of records) {
-			await emitAggregateRecord(record, args.requested, args.emitRecord);
+			if (
+				args.requested.has("recoveries") &&
+				record.recovery &&
+				"state" in record.recovery
+			) {
+				counts.recoveries.considered += 1;
+			}
+			if (args.requested.has("sleeps")) {
+				counts.sleeps.considered += record.sleeps.filter(
+					(sleep) => "state" in sleep,
+				).length;
+			}
+			await emitAggregateRecord(record, args.requested, emitSelected);
 		}
 		start = end;
 		windows += 1;
 	}
 
 	for (const stream of requestedAggregates) {
-		await args.emit({
-			type: "STATE",
-			stream,
-			cursor: { through: args.now.toISOString() },
-		});
+		await commitBoundary(stream, { through: args.now.toISOString() });
 	}
 }
 
@@ -564,6 +642,7 @@ if (isMainModule(import.meta.url)) {
 			await collectWhoop({
 				emit: ctx.emit,
 				emitRecord: ctx.emitRecord,
+				isRecordSelected: ctx.isRecordSelected,
 				fetchPath: makeWhoopPageFetch(ctx.page),
 				now: new Date(ctx.emittedAt),
 				requested: new Set(ctx.requested.keys()),

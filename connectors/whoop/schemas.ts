@@ -24,14 +24,12 @@ const scoredRecoverySchema = z.object({
 
 const sourceRecoverySchema = z.union([
 	scoredRecoverySchema,
-	scoredRecoverySchema
-		.extend({
-			state: z.literal("pending"),
-			hrv_rmssd: scoredRecoverySchema.shape.hrv_rmssd.nullish(),
-			recovery_score: scoredRecoverySchema.shape.recovery_score.nullish(),
-			created_at: scoredRecoverySchema.shape.created_at.nullish(),
-		})
-		.transform(() => null),
+	scoredRecoverySchema.extend({
+		state: z.literal("pending"),
+		hrv_rmssd: scoredRecoverySchema.shape.hrv_rmssd.nullish(),
+		recovery_score: scoredRecoverySchema.shape.recovery_score.nullish(),
+		created_at: scoredRecoverySchema.shape.created_at.nullish(),
+	}),
 ]);
 
 const scoredSleepSchema = z.object({
@@ -46,26 +44,21 @@ const scoredSleepSchema = z.object({
 	score: z.number().min(0).max(100).nullish(),
 });
 
-const sourceSleepsSchema = z
-	.array(
-		z.union([
-			scoredSleepSchema,
-			scoredSleepSchema
-				.extend({
-					state: z.literal("pending"),
-					time_in_bed: scoredSleepSchema.shape.time_in_bed.nullish(),
-					light_sleep_duration:
-						scoredSleepSchema.shape.light_sleep_duration.nullish(),
-					slow_wave_sleep_duration:
-						scoredSleepSchema.shape.slow_wave_sleep_duration.nullish(),
-					rem_sleep_duration:
-						scoredSleepSchema.shape.rem_sleep_duration.nullish(),
-					wake_duration: scoredSleepSchema.shape.wake_duration.nullish(),
-				})
-				.transform(() => null),
-		]),
-	)
-	.transform((sleeps) => sleeps.filter((sleep) => sleep !== null));
+const sourceSleepsSchema = z.array(
+	z.union([
+		scoredSleepSchema,
+		scoredSleepSchema.extend({
+			state: z.literal("pending"),
+			time_in_bed: scoredSleepSchema.shape.time_in_bed.nullish(),
+			light_sleep_duration:
+				scoredSleepSchema.shape.light_sleep_duration.nullish(),
+			slow_wave_sleep_duration:
+				scoredSleepSchema.shape.slow_wave_sleep_duration.nullish(),
+			rem_sleep_duration: scoredSleepSchema.shape.rem_sleep_duration.nullish(),
+			wake_duration: scoredSleepSchema.shape.wake_duration.nullish(),
+		}),
+	]),
+);
 
 const sourceWorkoutSchema = z.object({
 	activity_id: z.string().nullish(),

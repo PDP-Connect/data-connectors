@@ -53,7 +53,7 @@ function scriptedFetch(
 	};
 }
 
-test("collectWhoop emits six validated streams before post-record state", async () => {
+test("collectWhoop reports measured coverage for six streams before post-record state", async () => {
 	const bootstrap = await fixture("bootstrap.json");
 	const cycles = await fixture("cycles.json");
 	const source = scriptedFetch(bootstrap, cycles);
@@ -98,6 +98,18 @@ test("collectWhoop emits six validated streams before post-record state", async 
 			event.message.stream === "cycles",
 	);
 	assert.ok(firstAggregateState > lastRecord);
+	const coverage = harness.protocolMessages
+		.filter((message) => message.type === "DETAIL_COVERAGE")
+		.map(({ stream, considered, covered }) => ({ stream, considered, covered }))
+		.sort((left, right) => left.stream.localeCompare(right.stream));
+	assert.deepEqual(coverage, [
+		{ stream: "body", considered: 1, covered: 1 },
+		{ stream: "cycles", considered: 2, covered: 2 },
+		{ stream: "profile", considered: 1, covered: 1 },
+		{ stream: "recoveries", considered: 1, covered: 1 },
+		{ stream: "sleeps", considered: 1, covered: 1 },
+		{ stream: "workouts", considered: 1, covered: 1 },
+	]);
 	assert.ok(source.calls.every((path) => !path.includes("accessToken")));
 	assert.ok(
 		source.calls
@@ -212,7 +224,16 @@ test("collectWhoop defers pending measurements and completes the same cycle on r
 	for (const message of first.protocolMessages) {
 		if (message.type === "STATE") state[message.stream] = message.cursor;
 	}
-	assert.deepEqual(Object.keys(state).sort(), [...requested].sort());
+	assert.deepEqual(Object.keys(state), ["cycles"]);
+	for (const stream of ["recoveries", "sleeps"]) {
+		const receipt = first.protocolMessages.find(
+			(message) =>
+				message.type === "DETAIL_COVERAGE" && message.stream === stream,
+		);
+		assert.ok(receipt?.type === "DETAIL_COVERAGE");
+		assert.equal(receipt.considered, 1);
+		assert.equal(receipt.covered, 0);
+	}
 	const second = makeRecordingEmit(validateRecord);
 	await collectWhoop({
 		emit: second.emit,
@@ -934,4 +955,160 @@ test("WHOOP page fetch survives a redirect after the session is already establis
 	} finally {
 		await browser.close();
 	}
+});
+
+test("collectWhoop proves an empty aggregate boundary and keeps rejected rows uncovered", async () => {
+	const [complete] = parseCyclesResponse(await fixture("cycles.json"));
+	assert.ok(complete);
+	await Promise.all(
+		["empty", "rejected", "excluded"].map(async (outcome) => {
+			const invalid = outcome === "rejected";
+			const harness = makeRecordingEmit(validateRecord);
+			const records =
+				outcome !== "empty"
+					? [
+							{
+								...complete,
+								cycle: {
+									...complete.cycle,
+									days: invalid ? "['not-a-date',)" : complete.cycle.days,
+								},
+							},
+						]
+					: [];
+			await collectWhoop({
+				emit: harness.emit,
+				emitRecord: harness.emitRecord,
+				isRecordSelected: () => outcome !== "excluded",
+				fetchPath: scriptedFetch(await fixture("bootstrap.json"), records)
+					.fetch,
+				now: NOW,
+				requested: new Set(["cycles"]),
+				state: {},
+			});
+			const receipt = harness.protocolMessages.find(
+				(message) => message.type === "DETAIL_COVERAGE",
+			);
+			assert.ok(receipt?.type === "DETAIL_COVERAGE");
+			assert.equal(receipt.stream, "cycles");
+			assert.equal(receipt.considered, invalid ? 1 : 0);
+			assert.equal(receipt.covered, 0);
+			assert.equal(harness.skipped.length, invalid ? 1 : 0);
+			assert.equal(
+				harness.protocolMessages.some((message) => message.type === "STATE"),
+				!invalid,
+			);
+		}),
+	);
+});
+
+test("collectWhoop withholds aggregate coverage and checkpoints after a later window fails", async () => {
+	const harness = makeRecordingEmit(validateRecord);
+	const bootstrap = await fixture("bootstrap.json");
+	const cycles = await fixture("cycles.json");
+	let windows = 0;
+	await assert.rejects(
+		collectWhoop({
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			fetchPath: async (path) => {
+				if (path.startsWith("/users-service"))
+					return { status: 200, json: bootstrap };
+				windows += 1;
+				return windows === 1
+					? { status: 200, json: cycles }
+					: { status: 503, json: null };
+			},
+			now: NOW,
+			requested: new Set(["cycles"]),
+			state: {},
+		}),
+		/whoop_http_503/,
+	);
+	assert.equal(harness.emitted.length, 2);
+	assert.deepEqual(harness.protocolMessages, []);
+});
+
+test("collectWhoop splits saturated windows instead of silently losing cycles at the provider cap", async () => {
+	const bootstrap = await fixture("bootstrap.json");
+	const [complete] = parseCyclesResponse(await fixture("cycles.json"));
+	assert.ok(complete);
+	const records = Array.from({ length: 101 }, (_, index) => {
+		const start = new Date(
+			Date.parse("2026-04-01T00:00:00.000Z") + index * 86_400_000,
+		);
+		const end = new Date(start.getTime() + 86_400_000);
+		return {
+			...complete,
+			cycle: {
+				...complete.cycle,
+				id: 2000 + index,
+				days: `['${start.toISOString().slice(0, 10)}','${end.toISOString().slice(0, 10)}')`,
+			},
+		};
+	});
+	const calls: URL[] = [];
+	const harness = makeRecordingEmit(validateRecord);
+	await collectWhoop({
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		fetchPath: async (path) => {
+			if (path.startsWith("/users-service"))
+				return { status: 200, json: bootstrap };
+			const url = new URL(path, "https://fixture.invalid");
+			calls.push(url);
+			const start = Date.parse(url.searchParams.get("startTime") ?? "");
+			const end = Date.parse(url.searchParams.get("endTime") ?? "");
+			return {
+				status: 200,
+				json: records
+					.filter((record) => {
+						const day = Date.parse(record.cycle.days.slice(2, 12));
+						return day >= start && day < end;
+					})
+					.slice(0, 100),
+			};
+		},
+		now: NOW,
+		requested: new Set(["cycles"]),
+		state: {},
+	});
+	assert.equal(
+		new Set(harness.emitted.map((record) => record.data.id)).size,
+		101,
+	);
+	assert.ok(calls.every((url) => url.searchParams.get("limit") === "100"));
+	const receipt = harness.protocolMessages.find(
+		(message) => message.type === "DETAIL_COVERAGE",
+	);
+	assert.ok(receipt?.type === "DETAIL_COVERAGE");
+	assert.equal(receipt.considered, 101);
+	assert.equal(receipt.covered, 101);
+});
+
+test("collectWhoop backfills a newly requested stream even when another stream already has a cursor", async () => {
+	const bootstrap = await fixture("bootstrap.json");
+	const records = parseCyclesResponse(await fixture("cycles.json"));
+	const harness = makeRecordingEmit(validateRecord);
+	await collectWhoop({
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		fetchPath: async (path) => {
+			if (path.startsWith("/users-service"))
+				return { status: 200, json: bootstrap };
+			const url = new URL(path, "https://fixture.invalid");
+			const start = url.searchParams.get("startTime") ?? "";
+			return {
+				status: 200,
+				json: records.filter(
+					(record) =>
+						(record.cycle.days ?? "").slice(2, 12) >= start.slice(0, 10),
+				),
+			};
+		},
+		now: NOW,
+		requested: new Set(["cycles", "workouts"]),
+		state: { cycles: { through: NOW.toISOString() } },
+	});
+	assert.ok(harness.emitted.some((record) => record.stream === "workouts"));
 });
