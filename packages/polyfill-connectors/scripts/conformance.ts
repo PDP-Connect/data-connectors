@@ -117,8 +117,11 @@ export function checkManifest(connector: string): Step {
 	}
 }
 
-export function checkTests(connector: string): Step {
-	const dir = join(CONNECTORS_DIR, connector);
+export function checkTests(
+	connector: string,
+	connectorsRoot: string = CONNECTORS_DIR,
+): Step {
+	const dir = join(connectorsRoot, connector);
 	if (!existsSync(dir)) {
 		return {
 			detail: `no connector directory at connectors/${connector}`,
