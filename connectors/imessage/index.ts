@@ -356,6 +356,8 @@ async function emitMessageRows({
 	let latestApple = since;
 	let itemOrdinal = 0;
 	let skippedNullDate = 0;
+	let emitted = 0;
+	let lastProgress = -1;
 	for (const r of rows) {
 		itemOrdinal += 1;
 		const isoDate = appleDateToIso(r.date);
@@ -381,6 +383,7 @@ async function emitMessageRows({
 			date_read: appleDateToIso(r.date_read),
 			has_attachments: Boolean(r.cache_has_attachments),
 		});
+		emitted += 1;
 		if (r.date && Number(r.date) > latestApple) {
 			latestApple = Number(r.date);
 		}
@@ -391,10 +394,14 @@ async function emitMessageRows({
 				stream: "messages",
 				item: itemOrdinal,
 			});
-			await progress(`Imported ${itemOrdinal} messages`, {
+			lastProgress = emitted;
+			await progress(`Imported ${emitted} messages`, {
 				stream: "messages",
 			});
 		}
+	}
+	if (itemOrdinal > 0 && lastProgress !== emitted) {
+		await progress(`Imported ${emitted} messages`, { stream: "messages" });
 	}
 	if (skippedNullDate > 0) {
 		await emit({

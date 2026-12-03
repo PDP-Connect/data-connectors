@@ -355,7 +355,7 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 	}
 });
 
-test("iMessage skips a null-date message deterministically instead of stamping the run clock", async () => {
+test("scan progress counts only emitted messages", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
 	const dbPath = join(dir, "chat.db");
 	const t0 = appleSecFromUnixMs(Date.parse("2024-06-05T13:00:00.000Z"));
@@ -391,6 +391,10 @@ test("iMessage skips a null-date message deterministically instead of stamping t
 		// fabricated wall-clock timestamp.
 		assert.equal(msgs.length, 1);
 		assert.equal(msgs[0]?.id, "MSG-1");
+		const progress = result.messages.filter((m): m is Extract<EmittedMessage, { type: "PROGRESS" }> =>
+			m.type === "PROGRESS" && /^Imported \d+ messages$/.test(m.message ?? ""),
+		);
+		assert.equal(progress.at(-1)?.message, `Imported ${msgs.length} messages`);
 
 		const skip = skips(result.messages).find((s) => s.stream === "messages");
 		assert.ok(skip, "expected a messages SKIP_RESULT for the null-date row");
