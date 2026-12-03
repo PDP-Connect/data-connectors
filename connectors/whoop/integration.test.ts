@@ -184,6 +184,24 @@ for (const [label, requested, state, fullHistory] of [
 			new URL(first, "https://fixture.invalid").searchParams.get("startTime"),
 			expected,
 		);
+		if (label === "new workouts beside existing cycles") {
+			assert.ok(
+				harness.emitted.some((record) => record.stream === "workouts"),
+				"newly selected workouts stream emits at least one RECORD",
+			);
+			assert.deepEqual(
+				harness.protocolMessages.find(
+					(message) =>
+						message.type === "STATE" && message.stream === "workouts",
+				),
+				{
+					type: "STATE",
+					stream: "workouts",
+					cursor: { through: NOW.toISOString() },
+				},
+				"STATE advances the workouts cursor from no cursor to now",
+			);
+		}
 	});
 }
 
