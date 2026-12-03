@@ -3,9 +3,24 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { chromium } from "playwright";
 import { setConnectorDiagnosticSink } from "./connector-diagnostic.ts";
-import { pausePage } from "./page-wait.ts";
+import { pausePage, waitForSelectorCountStable } from "./page-wait.ts";
 import { recordWait, reportWaitTotals, waitTotals } from "./wait-ledger.ts";
+
+async function withPage(
+	html: string,
+	run: (page: import("playwright").Page) => Promise<void>,
+): Promise<void> {
+	const browser = await chromium.launch({ headless: true });
+	try {
+		const page = await browser.newPage();
+		await page.setContent(html);
+		await run(page);
+	} finally {
+		await browser.close();
+	}
+}
 
 function clearTotals(): void {
 	setConnectorDiagnosticSink(() => undefined);
@@ -64,4 +79,126 @@ test("the run's wait totals are written as one diagnostic line per reason, longe
 		'[runtime-diagnostic] wait_total {"reason":"long","waits":1,"ms":900,"timeouts":1}',
 		'[runtime-diagnostic] wait_total {"reason":"short","waits":2,"ms":250,"timeouts":0}',
 	]);
+});
+
+test("count stable: returns once the matches hold still, well before the limit", async () => {
+	clearTotals();
+	await withPage(
+		`<ul><li></li></ul><script>
+			setTimeout(() => document.querySelector("ul").append(document.createElement("li")), 150);
+		</script>`,
+		async (page) => {
+			const started = performance.now();
+			const outcome = await waitForSelectorCountStable(page, {
+				selector: "li",
+				quietMs: 300,
+				timeoutMs: 5_000,
+				reason: "test_stable",
+			});
+			const waited = performance.now() - started;
+			assert.equal(outcome, "stable");
+			// The late row restarts the quiet window, so it is counted.
+			assert.equal(await page.locator("li").count(), 2);
+			assert.ok(waited >= 400, `waited ${waited} ms`);
+			assert.ok(waited < 2_500, `waited ${waited} ms`);
+		},
+	);
+	const [total] = waitTotals();
+	assert.equal(total?.reason, "test_stable");
+	assert.equal(total?.timeouts, 0);
+});
+
+test("count stable: a count that never holds still runs to the limit and says so", async () => {
+	clearTotals();
+	await withPage(
+		`<ul><li></li></ul><script>
+			setInterval(() => document.querySelector("ul").append(document.createElement("li")), 100);
+		</script>`,
+		async (page) => {
+			const started = performance.now();
+			const outcome = await waitForSelectorCountStable(page, {
+				selector: "li",
+				quietMs: 400,
+				timeoutMs: 1_200,
+				reason: "test_stable_cap",
+			});
+			const waited = performance.now() - started;
+			assert.equal(outcome, "timeout");
+			assert.ok(waited >= 1_150, `waited ${waited} ms`);
+			assert.ok(waited < 3_000, `waited ${waited} ms`);
+		},
+	);
+	assert.equal(waitTotals()[0]?.timeouts, 1);
+});
+
+test("count stable: fewer matches than minCount runs to the limit", async () => {
+	await withPage("<ul></ul>", async (page) => {
+		const started = performance.now();
+		const outcome = await waitForSelectorCountStable(page, {
+			selector: "li",
+			quietMs: 100,
+			timeoutMs: 600,
+			reason: "test_stable_min",
+		});
+		assert.equal(outcome, "timeout");
+		assert.ok(performance.now() - started >= 550);
+	});
+});
+
+test("count stable: a matching path ends the wait at once", async () => {
+	clearTotals();
+	const browser = await chromium.launch({ headless: true });
+	try {
+		const page = await browser.newPage();
+		await page.route("https://example.test/**", (route) =>
+			route.fulfill({ contentType: "text/html", body: "<p>offer</p>" }),
+		);
+		await page.goto("https://example.test/my/banking-offer/x");
+		const started = performance.now();
+		const outcome = await waitForSelectorCountStable(page, {
+			selector: "button",
+			exitOnPath: [/^\/my\/banking-offer(?:\/|$)/iu],
+			quietMs: 300,
+			timeoutMs: 5_000,
+			reason: "test_stable_path",
+		});
+		assert.equal(outcome, "path");
+		assert.ok(performance.now() - started < 1_000);
+	} finally {
+		await browser.close();
+	}
+});
+
+test("count stable: a timeout of 0 returns without touching the page", async () => {
+	const outcome = await waitForSelectorCountStable(
+		{
+			evaluate: () => {
+				throw new Error("must not run");
+			},
+		} as never,
+		{ selector: "li", quietMs: 100, timeoutMs: 0, reason: "test_zero" },
+	);
+	assert.equal(outcome, "timeout");
+});
+
+test("count stable: a page that cannot run the wait sleeps out the limit through fallbackSleep", async () => {
+	clearTotals();
+	const slept: number[] = [];
+	const outcome = await waitForSelectorCountStable(
+		{ evaluate: () => Promise.reject(new Error("closed")) } as never,
+		{
+			selector: "li",
+			quietMs: 100,
+			timeoutMs: 700,
+			reason: "test_fallback",
+			fallbackSleep: (ms) => {
+				slept.push(ms);
+				return Promise.resolve();
+			},
+		},
+	);
+	assert.equal(outcome, "timeout");
+	assert.equal(slept.length, 1);
+	assert.ok((slept[0] ?? 0) > 600 && (slept[0] ?? 0) <= 700);
+	assert.equal(waitTotals()[0]?.timeouts, 1);
 });
