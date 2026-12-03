@@ -20,7 +20,11 @@ import {
 	type ZipReadPolicy,
 	zipBasename,
 } from "../../packages/polyfill-connectors/src/bounded-zip-archive.ts";
-import { buildAccountPlanRecord as buildLiveAccountPlanRecord } from "../anthropic_live/parsers.ts";
+import {
+	buildAccountPlanRecord as buildLiveAccountPlanRecord,
+	isoOrNull as liveIsoOrNull,
+} from "../anthropic_live/parsers.ts";
+import { validateRecord as validateLiveRecord } from "../anthropic_live/schemas.ts";
 import {
 	buildAccountPlanRecord,
 	classifyManifestPartEntries,
@@ -1137,6 +1141,58 @@ test("ISO timestamps require a complete valid datetime and preserve valid input"
 	]) {
 		assert.equal(isoOrNull(value), value);
 	}
+});
+
+test("both Claude connectors reject impossible and zone-less datetimes, preserving valid offsets", () => {
+	const valid = "2025-03-01T12:00:00.123456+05:30";
+	assert.equal(isoOrNull(valid), valid);
+	assert.equal(liveIsoOrNull(valid), valid);
+	assert.equal(
+		buildAccountPlanRecord({ uuid: "o", created_at: valid })
+			?.account_created_at,
+		valid,
+	);
+	assert.equal(
+		buildLiveAccountPlanRecord({ uuid: "o", created_at: valid }, null)
+			?.account_created_at,
+		valid,
+	);
+	for (const value of [
+		"2025-02-30T12:00:00Z",
+		"2026-13-40T99:99:99Z",
+		"2025-03-01T12:00:00",
+	]) {
+		assert.equal(isoOrNull(value), null, value);
+		assert.equal(liveIsoOrNull(value), null, value);
+		assert.equal(
+			buildAccountPlanRecord({ uuid: "o", created_at: value })
+				?.account_created_at,
+			null,
+			value,
+		);
+		assert.equal(
+			buildLiveAccountPlanRecord({ uuid: "o", created_at: value }, null)
+				?.account_created_at,
+			null,
+			value,
+		);
+	}
+	const conversation = {
+		id: "c1",
+		title: null,
+		create_time: "2025-02-30T12:00:00Z",
+		update_time: valid,
+		project_id: null,
+		model: null,
+		message_count: null,
+		is_starred: null,
+	};
+	assert.equal(validateLiveRecord("conversations", conversation).ok, false);
+	assert.equal(
+		validateLiveRecord("conversations", { ...conversation, create_time: valid })
+			.ok,
+		true,
+	);
 });
 
 test("unidentified oversized raw doc counts its omission without double-counting identified docs", () => {
