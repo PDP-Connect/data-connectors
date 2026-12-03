@@ -37,7 +37,7 @@ const TEXT_DECODER = new TextDecoder("utf-8");
 /**
  * Slackdump stores most of the richness inside a DATA BLOB (full Slack
  * API JSON). node:sqlite returns BLOB as Uint8Array, not Buffer — use
- * TextDecoder. Malformed / missing blobs return an empty object.
+ * TextDecoder. Malformed, missing or non-object blobs return an empty object.
  */
 export function parseBlob(
 	blob: Uint8Array | string | null | undefined,
@@ -54,7 +54,12 @@ export function parseBlob(
 		} else {
 			s = String(blob);
 		}
-		return JSON.parse(s) as SlackDataBlob;
+		const parsed: unknown = JSON.parse(s);
+		return parsed !== null &&
+			typeof parsed === "object" &&
+			!Array.isArray(parsed)
+			? (parsed as SlackDataBlob)
+			: {};
 	} catch {
 		return {};
 	}
