@@ -145,6 +145,8 @@ export interface WhatsAppChatSummary {
 	 *  (reservoir sampling, not fixed-stride) — see scanWhatsAppChatIdentity's
 	 *  doc comment for why stride sampling was replaced. */
 	messageFingerprintSample: string[];
+	/** Order-sensitive digest of all parsed messages, not of the random sample. */
+	transcriptDigest: string;
 	participants: string[];
 	title: string;
 }
@@ -752,6 +754,7 @@ class ChatIdentityAccumulator {
 	private readonly fingerprintSampler = new ReservoirSampler<string>(
 		MESSAGE_FINGERPRINT_SAMPLE_SIZE,
 	);
+	private readonly transcriptHash = createHash("sha256");
 	private messageCount = 0;
 	private attachmentMessageCount = 0;
 	private firstSentAt: string | null = null;
@@ -781,6 +784,11 @@ class ChatIdentityAccumulator {
 		);
 		const occurrenceIndex = this.occurrenceSeen.get(dedupeKey) ?? 0;
 		this.occurrenceSeen.set(dedupeKey, occurrenceIndex + 1);
+		this.transcriptHash
+			.update(
+				JSON.stringify([message.author, message.sent_at, message.content]),
+			)
+			.update("\n");
 		this.fingerprintSampler.push(
 			messageContentFingerprint(message, occurrenceIndex),
 		);
@@ -799,6 +807,7 @@ class ChatIdentityAccumulator {
 			lastSentAt: this.lastSentAt,
 			messageCount: this.messageCount,
 			messageFingerprintSample: this.fingerprintSampler.toArray(),
+			transcriptDigest: this.transcriptHash.digest("hex"),
 			participants: [...participants],
 			title: whatsappChatTitleFromFilename(filename),
 		};

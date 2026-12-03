@@ -1034,16 +1034,21 @@ export interface ChatIdentityCursor {
 		identityKey: string,
 		provisionalChatId: string,
 		messageFingerprints: readonly string[],
+		transcriptDigest?: string,
 	) => ChatIdentityResolution;
 	toState: () => { aliases: Record<string, unknown>; synced_at: string };
 }
-
 export function openChatIdentityCursor(
 	state: Record<string, unknown>,
 ): ChatIdentityCursor {
 	const aliasesByKey = decodeAliasesByIdentityKey(state);
 	return {
-		resolve(identityKey, provisionalChatId, messageFingerprints) {
+		resolve(
+			identityKey,
+			provisionalChatId,
+			messageFingerprints,
+			transcriptDigest,
+		) {
 			const existingAliases = aliasesByKey.get(identityKey) ?? [];
 			const incomingSet = new Set(messageFingerprints);
 			const matched = existingAliases.find((alias) =>
@@ -1075,9 +1080,15 @@ export function openChatIdentityCursor(
 			// match will independently re-derive the SAME overflow chatId
 			// (deterministic salt), so overflow exports still get stable,
 			// idempotent ids across runs -- they just don't get their own
-			// tracked alias slot.
+			// tracked alias slot. The collector always passes its full digest.
 			if (existingAliases.length >= MAX_ALIASES_PER_IDENTITY_KEY) {
-				return { ambiguous: true, chatId: mintChatId(identityKey, "overflow") };
+				return {
+					ambiguous: true,
+					chatId: mintChatId(
+						identityKey,
+						transcriptDigest ? `overflow:${transcriptDigest}` : "overflow",
+					),
+				};
 			}
 			// provisionalChatId (mintChatId(identityKey, "")) alone would collide
 			// with a future alias minted for the SAME identityKey (both derive
@@ -1387,14 +1398,14 @@ runConnector({
 				// non-overlapping chat under it; this export is kept as its own
 				// distinct chatId rather than merged, and surfaced as a SKIP_RESULT
 				// diagnostic so the owner has visibility into the ambiguity instead
-				// of it being silently absorbed. messageFingerprintSample is
-				// pass 1's bounded RESERVOIR sample (see parsers.ts), not every
-				// fingerprint in the chat -- no full message array is ever built to
-				// compute it.
+				// of it being silently absorbed. The overlap uses a bounded sample;
+				// new overflow ids use a separate digest of the full parsed transcript.
+				// Neither requires holding all messages in memory.
 				const resolution = identityCursor.resolve(
 					chatSummary.identityKey,
 					chatSummary.chatId,
 					chatSummary.messageFingerprintSample,
+					chatSummary.transcriptDigest,
 				);
 				const { ambiguous, chatId } = resolution;
 				if (ambiguous) {
