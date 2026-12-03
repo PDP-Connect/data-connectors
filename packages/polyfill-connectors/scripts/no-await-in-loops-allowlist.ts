@@ -6896,7 +6896,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/polar_flow/index.test.ts",
-			line: 792,
+			line: 806,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "unreadable-session test: collect() per corruption case against its own fake site, asserting each case's records and cursor in turn.",

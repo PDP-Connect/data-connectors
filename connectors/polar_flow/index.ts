@@ -640,11 +640,11 @@ export function grantDays(
 /** The owner's calendar day at `now`, at their UTC offset as Flow holds it; without one, UTC. */
 export function localDay(now: Date, offset: string | null): string {
 	const match = offset ? /^([+-])(\d{2}):(\d{2})$/.exec(offset) : null;
-	const hours = Number(match?.[2]);
 	const minutePart = Number(match?.[3]);
+	const magnitude = Number(match?.[2]) * 60 + minutePart;
 	const minutes =
-		match && hours <= 23 && minutePart <= 59
-			? (match[1] === "-" ? -1 : 1) * (hours * 60 + minutePart)
+		match && minutePart <= 59 && magnitude <= (match[1] === "-" ? 720 : 840)
+			? (match[1] === "-" ? -1 : 1) * magnitude
 			: 0;
 	return new Date(now.getTime() + minutes * 60_000).toISOString().slice(0, 10);
 }
