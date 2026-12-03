@@ -641,6 +641,62 @@ test("steamCollect - rejects a vanity resolver response that is not a SteamID64"
 	}
 });
 
+test("does not certify recent play when both list and total are missing", async () => {
+	const originalFetch = globalThis.fetch;
+	let response: Record<string, unknown> = {};
+	globalThis.fetch = async (input) => {
+		assert.ok(
+			new URL(String(input)).pathname.endsWith("/GetRecentlyPlayedGames/v0001"),
+		);
+		return Response.json({ response });
+	};
+	const run = async () => {
+		let gap = false;
+		let state = false;
+		let covered = false;
+		await steamCollect({
+			state: {},
+			requested: new Map([
+				["recently_played_games", { name: "recently_played_games" }],
+			]),
+			credentials: {
+				STEAM_API_KEY: "synthetic-api-key",
+				STEAM_USER_ID: "76561198012345678",
+			},
+			emit: async (message) => {
+				if (
+					message.type === "SKIP_RESULT" &&
+					message.stream === "recently_played_games" &&
+					message.reason === "steam_response_malformed"
+				)
+					gap = true;
+				if (
+					message.type === "STATE" &&
+					message.stream === "recently_played_games"
+				)
+					state = true;
+				if (
+					message.type === "DETAIL_COVERAGE" &&
+					message.stream === "recently_played_games"
+				)
+					covered = true;
+			},
+			emitRecord: async () => {
+				assert.fail("empty fixture must not emit a game");
+			},
+			progress: async () => {},
+		});
+		return { gap, state, covered };
+	};
+	try {
+		assert.deepEqual(await run(), { gap: true, state: false, covered: false });
+		response = { total_count: 0 };
+		assert.deepEqual(await run(), { gap: false, state: true, covered: true });
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+});
+
 function startSteamFixtureServer(
 	requiredEndpoint401: boolean,
 ): Promise<{ stop: () => Promise<void>; url: string }> {

@@ -666,14 +666,18 @@ async function collectRecentlyPlayed(
 		{ stream: "recently_played_games" },
 	);
 	const response = requireSteamResponse(recentRes);
-	// GetRecentlyPlayedGames omits `games` entirely when the account has played
-	// nothing in the trailing two-week window -- the documented shape is
-	// `{"response":{"total_count":0}}`. That is a well-formed empty answer, not a
-	// malformed one, so requiring an array here failed the whole run for an
-	// account that simply had not played recently (observed 2026-08-17:
-	// `steam_response_malformed: response.games must be an array`). Absent is
-	// empty; a present non-array is still a real protocol violation and still
-	// throws.
+	// A missing games list proves an empty window only when Steam reported zero.
+	if (response.games === undefined && response.total_count !== 0) {
+		await deps.emit({
+			type: "SKIP_RESULT",
+			stream: "recently_played_games",
+			reason: "steam_response_malformed",
+			message:
+				"Steam did not return a recent-games list or confirm the window was empty.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+		return;
+	}
 	const recentGames =
 		response.games === undefined
 			? []
