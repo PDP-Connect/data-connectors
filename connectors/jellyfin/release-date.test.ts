@@ -50,6 +50,34 @@ test("normalizeReleaseDate extracts the date portion from Jellyfin's full round-
 test("normalizeReleaseDate passes through an already-bare date unchanged", () => {
 	assert.equal(normalizeReleaseDate("2008-01-20"), "2008-01-20");
 });
+test("normalizeReleaseDate keeps valid dates in years 0000-0099 instead of mapping them onto 1900-1999", () => {
+	assert.equal(normalizeReleaseDate("0099-03-01T00:00:00Z"), "0099-03-01");
+	assert.equal(normalizeReleaseDate("0001-01-01"), "0001-01-01");
+	assert.equal(
+		normalizeReleaseDate("0099-12-31T23:59:59.0000000Z"),
+		"0099-12-31",
+	);
+	assert.equal(normalizeReleaseDate("0096-02-29"), "0096-02-29");
+	assert.equal(normalizeReleaseDate("0100-01-01"), "0100-01-01");
+	assert.equal(
+		normalizeReleaseDate("1994-09-23T00:00:00.0000000Z"),
+		"1994-09-23",
+	);
+	for (const bad of [
+		"0099-02-29",
+		"0099-02-30",
+		"0000-02-30",
+		"0099-13-01",
+		"0099-00-10",
+		"0099-01-00",
+		"0099-03-01garbage",
+		"99-03-01",
+	]) {
+		assert.equal(normalizeReleaseDate(bad), null, bad);
+	}
+	assert.equal(normalizeReleaseDate(null), null);
+	assert.equal(normalizeReleaseDate(99), null);
+});
 
 test("normalizeReleaseDate handles other real-world ISO-8601 datetime variants (no fractional seconds, offset instead of Z)", () => {
 	assert.equal(normalizeReleaseDate("2010-07-16T00:00:00"), "2010-07-16");
