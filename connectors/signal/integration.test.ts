@@ -366,7 +366,7 @@ test("signal emits conversations as a full resnapshot with null member_count", a
 	}
 });
 
-test("signal derives reactions from message json without a standalone reactions table", async () => {
+test("message watermark is not offered before combined reaction delivery settles", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-signal-"));
 	try {
 		const t0 = Date.parse("2024-06-05T13:00:00.000Z");
@@ -390,6 +390,13 @@ test("signal derives reactions from message json without a standalone reactions 
 		const result = await runSignal(scriptPath, ["messages", "reactions"]);
 		const reactions = records(result.messages, "reactions");
 		assert.equal(reactions.length, 2);
+		const messageCheckpoint = result.messages.findIndex(
+			(m) => m.type === "STATE" && m.stream === "messages",
+		);
+		const lastReaction = result.messages.findLastIndex(
+			(m) => m.type === "RECORD" && m.stream === "reactions",
+		);
+		assert.ok(lastReaction >= 0 && messageCheckpoint > lastReaction);
 		const byEmoji = new Map(reactions.map((r) => [r.emoji, r]));
 		assert.equal(byEmoji.get("👍")?.sender, SENDER);
 		assert.equal(

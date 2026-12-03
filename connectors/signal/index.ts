@@ -1431,6 +1431,22 @@ async function collectMessagesAndReactions({
 		throw new Error(`signal_db_query_failed: ${msg}`, { cause: err });
 	}
 
+	if (emitReactions) {
+		connectorDiagnostic("signal", "stage_progress", {
+			phase: "emit",
+			pass: "emit",
+			stream: "reactions",
+			detail: "deriving from message json",
+		});
+		await progress("Importing reactions", { stream: "reactions" });
+		await emitReactionRowsFromMessages(result.reactionSourceRows, emitRecord);
+		await emit({
+			type: "STATE",
+			stream: "reactions",
+			cursor: { synced_at: new Date().toISOString() },
+		});
+	}
+
 	if (emitMessages) {
 		if (result.skippedNullDate > 0) {
 			await emit({
@@ -1452,22 +1468,6 @@ async function collectMessagesAndReactions({
 				// we already have from one a re-link just introduced.
 				emitted_ids: mergeEmittedIds(priorEmittedIds, result.emittedIds),
 			},
-		});
-	}
-
-	if (emitReactions) {
-		connectorDiagnostic("signal", "stage_progress", {
-			phase: "emit",
-			pass: "emit",
-			stream: "reactions",
-			detail: "deriving from message json",
-		});
-		await progress("Importing reactions", { stream: "reactions" });
-		await emitReactionRowsFromMessages(result.reactionSourceRows, emitRecord);
-		await emit({
-			type: "STATE",
-			stream: "reactions",
-			cursor: { synced_at: new Date().toISOString() },
 		});
 	}
 }
