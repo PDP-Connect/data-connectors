@@ -30,3 +30,13 @@ scripts/test-sandbox/test-sandbox -- node --test --test-name-pattern='an install
 Keep a reproduced fault in the connector or package test that exercises its public interface. Update its authoring or review guidance when the supported contract or interpretation of evidence changes. For replay evidence follow the [review rules](../CONNECTOR-REVIEW.md) and the repository’s recording policy. A replay claim belongs in the existing claim file; account recordings stay local.
 
 Alongside a reusable check, give the revision, synthetic input or fixture, command, expected observation, actual result and limits. Explain why the evidence warrants fixing the fault, keeping the design for a named caller, or deferring until a specific need appears. A teammate should be able to rerun the smallest check and challenge the conclusion. Update this guide when the method changes and the owning check when the behavior changes.
+
+When an investigation produces a statechart, file its editable source and
+recreation instructions as a [dated verification case](verification/README.md)
+and link the case from the PR. Name
+whether it is an explanatory diagram, a model-check result or observed
+application evidence; a rendered statechart does not establish correctness.
+The [WHOOP replay investigation](verification/2026-12-03-whoop-replay/README.md) includes the
+models, Stately views and commands for its reproduced failures. If formal
+verification is used, retain the specification, rules/configuration, checker
+version and result metadata beside the model rather than only a viewer link.

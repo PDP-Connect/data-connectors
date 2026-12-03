@@ -2776,3 +2776,64 @@ test("clock trace: an UNMODIFIED record/replay roundtrip replays the fixture's o
 		rmSync(tmpDir, { recursive: true, force: true });
 	}
 });
+
+for (const needsOwner of [false, true]) {
+	test(
+		needsOwner
+			? "offline replay rejects blocked owner assistance despite progress heartbeats"
+			: "offline replay no-fault control accepts the same record and progress without owner assistance",
+		() => {
+			const dir = mkdtempSync(join(tmpdir(), "scenario-owner-assistance-"));
+			try {
+				const scenario = nonVacuousSingleRunScenario(
+					"owner-assistance-fixture",
+					"w1",
+				);
+				const expected = scenario.runs[0]?.expected.records.widgets;
+				assert.ok(expected);
+				expected.record_sha256s = [hashCanonicalJson({ id: "w1" })];
+				const path = join(dir, "scenario.json");
+				writeFileSync(path, JSON.stringify(scenario));
+				const result = runVerifyCli(
+					[
+						"owner-assistance-fixture",
+						"--entrypoint",
+						join(FIXTURES_DIR, "scenario-verify-owner-assistance.ts"),
+						path,
+					],
+					{ PDPP_REPLAY_ASSISTANCE_FIXTURE: needsOwner ? "1" : "0" },
+				);
+				if (needsOwner) {
+					assert.notEqual(
+						result.code,
+						0,
+						"replay must reject an owner action it cannot perform",
+					);
+					assert.match(result.stdout, /owner assistance.*operate_attachment/u);
+					assert.doesNotMatch(result.stdout, /run 0: PASS/u);
+				} else {
+					assert.equal(result.code, 0, result.stderr);
+					assert.match(result.stdout, /run 0: PASS/u);
+				}
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
+}
+
+test("incomplete HAR body substitution is always disclosed and withholds exact replay", () => {
+	const decision = evaluateClaimEligibility({
+		scenario: eligibleScenario(),
+		isEntrypointOverride: false,
+		...eligibleDigestObservations(),
+		isNamespaceIsolationActive: true,
+		browserIncompleteBodyReplayCount: 2,
+	});
+	assert.deepEqual(decision, {
+		claim: "diagnostic_replay",
+		limitations: [
+			"browser HAR: 2 request(s) used complete captured responses after skipping entries with uncaptured bodies; not an exact response-sequence replay",
+		],
+	});
+});

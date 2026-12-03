@@ -26,3 +26,12 @@ Require `recordedRuns: 2`, `replayedRuns: 2`, `replayedInteractions: 3` and `mut
 ## Gotchas
 
 The process-local result proves intercepted Node fetch and a replay that succeeds after the fixture server shuts down. Kernel isolation has its own reported condition. Keep the synthetic evidence distinct from a bound connector claim.
+
+## Statechart source and failure cases
+
+For the WHOOP browser-replay investigation, read
+[WHOOP verification](../../../../docs/verification/2026-12-03-whoop-replay/README.md).
+It owns the editable diagram files, Stately links, rendering instructions,
+regression commands and current proof limits. Read it before changing or
+verifying the replay paths it describes. Reproduce behavior with the real
+CLI/tests; opening a diagram does not run those checks.

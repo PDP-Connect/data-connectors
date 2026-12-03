@@ -1,0 +1,477 @@
+{
+	"id": "root",
+	"type": "directed",
+	"initialNodeId": "whoop-verification-process",
+	"nodes": [
+		{
+			"id": "whoop-verification-process",
+			"parentId": null,
+			"data": {
+				"key": "whoop-verification-process",
+				"initialId": "whoop-verification-process.Define claim",
+				"meta": {
+					"description": "Source-guided process diagram of the completed local WHOOP investigation. Events are verification milestones. This diagram has not been formally model-checked. Current result: live import + refresh and diagnostic replay pass; required coverage remains UNKNOWN."
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Define claim",
+			"parentId": "whoop-verification-process",
+			"data": {
+				"key": "Define claim",
+				"meta": {
+					"evidence": [
+						{
+							"source": "docs/system-investigation.md:3-16",
+							"status": "observed",
+							"description": "Name the observation, trace its owner and choose the smallest useful test."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Prove regression",
+			"parentId": "whoop-verification-process",
+			"data": {
+				"key": "Prove regression",
+				"meta": {
+					"evidence": [
+						{
+							"source": "connectors/whoop/integration.test.ts:134-269",
+							"status": "observed",
+							"description": "Failing-before proof and unaffected controls were recorded."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Repair and test",
+			"parentId": "whoop-verification-process",
+			"data": {
+				"key": "Repair and test",
+				"meta": {
+					"evidence": [
+						{
+							"source": "connectors/whoop/integration.test.ts:134-269",
+							"status": "observed",
+							"description": "Repair the owner; preserve strict emitted schemas. Focused WHOOP tests pass."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Reuse task sign-in",
+			"parentId": "whoop-verification-process",
+			"data": {
+				"key": "Reuse task sign-in",
+				"meta": {
+					"evidence": [
+						{
+							"source": "connectors/whoop/index.ts:323-388",
+							"status": "observed",
+							"description": "Check saved session first. If it is no longer usable, owner sign-in is required."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Owner sign-in",
+			"parentId": "whoop-verification-process",
+			"data": {
+				"key": "Owner sign-in",
+				"meta": {
+					"evidence": [
+						{
+							"source": "connectors/whoop/index.ts:351-388",
+							"status": "observed",
+							"description": "Owner completes WHOOP sign-in; never put credentials in the recording instructions."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Capture two live runs",
+			"parentId": "whoop-verification-process",
+			"data": {
+				"key": "Capture two live runs",
+				"meta": {
+					"evidence": [
+						{
+							"source": "AUTHORING.md:118-128",
+							"status": "observed",
+							"description": "First run starts empty; second uses committed state. Retain scenario, HAR and storage state locally."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Replay retained capture",
+			"parentId": "whoop-verification-process",
+			"data": {
+				"key": "Replay retained capture",
+				"meta": {
+					"evidence": [
+						{
+							"source": "connectors/whoop/evidence/claim.json:1-25",
+							"status": "observed",
+							"description": "Both retained warm-session runs passed the captured oracle. Claim is diagnostic, with limitations."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Preserve and diagnose",
+			"parentId": "whoop-verification-process",
+			"data": {
+				"key": "Preserve and diagnose",
+				"meta": {
+					"evidence": [
+						{
+							"source": "docs/system-investigation.md:12-16",
+							"status": "inferred",
+							"description": "Observed workflow: trace failure, falsify hypotheses, create a focused regression while preserving capture."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Cross-check and controls",
+			"parentId": "whoop-verification-process",
+			"data": {
+				"key": "Cross-check and controls",
+				"meta": {
+					"evidence": [
+						{
+							"source": ".agents/skills/us-verify-data-connectors-offline/SKILL.md:29-42",
+							"status": "inferred",
+							"description": "The synthetic control replays with its provider stopped and rejects a tampered record; the independent live history comparison is retained in the local verification summary."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Evaluate conformance",
+			"parentId": "whoop-verification-process",
+			"data": {
+				"key": "Evaluate conformance",
+				"meta": {
+					"evidence": [
+						{
+							"source": "AUTHORING.md:151-168",
+							"status": "observed",
+							"description": "Assess evidence, tests, coverage and the other required checks independently."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Local proof saved; coverage missing",
+			"parentId": "whoop-verification-process",
+			"data": {
+				"key": "Local proof saved; coverage missing",
+				"type": "final",
+				"color": "orange",
+				"meta": {
+					"evidence": [
+						{
+							"source": "connectors/whoop/evidence/claim.json:6-15",
+							"status": "inferred",
+							"description": "Diagnostic replay passes. Full conformance does not. Recordings remain private; code is uncommitted. Conformance status comes from the retained local report."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Required conformance passed",
+			"parentId": "whoop-verification-process",
+			"data": {
+				"key": "Required conformance passed",
+				"type": "final",
+				"meta": {
+					"evidence": [
+						{
+							"source": "AUTHORING.md:158-168",
+							"status": "inferred",
+							"description": "All required checks passing would permit a full-conformance result; no release or publication is implied."
+						}
+					]
+				}
+			}
+		}
+	],
+	"edges": [
+		{
+			"id": "whoop-verification-process.Define claim-CLAIM_DEFINED-0",
+			"sourceId": "whoop-verification-process.Define claim",
+			"targetId": "whoop-verification-process.Prove regression",
+			"data": {
+				"eventType": "CLAIM_DEFINED",
+				"meta": {
+					"evidence": [
+						{
+							"source": "connectors/whoop/integration.test.ts:134-269",
+							"status": "observed",
+							"description": "Open ranges, pending measurements and invalid types define the contract."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Prove regression-RED_AND_CONTROL_PROVEN-0",
+			"sourceId": "whoop-verification-process.Prove regression",
+			"targetId": "whoop-verification-process.Repair and test",
+			"data": {
+				"eventType": "RED_AND_CONTROL_PROVEN",
+				"meta": {
+					"evidence": [
+						{
+							"source": "AGENTS.md:23",
+							"status": "observed",
+							"description": "A fix needs a regression that fails without it."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Repair and test-CHECKS_PASSED-0",
+			"sourceId": "whoop-verification-process.Repair and test",
+			"targetId": "whoop-verification-process.Reuse task sign-in",
+			"data": {
+				"eventType": "CHECKS_PASSED",
+				"meta": {
+					"evidence": [
+						{
+							"source": "AUTHORING.md:110-116",
+							"status": "observed",
+							"description": "Browser connectors authenticate through a task-owned browser."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Reuse task sign-in-SESSION_VALID-0",
+			"sourceId": "whoop-verification-process.Reuse task sign-in",
+			"targetId": "whoop-verification-process.Capture two live runs",
+			"data": {
+				"eventType": "SESSION_VALID",
+				"meta": {
+					"evidence": [
+						{
+							"source": "AUTHORING.md:118-128",
+							"status": "observed",
+							"description": "Capture a first import and refresh seeded by its saved state."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Reuse task sign-in-AUTH_REQUIRED-0",
+			"sourceId": "whoop-verification-process.Reuse task sign-in",
+			"targetId": "whoop-verification-process.Owner sign-in",
+			"data": {
+				"eventType": "AUTH_REQUIRED",
+				"meta": {
+					"evidence": [
+						{
+							"source": "connectors/whoop/index.ts:351-388",
+							"status": "observed",
+							"description": "Existing connector browser-auth path; 1Password is a separately approved agent helper."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Owner sign-in-SIGNED_IN-0",
+			"sourceId": "whoop-verification-process.Owner sign-in",
+			"targetId": "whoop-verification-process.Capture two live runs",
+			"data": {
+				"eventType": "SIGNED_IN",
+				"meta": {
+					"evidence": [
+						{
+							"source": "AUTHORING.md:118-128",
+							"status": "observed",
+							"description": "Continue in the task profile so the recorder obtains the session."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Capture two live runs-CAPTURE_COMPLETE-0",
+			"sourceId": "whoop-verification-process.Capture two live runs",
+			"targetId": "whoop-verification-process.Replay retained capture",
+			"data": {
+				"eventType": "CAPTURE_COMPLETE",
+				"meta": {
+					"evidence": [
+						{
+							"source": "AUTHORING.md:129-140",
+							"status": "observed",
+							"description": "Replay against the same source/declaration; compare the oracle."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Capture two live runs-CAPTURE_FAILED-0",
+			"sourceId": "whoop-verification-process.Capture two live runs",
+			"targetId": "whoop-verification-process.Preserve and diagnose",
+			"data": {
+				"eventType": "CAPTURE_FAILED",
+				"color": "red",
+				"meta": {
+					"evidence": [
+						{
+							"source": "docs/system-investigation.md:12-16",
+							"status": "observed",
+							"description": "Keep failed evidence and locate the owning fault."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Replay retained capture-REPLAY_PASSED-0",
+			"sourceId": "whoop-verification-process.Replay retained capture",
+			"targetId": "whoop-verification-process.Cross-check and controls",
+			"data": {
+				"eventType": "REPLAY_PASSED",
+				"meta": {
+					"evidence": [
+						{
+							"source": "AUTHORING.md:129-145",
+							"status": "observed",
+							"description": "Keep replay separate from a live-provider or completeness claim."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Replay retained capture-REPLAY_FAILED-0",
+			"sourceId": "whoop-verification-process.Replay retained capture",
+			"targetId": "whoop-verification-process.Preserve and diagnose",
+			"data": {
+				"eventType": "REPLAY_FAILED",
+				"color": "red",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/bin/scenario-verify.ts:1389-1409",
+							"status": "observed",
+							"description": "Timeout or hard protocol failure ends verification, not evidence retention."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Preserve and diagnose-DRIVER_FIX_PROVEN-0",
+			"sourceId": "whoop-verification-process.Preserve and diagnose",
+			"targetId": "whoop-verification-process.Replay retained capture",
+			"data": {
+				"eventType": "DRIVER_FIX_PROVEN",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay-browser.test.ts:14-200",
+							"status": "observed",
+							"description": "Replay-only changes can retry the same capture without changing its oracle."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Preserve and diagnose-CONNECTOR_SOURCE_CHANGED-0",
+			"sourceId": "whoop-verification-process.Preserve and diagnose",
+			"targetId": "whoop-verification-process.Repair and test",
+			"data": {
+				"eventType": "CONNECTOR_SOURCE_CHANGED",
+				"meta": {
+					"evidence": [
+						{
+							"source": "AUTHORING.md:143-149",
+							"status": "observed",
+							"description": "Source changes require a fresh capture and bound claim."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Cross-check and controls-CONTROLS_PASSED-0",
+			"sourceId": "whoop-verification-process.Cross-check and controls",
+			"targetId": "whoop-verification-process.Evaluate conformance",
+			"data": {
+				"eventType": "CONTROLS_PASSED",
+				"meta": {
+					"evidence": [
+						{
+							"source": "AUTHORING.md:151-168",
+							"status": "observed",
+							"description": "Run full conformance; UNKNOWN required checks are not a pass."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Evaluate conformance-REQUIRED_COVERAGE_UNKNOWN-0",
+			"sourceId": "whoop-verification-process.Evaluate conformance",
+			"targetId": "whoop-verification-process.Local proof saved; coverage missing",
+			"data": {
+				"eventType": "REQUIRED_COVERAGE_UNKNOWN",
+				"meta": {
+					"evidence": [
+						{
+							"source": "AUTHORING.md:220-241",
+							"status": "observed",
+							"description": "Current observed outcome remains review_ready:false."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Evaluate conformance-ALL_REQUIRED_CHECKS_PASS-0",
+			"sourceId": "whoop-verification-process.Evaluate conformance",
+			"targetId": "whoop-verification-process.Required conformance passed",
+			"data": {
+				"eventType": "ALL_REQUIRED_CHECKS_PASS",
+				"meta": {
+					"evidence": [
+						{
+							"source": "AUTHORING.md:158-164",
+							"status": "observed",
+							"description": "Documented alternative; not the outcome of this WHOOP run."
+						}
+					]
+				}
+			}
+		}
+	],
+	"annotations": [],
+	"xgraphSchemaVersion": "1.0.0",
+	"parentId": null,
+	"data": {},
+	"layout": null
+}

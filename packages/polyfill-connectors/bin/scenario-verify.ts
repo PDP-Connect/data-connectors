@@ -1494,6 +1494,18 @@ function runReplaySubprocess(args: {
 				type: (parsed as { type: string }).type,
 				label: labelForMessage(parsed),
 			};
+			if (parsed.type === "ASSISTANCE") {
+				const ownerAction =
+					"owner_action" in parsed ? parsed.owner_action : undefined;
+				if (ownerAction !== "none") {
+					failHard(
+						new Error(
+							`scenario replay cannot satisfy owner assistance (${String(ownerAction)}); restore a replayable captured session before verification`,
+						),
+					);
+					return;
+				}
+			}
 			if (isRawInteractionLine(parsed)) {
 				answerScriptedInteraction(parsed);
 				return;
@@ -2162,6 +2174,7 @@ async function main(): Promise<void> {
 	// (fallback) match — see claims.ts's ApiRequestFallbackMatchLimitation.
 	// Zero for every scenario that never exercises the bridge.
 	let apiRequestFallbackMatchTotal = 0;
+	let browserIncompleteBodyReplayTotal = 0;
 	// Total, across every run, of Date.now()/new Date() calls that fell
 	// beyond their run's recorded clock.trace and were synthesized by the
 	// counter fallback — see claims.ts's ClockTraceExhaustedLimitation.
@@ -2359,7 +2372,11 @@ async function main(): Promise<void> {
 				const reportRaw = readFileSync(fallbackReportPath, "utf8");
 				const parsed = JSON.parse(reportRaw) as {
 					fallbackMatchCount?: unknown;
+					incompleteBodyReplayCount?: unknown;
 				};
+				if (typeof parsed.incompleteBodyReplayCount === "number") {
+					browserIncompleteBodyReplayTotal += parsed.incompleteBodyReplayCount;
+				}
 				if (typeof parsed.fallbackMatchCount === "number") {
 					apiRequestFallbackMatchTotal += parsed.fallbackMatchCount;
 				}
@@ -2579,6 +2596,7 @@ async function main(): Promise<void> {
 		filesystemInput,
 		result.vacuousRunFilesystemInputCarveOuts,
 		apiRequestFallbackMatchTotal,
+		browserIncompleteBodyReplayTotal,
 		clockTraceExhaustedTotal,
 	);
 	process.exitCode = 0;
@@ -2619,6 +2637,7 @@ function printCoverageReport(
 		sourceRunIndex: number;
 	}>,
 	apiRequestFallbackMatchTotal: number,
+	browserIncompleteBodyReplayTotal: number,
 	clockTraceExhaustedTotal: number,
 ): void {
 	const capturedAt = scenario.capture.captured_at;
@@ -2741,6 +2760,7 @@ function printCoverageReport(
 		...(apiRequestFallbackMatchTotal === 0
 			? {}
 			: { apiRequestFallbackMatchCount: apiRequestFallbackMatchTotal }),
+		browserIncompleteBodyReplayCount: browserIncompleteBodyReplayTotal,
 		...(clockTraceExhaustedTotal === 0
 			? {}
 			: { clockTraceExhaustedCount: clockTraceExhaustedTotal }),

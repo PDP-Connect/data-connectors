@@ -852,12 +852,13 @@ const HAR_PATH = ${JSON.stringify(evidence.harPath)};
 // preload shape).
 const FALLBACK_REPORT_PATH = ${JSON.stringify(options.fallbackReportPath ?? null)};
 let apiRequestFallbackMatchCount = 0;
+let incompleteBodyReplayCount = 0;
 if (FALLBACK_REPORT_PATH) {
   process.on("exit", () => {
     try {
       writeFileSync(
         FALLBACK_REPORT_PATH,
-        JSON.stringify({ fallbackMatchCount: apiRequestFallbackMatchCount }),
+        JSON.stringify({ fallbackMatchCount: apiRequestFallbackMatchCount, incompleteBodyReplayCount }),
       );
     } catch {
       // Best-effort, same posture as this file's other process.on("exit")
@@ -958,7 +959,7 @@ if (FIXED_NOW_ISO) {
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as joinPath } from "node:path";
+import { dirname as dirnamePath, isAbsolute as isAbsolutePath, join as joinPath, relative as relativePath, resolve as resolvePath, sep as pathSeparator } from "node:path";
 
 // ── APIRequestContext → HAR bridge ──────────────────────────────────────
 //
@@ -1140,7 +1141,8 @@ function installApiRequestContextHarBridge(context) {
 // for one request identity (method, URL, request body) whose responses
 // differ in status or body content the entries are served in recorded order
 // (the last one repeats). Registered AFTER routeFromHAR, so it is consulted
-// first; any other request falls back to routeFromHAR.
+// first. Cached newline-delimited headers and missing-body observations
+// also need explicit handling; ordinary complete responses fall through.
 async function installSequentialHarRoutes(context) {
   let har;
   try {
@@ -1178,29 +1180,80 @@ async function installSequentialHarRoutes(context) {
     if (group) group.push(entry);
     else groups.set(key, [entry]);
   }
+  // A size of -1 without inline or attached content means capture failed,
+  // not that the provider returned an empty body. Only use complete bodies
+  // captured for this exact request identity, and disclose that substitution.
+  const incompleteRequests = new Set();
+  for (const [key, group] of groups) {
+    const complete = group.filter((entry) => {
+      const content = entry.response?.content;
+      return !(content?.size === -1 && typeof content.text !== "string" && typeof content._file !== "string" && entry.request?.method !== "HEAD" && entry.response?.status !== 304);
+    });
+    if (complete.length !== group.length) incompleteRequests.add(key);
+    groups.set(key, complete);
+  }
   const sequences = new Map();
   for (const [key, group] of groups) {
     if (group.length < 2 || new Set(group.map(responseIdentity)).size < 2) continue;
     const started = (entry) => Date.parse(String(entry.startedDateTime));
     sequences.set(key, { entries: [...group].sort((a, b) => started(a) - started(b)), next: 0 });
   }
-  if (sequences.size === 0) return;
+  // Cached responses can flatten repeated headers into a newline-delimited
+  // value. Chromium refuses that value during fulfillment, leaving the
+  // navigation pending. Keep native HAR matching for ordinary responses;
+  // repair only these values, without editing the captured evidence.
+  const responseOverrides = new Map([...groups].filter(([key, group]) =>
+    !sequences.has(key) && (incompleteRequests.has(key) || group.some((entry) =>
+      (entry.response?.headers ?? []).some((header) =>
+        String(header.name).toLowerCase() !== "set-cookie" && /[\\r\\n]/.test(String(header.value)),
+      ),
+    )),
+  ));
+  if (sequences.size === 0 && responseOverrides.size === 0) return;
   await context.route("**/*", async (route) => {
     const request = route.request();
-    const sequence = sequences.get(requestKey(request.method(), request.url(), request.postData(), request.headers()["content-type"]));
-    if (!sequence) return route.fallback();
-    const entry = sequence.entries[Math.min(sequence.next, sequence.entries.length - 1)];
-    sequence.next += 1;
-    if (!(entry.response?.status > 0)) return route.abort();
+    const requestHeaders = request.headers();
+    const key = requestKey(request.method(), request.url(), request.postData(), requestHeaders["content-type"]);
+    const sequence = sequences.get(key);
+    let entry;
+    if (sequence) {
+      entry = sequence.entries[Math.min(sequence.next, sequence.entries.length - 1)];
+      sequence.next += 1;
+    } else {
+      const candidates = responseOverrides.get(key);
+      if (!candidates) return route.fallback();
+      // Same strongest-header match and first-entry tie break as routeFromHAR.
+      let best = -1;
+      for (const candidate of candidates) {
+        const score = (candidate.request?.headers ?? []).filter((header) =>
+          requestHeaders[String(header.name).toLowerCase()] === header.value,
+        ).length;
+        if (score > best) { entry = candidate; best = score; }
+      }
+    }
+    if (!entry || !(entry.response?.status > 0)) return route.abort();
+    if (incompleteRequests.has(key)) incompleteBodyReplayCount += 1;
     const content = entry.response.content ?? {};
-    const body = typeof content.text === "string"
-      ? Buffer.from(content.text, content.encoding === "base64" ? "base64" : "utf8")
-      : Buffer.alloc(0);
+    let body;
+    if (typeof content._file === "string") {
+      const base = dirnamePath(HAR_PATH);
+      const file = resolvePath(base, content._file);
+      const relative = relativePath(base, file);
+      if (relative === ".." || relative.startsWith(".." + pathSeparator) || isAbsolutePath(relative)) {
+        throw new Error("HAR entry _file escapes base directory");
+      }
+      body = readFileSync(file);
+    } else {
+      body = typeof content.text === "string"
+        ? Buffer.from(content.text, content.encoding === "base64" ? "base64" : "utf8")
+        : Buffer.alloc(0);
+    }
     const headers = {};
     for (const header of entry.response.headers ?? []) {
       const name = header.name.toLowerCase();
       if (name === "content-length" || name === "content-encoding" || name.startsWith(":")) continue;
-      headers[header.name] = header.value;
+      const value = name === "set-cookie" ? header.value : String(header.value).split(/\\r?\\n/).join(", ");
+      headers[name] = headers[name] === undefined ? value : headers[name] + (name === "set-cookie" ? "\\n" : ", ") + value;
     }
     await route.fulfill({ status: entry.response.status, headers, body });
   });
@@ -1265,6 +1318,10 @@ import("patchright").then((patchright) => {
     // caller — the connector's first navigation must already be
     // authenticated, or it takes the login-wall path (see this file's
     // module doc comment on SESSION STATE).
+    // This is a fresh isolated profile. Its startup tab has no evidence to
+    // preserve, and setStorageState's cache reset can stall on that tab.
+    // Close it before restoration; the collector opens its own page later.
+    await Promise.all(context.pages().map((page) => page.close()));
     await context.setStorageState(STORAGE_STATE_PATH);
     // notFound: "abort" is REQUIRED — see this file's module doc comment
     // ("EGRESS DENIAL SCOPE"). An unmatched request must fail loudly, never

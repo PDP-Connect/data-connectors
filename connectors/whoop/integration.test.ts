@@ -6,7 +6,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { chromium } from "patchright";
-import type { Page } from "playwright";
+import { type Page, chromium as testChromium } from "playwright";
 import { fixturesDir } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
@@ -19,6 +19,7 @@ import {
 	type WhoopFetch,
 	whoopAllowsInteractiveAuthRepair,
 } from "./index.ts";
+import { parseCyclesResponse } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type { WhoopFetchResult } from "./types.ts";
 
@@ -127,6 +128,142 @@ test("collectWhoop filters unrequested streams and carries incremental overlap",
 	);
 	assert.ok(
 		cycleCall?.includes(encodeURIComponent("2026-08-03T00:00:00.000Z")),
+	);
+});
+
+test("collectWhoop keeps known starts and scored recovery for open intervals", async () => {
+	const [complete] = parseCyclesResponse(await fixture("cycles.json"));
+	assert.ok(complete);
+	const source = scriptedFetch(await fixture("bootstrap.json"), [
+		{
+			...complete,
+			cycle: { ...complete.cycle, days: "['2026-07-10',)" },
+			sleeps: complete.sleeps.map((sleep) => ({
+				...sleep,
+				during: "['2026-07-09T22:24:47.970Z',)",
+			})),
+			workouts: complete.workouts?.map((workout) => ({
+				...workout,
+				during: "['2026-07-10T08:15:00.000Z',)",
+			})),
+		},
+	]);
+	const harness = makeRecordingEmit(validateRecord);
+	await collectWhoop({
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		fetchPath: source.fetch,
+		now: new Date("2026-07-10T21:00:00.000Z"),
+		requested: new Set(["cycles", "recoveries", "sleeps", "workouts"]),
+		state: {},
+	});
+	assert.deepEqual(harness.skipped, []);
+	const record = (stream: string) =>
+		harness.emitted.find((item) => item.stream === stream)?.data;
+	assert.equal(record("cycles")?.start_date, "2026-07-10");
+	assert.equal(record("cycles")?.end_date, null);
+	assert.equal(record("cycles")?.days, "['2026-07-10',)");
+	assert.equal(record("recoveries")?.recovery_score, 66);
+	assert.equal(record("sleeps")?.start_at, "2026-07-09T22:24:47.970Z");
+	assert.equal(record("sleeps")?.end_at, null);
+	assert.equal(record("workouts")?.start_at, "2026-07-10T08:15:00.000Z");
+	assert.equal(record("workouts")?.end_at, null);
+});
+
+test("collectWhoop defers pending measurements and completes the same cycle on refresh", async () => {
+	const [complete] = parseCyclesResponse(await fixture("cycles.json"));
+	assert.ok(complete?.recovery);
+	const pending = {
+		...complete,
+		cycle: { id: complete.cycle.id, days: "['2026-07-10',)" },
+		recovery: {
+			state: "pending",
+			created_at: null,
+			hrv_rmssd: null,
+			recovery_score: null,
+		},
+		sleeps: complete.sleeps.map((sleep) => ({
+			...sleep,
+			state: "pending",
+			light_sleep_duration: null,
+			slow_wave_sleep_duration: null,
+			rem_sleep_duration: null,
+			wake_duration: null,
+			score: null,
+		})),
+		workouts: [],
+	};
+	const requested = new Set(["cycles", "recoveries", "sleeps"]);
+	const first = makeRecordingEmit(validateRecord);
+	await collectWhoop({
+		emit: first.emit,
+		emitRecord: first.emitRecord,
+		fetchPath: scriptedFetch(await fixture("bootstrap.json"), [pending]).fetch,
+		now: new Date("2026-07-10T21:00:00.000Z"),
+		requested,
+		state: {},
+	});
+	assert.deepEqual(first.skipped, []);
+	assert.equal(first.emitted.length, 1);
+	assert.equal(first.emitted[0]?.stream, "cycles");
+	assert.equal(first.emitted[0]?.data.start_date, "2026-07-10");
+	assert.equal(first.emitted[0]?.data.end_date, null);
+	const state: Record<string, unknown> = {};
+	for (const message of first.protocolMessages) {
+		if (message.type === "STATE") state[message.stream] = message.cursor;
+	}
+	assert.deepEqual(Object.keys(state).sort(), [...requested].sort());
+	const second = makeRecordingEmit(validateRecord);
+	await collectWhoop({
+		emit: second.emit,
+		emitRecord: second.emitRecord,
+		fetchPath: scriptedFetch(await fixture("bootstrap.json"), [complete]).fetch,
+		now: new Date("2026-07-11T21:00:00.000Z"),
+		requested,
+		state,
+	});
+	assert.deepEqual(second.skipped, []);
+	assert.deepEqual(
+		second.emitted.map((item) => item.stream),
+		["cycles", "recoveries", "sleeps"],
+	);
+	assert.equal(second.emitted[0]?.data.id, first.emitted[0]?.data.id);
+	assert.equal(second.emitted[0]?.data.end_date, "2026-07-11");
+	assert.equal(second.emitted[1]?.data.recovery_score, 66);
+	assert.equal(second.emitted[2]?.data.score, 90);
+});
+
+test("collectWhoop rejects invalid metric types even when recovery or sleep is pending", async () => {
+	const [complete] = parseCyclesResponse(await fixture("cycles.json"));
+	assert.ok(complete?.recovery);
+	const [sleep] = complete.sleeps;
+	assert.ok(sleep);
+	await Promise.all(
+		[
+			{
+				...complete,
+				recovery: { ...complete.recovery, state: "pending", hrv_rmssd: "bad" },
+			},
+			{
+				...complete,
+				sleeps: [{ ...sleep, state: "pending", wake_duration: "bad" }],
+			},
+		].map(async (record) => {
+			const harness = makeRecordingEmit(validateRecord);
+			await assert.rejects(
+				collectWhoop({
+					emit: harness.emit,
+					emitRecord: harness.emitRecord,
+					fetchPath: scriptedFetch(await fixture("bootstrap.json"), [record])
+						.fetch,
+					now: NOW,
+					requested: new Set(["cycles", "recoveries", "sleeps"]),
+					state: {},
+				}),
+			);
+			assert.deepEqual(harness.emitted, []);
+			assert.deepEqual(harness.protocolMessages, []);
+		}),
 	);
 });
 
@@ -671,4 +808,130 @@ test("a 401 is retried only with a second, different token, and only a 401", asy
 	);
 	assert.deepEqual(server.authorizations, ["bearer eyJ.one"]);
 	assert.deepEqual(server.result, { status: 500, json: {} });
+});
+
+test("WHOOP initial session probe hands redirect races to manual sign-in", async () => {
+	const bootstrap = await fixture("bootstrap.json");
+	const browser = await testChromium.launch({ headless: true });
+	try {
+		const page = await browser.newPage();
+		await page.route("**/*", (route) =>
+			route.fulfill({
+				contentType: "text/html",
+				body: "<html><body>WHOOP sign-in fixture</body></html>",
+			}),
+		);
+		let probes = 0;
+		let logins = 0;
+		const sendInteraction = () =>
+			Promise.resolve({
+				request_id: "fixture",
+				status: "success" as const,
+				type: "INTERACTION_RESPONSE" as const,
+			});
+		await ensureWhoopSession({
+			page,
+			interactive: true,
+			sendInteraction,
+			fetchPath: () => {
+				probes += 1;
+				return probes === 1
+					? Promise.reject(
+							new Error(
+								"page.evaluate: Execution context was destroyed, most likely because of a navigation.",
+							),
+						)
+					: Promise.resolve({ status: 200, json: bootstrap });
+			},
+			manualLogin: () => {
+				logins += 1;
+				return Promise.resolve();
+			},
+		});
+		assert.equal(logins, 1);
+		assert.equal(probes, 2);
+		await assert.rejects(
+			ensureWhoopSession({
+				page,
+				interactive: true,
+				sendInteraction,
+				fetchPath: () => Promise.reject(new Error("upstream unavailable")),
+				manualLogin: () => {
+					throw new Error("must not prompt for a source error");
+				},
+			}),
+			/upstream unavailable/u,
+		);
+		await assert.rejects(
+			ensureWhoopSession({
+				page,
+				interactive: false,
+				sendInteraction,
+				fetchPath: () =>
+					Promise.reject(
+						new Error(
+							"page.evaluate: Execution context was destroyed, most likely because of a navigation.",
+						),
+					),
+				manualLogin: () => {
+					throw new Error("must not prompt on scheduled refresh");
+				},
+			}),
+			/unattended refresh cannot open interactive login/u,
+		);
+	} finally {
+		await browser.close();
+	}
+});
+
+test("WHOOP page fetch survives a redirect after the session is already established", async () => {
+	const bootstrap = await fixture("bootstrap.json");
+	const browser = await testChromium.launch({ headless: true });
+	try {
+		const context = await browser.newContext();
+		const page = await context.newPage();
+		await context.addCookies([
+			{
+				name: "whoop-auth-token",
+				value: "fixture-token",
+				url: "https://app.whoop.com",
+			},
+		]);
+		await page.route("https://app.whoop.com/**", (route) =>
+			route.fulfill({
+				contentType: "text/html",
+				body:
+					new URL(route.request().url()).pathname === "/"
+						? '<!doctype html><script>window.fetch = () => { location.href = "/redirected"; return new Promise(() => {}); };</script>'
+						: "<!doctype html><title>WHOOP fixture</title>",
+			}),
+		);
+		let requests = 0;
+		await page.route("https://api.prod.whoop.com/**", async (route) => {
+			const headers = {
+				"access-control-allow-credentials": "true",
+				"access-control-allow-headers": "accept, authorization",
+				"access-control-allow-origin": "https://app.whoop.com",
+			};
+			if (route.request().method() === "OPTIONS")
+				return route.fulfill({ status: 204, headers });
+			requests += 1;
+			return route.fulfill({
+				contentType: "application/json",
+				headers,
+				body: JSON.stringify(bootstrap),
+			});
+		});
+		await page.goto("https://app.whoop.com/");
+		assert.deepEqual(
+			await makeWhoopPageFetch(page)(
+				"/users-service/v2/bootstrap?apiVersion=7",
+			),
+			{ status: 200, json: bootstrap },
+		);
+		assert.equal(requests, 1);
+		assert.equal(new URL(page.url()).pathname, "/redirected");
+	} finally {
+		await browser.close();
+	}
 });

@@ -31,7 +31,7 @@ export interface WhoopSleep {
 	light_sleep_duration: number;
 	rem_sleep_duration: number;
 	respiratory_rate?: number | null | undefined;
-	score?: number | undefined;
+	score?: number | null | undefined;
 	slow_wave_sleep_duration: number;
 	time_in_bed: number;
 	wake_duration: number;

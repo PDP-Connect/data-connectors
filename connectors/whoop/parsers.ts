@@ -5,7 +5,7 @@ import type { RecordData } from "../../packages/polyfill-connectors/src/connecto
 import { bootstrapResponseSchema, cyclesResponseSchema } from "./schemas.ts";
 import type { WhoopBootstrap, WhoopCycleRecord } from "./types.ts";
 
-const RANGE_RE = /^\['([^']+)','([^']+)'\)$/;
+const RANGE_RE = /^\['([^']+)',(?:'([^']+)')?\)$/;
 
 export function parseCyclesResponse(value: unknown): WhoopCycleRecord[] {
 	return cyclesResponseSchema.parse(value);

@@ -1,0 +1,55 @@
+{
+	"base_revision": "798fa3eff9854cd324ab628d5acdda99ee6c5356",
+	"algorithm": "sha256",
+	"files": [
+		{
+			"path": "AGENTS.md",
+			"sha256": "ae6b35adec6208923cc31571f8251dca07814c2aa306550d74a684e015c75639"
+		},
+		{
+			"path": "AUTHORING.md",
+			"sha256": "a3f536663dae1de1530b5b6587726eab72ad7c1b9b43c3387d0dedb288f6ddf8"
+		},
+		{
+			"path": "docs/system-investigation.md",
+			"sha256": "13f280cd4194e8258be49894e33cd873390b7eb1b8d63fa09dab71addba6a605"
+		},
+		{
+			"path": "connectors/whoop/index.ts",
+			"sha256": "0e7d4b228d70bfa405ea610d39f9ba92348e4eacf0eef4b087dd924e185c503c"
+		},
+		{
+			"path": "connectors/whoop/integration.test.ts",
+			"sha256": "2bdffc35e422b256d8cc0d1feb845192e4321e69118a99ea09ec8488cf22b680"
+		},
+		{
+			"path": "connectors/whoop/evidence/claim.json",
+			"sha256": "bceb7c929b9f7327b92c122b60b7ebdf05d397af9300b96d4be16c2176a6f6de"
+		},
+		{
+			"path": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts",
+			"sha256": "6cc9a27be872c0fa377913073af0d5644b5bbc1ed626cce3aa612347355d89ec"
+		},
+		{
+			"path": "packages/polyfill-connectors/src/scenario/browser-har-replay-browser.test.ts",
+			"sha256": "5de159ebef57387a72f8539fa9a6bcedc6b60a4621436b0d32d088695594767c"
+		},
+		{
+			"path": "packages/polyfill-connectors/bin/scenario-verify.ts",
+			"sha256": "747e78708e0c68d45543e6ee6f83dc086446eda75e4d5cd9bd95c59d2ae994ca"
+		},
+		{
+			"path": "packages/polyfill-connectors/src/scenario/verify.ts",
+			"sha256": "3f075c5998bc1f5425eed5ee96e85480a15f54662015a8d6f3d9bfceb850f633"
+		},
+		{
+			"path": "packages/polyfill-connectors/src/scenario/claims.ts",
+			"sha256": "802c3b212bf27bcc3e96b5b2cadfd29fb92481541e8982ff5f8487928abfa38f"
+		},
+		{
+			"path": ".agents/skills/us-verify-data-connectors-offline/SKILL.md",
+			"sha256": "3c6ad011fd0f5ecc0f669e4758606c1a0399334b427a86c023d21d95634c1068"
+		}
+	],
+	"purpose": "Exact source bytes used to explain the flow; not a formal-check result."
+}

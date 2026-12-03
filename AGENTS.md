@@ -8,6 +8,9 @@ Before claiming an access blocker or asking someone for credentials, read
 [Agent access](docs/agent-access.md). Check an existing route already authorized
 for the task before asking a person to obtain access.
 
+Before changing or verifying scenario recording/replay, read
+[Scenario replay verification](.agents/skills/us-verify-data-connectors-offline/features/scenario-replay.md).
+
 ### Contributing
 
 The organization's [CONTRIBUTING.md](https://github.com/PDP-Connect/.github/blob/main/CONTRIBUTING.md) sets the policy. In this repository:

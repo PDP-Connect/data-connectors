@@ -13,7 +13,7 @@ const sourceCycleSchema = z.object({
 	day_max_heart_rate: z.number().int().min(0).max(300).nullish(),
 });
 
-const sourceRecoverySchema = z.object({
+const scoredRecoverySchema = z.object({
 	hrv_rmssd: z.number(),
 	recovery_score: z.number().min(0).max(100),
 	created_at: z.string().datetime(),
@@ -22,7 +22,19 @@ const sourceRecoverySchema = z.object({
 	skin_temp_celsius: z.number().nullish(),
 });
 
-const sourceSleepSchema = z.object({
+const sourceRecoverySchema = z.union([
+	scoredRecoverySchema,
+	scoredRecoverySchema
+		.extend({
+			state: z.literal("pending"),
+			hrv_rmssd: scoredRecoverySchema.shape.hrv_rmssd.nullish(),
+			recovery_score: scoredRecoverySchema.shape.recovery_score.nullish(),
+			created_at: scoredRecoverySchema.shape.created_at.nullish(),
+		})
+		.transform(() => null),
+]);
+
+const scoredSleepSchema = z.object({
 	activity_id: z.string().uuid(),
 	during: z.string().min(1),
 	time_in_bed: z.number().nonnegative(),
@@ -31,8 +43,29 @@ const sourceSleepSchema = z.object({
 	rem_sleep_duration: z.number().nonnegative(),
 	wake_duration: z.number().nonnegative(),
 	respiratory_rate: z.number().positive().nullish(),
-	score: z.number().min(0).max(100).optional(),
+	score: z.number().min(0).max(100).nullish(),
 });
+
+const sourceSleepsSchema = z
+	.array(
+		z.union([
+			scoredSleepSchema,
+			scoredSleepSchema
+				.extend({
+					state: z.literal("pending"),
+					time_in_bed: scoredSleepSchema.shape.time_in_bed.nullish(),
+					light_sleep_duration:
+						scoredSleepSchema.shape.light_sleep_duration.nullish(),
+					slow_wave_sleep_duration:
+						scoredSleepSchema.shape.slow_wave_sleep_duration.nullish(),
+					rem_sleep_duration:
+						scoredSleepSchema.shape.rem_sleep_duration.nullish(),
+					wake_duration: scoredSleepSchema.shape.wake_duration.nullish(),
+				})
+				.transform(() => null),
+		]),
+	)
+	.transform((sleeps) => sleeps.filter((sleep) => sleep !== null));
 
 const sourceWorkoutSchema = z.object({
 	activity_id: z.string().nullish(),
@@ -50,7 +83,7 @@ export const cyclesResponseSchema = z
 			z.object({
 				cycle: sourceCycleSchema,
 				recovery: sourceRecoverySchema.nullish(),
-				sleeps: z.array(sourceSleepSchema),
+				sleeps: sourceSleepsSchema,
 				workouts: z.array(sourceWorkoutSchema).optional(),
 			}),
 		),
@@ -59,7 +92,7 @@ export const cyclesResponseSchema = z
 				z.object({
 					cycle: sourceCycleSchema,
 					recovery: sourceRecoverySchema.nullish(),
-					sleeps: z.array(sourceSleepSchema),
+					sleeps: sourceSleepsSchema,
 					workouts: z.array(sourceWorkoutSchema).optional(),
 				}),
 			),

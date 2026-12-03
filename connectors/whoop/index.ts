@@ -45,6 +45,15 @@ const AGGREGATE_STREAMS = [
 	"workouts",
 ] as const;
 
+function isNavigationRace(error: unknown): boolean {
+	return (
+		error instanceof Error &&
+		/Execution context was destroyed|Cannot find context with specified id/i.test(
+			error.message,
+		)
+	);
+}
+
 export type WhoopFetch = (path: string) => Promise<WhoopFetchResult>;
 
 interface CollectWhoopArgs {
@@ -69,7 +78,7 @@ export function makeWhoopPageFetch(page: Page): WhoopFetch {
 	// last answered with a 2xx. The page body tries it first, so a run whose
 	// cookie token is refused pays the 401 once, not on every request.
 	let preferredSource: number | null = null;
-	return async (path: string): Promise<WhoopFetchResult> => {
+	const request = async (path: string): Promise<WhoopFetchResult> => {
 		const { source, ...result } = await page.evaluate(
 			async ({
 				apiBase,
@@ -221,6 +230,19 @@ export function makeWhoopPageFetch(page: Page): WhoopFetch {
 		}
 		return result;
 	};
+	const fetchWithNavigationRetry = async (
+		path: string,
+		remaining: number,
+	): Promise<WhoopFetchResult> => {
+		try {
+			return await request(path);
+		} catch (error) {
+			if (!isNavigationRace(error) || remaining === 0) throw error;
+			await page.waitForLoadState("domcontentloaded", { timeout: 30_000 });
+			return fetchWithNavigationRetry(path, remaining - 1);
+		}
+	};
+	return (path) => fetchWithNavigationRetry(path, 2);
 }
 
 function assertSourceResponse(
@@ -314,7 +336,16 @@ export async function ensureWhoopSession(args: {
 	await args.page
 		.goto(APP_URL, { waitUntil: "domcontentloaded", timeout: 30_000 })
 		.catch((): undefined => undefined);
-	const initial = await args.fetchPath(BOOTSTRAP_PATH);
+	const initial = await args
+		.fetchPath(BOOTSTRAP_PATH)
+		.catch((error: unknown) => {
+			if (isNavigationRace(error)) {
+				// WHOOP can redirect to its identity page after DOMContentLoaded.
+				// That initial probe cannot establish a session; let the owner sign in.
+				return { status: 401, json: null };
+			}
+			throw error;
+		});
 	if (initial.status >= 200 && initial.status < 300) {
 		parseBootstrapResponse(assertSourceResponse(initial, "bootstrap"));
 		return;

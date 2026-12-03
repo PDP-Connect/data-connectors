@@ -1,0 +1,549 @@
+{
+	"id": "root",
+	"type": "directed",
+	"initialNodeId": "whoop-browser-replay",
+	"nodes": [
+		{
+			"id": "whoop-browser-replay",
+			"parentId": null,
+			"data": {
+				"key": "whoop-browser-replay",
+				"initialId": "whoop-browser-replay.Validate capture",
+				"meta": {
+					"description": "Abstraction of the repaired browser HAR driver and verifier. Requests may run concurrently in the implementation; this graph explains one request at a time. Source estimate plus already observed tests; not a formal correctness proof."
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Validate capture",
+			"parentId": "whoop-browser-replay",
+			"data": {
+				"key": "Validate capture",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:637-731",
+							"status": "observed",
+							"description": "Require a usable HAR and captured storage state."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Launch fresh isolated context",
+			"parentId": "whoop-browser-replay",
+			"data": {
+				"key": "Launch fresh isolated context",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:1296-1316",
+							"status": "observed",
+							"description": "Fresh profile, service workers blocked."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Close empty startup tab",
+			"parentId": "whoop-browser-replay",
+			"data": {
+				"key": "Close empty startup tab",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:1321-1324",
+							"status": "observed",
+							"description": "Only the fresh replay profile's blank startup tabs are closed."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Restore captured session",
+			"parentId": "whoop-browser-replay",
+			"data": {
+				"key": "Restore captured session",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:1317-1325",
+							"status": "observed",
+							"description": "No vault lookup or manual login occurs during replay."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Install offline routing and clock",
+			"parentId": "whoop-browser-replay",
+			"data": {
+				"key": "Install offline routing and clock",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:1326-1342",
+							"status": "observed",
+							"description": "Browser requests route through HAR; Node APIRequestContext has its own bridge. macOS isolation remains process-local."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Run connector",
+			"parentId": "whoop-browser-replay",
+			"data": {
+				"key": "Run connector",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/bin/scenario-verify.ts:1491-1511",
+							"status": "observed",
+							"description": "Observe protocol output. Unsupported owner actions fail promptly."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Select captured response",
+			"parentId": "whoop-browser-replay",
+			"data": {
+				"key": "Select captured response",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:1183-1235",
+							"status": "observed",
+							"description": "Uncaptured body is not an empty successful response. Complete alternatives must have the same request identity."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Normalize cached headers",
+			"parentId": "whoop-browser-replay",
+			"data": {
+				"key": "Normalize cached headers",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:1251-1258",
+							"status": "observed",
+							"description": "Preserve policy values; repair newline-flattened headers; remove decoded-body transport headers."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Abort unavailable request",
+			"parentId": "whoop-browser-replay",
+			"data": {
+				"key": "Abort unavailable request",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:1233-1234",
+							"status": "inferred",
+							"description": "The request fails closed. Incidental page traffic need not fail collection; a required data fetch failure does."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Compare counts, hashes and state",
+			"parentId": "whoop-browser-replay",
+			"data": {
+				"key": "Compare counts, hashes and state",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/verify.ts:2145-2187",
+							"status": "observed",
+							"description": "Check declared stream set, captured record content and final checkpoints."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Diagnostic pass with limits",
+			"parentId": "whoop-browser-replay",
+			"data": {
+				"key": "Diagnostic pass with limits",
+				"type": "final",
+				"color": "orange",
+				"meta": {
+					"evidence": [
+						{
+							"source": "connectors/whoop/evidence/claim.json:6-15",
+							"status": "observed",
+							"description": "Observed: both runs passed; 20 substitutions disclosed; exact response order and OS-level isolation not established."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Failed; keep recording",
+			"parentId": "whoop-browser-replay",
+			"data": {
+				"key": "Failed; keep recording",
+				"type": "final",
+				"color": "red",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/bin/scenario-verify.ts:1392-1409",
+							"status": "inferred",
+							"description": "Retain the original recording for diagnosis. Retention is the explicit task instruction, not an automatic file cleanup behavior."
+						}
+					]
+				}
+			}
+		}
+	],
+	"edges": [
+		{
+			"id": "whoop-browser-replay.Validate capture-EVIDENCE_USABLE-0",
+			"sourceId": "whoop-browser-replay.Validate capture",
+			"targetId": "whoop-browser-replay.Launch fresh isolated context",
+			"data": {
+				"eventType": "EVIDENCE_USABLE",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:1296-1316",
+							"status": "observed",
+							"description": "Never open the live owner's browser profile."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Validate capture-EVIDENCE_INVALID-0",
+			"sourceId": "whoop-browser-replay.Validate capture",
+			"targetId": "whoop-browser-replay.Failed; keep recording",
+			"data": {
+				"eventType": "EVIDENCE_INVALID",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:660-731",
+							"status": "observed",
+							"description": "Missing evidence is a named failure."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Launch fresh isolated context-CONTEXT_READY-0",
+			"sourceId": "whoop-browser-replay.Launch fresh isolated context",
+			"targetId": "whoop-browser-replay.Close empty startup tab",
+			"data": {
+				"eventType": "CONTEXT_READY",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:1321-1324",
+							"status": "observed",
+							"description": "Avoid the reproduced persistent startup-tab cache-clear stall."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Close empty startup tab-STARTUP_TAB_CLOSED-0",
+			"sourceId": "whoop-browser-replay.Close empty startup tab",
+			"targetId": "whoop-browser-replay.Restore captured session",
+			"data": {
+				"eventType": "STARTUP_TAB_CLOSED",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:1325",
+							"status": "observed",
+							"description": "Restore captured cookies and origin storage before collection."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Restore captured session-SESSION_RESTORED-0",
+			"sourceId": "whoop-browser-replay.Restore captured session",
+			"targetId": "whoop-browser-replay.Install offline routing and clock",
+			"data": {
+				"eventType": "SESSION_RESTORED",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:1326-1342",
+							"status": "observed",
+							"description": "Abort unmatched HAR traffic, install response guards and captured clock."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Install offline routing and clock-REPLAY_READY-0",
+			"sourceId": "whoop-browser-replay.Install offline routing and clock",
+			"targetId": "whoop-browser-replay.Run connector",
+			"data": {
+				"eventType": "REPLAY_READY",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/bin/scenario-verify.ts:1381-1409",
+							"status": "observed",
+							"description": "Protocol collection and inactivity watchdog are active."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Run connector-HTTP_REQUEST-0",
+			"sourceId": "whoop-browser-replay.Run connector",
+			"targetId": "whoop-browser-replay.Select captured response",
+			"data": {
+				"eventType": "HTTP_REQUEST",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:1183-1235",
+							"status": "observed",
+							"description": "Match the full request identity and choose a captured response."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Run connector-DONE-0",
+			"sourceId": "whoop-browser-replay.Run connector",
+			"targetId": "whoop-browser-replay.Compare counts, hashes and state",
+			"data": {
+				"eventType": "DONE",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/verify.ts:2145-2187",
+							"status": "observed",
+							"description": "Successful process completion alone does not establish replay."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Run connector-ASSISTANCE-0",
+			"sourceId": "whoop-browser-replay.Run connector",
+			"targetId": "whoop-browser-replay.Failed; keep recording",
+			"data": {
+				"eventType": "ASSISTANCE",
+				"guard": {
+					"type": "ownerActionIsNotNone"
+				},
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/bin/scenario-verify.ts:1497-1507",
+							"status": "observed",
+							"description": "This edge represents ASSISTANCE requiring owner_action other than none."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Run connector-ASSISTANCE-1",
+			"sourceId": "whoop-browser-replay.Run connector",
+			"targetId": "whoop-browser-replay.Run connector",
+			"data": {
+				"eventType": "ASSISTANCE",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/bin/scenario-verify.ts:1497-1508",
+							"status": "observed",
+							"description": "Informational assistance with owner_action:none does not require a human and continues."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Run connector-INACTIVE_TIMEOUT-0",
+			"sourceId": "whoop-browser-replay.Run connector",
+			"targetId": "whoop-browser-replay.Failed; keep recording",
+			"data": {
+				"eventType": "INACTIVE_TIMEOUT",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/bin/scenario-verify.ts:1392-1402",
+							"status": "observed",
+							"description": "Watchdog kills the inactive child and reports partial evidence."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Run connector-COLLECTION_FAILED-0",
+			"sourceId": "whoop-browser-replay.Run connector",
+			"targetId": "whoop-browser-replay.Failed; keep recording",
+			"data": {
+				"eventType": "COLLECTION_FAILED",
+				"color": "red",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/verify.ts:2101-2107",
+							"status": "observed",
+							"description": "Collector failure cannot become a replay pass."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Select captured response-COMPLETE_BODY_FOUND-0",
+			"sourceId": "whoop-browser-replay.Select captured response",
+			"targetId": "whoop-browser-replay.Normalize cached headers",
+			"data": {
+				"eventType": "COMPLETE_BODY_FOUND",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:1235-1258",
+							"status": "observed",
+							"description": "Count any substitution caused by uncaptured-body observations."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Select captured response-NO_USABLE_RESPONSE-0",
+			"sourceId": "whoop-browser-replay.Select captured response",
+			"targetId": "whoop-browser-replay.Abort unavailable request",
+			"data": {
+				"eventType": "NO_USABLE_RESPONSE",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:1233-1234",
+							"status": "observed",
+							"description": "Fail this network request rather than invent response content."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Normalize cached headers-RESPONSE_FULFILLED-0",
+			"sourceId": "whoop-browser-replay.Normalize cached headers",
+			"targetId": "whoop-browser-replay.Run connector",
+			"data": {
+				"eventType": "RESPONSE_FULFILLED",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:1258",
+							"status": "observed",
+							"description": "Return the captured body to the browser; continue protocol observation."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Abort unavailable request-CONNECTOR_CONTINUES-0",
+			"sourceId": "whoop-browser-replay.Abort unavailable request",
+			"targetId": "whoop-browser-replay.Run connector",
+			"data": {
+				"eventType": "CONNECTOR_CONTINUES",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts:49-64",
+							"status": "observed",
+							"description": "Continue only if the connector can continue after the aborted request."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Abort unavailable request-COLLECTION_FAILED-0",
+			"sourceId": "whoop-browser-replay.Abort unavailable request",
+			"targetId": "whoop-browser-replay.Failed; keep recording",
+			"data": {
+				"eventType": "COLLECTION_FAILED",
+				"color": "red",
+				"meta": {
+					"evidence": [
+						{
+							"source": "connectors/whoop/index.ts:249-271",
+							"status": "observed",
+							"description": "Required provider failures propagate through the collector."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Compare counts, hashes and state-ORACLE_MATCHED-0",
+			"sourceId": "whoop-browser-replay.Compare counts, hashes and state",
+			"targetId": "whoop-browser-replay.Diagnostic pass with limits",
+			"data": {
+				"eventType": "ORACLE_MATCHED",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/claims.ts:690-696",
+							"status": "observed",
+							"description": "Disclose complete-response substitutions. Browser replay cannot earn canonical exact replay."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-browser-replay.Compare counts, hashes and state-ORACLE_MISMATCH-0",
+			"sourceId": "whoop-browser-replay.Compare counts, hashes and state",
+			"targetId": "whoop-browser-replay.Failed; keep recording",
+			"data": {
+				"eventType": "ORACLE_MISMATCH",
+				"meta": {
+					"evidence": [
+						{
+							"source": "packages/polyfill-connectors/src/scenario/verify.ts:2160-2187",
+							"status": "observed",
+							"description": "A hash/count/state mismatch is a failing verdict."
+						}
+					]
+				}
+			}
+		}
+	],
+	"annotations": [],
+	"xgraphSchemaVersion": "1.0.0",
+	"parentId": null,
+	"data": {},
+	"layout": null
+}

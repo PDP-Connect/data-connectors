@@ -193,6 +193,9 @@ export function buildFilesystemInputLimitation(
 export type ApiRequestFallbackMatchLimitation =
 	`context.request: ${number} request(s) served by approximate HAR match (same path, differing query); not an exact replay`;
 
+type BrowserIncompleteBodyLimitation =
+	`browser HAR: ${number} request(s) used complete captured responses after skipping entries with uncaptured bodies; not an exact response-sequence replay`;
+
 /** The single place an `ApiRequestFallbackMatchLimitation` string is built.
  *  Callers never invoke this with `count <= 0` — see
  *  `evaluateClaimEligibility`'s call site, which only pushes a limitation
@@ -302,6 +305,7 @@ export type ClaimLimitation =
 	| FilesystemInputLimitation
 	| VacuousRunFilesystemInputCarveOutLimitation
 	| ApiRequestFallbackMatchLimitation
+	| BrowserIncompleteBodyLimitation
 	| ClockTraceExhaustedLimitation;
 
 /**
@@ -381,6 +385,9 @@ export interface ClaimEligibilityInput {
 	 *  every call matched exactly) must not read as if this were a tracked
 	 *  failure condition. */
 	apiRequestFallbackMatchCount?: number;
+	/** Browser requests served from complete same-request captures because
+	 * earlier HAR observations had no captured body. Always disclosed. */
+	browserIncompleteBodyReplayCount?: number;
 	/** Total count, across every run, of Date.now()/new Date() calls that
 	 *  fell beyond their run's recorded `clock.trace` and were synthesized
 	 *  by the counter fallback — see `createTraceReplayClock`'s doc comment
@@ -677,6 +684,13 @@ export function evaluateClaimEligibility(
 			buildApiRequestFallbackMatchLimitation(
 				input.apiRequestFallbackMatchCount as number,
 			),
+		);
+	}
+
+	const incompleteBodyCount = input.browserIncompleteBodyReplayCount ?? 0;
+	if (incompleteBodyCount > 0) {
+		limitations.push(
+			`browser HAR: ${incompleteBodyCount} request(s) used complete captured responses after skipping entries with uncaptured bodies; not an exact response-sequence replay`,
 		);
 	}
 
