@@ -1,26 +1,26 @@
 {
 	"schema": "pdpp.connector-claim/1",
 	"connector": "whoop",
-	"captured_at": "2026-12-02T23:40:47.369Z",
-	"verified_at": "2026-12-03T00:14:55.107Z",
+	"captured_at": "2026-12-03T04:15:53.308Z",
+	"verified_at": "2026-12-03T04:17:22.490Z",
 	"claim": "diagnostic_replay",
 	"limitations": [
 		"non-recorded-http driver - canonical replay is defined only for recorded-http",
 		"network isolation: process-local only - descendant escape not excluded",
-		"recorded-browser: verified against capture of 2026-12-02T23:40:47.369Z; asserts nothing about the live provider",
-		"browser HAR: 20 request(s) used complete captured responses after skipping entries with uncaptured bodies; not an exact response-sequence replay"
+		"recorded-browser: verified against capture of 2026-12-03T04:15:53.308Z; asserts nothing about the live provider",
+		"browser HAR: 24 request(s) used complete captured responses after skipping entries with uncaptured bodies; not an exact response-sequence replay"
 	],
 	"coverage": [],
 	"runs": 2,
 	"drivers": ["recorded-browser"],
 	"captured_with": {
-		"source_digest": "997615ba162c04169a5df9d6f86f08723c4bac58ba3dd655b574c558bbfb9e85",
+		"source_digest": "76b5f398eb981d42c3c0d0aa79d57f23e26cb74783b778dbc9349178f7722732",
 		"declaration_digest": "4b78b41a740f9eab480aa3deee6adcddc13b8de0e5b3bc2d685e37b51d34be4a"
 	},
 	"verified_subject": {
-		"source_digest": "997615ba162c04169a5df9d6f86f08723c4bac58ba3dd655b574c558bbfb9e85",
+		"source_digest": "76b5f398eb981d42c3c0d0aa79d57f23e26cb74783b778dbc9349178f7722732",
 		"declaration_digest": "4b78b41a740f9eab480aa3deee6adcddc13b8de0e5b3bc2d685e37b51d34be4a"
 	},
-	"scenario_path": "scenario-warm.json",
+	"scenario_path": "scenario-coverage-v3.json",
 	"scenario_status": "candidate oracle"
 }

@@ -1,191 +1,168 @@
 # WHOOP verification
 
-The WHOOP 0.1.31 repair has failing-before/passing-after regressions and a bound
-[diagnostic replay claim](../claim.json).
-Both live import/refresh runs replayed successfully across all six streams.
-**Full conformance remains non-passing:** required coverage reporting is
-`UNKNOWN`; optional mock mutation is also `UNKNOWN`. See the full report when
-reviewing the PR. This document does not authorize merging or publishing.
+WHOOP 0.1.31 preserves known starts on open cycles and defers unfinished
+measurements without advancing their checkpoints. Its six streams now report
+source enumeration and accepted identities through the shared coverage contract.
+The required conformance checks pass; the fresh [diagnostic replay claim](../claim.json)
+binds the corrected source and manifest. Both recorded runs passed three
+successive offline replays. Optional mock mutation remains UNKNOWN and semantics
+findings remain advisory; replay is diagnostic, not exact response-sequence proof.
 
-## Location and maintenance
+[Connector verification](../../../../docs/verification.md) owns shared evidence
+boundaries, filing and maintenance. This case owns the WHOOP observations and
+reproduction. Raw recordings and session credentials remain private.
 
-This dated case sits beside WHOOP's latest machine-readable claim in
-`evidence/`. [Connector verification](../../../../docs/verification.md) owns the
-shared evidence boundaries, filing convention and maintenance procedure. This
-case owns the WHOOP observations and exact reproduction commands.
+## Coverage repair
 
-The shared HAR changes are injected only by the recorded-browser branch of
-`scenario-verify`; live browser collection does not install that replay preload.
-They close only the fresh replay context's startup pages, repair fulfillment
-headers and handle missing captured bodies. Required owner assistance now fails
-in the replay CLI for every driver. WHOOP's parser and navigation retries remain
-connector-local. This is shared replay-tool behavior, so other browser connectors
-can be affected when replayed; it does not establish their live compatibility.
+The original gap was runtime evidence, not a percentage of tested lines: every
+stream declared a coverage strategy, but the collector emitted only records and
+state. It had no registered conformance driver. A successful sync therefore
+could not substantiate its coverage declaration.
 
-All five [CI workflows at runtime head 2558e7d](https://github.com/PDP-Connect/data-connectors/pull/739/checks)
-passed, including six polyfill test shards, PageShim, macOS browser safety,
-artifact and contract checks. The [focused regressions](#collector-and-replay-regressions)
-retain ordinary-response and no-assistance controls. The later case relocation
-changes documentation only and preserves the source/declaration binding. These
-checks do not repair WHOOP's inherited full-conformance coverage gap.
+The repair measures raw source IDs before transformation, records accepted IDs
+through the runtime's `beforeEmit` hook, and deduplicates each stream separately.
+Pending or rejected records stay considered but uncovered; their previous cursor
+is retained. A newly requested stream without a cursor receives a full backfill.
+Coverage is emitted only after successful enumeration, including genuine empty
+boundaries. The real collector now runs in the shared coverage oracle; all six
+WHOOP unexercised exemptions were removed.
+
+A 200-day response can hit WHOOP's 100-cycle cap. The collector explicitly asks
+for 100 and bisects saturated windows under bounded request guards. Live
+inspection then showed why whole-cycle deduplication was wrong: split windows
+returned 58 + 43 rows for 100 distinct cycles, and each copy contained only the
+nested measurements belonging to its own window. Selecting the later cycle copy
+lost a recovery and sleep despite a passing replay. The regression now includes
+that filtered-overlap shape; independent per-stream identity accounting preserves
+the union without double counting. A receipt or self-generated replay oracle
+alone would have missed this defect.
+
+The fresh source-identity audit compared distinct raw response IDs with production
+collector output, captured counts and receipts. Every stream had zero missing,
+extra or duplicate identities:
+
+| Stream | Initial source / emitted / covered | Saved-state refresh source / emitted / covered |
+| --- | --- | --- |
+| profile | 1 / 1 / 1 | 1 / 1 / 1 |
+| body | 1 / 1 / 1 | 1 / 1 / 1 |
+| cycles | 100 / 100 / 100 | 6 / 6 / 6 |
+| recoveries | 88 / 88 / 88 | 4 / 4 / 4 |
+| sleeps | 88 / 88 / 88 | 4 / 4 / 4 |
+| workouts | 42 / 42 / 42 | 0 / 0 / 0 |
+
+The first run started empty. The second used all six saved cursors and narrowed
+its request window. These observations establish the captured account/range,
+not a guarantee about hidden or undocumented provider history. The captured day
+ranges were closed; open-cycle and pending-state behavior remain fixture-proven.
 
 ## Editable diagrams and Stately views
 
-The JSON files are the diagram sources. The SVGs are rendered views; the links
-carry a snapshot of the diagram in their URL fragment. A saved Stately account
-model is not required. Opening a link renders the diagram; it does not run the
-connector, replay an account recording, simulate every event order or invoke a
-formal checker. Regenerate links after editing a model so they match the files.
+The JSON files own the diagrams. SVGs and Stately URLs are reproducible views;
+opening a URL renders its embedded snapshot without saving to an account. It does
+not run the connector, every possible event order, or a formal checker.
 
-[Verification process](https://editor.stately.ai/viz#machine=vVptc9q4Fv4rZ3w_XkySvuy05BNLSMs0C7mQdu-dnQ6j2MdYG1nySjKU6eS_3zmSHSAxqU1KvzJCOn6e8_Yc6XvA46AXaKVs0AnsOsegF8RcY2QxDjoBl9xyJsYqxhEtXKVK5eESNU94xCxXMsy1itCYoBNIFaMJen9995s-uzZnGqWlPWUhRCeImWVB73twh-sf_bW06Qf2dC8w4RIhEoxnQSfI0B8Qo4k0z2lp0AtmqtARhouCxxhD-VeIOVtoloFKwKYIkcpygRZjECpiAv78OJlcA5dLNJYv3KldGC5RWgNMI2ybAxkXaKySaLpwk_LN5ikzIJWFW0QJidIZE2INmYpRhFGK0R3GXRgUmnACjaYQtgeCLxF4litt4d-gMdFoUmAydttKZSyPQGMu2BpyZsw5aPyn4BpjiNQSNVsgaMwYlwY-jz-NJ3-Ou8H9_X3nh5w9xnND4PNs7RK7hxRc8hhlhM55jOOE_FBF5sSsjcUs3EU7i_-VqEKH_xT0o5J0kLHMFiboBerWoF46990le8wydIT6FW6rDljNIgRuDaiVRO3AjFKljF9riBc0FgqDSSHAorHd4P5rM9CutVoS4guNxpAVhwJXs9Hz4EVKSoys0ubEHXPCpcWF9vi5j7Cmd_b6Tfjqt_eN0LtkXHC5CG8xURopVlTiwCokSxKXMCBS0molDKxQk7WR0jHGzeGaYs64p4BMPBitp_v8YrBKA5yzkVedQ67RrQVjNY8sYMYtQWaiFDNmunCposJgXGYXOtS4EG6DXkFOy8wdGL6QIT_c3Wq3ao1hjN8IuNevXoev371rBNyAMh8YtiRovKtDwrWxXRglwC1wypoglFyghsKwW4GdMnJLS2lJlfWagzfZ3uJg3B7vcjBkb88aQ-bPrIqUKR2otOEcJC5RQ15YiDTGKKl2GuDSOacPUS4XwKWxuohcNm2O2oDlttAIdqV8bdKFNAejt2-351Hsf775OJmOxh-oLBiLebNqcEleRSeAsUxbA5jldn0OBiNFWc2gIVCrMLXMYhemaBmXYCKUTHPVgY_9qUszxipXXN063yeIdavERyVbu-0pkXokXpIA9-zX0iOrZSeuZHf_Nkr2zsJXbxtB_Luy6caGFdNZWMU0MevSG8a-x_IGxqA0iwR2YUDnQdkv-camAytuUxA845a1dNTrKv1u9UqHw7tvt6P0M1wmqHVd4Je4w0rpu0SoVa9sZhLGRaGxAwkThidrSNe5sikaNB3KAuSiDJKy4GyaClilXGBVqigrlLS0SAhaGeP7V99JlR3B4Tlh_4bPo91lC-rIT8wdF8KcFMaftw5p_3Dj6KFKEsElnsw-ja6uulnce_U-fPOqEQM31CCupU2R-u7StLL_Nt5bqbHMtSITNWWJPMfYfYjGvzEixQCWZTlqxwRl43MXEFQKcpSUsH0uTDnlmLVL9Exzo8pCV0ZXmdC9QtlRIKbIMqZbJKPhkomCfCRS0gkTwvZQ_vZsdpSU3jeUXqDas-O7qM5G-riGkHoym6LekkbkXWYb8ja5-8pB7vth17icbw7MuDFcLg5Gr9nepW5PuGQi6ASREkoTTprJxU_K-b-FZ28bhcRFrQ4l9XtZCLHtBRArdBKYymrZhphSnUKu-ZJZpM-NkRy9kA_FuAuDrV28SRQWaCDRKisbmzIufEBoJMncph4_qObNSb5cvaAmP7fnIw5fEh97uekL8cTpyQDK9CtViBhy1Bm3VBwKIcJtQ_0E4pyab40CmUFQ1FbeiirPcEOTCcEfuu6vnQDjRbOR0M54IRxc9Ud_zC-Gl6Px8CI8pY9zn95y5mOZXuCPeKrT6BVxSEOdG8_Mjk2_XlFOcpTgAtp0gLIUkZYhM4XGzI-eJFWBJRM8BvImA7GHw8-wJPUGLxhdhNPhxbw_vpgPJuOb6eRqfj2dfBmOW7BTA3Qzhp7K-TqC6u37cSx9GI5vZhRIDiN-W1ifVRvUG0j4N5CIMZXxrT7Kpsy6Lsw3AaqwwFtln53vDQcfh4NPs_l1fzZrFQ5PcWuKd436r42JbcOOVdV_12plnMKtQgpYYVNSshE1FjbVqlikrpEydyHNAmK49X96yfAknA1ns9FkPP_Svxq1g70GvmbI71PAdeDvmHcs8CuDmJ_CVLNn38D66bNBpOH57dr1uuXoxsnll4BP9s6nw_98Hk1b-vzB4D8e3tSBvmPWLxrwDL9xY50aq7ar3DukQICc2fQczq6ZMSulYyrEDAzmTDOLYg0sJwFCsoMUEaQo8jaRsQNLOBt9GA8v5qM2if8xsEeIhcqqo8WBkpbLAiud5Rws1yohwWzU1jANNahb625Y3P2BLwkvHKmFg_71zefpcD6Y_HF9NbwZtkB_H46Na--eSVJtQXhk5rHoKK1iC8LZeqDpdsfvexJjJJhvts5LwVze_Pjp0k8i47I_umqVnF5Gxb6p03NEeBO3RKHXBb_24u0TYu7aIYwfxLn7CBJnFqtrEkpxCStEu06pzjvD6fD6qv-_gzqmPd7eMGftn1bVt6xbZh4rVhz6pRavqoIXysw5YfgwnlKbawRJgxSv_38WGa2j5aVktImXHRtbhkvOoju2QHOSK7FOuBfOVd2_5fKkui4oJ5Be-r17H569OW0m_m54hiQilIaUafdQwapIiWrSCyhjszP167i3BQ_BpolS26oO1aIXXkxHX4bT-eXov4fov3o-jlGIntj5MhaNjh5YPKmar5Tp0MdVWMmNB2X_Jnx1etqilIVKijVEqRP4EDFJH6rXm8pWfu6DnnRL3cUdvVxoWdbquR1MxuPh4GYync8mn6eD4XzwsT_-0CpkX0xxA52_z8xj5U__RuiBm3KARorIyZ-KGLL6VhWU9NulzX01IywHGQcI_2fKUDMm9kzt99CxbeXROr5CuqHktkXn1RumJ1NN6vcoAbKWTyjqvjus5N58MPkynPY_DOflsS0Y2QNoMzaa3QLUl7U9prejSeOS4ypkMsRSi26SY0gZKeQyRc0txuGCNZVU5du2agGowtIU_-GBmj91rpHF6x5dZbbIcLVE9q-u5htENrOrX8Xj8zcAteOGPRYfK8ouVFTQNJmGBcKilszyJZ67WHJdekmRexnJq7cmupCbkT-TUpXX80Hvr6-d4NtCszyduXdOX1Abf9JZ97R7uv8h6H0nEGytCut_v_8_&encoding=deflate&format=xgraph&panels=none&session=%7B%22view%22%3A%22standalone%22%2C%22mode%22%3A%22view%22%7D)
+[Verification process](https://editor.stately.ai/viz#machine=zVpdb9s4Fv0rF9rHtew0LQZT58njKK3RjJ213c4uBoXBSFcWJxSpISk7RpH_vriklDipnFhOXcxjU5q8PPfr3EN9C3gS9AOtlA06gd0UGPSDhGuMLSZBJ-CSW87EWCU4ooXrTKkiXKHmKY-Z5UqGhVYxGhN0AqkSNEH_z29-02fXFkyjtLSnLIXoBAmzLOh_C25w89JPK5tesKd7jimXCLFgPA86QY7-gARNrHlBS4N-MFOljjFcljzBBKqfQsLZUrMcVAo2Q4hVXgi0mIBQMRPwx8fJ5Aq4XKGxfOlO7UK0QmkNMI2wbQ7kXKCxSqLpwjzjD5tnzIBUFq4RJaRK50yIDeQqQRHGGcY3mHRhWGrCCTSaUtg-CL5C4HmhtIV_g2ErTEJjmUXQmGo0GeTMxhlwmWCBMqHfGndH4PQPbjmaDthMIzpLpDKWx6CxEGxjoGDGdIDJBJgQoPHvkmtMIFbSWShjBGebX9kN7u7uOi-6-6krHnz_vKMfx8QOf-KKLhajizt_VQphFZue2RiLefjYUXnyr1SVOvy7pD8qSQcRgqUJ-oG6NqhXLvIfx8mY5ehiwa9wW3XAakbAWgNqLVE73OJMKePXGnIpGgulwbQUYNHYbnD3dT_QrrRakVuXGo0hKw4FrmGj58GLlZQYW6VNzx3T49LiUnv83CXsfqhdMC64XIbXmCqNlF4qdSCVkqWpqzEUWlYrYWCNmqyMlU4w2R-mKRaMe-jJtINR-n6fnwRSdbALLoqiMyg0urVgrOaxBcy5JahMnGHOTBcuVFwaTKpCRIfd5-PeqJUUpMzcgOFLGfLDw6txq9bYJXjbtab_9u1p-Pb9r3sBN6RC5GsgGB_akHJtbBdGKXALnAosCCWXqKE07Fpgp8rUylJaUhe5_cGbbG9xMG5Pd_kZkPkz635mqgCqbDgDiSvUUJQWYo2uXTBhgEsXnD41uVwCl8bqMnbVc3_UhqywpUawa-XbmC6lORi9Xbs9j-Lg8_zjZDoaf6A2YCwWe9Yxiio6AYxl2hrAvLCbMzAYK6pmBg2BWqcp9eMuTNEyLsHEKJnmqgMfB1NXXoxVmi3Rr_OUQmxaFTzBNqDd9lRAPRKvKXw79msZkfWynmvR3b-MazUvo_ubstnD8Wum87BOZ3Kqq2yYeCbmbUtAaRYL7MKQjoKKVXku04E1txkInnPLWsboVV15yU_Vlocju2u3o1AXLlPUuinnK9xhrfRNKtS6X_GWlHFRauxAyoTh6QayTaFshoYYYqyRopNBWvWaB_4A64wLrLsUFYTKLS1qgVbGeJbrSVNFAg4vB7s3fB7tLlsSb--ZGy6E6ZXGn7cJaf_wIcZDlaaCS-zNPo0uL7t50j99H7473csDc-KCG2kzJKpdmXZPuV20EocstCITNRWIosDEXUTjXxjTXAGW5QVq5wkqxGcuIbZ5viuDGafysnE1nmluVNXjquyqarmfYx7NKabMc6apDnWOwXJGW4Zqtn4ylGzAIJXV20JRrCVlIcgunzkpF5YuHqoVasEKEMpQxbUZs8DAoEjDJUrUzDp0XDnzBQJYHGNh2zT3aMVESUdvzTwHh-WOzY7SpAYEioF6z47nhR2ICTbqN47aEsu0Geqt2c7Pc1uR1KYbDevdaZSlCMbDGVHzXrESStPFNZPL17Sl05PTX8I3p-HJ29AHSW8aDc5_jwjmGiT6H8b1XoDPXf45LeIB5CUrKNtKLauW5YixVdv10-c1ndOFQR2w1OWACSVpLk8cBGgsuxbcZHW21MRNYjuu3zDF-6b6CtLw3J6VjpRyycQ_yGH3RudM8hSNrXKk6hiVB-kWZ6Dcj5jY5hGgMSdKh7dUnrjtwlhBjnqJoIg2X4u6mHJDIo3gVeF5COKlRpTB3d3XToDJcj-17JF8Eg4vB6PfF-fRxWgcnYcndHGHZEs5zDK9xJfc3qRB1HGApHfNvaMf2fRDJuf-m7fvwtNf3u831RQowVUH0wGqYcRJcmSm1Jh7VU5S61sxwROg4DSQeDi8vCeJEL1Cmgmn0fliMD5fDCfj-XRyubiaTr5E4xbeaQB6Pw99L1s0OajZvpc70YdoPJ_5dJNW8-vScrncrxtBym9BIibEXbaKn-vaRD0981GlBd4C-if3DYcfo-Gn2eJqMJu1SofvcdsX7wa1ozEntg07Vs__Tau1cRN9nVLASpsRp3L0yWZalcvMsUdzE5L2kcC1_9FrxKJwFs1mo8l48WVwOWoHewN8-yG_a-JvAv-ReccCvzaIedWpluV9d_divEGkd4XrjSP4lVTl5IHXgE_2LqbRfz6Ppi1j_mDwn4pVTaA_MusnCVrRLTfWjaD1dnV4h5QIUDCbncGbK2bMWumEGjNNDAWjYUFsgBWOZybgxkDIUBRtMuMRLOFs9GEcnS9GbQr_U2CPkAu1VUfLAyUtlyXWw6ULsEKrlFQCo7bEQ9SgrmkSNf59xLeEV0qI4XBwNf88jRbDye9Xl9E8aoH-Lhz37r07lLPGhvDEzGO5o7KKLQln64Gm1yu_by_BWDBPts4qlaB62fKS2g9yxsVgdNmqOL3OFbuktucc4U3cmjC9dvNzHxY_IRaODmFyP7q7S5BEY7F-FqISl7JStGNKTdEZTqOry8H_DmJMO6J9z5q1W6JrpqxbZh4rVxz61QBedwVItcqBuSAM7zU5pR9N336O-mHOaJ0tr3VGm3x5ZGPLdClYfMOWaHqFEpuUC7ElqfauuezVzyOV7OpHv1_fh2_enew3_M15jjREKA0Z0-4bDqtiJWp5G1Am5pHU2fHiSp1smlxqW_WhRvTC8-noSzRdXIz-e8j81-yPYzSi7-x8nReNju-92KvJV8Z0pdmE9bhxP9m_C09PTlq0slBJsYE4cwM-xEzSRfXmobNV172fJ91S91BJX2a0bGvNvh1OxuNoOJ9MF7PJ5-kwWgw_DsYfWqXsq128x5y_y8xj1c9ZpUtWvqk0ZZqI3PhTO4asvlYlFf12ZXNXzwgrIeOAwf-ZNrSfJ3Zo-jvcsW3l0RhfKSEthdi26Aw-jz-NJ3-MvxP6ie9RAWQtPxlpundYj3uL4eRLNB18iBbVsS08sgPQPVlF45tBcxvbYWo7t2hccVyHTIZYzZ4PxTCkChRymaHmFpNwyfZ9u5FQSm_9g79cxjC9qd4TDL0iVHWDm0pmqGW1s_vvXWzNU1p1tEbnDi4vFw-oPehZP8u3zz8yNEoQOyw-2uh7_3nmLksNsNTShO8_NL1_72RxrErppAvyZPVcibcYl-0815AA4X2ET6MP00oKG51H4_noYtSuWDZm1499O3jW1n_Q69G81LJ6L6hAqRkml1ZRz_NfO0KshPBS1JbsXX0C6c_z3KTy8ddOwKRU1RtT0P_zaye4XWpWZDP3vd8X1MZb8KZ70j3Z_e30XScQbKNK6_9-938&encoding=deflate&format=xgraph&panels=none&session=%7B%22view%22%3A%22standalone%22%2C%22mode%22%3A%22view%22%7D)
 
-[Offline replay](https://editor.stately.ai/viz#machine=zVtbcxo9Ev0rXfOyL4xtfEtsPxFMKlQ54A9wdlNfpSihaRitNdKspMFhU_7vW60ZwNgG5AvZPNqe0bT69OXotPwrEkl0HhmtXVSL3CzH6DxKhEHuMIlqkVDCCSY7OsE2PXiXap3HI6PvLJrYYC7ZLKpFSidoo_O_f5XLrXkqZwaVo3VUIWUtSphj0fmv6BZn61-qLFj79b1vTIqEOQTOclcYjGpRhuXCCVpuRO6EVtF51BhZZxinn0CPwaUIBnMmDCZQrQlfGj1IjJiiAaYSmKIRY4FmD3r4nwKts5CxGZhCAdeKF4Y2JGcglF9OZLnEDJVj9JELcKmwMDEsTwF_5pIJZUEr-qxfDJgDBk5kuAd9XRiOgNaJjDaTy8ICkwZZMgM9smimmIAjEy5AaXpxrE3GJHBtCC6F1kJutB7vRff397UNUDznsiU264BYRWuD13EqElQcfTxYv6_oPMoZv2UTtPu5lrOxkDLmWinkThu7bw3ftxwVM0Lvz7-csoXBzp6fHn2IPxzVo1pkHXOFjc6juVvIuBWkCSxhEBgUlo0kelgJz8rYBKzThk0QaC3ci-5_bHPZFSsUT2Fs0KYgrJbMYUJB4PCne4X_tq23W2fWD89O4_pR_TTInZ-9kbnRYyGxBvSU4Ah32tyisTCSmt9iEuLFptQWAbPczcj1xhU5ODZ6hf_Wr7Rjzx0d1uP60eFxkOe6Ss58ZShxLpeZe_If5Dqmbh_ab4EZBE6bC3JoDymS8UFgo7X07Zd7dMNSu3Zp_QO59CTIpR0NU1ZIB1Lr2yIHbSBjqmASpJ4IBZrzwlhICiPUpPJ4iCfbyjomJejxWAqq0bpwtIIvGxThr3BpyJo7D1dK9OPDIN9-qrqgmTc7MhjBpUYXk5Sq6AUQFYDGdbtqiM2yYkHKLAhnQd8pGBmRTHAPMsa7_aq4UdM1mPkWmBvN0dpYas5kUJSX_bbc92tC-9H7b_D5SKiFz2NPD0o_H5_V4_pJPaw_dcs_kCOc5lqCLlxeuD24UbbIc22oF-g7RSzE8xULYyYkPZ_lTgbFcx8lcrfMZoM218q-ptdvWGrH0Vv_eBTXD4_CKsONWlg40skMhC2Jkpq3iYJT2I0LudjBHjQ1cTaHwKRDo5gTU7SQFZZCeoq-eFuWLTkb7dMJF4RBxzM08V8qqjzFBFJkCRr7Cgw2LLVrqnBSj-uHJx-DMLg2WIW2loLPYMpkgfaiItqg8I4KYTyWzDlUy23QE5meIiTIdYJJ7BF0hilL6TB_LMTpjRG9UCg2ZUJ69ldB9wqvb1pr124_8qG_wjOEGqMxz7h9kC4DlCqFnVMIaCvuI5ZJyInwOsPGY8FBISY-PXxh4VpSivtDC_Mr-VMROQPG6IioMiELg5BoDEKB8spTGV0oZ2vUH1K0vvN5zv0ayrd9yffCZFnYD-vHJ_Fh_eOHoPBvpshvKYYlK08ZBlkGFl3tYfXk2lRUXzlv_lgoOsjRy7kWygV5-FKwidLWCQ45sxbuhEtBiky419SXzatVwoC3M6pFXEttyA-Gqcl2vz_wsrdlf_7YPpdMZHv_tlqdn8b1sDJfNc_kHEbapXQWt95kTC7g8ABsMbJOuKJsm4mwZSZcAP5k3C0qP2iTVIf8bj-WOEX5gKlQYqB1bCSFTcOY-GcmJH3mFjGvMBZq8gok1i60BoSyHuyA0hydHcb144OzoArUQ8cqFUQbMfEBvTCepApIyggTlsQUCn1ytLD-FVJHBBcOHLO3IJR1pvDlqDZv4axwOmMUnnR0Ai6RqSKHEaZsKrSpEPpRizCZbJOinugfcetb-7LVabaGN_3Gp6tWfEB79s57ke7kmJngeqi3igjzQMApKjco4X5k2h8mDXSQpDKdYwm9FFMsiSsdbqvTRHXcDUmi9cC0O98aV-3LXSGzNuk2QlIZtXvt6_QgWPv6KqyllJtbQinGQLEMk3kTf7PeFTe7nUHrX4Nhr9W4_B6EybbQ3wbQer3nOYRW7PvDNKHGVItkrj4bnRQcE8jRWGE9Iah2Fzs2Krl-TMXOgJcS3iCyxf1Boze4uR4OGp-GzatuvxWWTes9vw2zDYrSc6A9te93IBdGOp5shWt9Kyr2WTa8haY8wrF_dMGp3yLkxf1Wv9_udoa9Vn_Q7QVitsHz20AL0ayeRe-RnX-YtDU_yWXM-eMzTQSqs1DNEw7a84IcTgpmErs6MvCbfxclMe61rq8a319QPUNA2ZqNj0Sw50B8aNiOSOXH-hNSuUFNqPSxZS75LQtFsthUuBncEZ6Jnnjd3P82qL2tOCP-MhhcD3utv25a_UFYfj3y5Tbfb1DQnoPhoT1_mMj2lfxdjjQKnzGrqlgZkammlsGe7vfl0Fx2O2F0_KWQBKgJz0FD9vwBQkN_qWVWajrwUsn0OSJpykxSzepJ9gXjkFUUGv1-uz9odJq7weJF7HtpS1SLfKGmJ6rDsT97NHylaNuOdh2tMLrfkeL_Ia6fHIThNaCbAHQ09aQPLSpnYbmTSnKjku53MJxfU3ApGnApI0lCvSJ9HgBX3wFwIT1lBa_d4RCmT7eVvzVBPzEJzBLpZnRK8nrXQ9-fq5UcMosrBWmRsbIN0elFqCJMEF3Fpd1pNAftb63hoP211b3ZTdd5UVo9tminmlIYZ_vnvLffCilLoajq_Ag8FTLxKBikCQFpgIYuCi0Ovi8Hpdm9umo1B8RiPzfaV6Fce5eoPDHpPYW_tZ3ooB4f1gMrW7OkZtosRgScKcqYEXKdoR8nlLcemA1KlHVcKW52v15ftQat4afu5ffh5-5NJwygDeRrG1Ybpm7Po_XEwt8xKDoJn881ie0AU7MVnRw4KyyNTWdQLIao5QiuXMkXzLeh1-lWCiadEK-7nX4YlXgDeJuGd8-h99TC_8-Ub_09LBrV-TuFCh3dvlrQb8OWREEo2tPyLFsNmt4yr47nDhl-vrn63L4KLY0b0ud9TquPrfod0_CwROuhK0wpiq_eSnDa_7Ja_mJBIh5cBlmm3Jvm3aTSdlrNQbc3JD203blp9YNg25Q474HbM3btHLjjs_g0LMuac0A0Xd4T5UXhxceouy0xY2Pn0w6BjcpbO5Wn3grca4jIW2D7raTkyTxYqAR_eupxfBYffnjRJd-EEoc-syAg_oJZzibswdW1EsOKqbzH_YW422s0r1rDr41B80uokr5dctiG0-Yx_XNgrdr5jnnmZ_fWj6fODuLTs7CB4WU1kJ_LFRgvGtXK5H4PlpcRPX2sWCUyQ3RFaSU4kf1qqB8qawTD2u57j_0uXF-Uf49s3NEh4PQgXI5q-D3vewfs-z1DJqzX2sv5I6UmqRtTNIngbjmu96iW9DI6__tHLfrp_1-iz1PM2DeaivkP1PcO9g7W_wvJfS2SbKYLV_7-_n8&encoding=deflate&format=xgraph&panels=none&session=%7B%22view%22%3A%22standalone%22%2C%22mode%22%3A%22view%22%7D)
+[Offline replay](https://editor.stately.ai/viz#machine=zVtdcxo7Ev0rXfOyL4xt_JXYfiKYVKhywBdwdlO3UpTQNIzWGmlW0uCwKf_3rdYMYGwD8gfZPNqe0bT6qLtPn5Z_RSKJziOjtYtqkZvlGJ1HiTDIHSZRLRJKOMFkRyfYpgfvUq3zeGT0nUUTG8wlm0W1SOkEbXT-969yuTVP5cygcrSOKqSsRQlzLDr_Fd3ibP1LlQVrv773jUmRMIfAWe4Kg1EtyrBcOEHLjcid0Co6jxoj6wzj9BPoMbgUwWDOhMEEqjXhS6MHiRFTNMBUAlM0YizQ7EEP_1OgdRYyNgNTKOBa8cLQhuQMhPLLiSyXmKFyjD5yAS4VFiaG5Sngz1wyoSxoRZ_1iwFzwMCJDPegrwvDEdA6kdFmcllYYNIgS2agRxbNFBNwZMIFKE0vjrXJmASuDcGl0FrIjdbjvej-_r62AYrnXLbEZh0Qq2ht8DpORYKKoz8P1u8rOo9yxm_ZBO1-ruVsLKSMuVYKudPG7lvD9y1HxYzQ-_Mvp2xhsLPnp0cf4g9H9agWWcdcYaPzaO4WMm4FaQJLGAQGhWUjiR5WwrMyNgHrtGETBFoL96L7H9tcdsUKxVMYG7QpCKslc5jQIXD4073Cf9vW260z64dnp3H9qH4a5M7P3sjc6LGQWAN6SnCEO21u0VgYSc1vMQnxYlNqi4BZ7mbkeuOKHBwbvcJ_61faseeODutx_ejwOMhzXSVnPjOUOJfLzD35D3IdU7cP7bfADAKnzQU5tId0kvHBwUZr6dsv9-iGpXbt0voHculJkEs7GqaskA6k1rdFDtpAxlTBJEg9EQo054WxkBRGqEnl8RBPtpV1TErQ47EUlKN14WgFnzbohL_CpSFr7vy4UqAfHwb59lNVBc282JHBCC41upiklEUvgKgANK7bVUFslhkLUmZBOAv6TsHIiGSCe5Ax3u1XyY2KrsHMl8DcaI7WxlJzJoNOeVlvy32_5mg_ev8NPh8JtfB57OlB6efjs3pcP6mH1adu-QdyhNNcS9CFywu3BzfKFnmuDdUCfaeIhXi-YmHMhKTns9zJoPPcR4ncLaPZoM21sq-p9RuW2vHprX88iuuHR2GZ4UYtLBzpZAbClkRJzctEwenYjQu52MEeNDVxNofApEOjmBNTtJAVlo70FH3ytixbcjbapxMuCIOOZ2jiv5RUeYoJpMgSNPYVGGxYatdU4aQe1w9PPgZhcG2wOtpaCj6DKZMF2ouKaIPCO0qE8Vgy51Att0FPZHqKkCDXCSaxR9AZpiyFw_yxEKc3RvRCodiUCenZXwXdK7y-aa1du_3IH_0VniHUGI15xu2DdHlAKVPYOYWAtuL-xDIJORFeZ9h4LDgoxMSHh08sXEsKcd-0ML-S74rIGTBGR0SVCVkYhERjEAoUV57K6EI5W6P6kKL1lc9z7tdQvu1Lvhcmy8R-WD8-iQ_rHz8EHf9mivyWzrBkZZdhkGVg0dUeZk-uTUX1lfPmj4WiRo5ezrVQLsjDl4JNlLZOcMiZtXAnXApSZMK9Jr9sXq0SBrydUS3iWmpDfjBMTbb7_YGXvS3788f2uWQi2_u31er8NK6HpfmqeCbnMNIupV7cepOpPU4N4jzPiylW9M9ewOEx2GJknXBFWU8TYcsQuQD8ybhblATQJqm6_24_ljhF-YDCUMSgdWwkhU3DKPpnJiR95hYxr8AXavIKiNYutAadMlHsgOscnR3G9eODs6DU1EPHKnlEGzHxJ31hPGkYkJRHT1hSWSgmyNHC-ldINhFcOHDM3oJQ1pnC56navLazwumM0bmlngq4RKaKHEaYsqnQpkLoRy3CZLJNo3oijMStb-3LVqfZGt70G5-uWvEB7dk770WClGNmguuh3qouzA8CTlG5QQn3I9P-MM2gg6Sh6RxL6CVFo2e01PVWbUbVB4cE0Xpg2p1vjav25a6QWRt0GyGpjNq9KHZ6ECyKfRXWUsjNLaEQY6BYhsm8ur9ZCIub3c6g9a_BsNdqXH4PwmTb0d8G0Hoh6DmEVuz7w8SixlSLZC5LG50UHBPI0VhhPVOodhc7NiqbgJiSnQGvMbxBfYv7g0ZvcHM9HDQ-DZtX3X4rLJrWe34bZhukpudAe2rf70AujI082QrX-lZUtLQseAuxeYRj_-iCbL9F4Yv7rX6_3e0Me63-oNsLxGyD57eBFiJmPYveIzv_MM1r3uJlzPm-mkYFVZNU84SD9rwgh5OCmcSuzhL85t9FYox7reurxvcXZM8QULZG4yN17DkQHxq2I1L5sf6EVG6QGSrhbBlLfstCkV42FW4Gd4RnoideUPe_DSpvK86IvwwG18Ne66-bVn8QFl-PfLnN9xuktedgeGjPH6a-fSV_l7OOwkfMqlxWnshUU8lgT_f7cmguu50wOv5SSAJkhuegIXv-AAWivxQ5K5kdeClx-hiRNH4mDWe1k33BnGQVhUa_3-4PGp3mbrB4Efte2hLVIp-o6YmqOfa9R8NnirbtaNfRCqP7HY0CPsT1k4MwvAZ0RYBaU0_60KJyFpY7qbQ4Sul-B8P5_QWXogGXMpIk1CvC5wFw9R0AF1JTVvDaHQ5hwnVb-esU9BOTwCyRbkZdkhfCHvr-XK3EkFncNUiLjJVliLoXoYowpXQVl3an0Ry0v7WGg_bXVvdmN1XnRWH12KKdakphnO2f89p-K6QshaKq8iPwVMjEo2CQRgckDhq6QbRofF8OSrN7ddVqDojFfm60r0K59i5ReWLSewp_ayvRQT0-rAdmtmZJzbRZzA44UxQxI-Q6Qz9nKK9DMBsUKOu4Utzsfr2-ag1aw0_dy-_Dz92bThhAG8jXNqw2jOOeR-uJhb9jgnQSPrhrEtsBpmYrOjlwVpCwPppBsZiulrO5ciWfMN-GXqdbKZjUIV53O_0wKvEG8DZN9Z5D76mF_5_x3_oLWjTD85cNFTq6lrWg34YtiYJQtKdlL1tNoN4yyI7nDhl-vrn63L4KTY0bwud9utXHVv2OMXlYoPXQFaYUxVevKzjtf1ktf7EgEQ9uiSxD7k2DcFJpO63moNsbkh7a7ty0-kGwbQqc98DtGbt2DtzxWXwaFmXNOSCabvWJ8gbx4mNU3ZaYsbHzYYfARuV1nspTbwXuNUTkLbD9VlLyZFAsVII_PfU4PosPP7zo9m9CgUOfWRAQf_MsZxP24E5biWHFVN7jYkPc7TWaV63h18ag-SVUSd8uOWzDafP8_jmwVu18xzjzQ33rx1NnB_HpWdjA8LIayM_lCowXhWplcr8Hy1uKnj5WrBKZIbqitBKcyH411A-VNYJhbfe9x34Xri-Kv0c27qgJOD0Il6Mafs_73gH7fs-QCeu19nL-SKFJ6sYUTSK4W47rPaolvYzO__5Ri376f6To8xQz9o2mYv4D9b2DvYP1_1tyX4skm-nClb-__x8&encoding=deflate&format=xgraph&panels=none&session=%7B%22view%22%3A%22standalone%22%2C%22mode%22%3A%22view%22%7D)
 
 - [Verification model](verification.xgraph.json) and [SVG](verification.svg)
 - [Replay model](replay.xgraph.json) and [SVG](replay.svg)
-- [Inspected source hashes](source-snapshot.json)
+- [Inspected-source hashes](source-snapshot.json)
 
 ![Verification process](verification.svg)
 
 ![Repaired offline replay](replay.svg)
 
-These are explanatory XGraph statecharts. Events name verification milestones
-and abstract one browser request at a time; they do not model every concurrent
-browser operation. Named guards describe conditions in the source, not executable
-implementations. Evidence notes live in each model's `data.meta` fields. Source
-hashes identify inspected bytes, including the repair before its first commit.
-They are provenance, not model-check results.
-
-No TLA+ specification, TLC run or Everystate result was produced for this
-investigation. The proof comes from regressions, real CLI replay and live account
-observations. If a later investigation uses formal verification, retain its
-specification, rules/configuration, checker version and result metadata in the
-repository and distinguish those results from the application tests.
+These are explanatory XGraph statecharts. They abstract verification milestones
+and one browser request at a time. Named conditions are source descriptions,
+not executable implementations. No TLA+, TLC or Everystate result was produced.
+Formal verification, when used, follows the [repository checker policy](../../../../docs/system-investigation.md#formal-model-checks).
 
 ## Recreate the diagrams
 
-From the repository root, print fresh self-contained Stately links with the
-repository's Node version; no package installation or Stately account is needed:
+From the repository root, with its pinned Node version:
 
 ```sh
 node connectors/whoop/evidence/2026-12-03-replay/view-links.mjs
 ```
 
-The script reads these committed model files, not a remote account model. Use
-the emitted links in the PR and this document.
-
-To render after an edit, use the Stately MCP:
-
-1. Read `verification.xgraph.json` or `replay.xgraph.json` as a JSON object.
-2. Call `open_stately_editor` with
-   `{ source: { format: "xgraph", content: model }, session: { view: "standalone", mode: "view" } }`.
-3. Call `export_machine_image` with
-   `{ format: "xgraph", machine: model, imageFormat: "svg" }` and write the
-   returned SVG markup to the corresponding `.svg` file.
-4. Inspect the rendered branches against the source and tests, update changed
-   evidence citations/hashes, and regenerate the links. MCP tool names may have
-   the host's namespace prefix.
-
-Rendering/structural acceptance is not verification of application behavior.
-Read the model relevant to a failed verification loop before changing it, then
-use the owner tests below to decide whether the implementation is repaired.
+After changing a model, pass its parsed JSON to Stately MCP `export_machine_image`
+with `{ format: "xgraph", machine: model, imageFormat: "svg" }`. Inspect the
+render, refresh its source references/hashes and regenerate the URL. Reuse the
+emitted URLs in this document and the PR. No hosted account model is required.
 
 ## Reproduce the verification loop
 
-Start from [TESTING.md](../../../../TESTING.md) and the
-[offline verification skill](../../../../.agents/skills/us-verify-data-connectors-offline/SKILL.md).
-Use one test suite at a time in a checkout.
+Start with [TESTING.md](../../../../TESTING.md). Run one suite at a time.
+The final repair passed 37 WHOOP tests, including a Toronto-time run, and all 40
+shared coverage-oracle tests. The original replay repair also has 141 owner
+regressions; its code is unchanged by the coverage repair.
 
-### Collector and replay regressions
-
-Run from the repository root:
+From the repository root:
 
 ```sh
 scripts/test-sandbox/test-sandbox -- node --import tsx --test connectors/whoop/integration.test.ts connectors/whoop/pilot-fixture.test.ts
+scripts/test-sandbox/test-sandbox -- node --import tsx --test connectors/_conformance/coverage-conformance.test.ts
 ```
 
-Run from `packages/polyfill-connectors`:
+From `packages/polyfill-connectors`:
 
 ```sh
 ../../scripts/test-sandbox/test-sandbox -- node --import tsx --test src/scenario/browser-har-replay-browser.test.ts src/scenario/browser-har-replay.test.ts bin/scenario-verify-strict.test.ts
 npm run verify
 ```
 
-The focused suites passed 32 WHOOP tests and 141 replay-owner tests in the
-recorded investigation. The real-browser cases require the pinned browser and
-host permission to launch it. The repository test wrapper reports its macOS
-isolation limits; do not call that Linux namespace isolation.
-
-| Reproduced fault | Regression/repair owner | Expected after repair |
+| Reproduced failure | Regression owner | Required result |
 | --- | --- | --- |
-| Open interval loses its known start; pending measurements fail validation | [WHOOP integration tests](../../integration.test.ts) | Preserve known starts, defer incomplete measurements, complete them on saved-state refresh, reject invalid types |
-| Persistent startup tab stalls captured-session restoration | [Real-browser HAR tests](../../../../packages/polyfill-connectors/src/scenario/browser-har-replay-browser.test.ts) | Close the fresh replay context's empty startup tab, then restore session before collection |
-| Cached newline-flattened security policy stalls response fulfillment | [HAR replay](../../../../packages/polyfill-connectors/src/scenario/browser-har-replay.ts) | Preserve policy values in legal combined headers; ordinary response control still works |
-| Uncaptured body is served as an empty successful response | [Real-browser HAR tests](../../../../packages/polyfill-connectors/src/scenario/browser-har-replay-browser.test.ts) | Use complete captures for the same request identity, disclose substitutions, abort a missing-only request |
-| Owner assistance can be followed by a false replay PASS | [Strict verifier tests](../../../../packages/polyfill-connectors/bin/scenario-verify-strict.test.ts) | Fail on required owner action even with progress heartbeats; no-assistance control still passes |
+| Open intervals lose their known start; pending measurements fail validation | [WHOOP integration tests](../../integration.test.ts) | Preserve known starts, defer unfinished measurements and complete them on refresh |
+| Receipts absent, rejected/pending rows incorrectly covered, new stream backfill skipped | [WHOOP integration tests](../../integration.test.ts) | Measure source/accepted identities, prove empty and selected boundaries, retain incomplete cursors |
+| Capped windows lose cycles; overlapping copies double count or lose nested measurements | [WHOOP integration tests](../../integration.test.ts) | Read cycle 101 and retain window-filtered measurements exactly once |
+| A later history window fails | [WHOOP integration tests](../../integration.test.ts) | No aggregate coverage/checkpoint declaring the failed boundary complete |
+| Coverage declaration not exercised | [Coverage drivers](../../../_conformance/coverage-conformance-drivers.ts) and [oracle](../../../_conformance/coverage-conformance.test.ts) | Execute the real collector and prove all six required stream strategies |
+| Startup tab or cached newline-flattened headers stall replay | [Real-browser tests](../../../../packages/polyfill-connectors/src/scenario/browser-har-replay-browser.test.ts) | Restore the captured session promptly; fulfill preserved policy values legally |
+| Uncaptured response body reads as an empty success | [HAR replay](../../../../packages/polyfill-connectors/src/scenario/browser-har-replay.ts) | Use complete captures only for the same request, disclose substitutions, abort missing-only requests |
+| Required owner assistance is followed by a false PASS | [Strict verifier tests](../../../../packages/polyfill-connectors/bin/scenario-verify-strict.test.ts) | Fail on required owner action even with progress and DONE; ordinary control still passes |
 
-For an account-free end-to-end control, run from the repository root:
+For the account-free two-run CLI and tamper control, follow the existing
+[offline verification skill](../../../../.agents/skills/us-verify-data-connectors-offline/SKILL.md).
+Require two recorded/replayed runs, the provider stopped during replay, and
+tamper rejection at `record_hash`. This proves tooling, not live WHOOP behavior.
 
-```sh
-proof_parent="$(mktemp -d)"
-node .agents/skills/us-verify-data-connectors-offline/run.mjs "$proof_parent/proof"
-```
+## Account recording and replay
 
-Require `status: "passed"`, two recorded/replayed runs, and tamper rejection at
-`record_hash`. The fixture provider must be stopped during replay. That
-synthetic control does not establish live WHOOP compatibility.
-
-### Live recording and offline replay
-
-Only run an account-backed collection within the account owner's authorization.
+Use only the account owner's authorized session. The task log identifies the
+retained browser profile and approved private output location. Name the capture
+location before running: HAR, storage state and browser profiles contain session
+credentials. A saved-login lookup does not authorize plaintext env-file storage.
 Follow [Agent access](../../../../docs/agent-access.md) and the user's credential policy.
-Reuse an authenticated browser profile only when the task's existing log names
-its path and the authorization that permits reuse. Otherwise ask the account
-owner for the authorized sign-in route. A saved-login lookup is an agent-side
-helper, not a reason to add password fields to the connector or persist a
-password in an env file. Before capturing, name the private output directory:
-HAR, storage state and browser profiles can contain session credentials even
-when no password is retrieved. Record their retention and cleanup owner in the
-task log; follow the account owner's approval requirements for persistence.
 
-Follow [AUTHORING.md steps 5–7](../../../../AUTHORING.md#steps), adding
-`--record-har` for WHOOP. Keep the scenario, HAR, storage state and browser
-profile private and outside tracked files. The first run must start empty; the
-second must use its saved state. Inspect the provider requests to establish
-whether the refresh narrowed its window; the browser driver's generic
-changed-request label does not establish that by itself.
-
-Replay the retained scenario against unchanged source/declaration digests:
+Use [AUTHORING.md steps 5–7](../../../../AUTHORING.md#steps), adding `--record-har`.
+Keep failed captures unchanged. Collection source/manifest changes need a fresh
+recording; a replay-driver repair may retry the original. Inspect source IDs and
+receipt counts independently of the producer's replay oracle, including split
+and overlapping windows. Replay the final recording three times without
+normalizers or comparison exclusions:
 
 ```sh
 node --import tsx packages/polyfill-connectors/bin/scenario-verify.ts whoop /private/path/scenario.json --require-capture-source --json connectors/whoop/evidence/claim.json
 ```
 
-Require both runs to pass their captured stream/count/hash/checkpoint oracle.
-Keep a failed recording unchanged while diagnosing it. A replay-driver repair
-can retry that recording; a connector source/manifest change requires a fresh
-capture and claim. Commit only the sanitized claim from the account recording.
+The final capture at source code revision `f937e8c0` passed all three attempts,
+both runs and six declared streams. The claim discloses 24 requests served from
+complete same-request captures after skipping uncaptured-body observations.
+Exact response sequencing and OS-level network isolation are not established
+on the authoring Mac. No Community UI or release behavior was verified.
 
-The retained WHOOP run disclosed 20 requests served from complete same-request
-captures after skipping observations whose response bodies were not captured.
-That is a diagnostic data-mapping pass, not exact response-sequence replay.
-Network isolation on the authoring Mac was process-local. The account snapshots
-contained closed day ranges, so open-range/pending behavior is regression-fixture
-proven rather than live-proven. An independent smaller-window comparison found
-no cycle IDs missing from the recorded initial import for that account/range;
-it is not a provider-wide completeness guarantee. Community rendering and
-release behavior were not verified.
-
-Finally, run full conformance from the repository root:
+Finally run full conformance on the clean final PR head:
 
 ```sh
 npm --silent run conformance -- whoop --json
 ```
 
-Preserve a nonzero result. The inherited `coverage: UNKNOWN` is not repaired by
-a diagram, a bound claim or a passing replay. Apply the explicit
-[maintenance base/head review](../../../../AUTHORING.md#review-an-existing-connector-with-inherited-gaps)
-before any merge decision; never relabel the gap as a pass.
+Require exit 0 and `review_ready: true`, with manifest, tests and coverage PASS.
+The PR carries the final-head report. The earlier required coverage UNKNOWN is
+closed by source accounting and real oracle execution, not an exception or
+weakened checker. Optional semantics/mutation findings remain disclosed.
 
 ## Repository evidence snapshot
 

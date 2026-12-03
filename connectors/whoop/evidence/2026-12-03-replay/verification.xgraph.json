@@ -10,7 +10,7 @@
 				"key": "whoop-verification-process",
 				"initialId": "whoop-verification-process.Define claim",
 				"meta": {
-					"description": "Source-guided process diagram of the completed local WHOOP investigation. Events are verification milestones. This diagram has not been formally model-checked. Current result: live import + refresh and diagnostic replay pass; required coverage remains UNKNOWN."
+					"description": "Source-guided process diagram of the completed local WHOOP investigation. Events are verification milestones. This diagram has not been formally model-checked. Current result: live import + saved-state refresh match independent source identities, three diagnostic replays pass, and all required conformance checks pass."
 				}
 			}
 		},
@@ -38,7 +38,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "connectors/whoop/integration.test.ts:134-269",
+							"source": "connectors/whoop/integration.test.ts",
 							"status": "observed",
 							"description": "Failing-before proof and unaffected controls were recorded."
 						}
@@ -54,7 +54,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "connectors/whoop/integration.test.ts:134-269",
+							"source": "connectors/whoop/integration.test.ts",
 							"status": "observed",
 							"description": "Repair the owner; preserve strict emitted schemas. Focused WHOOP tests pass."
 						}
@@ -70,7 +70,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "connectors/whoop/index.ts:323-388",
+							"source": "connectors/whoop/index.ts:332-398",
 							"status": "observed",
 							"description": "Check saved session first. If it is no longer usable, owner sign-in is required."
 						}
@@ -86,7 +86,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "connectors/whoop/index.ts:351-388",
+							"source": "connectors/whoop/index.ts:332-398",
 							"status": "observed",
 							"description": "Owner completes WHOOP sign-in; never put credentials in the recording instructions."
 						}
@@ -118,7 +118,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "connectors/whoop/evidence/claim.json:1-25",
+							"source": "connectors/whoop/evidence/claim.json",
 							"status": "observed",
 							"description": "Both retained warm-session runs passed the captured oracle. Claim is diagnostic, with limitations."
 						}
@@ -153,6 +153,11 @@
 							"source": ".agents/skills/us-verify-data-connectors-offline/SKILL.md:29-42",
 							"status": "inferred",
 							"description": "The synthetic control replays with its provider stopped and rejects a tampered record; the independent live history comparison is retained in the local verification summary."
+						},
+						{
+							"source": "connectors/whoop/integration.test.ts",
+							"status": "observed",
+							"description": "Independent raw source identity sets exposed duplicate and filtered-overlap losses that a self-generated replay oracle accepted."
 						}
 					]
 				}
@@ -175,18 +180,17 @@
 			}
 		},
 		{
-			"id": "whoop-verification-process.Local proof saved; coverage missing",
+			"id": "whoop-verification-process.Coverage not proven",
 			"parentId": "whoop-verification-process",
 			"data": {
-				"key": "Local proof saved; coverage missing",
-				"type": "final",
+				"key": "Coverage not proven",
 				"color": "orange",
 				"meta": {
 					"evidence": [
 						{
-							"source": "connectors/whoop/evidence/claim.json:6-15",
-							"status": "inferred",
-							"description": "Diagnostic replay passes. Full conformance does not. Recordings remain private; code is uncommitted. Conformance status comes from the retained local report."
+							"source": "connectors/whoop/evidence/2026-12-03-replay/README.md#coverage-repair",
+							"status": "observed",
+							"description": "The initial coverage gap returned the task to regression and repair. A replay pass alone did not establish source completeness."
 						}
 					]
 				}
@@ -201,12 +205,13 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "AUTHORING.md#steps",
-							"status": "inferred",
-							"description": "All required checks passing would permit a full-conformance result; no release or publication is implied."
+							"source": "connectors/whoop/evidence/2026-12-03-replay/README.md#coverage-repair",
+							"status": "observed",
+							"description": "Required manifest, tests and coverage pass; optional limitations remain explicit. No merge or publication is implied."
 						}
 					]
-				}
+				},
+				"color": "green"
 			}
 		}
 	],
@@ -288,7 +293,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "connectors/whoop/index.ts:351-388",
+							"source": "connectors/whoop/index.ts:332-398",
 							"status": "observed",
 							"description": "Existing connector browser-auth path; 1Password is a separately approved agent helper."
 						}
@@ -437,7 +442,7 @@
 		{
 			"id": "whoop-verification-process.Evaluate conformance-REQUIRED_COVERAGE_UNKNOWN-0",
 			"sourceId": "whoop-verification-process.Evaluate conformance",
-			"targetId": "whoop-verification-process.Local proof saved; coverage missing",
+			"targetId": "whoop-verification-process.Coverage not proven",
 			"data": {
 				"eventType": "REQUIRED_COVERAGE_UNKNOWN",
 				"meta": {
@@ -445,7 +450,7 @@
 						{
 							"source": "AUTHORING.md#review-an-existing-connector-with-inherited-gaps",
 							"status": "observed",
-							"description": "Current observed outcome remains review_ready:false."
+							"description": "An unproven required boundary returns to diagnosis and regression; it is not completion."
 						}
 					]
 				}
@@ -462,7 +467,24 @@
 						{
 							"source": "AUTHORING.md#steps",
 							"status": "observed",
-							"description": "Documented alternative; not the outcome of this WHOOP run."
+							"description": "Current required conformance passes after source-identity accounting and oracle execution."
+						}
+					]
+				}
+			}
+		},
+		{
+			"id": "whoop-verification-process.Coverage not proven-COVERAGE_REGRESSION_IDENTIFIED-0",
+			"sourceId": "whoop-verification-process.Coverage not proven",
+			"targetId": "whoop-verification-process.Prove regression",
+			"data": {
+				"eventType": "COVERAGE_REGRESSION_IDENTIFIED",
+				"meta": {
+					"evidence": [
+						{
+							"source": "connectors/whoop/evidence/2026-12-03-replay/README.md#coverage-repair",
+							"status": "observed",
+							"description": "Turn the coverage failure into a failing collector regression before repairing it."
 						}
 					]
 				}

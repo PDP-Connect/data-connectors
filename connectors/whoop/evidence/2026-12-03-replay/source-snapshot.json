@@ -16,15 +16,15 @@
 		},
 		{
 			"path": "connectors/whoop/index.ts",
-			"sha256": "0e7d4b228d70bfa405ea610d39f9ba92348e4eacf0eef4b087dd924e185c503c"
+			"sha256": "620bd8958096dfe7e5c7220b5b8ecdf3d2a0602ff7088f008afcf09930111afb"
 		},
 		{
 			"path": "connectors/whoop/integration.test.ts",
-			"sha256": "2bdffc35e422b256d8cc0d1feb845192e4321e69118a99ea09ec8488cf22b680"
+			"sha256": "7a5ded223ea4c429e38ceede84226df85b83c4dcb43bf3e29e617c47c79df4e6"
 		},
 		{
 			"path": "connectors/whoop/evidence/claim.json",
-			"sha256": "bceb7c929b9f7327b92c122b60b7ebdf05d397af9300b96d4be16c2176a6f6de"
+			"sha256": "30745f25c28793c641b324fc40e015fd1d5dbd9edb7e826d949c0772306852fe"
 		},
 		{
 			"path": "packages/polyfill-connectors/src/scenario/browser-har-replay.ts",
@@ -49,7 +49,28 @@
 		{
 			"path": ".agents/skills/us-verify-data-connectors-offline/SKILL.md",
 			"sha256": "3c6ad011fd0f5ecc0f669e4758606c1a0399334b427a86c023d21d95634c1068"
+		},
+		{
+			"path": "connectors/whoop/parsers.ts",
+			"sha256": "46beb7bc1b648093d5b8c04b0fc4d0908c4917a5a0d5ba6807d2df31afae64ed"
+		},
+		{
+			"path": "connectors/whoop/schemas.ts",
+			"sha256": "a9dcb72b60cd704535871c7af21dc7faaab2187607d605b9b793dac123f4e77f"
+		},
+		{
+			"path": "connectors/whoop/types.ts",
+			"sha256": "672a04e5cc55881f2465806f187f86af56dde28d71dc343e888180087339c904"
+		},
+		{
+			"path": "connectors/_conformance/coverage-conformance-drivers.ts",
+			"sha256": "c8c277ad66307bca7e58def84e525fd776c1a776102d4db4591e4475425c8d82"
+		},
+		{
+			"path": "connectors/_conformance/coverage-conformance.test.ts",
+			"sha256": "0c7f083a1f833a97d60ebc45c0cb54d30fbb3e0fe098ed808d70351901b9b244"
 		}
 	],
-	"purpose": "Exact source bytes used to explain the flow; not a formal-check result."
+	"purpose": "Exact source bytes used to explain the flow; not a formal-check result.",
+	"code_revision": "f937e8c0a0b360f3118c9c087754fbfc6a74652e"
 }

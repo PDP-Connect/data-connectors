@@ -186,7 +186,7 @@
 						{
 							"source": "connectors/whoop/evidence/claim.json:6-15",
 							"status": "observed",
-							"description": "Observed: both runs passed; 20 substitutions disclosed; exact response order and OS-level isolation not established."
+							"description": "Observed: both runs passed three successive replays; 24 substitutions disclosed; exact response order and OS-level isolation not established."
 						}
 					]
 				}
