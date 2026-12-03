@@ -433,7 +433,7 @@ export function flattenPinnedRepositories(
 	connection: GitHubPinnableItemsConnection | null | undefined,
 ): GitHubPinnedRepoNode[] {
 	const nodes = connection?.nodes ?? [];
-	return nodes.filter((n): n is GitHubPinnedRepoNode => typeof n?.nameWithOwner === "string" && n.nameWithOwner.length > 0);
+	return nodes.filter((n): n is GitHubPinnedRepoNode => Boolean(n));
 }
 
 /**
