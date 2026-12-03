@@ -460,8 +460,12 @@ function addressbookSnapshotBlocks(xml: string): string[] {
 	const prefix = root?.[1]?.split(":") ?? [];
 	const attributes = root?.[2] ?? "";
 	const namespace = prefix.length === 2 ? "xmlns:" + prefix[0] : "xmlns";
-	const dav = attributes.matchAll(/\s(xmlns(?::[A-Za-z_][\w.-]*)?)\s*=\s*(["'])([^"']*)\2/g);
-	if (!root || ![...dav].some(([, key, , value]) => key === namespace && value === "DAV:")) {
+	const namespaces = (attrs: string) => new Map(
+		[...attrs.matchAll(/\s(xmlns(?::[A-Za-z_][\w.-]*)?)\s*=\s*(["'])([^"']*)\2/g)]
+			.map(([, key, , value]) => [key, value] as const),
+	);
+	const rootNamespaces = namespaces(attributes);
+	if (!root || rootNamespaces.get(namespace) !== "DAV:") {
 		throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
 	}
 	const blocks: string[] = [];
@@ -474,7 +478,13 @@ function addressbookSnapshotBlocks(xml: string): string[] {
 		},
 	).trim();
 	if (unmatched) {
-		throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
+		// A multistatus may end with a single DAV response description.
+		const description = /^<((?:([A-Za-z_][\w.-]*):)?responsedescription)(\s[^<>]*)?(?:\/>|>[^<]*<\/\1\s*>)$/.exec(unmatched);
+		const key = description?.[2] ? "xmlns:" + description[2] : "xmlns";
+		const declared = description && (namespaces(description[3] ?? "").get(key) ?? rootNamespaces.get(key));
+		if (declared !== "DAV:" || !body.trimEnd().endsWith(unmatched)) {
+			throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
+		}
 	}
 	return blocks;
 }

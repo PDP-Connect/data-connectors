@@ -678,3 +678,20 @@ test("addressbookQueryAll retains unreadable members in snapshot accounting", as
 		unreadable: 1,
 	});
 });
+
+test("a multistatus with a top-level responsedescription keeps its card", async () => {
+	const card = buildVCard({ uid: "fixture", fn: "Fixture Person" }).trim();
+	const body = (tail: string) => `<D:multistatus xmlns:D="DAV:" xmlns:A="urn:ietf:params:xml:ns:carddav" xmlns:X="urn:fixture"><D:response><D:href>/book/one.vcf</D:href><D:propstat><D:prop><A:address-data>${card}</A:address-data></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>${tail}</D:multistatus>`;
+	const query = (tail: string) => addressbookQueryAll({
+		bookUrl: "https://carddav.example.test/book/",
+		authHeader: AUTH_HEADER,
+		fetchImpl: async () => syntheticResponse(207, {}, body(tail)),
+		trustedOrigins: ["https://carddav.example.test"],
+	});
+	assert.deepEqual(await query("<D:responsedescription>fixture notice</D:responsedescription>"), {
+		resources: [{ href: "https://carddav.example.test/book/one.vcf", vcardText: card }],
+		unreadable: 0,
+	});
+	await assert.rejects(query("<X:responsedescription>fixture notice</X:responsedescription>"), CardDavStructuralError);
+	await assert.rejects(query("<D:unrelated/>"), CardDavStructuralError);
+});
