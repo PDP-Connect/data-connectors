@@ -35,10 +35,18 @@ no scroll count or page cap. Each run writes one history_walk diagnostic with
 the stop reason, page and row counts, and the request failure or HTTP status.
 
 A stopped walk does not resume where it stopped. The next run starts again at
-the first page. The PageShim runtime drops any STATE from a stream that reports
+the first page. No collected work is lost: the rows a stopped walk read are
+still sent, and the Personal Server keeps them without deleting other rows or
+moving the cursor. The cost is for very deep histories only: if every run times
+out at the same depth, the rows past that depth are never reached, and the
+stream keeps reporting that its history was not fully read.
+
+The PageShim runtime drops any STATE from a stream that reports
 inventory_not_proven_complete (scripts/pageshim/collection-outcome.ts), so a
-partial walk has nowhere to keep a resume position. Whether a continuation
-token still works in a later run is also unproven.
+partial walk has nowhere to keep a resume position. Reporting the stream as
+deferred to keep one would misstate its state, so it is not done. A separate
+resume position, never counted as completion, is a proposed protocol change.
+Whether a continuation token still works in a later run is also unproven.
 
 A selected, source-proven empty history keeps its empty STATE. Regression
 coverage in scripts/pageshim/pageshim.test.mjs checks the full walk, runs after
