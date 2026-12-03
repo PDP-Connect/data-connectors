@@ -212,6 +212,23 @@ test("collectEvents: stops before the stored cursor and re-emits an event at the
 	);
 });
 
+test("collectEvents: a run bounded below the stored cursor never moves the cursor back", async (t: TestContext) => {
+	installEventsFetch(t, [
+		[eventItem("3", "WatchEvent", "2026-06-03T00:00:00Z")],
+	]);
+	const { ctx, states } = makeCtx(["events"], {
+		events: { last_created_at: "2026-06-02T00:00:00Z" },
+	});
+	ctx.requested.set("events", {
+		name: "events",
+		time_range: { until: "2026-06-01T00:00:00Z" },
+	});
+	await collectEvents(ctx);
+
+	const state = states.find((s) => s.stream === "events");
+	assert.deepEqual(state?.cursor, { last_created_at: "2026-06-02T00:00:00Z" });
+});
+
 test("collectEvents: malformed entries are dropped and surfaced as one bounded SKIP_RESULT", async (t: TestContext) => {
 	installEventsFetch(t, [
 		[

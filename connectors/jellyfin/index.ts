@@ -457,14 +457,7 @@ async function authenticateByName(
 		throw new Error(`jellyfin_http_${String(result.value.status)}`);
 	}
 
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(result.value.body);
-	} catch {
-		throw new Error(
-			"jellyfin_authenticate_by_name_response_malformed: response was not valid JSON",
-		);
-	}
+	const parsed: unknown = parseJellyfinJson<unknown>(result.value.body);
 	if (!parsed || typeof parsed !== "object") {
 		throw new Error(
 			"jellyfin_authenticate_by_name_response_malformed: response was not an object",
@@ -1180,6 +1173,11 @@ async function resolveConnection(
 			));
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
+			// An unreadable sign-in reply is a retryable server fault, not a
+			// rejected credential: keep its own reason.
+			if (message.startsWith("jellyfin_malformed_response:")) {
+				throw err;
+			}
 			throw createConnectorFailure(
 				"jellyfin_session_failed",
 				`jellyfin_session_failed: ${message}`,

@@ -1608,9 +1608,14 @@ function emitEventsPage(
 			continue;
 		}
 		emitted.push(ctx.emitRecord("events", rec));
-		latest = cursorBeforeUntil(
-			laterIso(latest, e.created_at),
-			streamUntil(ctx, "events"),
+		// A bounded run may hold the cursor below `until`, but never below the
+		// cursor already stored: that would only re-read what was delivered.
+		latest = laterIso(
+			priorCreatedAt,
+			cursorBeforeUntil(
+				laterIso(latest, e.created_at),
+				streamUntil(ctx, "events"),
+			),
 		);
 	}
 	return { droppedMalformed, emitted, latest, stop: false };

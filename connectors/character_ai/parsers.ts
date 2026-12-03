@@ -424,7 +424,9 @@ export async function walkTokenPages<T>(args: {
 				reason: "an empty page still carried a next-page token",
 			};
 		}
-		if (added === 0) {
+		// A page of only another chat's rows adds nothing yet is not a repeat:
+		// keep walking to the token it carries.
+		if (added === 0 && page.items.length > 0) {
 			return {
 				complete: false,
 				items,

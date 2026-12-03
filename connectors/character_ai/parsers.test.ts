@@ -621,6 +621,16 @@ test("pagination only completes on the source's end signal", async () => {
 		maxPages: 10,
 	});
 	assert.equal(repeatedItems.complete, false);
+	// A page holding only another chat's rows still has a next page to read.
+	const foreignOnly = await walkTokenPages({
+		fetchPage: async (token: string | null) =>
+			token === null
+				? { items: [], nextToken: "t1", unkeyed: 1 }
+				: { items: ["a"], nextToken: null },
+		keyOf,
+		maxPages: 10,
+	});
+	assert.deepEqual(foreignOnly, { complete: true, items: ["a"], unkeyed: 1 });
 	const capped = await walkTokenPages({
 		fetchPage: pages(["t1", "t2", "t3"], [["a"], ["b"], ["c"]]),
 		keyOf,
