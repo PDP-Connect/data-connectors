@@ -34,7 +34,7 @@ import type {
 	EmittedMessage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
-import { type BudgetsStreamDeps, emitBudgetsStream } from "./index.ts";
+import { aggregateAccountsCoverage, type BudgetsStreamDeps, emitBudgetsStream } from "./index.ts";
 
 type YnabBudget = BudgetsStreamDeps["budgets"][number];
 
@@ -296,6 +296,7 @@ test("budgets considered: an invalid summary is considered but not covered", asy
 
 test("budgets considered: an empty inventory clears fingerprints for a later reappearance", async () => {
 	const budget = makeBudget();
+	const returningBudget = makeBudget({ id: budget.id });
 	const run = async (budgets: YnabBudget[], state = {}) => {
 		const h = makeHarness();
 		await emitBudgetsStream({
@@ -309,9 +310,9 @@ test("budgets considered: an empty inventory clears fingerprints for a later rea
 	};
 
 	const first = await run([budget]);
-	assert.equal(first.emitted.length, 1);
+	assert.deepEqual(first.emitted.map(({ data }) => (data as { id: string }).id), [budget.id]);
 	const empty = await run([], nextStateFrom(first.messages));
-	assert.equal(empty.emitted.length, 0);
+	assert.deepEqual(empty.emitted, []);
 	const cov = budgetsSelfCoverage(empty.messages);
 	assert.equal(cov?.considered, 0);
 	assert.equal(cov?.covered, 0);
@@ -320,8 +321,25 @@ test("budgets considered: an empty inventory clears fingerprints for a later rea
 			.fingerprints,
 		{},
 	);
-	const returned = await run([budget], nextStateFrom(empty.messages));
-	assert.equal(returned.emitted.length, 1);
+	const returned = await run([returningBudget], nextStateFrom(empty.messages));
+	assert.deepEqual(returned.emitted.map(({ data }) => (data as { id: string }).id), [budget.id]);
+	const returnedCoverage = budgetsSelfCoverage(returned.messages);
+	assert.equal(returnedCoverage?.considered, 1);
+	assert.equal(returnedCoverage?.covered, 1);
+});
+
+test("accounts coverage distinguishes absent facts from zero coverage", () => {
+	assert.deepEqual(aggregateAccountsCoverage([
+		{ budgetId: "a", considered: 2, accountsCovered: 2 },
+		{ budgetId: "b", considered: 3, accountStatsCovered: 0 },
+		{ budgetId: "c", considered: 0, accountsCovered: 0, accountStatsCovered: 0 },
+	]), {
+		accounts: { considered: 2, covered: 2 },
+		accountStats: { considered: 3, covered: 0 },
+	});
+	const noEvidence = { accounts: null, accountStats: null };
+	assert.deepEqual(aggregateAccountsCoverage([{ budgetId: "a", considered: 5 }]), noEvidence);
+	assert.deepEqual(aggregateAccountsCoverage([]), noEvidence);
 });
 
 test("budgets considered: a currency locale edit produces a new summary", async () => {
