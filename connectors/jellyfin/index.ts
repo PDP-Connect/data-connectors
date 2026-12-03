@@ -528,20 +528,22 @@ function libraryRecord(view: Record<string, unknown>): RecordData {
 }
 
 /**
- * Is (year, month, day) a real UTC calendar date? Constructs the date via
- * Date.UTC (never the local-timezone Date constructor, so this never
+ * Is (year, month, day) a real UTC calendar date? Constructs the date in
+ * UTC (never the local-timezone Date constructor, so this never
  * timezone-shifts the input) and checks the result's UTC fields round-trip
  * exactly — JS Date silently overflows invalid components (e.g. month 99 or
  * Feb 30 rolls forward into a later real date) rather than rejecting them,
- * so a round-trip mismatch is what catches that.
+ * so a round-trip mismatch is what catches that. setUTCFullYear sets all
+ * three parts at once and, unlike Date.UTC, does not map years 0-99 onto
+ * 1900-1999, so early four-digit years round-trip as themselves.
  */
 function isRealUtcCalendarDate(
 	year: number,
 	month: number,
 	day: number,
 ): boolean {
-	const ms = Date.UTC(year, month - 1, day);
-	const rebuilt = new Date(ms);
+	const rebuilt = new Date(0);
+	rebuilt.setUTCFullYear(year, month - 1, day);
 	return (
 		rebuilt.getUTCFullYear() === year &&
 		rebuilt.getUTCMonth() === month - 1 &&
