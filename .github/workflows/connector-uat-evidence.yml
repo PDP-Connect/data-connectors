@@ -54,6 +54,14 @@ jobs:
           ref: ${{ steps.subject.outputs.revision }}
           path: connector-source
           persist-credentials: false
+      - name: Prepare the fixture network namespace
+        run: |
+          key=kernel.apparmor_restrict_unprivileged_userns
+          if sysctl -n "$key" >/dev/null 2>&1; then
+            sudo sysctl -w "$key=0"
+          fi
+          command -v bwrap >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q bubblewrap; }
+          bwrap --dev-bind / / --tmpfs /tmp --unshare-net true
       - name: Run fixture checks on the released source
         working-directory: connector-source
         run: |
@@ -63,6 +71,10 @@ jobs:
           scripts/test-sandbox/test-sandbox --net none --receipt "$RUNNER_TEMP/fixture-sandbox.json" \
             -- npm --silent run conformance -- "$CONNECTOR" --json > "$RUNNER_TEMP/source-report.json" || result=$?
           [[ "$result" == 0 || "$result" == 1 ]]
+          jq -e --argjson result "$result" '
+            .tool == "test-sandbox" and .exit == $result and .timed_out == false and
+            (.enforcement == "netns" or .enforcement == "cgroup+netns")
+          ' "$RUNNER_TEMP/fixture-sandbox.json" >/dev/null
           test -s "$RUNNER_TEMP/source-report.json"
       - name: Prepare shareable evidence
         run: |
