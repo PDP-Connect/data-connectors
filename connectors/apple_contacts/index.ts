@@ -894,13 +894,15 @@ export async function collectAddressBook(
 				fingerprints?: Record<string, string>;
 			}
 		>) ?? {};
+	const safeSyncToken =
+		unparseableResources > 0
+			? priorSync?.sync_token
+			: resolvedSyncResult.syncToken;
 	contactsState[bookKey] = {
 		fingerprints: entityCursor.toState(),
 		initial_sync_completed:
 			priorSync?.initial_sync_completed === true || contactsBoundaryEstablished,
-		...(supportsSync && resolvedSyncResult.syncToken
-			? { sync_token: resolvedSyncResult.syncToken }
-			: {}),
+		...(supportsSync && safeSyncToken ? { sync_token: safeSyncToken } : {}),
 	};
 	newState.contacts = contactsState;
 	await emit({ type: "STATE", stream: "contacts", cursor: newState.contacts });
@@ -1091,6 +1093,19 @@ if (isMainModule(import.meta.url)) {
 					anyUnparseableResource || hadUnparseableResource;
 			}
 
+			// A changes-only feed cannot prove inventory coverage. Report unread
+			// changes as progress instead of promising complete inventory.
+			if (
+				requested.has("contacts") &&
+				anyUnparseableResource &&
+				!contactsBoundaryEstablished
+			) {
+				await progress("Some contacts could not be read and were skipped", {
+					stream: "contacts",
+					count: contactsCovered,
+					total: contactsConsidered,
+				});
+			}
 			// Withhold the contacts coverage claim entirely when no book established
 			// a full boundary this run. An incremental sync-collection delta is a
 			// change feed, not an inventory: its `considered` is the number of
