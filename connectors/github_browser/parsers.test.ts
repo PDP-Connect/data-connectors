@@ -148,6 +148,43 @@ test("contribution summary requires the full rolling year and three complete pri
 	assert.equal(snapshot?.yearTotals[0]?.year, 2026);
 });
 
+test("the rolling contribution graph may end on the viewer's date, the day before the UTC date", async () => {
+	// A scrubbed GitHub profile graph, saved at 2026-12-03T00:18Z by a viewer
+	// in America/Toronto: GitHub drew it through 2026-12-02, the viewer's date,
+	// and says so in data-to="2026-12-02 23:59:59 -0500".
+	const html = await fixture("contributions-rolling-viewer-date.html");
+	const rolling = parseContributionHtml(html);
+	assert.equal(rolling.complete, true);
+	assert.equal(rolling.days.length, 368);
+	assert.equal(rolling.days.map((day) => day.date).sort().at(-1), "2026-12-02");
+	const priorYears = [2025, 2024, 2023].map((year) => ({
+		days: calendarDays(`${year}-01-01`, `${year}-12-31`),
+		total: 100,
+		year,
+	}));
+	const graphs = [{ ...rolling, year: 2026 }, ...priorYears];
+	const snapshot = buildContributionSnapshot(graphs, "2026-12-03T00:18:56.668Z");
+	assert.equal(snapshot?.totalContributionsLastYear, 0);
+	assert.equal(snapshot?.days.at(-1)?.date, "2026-12-02");
+	assert.equal(snapshot?.days.some((day) => day.date === "2025-12-03"), true);
+	assert.deepEqual(rolling.windowEnd, { date: "2026-12-02", offsetMinutes: -300 });
+	// The stated end must be the run's date in the graph's own offset: one
+	// that is not (here the viewer's date has moved on) is refused.
+	assert.equal(buildContributionSnapshot(graphs, "2026-12-03T05:00:00.000Z"), null);
+	// A graph that does not state its end must still end on the UTC date.
+	const { windowEnd: _ignored, ...unstated } = rolling;
+	assert.equal(buildContributionSnapshot([{ ...unstated, year: 2026 }, ...priorYears], "2026-12-03T00:18:56.668Z"), null);
+	assert.notEqual(buildContributionSnapshot([{ ...unstated, year: 2026 }, ...priorYears], "2026-12-02T23:00:00.000Z"), null);
+	// A stated end that is malformed or past UTC+-14 is a shape mismatch.
+	for (const dataTo of ["2026-12-02 12:00:00 -0500", "2026-12-02 23:59:59 -1500", "2026-12-02T23:59:59-05:00"]) {
+		const odd = parseContributionHtml(
+			html.replace('data-to="2026-12-02 23:59:59 -0500"', `data-to="${dataTo}"`),
+		);
+		assert.equal(odd.windowEnd, null, dataTo);
+		assert.equal(buildContributionSnapshot([{ ...odd, year: 2026 }, ...priorYears], "2026-12-03T00:18:56.668Z"), null, dataTo);
+	}
+});
+
 test("contributions reject absent prior views instead of emitting a silent partial snapshot", () => {
 	const current = {
 		days: calendarDays("2025-01-02", "2026-01-01"),

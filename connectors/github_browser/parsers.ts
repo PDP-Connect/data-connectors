@@ -1033,6 +1033,32 @@ function inventoryContinuation(result: InventoryEndResult): Continuation {
 	return { kind: "unknown", reason: result.reason };
 }
 
+// The last day a contribution graph covers, as GitHub states it on the graph:
+// `data-to="2026-12-02 23:59:59 -0500"`. GitHub draws the graph in the
+// viewer's time zone, so this is the viewer's date, which can be a day before
+// or after the UTC date.
+export interface ContributionWindowEnd {
+	date: string;
+	offsetMinutes: number;
+}
+
+// undefined: the graph does not state its end. null: it states one that is not
+// a well-formed end of day within UTC-14..+14.
+function contributionWindowEnd(document: ReturnType<typeof parseHTML>["document"]): ContributionWindowEnd | null | undefined {
+	const graphs = Array.from(document.querySelectorAll(".js-calendar-graph[data-to]"))
+		.filter(node => node.closest(OVERLAY_SELECTOR) === null);
+	if (graphs.length === 0) return undefined;
+	const values = new Set(graphs.map(node => node.getAttribute("data-to") ?? ""));
+	if (values.size !== 1) return null;
+	const match = /^(\d{4}-\d{2}-\d{2}) 23:59:59 ([+-])(\d{2})(\d{2})$/u.exec([...values][0] ?? "");
+	if (!match?.[1] || !match[3] || !match[4]) return null;
+	const date = match[1];
+	if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) return null;
+	const minutes = Number(match[3]) * 60 + Number(match[4]);
+	if (Number(match[4]) > 59 || minutes > 14 * 60) return null;
+	return { date, offsetMinutes: match[2] === "-" ? -minutes : minutes };
+}
+
 export function parseContributionHtml(html: string): {
 	days: LegacyContributionDay[];
 	rejectedDays: number;
@@ -1040,6 +1066,7 @@ export function parseContributionHtml(html: string): {
 	total: number;
 	complete: boolean;
 	unreadableFields: string[];
+	windowEnd?: ContributionWindowEnd | null;
 } {
 	const { document } = parseHTML(html);
 	const days: LegacyContributionDay[] = [];
@@ -1101,6 +1128,7 @@ export function parseContributionHtml(html: string): {
 			level,
 		});
 	}
+	const windowEnd = contributionWindowEnd(document);
 	const heading = contributionHeading(document);
 	if (heading !== null && isUnreadable(heading)) unreadableFields.push("total");
 	const headingMatch = /([\d,]+)\s+contribution/iu.exec(
@@ -1115,17 +1143,32 @@ export function parseContributionHtml(html: string): {
 		total: headingMatch?.[1]
 			? toInt(headingMatch[1])
 			: days.reduce((total, day) => total + day.count, 0),
+		...(windowEnd === undefined ? {} : { windowEnd }),
 	};
 }
 
+// The date the rolling graph must end on. When the graph states its end, that
+// is the viewer's date, and it must be the run's date at the graph's own UTC
+// offset; otherwise the graph must end on the run's UTC date.
+function rollingEndDate(fetchedAt: string, fetchedDate: string, windowEnd: ContributionWindowEnd | null | undefined): string | null {
+	if (windowEnd === undefined) return fetchedDate;
+	if (windowEnd === null) return null;
+	const instant = Date.parse(fetchedAt);
+	if (!Number.isFinite(instant)) return null;
+	const localDate = new Date(instant + windowEnd.offsetMinutes * 60_000).toISOString().slice(0, 10);
+	return localDate === windowEnd.date ? windowEnd.date : null;
+}
+
 export function buildContributionSnapshot(
-	graphs: Array<{ days: LegacyContributionDay[]; total: number; year: number; complete?: boolean }>,
+	graphs: Array<{ days: LegacyContributionDay[]; total: number; year: number; complete?: boolean; windowEnd?: ContributionWindowEnd | null }>,
 	fetchedAt: string,
 ): LegacyContributions | null {
 	const fetchedDate = /^\d{4}-\d{2}-\d{2}/u.exec(fetchedAt)?.[0];
 	const fetchedYear = fetchedDate ? Number(fetchedDate.slice(0, 4)) : NaN;
+	const rollingEnd = fetchedDate ? rollingEndDate(fetchedAt, fetchedDate, graphs[0]?.windowEnd) : null;
 	if (
 		!fetchedDate ||
+		!rollingEnd ||
 		!Number.isFinite(fetchedYear) ||
 		graphs.length !== 4 ||
 		new Set(graphs.map((graph) => graph.year)).size !== 4 ||
@@ -1133,7 +1176,7 @@ export function buildContributionSnapshot(
 	) {
 		return null;
 	}
-	const rollingStart = new Date(`${fetchedDate}T00:00:00Z`);
+	const rollingStart = new Date(`${rollingEnd}T00:00:00Z`);
 	rollingStart.setUTCDate(rollingStart.getUTCDate() - 364);
 	const rollingStartDate = rollingStart.toISOString().slice(0, 10);
 	for (const [index, graph] of graphs.entries()) {
@@ -1141,7 +1184,7 @@ export function buildContributionSnapshot(
 			return null;
 		const actualDates = new Set(graph.days.map((day) => day.date));
 		let date = index === 0 ? rollingStartDate : `${graph.year}-01-01`;
-		const endDate = index === 0 ? fetchedDate : `${graph.year}-12-31`;
+		const endDate = index === 0 ? rollingEnd : `${graph.year}-12-31`;
 		let expectedDays = 0;
 		while (date <= endDate) {
 			if (!actualDates.has(date)) return null;
@@ -1157,7 +1200,7 @@ export function buildContributionSnapshot(
 		for (const day of graph.days) {
 			if (
 				index === 0 &&
-				(day.date < rollingStartDate || day.date > fetchedDate)
+				(day.date < rollingStartDate || day.date > rollingEnd)
 			)
 				continue;
 			if (!daysByDate.has(day.date)) daysByDate.set(day.date, day);

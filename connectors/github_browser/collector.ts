@@ -17,6 +17,7 @@ import {
 } from "./page-evidence.ts";
 import {
 	buildContributionSnapshot,
+	type ContributionWindowEnd,
 	inspectInventoryPage,
 	parseContributionHtml,
 	parseLegacyEventPageItem,
@@ -419,6 +420,7 @@ export async function collectGitHubBrowser(
 					days: LegacyContributionDay[];
 					total: number;
 					year: number;
+					windowEnd?: ContributionWindowEnd | null;
 				}> = [];
 				let considered = 0;
 				let rejected = 0;
