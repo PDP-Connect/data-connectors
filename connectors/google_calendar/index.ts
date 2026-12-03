@@ -78,6 +78,20 @@ function isSyncTokenExpired(error: unknown): boolean {
 	);
 }
 
+function isCalendarBadRequest(error: unknown): boolean {
+	if (error instanceof CalendarApiError) {
+		return error.status === 400;
+	}
+	return (
+		error instanceof Error &&
+		"originalCause" in error &&
+		(error as { originalCause?: unknown }).originalCause instanceof
+			CalendarApiError &&
+		((error as { originalCause: CalendarApiError }).originalCause.status ===
+			400)
+	);
+}
+
 const REFRESH_TOKEN_ENV_VAR = "GOOGLE_CALENDAR_REFRESH_TOKEN";
 const MAX_PAGES_PER_CALENDAR = 200;
 
@@ -162,10 +176,11 @@ interface EventsSyncResult {
 /**
  * Page through one calendar's events once, either incrementally (`syncToken`
  * set) or as a full listing (`syncToken` absent). Shared by both the
- * incremental attempt and the expired-token full-resync fallback in
- * {@link syncCalendarEvents} — those two passes differ only in whether a
- * syncToken is sent, so factoring the loop out keeps each call site's own
- * cognitive complexity within the lint ceiling.
+ * incremental attempt, the rejected-saved-page-token retry (page 1 with the
+ * sync token kept) and the expired-token full-resync fallback in
+ * {@link syncCalendarEvents} — those passes differ only in which tokens are
+ * sent, so factoring the loop out keeps each call site's own cognitive
+ * complexity within the lint ceiling.
  */
 class SavedCalendarPageRejected extends Error {}
 
@@ -247,6 +262,27 @@ async function syncCalendarEvents(args: {
 		const original = error instanceof Error && "originalCause" in error ? error.originalCause : error;
 		if (!isSyncTokenExpired(error) && !(original instanceof SavedCalendarPageRejected)) {
 			throw error;
+		}
+		if (original instanceof SavedCalendarPageRejected && priorSyncToken) {
+			// Only the saved page position was rejected; the sync token may still
+			// be valid. Retry page 1 keeping it, so cancelled tombstones in the
+			// delta still arrive as deletions. Full-resync only if that retry
+			// also fails with 400 or 410 (sync-token expiry).
+			try {
+				const result = await pageThroughEvents({
+					calendarId,
+					client,
+					ctx,
+					cursor,
+					maxPages,
+					syncToken: priorSyncToken,
+				});
+				return { fullResync: false, ...result };
+			} catch (retryError) {
+				if (!isCalendarBadRequest(retryError) && !isSyncTokenExpired(retryError)) {
+					throw retryError;
+				}
+			}
 		}
 		// Expired-token full-resync: discard the saved page and sync tokens. Keep prior
 		// fingerprints while re-listing to avoid emitting duplicates. The caller

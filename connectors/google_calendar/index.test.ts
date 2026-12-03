@@ -567,7 +567,7 @@ for (const mode of ["recovered", "fresh-400", "no-saved-page", "later-page-400"]
 				if (mode === "later-page-400" && optionsSeen.length === 1) {
 					return { events: [], nextPageToken: "later", nextSyncToken: null };
 				}
-				if (mode !== "recovered" || optionsSeen.length === 1) {
+				if (mode === "fresh-400" ? optionsSeen.length <= 2 : mode !== "recovered" || optionsSeen.length === 1) {
 					throw new CalendarApiError(400, "synthetic invalid page");
 				}
 				return { events: [makeEvent({ id: "fresh-event" })], nextPageToken: null, nextSyncToken: "fresh-sync" };
@@ -580,18 +580,55 @@ for (const mode of ["recovered", "fresh-400", "no-saved-page", "later-page-400"]
 		if (mode === "recovered") {
 			await collect();
 			assert.equal(records.filter((r) => r.stream === "events").length, 1);
-			assert.deepEqual(optionsSeen, [{ syncToken: "old-sync", pageToken: "saved-page" }, {}]);
+			assert.deepEqual(optionsSeen, [{ syncToken: "old-sync", pageToken: "saved-page" }, { syncToken: "old-sync" }]);
 			const cursor = lastStateCursor(messages, "events") as { primary: { sync_token?: string; next_page_token?: string } };
 			assert.equal(cursor.primary.sync_token, "fresh-sync");
 			assert.equal(cursor.primary.next_page_token, undefined);
+		} else if (mode === "fresh-400") {
+			// Saved-page 400, then sync-token retry 400: only then full-resync.
+			await collect();
+			assert.deepEqual(optionsSeen, [
+				{ syncToken: "old-sync", pageToken: "saved-page" },
+				{ syncToken: "old-sync" },
+				{},
+			]);
 		} else {
 			await assert.rejects(collect);
 			assert.equal(optionsSeen.length, mode === "no-saved-page" ? 1 : 2);
-			if (mode === "fresh-400") assert.deepEqual(optionsSeen[1], {});
 			if (mode === "later-page-400") assert.equal(optionsSeen[1]?.pageToken, "later");
 		}
 	});
 }
+
+test("a rejected page token retries with the saved sync token and keeps deletions", async () => {
+	const optionsSeen: Array<{ syncToken?: string; pageToken?: string }> = [];
+	const fake = new FakeCalendarClient({
+		calendars: [{ id: "primary", summary: "Work", primary: true, accessRole: "owner", timeZone: null }],
+		onListEvents: (_id, options) => {
+			optionsSeen.push(options);
+			if (optionsSeen.length === 1) {
+				throw new CalendarApiError(400, "synthetic invalid page");
+			}
+			return {
+				events: [makeEvent({ id: "evt-deleted", status: "cancelled" })],
+				nextPageToken: null,
+				nextSyncToken: "fresh-sync",
+			};
+		},
+	});
+	const { ctx, records } = makeContext({
+		state: { events: { primary: { sync_token: "old-sync", next_page_token: "saved-page" } } },
+	});
+	await collectGoogleCalendar(ctx, { clientFactory: () => fake, env: ENV, ...FAKE_TOKEN });
+	assert.deepEqual(optionsSeen, [
+		{ syncToken: "old-sync", pageToken: "saved-page" },
+		{ syncToken: "old-sync" },
+	]);
+	const deleted = records.filter((r) => r.stream === "events");
+	assert.equal(deleted.length, 1);
+	assert.equal(deleted[0]?.data.id, "evt-deleted");
+	assert.equal(deleted[0]?.data.deleted, true);
+});
 
 test("no-op when neither calendars nor events streams are requested", async () => {
 	const fakeClient = new FakeCalendarClient({ calendars: [] });
