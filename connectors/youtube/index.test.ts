@@ -3063,3 +3063,250 @@ test("unsupported watch history range still flushes completed likes coverage", a
 		"completed likes coverage must be reported",
 	);
 });
+
+// ── Playlist read failures name their branch ─────────────────────────────────
+
+const playlistEnd = (overrides: Record<string, unknown> = {}) => ({
+	dataReadable: true,
+	dataItemCount: 1,
+	dataHasContinuation: false,
+	domHasContinuation: false,
+	declaredTotal: null,
+	domItemCount: null,
+	domHasEndMarker: false,
+	verifiedEmpty: false,
+	pageBlocked: false,
+	latestHistoryResponse: null,
+	...overrides,
+});
+
+const syntheticVideo = (n: number) => ({
+	...VIDEO,
+	video_id: `vid${String(n).padStart(8, "0")}`,
+	video_url: `https://www.youtube.com/watch?v=vid${String(n).padStart(8, "0")}`,
+});
+
+/**
+ * One playlist, PL1, whose rendered rows grow by `step` per read up to
+ * `total`. The page keeps a continuation until every row is rendered, then
+ * shows its end marker.
+ */
+function growingPlaylistPage(
+	total: number,
+	step: number,
+	options: {
+		end?: (rendered: number) => Record<string, unknown>;
+		waitStates?: Array<"content" | "empty" | "unreadable">;
+		readVideos?: (rendered: number) => unknown;
+	} = {},
+): FixturePage {
+	const page = new FixturePage(options.waitStates ?? []);
+	const evaluate = page.evaluate.bind(page);
+	let rendered = 0;
+	page.evaluate = async (fn: Function, arg?: unknown) => {
+		if (
+			fn.name === "readListEnd" &&
+			typeof arg === "object" &&
+			arg !== null &&
+			(arg as { kind?: string }).kind === "playlist"
+		)
+			return (
+				options.end?.(rendered) ??
+				playlistEnd({
+					dataItemCount: rendered,
+					domItemCount: rendered,
+					domHasContinuation: rendered < total,
+					domHasEndMarker: rendered >= total,
+				})
+			);
+		if (fn.name === "readListEnd")
+			return playlistEnd({
+				domHasEndMarker: true,
+				dataItemCount: 1,
+				domItemCount: 1,
+			});
+		if (fn.name === "readVideos" && arg === "playlist") {
+			rendered = Math.min(total, rendered + step);
+			if (options.readVideos) return options.readVideos(rendered);
+			return Array.from({ length: rendered }, (_, index) =>
+				syntheticVideo(index),
+			);
+		}
+		return evaluate(fn, arg);
+	};
+	return page;
+}
+
+async function collectPlaylistItems(page: FixturePage) {
+	const records: Record<string, unknown>[] = [];
+	const failures: Array<[string, string]> = [];
+	const diagnostics: string[] = [];
+	setConnectorDiagnosticSink((line) => diagnostics.push(line));
+	try {
+		await collectYoutubeBrowser({
+			page: page as never,
+			requested: new Map([
+				["playlist_items", { name: "playlist_items" }],
+			]) as never,
+			emitRecord: async (_stream, data) => {
+				records.push(data);
+			},
+			emit: async () => undefined,
+			reportStreamFailure: async (stream, message) => {
+				failures.push([stream, message]);
+			},
+			progress: async () => undefined,
+		});
+	} finally {
+		setConnectorDiagnosticSink(undefined);
+	}
+	const readFailures = diagnostics.filter((line) =>
+		line.includes(" list_failed "),
+	);
+	return { records, failures, readFailures };
+}
+
+test("a large playlist is read until YouTube shows its end, not cut at a fixed scroll count", async () => {
+	// 600 videos rendered 10 per scroll step: far more steps than any fixed budget.
+	const { records, failures } = await collectPlaylistItems(
+		growingPlaylistPage(600, 10),
+	);
+	assert.deepEqual(failures, []);
+	assert.equal(records.length, 600);
+});
+
+for (const [name, page, code, end] of [
+	[
+		"content never appears",
+		() => growingPlaylistPage(5, 5, { waitStates: ["content", "unreadable"] }),
+		"page_unreadable",
+		undefined,
+	],
+	[
+		"an empty page without empty proof",
+		() => growingPlaylistPage(5, 5, { waitStates: ["content", "empty"] }),
+		"empty_not_proven",
+		"continuation",
+	],
+	[
+		"no rows parse",
+		() => growingPlaylistPage(5, 5, { readVideos: () => [] }),
+		"rows_unparsed",
+		undefined,
+	],
+	[
+		"the read throws",
+		() =>
+			growingPlaylistPage(5, 5, {
+				readVideos: () => {
+					throw new Error("evaluate timed out");
+				},
+			}),
+		"read_threw",
+		undefined,
+	],
+	[
+		"rows stop growing while a continuation shows",
+		() =>
+			growingPlaylistPage(5, 5, {
+				end: (rendered) =>
+					playlistEnd({
+						dataItemCount: 5,
+						domItemCount: rendered,
+						domHasContinuation: true,
+					}),
+			}),
+		"no_growth_without_end",
+		"continuation",
+	],
+	[
+		"rows stop growing short of the declared total",
+		() =>
+			growingPlaylistPage(5, 5, {
+				end: (rendered) =>
+					playlistEnd({
+						dataItemCount: 5,
+						domItemCount: rendered,
+						declaredTotal: 7,
+						domHasEndMarker: true,
+					}),
+			}),
+		"no_growth_without_end",
+		"declared_mismatch",
+	],
+	// The page-load data holds only the first page; continuation rows render
+	// beyond it. Whether YouTube updates that data in place is unproven.
+	[
+		"rendered rows exceed the page-load data",
+		() =>
+			growingPlaylistPage(300, 100, {
+				end: (rendered) =>
+					playlistEnd({
+						dataItemCount: 100,
+						domItemCount: rendered,
+						domHasEndMarker: rendered >= 300,
+					}),
+			}),
+		"no_growth_without_end",
+		"dom_exceeds_data",
+	],
+	[
+		"rows stop growing with no end marker",
+		() =>
+			growingPlaylistPage(5, 5, {
+				end: (rendered) =>
+					playlistEnd({
+						dataReadable: false,
+						dataItemCount: 0,
+						domItemCount: rendered,
+					}),
+			}),
+		"no_growth_without_end",
+		"no_end_proof",
+	],
+] as const) {
+	test(`a playlist read failure names its branch: ${name}`, async () => {
+		const { failures, readFailures } = await collectPlaylistItems(page());
+		assert.equal(failures.length, 1);
+		const [stream, message] = failures[0] ?? ["", ""];
+		assert.equal(stream, "playlist_items");
+		assert.ok(message.startsWith(`playlist_items_${code}: `), message);
+		assert.ok(message.includes("PL1"), message);
+		assert.equal(readFailures.length, 1, readFailures.join("\n"));
+		const line = readFailures[0] ?? "";
+		const fields = JSON.parse(line.slice(line.indexOf("{")));
+		assert.equal(fields.list, "PL1");
+		assert.equal(fields.code, code);
+		assert.equal(typeof fields.rows, "number");
+		assert.equal(fields.end, end);
+		// Bounded: fits the phone host's line budget and carries no row content.
+		assert.ok(line.length <= 150, `${line.length}: ${line}`);
+		assert.ok(
+			!line.includes(VIDEO.video_title) && !line.includes("vid0"),
+			line,
+		);
+	});
+}
+
+test("a playlist read failure reports a long playlist id within the line budget", async () => {
+	const longId = `PL${"x".repeat(32)}`;
+	const page = growingPlaylistPage(5000, 5000, {
+		end: () =>
+			playlistEnd({
+				dataItemCount: 5000,
+				domItemCount: 5000,
+				declaredTotal: 5001,
+				domHasEndMarker: true,
+			}),
+	});
+	const evaluate = page.evaluate.bind(page);
+	page.evaluate = async (fn: Function, arg?: unknown) =>
+		fn.name === "readPlaylistLinks"
+			? [{ id: longId, url: `https://www.youtube.com/playlist?list=${longId}` }]
+			: evaluate(fn, arg);
+	const { readFailures } = await collectPlaylistItems(page);
+	const [line = ""] = readFailures;
+	assert.equal(readFailures.length, 1);
+	assert.ok(line.includes(longId), line);
+	assert.ok(line.length <= 150, `${line.length}: ${line}`);
+});

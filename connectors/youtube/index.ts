@@ -29,6 +29,8 @@ import {
 } from "./browser-dom.ts";
 import {
 	enumerationEnded,
+	listEndGap,
+	type ListEndGap,
 	readHistoryResponseEvidence,
 	type ListEnd,
 	type ListKind,
@@ -54,7 +56,6 @@ const PAGE_HYDRATION_WAIT_MS = 2_000;
 const SCROLLS = {
 	subscriptions: 3,
 	playlists: 5,
-	playlist_items: 20,
 } as const;
 const LIST_CONTINUATION_SELECTORS: Record<ListKind, string> = {
 	history: "ytd-item-section-renderer ytd-continuation-item-renderer",
@@ -814,6 +815,8 @@ async function readPlaylistIndex(
 interface VideoReadResult extends ListRead<BrowserVideo> {
 	readonly verifiedEmpty: boolean;
 	readonly partialCheckpointAllowed: boolean;
+	/** The end check a playlist read failed; null when its end was proven. */
+	readonly endGap?: ListEndGap | null;
 	readonly stopReason?: string;
 	readonly scannedCount?: number;
 	readonly parsedCount?: number;
@@ -1375,11 +1378,17 @@ async function readHistoryVideoList(
 	};
 }
 
+/** What a playlist read had done when it stopped, for its failure report. */
+interface PlaylistReadProgress {
+	rows: number;
+	rounds: number;
+}
+
 async function readVideoList(
 	page: BrowserCollectContext["page"],
 	url: string,
-	rounds: number,
 	mode: "playlist",
+	progress: PlaylistReadProgress,
 	capture?: BrowserCollectContext["capture"],
 ): Promise<VideoReadResult> {
 	await page.goto(url, { waitUntil: "domcontentloaded" });
@@ -1406,6 +1415,9 @@ async function readVideoList(
 			evidence,
 			verifiedEmpty: evidence.kind === "page-data-empty",
 			partialCheckpointAllowed: false,
+			endGap:
+				listEndGap(end, 0) ??
+				(evidence.kind === "unproven" ? "no_end_proof" : null),
 		};
 	}
 	const seen = new Set<string>();
@@ -1414,7 +1426,11 @@ async function readVideoList(
 	let noChangeRounds = 0;
 	const selector =
 		"yt-lockup-view-model, ytd-playlist-video-renderer, ytd-playlist-panel-video-renderer";
-	for (let round = 0; round <= rounds; round += 1) {
+	// No fixed scroll budget: the read runs until two reads in a row add no
+	// video. Each read that continues adds at least one new video, so a
+	// finite playlist ends the loop and a long one is read to its end. Only
+	// YouTube's own end evidence below makes the read complete.
+	for (;;) {
 		const previousCount = out.length;
 		const batch = await page.evaluate(readPlaylistVideosInBrowser, mode);
 		for (const video of batch) {
@@ -1424,17 +1440,18 @@ async function readVideoList(
 				out.push(video);
 			}
 		}
+		progress.rows = out.length;
 		noChangeRounds = out.length === previousCount ? noChangeRounds + 1 : 0;
 		if (noChangeRounds >= 2) break;
-		if (round < rounds)
-			continuationRemoved =
-				(await scroll(
-					page,
-					1,
-					selector,
-					LIST_CONTINUATION_SELECTORS.playlist,
-					1_500,
-				)) || continuationRemoved;
+		continuationRemoved =
+			(await scroll(
+				page,
+				1,
+				selector,
+				LIST_CONTINUATION_SELECTORS.playlist,
+				1_500,
+			)) || continuationRemoved;
+		progress.rounds += 1;
 	}
 	if (out.length === 0) throw new Error("youtube_video_parse_mismatch");
 	const pageEnd = await page.evaluate(readListEndInBrowser, {
@@ -1454,16 +1471,68 @@ async function readVideoList(
 		evidence,
 		verifiedEmpty: false,
 		partialCheckpointAllowed: false,
+		endGap: listEndGap(pageEnd, out.length, continuationRemoved),
 	};
 }
 
-function readPlaylistVideoList(
-	page: BrowserCollectContext["page"],
-	url: string,
-	rounds: number,
-	capture?: BrowserCollectContext["capture"],
-): Promise<VideoReadResult> {
-	return readVideoList(page, url, rounds, "playlist", capture);
+/**
+ * Why a playlist read (playlist items, likes, Watch Later) failed. Each code
+ * names one branch, so a run log says where the read stopped.
+ */
+type PlaylistReadFailureCode =
+	| "page_unreadable"
+	| "empty_not_proven"
+	| "rows_unparsed"
+	| "no_growth_without_end"
+	| "read_threw";
+
+const PLAYLIST_READ_FAILURE_TEXT: Record<
+	PlaylistReadFailureCode,
+	(list: string, rows: number, rounds: number) => string
+> = {
+	page_unreadable: (list) =>
+		`YouTube list ${list} did not show its videos before the page-read deadline.`,
+	empty_not_proven: (list) =>
+		`YouTube list ${list} showed no videos but did not confirm that it is empty.`,
+	rows_unparsed: (list) =>
+		`YouTube list ${list} showed videos that the connector could not read.`,
+	no_growth_without_end: (list, rows, rounds) =>
+		`YouTube list ${list} stopped loading videos after ${rows} (${rounds} scroll steps) but did not show the end of the list.`,
+	read_threw: (list, rows, rounds) =>
+		`Reading YouTube list ${list} failed after ${rows} videos (${rounds} scroll steps).`,
+};
+
+/**
+ * Report one failed playlist read: a retryable stream failure whose message
+ * starts with the stream and code, and one run-log line with the list id and
+ * counts. No titles or other row content.
+ */
+async function reportPlaylistReadFailure(
+	streams: StreamReporter,
+	stream: string,
+	list: string,
+	code: PlaylistReadFailureCode,
+	progress: PlaylistReadProgress,
+	end: ListEndGap | null,
+): Promise<void> {
+	// One line per failed read, kept within the phone host's line budget.
+	connectorDiagnostic("youtube", "list_failed", {
+		list,
+		code,
+		rows: progress.rows,
+		end: end ?? undefined,
+	});
+	await streams.fail(
+		stream,
+		`${stream}_${code}: ${PLAYLIST_READ_FAILURE_TEXT[code](list, progress.rows, progress.rounds)}`,
+	);
+}
+
+function playlistReadErrorCode(error: unknown): PlaylistReadFailureCode {
+	const message = error instanceof Error ? error.message : "";
+	if (message === "youtube_playlist_page_unreadable") return "page_unreadable";
+	if (message === "youtube_video_parse_mismatch") return "rows_unparsed";
+	return "read_threw";
 }
 
 function readWatchHistoryList(
@@ -1490,29 +1559,24 @@ async function readableVideos(
 	ctx: BrowserContext,
 	streams: StreamReporter,
 	url: string,
-	rounds: number,
 	stream: string,
 	historyCursor?: HistoryCursor,
 	historyRecord?: HistoryStreamRecord,
 	historyIdentityForVideo?: (video: BrowserVideo) => string,
 ): Promise<VideoReadResult | null> {
+	if (stream !== "watch_history")
+		return readablePlaylistVideos(ctx, streams, url, stream);
 	try {
-		const result =
-			stream === "watch_history"
-				? await readWatchHistoryList(
-						ctx.page,
-						url,
-						ctx.capture,
-						historyCursor,
-						ctx.collectionMode,
-						historyRecord,
-						historyIdentityForVideo,
-					)
-				: await readPlaylistVideoList(ctx.page, url, rounds, ctx.capture);
-		if (
-			!result.exhausted &&
-			(stream !== "watch_history" || !result.partialCheckpointAllowed)
-		)
+		const result = await readWatchHistoryList(
+			ctx.page,
+			url,
+			ctx.capture,
+			historyCursor,
+			ctx.collectionMode,
+			historyRecord,
+			historyIdentityForVideo,
+		);
+		if (!result.exhausted && !result.partialCheckpointAllowed)
 			await streams.fail(stream);
 		return result;
 	} catch (error) {
@@ -1522,6 +1586,47 @@ async function readableVideos(
 				? error.message
 				: undefined;
 		await streams.fail(stream, preciseReason);
+		return null;
+	}
+}
+
+async function readablePlaylistVideos(
+	ctx: BrowserContext,
+	streams: StreamReporter,
+	url: string,
+	stream: string,
+): Promise<VideoReadResult | null> {
+	const list = new URL(url).searchParams.get("list") ?? "unknown";
+	const progress: PlaylistReadProgress = { rows: 0, rounds: 0 };
+	try {
+		const result = await readVideoList(
+			ctx.page,
+			url,
+			"playlist",
+			progress,
+			ctx.capture,
+		);
+		if (!result.exhausted)
+			await reportPlaylistReadFailure(
+				streams,
+				stream,
+				list,
+				result.items.length === 0
+					? "empty_not_proven"
+					: "no_growth_without_end",
+				progress,
+				result.endGap ?? "no_end_proof",
+			);
+		return result;
+	} catch (error) {
+		await reportPlaylistReadFailure(
+			streams,
+			stream,
+			list,
+			playlistReadErrorCode(error),
+			progress,
+			null,
+		);
 		return null;
 	}
 }
@@ -1571,9 +1676,10 @@ export async function collectYoutubeBrowser(
 	const capturedAt = new Date().toISOString();
 	const { page, requested } = ctx;
 	const streams = createStreamReporter(ctx);
-	const failPlaylistStreams = async (message?: string) => {
+	const failPlaylistStreams = async (code: string, message: string) => {
 		for (const stream of ["playlists", "playlist_items"])
-			if (requested.has(stream)) await streams.fail(stream, message);
+			if (requested.has(stream))
+				await streams.fail(stream, `${stream}_${code}: ${message}`);
 	};
 	const coverage = new Map<string, CoverageFact>(
 		[...requested.keys()].map((stream) => [
@@ -1785,6 +1891,7 @@ export async function collectYoutubeBrowser(
 			if (state === "unreadable") {
 				playlistIndexReadable = false;
 				await failPlaylistStreams(
+					"playlist_index_unreadable",
 					"YouTube did not expose a readable playlist index.",
 				);
 			} else {
@@ -1806,14 +1913,19 @@ export async function collectYoutubeBrowser(
 						playlistIndexReadable = false;
 						await streams.fail(
 							stream,
-							"YouTube showed playlist index content, but the connector could not parse any playlist links.",
+							`${stream}_playlist_index_unparsed: YouTube showed playlist index content, but the connector could not parse any playlist links.`,
 						);
-					} else if (!result.exhausted) await streams.fail(stream);
+					} else if (!result.exhausted)
+						await streams.fail(
+							stream,
+							`${stream}_playlist_index_end_not_proven: YouTube did not show the end of the playlist index, so the list may be incomplete.`,
+						);
 				}
 			}
 		} catch {
 			playlistIndexReadable = false;
 			await failPlaylistStreams(
+				"playlist_index_read_threw",
 				"YouTube playlist index navigation or parsing failed.",
 			);
 		}
@@ -1866,7 +1978,6 @@ export async function collectYoutubeBrowser(
 						ctx,
 						streams,
 						playlist.url,
-						SCROLLS.playlist_items,
 						"playlist_items",
 					);
 					playlistItemsEmptyProven = playlistItemsEmptyProven &&
@@ -1884,7 +1995,7 @@ export async function collectYoutubeBrowser(
 					playlistItemsEmptyProven = false;
 					await streams.fail(
 						"playlist_items",
-						`YouTube playlist ${playlist.id} items could not be collected.`,
+						`playlist_items_record_emit_threw: YouTube playlist ${playlist.id} items could not be saved.`,
 					);
 				}
 			}
@@ -1907,7 +2018,6 @@ export async function collectYoutubeBrowser(
 			ctx,
 			streams,
 			`${HOME}playlist?list=${list}`,
-			SCROLLS.playlist_items,
 			stream,
 		);
 		if (!result) continue;
@@ -1947,7 +2057,6 @@ export async function collectYoutubeBrowser(
 			ctx,
 			streams,
 			`${HOME}feed/history`,
-			0,
 			"watch_history",
 			priorCursor,
 			async (video, position) => {

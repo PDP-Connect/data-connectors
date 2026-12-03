@@ -178,6 +178,82 @@ const ITEM_KEYS_FOR_HISTORY = new Set([
 ]);
 
 /**
+ * The first end check a list read failed, or null when the source proved
+ * exhaustion. `enumerationEnded` is this returning null; the names exist so a
+ * failed read can say which proof was missing.
+ */
+export type ListEndGap =
+	| "blocked"
+	| "repeat_token"
+	| "discarded_rows"
+	| "continuation"
+	| "rows_unread"
+	| "dom_exceeds_data"
+	| "empty_conflict"
+	| "declared_mismatch"
+	| "no_end_proof";
+
+export function listEndGap(
+	end: ListEnd | null | undefined,
+	renderedCount: number,
+	continuationFollowed = false,
+	discardedRows = 0,
+): ListEndGap | null {
+	if (!end || end.pageBlocked !== false) return "blocked";
+	const latestHistoryResponse = end.latestHistoryResponse;
+	const historyResponseIsCurrent = latestHistoryResponse?.recognized === true;
+	if (historyResponseIsCurrent && latestHistoryResponse.repeatedContinuation)
+		return "repeat_token";
+	const dataHasContinuation = historyResponseIsCurrent
+		? latestHistoryResponse.hasContinuation
+		: end.dataHasContinuation;
+	const historySourceItemCount =
+		end.dataItemCount + (latestHistoryResponse?.continuationItemCount ?? 0);
+	if (discardedRows > 0) return "discarded_rows";
+	if (
+		(!historyResponseIsCurrent && end.domHasContinuation) ||
+		dataHasContinuation
+	)
+		return "continuation";
+	if (
+		(end.domItemCount !== null && end.domItemCount > renderedCount) ||
+		(end.dataReadable && historySourceItemCount > renderedCount)
+	)
+		return "rows_unread";
+	if (
+		!historyResponseIsCurrent &&
+		end.dataReadable &&
+		end.domItemCount !== null &&
+		end.domItemCount > end.dataItemCount
+	)
+		return "dom_exceeds_data";
+	if (
+		end.verifiedEmpty &&
+		(renderedCount > 0 || (end.domItemCount !== null && end.domItemCount > 0))
+	)
+		return "empty_conflict";
+	if (
+		!historyResponseIsCurrent &&
+		end.declaredTotal !== null &&
+		end.declaredTotal !== renderedCount
+	)
+		return "declared_mismatch";
+	if (historyResponseIsCurrent) return null;
+	if (end.domHasEndMarker || continuationFollowed) return null;
+	if (
+		end.dataReadable &&
+		!end.dataHasContinuation &&
+		!end.domHasContinuation &&
+		end.dataItemCount > 0 &&
+		renderedCount >= end.dataItemCount &&
+		(end.domItemCount === null || renderedCount >= end.domItemCount)
+	)
+		return null;
+	if (end.verifiedEmpty && renderedCount === 0) return null;
+	return "no_end_proof";
+}
+
+/**
  * True only when the source proves exhaustion: a verified empty list has no
  * rows, a readable list has no data or DOM continuation and all source entries
  * were read, a followed continuation disappeared, or the page showed an
@@ -190,53 +266,9 @@ export function enumerationEnded(
 	continuationFollowed = false,
 	discardedRows = 0,
 ): boolean {
-	if (!end || end.pageBlocked !== false) return false;
-	const latestHistoryResponse = end.latestHistoryResponse;
-	const historyResponseIsCurrent = latestHistoryResponse?.recognized === true;
-	if (historyResponseIsCurrent && latestHistoryResponse.repeatedContinuation)
-		return false;
-	const dataHasContinuation = historyResponseIsCurrent
-		? latestHistoryResponse.hasContinuation
-		: end.dataHasContinuation;
-	const historySourceItemCount =
-		end.dataItemCount + (latestHistoryResponse?.continuationItemCount ?? 0);
-	const knownRowsExceedEmitted =
-		(end.domItemCount !== null && end.domItemCount > renderedCount) ||
-		(end.dataReadable && historySourceItemCount > renderedCount);
-	const renderedRowsMissingFromData =
-		!historyResponseIsCurrent &&
-		end.dataReadable &&
-		end.domItemCount !== null &&
-		end.domItemCount > end.dataItemCount;
-	const declaredMismatch =
-		!historyResponseIsCurrent &&
-		end.declaredTotal !== null &&
-		end.declaredTotal !== renderedCount;
-	if (
-		discardedRows > 0 ||
-		(!historyResponseIsCurrent && end.domHasContinuation) ||
-		dataHasContinuation ||
-		knownRowsExceedEmitted ||
-		renderedRowsMissingFromData ||
-		(end.verifiedEmpty &&
-			(renderedCount > 0 ||
-				(end.domItemCount !== null && end.domItemCount > 0))) ||
-		declaredMismatch
-	)
-		return false;
-	if (historyResponseIsCurrent) return true;
-	if (end.domHasEndMarker || continuationFollowed) return true;
-	if (
-		end.dataReadable &&
-		!end.dataHasContinuation &&
-		!end.domHasContinuation &&
-		end.dataItemCount > 0 &&
-		renderedCount >= end.dataItemCount &&
-		(end.domItemCount === null || renderedCount >= end.domItemCount)
-	)
-		return true;
-	if (end.verifiedEmpty) return renderedCount === 0;
-	return false;
+	return (
+		listEndGap(end, renderedCount, continuationFollowed, discardedRows) === null
+	);
 }
 
 const PAGE_DATA_HELPERS = String.raw`
