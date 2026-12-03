@@ -204,6 +204,7 @@ async function* walkDir(
 		if (!hasSupportedExtension(entry.name)) {
 			if (
 				NON_MEDIA_MACOS_METADATA.has(entry.name) ||
+				entry.name.toLowerCase() === ".xmp" ||
 				NON_MEDIA_SIDECAR_EXTENSIONS.has(extname(entry.name).toLowerCase())
 			) {
 				continue;
