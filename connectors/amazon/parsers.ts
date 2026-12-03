@@ -180,6 +180,7 @@ function collectListPageItems(
 ): ListPageItem[] {
 	const items: ListPageItem[] = [];
 	const asinRowsByName = new Map<string, number>();
+	const seenAsins = new Set<string>();
 	for (const titleEl of card.querySelectorAll<HTMLElement>(
 		".yohtmlc-product-title",
 	)) {
@@ -188,15 +189,28 @@ function collectListPageItems(
 			continue;
 		}
 		if (item.asin) {
+			if (seenAsins.has(item.asin)) {
+				continue;
+			}
+			seenAsins.add(item.asin);
 			const name = normalizeItemName(item.name);
 			asinRowsByName.set(name, (asinRowsByName.get(name) ?? 0) + 1);
 		}
 		items.push(item);
 	}
-	// A name-only row is redundant only if exactly one identified row matches.
-	return items.filter(
-		(item) => item.asin || asinRowsByName.get(normalizeItemName(item.name)) !== 1,
-	);
+	// Drop one redundant name-only copy when exactly one distinct ASIN matches.
+	const droppedNameOnly = new Set<string>();
+	return items.filter((item) => {
+		if (item.asin) {
+			return true;
+		}
+		const name = normalizeItemName(item.name);
+		if (asinRowsByName.get(name) !== 1 || droppedNameOnly.has(name)) {
+			return true;
+		}
+		droppedNameOnly.add(name);
+		return false;
+	});
 }
 
 function parseOrderCard(
@@ -1068,8 +1082,8 @@ export function parseCurrencyCents(
 /**
  * Canonical form for name-based item identity. Collapses runs of whitespace
  * (so "Item  Name" and "Item\tName" dedupe), trims, and lowercases. Used as
- * the map key in mergeDetailByKey and by itemId's name fallback, so both
- * sides agree on what "same item" means.
+ * the map key in collectListPageItems and mergeDetailByKey and by itemId's
+ * name fallback, so each path agrees on what "same item" means.
  */
 function normalizeItemName(name: string): string {
 	return name.replace(ITEM_ID_WHITESPACE_RE, " ").trim().toLowerCase();
