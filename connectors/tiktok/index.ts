@@ -1854,6 +1854,12 @@ export async function collectTikTok(
 				added += 1;
 			}
 			if (!page.hasMore) {
+				if (pages > 0 && added === 0 && total === null) {
+					throw new TikTokStop(
+						"incomplete",
+						"/api/user/collection_list/ said it had more but gave no new page",
+					);
+				}
 				return {
 					entries,
 					list: [...byId.values()],
