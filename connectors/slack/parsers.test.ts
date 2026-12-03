@@ -55,6 +55,9 @@ test("parseBlob: returns empty object for null / empty / garbage", () => {
 	assert.deepEqual(parseBlob(undefined), {});
 	assert.deepEqual(parseBlob(""), {});
 	assert.deepEqual(parseBlob("{not json"), {});
+	for (const payload of ["null", "[]", "true", "17", '"text"']) {
+		assert.deepEqual(parseBlob(payload), {});
+	}
 });
 
 test("parseBlob: decodes Uint8Array payload", () => {
@@ -407,6 +410,30 @@ test("buildMessageAttachmentRecords: one per attachment, id ordered by index", (
 });
 
 // ─── File + canvas + channel-canvas index ──────────────────────────────
+
+test("literal-null message and file blobs use archive columns", () => {
+	const row = { ...messageRowFromFixture(), DATA: "null" };
+	const message = () =>
+		buildMessageRecord(parseMessageRow(row, "2026-04-22T00:00:00.000Z"));
+	const file = () =>
+		buildFileRecord({
+			id: "F1",
+			filename: "a.pdf",
+			url: "https://files.slack.com/a.pdf",
+			mode: "hosted",
+			data: "null",
+		});
+	assert.doesNotThrow(message);
+	assert.doesNotThrow(file);
+	assert.equal(message().id, "C1:1714000000.000100");
+	assert.equal(message().sent_at, tsToIso(row.TS));
+	assert.equal(message().user_id, null);
+	assert.equal(message().metadata_event_type, null);
+	assert.equal(file().id, "F1");
+	assert.equal(file().name, "a.pdf");
+	assert.equal(file().mimetype, null);
+	assert.equal(file().created_at, null);
+});
 
 test("buildFileRecord: flattens core file metadata", () => {
 	const rec = buildFileRecord({
