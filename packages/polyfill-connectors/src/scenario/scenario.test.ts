@@ -783,6 +783,17 @@ test("ScenarioMismatchError.nearestMiss names the differing component directly (
 	);
 });
 
+test("a replayed Response names the URL it answered, as a live fetch's does", async () => {
+	const [run] = toyScenario([widgetsInteraction(1, "w1")]).runs;
+	if (!run) {
+		throw new Error("test setup: expected a run");
+	}
+	const response = await createReplayFetch(run).fetch(
+		"https://toy.example/widgets",
+	);
+	assert.equal(response.url, "https://toy.example/widgets");
+});
+
 test("assertAllConsumed throws UnconsumedInteractionsError listing every unconsumed seq", async () => {
 	const [run] = toyScenario([
 		widgetsInteraction(1, "w1"),

@@ -20,17 +20,19 @@
  */
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { writeBrowserHarReplayPreload } from "./browser-har-replay.ts";
+import { createReplayFetch } from "./replay.ts";
 import {
 	createClockObserver,
 	createTraceReplayClock,
 	REPLAY_TIME_SCALE,
 	scaleReplayDelayMs,
+	startFetchBridgeServer,
 	writeRecordPreload,
 	writeReplayBridgePreload,
 } from "./subprocess-fetch-preloads.ts";
@@ -460,6 +462,65 @@ test("generated preloads (record, replay bridge, browser HAR replay): the browse
 			}
 		}
 	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("writeReplayBridgePreload: a replayed Response names the URL the connector asked for, as a live fetch's does", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "replay-response-url-"));
+	const replay = createReplayFetch({
+		start: { scope: { streams: [{ name: "widgets" }] }, state: null },
+		interactions: [
+			{
+				seq: 1,
+				request: {
+					method: "GET",
+					origin: "https://toy.example",
+					path: "/widgets",
+					query: [["page", "2"]],
+				},
+				response: {
+					status: 200,
+					content_type: "application/json",
+					body: { ok: true },
+				},
+			},
+		],
+		expected: { records: {}, final_state: null },
+	});
+	const bridge = await startFetchBridgeServer(replay.fetch);
+	try {
+		const preloadPath = writeReplayBridgePreload(bridge.url, {
+			workspace: { dir },
+		});
+		const script = [
+			"const response = await fetch('https://toy.example/widgets?page=2');",
+			"process.stdout.write(JSON.stringify({ url: response.url, body: await response.json() }));",
+		].join("\n");
+		const child = spawn(
+			process.execPath,
+			["--import", preloadPath, "--input-type=module", "-e", script],
+			{ stdio: ["ignore", "pipe", "pipe"] },
+		);
+		let stdout = "";
+		let stderr = "";
+		child.stdout.on("data", (chunk: Buffer) => {
+			stdout += chunk.toString();
+		});
+		child.stderr.on("data", (chunk: Buffer) => {
+			stderr += chunk.toString();
+		});
+		const code = await new Promise<number | null>((resolve) =>
+			child.on("close", resolve),
+		);
+		assert.equal(code, 0, stderr);
+		assert.deepEqual(JSON.parse(stdout), {
+			url: "https://toy.example/widgets?page=2",
+			body: { ok: true },
+		});
+		replay.assertAllConsumed();
+	} finally {
+		await bridge.close();
 		rmSync(dir, { recursive: true, force: true });
 	}
 });
