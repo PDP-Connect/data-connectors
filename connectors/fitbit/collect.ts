@@ -673,7 +673,16 @@ export class StreamCollector {
 			if (family !== undefined) {
 				family.unplaceable += 1;
 			}
-			this.countUnreadable(null, timeKey);
+			// A refused record is never offered to the runtime's selection, but
+			// a readable id the resource filter excludes cannot create a gap.
+			const id =
+				typeof record.id === "string" && record.id !== "" ? record.id : null;
+			if (id !== null && this.resources !== null && !this.resources.has(id)) {
+				this.tally.unreadableTotal += 1;
+				this.tally.outsideWindow += 1;
+			} else {
+				this.countUnreadable(null, timeKey);
+			}
 			return;
 		}
 		if (family !== undefined) {

@@ -20,12 +20,14 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { ZipPolicyViolationError } from "../../packages/polyfill-connectors/src/bounded-zip-archive.ts";
+import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	canonicalMembers,
 	canonicalParts,
 	canonicalRows,
 	canonicalZip,
 	EXPORTED_AT,
+	exercise,
 	jsonMember,
 	legacyMember,
 	neverReadMembers,
@@ -68,6 +70,8 @@ import {
 	type PartInspection,
 	ZIP_ADDRESS_LIMIT,
 } from "./archive.ts";
+import { StreamCollector } from "./collect.ts";
+import { buildExercise } from "./parsers.ts";
 
 const TEMP = mkdtempSync(join(tmpdir(), "pdpp-fitbit-archive-test-"));
 const LARGE_FIXTURE_BASE_DIR =
@@ -853,6 +857,32 @@ test("an upload without Global Export Data/ is a layout change when a Google-era
 	}
 });
 
+test("a README under Global Export Data is not an export", () => {
+	assert.deepEqual(refusal(inspectZip([{ name: legacyMember("README"), data: Buffer.from("README") }])), {
+		failure: "not_fitbit",
+		code: null,
+	});
+});
+
+test("schema rejection keeps a readable log ID for the resource filter", async () => {
+	const chosen = "21000000002";
+	const ctx = {
+		requested: new Map([["activities", { name: "activities", resources: [chosen] }]]),
+		isRecordSelected: (_stream: string, record: { id?: unknown }) => record.id === chosen,
+		emitRecord: async () => assert.fail("invalid record must not emit"),
+	} as unknown as CollectContext;
+	const collector = new StreamCollector(ctx, "activities");
+	const excluded = buildExercise(exercise({ logId: 21_000_000_001 }), EXPORTED_AT);
+	const included = buildExercise(exercise({ logId: 21_000_000_002 }), EXPORTED_AT);
+	assert.equal(excluded.kind, "record");
+	assert.equal(included.kind, "record");
+	await collector.take({ ...excluded, record: { ...excluded.record, start_date: "not-a-date" } });
+	await collector.take({ ...included, record: { ...included.record, start_date: "not-a-date" } });
+	assert.equal(collector.tally.schemaRejected, 2);
+	assert.equal(collector.tally.unreadable, 1, "only the selected log can create a gap");
+	assert.equal(collector.tally.outsideWindow, 1);
+});
+
 test("a stream is a layout change only when its own legacy families are all gone and its counterpart is there", () => {
 	const noSleep = inspected(inspectZip(canonicalMembers({ sleep: [] })));
 	assert.deepEqual(noSleep.googleEra, {
@@ -918,8 +948,9 @@ test("family members match by their whole basename, directly in Global Export Da
 			"sleep-2026-03-14.csv",
 			"resting_heart_rate_2026-04-03.json",
 		]
-			.map((base) => ({ name: legacyMember(base), data }))
+			.map((base): ZipMember => ({ name: legacyMember(base), data }))
 			.concat([
+				jsonMember("steps-2026-04-04.json", []),
 				{
 					name: `${ROOT}Physical Activity_GoogleData/steps_readme.txt`,
 					data,
@@ -932,7 +963,10 @@ test("family members match by their whole basename, directly in Global Export Da
 				{ name: `${ROOT}XGlobal Export Data/steps-2026-04-04.json`, data },
 			]),
 	);
-	assert.deepEqual(familyNames(inspection), noFamilies());
+	assert.deepEqual(familyNames(inspection), {
+		...noFamilies(),
+		steps: [legacyMember("steps-2026-04-04.json")],
+	});
 });
 
 test("exercise pages sort by their number, not their name", () => {

@@ -346,6 +346,38 @@ test("a page cap with a continuation token discloses truncation instead of claim
 		(considered as number) > (covered as number),
 		`truncation must read as a shortfall, got ${String(covered)}/${String(considered)}`,
 	);
+	const truncated = messages.find(
+		(message): message is Extract<typeof message, { type: "STATE" }> =>
+			message.type === "STATE" && message.stream === "events",
+	);
+	assert.ok(truncated);
+	assert.equal((truncated.cursor as { primary: { next_page_token?: string } }).primary.next_page_token, "page2");
+
+	const resumed = makeContext({ state: { events: truncated.cursor } });
+	await collectGoogleCalendar(resumed.ctx, {
+		clientFactory: () => fakeClient,
+		env: ENV,
+		maxPagesPerCalendar: 1,
+		...FAKE_TOKEN,
+	});
+	assert.deepEqual(fakeClient.calls.filter((call) => call.method === "listEventsPage").map((call) => call.args), [
+		{ calendarId: "primary", options: {} },
+		{ calendarId: "primary", options: { pageToken: "page2" } },
+	]);
+	const finished = resumed.messages.find(
+		(message): message is Extract<typeof message, { type: "STATE" }> =>
+			message.type === "STATE" && message.stream === "events",
+	);
+	assert.ok(finished);
+	const finalCalendar = (finished.cursor as {
+		primary: { sync_token?: string; next_page_token?: string };
+	}).primary;
+	assert.equal(finalCalendar.sync_token, "sync-final");
+	assert.equal(finalCalendar.next_page_token, undefined);
+	assert.deepEqual([...records, ...resumed.records].filter((row) => row.stream === "events").map((row) => row.data.id), [
+		"evt1",
+		"evt2",
+	]);
 });
 
 test("carries forward the prior syncToken cursor on an incremental run", async () => {

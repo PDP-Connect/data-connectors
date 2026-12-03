@@ -860,6 +860,15 @@ export function inspectExport(parts: readonly OpenPart[]): ExportInspection {
 		}
 	}
 
+	// A directory name alone is not evidence of an export. Keep the ambiguous-root safety check above.
+	if (seen.size === 0) {
+		return refused(
+			listings.some((listing) => listing.googleEra)
+				? "google_era_only"
+				: "not_fitbit",
+		);
+	}
+
 	const byKind = new Map<MemberKind, { kept: KeptName; part: number }[]>();
 	for (const entry of seen.values()) {
 		if (!duplicated.has(entry.kept.name)) {

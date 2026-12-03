@@ -202,17 +202,31 @@ test("listEventsPage surfaces cancelled events for deletion tombstones", async (
 	assert.equal(page.events[0]?.status, "cancelled");
 });
 
-test("listEventsPage rejects malformed JSON instead of returning an empty event page", async () => {
-	const transport = makeFetch([new Response("not json", { status: 200 })]);
+test("listEventsPage classifies malformed success bodies without echoing them", async () => {
+	const body = "<html>private event text";
+	const transport = makeFetch([new Response(body, { status: 200 })]);
 	const client = new GoogleCalendarClient({
 		accessToken: "synthetic-calendar-test",
 		fetch: transport.fetch,
 	});
 	await assert.rejects(
 		() => client.listEventsPage("synthetic-calendar"),
-		SyntaxError,
+		(error: unknown) =>
+			error instanceof CalendarApiError &&
+			error.status === 200 &&
+			error.bodySnippet === "<html>" &&
+			!JSON.stringify(error).includes("private event text"),
 	);
 	assert.equal(transport.calls.length, 1);
+});
+
+test("listEventsPage preserves an empty success body", async () => {
+	const transport = makeFetch([new Response("", { status: 200 })]);
+	const client = new GoogleCalendarClient({
+		accessToken: "synthetic-calendar-test",
+		fetch: transport.fetch,
+	});
+	assert.deepEqual((await client.listEventsPage("synthetic-calendar")).events, []);
 });
 
 test("listEventsPage propagates a rejected transport without retrying", async () => {

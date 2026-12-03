@@ -89,6 +89,7 @@ const httpGovernor = createConnectorHttpGovernor({
 interface EventsCalendarState {
 	readonly fingerprints?: Record<string, string>;
 	readonly sync_token?: string;
+	readonly next_page_token?: string;
 }
 
 interface GoogleCalendarState {
@@ -153,6 +154,7 @@ const EVENT_FINGERPRINT_EXCLUDE = ["updated"] as const;
 interface EventsSyncResult {
 	readonly fullResync: boolean;
 	readonly nextSyncToken: string | null;
+	readonly nextPageToken: string | undefined;
 	readonly truncated: boolean;
 }
 
@@ -171,9 +173,10 @@ async function pageThroughEvents(args: {
 	readonly cursor: FingerprintCursor;
 	readonly maxPages: number;
 	readonly syncToken: string | undefined;
-}): Promise<{ nextSyncToken: string | null; truncated: boolean }> {
+	readonly startPageToken?: string | undefined;
+}): Promise<Omit<EventsSyncResult, "fullResync">> {
 	const { calendarId, client, ctx, cursor, maxPages, syncToken } = args;
-	let pageToken: string | undefined;
+	let pageToken = args.startPageToken;
 	let nextSyncToken: string | null = null;
 	const walk = await walkPagesWithCeiling({
 		maxPages,
@@ -206,6 +209,7 @@ async function pageThroughEvents(args: {
 	});
 	return {
 		nextSyncToken: walk.truncated ? (syncToken ?? null) : nextSyncToken,
+		nextPageToken: walk.truncated ? pageToken : undefined,
 		truncated: walk.truncated,
 	};
 }
@@ -217,6 +221,7 @@ async function syncCalendarEvents(args: {
 	readonly cursor: FingerprintCursor;
 	readonly maxPages: number;
 	readonly priorSyncToken: string | undefined;
+	readonly priorPageToken: string | undefined;
 }): Promise<EventsSyncResult> {
 	const { calendarId, client, ctx, cursor, maxPages, priorSyncToken } = args;
 	try {
@@ -227,6 +232,7 @@ async function syncCalendarEvents(args: {
 			cursor,
 			maxPages,
 			syncToken: priorSyncToken,
+			startPageToken: args.priorPageToken,
 		});
 		return { fullResync: false, ...result };
 	} catch (error) {
@@ -280,6 +286,7 @@ async function persistCalendarEventsResult(args: {
 	}
 	nextEventsState[calendarId] = {
 		...(result.nextSyncToken ? { sync_token: result.nextSyncToken } : {}),
+		...(result.nextPageToken ? { next_page_token: result.nextPageToken } : {}),
 		fingerprints: cursor.toState(),
 	};
 	return !result.truncated;
@@ -387,6 +394,7 @@ export async function collectGoogleCalendar(
 			cursor: eventsCursor,
 			maxPages: maxPagesPerCalendar,
 			priorSyncToken: priorCalendarState?.sync_token,
+			priorPageToken: priorCalendarState?.next_page_token,
 		});
 		// A syncToken response is a PARTIAL delta (only changed/deleted events
 		// surface), so pruning is only valid on the full-resync path — the same

@@ -312,6 +312,15 @@ export class GoogleCalendarClient {
 		if (!response.ok) {
 			throw new CalendarApiError(response.status, text.slice(0, 500));
 		}
-		return text ? JSON.parse(text) : {};
+		if (!text) return {};
+		try {
+			return JSON.parse(text);
+		} catch {
+			// Keep the error typed without exposing a possibly private response.
+			const bodyType = /^<html(?:\s|>)/i.test(text.trimStart())
+				? "<html>"
+				: "invalid JSON";
+			throw new CalendarApiError(response.status, bodyType);
+		}
 	}
 }
