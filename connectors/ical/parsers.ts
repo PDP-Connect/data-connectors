@@ -183,10 +183,18 @@ export function applyIcsProperty(event: IcsEvent, line: IcsLine): void {
 			return;
 		case "DTSTART":
 			event.start = parseIcsDate(line.value, line.isDateOnly);
+			event.start_tzid =
+				line.isDateOnly || ICAL_DATETIME_UTC_RE.test(line.value)
+					? null
+					: line.params.TZID || null;
 			event.all_day = line.isDateOnly;
 			return;
 		case "DTEND":
 			event.end = parseIcsDate(line.value, line.isDateOnly);
+			event.end_tzid =
+				line.isDateOnly || ICAL_DATETIME_UTC_RE.test(line.value)
+					? null
+					: line.params.TZID || null;
 			return;
 		case "ORGANIZER":
 			applyOrganizer(event, line.value);
@@ -263,7 +271,9 @@ export function buildEventRecord(
 		description: event.description ?? null,
 		location: event.location ?? null,
 		start: event.start,
+		start_tzid: event.start_tzid ?? null,
 		end: event.end ?? null,
+		end_tzid: event.end_tzid ?? null,
 		all_day: !!event.all_day,
 		organizer_email: event.organizer_email ?? null,
 		attendees: event.attendees,

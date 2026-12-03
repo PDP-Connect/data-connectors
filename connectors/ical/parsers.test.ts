@@ -21,6 +21,7 @@ import {
 	unescapeIcsText,
 	unfoldIcal,
 } from "./parsers.ts";
+import { eventsSchema } from "./schemas.ts";
 import type { IcsEvent } from "./types.ts";
 
 // ─── parseIcsDate ───────────────────────────────────────────────────────
@@ -412,4 +413,60 @@ test("buildEventRecord: invalid optional end and attendee do not discard the eve
 		record.attendees.map((attendee) => attendee.email),
 		["fictional@example.test"],
 	);
+});
+
+test("buildEventRecord: TZID is carried additively; start, end and id unchanged", () => {
+	const cases = [
+		{
+			lines: [
+				"DTSTART;TZID=America/Chicago:20260105T090000",
+				"DTEND;TZID=America/New_York:20260105T110000",
+			],
+			start: "2026-01-05T09:00:00",
+			start_tzid: "America/Chicago",
+			end: "2026-01-05T11:00:00",
+			end_tzid: "America/New_York",
+		},
+		{
+			lines: ["DTSTART:20260105T090000", "DTEND:20260105T100000"],
+			start: "2026-01-05T09:00:00",
+			start_tzid: null,
+			end: "2026-01-05T10:00:00",
+			end_tzid: null,
+		},
+		{
+			lines: ["DTSTART:20260105T090000Z", "DTEND:20260105T100000Z"],
+			start: "2026-01-05T09:00:00Z",
+			start_tzid: null,
+			end: "2026-01-05T10:00:00Z",
+			end_tzid: null,
+		},
+		{
+			lines: [
+				"DTSTART;VALUE=DATE:20260105",
+				"DTEND;VALUE=DATE:20260106",
+			],
+			start: "2026-01-05T00:00:00Z",
+			start_tzid: null,
+			end: "2026-01-06T00:00:00Z",
+			end_tzid: null,
+		},
+	];
+	for (const c of cases) {
+		const [event] = parseIcs(
+			["BEGIN:VEVENT", "UID:tzid-fixture", ...c.lines, "END:VEVENT"].join(
+				"\r\n",
+			),
+			"cal",
+		);
+		assert.ok(event);
+		const rec = buildEventRecord(event, "cal");
+		assert.ok(rec);
+		assert.equal(rec.start, c.start);
+		assert.equal(rec.end, c.end);
+		assert.equal(rec.start_tzid, c.start_tzid);
+		assert.equal(rec.end_tzid, c.end_tzid);
+		assert.equal(rec.id, hashId(`cal|tzid-fixture|${c.start}`));
+		assert.ok(eventsSchema.safeParse(rec).success);
+	}
 });
