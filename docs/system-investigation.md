@@ -32,7 +32,7 @@ Keep a reproduced fault in the connector or package test that exercises its publ
 Alongside a reusable check, give the revision, synthetic input or fixture, command, expected observation, actual result and limits. Explain why the evidence warrants fixing the fault, keeping the design for a named caller, or deferring until a specific need appears. A teammate should be able to rerun the smallest check and challenge the conclusion. Update this guide when the method changes and the owning check when the behavior changes.
 
 When an investigation produces a statechart, file its editable source and
-recreation instructions as a [dated verification case](verification/README.md)
+recreation instructions as a [dated verification case](verification.md#keep-an-investigation-with-its-connector)
 and link the case from the PR. Name
 whether it is an explanatory diagram, a model-check result or observed
 application evidence; a rendered statechart does not establish correctness.

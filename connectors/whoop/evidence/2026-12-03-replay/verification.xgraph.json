@@ -22,7 +22,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "docs/system-investigation.md:3-16",
+							"source": "docs/system-investigation.md#four-questions",
 							"status": "observed",
 							"description": "Name the observation, trace its owner and choose the smallest useful test."
 						}
@@ -102,7 +102,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "AUTHORING.md:118-128",
+							"source": "AUTHORING.md#steps",
 							"status": "observed",
 							"description": "First run starts empty; second uses committed state. Retain scenario, HAR and storage state locally."
 						}
@@ -134,7 +134,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "docs/system-investigation.md:12-16",
+							"source": "docs/system-investigation.md#four-questions",
 							"status": "inferred",
 							"description": "Observed workflow: trace failure, falsify hypotheses, create a focused regression while preserving capture."
 						}
@@ -166,7 +166,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "AUTHORING.md:151-168",
+							"source": "AUTHORING.md#steps",
 							"status": "observed",
 							"description": "Assess evidence, tests, coverage and the other required checks independently."
 						}
@@ -201,7 +201,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "AUTHORING.md:158-168",
+							"source": "AUTHORING.md#steps",
 							"status": "inferred",
 							"description": "All required checks passing would permit a full-conformance result; no release or publication is implied."
 						}
@@ -237,7 +237,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "AGENTS.md:23",
+							"source": "AGENTS.md#contributing",
 							"status": "observed",
 							"description": "A fix needs a regression that fails without it."
 						}
@@ -254,7 +254,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "AUTHORING.md:110-116",
+							"source": "AUTHORING.md#steps",
 							"status": "observed",
 							"description": "Browser connectors authenticate through a task-owned browser."
 						}
@@ -271,7 +271,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "AUTHORING.md:118-128",
+							"source": "AUTHORING.md#steps",
 							"status": "observed",
 							"description": "Capture a first import and refresh seeded by its saved state."
 						}
@@ -305,7 +305,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "AUTHORING.md:118-128",
+							"source": "AUTHORING.md#steps",
 							"status": "observed",
 							"description": "Continue in the task profile so the recorder obtains the session."
 						}
@@ -322,7 +322,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "AUTHORING.md:129-140",
+							"source": "AUTHORING.md#steps",
 							"status": "observed",
 							"description": "Replay against the same source/declaration; compare the oracle."
 						}
@@ -340,7 +340,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "docs/system-investigation.md:12-16",
+							"source": "docs/system-investigation.md#four-questions",
 							"status": "observed",
 							"description": "Keep failed evidence and locate the owning fault."
 						}
@@ -357,7 +357,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "AUTHORING.md:129-145",
+							"source": "AUTHORING.md#steps",
 							"status": "observed",
 							"description": "Keep replay separate from a live-provider or completeness claim."
 						}
@@ -409,7 +409,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "AUTHORING.md:143-149",
+							"source": "AUTHORING.md#steps",
 							"status": "observed",
 							"description": "Source changes require a fresh capture and bound claim."
 						}
@@ -426,7 +426,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "AUTHORING.md:151-168",
+							"source": "AUTHORING.md#steps",
 							"status": "observed",
 							"description": "Run full conformance; UNKNOWN required checks are not a pass."
 						}
@@ -443,7 +443,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "AUTHORING.md:220-241",
+							"source": "AUTHORING.md#review-an-existing-connector-with-inherited-gaps",
 							"status": "observed",
 							"description": "Current observed outcome remains review_ready:false."
 						}
@@ -460,7 +460,7 @@
 				"meta": {
 					"evidence": [
 						{
-							"source": "AUTHORING.md:158-164",
+							"source": "AUTHORING.md#steps",
 							"status": "observed",
 							"description": "Documented alternative; not the outcome of this WHOOP run."
 						}

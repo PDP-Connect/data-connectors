@@ -8,11 +8,11 @@
 		},
 		{
 			"path": "AUTHORING.md",
-			"sha256": "52718d862d43086efa38dadcae28e8e01b4d7f880b6113dbd06bb6b8f667bc6d"
+			"sha256": "ad2693c551dcb27a5d5971066fcbe2872a86f799c866df2889c12701703f5350"
 		},
 		{
 			"path": "docs/system-investigation.md",
-			"sha256": "cc52b454e31330686a9a7954689b89c3a0ffe28d313671203169012814494054"
+			"sha256": "a85612d95a6dbd980bc1d2e4dd46e3eb0e96595afccf58882aa35891f5c6451e"
 		},
 		{
 			"path": "connectors/whoop/index.ts",
