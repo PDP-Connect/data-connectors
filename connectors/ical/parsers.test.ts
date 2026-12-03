@@ -37,6 +37,28 @@ test("parseIcsDate: date-only → midnight UTC", () => {
 	assert.equal(parseIcsDate("20240704", true), "2024-07-04T00:00:00Z");
 });
 
+test("parseIcsDate rejects impossible date-only values", () => {
+	for (const raw of [
+		"2024",
+		"202402300",
+		"2024-6-5",
+		"abcdefgh",
+		"20240230",
+		"20230229",
+		"20240001",
+		"20241301",
+		"20240600",
+		"20240431",
+		"19000229",
+	]) {
+		assert.equal(parseIcsDate(raw, true), null, raw);
+	}
+	assert.equal(parseIcsDate("20240605", true), "2024-06-05T00:00:00Z");
+	assert.equal(parseIcsDate("20240229", true), "2024-02-29T00:00:00Z");
+	assert.equal(parseIcsDate("20000229", true), "2000-02-29T00:00:00Z");
+	assert.equal(parseIcsDate("00960229", true), "0096-02-29T00:00:00Z");
+});
+
 test("parseIcsDate: falls back to Date parser for RFC-like strings", () => {
 	const got = parseIcsDate("Wed, 05 Jun 2024 13:00:00 GMT", false);
 	assert.equal(got, "2024-06-05T13:00:00.000Z");
