@@ -3569,6 +3569,7 @@ export async function runSharedConversationsStream(
 	// leaving `considered > covered` on any run with a reject, per
 	// `DetailCoverageParams.covered`'s contract.
 	let covered = 0;
+	const seenShareIds = new Set<string>();
 	for (;;) {
 		const classified = classifyChatGptListPage<RawSharedConversation>(
 			await deps.api.fetch(
@@ -3589,13 +3590,18 @@ export async function runSharedConversationsStream(
 			break;
 		}
 		const { items } = classified;
-		considered += items.length;
 		if (!items.length) {
 			break;
 		}
+		// A share listed again on a later page (the list shifted under the
+		// walk) is counted once. A page with no new share means the offset
+		// did not advance, so the walk cannot prove it reached the end.
+		let fresh = 0;
+		let repeated = 0;
 		for (const s of items) {
 			const rec = buildSharedConversationRecord(s);
 			if (!rec) {
+				considered += 1;
 				emitChatGptShapeCheckFailed(
 					"shared_conversations",
 					s,
@@ -3603,10 +3609,31 @@ export async function runSharedConversationsStream(
 				);
 				continue;
 			}
+			const id = String(rec.id);
+			if (seenShareIds.has(id)) {
+				repeated += 1;
+				continue;
+			}
+			seenShareIds.add(id);
+			fresh += 1;
+			considered += 1;
 			covered += 1;
 			if (fingerprintCursor.shouldEmit(rec)) {
 				await deps.emitRecord("shared_conversations", rec);
 			}
+		}
+		if (fresh === 0 && repeated > 0) {
+			deps.emit({
+				type: "SKIP_RESULT",
+				stream: "shared_conversations",
+				reason: "shared_conversations_page_repeated",
+				message:
+					"shared_conversations listed a page of shares it had already read; the list did not advance",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				diagnostics: { offset, page, repeated },
+			});
+			sawError = true;
+			break;
 		}
 		if (items.length < limit) {
 			break;
@@ -4023,7 +4050,12 @@ async function listConversationsSinceCursor(
 			inOrderConversationSearchPages(recovery),
 		);
 	}
-	const pages = prefetchingConversationSearchPages(deps, width, recovery, startCursor);
+	const pages = prefetchingConversationSearchPages(
+		deps,
+		width,
+		recovery,
+		startCursor,
+	);
 	// Hold this pass's skips until the list is verified, so a discarded pass
 	// never reports a failure that the in-order walk then contradicts.
 	const heldSkips: Parameters<StreamDeps["emit"]>[0][] = [];
@@ -4170,7 +4202,10 @@ async function walkConversationSearch(
 			...(resumeBackfill
 				? {
 						backfillItems: [...backfillTailById.values()],
-						verifiedSuffixProgress: conversationBackfillAt(conversationsById.values(), cursor),
+						verifiedSuffixProgress: conversationBackfillAt(
+							conversationsById.values(),
+							cursor,
+						),
 					}
 				: {}),
 		};
@@ -4179,8 +4214,16 @@ async function walkConversationSearch(
 	const deferred = (): ConversationListResult => ({
 		items: [...conversationsById.values()],
 		truncated: true,
-		...(resumeBackfill && contiguous && resumeBoundarySeen && conversationsById.size > 0
-			? { verifiedSuffixProgress: conversationBackfillAt(conversationsById.values(), cursor) }
+		...(resumeBackfill &&
+		contiguous &&
+		resumeBoundarySeen &&
+		conversationsById.size > 0
+			? {
+					verifiedSuffixProgress: conversationBackfillAt(
+						conversationsById.values(),
+						cursor,
+					),
+				}
 			: {}),
 		backfill:
 			conversationsById.size > 0
@@ -4455,16 +4498,26 @@ async function walkConversationSearch(
 					action: "retry_by_runtime",
 					retryable: true,
 				},
-				diagnostics: { cursor, start_cursor: resumeStartCursor, collected: conversationsById.size },
+				diagnostics: {
+					cursor,
+					start_cursor: resumeStartCursor,
+					collected: conversationsById.size,
+				},
 			});
 			return {
 				items: [...conversationsById.values()],
 				truncated: true,
-				backfill: contiguous && (!resumeBackfill || resumeBoundarySeen)
-					? conversationBackfillAt(conversationsById.values(), cursor)
-					: (resumeBackfill ?? conversationBackfillAt([], 0)),
+				backfill:
+					contiguous && (!resumeBackfill || resumeBoundarySeen)
+						? conversationBackfillAt(conversationsById.values(), cursor)
+						: (resumeBackfill ?? conversationBackfillAt([], 0)),
 				...(resumeBackfill && contiguous && resumeBoundarySeen
-					? { verifiedSuffixProgress: conversationBackfillAt(conversationsById.values(), cursor) }
+					? {
+							verifiedSuffixProgress: conversationBackfillAt(
+								conversationsById.values(),
+								cursor,
+							),
+						}
 					: {}),
 			};
 		}
@@ -4877,7 +4930,10 @@ function prefetchingConversationSearchPages(
 				const limit = inFlight.has(cursor) ? width : width - 1;
 				for (let ahead = 1; ahead < width; ahead += 1) {
 					const next = cursor + ahead * CONVERSATION_PAGE_SIZE;
-					if (outstanding >= limit || next - startCursor >= CONVERSATION_SEARCH_SLICE) {
+					if (
+						outstanding >= limit ||
+						next - startCursor >= CONVERSATION_SEARCH_SLICE
+					) {
 						break;
 					}
 					if (inFlight.has(next)) {
@@ -7855,7 +7911,8 @@ async function walkConversationsAndMessages(
 			}
 			const suffixProgress = backfill.verifiedSuffixProgress;
 			const nextBackfill = forward.truncated
-				? suffixProgress && suffixProgress.position_hint > savedBackfill.position_hint
+				? suffixProgress &&
+					suffixProgress.position_hint > savedBackfill.position_hint
 					? suffixProgress
 					: savedBackfill
 				: backfill.backfill;

@@ -1599,6 +1599,7 @@
 		"not_available": "This data isn't available through the current connection",
 		"pagination_cap_truncated": "There were more ChatGPT results than we could safely page through in one run, so we stopped early",
 		"parse_error": "ChatGPT sent back a response we couldn't read",
-		"shape_check_failed": "The data didn't look like we expected"
+		"shape_check_failed": "The data didn't look like we expected",
+		"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again"
 	}
 }
