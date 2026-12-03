@@ -934,6 +934,9 @@ test("buildOrderItemRecord: builds emit-ready shape with cents, returned flag, a
 
 test("buildOrderItemRecord: distinguishes returns from return-window wording", () => {
 	const cases: [string | null, boolean][] = [
+		["This item can be returned until January 31", false],
+		["May be returned for 30 days", false],
+		["This item can be returned until January 31. Refund issued", true],
 		["Return or replace items: Eligible through November 30, 2026", false],
 		["Return window closed on October 4, 2026", false],
 		["Eligible for Return", false],
