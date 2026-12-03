@@ -526,10 +526,12 @@ async function fetchOrderDetail(
 ): Promise<DetailFetchResult> {
 	const url = orderDetailUrl(store, orderId);
 
-	// Retry transient navigation failures (network, timeout, 5xx) with
-	// exponential backoff. AbortError bypasses retries — we use it for the
-	// "Amazon redirected us to a non-detail URL" signal. Valid alternate
-	// detail surfaces (for example /uff/... order cards) are handled below.
+	// A dead session is not a transient detail navigation failure.
+	let signInDetected = false;
+	const requireSessionRepair = (): never => {
+		signInDetected = true;
+		throw new AbortError("Amazon order detail requires sign-in");
+	};
 	try {
 		await pRetry(
 			async (): Promise<void> => {
@@ -537,9 +539,10 @@ async function fetchOrderDetail(
 					waitUntil: "domcontentloaded",
 					timeout: NAV_TIMEOUT_MS,
 				});
-				// Wait for the known detail page signatures. waitForSelector replaces
-				// `await sleep(800)` — real sync primitive instead of a pacing guess.
-				await page.waitForSelector(
+				if (SIGNIN_URL_RE.test(page.url())) {
+					requireSessionRepair();
+				}
+				const detail = page.waitForSelector(
 					[
 						"#orderDetails",
 						'[data-component="cancelled"]',
@@ -549,11 +552,30 @@ async function fetchOrderDetail(
 						"#ufpo-order-status-container",
 						".js-order-card",
 					].join(", "),
-					{
-						timeout: DETAIL_WAIT_MS,
-						state: "attached",
-					},
+					{ timeout: DETAIL_WAIT_MS, state: "attached" },
 				);
+				// Ordinary pages can contain a hidden sign-in form in the header.
+				const signIn = page.waitForSelector('form[name="signIn"]', {
+					timeout: DETAIL_WAIT_MS,
+					state: "visible",
+				});
+				let surface: "detail" | "sign-in";
+				try {
+					surface = await Promise.any([
+						detail.then(() => "detail" as const),
+						signIn.then(() => "sign-in" as const),
+					]);
+				} catch {
+					if (SIGNIN_URL_RE.test(page.url())) {
+						requireSessionRepair();
+					}
+					// Preserve the detail error that determines ordinary retry behavior.
+					await detail;
+					return;
+				}
+				if (surface === "sign-in" || SIGNIN_URL_RE.test(page.url())) {
+					requireSessionRepair();
+				}
 			},
 			{
 				retries: RETRY_COUNT,
@@ -565,9 +587,12 @@ async function fetchOrderDetail(
 			},
 		);
 	} catch {
+		const failureKind = signInDetected
+			? "session_repair_required"
+			: "navigation_retry_exhausted";
 		return {
-			failureKind: "navigation_retry_exhausted",
-			reason: reasonForDetailFailure("navigation_retry_exhausted"),
+			failureKind,
+			reason: reasonForDetailFailure(failureKind),
 			status: "failed",
 		};
 	}
