@@ -129,6 +129,92 @@ test("apple_contacts retries an unread changed contact before advancing its toke
 	}
 });
 
+test("apple_contacts retries an unread contact after a full_refresh before resuming incrementally", async () => {
+	let unavailable = false;
+	const server = await startFakeCardDavServer({
+		username: USERNAME,
+		password: PASSWORD,
+		// A resumed token must answer with a quiet change feed: that is what
+		// makes saving the old token after a full-boundary run lose the
+		// unread, unchanged contact.
+		enforceRfc6578IncrementalSemantics: true,
+		syncCollectionOmitsAddressData: true,
+		omitMultigetBody: (href) => unavailable && href.endsWith("/missing.vcf"),
+	});
+	const run = (
+		state: Record<string, unknown> = {},
+		collectionMode?: "full_refresh",
+	) =>
+		runConnectorProtocolSubprocess({
+			cwd: CWD,
+			entrypoint: ENTRYPOINT,
+			start: {
+				...startMessage(state),
+				...(collectionMode ? { collection_mode: collectionMode } : {}),
+			},
+			env: {
+				APPLE_ID: USERNAME,
+				APPLE_APP_SPECIFIC_PASSWORD: PASSWORD,
+				APPLE_CARDDAV_ORIGIN: server.origin,
+			},
+		});
+	const stateOf = (messages: EmittedMessage[]) => {
+		const event = messages.findLast(
+			(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
+				m.type === "STATE" && m.stream === "contacts",
+		);
+		assert.ok(event);
+		return event.cursor as Record<
+			string,
+			{ initial_sync_completed?: boolean; sync_token?: string }
+		>;
+	};
+	try {
+		const initial = stateOf((await run()).messages);
+		const [initialBook] = Object.values(initial);
+		assert.ok(initialBook?.sync_token);
+		assert.equal(initialBook?.initial_sync_completed, true);
+		server.contacts.set("readable", {
+			uid: "readable",
+			href: "/addressbooks/owner/card/readable.vcf",
+			vcard: buildVCard({ uid: "readable", fn: "readable" }),
+		});
+		server.contacts.set("missing", {
+			uid: "missing",
+			href: "/addressbooks/owner/card/missing.vcf",
+			vcard: buildVCard({ uid: "missing", fn: "missing" }),
+		});
+		server.markChanged();
+		unavailable = true;
+		const refreshed = await run({ contacts: initial }, "full_refresh");
+		assert.deepEqual(
+			recordsOf(refreshed.messages, "contacts").map((r) => r.display_name),
+			["readable"],
+		);
+		const saved = stateOf(refreshed.messages);
+		const [savedBook] = Object.values(saved);
+		assert.ok(
+			!(savedBook?.sync_token && savedBook.initial_sync_completed),
+			"a full_refresh run that could not read a contact must not save a token as a completed sync",
+		);
+		// The contact is unchanged and its body is now served. Resuming the
+		// old token would answer with a quiet delta that never mentions it,
+		// so this run must re-read the book and emit it.
+		unavailable = false;
+		const recovered = await run({ contacts: saved });
+		assert.deepEqual(
+			recordsOf(recovered.messages, "contacts").map((r) => r.display_name),
+			["missing"],
+			"the next incremental run must emit the contact the full_refresh run could not read",
+		);
+		const [recoveredBook] = Object.values(stateOf(recovered.messages));
+		assert.ok(recoveredBook?.sync_token);
+		assert.equal(recoveredBook?.initial_sync_completed, true);
+	} finally {
+		await server.close();
+	}
+});
+
 test("apple_contacts integration: discovers, syncs via sync-collection, and emits typed contacts + groups", async () => {
 	const server = await startFakeCardDavServer({
 		username: USERNAME,
