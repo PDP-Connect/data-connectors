@@ -2868,6 +2868,8 @@ export async function collectAnthropic({
 				if (!(err instanceof ManifestTooLargeError)) {
 					throw err;
 				}
+				// No STATE: pending_export is kept, so the next run resumes this
+				// export, hits its spent one-shot link, and requests a fresh one.
 				await emitManifestTooLargeSkip(emit, progress, requested);
 				return "done";
 			}
