@@ -2160,3 +2160,42 @@ test("encodeToolCallStrings: array holes stay holes and an explicit undefined st
 	assert.equal(Object.hasOwn(encodedUndefined, 0), true);
 	assert.equal(encodedUndefined[0], undefined);
 });
+
+test("buildMemoryRecord: an epoch-seconds updated_at becomes ISO; strings pass through", () => {
+	assert.equal(
+		buildMemoryRecord({ id: "m1", updated_at: 1700000000 } as never)
+			?.updated_at,
+		"2023-11-14T22:13:20.000Z",
+	);
+	assert.equal(
+		buildMemoryRecord({ id: "m2", updatedAt: 1700000000 } as never)?.updated_at,
+		"2023-11-14T22:13:20.000Z",
+	);
+	assert.equal(
+		buildMemoryRecord({ id: "m3", updated_at: "2024-01-01T00:00:00Z" })
+			?.updated_at,
+		"2024-01-01T00:00:00Z",
+	);
+	assert.equal(buildMemoryRecord({ id: "m4" })?.updated_at, null);
+});
+
+test("extractMessage: a non-list attachments value keeps the message with no attachment ids", () => {
+	for (const attachments of [{ id: "a1" }, "a1"]) {
+		const rec = extractMessage(
+			"n-att",
+			{
+				parent: null,
+				children: [],
+				message: {
+					author: { role: "user" },
+					content: { content_type: "text", parts: ["hi"] },
+					metadata: { attachments },
+				},
+			} as unknown as ChatGptNode,
+			"c1",
+			true,
+		);
+		assert.equal(rec?.content, "hi");
+		assert.deepEqual(rec?.attachment_ids, []);
+	}
+});
