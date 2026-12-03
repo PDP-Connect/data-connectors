@@ -297,18 +297,43 @@ test("plannedRecords keeps the same slot on the same day separate across plans",
 	);
 });
 
-test("plannedRecords joins the missing and zero plan markers and keeps zero completion", () => {
+test("plannedRecords joins the missing and zero plan markers and keeps zero completion and load", () => {
 	const result = plannedRecords({
 		entities: [{ happenDay: 20261101, idInPlan: "2", completeRate: "0.00" }],
-		programs: [{ planId: 0, idInPlan: 2, name: "Standalone workout" }],
+		programs: [{ planId: 0, idInPlan: 2, name: "Standalone workout", trainingLoad: 0 }],
 	});
 	assert.deepEqual(
 		result.map(
 			(row) =>
-				row.ok && [row.record.id, row.record.name, row.record.completion_rate],
+				row.ok && [row.record.id, row.record.name, row.record.completion_rate, row.record.planned_training_load],
 		),
-		[["2026-11-01::2", "Standalone workout", 0]],
+		[["2026-11-01::2", "Standalone workout", 0, 0]],
 	);
+});
+
+test("plannedRecords preserves zero load and completion without borrowing from another plan", () => {
+	const result = plannedRecords({
+		entities: [
+			{ happenDay: 20261101, planId: "11", idInPlan: 2, completeRate: "0.00" },
+			{ happenDay: 20261101, planId: "22", idInPlan: 2, completeRate: "-1.00" },
+		],
+		programs: [
+			{ planId: 22, idInPlan: "2", name: "Restorative ride" },
+			{ planId: 11, idInPlan: "2", name: "Easy run", trainingLoad: 0 },
+		],
+	});
+	assert.deepEqual(
+		result.map((row) => row.ok && [
+			row.record.id, row.record.name, row.record.completion_rate, row.record.planned_training_load,
+		]),
+		[
+			["2026-11-01:11:2", "Easy run", 0, 0],
+			["2026-11-01:22:2", "Restorative ride", null, null],
+		],
+	);
+	const zeroRow = result[0];
+	assert.ok(zeroRow?.ok);
+	assert.equal(validateRecord("planned_workouts", zeroRow.record).ok, true);
 });
 
 test("dailyRecord distinguishes a zero training load from an unavailable threshold", () => {
