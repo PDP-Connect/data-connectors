@@ -3413,7 +3413,23 @@ test("after a complete run, a history scroll that stalls keeps its rows and is n
 	);
 	assert.equal(records.length, 250);
 	assert.equal(failures.length, 1);
-	assert.equal(states.some((state) => state.complete === true), false);
+	const resume = {
+		version: 2,
+		scope: "watch_history",
+		phase: "backfill",
+		backfill_anchor_id: VIDEO_HISTORY_KEY("video249"),
+		position: 249,
+		head_anchor_ids: ["video0", "video1", "video2"].map(VIDEO_HISTORY_KEY),
+		complete: false,
+		stop_reason: "stalled",
+		evidence: "youtube_history_safe_prefix_before_gap",
+	};
+	assert.deepEqual(states, [resume]);
+	// The next run resumes from that cursor and completes only at the end.
+	const next = await runHistory(growingHistoryPage(historyVideos(400), { loaded: 50, perScroll: 50 }), { watch_history: resume });
+	assert.deepEqual(next.failures, []);
+	assert.equal(next.records.length, 400);
+	assert.deepEqual(next.states, [completeHistoryCursor(400)]);
 });
 
 test("after a complete run, history that runs out of time keeps its rows and is not complete", async () => {
@@ -3434,7 +3450,17 @@ test("after a complete run, history that runs out of time keeps its rows and is 
 		// Rows read before the deadline: 200 of the 250 rendered.
 		assert.equal(records.length, 200);
 		assert.equal(failures.length, 1);
-		assert.equal(states.some((state) => state.complete === true), false);
+		assert.deepEqual(states, [{
+			version: 2,
+			scope: "watch_history",
+			phase: "backfill",
+			backfill_anchor_id: VIDEO_HISTORY_KEY("video199"),
+			position: 199,
+			head_anchor_ids: ["video0", "video1", "video2"].map(VIDEO_HISTORY_KEY),
+			complete: false,
+			stop_reason: "time-budget",
+			evidence: "youtube_history_budget_yield",
+		}]);
 	} finally {
 		delete (performance as unknown as { now?: unknown }).now;
 	}

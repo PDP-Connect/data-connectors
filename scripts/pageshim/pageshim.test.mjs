@@ -3961,6 +3961,18 @@ for (const [kind, before, after] of [
 	});
 }
 
+test("youtube: a complete history walk with no video rows saves no head rows from the prior cursor", { timeout: 180_000 }, async () => {
+	const fx = await import("./fixtures/youtube.mjs");
+	const built = await buildPageshim({ connector: "youtube", outfile: join(out, "youtube-history-no-rows.js") });
+	const prior = { "youtube.watch_history": { version: 2, complete: true, head_anchor_ids: ["aaaaaaaaaa0|2026-01-01"] } };
+	const run = await runHarness({ bundle: built.outfile, scopes: ["youtube.watch_history"], initialState: structuredClone(prior),
+		fixtures: fx.historyWalkFixtures({ first: [], firstToken: "t1", pages: { t1: fx.historyBrowsePage([]) } }) });
+	assertCleanRun(run);
+	assert.deepEqual(run.result.errors, []);
+	assert.equal(run.states["youtube.watch_history"].evidence, "youtube_history_browse_end");
+	assert.deepEqual(run.states["youtube.watch_history"].head_anchor_ids, []);
+});
+
 test("youtube: a history page with an unparsed entry beside the saved head rows writes no checkpoint", { timeout: 180_000 }, async () => {
 	const fx = await import("./fixtures/youtube.mjs");
 	const built = await buildPageshim({ connector: "youtube", outfile: join(out, "youtube-history-head-gap.js") });

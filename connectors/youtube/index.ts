@@ -2095,9 +2095,9 @@ export async function collectYoutubeBrowser(
 				await emitVerifiedEmptyState(ctx, "watch_history", capturedAt);
 			} else if (
 				!result.blocked &&
-				(result.exhausted ||
-					(result.checkpointAnchor &&
-						(!priorCursor?.complete || result.partialCheckpointAllowed)))
+				// A walk that stopped early replaces a complete cursor with a
+				// complete: false resume cursor: it proved nothing complete.
+				(result.exhausted || result.checkpointAnchor)
 			) {
 				const complete = unresolvedDateCount === 0 && result.exhausted;
 				const evidence = result.exhausted

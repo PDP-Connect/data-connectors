@@ -33,7 +33,6 @@ export function youtubePageShimAdapter(facade: Pick<Page, "goto" | "evaluate" | 
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	collectYoutubeBrowser,
-	type HistoryCursor,
 	hasYoutubeSession,
 	historyIdentity,
 	parseCount,
@@ -97,7 +96,6 @@ export async function collectYoutubeHistoryPageShim(ctx: Parameters<typeof colle
 		}
 		const browserDate = await ctx.page.evaluate(() => { const d = new Date(); return [d.getFullYear(), d.getMonth(), d.getDate()]; });
 		const date = new Date(browserDate[0]!, browserDate[1]!, browserDate[2]!, 12);
-		const prior = ctx.collectionMode === "full_refresh" ? undefined : ctx.state?.[stream] as HistoryCursor | undefined;
 		const walk = await walkHistory(ctx, date);
 		connectorDiagnostic("youtube", "history_walk", {
 			stop: walk.stop, pages: walk.pages, rows: walk.rows, skipped: walk.skipped,
@@ -106,7 +104,7 @@ export async function collectYoutubeHistoryPageShim(ctx: Parameters<typeof colle
 		if (walk.stop !== "source_end") { await incomplete(walk.failure ?? walk.stop); return; }
 		await ctx.emit({ type: "STATE", stream, cursor: {
 			version: 2, scope: stream, phase: "head_reconciliation",
-			head_anchor_ids: walk.headAnchors.length > 0 ? walk.headAnchors : (prior?.head_anchor_ids ?? []),
+			head_anchor_ids: walk.headAnchors,
 			// Desktop's rule: a row whose date could not be resolved keeps the
 			// next run a full walk.
 			complete: walk.unresolvedDates === 0,
