@@ -381,6 +381,7 @@ export async function fetchAllFriends(
 }> {
 	const all: VenmoUser[] = [];
 	const seenIds = new Set<string>();
+	const seenPages = new Set<string>();
 	let noProgress = false;
 	let offset = 0;
 	const walk = await walkPagesWithCeiling({
@@ -398,12 +399,10 @@ export async function fetchAllFriends(
 			});
 			assertVenmoOk(status, body, "/users/{id}/friends");
 			const batch = parseVenmoInventory<VenmoUser>(body, "/users/{id}/friends");
-			let added = 0;
 			for (const friend of batch) {
 				if (!seenIds.has(friend.id)) {
 					seenIds.add(friend.id);
 					all.push(friend);
-					added += 1;
 				}
 			}
 			await progress("Fetched Venmo friends page", {
@@ -418,15 +417,17 @@ export async function fetchAllFriends(
 			if (batch.length === 0) {
 				return false;
 			}
-			// EXIT B — a non-empty page with no first-seen friend means the
-			// provider repeated an earlier page at this offset; advancing
-			// would only burn the page budget on duplicates. Returning false
-			// stops the walk without the ceiling flag, so carry the
-			// incomplete result out explicitly as no_progress.
-			if (added === 0) {
+			// A page whose id set (in any order) was already returned means the
+			// provider repeated an earlier page; advancing would only burn the
+			// page budget. A different page made only of seen ids is an
+			// overlap, so keep walking. Returning false stops the walk without
+			// the ceiling flag, so carry the incomplete result out as no_progress.
+			const pageKey = JSON.stringify([...new Set(batch.map((friend) => friend.id))].sort());
+			if (seenPages.has(pageKey)) {
 				noProgress = true;
 				return false;
 			}
+			seenPages.add(pageKey);
 			offset += batch.length;
 			await delay(PAGE_DELAY_MS);
 			return true;

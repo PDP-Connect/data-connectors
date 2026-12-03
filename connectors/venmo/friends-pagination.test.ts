@@ -92,3 +92,23 @@ describe("fetchAllFriends pagination", () => {
 		assert.equal(result.truncated, false);
 	});
 });
+
+describe("Venmo friends distinct pages and checkpoint retention", () => {
+	it("continues through a distinct page containing only previously seen ids", async () => {
+		const { fetchPath, offsets } = fakeFriendsFetch({ 0: ["a", "b"], 2: ["b", "c"], 4: ["a", "c"], 6: ["d"] });
+		const result = await fetchAllFriends(fetchPath, "owner-1", noopProgress, noDelay);
+		assert.deepEqual(offsets, [0, 2, 4, 6, 7]);
+		assert.deepEqual(result.friends.map((friend) => friend.id), ["a", "b", "c", "d"]);
+		assert.equal(result.no_progress, false);
+		assert.equal(result.truncated, false);
+	});
+
+	it("still stops before later offsets when an exact page id set repeats out of order", async () => {
+		const { fetchPath, offsets } = fakeFriendsFetch({ 0: ["a", "b"], 2: ["b", "c"], 4: ["b", "a"], 6: ["d"] });
+		const result = await fetchAllFriends(fetchPath, "owner-1", noopProgress, noDelay);
+		assert.deepEqual(offsets, [0, 2, 4]);
+		assert.deepEqual(result.friends.map((friend) => friend.id), ["a", "b", "c"]);
+		assert.equal(result.no_progress, true);
+	});
+
+});
