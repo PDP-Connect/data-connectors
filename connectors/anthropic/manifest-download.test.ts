@@ -16,6 +16,8 @@ import { join } from "node:path";
 import test from "node:test";
 import {
 	ANTHROPIC_MANIFEST_TOO_LARGE_CODE,
+	collectAnthropic,
+	EXPORT_LINK_SPENT,
 	MAX_MANIFEST_BYTES,
 	ManifestTooLargeError,
 	readManifestDownload,
@@ -118,6 +120,9 @@ test("readManifestDownload: oversize non-ZIP throws distinct code", () => {
 	});
 });
 
+// This boundary case stays a real 64 MiB JSON text: the sparse helper
+// pads with NUL bytes, which JSON.parse rejects, and whitespace padding
+// to exactly MAX_MANIFEST_BYTES would need real bytes written anyway.
 test("readManifestDownload: exactly MAX_MANIFEST_BYTES of JSON parses", () => {
 	const { text, count } = manifestText(MAX_MANIFEST_BYTES);
 	withTempFile(text, (path) => {
@@ -127,8 +132,156 @@ test("readManifestDownload: exactly MAX_MANIFEST_BYTES of JSON parses", () => {
 	});
 });
 
-test("readManifestDownload: PK over 1 MiB is still a ZIP", () => {
+test("readManifestDownload: PK in a MAX_MANIFEST_BYTES + 1 sparse file is still a ZIP", () => {
 	withSparseFile(MAX_MANIFEST_BYTES + 1, "PK", (path) => {
 		assert.equal(readManifestDownload(path), null);
 	});
+});
+
+interface EmittedForTest {
+	cursor?: { pending_export?: { nonce?: string } };
+	reason?: string;
+	stream?: string;
+	type: string;
+}
+
+/**
+ * Stated decision: an oversize manifest keeps pending_export (no STATE),
+ * so the next run resumes the same export, its one-shot download link is
+ * spent, and that run drops the reference and requests a fresh export
+ * instead of retrying the oversize manifest forever.
+ */
+test("oversize manifest keeps pending_export; next run hits link_spent and requests a fresh export", async () => {
+	const pending = {
+		organization_id: "org-1",
+		nonce: "nonce-1",
+		requested_at: "2026-08-13T00:00:00.000Z",
+	};
+	const state = { conversations: { pending_export: pending } };
+	let exportRequests = 0;
+	const downloads: Array<{ saveAs: (path: string) => Promise<void> }> = [
+		{
+			// Run 1: the resumed export downloads an oversize manifest.
+			saveAs: (path) => {
+				const fd = openSync(path, "w");
+				try {
+					writeSync(fd, "{");
+					ftruncateSync(fd, MAX_MANIFEST_BYTES + 1);
+				} finally {
+					closeSync(fd);
+				}
+				return Promise.resolve();
+			},
+		},
+		{
+			// Run 2: the one-shot link was already used by run 1.
+			saveAs: () =>
+				Promise.reject(
+					Object.assign(new Error("export link already used"), {
+						code: EXPORT_LINK_SPENT,
+					}),
+				),
+		},
+		{
+			// The fresh export requested in run 2 downloads the same
+			// oversize manifest shape and is skipped the same way.
+			saveAs: (path) => {
+				const fd = openSync(path, "w");
+				try {
+					writeSync(fd, "{");
+					ftruncateSync(fd, MAX_MANIFEST_BYTES + 1);
+				} finally {
+					closeSync(fd);
+				}
+				return Promise.resolve();
+			},
+		},
+	];
+	type DownloadHandler = (download: (typeof downloads)[number]) => void;
+	const handlers = new Set<DownloadHandler>();
+	const page = {
+		evaluate: (fn: unknown) => {
+			const source = String(fn);
+			if (source.includes("export_data")) {
+				exportRequests += 1;
+				return Promise.resolve({
+					ok: true,
+					status: 200,
+					format: "old",
+					nonce: "nonce-2",
+				});
+			}
+			if (source.includes("api/organizations")) {
+				return Promise.resolve([{ uuid: "org-1", capabilities: ["chat"] }]);
+			}
+			return Promise.resolve({ name: null, plan: null });
+		},
+		goto: (url: string) => {
+			if (url.includes("/export/")) {
+				const download = downloads.shift();
+				assert.ok(download, "unexpected export download attempt");
+				queueMicrotask(() => {
+					for (const handler of handlers) {
+						handler(download);
+					}
+				});
+			}
+			return Promise.resolve(undefined);
+		},
+		off: (_event: string, handler: DownloadHandler) => {
+			handlers.delete(handler);
+		},
+		on: (_event: string, handler: DownloadHandler) => {
+			handlers.add(handler);
+		},
+	};
+	const run = async (): Promise<EmittedForTest[]> => {
+		const messages: EmittedForTest[] = [];
+		await collectAnthropic({
+			detailGaps: [],
+			emit: (message: EmittedForTest) => {
+				messages.push(message);
+				return Promise.resolve();
+			},
+			emitRecord: () => Promise.resolve(),
+			page,
+			progress: () => Promise.resolve(),
+			requested: new Map([["conversations", {}]]),
+			state,
+			testOverrides: { initialDelayMs: 0 },
+		} as never);
+		return messages;
+	};
+
+	const first = await run();
+	assert.ok(
+		first.some(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				message.reason === ANTHROPIC_MANIFEST_TOO_LARGE_CODE,
+		),
+		"oversize manifest is skipped with the distinct code",
+	);
+	assert.equal(
+		first.some((message) => message.type === "STATE"),
+		false,
+		"no STATE is emitted, so pending_export is kept for the next run",
+	);
+	assert.equal(exportRequests, 0, "run 1 resumes, it does not request");
+
+	const second = await run();
+	assert.equal(
+		exportRequests,
+		1,
+		"link_spent in run 2 requests exactly one fresh export",
+	);
+	assert.ok(
+		second.some(
+			(message) =>
+				message.type === "STATE" &&
+				message.cursor?.pending_export?.nonce === "nonce-2",
+		),
+		"the fresh export is checkpointed as the new pending_export",
+	);
+	assert.equal(downloads.length, 0, "all scripted downloads were consumed");
 });
