@@ -47,12 +47,11 @@ import { enumerationEnded, readListEnd } from "./page-evidence.ts";
 
 /** Each browse request must finish inside the host's 30-second evaluate limit. */
 const HISTORY_FETCH_TIMEOUT_MS = 20_000;
-/** Rows a complete walk remembers so the next incremental run can stop at them. */
+/** Desktop's HistoryCursor records the first rows of a complete walk. */
 const HISTORY_HEAD_ANCHORS = 3;
 
 type HistoryStop =
 	| "source_end"
-	| "known_head"
 	| "page_unreadable"
 	| "signed_out_response"
 	| "unrecognized_response"
@@ -64,10 +63,10 @@ type HistoryStop =
  * Mobile watch history walks YouTube's own browse pages: the page-load data,
  * then one in-page browse request per continuation token. The list is
  * complete only when a recognized, signed-in response has no continuation
- * (YouTube's own "no next page"), or, on an incremental run after a complete
- * one, when the walk reaches the rows the last complete walk started with.
- * Anything else saves the rows read and reports inventory_not_proven_complete
- * with no STATE.
+ * (YouTube's own "no next page"), on every run. Rows a complete walk started
+ * with are not a stop: a row's identity is its video and watch date, which a
+ * deleted and rewatched video can share. Anything else saves the rows read and
+ * reports inventory_not_proven_complete with no STATE.
  */
 export async function collectYoutubeHistoryPageShim(ctx: Parameters<typeof collectYoutubeBrowser>[0]): Promise<void> {
 	const stream = "watch_history";
@@ -99,21 +98,20 @@ export async function collectYoutubeHistoryPageShim(ctx: Parameters<typeof colle
 		const browserDate = await ctx.page.evaluate(() => { const d = new Date(); return [d.getFullYear(), d.getMonth(), d.getDate()]; });
 		const date = new Date(browserDate[0]!, browserDate[1]!, browserDate[2]!, 12);
 		const prior = ctx.collectionMode === "full_refresh" ? undefined : ctx.state?.[stream] as HistoryCursor | undefined;
-		const knownHead = prior?.complete === true && prior.head_anchor_ids?.length ? prior.head_anchor_ids : null;
-		const walk = await walkHistory(ctx, date, knownHead);
+		const walk = await walkHistory(ctx, date);
 		connectorDiagnostic("youtube", "history_walk", {
 			stop: walk.stop, pages: walk.pages, rows: walk.rows, skipped: walk.skipped,
 			failure: walk.failure ?? undefined, status: walk.status ?? undefined,
 		});
-		if (walk.stop !== "source_end" && walk.stop !== "known_head") { await incomplete(walk.failure ?? walk.stop); return; }
+		if (walk.stop !== "source_end") { await incomplete(walk.failure ?? walk.stop); return; }
 		await ctx.emit({ type: "STATE", stream, cursor: {
 			version: 2, scope: stream, phase: "head_reconciliation",
 			head_anchor_ids: walk.headAnchors.length > 0 ? walk.headAnchors : (prior?.head_anchor_ids ?? []),
 			// Desktop's rule: a row whose date could not be resolved keeps the
 			// next run a full walk.
 			complete: walk.unresolvedDates === 0,
-			stop_reason: walk.stop === "known_head" ? "head-reconciled" : "source-end",
-			evidence: walk.stop === "known_head" ? "youtube_history_known_head" : "youtube_history_browse_end",
+			stop_reason: "source-end",
+			evidence: "youtube_history_browse_end",
 		} });
 	} catch { await incomplete("read_threw"); }
 }
@@ -121,7 +119,6 @@ export async function collectYoutubeHistoryPageShim(ctx: Parameters<typeof colle
 async function walkHistory(
 	ctx: Parameters<typeof collectYoutubeBrowser>[0],
 	date: Date,
-	knownHead: readonly string[] | null,
 ): Promise<{
 	stop: HistoryStop; failure: string | null; status: number | null; pages: number; rows: number;
 	skipped: number; unresolvedDates: number; headAnchors: string[];
@@ -130,7 +127,6 @@ async function walkHistory(
 	const emitted = new Set<string>();
 	const requested = new Set<string>();
 	const headAnchors: string[] = [];
-	let matched = 0;
 	let pages = 0;
 	let rows = 0;
 	let skipped = 0;
@@ -148,10 +144,6 @@ async function walkHistory(
 		for (const video of page.rows) {
 			const identity = historyIdentity(video, date);
 			if (headAnchors.length < HISTORY_HEAD_ANCHORS) headAnchors.push(identity);
-			if (knownHead) {
-				matched = identity === knownHead[matched] ? matched + 1 : identity === knownHead[0] ? 1 : 0;
-				if (matched === knownHead.length) return result("known_head");
-			}
 			await emitHistoryRow(ctx, stream, video, rows, date, emitted, () => { unresolvedDates += 1; });
 			rows += 1;
 		}

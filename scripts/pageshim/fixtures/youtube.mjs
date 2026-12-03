@@ -114,7 +114,7 @@ const signedInContext = { responseContext: { mainAppWebResponseContext: { logged
 export const historyBrowsePage = (ids, token = null, label = "Yesterday") => ({ ...signedInContext,
 	onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: [
 		historySection(label, ids), ...(token ? [historyNext(token)] : [])] } }] });
-export function historyWalkFixtures({ first, firstToken, pages, requests = [] }) {
+export function historyWalkFixtures({ first, firstToken, pages = {}, requests = [] }) {
 	const data = { ...signedInContext, contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { selected: true,
 		content: { sectionListRenderer: { contents: [historySection("Today", first), ...(firstToken ? [historyNext(firstToken)] : [])] } } } }] } } };
 	const config = { INNERTUBE_CONTEXT: { client: { clientName: "WEB", clientVersion: "2.20261201" } },

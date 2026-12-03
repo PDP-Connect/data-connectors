@@ -18,12 +18,12 @@ continuation token from the page-load data, then asks for each next page with
 an in-page, same-origin browse request signed with the page's own sign-in
 cookie (history-api.ts). Each request must finish within 20 seconds.
 
-The walk writes STATE only with one of two proofs:
-
-- YouTube's own end of list: a recognized, signed-in browse response with no
-  continuation (evidence youtube_history_browse_end).
-- On an incremental run after a complete walk, the first rows of that complete
-  walk, in order (evidence youtube_history_known_head).
+The walk writes STATE only when a recognized, signed-in browse response has no
+continuation: YouTube's own end of list (evidence youtube_history_browse_end).
+It checks that every video entry on a page parsed before it looks at the
+page's continuation. Every run walks to that end. The first rows of the last
+complete walk are not a stop: a row's identity is its video and watch date,
+and a video that was deleted and watched again the same day has the same one.
 
 The cursor uses Desktop's HistoryCursor fields (version 2, head_anchor_ids,
 complete). A row whose watched date cannot be resolved writes complete: false,
@@ -34,9 +34,16 @@ did not parse, a repeated token, or a continuation without a token. There is
 no scroll count or page cap. Each run writes one history_walk diagnostic with
 the stop reason, page and row counts, and the request failure or HTTP status.
 
+A stopped walk does not resume where it stopped. The next run starts again at
+the first page. The PageShim runtime drops any STATE from a stream that reports
+inventory_not_proven_complete (scripts/pageshim/collection-outcome.ts), so a
+partial walk has nowhere to keep a resume position. Whether a continuation
+token still works in a later run is also unproven.
+
 A selected, source-proven empty history keeps its empty STATE. Regression
-coverage in scripts/pageshim/pageshim.test.mjs checks the full walk, the
-incremental stop, and each failure stop on one-message and streaming hosts.
+coverage in scripts/pageshim/pageshim.test.mjs checks the full walk, runs after
+a complete walk (deletion and same-day rewatch), and each failure stop on
+one-message and streaming hosts.
 
 ## Device validation still required
 

@@ -5733,7 +5733,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/youtube/pageshim.ts",
-			line: 155,
+			line: 147,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "walkHistory(): emits each history row in YouTube's order before the next continuation is requested",
