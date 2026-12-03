@@ -9,7 +9,7 @@
 	},
 	"connector_key": "amazon",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-	"version": "0.2.33",
+	"version": "0.2.34",
 	"display_name": "Amazon",
 	"brand": {
 		"icon": "icon.svg",
@@ -81,6 +81,7 @@
 				"exclude_keys": ["fetched_at"]
 			},
 			"display": {
+				"feed_role": "row",
 				"label": "Your Amazon orders",
 				"detail": "Order IDs, dates, totals, delivery status, shipping summaries, the shipping address postal code (ZIP or postal code only), payment method summary, recipient name, and the Amazon store. Per-item breakdowns live in the order_items stream."
 			},
@@ -208,6 +209,7 @@
 			"name": "order_items",
 			"description": "Line items within Amazon orders.",
 			"display": {
+				"feed_role": "part",
 				"label": "Your order line items",
 				"detail": "Product titles, ASINs, per-unit prices, quantities, sellers, product URLs, item-level return/refund status."
 			},
@@ -298,6 +300,7 @@
 			"name": "profile",
 			"description": "Best-effort account profile read from the Amazon nav bar (display name, Prime membership, default delivery postal code, store).",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Amazon account",
 				"detail": "Display name, Prime membership status, the postal code of the default delivery address (no street address), and the Amazon store, as shown in the Amazon nav bar. Each is null when not observable, never guessed."
 			},

@@ -42,6 +42,7 @@
 			"name": "items",
 			"description": "Saved articles/links in Pocket.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Pocket saves",
 				"detail": "Titles, URLs, tags, time added, archive status, favorite flag, reading time estimate."
 			},

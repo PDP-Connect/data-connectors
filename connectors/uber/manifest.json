@@ -9,7 +9,7 @@
 	},
 	"connector_key": "uber",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-	"version": "1.0.34",
+	"version": "1.0.35",
 	"display_name": "Uber",
 	"brand": {
 		"icon": "icon.svg",
@@ -46,6 +46,7 @@
 			"required": true,
 			"description": "Uber trips, one record per trip hydrated from the GetTrip GraphQL operation (status, requested/completed times, pickup/dropoff addresses, driver, distance, duration, product type, fare total). The Activities list feed only supplies trip identity (see capability-map.json's lead_decision_live).",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Uber trips",
 				"detail": "Trip status, date, pickup/dropoff addresses, driver name, distance, duration, vehicle type, and fare total."
 			},
@@ -136,6 +137,7 @@
 			"required": false,
 			"description": "Per-trip receipt detail: itemized fare breakdown, currency, and receipt totals. 1:1 with trips. Fetched from GetReceipt only.",
 			"display": {
+				"feed_role": "part",
 				"label": "Your Uber receipts",
 				"detail": "Itemized fare breakdown, currency, and the receipt's headline total. Fetched per-trip, so this stream is only populated when explicitly requested — a trips-only grant performs no GetReceipt calls."
 			},

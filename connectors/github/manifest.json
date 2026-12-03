@@ -9,7 +9,7 @@
 	},
 	"connector_key": "github",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-	"version": "0.7.9",
+	"version": "0.7.10",
 	"display_name": "GitHub",
 	"brand": {
 		"icon": "icon.svg",
@@ -77,6 +77,7 @@
 			"compaction_class": "point_in_time_real_field",
 			"compaction_class_note": "follower/repo/gist counts are point-in-time samples carried on this record; retained history is never compactable.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your GitHub profile",
 				"detail": "Username, display name, bio, email if public, company, location, blog, twitter_username, avatar, created_at and updated_at, achievement badges. Follower/following/repo counts are in user_stats."
 			},
@@ -195,6 +196,7 @@
 			"name": "user_stats",
 			"description": "Sampled metrics for the authenticated user, keyed by {user_id}:{YYYY-MM-DD}. One record per calendar day (UTC); re-running on the same day is idempotent. Preserves a time series of follower/following/repo counts without creating false entity-version churn on the user stream.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your GitHub profile metrics (daily)",
 				"detail": "Daily snapshot of public_repos, public_gists, followers, following counts. Each record covers one calendar day."
 			},
@@ -257,6 +259,7 @@
 			"name": "repositories",
 			"description": "Repositories owned or contributed to by the user.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your repositories",
 				"detail": "Full repo metadata: name, description, languages, topics, stars, forks, open issues, default branch, visibility, fork/archive status, created/updated/pushed timestamps."
 			},
@@ -386,6 +389,7 @@
 			"name": "starred",
 			"description": "Repositories the user has starred, with starred_at timestamp.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your starred repositories",
 				"detail": "Full repo metadata for every star you've given, plus the time you starred it."
 			},
@@ -450,6 +454,7 @@
 			"name": "issues",
 			"description": "Issues and pull requests across all repos the user has access to, authored by or assigned to them. GitHub's /issues endpoint returns both issues and PRs; the is_pull_request flag lets downstream consumers split them.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your issues and PRs",
 				"detail": "Issue/PR number, title, body, labels, assignees, milestone, reactions, comment count, repository, state, timestamps, and a flag indicating which are pull requests."
 			},
@@ -578,6 +583,7 @@
 			"name": "pull_requests",
 			"description": "Pull requests authored by the user, with PR-specific detail (merge state, diff stats, base/head refs, reviewers). Sourced via the GitHub search API (type:pr author:<you>); PRs the user only reviewed are NOT included — that requires a follow-up reviewer: query.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your pull requests",
 				"detail": "PRs you authored, including merge timestamp and committer, additions/deletions, changed files count, base and head refs, requested reviewers, and review-comment counts."
 			},
@@ -743,6 +749,7 @@
 			"name": "gists",
 			"description": "Gists the user has created (public and secret).",
 			"display": {
+				"feed_role": "row",
 				"label": "Your gists",
 				"detail": "Gist description, visibility, URL, up to 10 files per gist with filename/language/size/raw URL, comment count, created/updated timestamps."
 			},
@@ -840,6 +847,7 @@
 			"required": true,
 			"description": "The authenticated user's public activity (pushes, PRs, issues, stars, releases, and similar). GitHub's Events API only retains roughly the last 90 days; history older than that is not available from GitHub to any caller and is not a gap in this connector.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your recent activity",
 				"detail": "Event type, timestamp, and repository for each public activity event, limited to GitHub's ~90-day retention window."
 			},
@@ -898,6 +906,7 @@
 			"required": true,
 			"description": "Daily contribution counts from the authenticated user's contribution graph, one record per calendar day (UTC), collected via the GitHub GraphQL contributionsCollection.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your contribution history",
 				"detail": "One record per day with the total contribution count for that day, keyed by user and date."
 			},
@@ -949,6 +958,7 @@
 			"required": true,
 			"description": "The authenticated user's curated pinned-repository list (GraphQL user.pinnedItems, Repository nodes only; GitHub caps this at 6). Fully re-fetched each run to reflect current curation; there is no upstream cursor for a pin list.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your pinned repositories",
 				"detail": "Repository full name, description, URL, languages, star/fork counts, and the user's chosen display position."
 			},
@@ -1019,6 +1029,7 @@
 			"required": true,
 			"description": "GitHub organizations the authenticated user is a member of (GET /user/orgs, requires the read:org scope). Fully re-fetched each run to reflect current membership.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your organization memberships",
 				"detail": "Organization login, description, and avatar URL."
 			},

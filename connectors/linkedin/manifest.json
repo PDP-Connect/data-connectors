@@ -9,7 +9,7 @@
 	},
 	"connector_key": "linkedin",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/linkedin",
-	"version": "0.3.50",
+	"version": "0.3.51",
 	"display_name": "LinkedIn",
 	"brand": {
 		"icon": "icon.svg",
@@ -58,6 +58,7 @@
 			"required": true,
 			"description": "The user's LinkedIn profile.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your LinkedIn profile",
 				"detail": "Name, headline, summary, location, industry, current position, URL."
 			},
@@ -126,6 +127,7 @@
 			"required": true,
 			"description": "Work experience entries.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your work experience",
 				"detail": "Title, company, start/end dates, location, description per role."
 			},
@@ -186,6 +188,7 @@
 			"required": true,
 			"description": "Education entries.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your education",
 				"detail": "School, degree, field of study, start/end dates."
 			},
@@ -242,6 +245,7 @@
 			"name": "skills",
 			"description": "Skills listed on the profile.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your skills",
 				"detail": "Skill names plus endorsement counts if visible."
 			},
@@ -281,6 +285,7 @@
 			"required": true,
 			"description": "Languages listed on the profile.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your languages",
 				"detail": "Language name plus proficiency level, if visible."
 			},
@@ -320,6 +325,7 @@
 			"required": true,
 			"description": "The owner's first-degree LinkedIn connections.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your connections",
 				"detail": "Name, headline, profile URL, and date connected."
 			},

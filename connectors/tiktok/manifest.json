@@ -9,7 +9,7 @@
 	},
 	"connector_key": "tiktok",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-	"version": "0.3.17",
+	"version": "0.3.18",
 	"display_name": "TikTok (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",
@@ -51,6 +51,7 @@
 			"required": false,
 			"description": "The signed-in owner's own TikTok profile. Follower, following, like and video counts come from the owner's own videos, so they are null for an account that has posted none. The email address, phone number and sign-in settings are not collected.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your TikTok profile",
 				"detail": "Your user id, handle, nickname, bio, avatar, whether the account is private, and your follower, following, like and video counts."
 			},
@@ -164,6 +165,7 @@
 			"required": false,
 			"description": "Videos the owner posted, newest first, with their caption, length, who may see them, and their counts when collected. Every run reads the whole list again so the counts stay current; a run limited to a start date stops once TikTok's newest-first list has passed it, and a run limited to chosen videos stops once all of them were read. The video files are not collected.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your TikTok videos",
 				"detail": "Each video's caption, when you posted it, its length, who can see it, and its views, likes, comments, shares, saves and reposts."
 			},
@@ -275,6 +277,7 @@
 			"required": false,
 			"description": "Videos the owner liked, in the order TikTok lists them: who posted each and its caption. TikTok does not say when a video was liked, so this stream cannot be limited to a date range. Every run reads the whole list again to TikTok's own end signal (a run limited to chosen videos stops once all of them were read), so a caption or author name can change between runs; a video unliked since an earlier run is no longer listed and is not reported as removed. The video files are not collected.",
 			"display": {
+				"feed_role": "row",
 				"label": "Videos you liked on TikTok",
 				"detail": "The videos you liked: who posted each, its caption and when it was posted."
 			},
@@ -351,6 +354,7 @@
 			"required": false,
 			"description": "Videos the owner saved to Favorites, in the order TikTok lists them: who posted each and its caption. TikTok does not say when a video was saved, so this stream cannot be limited to a date range. Every run reads the whole list again to TikTok's own end signal (a run limited to chosen videos stops once all of them were read), so a caption or author name can change between runs; a video removed from Favorites since an earlier run is no longer listed and is not reported as removed. The video files are not collected.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your TikTok Favorites",
 				"detail": "The videos you saved to Favorites: who posted each, its caption and when it was posted."
 			},
@@ -427,6 +431,7 @@
 			"required": false,
 			"description": "The collections the owner made in Favorites: name and how many videos each holds. Covers, owner id and owner name are not collected. Every run reads the whole list again to TikTok's own end signal.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your TikTok Favorites collections",
 				"detail": "The name of each collection you made in Favorites and how many videos it holds."
 			},
@@ -479,11 +484,20 @@
 			"required": false,
 			"description": "Which saved videos sit in which Favorites collection: one record per video in a collection, with who posted it and its caption. Each collection is read to TikTok's own end signal (a run limited to chosen collections or videos reads only the collections they name); a collection whose list TikTok did not finish is retried on the next run, and one whose answer cannot be read fails the stream. The video files are not collected.",
 			"display": {
+				"feed_role": "part",
 				"label": "Videos in your TikTok Favorites collections",
 				"detail": "For each collection, the videos in it: who posted each, its caption and when it was posted."
 			},
 			"semantics": "mutable_state",
 			"parent_streams": ["favorite_collections"],
+			"relationships": [
+				{
+					"name": "collection",
+					"stream": "favorite_collections",
+					"foreign_key": "collection_id",
+					"cardinality": "has_one"
+				}
+			],
 			"schema": {
 				"type": "object",
 				"properties": {
@@ -562,6 +576,7 @@
 			"required": false,
 			"description": "Accounts the owner follows: handle, display name and id. Every run reads the whole list again (a run limited to chosen accounts stops once all of them were read); the stream fails rather than reports complete when TikTok cuts the list short.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Accounts you follow on TikTok",
 				"detail": "Each account's handle, display name and id, and whether it is verified or private."
 			},
@@ -632,6 +647,7 @@
 			"required": false,
 			"description": "Accounts that follow the owner: handle, display name and id. Every run reads the whole list again (a run limited to chosen accounts stops once all of them were read); the stream fails rather than reports complete when TikTok cuts the list short.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your TikTok followers",
 				"detail": "Each follower's handle, display name and id, and whether it is verified or private."
 			},

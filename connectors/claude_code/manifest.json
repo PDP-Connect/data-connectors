@@ -9,7 +9,7 @@
 	},
 	"connector_key": "claude-code",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-	"version": "0.3.33",
+	"version": "0.3.34",
 	"display_name": "Claude Code",
 	"brand": {
 		"icon": "icon.svg",
@@ -69,6 +69,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "row",
 				"label": "Your Claude Code sessions",
 				"detail": "Session start time, duration, project directory, git branch, Claude Code version, total message count."
 			},
@@ -173,6 +174,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "part",
 				"label": "Your Claude Code messages",
 				"detail": "Role (user/assistant), text content, timestamp, parent message (for threading), session reference, subagent id when the message came from a sidechain run."
 			},
@@ -276,6 +278,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "part",
 				"label": "Claude Code events",
 				"detail": "System events attached to sessions: tool calls, hook outputs, file-history snapshots, permission-mode changes, and persisted tool-result files."
 			},
@@ -382,6 +385,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "account",
 				"label": "Your Claude Code skills",
 				"detail": "Skill name, description, full SKILL.md body, frontmatter, and on-disk path."
 			},
@@ -446,6 +450,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "account",
 				"label": "Your Claude Code memory notes",
 				"detail": "Project path, note path, name, description, body, frontmatter, and on-disk path."
 			},
@@ -519,6 +524,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "account",
 				"label": "Your custom slash commands",
 				"detail": "Command name, description, full command body, frontmatter, and on-disk path."
 			},
@@ -581,6 +587,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "account",
 				"label": "Your Claude Code usage",
 				"detail": "Total sessions and messages, per-model token and cost totals, daily activity, hour-of-day distribution, and your longest session."
 			},
@@ -707,6 +714,9 @@
 		},
 		{
 			"name": "file_history",
+			"display": {
+				"feed_role": "account"
+			},
 			"description": "Metadata-only inventory for Claude Code file-history stores. Does not emit file-history payload content.",
 			"compaction_fingerprint": {
 				"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -769,6 +779,9 @@
 		},
 		{
 			"name": "cache_inventory",
+			"display": {
+				"feed_role": "account"
+			},
 			"description": "Metadata-only inventory for Claude Code cache stores; raw cache payloads are not collected.",
 			"compaction_fingerprint": {
 				"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -831,6 +844,9 @@
 		},
 		{
 			"name": "backup_inventory",
+			"display": {
+				"feed_role": "account"
+			},
 			"description": "Metadata-only inventory for Claude Code backup stores; raw backup payloads are not collected.",
 			"compaction_fingerprint": {
 				"exclude_keys": ["mtime_epoch", "size_bytes"]
@@ -893,6 +909,9 @@
 		},
 		{
 			"name": "config_inventory",
+			"display": {
+				"feed_role": "account"
+			},
 			"description": "Metadata-only inventory for non-secret Claude Code configuration; raw config payloads are not collected.",
 			"compaction_fingerprint": {
 				"exclude_keys": ["mtime_epoch", "size_bytes"]

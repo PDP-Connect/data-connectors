@@ -9,7 +9,7 @@
 	},
 	"connector_key": "jellyfin",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-	"version": "0.2.24",
+	"version": "0.2.25",
 	"display_name": "Jellyfin",
 	"brand": {
 		"icon": "icon.svg",
@@ -103,6 +103,7 @@
 			"name": "libraries",
 			"description": "Jellyfin media libraries (Movies, TV Shows, Music, Collections, etc.). One record per library the user can access.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your Jellyfin libraries",
 				"detail": "Library names, types (Movies, Series, Music, etc.), and collection paths. Does not include individual items."
 			},
@@ -142,6 +143,7 @@
 			"name": "items",
 			"description": "Items (content) across all Jellyfin libraries. Includes movies, TV episodes, music tracks, photos, etc. One record per item with current playback state (LastPlayedDate, PlayCount, and Played when UserData is available; null means unavailable). Does not include session-level watch history—use PlaybackReporting plugin for that if available on your instance.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Jellyfin items",
 				"detail": "Item names, types, library, playback state (LastPlayedDate, PlayCount, Played when available), genres, release date, and external provider IDs (IMDb, TVDB, TMDB). Includes a relative cover-art URL when Jellyfin provides a primary-image tag; this connector does not upload media blobs."
 			},

@@ -9,7 +9,7 @@
 	},
 	"connector_key": "gmail",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-	"version": "0.2.34",
+	"version": "0.2.35",
 	"display_name": "Gmail",
 	"brand": {
 		"icon": "icon.svg",
@@ -85,6 +85,7 @@
 			"name": "messages",
 			"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your messages",
 				"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references."
 			},
@@ -303,6 +304,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "facet",
 				"label": "Your conversations",
 				"detail": "One row per email thread: participants, message counts, first/last dates, labels, unread/flagged counts."
 			},
@@ -383,6 +385,7 @@
 				"exclude_keys": []
 			},
 			"display": {
+				"feed_role": "facet",
 				"label": "Your labels",
 				"detail": "Standard Gmail labels (INBOX, Sent, Starred, etc.) and user-created labels."
 			},
@@ -427,6 +430,7 @@
 			"name": "message_bodies",
 			"description": "Full text and/or HTML body of each message, keyed 1:1 with messages. Kept in a separate stream so body content (sensitive, large) is independently grantable from headers/metadata.",
 			"display": {
+				"feed_role": "part",
 				"label": "The text of your emails",
 				"detail": "This is the stream that carries the actual written content of each email — the plain-text body and, when present, the HTML body. It is separate from 'Your messages' (which holds only headers like sender, subject, and date). Granting this stream gives a client access to what your emails say, not just who they're from."
 			},
@@ -509,6 +513,7 @@
 			"name": "attachments",
 			"description": "Attachment metadata and, when hydrated, a blob reference for the attachment file bytes.",
 			"display": {
+				"feed_role": "part",
 				"label": "Your attachments",
 				"detail": "Filename, content-type, size, inline/attached disposition, and hydration status. When `blob_ref` is granted, clients can fetch the actual attachment file bytes through the blob endpoint."
 			},

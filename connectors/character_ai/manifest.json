@@ -9,7 +9,7 @@
 	},
 	"connector_key": "character-ai",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-	"version": "0.1.12",
+	"version": "0.1.13",
 	"display_name": "Character.AI",
 	"brand": {
 		"icon": "icon.svg",
@@ -52,6 +52,7 @@
 			"name": "chats",
 			"description": "Every chat the Character.AI chat list returns, one record per chat. Last interaction time and turn count come from the chat's own turns; a chat whose turns could not be read this run is not emitted, so its stored values stay as last read. Last interaction time is null only for a chat with no turns. The time range applies to when the chat was created; a chat with turns after the range's end is not emitted, so its stored values are never lowered and no later turn shows through them.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your chats",
 				"detail": "Per chat: the character's id and name, chat type and state, when the chat was created, when its latest message was sent, and how many messages it has."
 			},
@@ -135,6 +136,7 @@
 			"name": "messages",
 			"description": "Every turn of every chat, one record per turn, with the text of the turn's currently selected (primary) candidate. Turns are read to the end of each chat's turn list. Collected only together with chats. A turn that cannot be stored as it is is left out, the rest of its chat is stored, and the chat is read again next time. Mutable: when the owner swipes a turn to another candidate, the next run replaces that turn's record with the newly selected candidate's text.",
 			"display": {
+				"feed_role": "part",
 				"label": "Your messages",
 				"detail": "Each message in each chat: whether you or the character wrote it, the author's name, the message text, and when it was sent."
 			},

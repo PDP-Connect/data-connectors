@@ -9,7 +9,7 @@
 	},
 	"connector_key": "google-maps-data-portability",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps-data-portability",
-	"version": "0.1.27",
+	"version": "0.1.28",
 	"display_name": "Google Maps Data Portability",
 	"brand": {
 		"icon": "icon.svg",
@@ -166,6 +166,7 @@
 			"name": "archive_jobs",
 			"description": "Google Data Portability archive job status for documented Maps resource groups.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Google Maps export jobs",
 				"detail": "Archive lifecycle evidence from Google's Data Portability API: requested resource group, job id, access type, state, and export time. This is not Timeline location history."
 			},

@@ -9,7 +9,7 @@
 	},
 	"connector_key": "meta",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-	"version": "0.4.46",
+	"version": "0.4.47",
 	"display_name": "Instagram (Meta)",
 	"brand": {
 		"icon": "icon.svg",
@@ -51,6 +51,7 @@
 			"required": true,
 			"description": "The user's Instagram profile.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Instagram profile",
 				"detail": "Username, name, bio, follower/following counts, post count."
 			},
@@ -120,6 +121,7 @@
 			"required": false,
 			"description": "Posts on the user's own timeline.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your posts",
 				"detail": "Caption, media type, timestamp, like/comment counts, location if tagged."
 			},
@@ -186,10 +188,19 @@
 			"required": false,
 			"description": "Likers of the user's own posts (bounded top-likers sample per post; Instagram exposes no full-likers listing endpoint from a logged-in web session).",
 			"display": {
+				"feed_role": "part",
 				"label": "Likes on your posts",
 				"detail": "Post id, liker id, username and profile picture. Sample, not a full likers list."
 			},
 			"semantics": "mutable_state",
+			"relationships": [
+				{
+					"name": "post",
+					"stream": "posts",
+					"foreign_key": "post_id",
+					"cardinality": "has_one"
+				}
+			],
 			"schema": {
 				"type": "object",
 				"properties": {
@@ -238,6 +249,7 @@
 			"required": false,
 			"description": "Accounts the user follows.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Accounts you follow",
 				"detail": "Username, name, private/verified status."
 			},
@@ -286,6 +298,7 @@
 			"required": false,
 			"description": "Advertisers, ad topics, and targeting categories from Meta Accounts Center.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Instagram ad preferences",
 				"detail": "Advertisers who have your info, ad topics, and categories used to reach you."
 			},

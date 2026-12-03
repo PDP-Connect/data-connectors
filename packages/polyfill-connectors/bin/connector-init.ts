@@ -244,6 +244,7 @@ function buildManifest(
 				name: stream,
 				description: `TODO: describe the ${stream} stream (what it is, one sentence).`,
 				display: {
+					feed_role: "row",
 					label: `Your ${displayName} ${stream}`,
 					detail:
 						"TODO: describe the fields an owner will see for this stream.",
@@ -399,6 +400,7 @@ function buildBrowserManifest(
 				name: stream,
 				description: `TODO: describe the ${stream} stream (what it is, one sentence).`,
 				display: {
+					feed_role: "row",
 					label: `Your ${displayName} ${stream}`,
 					detail:
 						"TODO: describe the fields an owner will see for this stream.",

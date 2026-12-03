@@ -10,7 +10,7 @@
 	},
 	"connector_key": "whatsapp-web",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-	"version": "0.1.13",
+	"version": "0.1.14",
 	"display_name": "WhatsApp (web)",
 	"brand": {
 		"icon": "icon.svg",
@@ -54,6 +54,7 @@
 			"required": true,
 			"description": "Every chat the signed-in account has, from the page's own chat collection.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your WhatsApp chats",
 				"detail": "Chat kind (user, group or other), title, last activity, archive, pin, mute, unread and read-only state, and whether more messages remain on the phone."
 			},
@@ -157,6 +158,7 @@
 			"required": true,
 			"description": "Every message of every chat, read from the page's local message store with one on-demand history request per chat that says more messages remain on the phone.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your WhatsApp messages",
 				"detail": "Message text or caption, who sent it, when, whether it was forwarded or starred, media metadata, calls, polls and locations."
 			},
@@ -301,6 +303,7 @@
 			"required": false,
 			"description": "Only contacts that appear in the user's chats or groups.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your WhatsApp contacts",
 				"detail": "Contact name, short name, push name, and business identity when one is known."
 			},
@@ -366,6 +369,7 @@
 			"required": false,
 			"description": "The group metadata of every group chat: subject, when it was created, its owner and the participants with their admin status.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your WhatsApp groups",
 				"detail": "Group subject, creation time, owner, and the participants with their admin and super-admin status."
 			},

@@ -9,7 +9,7 @@
 	},
 	"connector_key": "spotify",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-	"version": "0.1.62",
+	"version": "0.1.63",
 	"display_name": "Spotify",
 	"brand": {
 		"icon": "icon.svg",
@@ -50,6 +50,7 @@
 			"name": "playlists",
 			"description": "User's playlists.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your playlists",
 				"detail": "Playlist names, ownership, public/collaborative flags, track counts, snapshot IDs."
 			},
@@ -119,6 +120,7 @@
 			"name": "playlist_items",
 			"description": "Tracks within the user's playlists (D3 child stream of playlists).",
 			"display": {
+				"feed_role": "part",
 				"label": "Your playlist tracks",
 				"detail": "One record per track in a playlist: playlist, track identity, position, when and by whom it was added."
 			},
@@ -201,6 +203,7 @@
 			"name": "saved_tracks",
 			"description": "User's saved/liked tracks.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your saved tracks",
 				"detail": "Liked tracks, when they were added, artist/album context."
 			},
@@ -278,6 +281,7 @@
 			"name": "profile",
 			"description": "The authenticated Spotify account's profile from the web player.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Spotify profile",
 				"detail": "Account id, display name, follower count."
 			},
@@ -326,6 +330,7 @@
 			"name": "recently_played_contexts",
 			"description": "Recently played playback contexts and each context’s last played track. Spotify returns contexts, not individual play events. The connector saves checkpoint state when Spotify ends the list (a short page, or an empty 404 past the end or at the start) and withholds it at its 20-page cap.",
 			"display": {
+				"feed_role": "row",
 				"label": "Recently played contexts",
 				"detail": "Album, playlist, or artist context URI, its most recently played track, and last played time."
 			},
@@ -371,6 +376,7 @@
 			"name": "top_artists",
 			"description": "Spotify’s ranked artists for short-term or long-term affinity windows. The connector requests at most 100 ranking rows per window; this is a bounded ranking snapshot, not a full inventory.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your top artists",
 				"detail": "Spotify affinity ranking for each time window, limited to at most 100 rows per window. This is not a full inventory."
 			},
@@ -426,6 +432,7 @@
 			"name": "top_tracks",
 			"description": "Spotify’s ranked tracks for short-term or long-term affinity windows. The connector requests at most 100 ranking rows per window; this is a bounded ranking snapshot, not a full inventory.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your top tracks",
 				"detail": "Spotify affinity ranking for each time window, limited to at most 100 rows per window. This is not a full inventory."
 			},

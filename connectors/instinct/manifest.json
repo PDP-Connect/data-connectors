@@ -9,7 +9,7 @@
 	},
 	"connector_key": "instinct",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-	"version": "0.1.13",
+	"version": "0.1.14",
 	"display_name": "Instinct",
 	"brand": {
 		"icon": "icon.svg",
@@ -53,6 +53,7 @@
 			"required": true,
 			"description": "The Instinct account holder: identity, sign-in phone, roles, enabled feature flags, and the two privacy preferences Instinct exposes.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Instinct profile",
 				"detail": "Your name, email, sign-in phone number, account roles, onboarding state, which Instinct features are switched on for you, whether you opted out of training-data use, whether Instinct holds location data, and whether other people's Instincts may reach yours."
 			},
@@ -146,6 +147,7 @@
 			"required": true,
 			"description": "The addresses Instinct assigned to the owner's agent: its SMS number, voice number, WhatsApp number, and agent mailbox.",
 			"display": {
+				"feed_role": "account",
 				"label": "How you reach your Instinct",
 				"detail": "The phone numbers and email address your Instinct agent answers on - SMS, voice, WhatsApp, and its @mail.instinct.com mailbox - plus whether voice calls and agent mail are switched on."
 			},
@@ -221,6 +223,7 @@
 			"required": false,
 			"description": "Third-party accounts the owner connected to Instinct so the agent can act in them, one record per connected account.",
 			"display": {
+				"feed_role": "account",
 				"label": "Services connected to your Instinct",
 				"detail": "Every outside account you linked - Google Workspace, Outlook, Linear, Notion, GitHub, Slack, Granola, Shop wallet, WHOOP, Stripe Link, WhatsApp, iMessage - with the account identity, whether it is the default for its provider, whether access was revoked, and for Google Workspace which individual services (Gmail, Calendar, Drive, ...) are switched on."
 			},
@@ -317,6 +320,7 @@
 			"required": false,
 			"description": "Devices the owner enrolled with Instinct so the agent can drive them.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your enrolled devices",
 				"detail": "Each phone or computer registered with Instinct: its name, hostname, OS version, device type, when it was enrolled, and its last reported connection and battery state."
 			},
@@ -400,6 +404,7 @@
 			"required": false,
 			"description": "The owner's agent-to-agent trust list: people whose Instinct may reach theirs, people they blocked, and pending requests in both directions.",
 			"display": {
+				"feed_role": "facet",
 				"label": "People your Instinct trusts",
 				"detail": "Everyone on your agent-to-agent list - trusted, blocked, asking to connect, or asked by you - with their display name, the phone numbers the request came from, when it was created, and when a pending request expires."
 			},
@@ -488,6 +493,7 @@
 			"required": false,
 			"description": "Inventory of what the owner's Instinct vault holds. Metadata only - entry kind, label, and which fields are filled. Never the stored values.",
 			"display": {
+				"feed_role": "account",
 				"label": "What your Instinct vault holds",
 				"detail": "One row per saved vault item - logins, cards, addresses, phone numbers - showing its kind, its label, whether your agent put it there, and which of that kind's fields are filled in. The secret values themselves are never read or exported."
 			},
@@ -557,6 +563,7 @@
 			"required": true,
 			"description": "The owner's chats with their Instinct agent, as listed by the app's /agent page. A time range selects chats by last_event_at, the time of their newest event: a chat with events inside the range but a newer event after its end is not included, although its events in the range are. A chat with no events has no last_event_at, so while any chat has none, a run with an end time does not save its progress for chats and chat events.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your chats with your agent",
 				"detail": "Each chat Instinct keeps with your agent (for example the main chat that gathers every channel, and a WhatsApp channel chat): its title, source, status, and whether a turn is in progress."
 			},
@@ -630,6 +637,7 @@
 			"required": true,
 			"description": "Every event in the owner's chats with their Instinct agent: the owner's messages and the agent's tool calls, tool responses, interactions, thinking, and errors. The agent's replies over WhatsApp and SMS are sent through tool calls, so they appear in tool_arguments rather than as message events. Message text, draft field values, interactions, thinking, and tool arguments and results are copied as the app shows them, so they can hold anything the agent typed or read, including values it took from the vault. A regular run reads only events newer than those already collected, so a change Instinct makes to an older event later, such as read_at or an answer to an interaction, is picked up only by a full refresh or when that part of the history is read again.",
 			"display": {
+				"feed_role": "part",
 				"label": "Your conversations with your agent",
 				"detail": "Each event in your chats: messages you sent and their read time, the tools your agent called with their arguments and responses, approvals it asked for and your answers, and errors. Attachments are listed by name, type, and size; their download links are not kept. Message text, form values, approvals, and tool inputs and outputs are kept as the app shows them, so they can include anything your agent typed or read, such as details it filled in from your vault."
 			},

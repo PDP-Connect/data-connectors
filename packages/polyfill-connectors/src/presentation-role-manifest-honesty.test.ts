@@ -13,6 +13,12 @@ interface JsonSchema {
 
 interface ManifestStream {
 	name?: string;
+	display?: { feed_role?: string };
+	relationships?: {
+		cardinality?: string;
+		foreign_key?: string;
+		stream?: string;
+	}[];
 	schema?: {
 		properties?: Record<string, JsonSchema>;
 	};
@@ -37,6 +43,10 @@ const FIELD_ROLES = new Set([
 	"media",
 ]);
 const STRING_ROLES = new Set(["primary-title", "secondary", "actor", "media"]);
+const FEED_ROLES = new Set(["row", "part", "facet", "account"]);
+// A part shows inside one parent: under a feed item (row) or inside a
+// container's own view (facet), never under an account summary or another part.
+const PART_PARENT_ROLES = new Set<unknown>(["row", "facet"]);
 
 function schemaTypes(schema: JsonSchema): string[] {
 	const { type } = schema;
@@ -60,6 +70,50 @@ function readManifest(file: string): ConnectorManifest {
 		readFileSync(MANIFEST_PATH(file.replace(/\.json$/, "")), "utf8"),
 	) as ConnectorManifest;
 }
+
+test("connector manifest streams declare a feed role and parts declare a row or facet parent", () => {
+	const violations: string[] = [];
+
+	for (const file of manifestFiles()) {
+		const manifest = readManifest(file);
+		const connectorKey = manifest.connector_key ?? file.replace(/\.json$/, "");
+		const streams = manifest.streams ?? [];
+		for (const stream of streams) {
+			const key = `${connectorKey}.${stream.name ?? "<unnamed>"}`;
+			const role = stream.display?.feed_role;
+			if (role === undefined || !FEED_ROLES.has(role)) {
+				violations.push(
+					`${key}: expected row, part, facet, or account, got ${role}`,
+				);
+			}
+			if (role !== "part") continue;
+
+			const hasParent = stream.relationships?.some(
+				(relation) =>
+					relation.cardinality === "has_one" &&
+					typeof relation.foreign_key === "string" &&
+					Object.hasOwn(
+						stream.schema?.properties ?? {},
+						relation.foreign_key,
+					) &&
+					typeof relation.stream === "string" &&
+					streams.some(
+						(parent) =>
+							parent !== stream &&
+							parent.name === relation.stream &&
+							PART_PARENT_ROLES.has(parent.display?.feed_role),
+					),
+			);
+			if (!hasParent) {
+				violations.push(
+					`${key}: part must declare a has_one link to a row or facet parent stream`,
+				);
+			}
+		}
+	}
+
+	assert.equal(violations.length, 0, violations.join("\n"));
+});
 
 test("connector manifest streams declare presentation roles for model and UI surfaces", () => {
 	const violations: string[] = [];

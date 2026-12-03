@@ -9,7 +9,7 @@
 	},
 	"connector_key": "ical",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
-	"version": "0.1.28",
+	"version": "0.1.29",
 	"display_name": "Calendar (iCal)",
 	"brand": {
 		"icon": "icon.svg",
@@ -42,6 +42,7 @@
 			"name": "events",
 			"description": "Calendar events from .ics files.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your calendar events",
 				"detail": "Event title, start/end time, location, attendees, organizer, description."
 			},

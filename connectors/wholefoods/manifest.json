@@ -9,7 +9,7 @@
 	},
 	"connector_key": "wholefoods",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-	"version": "0.3.51",
+	"version": "0.3.52",
 	"display_name": "Whole Foods",
 	"brand": {
 		"icon": "icon.svg",
@@ -49,6 +49,7 @@
 			"required": false,
 			"description": "The Amazon account used to place Whole Foods orders.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Amazon account",
 				"detail": "Name and email of the Amazon account whose order history was scraped."
 			},
@@ -100,6 +101,7 @@
 			"required": true,
 			"description": "Whole Foods orders via Amazon.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Whole Foods orders",
 				"detail": "Order date, order URL, total, item count, status. Uses your Amazon login."
 			},
@@ -182,10 +184,19 @@
 			"required": true,
 			"description": "Items within Whole Foods orders, each with a source Amazon product ID. Nutrition joins on `product_id`.",
 			"display": {
+				"feed_role": "part",
 				"label": "Your Whole Foods items",
 				"detail": "Product name, quantity, price."
 			},
 			"semantics": "mutable_state",
+			"relationships": [
+				{
+					"name": "order",
+					"stream": "orders",
+					"foreign_key": "order_id",
+					"cardinality": "has_one"
+				}
+			],
 			"schema": {
 				"type": "object",
 				"properties": {
@@ -276,6 +287,7 @@
 			"required": false,
 			"description": "Nutrition facts per ordered product, read from the Amazon product page and the Whole Foods product pages the order links to, keyed by `product_id` and joinable to `order_items`. A product whose Nutrition Facts panel could not be read, or that has none, has no record: the connector collects only what these pages show, and it does not look nutrition up anywhere else. Records written by connector 0.3.34 may also carry `source` = `usda_fdc`, `not_found`, `error` or `blocked`; this connector writes none of those.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Nutrition facts",
 				"detail": "Nutrition facts for each ordered product whose Nutrition Facts panel was read. A product whose panel could not be read has no row."
 			},

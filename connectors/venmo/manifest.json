@@ -9,7 +9,7 @@
 	},
 	"connector_key": "venmo",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-	"version": "0.2.35",
+	"version": "0.2.36",
 	"display_name": "Venmo",
 	"brand": {
 		"icon": "icon.svg",
@@ -91,6 +91,7 @@
 			"required": true,
 			"description": "The authenticated owner's own Venmo account.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Venmo profile",
 				"detail": "Display name, username, phone, profile picture, about text, join date, and whether the account is a business account. No balance or payment-method data."
 			},
@@ -167,6 +168,7 @@
 			"required": true,
 			"description": "The owner's Venmo friends list.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your Venmo friends",
 				"detail": "Display name, username, phone (when visible), profile picture, about text, join date, and whether the entry is a group or an active user. No payment history."
 			},
@@ -247,6 +249,7 @@
 			"required": true,
 			"description": "Payments sent, requested, and received that are visible to the owner. Amounts in USD cents. Refunds, bank transfers, top-ups, card authorizations/withdrawals, and disbursements are not modeled (see connector header for why).",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Venmo transactions",
 				"detail": "Date, amount (USD cents), payment type (pay/charge), audience (private/friends/public), status, note, device used, and the counterparty (actor/target) on each side of the payment."
 			},

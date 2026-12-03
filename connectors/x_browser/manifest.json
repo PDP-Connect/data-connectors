@@ -9,7 +9,7 @@
 	},
 	"connector_key": "x-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-	"version": "0.1.26",
+	"version": "0.1.27",
 	"display_name": "X (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",
@@ -51,6 +51,7 @@
 			"required": false,
 			"description": "The signed-in owner's own X profile, as x.com shows it to them.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your X profile",
 				"detail": "Handle, display name, bio, location, website, profile and banner image addresses, when the account was created, and your follower, following, post and like counts."
 			},
@@ -154,6 +155,7 @@
 			"required": false,
 			"description": "Posts the signed-in owner wrote on X: original posts, replies and quotes, and reposts where X lists them. Other people's posts in the same threads are not saved. The first run reads at most about 100 of the newest; later runs add what is newer than the last run. Older history is not read: use the X archive for that.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your X posts",
 				"detail": "Your posts and replies: text, when you posted, what it replied to or quoted, links, hashtags, mentions, media addresses, and like, repost, reply, quote, bookmark and view counts. No direct messages."
 			},
@@ -327,6 +329,7 @@
 			"required": false,
 			"description": "Posts the signed-in owner liked on X, with who wrote each and its text. X does not say when a post was liked, so this stream cannot be limited to a date range. The first run reads at most about 100 of the newest; later runs add what is newer than the last run. Older history is not read: use the X archive for that.",
 			"display": {
+				"feed_role": "row",
 				"label": "Posts you liked on X",
 				"detail": "The posts you liked: who wrote each, its text, when it was posted, links, hashtags, mentions, media addresses and its counts."
 			},
@@ -498,6 +501,7 @@
 			"required": false,
 			"description": "Posts the signed-in owner bookmarked on X, with who wrote each and its text. X does not say when a post was bookmarked, so this stream cannot be limited to a date range. The first run reads at most about 100 of the newest; later runs add what is newer than the last run. Older history is not read: use the X archive for that.",
 			"display": {
+				"feed_role": "row",
 				"label": "Posts you bookmarked on X",
 				"detail": "The posts you bookmarked: who wrote each, its text, when it was posted, links, hashtags, mentions, media addresses and its counts."
 			},

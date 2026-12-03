@@ -9,7 +9,7 @@
 	},
 	"connector_key": "youtube-takeout",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/youtube-takeout",
-	"version": "0.1.4",
+	"version": "0.1.5",
 	"display_name": "YouTube Takeout",
 	"brand": {
 		"icon": "icon.svg",
@@ -71,6 +71,7 @@
 			"required": false,
 			"description": "The owner's YouTube channel identity, from the Takeout channel export. UNVERIFIED: no confirmed real export has proven this file's path or columns.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your YouTube channel",
 				"detail": "Channel id and URL from the Takeout channel export. Title, handle, join date, and stats are not present in that file and stay null."
 			},
@@ -118,6 +119,7 @@
 			"required": false,
 			"description": "Channels the owner is subscribed to, from the Takeout subscriptions export. UNVERIFIED path/columns.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your subscriptions",
 				"detail": "Channel id, URL, and title. Handle, avatar, subscriber count, verification, and notification state are not present in the export file this connector reads and stay null."
 			},
@@ -158,6 +160,7 @@
 			"required": false,
 			"description": "Playlists the owner created, from the Takeout playlists index. UNVERIFIED path/columns.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your playlists",
 				"detail": "Playlist id and name. URL, owner, visibility, video count, and view count are not present in the index file this connector reads and stay null."
 			},
@@ -196,10 +199,19 @@
 			"required": false,
 			"description": "Videos inside the owner's playlists, one record per (playlist, video). UNVERIFIED path/columns.",
 			"display": {
+				"feed_role": "part",
 				"label": "Your playlist items",
 				"detail": "Video id and a derived watch URL per playlist entry. Title, channel, duration, and thumbnail are not present in the per-playlist export file this connector reads and stay null."
 			},
 			"semantics": "mutable_state",
+			"relationships": [
+				{
+					"name": "playlist",
+					"stream": "playlists",
+					"foreign_key": "playlist_id",
+					"cardinality": "has_one"
+				}
+			],
 			"schema": {
 				"type": "object",
 				"properties": {
@@ -229,6 +241,7 @@
 			"required": false,
 			"description": "Videos the owner liked, from the Takeout \"Liked videos\" playlist export. UNVERIFIED path/columns.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your liked videos",
 				"detail": "Video id and a derived watch URL. Title, channel, duration, and thumbnail are not present in the export file this connector reads and stay null."
 			},
@@ -261,6 +274,7 @@
 			"required": false,
 			"description": "Videos saved to Watch Later, from the Takeout \"Watch later\" playlist export. UNVERIFIED path/columns.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your watch later list",
 				"detail": "Video id and a derived watch URL. Title, channel, duration, and thumbnail are not present in the export file this connector reads and stay null."
 			},
@@ -293,6 +307,7 @@
 			"required": false,
 			"description": "Videos the owner watched, from the Takeout watch-history.json export. VERIFIED: same file format and parser as google_takeout.youtube_watch_history (src/youtube-watch-history.ts).",
 			"display": {
+				"feed_role": "row",
 				"label": "Your watch history",
 				"detail": "Watched timestamp, video id, video URL, title, and channel. View count and description are not present in the Takeout history export and stay null."
 			},

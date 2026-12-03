@@ -9,7 +9,7 @@
 	},
 	"connector_key": "apple-contacts",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-	"version": "0.1.27",
+	"version": "0.1.28",
 	"display_name": "Apple Contacts",
 	"brand": {
 		"icon": "icon.svg",
@@ -77,6 +77,7 @@
 			"name": "address_books",
 			"description": "CardDAV address book collections discovered under the account's addressbook-home-set.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your address books",
 				"detail": "Address book collection URLs and display names, plus whether the server honors incremental sync-collection for this collection."
 			},
@@ -109,6 +110,7 @@
 			"name": "contacts",
 			"description": "Contacts (vCards) within each discovered address book. Full typed fields where the source vCard provides them: emails, phones, addresses, org/title, notes, birthday, and an inline photo where present.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your contacts",
 				"detail": "Name, organization/title, notes, birthday, typed emails/phones/addresses (home/work/etc.), and an embedded photo when the vCard carries one. Group membership is projected separately via the contact_groups stream."
 			},
@@ -246,6 +248,7 @@
 			"name": "contact_groups",
 			"description": "Group membership derived from each contact's standard vCard CATEGORIES field (RFC 6350 §6.7.1). Apple's proprietary group-vCard collection mechanism is not modeled since its iCloud wire behavior is unconfirmed; CATEGORIES is the standards-based signal every CardDAV server honors.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your contact groups",
 				"detail": "Group name and the member contact UIDs, derived from vCard CATEGORIES."
 			},

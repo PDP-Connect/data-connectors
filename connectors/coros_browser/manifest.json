@@ -9,7 +9,7 @@
 	},
 	"connector_key": "coros-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-	"version": "0.1.5",
+	"version": "0.1.6",
 	"display_name": "COROS (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",
@@ -50,6 +50,7 @@
 			"required": false,
 			"description": "The owner's COROS account: their user id, nickname, region and unit system, how many activities COROS holds, and their current resting, threshold and maximum heart rate. No email address, birthday or body measurements are read.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your COROS profile",
 				"detail": "Nickname, region, units, activity count and current heart-rate thresholds."
 			},
@@ -155,6 +156,7 @@
 			"required": false,
 			"description": "Activities in the owner's COROS Training Hub activity list: the sport, when each started (UTC) and on which local day, total and active time, distance, calories, average heart rate, COROS training load, ascent and descent, average power and cadence, steps and the device name. Activity names, routes, GPS tracks and laps are not read.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your COROS activities",
 				"detail": "Sport, start time, duration, distance, calories, heart rate and training load for each activity. No names, routes or locations."
 			},
@@ -400,6 +402,7 @@
 			"required": false,
 			"description": "COROS's training and recovery metrics for each of the owner's days: resting heart rate, overnight heart rate variability and its normal range, the day's training load, acute and chronic load, fatigue and load ratio, VO2max, threshold heart rate and pace, and COROS's stamina level. A day COROS holds nothing for has no record.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your COROS daily metrics",
 				"detail": "Resting heart rate, HRV, training load, fatigue, VO2max and threshold values for each day."
 			},
@@ -613,6 +616,7 @@
 			"required": false,
 			"description": "Workouts on the owner's COROS Training Hub calendar, past and up to four weeks ahead: the day, the workout's name and sport, its planned training load, how much of it was completed and the activity that completed it.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your COROS training calendar",
 				"detail": "Planned workouts by day, with their sport, planned load and completion."
 			},

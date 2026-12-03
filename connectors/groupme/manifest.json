@@ -9,7 +9,7 @@
 	},
 	"connector_key": "groupme",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-	"version": "0.1.28",
+	"version": "0.1.29",
 	"display_name": "GroupMe",
 	"brand": {
 		"icon": "icon.svg",
@@ -70,6 +70,7 @@
 			"name": "groups",
 			"description": "GroupMe groups (group chats) the authenticated user participates in.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your GroupMe groups",
 				"detail": "Group ID, name, description, avatar URL, creation time, and member count."
 			},
@@ -137,6 +138,7 @@
 			"name": "group_messages",
 			"description": "Messages in GroupMe groups.",
 			"display": {
+				"feed_role": "row",
 				"label": "Messages from your GroupMe groups",
 				"detail": "Message ID, sender, text, creation timestamp, attachments (images/files/emojis), and like count. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."
 			},
@@ -228,6 +230,7 @@
 			"name": "direct_messages",
 			"description": "Direct messages between the authenticated user and other GroupMe users.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your GroupMe direct messages",
 				"detail": "Conversation ID, last message, recipient name/ID, avatar, and most recent message timestamp."
 			},
@@ -276,6 +279,7 @@
 			"name": "direct_chat_messages",
 			"description": "Individual messages in GroupMe direct chats.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your GroupMe direct messages",
 				"detail": "Message ID, sender, text, creation timestamp, and attachments. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."
 			},
@@ -355,6 +359,7 @@
 			"name": "attachments",
 			"description": "Image and file attachments referenced by GroupMe group and direct messages.",
 			"display": {
+				"feed_role": "part",
 				"label": "Your GroupMe attachments",
 				"detail": "Filename, content type, size, and a blob reference when the attachment was retained."
 			},

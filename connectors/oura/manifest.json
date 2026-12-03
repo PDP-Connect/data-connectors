@@ -9,7 +9,7 @@
 	},
 	"connector_key": "oura",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-	"version": "0.1.31",
+	"version": "0.1.32",
 	"display_name": "Oura",
 	"brand": {
 		"icon": "icon.svg",
@@ -70,6 +70,7 @@
 			"name": "sleep",
 			"description": "Daily sleep sessions.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your sleep sessions",
 				"detail": "Per-night: total sleep duration, stages (REM, deep, light), heart rate range, HRV, temperature deviation, efficiency, latency, timing."
 			},
@@ -183,6 +184,7 @@
 			"name": "readiness",
 			"description": "Daily readiness scores.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your readiness",
 				"detail": "Daily readiness score with contributing factors (activity balance, recovery index, HRV balance, etc.)."
 			},
@@ -244,6 +246,7 @@
 			"name": "activity",
 			"description": "Daily activity and movement.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your activity",
 				"detail": "Daily steps, active calories, total calories, inactive/low/medium/high activity time, target progress."
 			},

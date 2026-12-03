@@ -7,7 +7,7 @@
 	},
 	"connector_key": "garmin-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-	"version": "0.1.13",
+	"version": "0.1.14",
 	"display_name": "Garmin (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",
@@ -40,6 +40,7 @@
 			"required": false,
 			"description": "Garmin's summary of each of the owner's local calendar days: steps, resting and lowest heart rate, average stress, and the day's highest and lowest Body Battery. A day the watch recorded nothing for has no record.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Garmin daily summaries",
 				"detail": "Steps, resting and lowest heart rate, average stress and the Body Battery range for each day."
 			},
@@ -130,6 +131,7 @@
 			"required": false,
 			"description": "Garmin's record of each night's sleep, dated by the day the owner woke: when sleep began and ended, time in deep, light and REM sleep and awake, the sleep score and its rating, breathing rate and, on watches with Pulse Ox, blood oxygen. A night the watch did not record has no record.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Garmin sleep",
 				"detail": "Bedtime and wake time, sleep stages, sleep score, breathing rate and blood oxygen for each night."
 			},
@@ -254,6 +256,7 @@
 			"required": false,
 			"description": "Garmin's overnight heart rate variability for each night a watch with HRV Status measured it, dated by the day the owner woke: last night's average, the seven-day average and the HRV status Garmin assigns. Watches without HRV Status have no records here.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Garmin HRV status",
 				"detail": "Last night's HRV, its seven-day average and Garmin's HRV status for each night."
 			},
@@ -323,6 +326,7 @@
 			"required": false,
 			"description": "Garmin's training status for each of the owner's local calendar days: the status it assigned, its numeric code, the week's training load and whether training status was paused. A day without a status of its own has no record, and watches that do not compute training status have none.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Garmin training status",
 				"detail": "Training status, weekly training load and whether it was paused, for each day."
 			},
@@ -393,6 +397,7 @@
 			"required": false,
 			"description": "Activities recorded in Garmin Connect: the sport, when each started (UTC) and on which local day, elapsed and moving time, distance, calories and heart rate. Activity names, routes, coordinates, places and device details are not read.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Garmin activities",
 				"detail": "Sport, start time, duration, distance, calories and heart rate for each activity. No names, routes or locations."
 			},
@@ -494,6 +499,7 @@
 			"required": false,
 			"description": "Garmin's heart rate for each of the owner's local calendar days: the day's resting, lowest and highest heart rate, Garmin's seven-day average resting heart rate, and every intraday sample the watch recorded, usually one every two minutes. A day the watch recorded no heart rate for has no record.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Garmin heart rate",
 				"detail": "Resting, lowest and highest heart rate for each day, and the heart rate measured through the day, usually every two minutes."
 			},

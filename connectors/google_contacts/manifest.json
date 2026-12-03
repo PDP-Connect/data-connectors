@@ -9,7 +9,7 @@
 	},
 	"connector_key": "google-contacts",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-	"version": "0.1.27",
+	"version": "0.1.28",
 	"display_name": "Google Contacts",
 	"brand": {
 		"icon": "icon.svg",
@@ -104,6 +104,7 @@
 			"name": "people",
 			"description": "Contacts from the official Google People API: names, emails, phones, addresses, organizations, and syncToken-based incremental sync with in-band deletion tombstones (PersonMetadata.deleted).",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your Google contacts",
 				"detail": "Contact name(s), email addresses, phone numbers, physical addresses, organizations, biography, nickname, photo URL, and contact group membership. Deleted contacts are recorded as deletions."
 			},
@@ -188,6 +189,7 @@
 			"name": "contact_groups",
 			"description": "Contact groups (labels) from the official Google People API.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your Google contact groups",
 				"detail": "Contact group name and member count."
 			},

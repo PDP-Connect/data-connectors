@@ -7,7 +7,7 @@
 	},
 	"connector_key": "whoop-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-	"version": "0.1.10",
+	"version": "0.1.11",
 	"display_name": "WHOOP (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",
@@ -40,6 +40,7 @@
 			"required": true,
 			"description": "WHOOP physiological cycles: each runs from one sleep's start to the next, with its day strain, energy and heart rate.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your WHOOP cycles",
 				"detail": "Each cycle's start and end, strain, energy and heart rate."
 			},
@@ -123,6 +124,7 @@
 			"required": true,
 			"description": "WHOOP recovery for each cycle, scored from the sleep that opens it: recovery score, heart rate variability, resting heart rate, blood oxygen and skin temperature.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your WHOOP recoveries",
 				"detail": "Recovery score, HRV, resting heart rate, SpO2 and skin temperature for each cycle."
 			},
@@ -200,6 +202,7 @@
 			"required": true,
 			"description": "WHOOP sleeps, naps included: when each began and ended, its sleep-stage durations, sleep performance and respiratory rate.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your WHOOP sleeps",
 				"detail": "Sleep and nap times, stage durations, sleep performance and respiratory rate."
 			},
@@ -304,6 +307,7 @@
 			"required": true,
 			"description": "WHOOP workouts and other activities: when each began and ended, its sport, strain, energy and heart rate.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your WHOOP workouts",
 				"detail": "Activity times, sport, strain, energy and heart rate."
 			},

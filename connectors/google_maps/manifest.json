@@ -9,7 +9,7 @@
 	},
 	"connector_key": "google-maps",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-	"version": "0.1.27",
+	"version": "0.1.28",
 	"display_name": "Google Maps Timeline Import",
 	"brand": {
 		"icon": "icon.svg",
@@ -95,6 +95,7 @@
 			"required": false,
 			"description": "Timestamped Google Maps Timeline location points.",
 			"display": {
+				"feed_role": "account",
 				"label": "Your Google Maps location points",
 				"detail": "Timestamped latitude/longitude observations from Google Maps Timeline exports, including source format and activity hints when available."
 			},
@@ -181,6 +182,7 @@
 			"required": false,
 			"description": "Google Maps Timeline visits, activities, and path segments.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Google Maps visits and activities",
 				"detail": "Normalized Timeline visits, activities, and movement segments when the export provides semantic Timeline entries."
 			},

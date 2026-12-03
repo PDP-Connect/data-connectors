@@ -9,7 +9,7 @@
 	},
 	"connector_key": "notion",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-	"version": "0.1.29",
+	"version": "0.1.30",
 	"display_name": "Notion",
 	"brand": {
 		"icon": "icon.svg",
@@ -70,6 +70,7 @@
 			"name": "pages",
 			"description": "Notion pages and database items accessible to the integration.",
 			"display": {
+				"feed_role": "row",
 				"label": "Your Notion pages",
 				"detail": "Page title, parent, archived flag, created/edited timestamps, URL. Block content (rich text) is fetched per-page separately."
 			},
@@ -145,6 +146,7 @@
 			"name": "databases",
 			"description": "Notion databases.",
 			"display": {
+				"feed_role": "facet",
 				"label": "Your Notion databases",
 				"detail": "Database titles, parent, property schema."
 			},
