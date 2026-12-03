@@ -742,7 +742,7 @@ test("chatgpt: one publishing bundle handles full, ranged, legacy, and invalid r
 		}
 		return response;
 	};
-	const fixtures = { ...fx.pageshimCase.fixtures, resolve };
+	const fixtures = { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) };
 	const built = await buildPageshim({
 		connector: "chatgpt",
 		outfile: join(out, "chatgpt-publishing-range.js"),
@@ -952,7 +952,7 @@ test("chatgpt: a windowed conversations-only run keeps list items that carry onl
 	try {
 		r = await runHarness({
 			bundle: built.outfile,
-			fixtures: { ...fx.pageshimCase.fixtures, resolve },
+			fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 			scopes: thirtyDayScopes(["chatgpt.conversations"]),
 			resultStreaming: true,
 			resultSpoolDirectory: join(out, "chatgpt-update-time-only-stream"),
@@ -1007,7 +1007,7 @@ test("chatgpt: 30-day PageShim filters old details and keeps scanning mixed page
 	try {
 		r = await runHarness({
 			bundle: built.outfile,
-			fixtures: { ...fx.pageshimCase.fixtures, resolve },
+			fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 			scopes: thirtyDayScopes(fx.pageshimCase.scopes),
 			resultStreaming: true,
 			resultSpoolDirectory: join(out, "chatgpt-30d-stream"),
@@ -1092,7 +1092,7 @@ test("chatgpt: the published bundle streams a large 30-day result only when the 
 	const run = (name, resultStreaming) =>
 		runHarness({
 			bundle: built.outfile,
-			fixtures: { ...fx.pageshimCase.fixtures, resolve },
+			fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 			scopes: thirtyDayScopes(fx.pageshimCase.scopes, now),
 			env: {
 				PDPP_CHATGPT_PACING_INITIAL_INTERVAL_MS: "1",
@@ -1177,7 +1177,7 @@ test("chatgpt: 30-day bundle stops after three old pages without fetching old de
 	};
 	const run = await runHarness({
 		bundle: built.outfile,
-		fixtures: { ...fx.pageshimCase.fixtures, resolve },
+		fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 		scopes: thirtyDayScopes(fx.pageshimCase.scopes),
 		resultStreaming: true,
 		gotoDelayMs: 0,
@@ -1253,7 +1253,7 @@ test("chatgpt: 30-day walk keeps later in-window rows after older rows on unorde
 	try {
 		run = await runHarness({
 			bundle: built.outfile,
-			fixtures: { ...fx.pageshimCase.fixtures, resolve },
+			fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 			scopes: thirtyDayScopes(fx.pageshimCase.scopes),
 			initialState: {
 				"chatgpt.conversations": {
@@ -1347,7 +1347,7 @@ test("chatgpt: 30-day PageShim skips missing times and includes later window pag
 	try {
 		r = await runHarness({
 			bundle: built.outfile,
-			fixtures: { ...fx.pageshimCase.fixtures, resolve },
+			fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 			scopes: thirtyDayScopes(fx.pageshimCase.scopes),
 			resultStreaming: true,
 			resultSpoolDirectory: join(out, "chatgpt-30d-multipage-stream"),
