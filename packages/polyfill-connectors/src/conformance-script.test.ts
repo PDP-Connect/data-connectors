@@ -17,6 +17,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import {
 	checkManifest,
+	checkTests,
 	jsonReport,
 	readinessSteps,
 } from "../scripts/conformance.ts";
@@ -35,6 +36,7 @@ import {
 	type Step,
 	stripComments,
 } from "../scripts/conformance-readiness.ts";
+import { VITEST_TESTS } from "../scripts/test-lanes.mjs";
 import { connectorsDir, packageRoot, repoRoot } from "./connector-paths.ts";
 
 test("full conformance exits nonzero for a required unknown; optional gaps and static inspection stay distinct", () => {
@@ -863,4 +865,36 @@ test("API pilot scope accepts only required network-only declarations", () => {
 			isApiSubmissionPilot({ runtime_requirements: { bindings } }),
 			false,
 		);
+});
+
+test("checkTests runs vitest-registered files under vitest and the rest under node --test", () => {
+	const calls: string[][] = [];
+	const record = (_file: string, args: readonly string[]) => {
+		calls.push([...args]);
+		return "";
+	};
+	const isVitestFile = (arg: string) =>
+		[...VITEST_TESTS].some((file) => arg.endsWith(file));
+
+	assert.equal(checkTests("groupme", record).verdict, "PASS");
+	const nodeCalls = calls.filter((args) => args.includes("--test"));
+	const vitestCalls = calls.filter((args) => args.includes("run"));
+	assert.equal(
+		nodeCalls.some((args) => args.some(isVitestFile)),
+		false,
+		"a vitest file must never be passed to node --test",
+	);
+	assert.equal(vitestCalls.length, 1);
+	assert.ok(vitestCalls[0]?.some(isVitestFile));
+
+	calls.length = 0;
+	assert.equal(checkTests("venmo", record).verdict, "PASS");
+	assert.equal(calls.length, 1);
+	assert.ok(calls[0]?.includes("--test"));
+	assert.ok(calls[0]?.includes("tsx"));
+
+	const fail = () => {
+		throw new Error("suite failed");
+	};
+	assert.equal(checkTests("venmo", fail).verdict, "FAIL");
 });
