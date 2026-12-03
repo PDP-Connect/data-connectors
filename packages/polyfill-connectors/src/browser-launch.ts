@@ -95,6 +95,43 @@ export const STORAGE_STATE_RECORD_PATH_ENV =
  */
 export const DISABLE_SERVICE_WORKER_NETWORK_ENV =
 	"PLAYWRIGHT_DISABLE_SERVICE_WORKER_NETWORK";
+
+/**
+ * Refcounted hold on the service-worker network switch above. The switch is
+ * process-global, so overlapping HAR recordings must hold it until the last
+ * one releases, and that last release restores whatever value (unset or
+ * preexisting) the process had before the first recording. A recording run
+ * must not leak the switch into a later non-recording run in the same
+ * process.
+ */
+let harServiceWorkerNetworkHolds = 0;
+let harServiceWorkerNetworkPrevious: string | undefined;
+
+function acquireHarServiceWorkerNetworkSwitch(): () => void {
+	if (harServiceWorkerNetworkHolds === 0) {
+		harServiceWorkerNetworkPrevious =
+			process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV];
+		process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV] = "1";
+	}
+	harServiceWorkerNetworkHolds += 1;
+	let released = false;
+	return () => {
+		if (released) {
+			return;
+		}
+		released = true;
+		harServiceWorkerNetworkHolds -= 1;
+		if (harServiceWorkerNetworkHolds === 0) {
+			if (harServiceWorkerNetworkPrevious === undefined) {
+				delete process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV];
+			} else {
+				process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV] =
+					harServiceWorkerNetworkPrevious;
+			}
+			harServiceWorkerNetworkPrevious = undefined;
+		}
+	};
+}
 const SANDBOX_INITIALIZATION_FAILED_RE =
 	/sandbox initialization failed: Operation not permitted/;
 // The two halves of the transient remote-CDP-attach race signature. See
@@ -1479,12 +1516,30 @@ export async function fileFlushOutcome(
 export async function acquireIsolatedBrowser(
 	options: AcquireIsolatedBrowserOptions,
 ): Promise<IsolatedBrowser> {
-	return withScenarioClockPaused(async () => {
-		const acquired = await acquireIsolatedBrowserWithClock(options);
-		const release = acquired.release;
-		acquired.release = () => withScenarioClockPaused(release);
-		return acquired;
-	});
+	// Before launch or attach, so it covers every worker the driver
+	// attaches to. See `DISABLE_SERVICE_WORKER_NETWORK_ENV`. Held until
+	// this handle's release (or rolled back if acquisition fails), so a
+	// later run in the same process does not inherit the switch.
+	const releaseHarSwitch = options.harRecording
+		? acquireHarServiceWorkerNetworkSwitch()
+		: null;
+	try {
+		return await withScenarioClockPaused(async () => {
+			const acquired = await acquireIsolatedBrowserWithClock(options);
+			const release = acquired.release;
+			acquired.release = async () => {
+				try {
+					await withScenarioClockPaused(release);
+				} finally {
+					releaseHarSwitch?.();
+				}
+			};
+			return acquired;
+		});
+	} catch (error) {
+		releaseHarSwitch?.();
+		throw error;
+	}
 }
 
 /**
@@ -1519,11 +1574,6 @@ async function acquireIsolatedBrowserWithClock({
 }: AcquireIsolatedBrowserOptions): Promise<IsolatedBrowser> {
 	if (!(profileName && PROFILE_NAME_RE.test(profileName))) {
 		throw new Error("profileName required, must be [A-Za-z0-9_-]+");
-	}
-	if (harRecording) {
-		// Before launch or attach, so it covers every worker the driver
-		// attaches to. See `DISABLE_SERVICE_WORKER_NETWORK_ENV`.
-		process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV] = "1";
 	}
 	// Remote-CDP attach: skip the entire local-launch path. The remote
 	// browser owns its own profile and lifecycle (e.g. the n.eko container);

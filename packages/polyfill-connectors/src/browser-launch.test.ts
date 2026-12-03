@@ -2308,3 +2308,97 @@ test("remote CDP HAR recording finishes when a service worker loads pages throug
 		"the HAR must keep the body of the page the worker served",
 	);
 });
+
+test("overlapping HAR recordings hold the service-worker switch until the last release, then restore it", {
+	timeout: 120_000,
+}, async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-har-sw-switch-"));
+	const previousRoot = process.env.PDPP_BROWSER_PROFILE_ROOT;
+	const previousSwEnv = process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV];
+	delete process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV];
+	process.env.PDPP_BROWSER_PROFILE_ROOT = dir;
+	const handles: Awaited<ReturnType<typeof acquireIsolatedBrowser>>[] = [];
+	t.after(async () => {
+		await Promise.all(
+			handles.map((handle) => handle.release().catch(() => undefined)),
+		);
+		if (previousRoot === undefined) {
+			delete process.env.PDPP_BROWSER_PROFILE_ROOT;
+		} else {
+			process.env.PDPP_BROWSER_PROFILE_ROOT = previousRoot;
+		}
+		restoreServiceWorkerNetworkEnv(previousSwEnv);
+		await rm(dir, { recursive: true, force: true });
+	});
+	const first = await acquireIsolatedBrowser({
+		profileName: "har_sw_switch_first",
+		headless: true,
+		harRecording: { path: join(dir, "first.har") },
+	});
+	handles.push(first);
+	assert.equal(process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV], "1");
+	const second = await acquireIsolatedBrowser({
+		profileName: "har_sw_switch_second",
+		headless: true,
+		harRecording: { path: join(dir, "second.har") },
+	});
+	handles.push(second);
+	assert.equal(process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV], "1");
+	await first.release();
+	assert.equal(
+		process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV],
+		"1",
+		"the switch must stay set while another HAR recording is live",
+	);
+	await second.release();
+	assert.equal(
+		process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV],
+		undefined,
+		"the last release must restore the unset switch",
+	);
+	// A preexisting value is restored, not deleted or left at "1".
+	process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV] = "0";
+	const third = await acquireIsolatedBrowser({
+		profileName: "har_sw_switch_third",
+		headless: true,
+		harRecording: { path: join(dir, "third.har") },
+	});
+	handles.push(third);
+	assert.equal(process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV], "1");
+	await third.release();
+	assert.equal(process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV], "0");
+});
+
+test("a failed HAR acquisition rolls the service-worker switch back", {
+	timeout: 120_000,
+}, async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-har-sw-switch-fail-"));
+	const previousSwEnv = process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV];
+	delete process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV];
+	t.after(async () => {
+		restoreServiceWorkerNetworkEnv(previousSwEnv);
+		await rm(dir, { recursive: true, force: true });
+	});
+	const cdpPort = await freeLoopbackPort();
+	await assert.rejects(
+		acquireIsolatedBrowser({
+			profileName: "har_sw_switch_failed",
+			remoteCdpUrl: `http://127.0.0.1:${String(cdpPort)}`,
+			harRecording: { path: join(dir, "failed.har") },
+		}),
+	);
+	assert.equal(
+		process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV],
+		undefined,
+		"failed acquisition must not leak the switch",
+	);
+	process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV] = "0";
+	await assert.rejects(
+		acquireIsolatedBrowser({
+			profileName: "har_sw_switch_failed_again",
+			remoteCdpUrl: `http://127.0.0.1:${String(cdpPort)}`,
+			harRecording: { path: join(dir, "failed-again.har") },
+		}),
+	);
+	assert.equal(process.env[DISABLE_SERVICE_WORKER_NETWORK_ENV], "0");
+});
