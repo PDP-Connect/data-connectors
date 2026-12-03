@@ -374,6 +374,54 @@ test("resolveContributionWindows: incremental run (since date) is one window to 
 	]);
 });
 
+test("resolveContributionWindows: an older incremental cursor uses clipped calendar years", () => {
+	const now = new Date("2025-01-02T00:00:00Z");
+	assert.deepEqual(resolveContributionWindows("2023-12-31", null, now), [
+		{ from: "2025-01-01T00:00:00Z", to: now.toISOString() },
+		{ from: "2024-01-01T00:00:00Z", to: "2024-12-31T23:59:59Z" },
+		{ from: "2023-12-31T00:00:00Z", to: "2023-12-31T23:59:59Z" },
+	]);
+});
+
+test("resolveContributionWindows: a year-old incremental cursor has no day gap", () => {
+	const now = new Date("2026-06-15T00:00:00Z");
+	assert.deepEqual(resolveContributionWindows("2025-06-15", null, now), [
+		{ from: "2026-01-01T00:00:00Z", to: now.toISOString() },
+		{ from: "2025-06-15T00:00:00Z", to: "2025-12-31T23:59:59Z" },
+	]);
+});
+
+test("collectContributions: clipped windows do not emit spillover days twice", async (t: TestContext) => {
+	const year = new Date().getUTCFullYear();
+	const previous = year - 1;
+	const first = year - 2;
+	const seen: string[] = [];
+	installContributionsFetch(t, (variables) => {
+		const from = String(variables.from);
+		seen.push(from.slice(0, 4));
+		const days = from.startsWith(String(year))
+			? [`${year}-01-01`, `${previous}-12-31`]
+			: from.startsWith(String(previous))
+				? [`${previous}-12-31`, `${year}-01-01`, `${previous}-12-31`]
+				: [`${first}-12-30`, `${first}-12-31`];
+		return graphQlContributionsResponse(
+			days.map((date) => ({ date, count: 1 })),
+		);
+	});
+	const { ctx, records, states } = makeCtx(["contributions"], {
+		contributions: { last_date: `${first}-12-30` },
+	});
+	await collectContributions(ctx);
+	assert.deepEqual(seen, [String(year), String(previous), String(first)]);
+	assert.deepEqual(
+		records.map((r) => r.data.date),
+		[`${year}-01-01`, `${previous}-12-31`, `${first}-12-31`],
+	);
+	assert.deepEqual(states.find((s) => s.stream === "contributions")?.cursor, {
+		last_date: `${year}-01-01`,
+	});
+});
+
 test("resolveContributionWindows: full resync partitions by calendar year back to account creation", () => {
 	const now = new Date("2026-06-15T00:00:00Z");
 	const windows = resolveContributionWindows(null, "2024-03-01T00:00:00Z", now);
