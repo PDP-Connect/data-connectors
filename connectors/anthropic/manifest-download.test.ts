@@ -212,7 +212,10 @@ test("oversize manifest keeps pending_export; next run hits link_spent and reque
 				});
 			}
 			if (source.includes("api/organizations")) {
-				return Promise.resolve([{ uuid: "org-1", capabilities: ["chat"] }]);
+				return Promise.resolve({
+					ok: true,
+					json: [{ uuid: "org-1", capabilities: ["chat"] }],
+				});
 			}
 			return Promise.resolve({ name: null, plan: null });
 		},
@@ -244,6 +247,7 @@ test("oversize manifest keeps pending_export; next run hits link_spent and reque
 				return Promise.resolve();
 			},
 			emitRecord: () => Promise.resolve(),
+			isRecordSelected: () => true,
 			page,
 			progress: () => Promise.resolve(),
 			requested: new Map([["conversations", {}]]),
