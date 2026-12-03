@@ -28913,7 +28913,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.31",
+				"version": "0.2.32",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -34152,7 +34152,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.60",
+				"version": "0.2.61",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",
