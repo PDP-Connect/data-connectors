@@ -1088,7 +1088,8 @@
 					"export_conversations_missing": "Your Claude data export has no conversations file in a format this connector recognizes, so conversations and messages were not imported. Your existing data was not changed.",
 					"export_manifest_incomplete": "Your Claude export is incomplete or inconsistent. Affected data was not marked as fully imported.",
 					"export_conversations_incomplete": "Your Claude export is missing some conversation files. Conversations and messages were not marked as fully imported.",
-					"export_projects_missing": "Your Claude export has no complete projects section. Projects and project documents were not marked as fully imported."
+					"export_projects_missing": "Your Claude export has no complete projects section. Projects and project documents were not marked as fully imported.",
+					"anthropic_manifest_too_large": "Your Claude export manifest is larger than this connector can read safely, so nothing was imported. Your existing data was not changed."
 				},
 				"mobile": {
 					"pageshim": {
