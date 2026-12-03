@@ -85,6 +85,7 @@ function startPagedServer(
 		items: { Id: string; Name: string }[];
 		total: number;
 	},
+	options: { itemsBody?: string; host?: "127.0.0.1" | "::1" } = {},
 ): Promise<{ stop: () => Promise<void>; url: Promise<string> }> {
 	let server: any;
 	let port = 0;
@@ -126,7 +127,7 @@ function startPagedServer(
 				const limit = Number.parseInt(url.searchParams.get("Limit") || "0", 10);
 				const { items, total } = pageForStartIndex(startIndex, limit);
 				res.writeHead(200);
-				res.end(JSON.stringify({ Items: items, TotalRecordCount: total }));
+				res.end(options.itemsBody ?? JSON.stringify({ Items: items, TotalRecordCount: total }));
 				return;
 			}
 
@@ -134,9 +135,9 @@ function startPagedServer(
 			res.end();
 		});
 
-		server.listen(0, "127.0.0.1", () => {
+		server.listen(0, options.host ?? "127.0.0.1", () => {
 			({ port } = server.address() as { port: number });
-			resolve(`http://127.0.0.1:${port}`);
+			resolve(`http://${options.host === "::1" ? "[::1]" : "127.0.0.1"}:${port}`);
 		});
 
 		server.on("error", reject);
@@ -150,6 +151,46 @@ function startPagedServer(
 		url: urlPromise,
 	});
 }
+
+for (const body of ["", "<html>Proxy unavailable</html>"]) {
+	test("regression: an unreadable successful items response is retryable (length " + body.length + ")", async () => {
+		const server = await startPagedServer(() => ({ items: [], total: 0 }), { itemsBody: body });
+		try {
+			const { ctx, messages } = makeContext({
+				credentials: { base_url: await server.url, secret: "fixture-key" },
+				streams: [{ name: "items" }],
+			});
+			await assert.rejects(collect(ctx), { code: "jellyfin_malformed_response", retryable: true });
+			assert.equal(messages.some((m) => m.type === "STATE" && m.stream === "items"), false);
+		} finally {
+			await server.stop();
+		}
+	});
+}
+
+test("regression: accepts an HTTP IPv6 loopback Jellyfin server", async (t) => {
+	const server = await startPagedServer(() => ({ items: [], total: 0 }), { host: "::1" });
+	let baseUrl: string;
+	try {
+		baseUrl = await server.url;
+	} catch (error) {
+		if (["EAFNOSUPPORT", "EADDRNOTAVAIL"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+			t.skip("IPv6 loopback is unavailable on this test runner");
+			return;
+		}
+		throw error;
+	}
+	try {
+		const { ctx, messages } = makeContext({
+			credentials: { base_url: baseUrl, secret: "fixture-key" },
+			streams: [{ name: "items" }],
+		});
+		await collect(ctx);
+		assert.ok(messages.some((m) => m.type === "STATE" && m.stream === "items"));
+	} finally {
+		await server.stop();
+	}
+});
 
 test("regression: a short nonfinal page continues at the next returned position", async () => {
 	const offsets: number[] = [];

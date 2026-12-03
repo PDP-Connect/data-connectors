@@ -138,7 +138,7 @@ function validateBaseUrl(urlStr: string): URL {
 	const isLoopback =
 		url.hostname === "localhost" ||
 		url.hostname === "127.0.0.1" ||
-		url.hostname === "::1";
+		url.hostname === "[::1]";
 	if (url.protocol === "http:" && !isLoopback) {
 		throw new Error("jellyfin_base_url_requires_https_non_loopback");
 	}
@@ -352,7 +352,7 @@ async function jellyfinRequest<T>(
 				if (retryResult.value.status < 200 || retryResult.value.status >= 300) {
 					throw new Error(`jellyfin_http_${String(retryResult.value.status)}`);
 				}
-				return JSON.parse(retryResult.value.body) as T;
+				return parseJellyfinJson<T>(retryResult.value.body);
 			}
 		}
 		throw new Error("jellyfin_auth_failed");
@@ -360,9 +360,20 @@ async function jellyfinRequest<T>(
 	if (result.value.status < 200 || result.value.status >= 300) {
 		throw new Error(`jellyfin_http_${String(result.value.status)}`);
 	}
-	return JSON.parse(result.value.body) as T;
+	return parseJellyfinJson<T>(result.value.body);
 }
 
+function parseJellyfinJson<T>(body: string): T {
+	try {
+		return JSON.parse(body) as T;
+	} catch {
+		throw createConnectorFailure(
+			"jellyfin_malformed_response",
+			"jellyfin_malformed_response: Jellyfin returned an unreadable response",
+			{ retryable: true },
+		);
+	}
+}
 interface AuthenticateByNameResult {
 	accessToken: string;
 	userId: string;
@@ -1094,6 +1105,9 @@ function skipReasonFor(message: string): { reason: string; message: string } {
 			message: `Jellyfin HTTP error: ${message}`,
 		};
 	}
+	if (message.startsWith("jellyfin_malformed_response:")) {
+		return { reason: "jellyfin_malformed_response", message: "Jellyfin returned an unreadable response. Try again." };
+	}
 	return { reason: "jellyfin_error", message: `Jellyfin error: ${message}` };
 }
 
@@ -1105,7 +1119,15 @@ async function emitErrorSkipResults(
 	const message = error instanceof Error ? error.message : String(error);
 	const { reason, message: skipMessage } = skipReasonFor(message);
 	for (const stream of streams) {
-		await emit({ type: "SKIP_RESULT", stream, reason, message: skipMessage });
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason,
+			message: skipMessage,
+			...(reason === "jellyfin_malformed_response"
+				? { recovery_hint: { action: "retry_by_runtime", retryable: true } as const }
+				: {}),
+		});
 	}
 }
 
