@@ -14,6 +14,7 @@
  */
 
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { test } from "node:test";
 import { transcriptsSchema, validateRecord, videosSchema } from "./schemas.ts";
 
@@ -95,4 +96,40 @@ test("validateRecord routes both streams and passes unknown streams through", ()
 	assert.equal(validateRecord("videos", VIDEO_RECORD).ok, true);
 	assert.equal(validateRecord("transcripts", TRANSCRIPT_RECORD).ok, true);
 	assert.equal(validateRecord("unknown_stream", { x: 1 }).ok, true);
+});
+
+test("navigation failure never claims a reachable session", async () => {
+	const key = Symbol.for("loom-test-capture");
+	type Collect = (context: unknown) => Promise<void>;
+	const globals = globalThis as typeof globalThis & Record<symbol, Collect | undefined>;
+	const runtime = 'export const politeDelay = async () => {}; export function runConnector(options) { globalThis[Symbol.for("loom-test-capture")] = options.collect; }';
+	const hooks = registerHooks({
+		resolve(specifier, context, nextResolve) {
+			if (context.parentURL === new URL("./index.ts", import.meta.url).href &&
+				specifier.endsWith("/connector-runtime.ts")) {
+				return { url: "data:text/javascript," + encodeURIComponent(runtime), shortCircuit: true };
+			}
+			return nextResolve(specifier, context);
+		},
+	});
+	let collect: Collect | undefined;
+	try {
+		await import("./index.ts");
+		collect = globals[key];
+	} finally {
+		hooks.deregister();
+		delete globals[key];
+	}
+	assert.ok(collect);
+	const emitted: { type?: string; reason?: string }[] = [];
+	const emit = async (row: { type?: string; reason?: string }) => { emitted.push(row); };
+	await assert.rejects(
+		collect({ page: { goto: async () => { throw new Error("synthetic browser details"); } }, emit }),
+		{ message: "loom_navigation_failed" },
+	);
+	assert.equal(emitted.length, 0);
+	await collect({ page: { goto: async () => null }, emit });
+	assert.equal(emitted.length, 1);
+	assert.equal(emitted[0]?.type, "SKIP_RESULT");
+	assert.equal(emitted[0]?.reason, "loom_apollo_wiring_pending");
 });
