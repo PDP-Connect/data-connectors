@@ -236,11 +236,8 @@ describe("GroupMe attachments stream (production seam)", () => {
 
 			const record = emitted[0] as Record<string, unknown>;
 			strictEqual(record.hydration_status, "failed");
-			strictEqual(
-				record.blob_id,
-				undefined,
-				"normalized attachment must not claim a blob_id on failure",
-			);
+			strictEqual(record.blob_ref, null);
+			strictEqual("blob_id" in record, false);
 			assert.match(
 				String(record.hydration_error),
 				/Stream 'attachments' not found/,
@@ -311,14 +308,102 @@ describe("GroupMe attachments stream (production seam)", () => {
 			strictEqual(emitted.length, 0);
 		});
 
+		it("uses the emitted attachment id as the upload record key", async () => {
+			const url = "https://i.groupme.com/a.jpg";
+			const emitted: Record<string, unknown>[] = [];
+			const calls: Array<[string, string, string]> = [];
+			await normalizeOneAttachment(
+				{ type: "image", url, name: null },
+				0,
+				"msg.1",
+				"group_messages",
+				async (uploadUrl, contentType, recordKey) => {
+					calls.push([uploadUrl, contentType, recordKey]);
+					return {
+						blob_id: "blob_1",
+						mime_type: "image/jpeg",
+						sha256: "sha1",
+						size_bytes: 10,
+					};
+				},
+				async (data) => {
+					emitted.push(data);
+				},
+			);
+			deepStrictEqual(calls, [
+				[url, "image/jpeg", attachmentRecordId("msg.1", 0, url)],
+			]);
+			strictEqual(emitted.length, 1);
+			strictEqual(calls[0]?.[2], emitted[0]?.id);
+		});
+
+		it("uses file MIME fallback and picture references, without uploading locations", async () => {
+			const fileUrl = "https://i.groupme.com/report.pdf";
+			const pictureUrl = "https://i.groupme.com/pic.jpg";
+			const calls: Array<[string, string, string]> = [];
+			const emitted: Record<string, unknown>[] = [];
+			const upload = async (
+				url: string,
+				contentType: string,
+				recordKey: string,
+			) => {
+				calls.push([url, contentType, recordKey]);
+				return {
+					blob_id: "blob_1",
+					mime_type: contentType,
+					sha256: "sha1",
+					size_bytes: 10,
+				};
+			};
+			await normalizeAttachments(
+				[
+					{ type: "file", url: fileUrl, name: null },
+					{ type: "image", url: null, picture_url: pictureUrl, name: null },
+					{
+						type: "location",
+						url: null,
+						lat: "37.7749",
+						lng: "-122.4194",
+						name: null,
+					},
+				],
+				"msg.1",
+				"group_messages",
+				upload,
+				async (data) => {
+					emitted.push(data);
+				},
+			);
+			deepStrictEqual(calls, [
+				[
+					fileUrl,
+					"application/octet-stream",
+					attachmentRecordId("msg.1", 0, fileUrl),
+				],
+				[pictureUrl, "image/jpeg", attachmentRecordId("msg.1", 1, pictureUrl)],
+			]);
+			deepStrictEqual(
+				emitted.map((row) => row.type),
+				["file", "image"],
+			);
+			deepStrictEqual(
+				emitted.map((row) => row.id),
+				calls.map(([, , key]) => key),
+			);
+		});
+
 		it("emits one distinct attachments record per attachment in a multi-attachment message", async () => {
 			const emitted: unknown[] = [];
-			const uploader = async (url: string) => ({
-				blob_id: `blob_${url.split("/").pop()}`,
-				mime_type: "image/jpeg",
-				sha256: "sha",
-				size_bytes: 1,
-			});
+			const keys: string[] = [];
+			const uploader = async (url: string, _mime: string, key: string) => {
+				keys.push(key);
+				return {
+					blob_id: `blob_${url.split("/").pop()}`,
+					mime_type: "image/jpeg",
+					sha256: "sha",
+					size_bytes: 1,
+				};
+			};
 
 			await normalizeAttachments(
 				[
@@ -336,6 +421,11 @@ describe("GroupMe attachments stream (production seam)", () => {
 
 			strictEqual(emitted.length, 2);
 			const ids = emitted.map((r) => (r as Record<string, unknown>).id);
+			deepStrictEqual(keys, [
+				attachmentRecordId("msg.1", 0, "https://i.groupme.com/a.jpg"),
+				attachmentRecordId("msg.1", 1, "https://i.groupme.com/b.jpg"),
+			]);
+			deepStrictEqual(keys, ids);
 			strictEqual(
 				new Set(ids).size,
 				2,
