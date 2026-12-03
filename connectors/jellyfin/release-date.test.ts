@@ -53,6 +53,8 @@ test("normalizeReleaseDate passes through an already-bare date unchanged", () =>
 test("normalizeReleaseDate keeps valid dates in years 0000-0099 instead of mapping them onto 1900-1999", () => {
 	assert.equal(normalizeReleaseDate("0099-03-01T00:00:00Z"), "0099-03-01");
 	assert.equal(normalizeReleaseDate("0001-01-01"), "0001-01-01");
+	assert.equal(normalizeReleaseDate("0000-01-01"), "0000-01-01");
+	assert.equal(normalizeReleaseDate("0000-02-29"), "0000-02-29");
 	assert.equal(
 		normalizeReleaseDate("0099-12-31T23:59:59.0000000Z"),
 		"0099-12-31",
