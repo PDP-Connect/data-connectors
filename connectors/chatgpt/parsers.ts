@@ -718,7 +718,7 @@ export function buildMemoryRecord(m: RawMemoryEntry): RecordData | null {
 			tsToIso(m.created_at) ??
 			tsToIso(m.createdAt) ??
 			tsToIso(m.created_timestamp),
-		updated_at: m.updated_at || m.updatedAt || null,
+		updated_at: tsToIso(m.updated_at) ?? tsToIso(m.updatedAt),
 		type: m.type || null,
 	};
 }

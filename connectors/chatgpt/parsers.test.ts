@@ -966,7 +966,7 @@ test("buildMemoryRecord: falls back from content to name", () => {
 		updated_at: "2024-01-01T00:00:00Z",
 	});
 	assert.equal(rec?.content, "remember this");
-	assert.equal(rec?.updated_at, "2024-01-01T00:00:00Z");
+	assert.equal(rec?.updated_at, "2024-01-01T00:00:00.000Z");
 });
 
 test("buildMemoryRecord: carries type through when present", () => {
@@ -986,7 +986,7 @@ test("buildMemoryRecord: created_at comes from created_timestamp (epoch seconds)
 		updated_at: "2025-10-02T12:00:00Z",
 	});
 	assert.equal(dated?.created_at, "2025-10-02T12:00:00.000Z");
-	assert.equal(dated?.updated_at, "2025-10-02T12:00:00Z");
+	assert.equal(dated?.updated_at, "2025-10-02T12:00:00.000Z");
 });
 
 test("buildMemoryRecord: reads the legacy created_at / createdAt / updatedAt aliases", () => {
@@ -997,7 +997,7 @@ test("buildMemoryRecord: reads the legacy created_at / createdAt / updatedAt ali
 		updatedAt: "2025-03-02T00:00:00Z",
 	});
 	assert.equal(snake?.created_at, "2025-03-01T00:00:00.000Z");
-	assert.equal(snake?.updated_at, "2025-03-02T00:00:00Z");
+	assert.equal(snake?.updated_at, "2025-03-02T00:00:00.000Z");
 	const camel = buildMemoryRecord({
 		id: "m-camel",
 		content: "synthetic",
@@ -1007,7 +1007,7 @@ test("buildMemoryRecord: reads the legacy created_at / createdAt / updatedAt ali
 	});
 	assert.equal(camel?.created_at, "2025-04-01T00:00:00.000Z");
 	// legacy precedence: updated_at wins over updatedAt
-	assert.equal(camel?.updated_at, "2025-04-02T00:00:00Z");
+	assert.equal(camel?.updated_at, "2025-04-02T00:00:00.000Z");
 	// legacy precedence: created_at wins over createdAt; created_timestamp is the fallback
 	const both = buildMemoryRecord({
 		id: "m-both",
@@ -1034,9 +1034,32 @@ test("buildMemoryRecord: created_at is null for an undated memory", () => {
 		updated_at: "2024-01-01T00:00:00Z",
 	});
 	assert.equal(nullTs?.created_at, null);
-	assert.equal(nullTs?.updated_at, "2024-01-01T00:00:00Z");
+	assert.equal(nullTs?.updated_at, "2024-01-01T00:00:00.000Z");
 	const absent = buildMemoryRecord({ id: "m-absent", content: "synthetic" });
 	assert.equal(absent?.created_at, null);
+});
+
+test("buildMemoryRecord: updated_at is normalized like created_at, unreadable becomes null", () => {
+	const offset = buildMemoryRecord({
+		id: "m-offset",
+		content: "synthetic",
+		updated_at: "2025-10-02T14:00:00+02:00",
+	});
+	assert.equal(offset?.updated_at, "2025-10-02T12:00:00.000Z");
+	const unreadable = buildMemoryRecord({
+		id: "m-unreadable",
+		content: "synthetic",
+		updated_at: "not a date",
+	});
+	assert.ok(unreadable);
+	assert.equal(unreadable?.updated_at, null);
+	const fallback = buildMemoryRecord({
+		id: "m-fallback",
+		content: "synthetic",
+		updated_at: "not a date",
+		updatedAt: "2025-03-02T00:00:00Z",
+	});
+	assert.equal(fallback?.updated_at, "2025-03-02T00:00:00.000Z");
 });
 
 test("buildMemoryRecord: type is null when absent", () => {
