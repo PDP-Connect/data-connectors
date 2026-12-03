@@ -72,27 +72,26 @@ export interface ListEnd {
 	readonly latestHistoryResponse: HistoryResponseEvidence | null;
 }
 
-type UnknownObject = Record<string, unknown>;
-
-function asObject(value: unknown): UnknownObject | null {
-	return typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as UnknownObject)
-		: null;
-}
-
-/** Extract continuation facts from one response already correlated to history. */
-export function readHistoryResponseEvidence(
-	value: unknown,
-	requestedContinuation: string | null,
-	previouslyRequested: ReadonlySet<string>,
-): HistoryResponseEvidence {
-	const tokens = new Set<string>();
+/**
+ * Continuation facts from one history browse response. The source is a
+ * string so the same code runs in Node (Desktop's response tracker) and in
+ * the page (the mobile continuation walk); see the module comment.
+ */
+export const HISTORY_RESPONSE_EVIDENCE_SOURCE = `(value, requestedContinuation, previouslyRequested) => {
+	const ITEM_KEYS = new Set([
+		"videoRenderer", "gridVideoRenderer", "playlistVideoRenderer", "playlistPanelVideoRenderer",
+		"compactVideoRenderer", "videoWithContextRenderer", "richItemRenderer", "lockupViewModel",
+		"shortsLockupViewModel", "reelItemRenderer",
+	]);
+	const asObject = (node) =>
+		typeof node === "object" && node !== null && !Array.isArray(node) ? node : null;
+	const tokens = new Set();
 	let recognized = false;
 	let hasContinuation = false;
 	let itemCount = 0;
 	let bounded = true;
 	let visited = 0;
-	const visit = (node: unknown): void => {
+	const visit = (node) => {
 		visited += 1;
 		if (visited > 10000) {
 			bounded = false;
@@ -108,7 +107,7 @@ export function readHistoryResponseEvidence(
 		const object = asObject(node);
 		if (!object) return;
 		for (const [key, child] of Object.entries(object)) {
-			if (ITEM_KEYS_FOR_HISTORY.has(key)) itemCount += 1;
+			if (ITEM_KEYS.has(key)) itemCount += 1;
 			if (
 				key === "appendContinuationItemsAction" ||
 				key === "reloadContinuationItemsCommand" ||
@@ -118,10 +117,9 @@ export function readHistoryResponseEvidence(
 				recognized = true;
 			if (key === "continuationItemRenderer" && asObject(child)) {
 				hasContinuation = true;
-				const renderer = asObject(child);
-				const endpoint = asObject(renderer?.continuationEndpoint);
+				const endpoint = asObject(child.continuationEndpoint);
 				const command = asObject(endpoint?.continuationCommand);
-				const direct = asObject(renderer?.continuationCommand);
+				const direct = asObject(child.continuationCommand);
 				const token =
 					typeof command?.token === "string"
 						? command.token
@@ -162,20 +160,23 @@ export function readHistoryResponseEvidence(
 		repeatedContinuation:
 			nextContinuation !== null && previouslyRequested.has(nextContinuation),
 	};
-}
+}`;
 
-const ITEM_KEYS_FOR_HISTORY = new Set([
-	"videoRenderer",
-	"gridVideoRenderer",
-	"playlistVideoRenderer",
-	"playlistPanelVideoRenderer",
-	"compactVideoRenderer",
-	"videoWithContextRenderer",
-	"richItemRenderer",
-	"lockupViewModel",
-	"shortsLockupViewModel",
-	"reelItemRenderer",
-]);
+/** Extract continuation facts from one response already correlated to history. */
+export const readHistoryResponseEvidence = Object.defineProperty(
+	new Function(
+		"value",
+		"requestedContinuation",
+		"previouslyRequested",
+		`return (${HISTORY_RESPONSE_EVIDENCE_SOURCE})(value, requestedContinuation, previouslyRequested);`,
+	),
+	"name",
+	{ value: "readHistoryResponseEvidence" },
+) as (
+	value: unknown,
+	requestedContinuation: string | null,
+	previouslyRequested: ReadonlySet<string>,
+) => HistoryResponseEvidence;
 
 /**
  * The first end check a list read failed, or null when the source proved

@@ -10,22 +10,33 @@ Record IDs use WebCrypto SHA-256 with the same 24-hex-character IDs as Desktop.
 Timing uses the browser/global performance clock. Desktop response correlation,
 history traversal limits, and completeness checks are unchanged.
 
-## History limitation
+## History continuation
 
-Mobile currently reads at most 50 already-rendered history rows, only after the
-target page's authenticated session and page-wall checks. A selected,
-source-proven empty history can acknowledge an empty checkpoint. A nonempty
-prefix emits inventory_not_proven_complete with retry_by_runtime and no STATE,
-even if a saved cursor claims a prior complete inventory. Full continuation
-traversal is not supported by this adapter: the facade lacks response events,
-and a direct in-page browse fetch needs equivalent owner-bound response parsing
-and row accounting before it can replace Desktop's correlated response/DOM proof.
+The facade has no response events, so mobile history does not scroll. After
+the target page's session and page-wall checks, it reads the rows and the first
+continuation token from the page-load data, then asks for each next page with
+an in-page, same-origin browse request signed with the page's own sign-in
+cookie (history-api.ts). Each request must finish within 20 seconds.
 
-The shared PageShim runtime classifies inventory_not_proven_complete as Partial.
-Regression coverage checks the 50-row cap, Partial status and absence of STATE
-on both one-message and streaming hosts, including a saved complete cursor.
-No stream_collection_failed companion is needed for an ordinary incomplete
-inventory. Owner-bound, source-verified empty history retains its empty STATE.
+The walk writes STATE only with one of two proofs:
+
+- YouTube's own end of list: a recognized, signed-in browse response with no
+  continuation (evidence youtube_history_browse_end).
+- On an incremental run after a complete walk, the first rows of that complete
+  walk, in order (evidence youtube_history_known_head).
+
+The cursor uses Desktop's HistoryCursor fields (version 2, head_anchor_ids,
+complete). A row whose watched date cannot be resolved writes complete: false,
+so the next run is a full walk again. Every other stop saves the rows read and
+emits inventory_not_proven_complete with retry_by_runtime and no STATE: a failed
+or timed-out request, a signed-out or unrecognized response, a video entry that
+did not parse, a repeated token, or a continuation without a token. There is
+no scroll count or page cap. Each run writes one history_walk diagnostic with
+the stop reason, page and row counts, and the request failure or HTTP status.
+
+A selected, source-proven empty history keeps its empty STATE. Regression
+coverage in scripts/pageshim/pageshim.test.mjs checks the full walk, the
+incremental stop, and each failure stop on one-message and streaming hosts.
 
 ## Device validation still required
 

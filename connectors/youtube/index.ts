@@ -95,7 +95,10 @@ export function videoIdentity(video: BrowserVideo): string {
 	return url.href;
 }
 
-function historyIdentity(video: BrowserVideo, dateReference: Date): string {
+export function historyIdentity(
+	video: BrowserVideo,
+	dateReference: Date,
+): string {
 	const label = video.watched_date_label ?? null;
 	const watchedDate = resolveWatchedDate(
 		label,
@@ -891,7 +894,7 @@ function reportHistoryTraversal(history: HistoryTraversalDiagnostics): void {
 	});
 }
 
-type HistoryCursor = {
+export type HistoryCursor = {
 	version?: 2;
 	phase?: "backfill" | "head_reconciliation";
 	backfill_anchor_id?: string;
