@@ -2878,20 +2878,20 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/google_contacts/api.ts",
 			line: 306,
-			column: 26,
+			column: 21,
 			category: "dependent_pagination",
 			note: "listContactGroups(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/google_contacts/index.ts",
-			line: 249,
+			line: 272,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/google_contacts/index.ts",
-			line: 376,
+			line: 410,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",

@@ -16,7 +16,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { scanLocalJsonl } from "./local-jsonl-cursor.ts";
+import {
+	LocalJsonlUnstableSourceError,
+	scanLocalJsonl,
+} from "./local-jsonl-cursor.ts";
 
 async function scan(
 	path: string,
@@ -217,7 +220,7 @@ test("local JSONL cursor rejects an in-scan same-size mutation without returning
 			},
 			prior: undefined,
 		}),
-		/mutated while scanning/,
+		LocalJsonlUnstableSourceError,
 	);
 });
 
