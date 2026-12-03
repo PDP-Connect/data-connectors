@@ -91,6 +91,34 @@ function parseArgs(argv) {
     i += 1;
   }
 
+  // A known flag in a combination where nothing reads it is refused rather
+  // than silently ignored, for the same reason an unknown flag is: the
+  // caller would believe it changed what gets installed or verified.
+  // --connector-id and --version are read only when building a lock from
+  // --oci, --lock is ignored when --oci is present, and --prune is read
+  // only by install. Collect every violation so one run names them all.
+  if (command === "install" || command === "verify") {
+    const violations = [];
+    if (options.lock && options.oci) {
+      violations.push("--lock and --oci cannot be combined");
+    }
+    if (!options.oci) {
+      if (options.connectorId && options.version) {
+        violations.push("--connector-id and --version require --oci");
+      } else if (options.connectorId) {
+        violations.push("--connector-id requires --oci");
+      } else if (options.version) {
+        violations.push("--version requires --oci");
+      }
+    }
+    if (command === "verify" && options.prune) {
+      violations.push("--prune cannot be used with verify");
+    }
+    if (violations.length > 0) {
+      throw new Error(violations.join("; "));
+    }
+  }
+
   return options;
 }
 

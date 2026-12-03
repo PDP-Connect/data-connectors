@@ -259,3 +259,66 @@ test("an explicit OCI pull refuses an escaping connector ID before installing", 
     assert.equal(existsSync(join(dir, "outside")), false);
   });
 });
+
+// A flag that does not apply to the chosen command or lock source must be
+// refused, not silently ignored: otherwise a caller can believe it changed
+// what gets installed or verified when it changed nothing.
+for (const { name, command, extra, message } of [
+  {
+    name: "install refuses --connector-id without --oci",
+    command: "install",
+    extra: ["--connector-id", "acme"],
+    message: "--connector-id requires --oci",
+  },
+  {
+    name: "verify refuses --version without --oci",
+    command: "verify",
+    extra: ["--version", "1.2.3"],
+    message: "--version requires --oci",
+  },
+  {
+    name: "install refuses --connector-id and --version without --oci",
+    command: "install",
+    extra: ["--connector-id", "acme", "--version", "1.2.3"],
+    message: "--connector-id and --version require --oci",
+  },
+  {
+    name: "install refuses --lock combined with --oci",
+    command: "install",
+    extra: ["--oci", `ghcr.io/pdp-connect/connector/ynab@sha256:${"a".repeat(64)}`],
+    message: "--lock and --oci cannot be combined",
+  },
+  {
+    name: "verify refuses --prune",
+    command: "verify",
+    extra: ["--prune"],
+    message: "--prune cannot be used with verify",
+  },
+  {
+    name: "verify refuses --connector-id without --oci and --prune together",
+    command: "verify",
+    extra: ["--connector-id", "acme", "--prune"],
+    message: "--connector-id requires --oci; --prune cannot be used with verify",
+  },
+]) {
+  test(name, async () => {
+    await withTempDir(async (dir) => {
+      const lockPath = writeLock(dir, { lockVersion: "2.0", connectors: [] });
+      const installRoot = join(dir, "install");
+      const result = await runCli([
+        command,
+        "--lock",
+        lockPath,
+        ...extra,
+        "--install-root",
+        installRoot,
+        "--layout",
+        "snapshot",
+      ]);
+      assert.equal(result.code, 1);
+      assert.equal(result.stdout, "");
+      assert.equal(result.stderr.trim(), message);
+      assert.equal(existsSync(installRoot), false);
+    });
+  });
+}
