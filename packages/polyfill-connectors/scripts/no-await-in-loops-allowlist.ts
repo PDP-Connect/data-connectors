@@ -3031,7 +3031,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_takeout/index.ts",
-			line: 432,
+			line: 435,
 			column: 18,
 			category: "dependent_file_cursor",
 			note: "buildPhotoRecordForFile(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",

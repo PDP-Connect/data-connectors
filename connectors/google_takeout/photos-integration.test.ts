@@ -68,6 +68,7 @@ async function runTakeoutImport(
 	importRoot: string,
 	streams: readonly string[],
 	env: Record<string, string> = {},
+	state: Record<string, unknown> = {},
 ): Promise<{ messages: EmittedMessage[]; stderr: string }> {
 	return await runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -81,6 +82,7 @@ async function runTakeoutImport(
 		},
 		start: {
 			scope: { streams: streams.map((name) => ({ name })) },
+			state,
 			type: "START",
 		},
 	});
@@ -89,12 +91,13 @@ async function runTakeoutImport(
 async function runPhotosImport(
 	importRoot: string,
 	env: Record<string, string> = {},
+	state: Record<string, unknown> = {},
 ): Promise<{
 	messages: EmittedMessage[];
 	photos: Record<string, unknown>[];
 	stderr: string;
 }> {
-	const result = await runTakeoutImport(importRoot, ["photos"], env);
+	const result = await runTakeoutImport(importRoot, ["photos"], env, state);
 	return {
 		messages: result.messages,
 		stderr: result.stderr,
@@ -538,6 +541,23 @@ test("photos stream reports once per run that bytes were not uploaded when the r
 		for (const photo of photos) {
 			assert.equal(photo.hydration_status, "unavailable");
 		}
+		const checkpoint = messages.find(
+			(m) => m.type === "STATE" && m.stream === "photos",
+		);
+		assert.ok(checkpoint?.type === "STATE");
+		const since = (checkpoint.cursor as { last_timestamp?: string })
+			.last_timestamp;
+		assert.ok(!since || since < new Date(1717600000 * 1000).toISOString());
+		const rerun = await runPhotosImport(
+			importRoot,
+			{},
+			{ photos: checkpoint.cursor },
+		);
+		assert.equal(
+			rerun.photos.length,
+			photos.length,
+			"the next run retries both missing blobs",
+		);
 		const gaps = skipResults(messages).filter(
 			(s) => s.reason === "blob_upload_unavailable",
 		);

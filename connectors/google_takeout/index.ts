@@ -421,6 +421,9 @@ async function emitPhotos(
 	const stream = "photos";
 	let latest: string | undefined = since;
 	let processedItems = 0;
+	// A photo whose bytes could not be read keeps the saved cursor, so the
+	// next import reads it again.
+	let retryHydration = false;
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "google_takeout",
 		emit,
@@ -444,6 +447,7 @@ async function emitPhotos(
 		}
 
 		await emitRecord(stream, { ...record });
+		if (record.hydration_status === "unavailable") retryHydration = true;
 
 		if (processedItems % 10_000 === 0) {
 			await emitImportStep(emit, stream, processedItems, mediaEntries.length);
@@ -454,7 +458,7 @@ async function emitPhotos(
 		}
 	}
 
-	return { latest, processedItems };
+	return { latest: retryHydration ? since : latest, processedItems };
 }
 
 /**
