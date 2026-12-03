@@ -18,7 +18,6 @@ import type { EmittedMessage } from "@pdpp/connector-protocol";
 import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
 	buildDetailCoverageMessage,
-	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { notionPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
@@ -39,7 +38,6 @@ const httpGovernor = createConnectorHttpGovernor({
 const API = "https://api.notion.com/v1";
 const NOTION_VERSION = "2022-06-28";
 const PAGE_SIZE = 100;
-const POLITE_DELAY_MS = 400;
 
 interface ProgressExtra {
 	cursor_present?: boolean;
@@ -248,7 +246,6 @@ async function searchAll(
 		}
 		cursor = nextCursor;
 		pageIndex += 1;
-		await politeDelay(POLITE_DELAY_MS);
 	}
 	return results;
 }

@@ -21,6 +21,7 @@ import {
 	withholdsBoundedProgress,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { timeRangeUnsupportedReason } from "../../packages/polyfill-connectors/src/time-range.ts";
+import { reportWaitTotals } from "../../packages/polyfill-connectors/src/wait-ledger.ts";
 import {
 	CollectionOutcome,
 	fatalCollectionError,
@@ -1127,6 +1128,7 @@ export async function runOnPageShim(
 			await shim.setData("result", result({}, [fatal]));
 		await shim.setData("error", fatal.reason);
 	} finally {
+		reportWaitTotals();
 		const hits = [
 			...new Set(
 				(globalThis as { __pdppStubHits?: string[] }).__pdppStubHits ?? [],

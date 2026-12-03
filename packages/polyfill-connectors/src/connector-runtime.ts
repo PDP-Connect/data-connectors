@@ -117,6 +117,7 @@ import {
 	portableUnprovenEnumerationSkip,
 	unprovenEnumerationRetryable,
 } from "./unproven-enumeration.ts";
+import { recordWait, reportWaitTotals } from "./wait-ledger.ts";
 
 // ─── Protocol message shapes (re-exported from connector-runtime-protocol.ts) ──
 //
@@ -919,9 +920,16 @@ export const nowIso = (): string => new Date().toISOString();
  * Distinct from Playwright's sync primitives (waitForSelector, waitForURL)
  * which wait for a page condition. This one is "slow us down so we look
  * human", not "wait until X is ready". See authoring guide §7.
+ * The pause is added to the run's wait totals under `reason`.
  */
-export const politeDelay = (ms: number): Promise<void> =>
-	new Promise((r) => setTimeout(r, ms));
+export const politeDelay = async (
+	ms: number,
+	reason = "polite_delay",
+): Promise<void> => {
+	const started = performance.now();
+	await new Promise((r) => setTimeout(r, ms));
+	recordWait(reason, performance.now() - started);
+};
 
 // ─── Runtime entry point ────────────────────────────────────────────────
 
@@ -1118,6 +1126,7 @@ export function runConnector(config: RunConnectorConfig): void {
 		// Fire-and-forget. emit() resolves after stdout drains; we're about to
 		// exit(1) anyway, so we don't need to block. If it rejects (the write
 		// fails), the process is dying either way.
+		reportWaitTotals();
 		emit({
 			type: "DONE",
 			status: "failed",
@@ -1416,6 +1425,7 @@ export function runConnector(config: RunConnectorConfig): void {
 		if (requested.size === 0) {
 			// Every requested stream was skipped: nothing to collect, so the
 			// run ends here without opening a session.
+			reportWaitTotals();
 			await emit({ type: "DONE", status: "succeeded", records_emitted: 0 });
 			flushAndExit(0);
 			return;
@@ -2723,6 +2733,7 @@ async function finalizeRun(
 			records: counters.totalAnomalous,
 		});
 	}
+	reportWaitTotals();
 	await emit({
 		type: "DONE",
 		status: "succeeded",

@@ -101,7 +101,8 @@ async function runRealNotionConnector(
 		| "contradictory_pagination"
 		| "malformed_success"
 		| "verified_empty"
-		| "terminal_page_with_cursor",
+		| "terminal_page_with_cursor"
+		| "two_page_search",
 ) {
 	const harnessDir = await mkdtemp(join(tmpdir(), "pdpp-notion-protocol-"));
 	const wrapperPath = join(harnessDir, "notion-wrapper.mjs");
@@ -125,6 +126,13 @@ globalThis.fetch = async (_input, init) => {
     return new Response(JSON.stringify({
       has_more: true,
       next_cursor: null,
+      results: []
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  }
+  if (mode === "two_page_search" && isPage && body.start_cursor === undefined) {
+    return new Response(JSON.stringify({
+      has_more: true,
+      next_cursor: "synthetic-page-2",
       results: []
     }), { status: 200, headers: { "content-type": "application/json" } });
   }
@@ -284,6 +292,19 @@ test("real Notion connector protocol emits coverage and STATE after complete pag
 		lastDone(result.messages).status,
 		"succeeded",
 		"complete enumeration succeeds",
+	);
+});
+
+test("real Notion connector waits between search pages only through its send governor", async () => {
+	const result = await runRealNotionConnector("two_page_search");
+	assert.equal(lastDone(result.messages).status, "succeeded");
+	const waits = result.stderr
+		.split("\n")
+		.filter((line) => line.startsWith("[runtime-diagnostic] wait_total "));
+	assert.deepEqual(
+		waits.filter((line) => line.includes('"reason":"polite_delay"')),
+		[],
+		"a fixed pause stacked on the governor's pacing",
 	);
 });
 
