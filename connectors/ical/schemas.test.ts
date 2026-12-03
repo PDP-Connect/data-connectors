@@ -23,7 +23,9 @@ const EVENT_RECORD = {
 	description: "Cleaning + checkup\nBring insurance card",
 	location: "123 Main St, Suite 200",
 	start: "2024-06-05T13:00:00Z",
+	start_tzid: null,
 	end: "2024-06-05T14:00:00Z",
+	end_tzid: null,
 	all_day: false,
 	organizer_email: "front-desk@dental.example",
 	attendees: [
@@ -83,6 +85,21 @@ test("events schema rejects a non-hex id (id builder regression)", () => {
 test("events schema rejects a missing start (cursor field must be present)", () => {
 	const { start: _omit, ...withoutStart } = EVENT_RECORD;
 	assert.equal(eventsSchema.safeParse(withoutStart).success, false);
+});
+
+test("events schema keeps a named timezone and rejects an empty one", () => {
+	const named = {
+		...EVENT_RECORD,
+		start: "2024-06-05T09:00:00",
+		start_tzid: "America/New_York",
+		end: "2024-06-05T10:00:00",
+		end_tzid: "America/New_York",
+	};
+	assert.ok(eventsSchema.safeParse(named).success);
+	assert.equal(
+		eventsSchema.safeParse({ ...EVENT_RECORD, start_tzid: "" }).success,
+		false,
+	);
 });
 
 test("events schema rejects a non-datetime start (raw VEVENT value leaked through)", () => {
