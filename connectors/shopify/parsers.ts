@@ -79,6 +79,16 @@ const CARD_HIDDEN_TAGS = new Set(["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT"]);
 // Separate fields unless adjacent inline fragments continue an unfinished price.
 function cardText(node: Node): string {
 	let text = "";
+	const fields: string[] = [];
+	const finishInline = (): void => {
+		if (!text) return;
+		// Match only where the suffix proves the split fraction belongs to money.
+		fields.push(text.replace(
+			/(^|\s)([\d,]+)\s+(\.\d{1,2})(?=\s*(?:USD|EUR|GBP|CAD)\b)/gi,
+			"$1$2$3",
+		));
+		text = "";
+	};
 	const walk = (current: Node): void => {
 		if (current.nodeType === 3) {
 			const fragment = current.nodeValue ?? "";
@@ -95,12 +105,13 @@ function cardText(node: Node): string {
 			: "";
 		if (CARD_HIDDEN_TAGS.has(tag)) return;
 		const block = CARD_BLOCK_TAGS.has(tag);
-		if (block) text += " ";
+		if (block) finishInline();
 		for (const child of current.childNodes) walk(child);
-		if (block) text += " ";
+		if (block) finishInline();
 	};
 	walk(node);
-	return text.replace(/\s+/g, " ").trim();
+	finishInline();
+	return fields.join(" ").replace(/\s+/g, " ").trim();
 }
 
 /**

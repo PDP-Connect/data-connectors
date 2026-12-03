@@ -81,6 +81,30 @@ for (const [label, price] of [
 	});
 }
 
+test("parseDomOrderCards preserves the decimal in an inline ISO price", () => {
+	const [order] = parseDomOrderCards(
+		'<div class="order-card"><a href="/orders/inline-iso">Acme Goods</a><div><span>12</span><span>.50</span><span>USD</span></div><div>Shipped</div></div>',
+	);
+	assert.equal(order?.totalCents, 1250);
+	assert.equal(order?.currency, "USD");
+});
+
+test("parseDomOrderCards preserves whole ISO and dollar-inline prices", () => {
+	for (const price of ["12.50 USD", '<span>$12</span><span>.50</span>']) {
+		const [order] = parseDomOrderCards(`<div class="order-card"><a href="/orders/split-control">Shop</a><div>${price}</div></div>`);
+		assert.equal(order?.totalCents, 1250);
+		assert.equal(order?.currency, "USD");
+	}
+});
+
+test("parseDomOrderCards does not join a number to a decimal price across blocks", () => {
+	const [order] = parseDomOrderCards(
+		'<div class="order-card"><a href="/orders/separate-blocks">Shop</a><div>12</div><div>.50 USD</div></div>',
+	);
+	assert.notEqual(order?.totalCents, 1250);
+	assert.equal(order?.currency, "USD");
+});
+
 test("parseDomOrderCards reads status after a nested order summary", () => {
 	const orders = parseDomOrderCards(
 		'<div class="order-card"><a href="/orders/nested-summary">Acme Goods</a><div><span>$5.00</span> <span>2 items</span></div><div>Delivered</div></div>',
