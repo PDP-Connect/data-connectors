@@ -738,6 +738,7 @@ async function emitRepositoriesPage(
 		latest = cursorBeforeUntil(
 			laterIso(latest, r.pushed_at),
 			streamUntil(ctx, "repositories"),
+			latest,
 		);
 	}
 	return { evaluated, latest, stop: false };
@@ -865,6 +866,7 @@ async function emitStarredPage(
 		latest = cursorBeforeUntil(
 			laterIso(latest, starredAt),
 			streamUntil(ctx, "starred"),
+			latest,
 		);
 	}
 	return { dropped, evaluated, latest, stop: false };
@@ -984,10 +986,14 @@ function streamUntil(ctx: StreamCtx, stream: string): string | null {
 function cursorBeforeUntil<T extends string | null | undefined>(
 	cursor: T,
 	until: string | null,
+	previous: string | null | undefined,
 ): T | string {
-	return cursor && until && isAtOrAfterUntil(cursor, until)
-		? new Date(Date.parse(until) - 1000).toISOString()
-		: cursor;
+	if (!cursor || !until || !isAtOrAfterUntil(cursor, until)) return cursor;
+	const cappedAt = Date.parse(until) - 1000;
+	// A bounded read can constrain new progress, never undo prior progress.
+	return previous && Date.parse(previous) >= cappedAt
+		? previous
+		: new Date(cappedAt).toISOString();
 }
 
 async function emitIssuesPage(
@@ -1002,7 +1008,7 @@ async function emitIssuesPage(
 			continue;
 		}
 		await ctx.emitRecord("issues", issueRecord(it));
-		latest = cursorBeforeUntil(laterIso(latest, it.updated_at), until);
+		latest = cursorBeforeUntil(laterIso(latest, it.updated_at), until, latest);
 	}
 	return latest;
 }
@@ -1313,7 +1319,7 @@ async function emitPullRequestPage(
 			continue;
 		}
 		const item = await emitPullRequestItem(ctx, it, latest);
-		latest = cursorBeforeUntil(item.latest, until);
+		latest = cursorBeforeUntil(item.latest, until, latest);
 		emitted += 1;
 		if (item.detailFailed) {
 			detailFailed += 1;
@@ -1578,7 +1584,7 @@ async function emitGistsPage(
 			continue;
 		}
 		await ctx.emitRecord("gists", gistRecord(g));
-		latest = cursorBeforeUntil(laterIso(latest, g.updated_at), until);
+		latest = cursorBeforeUntil(laterIso(latest, g.updated_at), until, latest);
 	}
 	return latest;
 }
@@ -1621,6 +1627,7 @@ function emitEventsPage(
 		latest = cursorBeforeUntil(
 			laterIso(latest, e.created_at),
 			streamUntil(ctx, "events"),
+			latest,
 		);
 	}
 	return { droppedMalformed, emitted, latest, stop: false };
