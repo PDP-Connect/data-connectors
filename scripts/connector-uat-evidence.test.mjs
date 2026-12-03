@@ -1,0 +1,49 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { test } from "node:test";
+import { prepareEvidence } from "./connector-uat-evidence.mjs";
+
+const hash = (text) => createHash("sha256").update(text).digest("hex");
+const revision = "1".repeat(40);
+const profile = JSON.stringify({ protocol_version: "0.1.0", version: "1.2.3" });
+const annotation = {
+  "dev.pdpp.connector.key": "test-app",
+  "org.opencontainers.image.revision": revision,
+  "org.opencontainers.image.version": "1.2.3",
+};
+const artifact = JSON.stringify({
+  annotations: annotation,
+  layers: [{ mediaType: "application/vnd.pdpp.connector.profile.v1+json", digest: `sha256:${hash(profile)}` }],
+});
+const report = {
+  connector: "test_app",
+  mode: "full",
+  review_ready: false,
+  schema: "pdpp.conformance-report/1",
+  subject: { revision, clean: true, declaration_digest: hash(profile), source_digest: "a".repeat(64) },
+  steps: [{ name: "coverage", verdict: "UNKNOWN", required_for_review: true, detail: "local diagnostic" }],
+};
+const input = { report, profile, artifact, digest: `sha256:${hash(artifact)}`, runDate: "2026-12-03" };
+
+test("names only the exact released subject and preserves the pending required check", () => {
+  const { index, evidence } = prepareEvidence(input);
+  assert.equal(index.artifact_digest, input.digest);
+  assert.equal(index.collection_profile_version, "0.1.0");
+  assert.equal(index.report_sha256, hash(evidence));
+  const result = JSON.parse(evidence);
+  assert.equal(result.reviewReady, false);
+  assert.deepEqual(result.checks, [{ name: "coverage", verdict: "UNKNOWN", required: true }]);
+});
+
+test("refuses different profile bytes, artifact bytes, or source revision", () => {
+  for (const change of [
+    { profile: `${profile}\n` },
+    { artifact: `${artifact}\n` },
+    { report: { ...report, subject: { ...report.subject, revision: "2".repeat(40) } } },
+    { report: { ...report, subject: { ...report.subject, clean: false } } },
+  ]) {
+    assert.throws(() => prepareEvidence({ ...input, ...change }));
+  }
+});
