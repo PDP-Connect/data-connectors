@@ -49,9 +49,6 @@ const HISTORY_MAX_SCROLL_ROUNDS = 400;
 const HISTORY_DEDUP_WINDOW = 500;
 const HISTORY_TIME_BUDGET_MS = 180_000;
 const HISTORY_SCROLL_WAIT_MS = 1_000;
-const HISTORY_HEAD_REFRESH_ROUNDS = 3;
-const HISTORY_HEAD_REFRESH_ROWS =
-	HISTORY_READ_BATCH_SIZE * HISTORY_HEAD_REFRESH_ROUNDS;
 const PAGE_HYDRATION_WAIT_MS = 2_000;
 const SCROLLS = {
 	subscriptions: 3,
@@ -1019,7 +1016,6 @@ async function readHistoryVideoList(
 	url: string,
 	capture: BrowserCollectContext["capture"] | undefined,
 	cursor: HistoryCursor | undefined,
-	collectionMode: BrowserCollectContext["collectionMode"],
 	emitRecord: HistoryStreamRecord,
 	identityForVideo: (video: BrowserVideo) => string,
 ): Promise<VideoReadResult> {
@@ -1061,12 +1057,15 @@ async function readHistoryVideoList(
 		sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
 		latestHistoryResponse: responseTracker.latest,
 	});
-	const headOnly =
-		cursor?.complete === true && collectionMode !== "full_refresh";
+	// Every run walks to YouTube's end. After a complete run there is no
+	// unfinished backfill to find: a row's identity is its video and watch
+	// date, which a later watch can share, so the newest rows of a complete
+	// walk prove nothing about the rows below them.
 	const rowsSeen = new Set<string>();
-	let resumeAnchor = !headOnly
-		? (cursor?.backfill_anchor_id ?? cursor?.last_seen_video_id ?? null)
-		: null;
+	let resumeAnchor =
+		cursor?.complete === true
+			? null
+			: (cursor?.backfill_anchor_id ?? cursor?.last_seen_video_id ?? null);
 	let resumeAnchorFound = resumeAnchor === null;
 	let phase: "backfill" | "head_reconciliation" = resumeAnchor
 		? "head_reconciliation"
@@ -1174,10 +1173,6 @@ async function readHistoryVideoList(
 				sourceEnded = true;
 				evidence = end;
 				stopReason = "source-end";
-				break;
-			}
-			if (headOnly && scrollRounds >= HISTORY_HEAD_REFRESH_ROUNDS) {
-				stopReason = "head-reconciled";
 				break;
 			}
 			if (scrollRounds >= HISTORY_MAX_SCROLL_ROUNDS) {
@@ -1291,10 +1286,6 @@ async function readHistoryVideoList(
 			offset += 1;
 		}
 		if (parseGap) break;
-		if (headOnly && offset >= HISTORY_HEAD_REFRESH_ROWS) {
-			stopReason = "head-reconciled";
-			break;
-		}
 	}
 	let stableEnd = false;
 	for (let refresh = 0; refresh < 3; refresh += 1) {
@@ -1346,11 +1337,10 @@ async function readHistoryVideoList(
 	const hasSafePrefix = lastAccounted !== null;
 	const partialCheckpointAllowed =
 		!blocked &&
-		((hasSafePrefix &&
-			!sourceEnded &&
-			!parseGap &&
-			["time-budget", "scroll-budget"].includes(stopReason)) ||
-			(headOnly && stopReason === "head-reconciled"));
+		hasSafePrefix &&
+		!sourceEnded &&
+		!parseGap &&
+		["time-budget", "scroll-budget"].includes(stopReason);
 	return {
 		items: [],
 		exhausted: sourceEnded && !blocked,
@@ -1367,7 +1357,7 @@ async function readHistoryVideoList(
 			stableEnd && responseTracker.trackingComplete && lastAccounted
 				? identityForVideo(lastAccounted)
 				: null,
-		phase: headOnly ? "head_reconciliation" : phase,
+		phase,
 		...(lastAccounted ? { checkpointPosition: Math.max(0, offset - 1) } : {}),
 		headAnchorIds,
 		historyDiagnostics: {
@@ -1543,7 +1533,6 @@ function readWatchHistoryList(
 	url: string,
 	capture?: BrowserCollectContext["capture"],
 	historyCursor?: HistoryCursor,
-	collectionMode?: BrowserCollectContext["collectionMode"],
 	emitRecord?: HistoryStreamRecord,
 	identityForVideo?: (video: BrowserVideo) => string,
 ): Promise<VideoReadResult> {
@@ -1552,7 +1541,6 @@ function readWatchHistoryList(
 		url,
 		capture,
 		historyCursor,
-		collectionMode,
 		emitRecord ?? (async () => undefined),
 		identityForVideo ?? videoIdentity,
 	);
@@ -1575,12 +1563,12 @@ async function readableVideos(
 			url,
 			ctx.capture,
 			historyCursor,
-			ctx.collectionMode,
 			historyRecord,
 			historyIdentityForVideo,
 		);
-		if (!result.exhausted && !result.partialCheckpointAllowed)
-			await streams.fail(stream);
+		// A budget stop keeps a resume checkpoint, but the list is still not
+		// proven complete.
+		if (!result.exhausted) await streams.fail(stream);
 		return result;
 	} catch (error) {
 		const preciseReason =
@@ -2111,11 +2099,7 @@ export async function collectYoutubeBrowser(
 					(result.checkpointAnchor &&
 						(!priorCursor?.complete || result.partialCheckpointAllowed)))
 			) {
-				const complete =
-					unresolvedDateCount === 0 &&
-					(result.exhausted ||
-						(priorCursor?.complete === true &&
-							result.stopReason === "head-reconciled"));
+				const complete = unresolvedDateCount === 0 && result.exhausted;
 				const evidence = result.exhausted
 					? result.evidence.kind
 					: result.partialCheckpointAllowed
