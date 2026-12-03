@@ -10,7 +10,7 @@ Consider all four questions together as you investigate. Use the tools that can 
 | --- | --- |
 | Where should we look? | Start with the connector entry point, a failed replay or a consumer's report. When the search is wide, [Deslop](https://github.com/deterministic-machines/deslop-please) can suggest a dependency or caller worth tracing. The architecture audit used [deslop-please-ts](https://github.com/cmd8/deslop-please-ts) for TypeScript and [deslop-please](https://github.com/Bor4brn/deslop-please) for the JavaScript installer packages. Record what the scan covered. Scanning two packages separately can miss a decision they both make. |
 | Who has to know the rule? | Use [Matt Pocock’s `codebase-design` skill](https://github.com/mattpocock/skills/blob/main/skills/engineering/codebase-design/SKILL.md) to follow a real collector into the shared runtime and back to its emitted output. For a proposed shared interface, trace a second caller. Name one plausible change that would force both callers to learn the same detail. Compare what each would have to know before and after moving it. Keep provider-specific policy with the connector when its callers genuinely need different behavior. |
-| Can a sequence of events break the promise? | If ordering matters, state the invariant and the events that might violate it, such as a retry after a deadline or resuming after a partial page. Start with the smallest sequence you can replay. If the claim covers all allowed orderings, bound a model, map the transitions to real code, check that a deliberately broken rule is detected, and replay a counterexample through the collector. Optional tools for a new model include Pstack’s [`create-formal-verification-skill`](https://github.com/cursor/plugins/tree/main/pstack/skills/create-formal-verification-skill) and [`statechart`](https://github.com/cursor/plugins/tree/main/pstack/skills/statechart), which uses TLC for TLA+. A two-run fixture establishes the sequence it exercised. |
+| Can a sequence of events break the promise? | If ordering matters, state the invariant and the events that might violate it, such as a retry after a deadline or resuming after a partial page. Start with the smallest sequence you can replay. If the claim covers all allowed orderings, bound a model, map the transitions to real code, check that a deliberately broken rule is detected, and replay a counterexample through the collector. Optional tools for a new model include Pstack’s [`create-formal-verification-skill`](https://github.com/cursor/plugins/tree/main/pstack/skills/create-formal-verification-skill) and [`statechart`](https://github.com/cursor/plugins/tree/main/pstack/skills/statechart), which can supply TLA+ inputs. Follow the checker policy below for a formal verdict. A two-run fixture establishes the sequence it exercised. |
 | What happened when we tried it? | Follow saved state into the next collection, emitted records into the consuming stream, or installed files into an actual import. Match the observation to the claim. To establish that a downstream app rendered a record, carry its key to that app and check there. If access stops at the connector output, state exactly where the evidence ends. |
 
 ## Worked example: can the next Calendar run reach page two?
@@ -36,7 +36,17 @@ recreation instructions as a [dated verification case](verification/README.md)
 and link the case from the PR. Name
 whether it is an explanatory diagram, a model-check result or observed
 application evidence; a rendered statechart does not establish correctness.
-The [WHOOP replay investigation](verification/2026-12-03-whoop-replay/README.md) includes the
+The [WHOOP replay investigation](../connectors/whoop/evidence/2026-12-03-replay/README.md) includes the
 models, Stately views and commands for its reproduced failures. If formal
 verification is used, retain the specification, rules/configuration, checker
 version and result metadata beside the model rather than only a viewer link.
+
+## Formal model checks
+
+For Stately model verification in this repository, run every rule with
+Everystate on TLA+. For XState input, use `stately-check export` with the model
+and rules, then `stately-check check` with the exported specification,
+configuration and manifest. If export cannot preserve the behavior, model it
+directly in TLA+ or report the affected rule as unverified. Confirm Everystate
+in the result's checker metadata before reporting a verdict. A diagram used
+only to explain an observed failure is not a formal-check result.

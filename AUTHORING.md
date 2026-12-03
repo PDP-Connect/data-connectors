@@ -8,6 +8,11 @@ The rules behind each step are in the [connector authoring guide](packages/polyf
 
 ## Before you start
 
+For maintenance or verification of an existing connector, inspect its
+`evidence/` directory and read the relevant [dated verification case](docs/verification/README.md)
+before changing the behavior it documents. Cases supplement the required tests,
+record/replay and conformance steps below.
+
 1. Install Node.js 24.15 or a later 24.x release, and npm. Then install the dependencies from the repository root. Run every command on this page from the root.
 
    ```bash

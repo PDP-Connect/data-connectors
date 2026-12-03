@@ -1,11 +1,42 @@
 # WHOOP verification
 
 The WHOOP 0.1.31 repair has failing-before/passing-after regressions and a bound
-[diagnostic replay claim](../../../connectors/whoop/evidence/claim.json).
+[diagnostic replay claim](../claim.json).
 Both live import/refresh runs replayed successfully across all six streams.
 **Full conformance remains non-passing:** required coverage reporting is
 `UNKNOWN`; optional mock mutation is also `UNKNOWN`. See the full report when
 reviewing the PR. This document does not authorize merging or publishing.
+
+## Location and maintenance
+
+This dated case sits beside WHOOP's latest machine-readable claim in
+`evidence/`. That directory is already excluded from the collector's source
+digest: editing an explanation must not invalidate a recording of unchanged
+collection code. Keep raw captures elsewhere. The [shared verification guide](../../../../docs/verification/README.md)
+owns the filing convention and explains how this fits the other test lanes.
+
+When collection behavior or the replay driver changes, rerun the affected
+regression and its ordinary/no-fault control. Update the diagram only if its
+states, transitions or cited evidence changed; regenerate its SVG, Stately link
+and inspected-source hashes together. A diagram needs no periodic account save.
+Source/manifest changes require fresh account capture before renewing the claim;
+a replay-driver-only repair can retry the unchanged recording. Keep an older
+case as history and open a new dated case for a separate investigation.
+
+The shared HAR changes are injected only by the recorded-browser branch of
+`scenario-verify`; live browser collection does not install that replay preload.
+They close only the fresh replay context's startup pages, repair fulfillment
+headers and handle missing captured bodies. Required owner assistance now fails
+in the replay CLI for every driver. WHOOP's parser and navigation retries remain
+connector-local. This is shared replay-tool behavior, so other browser connectors
+can be affected when replayed; it does not establish their live compatibility.
+
+All five [CI workflows at runtime head 2558e7d](https://github.com/PDP-Connect/data-connectors/pull/739/checks)
+passed, including six polyfill test shards, PageShim, macOS browser safety,
+artifact and contract checks. The [focused regressions](#collector-and-replay-regressions)
+retain ordinary-response and no-assistance controls. The later case relocation
+changes documentation only and preserves the source/declaration binding. These
+checks do not repair WHOOP's inherited full-conformance coverage gap.
 
 ## Editable diagrams and Stately views
 
@@ -46,7 +77,7 @@ From the repository root, print fresh self-contained Stately links with the
 repository's Node version; no package installation or Stately account is needed:
 
 ```sh
-node docs/verification/2026-12-03-whoop-replay/view-links.mjs
+node connectors/whoop/evidence/2026-12-03-replay/view-links.mjs
 ```
 
 The script reads these committed model files, not a remote account model. Use
@@ -70,8 +101,8 @@ use the owner tests below to decide whether the implementation is repaired.
 
 ## Reproduce the verification loop
 
-Start from [TESTING.md](../../../TESTING.md) and the
-[offline verification skill](../../../.agents/skills/us-verify-data-connectors-offline/SKILL.md).
+Start from [TESTING.md](../../../../TESTING.md) and the
+[offline verification skill](../../../../.agents/skills/us-verify-data-connectors-offline/SKILL.md).
 Use one test suite at a time in a checkout.
 
 ### Collector and replay regressions
@@ -96,11 +127,11 @@ isolation limits; do not call that Linux namespace isolation.
 
 | Reproduced fault | Regression/repair owner | Expected after repair |
 | --- | --- | --- |
-| Open interval loses its known start; pending measurements fail validation | [WHOOP integration tests](../../../connectors/whoop/integration.test.ts) | Preserve known starts, defer incomplete measurements, complete them on saved-state refresh, reject invalid types |
-| Persistent startup tab stalls captured-session restoration | [Real-browser HAR tests](../../../packages/polyfill-connectors/src/scenario/browser-har-replay-browser.test.ts) | Close the fresh replay context's empty startup tab, then restore session before collection |
-| Cached newline-flattened security policy stalls response fulfillment | [HAR replay](../../../packages/polyfill-connectors/src/scenario/browser-har-replay.ts) | Preserve policy values in legal combined headers; ordinary response control still works |
-| Uncaptured body is served as an empty successful response | [Real-browser HAR tests](../../../packages/polyfill-connectors/src/scenario/browser-har-replay-browser.test.ts) | Use complete captures for the same request identity, disclose substitutions, abort a missing-only request |
-| Owner assistance can be followed by a false replay PASS | [Strict verifier tests](../../../packages/polyfill-connectors/bin/scenario-verify-strict.test.ts) | Fail on required owner action even with progress heartbeats; no-assistance control still passes |
+| Open interval loses its known start; pending measurements fail validation | [WHOOP integration tests](../../integration.test.ts) | Preserve known starts, defer incomplete measurements, complete them on saved-state refresh, reject invalid types |
+| Persistent startup tab stalls captured-session restoration | [Real-browser HAR tests](../../../../packages/polyfill-connectors/src/scenario/browser-har-replay-browser.test.ts) | Close the fresh replay context's empty startup tab, then restore session before collection |
+| Cached newline-flattened security policy stalls response fulfillment | [HAR replay](../../../../packages/polyfill-connectors/src/scenario/browser-har-replay.ts) | Preserve policy values in legal combined headers; ordinary response control still works |
+| Uncaptured body is served as an empty successful response | [Real-browser HAR tests](../../../../packages/polyfill-connectors/src/scenario/browser-har-replay-browser.test.ts) | Use complete captures for the same request identity, disclose substitutions, abort a missing-only request |
+| Owner assistance can be followed by a false replay PASS | [Strict verifier tests](../../../../packages/polyfill-connectors/bin/scenario-verify-strict.test.ts) | Fail on required owner action even with progress heartbeats; no-assistance control still passes |
 
 For an account-free end-to-end control, run from the repository root:
 
@@ -116,11 +147,17 @@ synthetic control does not establish live WHOOP compatibility.
 ### Live recording and offline replay
 
 Only run an account-backed collection within the account owner's authorization.
-Follow [Agent access](../../agent-access.md) and the user's credential policy.
-Reuse the task session; saved-login lookup is an agent-side helper, not a reason
-to add password fields to the connector or persist credentials in an env file.
+Follow [Agent access](../../../../docs/agent-access.md) and the user's credential policy.
+Reuse an authenticated browser profile only when the task's existing log names
+its path and the authorization that permits reuse. Otherwise ask the account
+owner for the authorized sign-in route. A saved-login lookup is an agent-side
+helper, not a reason to add password fields to the connector or persist a
+password in an env file. Before capturing, name the private output directory:
+HAR, storage state and browser profiles can contain session credentials even
+when no password is retrieved. Record their retention and cleanup owner in the
+task log; follow the account owner's approval requirements for persistence.
 
-Follow [AUTHORING.md steps 5–7](../../../AUTHORING.md#steps), adding
+Follow [AUTHORING.md steps 5–7](../../../../AUTHORING.md#steps), adding
 `--record-har` for WHOOP. Keep the scenario, HAR, storage state and browser
 profile private and outside tracked files. The first run must start empty; the
 second must use its saved state. Inspect the provider requests to establish
@@ -156,5 +193,5 @@ npm --silent run conformance -- whoop --json
 
 Preserve a nonzero result. The inherited `coverage: UNKNOWN` is not repaired by
 a diagram, a bound claim or a passing replay. Apply the explicit
-[maintenance base/head review](../../../AUTHORING.md#review-an-existing-connector-with-inherited-gaps)
+[maintenance base/head review](../../../../AUTHORING.md#review-an-existing-connector-with-inherited-gaps)
 before any merge decision; never relabel the gap as a pass.

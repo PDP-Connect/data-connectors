@@ -30,7 +30,7 @@ The process-local result proves intercepted Node fetch and a replay that succeed
 ## Statechart source and failure cases
 
 For the WHOOP browser-replay investigation, read
-[WHOOP verification](../../../../docs/verification/2026-12-03-whoop-replay/README.md).
+[WHOOP verification](../../../../connectors/whoop/evidence/2026-12-03-replay/README.md).
 It owns the editable diagram files, Stately links, rendering instructions,
 regression commands and current proof limits. Read it before changing or
 verifying the replay paths it describes. Reproduce behavior with the real
