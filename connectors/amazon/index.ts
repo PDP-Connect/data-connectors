@@ -78,7 +78,7 @@ export interface YearsCursor {
 	[year: string]: YearState | undefined;
 }
 
-interface OrdersStateShape {
+export interface OrdersStateShape {
 	/** Per-order fingerprint map (keyed by order id), excluding the
 	 *  run-clock `fetched_at`. Sibling to `years` in the orders STATE
 	 *  cursor. */
@@ -95,7 +95,20 @@ interface OrdersStateShape {
 	 *  `fingerprints` is not pruned: a frozen year's entries must stay valid
 	 *  even though that year is no longer (re)visited. */
 	hydratedOrders?: Record<string, string>;
+	/** Where the walk continues a year it has never read to the end, keyed
+	 *  by year (see `walkOrderYears`). Absent for a year read to the end. */
+	resume?: Record<string, YearResume>;
 	years?: YearsCursor;
+}
+
+/** A year the walk stopped in before reading it to the end. */
+export interface YearResume {
+	/** Orders listed on the pages before `start_index`, read by earlier runs. */
+	orders_seen: number;
+	/** The `startIndex` of the first list page not read yet. */
+	start_index: number;
+	/** Rows on those pages whose order date did not parse. */
+	undated_rows: number;
 }
 
 /**
@@ -226,7 +239,8 @@ const MAX_DETAIL_ATTEMPTS_PER_RUN = 60;
  * The order walk's budget, in list pages. A demo wants the order list in
  * about 30 seconds, and the host cuts a run off at 14 minutes, sign-in
  * included, losing every record. The walk stops before list page
- * AMAZON_WALK_PAGE_BUDGET + 1 and the run ends with the orders read.
+ * AMAZON_WALK_PAGE_BUDGET + 1 and the run ends with the orders read; the
+ * next run continues the year it stopped in (see walkOrderYears).
  *
  * It counts pages, not seconds, so a run's output does not depend on how
  * fast Amazon answered: a replay of the run stops at the same page. A wall
@@ -657,8 +671,11 @@ export interface RunFlags {
 	walkDeadlineAt?: number;
 	/** List pages this run has opened, across years. */
 	listPagesRead?: number;
+	/** The year and list page the walk is about to open, with the counts read
+	 *  before it; a stop there leaves the year to resume from it. */
+	walkPosition?: YearResume & { year: number };
 	/** List pages this run may open; absent: no limit. */
-	maxListPages?: number;
+	maxListPages?: number | undefined;
 	/** Detail pages this run may open; absent: MAX_DETAIL_ATTEMPTS_PER_RUN. */
 	maxDetailAttempts?: number;
 	detailCaptured: boolean;
@@ -2201,11 +2218,14 @@ export async function applyYearCompletionState({
  * regardless of which site triggers the emit.
  */
 function buildAmazonOrdersStateCursor(
-	yearsState: YearsCursor,
+	walked: YearWalkProgress,
 	ordersFingerprintCursor: FingerprintCursor | undefined,
 	hydratedOrders: ReadonlyMap<string, string>,
 ): OrdersStateShape {
-	const cursor: OrdersStateShape = { years: yearsState };
+	const cursor: OrdersStateShape = { years: walked.years ?? {} };
+	if (walked.resume && Object.keys(walked.resume).length > 0) {
+		cursor.resume = walked.resume;
+	}
 	if (ordersFingerprintCursor && ordersFingerprintCursor.size() > 0) {
 		cursor.fingerprints = ordersFingerprintCursor.toState();
 	}
@@ -2258,6 +2278,8 @@ export function priorOrdersEvidenceForYear(
  * Scrape every list page for one year and emit records. Returns both the total
  * order count seen for the year (used for freeze-once-stable policy) and the
  * count of rows we could not emit because their order date was unparseable.
+ * With `resumeFrom`, the walk starts at that page and both counts include
+ * what earlier runs read before it.
  */
 export async function runYear(
 	page: Page,
@@ -2265,13 +2287,24 @@ export async function runYear(
 	flags: RunFlags,
 	year: number,
 	priorOrdersEvidence: PriorOrdersEvidence = { hasPriorOrders: false },
+	resumeFrom?: YearResume,
 ): Promise<YearRunResult> {
+	const firstStartIndex = resumeFrom?.start_index ?? 0;
 	let yearOrderCount = 0;
 	let unparseableDateCount = 0;
 	let pageCount = 0;
 	const walk = await walkPagesWithCeiling({
 		maxPages: PAGE_LIMIT,
 		fetchPage: async () => {
+			const startIndex = firstStartIndex + pageCount * START_INDEX_STEP;
+			// Where a stop before this page leaves the year (see walkOrderYears).
+			flags.walkPosition = {
+				year,
+				start_index: startIndex,
+				orders_seen: (resumeFrom?.orders_seen ?? 0) + yearOrderCount,
+				undated_rows:
+					(resumeFrom?.undated_rows ?? 0) + unparseableDateCount,
+			};
 			if (walkPagesSpent(flags)) {
 				throw new Error("amazon_walk_page_budget");
 			}
@@ -2279,15 +2312,15 @@ export async function runYear(
 				throw new Error("amazon_walk_time_budget");
 			}
 			flags.listPagesRead = (flags.listPagesRead ?? 0) + 1;
-			await deps.progress(
-				`Amazon year ${year}: scanning page ${pageCount + 1}`,
-				{ stream: "orders" },
-			);
+			const pageNumber = startIndex / START_INDEX_STEP + 1;
+			await deps.progress(`Amazon year ${year}: scanning page ${pageNumber}`, {
+				stream: "orders",
+			});
 			const orders = await scrapeListPage(
 				page,
 				deps.capture,
 				year,
-				pageCount * START_INDEX_STEP,
+				startIndex,
 				deps.emit,
 				priorOrdersEvidence,
 				deps.store,
@@ -2302,14 +2335,14 @@ export async function runYear(
 			}
 			yearOrderCount += orders.length;
 			await deps.progress(
-				`Amazon year ${year}: page ${pageCount + 1} found ${orders.length} orders`,
+				`Amazon year ${year}: page ${pageNumber} found ${orders.length} orders`,
 				{
 					stream: "orders",
 				},
 			);
 			for (const [index, o] of orders.entries()) {
 				await deps.progress(
-					`Amazon year ${year}: processing order ${index + 1}/${orders.length} on page ${pageCount + 1}`,
+					`Amazon year ${year}: processing order ${index + 1}/${orders.length} on page ${pageNumber}`,
 					{ stream: "orders" },
 				);
 				const detailAttemptsBefore = flags.detailAttempts;
@@ -2363,10 +2396,218 @@ export async function runYear(
 		});
 	}
 	return {
-		orderCount: yearOrderCount,
+		orderCount: (resumeFrom?.orders_seen ?? 0) + yearOrderCount,
 		truncated: walk.truncated,
-		unparseableDateCount,
+		unparseableDateCount:
+			(resumeFrom?.undated_rows ?? 0) + unparseableDateCount,
 	};
+}
+
+/** The year walk's part of the `orders` STATE cursor. */
+export type YearWalkProgress = Pick<OrdersStateShape, "years" | "resume">;
+
+/** What `walkOrderYears` leaves for `collect()` to finish the run with. */
+export interface YearWalkResult {
+	ordersSeen: number;
+	ordersStateEmitted: boolean;
+	yearSweepFinished: boolean;
+}
+
+/**
+ * Walk the planned years, emit each year's orders and a STATE after each
+ * finished year, and stop with the orders read when Amazon (or the walk
+ * budget) stops the walk part way. Years some run read to the end are re-read
+ * first, then years no run has read to the end, each from where the last run
+ * stopped (`priorState.resume`). `buildStateCursor` assembles the `orders`
+ * STATE cursor around the year cursors and resume points it is given.
+ */
+export async function walkOrderYears(
+	page: Page,
+	deps: EmitDeps,
+	flags: RunFlags,
+	years: readonly number[],
+	priorState: YearWalkProgress,
+	buildStateCursor: (walked: YearWalkProgress) => OrdersStateShape,
+): Promise<YearWalkResult> {
+	const { emit, emittedAt, progress } = deps;
+	const yearsState = priorState.years ?? {};
+	const newYearsState: YearsCursor = { ...yearsState };
+	const newResume = new Map<string, YearResume>(
+		Object.entries(priorState.resume ?? {}),
+	);
+	const buildOrdersStateCursor = (): OrdersStateShape =>
+		buildStateCursor({
+			years: newYearsState,
+			...(newResume.size > 0 ? { resume: Object.fromEntries(newResume) } : {}),
+		});
+
+	// Tracks whether the loop below has emitted STATE at least once, so
+	// the trailing fallback emit (below the loop) fires exactly when the
+	// loop emitted nothing — including "every planned year is frozen",
+	// which `years.length === 0` does not cover: `planIncrementalYears`
+	// always plans the current and previous year, and the previous year
+	// CAN be frozen, so `years.length > 0` while every iteration
+	// `continue`s before reaching the STATE emit.
+	let ordersStateEmitted = false;
+	let ordersSeen = 0;
+	// Orders handed to the host this run, counted at the emit call. When
+	// Amazon stops the walk part way (sign-in again, a challenge, a page
+	// that will not load), the orders already read are kept and the run
+	// ends with them, rather than failing and losing every one.
+	let ordersEmittedThisRun = 0;
+	const yearDeps: EmitDeps = {
+		...deps,
+		emitRecord: async (stream, record, options) => {
+			if (stream === "orders") ordersEmittedThisRun += 1;
+			return deps.emitRecord(stream, record, options);
+		},
+	};
+
+	for (const year of years) {
+		if (yearsState[String(year)]?.frozen) {
+			connectorDiagnostic("amazon", "year_skipped_frozen", { year });
+			await progress(`Skipping year ${year} (already complete)`);
+		}
+	}
+	// A year some run read to the end is only re-read for changes (the current
+	// and previous year). A year no run has read to the end continues from
+	// where the last run stopped (`resume`), so each run reads pages no run
+	// has read before and the walk reaches every older year in time. While
+	// such a year is planned, re-reading may use only half the page budget;
+	// a re-read cut there loses nothing, because a run read all of it before.
+	const walkable = years.filter((year) => !yearsState[String(year)]?.frozen);
+	const isReRead = (year: number): boolean =>
+		Boolean(yearsState[String(year)]?.last_scraped) &&
+		!newResume.has(String(year));
+	const reReads = walkable.filter(isReRead);
+	const unread = walkable.filter((year) => !isReRead(year));
+	const reReadPageLimit =
+		unread.length > 0 && flags.maxListPages !== undefined
+			? Math.floor(flags.maxListPages / 2)
+			: undefined;
+
+	// False once a year ends early (recognized stop, truncation, a re-read cut
+	// short, a year continued from an earlier run). Coverage below then stays
+	// unclaimed: its denominator only counts the orders this run listed, so it
+	// would read as complete while other pages were not read this run.
+	let yearSweepFinished = true;
+	for (const year of [...reReads, ...unread]) {
+		const prior = yearsState[String(year)];
+		const reRead = reReads.includes(year);
+		const resumeFrom = reRead ? undefined : newResume.get(String(year));
+		if ((resumeFrom?.start_index ?? 0) > 0) yearSweepFinished = false;
+		const pageBudget = flags.maxListPages;
+		if (reRead && reReadPageLimit !== undefined) {
+			flags.maxListPages = reReadPageLimit;
+		}
+		// A prior `years[<year>].order_count > 0` is this connection's own
+		// record that Amazon has listed orders for this account in THIS year
+		// before. It is what makes a later "no orders in <year>" page a
+		// contradiction to escalate rather than a result to trust. Read here,
+		// next to the year cursor it derives from, and passed down explicitly.
+		let yearResult: Awaited<ReturnType<typeof runYear>>;
+		try {
+			yearResult = await runYear(
+				page,
+				yearDeps,
+				flags,
+				year,
+				priorOrdersEvidenceForYear(yearsState, year),
+				resumeFrom,
+			);
+		} catch (error) {
+			const code = error instanceof Error ? error.message : "";
+			if (
+				reRead &&
+				reReadPageLimit !== undefined &&
+				code === "amazon_walk_page_budget" &&
+				(flags.listPagesRead ?? 0) < (pageBudget ?? 0)
+			) {
+				// The re-read used its half: the rest goes to unread years.
+				flags.maxListPages = pageBudget;
+				yearSweepFinished = false;
+				connectorDiagnostic("amazon", "re_read_cut_for_unread_years", {
+					year,
+					pages_read: flags.listPagesRead ?? 0,
+				});
+				continue;
+			}
+			flags.maxListPages = pageBudget;
+			if (ordersEmittedThisRun === 0 || !AMAZON_MID_WALK_STOP_RE.test(code)) {
+				throw error;
+			}
+			yearSweepFinished = false;
+			// Not frozen and not marked read to the end. A year no run has read
+			// to the end continues next run from the page this one stopped before.
+			const position = flags.walkPosition;
+			if (!reRead && position?.year === year) {
+				newResume.set(String(year), {
+					orders_seen: position.orders_seen,
+					start_index: position.start_index,
+					undated_rows: position.undated_rows,
+				});
+			}
+			connectorDiagnostic("amazon", "stopped_early_kept_orders", {
+				code,
+				year,
+				orders_kept: ordersEmittedThisRun,
+				resume_start_index: newResume.get(String(year))?.start_index ?? null,
+			});
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "orders",
+				reason: "amazon_stopped_early",
+				message: `Amazon stopped the order history at ${year}; kept the ${ordersEmittedThisRun} orders read before it.`,
+				diagnostics: { code, year, orders_kept: ordersEmittedThisRun },
+			});
+			// The orders read are real: never follow with "no orders on this store".
+			ordersSeen += ordersEmittedThisRun;
+			// Save fingerprints, hydration and where to continue; the stopped
+			// year is not marked read, so nothing is frozen or advanced.
+			await emit({
+				type: "STATE",
+				stream: "orders",
+				cursor: buildOrdersStateCursor(),
+			});
+			ordersStateEmitted = true;
+			break;
+		}
+		flags.maxListPages = pageBudget;
+		const {
+			orderCount: yearOrderCount,
+			truncated,
+			unparseableDateCount,
+		} = yearResult;
+
+		ordersSeen += yearOrderCount;
+		if (truncated) yearSweepFinished = false;
+		// The walk reached the year's end: nothing is left to continue, and
+		// the year state counts every page, including those earlier runs read.
+		newResume.delete(String(year));
+		await applyYearCompletionState({
+			emittedAt,
+			newYearsState,
+			prior,
+			progress,
+			truncated,
+			unparseableDateCount,
+			year,
+			yearOrderCount,
+		});
+		// Carry the per-order fingerprint map and known-hydrated order map
+		// forward alongside the year cursors so the next run can suppress
+		// re-scraped orders whose body is unchanged modulo the run clock, and
+		// skip re-fetching detail for orders whose list surface has not
+		// moved. NOT pruned: orders is a partial scan (frozen years are
+		// skipped, so their ids are never re-seen).
+		await emit({
+			type: "STATE",
+			stream: "orders",
+			cursor: buildOrdersStateCursor(),
+		});
+		ordersStateEmitted = true;
+	}
+	return { ordersSeen, ordersStateEmitted, yearSweepFinished };
 }
 
 // ─── Incremental year planning ───────────────────────────────────────────
@@ -2704,128 +2945,27 @@ if (isMainModule(import.meta.url)) {
 				wantsOrders,
 			};
 
-			const newYearsState: YearsCursor = { ...yearsState };
-			const buildOrdersStateCursor = (): OrdersStateShape =>
+			const priorWalk: YearWalkProgress = {
+				years: yearsState,
+				...(ordersState.resume ? { resume: ordersState.resume } : {}),
+			};
+			const buildOrdersStateCursor = (
+				walked: YearWalkProgress = priorWalk,
+			): OrdersStateShape =>
 				buildAmazonOrdersStateCursor(
-					newYearsState,
+					walked,
 					ordersFingerprintCursor,
 					hydratedOrders,
 				);
-
-			// Tracks whether the loop below has emitted STATE at least once, so
-			// the trailing fallback emit (below the loop) fires exactly when the
-			// loop emitted nothing — including "every planned year is frozen",
-			// which `years.length === 0` does not cover: `planIncrementalYears`
-			// always plans the current and previous year, and the previous year
-			// CAN be frozen, so `years.length > 0` while every iteration
-			// `continue`s before reaching the STATE emit.
-			let ordersStateEmitted = false;
-			let ordersSeen = 0;
-			// Orders handed to the host this run, counted at the emit call. When
-			// Amazon stops the walk part way (sign-in again, a challenge, a page
-			// that will not load), the orders already read are kept and the run
-			// ends with them, rather than failing and losing every one.
-			let ordersEmittedThisRun = 0;
-			const yearDeps: EmitDeps = {
-				...deps,
-				emitRecord: async (stream, record, options) => {
-					if (stream === "orders") ordersEmittedThisRun += 1;
-					return deps.emitRecord(stream, record, options);
-				},
-			};
-
-			// False once a year ends early (recognized stop, truncation). Coverage
-			// below then stays unclaimed: its denominator only counts the orders listed,
-			// so it would read as complete while later years were never read.
-			let yearSweepFinished = true;
-			for (const year of years) {
-				const prior = yearsState[String(year)];
-				// Year-freezing: skip if already frozen
-				if (prior?.frozen) {
-					connectorDiagnostic("amazon", "year_skipped_frozen", { year });
-					await progress(`Skipping year ${year} (already complete)`);
-					continue;
-				}
-
-				// A prior `years[<year>].order_count > 0` is this connection's own
-				// record that Amazon has listed orders for this account in THIS year
-				// before. It is what makes a later "no orders in <year>" page a
-				// contradiction to escalate rather than a result to trust. Read here,
-				// next to the year cursor it derives from, and passed down explicitly.
-				let yearResult: Awaited<ReturnType<typeof runYear>>;
-				try {
-					yearResult = await runYear(
-						page,
-						yearDeps,
-						flags,
-						year,
-						priorOrdersEvidenceForYear(yearsState, year),
-					);
-				} catch (error) {
-					const code = error instanceof Error ? error.message : "";
-					if (
-						ordersEmittedThisRun === 0 ||
-						!AMAZON_MID_WALK_STOP_RE.test(code)
-					) {
-						throw error;
-					}
-					yearSweepFinished = false;
-					// Not frozen and no STATE for this year: the next run reads it again.
-					connectorDiagnostic("amazon", "stopped_early_kept_orders", {
-						code,
-						year,
-						orders_kept: ordersEmittedThisRun,
-					});
-					await emit({
-						type: "SKIP_RESULT",
-						stream: "orders",
-						reason: "amazon_stopped_early",
-						message: `Amazon stopped the order history at ${year}; kept the ${ordersEmittedThisRun} orders read before it.`,
-						diagnostics: { code, year, orders_kept: ordersEmittedThisRun },
-					});
-					// The orders read are real: never follow with "no orders on this store".
-					ordersSeen += ordersEmittedThisRun;
-					// Save fingerprints and hydration for the orders read; the stopped
-					// year has no entry in newYearsState, so nothing is frozen or advanced.
-					await emit({
-						type: "STATE",
-						stream: "orders",
-						cursor: buildOrdersStateCursor(),
-					});
-					ordersStateEmitted = true;
-					break;
-				}
-				const {
-					orderCount: yearOrderCount,
-					truncated,
-					unparseableDateCount,
-				} = yearResult;
-
-				ordersSeen += yearOrderCount;
-				if (truncated) yearSweepFinished = false;
-				await applyYearCompletionState({
-					emittedAt,
-					newYearsState,
-					prior,
-					progress,
-					truncated,
-					unparseableDateCount,
-					year,
-					yearOrderCount,
-				});
-				// Carry the per-order fingerprint map and known-hydrated order map
-				// forward alongside the year cursors so the next run can suppress
-				// re-scraped orders whose body is unchanged modulo the run clock, and
-				// skip re-fetching detail for orders whose list surface has not
-				// moved. NOT pruned: orders is a partial scan (frozen years are
-				// skipped, so their ids are never re-seen).
-				await emit({
-					type: "STATE",
-					stream: "orders",
-					cursor: buildOrdersStateCursor(),
-				});
-				ordersStateEmitted = true;
-			}
+			const { ordersSeen, ordersStateEmitted, yearSweepFinished } =
+				await walkOrderYears(
+					page,
+					deps,
+					flags,
+					years,
+					priorWalk,
+					buildOrdersStateCursor,
+				);
 			// NO ORDERS ON THIS STORE. Every year Amazon lists came back empty and
 			// this connection never stored an order: either the account has never
 			// ordered, or it orders on another Amazon store (a Canadian account

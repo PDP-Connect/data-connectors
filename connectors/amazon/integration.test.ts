@@ -75,6 +75,7 @@ import {
 	newOrdersCoverage,
 	type OrderItemsCoverage,
 	type OrdersCoverage,
+	type OrdersStateShape,
 	planIncrementalYears,
 	priorOrdersEvidenceForYear,
 	processListOrder,
@@ -89,6 +90,7 @@ import {
 	safeUrlPath,
 	scrapeListPage,
 	shouldEmitTrailingOrdersState,
+	walkOrderYears,
 	walkPagesSpent,
 	walkTimeSpent,
 	type YearsCursor,
@@ -406,10 +408,10 @@ test("emitOrderAndItems: duplicate ASINs across list+detail dedupe to one item r
 test("runYear reports non-PII granular progress across list pages and order processing", () => {
 	const src = readFileSync(AMAZON_INDEX_PATH, "utf8");
 	const progressMessages = [
-		/Amazon year \$\{year\}: scanning page \$\{pageCount \+ 1\}/,
+		/Amazon year \$\{year\}: scanning page \$\{pageNumber\}/,
 		/Amazon year \$\{year\}: no more orders after \$\{yearOrderCount\} seen/,
-		/Amazon year \$\{year\}: page \$\{pageCount \+ 1\} found \$\{orders\.length\} orders/,
-		/Amazon year \$\{year\}: processing order \$\{index \+ 1\}\/\$\{orders\.length\} on page \$\{pageCount \+ 1\}/,
+		/Amazon year \$\{year\}: page \$\{pageNumber\} found \$\{orders\.length\} orders/,
+		/Amazon year \$\{year\}: processing order \$\{index \+ 1\}\/\$\{orders\.length\} on page \$\{pageNumber\}/,
 	];
 	for (const message of progressMessages) {
 		assert.match(src, message);
@@ -519,7 +521,7 @@ test("collect path withholds orders and order_items coverage after an early stop
 	assert.match(src, /let yearSweepFinished = true;/);
 	assert.match(
 		src,
-		/yearSweepFinished = false;\s*\/\/ Not frozen and no STATE for this year/,
+		/yearSweepFinished = false;\s*\/\/ Not frozen and not marked read to the end/,
 		"a recognized mid-walk stop must clear the flag",
 	);
 	assert.match(src, /if \(truncated\) yearSweepFinished = false;/);
@@ -785,6 +787,142 @@ test("the walk stops at its list-page budget, whatever the clock says, and keeps
 		readFileSync(AMAZON_INDEX_PATH, "utf8"),
 		/listPagesRead: 0,\s*maxListPages: AMAZON_WALK_PAGE_BUDGET,/,
 	);
+});
+
+/** A fake Your Orders history: `pages[year]` list pages of two orders each,
+ *  then an empty page. Serves whatever `startIndex` the walk asks for. */
+function makeOrderHistoryPage(pages: Record<number, number>): {
+	page: Page;
+	fetched: string[];
+} {
+	const fetched: string[] = [];
+	let html = "";
+	const card = (year: number, pageNo: number, i: number): string =>
+		`<div class="order-card js-order-card"><ul>` +
+		`<li class="order-header__header-list-item"><span class="a-color-secondary a-text-caps">Order placed</span><span>March ${String(pageNo + 1)}, ${String(year)}</span></li>` +
+		`<li class="order-header__header-list-item"><span class="a-color-secondary a-text-caps">Total</span><span>$10.00</span></li>` +
+		`<li><div class="yohtmlc-order-id"><span class="a-text-caps">Order #</span><span>${orderIdFor(year, pageNo, i)}</span></div></li>` +
+		`</ul></div>`;
+	const page = Object.assign({} as Page, {
+		content: (): Promise<string> => Promise.resolve(html),
+		evaluate: (): Promise<ListPageDiagnostics> =>
+			Promise.resolve(
+				makeEmptyPageDiagnostics({
+					order_cards: 0,
+					any_card: 0,
+					any_order_header: 0,
+					no_orders_text: "false",
+				}),
+			),
+		goto: (url: string): Promise<null> => {
+			const params = new URL(url).searchParams;
+			const year = Number(params.get("timeFilter")?.replace("year-", ""));
+			const startIndex = Number(params.get("startIndex"));
+			fetched.push(`${String(year)}@${String(startIndex)}`);
+			const pageNo = startIndex / 10;
+			html =
+				pageNo < (pages[year] ?? 0)
+					? `<html><body><div id="ordersContainer">${card(year, pageNo, 1)}${card(year, pageNo, 2)}</div></body></html>`
+					: '<html><body><div id="ordersContainer"></div></body></html>';
+			return Promise.resolve(null);
+		},
+		locator: (): { first: () => { waitFor: () => Promise<null> } } => ({
+			first: () => ({ waitFor: (): Promise<null> => Promise.resolve(null) }),
+		}),
+	});
+	return { page, fetched };
+}
+
+function orderIdFor(year: number, pageNo: number, i: number): string {
+	return `${String(year - 1900)}-${String(pageNo).padStart(7, "0")}-${String(i).padStart(7, "0")}`;
+}
+
+/** One run of the year walk as collect() does it, from the prior STATE. */
+async function runOrdersWalk(
+	page: Page,
+	prior: OrdersStateShape,
+	maxListPages: number,
+): Promise<{ orderIds: string[]; state: OrdersStateShape | undefined }> {
+	const { deps, emitted, protocolMessages } = makeRecordingDeps({
+		emittedAt: "2026-06-01T12:00:00.000Z",
+		skipDetail: true,
+		wantsItems: false,
+	});
+	const years = planIncrementalYears(
+		[2026, 2025, 2024, 2023],
+		prior.years ?? {},
+		2026,
+	).planned;
+	await walkOrderYears(
+		page,
+		deps,
+		{ ...makeRunFlags(), listPagesRead: 0, maxListPages },
+		years,
+		{
+			years: prior.years ?? {},
+			...(prior.resume ? { resume: prior.resume } : {}),
+		},
+		(walked) => ({ ...walked }),
+	);
+	const states = protocolMessages.filter((m) => m.type === "STATE");
+	const last = states.at(-1) as { cursor?: OrdersStateShape } | undefined;
+	return {
+		orderIds: emitted
+			.filter((r) => r.stream === "orders")
+			.map((r) => String(r.data.id)),
+		state: last?.cursor,
+	};
+}
+
+test("a walk cut short by the page budget resumes next run and reaches every older year", async () => {
+	// 2026 and 2025 together need more list pages than one run may open. Every
+	// run re-reads the current and previous year, so without saved progress
+	// each run stops at the same place and 2024 and 2023 are never read.
+	const pages: Record<number, number> = { 2026: 2, 2025: 6, 2024: 2, 2023: 1 };
+	const { page, fetched } = makeOrderHistoryPage(pages);
+	const everyOrder = new Set<string>();
+	for (const [year, n] of Object.entries(pages)) {
+		for (let p = 0; p < n; p += 1) {
+			everyOrder.add(orderIdFor(Number(year), p, 1));
+			everyOrder.add(orderIdFor(Number(year), p, 2));
+		}
+	}
+	const seen = new Set<string>();
+	let state: OrdersStateShape = {};
+	const statesByRun: OrdersStateShape[] = [];
+	for (let run = 0; run < 10; run += 1) {
+		const result = await runOrdersWalk(page, state, 4);
+		for (const id of result.orderIds) seen.add(id);
+		state = result.state ?? state;
+		statesByRun.push(state);
+		// A year cut short is never recorded as read to the end.
+		for (const [year, ys] of Object.entries(state.years ?? {})) {
+			if (ys?.last_scraped) {
+				assert.equal(ys.order_count, 2 * (pages[Number(year)] ?? 0), year);
+			}
+		}
+	}
+	assert.equal(
+		[...everyOrder].filter((id) => !seen.has(id)).length,
+		0,
+		`every order is read within 10 runs; list pages opened: ${fetched.join(" ")}`,
+	);
+	// The first run stopped inside 2025: 2025 is not marked read to the end.
+	assert.equal(statesByRun[0]?.years?.["2025"], undefined);
+	// Every year ends up read to the end, with nothing left to resume.
+	for (const year of ["2026", "2025", "2024", "2023"]) {
+		assert.ok(state.years?.[year]?.last_scraped, year);
+	}
+	assert.deepEqual(state.resume ?? {}, {});
+	// Same history, same runs: the same pages in the same order.
+	const again = makeOrderHistoryPage(pages);
+	let replayState: OrdersStateShape = {};
+	for (let run = 0; run < statesByRun.length; run += 1) {
+		replayState =
+			(await runOrdersWalk(again.page, replayState, 4)).state ?? replayState;
+		assert.deepEqual(replayState, statesByRun[run], `run ${String(run)}`);
+	}
+	assert.deepEqual(again.fetched, fetched);
 });
 
 test("year state uses the run's clock: the run's own year is never frozen", async () => {
