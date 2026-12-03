@@ -87,7 +87,8 @@ export function parseCurrencyCode(
 export function parseIsoDateTime(
 	raw: string | null | undefined,
 ): string | null {
-	if (!raw) {
+	// Do not let Date normalize hour 24 into the following calendar day.
+	if (!raw || /^\d{4}-\d{2}-\d{2}T24:/i.test(raw)) {
 		return null;
 	}
 	const d = new Date(raw);
@@ -115,8 +116,8 @@ const KILOMETERS_TO_METERS = 1000;
 const MILES_TO_METERS = 1609.344;
 const SECONDS_PER_MINUTE = 60;
 const SECONDS_PER_HOUR = 3600;
-const DURATION_HOURS_RE = /(\d+)\s*hour/i;
-const DURATION_MINUTES_RE = /(\d+)\s*min/i;
+const DURATION_HOURS_RE = /(\d+)\s*(?:hours?|hrs?)\b/i;
+const DURATION_MINUTES_RE = /(\d+)\s*(?:minutes?|mins?)\b/i;
 
 /** "29.49" + "kilometers"|"miles" -> meters. Null on an unrecognized unit or unparseable number — never guessed. */
 export function parseDistanceMeters(
