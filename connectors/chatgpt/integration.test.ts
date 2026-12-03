@@ -11558,6 +11558,75 @@ test("runSharedConversationsStream: a deleted share is pruned so it does not blo
 	assert.equal(shares[0]?.data.id, "s-1");
 });
 
+test("a shared link row without an id does not prune known shares", async () => {
+	const shareA = {
+		share_id: "share-a",
+		conversation_id: "conversation-a",
+		title: "Share A",
+		create_time: 1_700_000_000,
+	};
+	const first = makeHarness({
+		fetchQueue: [{ status: 200, json: { items: [shareA] } }],
+		requested: ["shared_conversations"],
+	});
+	await runSharedConversationsStream(first.deps, {});
+	const priorCursor = lastStateCursor(first.messages, "shared_conversations");
+
+	const malformed = makeHarness({
+		fetchQueue: [
+			{
+				status: 200,
+				json: {
+					items: [
+						{
+							conversation_id: "conversation-a",
+							title: "Share A",
+							create_time: 1_700_000_000,
+						},
+					],
+				},
+			},
+		],
+		requested: ["shared_conversations"],
+	});
+	await runSharedConversationsStream(malformed.deps, {
+		shared_conversations: priorCursor,
+	});
+	const malformedCursor = lastStateCursor(
+		malformed.messages,
+		"shared_conversations",
+	);
+	assert.ok(
+		"share-a" in (malformedCursor.fingerprints as Record<string, unknown>),
+		"a malformed row leaves earlier share fingerprints in saved state",
+	);
+	const malformedCoverage = sharedConversationsCoverage(malformed.messages);
+	assert.ok(malformedCoverage);
+	const covered = malformedCoverage.covered;
+	const considered = malformedCoverage.considered;
+	assert.ok(typeof covered === "number" && typeof considered === "number");
+	assert.ok(
+		covered < considered,
+		"a malformed row must not claim full coverage",
+	);
+
+	const cleanEmpty = makeHarness({
+		fetchQueue: [{ status: 200, json: { items: [] } }],
+		requested: ["shared_conversations"],
+	});
+	await runSharedConversationsStream(cleanEmpty.deps, {
+		shared_conversations: priorCursor,
+	});
+	const emptyCursor = lastStateCursor(
+		cleanEmpty.messages,
+		"shared_conversations",
+	);
+	assert.ok(
+		!("share-a" in (emptyCursor.fingerprints as Record<string, unknown>)),
+		"a clean empty scan still prunes the missing share",
+	);
+});
+
 // ─── Cold-state preflight source-pressure classifier ─────────────────────
 // The preflight is an owner-only A/B safety rail: it only fires when the owner
 // has raised detail concurrency above the frozen serial default (a probe env

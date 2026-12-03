@@ -3556,6 +3556,7 @@ export async function runSharedConversationsStream(
 	let offset = 0;
 	const limit = 100;
 	let sawError = false;
+	let sawRejected = false;
 	let page = 0;
 	// The enumerated boundary: every share `/shared_conversations` listed across
 	// all pages, counted here at the enumeration site. Deliberately NOT the
@@ -3602,6 +3603,7 @@ export async function runSharedConversationsStream(
 			const rec = buildSharedConversationRecord(s);
 			if (!rec) {
 				considered += 1;
+				sawRejected = true;
 				emitChatGptShapeCheckFailed(
 					"shared_conversations",
 					s,
@@ -3662,9 +3664,12 @@ export async function runSharedConversationsStream(
 		}
 	}
 	if (!sawError) {
-		// Only prune after a clean full pass — an aborted/errored scan never saw
-		// every id and must not drop carry-forward entries it failed to observe.
-		fingerprintCursor.dropUnseenIds();
+		// Only prune after a clean full pass — an aborted/errored scan or a
+		// rejected row may hide an id and must not drop carry-forward entries it
+		// failed to identify.
+		if (!sawRejected) {
+			fingerprintCursor.dropUnseenIds();
+		}
 		deps.emit({
 			type: "STATE",
 			stream: "shared_conversations",
