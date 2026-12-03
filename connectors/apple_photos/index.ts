@@ -99,6 +99,9 @@ const NON_MEDIA_MACOS_METADATA = new Set([
 	".fseventsd",
 	".Trashes",
 ]);
+// Sidecar files that accompany a photo (e.g. photo.xmp beside photo.jpg)
+// are not lost media, so they do not make coverage partial.
+const NON_MEDIA_SIDECAR_EXTENSIONS = new Set([".xmp"]);
 
 /** The configured export directory path, regardless of whether it currently exists. */
 function configuredExportDir(): string {
@@ -199,7 +202,10 @@ async function* walkDir(
 			continue;
 		}
 		if (!hasSupportedExtension(entry.name)) {
-			if (NON_MEDIA_MACOS_METADATA.has(entry.name)) {
+			if (
+				NON_MEDIA_MACOS_METADATA.has(entry.name) ||
+				NON_MEDIA_SIDECAR_EXTENSIONS.has(extname(entry.name).toLowerCase())
+			) {
 				continue;
 			}
 			if (since !== undefined) {

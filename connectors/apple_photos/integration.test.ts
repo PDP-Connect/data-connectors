@@ -330,6 +330,49 @@ test("apple_photos treats a .DS_Store-only export as having no unsupported files
 	}
 });
 
+test("apple_photos ignores .xmp sidecars beside exported photos", async () => {
+	const dir = buildExportDirFixture([
+		{ relPath: "photo.jpg", contents: Buffer.from("invented image") },
+		{ relPath: "photo.xmp", contents: Buffer.from("<x:xmpmeta />") },
+		{ relPath: "sub/other.XMP", contents: Buffer.from("<x:xmpmeta />") },
+		{ relPath: "sub/.DS_Store", contents: Buffer.from("") },
+	]);
+	try {
+		const result = await runApplePhotos(dir, ["photos"]);
+		assert.equal(records(result.messages, "photos").length, 1);
+		assert.deepEqual(
+			skips(result.messages).filter((s) => s.stream === "photos"),
+			[],
+		);
+		assert.match(
+			result.stderr,
+			/coverage \{"files_scanned":1,"reason":"collected","status":"collected","stream":"photos"\}/,
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("apple_photos still reports a .txt file as unsupported", async () => {
+	const dir = buildExportDirFixture([
+		{ relPath: "photo.jpg", contents: Buffer.from("invented image") },
+		{ relPath: "notes.txt", contents: Buffer.from("notes") },
+	]);
+	try {
+		const result = await runApplePhotos(dir, ["photos"]);
+		assert.equal(records(result.messages, "photos").length, 1);
+		const omitted = skips(result.messages);
+		assert.equal(omitted.length, 1);
+		assert.equal(omitted[0]?.reason, "source_incomplete");
+		assert.equal(
+			omitted[0]?.message,
+			"Skipped 1 file with unsupported extensions: .txt 1",
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
 test("apple_photos groups ordinary extensionless and unusual files without exposing their names", async () => {
 	const dir = buildExportDirFixture([
 		{ relPath: ".Spotlight-V100", contents: Buffer.from("") },
