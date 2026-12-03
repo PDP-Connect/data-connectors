@@ -353,6 +353,27 @@ test("apple_photos ignores .xmp sidecars beside exported photos", async () => {
 	}
 });
 
+test("apple_photos ignores a file named exactly .xmp beside exported photos", async () => {
+	const dir = buildExportDirFixture([
+		{ relPath: "photo.jpg", contents: Buffer.from("invented image") },
+		{ relPath: ".xmp", contents: Buffer.from("<x:xmpmeta />") },
+	]);
+	try {
+		const result = await runApplePhotos(dir, ["photos"]);
+		assert.equal(records(result.messages, "photos").length, 1);
+		assert.deepEqual(
+			skips(result.messages).filter((s) => s.stream === "photos"),
+			[],
+		);
+		assert.match(
+			result.stderr,
+			/coverage \{"files_scanned":1,"reason":"collected","status":"collected","stream":"photos"\}/,
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
 test("apple_photos still reports a .txt file as unsupported", async () => {
 	const dir = buildExportDirFixture([
 		{ relPath: "photo.jpg", contents: Buffer.from("invented image") },
