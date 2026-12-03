@@ -314,6 +314,29 @@ test("iMessage preserves adjacent integer nanoseconds across a real cursor resum
 	}
 });
 
+test("iMessage reads a seconds-format message dated after a nanosecond cursor", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-mixed-"));
+	const dbPath = join(dir, "chat.db");
+	try {
+		buildChatDbFixture(dbPath, {
+			chatIds: [1],
+			handles: [{ id: "+15551234567", rowid: 10 }],
+			messages: [
+				{ chatId: 1, dateAppleSec: 800000000000000001, guid: "NS-1", handleRowid: 10, isFromMe: false, rowid: 1, text: "old" },
+				{ chatId: 1, dateAppleSec: 900000000, guid: "SEC-2", handleRowid: 10, isFromMe: false, rowid: 2, text: "newer" },
+			],
+		});
+		const run = await runImessage(dbPath, ["messages"], {}, {
+			messages: { last_apple_date: "800000000000000001" },
+		});
+		assert.deepEqual(records(run.messages, "messages").map((r) => r.id), ["SEC-2"]);
+		assert.deepEqual(states(run.messages).find((s) => s.stream === "messages")?.cursor,
+			{ last_apple_date: "900000000" });
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
 test("iMessage skips a null-date message deterministically instead of stamping the run clock", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
 	const dbPath = join(dir, "chat.db");
@@ -579,17 +602,15 @@ test("iMessage keeps messages when their conversation links table is missing", a
 
 		const { messages } = await runImessage(dbPath, ["messages", "participants"]);
 		assert.deepEqual(records(messages, "messages").map((r) => r.chat_id), [null, null]);
-		const messageState = states(messages).find((s) => s.stream === "messages");
-		assert.ok(messageState);
-		const cursor = messageState.cursor as { last_apple_date?: unknown };
-		assert.equal(typeof cursor.last_apple_date, "string");
-		assert.ok(BigInt(String(cursor.last_apple_date)) > 0n);
+		// The cursor stays put so the next run can restore each chat link.
+		assert.equal(states(messages).some((s) => s.stream === "messages"), false);
 		assert.equal(records(messages, "participants").length, 0);
 		assert.equal(states(messages).some((s) => s.stream === "participants"), false);
 		const unavailable = skips(messages).filter((s) => s.reason === "chat_message_join_table_missing");
-		assert.equal(unavailable.length, 1);
-		assert.equal(unavailable[0]?.stream, "participants");
-		assert.deepEqual(unavailable[0]?.recovery_hint, { action: "retry_by_runtime", retryable: true });
+		assert.deepEqual(unavailable.map((s) => s.stream).sort(), ["messages", "participants"]);
+		for (const skip of unavailable) {
+			assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
+		}
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
