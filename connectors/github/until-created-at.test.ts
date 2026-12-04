@@ -221,16 +221,72 @@ test("a capped first stars inventory resumes from its next page", async (t) => {
 			latest: "2026-06-03T00:00:00Z",
 			since: null,
 			until: UNTIL,
+			boundary: { repo_id: "2", starred_at: "2026-06-02T00:00:00Z" },
 		},
 	});
 	const next = makeCtx("starred");
 	next.ctx.state.starred = first.cursor();
 	await collectStarred(next.ctx);
-	assert.deepEqual(calls, [1, 2, 3]);
+	// Resume re-reads page 2 to verify the boundary witness before page 3.
+	assert.deepEqual(calls, [1, 2, 2, 3]);
 	assert.deepEqual(next.ids(), ["3"]);
 	assert.deepEqual(next.cursor(), { last_starred_at: "2026-06-03T00:00:00Z" });
 	total = 1;
 	const clean = makeCtx("starred");
 	await collectStarred(clean.ctx);
 	assert.deepEqual(clean.cursor(), { last_starred_at: "2026-06-03T00:00:00Z" });
+});
+
+test("a star removed between capped runs does not lose a later star", async (t) => {
+	__setMaxGithubListPages(2);
+	t.after(() => __setMaxGithubListPages(200));
+	// Pages of two, newest first: [A,B], [C,D], [E,F] (ids 1-6). The first
+	// run caps after page 2; removing A before the next run shifts the live
+	// pages to [B,C], [D,E], [F], so resuming by page number alone would
+	// emit only F and publish a completed high-water past the never-read E.
+	const star = (id: number) => ({
+		starred_at: `2026-05-${String(30 - id)}T00:00:00Z`,
+		repo: {
+			id,
+			name: `repo-${String(id)}`,
+			full_name: `acme/repo-${String(id)}`,
+			owner: { login: "acme" },
+		},
+	});
+	let live = [1, 2, 3, 4, 5, 6].map(star);
+	t.mock.method(globalThis, "fetch", (input: string) => {
+		const page = Number(new URL(input).searchParams.get("page") ?? 1);
+		const entries = live.slice((page - 1) * 2, page * 2);
+		const next =
+			page * 2 < live.length
+				? {
+						link: `<https://api.github.com/user/starred?per_page=100&sort=created&direction=desc&page=${String(page + 1)}>; rel="next"`,
+					}
+				: {};
+		return Promise.resolve(
+			new Response(JSON.stringify(entries), {
+				headers: new Headers(next),
+			}),
+		);
+	});
+	const first = makeCtx("starred");
+	await collectStarred(first.ctx);
+	assert.deepEqual(first.ids(), ["1", "2", "3", "4"]);
+	live = live.slice(1);
+	const next = makeCtx("starred");
+	next.ctx.state.starred = first.cursor();
+	await collectStarred(next.ctx);
+	// E (id 5) must be emitted, or the run must stay partial with no
+	// completed high-water; it must never complete past an unread E.
+	const cursor = next.cursor() as {
+		last_starred_at?: string | null;
+		stars_continuation?: unknown;
+	};
+	assert.ok(
+		next.ids().includes("5") ||
+			(!cursor.last_starred_at && cursor.stars_continuation),
+		`E lost: ids=${JSON.stringify(next.ids())} cursor=${JSON.stringify(cursor)}`,
+	);
+	assert.ok(next.ids().includes("5"), JSON.stringify(next.ids()));
+	assert.deepEqual(cursor, { last_starred_at: "2026-05-29T00:00:00Z" });
 });

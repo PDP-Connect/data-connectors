@@ -872,11 +872,52 @@ async function emitStarredPage(
 	return { dropped, evaluated, latest, stop: false };
 }
 
+interface StarsBoundary {
+	/** Repo id (string form, as emitted) of the last entry read. */
+	repo_id: string;
+	starred_at: string | null;
+}
+
 interface StarsContinuation {
 	page: number;
 	latest: string | null;
 	since: string | null;
 	until: string | null;
+	/**
+	 * Boundary witness: the last entry of the last page read. A page number
+	 * alone cannot certify a resume point — un-starring (or starring) a repo
+	 * between capped runs shifts every later entry across page boundaries, so
+	 * resuming at the saved page would skip the entry that shifted into the
+	 * previous page and then publish a completed high-water past it. On
+	 * resume the previous page is re-read and this witness must be found in
+	 * it (id and timestamp together, so equal timestamps cannot alias);
+	 * entries after it are the shifted-in unseen tail. When the witness is
+	 * absent the walk restarts from the first page instead of certifying a
+	 * history that was not exhaustively read.
+	 */
+	boundary: StarsBoundary | null;
+}
+
+function starsBoundaryOf(
+	entry: GitHubStarredEntry | undefined,
+): StarsBoundary | null {
+	if (!entry?.repo) return null;
+	return {
+		repo_id: String(entry.repo.id),
+		starred_at: entry.starred_at || null,
+	};
+}
+
+function isStarsBoundary(value: unknown): value is StarsBoundary {
+	if (!value || typeof value !== "object") return false;
+	const boundary = value as Partial<StarsBoundary>;
+	return (
+		typeof boundary.repo_id === "string" &&
+		boundary.repo_id.length > 0 &&
+		(boundary.starred_at === null ||
+			(typeof boundary.starred_at === "string" &&
+				Number.isFinite(Date.parse(boundary.starred_at))))
+	);
 }
 const STARS_LIST = "/user/starred?per_page=100&sort=created&direction=desc";
 
@@ -911,6 +952,7 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 		saved.until === until &&
 		Number.isSafeInteger(saved.page) &&
 		saved.page > 1 &&
+		isStarsBoundary(saved.boundary) &&
 		(saved.latest === null ||
 			(typeof saved.latest === "string" &&
 				Number.isFinite(Date.parse(saved.latest))))
@@ -924,11 +966,71 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 	let pageIndex = 0;
 	let totalSeen = 0;
 	let droppedTotal = 0;
+	// Last entry read so far; becomes the next continuation's witness.
+	let boundary: StarsBoundary | null = resume?.boundary ?? null;
+	// A verified resume must still make forward progress past its saved page;
+	// a restarted walk may legitimately cap at or before it.
+	let resumeFloor = resume?.page;
 	// Entries the loop actually evaluated against the incremental cursor, summed
 	// across pages — excludes any page tail past an early stop match (see
 	// `emitStarredPage`). The honest `considered` denominator.
 	let totalEvaluated = 0;
 	const visitedPaths = new Set<string>();
+	if (resume) {
+		// Re-read the previous saved page and verify the boundary witness
+		// before trusting the saved page number (see StarsContinuation). This
+		// one verification fetch does not consume the run's page cap.
+		const witnessPath = `${STARS_LIST}&page=${resume.page - 1}`;
+		await guardGithubPagination(ctx, "starred", witnessPath, 0, visitedPaths);
+		const witnessPage: GhResult<unknown> = await gh<unknown>(ctx, witnessPath, {
+			accept: "application/vnd.github.star+json",
+		});
+		const witnessEntries = parseGithubListResponse<GitHubStarredEntry>(
+			witnessPage.data,
+			"starred",
+		);
+		const witnessIndex = witnessEntries.findIndex((entry) => {
+			const candidate = starsBoundaryOf(entry);
+			return (
+				candidate !== null &&
+				candidate.repo_id === resume.boundary?.repo_id &&
+				candidate.starred_at === resume.boundary?.starred_at
+			);
+		});
+		if (witnessIndex === -1) {
+			// Membership shifted past verification (or the boundary entry was
+			// itself un-starred): restart the walk from the first page rather
+			// than resume by offset and certify an unread history. Re-emitted
+			// records are idempotent, and a capped restart saves a fresh
+			// continuation instead of a completed high-water.
+			await ctx.progress(
+				"Starred continuation boundary not verified; restarting the walk",
+				{ stream: "starred", phase: "restart" },
+			);
+			latestStarred = priorStarred;
+			boundary = null;
+			resumeFloor = undefined;
+			path = STARS_LIST;
+		} else {
+			// Entries after the witness shifted into this page since the saved
+			// run and have never been emitted; emit that tail, then continue
+			// from this page's live next link (null when the list shrank to
+			// end here, which completes the walk honestly).
+			const tail = witnessEntries.slice(witnessIndex + 1);
+			totalSeen += tail.length;
+			const tailResult = await emitStarredPage(
+				ctx,
+				tail,
+				priorStarred,
+				latestStarred,
+			);
+			latestStarred = tailResult.latest;
+			droppedTotal += tailResult.dropped;
+			totalEvaluated += tailResult.evaluated;
+			boundary = starsBoundaryOf(witnessEntries.at(-1)) ?? boundary;
+			path = witnessPage.nextUrl;
+		}
+	}
 	while (path && !stop && (priorStarred || pageIndex < maxGithubListPages)) {
 		await guardGithubPagination(ctx, "starred", path, pageIndex, visitedPaths);
 		// Use star:timestamp media type to get starred_at
@@ -971,6 +1073,7 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 		({ stop } = result);
 		droppedTotal += result.dropped;
 		totalEvaluated += result.evaluated;
+		boundary = starsBoundaryOf(entries.at(-1)) ?? boundary;
 		path = page.nextUrl;
 		pageIndex += 1;
 	}
@@ -980,10 +1083,16 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 		if (visitedPaths.has(path))
 			await failGithubPagination(ctx, "starred", "repeated_next", pageIndex);
 		const page = starsContinuationPage(path);
-		if (page === null || (resume && page <= resume.page)) {
+		if (page === null || (resumeFloor && page <= resumeFloor)) {
 			await failGithubPagination(ctx, "starred", "repeated_next", pageIndex);
 		} else {
-			continuation = { page, latest: latestStarred ?? null, since, until };
+			continuation = {
+				page,
+				latest: latestStarred ?? null,
+				since,
+				until,
+				boundary,
+			};
 			await ctx.emit({
 				type: "SKIP_RESULT",
 				stream: "starred",
