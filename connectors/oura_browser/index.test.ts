@@ -272,6 +272,33 @@ for (const malformed of ["", "not-a-day", "2026-02-30", "2026-9-23", "2026-09-23
   });
 }
 
+for (const outside of ["2026-08-01", "2026-10-01"]) {
+  test(`a terminal Oura chunk cannot checkpoint an out-of-window activity day ${outside}`, async () => {
+    const h = harness({ streams: ["activity"], answers: () => ({
+      data: [...replay.daily_activity, { ...replay.daily_activity[0], id: id(999), day: outside }],
+      next_token: null,
+    }) });
+    await collectOuraBrowser(h.ctx, ACCESS);
+    assert.deepEqual(h.records.map(({ data }) => data.id), [id(401)]);
+    assert.equal(h.messages.some((message) => message.type === "STATE"), false);
+    assert.equal(h.messages.find((message) => message.type === "SKIP_RESULT")?.reason, "inventory_not_proven_complete");
+  });
+}
+
+test("empty and adjacent end-date terminal activity pages still complete", async () => {
+  const empty = harness({ streams: ["activity"], answers: () => ({ data: [], next_token: null }) });
+  await collectOuraBrowser(empty.ctx, ACCESS);
+  assert.equal(empty.records.length, 0);
+  assert.equal(empty.messages.some((message) => message.type === "STATE"), true);
+  const edge = harness({ streams: ["activity"], answers: (_endpoint, _token, window) => ({
+    data: [...replay.daily_activity, { ...replay.daily_activity[0], id: id(999), day: window.end }],
+    next_token: null,
+  }) });
+  await collectOuraBrowser(edge.ctx, ACCESS);
+  assert.deepEqual(edge.records.map(({ data }) => data.id), [id(401)]);
+  assert.equal(edge.messages.some((message) => message.type === "STATE"), true);
+});
+
 test("a terminal page with an empty id withholds STATE", async () => {
   const h = harness({ streams: ["readiness"], answers: () => ({
     data: [...replay.daily_readiness, { ...replay.daily_readiness[0], id: "" }], next_token: null,

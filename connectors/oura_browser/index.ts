@@ -149,10 +149,10 @@ async function fetchCollection<T extends { id: string; day: string }>(page: Brow
       if (!Array.isArray(payload.data)) return { rows, complete: false };
       let invalidRow = false;
       for (const row of payload.data) {
-        // A row without an identity or a calendar day cannot be placed in the
-        // inventory, so its page cannot prove the inventory complete.
+        // Every row must belong to this API chunk, including the tolerated
+        // end-date boundary. Otherwise the page cannot prove completeness.
         if (!row || typeof row !== "object" || Array.isArray(row) ||
-          typeof row.id !== "string" || !row.id || !isUtcDay(row.day)) {
+          typeof row.id !== "string" || !row.id || !isUtcDay(row.day) || row.day < start || row.day > addDays(end, 1)) {
           invalidRow = true;
           continue;
         }
