@@ -619,3 +619,35 @@ test("a rejected daily_sleep walk holds sleep and lets readiness and activity fi
 		last_day: "2026-08-07",
 	});
 });
+
+test("PAT start_date honors the later of requested and stored lower bounds", async () => {
+	const cases = [
+		{
+			stored: "2026-08-01",
+			since: "2026-08-04T00:00:00Z",
+			expected: "2026-08-04",
+		},
+		{
+			stored: "2026-08-05",
+			since: "2026-08-04T00:00:00Z",
+			expected: "2026-08-05",
+		},
+		{ stored: "2026-08-05", since: undefined, expected: "2026-08-05" },
+		{ stored: undefined, since: undefined, expected: null },
+	];
+	for (const { stored, since, expected } of cases) {
+		const { ctx } = makeContext({
+			state: stored ? { activity: { last_day: stored } } : {},
+			streams: [
+				since
+					? { name: "activity", time_range: { since } }
+					: { name: "activity" },
+			],
+		});
+		await withOuraPages([{ data: [] }], async (requests) => {
+			await collectOura(ctx, { httpGovernor: unpacedGovernor() });
+			assert.equal(requests.length, 1);
+			assert.equal(requests[0]?.searchParams.get("start_date"), expected);
+		});
+	}
+});

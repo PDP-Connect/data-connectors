@@ -319,12 +319,24 @@ function sinceFor(
 	stream: string,
 ): string | null {
 	const streamState = state[stream] as { last_day?: string } | undefined;
-	const priorDay = streamState?.last_day;
+	const prior = streamState?.last_day;
+	const priorMs =
+		typeof prior === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(prior)
+			? Date.parse(prior)
+			: NaN;
+	const priorDay =
+		Number.isFinite(priorMs) &&
+		new Date(priorMs).toISOString().slice(0, 10) === prior
+			? prior
+			: undefined;
 	const scopeReq = requested.get(stream);
 	const rawScopeSince = scopeReq?.time_range?.since;
-	const scopeSince = rawScopeSince && !Number.isNaN(Date.parse(rawScopeSince))
-		? new Date(Date.parse(rawScopeSince)).toISOString().slice(0, 10)
-		: undefined;
+	const scopeSince =
+		rawScopeSince && !Number.isNaN(Date.parse(rawScopeSince))
+			? new Date(Date.parse(rawScopeSince)).toISOString().slice(0, 10)
+			: undefined;
+	if (priorDay && scopeSince)
+		return priorDay > scopeSince ? priorDay : scopeSince;
 	return priorDay || scopeSince || null;
 }
 
