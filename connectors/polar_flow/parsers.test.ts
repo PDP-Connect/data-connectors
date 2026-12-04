@@ -606,3 +606,24 @@ test("sleepRows keeps an empty list distinct from a malformed aggregate shape", 
 	assert.equal(sleepRows({ rows: [] }), null);
 	assert.equal(sleepRows(null), null);
 });
+
+test("profile withholds malformed offsets but keeps valid extremes and absence", () => {
+	for (const [timeZone, expected] of [
+		["+00:60", null],
+		["+14:01", null],
+		["-15:00", null],
+		["+14:00", "+14:00"],
+		["-14:00", "-14:00"],
+		["+05:45", "+05:45"],
+	] as const) {
+		const response = { user: { id: 5 }, localizationInfo: { timeZone } };
+		assert.equal(
+			valid("profile", profileRecord(response)).utc_offset,
+			expected,
+		);
+	}
+	assert.equal(
+		valid("profile", profileRecord({ user: { id: 5 } })).utc_offset,
+		null,
+	);
+});
