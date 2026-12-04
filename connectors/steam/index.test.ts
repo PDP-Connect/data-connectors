@@ -839,3 +839,10 @@ test("Steam HTTP classification does not let response body text override status"
 		status: 403,
 	});
 });
+
+test("a blank Steam credential field does not mask the configured identifier", () => {
+	const env = { STEAM_USER_ID: "  configured-id  " };
+	assert.equal(resolveRawSteamIdFromCredentials({ STEAM_USER_ID: "   " }, env), "configured-id");
+	assert.equal(resolveRawSteamIdFromCredentials({ STEAM_USER_ID: "  explicit-id " }, env), "explicit-id");
+	assert.equal(resolveRawSteamIdFromCredentials({ STEAM_USER_ID: " " }, { STEAM_USER_ID: " " }), undefined);
+});

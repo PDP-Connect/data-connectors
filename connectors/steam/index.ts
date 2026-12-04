@@ -920,7 +920,7 @@ export function resolveRawSteamIdFromCredentials(
 	credentials: Record<string, string | undefined>,
 	env: NodeJS.ProcessEnv,
 ): string | undefined {
-	return credentials.STEAM_USER_ID || env.STEAM_USER_ID;
+	return credentials.STEAM_USER_ID?.trim() || env.STEAM_USER_ID?.trim() || undefined;
 }
 
 export async function steamCollect({
