@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -101,15 +101,21 @@ async function runRealNotionConnector(
 		| "contradictory_pagination"
 		| "malformed_success"
 		| "verified_empty"
-		| "terminal_page_with_cursor",
+		| "terminal_page_with_cursor"
+		| "repeated_cursor"
+		| "advancing_cursor",
 ) {
 	const harnessDir = await mkdtemp(join(tmpdir(), "pdpp-notion-protocol-"));
 	const wrapperPath = join(harnessDir, "notion-wrapper.mjs");
+	const tracePath = join(harnessDir, "notion-pages.jsonl");
 	const entrypointUrl = pathToFileURL(ENTRYPOINT).href;
 	await writeFile(
 		wrapperPath,
 		`
+import { appendFile } from "node:fs/promises";
 const mode = ${JSON.stringify(mode)};
+const tracePath = ${JSON.stringify(tracePath)};
+let searches = 0;
 globalThis.fetch = async (_input, init) => {
   if (mode === "provider_failure") {
     return new Response(JSON.stringify({ message: "bounded mock provider failure" }), { status: 503 });
@@ -117,6 +123,15 @@ globalThis.fetch = async (_input, init) => {
   const body = JSON.parse(init?.body ?? "{}");
   const object = body.filter?.value;
   const isPage = object === "page";
+  if (isPage && (mode === "repeated_cursor" || mode === "advancing_cursor")) {
+    await appendFile(tracePath, JSON.stringify(body.start_cursor ?? null) + "\\n");
+    searches += 1;
+    if (searches < 3) {
+      const next = searches === 1 || mode === "repeated_cursor" ? "fixture-a" : "fixture-b";
+      return new Response(JSON.stringify({ results: [], has_more: true, next_cursor: next }),
+        { status: 200, headers: { "content-type": "application/json" } });
+    }
+  }
   if (mode === "malformed_success" || mode === "verified_empty") {
     const page = mode === "verified_empty" ? { results: [], has_more: false, next_cursor: null } : {};
     return new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json" } });
@@ -186,8 +201,8 @@ await import(${JSON.stringify(entrypointUrl)});
 	);
 
 	try {
-		return await runConnectorProtocolSubprocess({
-			allowFailedDone: mode !== "complete",
+		const result = await runConnectorProtocolSubprocess({
+			allowFailedDone: mode !== "complete" && mode !== "advancing_cursor",
 			cwd: PACKAGE_ROOT,
 			entrypoint: wrapperPath,
 			env: { NOTION_API_TOKEN: "bounded-test-token" },
@@ -197,6 +212,14 @@ await import(${JSON.stringify(entrypointUrl)});
 				type: "START",
 			},
 		});
+		const pageRequests =
+			mode === "repeated_cursor" || mode === "advancing_cursor"
+				? (await readFile(tracePath, "utf8"))
+						.trimEnd()
+						.split("\n")
+						.map((line) => JSON.parse(line) as string | null)
+				: [];
+		return { ...result, pageRequests };
 	} finally {
 		await rm(harnessDir, { force: true, recursive: true });
 	}
@@ -245,6 +268,31 @@ test("real Notion connector fails closed when a terminal page supplies a cursor"
 	);
 	assert.equal(protocolMessagesFor(result.messages, "STATE").length, 0);
 	assert.equal(lastDone(result.messages).status, "failed");
+});
+
+test("real Notion connector rejects a repeated cursor before requesting it again", async () => {
+	const repeated = await runRealNotionConnector("repeated_cursor");
+	assert.deepEqual(
+		repeated.pageRequests,
+		[null, "fixture-a"],
+		"a repeated cursor cannot become a third request",
+	);
+	assert.equal(repeated.code, 1);
+	assert.equal(lastDone(repeated.messages).status, "failed");
+	assert.equal(protocolMessagesFor(repeated.messages, "STATE").length, 0);
+	assert.equal(
+		protocolMessagesFor(repeated.messages, "DETAIL_COVERAGE").length,
+		0,
+	);
+	const advancing = await runRealNotionConnector("advancing_cursor");
+	assert.deepEqual(advancing.pageRequests, [null, "fixture-a", "fixture-b"]);
+	assert.equal(advancing.code, 0);
+	assert.equal(lastDone(advancing.messages).status, "succeeded");
+	assert.equal(protocolMessagesFor(advancing.messages, "STATE").length, 2);
+	assert.equal(
+		protocolMessagesFor(advancing.messages, "DETAIL_COVERAGE").length,
+		2,
+	);
 });
 
 test("real Notion connector protocol emits coverage and STATE after complete pages/databases enumeration", async () => {
