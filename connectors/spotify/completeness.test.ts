@@ -3036,3 +3036,19 @@ test("a terminal boundary alone does not prove coverage of discarded rows", () =
 	assert.equal(hasSpotifyTerminalBoundary(evidence, emptyFixture), true);
 	assert.equal(hasSpotifyEndProof(evidence, emptyFixture), false);
 });
+
+test("a terminal boundary rejects an impossible discarded count", () => {
+	const evidence = { ...emptyFixture, rawCount: 1, expectedCount: 1, discardedCount: 1, terminal: "total_reached" } as const;
+	assert.equal(hasSpotifyTerminalBoundary(evidence, emptyFixture), true);
+	for (const [label, discardedCount] of [
+		["negative discarded count", -1],
+		["discarded count above raw count", 2],
+		["noninteger discarded count", 0.5],
+	] as const) {
+		assert.equal(
+			hasSpotifyTerminalBoundary({ ...evidence, discardedCount }, emptyFixture),
+			false,
+			label,
+		);
+	}
+});
