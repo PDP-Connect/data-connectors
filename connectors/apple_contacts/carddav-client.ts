@@ -162,6 +162,35 @@ function statusCodeOf(block: string): number | null {
 	return m?.[1] ? Number(m[1]) : null;
 }
 
+// A propstat failure applies only to the properties in that block.
+const PROPSTAT_RE =
+	/<((?:[A-Za-z_][\w.-]*:)?propstat)(?=\s|>)[^>]*>([\s\S]*?)<\/\1\s*>/gi;
+
+function statusAllowsData(status: number | null): boolean {
+	return status === null || (status >= 200 && status < 300);
+}
+
+function contactResponseOf(block: string) {
+	const propstats = [...block.matchAll(PROPSTAT_RE)];
+	const resource = block.replace(PROPSTAT_RE, "");
+	const status = statusCodeOf(resource);
+	const properties = propstats.length
+		? propstats
+				.map((match) => match[2] ?? "")
+				.filter((propstat) => statusAllowsData(statusCodeOf(propstat)))
+				.map((propstat) => extractTag(propstat, "prop") ?? "")
+		: [resource];
+	let vcardText: string | null = null;
+	let etag: string | null = null;
+	if (statusAllowsData(status)) {
+		for (const prop of properties) {
+			vcardText ||= extractTag(prop, "address-data");
+			etag ||= extractTag(prop, "getetag");
+		}
+	}
+	return { status, vcardText, etag };
+}
+
 const ADDRESSBOOK_RESOURCETYPE_RE = /addressbook/i;
 
 const ADDRESSBOOK_SET_BODY = `<?xml version="1.0" encoding="utf-8" ?>
@@ -354,7 +383,7 @@ export async function syncCollectionReport(args: {
 		if (!href) {
 			continue;
 		}
-		const status = statusCodeOf(block);
+		const { status, vcardText, etag } = contactResponseOf(block);
 		if (status === 404) {
 			deletedHrefs.push(new URL(href, res.finalUrl).toString());
 			continue;
@@ -366,14 +395,12 @@ export async function syncCollectionReport(args: {
 		if (isSameCollection(absoluteHref, res.finalUrl)) {
 			continue;
 		}
-		const vcardText = extractTag(block, "address-data");
 		if (!vcardText) {
 			// Enumerated member with no inlined body: record it for the multiget
 			// follow-up rather than dropping it.
 			hrefsMissingBodies.push(absoluteHref);
 			continue;
 		}
-		const etag = extractTag(block, "getetag");
 		resources.push({
 			href: absoluteHref,
 			...(etag ? { etag } : {}),
@@ -439,11 +466,10 @@ export async function addressbookMultiget(args: {
 		}
 		for (const block of extractAllHrefBlocks(res.text)) {
 			const href = extractTag(block, "href");
-			const vcardText = extractTag(block, "address-data");
+			const { vcardText, etag } = contactResponseOf(block);
 			if (!(href && vcardText)) {
 				continue;
 			}
-			const etag = extractTag(block, "getetag");
 			resources.push({
 				href: new URL(href, res.finalUrl).toString(),
 				...(etag ? { etag } : {}),
@@ -517,13 +543,11 @@ export async function addressbookQueryAll(args: {
 		}
 		const absoluteHref = new URL(href, res.finalUrl).toString();
 		if (isSameCollection(absoluteHref, res.finalUrl)) continue;
-		const vcardText = extractTag(block, "address-data");
-		const status = statusCodeOf(block);
-		if (!vcardText || (status !== null && (status < 200 || status >= 300))) {
+		const { vcardText, etag } = contactResponseOf(block);
+		if (!vcardText) {
 			unreadable += 1;
 			continue;
 		}
-		const etag = extractTag(block, "getetag");
 		resources.push({
 			href: absoluteHref,
 			...(etag ? { etag } : {}),

@@ -686,7 +686,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/apple_contacts/carddav-client.ts",
-			line: 426,
+			line: 453,
 			column: 15,
 			category: "provider_pacing_backpressure",
 			note: "addressbookMultiget(): sequential bounded chunks so one change set cannot issue an unbounded parallel fan-out at the provider",

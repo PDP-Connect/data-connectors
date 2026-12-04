@@ -708,3 +708,52 @@ test("addressbookQueryAll retains unreadable members in snapshot accounting", as
 		unreadable: 1,
 	});
 });
+
+test("CardDAV contact results distinguish property and resource failures", async () => {
+	const bookUrl = "https://carddav.example.test/book/";
+	const card = buildVCard({ uid: "fixture", fn: "Fixture Person" }).trim();
+	const propstat = (code: number, value: string) =>
+		`<d:propstat><d:prop>${value}</d:prop><d:status>HTTP/1.1 ${code} Test</d:status></d:propstat>`;
+	const address = `<a:address-data>${card}</a:address-data>`;
+	const response = (name: string, body: string) =>
+		`<d:response><d:href>/book/${name}.vcf</d:href>${body}</d:response>`;
+	const body = `<d:multistatus xmlns:d="DAV:" xmlns:a="urn:ietf:params:xml:ns:carddav">
+		${response("optional", propstat(404, "<d:displayname/>") + propstat(200, address))}
+		${response("failed-data", propstat(200, "<d:getetag>known</d:getetag>") + propstat(404, address))}
+		${response("gone", propstat(200, address) + "<d:status>HTTP/1.1 404 Not Found</d:status>")}
+	</d:multistatus>`;
+	const args = {
+		bookUrl,
+		authHeader: AUTH_HEADER,
+		fetchImpl: async () => syntheticResponse(207, {}, body),
+		trustedOrigins: ["https://carddav.example.test"],
+	};
+	const expected = [{ href: bookUrl + "optional.vcf", vcardText: card }];
+
+	assert.deepEqual(await addressbookQueryAll(args), {
+		resources: expected,
+		unreadable: 2,
+	});
+	const sync = await syncCollectionReport({
+		...args,
+		fetchImpl: async () =>
+			syntheticResponse(
+				207,
+				{},
+				body.replace("</d:multistatus>", "<d:sync-token>new-token</d:sync-token></d:multistatus>"),
+			),
+		priorSyncToken: "",
+	});
+	assert.deepEqual(sync.resources, expected);
+	assert.deepEqual(sync.deletedHrefs, [bookUrl + "gone.vcf"]);
+	assert.deepEqual(sync.hrefsMissingBodies, [bookUrl + "failed-data.vcf"]);
+	assert.deepEqual(
+		await addressbookMultiget({
+			...args,
+			hrefs: ["optional", "failed-data", "gone"].map(
+				(name) => bookUrl + name + ".vcf",
+			),
+		}),
+		expected,
+	);
+});
