@@ -74,6 +74,7 @@ import {
 } from "./conformance-readiness.ts";
 import { evaluateConnectorEvidence } from "./connector-evidence-summary.ts";
 import type { ConnectorMutationResult } from "./mock-mutation-check.ts";
+import { testCommands } from "./test-dispatch.mjs";
 
 export function checkManifest(connector: string): Step {
 	const file = manifestPath(connector);
@@ -117,9 +118,16 @@ export function checkManifest(connector: string): Step {
 	}
 }
 
+type TestProcess = (
+	command: string,
+	args: string[],
+	options: { cwd: string; stdio: "ignore"; timeout: number; env: NodeJS.ProcessEnv },
+) => { status: number | null; error?: Error };
+
 export function checkTests(
 	connector: string,
 	connectorsRoot: string = CONNECTORS_DIR,
+	spawnTest: TestProcess = spawnSync,
 ): Step {
 	const dir = join(connectorsRoot, connector);
 	if (!existsSync(dir)) {
@@ -146,23 +154,36 @@ export function checkTests(
 	// discarded rather than buffered. Any buffer bound is one a passing suite
 	// can outgrow: chatgpt's prints about 72 MB, past the 64 MB this used to
 	// hold, and the overflow (ENOBUFS) read as a failing suite.
-	const run = spawnSync(
-		process.execPath,
-		["--test", "--import", "tsx", ...testFiles.map((f) => join(dir, f))],
-		{ cwd: PACKAGE_ROOT, stdio: "ignore", timeout: 300_000 },
-	);
-	if (run.status === 0 && !run.error) {
+	const deadline = performance.now() + 300_000;
+	let how: string | undefined;
+	for (const { command, args, env } of testCommands(testFiles.map((f) => join(dir, f)), 1)) {
+		const timeout = Math.ceil(deadline - performance.now());
+		if (timeout <= 0) {
+			how = "did not finish (test suite timed out)";
+			break;
+		}
+		const run = spawnTest(command, args, {
+			cwd: PACKAGE_ROOT,
+			stdio: "ignore",
+			timeout,
+			env: { ...process.env, ...env },
+		});
+		if (run.error || run.status !== 0) {
+			how = run.error ? `did not finish (${run.error.message})` : "FAILS";
+			break;
+		}
+	}
+	if (!how) {
 		return {
 			detail: `${testFiles.length} test file(s) pass`,
 			name: "tests",
 			verdict: "PASS",
 		};
 	}
-	const how = run.error ? `did not finish (${run.error.message})` : "FAILS";
 	return {
-		detail: `suite ${how} — run: npx tsx --test connectors/${connector}/*.test.ts`,
+		detail: `suite ${how} — see the connector tests under connectors/${connector}/`,
 		name: "tests",
-		nextAction: `run \`npx tsx --test connectors/${connector}/*.test.ts\` locally and fix the failing assertion(s) before anything else here matters`,
+		nextAction: `run the failing test lane locally with its normal test runner and fix the failing assertion(s)`,
 		verdict: "FAIL",
 	};
 }
