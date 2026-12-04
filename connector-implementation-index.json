@@ -13973,7 +13973,7 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.27",
+				"version": "0.1.28",
 				"display_name": "Google Maps Timeline Import",
 				"brand": {
 					"icon": "icon.svg",
@@ -27401,7 +27401,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.36",
+				"version": "1.0.37",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
