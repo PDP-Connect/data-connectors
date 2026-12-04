@@ -337,6 +337,28 @@ export function parsePlaylistsCsv(text: string): PlaylistRecord[] {
 	return out;
 }
 
+/**
+ * Resolve a per-playlist item file ("<Playlist Name>-videos.csv") to the
+ * real playlist id from playlists.csv, but only when exactly one playlist
+ * title matches the filename. Orphan files (no match) and duplicate-title
+ * files (ambiguous) keep the stable filename-derived hash so items are
+ * never joined to the wrong playlist.
+ */
+export function playlistIdForItemFileName(
+	fileName: string,
+	playlists: readonly { id: string; title: string | null }[],
+): string {
+	const suffix = "-videos.csv";
+	if (fileName.toLowerCase().endsWith(suffix)) {
+		const title = fileName.slice(0, -suffix.length);
+		const matches = playlists.filter((p) => p.title?.trim() === title);
+		if (matches.length === 1 && matches[0]) {
+			return matches[0].id;
+		}
+	}
+	return hashId(`playlist_file|${fileName}`);
+}
+
 // ── playlist items (<Playlist Name>-videos.csv, UNVERIFIED path/columns) ───
 
 /**
@@ -363,7 +385,7 @@ export function buildPlaylistItemRecordFromCsvRow(
 		video_title: null,
 		channel_title: null,
 		channel_url: null,
-		duration_seconds: null,
+		duration_seconds: durationTextToSeconds(cell(row, columns, "Duration")),
 		thumbnail_url: null,
 	};
 }
@@ -416,7 +438,7 @@ export function buildLikeRecordFromCsvRow(
 		video_title: null,
 		channel_title: null,
 		channel_url: null,
-		duration_seconds: null,
+		duration_seconds: durationTextToSeconds(cell(row, columns, "Duration")),
 		thumbnail_url: null,
 	};
 }
@@ -456,7 +478,7 @@ export function buildWatchLaterRecordFromCsvRow(
 		video_title: null,
 		channel_title: null,
 		channel_url: null,
-		duration_seconds: null,
+		duration_seconds: durationTextToSeconds(cell(row, columns, "Duration")),
 		thumbnail_url: null,
 	};
 }

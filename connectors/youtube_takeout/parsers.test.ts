@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as parsers from "./parsers.ts";
 import {
 	buildLikeRecordFromCsvRow,
 	buildPlaylistItemRecordFromCsvRow,
@@ -358,4 +359,45 @@ test("parseCsvRows preserves the newline inside a quoted title", () => {
 		["Name", "Label"],
 		["paper\nkite", "blue"],
 	]);
+});
+
+test("playlist items join to the real playlist id and carry duration", () => {
+	const playlistIdForItemFileName = (
+		parsers as unknown as {
+			playlistIdForItemFileName?: (
+				fileName: string,
+				playlists: readonly { id: string; title: string | null }[],
+			) => string;
+		}
+	).playlistIdForItemFileName;
+	assert.equal(typeof playlistIdForItemFileName, "function");
+	assert.ok(playlistIdForItemFileName);
+	assert.equal(
+		playlistIdForItemFileName("Road Trip-videos.csv", [
+			{ id: "PL123", title: "Road Trip" },
+		]),
+		"PL123",
+	);
+	// Orphan and duplicate-title files keep the filename hash, never a guess.
+	assert.equal(
+		playlistIdForItemFileName("Orphan-videos.csv", [
+			{ id: "PL123", title: "Road Trip" },
+		]),
+		hashId("playlist_file|Orphan-videos.csv"),
+	);
+	assert.equal(
+		playlistIdForItemFileName("Road Trip-videos.csv", [
+			{ id: "PL123", title: "Road Trip" },
+			{ id: "PL456", title: "Road Trip" },
+		]),
+		hashId("playlist_file|Road Trip-videos.csv"),
+	);
+	const records = parsePlaylistItemsCsv(
+		"Video Id,Duration\nvid123,3:25\n",
+		"PL123",
+	);
+	assert.equal(records[0]?.playlist_id, "PL123");
+	assert.equal(records[0]?.duration_seconds, 205);
+	assert.equal(durationTextToSeconds("99:99"), null);
+	assert.equal(durationTextToSeconds("1:99:00"), null);
 });

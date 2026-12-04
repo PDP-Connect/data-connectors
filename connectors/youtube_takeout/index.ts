@@ -50,10 +50,10 @@ import {
 	buildProfileRecordFromChannelCsvRow,
 	buildSubscriptionRecordFromCsvRow,
 	buildWatchHistoryRecordFromEntry,
-	hashId,
 	parseCsvRows,
 	parseLikesCsv,
 	parseWatchLaterCsv,
+	playlistIdForItemFileName,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type { YoutubeState } from "./types.ts";
@@ -327,6 +327,7 @@ async function collectPlaylists(
 		playlistsFact.enumerated_count = body.filter(
 			(row) => !(row.length === 1 && row[0]?.trim() === ""),
 		).length;
+	const playlists: { id: string; title: string | null }[] = [];
 	for (const row of body) {
 		if (row.length === 1 && row[0]?.trim() === "") {
 			continue;
@@ -335,6 +336,7 @@ async function collectPlaylists(
 		if (!record) {
 			continue;
 		}
+		playlists.push({ id: record.id, title: record.title });
 		if (wantsPlaylists) {
 			await ctx.emitRecord(PLAYLISTS_STREAM, { ...record });
 			if (playlistsFact) playlistsFact.emitted_count += 1;
@@ -365,9 +367,9 @@ async function collectPlaylists(
 			(itemHeader ?? []).map((n, i) => [n.trim(), i]),
 		);
 		// The per-item file is named after the playlist, not keyed by its id;
-		// derive a stable playlist_id from the filename since the item rows
-		// carry no playlist identifier of their own.
-		const derivedPlaylistId = hashId(`playlist_file|${file.name}`);
+		// join to the real playlist id on one unambiguous title match, and
+		// keep the stable filename hash for orphan/duplicate-title files.
+		const derivedPlaylistId = playlistIdForItemFileName(file.name, playlists);
 		for (const row of itemBody) {
 			if (row.length === 1 && row[0]?.trim() === "") {
 				continue;
