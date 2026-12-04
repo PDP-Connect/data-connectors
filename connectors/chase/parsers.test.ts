@@ -1049,3 +1049,14 @@ test("parseStatementsListDom: local real capture parses ≥1 statement row", {
 		assert.ok(r.date_delivered_raw.length > 0);
 	}
 });
+
+test("an unmatched account button is counted as unreadable", () => {
+	const valid = '<button id="accounts-name-link-button-123">Checking (...1234)</button>';
+	const malformed = '<button id="accounts-name-link-button-account-456">Savings (...4567)</button>';
+	const accounts = parseDashboardAccountsDom(valid + malformed);
+	assert.deepEqual(accounts.map((account) => account.internal_id), ["123"]);
+	assert.equal((accounts as typeof accounts & { unreadable?: number }).unreadable, 1);
+
+	const clean = parseDashboardAccountsDom(valid);
+	assert.equal((clean as typeof clean & { unreadable?: number }).unreadable, 0);
+});
