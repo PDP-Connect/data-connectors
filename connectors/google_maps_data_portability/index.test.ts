@@ -206,10 +206,8 @@ test("Google Maps Data Portability connector initiates archive jobs for authoriz
 		"maps.starred_places",
 		"myactivity.maps",
 	]);
-	assert.deepEqual(coverage.hydrated_keys, [
-		"maps.starred_places",
-		"myactivity.maps",
-	]);
+	assert.deepEqual(coverage.hydrated_keys, []);
+	assert.equal(coverage.covered, 0);
 	assert.deepEqual(coverage.optional_skip_keys ?? [], []);
 	const state = messages.find((msg) => msg.type === "STATE");
 	assert.ok(state);
@@ -351,10 +349,10 @@ test("Google Maps Data Portability leaves unauthorized resource groups unaccount
 		"maps.starred_places",
 		"maps.photos_videos",
 	]);
-	assert.deepEqual(coverage.hydrated_keys, ["maps.starred_places"]);
+	assert.deepEqual(coverage.hydrated_keys, []);
 	assert.deepEqual(coverage.optional_skip_keys ?? [], []);
 	assert.equal(coverage.considered, 2);
-	assert.equal(coverage.covered, 1);
+	assert.equal(coverage.covered, 0);
 });
 
 test("Google Maps Data Portability reports zero authorized groups without accepting their absence", async () => {
@@ -584,6 +582,49 @@ test("Google Maps Data Portability leaves a prior resumable cursor if emitting t
 	);
 	assert.equal(retry.records[0]?.data.state, "COMPLETE");
 });
+
+for (const [status, urlCount] of [
+	["IN_PROGRESS", 0],
+	["FAILED", 0],
+	["COMPLETE", 1],
+] as const) {
+	test(`only ready archive metadata counts as hydrated: ${status}`, async () => {
+		const group = "maps.starred_places";
+		const fake = new FakeGoogleDataPortabilityClient();
+		const getArchiveState = fake.getArchiveState.bind(fake);
+		fake.getArchiveState = async (id) => {
+			const reply = await getArchiveState(id);
+			return { ...reply, state: status, urls: reply.urls.slice(0, urlCount) };
+		};
+		const { ctx, messages, records } = makeContext({
+			streams: [{ name: "archive_jobs", resources: [group] }],
+			state: {
+				google_maps_data_portability: {
+					archive_jobs: {
+						[group]: { archive_job_id: "job-starred", state: "IN_PROGRESS" },
+					},
+				},
+			},
+		});
+		await collectGoogleMapsDataPortability(ctx, {
+			clientFactory: () => fake,
+			env: { GOOGLE_DATAPORTABILITY_ACCESS_TOKEN: "fixture-only" },
+		});
+		const report = messages.find(
+			(message) => message.type === "DETAIL_COVERAGE",
+		);
+		assert.ok(report);
+		assert.deepEqual(report.required_keys, [group]);
+		assert.deepEqual(report.hydrated_keys, urlCount ? [group] : []);
+		assert.equal(report.considered, 1);
+		assert.equal(report.covered, urlCount);
+		assert.equal(records[0]?.data.state, status);
+		assert.equal(
+			fake.calls.some((call) => call.method === "initiateArchive"),
+			false,
+		);
+	});
+}
 
 test("Google Maps Data Portability successful checkpoints accumulate both jobs without mutating earlier snapshots", async () => {
 	const fakeClient = new FakeGoogleDataPortabilityClient();

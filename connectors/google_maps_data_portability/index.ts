@@ -307,7 +307,7 @@ export async function collectGoogleMapsDataPortability(
 	const nextJobs: Record<string, ArchiveJobCursor> = {
 		...(state.archive_jobs ?? {}),
 	};
-	const emitted: string[] = [];
+	const hydrated: string[] = [];
 	const timeRange = archiveStreamTimeRange(ctx);
 
 	for (const resourceGroup of resourceGroups) {
@@ -339,16 +339,19 @@ export async function collectGoogleMapsDataPortability(
 		await (initiatedJob
 			? checkpoint().then(emitRecord)
 			: emitRecord().then(checkpoint));
-		emitted.push(resourceGroup);
+		// A job row is a receipt, not proof the archive can be retrieved.
+		if (record.state === "COMPLETE" && record.download_url_count > 0) {
+			hydrated.push(resourceGroup);
+		}
 	}
 
 	await emitDetailCoverage(ctx, {
 		stream: "archive_jobs",
 		stateStream: "archive_jobs",
 		requiredKeys: selected,
-		hydratedKeys: emitted,
+		hydratedKeys: hydrated,
 		considered: selected.length,
-		covered: emitted.length,
+		covered: hydrated.length,
 	});
 }
 
