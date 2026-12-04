@@ -659,6 +659,7 @@ type SequentialRouteOutcome =
  */
 async function generatedSequentialRoute(
 	entries: unknown[],
+	noteBodyReplay: (kind: string, status: number) => void = () => {},
 ): Promise<
 	| ((request: {
 			contentType?: string;
@@ -703,8 +704,9 @@ async function generatedSequentialRoute(
 			"createHash",
 			"HAR_PATH",
 			"Buffer",
+			"noteBodyReplay",
 			`${source.slice(begin, end)}\nreturn installSequentialHarRoutes;`,
-		)(readFileSync, createHash, harPath, Buffer) as (
+		)(readFileSync, createHash, harPath, Buffer, noteBodyReplay) as (
 			context: unknown,
 		) => Promise<void>;
 		let handler: ((route: unknown) => Promise<void>) | null = null;
@@ -754,6 +756,78 @@ async function generatedSequentialRoute(
 		};
 	});
 }
+
+test("generated route reports an abort for declared bytes without a captured body", async () => {
+	const entry = seqEntry({ url: STATUS_URL, status: 200, seconds: 1 });
+	const events: [string, number][] = [];
+	const route = await generatedSequentialRoute(
+		[
+			{
+				...entry,
+				response: {
+					...entry.response,
+					content: { size: 7 },
+					headers: [{ name: "cache-control", value: "max-age=0\nno-cache" }],
+				},
+			},
+		],
+		(kind, status) => events.push([kind, status]),
+	);
+	assert.ok(route);
+	assert.deepEqual(
+		await route({ method: "GET", url: STATUS_URL, postData: null }),
+		{ kind: "abort" },
+	);
+	assert.deepEqual(events, [["aborted", 200]]);
+});
+
+test("generated route substitutes only a matching recorded body variant", async () => {
+	const variant = (language: string, seconds: number, body?: string) => {
+		const entry = seqEntry({
+			url: STATUS_URL,
+			status: 200,
+			seconds,
+			...(body === undefined ? {} : { body }),
+		});
+		return {
+			...entry,
+			request: {
+				...entry.request,
+				headers: [{ name: "Accept-Language", value: language }],
+			},
+			response: {
+				...entry.response,
+				content: body === undefined ? { size: -1 } : entry.response.content,
+				headers: [{ name: "Vary", value: "Accept-Language" }],
+			},
+		};
+	};
+	const missing = variant("en", 1);
+	const french = variant("fr", 2, "french");
+	const english = variant("en", 3, "english");
+	for (const donors of [[french, english], [english, french], [french]]) {
+		const events: [string, number][] = [];
+		const route = await generatedSequentialRoute(
+			[missing, ...donors],
+			(kind, status) => events.push([kind, status]),
+		);
+		assert.ok(route);
+		const result = await route({
+			method: "GET",
+			url: STATUS_URL,
+			postData: null,
+		});
+		assert.deepEqual(
+			result,
+			donors.length === 1
+				? { kind: "abort" }
+				: { kind: "fulfill", status: 200, body: "english" },
+		);
+		assert.deepEqual(events, [
+			[donors.length === 1 ? "aborted" : "substituted", 200],
+		]);
+	}
+});
 
 test("generated installSequentialHarRoutes: serves a polled URL in recorded order (equal-size bodies), repeats the last, and leaves other requests to routeFromHAR", async () => {
 	const route = await generatedSequentialRoute([

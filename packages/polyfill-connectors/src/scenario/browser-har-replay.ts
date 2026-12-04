@@ -1306,8 +1306,22 @@ async function installSequentialHarRoutes(context) {
       (status >= 100 && status < 200) || status === 204 || status === 205 || status === 304 ||
       (status >= 300 && status < 400 && typeof location === "string" && location.length > 0);
     const content = response?.content;
-    return !emptyByProtocol && content?.size === -1 && typeof content.text !== "string" && typeof content._file !== "string";
+    const hasInlineBody = typeof content?.text === "string" &&
+      (content.text.length > 0 || !(content.size > 0));
+    const hasBodyFile = typeof content?._file === "string" && content._file.length > 0;
+    return !emptyByProtocol && content?.size !== 0 && !hasInlineBody && !hasBodyFile;
   };
+  const capturedRequestHeaders = (entry) => {
+    if (!Array.isArray(entry.request?.headers)) return undefined;
+    return JSON.stringify(entry.request.headers
+      .map(({ name, value }) => [String(name).toLowerCase(), value])
+      .sort(([a], [b]) => a.localeCompare(b)));
+  };
+  const variesByUnrecordedInput = (entry) =>
+    (entry.response?.headers ?? []).some(({ name, value }) =>
+      String(name).toLowerCase() === "vary" &&
+      String(value).split(",").some((field) => field.trim() === "*"),
+    );
   const sequences = new Map();
   for (const [key, group] of groups) {
     if (group.length < 2 || new Set(group.map(responseIdentity)).size < 2) continue;
@@ -1391,9 +1405,15 @@ async function installSequentialHarRoutes(context) {
     let substituted = false;
     if (missingBody(entry)) {
       const status = entry.response.status;
-      // A missing 401 is not permission to return a captured 200. A complete
-      // same-request, same-status body is diagnostic, never an exact replay.
-      entry = groups.get(key)?.find(candidate => candidate.response?.status === status && !missingBody(candidate));
+      const headers = capturedRequestHeaders(entry);
+      // A complete body from another request variant is not a substitute.
+      // Even an aligned capture is diagnostic because it came from another observation.
+      entry = headers !== undefined && !variesByUnrecordedInput(entry)
+        ? groups.get(key)?.find(candidate =>
+          candidate.response?.status === status && !missingBody(candidate) &&
+          !variesByUnrecordedInput(candidate) && capturedRequestHeaders(candidate) === headers,
+        )
+        : undefined;
       if (!entry) {
         return abortReplay(route, status);
       }

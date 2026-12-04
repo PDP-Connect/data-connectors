@@ -326,6 +326,16 @@ const evidenceCases = [
 		expected: /1 request\(s\).*replay abort.*200:1/u,
 	},
 	{
+		name: "a cached response with a declared body and no bytes aborts as diagnostic",
+		statuses: [200],
+		bodies: [undefined],
+		missingSize: 7,
+		cached: true,
+		visits: [{ path: "/plain", title: "request_failed" }],
+		targets: ["/plain"],
+		expected: /1 request\(s\).*replay abort.*200:1/u,
+	},
+	{
 		name: "a missing 401 cannot borrow a later 200",
 		statuses: [401, 200],
 		bodies: [undefined, "plain"],
@@ -375,7 +385,7 @@ for (const fixture of evidenceCases) {
 					],
 					content:
 						fixture.bodies[index] === undefined
-							? { size: -1, mimeType: "text/html" }
+							? { size: fixture.missingSize ?? -1, mimeType: "text/html" }
 							: {
 									text: `<title>${fixture.bodies[index]}</title>`,
 									mimeType: "text/html",
