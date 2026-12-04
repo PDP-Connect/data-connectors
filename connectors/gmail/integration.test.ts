@@ -3880,7 +3880,7 @@ test("recoverServedAttachmentGaps: 33 distinct lookup misses cap out at 32 uniqu
 		false,
 	);
 
-	// The host re-serves the untouched suffix under a fresh lease on the next run.
+	// Simulate the host re-serving the untouched suffix under a fresh lease.
 	const retryHarness = makeRecordingEmit();
 	const nextMessage = makeServedRecoveryMsg({
 		attachments: [16], emailId: "gmmsgid-miss-32", uid: 6032,
@@ -3888,8 +3888,14 @@ test("recoverServedAttachmentGaps: 33 distinct lookup misses cap out at 32 uniqu
 	const nextGap = makeServedRecoveryGap({
 		gapId: "gap-miss-32", messageId: "gmmsgid-miss-32", partIndex: 1, leaseId: "lease-next-32",
 	});
-	const nextSearch = mock.fn(() => Promise.resolve([6032]));
-	const nextFetch = mock.fn(() => Promise.resolve(nextMessage));
+	const nextSearch = mock.fn((query: { emailId?: string }) => {
+		assert.equal(query.emailId, "gmmsgid-miss-32");
+		return Promise.resolve([6032]);
+	});
+	const nextFetch = mock.fn((range: string) => {
+		assert.equal(range, "6032");
+		return Promise.resolve(nextMessage);
+	});
 	const second = await recoverServedAttachmentGaps({ search: nextSearch, fetchOne: nextFetch }, {
 		detailGaps: [nextGap],
 		emitProtocol: retryHarness.emit,
@@ -3919,6 +3925,17 @@ test("recoverServedAttachmentGaps: 33 distinct lookup misses cap out at 32 uniqu
 		assert.equal(message.lease_id, "lease-next-32");
 		return [message.type];
 	}), ["DETAIL_GAP_ATTEMPTED", "record", "DETAIL_GAP_RECOVERED"]);
+	const settledAt = retryHarness.protocolMessages.findIndex(
+		(msg) => msg.type === "DETAIL_GAP_RECOVERED" && msg.gap_id === "gap-miss-32",
+	);
+	assert.notEqual(settledAt, -1);
+	assert.equal(
+		retryHarness.protocolMessages.slice(settledAt + 1).some(
+			(msg) => msg.type === "DETAIL_GAP" && msg.gap_id === "gap-miss-32",
+		),
+		false,
+		"a successful fresh-lease settlement must not re-defer the same gap",
+	);
 });
 
 test("recoverServedAttachmentGaps: an unclassified plain blob failure remains retryable without changing the run", async () => {
