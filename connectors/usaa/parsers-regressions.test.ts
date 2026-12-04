@@ -33,6 +33,24 @@ test("a card statement table counts an unreadable dated transaction line", () =>
 	assert.equal(rejected(headings), 0);
 });
 
+test("damaged credit amounts with a sign or a damaged integer part are counted as rejected", () => {
+	const closing = { closingYear: 2026, closingMonth: 8 };
+	const header = "TRANSACTIONS\nTrans Date Post Date Description Amount";
+	const footer = "TOTAL PURCHASES $57.34";
+	for (const damaged of ["-$45.OO", "$-45.OO", "$4O.00"]) {
+		const rows = parseCreditCardEra(
+			`${header}\n08/03 08/04 Credit ${damaged}\n${footer}`,
+			{ closing },
+		);
+		assert.equal(rows.length, 0, damaged);
+		assert.equal(rows.rejected, 1, damaged);
+	}
+	assert.equal(
+		parseCreditCardEra(`${header}\n${footer}`, { closing }).rejected,
+		0,
+	);
+});
+
 test("currency keeps minus signs before or after the dollar symbol", () => {
 	for (const input of [
 		"$-123.45",

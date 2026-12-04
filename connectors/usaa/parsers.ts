@@ -95,7 +95,7 @@ const CREDIT_SECTION_END_RE =
 const CREDIT_TXN_LINE_RE =
 	/^(\d{1,2})\/(\d{1,2})\s+(\d{1,2})\/(\d{1,2})\s+(.+?)\s+(-?\$?[\d,]+\.\d{2}-?)\s*$/;
 // Dated table rows with a trailing amount-shaped token can still be malformed.
-const CREDIT_CANDIDATE_RE = /^\d{1,2}\/\d{1,2}\s+.+\s+\(?[-+$]?[\d,]+\.[\dOoIl?]+-?\)?$/;
+const CREDIT_CANDIDATE_RE = /^\d{1,2}\/\d{1,2}\s+.+\s+\(?[-+$]{0,2}[\d,OoIl?]+\.[\dOoIl?]+-?\)?$/;
 const LAST4_REF_RE = /\*(\d{4})/;
 const MET_RE = /\bmet\b/i;
 const NOT_MET_RE = /\bnot(?:\s+(?:been|yet|currently|already|previously|quite|fully)){0,4}\s+met\b|\bunmet\b/i;
