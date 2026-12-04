@@ -29,7 +29,7 @@ import type {
 const CURRENCY_NUMBER_RE = /(\d+(?:\.\d+)?)/;
 const CURRENCY_NEGATIVE_SIGN_RE = /^-|\(.*\)$/;
 const CURRENCY_THOUSANDS_RE = /,/g;
-const CENTS_MULTIPLIER = 100;
+const CENTS_MULTIPLIER = 100n;
 const TRIP_URL_UUID_RE = /\/trips\/([a-f0-9-]+)/i;
 const FARE_LINE_ITEM_RE =
 	/data-testid="fare_line_item_label_([a-z0-9_]+)"[^>]*>([^<]+)<[\s\S]*?data-testid="fare_line_item_amount_\1"[^>]*>([^<]+)</g;
@@ -56,7 +56,16 @@ export function parseCurrencyCents(
 	if (!m?.[1]) {
 		return null;
 	}
-	const cents = Math.round(Number(m[1]) * CENTS_MULTIPLIER);
+	const [whole = "", fractional = ""] = m[1].split(".");
+	const digits = whole.replace(/^0+(?=\d)/u, "");
+	if (digits.length > 14) return null;
+	const scaled = fractional.padEnd(3, "0");
+	const magnitude =
+		BigInt(digits) * CENTS_MULTIPLIER +
+		BigInt(scaled.slice(0, 2)) +
+		(scaled.charCodeAt(2) >= 53 ? 1n : 0n);
+	if (magnitude > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+	const cents = Number(magnitude);
 	return negative ? -cents : cents;
 }
 

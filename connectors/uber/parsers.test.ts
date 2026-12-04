@@ -412,3 +412,17 @@ test("parseDurationSeconds: preserves zero minutes and accepts an hours-only dis
 	assert.equal(parseDurationSeconds("0 minutes"), 0);
 	assert.equal(parseDurationSeconds("2 hours"), 7200);
 });
+
+test("Uber receipt display cents round decimal ties away from zero and withhold unsafe totals", () => {
+	assert.equal(parseCurrencyCents("$1.005"), 101);
+	assert.equal(parseCurrencyCents("-$1.005"), -101);
+	assert.equal(parseCurrencyCents("($1.005)"), -101);
+	assert.equal(parseCurrencyCents("$1.0049"), 100);
+	assert.equal(parseCurrencyCents("CHF21.31"), 2131);
+	assert.equal(parseCurrencyCode("CHF21.31"), "CHF");
+	assert.equal(
+		parseCurrencyCents("$90,071,992,547,409.91"),
+		Number.MAX_SAFE_INTEGER,
+	);
+	assert.equal(parseCurrencyCents("$90,071,992,547,409.915"), null);
+});
