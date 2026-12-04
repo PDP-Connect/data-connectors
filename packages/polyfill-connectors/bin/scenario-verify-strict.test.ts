@@ -1575,7 +1575,7 @@ test("evaluateClaimEligibility: condition (g) fails — an observed ASSISTANCE/A
 	assert.equal(decision.claim, "diagnostic_replay");
 	assert.ok(decision.claim === "diagnostic_replay");
 	assert.deepEqual(decision.limitations, [
-		"connector exercised an evidence surface the oracle cannot observe (ASSISTANCE)",
+		"unsupported evidence surface observed during replay (including non-owner assistance); its content was not compared",
 	]);
 });
 
@@ -1610,7 +1610,7 @@ test("evaluateClaimEligibility: multiple failing conditions are all reported at 
 		"environment driver not declared for every run",
 		"legacy scenario without protocol trace",
 		"network isolation: process-local only - descendant escape not excluded",
-		"connector exercised an evidence surface the oracle cannot observe (ASSISTANCE)",
+		"unsupported evidence surface observed during replay (including non-owner assistance); its content was not compared",
 		"no recorded provider interaction - driver evidence for recorded-http not satisfied",
 	]);
 });
@@ -2774,5 +2774,110 @@ test("clock trace: an UNMODIFIED record/replay roundtrip replays the fixture's o
 		);
 	} finally {
 		rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
+for (const assistance of ["absent", "none", "required"] as const) {
+	const needsOwner = assistance === "required";
+	test(
+		assistance === "none"
+			? "offline replay non-owner assistance passes only as unsupported diagnostic evidence"
+			: needsOwner
+				? "offline replay rejects blocked owner assistance despite progress heartbeats"
+				: "offline replay no-fault control accepts the same record and progress without owner assistance",
+		() => {
+			const dir = mkdtempSync(join(tmpdir(), "scenario-owner-assistance-"));
+			try {
+				const scenario = nonVacuousSingleRunScenario(
+					"owner-assistance-fixture",
+					"w1",
+				);
+				const expected = scenario.runs[0]?.expected.records.widgets;
+				assert.ok(expected);
+				expected.record_sha256s = [hashCanonicalJson({ id: "w1" })];
+				const path = join(dir, "scenario.json");
+				writeFileSync(path, JSON.stringify(scenario));
+				const result = runVerifyCli(
+					[
+						"owner-assistance-fixture",
+						"--entrypoint",
+						join(FIXTURES_DIR, "scenario-verify-owner-assistance.ts"),
+						path,
+					],
+					{
+						PDPP_REPLAY_ASSISTANCE_FIXTURE:
+							assistance === "none" ? "none" : needsOwner ? "1" : "0",
+					},
+				);
+				if (needsOwner) {
+					assert.notEqual(
+						result.code,
+						0,
+						"replay must reject an owner action it cannot perform",
+					);
+					assert.match(result.stdout, /owner assistance.*operate_attachment/u);
+					assert.doesNotMatch(result.stdout, /run 0: PASS/u);
+				} else {
+					assert.equal(result.code, 0, result.stderr);
+					assert.match(result.stdout, /run 0: PASS/u);
+					if (assistance === "none")
+						assert.match(
+							result.stdout,
+							/unsupported evidence surface observed during replay/u,
+						);
+				}
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
+}
+
+test("incomplete HAR body substitution is always disclosed and withholds exact replay", () => {
+	const decision = evaluateClaimEligibility({
+		scenario: eligibleScenario(),
+		isEntrypointOverride: false,
+		...eligibleDigestObservations(),
+		isNamespaceIsolationActive: true,
+		browserIncompleteBodyReplayCount: 2,
+	});
+	assert.deepEqual(decision, {
+		claim: "diagnostic_replay",
+		limitations: [
+			"browser HAR: 2 request(s) used body substitution (status unavailable); not an exact response-sequence replay",
+		],
+	});
+});
+
+test("capture owner assistance is not scripted into a self-contained replay", () => {
+	const dir = mkdtempSync(join(tmpdir(), "scenario-captured-assistance-"));
+	try {
+		const scenarioPath = join(dir, "scenario.json");
+		const fixturePath = join(
+			FIXTURES_DIR,
+			"scenario-verify-owner-assistance.ts",
+		);
+		const recorded = runRecordCli(
+			[
+				"owner-assistance-fixture",
+				"--entrypoint",
+				fixturePath,
+				"--runs",
+				"1",
+				"--out",
+				scenarioPath,
+			],
+			{ PDPP_REPLAY_ASSISTANCE_FIXTURE: "1" },
+		);
+		assert.equal(recorded.code, 0, recorded.stdout + recorded.stderr);
+		const replayed = runVerifyCli(
+			["owner-assistance-fixture", "--entrypoint", fixturePath, scenarioPath],
+			{ PDPP_REPLAY_ASSISTANCE_FIXTURE: "0" },
+		);
+		assert.equal(replayed.code, 0, replayed.stdout + replayed.stderr);
+		assert.match(replayed.stdout, /run 0: PASS/u);
+		assert.match(replayed.stdout, /diagnostic_replay: PASS/u);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
 	}
 });

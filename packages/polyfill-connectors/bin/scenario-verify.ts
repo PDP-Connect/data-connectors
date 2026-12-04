@@ -122,6 +122,8 @@ import {
 } from "../src/orchestrator.ts";
 import {
 	BrowserReplayEvidenceError,
+	type BrowserReplayReport,
+	readBrowserReplayReport,
 	resolveBrowserEvidence,
 	writeBrowserHarReplayPreload,
 } from "../src/scenario/browser-har-replay.ts";
@@ -1503,6 +1505,18 @@ function runReplaySubprocess(args: {
 				type: (parsed as { type: string }).type,
 				label: labelForMessage(parsed),
 			};
+			if (parsed.type === "ASSISTANCE") {
+				const ownerAction =
+					"owner_action" in parsed ? parsed.owner_action : undefined;
+				if (ownerAction !== "none") {
+					failHard(
+						new Error(
+							`scenario replay cannot satisfy owner assistance (${String(ownerAction)}); restore a replayable captured session before verification`,
+						),
+					);
+					return;
+				}
+			}
 			if (isRawInteractionLine(parsed)) {
 				answerScriptedInteraction(parsed);
 				return;
@@ -2219,6 +2233,12 @@ async function main(): Promise<void> {
 	// (fallback) match — see claims.ts's ApiRequestFallbackMatchLimitation.
 	// Zero for every scenario that never exercises the bridge.
 	let apiRequestFallbackMatchTotal = 0;
+	let browserIncompleteBodyReplayTotal = 0;
+	let browserIncompleteBodyAbortTotal = 0;
+	const browserBodyReplayStatuses: BrowserReplayReport["bodyReplayStatuses"] = {
+		substituted: {},
+		aborted: {},
+	};
 	// Total, across every run, of Date.now()/new Date() calls that fell
 	// beyond their run's recorded clock.trace and were synthesized by the
 	// counter fallback — see claims.ts's ClockTraceExhaustedLimitation.
@@ -2421,6 +2441,20 @@ async function main(): Promise<void> {
 				isolate: isolationMechanism,
 				workspace: isolationWorkspace,
 			});
+			if (result.code === 0) {
+				const report = readBrowserReplayReport(fallbackReportPath);
+				browserIncompleteBodyReplayTotal += report.incompleteBodyReplayCount;
+				browserIncompleteBodyAbortTotal += report.incompleteBodyAbortCount;
+				apiRequestFallbackMatchTotal += report.fallbackMatchCount;
+				for (const outcome of ["substituted", "aborted"] as const) {
+					for (const [status, count] of Object.entries(
+						report.bodyReplayStatuses[outcome],
+					)) {
+						browserBodyReplayStatuses[outcome][status] =
+							(browserBodyReplayStatuses[outcome][status] ?? 0) + count;
+					}
+				}
+			}
 		} catch (err) {
 			if (err instanceof WatchdogTimeoutError) {
 				watchdogTimeout = err;
@@ -2429,20 +2463,6 @@ async function main(): Promise<void> {
 		} finally {
 			await bridge.close();
 			rmSync(preloadPath, { force: true });
-			// Best-effort: a report that was never written (old preload crash
-			// before any context.request call, or no context.request traffic
-			// at all) must not throw — it simply contributes 0.
-			try {
-				const reportRaw = readFileSync(fallbackReportPath, "utf8");
-				const parsed = JSON.parse(reportRaw) as {
-					fallbackMatchCount?: unknown;
-				};
-				if (typeof parsed.fallbackMatchCount === "number") {
-					apiRequestFallbackMatchTotal += parsed.fallbackMatchCount;
-				}
-			} catch {
-				// No report, or unreadable — contributes 0, never a failure.
-			}
 			rmSync(fallbackReportPath, { force: true });
 			// Best-effort, same posture as the fallback-match report above.
 			try {
@@ -2657,6 +2677,9 @@ async function main(): Promise<void> {
 		filesystemInput,
 		result.vacuousRunFilesystemInputCarveOuts,
 		apiRequestFallbackMatchTotal,
+		browserIncompleteBodyReplayTotal,
+		browserIncompleteBodyAbortTotal,
+		browserBodyReplayStatuses,
 		clockTraceExhaustedTotal,
 	);
 	process.exitCode = 0;
@@ -2697,6 +2720,9 @@ function printCoverageReport(
 		sourceRunIndex: number;
 	}>,
 	apiRequestFallbackMatchTotal: number,
+	browserIncompleteBodyReplayTotal: number,
+	browserIncompleteBodyAbortTotal: number,
+	browserBodyReplayStatuses: BrowserReplayReport["bodyReplayStatuses"],
 	clockTraceExhaustedTotal: number,
 ): void {
 	const capturedAt = scenario.capture.captured_at;
@@ -2819,6 +2845,9 @@ function printCoverageReport(
 		...(apiRequestFallbackMatchTotal === 0
 			? {}
 			: { apiRequestFallbackMatchCount: apiRequestFallbackMatchTotal }),
+		browserIncompleteBodyReplayCount: browserIncompleteBodyReplayTotal,
+		browserIncompleteBodyAbortCount: browserIncompleteBodyAbortTotal,
+		browserBodyReplayStatuses,
 		...(clockTraceExhaustedTotal === 0
 			? {}
 			: { clockTraceExhaustedCount: clockTraceExhaustedTotal }),

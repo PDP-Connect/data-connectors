@@ -6957,4 +6957,11 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			category: "ordered_protocol_emission",
 			note: "Publish each local coverage receipt after the source pass and its checkpoints; preserve protocol backpressure.",
 		},
+		{
+			path: "src/test-fixtures/scenario-verify-browser-evidence.ts",
+			line: 25,
+			column: 17,
+			category: "test_assertion_sequencing",
+			note: "Visit the same request identity in recorded arrival order so a redirect is observed before its later 200; parallel visits change the regression's ordering.",
+		},
 	];

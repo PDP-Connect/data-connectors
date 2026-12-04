@@ -193,6 +193,11 @@ export function buildFilesystemInputLimitation(
 export type ApiRequestFallbackMatchLimitation =
 	`context.request: ${number} request(s) served by approximate HAR match (same path, differing query); not an exact replay`;
 
+type BrowserIncompleteBodyLimitation =
+	`browser HAR: ${number} request(s) used body substitution (${string}); not an exact response-sequence replay`;
+type BrowserBodyAbortLimitation =
+	`browser HAR: ${number} request(s) used replay abort (${string}); recovered output is diagnostic`;
+
 /** The single place an `ApiRequestFallbackMatchLimitation` string is built.
  *  Callers never invoke this with `count <= 0` — see
  *  `evaluateClaimEligibility`'s call site, which only pushes a limitation
@@ -293,7 +298,7 @@ export type ClaimLimitation =
 	| "legacy scenario without protocol trace"
 	| "network isolation: process-local only - descendant escape not excluded"
 	| "network isolation: launcher trust or recursive read-only filesystem closure not proven for this run"
-	| "connector exercised an evidence surface the oracle cannot observe (ASSISTANCE)"
+	| "unsupported evidence surface observed during replay (including non-owner assistance); its content was not compared"
 	| "no recorded provider interaction - driver evidence for recorded-http not satisfied"
 	| "no recorded HAR entries - driver evidence for recorded-browser not satisfied"
 	| PreexistingSocketLimitation
@@ -302,6 +307,8 @@ export type ClaimLimitation =
 	| FilesystemInputLimitation
 	| VacuousRunFilesystemInputCarveOutLimitation
 	| ApiRequestFallbackMatchLimitation
+	| BrowserIncompleteBodyLimitation
+	| BrowserBodyAbortLimitation
 	| ClockTraceExhaustedLimitation;
 
 /**
@@ -381,6 +388,14 @@ export interface ClaimEligibilityInput {
 	 *  every call matched exactly) must not read as if this were a tracked
 	 *  failure condition. */
 	apiRequestFallbackMatchCount?: number;
+	/** Browser requests served from complete same-request captures because
+	 * earlier HAR observations had no captured body. Always disclosed. */
+	browserIncompleteBodyReplayCount?: number;
+	browserIncompleteBodyAbortCount?: number;
+	browserBodyReplayStatuses?: {
+		substituted: Readonly<Record<string, number>>;
+		aborted: Readonly<Record<string, number>>;
+	};
 	/** Total count, across every run, of Date.now()/new Date() calls that
 	 *  fell beyond their run's recorded `clock.trace` and were synthesized
 	 *  by the counter fallback — see `createTraceReplayClock`'s doc comment
@@ -613,7 +628,7 @@ export function evaluateClaimEligibility(
 	}
 	if (input.observedUnsupportedEvidenceSurface) {
 		limitations.push(
-			"connector exercised an evidence surface the oracle cannot observe (ASSISTANCE)",
+			"unsupported evidence surface observed during replay (including non-owner assistance); its content was not compared",
 		);
 	}
 	const browserDriverDeclared = anyRunDeclaresBrowserDriver(input.scenario);
@@ -677,6 +692,29 @@ export function evaluateClaimEligibility(
 			buildApiRequestFallbackMatchLimitation(
 				input.apiRequestFallbackMatchCount as number,
 			),
+		);
+	}
+
+	const statusSummary = (
+		counts: Readonly<Record<string, number>> | undefined,
+	): string =>
+		counts
+			? Object.entries(counts)
+					.sort(([a], [b]) => a.localeCompare(b))
+					.map(([status, count]) => `${status}:${count}`)
+					.join(", ")
+			: "status unavailable";
+	const incompleteBodyCount = input.browserIncompleteBodyReplayCount ?? 0;
+	if (incompleteBodyCount > 0) {
+		limitations.push(
+			`browser HAR: ${incompleteBodyCount} request(s) used body substitution (${statusSummary(input.browserBodyReplayStatuses?.substituted)}); not an exact response-sequence replay`,
+		);
+	}
+
+	const abortedBodyCount = input.browserIncompleteBodyAbortCount ?? 0;
+	if (abortedBodyCount > 0) {
+		limitations.push(
+			`browser HAR: ${abortedBodyCount} request(s) used replay abort (${statusSummary(input.browserBodyReplayStatuses?.aborted)}); recovered output is diagnostic`,
 		);
 	}
 

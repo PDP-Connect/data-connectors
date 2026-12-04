@@ -131,6 +131,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 import type { ScenarioRun } from "./format.ts";
 import { PDPP_SCENARIO_CLOCK_FIXED_NOW_ENV } from "./subprocess-fetch-preloads.ts";
 
@@ -309,6 +310,41 @@ export class BrowserReplayEvidenceError extends Error {
 	}
 }
 
+const browserReplayReportSchema = z.object({
+	fallbackMatchCount: z.number().int().nonnegative(),
+	incompleteBodyReplayCount: z.number().int().nonnegative(),
+	incompleteBodyAbortCount: z.number().int().nonnegative(),
+	bodyReplayStatuses: z.object({
+		substituted: z.record(z.string(), z.number().int().nonnegative()),
+		aborted: z.record(z.string(), z.number().int().nonnegative()),
+	}),
+});
+
+export type BrowserReplayReport = z.infer<typeof browserReplayReportSchema>;
+
+export function readBrowserReplayReport(path: string): BrowserReplayReport {
+	try {
+		const report = browserReplayReportSchema.parse(
+			JSON.parse(readFileSync(path, "utf8")),
+		);
+		const sum = (counts: Record<string, number>): number =>
+			Object.values(counts).reduce((total, count) => total + count, 0);
+		if (
+			sum(report.bodyReplayStatuses.substituted) !==
+				report.incompleteBodyReplayCount ||
+			sum(report.bodyReplayStatuses.aborted) !== report.incompleteBodyAbortCount
+		) {
+			throw new Error("inconsistent outcome counts");
+		}
+		return report;
+	} catch (cause) {
+		throw new BrowserReplayEvidenceError(
+			"browser replay evidence report missing or invalid; fallback and abort outcomes are unavailable",
+			{ cause },
+		);
+	}
+}
+
 interface ResolvedBrowserEvidence {
 	fixedNowIso: string | undefined;
 	harEntryCount: number;
@@ -447,6 +483,8 @@ export interface SequentialHarEntry {
 	};
 	response?: {
 		content?: { encoding?: unknown; text?: unknown };
+		headers?: readonly { name?: unknown; value?: unknown }[];
+		redirectURL?: unknown;
 		status?: unknown;
 	};
 	startedDateTime?: unknown;
@@ -512,7 +550,7 @@ function hasOpaqueBody(entry: SequentialHarEntry): boolean {
 function responseIdentity(entry: SequentialHarEntry): string {
 	const content = entry.response?.content;
 	const text = typeof content?.text === "string" ? content.text : "";
-	return `${String(entry.response?.status)}:${String(content?.encoding ?? "")}:${sha256(text)}`;
+	return `${String(entry.response?.status)}:${String(headerValue(entry.response?.headers, "location") ?? entry.response?.redirectURL ?? "")}:${String(content?.encoding ?? "")}:${sha256(text)}`;
 }
 
 /**
@@ -858,12 +896,22 @@ const HAR_PATH = ${JSON.stringify(evidence.harPath)};
 // preload shape).
 const FALLBACK_REPORT_PATH = ${JSON.stringify(options.fallbackReportPath ?? null)};
 let apiRequestFallbackMatchCount = 0;
+let incompleteBodyReplayCount = 0;
+let incompleteBodyAbortCount = 0;
+const bodyReplayStatuses = { substituted: {}, aborted: {} };
+function noteBodyReplay(outcome, responseStatus) {
+  const status = Number.isInteger(responseStatus) ? String(responseStatus) : "unknown";
+  const counts = bodyReplayStatuses[outcome];
+  counts[status] = (counts[status] ?? 0) + 1;
+  if (outcome === "substituted") incompleteBodyReplayCount += 1;
+  else incompleteBodyAbortCount += 1;
+}
 if (FALLBACK_REPORT_PATH) {
   process.on("exit", () => {
     try {
       writeFileSync(
         FALLBACK_REPORT_PATH,
-        JSON.stringify({ fallbackMatchCount: apiRequestFallbackMatchCount }),
+        JSON.stringify({ fallbackMatchCount: apiRequestFallbackMatchCount, incompleteBodyReplayCount, incompleteBodyAbortCount, bodyReplayStatuses }),
       );
     } catch {
       // Best-effort, same posture as this file's other process.on("exit")
@@ -1026,7 +1074,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import nodeHttp from "node:http";
 import { tmpdir } from "node:os";
-import { join as joinPath } from "node:path";
+import { dirname as dirnamePath, isAbsolute as isAbsolutePath, join as joinPath, relative as relativePath, resolve as resolvePath, sep as pathSeparator } from "node:path";
 
 // ── APIRequestContext → HAR bridge ──────────────────────────────────────
 //
@@ -1208,7 +1256,8 @@ function installApiRequestContextHarBridge(context) {
 // for one request identity (method, URL, request body) whose responses
 // differ in status or body content the entries are served in recorded order
 // (the last one repeats). Registered AFTER routeFromHAR, so it is consulted
-// first; any other request falls back to routeFromHAR.
+// first. Cached newline-delimited headers and missing-body observations
+// also need explicit handling; ordinary complete responses fall through.
 async function installSequentialHarRoutes(context) {
   let har;
   try {
@@ -1236,7 +1285,7 @@ async function installSequentialHarRoutes(context) {
   const responseIdentity = (entry) => {
     const content = entry.response?.content;
     const text = typeof content?.text === "string" ? content.text : "";
-    return String(entry.response?.status) + ":" + String(content?.encoding ?? "") + ":" + sha256(text);
+    return String(entry.response?.status) + ":" + String(headerValue(entry.response?.headers, "location") ?? entry.response?.redirectURL ?? "") + ":" + String(content?.encoding ?? "") + ":" + sha256(text);
   };
   const groups = new Map();
   for (const entry of har.log?.entries ?? []) {
@@ -1246,30 +1295,134 @@ async function installSequentialHarRoutes(context) {
     if (group) group.push(entry);
     else groups.set(key, [entry]);
   }
+  // Patchright records redirects with size -1 even though Location is usable.
+  // Keep observations in their original slots; dropping an entry changes every
+  // later request. Only a genuinely unavailable body needs diagnostic handling.
+  const missingBody = (entry) => {
+    const response = entry.response;
+    const status = response?.status;
+    const location = headerValue(response?.headers, "location") ?? response?.redirectURL;
+    const emptyByProtocol = entry.request?.method === "HEAD" ||
+      (status >= 100 && status < 200) || status === 204 || status === 205 || status === 304 ||
+      (status >= 300 && status < 400 && typeof location === "string" && location.length > 0);
+    const content = response?.content;
+    return !emptyByProtocol && content?.size === -1 && typeof content.text !== "string" && typeof content._file !== "string";
+  };
   const sequences = new Map();
   for (const [key, group] of groups) {
     if (group.length < 2 || new Set(group.map(responseIdentity)).size < 2) continue;
     const started = (entry) => Date.parse(String(entry.startedDateTime));
     sequences.set(key, { entries: [...group].sort((a, b) => started(a) - started(b)), next: 0 });
   }
-  if (sequences.size === 0) return;
+  // Cached responses can flatten repeated headers into a newline-delimited
+  // value. Chromium refuses that value during fulfillment, leaving the
+  // navigation pending. Keep native HAR matching for ordinary responses;
+  // repair only these values, without editing the captured evidence.
+  const responseOverrides = new Map([...groups].filter(([key, group]) =>
+    !sequences.has(key) && (group.some(missingBody) || group.some((entry) =>
+      (entry.response?.headers ?? []).some((header) =>
+        String(header.name).toLowerCase() !== "set-cookie" && /[\\r\\n]/.test(String(header.value)),
+      ),
+    )),
+  ));
+  const explicitlyAborted = new WeakSet();
+  context.on?.("requestfailed", (request) => {
+    if (explicitlyAborted.has(request)) return;
+    explicitlyAborted.add(request);
+    noteBodyReplay("aborted", undefined);
+  });
+  const abortReplay = (route, status) => {
+    explicitlyAborted.add(route.request());
+    noteBodyReplay("aborted", status);
+    return route.abort();
+  };
+  if (sequences.size === 0 && responseOverrides.size === 0) return;
+  const selectRecorded = (key, requestHeaders, overridesOnly) => {
+    const sequence = sequences.get(key);
+    if (sequence) {
+      const entry = sequence.entries[Math.min(sequence.next, sequence.entries.length - 1)];
+      sequence.next += 1;
+      return entry;
+    }
+    const candidates = (overridesOnly ? responseOverrides : groups).get(key);
+    let entry;
+    let best = -1;
+    for (const candidate of candidates ?? []) {
+      const score = (candidate.request?.headers ?? []).filter((header) =>
+        requestHeaders[String(header.name).toLowerCase()] === header.value,
+      ).length;
+      if (score > best) { entry = candidate; best = score; }
+    }
+    return entry;
+  };
   await context.route("**/*", async (route) => {
     const request = route.request();
-    const sequence = sequences.get(requestKey(request.method(), request.url(), request.postData(), request.headers()["content-type"]));
-    if (!sequence) return route.fallback();
-    const entry = sequence.entries[Math.min(sequence.next, sequence.entries.length - 1)];
-    sequence.next += 1;
-    if (!(entry.response?.status > 0)) return route.abort();
+    const requestHeaders = request.headers();
+    let method = request.method();
+    let url = request.url();
+    let postData = request.postData();
+    let key = requestKey(method, url, postData, requestHeaders["content-type"]);
+    let entry = selectRecorded(key, requestHeaders, true);
+    if (!entry) return route.fallback();
+    // Chromium does not re-enter normal routing for a fulfilled HTTP redirect.
+    // Match pinned Patchright's native HAR navigation path, and resolve fetch
+    // redirect chains from captured entries only (never route.fetch/network).
+    const visited = new Set();
+    while ([301, 302, 303, 307, 308].includes(entry?.response?.status)) {
+      const location = headerValue(entry.response.headers, "location") ?? entry.response.redirectURL;
+      if (typeof location !== "string" || !location) break;
+      if (visited.has(entry)) return abortReplay(route, entry.response.status);
+      visited.add(entry);
+      const target = new URL(location, url).href;
+      if (request.isNavigationRequest?.()) {
+        if (typeof route._redirectNavigationRequest !== "function") throw new Error("pinned Patchright HAR navigation redirect API unavailable");
+        return route._redirectNavigationRequest(target);
+      }
+      if (((entry.response.status === 301 || entry.response.status === 302) && method === "POST") || (entry.response.status === 303 && method !== "HEAD" && method !== "GET")) { method = "GET"; postData = null; }
+      url = target;
+      key = requestKey(method, url, postData, requestHeaders["content-type"]);
+      const redirected = selectRecorded(key, requestHeaders, false);
+      if (!redirected) return abortReplay(route, entry.response.status);
+      entry = redirected;
+    }
+    if (!entry || !(entry.response?.status > 0)) {
+      return abortReplay(route, entry?.response?.status);
+    }
+    let substituted = false;
+    if (missingBody(entry)) {
+      const status = entry.response.status;
+      // A missing 401 is not permission to return a captured 200. A complete
+      // same-request, same-status body is diagnostic, never an exact replay.
+      entry = groups.get(key)?.find(candidate => candidate.response?.status === status && !missingBody(candidate));
+      if (!entry) {
+        return abortReplay(route, status);
+      }
+      substituted = true;
+    }
     const content = entry.response.content ?? {};
-    const body = typeof content.text === "string"
-      ? Buffer.from(content.text, content.encoding === "base64" ? "base64" : "utf8")
-      : Buffer.alloc(0);
+    let body;
+    if (typeof content._file === "string") {
+      const base = dirnamePath(HAR_PATH);
+      const file = resolvePath(base, content._file);
+      const relative = relativePath(base, file);
+      if (relative === ".." || relative.startsWith(".." + pathSeparator) || isAbsolutePath(relative)) {
+        throw new Error("HAR entry _file escapes base directory");
+      }
+      body = readFileSync(file);
+    } else {
+      body = typeof content.text === "string"
+        ? Buffer.from(content.text, content.encoding === "base64" ? "base64" : "utf8")
+        : Buffer.alloc(0);
+    }
     const headers = {};
     for (const header of entry.response.headers ?? []) {
       const name = header.name.toLowerCase();
       if (name === "content-length" || name === "content-encoding" || name.startsWith(":")) continue;
-      headers[header.name] = header.value;
+      const value = name === "set-cookie" ? header.value : String(header.value).split(/\\r?\\n/).join(", ");
+      headers[name] = headers[name] === undefined ? value : headers[name] + (name === "set-cookie" ? "\\n" : ", ") + value;
     }
+    if (headers.location === undefined && typeof entry.response.redirectURL === "string" && entry.response.redirectURL) headers.location = entry.response.redirectURL;
+    if (substituted) noteBodyReplay("substituted", entry.response.status);
     await route.fulfill({ status: entry.response.status, headers, body });
   });
 }
@@ -1333,6 +1486,10 @@ import("patchright").then((patchright) => {
     // caller — the connector's first navigation must already be
     // authenticated, or it takes the login-wall path (see this file's
     // module doc comment on SESSION STATE).
+    // This is a fresh isolated profile. Its startup tab has no evidence to
+    // preserve, and setStorageState's cache reset can stall on that tab.
+    // Close it before restoration; the collector opens its own page later.
+    await Promise.all(context.pages().map((page) => page.close()));
     await context.setStorageState(STORAGE_STATE_PATH);
     // notFound: "abort" is REQUIRED — see this file's module doc comment
     // ("EGRESS DENIAL SCOPE"). An unmatched request must fail loudly, never

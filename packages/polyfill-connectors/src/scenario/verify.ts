@@ -138,6 +138,12 @@ export type TraceDisposition =
 	| "covered_by_interaction_oracle"
 	| "unsupported_claim_withheld";
 
+/** Comparison policy, not permission to perform owner actions.
+ * Capture may include owner sign-in, but its ASSISTANCE exchange is not
+ * compared or scripted by this trace. During offline replay, scenario-verify
+ * rejects a new ASSISTANCE whose owner_action is not "none" before a PASS.
+ * Nonblocking assistance/status remains unsupported and withholds an exact
+ * claim. Replaying captured human actions would require a separate driver. */
 export const TRACE_POLICY = {
 	RECORD: "covered_elsewhere",
 	STATE: "covered_elsewhere",
