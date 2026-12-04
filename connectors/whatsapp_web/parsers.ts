@@ -357,6 +357,16 @@ export interface ChatMessageWalk {
 export function parseChatWalk(raw: unknown): ChatMessageWalk | null {
 	const walk = chatWalkSchema.safeParse(raw);
 	if (!walk.success) return null;
+	const more = walk.data.more === true;
+	const token = walk.data.token ?? null;
+	const complete = walk.data.complete ?? false;
+	if (
+		more
+			? token === null || token.trim().length === 0 || complete
+			: token !== null
+	) {
+		return null;
+	}
 	const memory: WaMessage[] = [];
 	for (const row of walk.data.memory ?? []) {
 		const m = rawMessageSchema.safeParse(row);
@@ -374,12 +384,12 @@ export function parseChatWalk(raw: unknown): ChatMessageWalk | null {
 		status: walk.data.status,
 		memory,
 		messages,
-		complete: walk.data.complete ?? false,
+		complete,
 		anchored: walk.data.anchored ?? false,
 		stop: walk.data.stop ?? null,
 		me_id: walk.data.me_id ?? null,
-		more: walk.data.more === true && typeof walk.data.token === "string",
-		token: walk.data.token ?? null,
+		more,
+		token,
 	};
 }
 
