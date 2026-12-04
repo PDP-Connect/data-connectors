@@ -98,6 +98,12 @@ export interface Person {
 }
 
 export interface ConnectionsPage {
+	/** Connections dropped because they carried no usable `resourceName`.
+	 *  Optional only so hand-built page fixtures predating this field keep
+	 *  compiling; `GooglePeopleClient` always sets it. A non-zero count means
+	 *  the page is incomplete, so its `nextSyncToken` must not be saved as
+	 *  certifying the page (the caller in index.ts enforces that). */
+	readonly droppedCount?: number;
 	readonly nextPageToken: string | null;
 	readonly nextSyncToken: string | null;
 	readonly people: readonly Person[];
@@ -282,10 +288,12 @@ export class GooglePeopleClient {
 		if (body.connections !== undefined && !Array.isArray(body.connections)) {
 			throw new Error("google_people_invalid_connections");
 		}
-		const people = asArray(body.connections)
+		const connections = asArray(body.connections);
+		const people = connections
 			.map(toPerson)
 			.filter((person): person is Person => person !== null);
 		return {
+			droppedCount: connections.length - people.length,
 			nextPageToken: asString(body.nextPageToken),
 			nextSyncToken: asString(body.nextSyncToken),
 			people,

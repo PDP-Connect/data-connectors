@@ -8,6 +8,7 @@ import {
 	PeopleApiError,
 	PeopleSyncTokenExpiredError,
 } from "./api.ts";
+import { collectGoogleContacts } from "./index.ts";
 
 function jsonResponse(body: unknown, init?: ResponseInit): Response {
 	return new Response(JSON.stringify(body), {
@@ -37,6 +38,45 @@ function makeFetch(responses: readonly Response[]): {
 			return Promise.resolve(response);
 		},
 	};
+}
+
+async function collectWithConnectionsPage(
+	page: Awaited<ReturnType<GooglePeopleClient["listConnectionsPage"]>>,
+): Promise<readonly Record<string, unknown>[]> {
+	const emitted: Record<string, unknown>[] = [];
+	const ctx = {
+		requested: new Map([["people", {}]]),
+		state: {},
+		progress: () => Promise.resolve(),
+		emitRecord: () => Promise.resolve(),
+		emit: (msg: Record<string, unknown>) => {
+			emitted.push(msg);
+			return Promise.resolve();
+		},
+	};
+	await collectGoogleContacts(
+		ctx as unknown as Parameters<typeof collectGoogleContacts>[0],
+		{
+			clientFactory: () => ({
+				listConnectionsPage: () => Promise.resolve(page),
+				listContactGroups: () => Promise.resolve([]),
+			}),
+			getAccessToken: () =>
+				Promise.resolve({ accessToken: "fixture-access", expiresAt: 0 }),
+			now: () => Date.parse("2026-08-02T00:00:00Z"),
+		},
+	);
+	return emitted;
+}
+
+function peopleStateCursor(
+	emitted: readonly Record<string, unknown>[],
+): Record<string, unknown> {
+	const state = emitted.find(
+		(msg) => msg.type === "STATE" && msg.stream === "people",
+	);
+	assert.ok(state, "expected a people STATE message");
+	return state.cursor as Record<string, unknown>;
 }
 
 test("listConnectionsPage sends syncToken and requestSyncToken, and parses a person", async () => {
@@ -103,6 +143,7 @@ test("listConnectionsPage accepts an omitted connections field on an empty page"
 	});
 	const page = await client.listConnectionsPage({});
 	assert.deepEqual(page.people, []);
+	assert.equal(page.droppedCount, 0);
 	assert.equal(page.nextSyncToken, "fixture-checkpoint");
 });
 
@@ -121,6 +162,7 @@ test("listConnectionsPage surfaces PersonMetadata.deleted as a tombstone", async
 	});
 	const page = await client.listConnectionsPage({ syncToken: "sync-prior" });
 	assert.equal(page.people[0]?.deleted, true);
+	assert.equal(page.droppedCount, 0);
 });
 
 test("listConnectionsPage throws PeopleSyncTokenExpiredError on HTTP 410", async () => {
@@ -241,6 +283,7 @@ test("paged incremental requests retain both boundaries and wait for the sync ma
 	});
 	const first = await client.listConnectionsPage({ syncToken: "old+/=" });
 	assert.deepEqual(first, {
+		droppedCount: 0,
 		people: [],
 		nextPageToken: "cursor+/=",
 		nextSyncToken: null,
@@ -250,6 +293,7 @@ test("paged incremental requests retain both boundaries and wait for the sync ma
 		pageToken: "cursor+/=",
 	});
 	assert.deepEqual(final, {
+		droppedCount: 0,
 		people: [],
 		nextPageToken: null,
 		nextSyncToken: "renewed+/=",
@@ -284,13 +328,54 @@ test("a row without an identity is rejected while a minimal valid contact keeps 
 		accessToken: "fixture-only",
 		fetch: transport.fetch,
 	});
-	const { people } = await client.listConnectionsPage();
+	const page = await client.listConnectionsPage();
+	assert.equal(page.droppedCount, 2);
 	assert.deepEqual(
-		people.map(({ resourceName, memberships, deleted }) => [
+		page.people.map(({ resourceName, memberships, deleted }) => [
 			resourceName,
 			memberships,
 			deleted,
 		]),
 		[["people/fixture", ["contactGroups/fixture"], false]],
 	);
+});
+
+test("a connection without identity does not certify the page", async () => {
+	const transport = makeFetch([
+		jsonResponse({
+			connections: [
+				{ resourceName: "people/valid", metadata: { deleted: false } },
+				{ names: [{ displayName: "No Identity" }] },
+			],
+			nextSyncToken: "sync-next",
+		}),
+		jsonResponse({
+			connections: [
+				{ resourceName: "people/valid", metadata: { deleted: false } },
+			],
+			nextSyncToken: "sync-control",
+		}),
+	]);
+	const client = new GooglePeopleClient({
+		accessToken: "ya29.access",
+		fetch: transport.fetch,
+	});
+	// Read droppedCount through a cast so this test loads and fails by
+	// assertion on the base code, where the field does not exist yet.
+	const page = await client.listConnectionsPage({});
+	assert.equal(page.people.length, 1);
+	assert.equal((page as { droppedCount?: number }).droppedCount, 1);
+	const emitted = await collectWithConnectionsPage(page);
+	assert.equal(peopleStateCursor(emitted).sync_token, undefined);
+	assert.ok(
+		emitted.some(
+			(msg) =>
+				msg.type === "SKIP_RESULT" &&
+				msg.reason === "connection_without_identity",
+		),
+	);
+	const controlPage = await client.listConnectionsPage({});
+	assert.equal((controlPage as { droppedCount?: number }).droppedCount, 0);
+	const controlEmitted = await collectWithConnectionsPage(controlPage);
+	assert.equal(peopleStateCursor(controlEmitted).sync_token, "sync-control");
 });

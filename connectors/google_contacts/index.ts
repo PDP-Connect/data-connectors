@@ -199,6 +199,10 @@ interface SyncPeopleResult {
 	 *  check would reject is NOT counted, so a schema drift that silently
 	 *  drops contacts reads as a shortfall instead of a full green run. */
 	readonly covered: number;
+	/** Connections the API returned without a usable identity, dropped by
+	 *  the page mapper. Any drop makes the walk incomplete: the new sync
+	 *  token must not be saved, or the dropped contact is never read again. */
+	readonly droppedCount: number;
 	readonly fullResync: boolean;
 	readonly nextSyncToken: string | null;
 	readonly truncated: boolean;
@@ -216,6 +220,7 @@ async function syncPeoplePages(args: {
 	let nextSyncToken: string | null = null;
 	let considered = 0;
 	let covered = 0;
+	let droppedCount = 0;
 	const walk = await walkPagesWithCeiling({
 		maxPages,
 		fetchPage: async (pageNumber) => {
@@ -234,6 +239,12 @@ async function syncPeoplePages(args: {
 					count: page.value.people.length,
 				},
 			);
+			// Dropped rows were enumerated from the API, so they count as
+			// considered but never as covered: the coverage shortfall and the
+			// SKIP_RESULT in collectGoogleContacts are how the drop is reported.
+			const pageDropped = page.value.droppedCount ?? 0;
+			droppedCount += pageDropped;
+			considered += pageDropped;
 			for (const person of page.value.people) {
 				const record = personRecord(person);
 				considered += 1;
@@ -255,8 +266,16 @@ async function syncPeoplePages(args: {
 		},
 	});
 	return {
-		fullResync: !(syncToken || walk.truncated),
-		nextSyncToken: walk.truncated ? (syncToken ?? null) : nextSyncToken,
+		droppedCount,
+		fullResync: !(syncToken || walk.truncated || droppedCount > 0),
+		// A sync token certifies the walk complete. If any page dropped a
+		// connection, saving the new token would strand that contact behind
+		// it forever, so retain the input token (the delta is re-read next
+		// run) or, on a full walk with no input token, save none and force
+		// a full read next run. Empty pages and valid tombstones drop
+		// nothing and keep today's token.
+		nextSyncToken:
+			walk.truncated || droppedCount > 0 ? (syncToken ?? null) : nextSyncToken,
 		considered: considered + (walk.truncated ? 1 : 0),
 		covered,
 		truncated: walk.truncated,
@@ -417,12 +436,22 @@ export async function collectGoogleContacts(
 			diagnostics: { page_limit: maxPages, unread_pages: 1 },
 		});
 	}
+	if (result.droppedCount > 0) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "people",
+			reason: "connection_without_identity",
+			message: `Google Contacts skipped ${String(result.droppedCount)} connection(s) with no identity; the sync point was not advanced`,
+			diagnostics: { dropped_count: result.droppedCount },
+		});
+	}
 	const nextPeopleState: PeopleState = {
 		...(result.nextSyncToken
 			? {
 					sync_token: result.nextSyncToken,
-					// A capped walk retained the input token; its age has not changed.
-					...(result.truncated
+					// A capped or incomplete walk retained the input token; its
+					// age has not changed.
+					...(result.truncated || result.droppedCount > 0
 						? state.people?.synced_at === undefined
 							? {}
 							: { synced_at: state.people.synced_at }
