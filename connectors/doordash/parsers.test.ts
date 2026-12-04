@@ -335,3 +335,32 @@ test("orderItemRecords: dropping whitespace names preserves the next item's sour
 		},
 	]);
 });
+
+test("malformed member of a recognized order list is counted", () => {
+	for (const rows of [
+		[SYNTHETIC_NODE, {}],
+		[{}, SYNTHETIC_NODE],
+	]) {
+		const orders = parseOrdersResponse({ data: { orders: rows } });
+		const counts = orders as typeof orders & {
+			readonly invalidMembers?: number;
+			readonly rawLength?: number;
+		};
+		assert.deepEqual([...orders], [SYNTHETIC_NODE]);
+		assert.equal(counts.invalidMembers, 1);
+		assert.equal(counts.rawLength, 2);
+	}
+
+	const valid = parseOrdersResponse({
+		data: {
+			orders: [SYNTHETIC_NODE, { ...SYNTHETIC_NODE, orderUuid: "order-2" }],
+		},
+	});
+	const counts = valid as typeof valid & {
+		readonly invalidMembers?: number;
+		readonly rawLength?: number;
+	};
+	assert.equal(valid.length, 2);
+	assert.equal(counts.invalidMembers, 0);
+	assert.equal(counts.rawLength, 2);
+});

@@ -196,8 +196,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * detail queries) and DoorDash has changed that nesting before (the legacy
  * scraper's own `findOrdersInResponse` walks the whole tree for exactly this
  * reason). This applies the same structural heuristic — the first array of
- * objects whose first element looks like an order (has a `store`,
- * `orderUuid`, or `createdAt` field) — rather than a single brittle path.
+ * objects that contains an order-shaped member — rather than a single brittle
+ * path. Preserve the old direct-sibling priority for a first-member match.
  */
 function looksLikeOrderNode(value: unknown): value is DoorDashOrderNode {
 	if (!isRecord(value)) {
@@ -211,16 +211,30 @@ function looksLikeOrderNode(value: unknown): value is DoorDashOrderNode {
 	);
 }
 
+/** Counts are non-enumerable so existing array consumers see only valid orders. */
+export type ParsedDoorDashOrders = DoorDashOrderNode[] & {
+	readonly rawLength: number;
+	readonly invalidMembers: number;
+};
+
+function withOrderCounts(rows: readonly unknown[]): ParsedDoorDashOrders {
+	const orders = rows.filter(looksLikeOrderNode);
+	return Object.defineProperties(orders, {
+		rawLength: { value: rows.length },
+		invalidMembers: { value: rows.length - orders.length },
+	}) as ParsedDoorDashOrders;
+}
+
 export function findOrderNodesInResponse(
 	body: unknown,
 	depth = 0,
-): DoorDashOrderNode[] | null {
+): ParsedDoorDashOrders | null {
 	if (body === null || body === undefined || depth > 6) {
 		return null;
 	}
 	if (Array.isArray(body)) {
-		if (body.length > 0 && looksLikeOrderNode(body[0])) {
-			return body.filter(looksLikeOrderNode);
+		if (body.some(looksLikeOrderNode)) {
+			return withOrderCounts(body);
 		}
 		for (const entry of body) {
 			const found = findOrderNodesInResponse(entry, depth + 1);
@@ -238,7 +252,7 @@ export function findOrderNodesInResponse(
 				value.length > 0 &&
 				looksLikeOrderNode(value[0])
 			) {
-				return value.filter(looksLikeOrderNode);
+				return withOrderCounts(value);
 			}
 		}
 		for (const key of Object.keys(body)) {
@@ -255,7 +269,7 @@ export function findOrderNodesInResponse(
  *  into order nodes. Returns `[]` (not null) when nothing matches, so
  *  callers can distinguish "fetched, zero orders" from "response shape
  *  didn't parse" only via the raw body they still hold. */
-export function parseOrdersResponse(body: unknown): DoorDashOrderNode[] {
+export function parseOrdersResponse(body: unknown): ParsedDoorDashOrders {
 	const data = isRecord(body) && "data" in body ? body.data : body;
-	return findOrderNodesInResponse(data) ?? [];
+	return findOrderNodesInResponse(data) ?? withOrderCounts([]);
 }
