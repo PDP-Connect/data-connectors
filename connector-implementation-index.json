@@ -13973,7 +13973,7 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.27",
+				"version": "0.1.28",
 				"display_name": "Google Maps Timeline Import",
 				"brand": {
 					"icon": "icon.svg",
@@ -23709,7 +23709,7 @@
 				},
 				"connector_key": "slack",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
-				"version": "0.7.4",
+				"version": "0.7.5",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
@@ -27401,7 +27401,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.36",
+				"version": "1.0.37",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -34710,7 +34710,7 @@
 				},
 				"connector_key": "youtube-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube-takeout",
-				"version": "0.1.4",
+				"version": "0.1.5",
 				"display_name": "YouTube Takeout",
 				"brand": {
 					"icon": "icon.svg",
