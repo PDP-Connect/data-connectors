@@ -6286,7 +6286,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "src/scenario/browser-har-replay.test.ts",
-			line: 1017,
+			line: 1082,
 			column: 43,
 			category: "test_assertion_sequencing",
 			note: "sequential-replay equivalence test: the generated route is stateful, so each identity is asked in order",

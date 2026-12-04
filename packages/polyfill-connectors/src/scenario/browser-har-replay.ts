@@ -893,6 +893,7 @@ if (HOST_FETCH_BRIDGE_URL !== null) {
   const realHostFetch = globalThis.fetch;
   const bridgeOverUds = (payload) => new Promise((resolve, reject) => {
     const req = nodeHttp.request({ socketPath: HOST_FETCH_BRIDGE_UDS_PATH, path: "/", method: "POST", headers: { "content-type": "application/json" } }, (res) => {
+      res.setEncoding("utf8");
       let data = "";
       res.on("data", (chunk) => { data += chunk; });
       res.on("end", () => resolve(data));

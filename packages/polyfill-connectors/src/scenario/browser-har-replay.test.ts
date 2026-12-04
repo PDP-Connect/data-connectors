@@ -58,6 +58,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import {
 	type ApiRequestHarEntry,
@@ -141,6 +142,70 @@ function assertRejectsWithMessage(
 		return true;
 	});
 }
+
+test("generated UDS replay decodes a Unicode character split between response chunks", async () => {
+	await withTmpDirAsync(async (dir) => {
+		const harPath = join(dir, "fixture.har");
+		const storageStatePath = join(dir, "state.json");
+		writeFileSync(harPath, '{"log":{"entries":[]}}');
+		writeFileSync(storageStatePath, "{}");
+		const preloadPath = writeBrowserHarReplayPreload(
+			{
+				fixedNowIso: "2026-01-01T00:00:00.000Z",
+				harEntryCount: 0,
+				harPath,
+				storageStatePath,
+			},
+			{
+				clockTrace: [],
+				hostFetchBridge: {
+					url: "http://fixture.invalid/",
+					udsPath: "/fixture/replay.sock",
+				},
+			},
+		);
+		try {
+			const preload = readFileSync(preloadPath, "utf8");
+			const begin = preload.indexOf("const bridgeOverUds = ");
+			const end = preload.indexOf("const bridgeRequest = ", begin);
+			assert.ok(begin >= 0 && end > begin);
+			async function read(theText: string, splitAt: number) {
+				const bytes = Buffer.from(theText, "utf8");
+				const nodeHttp = {
+					request: (
+						_options: unknown,
+						onResponse: (r: PassThrough) => void,
+					) => ({
+						on() {},
+						end() {
+							const response = new PassThrough();
+							onResponse(response);
+							response.write(bytes.subarray(0, splitAt));
+							response.end(bytes.subarray(splitAt));
+						},
+					}),
+				};
+				const bridge = new Function(
+					"nodeHttp",
+					"HOST_FETCH_BRIDGE_UDS_PATH",
+					`${preload.slice(begin, end)}\nreturn bridgeOverUds;`,
+				)(nodeHttp, "/fixture/replay.sock") as (
+					payload: string,
+				) => Promise<string>;
+				return JSON.parse(await bridge("{}"));
+			}
+			const text = '{"value":"€"}';
+			assert.deepEqual(await read(text, Buffer.from(text).indexOf(0xe2) + 1), {
+				value: "€",
+			});
+			assert.deepEqual(await read('{"value":"ordinary"}', 5), {
+				value: "ordinary",
+			});
+		} finally {
+			rmSync(preloadPath, { force: true });
+		}
+	});
+});
 
 test("resolveBrowserEvidence: happy path — a well-formed HAR + storage-state pair resolves cleanly", () => {
 	withTmpDir((dir) => {
