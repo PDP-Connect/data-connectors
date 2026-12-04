@@ -354,10 +354,17 @@ export async function syncCollectionReport(args: {
 		if (!href) {
 			continue;
 		}
-		const status = statusCodeOf(block);
+		// Within a response, propstat describes a particular property, not the
+		// member itself; a property's 404 must never delete the contact.
+		const memberBlock = block.replace(/<(?:[\w.-]+:)?propstat\b[^>]*>[\s\S]*?<\/(?:[\w.-]+:)?propstat\s*>/gi, "");
+		const status = statusCodeOf(memberBlock);
 		if (status === 404) {
 			deletedHrefs.push(new URL(href, res.finalUrl).toString());
 			continue;
+		}
+		if (status !== null && (status < 200 || status >= 300)) {
+			// Do not return the replacement token for an incomplete delta.
+			throw new Error(`carddav_sync_collection_failed: member status=${String(status)}`);
 		}
 		const absoluteHref = new URL(href, res.finalUrl).toString();
 		// The collection's own href appears in the multistatus alongside its

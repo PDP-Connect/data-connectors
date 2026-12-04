@@ -564,6 +564,31 @@ test("syncCollectionReport: a genuinely transient HTTP-status failure is a plain
 	}
 });
 
+test("syncCollectionReport: mixed member failure withholds the replacement token", async () => {
+	const bookUrl = "https://contacts.example.test/card/";
+	const read = (last: string) => syncCollectionReport({
+		bookUrl,
+		authHeader: AUTH_HEADER,
+		fetchImpl: async () => syntheticResponse(207, {}, `<multistatus xmlns="DAV:">
+<response><href>/card/accepted.vcf</href><propstat><prop><address-data>BEGIN:VCARD</address-data></prop><status>HTTP/1.1 200 OK</status></propstat></response>
+<response><href>/card/deleted.vcf</href><status>HTTP/1.1 404 Not Found</status></response>
+<response><href>/card/bodyless.vcf</href><propstat><prop><address-data/></prop><status>HTTP/1.1 404 Not Found</status></propstat></response>
+${last}<sync-token>replacement-token</sync-token></multistatus>`),
+		trustedOrigins: ["https://contacts.example.test"],
+		priorSyncToken: "prior-token",
+	});
+	await assert.rejects(
+		read("<response><href>/card/unavailable.vcf</href><status>HTTP/1.1 503 Service Unavailable</status></response>"),
+		/carddav_sync_collection_failed: member status=503/,
+	);
+
+	const complete = await read("");
+	assert.equal(complete.syncToken, "replacement-token");
+	assert.deepEqual(complete.resources.map(({ href }) => href), [bookUrl + "accepted.vcf"]);
+	assert.deepEqual(complete.deletedHrefs, [bookUrl + "deleted.vcf"]);
+	assert.deepEqual(complete.hrefsMissingBodies, [bookUrl + "bodyless.vcf"]);
+});
+
 test("syncCollectionReport: reports enumerated members that carry no inlined address-data", async () => {
 	// Verbatim shape of iCloud's sync-collection multistatus (probe against
 	// p196-contacts.icloud.com, 2026-08-19): getetag only, no address-data, and
