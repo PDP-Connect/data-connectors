@@ -425,6 +425,67 @@ async function collectNamedPlaylistStream(
 	}
 }
 
+const CURSOR_TIMESTAMP_RE =
+	/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})$/u;
+
+/**
+ * Canonical UTC form of a cursor timestamp (`YYYY-MM-DDTHH:mm:ss.sssZ`, the
+ * format the shared parser's fixture records carry), or undefined when the
+ * value is not a real calendar time. Date.parse alone silently rolls an
+ * impossible date (Jun 31) into the next month, and a saved offset form
+ * misorders under lexicographic comparison, so components are round-tripped
+ * and equivalent offset/legacy forms are normalized to UTC. A value with no
+ * zone is rejected rather than read as local time.
+ */
+function canonicalCursorTimestamp(value: unknown): string | undefined {
+	if (typeof value !== "string") {
+		return undefined;
+	}
+	const m = CURSOR_TIMESTAMP_RE.exec(value);
+	if (!m) {
+		return undefined;
+	}
+	const [year = 0, month = 1, day = 1, hour = 0, minute = 0, second = 0] = m
+		.slice(1, 7)
+		.map((part) => Number(part));
+	const millisecond = Number((m[7] ?? "").padEnd(3, "0").slice(0, 3));
+	const zone = m[8] ?? "Z";
+	let offsetMinutes = 0;
+	if (zone !== "Z") {
+		const offsetHour = Number(zone.slice(1, 3));
+		const offsetMinute = Number(zone.slice(4, 6));
+		if (
+			offsetMinute > 59 ||
+			offsetHour > 14 ||
+			(offsetHour === 14 && offsetMinute !== 0)
+		) {
+			return undefined;
+		}
+		offsetMinutes =
+			(zone.startsWith("-") ? -1 : 1) * (offsetHour * 60 + offsetMinute);
+	}
+	const date = new Date(0);
+	date.setUTCFullYear(year, month - 1, day);
+	date.setUTCHours(hour, minute, second, millisecond);
+	if (
+		date.getUTCFullYear() !== year ||
+		date.getUTCMonth() !== month - 1 ||
+		date.getUTCDate() !== day ||
+		date.getUTCHours() !== hour ||
+		date.getUTCMinutes() !== minute ||
+		date.getUTCSeconds() !== second ||
+		date.getUTCMilliseconds() !== millisecond
+	) {
+		return undefined;
+	}
+	const canonical = new Date(
+		date.getTime() - offsetMinutes * 60_000,
+	).toISOString();
+	return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(canonical)
+		? canonical
+		: undefined;
+}
+
 async function collectWatchHistory(
 	ctx: CollectContext,
 	root: string,
@@ -453,15 +514,7 @@ async function collectWatchHistory(
 	// emitted on every run; ids derive from the entry's content, so an entry
 	// imported before upserts itself. The cursor only records the latest
 	// time seen.
-	const saved = streamState?.last_timestamp;
-	let latest =
-		typeof saved === "string" &&
-		/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$/u.test(
-			saved,
-		) &&
-		Number.isFinite(Date.parse(saved))
-			? saved
-			: undefined;
+	let latest = canonicalCursorTimestamp(streamState?.last_timestamp);
 	if (fact) fact.enumerated_count = json.length;
 	connectorDiagnostic("youtube_takeout", "watch_history_emit_start", {
 		phase: "emit",
@@ -481,8 +534,9 @@ async function collectWatchHistory(
 		}
 		await ctx.emitRecord(WATCH_HISTORY_STREAM, { ...record });
 		if (fact) fact.emitted_count += 1;
-		if (!latest || record.watched_at > latest) {
-			latest = record.watched_at;
+		const watchedAt = canonicalCursorTimestamp(record.watched_at);
+		if (watchedAt && (!latest || watchedAt > latest)) {
+			latest = watchedAt;
 		}
 	}
 	await ctx.emit({

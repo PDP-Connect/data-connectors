@@ -230,6 +230,89 @@ test("watch_history: a later archive yields entries at or before the saved curso
 	);
 });
 
+test("watch_history: an impossible saved cursor is replaced by the latest real entry time", async () => {
+	// Jun 31 does not exist; Date.parse would roll it into Jul 1 and the old
+	// lexicographic comparison would keep it ahead of every real entry. The
+	// invalid state must be replaced by a real reviewable time, and entries
+	// at or before it must still emit.
+	const watch = (time: string, id: string) => ({
+		header: "YouTube",
+		title: `Watched video ${id}`,
+		titleUrl: `https://www.youtube.com/watch?v=${id}`,
+		time,
+	});
+	const entries = [
+		watch("2024-06-05T13:45:22.123Z", "latest00001"),
+		watch("2024-06-05T13:45:22.123Z", "equal000002"),
+		watch("2024-06-01T08:00:00.500Z", "older000003"),
+	];
+	await withExportDir(
+		{
+			"YouTube and YouTube Music/history/watch-history.json":
+				JSON.stringify(entries),
+		},
+		async (dir) => {
+			const result = await run(dir, ["watch_history"], {
+				watch_history: { last_timestamp: "2024-06-31T13:45:22.123Z" },
+			});
+			const records = recordsOf(result, "watch_history");
+			assert.deepEqual(records.map((r) => String(r.video_id)).sort(), [
+				"equal000002",
+				"latest00001",
+				"older000003",
+			]);
+			const state = messagesOf(result, "STATE").find(
+				(m) => (m as { stream?: string }).stream === "watch_history",
+			) as { cursor?: Record<string, unknown> } | undefined;
+			assert.equal(state?.cursor?.last_timestamp, "2024-06-05T13:45:22.123Z");
+		},
+	);
+});
+
+test("watch_history: a saved offset cursor is normalized to canonical UTC", async () => {
+	// 15:45+02:00 is 13:45Z. Lexicographically the offset form sorts after a
+	// genuinely newer 14:00Z entry, so it must be normalized before comparing;
+	// the instant itself is preserved when nothing newer arrives.
+	const watch = (time: string, id: string) => ({
+		header: "YouTube",
+		title: `Watched video ${id}`,
+		titleUrl: `https://www.youtube.com/watch?v=${id}`,
+		time,
+	});
+	await withExportDir(
+		{
+			"YouTube and YouTube Music/history/watch-history.json": JSON.stringify([
+				watch("2024-06-05T13:45:22.123Z", "equal000001"),
+			]),
+		},
+		async (dir) => {
+			const stateOf = (result: { messages?: unknown[] }) =>
+				messagesOf(result, "STATE").find(
+					(m) => (m as { stream?: string }).stream === "watch_history",
+				) as { cursor?: Record<string, unknown> } | undefined;
+			const saved = {
+				watch_history: { last_timestamp: "2024-06-05T15:45:22.123+02:00" },
+			};
+			const preserved = await run(dir, ["watch_history"], saved);
+			assert.equal(
+				stateOf(preserved)?.cursor?.last_timestamp,
+				"2024-06-05T13:45:22.123Z",
+			);
+			await writeFile(
+				join(dir, "YouTube and YouTube Music/history/watch-history.json"),
+				JSON.stringify([watch("2024-06-05T14:00:00.000Z", "newer000002")]),
+				"utf8",
+			);
+			const advanced = await run(dir, ["watch_history"], saved);
+			assert.equal(recordsOf(advanced, "watch_history").length, 1);
+			assert.equal(
+				stateOf(advanced)?.cursor?.last_timestamp,
+				"2024-06-05T14:00:00.000Z",
+			);
+		},
+	);
+});
+
 test("playlists + playlist_items: an index file with one per-item CSV emits both streams", async () => {
 	await withExportDir(
 		{
