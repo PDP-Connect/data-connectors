@@ -806,6 +806,51 @@ const threadReads = (requests: readonly ServedRequest[]) =>
 			request.url.pathname !== "/rest/thread/list_ask_threads",
 	);
 
+test("an unreadable library row does not claim the remaining details succeeded", async () => {
+	const library = scriptedLibrary({
+		listPage: () => [
+			threadItem(1, true),
+			{ ...threadItem(2, false), context_uuid: undefined, uuid: undefined },
+		],
+		thread: () =>
+			new Response("{}", {
+				status: 404,
+				headers: { "content-type": "application/json" },
+			}),
+	});
+	await withBrowser(library.serve, async () => {
+		const h = harness(ALL_STREAMS, page());
+		await collectPerplexity(h.ctx, { threadDelayMs: 0 });
+		assert.equal(threadReads(library.requests).length, 1);
+		assert.equal(
+			h.records.filter((record) => record.stream === "conversations").length,
+			1,
+		);
+		const notices = h.messages.flatMap((message) =>
+			message.type === "SKIP_RESULT" &&
+			message.message?.includes("could not be read from the library list")
+				? [message.message]
+				: [],
+		);
+		assert.equal(notices.length, 2);
+		for (const notice of notices) {
+			assert.doesNotMatch(notice, /everything else was collected normally/i);
+			assert.match(notice, /attempt to read the remaining threads/);
+			assert.match(notice, /no checkpoint/);
+		}
+		assert.ok(
+			h.messages.some((message) => String(message.type) === "DETAIL_GAP"),
+		);
+		assert.ok(
+			!h.messages.some(
+				(message) =>
+					message.type === "STATE" ||
+					String(message.type) === "DETAIL_COVERAGE",
+			),
+		);
+	});
+});
+
 test("a short list page that says there is more is followed, not taken as the end", async () => {
 	const library = scriptedLibrary({
 		listPage: (offset) =>

@@ -1589,7 +1589,7 @@ export async function collectPerplexity(
 				await failStream(
 					ctx,
 					stream,
-					`${String(unreadableThreads)} Perplexity thread(s) could not be read from the library list and were skipped. Everything else was collected normally.`,
+					`${String(unreadableThreads)} Perplexity thread(s) could not be read from the library list and were skipped. This run will attempt to read the remaining threads but will save no checkpoint.`,
 					RETRY_ON_CONNECTOR_UPGRADE,
 				);
 			}
