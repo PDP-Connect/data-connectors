@@ -1269,3 +1269,17 @@ test("buildMessageBodyRecord: oversized plain and HTML bodies use exact blobs", 
 		assert.equal(validateRecord("message_bodies", rec).ok, true);
 	}
 });
+
+test("classifyBodySource: HTML fallback decodes one layer without consuming escaped references", () => {
+	const html =
+		"<p>  &amp;lt; &amp;#65; &#x26;lt; &lt; &#65; &nbsp; </p><p>Second   line</p>";
+	assert.deepEqual(classifyBodySource(null, html), {
+		bodyText: "&lt; &#65; &lt; < A\nSecond line",
+		bodySource: "html_stripped",
+	});
+	const plain = "plain  &amp;lt;\nnew line";
+	assert.deepEqual(classifyBodySource(plain, html), {
+		bodyText: plain,
+		bodySource: "text_plain",
+	});
+});
