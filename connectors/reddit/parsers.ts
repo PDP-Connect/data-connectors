@@ -64,7 +64,8 @@ export const isoFromUnix = (
 		return null;
 	}
 	const date = new Date(n * 1000);
-	return Number.isNaN(date.getTime()) ? null : date.toISOString();
+	const year = date.getUTCFullYear();
+	return Number.isFinite(year) && year <= 9999 ? date.toISOString() : null;
 };
 
 export const absolutePermalink = (

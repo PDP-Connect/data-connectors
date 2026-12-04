@@ -58,8 +58,11 @@ test("isoFromUnix: out-of-range positive seconds return null", () => {
 	assert.equal(isoFromUnix("1e20"), null);
 });
 
-test("isoFromUnix: largest valid seconds value remains an ISO string", () => {
-	assert.equal(isoFromUnix(8.64e12), "+275760-09-13T00:00:00.000Z");
+test("isoFromUnix: date output stays within RFC3339's four-digit year range", () => {
+	assert.equal(isoFromUnix(253_402_300_799), "9999-12-31T23:59:59.000Z");
+	assert.equal(isoFromUnix(253_402_300_800), null);
+	assert.equal(isoFromUnix(8.64e12), null);
+	assert.equal(isoFromUnix(1_712_055_174), "2024-04-02T10:52:54.000Z");
 });
 
 // ─── domainOf ───────────────────────────────────────────────────────────
