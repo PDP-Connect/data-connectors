@@ -321,12 +321,12 @@ function assertListingEnvelope(
 }
 
 /**
- * Paginate a Reddit listing. Newest-first, opaque `after` cursor. Stops
- * at an empty page, the end cursor, or the page cap. The optional creation
- * cursor is retained for parser-level compatibility; collection passes null
- * so every requested observation is revisited. The fetch function is injected
- * so integration tests can run this against a fake listing server
- * without a browser.
+ * Paginate a Reddit listing. Newest-first, opaque `after` cursor. It stops
+ * at an empty page only when there is no continuation, at the end cursor,
+ * or at the page cap. The optional creation cursor is retained for
+ * parser-level compatibility; collection passes null so every requested
+ * observation is revisited. The fetch function is injected so integration
+ * tests can run this against a fake listing server without a browser.
  */
 export type RedditListingFetch = (path: string) => Promise<RedditFetchResult>;
 
@@ -443,7 +443,7 @@ export async function paginate(
 				total_seen: all.length + children.length,
 				cursor_present: Boolean(nextAfter(json)),
 			});
-			if (children.length === 0) {
+			if (children.length === 0 && !nextAfter(json)) {
 				return false;
 			}
 			if (appendNewChildren(children, sinceEpochUtc, all, order)) {
