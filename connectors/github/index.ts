@@ -1028,21 +1028,21 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 			resumeFloor = undefined;
 			path = STARS_LIST;
 		} else {
-			// Entries after the witness shifted into this page since the saved
-			// run and have never been emitted; emit that tail, then continue
-			// from this page's live next link (null when the list shrank to
-			// end here, which completes the walk honestly).
-			const tail = witnessEntries.slice(witnessIndex + 1);
-			totalSeen += tail.length;
-			const tailResult = await emitStarredPage(
+			// Replay the whole verified page: a row before the witness may
+			// now have a usable repo, even at the same timestamp. Upserts
+			// by record id make replay safe. Count every row considered so
+			// a missing repo still leaves the run partial. Continue via the
+			// live next link, which may now be null.
+			totalSeen += witnessEntries.length;
+			const witnessResult = await emitStarredPage(
 				ctx,
-				tail,
+				witnessEntries,
 				priorStarred,
 				latestStarred,
 			);
-			latestStarred = tailResult.latest;
-			droppedTotal += tailResult.dropped;
-			totalEvaluated += tailResult.evaluated;
+			latestStarred = witnessResult.latest;
+			droppedTotal += witnessResult.dropped;
+			totalEvaluated += witnessResult.evaluated;
 			boundary = lastStarsBoundary(witnessEntries);
 			path = witnessPage.nextUrl;
 		}

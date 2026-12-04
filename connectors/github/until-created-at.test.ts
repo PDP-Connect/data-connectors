@@ -229,7 +229,7 @@ test("a capped first stars inventory resumes from its next page", async (t) => {
 	await collectStarred(next.ctx);
 	// Resume re-reads page 2 to verify the boundary witness before page 3.
 	assert.deepEqual(calls, [1, 2, 2, 3]);
-	assert.deepEqual(next.ids(), ["3"]);
+	assert.deepEqual(next.ids(), ["2", "3"]);
 	assert.deepEqual(next.cursor(), { last_starred_at: "2026-06-03T00:00:00Z" });
 	total = 1;
 	const clean = makeCtx("starred");
@@ -291,6 +291,67 @@ test("a star removed between capped runs does not lose a later star", async (t) 
 	assert.deepEqual(cursor, { last_starred_at: "2026-05-29T00:00:00Z" });
 });
 
+test("a repaired row before the saved witness is emitted on resume", async (t) => {
+	__setMaxGithubListPages(1);
+	t.after(() => __setMaxGithubListPages(200));
+	const at = "2026-06-04T00:00:00Z";
+	const star = (id: number) => ({
+		starred_at: at,
+		repo: {
+			id,
+			name: `repo-${id}`,
+			full_name: `acme/repo-${id}`,
+			owner: { login: "acme" },
+		},
+	});
+	const missing = { starred_at: at };
+	let repaired = false;
+	const calls: number[] = [];
+	t.mock.method(globalThis, "fetch", (input: string) => {
+		const page = Number(new URL(input).searchParams.get("page") ?? 1);
+		calls.push(page);
+		return Promise.resolve(
+			new Response(
+				JSON.stringify(
+					page === 1 ? [repaired ? star(1) : missing, star(2), missing] : [],
+				),
+				{
+					headers:
+						page === 1
+							? {
+									link: '<https://api.github.com/user/starred?per_page=100&sort=created_at&direction=desc&page=2>; rel="next"',
+								}
+							: {},
+				},
+			),
+		);
+	});
+	const first = makeCtx("starred");
+	await collectStarred(first.ctx);
+	assert.deepEqual(first.ids(), ["2"]);
+	assert.deepEqual(first.cursor(), {
+		last_starred_at: null,
+		stars_continuation: {
+			page: 2,
+			latest: at,
+			since: null,
+			until: UNTIL,
+			boundary: { repo_id: "2", starred_at: at },
+		},
+	});
+	repaired = true;
+	const next = makeCtx("starred");
+	next.ctx.state.starred = first.cursor();
+	await collectStarred(next.ctx);
+	assert.ok(
+		next.ids().includes("1"),
+		"the repaired prefix row is emitted on resume",
+	);
+	assert.deepEqual(next.ids(), ["1", "2"]);
+	assert.deepEqual(next.cursor(), { last_starred_at: at });
+	assert.deepEqual(calls, [1, 1, 2]);
+});
+
 test("a capped page whose last star has no repo still advances", async (t) => {
 	__setMaxGithubListPages(1);
 	t.after(() => __setMaxGithubListPages(200));
@@ -338,7 +399,7 @@ test("a capped page whose last star has no repo still advances", async (t) => {
 	const next = makeCtx("starred");
 	next.ctx.state.starred = first.cursor();
 	await collectStarred(next.ctx);
-	assert.deepEqual(next.ids(), ["2"]);
+	assert.deepEqual(next.ids(), ["1", "2"]);
 	assert.deepEqual(calls, [1, 1, 2]);
 
 	damagedOnly = true;
