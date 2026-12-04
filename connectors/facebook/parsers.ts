@@ -565,9 +565,10 @@ function insideFriendsSection(context: ConnectionContext): boolean {
 }
 
 /**
- * The friends list: a `pageItems` collection whose every item is a confirmed
- * friend. An empty one counts only inside the profile's FRIENDS section, so
- * an empty unrelated collection is never taken for "no friends".
+ * The friends list: a `pageItems` collection. In the explicit FRIENDS
+ * section, a confirmed friend anchors a mixed page so its unreadable edges
+ * remain visible to the reader. Outside that section require every edge to
+ * be a confirmed friend, and never treat an unrelated empty list as friends.
  */
 export const matchFriendsConnection: ConnectionMatcher = (
 	key,
@@ -576,8 +577,10 @@ export const matchFriendsConnection: ConnectionMatcher = (
 ) => {
 	if (key !== "pageItems") return false;
 	const edges = asArray(connection.edges) ?? [];
-	if (edges.length === 0) return insideFriendsSection(context);
-	return edges.every(isFriendItem);
+	if (insideFriendsSection(context)) {
+		return edges.length === 0 || edges.some(isFriendItem);
+	}
+	return edges.length > 0 && edges.every(isFriendItem);
 };
 
 /** The joined-groups list key path observed live on `/groups/joins/`: `viewer.all_joined_groups.tab_groups_list`. */
