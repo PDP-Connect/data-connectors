@@ -13,6 +13,22 @@ const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 export function prepareEvidence({ report, profile, artifact, digest, runDate }) {
   if (digest !== `sha256:${hash(artifact)}`) throw new Error("Connector manifest digest mismatch.");
   const manifest = JSON.parse(artifact);
+  const validDay = typeof runDate === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(runDate)
+    ? new Date(`${runDate}T00:00:00.000Z`) : null;
+  if (!validDay || !Number.isFinite(validDay.getTime()) || validDay.toISOString().slice(0, 10) !== runDate) {
+    throw new Error("Evidence run date must be a valid UTC calendar date.");
+  }
+  if (!Array.isArray(manifest?.layers) || manifest.layers.some((layer) =>
+    !layer || typeof layer !== "object" || Array.isArray(layer) ||
+    typeof layer.mediaType !== "string" || typeof layer.digest !== "string"
+  )) {
+    throw new Error("The artifact contains invalid layer evidence.");
+  }
+  if (!Array.isArray(report?.steps) || report.steps.some((step) =>
+    !step || typeof step !== "object" || Array.isArray(step)
+  )) {
+    throw new Error("The report contains invalid checks.");
+  }
   const connectorKey = manifest.annotations?.["dev.pdpp.connector.key"];
   const revision = manifest.annotations?.["org.opencontainers.image.revision"];
   const version = manifest.annotations?.["org.opencontainers.image.version"];
