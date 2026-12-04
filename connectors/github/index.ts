@@ -872,18 +872,54 @@ async function emitStarredPage(
 	return { dropped, evaluated, latest, stop: false };
 }
 
+interface StarsContinuation {
+	page: number;
+	latest: string | null;
+	since: string | null;
+	until: string | null;
+}
+const STARS_LIST = "/user/starred?per_page=100&sort=created&direction=desc";
+
+function starsContinuationPage(path: string): number | null {
+	const url = new URL(path, "https://api.github.com");
+	if (
+		url.pathname !== "/user/starred" ||
+		url.origin !== "https://api.github.com"
+	)
+		return null;
+	const page = Number(url.searchParams.get("page"));
+	return Number.isSafeInteger(page) && page > 1 ? page : null;
+}
+
 export async function collectStarred(ctx: StreamCtx): Promise<void> {
 	await ctx.progress("Fetching starred repositories", {
 		stream: "starred",
 		phase: "start",
 	});
 	const starredState = ctx.state.starred as
-		| { last_starred_at?: string }
+		| { last_starred_at?: string; stars_continuation?: StarsContinuation }
 		| undefined;
 	const priorStarred = starredState?.last_starred_at;
-	let latestStarred: string | null | undefined = priorStarred;
-	let path: string | null =
-		"/user/starred?per_page=100&sort=created&direction=desc";
+	const range = ctx.requested.get("starred")?.time_range;
+	const since = range?.since ?? null;
+	const until = range?.until ?? null;
+	const saved = starredState?.stars_continuation;
+	const resume =
+		!priorStarred &&
+		saved &&
+		saved.since === since &&
+		saved.until === until &&
+		Number.isSafeInteger(saved.page) &&
+		saved.page > 1 &&
+		(saved.latest === null ||
+			(typeof saved.latest === "string" &&
+				Number.isFinite(Date.parse(saved.latest))))
+			? saved
+			: undefined;
+	let latestStarred: string | null | undefined = resume?.latest ?? priorStarred;
+	let path: string | null = resume
+		? `${STARS_LIST}&page=${resume.page}`
+		: STARS_LIST;
 	let stop = false;
 	let pageIndex = 0;
 	let totalSeen = 0;
@@ -893,7 +929,7 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 	// `emitStarredPage`). The honest `considered` denominator.
 	let totalEvaluated = 0;
 	const visitedPaths = new Set<string>();
-	while (path && !stop) {
+	while (path && !stop && (priorStarred || pageIndex < maxGithubListPages)) {
 		await guardGithubPagination(ctx, "starred", path, pageIndex, visitedPaths);
 		// Use star:timestamp media type to get starred_at
 		const pageExtra = {
@@ -938,6 +974,26 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 		path = page.nextUrl;
 		pageIndex += 1;
 	}
+	const capped = !stop && path !== null;
+	let continuation: StarsContinuation | undefined;
+	if (capped && path) {
+		if (visitedPaths.has(path))
+			await failGithubPagination(ctx, "starred", "repeated_next", pageIndex);
+		const page = starsContinuationPage(path);
+		if (page === null || (resume && page <= resume.page)) {
+			await failGithubPagination(ctx, "starred", "repeated_next", pageIndex);
+		} else {
+			continuation = { page, latest: latestStarred ?? null, since, until };
+			await ctx.emit({
+				type: "SKIP_RESULT",
+				stream: "starred",
+				reason: "github_pagination_cap_exceeded",
+				message:
+					"This run stopped at the GitHub starred repository page limit; the next run will continue.",
+				diagnostics: { page_cap: maxGithubListPages, page_count: pageIndex },
+			});
+		}
+	}
 	// Stream-level skip evidence: a run that silently drops malformed/unavailable
 	// starred entries must not look complete. One bounded summary per run (count
 	// only — there is nothing to identify; `repo` was absent). No per-item flood.
@@ -960,13 +1016,15 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 	await declareListConsidered(
 		ctx,
 		"starred",
-		totalEvaluated,
+		totalEvaluated + (continuation ? 1 : 0),
 		totalEvaluated - droppedTotal,
 	);
 	await ctx.emit({
 		type: "STATE",
 		stream: "starred",
-		cursor: { last_starred_at: latestStarred || priorStarred || null },
+		cursor: continuation
+			? { last_starred_at: null, stars_continuation: continuation }
+			: { last_starred_at: latestStarred || priorStarred || null },
 	});
 }
 

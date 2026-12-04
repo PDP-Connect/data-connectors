@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
+	__setMaxGithubListPages,
 	collectEvents,
 	collectGists,
 	collectIssues,
@@ -162,4 +163,74 @@ test("collectEvents: an event at or after until does not move the cursor past un
 		JSON.stringify(cursor()).includes(CAPPED),
 		JSON.stringify(cursor()),
 	);
+});
+
+test("a capped first stars inventory resumes from its next page", async (t) => {
+	__setMaxGithubListPages(2);
+	t.after(() => __setMaxGithubListPages(200));
+	const calls: number[] = [];
+	let total = 3;
+	t.mock.method(globalThis, "fetch", (input: string) => {
+		const page = Number(new URL(input).searchParams.get("page") ?? 1);
+		calls.push(page);
+		const next =
+			page < total
+				? {
+						link: `<https://api.github.com/user/starred?per_page=100&sort=created&direction=desc&page=${page + 1}>; rel="next"`,
+					}
+				: {};
+		return Promise.resolve(
+			new Response(
+				JSON.stringify([
+					{
+						starred_at: `2026-06-0${4 - page}T00:00:00Z`,
+						repo: {
+							id: page,
+							name: `repo-${page}`,
+							full_name: `acme/repo-${page}`,
+							owner: { login: "acme" },
+						},
+					},
+				]),
+				{ headers: new Headers(next) },
+			),
+		);
+	});
+	const first = makeCtx("starred");
+	const notices: Array<Parameters<StreamCtx["emit"]>[0]> = [];
+	const write = first.ctx.emit;
+	first.ctx.emit = async (message) => {
+		notices.push(message);
+		await write(message);
+	};
+	await assert.doesNotReject(collectStarred(first.ctx));
+	assert.deepEqual(calls, [1, 2]);
+	assert.deepEqual(first.ids(), ["1", "2"]);
+	assert.equal(
+		notices.filter(
+			(m) =>
+				m.type === "SKIP_RESULT" &&
+				m.reason === "github_pagination_cap_exceeded",
+		).length,
+		1,
+	);
+	assert.deepEqual(first.cursor(), {
+		last_starred_at: null,
+		stars_continuation: {
+			page: 3,
+			latest: "2026-06-03T00:00:00Z",
+			since: null,
+			until: UNTIL,
+		},
+	});
+	const next = makeCtx("starred");
+	next.ctx.state.starred = first.cursor();
+	await collectStarred(next.ctx);
+	assert.deepEqual(calls, [1, 2, 3]);
+	assert.deepEqual(next.ids(), ["3"]);
+	assert.deepEqual(next.cursor(), { last_starred_at: "2026-06-03T00:00:00Z" });
+	total = 1;
+	const clean = makeCtx("starred");
+	await collectStarred(clean.ctx);
+	assert.deepEqual(clean.cursor(), { last_starred_at: "2026-06-03T00:00:00Z" });
 });
