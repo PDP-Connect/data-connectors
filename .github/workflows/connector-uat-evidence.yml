@@ -1,0 +1,97 @@
+name: Connector UAT evidence
+on:
+  pull_request:
+    paths:
+      - .github/workflows/connector-uat-evidence.yml
+      - scripts/connector-uat-evidence.mjs
+      - scripts/connector-uat-evidence.test.mjs
+  workflow_dispatch:
+    inputs:
+      connector:
+        description: Connector folder key, such as github_browser
+        required: true
+        type: string
+      digest:
+        description: Published connector artifact digest
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  evidence:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      # The PR run proves the pipeline on the exact UAT fixture release.
+      CONNECTOR: ${{ inputs.connector || 'github_browser' }}
+      DIGEST: ${{ inputs.digest || 'sha256:e07b81d3084353af436c1d011755e1906003edc8dd3e6a873f8a290b8ea54677' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.15.0
+      - uses: oras-project/setup-oras@005458ad77f1c8facd38a094e4af2e69e5607ff4 # v2.0.2
+        with:
+          version: 1.3.3
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.1.3
+      - name: Verify the released connector
+        id: subject
+        run: |
+          [[ "$CONNECTOR" =~ ^[a-z0-9_-]+$ && "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          artifact="ghcr.io/pdp-connect/connector/${CONNECTOR//_/-}@$DIGEST"
+          cosign verify --certificate-identity 'https://github.com/PDP-Connect/data-connectors/.github/workflows/publish-polyfill-connectors.yml@refs/heads/main' --certificate-oidc-issuer https://token.actions.githubusercontent.com "$artifact" > "$RUNNER_TEMP/verified-signature.json"
+          oras manifest fetch "$artifact" > "$RUNNER_TEMP/connector-manifest.json"
+          oras pull --output "$RUNNER_TEMP/connector-artifact" "$artifact"
+          revision=$(jq -er '.annotations["org.opencontainers.image.revision"] | select(test("^[a-f0-9]{40}$"))' "$RUNNER_TEMP/connector-manifest.json")
+          printf 'revision=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.subject.outputs.revision }}
+          path: connector-source
+          persist-credentials: false
+      - name: Prepare the fixture network namespace
+        run: |
+          key=kernel.apparmor_restrict_unprivileged_userns
+          if sysctl -n "$key" >/dev/null 2>&1; then
+            sudo sysctl -w "$key=0"
+          fi
+          command -v bwrap >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q bubblewrap; }
+          bwrap --dev-bind / / --tmpfs /tmp --unshare-net true
+      - name: Run fixture checks on the released source
+        working-directory: connector-source
+        env:
+          CONFORMANCE_BASE_REF: ${{ steps.subject.outputs.revision }}
+        run: |
+          npm ci
+          npm ci --prefix packages/polyfill-connectors/test-tools
+          result=0
+          scripts/test-sandbox/test-sandbox --net none --receipt "$RUNNER_TEMP/fixture-sandbox.json" \
+            -- npm --silent run conformance -- "$CONNECTOR" --json > "$RUNNER_TEMP/source-report.json" || result=$?
+          [[ "$result" == 0 || "$result" == 1 ]]
+          jq -e --argjson result "$result" '
+            .tool == "test-sandbox" and .exit == $result and .timed_out == false and
+            (.enforcement == "netns" or .enforcement == "cgroup+netns")
+          ' "$RUNNER_TEMP/fixture-sandbox.json" >/dev/null
+          jq -e --arg revision "$CONFORMANCE_BASE_REF" '.base_revision == $revision' \
+            "$RUNNER_TEMP/source-report.json" >/dev/null
+      - name: Prepare shareable evidence
+        run: |
+          node --test scripts/connector-uat-evidence.test.mjs
+          node scripts/connector-uat-evidence.mjs "$RUNNER_TEMP/source-report.json" "$RUNNER_TEMP/connector-manifest.json" \
+            "$RUNNER_TEMP/connector-artifact/collection-profile.json" "$DIGEST" "$(date -u +%F)" "$RUNNER_TEMP/connector-evidence"
+          cp "$RUNNER_TEMP/fixture-sandbox.json" "$RUNNER_TEMP/connector-evidence/sandbox.json"
+          jq -n --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            --arg workflow_revision "$GITHUB_WORKFLOW_SHA" --arg artifact "$DIGEST" \
+            --arg base_revision "$(jq -er .base_revision "$RUNNER_TEMP/source-report.json")" \
+            '{run_url:$run,workflow_revision:$workflow_revision,artifact_digest:$artifact,base_revision:$base_revision}' \
+            > "$RUNNER_TEMP/connector-evidence/ci-run.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: connector-uat-evidence
+          path: ${{ runner.temp }}/connector-evidence
+          if-no-files-found: error
