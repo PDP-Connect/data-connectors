@@ -358,3 +358,28 @@ test("blank file identities are counted as gaps, not emitted as keys", () => {
 		["FSYNTHETIC"],
 	);
 });
+
+test("Slack Browser checkpoints accept whole representable decimal tokens only", () => {
+	for (const ts of [
+		"1790450000.000200_tail",
+		"20.125e",
+		"20.125.",
+		"20.125\n",
+		"8640000000001",
+		"253402300800",
+	]) {
+		assert.equal(slackTsSeconds(ts), 0, ts);
+	}
+	assert.equal(slackTsSeconds("1790450000.000200"), 1_790_450_000.0002);
+	assert.equal(slackTsSeconds(undefined), 0);
+	const message = {
+		ts: "100.000000",
+		reply_count: 1,
+		latest_reply: "200.000000junk",
+	} as Parameters<typeof threadActiveSince>[0];
+	assert.equal(threadActiveSince(message, 200), false);
+	assert.equal(
+		threadActiveSince({ ...message, latest_reply: "200.000000" }, 200),
+		true,
+	);
+});

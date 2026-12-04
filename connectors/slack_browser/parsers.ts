@@ -38,8 +38,10 @@ import type {
 
 /** Slack "seconds.micros" → seconds, or 0 when absent or unparseable. */
 export function slackTsSeconds(ts: string | undefined): number {
-	const seconds = Number.parseFloat(ts ?? "");
-	return Number.isFinite(seconds) ? seconds : 0;
+	if (!ts || ts.trim() !== ts || !/^\d+(?:\.\d+)?$/u.test(ts)) return 0;
+	const seconds = Number(ts);
+	const year = new Date(seconds * 1000).getUTCFullYear();
+	return Number.isFinite(year) && year <= 9999 ? seconds : 0;
 }
 
 /** A message that starts a thread, or is not in one: its own ts is the thread's. */
