@@ -583,3 +583,9 @@ test("buildRuleRecord: ellipsis fits within 4000 characters", () => {
 	assert.equal((record.rule_text as string).length, 4000);
 	assert.equal(record.rule_text, `${"x".repeat(3999)}…`);
 });
+
+test("epochToIso keeps the last four-digit year and supported fractions", () => {
+	assert.equal(epochToIso(253_402_300_800), null);
+	assert.equal(epochToIso(253_402_300_799.999), "9999-12-31T23:59:59.999Z");
+	assert.equal(epochToIso(1.125), "1970-01-01T00:00:01.125Z");
+});

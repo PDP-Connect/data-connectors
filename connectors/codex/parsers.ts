@@ -69,7 +69,8 @@ export function epochToIso(sec: number | null | undefined): string | null {
 		return null;
 	}
 	const date = new Date(sec * 1000);
-	return Number.isNaN(date.getTime()) ? null : date.toISOString();
+	const year = date.getUTCFullYear();
+	return Number.isFinite(year) && year <= 9999 ? date.toISOString() : null;
 }
 
 const ZONED_TIMESTAMP_RE =
