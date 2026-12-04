@@ -413,7 +413,10 @@ export function pinnedRepositoryRecord(
 	node: GitHubPinnedRepoNode,
 	position: number,
 ): Record<string, unknown> | null {
-	if (!node.nameWithOwner) {
+	if (
+		typeof node.nameWithOwner !== "string" ||
+		node.nameWithOwner.trim().length === 0
+	) {
 		return null;
 	}
 	const languageNodes = node.languages?.nodes ?? [];
