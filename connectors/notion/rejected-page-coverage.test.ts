@@ -250,7 +250,13 @@ test("a steady-state run whose cursor suppresses every page still reads fully co
 	const messages = await runWithPages(
 		`[${page(GOOD_PAGE_ID, "Fine")}, ${page(BAD_PAGE_ID, "Also fine")}]`,
 		{
-			pages: { last_edited_time: "2030-01-01T00:00:00.000Z" },
+			pages: {
+				last_edited_time: "2030-01-01T00:00:00.000Z",
+				delivered_edits: {
+					[GOOD_PAGE_ID]: JSON.stringify(["2026-08-12T01:00:00.000Z", false]),
+					[BAD_PAGE_ID]: JSON.stringify(["2026-08-12T01:00:00.000Z", false]),
+				},
+			},
 		},
 	);
 
@@ -268,12 +274,18 @@ test("a steady-state run whose cursor suppresses every page still reads fully co
 	);
 });
 
-function pagesCursor(messages: readonly EmittedMessage[]) {
+function pagesCursor(messages: readonly EmittedMessage[]): {
+	last_edited_time: string | null;
+	delivered_edits?: Record<string, string>;
+} {
 	const state = messages.find(
 		(m) => m.type === "STATE" && m.stream === "pages",
 	);
 	assert.ok(state && state.type === "STATE", "expected pages STATE");
-	return state.cursor;
+	return state.cursor as {
+		last_edited_time: string | null;
+		delivered_edits?: Record<string, string>;
+	};
 }
 
 function emittedPageIds(messages: readonly EmittedMessage[]) {
@@ -295,15 +307,15 @@ test("rejected page holds the watermark across retries until repaired", async ()
 		${page(BAD_PAGE_ID, "x".repeat(4001), false, T2)},
 		${page(GOOD_PAGE_ID, "A", false, T1)}]`;
 	const first = await runWithPages(pages);
-	assert.deepEqual(pagesCursor(first), { last_edited_time: T1 });
+	assert.equal(pagesCursor(first).last_edited_time, T1);
 	assert.deepEqual(
 		emittedPageIds(first),
 		[GOOD_PAGE_ID, ARCHIVED_PAGE_ID].sort(),
 	);
 
 	const second = await runWithPages(pages, { pages: pagesCursor(first) });
-	assert.deepEqual(pagesCursor(second), { last_edited_time: T1 });
-	assert.deepEqual(emittedPageIds(second), [ARCHIVED_PAGE_ID]);
+	assert.equal(pagesCursor(second).last_edited_time, T1);
+	assert.deepEqual(emittedPageIds(second), []);
 	for (const messages of [first, second]) {
 		assert.equal(pagesCoverage(messages).considered, 3);
 		assert.equal(pagesCoverage(messages).covered, 2);
@@ -323,11 +335,8 @@ test("rejected page holds the watermark across retries until repaired", async ()
 			${page(GOOD_PAGE_ID, "A", false, T1)}]`,
 		{ pages: pagesCursor(second) },
 	);
-	assert.deepEqual(pagesCursor(repaired), { last_edited_time: T4 });
-	assert.deepEqual(
-		emittedPageIds(repaired),
-		[BAD_PAGE_ID, ARCHIVED_PAGE_ID].sort(),
-	);
+	assert.equal(pagesCursor(repaired).last_edited_time, T4);
+	assert.deepEqual(emittedPageIds(repaired), [BAD_PAGE_ID]);
 	assert.equal(pagesCoverage(repaired).covered, 3);
 });
 
@@ -337,7 +346,7 @@ test("all-valid enumeration advances to the maximum edit timestamp", async () =>
 			${page(GOOD_PAGE_ID, "A", false, T1)},
 			${page(BAD_PAGE_ID, "B", false, T2)}]`,
 	);
-	assert.deepEqual(pagesCursor(messages), { last_edited_time: T3 });
+	assert.equal(pagesCursor(messages).last_edited_time, T3);
 	assert.equal(pagesCoverage(messages).covered, 3);
 });
 
@@ -348,7 +357,7 @@ test("a valid timestamp equal to a rejection cannot advance the watermark", asyn
 	const messages = await runWithPages(pages, {
 		pages: { last_edited_time: T1 },
 	});
-	assert.deepEqual(pagesCursor(messages), { last_edited_time: T1 });
+	assert.equal(pagesCursor(messages).last_edited_time, T1);
 	const fresh = await runWithPages(pages);
-	assert.deepEqual(pagesCursor(fresh), { last_edited_time: null });
+	assert.equal(pagesCursor(fresh).last_edited_time, null);
 });
