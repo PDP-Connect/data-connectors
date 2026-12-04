@@ -117,9 +117,22 @@ export function checkManifest(connector: string): Step {
 	}
 }
 
+type RunConnectorTests = (args: string[]) => {
+	status: number | null;
+	error?: Error;
+};
+
+const runConnectorTests: RunConnectorTests = (args) =>
+	spawnSync(process.execPath, args, {
+		cwd: PACKAGE_ROOT,
+		stdio: "ignore",
+		timeout: 300_000,
+	});
+
 export function checkTests(
 	connector: string,
 	connectorsRoot: string = CONNECTORS_DIR,
+	runTests: RunConnectorTests = runConnectorTests,
 ): Step {
 	const dir = join(connectorsRoot, connector);
 	if (!existsSync(dir)) {
@@ -146,11 +159,9 @@ export function checkTests(
 	// discarded rather than buffered. Any buffer bound is one a passing suite
 	// can outgrow: chatgpt's prints about 72 MB, past the 64 MB this used to
 	// hold, and the overflow (ENOBUFS) read as a failing suite.
-	const run = spawnSync(
-		process.execPath,
-		["--test", "--import", "tsx", ...testFiles.map((f) => join(dir, f))],
-		{ cwd: PACKAGE_ROOT, stdio: "ignore", timeout: 300_000 },
-	);
+	const dispatch = join(PACKAGE_ROOT, "scripts/test-dispatch.mjs");
+	const paths = testFiles.map((file) => join(dir, file));
+	const run = runTests([dispatch, "1", ...paths]);
 	if (run.status === 0 && !run.error) {
 		return {
 			detail: `${testFiles.length} test file(s) pass`,
@@ -159,10 +170,11 @@ export function checkTests(
 		};
 	}
 	const how = run.error ? `did not finish (${run.error.message})` : "FAILS";
+	const command = `node ${[dispatch, "1", ...paths].map((arg) => JSON.stringify(arg)).join(" ")}`;
 	return {
-		detail: `suite ${how} — run: npx tsx --test connectors/${connector}/*.test.ts`,
+		detail: `suite ${how} — run: ${command}`,
 		name: "tests",
-		nextAction: `run \`npx tsx --test connectors/${connector}/*.test.ts\` locally and fix the failing assertion(s) before anything else here matters`,
+		nextAction: `run \`${command}\` locally and fix the failing assertion(s) before anything else here matters`,
 		verdict: "FAIL",
 	};
 }
