@@ -907,27 +907,42 @@ test("a pending recovery with zero metrics is not emitted as a scored recovery",
 			hrv_rmssd: 0,
 			recovery_score: 0,
 			created_at: "2026-07-10T17:59:12.250Z",
+			resting_heart_rate: 0,
+			spo2: 0,
+			skin_temp_celsius: 0,
 		},
 	});
 	assert.equal(emittedData(harness, "cycles").length, 1);
 	assert.deepEqual(emittedData(harness, "recoveries"), []);
 });
 
-test("a pending sleep with zero metrics is not emitted as a scored sleep", async () => {
+test("a pending sleep is not emitted, whether its metrics are zero or look scored", async () => {
 	const source = await scoredCycle();
+	const [sleep] = source.sleeps;
+	assert.ok(sleep);
 	const harness = await collectCycle({
 		...source,
-		sleeps: source.sleeps.map((sleep) => ({
-			...sleep,
-			state: "pending",
-			created_at: "2026-07-10T06:26:12.340Z",
-			time_in_bed: 0,
-			light_sleep_duration: 0,
-			slow_wave_sleep_duration: 0,
-			rem_sleep_duration: 0,
-			wake_duration: 0,
-			score: 0,
-		})),
+		sleeps: [
+			{
+				...sleep,
+				state: "pending",
+				created_at: "2026-07-10T06:26:12.340Z",
+				time_in_bed: 0,
+				light_sleep_duration: 0,
+				slow_wave_sleep_duration: 0,
+				rem_sleep_duration: 0,
+				wake_duration: 0,
+				respiratory_rate: 0,
+				score: 0,
+			},
+			// Every value here is valid for the scored shape, so only the
+			// pending check keeps it out.
+			{
+				...sleep,
+				activity_id: "c2f6e4b3-8d0a-4f32-9b7e-4a1d2c3b0e95",
+				state: "pending",
+			},
+		],
 	});
 	assert.equal(emittedData(harness, "cycles").length, 1);
 	assert.deepEqual(emittedData(harness, "sleeps"), []);

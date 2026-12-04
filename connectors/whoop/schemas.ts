@@ -35,22 +35,33 @@ const scoredSleepSchema = z.object({
 });
 
 // A row with state "pending" is not scored yet. No captured WHOOP response
-// shows one, so its metrics may be null or placeholder zeros. It is never
-// emitted and never fails the parse for missing metrics. Every scored field keeps its type, made nullish, so a
-// pending row with a wrongly typed metric is still rejected. The pending
-// check runs before the scored shape, which would otherwise strip `state`
-// and pass placeholder zeros as a scored row.
+// shows one, so its metrics may be null, zero or out of the scored range. It
+// is never emitted and never fails the parse for its metric values. Each
+// scored field keeps only its base type, made nullish, so a pending row with
+// a wrongly typed metric is still rejected. The pending check runs before the
+// scored shape, which would otherwise strip `state` and pass placeholder zeros
+// as a scored row.
+function baseTypeOnly(key: string, field: z.ZodType): z.ZodType {
+	let inner: z.ZodType = field;
+	while (inner instanceof z.ZodOptional || inner instanceof z.ZodNullable) {
+		inner = inner.unwrap() as z.ZodType;
+	}
+	if (inner instanceof z.ZodNumber) return z.number().nullish();
+	if (inner instanceof z.ZodString) return z.string().nullish();
+	throw new Error(`whoop pending shape has no base type for ${key}`);
+}
+
 function pendingOrScored<Shape extends z.ZodRawShape>(
 	scored: z.ZodObject<Shape>,
 ) {
-	const nullishShape = Object.fromEntries(
+	const pendingShape = Object.fromEntries(
 		Object.entries(scored.shape).map(([key, field]) => [
 			key,
-			(field as z.ZodType).nullish(),
+			baseTypeOnly(key, field as z.ZodType),
 		]),
 	);
 	const pending = z
-		.object({ ...nullishShape, state: z.literal("pending") })
+		.object({ ...pendingShape, state: z.literal("pending") })
 		.transform((): null => null);
 	return z.union([pending, scored]);
 }
