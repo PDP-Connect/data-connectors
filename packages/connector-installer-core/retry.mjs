@@ -67,7 +67,8 @@ export async function fetchWithRetry(
     onRetry = defaultOnRetry,
   } = {}
 ) {
-  const totalAttempts = Math.max(1, Math.floor(Number(attempts)) || 1);
+  const configuredAttempts = Math.floor(Number(attempts));
+  const totalAttempts = Number.isSafeInteger(configuredAttempts) ? Math.max(1, configuredAttempts) : 1;
   const retryBaseDelayMs = Math.max(0, Number(baseDelayMs) || 0);
   const retryMaxDelayMs = Math.max(retryBaseDelayMs, Number(maxDelayMs) || 0);
 

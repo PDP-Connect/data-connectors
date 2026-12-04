@@ -69,10 +69,10 @@ export function parseBlob(
  *  unparseable ts is absence, not 1970 — those feed `sent_at`/`last_read`,
  *  which the manifest declares as the semantic-time source. */
 export function tsToIso(ts: string | null | undefined): string | null {
-	if (!ts) {
+	if (!ts || !/^\d+(?:\.\d+)?$/u.test(ts)) {
 		return null;
 	}
-	const sec = Number.parseFloat(ts);
+	const sec = Number(ts);
 	if (!Number.isFinite(sec) || sec <= 0) {
 		return null;
 	}

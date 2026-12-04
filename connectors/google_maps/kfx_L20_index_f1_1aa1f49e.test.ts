@@ -1,0 +1,65 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
+import { test } from "node:test";
+import { runInNewContext } from "node:vm";
+
+const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+const normalize = source.indexOf("\nfunction normalizePersistedCursor(");
+const start =
+	normalize < 0 ? source.indexOf("\nasync function loadExports(") : normalize;
+const end = source.indexOf("\nasync function finishPoints(", start);
+assert.ok(start >= 0 && end > start);
+const collector =
+	stripTypeScriptTypes(source.slice(start, end)) + "\nloadExports";
+
+test("a malformed saved cursor cannot suppress valid Google Maps rows or survive the import", async () => {
+	const emitted: string[] = [];
+	const timestamp = "2024-01-01T00:00:00.000Z";
+	const load = runInNewContext(collector, {
+		discoverTimelineFiles: async () => ({
+			complete: true,
+			files: ["synthetic-timeline.json"],
+		}),
+		connectorDiagnostic: () => {},
+		streamTimelineFile: async ({
+			pointSince,
+			segmentSince,
+			summary,
+		}: {
+			pointSince?: string;
+			segmentSince?: string;
+			summary: { latestPoint?: string; latestSegment?: string };
+		}) => {
+			if (!pointSince || timestamp > pointSince) {
+				emitted.push("point");
+				summary.latestPoint = timestamp;
+			}
+			if (!segmentSince || timestamp > segmentSince) {
+				emitted.push("segment");
+				summary.latestSegment = timestamp;
+			}
+		},
+	});
+	const ctx = {
+		requested: new Set(["timeline_points", "timeline_segments"]),
+		progress: async () => {},
+	};
+	const corrupt = await load(ctx, "synthetic", {
+		timeline_points: { last_timestamp: "zzz-unrecognized" },
+		timeline_segments: { last_start_time: "9999-02-31T00:00:00.000Z" },
+	});
+	assert.deepEqual(emitted, ["point", "segment"]);
+	assert.equal(corrupt.latestPoint, timestamp);
+	assert.equal(corrupt.latestSegment, timestamp);
+	emitted.length = 0;
+	const known = await load(ctx, "synthetic", {
+		timeline_points: { last_timestamp: timestamp },
+		timeline_segments: { last_start_time: timestamp },
+	});
+	assert.deepEqual(emitted, []);
+	assert.equal(known.latestPoint, timestamp);
+	assert.equal(known.latestSegment, timestamp);
+});

@@ -399,14 +399,16 @@ export async function collectOuraBrowser(ctx: BrowserCollectContext, cachedAcces
     // than 90 days. A partial range cannot advance STATE, so a fixed cap here
     // would replay the same prefix forever.
     const overlapStart = addDays(today, -MUTABLE_OVERLAP_DAYS);
-    let startDate = requestedSince ?? previous?.next_day ?? initialStartDate(day(endDate));
+    const rawNextDay = previous?.next_day;
+    const savedNextDay = isUtcDay(rawNextDay) ? rawNextDay : undefined;
+    let startDate = requestedSince ?? savedNextDay ?? initialStartDate(day(endDate));
     if (!requestedSince && previous) {
       if (overlapStart < startDate) startDate = overlapStart;
       if (isUtcDay(previous.refresh_from) && previous.refresh_from < startDate)
         startDate = previous.refresh_from;
     }
     if (startDate > endDate) {
-      if (previous && previous.next_day && previous.next_day > endDate &&
+      if (previous && savedNextDay && savedNextDay > endDate &&
         (!requestedSince || previous.requested_since === requestedSince))
         await ctx.emit({ type: "STATE", stream, cursor: previous });
       continue;

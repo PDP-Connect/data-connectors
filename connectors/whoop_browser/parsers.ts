@@ -81,7 +81,7 @@ export function parseRange(
 }
 
 const INSTANT =
-	/^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
+	/^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i;
 
 /**
  * An instant WHOOP writes as `…Z` or `…+0000`, re-written as RFC 3339 UTC with milliseconds. Null

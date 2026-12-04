@@ -3003,7 +3003,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_maps/index.ts",
-			line: 565,
+			line: 585,
 			column: 3,
 			category: "dependent_file_cursor",
 			note: "loadExports(): sequential file progress follows the discovered source order",
@@ -3997,14 +3997,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/oura_browser/index.ts",
-			line: 411,
+			line: 413,
 			column: 9,
 			category: "ordered_protocol_emission",
 			note: "Acknowledge a previously complete range in requested stream order.",
 		},
 		{
 			path: "connectors/oura_browser/index.ts",
-			line: 431,
+			line: 433,
 			column: 7,
 			category: "ordered_protocol_emission",
 			note: "Emit each Oura record before the stream checkpoint.",
@@ -5929,14 +5929,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/youtube_takeout/index.ts",
-			line: 474,
+			line: 482,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "collectWatchHistory(): emit cursor-ordered history records.",
 		},
 		{
 			path: "connectors/youtube_takeout/index.ts",
-			line: 515,
+			line: 523,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "collect(): emit missing-source skip results in stream order.",

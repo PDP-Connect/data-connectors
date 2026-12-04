@@ -174,6 +174,7 @@ function sourceCount(node: Element | null): number | undefined {
 	if (raw === undefined) return undefined;
 	const match = /^([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?[km]?)(?:\s+(?:followers?|following|repositories|stars?|forks?))?$/iu.exec(raw);
 	if (!match?.[1]) return undefined;
+	if (!Number.isFinite(Number.parseFloat(match[1].replaceAll(",", "")))) return undefined;
 	const value = toInt(match[1]);
 	return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
