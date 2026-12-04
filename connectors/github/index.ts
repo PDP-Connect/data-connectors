@@ -884,7 +884,7 @@ interface StarsContinuation {
 	since: string | null;
 	until: string | null;
 	/**
-	 * Boundary witness: the last entry of the last page read. A page number
+	 * Boundary witness: the last usable entry of the exact page read. A page number
 	 * alone cannot certify a resume point — un-starring (or starring) a repo
 	 * between capped runs shifts every later entry across page boundaries, so
 	 * resuming at the saved page would skip the entry that shifted into the
@@ -901,11 +901,27 @@ interface StarsContinuation {
 function starsBoundaryOf(
 	entry: GitHubStarredEntry | undefined,
 ): StarsBoundary | null {
-	if (!entry?.repo) return null;
-	return {
+	if (
+		!entry?.repo ||
+		!Number.isSafeInteger(entry.repo.id) ||
+		entry.repo.id <= 0
+	)
+		return null;
+	const boundary = {
 		repo_id: String(entry.repo.id),
 		starred_at: entry.starred_at || null,
 	};
+	return isStarsBoundary(boundary) ? boundary : null;
+}
+
+function lastStarsBoundary(
+	entries: readonly GitHubStarredEntry[],
+): StarsBoundary | null {
+	for (let index = entries.length - 1; index >= 0; index--) {
+		const boundary = starsBoundaryOf(entries[index]);
+		if (boundary) return boundary;
+	}
+	return null;
 }
 
 function isStarsBoundary(value: unknown): value is StarsBoundary {
@@ -966,8 +982,8 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 	let pageIndex = 0;
 	let totalSeen = 0;
 	let droppedTotal = 0;
-	// Last entry read so far; becomes the next continuation's witness.
-	let boundary: StarsBoundary | null = resume?.boundary ?? null;
+	// Witness from the last page read, never from an older page.
+	let boundary: StarsBoundary | null = null;
 	// A verified resume must still make forward progress past its saved page;
 	// a restarted walk may legitimately cap at or before it.
 	let resumeFloor = resume?.page;
@@ -1027,7 +1043,7 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 			latestStarred = tailResult.latest;
 			droppedTotal += tailResult.dropped;
 			totalEvaluated += tailResult.evaluated;
-			boundary = starsBoundaryOf(witnessEntries.at(-1)) ?? boundary;
+			boundary = lastStarsBoundary(witnessEntries);
 			path = witnessPage.nextUrl;
 		}
 	}
@@ -1073,7 +1089,7 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 		({ stop } = result);
 		droppedTotal += result.dropped;
 		totalEvaluated += result.evaluated;
-		boundary = starsBoundaryOf(entries.at(-1)) ?? boundary;
+		boundary = lastStarsBoundary(entries);
 		path = page.nextUrl;
 		pageIndex += 1;
 	}
@@ -1086,19 +1102,22 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 		if (page === null || (resumeFloor && page <= resumeFloor)) {
 			await failGithubPagination(ctx, "starred", "repeated_next", pageIndex);
 		} else {
-			continuation = {
-				page,
-				latest: latestStarred ?? null,
-				since,
-				until,
-				boundary,
-			};
+			continuation = boundary
+				? {
+						page,
+						latest: latestStarred ?? null,
+						since,
+						until,
+						boundary,
+					}
+				: undefined;
 			await ctx.emit({
 				type: "SKIP_RESULT",
 				stream: "starred",
 				reason: "github_pagination_cap_exceeded",
-				message:
-					"This run stopped at the GitHub starred repository page limit; the next run will continue.",
+				message: continuation
+					? "This run stopped at the GitHub starred repository page limit; the next run will continue."
+					: "This run stopped at the GitHub starred repository page limit but could not save a safe place to resume; the next run must restart.",
 				diagnostics: { page_cap: maxGithubListPages, page_count: pageIndex },
 			});
 		}
@@ -1125,7 +1144,7 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 	await declareListConsidered(
 		ctx,
 		"starred",
-		totalEvaluated + (continuation ? 1 : 0),
+		totalEvaluated + (capped ? 1 : 0),
 		totalEvaluated - droppedTotal,
 	);
 	await ctx.emit({
@@ -1133,7 +1152,11 @@ export async function collectStarred(ctx: StreamCtx): Promise<void> {
 		stream: "starred",
 		cursor: continuation
 			? { last_starred_at: null, stars_continuation: continuation }
-			: { last_starred_at: latestStarred || priorStarred || null },
+			: {
+					last_starred_at: capped
+						? priorStarred || null
+						: latestStarred || priorStarred || null,
+				},
 	});
 }
 

@@ -290,3 +290,73 @@ test("a star removed between capped runs does not lose a later star", async (t) 
 	assert.ok(next.ids().includes("5"), JSON.stringify(next.ids()));
 	assert.deepEqual(cursor, { last_starred_at: "2026-05-29T00:00:00Z" });
 });
+
+test("a capped page whose last star has no repo still advances", async (t) => {
+	__setMaxGithubListPages(1);
+	t.after(() => __setMaxGithubListPages(200));
+	const calls: number[] = [];
+	let damagedOnly = false;
+	const star = (id: number, date: string) => ({
+		starred_at: date,
+		repo: { id, name: "r", full_name: "acme/r", owner: { login: "acme" } },
+	});
+	const date = "2026-06-03T00:00:00Z";
+	t.mock.method(globalThis, "fetch", (input: string) => {
+		const page = Number(new URL(input).searchParams.get("page") ?? 1);
+		calls.push(page);
+		return Promise.resolve(
+			new Response(
+				JSON.stringify(
+					page === 1
+						? [...(damagedOnly ? [] : [star(1, date)]), { starred_at: date }]
+						: [star(2, "2026-06-02T00:00:00Z")],
+				),
+				{
+					headers:
+						page === 1
+							? {
+									link: '<https://api.github.com/user/starred?per_page=100&sort=created&direction=desc&page=2>; rel="next"',
+								}
+							: {},
+				},
+			),
+		);
+	});
+	const first = makeCtx("starred");
+	await collectStarred(first.ctx);
+	assert.deepEqual(first.ids(), ["1"]);
+	assert.deepEqual(first.cursor(), {
+		last_starred_at: null,
+		stars_continuation: {
+			page: 2,
+			latest: date,
+			since: null,
+			until: UNTIL,
+			boundary: { repo_id: "1", starred_at: date },
+		},
+	});
+	const next = makeCtx("starred");
+	next.ctx.state.starred = first.cursor();
+	await collectStarred(next.ctx);
+	assert.deepEqual(next.ids(), ["2"]);
+	assert.deepEqual(calls, [1, 1, 2]);
+
+	damagedOnly = true;
+	const held = makeCtx("starred");
+	const notices: Array<Parameters<StreamCtx["emit"]>[0]> = [];
+	const write = held.ctx.emit;
+	held.ctx.emit = async (message) => {
+		notices.push(message);
+		await write(message);
+	};
+	await collectStarred(held.ctx);
+	assert.deepEqual(held.cursor(), { last_starred_at: null });
+	assert.ok(
+		notices.some(
+			(m) =>
+				m.type === "SKIP_RESULT" &&
+				m.reason === "github_pagination_cap_exceeded" &&
+				m.message?.includes("could not save a safe place to resume"),
+		),
+	);
+});
