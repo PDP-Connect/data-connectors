@@ -271,13 +271,13 @@ function queryMessageRows(
 		.prepare(
 			`
         SELECT m.ROWID as id, m.guid, m.handle_id, m.service, m.is_from_me,
-               m.text, m.date, m.date_read, m.cache_has_attachments,
+               m.text, CASE WHEN m.date <= 0 THEN NULL ELSE m.date END AS date, m.date_read, m.cache_has_attachments,
                h.id as handle,
                ${hasChatJoin ? "cmj.chat_id" : "NULL"} as chat_id
         FROM message m
         LEFT JOIN handle h ON m.handle_id = h.ROWID
         ${hasChatJoin ? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID" : ""}
-        WHERE m.date > ? OR m.date IS NULL
+        WHERE m.date > ? OR m.date IS NULL OR m.date <= 0
         ORDER BY m.date ASC
       `,
 		)
@@ -363,8 +363,8 @@ async function emitMessageRows({
 		itemOrdinal += 1;
 		const isoDate = appleDateToIso(r.date);
 		if (isoDate === null) {
-			// A message row with an unusable date (NULL, zero, or a non-finite
-			// value) has no honest cursor position. Substituting the run's wall
+			// The query re-reads missing and non-positive dates for diagnostics.
+			// They have no honest cursor position. Substituting the run's wall
 			// clock (new Date()) would be non-deterministic: the same row would
 			// get a different `date` on every run, and since the cursor only
 			// advances from `r.date` (never from the fallback), the row would
