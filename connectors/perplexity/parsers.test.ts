@@ -437,3 +437,16 @@ test("an empty detail page with an explicit continuation is not terminal", () =>
 		},
 	);
 });
+
+test("normalizeInstant keeps UTC rollover within four-digit years", () => {
+	assert.equal(normalizeInstant("9999-12-31T23:30:00.123456-01:00"), null);
+	assert.equal(normalizeInstant("0000-01-01T00:30:00.123456+01:00"), null);
+	assert.equal(
+		normalizeInstant("2026-10-02T00:30:00.123456+01:00"),
+		"2026-10-01T23:30:00.123456Z",
+	);
+	assert.equal(
+		normalizeInstant("2026-10-02T23:30:00.654321-01:00"),
+		"2026-10-03T00:30:00.654321Z",
+	);
+});

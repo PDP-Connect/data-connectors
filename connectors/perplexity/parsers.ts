@@ -96,7 +96,8 @@ export function normalizeInstant(value: unknown): string | null {
 			? "Z"
 			: `${zone.slice(0, 3)}:${zone.slice(-2)}`;
 	const instant = new Date(`${date}T${time}${offset}`);
-	if (Number.isNaN(instant.getTime())) {
+	const utcYear = instant.getUTCFullYear();
+	if (!Number.isFinite(utcYear) || utcYear < 0 || utcYear > 9999) {
 		return null;
 	}
 	// Keep the source's microseconds, fixed width, so two updates inside the
