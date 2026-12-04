@@ -652,7 +652,8 @@ export function parseFullExportDurationSeconds(
 		return null;
 	}
 	const [, h, m, s] = match;
-	return Number(h) * 3600 + Number(m) * 60 + Number(s);
+	const seconds = Number(h) * 3600 + Number(m) * 60 + Number(s);
+	return Number.isSafeInteger(seconds) ? seconds : null;
 }
 
 /** Number same-title/day repeats across the entire file before cursor filtering. */

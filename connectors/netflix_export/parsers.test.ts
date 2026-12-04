@@ -437,3 +437,23 @@ test("full-export timestamps reject calendar rollover but accept leap days", () 
 		"2024-02-29T23:59:00.000Z",
 	);
 });
+
+test("full-export keeps the viewing row but withholds an unrepresentable duration", () => {
+	const entry = {
+		title: "Invented River",
+		"start time": "2024-02-29 23:59:59",
+	};
+	const overflow = buildViewingActivityRecord(
+		{ ...entry, duration: `${"9".repeat(310)}:02:03` },
+		"full_export",
+	);
+	const ordinary = buildViewingActivityRecord(
+		{ ...entry, duration: "1:02:03" },
+		"full_export",
+	);
+	assert.ok(overflow && ordinary);
+	assert.equal(overflow.duration_seconds, null);
+	assert.equal(ordinary.duration_seconds, 3723);
+	assert.equal(overflow.title, ordinary.title);
+	assert.equal(overflow.watched_at, ordinary.watched_at);
+});
