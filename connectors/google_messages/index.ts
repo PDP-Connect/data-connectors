@@ -312,9 +312,11 @@ function asNullableString(value: unknown): string | null {
 // epoch — returning null routes it to the missing-required-field throw below
 // rather than stamping 1970-01-01 on `sent_at` (the semantic-time source).
 function isoFromEpochMs(value: unknown): string | null {
-	return typeof value === "number" && Number.isFinite(value) && value > 0
-		? new Date(value).toISOString()
-		: null;
+	const epoch = nullableEpochMs(value);
+	if (epoch === null) return null;
+	const date = new Date(epoch);
+	const year = date.getUTCFullYear();
+	return Number.isFinite(year) && year <= 9999 ? date.toISOString() : null;
 }
 
 // Same "zero/negative/missing means no timestamp" rule as isoFromEpochMs,

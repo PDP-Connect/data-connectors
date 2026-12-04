@@ -130,3 +130,26 @@ test("parseGmcliMessagesJson throws a typed GmcliError on non-JSON output", () =
 		},
 	);
 });
+
+test("gmcli message timestamps must be representable in the record's RFC3339 range", () => {
+	const row = {
+		message_id: "fixture",
+		conversation_id: "chat",
+		is_from_me: false,
+	};
+	const parse = (timestamp_ms: number) =>
+		parseGmcliMessagesJson(JSON.stringify([{ ...row, timestamp_ms }]));
+	for (const ms of [8_640_000_000_000_001, Date.UTC(10000, 0, 1)]) {
+		assert.throws(
+			() => parse(ms),
+			(error: unknown) =>
+				error instanceof GmcliError &&
+				error.kind === "query_failed" &&
+				/timestamp_ms/.test(error.message),
+		);
+	}
+	assert.equal(
+		parse(Date.UTC(2026, 7, 1))[0]?.sent_at,
+		"2026-08-01T00:00:00.000Z",
+	);
+});
