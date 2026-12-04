@@ -494,7 +494,27 @@ test("parseDashboardAccountsDom: label without numeric id is skipped", () => {
 	const html = `<!doctype html><html><body>
     <span id="accounts-name-link-button-not-a-number-label">Junk</span>
   </body></html>`;
-	assert.deepEqual(parseDashboardAccountsDom(html), []);
+	const accounts = parseDashboardAccountsDom(html);
+	assert.deepEqual(accounts, []);
+	assert.equal(accounts.unreadable, 1);
+});
+
+test("a malformed button for a readable account does not add an unreadable tile", () => {
+	const accounts = parseDashboardAccountsDom(`
+		<button id="accounts-name-link-button-123-mobile">Checking (...1234)</button>
+		<span id="accounts-name-link-button-123-label">Checking (...1234)</span>
+	`);
+	assert.deepEqual(accounts.map((account) => account.internal_id), ["123"]);
+	assert.equal(accounts.unreadable, 0);
+});
+
+test("distinct unreadable tiles count even when they reuse the same broken ID", () => {
+	const accounts = parseDashboardAccountsDom(`
+		<div><button id="accounts-name-link-button-broken">First tile</button></div>
+		<div><button id="accounts-name-link-button-broken">Second tile</button></div>
+	`);
+	assert.deepEqual(accounts, []);
+	assert.equal(accounts.unreadable, 2);
 });
 
 // ─── parseCurrentActivityDom ────────────────────────────────────────────

@@ -353,13 +353,12 @@ export function parseDashboardAccountsDom(
 	];
 	const results: ChaseAccount[] = [];
 	const seen = new Set<string>();
-	const unreadable = new Set<string>();
+	const malformed: string[] = [];
 	for (const el of labels) {
 		const id = el.id || el.getAttribute("data-testid") || "";
 		const idMatch = DASHBOARD_ACCOUNT_ID_RE.exec(id);
 		if (!idMatch?.[1]) {
-			// The label and button can describe the same candidate.
-			unreadable.add(id.replace(/-label$/, ""));
+			malformed.push(id);
 			continue;
 		}
 		if (seen.has(idMatch[1])) {
@@ -375,9 +374,15 @@ export function parseDashboardAccountsDom(
 			last_four: lastFourMatch?.[1] ?? null,
 		});
 	}
+	// Deduplicate only when a readable entry proves the same numeric ID.
+	// Count remaining DOM nodes, since distinct tiles can reuse a broken ID.
+	const unreadable = malformed.filter((id) => {
+		const hintedId = /^accounts-name-link-button-(\d+)(?=-|$)/.exec(id)?.[1];
+		return hintedId === undefined || !seen.has(hintedId);
+	}).length;
 	// Keep iteration, serialization and existing array equality unchanged.
 	return Object.defineProperty(results, "unreadable", {
-		value: unreadable.size,
+		value: unreadable,
 	}) as ChaseAccount[] & { readonly unreadable: number };
 }
 
