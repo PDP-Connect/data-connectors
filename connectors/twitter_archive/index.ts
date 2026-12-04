@@ -84,6 +84,7 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 		message: "Reading your tweets",
 	});
 	let itemOrdinal = 0;
+	let skippedCount = 0;
 	const iterator = streamJsArchive(path)[Symbol.asyncIterator]();
 	try {
 		for (;;) {
@@ -114,6 +115,7 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 			const tweet = unwrapTweetEntry(raw);
 			const rec = buildTweetRecord(tweet);
 			if (!rec) {
+				skippedCount += 1;
 				continue;
 			}
 			if (isBeforeCursor(rec.created_at, since)) {
@@ -138,6 +140,14 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 	} finally {
 		await iterator.return?.(undefined);
 	}
+	if (skippedCount > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "tweets",
+			reason: "invalid_record",
+			message: `Skipped ${skippedCount} Twitter archive tweet${skippedCount === 1 ? "" : "s"} because the record could not be read.`,
+		});
+	}
 	await emit({
 		type: "STATE",
 		stream: "tweets",
@@ -156,6 +166,7 @@ interface DmsContext {
 interface DmCursor {
 	latest: string | undefined;
 	since: string | undefined;
+	skippedCount: number;
 }
 
 async function emitDmConversation(
@@ -169,6 +180,7 @@ async function emitDmConversation(
 		const mm = unwrapDmMessage(msg);
 		const rec = buildDmRecord(mm, convId);
 		if (!rec) {
+			cursor.skippedCount += 1;
 			continue;
 		}
 		if (isBeforeCursor(rec.created_at, cursor.since)) {
@@ -195,6 +207,7 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 	const cursor: DmCursor = {
 		since: state?.last_created_at,
 		latest: state?.last_created_at,
+		skippedCount: 0,
 	};
 	connectorDiagnostic("twitter_archive", "stream_started", {
 		phase: "emit",
@@ -246,6 +259,14 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 		}
 	} finally {
 		await iterator.return?.(undefined);
+	}
+	if (cursor.skippedCount > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "direct_messages",
+			reason: "invalid_record",
+			message: `Skipped ${cursor.skippedCount} Twitter archive direct message${cursor.skippedCount === 1 ? "" : "s"} because the record could not be read.`,
+		});
 	}
 	await emit({
 		type: "STATE",
