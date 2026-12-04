@@ -194,6 +194,7 @@ async function searchAll(
 ): Promise<NotionObject[]> {
 	const results: NotionObject[] = [];
 	let cursor: string | undefined;
+	const observedCursors = new Set<string>();
 	let pageIndex = 0;
 	for (;;) {
 		const body: NotionSearchBody = {
@@ -246,6 +247,10 @@ async function searchAll(
 		if (typeof nextCursor !== "string" || nextCursor.trim().length === 0) {
 			throw new Error("notion_pagination_contradiction");
 		}
+		if (observedCursors.has(nextCursor)) {
+			throw new Error("notion_pagination_contradiction");
+		}
+		observedCursors.add(nextCursor);
 		cursor = nextCursor;
 		pageIndex += 1;
 		await politeDelay(POLITE_DELAY_MS);
