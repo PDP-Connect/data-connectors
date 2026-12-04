@@ -4603,3 +4603,79 @@ test("chatgpt: a phone run saves its checkpoints and the next run resumes from t
 		"nothing changed since the saved checkpoint, so nothing is collected again",
 	);
 });
+
+test("a generic phone entry honors the host time range or refuses it", async () => {
+	const { definePageShimEntry } = await import("./runtime.ts");
+	const time_range = { since: "2026-08-01", until: "2026-09-01" };
+	const mismatch = new Error(
+		"page.requestedScopeEntries is not part of the PageShim API",
+	);
+	for (const mode of ["ranged", "private", "legacy", "transient"]) {
+		const data = new Map();
+		let seen,
+			collected = 0,
+			prepared;
+		const page = {
+			requestedScopes: () => ["fixture.items"],
+			get requestedScopeEntries() {
+				if (mode === "legacy") throw mismatch;
+				if (mode === "transient")
+					return () => {
+						throw new Error("scope reader temporarily unavailable");
+					};
+				return () => [{ name: "fixture.items", time_range }];
+			},
+			setData: async (key, value) => data.set(key, value),
+			setProgress: async () => {},
+		};
+		const connector = {
+			platform: "fixture",
+			scopes: ["fixture.items"],
+			version: "0.0.0",
+			loginMessage: "",
+			loginUrl: "",
+			validateRecord: () => ({ ok: true, value: {} }),
+			probe: async () => true,
+			...(mode === "private" && {
+				prepareRequested(requested) {
+					prepared = requested.get("items")?.time_range;
+				},
+			}),
+			collect: async ({ requested, emitRecord }) => {
+				seen = requested.get("items")?.time_range;
+				// This fake generic collector only accepts the supported interval.
+				if (
+					!seen ||
+					("2026-07-15" >= seen.since && "2026-07-15" < seen.until)
+				) {
+					collected += 1;
+					await emitRecord("items", {
+						id: "out-of-window",
+						date: "2026-07-15",
+					});
+				}
+			},
+			toScope: (_stream, records) => records,
+			summarize: () => ({ count: 0, label: "records" }),
+		};
+		definePageShimEntry(() => connector);
+		const main = globalThis.__pageshimMain;
+		assert.equal(typeof main, "function");
+		await main(page, {}, true);
+		if (mode === "legacy") assert.equal(collected, 1);
+		else {
+			assert.equal(collected, 0, mode);
+			assert.ok(
+				!JSON.stringify(data.get("result") ?? {}).includes("out-of-window"),
+			);
+		}
+		if (mode === "ranged" || mode === "private")
+			assert.deepEqual(seen, time_range, mode);
+		if (mode === "private") assert.deepEqual(prepared, time_range);
+		if (mode === "transient")
+			assert.match(
+				String(data.get("error")),
+				/scope reader temporarily unavailable/i,
+			);
+	}
+});
