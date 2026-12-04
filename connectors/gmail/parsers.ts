@@ -41,14 +41,14 @@ const BR_TAG_RE = /<\s*br\s*\/?\s*>/gi;
 const BLOCK_CLOSE_TAG_RE =
 	/<\s*\/\s*(p|div|li|tr|h[1-6]|section|article|header|footer|blockquote|pre)\s*>/gi;
 const HTML_TAG_RE = /<[^>]+>/g;
-const ENTITY_NBSP_RE = /&nbsp;/g;
-const ENTITY_AMP_RE = /&amp;/g;
-const ENTITY_LT_RE = /&lt;/g;
-const ENTITY_GT_RE = /&gt;/g;
-const ENTITY_QUOT_RE = /&quot;/g;
-const ENTITY_APOS_RE = /&#39;/g;
-const ENTITY_DEC_RE = /&#(\d+);/g;
-const ENTITY_HEX_RE = /&#x([0-9A-Fa-f]+);/g;
+const HTML_ENTITY_RE = /&(?:(nbsp|amp|lt|gt|quot)|#(\d+)|#x([0-9A-Fa-f]+));/g;
+const HTML_NAMED_ENTITIES: Readonly<Record<string, string>> = {
+	nbsp: " ",
+	amp: "&",
+	lt: "<",
+	gt: ">",
+	quot: '"',
+};
 const NEWLINE_SPLIT_RE = /\r?\n/;
 const SPACE_TAB_RUN_RE = /[ \t]+/g;
 const HEADER_FOLD_RE = /\r?\n[ \t]+/g;
@@ -456,28 +456,22 @@ export function stripHtmlToText(html: string | null | undefined): string {
 	s = s.replace(BLOCK_CLOSE_TAG_RE, "\n");
 	// Strip remaining tags
 	s = s.replace(HTML_TAG_RE, "");
-	// Decode common entities
-	s = s
-		.replace(ENTITY_NBSP_RE, " ")
-		.replace(ENTITY_AMP_RE, "&")
-		.replace(ENTITY_LT_RE, "<")
-		.replace(ENTITY_GT_RE, ">")
-		.replace(ENTITY_QUOT_RE, '"')
-		.replace(ENTITY_APOS_RE, "'")
-		.replace(ENTITY_DEC_RE, (_, n: string) => {
+	// Decode each reference once: String.replace never scans its replacement text.
+	s = s.replace(
+		HTML_ENTITY_RE,
+		(_, named?: string, decimal?: string, hex?: string) => {
+			if (named !== undefined) return HTML_NAMED_ENTITIES[named] ?? "";
 			try {
-				return String.fromCodePoint(Number.parseInt(n, 10));
+				return String.fromCodePoint(
+					decimal !== undefined
+						? Number.parseInt(decimal, 10)
+						: Number.parseInt(hex ?? "", 16),
+				);
 			} catch {
 				return "";
 			}
-		})
-		.replace(ENTITY_HEX_RE, (_, h: string) => {
-			try {
-				return String.fromCodePoint(Number.parseInt(h, 16));
-			} catch {
-				return "";
-			}
-		});
+		},
+	);
 	// Collapse runs of blank lines and trim each line
 	s = s
 		.split(NEWLINE_SPLIT_RE)
