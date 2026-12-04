@@ -4598,6 +4598,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "collectSavedTracks(): each absent saved-track field case is checked before continuing",
 		},
 		{
+			path: "connectors/spotify/completeness.test.ts",
+			line: 3058,
+			column: 18,
+			category: "test_assertion_sequencing",
+			note: "collectSavedTracks(): each row-type case replaces and restores global browser APIs, so runs must be sequential",
+		},
+		{
 			path: "connectors/spotify/mobile.ts",
 			line: 189,
 			column: 11,
