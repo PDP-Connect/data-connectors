@@ -47,3 +47,23 @@ test("refuses different profile bytes, artifact bytes, or source revision", () =
     assert.throws(() => prepareEvidence({ ...input, ...change }));
   }
 });
+
+test("evidence refuses invalid calendar dates and malformed collection shapes", async (t) => {
+  await t.test("UTC calendar", () => {
+    assert.throws(() => prepareEvidence({ ...input, runDate: "2026-02-30" }), /valid UTC calendar date/);
+    assert.equal(prepareEvidence({ ...input, runDate: "2024-02-29" }).index.run_date, "2024-02-29");
+  });
+  await t.test("layers", () => {
+    for (const layers of [{}, [null]]) {
+      const malformed = JSON.stringify({ annotations: annotation, layers });
+      assert.throws(() => prepareEvidence({
+        ...input, artifact: malformed, digest: `sha256:${hash(malformed)}`,
+      }), /invalid layer evidence/);
+    }
+  });
+  await t.test("steps", () => {
+    for (const steps of [{}, [null]]) {
+      assert.throws(() => prepareEvidence({ ...input, report: { ...report, steps } }), /invalid checks/);
+    }
+  });
+});
