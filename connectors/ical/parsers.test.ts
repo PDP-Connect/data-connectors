@@ -470,3 +470,30 @@ test("buildEventRecord: TZID is carried additively; start, end and id unchanged"
 		assert.ok(eventsSchema.safeParse(rec).success);
 	}
 });
+
+test("the cursor compares event starts as instants across time zones", () => {
+	const since = "2024-01-15T11:00:00Z";
+	// 08:00 in New York in January is 13:00Z — after the cursor, even
+	// though "08:00" sorts before "11:00" as text.
+	assert.equal(
+		isBeforeCursor("2024-01-15T08:00:00", since, {
+			startTzid: "America/New_York",
+		}),
+		false,
+	);
+	assert.equal(
+		advanceCursor(since, "2024-01-15T08:00:00", {
+			nextTzid: "America/New_York",
+		}),
+		"2024-01-15T13:00:00.000Z",
+	);
+	// Control: two Z starts behave as before.
+	assert.equal(isBeforeCursor("2024-01-15T10:00:00Z", since), true);
+	assert.equal(
+		advanceCursor(since, "2024-01-15T12:00:00Z"),
+		"2024-01-15T12:00:00Z",
+	);
+	assert.equal(advanceCursor(since, "2024-01-15T10:00:00Z"), since);
+	// Floating starts and old saved cursor strings keep text comparison.
+	assert.equal(isBeforeCursor("2024-01-15T08:00:00", since), true);
+});

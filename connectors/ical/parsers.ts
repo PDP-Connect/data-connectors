@@ -283,16 +283,102 @@ export function buildEventRecord(
 	};
 }
 
+/**
+ * Epoch ms for a start/cursor string when it names a real instant: a
+ * trailing Z (or numeric offset), or a floating local time paired with
+ * its TZID. A floating time with no TZID — including an old saved cursor
+ * string written before TZIDs were carried — returns null so callers
+ * keep the previous text comparison instead of reinterpreting it.
+ */
+function instantMs(value: string, tzid?: string | null): number | null {
+	if (/(?:Z|[+-]\d{2}:?\d{2})$/.test(value)) {
+		const ms = Date.parse(value);
+		return Number.isNaN(ms) ? null : ms;
+	}
+	if (!tzid) {
+		return null;
+	}
+	const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(value);
+	if (!m) {
+		return null;
+	}
+	const wallAsUtc = Date.UTC(
+		Number(m[1]),
+		Number(m[2]) - 1,
+		Number(m[3]),
+		Number(m[4]),
+		Number(m[5]),
+		Number(m[6]),
+	);
+	try {
+		const fmt = new Intl.DateTimeFormat("en-US", {
+			timeZone: tzid,
+			hourCycle: "h23",
+			year: "numeric",
+			month: "2-digit",
+			day: "2-digit",
+			hour: "2-digit",
+			minute: "2-digit",
+			second: "2-digit",
+		});
+		const offsetAt = (epoch: number): number => {
+			const parts = Object.fromEntries(
+				fmt.formatToParts(new Date(epoch)).map((p) => [p.type, p.value]),
+			);
+			const zonedAsUtc = Date.UTC(
+				Number(parts.year),
+				Number(parts.month) - 1,
+				Number(parts.day),
+				Number(parts.hour) % 24,
+				Number(parts.minute),
+				Number(parts.second),
+			);
+			return zonedAsUtc - epoch;
+		};
+		// Two passes settle the offset on either side of a DST transition.
+		let epoch = wallAsUtc - offsetAt(wallAsUtc);
+		epoch = wallAsUtc - offsetAt(epoch);
+		return epoch;
+	} catch {
+		return null;
+	}
+}
+
 export function isBeforeCursor(
 	start: string,
 	since: string | undefined,
+	options?: { startTzid?: string | null; sinceTzid?: string | null },
 ): boolean {
-	return Boolean(since && start <= since);
+	if (!since) {
+		return false;
+	}
+	const startMs = instantMs(start, options?.startTzid);
+	const sinceMs = instantMs(since, options?.sinceTzid);
+	if (startMs !== null && sinceMs !== null) {
+		return startMs <= sinceMs;
+	}
+	return start <= since;
 }
 
-export function advanceCursor(prev: string | undefined, next: string): string {
-	if (!prev || next > prev) {
+export function advanceCursor(
+	prev: string | undefined,
+	next: string,
+	options?: { prevTzid?: string | null; nextTzid?: string | null },
+): string {
+	if (!prev) {
 		return next;
 	}
-	return prev;
+	const prevMs = instantMs(prev, options?.prevTzid);
+	const nextMs = instantMs(next, options?.nextTzid);
+	if (prevMs !== null && nextMs !== null) {
+		// Keep the later instant, saved in UTC so the next run can compare
+		// it against starts in any time zone.
+		if (nextMs <= prevMs) {
+			return prev;
+		}
+		return /(?:Z|[+-]\d{2}:?\d{2})$/.test(next)
+			? next
+			: new Date(nextMs).toISOString();
+	}
+	return next > prev ? next : prev;
 }
