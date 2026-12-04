@@ -579,6 +579,48 @@ test("parseOrderDetailDom: ufpo grocery detail fixture parses current alternate 
 	});
 });
 
+test("parseOrderDetailDom: grocery totals ignore subtotal and savings in either row order", () => {
+	const rows = [
+		["Subtotal", "$40.00"],
+		[" Grand Total : ", "$48.00"],
+		["Total savings", "$8.00"],
+	];
+	const primary = [
+		["Order Total:", "$48.00"],
+		["Total", "$40.00"],
+	];
+	const missing = [
+		["Subtotal", "$40.00"],
+		["Total savings", "$8.00"],
+	];
+	const cases: [string[][], string | null][] = [
+		[rows, "$48.00"],
+		[[...rows].reverse(), "$48.00"],
+		[primary, "$48.00"],
+		[[...primary].reverse(), "$48.00"],
+		[[["Total", "$48.00"]], "$48.00"],
+		[missing, null],
+		[[...missing].reverse(), null],
+	];
+	for (const [summary, expected] of cases) {
+		const detail = parseOrderDetailDom(`<div class="ufpo-item-list-table">
+			<div id="B01UFPO001-item-grid-row"><a href="/dp/B01UFPO001">Widget</a></div>
+			</div><dl class="ufpo-order-summary-list">
+			${summary.map(([label, value]) => `<div class="a-row"><dt>${label}</dt><dd>${value}</dd></div>`).join("")}
+			</dl>`);
+		assert.ok(detail);
+		assert.equal(detail.grand_total, expected, JSON.stringify(summary));
+	}
+});
+
+test("parseOrderDetailDom: Whole Foods payment summary strips the entire mask prefix", () => {
+	const detail = parseOrderDetailDom(`<div id="f3_food_WfmInStoreOrderSummary">
+		<span id="wfm-payment-card-brand">Visa</span>
+		<span id="wfm-payment-card-tail">****5900</span></div>`);
+	assert.ok(detail);
+	assert.equal(detail.payment_method_summary, "Visa ending in 5900");
+});
+
 test("parseOrderDetailDom: uff order-card detail fixture parses alternate detail shape", () => {
 	const html = readFixture("order-detail-uff-card-minimal.html");
 	const d = parseOrderDetailDom(html);
