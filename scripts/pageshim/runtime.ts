@@ -27,12 +27,18 @@ import {
 	StreamCoverageObserver,
 	type WholeStreamEvidence,
 } from "../../packages/polyfill-connectors/src/stream-coverage.ts";
-import { timeRangeUnsupportedReason } from "../../packages/polyfill-connectors/src/time-range.ts";
+import {
+	isOutsideTimeRange,
+	parseFullDate,
+	parseIsoInstant,
+	timeRangeUnsupportedReason,
+} from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	CollectionOutcome,
-	fatalCollectionError,
 	type ConnectorError,
+	fatalCollectionError,
 } from "./collection-outcome.ts";
+import { applyRequestedTimeRanges } from "./requested-time-range.ts";
 
 /** Set by build.mjs: the connector directory whose manifest declares the streams. */
 declare const PAGESHIM_CONNECTOR_MANIFEST: string | undefined;
@@ -641,6 +647,11 @@ async function runOnPageShim(
 		initError = error;
 	}
 	const prefix = `${connector.platform}.`;
+	const timeRangeFieldFor = consentTimeFieldResolver(
+		typeof PAGESHIM_CONNECTOR_MANIFEST === "string"
+			? PAGESHIM_CONNECTOR_MANIFEST
+			: "",
+	);
 	const scopeByStream = new Map(
 		connector.scopes
 			.filter((scope) => scope.startsWith(prefix))
@@ -665,9 +676,16 @@ async function runOnPageShim(
 			initError = error;
 		}
 	}
-	if (!initError && connector.prepareRequested) {
+	if (!initError) {
 		try {
-			connector.prepareRequested(requested);
+			await prepareHostedScopes(
+				shim,
+				requestedScopes,
+				prefix,
+				requested,
+				connector.prepareRequested,
+				timeRangeFieldFor,
+			);
 		} catch (error) {
 			initError = error;
 		}
@@ -1064,11 +1082,6 @@ async function runOnPageShim(
 	// time_range applies to each stream's manifest consent_time_field, as on
 	// desktop. An unbuilt runtime has no manifest name and drops bounded
 	// streams' records rather than guessing a field.
-	const timeRangeFieldFor = consentTimeFieldResolver(
-		typeof PAGESHIM_CONNECTOR_MANIFEST === "string"
-			? PAGESHIM_CONNECTOR_MANIFEST
-			: "",
-	);
 	const emitRecord = makeEmitRecord({
 		requested: requested as never,
 		emit: emit as never,
@@ -1322,4 +1335,121 @@ async function runOnPageShim(
 		];
 		console.log(`[pageshim] stubHits=${JSON.stringify(hits)}`);
 	}
+}
+
+/** Read the host's approved time ranges before a generic or private collector runs. */
+async function prepareHostedScopes(
+	shim: ShimPage,
+	names: string[],
+	prefix: string,
+	requested: Parameters<typeof makeEmitRecord>[0]["requested"],
+	prepare: PageshimConnector["prepareRequested"],
+	timeRangeFieldFor: ReturnType<typeof consentTimeFieldResolver>,
+): Promise<void> {
+	const unavailable = () =>
+		new Error("PageShim host scope entries are unavailable");
+	let read: (() => unknown) | undefined;
+	try {
+		read = (shim as ShimPage & { requestedScopeEntries?: () => unknown })
+			.requestedScopeEntries;
+	} catch (error) {
+		// Some legacy proxies throw this exact documented missing-member error.
+		if (
+			!(error instanceof Error) ||
+			error.message !==
+				"page.requestedScopeEntries is not part of the PageShim API"
+		) {
+			throw unavailable();
+		}
+	}
+	if (read !== undefined && typeof read !== "function") throw unavailable();
+	let entries: unknown;
+	try {
+		entries = await read?.call(shim);
+	} catch {
+		throw unavailable();
+	}
+	type Bounds = { since?: string; until?: string };
+	const ranges = new Map<string, Bounds>();
+	const validBound = (value: unknown) =>
+		parseFullDate(value) !== null || parseIsoInstant(value) !== null;
+	const earlier = (a: string, b: string) => {
+		const day = parseFullDate(a);
+		const otherDay = parseFullDate(b);
+		if (day !== null || otherDay !== null) {
+			if (day === null || otherDay === null) throw unavailable();
+			return day < otherDay;
+		}
+		return isOutsideTimeRange({ since: b }, a, "date-time");
+	};
+	if (entries !== undefined) {
+		if (!Array.isArray(entries)) throw unavailable();
+		for (const entry of entries) {
+			if (typeof entry === "string") continue;
+			if (
+				!entry ||
+				typeof entry !== "object" ||
+				typeof entry.name !== "string" ||
+				!names.includes(entry.name)
+			)
+				throw unavailable();
+			const range = entry.time_range;
+			if (range === undefined) continue;
+			const stream = entry.name.slice(prefix.length);
+			const checked = new Map([[stream, { name: stream }]]);
+			applyRequestedTimeRanges(checked, [entry], prefix.slice(0, -1), {
+				acceptFullDate:
+					timeRangeFieldFor(stream)?.format === "date" ||
+					timeRangeFieldFor(stream) === null,
+			});
+			const normalized = checked.get(stream)?.time_range;
+			if (!normalized) continue;
+			if (
+				normalized.since !== undefined &&
+				normalized.until !== undefined &&
+				!earlier(normalized.since, normalized.until)
+			)
+				throw unavailable();
+			const existing = ranges.get(entry.name);
+			if (
+				existing &&
+				(existing.since !== normalized.since ||
+					existing.until !== normalized.until)
+			)
+				throw unavailable();
+			ranges.set(entry.name, normalized);
+		}
+	}
+	const copyRanges = () => {
+		for (const [stream, scope] of requested) {
+			const range = ranges.get(`${prefix}${stream}`);
+			if (!range) continue;
+			const own = scope.time_range;
+			if (
+				(own?.since !== undefined && !validBound(own.since)) ||
+				(own?.until !== undefined && !validBound(own.until))
+			)
+				throw unavailable();
+			const since =
+				own?.since && (!range.since || earlier(range.since, own.since))
+					? own.since
+					: range.since;
+			const until =
+				own?.until && (!range.until || earlier(own.until, range.until))
+					? own.until
+					: range.until;
+			if (since !== undefined && until !== undefined && !earlier(since, until))
+				throw unavailable();
+			requested.set(stream, {
+				...scope,
+				time_range: {
+					...(since === undefined ? {} : { since }),
+					...(until === undefined ? {} : { until }),
+				},
+			});
+		}
+	};
+	copyRanges();
+	prepare?.(requested);
+	copyRanges();
 }
