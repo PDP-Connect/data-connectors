@@ -625,6 +625,63 @@ test("steamCollect - resolves a custom profile name before sending SteamID64 dow
 	assert.equal(records[0]?.data.personaname, "Synthetic Fixture");
 });
 
+test("steamCollect - binds profile coverage and freshness to the requested account", async (t) => {
+	const originalSteamUserId = process.env.STEAM_USER_ID;
+	const ownerId = "76561198012345678";
+	const owner = { steamid: ownerId, personaname: "Requested fixture" };
+	const other = { steamid: "76561198012345679", personaname: "Other fixture" };
+	let profile: Record<string, unknown> = {};
+	t.mock.method(
+		globalThis,
+		"fetch",
+		async () =>
+			new Response(JSON.stringify({ response: profile }), { status: 200 }),
+	);
+	const records: Array<Record<string, unknown>> = [];
+	const messages: Array<{ type: string }> = [];
+	const run = () =>
+		steamCollect({
+			state: {},
+			requested: new Map([["profile", { name: "profile" }]]),
+			credentials: { STEAM_API_KEY: "synthetic-api-key" },
+			emit: async (message) => {
+				messages.push(message as { type: string });
+			},
+			emitRecord: async (_stream, record) => {
+				records.push(record);
+			},
+			progress: async () => {},
+		});
+	try {
+		process.env.STEAM_USER_ID = ownerId;
+		profile = { players: [other, owner] };
+		await run();
+		assert.deepEqual(
+			records.map((record) => record.steamid),
+			[ownerId],
+		);
+		assert.ok(messages.some((message) => message.type === "STATE"));
+
+		records.length = messages.length = 0;
+		profile = { players: [other] };
+		await assert.rejects(run(), /steam_profile_identity_not_found/);
+		assert.deepEqual(records, []);
+		assert.ok(!messages.some((message) => message.type === "STATE"));
+
+		profile = {};
+		await assert.rejects(run(), /response\.players/);
+		assert.ok(!messages.some((message) => message.type === "STATE"));
+
+		profile = { players: [] };
+		await run();
+		assert.deepEqual(records, []);
+		assert.ok(messages.some((message) => message.type === "STATE"));
+	} finally {
+		if (originalSteamUserId === undefined) delete process.env.STEAM_USER_ID;
+		else process.env.STEAM_USER_ID = originalSteamUserId;
+	}
+});
+
 test("steamCollect - rejects a vanity resolver response that is not a SteamID64", async () => {
 	const originalFetch = globalThis.fetch;
 	const originalSteamUserId = process.env.STEAM_USER_ID;

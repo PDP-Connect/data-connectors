@@ -548,7 +548,12 @@ async function collectProfile(
 		response.players,
 		"response.players",
 	);
-	const [player] = players;
+	const player = players.find((summary) => summary?.steamid === steamid);
+	if (!player && players.length > 0) {
+		// A nonempty reply about a different identity cannot refresh the
+		// selected account. A genuinely empty list retains its prior meaning.
+		throw new Error("steam_profile_identity_not_found");
+	}
 	if (player) {
 		const record = profileRecord(player);
 		const covered = validateRecord("profile", record).ok ? 1 : 0;
