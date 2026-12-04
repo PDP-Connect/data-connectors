@@ -42,6 +42,24 @@ test("calorie detail preserves a grouped fractional reading", () => {
 	);
 });
 
+test("calorie detail preserves an explicit zero reading", () => {
+	assert.equal(
+		parseActivityCalories(
+			'<div class="spans5">Calories</div><div class="spans3"><strong>0</strong></div>',
+		),
+		0,
+	);
+});
+
+test("calorie detail reports a nonnumeric placeholder as unavailable", () => {
+	assert.equal(
+		parseActivityCalories(
+			'<div class="spans5">Calories</div><div class="spans3"><strong>--</strong></div>',
+		),
+		null,
+	);
+});
+
 test("calorie detail ignores the numeric value next to a different metric label", () => {
 	const html =
 		'<div class="spans5">Distance</div><div class="spans3"><strong>99</strong></div>';
@@ -101,6 +119,10 @@ test("maps only valid ids to displayed owner gear names", () => {
 	);
 	assert.equal(parseGearNames('{"bikes":[]}'), null);
 	assert.equal(parseGearNames("not json"), null);
+});
+
+test("empty gear array is a known empty map, not unavailable", () => {
+	assert.deepEqual(parseGearNames("[]"), new Map());
 });
 
 test("malformed heart-rate response is not a valid stream with no samples", () => {
