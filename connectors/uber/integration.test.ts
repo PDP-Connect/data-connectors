@@ -296,7 +296,7 @@ test("collectAllStreams: trips DETAIL_COVERAGE is self-mapped (state_stream === 
 	assert.equal(coverage.covered, 1);
 });
 
-test("collectAllStreams: an activity with no usable trip id is dropped, not emitted with a fabricated id", async () => {
+test("a mixed Activities page reports the identityless row", async () => {
 	const { fetchPath } = makeScriptedFetch({
 		activitiesPages: [
 			{ body: activitiesBody([{ title: "no id" }, { uuid: "trip-1" }]) },
@@ -310,7 +310,17 @@ test("collectAllStreams: an activity with no usable trip id is dropped, not emit
 		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "trips",
 	);
 	assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
-	assert.equal(coverage.considered, 1, "only the valid trip was buffered");
+	assert.equal(
+		coverage.considered,
+		2,
+		"the identityless row is considered but not covered",
+	);
+	const note = messages.find(
+		(m) => m.type === "SKIP_RESULT" && m.reason === "trips_source_incomplete",
+	);
+	assert.ok(note && note.type === "SKIP_RESULT");
+	assert.match(note.message, /1 activity rows without trip IDs/u);
+	assert.deepEqual(note.diagnostics, { identityless_rows: 1 });
 	assert.equal(coverage.covered, 1);
 	assert.deepEqual(coverage.required_keys, ["trip-1"]);
 	assert.deepEqual(
