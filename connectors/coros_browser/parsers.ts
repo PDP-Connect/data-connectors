@@ -249,9 +249,9 @@ export interface ActivityPage {
 	totalPage: number | null;
 }
 const positivePages = (value: number | null | undefined): number | null => {
-	if (typeof value !== "number" || !Number.isFinite(value)) return null;
-	const pages = Math.trunc(value);
-	return pages > 0 ? pages : null;
+	return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+		? value
+		: null;
 };
 /** `/activity/query`: one page of the activity list. A list with no activities may omit dataList. */
 export function activityPage(data: unknown): ActivityPage | null {
