@@ -908,3 +908,46 @@ test("an empty chat collection fails loudly instead of succeeding silently", asy
 		(error: unknown) => asObject(error).code === "whatsapp_web_empty_chat_list",
 	);
 });
+
+test("chat walk refuses contradictory continuation and completion claims", () => {
+	const walk = {
+		chat_id: "fixture-chat",
+		status: 200,
+		memory: [],
+		messages: [],
+	};
+	for (const data of [
+		{ more: true },
+		{ more: true, token: "  " },
+		{ more: false, token: "orphan" },
+		{ complete: true, more: true, token: "continuation" },
+	]) {
+		assert.equal(
+			parseChatWalk({ ...walk, ...data }),
+			null,
+			JSON.stringify(data),
+		);
+	}
+	const terminal = parseChatWalk({
+		...walk,
+		complete: true,
+		more: false,
+		token: null,
+	});
+	assert.ok(terminal);
+	assert.deepEqual(
+		[terminal.complete, terminal.more, terminal.token],
+		[true, false, null],
+	);
+	const continuing = parseChatWalk({
+		...walk,
+		complete: false,
+		more: true,
+		token: " continuation ",
+	});
+	assert.ok(continuing);
+	assert.deepEqual(
+		[continuing.complete, continuing.more, continuing.token],
+		[false, true, " continuation "],
+	);
+});
