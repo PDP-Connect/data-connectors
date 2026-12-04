@@ -94,6 +94,8 @@ const CREDIT_SECTION_END_RE =
 	/^\s*(TOTAL\b|FEES\s+CHARGED|INTEREST\s+CHARGED|YEAR-TO-DATE|IMPORTANT\s+ACCOUNT)/i;
 const CREDIT_TXN_LINE_RE =
 	/^(\d{1,2})\/(\d{1,2})\s+(\d{1,2})\/(\d{1,2})\s+(.+?)\s+(-?\$?[\d,]+\.\d{2}-?)\s*$/;
+// Dated table rows with a trailing amount-shaped token can still be malformed.
+const CREDIT_CANDIDATE_RE = /^\d{1,2}\/\d{1,2}\s+.+\s+\(?[-+$]?[\d,]+\.[\dOoIl?]+-?\)?$/;
 const LAST4_REF_RE = /\*(\d{4})/;
 const MET_RE = /\bmet\b/i;
 const NOT_MET_RE = /\bnot(?:\s+(?:been|yet|currently|already|previously|quite|fully)){0,4}\s+met\b|\bunmet\b/i;
@@ -752,10 +754,11 @@ function parseCreditTxnLine(
 export function parseCreditCardEra(
 	text: string,
 	{ closing }: EraParseArgs,
-): ParsedStatementTxn[] {
+): ParsedStatementTxn[] & { readonly rejected: number } {
 	const lines = text.split(STMT_LINE_SPLIT_RE);
 	const txns: ParsedStatementTxn[] = [];
 	let inTable = false;
+	let rejected = 0;
 	const tupleOrd = new Map<string, number>();
 	for (const raw of lines) {
 		const line = raw.trim();
@@ -779,9 +782,12 @@ export function parseCreditCardEra(
 		const txn = parseCreditTxnLine(line, closing, tupleOrd);
 		if (txn) {
 			txns.push(txn);
+		} else if (CREDIT_CANDIDATE_RE.test(line)) {
+			rejected += 1;
 		}
 	}
-	return txns;
+	return Object.defineProperty(txns, "rejected", { value: rejected }) as
+		ParsedStatementTxn[] & { readonly rejected: number };
 }
 
 // ─── Check-number extraction (shared) ────────────────────────────────────

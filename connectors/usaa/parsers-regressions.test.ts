@@ -6,8 +6,32 @@ import { test } from "node:test";
 import {
 	buildCreditCardBillingStatsRecord,
 	currencyToCents,
+	parseCreditCardEra,
 	rowsToTransactions,
 } from "./parsers.ts";
+
+test("a card statement table counts an unreadable dated transaction line", () => {
+	const closing = { closingYear: 2026, closingMonth: 8 };
+	const lines = [
+		"TRANSACTIONS",
+		"Trans Date Post Date Description Amount",
+		"08/01 08/02 Readable purchase $12.34",
+		"08/03 08/04 Damaged amount $45.OO",
+		"TOTAL PURCHASES $57.34",
+	];
+	const mixed = parseCreditCardEra(lines.join("\n"), { closing });
+	const rejected = (rows: ReturnType<typeof parseCreditCardEra>) =>
+		(rows as typeof rows & { rejected?: number }).rejected;
+	assert.equal(mixed.length, 1);
+	assert.equal(mixed[0]?.amount, 1234);
+	assert.equal(rejected(mixed), 1);
+	const headings = parseCreditCardEra(
+		lines.filter((_, i) => i < 2 || i === 4).join("\n"),
+		{ closing },
+	);
+	assert.equal(headings.length, 0);
+	assert.equal(rejected(headings), 0);
+});
 
 test("currency keeps minus signs before or after the dollar symbol", () => {
 	for (const input of [
