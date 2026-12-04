@@ -958,3 +958,54 @@ test("a pending sleep with a wrongly typed metric still fails the parse", async 
 		/wake_duration/u,
 	);
 });
+
+test("a pending recovery deferred on one run is emitted by the next run inside the overlap", async () => {
+	const source = await scoredCycle();
+	const bootstrap = await fixture("bootstrap.json");
+	const requested = new Set(["cycles", "recoveries"]);
+	const first = makeRecordingEmit(validateRecord);
+	await collectWhoop({
+		emit: first.emit,
+		emitRecord: first.emitRecord,
+		fetchPath: scriptedFetch(bootstrap, [
+			{
+				...source,
+				cycle: { ...source.cycle, days: "['2026-07-10',)" },
+				recovery: { state: "pending", hrv_rmssd: null, recovery_score: null },
+			},
+		]).fetch,
+		now: new Date("2026-07-10T21:00:00.000Z"),
+		requested,
+		state: {},
+	});
+	assert.deepEqual(emittedData(first, "recoveries"), []);
+	const state: Record<string, unknown> = {};
+	for (const message of first.protocolMessages) {
+		if (message.type === "STATE") state[message.stream] = message.cursor;
+	}
+	assert.deepEqual(state.recoveries, { through: "2026-07-10T21:00:00.000Z" });
+
+	const second = makeRecordingEmit(validateRecord);
+	const refresh = scriptedFetch(bootstrap, [source]);
+	await collectWhoop({
+		emit: second.emit,
+		emitRecord: second.emitRecord,
+		fetchPath: refresh.fetch,
+		now: new Date("2026-07-11T21:00:00.000Z"),
+		requested,
+		state,
+	});
+	const cycleCall = refresh.calls.find((path) =>
+		path.includes("cycles/details"),
+	);
+	assert.equal(
+		new URL(cycleCall ?? "/", "https://example.invalid").searchParams.get(
+			"startTime",
+		),
+		"2026-07-03T21:00:00.000Z",
+	);
+	assert.deepEqual(
+		emittedData(second, "recoveries").map((row) => row.recovery_score),
+		[66],
+	);
+});
