@@ -255,3 +255,35 @@ test("advanceCursor: next < prev → keeps prev (monotonic)", () => {
 		"2024-06-06T00:00:00.000Z",
 	);
 });
+
+test("two same-name same-size unreadable originals in different albums keep distinct ids", () => {
+	const left: DiscoveredFile = {
+		path: "/tmp/export/album-a/IMG_0001.jpg",
+		sizeBytes: 512,
+		mtimeIso: "2024-06-05T00:00:00.000Z",
+	};
+	const right = { ...left, path: "/tmp/export/album-b/IMG_0001.jpg" };
+	const unreadable: MediaHydrationResult = {
+		blobRef: null,
+		contentSha256: null,
+		hydrationError: "read failed",
+		hydrationStatus: "failed",
+		sizeBytes: null,
+	};
+	const photo = (file: DiscoveredFile) =>
+		buildPhotoRecord(file, "IMG_0001.jpg", unreadable);
+	assert.notEqual(photo(left).id, photo(right).id);
+	assert.equal(
+		photo(left).id,
+		photo({ ...left, mtimeIso: "2024-06-09T00:00:00.000Z" }).id,
+	);
+	const readable = {
+		...unreadable,
+		contentSha256: "a".repeat(64),
+		hydrationError: null,
+	};
+	assert.equal(
+		buildPhotoRecord(left, "IMG_0001.jpg", readable).id,
+		buildPhotoRecord(right, "IMG_0001.jpg", readable).id,
+	);
+});
