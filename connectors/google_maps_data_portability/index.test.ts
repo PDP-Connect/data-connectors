@@ -253,6 +253,57 @@ test("Google Maps Data Portability connector resumes an in-progress archive inst
 	assert.equal(firstRecord.data.archive_job_id, "job-existing");
 });
 
+test("a replacement archive never inherits settled timestamps from its predecessor", async () => {
+	const client = new FakeGoogleDataPortabilityClient();
+	const options = {
+		clientFactory: () => client,
+		env: { GOOGLE_DATAPORTABILITY_ACCESS_TOKEN: "synthetic-only" },
+	};
+	const resource = "myactivity.maps";
+	const stateWith = (
+		id: string,
+		state: string,
+		start_time: string | null,
+		export_time: string | null,
+	) => ({
+		google_maps_data_portability: {
+			archive_jobs: {
+				[resource]: { archive_job_id: id, state, start_time, export_time },
+			},
+		},
+	});
+	const streams = [{ name: "archive_jobs", resources: [resource] }];
+	const fresh = makeContext({
+		state: stateWith(
+			"settled-previous",
+			"COMPLETE",
+			"2026-05-01T00:00:00Z",
+			"2026-05-02T00:00:00Z",
+		),
+		streams,
+	});
+	await collectGoogleMapsDataPortability(fresh.ctx, options);
+	assert.equal(fresh.records[0]?.data.archive_job_id, "job-activity");
+	assert.equal(fresh.records[0]?.data.start_time, null);
+	assert.equal(fresh.records[0]?.data.export_time, null);
+	assert.deepEqual(
+		client.calls.map(({ method }) => method),
+		["checkAccessType", "initiateArchive"],
+	);
+
+	const poll = makeContext({
+		state: stateWith("job-activity", "IN_PROGRESS", null, null),
+		streams,
+	});
+	await collectGoogleMapsDataPortability(poll.ctx, options);
+	assert.equal(poll.records[0]?.data.start_time, "2026-06-10T00:00:00Z");
+	assert.equal(poll.records[0]?.data.export_time, "2026-06-11T00:00:00Z");
+	assert.deepEqual(client.calls.at(-1), {
+		method: "getArchiveState",
+		input: "job-activity",
+	});
+});
+
 function pendingArchiveContext() {
 	return makeContext({
 		state: {

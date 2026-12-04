@@ -236,13 +236,16 @@ async function collectResourceGroup({
 		});
 		({ archiveJobId } = initiated);
 		stateName = "IN_PROGRESS";
+		// Settled timestamps belong to the previous job, not this new export.
+		startTime = null;
+		exportTime = null;
 	}
 
 	if (archiveJobId && pollExisting) {
 		const archiveState = await client.getArchiveState(archiveJobId);
 		stateName = archiveState.state;
-		({ startTime } = archiveState);
-		({ exportTime } = archiveState);
+		startTime = archiveState.startTime ?? startTime;
+		exportTime = archiveState.exportTime ?? exportTime;
 		({ urls } = archiveState);
 	}
 
