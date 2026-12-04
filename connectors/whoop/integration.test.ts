@@ -775,3 +775,186 @@ test("a 401 is retried only with a second, different token, and only a 401", asy
 	assert.deepEqual(server.authorizations, ["bearer eyJ.one"]);
 	assert.deepEqual(server.result, { status: 500, json: {} });
 });
+
+// One fully scored cycle from the fixture, varied per case below. Open ranges
+// and pending rows are synthetic shapes: no captured WHOOP response shows one.
+async function scoredCycle(): Promise<{
+	cycle: Record<string, unknown>;
+	recovery: Record<string, unknown>;
+	sleeps: Record<string, unknown>[];
+	workouts: Record<string, unknown>[];
+}> {
+	const [first] = (await fixture("cycles.json")) as {
+		cycle: Record<string, unknown>;
+		recovery: Record<string, unknown>;
+		sleeps: Record<string, unknown>[];
+		workouts: Record<string, unknown>[];
+	}[];
+	assert.ok(first);
+	return first;
+}
+
+async function collectCycle(
+	cycle: unknown,
+): Promise<ReturnType<typeof makeRecordingEmit>> {
+	const harness = makeRecordingEmit(validateRecord);
+	await collectWhoop({
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		fetchPath: scriptedFetch(await fixture("bootstrap.json"), [cycle]).fetch,
+		now: NOW,
+		requested: new Set(["cycles", "recoveries", "sleeps", "workouts"]),
+		state: {},
+	});
+	return harness;
+}
+
+function emittedData(
+	harness: ReturnType<typeof makeRecordingEmit>,
+	stream: string,
+): Record<string, unknown>[] {
+	return harness.emitted
+		.filter((record) => record.stream === stream)
+		.map((record) => record.data);
+}
+
+test("an open cycle range keeps its known start date and a null end", async () => {
+	const source = await scoredCycle();
+	const harness = await collectCycle({
+		...source,
+		cycle: { ...source.cycle, days: "['2026-07-10',)" },
+	});
+	const [cycle] = emittedData(harness, "cycles");
+	assert.equal(cycle?.days, "['2026-07-10',)");
+	assert.equal(cycle?.start_date, "2026-07-10");
+	assert.equal(cycle?.end_date, null);
+});
+
+test("an open sleep range keeps its known start and a null end", async () => {
+	const source = await scoredCycle();
+	const harness = await collectCycle({
+		...source,
+		sleeps: source.sleeps.map((sleep) => ({
+			...sleep,
+			during: "['2026-07-09T22:24:47.970Z',)",
+		})),
+	});
+	const [sleep] = emittedData(harness, "sleeps");
+	assert.equal(sleep?.start_at, "2026-07-09T22:24:47.970Z");
+	assert.equal(sleep?.end_at, null);
+});
+
+test("an open workout range keeps its known start and a null end", async () => {
+	const source = await scoredCycle();
+	const harness = await collectCycle({
+		...source,
+		workouts: source.workouts.map((workout) => ({
+			...workout,
+			during: "['2026-07-10T08:15:00.000Z',)",
+		})),
+	});
+	const [workout] = emittedData(harness, "workouts");
+	assert.equal(workout?.start_at, "2026-07-10T08:15:00.000Z");
+	assert.equal(workout?.end_at, null);
+});
+
+test("a pending recovery with null metrics is not emitted and does not fail the cycle", async () => {
+	const source = await scoredCycle();
+	const harness = await collectCycle({
+		...source,
+		recovery: {
+			state: "pending",
+			hrv_rmssd: null,
+			recovery_score: null,
+			created_at: null,
+			resting_heart_rate: null,
+			spo2: null,
+			skin_temp_celsius: null,
+		},
+	});
+	assert.equal(emittedData(harness, "cycles").length, 1);
+	assert.deepEqual(emittedData(harness, "recoveries"), []);
+	assert.equal(emittedData(harness, "sleeps").length, 1);
+});
+
+test("a pending sleep with null metrics is not emitted and does not fail the cycle", async () => {
+	const source = await scoredCycle();
+	const harness = await collectCycle({
+		...source,
+		sleeps: source.sleeps.map((sleep) => ({
+			...sleep,
+			state: "pending",
+			time_in_bed: null,
+			light_sleep_duration: null,
+			slow_wave_sleep_duration: null,
+			rem_sleep_duration: null,
+			wake_duration: null,
+			respiratory_rate: null,
+			score: null,
+		})),
+	});
+	assert.equal(emittedData(harness, "cycles").length, 1);
+	assert.equal(emittedData(harness, "recoveries").length, 1);
+	assert.deepEqual(emittedData(harness, "sleeps"), []);
+});
+
+test("a pending recovery with zero metrics is not emitted as a scored recovery", async () => {
+	const source = await scoredCycle();
+	const harness = await collectCycle({
+		...source,
+		recovery: {
+			state: "pending",
+			hrv_rmssd: 0,
+			recovery_score: 0,
+			created_at: "2026-07-10T17:59:12.250Z",
+		},
+	});
+	assert.equal(emittedData(harness, "cycles").length, 1);
+	assert.deepEqual(emittedData(harness, "recoveries"), []);
+});
+
+test("a pending sleep with zero metrics is not emitted as a scored sleep", async () => {
+	const source = await scoredCycle();
+	const harness = await collectCycle({
+		...source,
+		sleeps: source.sleeps.map((sleep) => ({
+			...sleep,
+			state: "pending",
+			created_at: "2026-07-10T06:26:12.340Z",
+			time_in_bed: 0,
+			light_sleep_duration: 0,
+			slow_wave_sleep_duration: 0,
+			rem_sleep_duration: 0,
+			wake_duration: 0,
+			score: 0,
+		})),
+	});
+	assert.equal(emittedData(harness, "cycles").length, 1);
+	assert.deepEqual(emittedData(harness, "sleeps"), []);
+});
+
+test("a pending recovery with a wrongly typed metric still fails the parse", async () => {
+	const source = await scoredCycle();
+	await assert.rejects(
+		collectCycle({
+			...source,
+			recovery: { ...source.recovery, state: "pending", hrv_rmssd: "0.05" },
+		}),
+		/hrv_rmssd/u,
+	);
+});
+
+test("a pending sleep with a wrongly typed metric still fails the parse", async () => {
+	const source = await scoredCycle();
+	await assert.rejects(
+		collectCycle({
+			...source,
+			sleeps: source.sleeps.map((sleep) => ({
+				...sleep,
+				state: "pending",
+				wake_duration: "1478304",
+			})),
+		}),
+		/wake_duration/u,
+	);
+});

@@ -13,7 +13,7 @@ const sourceCycleSchema = z.object({
 	day_max_heart_rate: z.number().int().min(0).max(300).nullish(),
 });
 
-const sourceRecoverySchema = z.object({
+const scoredRecoverySchema = z.object({
 	hrv_rmssd: z.number(),
 	recovery_score: z.number().min(0).max(100),
 	created_at: z.string().datetime(),
@@ -22,7 +22,7 @@ const sourceRecoverySchema = z.object({
 	skin_temp_celsius: z.number().nullish(),
 });
 
-const sourceSleepSchema = z.object({
+const scoredSleepSchema = z.object({
 	activity_id: z.string().uuid(),
 	during: z.string().min(1),
 	time_in_bed: z.number().nonnegative(),
@@ -33,6 +33,37 @@ const sourceSleepSchema = z.object({
 	respiratory_rate: z.number().positive().nullish(),
 	score: z.number().min(0).max(100).optional(),
 });
+
+// A row with state "pending" is not scored yet. No captured WHOOP response
+// shows one, so its metrics may be null or placeholder zeros. It is never
+// emitted and never fails the parse for missing metrics. Every scored field keeps its type, made nullish, so a
+// pending row with a wrongly typed metric is still rejected. The pending
+// check runs before the scored shape, which would otherwise strip `state`
+// and pass placeholder zeros as a scored row.
+function pendingOrScored<Shape extends z.ZodRawShape>(
+	scored: z.ZodObject<Shape>,
+) {
+	const nullishShape = Object.fromEntries(
+		Object.entries(scored.shape).map(([key, field]) => [
+			key,
+			(field as z.ZodType).nullish(),
+		]),
+	);
+	const pending = z
+		.object({ ...nullishShape, state: z.literal("pending") })
+		.transform((): null => null);
+	return z.union([pending, scored]);
+}
+
+const sourceRecoverySchema = pendingOrScored(scoredRecoverySchema);
+
+const sourceSleepsSchema = z
+	.array(pendingOrScored(scoredSleepSchema))
+	.transform((sleeps) =>
+		sleeps.filter(
+			(sleep): sleep is NonNullable<typeof sleep> => sleep !== null,
+		),
+	);
 
 const sourceWorkoutSchema = z.object({
 	activity_id: z.string().nullish(),
@@ -50,7 +81,7 @@ export const cyclesResponseSchema = z
 			z.object({
 				cycle: sourceCycleSchema,
 				recovery: sourceRecoverySchema.nullish(),
-				sleeps: z.array(sourceSleepSchema),
+				sleeps: sourceSleepsSchema,
 				workouts: z.array(sourceWorkoutSchema).optional(),
 			}),
 		),
@@ -59,7 +90,7 @@ export const cyclesResponseSchema = z
 				z.object({
 					cycle: sourceCycleSchema,
 					recovery: sourceRecoverySchema.nullish(),
-					sleeps: z.array(sourceSleepSchema),
+					sleeps: sourceSleepsSchema,
 					workouts: z.array(sourceWorkoutSchema).optional(),
 				}),
 			),
