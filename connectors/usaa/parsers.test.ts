@@ -980,3 +980,26 @@ test("parseCsv compatibility retains legitimate quote contents exactly", () => {
 		],
 	);
 });
+
+test("CSV keeps amount but withholds an unsafe optional balance", () => {
+	const rows = [
+		["Date", "Description", "Amount", "Balance"],
+		["04/13/2026", "Large balance", "-4.50", "90,071,992,547,409.93"],
+		["04/14/2026", "Normal balance", "4.50", "123.45"],
+		["04/15/2026", "Parens balance", "4.50", "(123.45)"],
+	];
+	const result = rowsToTransactions(rows, {
+		accountId: "ACCT",
+		accountName: "Checking",
+		fetchedAt: "2026-04-22T00:00:00Z",
+	});
+	assert.equal(result.length, 3);
+	assert.deepEqual(
+		result.map((row) => row.balance_after_cents),
+		[null, 12345, -12345],
+	);
+	assert.deepEqual(
+		result.map((row) => row.amount),
+		[-450, 450, 450],
+	);
+});

@@ -493,6 +493,7 @@ function csvRowToTransaction({
 	const categoryRaw =
 		idx.idxCat >= 0 ? (row[idx.idxCat] ?? "").trim() || null : null;
 	const balanceRaw = idx.idxBal >= 0 ? (row[idx.idxBal] ?? null) : null;
+	const balanceCents = balanceRaw ? currencyToCents(balanceRaw) : null;
 	return {
 		id,
 		account_id: rowAccountId,
@@ -503,7 +504,10 @@ function csvRowToTransaction({
 		category: categoryRaw,
 		amount: amountCents,
 		currency: "USD",
-		balance_after_cents: balanceRaw ? currencyToCents(balanceRaw) : null,
+		balance_after_cents:
+			balanceCents !== null && Number.isSafeInteger(balanceCents)
+				? balanceCents
+				: null,
 		check_number: checkMatch?.[1] ?? null,
 		source: "csv_export",
 	};
