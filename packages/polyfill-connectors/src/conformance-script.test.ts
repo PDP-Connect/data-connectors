@@ -727,6 +727,18 @@ test("shared helpers: rate-limit errors with no retryablePattern are flagged", (
 	assert.equal(withPattern.verdict, "PASS");
 });
 
+test("shared helpers: hyphenated rate-limit errors need a retryablePattern", () => {
+	const source = [
+		'throw new Error("x-rate-limited-try-later");',
+		"runConnector({ name: 'x', collect });",
+	].join("\n");
+	const withoutPattern = checkSharedHelpers(source, browserManifest);
+	assert.equal(withoutPattern.verdict, "WEAK");
+	assert.match(withoutPattern.nextAction ?? "", /retryable-pattern/);
+	const withPattern = checkSharedHelpers(source.replace("collect });", "collect, retryablePattern: /rate-limited/ });"), browserManifest);
+	assert.equal(withPattern.verdict, "PASS");
+});
+
 test("shared helpers: an HTTP-status error with no retryablePattern is flagged", () => {
 	const step = checkSharedHelpers(
 		// The source text under test holds a template literal, so build it by parts.
