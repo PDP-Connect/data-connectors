@@ -80,13 +80,17 @@ export function mediaUrlOf(node: {
 		candidates?: Array<{ url?: string | null }> | null;
 	} | null;
 }): string | null {
-	const direct = node.image_versions2?.candidates?.[0]?.url;
-	if (direct) {
-		return direct;
-	}
-	const carousel =
-		node.carousel_media?.[0]?.image_versions2?.candidates?.[0]?.url;
-	return carousel ?? null;
+	const firstUsableUrl = (
+		candidates: Array<{ url?: string | null }> | null | undefined,
+	) =>
+		candidates?.find(
+			(candidate) =>
+				typeof candidate?.url === "string" && candidate.url.trim().length > 0,
+		)?.url ?? null;
+	return (
+		firstUsableUrl(node.image_versions2?.candidates) ??
+		firstUsableUrl(node.carousel_media?.[0]?.image_versions2?.candidates)
+	);
 }
 
 /** Media type from the raw node's shape. Instagram's v1 API does not return

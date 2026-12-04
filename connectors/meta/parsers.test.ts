@@ -589,3 +589,31 @@ test("postRecord: a malformed caption container makes the post unreadable", () =
 	assert.equal(postRecord({ node: { id: "p1", caption: { text: null } } as never })?.caption, null);
 	assert.equal(postRecord({ node: { id: "p1", caption: { text: "hi" } } as never })?.caption, "hi");
 });
+
+test("mediaUrlOf skips blank candidates without changing media precedence or slide selection", () => {
+	const later = "https://example.test/later.jpg";
+	const firstSlide = {
+		image_versions2: { candidates: [{ url: " " }, { url: later }] },
+	};
+	assert.equal(
+		mediaUrlOf({
+			image_versions2: {
+				candidates: [{ url: " " }, { url: "https://example.test/direct.jpg" }],
+			},
+			carousel_media: [firstSlide],
+		}),
+		"https://example.test/direct.jpg",
+	);
+	assert.equal(
+		mediaUrlOf({
+			image_versions2: { candidates: [{ url: "" }] },
+			carousel_media: [firstSlide],
+		}),
+		later,
+	);
+	assert.equal(mediaUrlOf({ carousel_media: [{}, firstSlide] }), null);
+	assert.equal(
+		mediaUrlOf({ image_versions2: { candidates: [{ url: " " }, {}] } }),
+		null,
+	);
+});
