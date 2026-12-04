@@ -63,22 +63,43 @@ jobs:
           command -v bwrap >/dev/null || { sudo apt-get update -q && sudo apt-get install -y -q bubblewrap; }
           bwrap --dev-bind / / --tmpfs /tmp --unshare-net true
       - name: Run fixture checks on the released source
-        working-directory: connector-source
         env:
           CONFORMANCE_BASE_REF: ${{ steps.subject.outputs.revision }}
         run: |
-          npm ci
-          npm ci --prefix packages/polyfill-connectors/test-tools
+          subject="$GITHUB_WORKSPACE/connector-source"
+          node_path=$(realpath "$(command -v node)")
+          node_root=${node_path%/bin/node}
+          [[ "$node_root" != "$node_path" && -x "$node_root/bin/npm" ]]
+          [[ "$(git -C "$subject" rev-parse HEAD)" == "$CONFORMANCE_BASE_REF" ]]
+          # Mount only the runtime, a read-only view of trusted inputs, and
+          # writable subject/scratch paths. Secrets and runner sockets stay out.
+          run_isolated() {
+            timeout --kill-after=10s 15m bwrap --die-with-parent --new-session \
+              --unshare-pid --unshare-ipc --unshare-uts --clearenv \
+              --ro-bind /usr /usr --ro-bind /etc /etc \
+              --ro-bind-try /bin /bin --ro-bind-try /lib /lib \
+              --ro-bind-try /lib64 /lib64 --ro-bind "$node_root" /node \
+              --proc /proc --dev /dev --tmpfs /tmp \
+              --dir /tmp/home --setenv HOME /tmp/home --setenv TMPDIR /tmp \
+              --setenv PATH /node/bin:/usr/bin:/bin \
+              --setenv CONFORMANCE_BASE_REF "$CONFORMANCE_BASE_REF" \
+              --ro-bind "$GITHUB_WORKSPACE" /trusted --bind "$subject" /subject \
+              --chdir /subject "$@"
+          }
+          # The exact released lockfiles provide inputs; lifecycle hooks are
+          # never run during dependency preparation.
+          run_isolated npm ci --ignore-scripts --no-audit --no-fund
+          run_isolated npm ci --ignore-scripts --prefix packages/polyfill-connectors/test-tools --no-audit --no-fund
           result=0
-          scripts/test-sandbox/test-sandbox --net none --receipt "$RUNNER_TEMP/fixture-sandbox.json" \
-            -- npm --silent run conformance -- "$CONNECTOR" --json > "$RUNNER_TEMP/source-report.json" || result=$?
+          run_isolated --unshare-net npm --silent run conformance -- "$CONNECTOR" --json \
+            > "$RUNNER_TEMP/source-report.json" || result=$?
           [[ "$result" == 0 || "$result" == 1 ]]
-          jq -e --argjson result "$result" '
-            .tool == "test-sandbox" and .exit == $result and .timed_out == false and
-            (.enforcement == "netns" or .enforcement == "cgroup+netns")
-          ' "$RUNNER_TEMP/fixture-sandbox.json" >/dev/null
-          jq -e --arg revision "$CONFORMANCE_BASE_REF" '.base_revision == $revision' \
+          jq -e --arg revision "$CONFORMANCE_BASE_REF" \
+            '.base_revision == $revision and (.steps | type == "array")' \
             "$RUNNER_TEMP/source-report.json" >/dev/null
+          jq -n --argjson result "$result" \
+            '{tool:"bubblewrap",exit:$result,timed_out:false,enforcement:"mount+pid+netns"}' \
+            > "$RUNNER_TEMP/fixture-sandbox.json"
       - name: Prepare shareable evidence
         run: |
           node --test scripts/connector-uat-evidence.test.mjs

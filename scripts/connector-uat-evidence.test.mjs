@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { prepareEvidence } from "./connector-uat-evidence.mjs";
 
@@ -66,4 +67,16 @@ test("evidence refuses invalid calendar dates and malformed collection shapes", 
       assert.throws(() => prepareEvidence({ ...input, report: { ...report, steps } }), /invalid checks/);
     }
   });
+});
+
+test("workflow keeps released fixtures on the subject side of the trust boundary", () => {
+  const workflow = readFileSync(new URL("../.github/workflows/connector-uat-evidence.yml", import.meta.url), "utf8");
+  const launch = workflow.slice(workflow.indexOf("- name: Run fixture checks on the released source"), workflow.indexOf("- name: Prepare shareable evidence"));
+  assert.match(launch, /--ro-bind "\$GITHUB_WORKSPACE" \/trusted/);
+  assert.match(launch, /--bind "\$subject" \/subject/);
+  assert.match(launch, /--clearenv/);
+  assert.match(launch, /run_isolated npm ci --ignore-scripts/);
+  assert.match(launch, /run_isolated npm ci --ignore-scripts --prefix packages\/polyfill-connectors\/test-tools/);
+  assert.match(launch, /run_isolated --unshare-net npm --silent run conformance/);
+  assert.doesNotMatch(launch, /^\s+(?:npm ci|scripts\/test-sandbox\/test-sandbox)/m);
 });
