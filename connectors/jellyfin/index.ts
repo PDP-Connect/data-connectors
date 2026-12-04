@@ -633,8 +633,7 @@ export function itemRecord(
 			? (rawUserData as Record<string, unknown>)
 			: undefined;
 	const playback = normalizePlaybackState(userData);
-	const lastPlayedDate =
-		(userData?.LastPlayedDate as string | null | undefined) ?? null;
+	const lastPlayedDate = normalizeLastPlayedDate(userData?.LastPlayedDate);
 
 	// Build image URL if PrimaryImage tag exists
 	let imageUrl: string | null = null;
@@ -903,7 +902,11 @@ async function collectItemsForLibrary(
 	conn: JellyfinConn,
 	libraryId: string,
 	ctx: Pick<CollectContext, "emitRecord">,
-): Promise<{ considered: number; covered: number }> {
+): Promise<{
+	considered: number;
+	covered: number;
+	unreadablePlaybackTimes: number;
+}> {
 	const { emitRecord } = ctx;
 	let startIndex = 0;
 	const pageSize = 500;
@@ -912,6 +915,7 @@ async function collectItemsForLibrary(
 	let priorTotal: number | undefined;
 	let lastPageFingerprint: string | undefined; // Full ordered-ID fingerprint of the previous page
 	let covered = 0;
+	let unreadablePlaybackTimes = 0;
 
 	while (hasMore) {
 		// Guard against infinite pagination (max pages configurable for testing)
@@ -961,6 +965,12 @@ async function collectItemsForLibrary(
 
 		for (const item of pageItems) {
 			const rec = itemRecord(item as Record<string, unknown>, libraryId);
+			if (
+				item.UserData?.LastPlayedDate != null &&
+				rec.last_played_date === null
+			) {
+				unreadablePlaybackTimes += 1;
+			}
 			if (validateRecord("items", rec).ok) {
 				covered += 1;
 			}
@@ -979,7 +989,7 @@ async function collectItemsForLibrary(
 	// stop above. A library that paginated at least once always has it; the
 	// `?? 0` only covers the unreachable no-page case (the loop runs at least
 	// once and throws when the field is missing).
-	return { considered: priorTotal ?? 0, covered };
+	return { considered: priorTotal ?? 0, covered, unreadablePlaybackTimes };
 }
 
 async function collectItems(
@@ -997,6 +1007,7 @@ async function collectItems(
 	const views = await fetchLibraries(conn);
 	let totalItemsCovered = 0;
 	let totalItemsConsidered = 0;
+	let unreadablePlaybackTimes = 0;
 
 	for (const view of views) {
 		const libraryId = (view as Record<string, string>)?.Id;
@@ -1008,12 +1019,19 @@ async function collectItems(
 		const library = await collectItemsForLibrary(conn, libraryId, ctx);
 		totalItemsCovered += library.covered;
 		totalItemsConsidered += library.considered;
+		unreadablePlaybackTimes += library.unreadablePlaybackTimes;
 
 		(state.items as Record<string, Record<string, unknown>>)[libraryId] = {
 			last_fetched_at: now,
 		};
 	}
 
+	if (unreadablePlaybackTimes > 0) {
+		await progress(
+			`Jellyfin reported ${unreadablePlaybackTimes} unreadable playback timestamp(s); saved those dates as unknown`,
+			{ stream: "items" },
+		);
+	}
 	await emit({ type: "STATE", stream: "items", cursor: state.items });
 	// The denominator is the sum of each library's source-reported
 	// `TotalRecordCount`, measured at the pagination site and independent of what
@@ -1239,6 +1257,17 @@ if (isMainModule(import.meta.url)) {
 		validateRecord,
 		retryablePattern: JELLYFIN_RETRYABLE_PATTERN,
 	});
+}
+
+// Offset-free Jellyfin ISO timestamps are treated as UTC, not the runner's local timezone.
+function normalizeLastPlayedDate(raw: unknown): string | null {
+	if (typeof raw !== "string" || raw.trim() === "") return null;
+	const value = raw.trim();
+	const unzoned = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/u.test(
+		value,
+	);
+	const time = Date.parse(unzoned ? `${value}Z` : value);
+	return Number.isFinite(time) ? new Date(time).toISOString() : null;
 }
 
 export { collect };

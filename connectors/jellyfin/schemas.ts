@@ -31,7 +31,7 @@ export const librariesSchema = z.object({
 /**
  * Jellyfin items — media files (movies, TV episodes, songs, etc.) with playback metadata.
  *
- * last_played_date can be null (never played).
+ * last_played_date is null if absent or unreadable; null is not proof of no playback.
  * play_count and played are nullable when Jellyfin omits UserData; absence is
  * not evidence of zero playback.
  * image_url is optional for cover art; constructed from Jellyfin image endpoints.
@@ -95,7 +95,7 @@ export const JellyfinItemSchema = z.object({
 		.object({
 			PlayCount: z.number().int().optional(),
 			Played: z.boolean().optional(),
-			LastPlayedDate: z.string().datetime().nullable().optional(),
+			LastPlayedDate: z.unknown().optional(),
 		})
 		.nullable()
 		.optional(),
