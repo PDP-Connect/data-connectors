@@ -1422,11 +1422,24 @@ export function readChatCheckpoints(
 	return marks;
 }
 
-/** The whole chat list, or a StreamIncomplete when its end was not observed. */
-async function readChatList(args: CollectInstinctArgs): Promise<Chat[]> {
+type ChatListSlice = { chats: Chat[]; next: string | null };
+
+function previousChatListCursor(state: CollectInstinctArgs["state"]): string | null {
+	const checkpoint = state?.chats;
+	if (typeof checkpoint !== "object" || checkpoint === null) return null;
+	const token = (checkpoint as { chat_list_cursor?: unknown }).chat_list_cursor;
+	return typeof token === "string" && token.length > 0 ? token : null;
+}
+
+/** A checked page slice; only ordinary incremental scans can retain its tail. */
+async function readChatList(
+	args: CollectInstinctArgs,
+	resume: string | null,
+	allowContinuation: boolean,
+): Promise<ChatListSlice> {
 	const chats = new Map<string, Chat>();
-	const seenCursors = new Set<string>();
-	let cursor: string | null = null;
+	const seenCursors = new Set<string>(resume === null ? [] : [resume]);
+	let cursor = resume;
 	for (let page = 0; page < MAX_CHAT_LIST_PAGES; page += 1) {
 		const parsed = chatsResponseSchema.safeParse(
 			assertTransport(
@@ -1456,7 +1469,7 @@ async function readChatList(args: CollectInstinctArgs): Promise<Chat[]> {
 		}
 		const next = pageData.cursor;
 		if (next === null) {
-			return [...chats.values()];
+			return { chats: [...chats.values()], next: null };
 		}
 		if (seenCursors.has(next)) {
 			throw new StreamIncomplete(
@@ -1467,6 +1480,7 @@ async function readChatList(args: CollectInstinctArgs): Promise<Chat[]> {
 		seenCursors.add(next);
 		cursor = next;
 	}
+	if (allowContinuation) return { chats: [...chats.values()], next: cursor };
 	throw new StreamIncomplete(
 		`Instinct's chat list still had more after ${String(MAX_CHAT_LIST_PAGES)} pages, so it was not read to its end.`,
 		true,
@@ -1972,13 +1986,20 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 		return;
 	}
 
+	const canContinue =
+		args.collectionMode !== "full_refresh" &&
+		(["chats", "chat_events"] as const).every((stream) => {
+			const scope = args.scopes?.get(stream);
+			return scope?.time_range === undefined && scope?.resources === undefined;
+		});
+	const resumedFrom = canContinue ? previousChatListCursor(args.state) : null;
 	const listed = await readOrFail(args, ["chats", "chat_events"], () =>
-		readChatList(args),
+		readChatList(args, resumedFrom, canContinue),
 	);
 	if (listed === null) {
 		return;
 	}
-	const chats = listed.value;
+	const { chats, next } = listed.value;
 	// Checked before any history is read: a record that cannot be stored
 	// fails both streams whatever its latest activity (always a valid time).
 	const unread = chats.map((chat) => chatRecord(chat, null));
@@ -2037,7 +2058,9 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 	for (const record of records) {
 		await args.emitRecord("chats", record);
 	}
-	await args.emit(buildFullScanCoverageMessage("chats", records.length));
+	if (resumedFrom === null && next === null) {
+		await args.emit(buildFullScanCoverageMessage("chats", records.length));
+	}
 	// The per-chat event checkpoints live in the chats STATE, written after
 	// the events and their coverage. A chats-only run carries them forward.
 	let marks: Record<string, ChatCheckpoint> = {};
@@ -2058,8 +2081,12 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 			}
 		}
 	}
+	const outgoingCursor = canContinue || args.collectionMode === "full_refresh" ? next : previousChatListCursor(args.state);
 	await args.emit({
-		cursor: { chats: marks },
+		cursor: {
+			chats: canContinue ? { ...prior, ...marks } : marks,
+			...(outgoingCursor === null ? {} : { chat_list_cursor: outgoingCursor }),
+		},
 		stream: "chats",
 		type: "STATE",
 	});

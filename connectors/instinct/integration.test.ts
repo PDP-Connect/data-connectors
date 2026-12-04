@@ -1782,3 +1782,51 @@ test("an unreadable timestamp prevents a bounded checkpoint from moving", () => 
 		},
 	);
 });
+
+test("an incremental chat list resumes the opaque tail without certifying full inventory", async () => {
+	const base = await runChats();
+	const state = chatEventsState(base.harness);
+	const old = (state.chats as { chats: Record<string, unknown> }).chats;
+	const checkpoint = old[MAIN_CHAT];
+	assert.ok(checkpoint);
+	const parked = "unlisted-chat-checkpoint";
+	(state.chats as { chats: Record<string, unknown> }).chats = {
+		...old, [parked]: checkpoint,
+	};
+	const listed = (await fixture("chats")) as { data: { chats: { chats: unknown[]; cursor: string | null } } };
+	const result = (cursor: string | null, chats: unknown[] = []) => ({
+		data: { chats: { cursor, chats } },
+	});
+	const tokens: unknown[] = [];
+	const first = await runChats({ state, collectionMode: "incremental", overrides: {
+		InstinctChats(vars) {
+			tokens.push(vars.cursor);
+			return result(`opaque/${tokens.length}==`);
+		},
+	} });
+	assert.equal(tokens.length, 20);
+	assert.equal(tokens[0], null);
+	const capped = chatEventsState(first.harness);
+	assert.deepEqual(capped.chats, { chats: { ...old, [parked]: checkpoint }, chat_list_cursor: "opaque/20==" });
+	assert.equal(wire(first.harness).some((message) => message.type === "DETAIL_COVERAGE" && message.stream === "chats" && message.state_stream === "chats"), false);
+	let resumedToken: unknown;
+	const resumed = await runChats({ state: capped, collectionMode: "incremental", overrides: {
+		InstinctChats(vars) {
+			resumedToken = vars.cursor;
+			return result(null, listed.data.chats.chats);
+		},
+	} });
+	assert.equal(resumedToken, "opaque/20==");
+	const resumedState = chatEventsState(resumed.harness).chats as { chats: Record<string, unknown>; chat_list_cursor?: unknown };
+	assert.equal(resumedState.chat_list_cursor, undefined);
+	assert.deepEqual(resumedState.chats[parked], checkpoint);
+	assert.equal(wire(resumed.harness).some((message) => message.type === "DETAIL_COVERAGE" && message.stream === "chats" && message.state_stream === "chats"), false);
+	let refreshToken: unknown;
+	await runChats({ state: capped, collectionMode: "full_refresh", overrides: {
+		InstinctChats(vars) {
+			refreshToken = vars.cursor;
+			return result(null);
+		},
+	} });
+	assert.equal(refreshToken, null);
+});
