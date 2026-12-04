@@ -617,3 +617,23 @@ test("mediaUrlOf skips blank candidates without changing media precedence or sli
 		null,
 	);
 });
+
+test("postRecord skips malformed media URLs before validating the post", () => {
+	const valid = "https://example.test/image.jpg";
+	const edge = {
+		node: {
+			id: "synthetic-post",
+			image_versions2: { candidates: [{ url: "not-a-url" }, { url: valid }] },
+		},
+	};
+	assert.equal(postRecord(edge)?.media_url, valid);
+	assert.equal(
+		postRecord({
+			node: {
+				...edge.node,
+				image_versions2: { candidates: [{ url: "not-a-url" }] },
+			},
+		})?.media_url,
+		null,
+	);
+});

@@ -6,6 +6,7 @@
 // lifecycle, login, and DOM interaction live in index.ts.
 
 import { createHash } from "node:crypto";
+import { postsSchema } from "./schemas.ts";
 import type {
 	AdKind,
 	AdRecord,
@@ -85,7 +86,8 @@ export function mediaUrlOf(node: {
 	) =>
 		candidates?.find(
 			(candidate) =>
-				typeof candidate?.url === "string" && candidate.url.trim().length > 0,
+				typeof candidate?.url === "string" &&
+				postsSchema.shape.media_url.safeParse(candidate.url).success,
 		)?.url ?? null;
 	return (
 		firstUsableUrl(node.image_versions2?.candidates) ??
