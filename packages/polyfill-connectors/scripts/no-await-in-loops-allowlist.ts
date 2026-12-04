@@ -5908,14 +5908,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/youtube_takeout/index.ts",
-			line: 474,
+			line: 482,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "collectWatchHistory(): emit cursor-ordered history records.",
 		},
 		{
 			path: "connectors/youtube_takeout/index.ts",
-			line: 515,
+			line: 523,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "collect(): emit missing-source skip results in stream order.",

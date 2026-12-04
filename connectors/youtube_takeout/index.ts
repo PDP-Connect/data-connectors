@@ -453,7 +453,15 @@ async function collectWatchHistory(
 	// emitted on every run; ids derive from the entry's content, so an entry
 	// imported before upserts itself. The cursor only records the latest
 	// time seen.
-	let latest: string | undefined = streamState?.last_timestamp;
+	const saved = streamState?.last_timestamp;
+	let latest =
+		typeof saved === "string" &&
+		/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$/u.test(
+			saved,
+		) &&
+		Number.isFinite(Date.parse(saved))
+			? saved
+			: undefined;
 	if (fact) fact.enumerated_count = json.length;
 	connectorDiagnostic("youtube_takeout", "watch_history_emit_start", {
 		phase: "emit",
