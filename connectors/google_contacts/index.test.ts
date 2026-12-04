@@ -464,6 +464,84 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 	]);
 });
 
+test("retries an expired-token full resync after a malformed later page without publishing freshness", async () => {
+	const priorState = {
+		people: {
+			sync_token: "prior-fixture",
+			synced_at: "2026-08-06T00:00:00Z",
+			fingerprints: { "people/retained": "prior" },
+		},
+	};
+	const run = (healthy: boolean) => {
+		let calls = 0;
+		const client = new FakePeopleClient({
+			onListConnections: (options) => {
+				calls += 1;
+				if (calls === 1) {
+					assert.equal(options.syncToken, "prior-fixture");
+					assert.equal(options.pageToken, undefined);
+					throw new PeopleSyncTokenExpiredError();
+				}
+				assert.equal(options.syncToken, undefined);
+				if (calls === 2) {
+					assert.equal(options.pageToken, undefined);
+					return {
+						people: [makePerson({ resourceName: "people/first" })],
+						nextPageToken: "fixture-page-two",
+						nextSyncToken: null,
+					};
+				}
+				assert.equal(calls, 3);
+				assert.equal(options.pageToken, "fixture-page-two");
+				// Use the real API parser's error seam; the client and collector
+				// tests complement each other without fetching live contacts.
+				if (!healthy) throw new Error("google_people_invalid_person");
+				return {
+					people: [makePerson({ resourceName: "people/retained" })],
+					nextPageToken: null,
+					nextSyncToken: "healthy-fixture",
+				};
+			},
+		});
+		const runContext = makeContext({
+			state: structuredClone(priorState),
+			streams: [{ name: "people" }],
+		});
+		return {
+			...runContext,
+			collect: () => collectGoogleContacts(runContext.ctx, {
+				clientFactory: () => client,
+				env: ENV,
+				now: () => FIXED_NOW,
+				...FAKE_TOKEN,
+			}),
+			calls: () => calls,
+		};
+	};
+
+	const interrupted = run(false);
+	await assert.rejects(interrupted.collect, /google_people_invalid_person/);
+	assert.equal(interrupted.calls(), 3);
+	assert.equal(lastStateCursor(interrupted.messages, "people"), undefined);
+	const partial = interrupted.records.filter(record => record.stream === "people");
+	assert.deepEqual(partial.map(record => record.data.resource_name), ["people/first"]);
+	assert.ok(partial.every(record => record.data.deleted !== true));
+
+	const retried = run(true);
+	await retried.collect();
+	assert.equal(retried.calls(), 3);
+	assert.deepEqual(
+		retried.records.filter(record => record.stream === "people").map(record => record.data.resource_name),
+		["people/first", "people/retained"],
+	);
+	const cursor = lastStateCursor(retried.messages, "people") as {
+		sync_token?: string;
+		synced_at?: string;
+	};
+	assert.equal(cursor.sync_token, "healthy-fixture");
+	assert.equal(cursor.synced_at, new Date(FIXED_NOW).toISOString());
+});
+
 test("proactively forces a full resync when the syncToken is past its 7-day window, without waiting for a 410", async () => {
 	const fakeClient = new FakePeopleClient({
 		connectionPages: [
