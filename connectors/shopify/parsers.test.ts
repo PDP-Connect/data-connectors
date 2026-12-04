@@ -69,6 +69,8 @@ function synthCache(overrides: Partial<ApolloCache> = {}): ApolloCache {
 for (const [label, price] of [
 	["split integer", "<span>$1</span><span>9.99</span>"],
 	["split currency and fraction", "<span>$</span><span>19</span><span>.99</span>"],
+	["whitespace around dollar split", "<span> $  </span> <span> 19 </span> <span> .99 </span>"],
+	["whitespace after incomplete dollar decimal", "<span>$19.</span> <span>99</span>"],
 ]) {
 	test(`parseDomOrderCards preserves ${label} price fragments`, () => {
 		const orders = parseDomOrderCards(
@@ -109,6 +111,24 @@ test("parseDomOrderCards preserves the decimal in an inline ISO price", () => {
 	);
 	assert.equal(order?.totalCents, 1250);
 	assert.equal(order?.currency, "USD");
+});
+
+test("parseDomOrderCards preserves ISO cents split inside the fractional digits", () => {
+	for (const price of [
+		"<span>12.</span><span>50 USD</span>",
+		"<span>12.5</span><span>0 USD</span>",
+		"<span>12</span><span>.50</span><span>USD</span>",
+	]) {
+		const [order] = parseDomOrderCards(`<div class="order-card"><a href="/orders/iso-fraction-split">Acme Goods</a><div>${price}</div><div>Shipped</div></div>`);
+		assert.equal(order?.totalCents, 1250, price);
+		assert.equal(order?.currency, "USD");
+	}
+});
+
+test("parseDomOrderCards keeps a whole-dollar price separate from an adjacent item count", () => {
+	const [order] = parseDomOrderCards('<div class="order-card"><a href="/orders/whole-dollar-items">Acme Goods</a><div><span>$19</span><span>2 items</span></div><div>Shipped</div></div>');
+	assert.equal(order?.totalCents, 1900);
+	assert.equal(order?.itemCount, 2);
 });
 
 test("parseDomOrderCards preserves whole ISO and dollar-inline prices", () => {

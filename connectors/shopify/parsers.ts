@@ -84,21 +84,28 @@ function cardText(node: Node): string {
 	let lastFragment = "";
 	const walk = (current: Node): void => {
 		if (current.nodeType === 3) {
-			const fragment = current.nodeValue ?? "";
-			// SHOP_MONEY_RE accepts $ as its only currency symbol. A completed
-			// fraction or a block boundary must not absorb the next numeric field.
-			const continuesDollarPrice = /(?:^|\s)\$[\d,]*(?:\.\d{0,1})?$/.test(text)
-				&& /^[\d.]/.test(fragment);
-			// An ISO amount split as "12" + ".50 USD", or "12" + ".50" + "USD",
-			// keeps its cents. Join only when the whole previous fragment is the
-			// integer and this fragment is only the fraction, with or without its
-			// code: "Order 12" followed by ".50 USD" stays apart. A block
-			// boundary clears the previous fragment, so it cannot join.
-			const continuesIsoPrice = /^[\d,]+$/.test(lastFragment)
+			const fragment = (current.nodeValue ?? "").trim();
+			if (!fragment) return;
+			// Join only a whole numeric continuation. A neighboring count or
+			// status is a different field, even if it starts with a digit.
+			const dollar = text.trimEnd().match(/(?:^|\s)\$([\d,]*(?:\.\d{0,1})?)$/);
+			const continuesDollarPrice = dollar !== null
+				&& /^[\d,.]+$/.test(fragment)
+				&& /^[\d,]+(?:\.\d{0,2})?$/.test(dollar[1] + fragment);
+
+			// Keep the existing 12 + .50 + USD form. Also repair a split
+			// inside the fraction when the next fragment supplies the unit.
+			// An intervening block resets lastFragment.
+			const startsIsoFraction = /^[\d,]+$/.test(lastFragment)
 				&& /^\.\d{1,2}(?:\s*(?:USD|EUR|GBP|CAD)\b|$)/i.test(fragment);
-			const continuesPrice = continuesDollarPrice || continuesIsoPrice;
-			if (!continuesPrice) text += " ";
-			text += fragment;
+			const isoTail = fragment.match(/^(\d{1,2})\s*(?:USD|EUR|GBP|CAD)$/i);
+			const completesIsoFraction = /^[\d,]+\.\d?$/.test(lastFragment)
+				&& isoTail !== null
+				&& /^[\d,]+\.\d{1,2}$/.test(lastFragment + isoTail[1]);
+
+			if (continuesDollarPrice || startsIsoFraction || completesIsoFraction)
+				text = text.trimEnd() + fragment;
+			else text += " " + fragment;
 			lastFragment = fragment;
 			return;
 		}
