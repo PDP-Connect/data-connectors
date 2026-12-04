@@ -6618,3 +6618,45 @@ test("conversation omission reasons have vetted display messages", () => {
 		assert.ok(manifest.reason_display_messages[reason]?.trim());
 	}
 });
+
+async function collectPendingUnvalidatedExport(conversations: unknown) {
+	const name = "conversations.json";
+	const text = entryText(conversations);
+	const zipBytes = await buildManifestPartZip([{ name, content: conversations }]);
+	const pending = {
+		organization_id: "org-1",
+		nonce: "kept-streamed-nonce",
+		requested_at: "2026-01-01T00:00:00.000Z",
+	};
+	const counter = { exportRequests: 0 };
+	const run = makeContext({
+		streams: ["conversations"],
+		state: { conversations: { pending_export: pending } },
+		fetchStub: oldFormatFetchStub(counter),
+	});
+	serveDownload(run.page, zipBytes);
+	await collectAnthropic({
+		...run.ctx,
+		readZipEntryChunk: (entry, offset, length) =>
+			Promise.resolve(entry === name ? text.slice(offset, offset + length) : ""),
+		entriesValidated: false,
+	});
+	assert.equal(counter.exportRequests, 0);
+	return { messages: run.protocolMessages, pending };
+}
+
+test("malformed streamed conversations keep the original pending export retryable", async () => {
+	const { messages } = await collectPendingUnvalidatedExport({ not: "an array" });
+	assert.equal(skipsOf(messages)[0]?.reason, "export_layout_unrecognized");
+	assert.equal(statesOf(messages).length, 0, "no STATE can replace the pending export");
+});
+
+test("a valid empty streamed export consumes the original nonce and checkpoints", async () => {
+	const { messages, pending } = await collectPendingUnvalidatedExport([]);
+	assert.ok(skipsOf(messages).every((skip) => skip.reason !== "export_layout_unrecognized"));
+	const cursors = statesOf(messages).map(
+		(message) => message.cursor as Record<string, unknown>,
+	);
+	assert.deepEqual(cursors.find((cursor) => cursor.consumed_export)?.consumed_export, pending);
+	assert.ok(cursors.some((cursor) => typeof cursor.synced_at === "string"));
+});

@@ -2297,11 +2297,17 @@ export async function collectAnthropic({
 			"consumed_export" | "last_export_requested_at"
 		>,
 		parsedProjects: ParsedExport,
+		persistConsumed: () => Promise<void>,
 	): Promise<void> {
 		if (!readZipEntryChunk)
 			throw new Error("Anthropic incremental export reader is unavailable");
 		const readChunk = readZipEntryChunk;
-		const entryReader = createPipelinedJsonEntryReader(readChunk, entry);
+		let consumed = false;
+		const commitLayout = async () => {
+			if (consumed) return;
+			await persistConsumed();
+			consumed = true;
+		};
 		// The conversations entry is not a JSON array. Projects do not depend
 		// on it, so they still import; only an archive with no projects either
 		// is unrecognized.
@@ -2310,6 +2316,7 @@ export async function collectAnthropic({
 				await emitLayoutUnrecognizedSkip(emit, progress, requested, entryNames);
 				return;
 			}
+			await commitLayout();
 			completeMessages = false;
 			archiveComplete = false;
 			await emitParsed(
@@ -2324,7 +2331,8 @@ export async function collectAnthropic({
 		};
 		if (!entriesValidated) {
 			try {
-				await parseJsonArrayChunks(entryReader, entry, () => {});
+				const validationReader = createPipelinedJsonEntryReader(readChunk, entry);
+				await parseJsonArrayChunks(validationReader, entry, () => {});
 			} catch (error) {
 				if ((error as { code?: string })?.code !== "INVALID_JSON_ARRAY")
 					throw error;
@@ -2332,6 +2340,10 @@ export async function collectAnthropic({
 				return;
 			}
 		}
+		await commitLayout();
+		conversationsBoundary = true;
+		// An unvalidated entry's structural pass has already consumed its reader.
+		const entryReader = createPipelinedJsonEntryReader(readChunk, entry);
 		let droppedConversations = 0;
 		const processConversation = async (raw: unknown) => {
 			await accountRawConversation(raw);
@@ -2808,19 +2820,21 @@ export async function collectAnthropic({
 				await emitLayoutUnrecognizedSkip(emit, progress, requested, entryNames);
 				return "done";
 			}
-			// The export is read, and Claude gives out each download link only
-			// once. Drop pending_export now, so a later failure in this run does
-			// not leave a spent nonce for the next run to resume.
-			priorCursor = {
-				...cursorWithoutExportRefs(priorCursor),
-				consumed_export: pendingExport,
-				last_export_requested_at: pendingExport.requested_at,
+			// A listed member name alone is not proof that the ZIP can be imported.
+			// Keep the pending nonce up to the first trusted layout decision, then
+			// persist consumption before emitting any records from the one-shot export.
+			const persistConsumed = async () => {
+				priorCursor = {
+					...cursorWithoutExportRefs(priorCursor),
+					consumed_export: pendingExport,
+					last_export_requested_at: pendingExport.requested_at,
+				};
+				await emit({
+					type: "STATE",
+					stream: CONVERSATIONS_STREAM,
+					cursor: priorCursor,
+				});
 			};
-			await emit({
-				type: "STATE",
-				stream: CONVERSATIONS_STREAM,
-				cursor: priorCursor,
-			});
 			completeMessages = archiveEntriesMatch(
 				attempt.zipPath,
 				(name) =>
@@ -2831,7 +2845,7 @@ export async function collectAnthropic({
 			archiveComplete = completeMessages;
 			for (const file of projectFiles) accountRawProject(file.json);
 			if (streamedArchive?.conversationsEntry) {
-				conversationsBoundary = true;
+				// The streaming reader establishes the conversations boundary.
 				const parsedProjects = parseExport(
 					[],
 					projectFiles.map((file) => file.json),
@@ -2847,9 +2861,11 @@ export async function collectAnthropic({
 						last_export_requested_at: pendingExport.requested_at,
 					},
 					parsedProjects,
+					persistConsumed,
 				);
 				return "done";
 			}
+			await persistConsumed();
 			if (Array.isArray(conversationsJson)) {
 				conversationsBoundary = true;
 				for (const raw of conversationsJson) {
