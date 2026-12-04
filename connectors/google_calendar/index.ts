@@ -91,6 +91,8 @@ interface EventsCalendarState {
 	readonly fingerprints?: Record<string, string>;
 	readonly sync_token?: string;
 	readonly next_page_token?: string;
+	/** IDs observed in this unfinished authoritative rescan, not in normal deltas. */
+	readonly full_rescan_seen?: readonly string[];
 }
 
 interface GoogleCalendarState {
@@ -154,6 +156,7 @@ const EVENT_FINGERPRINT_EXCLUDE = ["updated"] as const;
 
 interface EventsSyncResult {
 	readonly fullResync: boolean;
+	readonly rescanSeen?: ReadonlySet<string> | undefined;
 	readonly nextSyncToken: string | null;
 	readonly nextPageToken: string | undefined;
 	readonly truncated: boolean;
@@ -177,6 +180,7 @@ async function pageThroughEvents(args: {
 	readonly maxPages: number;
 	readonly syncToken: string | undefined;
 	readonly startPageToken?: string | undefined;
+	readonly rescanSeen?: Set<string> | undefined;
 }): Promise<Omit<EventsSyncResult, "fullResync">> {
 	const { calendarId, client, ctx, cursor, maxPages, syncToken } = args;
 	let pageToken = args.startPageToken;
@@ -205,6 +209,7 @@ async function pageThroughEvents(args: {
 				},
 			);
 			for (const event of page.value.events) {
+				args.rescanSeen?.add(event.id);
 				const record = eventRecord(calendarId, event);
 				if (cursor.shouldEmit(record)) {
 					await ctx.emitRecord("events", record);
@@ -230,8 +235,12 @@ async function syncCalendarEvents(args: {
 	readonly maxPages: number;
 	readonly priorSyncToken: string | undefined;
 	readonly priorPageToken: string | undefined;
+	readonly priorRescanSeen: readonly string[] | undefined;
 }): Promise<EventsSyncResult> {
 	const { calendarId, client, ctx, cursor, maxPages, priorSyncToken } = args;
+	const savedSeen = args.priorRescanSeen;
+	const rescanSeen = args.priorPageToken && !priorSyncToken && Array.isArray(savedSeen) &&
+		savedSeen.every((id) => typeof id === "string") ? new Set<string>(savedSeen) : undefined;
 	try {
 		const result = await pageThroughEvents({
 			calendarId,
@@ -241,16 +250,17 @@ async function syncCalendarEvents(args: {
 			maxPages,
 			syncToken: priorSyncToken,
 			startPageToken: args.priorPageToken,
+			rescanSeen,
 		});
-		return { fullResync: false, ...result };
+		return { fullResync: rescanSeen !== undefined && !result.truncated, rescanSeen, ...result };
 	} catch (error) {
 		const original = error instanceof Error && "originalCause" in error ? error.originalCause : error;
 		if (!isSyncTokenExpired(error) && !(original instanceof SavedCalendarPageRejected)) {
 			throw error;
 		}
 		// Expired-token full-resync: discard the saved page and sync tokens. Keep prior
-		// fingerprints while re-listing to avoid emitting duplicates. The caller
-		// drops unseen IDs only if this fresh listing was not truncated.
+		// fingerprints while re-listing, but rebuild observations for this new walk.
+		const freshSeen = new Set<string>();
 		const result = await pageThroughEvents({
 			calendarId,
 			client,
@@ -258,8 +268,9 @@ async function syncCalendarEvents(args: {
 			cursor,
 			maxPages,
 			syncToken: undefined,
+			rescanSeen: freshSeen,
 		});
-		return { fullResync: !result.truncated, ...result };
+		return { fullResync: !result.truncated, rescanSeen: freshSeen, ...result };
 	}
 }
 
@@ -272,8 +283,11 @@ async function persistCalendarEventsResult(args: {
 	readonly result: EventsSyncResult;
 }): Promise<boolean> {
 	const { ctx, calendarId, cursor, maxPages, nextEventsState, result } = args;
-	if (result.fullResync) {
-		cursor.dropUnseenIds();
+	const fingerprints = cursor.toState();
+	if (result.fullResync && result.rescanSeen) {
+		for (const id of Object.keys(fingerprints)) {
+			if (!result.rescanSeen.has(id)) delete fingerprints[id];
+		}
 	}
 	if (result.truncated) {
 		await ctx.emit({
@@ -294,7 +308,8 @@ async function persistCalendarEventsResult(args: {
 	nextEventsState[calendarId] = {
 		...(result.nextSyncToken ? { sync_token: result.nextSyncToken } : {}),
 		...(result.nextPageToken ? { next_page_token: result.nextPageToken } : {}),
-		fingerprints: cursor.toState(),
+		...(result.nextPageToken && result.rescanSeen ? { full_rescan_seen: [...result.rescanSeen] } : {}),
+		fingerprints,
 	};
 	return !result.truncated;
 }
@@ -402,6 +417,7 @@ export async function collectGoogleCalendar(
 			maxPages: maxPagesPerCalendar,
 			priorSyncToken: priorCalendarState?.sync_token,
 			priorPageToken: priorCalendarState?.next_page_token,
+			priorRescanSeen: priorCalendarState?.full_rescan_seen,
 		}).catch((error: unknown) => {
 			const cause =
 				error instanceof Error && "originalCause" in error

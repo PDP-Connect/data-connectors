@@ -778,3 +778,38 @@ test("default getAccessToken path surfaces google_calendar_auth_failed on invali
 		globalThis.fetch = originalFetch;
 	}
 });
+
+test("a resumed full rescan prunes events deleted during the gap", async () => {
+	const requested: Array<{ pageToken?: string; syncToken?: string }> = [];
+	const client = new FakeCalendarClient({
+		calendars: [{ id: "primary", summary: "Work", primary: true, accessRole: "owner", timeZone: null }],
+		onListEvents: (_calendarId, options) => {
+			requested.push(options);
+			if (options.syncToken === "expired") throw new CalendarSyncTokenExpiredError();
+			if (options.pageToken === "continue") return {
+				events: [makeEvent({ id: "last-page" })], nextPageToken: null, nextSyncToken: "fresh",
+			};
+			return { events: [makeEvent({ id: "first-page" })], nextPageToken: "continue", nextSyncToken: null };
+		},
+	});
+	type State = Record<string, { sync_token?: string; next_page_token?: string; fingerprints?: Record<string, string> }>;
+	const first = makeContext({
+		state: { events: { primary: { sync_token: "expired", fingerprints: { gone: "old" } } } },
+	});
+	const options = { clientFactory: () => client, env: ENV, ...FAKE_TOKEN, maxPagesPerCalendar: 1 };
+	await collectGoogleCalendar(first.ctx, options);
+	const partial = lastStateCursor(first.messages, "events") as State;
+	assert.equal(partial.primary?.next_page_token, "continue");
+	assert.equal(partial.primary?.fingerprints?.gone, "old", "an unfinished listing proves nothing about absence");
+
+	const second = makeContext({ state: { events: partial } });
+	await collectGoogleCalendar(second.ctx, options);
+	const complete = lastStateCursor(second.messages, "events") as State;
+	assert.deepEqual(requested, [{ syncToken: "expired" }, {}, { pageToken: "continue" }]);
+	assert.equal(complete.primary?.sync_token, "fresh");
+	assert.equal(complete.primary?.next_page_token, undefined);
+	assert.equal(complete.primary?.fingerprints?.gone, undefined);
+	assert.equal(complete.primary?.fingerprints?.["first-page"], partial.primary?.fingerprints?.["first-page"]);
+	assert.ok(complete.primary?.fingerprints?.["first-page"]);
+	assert.ok(complete.primary?.fingerprints?.["last-page"]);
+});
