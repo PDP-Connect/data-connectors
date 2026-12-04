@@ -11,14 +11,32 @@ export interface ListPageItem {
 	url: string | null;
 }
 
+/**
+ * One shipment box (`.delivery-box`) of a Your Orders card. Each shipment has
+ * its own status line, so an order can read "Delivered" in its first box and
+ * "Return complete" in another.
+ */
+export interface ListPageShipment {
+	/** The box's status line ("Delivered 27 October", "Return complete"); null when empty. */
+	status: string | null;
+	/** The box says a refund was issued for it ("Return complete", "Refunded", "Your refund has been issued."). */
+	refunded: boolean;
+	/** ASINs of the products the box links to; empty when it links none. */
+	asins: string[];
+}
+
 export interface ListPageOrder {
 	deliveryStatus: string | null;
 	items: ListPageItem[];
 	orderDateRaw: string | null;
 	orderId: string;
 	orderTotal: string | null;
+	/** The card's shipment boxes, in page order. Absent on rows built before shipments were read. */
+	shipments?: ListPageShipment[];
 	/** The store the order was listed on (`amazon.ca`). Absent on rows built before stores. */
 	store?: string | null;
+	/** The card is a subscription charge ("Subscription charged on"). Absent on rows built before subscription charges were read. */
+	subscriptionCharge?: boolean;
 }
 
 export interface DetailItem {
@@ -39,6 +57,8 @@ export interface OrderDetail {
 	items: DetailItem[];
 	payment_method_summary: string | null;
 	recipient_name: string | null;
+	/** The charge summary's "Refund Total" amount; null when the page shows no such row. */
+	refund_total?: string | null;
 	shipping_address_summary: string | null;
 	/** The shipping address's postal code, in the store country's shape; null when not shown. */
 	shipping_postal_code?: string | null;
@@ -70,10 +90,15 @@ export interface OrdersRecord {
 	order_total_cents: number | null;
 	payment_method_summary: string | null;
 	recipient_name: string | null;
+	refund_total: string | null;
+	refund_total_cents: number | null;
+	refunded_shipment_count: number | null;
+	shipment_count: number | null;
 	shipping_address_summary: string | null;
 	shipping_postal_code: string | null;
 	status_detail: string | null;
 	store: string | null;
+	subscription_order: boolean;
 	[field: string]: unknown;
 }
 

@@ -18,31 +18,30 @@ const cases = [
 		status: "Delivered",
 		count: 1,
 		itemStatus: "Return or replace items",
-		current: false,
 		expected: false,
 	},
 	{
 		name: "refunded",
 		status: "Refunded",
 		count: 1,
-		itemStatus: null,
-		current: false,
+		// The card's status, carried to the order's only item.
+		itemStatus: "Refunded",
 		expected: true,
 	},
 	{
 		name: "return-complete",
 		status: "Return complete",
 		count: 1,
-		itemStatus: null,
-		current: false,
+		// The card's status, carried to the order's only item.
+		itemStatus: "Return complete",
 		expected: true,
 	},
 	{
 		name: "refund-issued",
 		status: "Refund issued",
 		count: 1,
-		itemStatus: null,
-		current: false,
+		// The card's status, carried to the order's only item.
+		itemStatus: "Refund issued",
 		expected: true,
 	},
 	{
@@ -50,7 +49,6 @@ const cases = [
 		status: "Return started",
 		count: 1,
 		itemStatus: null,
-		current: false,
 		expected: false,
 	},
 	{
@@ -58,7 +56,6 @@ const cases = [
 		status: "Cancelled",
 		count: 1,
 		itemStatus: null,
-		current: false,
 		expected: false,
 	},
 	{
@@ -66,7 +63,6 @@ const cases = [
 		status: "Refunded",
 		count: 3,
 		itemStatus: null,
-		current: false,
 		expected: false,
 	},
 ] as const;
@@ -97,7 +93,7 @@ for (const example of cases) {
 				refund_status,
 			})),
 			Array.from({ length: example.count }, () => ({
-				returned: example.current,
+				returned: example.expected,
 				refund_status: example.itemStatus,
 			})),
 		);
@@ -110,10 +106,5 @@ for (const example of cases) {
 			Array.from({ length: example.count }, () => example.expected),
 		);
 	};
-	if (example.current === example.expected) {
-		test(name, check);
-	} else {
-		// Fix builds: amazon-item-returned-evidence-1121, amazon-order-level-refund-status-1122.
-		test.todo(name);
-	}
+	test(name, check);
 }

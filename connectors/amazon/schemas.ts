@@ -36,7 +36,7 @@ const ITEM_NAME_CRUFT_RE =
 	/Buy it again|View your item|Get product support|Write a product review/i;
 const ITEM_NAME_SOLD_BY_RE = /^Sold by/i;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const AMAZON_ORDER_ID_RE = /^\d{3}-\d{7}-\d{7}$/;
+const AMAZON_ORDER_ID_RE = /^(?:\d{3}|D\d{2})-\d{7}-\d{7}$/;
 const LIST_PAGE_TOTAL_RE = MONEY_VALUE_RE;
 const POSTAL_CODE_RE = /^[0-9A-Z][0-9A-Z -]{1,10}[0-9A-Z]$/;
 const STORE_NAME_RE = /^amazon\.[a-z.]{2,8}$/;
@@ -111,10 +111,19 @@ export const orderSchema = z.object({
 	payment_method_summary: paymentMethodSchema,
 	gift_order: z.boolean(),
 	digital_order: z.boolean(),
+	subscription_order: z.boolean(),
 	// Nullable because a deferred order-detail fetch leaves the count genuinely
 	// unknown, and a non-nullable count can only express that as `0` — which
 	// reads as a proven-empty order. See `resolveItemCount`.
 	item_count: z.number().int().min(0).nullable(),
+	// Read from the list card's shipment boxes; null when it shows none (see
+	// `shipmentCounts`). Additive labels: order_total keeps the gross charge.
+	shipment_count: z.number().int().min(1).nullable(),
+	refunded_shipment_count: z.number().int().min(0).nullable(),
+	// The detail page's "Refund Total" row; null when that page was not read
+	// or shows no refund.
+	refund_total: currencyStringSchema,
+	refund_total_cents: centsSchema,
 });
 
 export const orderItemSchema = z.object({
@@ -140,7 +149,10 @@ export const orderItemSchema = z.object({
 export const listPageOrderShape = z.object({
 	orderId: z
 		.string()
-		.regex(AMAZON_ORDER_ID_RE, "orderId must match NNN-NNNNNNN-NNNNNNN"),
+		.regex(
+			AMAZON_ORDER_ID_RE,
+			"orderId must match NNN-NNNNNNN-NNNNNNN or DNN-NNNNNNN-NNNNNNN",
+		),
 	orderDateRaw: z.string().min(4).max(60).nullable(),
 	orderTotal: z
 		.string()
@@ -154,7 +166,17 @@ export const listPageOrderShape = z.object({
 			asin: asinSchema,
 		}),
 	),
+	shipments: z
+		.array(
+			z.object({
+				status: z.string().max(200).nullable(),
+				refunded: z.boolean(),
+				asins: z.array(z.string().regex(ASIN_RE)),
+			}),
+		)
+		.optional(),
 	store: z.string().regex(STORE_NAME_RE).nullable().optional(),
+	subscriptionCharge: z.boolean().optional(),
 });
 
 // profile: a best-effort nav-bar snapshot (name, Prime status). Both fields
