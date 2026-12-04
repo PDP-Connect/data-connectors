@@ -19,6 +19,7 @@ import {
 	hashId,
 	inferDirectHistoryDateOrder,
 	inferDirectHistoryDateOrderFromRows,
+	parseCSVContentForValidation,
 	parseCSVFile,
 	parseCSVLine,
 	parseDirectHistoryDate,
@@ -436,4 +437,17 @@ test("full-export timestamps reject calendar rollover but accept leap days", () 
 		parseFullExportStartTime("2024-02-29 23:59"),
 		"2024-02-29T23:59:00.000Z",
 	);
+});
+
+test("parseCSV preserves a blank line inside a quoted field and skips inter-record blank lines", () => {
+	const parsed = parseCSVContentForValidation(
+		'Title,Date\n"First\n\nSecond",2024-01-15\n\nPlain,2024-01-16\n',
+	);
+	assert.equal(parsed.error, undefined);
+	assert.equal(parsed.malformedCount, 0);
+	assert.equal(parsed.rows.length, 2);
+	assert.equal(parsed.rows[0]?.title, "First\n\nSecond");
+	assert.equal(parsed.rows[0]?.date, "2024-01-15");
+	assert.equal(parsed.rows[1]?.title, "Plain");
+	assert.equal(parsed.rows[1]?.date, "2024-01-16");
 });

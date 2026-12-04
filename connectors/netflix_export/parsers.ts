@@ -305,7 +305,13 @@ function parseCSVContent(content: string): {
 
 	for (let i = 1; i < lines.length; i += 1) {
 		const line = lines[i];
-		if (!line) {
+		if (line === undefined) {
+			continue;
+		}
+		// A blank line between records makes no record, but a blank line
+		// inside a quoted field (currentLine still accumulating) is content:
+		// appending it below preserves the embedded newline.
+		if (line === "" && currentLine === "") {
 			continue;
 		}
 
