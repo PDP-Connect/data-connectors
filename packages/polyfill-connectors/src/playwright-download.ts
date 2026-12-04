@@ -155,6 +155,7 @@ export async function savePlaywrightDownloadDetailed(
 				streamErr,
 			)})${failure ? `; download.failure=${failure}` : ""}`,
 			streamErr,
+			saveErr,
 		);
 	}
 }
@@ -233,10 +234,19 @@ async function statSize(path: string): Promise<number> {
  * the runtime binding set on it (for example a spent one-shot export
  * link): callers dispatch on that code, so wrapping must preserve it.
  */
-function downloadSaveError(message: string, cause: unknown): Error {
+function downloadSaveError(
+	message: string,
+	cause: unknown,
+	primaryFailure?: unknown,
+): Error {
 	const error = new Error(message, { cause });
-	const code = (cause as { code?: unknown } | null)?.code;
-	if (typeof code === "string") {
+	// A failed fallback should not hide a coded primary failure.
+	const primaryCode = (primaryFailure as { code?: unknown } | null)?.code;
+	const code =
+		typeof primaryCode === "string" && primaryCode.length > 0
+			? primaryCode
+			: (cause as { code?: unknown } | null)?.code;
+	if (typeof code === "string" && code.length > 0) {
 		(error as Error & { code: string }).code = code;
 	}
 	return error;

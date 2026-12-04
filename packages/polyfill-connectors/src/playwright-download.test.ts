@@ -182,6 +182,79 @@ test("savePlaywrightDownload: reports saveAs, stream, and download failure when 
 	}
 });
 
+test("savePlaywrightDownload: keeps the saveAs code when the fallback fails without a code", async () => {
+	const saveError = Object.assign(new Error("link spent"), {
+		code: "export_link_spent",
+	});
+	const streamError = new Error("stream unavailable");
+	await assert.rejects(
+		readPlaywrightDownloadBuffer({
+			saveAs: async () => {
+				throw saveError;
+			},
+			createReadStream: async () => {
+				throw streamError;
+			},
+		}),
+		(error: unknown) => {
+			assert.ok(error instanceof Error);
+			assert.equal(Reflect.get(error, "code"), "export_link_spent");
+			assert.match(error.message, /link spent.*stream unavailable/);
+			assert.equal(error.cause, streamError);
+			return true;
+		},
+	);
+});
+
+test("savePlaywrightDownload: keeps the saveAs code when no fallback is offered", async () => {
+	const saveError = Object.assign(new Error("link spent"), {
+		code: "export_link_spent",
+	});
+	await assert.rejects(
+		readPlaywrightDownloadBuffer({
+			saveAs: async () => {
+				throw saveError;
+			},
+			failure: async () => "browser said expired",
+		}),
+		{ code: "export_link_spent", message: /link spent.*browser said expired/ },
+	);
+});
+
+test("savePlaywrightDownload: keeps a typed stream failure after an uncoded saveAs failure", async () => {
+	const streamError = Object.assign(new Error("link spent while streaming"), {
+		code: "export_link_spent",
+	});
+	await assert.rejects(
+		readPlaywrightDownloadBuffer({
+			saveAs: async () => {
+				throw new Error("saveAs unavailable");
+			},
+			createReadStream: async () => {
+				throw streamError;
+			},
+		}),
+		{ code: "export_link_spent", message: /saveAs unavailable.*link spent/ },
+	);
+});
+
+test("savePlaywrightDownloadDetailed: successful fallback still returns bytes after a typed saveAs error", async () => {
+	const { buffer, outcome } = await readPlaywrightDownloadBufferDetailed({
+		saveAs: async () => {
+			throw Object.assign(new Error("link spent"), {
+				code: "export_link_spent",
+			});
+		},
+		createReadStream: async () => Readable.from([Buffer.from("data")]),
+	});
+	assert.equal(buffer.toString(), "data");
+	assert.deepEqual(outcome, {
+		bytes: 4,
+		source: "createReadStream",
+		saveAsError: "link spent",
+	});
+});
+
 test("savePlaywrightDownloadDetailed: zero-byte saveAs triggers createReadStream fallback", async () => {
 	// Remote CDP (n.eko) can complete saveAs without throwing but write zero
 	// bytes. Without the fallback, the connector reports `download_empty` with
