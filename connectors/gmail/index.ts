@@ -3336,7 +3336,7 @@ export async function recoverServedAttachmentGaps(
 			byteBudget,
 		);
 		if (stop) {
-			if (stop === "byte_budget") {
+			if (stop === "byte_budget" || stop === "metadata_lookup_cap") {
 				recoveryState.runCapDeferred = servedGaps.length - index;
 			}
 			break;

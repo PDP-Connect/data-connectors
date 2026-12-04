@@ -3842,7 +3842,7 @@ test("recoverServedAttachmentGaps: 33 distinct lookup misses cap out at 32 uniqu
 		lookup_miss: 32,
 		metadata_lookups: 32,
 		recovered: 0,
-		run_cap_deferred: 0,
+		run_cap_deferred: 1,
 		served: 33,
 	});
 	const attempts = emitHarness.protocolMessages.filter(
@@ -3860,6 +3860,16 @@ test("recoverServedAttachmentGaps: 33 distinct lookup misses cap out at 32 uniqu
 		deferred.length,
 		32,
 		"each lookup miss explicitly re-defers instead of ending silently",
+	);
+	assert.equal(
+		emitHarness.protocolMessages.some((msg) =>
+			(msg.type === "DETAIL_GAP_ATTEMPTED" ||
+				msg.type === "DETAIL_GAP" ||
+				msg.type === "DETAIL_GAP_RECOVERED") &&
+			(msg.gap_id === "gap-miss-32" || msg.lease_id === "lease-miss-32")
+		),
+		false,
+		"the untouched suffix emits no attempt or settlement under its lease",
 	);
 	assert.equal(
 		deferred.every((msg) => msg.last_error?.class === "attachment_lookup_miss"),
