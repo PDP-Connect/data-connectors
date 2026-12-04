@@ -69,7 +69,7 @@ export function detectMimeType(filename: string): string {
  * connector against overlapping exports does not create duplicate photo
  * records or duplicate blob uploads. When content bytes could not be read
  * at all (hydration_status is "failed" with no contentSha256), the id falls
- * back to a filename+size+mtime identity so the file is still represented
+ * back to a filename+size identity so the file is still represented
  * rather than silently dropped — that fallback path cannot dedupe across
  * copies, which is an acceptable and expected consequence of not having
  * readable bytes to hash.
@@ -92,7 +92,7 @@ export function buildPhotoRecord(
 	const contentSha256 = hydration.blobRef?.sha256 ?? hydration.contentSha256;
 	const id = contentSha256
 		? hashId(`photo|${contentSha256}`)
-		: hashId(`photo|${filename}|${file.sizeBytes}|${file.mtimeIso}`);
+		: hashId(`photo|${filename}|${file.sizeBytes}`);
 	return {
 		blob_ref: hydration.blobRef,
 		camera_make: null,

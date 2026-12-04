@@ -166,7 +166,7 @@ test("buildPhotoRecord: skipped_too_large keeps a typed record with no bytes/has
 	assert.equal(rec.hydration_status, "skipped_too_large");
 	assert.equal(rec.content_sha256, null);
 	assert.equal(rec.blob_ref, null);
-	// No content hash to dedup on — falls back to filename+size+mtime identity.
+	// No content hash to dedup on — falls back to filename+size identity.
 	assert.match(rec.id, /^[0-9a-f]{24}$/);
 });
 
@@ -187,6 +187,27 @@ test("buildPhotoRecord: failed hydration (unreadable file) still emits a record,
 	assert.equal(rec.hydration_status, "failed");
 	assert.equal(rec.hydration_error, "read failed");
 	assert.equal(rec.content_sha256, null);
+});
+
+test("an unreadable photo keeps the same id when only its mtime changes", () => {
+	const file: DiscoveredFile = {
+		path: "/tmp/export/unreadable.jpg",
+		sizeBytes: 512,
+		mtimeIso: "2024-06-05T13:45:22.000Z",
+	};
+	const unreadable: MediaHydrationResult = {
+		blobRef: null,
+		contentSha256: null,
+		hydrationError: "read failed",
+		hydrationStatus: "failed",
+		sizeBytes: null,
+	};
+	const photo = (metadata: DiscoveredFile) =>
+		buildPhotoRecord(metadata, "unreadable.jpg", unreadable);
+	const retimed = { ...file, mtimeIso: "2024-06-06T13:45:22.000Z" };
+	assert.equal(photo(retimed).id, photo(file).id);
+	assert.equal(photo(retimed).file_modified_at, retimed.mtimeIso);
+	assert.notEqual(photo({ ...file, sizeBytes: 513 }).id, photo(file).id);
 });
 
 test("buildPhotoRecord: fallback id (no content hash) still differs across distinct files", () => {
