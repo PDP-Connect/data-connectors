@@ -50,7 +50,6 @@
 
 import {
 	closeSync,
-	existsSync,
 	openSync,
 	readdirSync,
 	realpathSync,
@@ -536,7 +535,13 @@ runConnector({
 
 		const state = ctx.state as StravaState | undefined;
 
-		if (!existsSync(importDir)) {
+		let isImportDirectory = false;
+		try {
+			isImportDirectory = statSync(importDir).isDirectory();
+		} catch {
+			// A missing or unreadable path cannot be used as an import directory.
+		}
+		if (!isImportDirectory) {
 			// This is the commonest first-run state, and it used to emit a bare
 			// PROGRESS and return — the requested activity stream would look healthy
 			// despite collecting nothing.
