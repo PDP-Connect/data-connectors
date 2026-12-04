@@ -64,6 +64,8 @@ jobs:
           bwrap --dev-bind / / --tmpfs /tmp --unshare-net true
       - name: Run fixture checks on the released source
         working-directory: connector-source
+        env:
+          CONFORMANCE_BASE_REF: ${{ steps.subject.outputs.revision }}
         run: |
           npm ci
           npm ci --prefix packages/polyfill-connectors/test-tools
@@ -75,7 +77,8 @@ jobs:
             .tool == "test-sandbox" and .exit == $result and .timed_out == false and
             (.enforcement == "netns" or .enforcement == "cgroup+netns")
           ' "$RUNNER_TEMP/fixture-sandbox.json" >/dev/null
-          test -s "$RUNNER_TEMP/source-report.json"
+          jq -e --arg revision "$CONFORMANCE_BASE_REF" '.base_revision == $revision' \
+            "$RUNNER_TEMP/source-report.json" >/dev/null
       - name: Prepare shareable evidence
         run: |
           node --test scripts/connector-uat-evidence.test.mjs
@@ -84,7 +87,8 @@ jobs:
           cp "$RUNNER_TEMP/fixture-sandbox.json" "$RUNNER_TEMP/connector-evidence/sandbox.json"
           jq -n --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             --arg workflow_revision "$GITHUB_WORKFLOW_SHA" --arg artifact "$DIGEST" \
-            '{run_url:$run,workflow_revision:$workflow_revision,artifact_digest:$artifact}' \
+            --arg base_revision "$(jq -er .base_revision "$RUNNER_TEMP/source-report.json")" \
+            '{run_url:$run,workflow_revision:$workflow_revision,artifact_digest:$artifact,base_revision:$base_revision}' \
             > "$RUNNER_TEMP/connector-evidence/ci-run.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
