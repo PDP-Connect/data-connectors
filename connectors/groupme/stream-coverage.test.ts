@@ -1219,12 +1219,19 @@ test("collect(): an unproven direct-message history emits a skip and no full-sca
 	}
 });
 
-test("a short non-empty direct-message page below the reported count stays unproven", async () => {
-	for (const count of [3, 1]) {
+test("direct-message coverage needs a valid provider count on short and empty pages", async () => {
+	for (const [count, hasMessage, covered] of [
+		[3, true, false],
+		[1, true, true],
+		[undefined, true, false],
+		[undefined, false, false],
+	] as const) {
 	const emitted: string[] = [];
+	const direct_messages = hasMessage ? [directMessage({ id: "short-one" })] : [];
+	const response = { ...(count === undefined ? {} : { count }), direct_messages };
 	const restore = stubFetchSequence([
 		{ body: { response: [directChat()] } },
-		{ body: { response: { count, direct_messages: [directMessage({ id: "short-one" })] } } },
+		{ body: { response } },
 	]);
 	try {
 		const messages: EmittedMessage[] = [];
@@ -1257,13 +1264,14 @@ test("a short non-empty direct-message page below the reported count stays unpro
 			},
 			sendInteraction: async () => ({}) as never,
 		} satisfies CollectContext);
-		assert.deepEqual(emitted, ["direct_chat_messages"]);
+		assert.deepEqual(emitted, hasMessage ? ["direct_chat_messages"] : []);
 		const isCovered = messages.some((m) => m.type === "DETAIL_COVERAGE" && m.stream === "direct_chat_messages");
-		assert.equal(isCovered, count === 1);
+		assert.equal(isCovered, covered, `count=${count}, hasMessage=${hasMessage}`);
 		const skipped = messages.some((m) =>
 			m.type === "SKIP_RESULT" && m.stream === "direct_chat_messages" &&
-			m.reason === "history_ended_before_provider_count" && /2 message/.test(m.message ?? ""));
-		assert.equal(skipped, count === 3);
+			m.reason === "history_ended_before_provider_count" &&
+			(count === undefined ? /did not report a usable total/ : /2 message/).test(m.message ?? ""));
+		assert.equal(skipped, !covered);
 	} finally {
 		restore();
 	}

@@ -2151,11 +2151,12 @@ async function collectDirectChatMessagesForChat(
 				newestMessageId: undefined,
 				unaccounted,
 				unprovenBoundary:
-					unaccounted > 0 &&
-					pageEndedShortOfProviderCount({
-						count: resp.count,
-						messages,
-					}),
+					!Number.isSafeInteger(resp.count) ||
+					(unaccounted > 0 &&
+						pageEndedShortOfProviderCount({
+							count: resp.count,
+							messages,
+						})),
 			};
 		}
 
@@ -2199,7 +2200,7 @@ async function collectDirectChatMessagesForChat(
 			return {
 				totalSeen,
 				newestMessageId: undefined,
-				unprovenBoundary: unaccounted > 0,
+				unprovenBoundary: !Number.isSafeInteger(resp.count) || unaccounted > 0,
 				unaccounted,
 			};
 		}
@@ -2901,7 +2902,9 @@ export async function collect(
 				type: "SKIP_RESULT",
 				stream: "direct_chat_messages",
 				reason: "history_ended_before_provider_count",
-				message: `GroupMe stopped serving pages before direct-message history could be verified; ${directChatMessagesOutcome.unaccounted ?? 0} message(s) in GroupMe's total were not served.`,
+				message: directChatMessagesOutcome.unaccounted
+					? `GroupMe stopped serving pages before direct-message history could be verified; at least ${directChatMessagesOutcome.unaccounted} message(s) in GroupMe's total were not served.`
+					: "GroupMe stopped serving pages before direct-message history could be verified and did not report a usable total.",
 			});
 		} else {
 			await emit(
