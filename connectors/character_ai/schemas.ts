@@ -60,9 +60,13 @@ export const apiChatSchema = z.looseObject({
  */
 const paginationMeta = z.looseObject({ next_token: z.string().nullable() });
 
-/** Rows are validated one by one (parseChatsPage), so one bad row never hides the rest. */
+/**
+ * Rows are validated one by one (parseChatsPage), so one bad row never hides the rest.
+ * `chats` is absent on an account that has never chatted (seen 2026-12-04 on a
+ * fresh account); parseChatsPage accepts that only on the last page.
+ */
 export const apiChatsPageSchema = z.looseObject({
-	chats: z.array(z.unknown()),
+	chats: z.array(z.unknown()).optional(),
 	meta: paginationMeta,
 });
 

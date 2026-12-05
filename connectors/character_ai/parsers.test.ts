@@ -1279,6 +1279,17 @@ test("a list response without the pagination envelope is unreadable, not the end
 	(explicitNull.meta as Record<string, unknown>).next_token = null;
 	assert.equal(parseChatsPage(explicitNull).nextToken, null);
 
+	// An account that has never chatted answers without `chats` (2026-12-04).
+	const { chats: _rows, ...noChats } = chats;
+	(noChats.meta as Record<string, unknown>) = { next_token: "" };
+	assert.deepEqual(parseChatsPage(noChats), { items: [], nextToken: null });
+	// Without the list, a page that points to more is a payload change, not an empty account.
+	const noChatsMore = { ...noChats, meta: { next_token: "abc" } };
+	assert.throws(
+		() => parseChatsPage(noChatsMore),
+		/character_ai_invalid_payload: chats\/recent/,
+	);
+
 	const { meta: _meta, ...noMeta } = chats;
 	const h = harness(fakePage(defaultRoute({ chats: () => json(noMeta) }), []));
 	await assert.rejects(
