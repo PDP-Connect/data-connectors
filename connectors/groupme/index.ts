@@ -68,6 +68,7 @@ import {
 	buildDetailCoverageMessage,
 	buildFullScanCoverageMessage,
 	type CollectContext,
+	createConnectorFailure,
 	type DetailCoverageMessage,
 	type RecordData,
 	runConnector,
@@ -889,7 +890,13 @@ async function makeRequest<T>(
 	const raw = r.value;
 
 	if (raw.status === 401 || raw.status === 403) {
-		throw new Error("groupme_auth_failed");
+		throw createConnectorFailure("groupme_auth_failed", "groupme_auth_failed", {
+			recoveryHint: {
+				action:
+					raw.status === 401 ? "refresh_credentials" : "manual_action_required",
+				retryable: false,
+			},
+		});
 	}
 	if (raw.status === 304) {
 		throw new EmptyPageResponse();
