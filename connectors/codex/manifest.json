@@ -207,7 +207,8 @@
 					},
 					"role": {
 						"type": ["string", "null"],
-						"x_pdpp_role": "actor"
+						"x_pdpp_role": "actor",
+						"x_pdpp_actor_values": { "self": ["user"], "service": ["assistant"], "step": ["developer"] }
 					},
 					"type": {
 						"type": ["string", "null"]

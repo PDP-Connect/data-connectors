@@ -308,7 +308,8 @@
 					"conversation_id": { "type": "string" },
 					"role": {
 						"type": ["string", "null"],
-						"x_pdpp_role": "actor"
+						"x_pdpp_role": "actor",
+						"x_pdpp_actor_values": { "self": ["human"], "service": ["assistant"] }
 					},
 					"parent_id": { "type": ["string", "null"] },
 					"content": {

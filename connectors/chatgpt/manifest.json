@@ -144,10 +144,10 @@
 		{
 			"name": "messages",
 			"required": true,
-			"description": "Messages within conversations, flattened from ChatGPT's tree structure to the current-branch path. When filtering removes intermediate nodes, parent_id links to the nearest retained ancestor. The filtered message count is reported through PROGRESS.",
+			"description": "Messages on every branch of the conversation tree. on_current_branch is true for the path ending at the conversation's current_node. When filtering removes intermediate nodes, parent_id links to the nearest retained ancestor. The filtered message count is reported through PROGRESS.",
 			"display": {
 				"label": "Your messages",
-				"detail": "Each message on the current branch of every conversation: role, content, model, create time, tool calls, citations, attachment IDs. Alt branches are not exported. When filtering removes intermediate nodes, parent_id links to the nearest retained ancestor; the filtered count is reported through PROGRESS."
+				"detail": "Each message on every branch of every conversation: role, content, model, create time, tool calls, citations, attachment IDs. on_current_branch is true for the path ending at the conversation's current_node. When filtering removes intermediate nodes, parent_id links to the nearest retained ancestor; the filtered count is reported through PROGRESS."
 			},
 			"semantics": "append_only",
 			"schema": {
@@ -174,7 +174,8 @@
 					},
 					"role": {
 						"type": ["string", "null"],
-						"x_pdpp_role": "actor"
+						"x_pdpp_role": "actor",
+						"x_pdpp_actor_values": { "self": ["user"], "service": ["assistant"], "step": ["system", "tool"] }
 					},
 					"content": {
 						"type": ["string", "null"],
@@ -213,7 +214,8 @@
 						"type": "array"
 					},
 					"on_current_branch": {
-						"type": "boolean"
+						"type": "boolean",
+						"x_pdpp_role": "reading-path"
 					},
 					"blob_ref": {
 						"type": "object",

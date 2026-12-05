@@ -254,6 +254,12 @@
 					"stream": "attachments",
 					"foreign_key": "message_id",
 					"cardinality": "has_many"
+				},
+				{
+					"name": "thread",
+					"stream": "threads",
+					"foreign_key": "thread_id",
+					"cardinality": "has_one"
 				}
 			],
 			"query": {
