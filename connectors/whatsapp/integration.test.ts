@@ -706,7 +706,10 @@ test("a zip with two chat exports is rejected, not imported first-wins", async (
 			zipPath,
 			makeStoredZip([
 				first,
-				{ name: "notes.txt", data: "These are unrelated notes." },
+				{
+					name: "notes.txt",
+					data: VALID_EXPORT.replaceAll("Alice", "Forwarded"),
+				},
 			]),
 		);
 		const normal = await run();

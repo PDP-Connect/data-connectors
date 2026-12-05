@@ -449,17 +449,22 @@ export interface ExtractedWhatsAppChatArtifact {
 	text: string;
 }
 
-function isProbablyMediaEntry(name: string): boolean {
+function isArchiveFile(name: string): boolean {
 	const clean = name.replaceAll("\\", "/");
-	if (
-		!clean ||
-		clean.endsWith("/") ||
-		clean.startsWith("__MACOSX/") ||
-		clean.includes("/__MACOSX/")
-	) {
-		return false;
-	}
-	return !TXT_EXT_RE.test(clean);
+	return (
+		Boolean(clean) &&
+		!clean.endsWith("/") &&
+		!clean.startsWith("__MACOSX/") &&
+		!clean.includes("/__MACOSX/")
+	);
+}
+
+function isPrimaryChatName(name: string): boolean {
+	const clean = name.replaceAll("\\", "/");
+	return (
+		!clean.includes("/") &&
+		/^(?:_chat|WhatsApp Chat (?:with |[-–] ).+)\.txt$/i.test(clean)
+	);
 }
 
 /**
@@ -491,9 +496,10 @@ export class WhatsAppZipPolicyRejection extends Error {
  */
 function lazyMediaFiles(
 	entries: readonly ZipEntry[],
+	transcript: ZipEntry,
 ): ParsedWhatsAppAttachment[] {
 	return entries
-		.filter((e) => isProbablyMediaEntry(e.name))
+		.filter((entry) => entry !== transcript && isArchiveFile(entry.name))
 		.map((entry) => ({
 			data: entry.data,
 			filename: basename(entry.name),
@@ -502,11 +508,20 @@ function lazyMediaFiles(
 
 function findChatTextEntry(
 	entries: readonly ZipEntry[],
-	mediaFiles: ParsedWhatsAppAttachment[],
 ): ExtractedWhatsAppChatArtifact | null {
-	const textEntries = entries.filter((entry) => TXT_EXT_RE.test(entry.name));
-	let chat: { name: string; text: string } | null = null;
-	for (const entry of textEntries) {
+	const textEntries = entries.filter(
+		(entry) => isArchiveFile(entry.name) && TXT_EXT_RE.test(entry.name),
+	);
+	const primary = textEntries.filter((entry) => isPrimaryChatName(entry.name));
+	if (primary.length > 1) {
+		throw new Error(
+			"Unsupported WhatsApp export layout: upload one chat per ZIP.",
+		);
+	}
+	// Keep the legacy content probe for renamed exports, but never let an attachment
+	// override or compete with an identifiable WhatsApp transcript.
+	let chat: { entry: ZipEntry; text: string } | null = null;
+	for (const entry of primary.length ? primary : textEntries) {
 		if (entry.uncompressedSize > MAX_CHAT_TEXT_BYTES) {
 			// Declared size is untrusted for bomb defense (see
 			// bounded-zip-archive.ts), but here it is only a fast-skip for an
@@ -527,11 +542,12 @@ function findChatTextEntry(
 				"Unsupported WhatsApp export layout: upload one chat per ZIP.",
 			);
 		}
-		chat = { name: basename(entry.name), text };
+		chat = { entry, text };
 	}
 	if (!chat) return null;
+	const mediaFiles = lazyMediaFiles(entries, chat.entry);
 	return {
-		chatFileName: chat.name,
+		chatFileName: basename(chat.entry.name),
 		format: "whatsapp_chat_export_zip",
 		mediaFileCount: mediaFiles.length,
 		mediaFiles,
@@ -563,7 +579,7 @@ function extractFromZip(bytes: Buffer): ExtractedWhatsAppChatArtifact | null {
 	const entries = extractEntriesOrNull(() =>
 		readZipEntries(bytes, whatsappZipPolicy()),
 	);
-	return entries ? findChatTextEntry(entries, lazyMediaFiles(entries)) : null;
+	return entries ? findChatTextEntry(entries) : null;
 }
 
 /**
@@ -580,7 +596,7 @@ export function extractWhatsAppChatArtifactFromFile(
 	const entries = extractEntriesOrNull(() =>
 		readZipEntriesFromFile(fd, fileSize, whatsappZipPolicy()),
 	);
-	return entries ? findChatTextEntry(entries, lazyMediaFiles(entries)) : null;
+	return entries ? findChatTextEntry(entries) : null;
 }
 
 export function extractWhatsAppChatArtifact(
