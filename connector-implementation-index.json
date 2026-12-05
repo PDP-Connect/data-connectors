@@ -822,6 +822,7 @@
 									"format": "date-time"
 								},
 								"attachments": {
+									"x_pdpp_role": "attachments",
 									"type": ["array", "null"],
 									"items": {
 										"type": "object"
@@ -1373,6 +1374,7 @@
 									"format": "date-time"
 								},
 								"attachments": {
+									"x_pdpp_role": "attachments",
 									"type": ["array", "null"],
 									"items": {
 										"type": "object"
@@ -4928,6 +4930,7 @@
 									"description": "Tool calls. Every string inside every entry, at any depth and including object keys, is in the pdpp-safe-escape-v1 encoding (decode it as content is decoded). An entry that carries a message body may use text_ref \"content\" in place of text when the message content is blob-backed (blob_ref) or omitted: the body is the content field."
 								},
 								"attachment_ids": {
+									"x_pdpp_role": "attachments",
 									"type": "array"
 								},
 								"on_current_branch": {
@@ -8862,7 +8865,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "Discord (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9213,6 +9216,7 @@
 									"description": "The id of the message this one replies to. Only the id: the other message is not collected."
 								},
 								"attachments": {
+									"x_pdpp_role": "attachments",
 									"type": "array",
 									"description": "Files the owner attached. Names and sizes only; no file content and no download link.",
 									"items": {
@@ -15029,7 +15033,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.32",
+				"version": "0.1.33",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -15190,6 +15194,7 @@
 									"x_pdpp_role": "event-time"
 								},
 								"attachments": {
+									"x_pdpp_role": "attachments",
 									"type": "array",
 									"items": {
 										"type": "object",
@@ -15329,6 +15334,7 @@
 									"x_pdpp_role": "event-time"
 								},
 								"attachments": {
+									"x_pdpp_role": "attachments",
 									"type": "array",
 									"items": {
 										"type": "object",
@@ -16705,7 +16711,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -17390,6 +17396,7 @@
 									"description": "Display name of the agent that originated the message, when another agent sent it."
 								},
 								"attachments": {
+									"x_pdpp_role": "attachments",
 									"type": "array",
 									"description": "Files attached to the message, without their short-lived download links.",
 									"items": {
