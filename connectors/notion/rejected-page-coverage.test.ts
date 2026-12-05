@@ -247,18 +247,14 @@ test("a steady-state run whose cursor suppresses every page still reads fully co
 	// run's identical content already passed the real shape-check — so they must
 	// count as covered. If suppressed-unchanged rows were dropped from `covered`,
 	// every healthy steady-state re-scan would report a false `partial`.
-	const messages = await runWithPages(
-		`[${page(GOOD_PAGE_ID, "Fine")}, ${page(BAD_PAGE_ID, "Also fine")}]`,
-		{
-			pages: {
-				last_edited_time: "2030-01-01T00:00:00.000Z",
-				delivered_edits: {
-					[GOOD_PAGE_ID]: JSON.stringify(["2026-08-12T01:00:00.000Z", false]),
-					[BAD_PAGE_ID]: JSON.stringify(["2026-08-12T01:00:00.000Z", false]),
-				},
-			},
+	const pages = `[${page(GOOD_PAGE_ID, "Fine")}, ${page(BAD_PAGE_ID, "Also fine")}]`;
+	const first = await runWithPages(pages);
+	const messages = await runWithPages(pages, {
+		pages: {
+			...pagesCursor(first),
+			last_edited_time: "2030-01-01T00:00:00.000Z",
 		},
-	);
+	});
 
 	const emitted = messages.filter(
 		(m) => m.type === "RECORD" && m.stream === "pages",
@@ -300,6 +296,27 @@ const T1 = "2026-08-12T01:00:00.000Z";
 const T2 = "2026-08-12T02:00:00.000Z";
 const T3 = "2026-08-12T03:00:00.000Z";
 const T4 = "2026-08-12T04:00:00.000Z";
+
+test("a same-minute edit with changed content is emitted again", async () => {
+	const pageA = `[${page(GOOD_PAGE_ID, "Title A", false, T1)}]`;
+	const pageB = `[${page(GOOD_PAGE_ID, "Title B", false, T1)}]`;
+	const first = await runWithPages(pageA);
+	const saved = pagesCursor(first);
+	const changed = await runWithPages(pageB, { pages: saved });
+	assert.deepEqual(
+		changed.flatMap((m) =>
+			m.type === "RECORD" && m.stream === "pages" ? [m.data.title] : [],
+		),
+		["Title B"],
+	);
+	const unchanged = await runWithPages(pageA, { pages: saved });
+	assert.deepEqual(emittedPageIds(unchanged), []);
+	assert.ok(saved.delivered_edits?.[GOOD_PAGE_ID]);
+	assert.equal(
+		pagesCursor(unchanged).delivered_edits?.[GOOD_PAGE_ID],
+		saved.delivered_edits?.[GOOD_PAGE_ID],
+	);
+});
 
 test("rejected page holds the watermark across retries until repaired", async () => {
 	// Descending provider order exercises a later valid timestamp before rejection.

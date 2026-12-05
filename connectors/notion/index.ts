@@ -13,7 +13,7 @@
  * API: https://api.notion.com/v1/search (POST)
  * Rate limit: 3 req/s average.
  */
-
+import { createHash } from "node:crypto";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
 import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
@@ -339,7 +339,7 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 		const record = toRecord(item);
 		const selected = isRecordSelected?.(streamName, record) ?? true;
 		const stamp = item.last_edited_time
-			? JSON.stringify([item.last_edited_time, record.archived])
+			? createHash("sha256").update(JSON.stringify(record)).digest("base64url")
 			: undefined;
 		if (validateRecord(streamName, record).ok) {
 			covered += 1;
