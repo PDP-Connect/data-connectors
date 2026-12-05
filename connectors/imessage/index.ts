@@ -356,7 +356,7 @@ async function emitMessageRows({
 }): Promise<number> {
 	let latestApple = since;
 	let itemOrdinal = 0;
-	let skippedNullDate = 0;
+	const skippedNullDate = new Set<number>();
 	let emitted = 0;
 	let lastProgress = -1;
 	for (const r of rows) {
@@ -370,7 +370,7 @@ async function emitMessageRows({
 			// advances from `r.date` (never from the fallback), the row would
 			// also never age out of future `since` windows. Skip it with a
 			// diagnostic instead of fabricating a timestamp.
-			skippedNullDate += 1;
+			skippedNullDate.add(r.id);
 			continue;
 		}
 		await emitRecord("messages", {
@@ -404,12 +404,12 @@ async function emitMessageRows({
 	if (itemOrdinal > 0 && lastProgress !== emitted) {
 		await progress(`Imported ${emitted} messages`, { stream: "messages" });
 	}
-	if (skippedNullDate > 0) {
+	if (skippedNullDate.size > 0) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream: "messages",
 			reason: "message_date_unusable",
-			message: `Skipped ${skippedNullDate} message(s) with a missing or unusable date; they cannot be placed on the date cursor without fabricating a timestamp.`,
+			message: `Skipped ${skippedNullDate.size} message(s) with a missing or unusable date; they cannot be placed on the date cursor without fabricating a timestamp.`,
 		});
 	}
 	return latestApple;
