@@ -1485,6 +1485,36 @@ test("collectDirectChatMessages: a rejected/dropped record still counts as consi
 	}
 });
 
+test("collectDirectChatMessages: an overlapping short page cannot prove history completeness", async () => {
+	const fullPage = Array.from({ length: 100 }, (_, i) =>
+		directMessage({ id: `dm-${String(i)}` }),
+	);
+	const restore = stubFetchSequence([
+		{ body: { response: [directChat({ id: "chat-1" })] } },
+		{ body: { response: { count: 101, direct_messages: fullPage } } },
+		{ body: { response: { count: 101, direct_messages: fullPage.slice(-1) } } },
+	]);
+	try {
+		const { emitRecord } = makeHarness();
+		const outcome = await collectDirectChatMessages(
+			TOKEN,
+			openFingerprintCursor(new Map()),
+			undefined,
+			undefined,
+			noopProgress,
+			emitRecord,
+		);
+		assert.deepEqual(outcome, {
+			considered: 101,
+			failed: false,
+			unprovenBoundary: true,
+			unaccounted: 1,
+		});
+	} finally {
+		restore();
+	}
+});
+
 test("collectDirectChatMessages: http error partway through a chat's pages reports failed: true", async () => {
 	const restore = stubFetchSequence([
 		{ body: { response: [directChat({ id: "chat-1" })] } }, // /chats

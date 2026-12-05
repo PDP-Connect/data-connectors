@@ -2104,7 +2104,8 @@ async function collectDirectChatMessagesForChat(
 ): Promise<PerConversationWalkResult & { unaccounted?: number }> {
 	let beforeId: string | undefined;
 	let totalSeen = 0;
-	let providerRowsSeen = 0;
+	// Provider `count` covers all history, including rows outside the requested time window.
+	const providerMessageIds = new Set<string>();
 	const usedCursors = new Set<string>();
 	const otherUserId = chat.other_user?.id;
 	const chatId = directChatIdentity(chat);
@@ -2140,7 +2141,7 @@ async function collectDirectChatMessagesForChat(
 			// reaching everything the total implies.
 			const unaccounted = Math.max(
 				0,
-				(Number.isSafeInteger(resp.count) ? resp.count : 0) - providerRowsSeen,
+				(Number.isSafeInteger(resp.count) ? resp.count : 0) - providerMessageIds.size,
 			);
 			return {
 				totalSeen,
@@ -2161,7 +2162,10 @@ async function collectDirectChatMessagesForChat(
 		// here — see the function doc comment: this endpoint's ordering is
 		// undocumented, so the walk always continues to the natural end.
 		const { inScope } = applySinceBoundToPage(messages, sinceEpochSeconds);
-		providerRowsSeen += messages.length;
+		// Boundary overlap does not prove that another message was served.
+		for (const { id } of messages) {
+			if (typeof id === "string" && id.trim().length > 0) providerMessageIds.add(id);
+		}
 		totalSeen += inScope.length;
 		await progressWithSignals("Fetched direct messages page", {
 			stream: "direct_chat_messages",
@@ -2183,7 +2187,10 @@ async function collectDirectChatMessagesForChat(
 		}
 
 		if (messages.length < PAGE_SIZE) {
-			const unaccounted = Math.max(0, (Number.isSafeInteger(resp.count) ? resp.count : 0) - providerRowsSeen);
+			const unaccounted = Math.max(
+				0,
+				(Number.isSafeInteger(resp.count) ? resp.count : 0) - providerMessageIds.size,
+			);
 			return { totalSeen, newestMessageId: undefined, unprovenBoundary: unaccounted > 0, unaccounted };
 		}
 		const nextBeforeId = messages.at(-1)?.id;
