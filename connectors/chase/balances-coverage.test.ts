@@ -277,8 +277,7 @@ test("runTransactionsAndBalances: zero filtered accounts (a real scoped-filter r
 	// caller boundary, so a real resource filter narrowing a genuine
 	// enumeration to zero eligible accounts must resolve BOTH streams to a
 	// known 0/0, not just balances. This was the exact defect class this
-	// change closes across both siblings (accountDetailCoverageKeys in
-	// index.ts).
+	// change closes across both siblings.
 	const { deps, messages } = makeDeps();
 	await runTransactionsAndBalances(deps, NEVER_USED_PAGE, []);
 

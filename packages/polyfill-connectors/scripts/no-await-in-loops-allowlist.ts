@@ -84,28 +84,28 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/readwise/index.ts",
-			line: 91,
+			line: 88,
 			column: 16,
 			category: "dependent_pagination",
 			note: "The export response provides the cursor for the next page.",
 		},
 		{
 			path: "connectors/readwise/index.ts",
-			line: 94,
+			line: 91,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "Preserve output order and backpressure when emitting a source record.",
 		},
 		{
 			path: "connectors/readwise/index.ts",
-			line: 98,
+			line: 95,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "Preserve output order and backpressure when emitting a highlight.",
 		},
 		{
 			path: "connectors/readwise/index.ts",
-			line: 116,
+			line: 113,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "Emit the coverage report for a stream before writing its checkpoint.",
@@ -231,66 +231,87 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/amazon/index.ts",
-			line: 1043,
+			line: 1098,
 			column: 18,
 			category: "dependent_pagination",
 			note: "recoverPendingOrderItemDetailGapPage(): resolveOrderDetail(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/amazon/index.ts",
-			line: 1055,
+			line: 1110,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "recoverPendingOrderItemDetailGapPage(): deps.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/amazon/index.ts",
-			line: 1100,
+			line: 1155,
 			column: 18,
 			category: "dependent_pagination",
 			note: "recoverPendingOrderItemDetailGaps(): recoverPendingOrderItemDetailGapPage(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/amazon/index.ts",
-			line: 1389,
+			line: 1444,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "emitOrderAndItems(): deps.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/amazon/index.ts",
-			line: 1526,
+			line: 1581,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "extractAndShapeCheckOrders(): emit(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/amazon/index.ts",
-			line: 2264,
+			line: 2344,
 			column: 5,
 			category: "dependent_pagination",
 			note: "runYear(): deps.progress(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/amazon/index.ts",
-			line: 2615,
+			line: 2908,
 			column: 6,
 			category: "dependent_pagination",
 			note: "collect(): progress(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/amazon/index.ts",
-			line: 2694,
-			column: 6,
+			line: 2469,
+			column: 4,
 			category: "dependent_pagination",
-			note: "collect(): progress(): next request depends on the prior page's cursor/offset/response",
+			note: "walkOrderYears(): progress(): per-year skip messages delivered in year order",
+		},
+		{
+			path: "connectors/amazon/index.ts",
+			line: 2510,
+			column: 17,
+			category: "dependent_pagination",
+			note: "walkOrderYears(): runYear(): years share one page and the run's list-page budget; each year's STATE must follow its records in order",
 		},
 		{
 			path: "connectors/amazon/integration.test.ts",
-			line: 455,
+			line: 463,
 			column: 19,
 			category: "test_assertion_sequencing",
 			note: "processListOrder(): test drives/asserts an ordered per-case side effect",
+		},
+		{
+			path: "connectors/amazon/integration.test.ts",
+			line: 894,
+			column: 18,
+			category: "test_assertion_sequencing",
+			note: "runOrdersWalk(): each run starts from the STATE the previous run saved",
+		},
+		{
+			path: "connectors/amazon/integration.test.ts",
+			line: 922,
+			column: 5,
+			category: "test_assertion_sequencing",
+			note: "runOrdersWalk(): each run starts from the STATE the previous run saved",
 		},
 		{
 			path: "connectors/anthropic/index.ts",
@@ -427,90 +448,102 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/anthropic/index.ts",
-			line: 2355,
+			line: 2370,
 			column: 44,
 			category: "ordered_protocol_emission",
 			note: "emitStreamingConversations.processConversation(): await emitMessage in parsed order so delivery accounting settles before the optional parent record.",
 		},
 		{
 			path: "connectors/anthropic/index.ts",
-			line: 2454,
+			line: 2469,
 			column: 6,
 			category: "dependent_file_cursor",
 			note: "emitStreamingConversations.processOversizedConversation(): await each bounded chunk of one message range before joining it; the next chunk starts at the next offset.",
 		},
 		{
 			path: "connectors/anthropic/index.ts",
-			line: 2546,
+			line: 2561,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collectAnthropic(): emit export_rate_limited SKIP_RESULT for requested streams in ALL_STREAMS order before returning.",
 		},
 		{
 			path: "connectors/anthropic/index.ts",
-			line: 2579,
+			line: 2594,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "collectAnthropic(): emit export_recently_requested SKIP_RESULT for requested streams in ALL_STREAMS order before returning.",
 		},
 		{
 			path: "connectors/anthropic/index.ts",
-			line: 2604,
+			line: 2619,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collectAnthropic(): emit no_chat_organization SKIP_RESULT for every requested export-derived stream before returning, avoiding a false empty result.",
 		},
 		{
 			path: "connectors/anthropic/index.ts",
-			line: 2643,
+			line: 2658,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collectAnthropic(): emit request-failure SKIP_RESULT in ALL_STREAMS order after any retry or bookkeeping STATE, then return.",
 		},
 		{
 			path: "connectors/anthropic/index.ts",
-			line: 2713,
+			line: 2728,
 			column: 4,
 			category: "bounded_retry_polling",
 			note: "pollAndEmitOldFormat(): serialize progress, shared-page download attempt, terminal and budget checks, and poll delay; each next attempt depends on the prior result.",
 		},
 		{
 			path: "connectors/anthropic/index.ts",
-			line: 2856,
+			line: 2875,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "pollAndEmitOldFormat(): finish each raw conversation's accounting and omission SKIP_RESULT before the next conversation and parsed-record emission.",
 		},
 		{
 			path: "connectors/anthropic/index.ts",
-			line: 2908,
+			line: 2927,
 			column: 19,
 			category: "ordered_browser_interaction",
 			note: "downloadAndEmitManifest(): complete each shared-page one-shot download before the next navigation and pacing delay; analyze completeness after all results settle.",
 		},
 		{
 			path: "connectors/anthropic/index.ts",
-			line: 3032,
+			line: 3051,
 			column: 8,
 			category: "ordered_protocol_emission",
 			note: "downloadAndEmitManifest(): report each malformed conversation's omission before marking it accounted and classifying the manifest part.",
 		},
 		{
 			path: "connectors/anthropic/index.ts",
-			line: 3072,
+			line: 3091,
 			column: 7,
 			category: "ordered_protocol_emission",
 			note: "downloadAndEmitManifest(): finish each classified conversation's accounting and omission SKIP_RESULT in source order before parsed-record emission and checkpoints.",
 		},
 		{
 			path: "connectors/anthropic/integration.test.ts",
+<<<<<<< HEAD
 			line: 4248,
+=======
+			line: 5779,
+			column: 18,
+			category: "test_assertion_sequencing",
+			note: "Ambiguous parent test: run the clean control fixture before its malformed counterpart and compare stream proofs.",
+		},
+		{
+			path: "connectors/anthropic/integration.test.ts",
+			line: 4250,
+>>>>>>> origin/main
 			column: 15,
 			category: "test_assertion_sequencing",
 			note: "Manifest partition tests: collect one defect fixture at a time and assert the affected streams' checkpoint state.",
 		},
 		{
 			path: "connectors/anthropic/integration.test.ts",
+<<<<<<< HEAD
 			line: 5755,
 			column: 18,
 			category: "test_assertion_sequencing",
@@ -519,6 +552,9 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/anthropic/integration.test.ts",
 			line: 5806,
+=======
+			line: 5830,
+>>>>>>> origin/main
 			column: 41,
 			category: "test_assertion_sequencing",
 			note: "Duplicate JSON key test: run each later-value shape and assert the resulting records and proofs.",
@@ -567,13 +603,18 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/anthropic/parsers.test.ts",
+<<<<<<< HEAD
 			line: 96,
+=======
+			line: 135,
+>>>>>>> origin/main
 			column: 16,
 			category: "dependent_file_cursor",
 			note: "pipelined entry reader test: request each bounded chunk at the current offset.",
 		},
 		{
 			path: "connectors/anthropic_live/index.ts",
+<<<<<<< HEAD
 			line: 619,
 			column: 15,
 			category: "provider_pacing_backpressure",
@@ -589,54 +630,69 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/anthropic_live/index.ts",
 			line: 737,
+=======
+			line: 740,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "runUsageLimitsStream(): emit each usage limit record in the order claude.ai reported it.",
 		},
 		{
 			path: "connectors/anthropic_live/index.ts",
-			line: 1077,
+			line: 1080,
 			column: 16,
 			category: "dependent_pagination",
 			note: "listPass(): request each page at its offset and stop when the prior page proves the list is complete.",
 		},
 		{
 			path: "connectors/anthropic_live/index.ts",
-			line: 1158,
+			line: 1161,
 			column: 16,
 			category: "bounded_retry_polling",
 			note: "listConversations(): repeat a changing paged inventory a bounded number of times before failing without a checkpoint.",
 		},
 		{
 			path: "connectors/anthropic_live/index.ts",
-			line: 1245,
+			line: 1248,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "runConversationStreams(): emit state for each requested stream in request order.",
 		},
 		{
 			path: "connectors/anthropic_live/index.ts",
-			line: 1289,
+			line: 1292,
 			column: 20,
 			category: "provider_pacing_backpressure",
 			note: "runConversationStreams(): pace each conversation detail request before using the shared page again.",
 		},
 		{
 			path: "connectors/anthropic_live/index.ts",
+<<<<<<< HEAD
 			line: 1351,
+=======
+			line: 1400,
+			column: 4,
+			category: "ordered_protocol_emission",
+			note: "runConversationStreams(): emit the aggregate omitted-text PROGRESS for conversations before messages, in a fixed order, after the records they count.",
+		},
+		{
+			path: "connectors/anthropic_live/index.ts",
+			line: 1354,
+>>>>>>> origin/main
 			column: 7,
 			category: "ordered_protocol_emission",
 			note: "runConversationStreams(): emit each message in creation order before advancing its checkpoint.",
 		},
 		{
 			path: "connectors/anthropic_live/index.ts",
-			line: 1370,
+			line: 1373,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "runConversationStreams(): report a failure for each requested stream in request order.",
 		},
 		{
 			path: "connectors/anthropic_live/index.ts",
+<<<<<<< HEAD
 			line: 1397,
 			column: 4,
 			category: "ordered_protocol_emission",
@@ -645,13 +701,16 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/anthropic_live/index.ts",
 			line: 1406,
+=======
+			line: 1409,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "runConversationStreams(): emit a deferred-backlog result for each requested stream in request order.",
 		},
 		{
 			path: "connectors/anthropic_live/index.ts",
-			line: 1443,
+			line: 1446,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collectAnthropicLive(): emit the no-organization result for each requested stream in request order.",
@@ -714,7 +773,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/apple_contacts/carddav-client.ts",
-			line: 426,
+			line: 457,
 			column: 15,
 			category: "provider_pacing_backpressure",
 			note: "addressbookMultiget(): sequential bounded chunks so one change set cannot issue an unbounded parallel fan-out at the provider",
@@ -763,7 +822,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/apple_contacts/index.ts",
-			line: 1043,
+			line: 1056,
 			column: 9,
 			category: "shared_mutable_accumulator",
 			note: "collectAddressBook(): loop body mutates a shared bookCursor/newState accumulator the next iteration reads",
@@ -798,7 +857,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/apple_health/uploads.ts",
-			line: 988,
+			line: 992,
 			column: 22,
 			category: "shared_mutable_accumulator",
 			note: "resolveUploadedExport(): uploads inspected one at a time against the leading export so far, whose zip descriptor stays open for extraction while every other is closed",
@@ -826,49 +885,77 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/chase/index.ts",
+<<<<<<< HEAD
 			line: 1815,
+=======
+			line: 1812,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "deps.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/chase/index.ts",
+<<<<<<< HEAD
 			line: 1869,
+=======
+			line: 1883,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "deps.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/chase/index.ts",
+<<<<<<< HEAD
 			line: 2006,
+=======
+			line: 2020,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "deps.emit(): statement DETAIL_GAP emissions preserve source outcome order",
 		},
 		{
 			path: "connectors/chase/index.ts",
+<<<<<<< HEAD
 			line: 2100,
+=======
+			line: 2114,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "recoverServedStatementGaps(): deps.emit() per-statement DETAIL_GAP_RECOVERED, Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/chase/index.ts",
+<<<<<<< HEAD
 			line: 2707,
+=======
+			line: 2689,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "recoverServedAccountGaps(): deps.emit() per-account DETAIL_GAP_RECOVERED, Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/chase/index.ts",
+<<<<<<< HEAD
 			line: 2740,
+=======
+			line: 2722,
+>>>>>>> origin/main
 			column: 19,
 			category: "ordered_browser_interaction",
 			note: "processAccountDownload(): sequential Playwright action against the shared page/context",
 		},
 		{
 			path: "connectors/chase/index.ts",
+<<<<<<< HEAD
 			line: 3086,
+=======
+			line: 3061,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "deps.emit(): Collection Profile protocol emission requiring in-order delivery",
@@ -889,69 +976,128 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 1511,
+			line: 1513,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitChatGptProviderBudgetTransitions(): report circuit transitions in drained order.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 2547,
+			line: 2583,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "runMemoriesStream(): emit memory records in provider order.",
 		},
 		{
+<<<<<<< HEAD
+=======
+			path: "connectors/anthropic/account-plan-multiorg.test.ts",
+			line: 66,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "Each organization layout runs the live collector against its own harness and asserts its records.",
+		},
+		{
+			path: "connectors/anthropic/account-plan-multiorg.test.ts",
+			line: 168,
+			column: 23,
+			category: "test_assertion_sequencing",
+			note: "Each organization layout runs the export collector and asserts its records.",
+		},
+		{
+			path: "connectors/anthropic/index.ts",
+			line: 1416,
+			column: 4,
+			category: "ordered_protocol_emission",
+			note: "emitAccountPlan(): emit one plan per usable organization, default first, before the stream's coverage message.",
+		},
+		{
+			path: "connectors/anthropic_live/budget.test.ts",
+			line: 79,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "runUntilSettled(): resume each budget-limited run from the state emitted by the previous run until history settles.",
+		},
+		{
+			path: "connectors/anthropic_live/index.ts",
+			line: 622,
+			column: 15,
+			category: "provider_pacing_backpressure",
+			note: "runAccountPlanStream(): read subscription details one organization at a time; a 401 or retryable failure stops the inventory before any record is emitted.",
+		},
+		{
+			path: "connectors/anthropic_live/index.ts",
+			line: 686,
+			column: 4,
+			category: "ordered_protocol_emission",
+			note: "runAccountPlanStream(): emit plan records in inventory order before coverage.",
+		},
+		{
+>>>>>>> origin/main
 			path: "connectors/chatgpt/index.ts",
-			line: 2749,
+			line: 2785,
 			column: 33,
 			category: "ordered_protocol_emission",
 			note: "runAccountPlanStream(): stateless mode emits every plan record in inventory order before coverage.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 2758,
+			line: 2794,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "runAccountPlanStream(): emit changed plan records in inventory order before coverage.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 3137,
+			line: 3185,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "processConversationDetail(): emit messages in reconciled branch order after ID deduplication.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
+<<<<<<< HEAD
 			line: 3461,
+=======
+			line: 3499,
+>>>>>>> origin/main
 			column: 15,
 			category: "dependent_pagination",
 			note: "runCustomGptsStream(): each list request uses the prior response cursor.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
+<<<<<<< HEAD
 			line: 3491,
 			column: 4,
+=======
+			line: 3522,
+			column: 5,
+>>>>>>> origin/main
 			category: "ordered_protocol_emission",
 			note: "runCustomGptsStream(): emit custom GPT records in provider page order.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 3574,
+			line: 3621,
 			column: 4,
 			category: "dependent_pagination",
 			note: "runSharedConversationsStream(): request the next offset page after classifying the prior response.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
+<<<<<<< HEAD
 			line: 3609,
+=======
+			line: 3669,
+>>>>>>> origin/main
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "runSharedConversationsStream(): emit shared conversation records in page order.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
+<<<<<<< HEAD
 			line: 3766,
 			column: 15,
 			category: "dependent_pagination",
@@ -960,90 +1106,93 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/chatgpt/index.ts",
 			line: 4216,
+=======
+			line: 4309,
+>>>>>>> origin/main
 			column: 5,
 			category: "bounded_retry_polling",
 			note: "walkConversationSearch(): wait before retrying the same list cursor.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 4629,
+			line: 4732,
 			column: 13,
 			category: "bounded_retry_polling",
 			note: "conversationSearchRecovery(): retry the same cursor only after its bounded cooldown wait; consecutive waits stop at eight or the remaining run budget.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 4970,
+			line: 5076,
 			column: 20,
 			category: "provider_pacing_backpressure",
 			note: "rereadShortConversationSearchPages(): read short pages again one at a time, so no read is crowded.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 5022,
+			line: 5128,
 			column: 5,
 			category: "bounded_retry_polling",
 			note: "readConversationSearchFirstPage(): wait before reading the first page again, at most three reads.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 5479,
+			line: 5585,
 			column: 16,
 			category: "provider_pacing_backpressure",
 			note: "classifyChatGptSourcePressure(): probe sequentially and stop at the first pressure response.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 6600,
+			line: 6708,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emitRunCapTailConversationDetailGaps(): emit pending detail gaps in original list order.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 6638,
+			line: 6746,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emitRunCapTailConversationDetailGaps(): emit per-key deferred detail gaps in backlog order.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 6667,
+			line: 6775,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "emitRunCapTailConversationDetailGaps(): emit fallback gaps in backlog order when timestamps are absent.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 6913,
+			line: 7021,
 			column: 12,
 			category: "bounded_retry_polling",
 			note: "fetchConversationDetailWithRecoverableRetry(): retry detail fetch after classifying the previous error.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 7004,
+			line: 7112,
 			column: 12,
 			category: "provider_pacing_backpressure",
 			note: "fetchConversationDetailWaitingOutCircuit(): wait for circuit recovery before the next provider request.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 7302,
+			line: 7460,
 			column: 18,
 			category: "dependent_pagination",
 			note: "recoverPendingConversationDetailGaps(): each recovery page determines whether to request another.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 7476,
+			line: 7634,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "runConversationBackfill(): mark recovered gaps in recovery-item order after hydration.",
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 8282,
+			line: 8444,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emitConversationsWithDetail(): emit the list-only record of each conversation whose detail was deferred or failed, in list order, before coverage.",
@@ -1078,56 +1227,70 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/chatgpt/usage-stream.ts",
+<<<<<<< HEAD
 			line: 232,
 			column: 14,
 			category: "dependent_pagination",
 			note: "readSharedIds(): request the next shares page only after the prior page shows more remain.",
+=======
+			line: 424,
+			column: 13,
+			category: "provider_pacing_backpressure",
+			note: "walkConversationList(): each list worker takes the next page through the shared in-flight limiter; a short page or failure stops further claims.",
+>>>>>>> origin/main
 		},
 		{
 			path: "connectors/chatgpt/usage-stream.ts",
-			line: 364,
+			line: 367,
 			column: 14,
 			category: "dependent_pagination",
 			note: "walkProjectConversations(): each project page uses the prior response cursor; projects run in parallel through the shared limiter.",
 		},
 		{
 			path: "connectors/chatgpt/usage-stream.ts",
+<<<<<<< HEAD
 			line: 421,
 			column: 13,
 			category: "provider_pacing_backpressure",
 			note: "walkConversationList(): each list worker takes the next page through the shared in-flight limiter; a short page or failure stops further claims.",
+=======
+			line: 235,
+			column: 14,
+			category: "dependent_pagination",
+			note: "readSharedIds(): request the next shares page only after the prior page shows more remain.",
+>>>>>>> origin/main
 		},
 		{
 			path: "connectors/chatgpt/usage-stream.ts",
-			line: 521,
+			line: 524,
 			column: 15,
 			category: "provider_pacing_backpressure",
 			note: "readDetails(): each detail worker sends one batch at a time through the shared in-flight limiter; a deferral stops the walk.",
 		},
 		{
 			path: "connectors/chatgpt/usage-stream.ts",
-			line: 555,
+			line: 558,
 			column: 5,
 			category: "provider_pacing_backpressure",
 			note: "readDetails(): single-conversation fallback reads within a chunk, one at a time through the shared limiter; a deferral stops the walk.",
 		},
 		{
 			path: "connectors/chatgpt/usage-stream.ts",
-			line: 640,
+			line: 643,
 			column: 13,
 			category: "dependent_pagination",
 			note: "readPagedCounts(): each sidebar/tasks page uses the prior response cursor.",
 		},
 		{
 			path: "connectors/chatgpt/usage-stream.ts",
-			line: 987,
+			line: 990,
 			column: 28,
 			category: "ordered_protocol_emission",
 			note: "emitGated(): emit usage records in order (stateless host).",
 		},
 		{
 			path: "connectors/chatgpt/usage-stream.ts",
-			line: 992,
+			line: 995,
 			column: 29,
 			category: "ordered_protocol_emission",
 			note: "emitGated(): emit usage records in order behind the fingerprint gate.",
@@ -1141,6 +1304,16 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/chatgpt/integration.test.ts",
+<<<<<<< HEAD
+=======
+			line: 7712,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "runConversationsAndMessagesStreams(): test drives and asserts an ordered per-case side effect.",
+		},
+		{
+			path: "connectors/chatgpt/integration.test.ts",
+>>>>>>> origin/main
 			line: 3501,
 			column: 3,
 			category: "test_assertion_sequencing",
@@ -1148,13 +1321,26 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/chatgpt/integration.test.ts",
+<<<<<<< HEAD
 			line: 7635,
 			column: 3,
+=======
+			line: 3619,
+			column: 15,
+			category: "test_assertion_sequencing",
+			note: "capped batch timing cases run one at a time so each sees only its own batch response delays.",
+		},
+		{
+			path: "connectors/chatgpt/integration.test.ts",
+			line: 13_878,
+			column: 20,
+>>>>>>> origin/main
 			category: "test_assertion_sequencing",
 			note: "runConversationsAndMessagesStreams(): test drives and asserts an ordered per-case side effect.",
 		},
 		{
 			path: "connectors/chatgpt/integration.test.ts",
+<<<<<<< HEAD
 			line: 13642,
 			column: 20,
 			category: "test_assertion_sequencing",
@@ -1163,6 +1349,9 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/chatgpt/integration.test.ts",
 			line: 13986,
+=======
+			line: 14_227,
+>>>>>>> origin/main
 			column: 32,
 			category: "test_assertion_sequencing",
 			note: "runConversationsAndMessagesStreams(): test drives and asserts an ordered per-case side effect.",
@@ -1274,56 +1463,84 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/character_ai/index.ts",
+<<<<<<< HEAD
 			line: 1367,
+=======
+			line: 1354,
+>>>>>>> origin/main
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "Recovery-only run: each pending chat's parent record, messages and gap outcome precede the next chat and the single DETAIL_COVERAGE.",
 		},
 		{
 			path: "connectors/character_ai/index.ts",
+<<<<<<< HEAD
 			line: 1414,
+=======
+			line: 1401,
+>>>>>>> origin/main
 			column: 7,
 			category: "ordered_protocol_emission",
 			note: "Later gap pages: each chat's recovery receipt or re-read (parent, messages, gap outcome) is emitted in turn before the DETAIL_COVERAGE.",
 		},
 		{
 			path: "connectors/character_ai/index.ts",
+<<<<<<< HEAD
 			line: 1510,
+=======
+			line: 1497,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "chats.resources run: per named chat PROGRESS, then its parent RECORD and its messages or DETAIL_GAP, in order before the DETAIL_COVERAGE and STATE.",
 		},
 		{
 			path: "connectors/character_ai/index.ts",
+<<<<<<< HEAD
 			line: 1588,
+=======
+			line: 1561,
+>>>>>>> origin/main
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "Unproven chat list: one stream failure per requested stream, in a fixed order, before collect returns.",
 		},
 		{
 			path: "connectors/character_ai/index.ts",
-			line: 1574,
+			line: 1575,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "Unkeyed chat list rows: one stream failure per requested stream, in a fixed order, before any chat is read.",
 		},
 		{
 			path: "connectors/character_ai/index.ts",
+<<<<<<< HEAD
 			line: 1601,
+=======
+			line: 1588,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "Per-chat PROGRESS, then the chat's parent RECORD and its messages or DETAIL_GAP, in list order before the DETAIL_COVERAGE and STATE.",
 		},
 		{
 			path: "connectors/character_ai/index.ts",
+<<<<<<< HEAD
 			line: 1619,
+=======
+			line: 1606,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "Pending gaps for chats the list no longer returns: parent, messages and gap outcome per chat before the DETAIL_COVERAGE.",
 		},
 		{
 			path: "connectors/character_ai/parsers.ts",
+<<<<<<< HEAD
 			line: 405,
+=======
+			line: 418,
+>>>>>>> origin/main
 			column: 16,
 			category: "dependent_pagination",
 			note: "walkTokenPages: each request carries the previous page's meta.next_token.",
@@ -1344,13 +1561,25 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/character_ai/parsers.test.ts",
+<<<<<<< HEAD
 			line: 1190,
+=======
+			line: 1934,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "Each handoff failure shape runs ensureCharacterAiSession against its own fake page in turn, and its assertions finish before the next case starts.",
+		},
+		{
+			path: "connectors/character_ai/parsers.test.ts",
+			line: 1178,
+>>>>>>> origin/main
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Assert each 401 body form (empty, text, HTML) fails the run as a sign-in failure, one fake page per case.",
 		},
 		{
 			path: "connectors/character_ai/parsers.test.ts",
+<<<<<<< HEAD
 			line: 1924,
 			column: 3,
 			category: "test_assertion_sequencing",
@@ -1359,20 +1588,38 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/character_ai/parsers.test.ts",
 			line: 2103,
+=======
+			line: 2113,
+>>>>>>> origin/main
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Run with chats and messages, then chats only, against the same failing chat and assert what each run withholds.",
 		},
 		{
 			path: "connectors/character_ai/parsers.test.ts",
+<<<<<<< HEAD
 			line: 2166,
+=======
+			line: 2241,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "Each narrow window runs, then a wider run reads its checkpoint, in turn; a case's assertions finish before the next starts.",
+		},
+		{
+			path: "connectors/character_ai/parsers.test.ts",
+			line: 2176,
+>>>>>>> origin/main
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each page order runs the same bounded collection against its own fake page in turn; a case's assertions finish before the next starts.",
 		},
 		{
 			path: "connectors/character_ai/parsers.test.ts",
+<<<<<<< HEAD
 			line: 2201,
+=======
+			line: 2211,
+>>>>>>> origin/main
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each bounded messages scope runs against its own fake page in turn and asserts no gap was closed before the next case.",
@@ -1386,181 +1633,207 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/character_ai/parsers.test.ts",
+<<<<<<< HEAD
 			line: 2448,
+=======
+			line: 2458,
+>>>>>>> origin/main
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each narrow-until run upserts into the store the wide run filled, in turn, and asserts no stored value went down before the next.",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 453,
+			line: 457,
 			column: 8,
 			category: "ordered_protocol_emission",
 			note: "buildToolBlockRecords(): capture one tool-block body at a time, in block order, so many large tool outputs are not spooled at once; local-source connectors may not use Promise.all here.",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 550,
+			line: 554,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "processJsonlLine(): emit a line's tool-block attachments in block order and record each capture outcome before the line is settled.",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 588,
+			line: 592,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 797,
+			line: 801,
 			column: 5,
 			category: "dependent_file_cursor",
 			note: "walk(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 855,
+			line: 859,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "walk(): report each skipped link before continuing the ordered directory walk and publishing retained cursor state.",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 1149,
+			line: 1151,
 			column: 10,
 			category: "dependent_file_cursor",
 			note: "readBoundedUtf8(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 1255,
+			line: 1262,
 			column: 5,
 			category: "dependent_file_cursor",
 			note: "walk(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 1312,
+			line: 1323,
 			column: 10,
 			category: "dependent_file_cursor",
 			note: "readBoundedUtf8(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 1435,
+			line: 1448,
 			column: 3,
 			category: "shared_mutable_accumulator",
 			note: "processJsonlFile(): loop body mutates a shared accumulator the next iteration reads",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 1476,
+			line: 1489,
 			column: 4,
 			category: "shared_mutable_accumulator",
 			note: "processJsonlFile(): loop body mutates a shared accumulator the next iteration reads",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 1517,
+			line: 1530,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "scanProjectDir(): disclose skipped top-level links before processing project records and emitting state.",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 1539,
+			line: 1553,
 			column: 3,
 			category: "shared_mutable_accumulator",
 			note: "processSessionDir(): loop body mutates a shared accumulator the next iteration reads",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 1593,
+			line: 1607,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "listProjectDirs(): report each selected linked project before returning the directory list used for coverage and cursor retention.",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 1623,
+			line: 1637,
 			column: 3,
 			category: "shared_mutable_accumulator",
 			note: "scanProjectDir(): loop body mutates a shared accumulator the next iteration reads",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 2081,
+			line: 2095,
 			column: 14,
 			category: "dependent_file_cursor",
 			note: "readdir(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 2094,
+			line: 2108,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "discoverSessionSources(): report skipped session links before scanning sibling sources and publishing retained cursor state.",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 2434,
+			line: 2449,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "input.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 2501,
+			line: 2519,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "input.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 2531,
+			line: 2552,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitGatedInventoryStream(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
+<<<<<<< HEAD
 			line: 2754,
-			column: 8,
-			category: "ordered_protocol_emission",
-			note: "emit(): declare retained per-file source errors for each affected stream before publishing its retry cursor.",
-		},
-		{
-			path: "connectors/claude_code/index.ts",
-			line: 2776,
+=======
+			line: 2820,
 			column: 8,
 			category: "ordered_protocol_emission",
 			note: "emit(): disclose each source gap to requested streams in protocol order before emitting their cursor states.",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 2811,
+			line: 2798,
+>>>>>>> origin/main
+			column: 8,
+			category: "ordered_protocol_emission",
+			note: "emit(): declare retained per-file source errors for each affected stream before publishing its retry cursor.",
+		},
+		{
+			path: "connectors/claude_code/index.ts",
+<<<<<<< HEAD
+			line: 2776,
+			column: 8,
+=======
+			line: 2880,
+			column: 6,
+>>>>>>> origin/main
+			category: "ordered_protocol_emission",
+			note: "emit(): disclose each source gap to requested streams in protocol order before emitting their cursor states.",
+		},
+		{
+			path: "connectors/claude_code/index.ts",
+			line: 2855,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "reportSymlink(): disclose each skipped link to requested streams in protocol order before their coverage and cursor states.",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
+<<<<<<< HEAD
 			line: 2836,
 			column: 6,
+=======
+			line: 2984,
+			column: 8,
+>>>>>>> origin/main
 			category: "ordered_protocol_emission",
 			note: "emit(): disclose each directory failure once per affected requested stream before emitting retained file positions and coverage state.",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 2934,
+			line: 2978,
 			column: 8,
 			category: "ordered_protocol_emission",
 			note: "reportGaps(): disclose retained child line gaps before propagating a failed source preflight.",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
+<<<<<<< HEAD
 			line: 2940,
 			column: 8,
 			category: "ordered_protocol_emission",
@@ -1569,41 +1842,44 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/claude_code/index.ts",
 			line: 3111,
+=======
+			line: 3163,
+>>>>>>> origin/main
 			column: 24,
 			category: "shared_mutable_accumulator",
 			note: "scanSessionSource(): loop body mutates a shared accumulator (sessionAccumulators) the next iteration reads",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 3154,
+			line: 3206,
 			column: 25,
 			category: "shared_mutable_accumulator",
 			note: "scanSessionSource(): loop body mutates a shared accumulator (sessionAccumulators) the next iteration reads",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 3206,
+			line: 3258,
 			column: 8,
 			category: "ordered_protocol_emission",
 			note: "reportGaps(): re-declare preserved session-file gaps before emitting summaries and their checkpoint.",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 3305,
+			line: 3359,
 			column: 22,
 			category: "shared_mutable_accumulator",
 			note: "scanChildSource(): loop body mutates a shared accumulator the next iteration reads",
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 3369,
+			line: 3423,
 			column: 8,
 			category: "ordered_protocol_emission",
 			note: "reportGaps(): re-declare preserved child-file gaps before final coverage and checkpoint emission.",
 		},
 		{
 			path: "connectors/claude_code/integration.test.ts",
-			line: 88,
+			line: 92,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "processJsonlLine(): test drives/asserts an ordered per-case side effect",
@@ -1624,105 +1900,105 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/codex/index.ts",
-			line: 403,
+			line: 407,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "options.onGap(): declare malformed or non-object JSON and reserve its logical record slot before yielding subsequent records.",
 		},
 		{
 			path: "connectors/codex/index.ts",
-			line: 523,
+			line: 527,
 			column: 8,
 			category: "ordered_protocol_emission",
 			note: "walkDayFiles(): report skipped links before yielding sibling files and publishing retained cursor state.",
 		},
 		{
 			path: "connectors/codex/index.ts",
-			line: 741,
+			line: 750,
 			column: 18,
 			category: "dependent_file_cursor",
 			note: "statAndRead(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
 		},
 		{
 			path: "connectors/codex/index.ts",
-			line: 757,
+			line: 767,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "waitForEmitDrain(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/codex/index.ts",
-			line: 776,
+			line: 787,
 			column: 18,
 			category: "dependent_file_cursor",
 			note: "statAndRead(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
 		},
 		{
 			path: "connectors/codex/index.ts",
-			line: 836,
+			line: 849,
 			column: 9,
 			category: "dependent_file_cursor",
 			note: "isDirectoryPath(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
 		},
 		{
 			path: "connectors/codex/index.ts",
-			line: 1493,
+			line: 1514,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "reportMalformedRolloutGap(): replay retained prefix gaps in source order before parsing the appended suffix and emitting its cursor.",
 		},
 		{
 			path: "connectors/codex/index.ts",
-			line: 2183,
+			line: 2237,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "reportMalformedRolloutGap(): disclose each unvisited or unreadable file gap before scan completion and retained cursor state.",
 		},
 		{
 			path: "connectors/codex/index.ts",
-			line: 2198,
+			line: 2252,
 			column: 8,
 			category: "shared_mutable_accumulator",
 			note: "scanRollouts(): sequential (not Promise.all) existence check over args.roots — a short, fixed list (today: the primary and archive roots) pushed into a single shared rootChecks accumulator; also keeps the codex file clear of the local-source-bounded-file-read.test.ts .all()-pattern guard, which flags Promise.all as a false positive on the SQLite-unbounded-read pattern it actually polices.",
 		},
 		{
 			path: "connectors/codex/index.ts",
-			line: 2207,
+			line: 2261,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "reportRolloutSourceGap(): re-declare retained file retry gaps before the missing-root coverage result and cursor state are emitted.",
 		},
 		{
 			path: "connectors/codex/index.ts",
-			line: 2245,
+			line: 2300,
 			column: 4,
 			category: "shared_mutable_accumulator",
 			note: "scanRollouts(): the merged sessions/ + sessions-archive/ root walk shares seenCursorKeysThisScan, newFileCursors, newMtimes, and running counters across both roots' walks (see ARCHIVAL-CONTRACT.md); processRolloutEntry mutates them, so the two roots cannot be walked in parallel without a data race on that shared state.",
 		},
 		{
 			path: "connectors/codex/index.ts",
-			line: 2277,
+			line: 2337,
 			column: 10,
 			category: "ordered_protocol_emission",
 			note: "reportMalformedRolloutGap(): disclose retained gaps for an unchanged file in source order before the root scan proceeds to later files and commits state.",
 		},
 		{
 			path: "connectors/codex/index.ts",
-			line: 2319,
+			line: 2379,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "reportRolloutSourceGap(): flush file retry gaps in ledger order before scan completion and cursor state; each emission observes protocol backpressure.",
 		},
 		{
 			path: "connectors/codex/index.ts",
-			line: 2906,
+			line: 2962,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "waitForEmitDrain(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/codex/index.ts",
-			line: 2969,
+			line: 3028,
 			column: 19,
 			category: "ordered_protocol_emission",
 			note: "resolveGatedInventoryRecords(): Collection Profile protocol emission requiring in-order delivery",
@@ -1757,21 +2033,33 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/coros_browser/index.ts",
+<<<<<<< HEAD
 			line: 787,
+=======
+			line: 785,
+>>>>>>> origin/main
 			column: 16,
 			category: "provider_pacing_backpressure",
 			note: "collectDays(): windows read one at a time, oldest first, so the cursor moves only over days read through and the run's request budget holds.",
 		},
 		{
 			path: "connectors/coros_browser/index.ts",
+<<<<<<< HEAD
 			line: 814,
+=======
+			line: 812,
+>>>>>>> origin/main
 			column: 10,
 			category: "ordered_protocol_emission",
 			note: "collectDays(): each record emitted in order before the stream's STATE.",
 		},
 		{
 			path: "connectors/coros_browser/index.ts",
+<<<<<<< HEAD
 			line: 861,
+=======
+			line: 859,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collectCorosBrowser(): a stopped run reports each remaining stream's SKIP_RESULT in stream order.",
@@ -1862,154 +2150,154 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 1236,
+			line: 1242,
 			column: 31,
 			category: "ordered_protocol_emission",
 			note: "stopRun(): one failure report per unfinished stream, in stream order.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 1365,
+			line: 1371,
 			column: 5,
 			category: "dependent_pagination",
 			note: "findOwnItem(): each own-videos page needs the cursor the previous page returned, until one video carries the owner's counts.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 1462,
+			line: 1468,
 			column: 4,
 			category: "bounded_retry_polling",
 			note: "ensureCollectionSource(): after opening one collection's page once, polls until the app's own collection request (with its sourceType) is seen, up to the client wait.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 1511,
+			line: 1517,
 			column: 17,
 			category: "bounded_retry_polling",
 			note: "readCollectionItems(): a multi-page collection list, or one listing fewer videos than TikTok counts, is read again until two consecutive reads agree, at most MAX_STABLE_READS times.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 1557,
+			line: 1563,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "hydrateCollection(): a collection's validated video records are emitted in list order before its coverage.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 1615,
+			line: 1621,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "recoverGaps(): one DETAIL_GAP_RECOVERED per pending gap, after the collection's records and before coverage.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 1742,
+			line: 1748,
 			column: 37,
 			category: "ordered_protocol_emission",
 			note: "hydrateAll(): collections are read one at a time so each gets exactly one outcome (hydrated, DETAIL_GAP, or a stream failure) before the single DETAIL_COVERAGE.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 1762,
+			line: 1768,
 			column: 45,
 			category: "ordered_protocol_emission",
 			note: "hydrateAll(): pending gaps are settled one by one (recovered, or the collection a recovery page names is read) before the coverage.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 1766,
+			line: 1772,
 			column: 33,
 			category: "ordered_protocol_emission",
 			note: "hydrateAll(): each later page of pending gaps is settled one gap at a time, before the next page is asked of the runtime and before the coverage.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 1816,
+			line: 1822,
 			column: 5,
 			category: "dependent_pagination",
 			note: "listCollectionsOnce(): each collection_list page needs the cursor the previous page returned.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 1897,
+			line: 1909,
 			column: 17,
 			category: "bounded_retry_polling",
 			note: "listCollections(): a multi-page collection list, or one listing fewer collections than TikTok counts, is read again until two consecutive reads agree, at most MAX_STABLE_READS times.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 1969,
+			line: 1981,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "runCollections(): validated parent collection records are emitted in list order before any child record.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 2015,
+			line: 2027,
 			column: 11,
 			category: "dependent_pagination",
 			note: "recoverCollections(): with no gap in START, asks the runtime for gap pages one at a time until one names a collection or holds no unseen gap.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 2041,
+			line: 2053,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "recoverCollections(): each recovered collection's parent record is emitted before its videos.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 2066,
+			line: 2078,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "recoverCollections(): a collection a later gap page names gets its parent record emitted before its videos.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 2221,
+			line: 2233,
 			column: 18,
 			category: "bounded_retry_polling",
 			note: "walkSaved(): a likes or favorites list that TikTok counts above what it listed is read again until two consecutive reads agree, at most MAX_STABLE_READS times.",
 		},
 		{
 			path: "connectors/tiktok/index.ts",
-			line: 2271,
+			line: 2283,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "collectTikTok(): streams run one at a time so requests stay paced and each STATE follows its records.",
 		},
 		{
 			path: "connectors/tiktok/parsers.test.ts",
-			line: 510,
+			line: 538,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "challenge classification: each challenge shape runs its own collection in turn against a fresh fake page.",
 		},
 		{
 			path: "connectors/tiktok/parsers.test.ts",
-			line: 619,
+			line: 647,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "profile failure cases: each incomplete post-page shape runs its own collection in turn.",
 		},
 		{
 			path: "connectors/tiktok/parsers.test.ts",
-			line: 978,
+			line: 1081,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "non-JSON challenge cases: each status runs its own collection in turn against a fresh fake page.",
 		},
 		{
 			path: "connectors/tiktok/parsers.test.ts",
-			line: 1056,
+			line: 1159,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "profile without owner counts: each stream selection runs its own collection in turn.",
 		},
 		{
 			path: "connectors/tiktok/parsers.test.ts",
-			line: 1432,
+			line: 1535,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "collection_items without its parent: each run mode runs its own collection in turn.",
@@ -2254,56 +2542,56 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/fitbit/archive.test.ts",
-			line: 1273,
+			line: 1307,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "withParts(): extract one declared-size and method case at a time into the shared scratch folder, so each assertion names its case.",
 		},
 		{
 			path: "connectors/fitbit/collect.test.ts",
-			line: 196,
+			line: 197,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "StreamCollector.take(): drive one time range per case so each assertion names the range it checks.",
 		},
 		{
 			path: "connectors/fitbit/collect.test.ts",
-			line: 233,
+			line: 234,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "StreamCollector.take(): drive one bound spelling per case so each assertion names the bound it checks.",
 		},
 		{
 			path: "connectors/fitbit/collect.test.ts",
-			line: 482,
+			line: 483,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "StreamCollector.take(): feed one refused record per case so each assertion names the record it checks.",
 		},
 		{
 			path: "connectors/fitbit/collect.ts",
-			line: 892,
+			line: 901,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "failAll(): emit each stream's skip result and coverage line in stream order.",
 		},
 		{
 			path: "connectors/fitbit/collect.ts",
-			line: 1380,
+			line: 1389,
 			column: 17,
 			category: "dependent_file_cursor",
 			note: "readDailyFamily(): read one daily family after another from the same parts and scratch index; a device error in one stops the rest.",
 		},
 		{
 			path: "connectors/fitbit/collect.ts",
-			line: 1390,
+			line: 1399,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "collectDaily(): take and emit each built day in date order.",
 		},
 		{
 			path: "connectors/fitbit/collect.ts",
-			line: 1528,
+			line: 1537,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collectParts(): collect and emit one stream at a time, in stream order, so only one scratch member exists at once.",
@@ -2366,14 +2654,22 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/garmin_browser/collect.test.ts",
+<<<<<<< HEAD
 			line: 528,
+=======
+			line: 536,
+>>>>>>> origin/main
 			column: 13,
 			category: "test_assertion_sequencing",
 			note: "owner's-today test: collect() per time-zone case against its own fake page, asserting each case's reads and cursor in turn.",
 		},
 		{
 			path: "connectors/garmin_browser/collect.test.ts",
+<<<<<<< HEAD
 			line: 2362,
+=======
+			line: 2385,
+>>>>>>> origin/main
 			column: 13,
 			category: "test_assertion_sequencing",
 			note: "owner's-today test: collect() per time-zone case against its own fake page, asserting each case's reads and cursor in turn.",
@@ -2443,20 +2739,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/garmin_browser/index.ts",
-			line: 292,
+			line: 306,
 			column: 8,
 			category: "bounded_retry_polling",
 			note: "ensureSession settle: probeOnPage() up to settle.attempts times, stopping at the first live read before the owner is asked.",
 		},
 		{
 			path: "connectors/garmin_browser/index.ts",
-			line: 451,
+			line: 465,
 			column: 28,
 			category: "bounded_retry_polling",
 			note: "fetchJson(): read again after the one per-run reload a 403 may cost, or after a bounded Retry-After wait on 429.",
 		},
 		{
 			path: "connectors/garmin_browser/index.ts",
+<<<<<<< HEAD
 			line: 1244,
 			column: 3,
 			category: "bounded_retry_polling",
@@ -2472,27 +2769,42 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/garmin_browser/index.ts",
 			line: 1317,
+=======
+			line: 1340,
+>>>>>>> origin/main
 			column: 5,
 			category: "provider_pacing_backpressure",
 			note: "walkDays(): politeDelay before each one-day read on connect.garmin.com, one request at a time.",
 		},
 		{
 			path: "connectors/garmin_browser/index.ts",
+<<<<<<< HEAD
 			line: 1383,
+=======
+			line: 1408,
+>>>>>>> origin/main
 			column: 3,
 			category: "provider_pacing_backpressure",
 			note: "readWindow(): politeDelay before each request on connect.garmin.com: a window, or each half of a full activities window read again.",
 		},
 		{
 			path: "connectors/garmin_browser/index.ts",
+<<<<<<< HEAD
 			line: 1415,
+=======
+			line: 1440,
+>>>>>>> origin/main
 			column: 8,
 			category: "ordered_protocol_emission",
 			note: "readWindow(): deliver() each row's record in the order its answer holds them: Collection Profile protocol emission requiring in-order delivery.",
 		},
 		{
 			path: "connectors/garmin_browser/index.ts",
+<<<<<<< HEAD
 			line: 1437,
+=======
+			line: 1462,
+>>>>>>> origin/main
 			column: 17,
 			category: "dependent_pagination",
 			note: "walkWindows(): readWindow() oldest first; the cursor moves only over windows read in full, so the walk stops at the first that fails.",
@@ -2501,10 +2813,58 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			path: "connectors/garmin_browser/index.ts",
 			line: 1495,
 			column: 7,
+<<<<<<< HEAD
+=======
+			category: "ordered_protocol_emission",
+			note: "collectGarminBrowser(): each stream's records, PROGRESS, SKIP and STATE in turn on the one page; a lost sign-in skips the streams after it.",
+		},
+		{
+			path: "connectors/garmin_browser/index.ts",
+			line: 1267,
+			column: 3,
+>>>>>>> origin/main
 			category: "provider_pacing_backpressure",
 			note: "summaryDays(): politeDelay before each daily-summaries range read on connect.garmin.com, newest window first, one request at a time; stops at the first window that does not pay or does not read.",
 		},
 		{
+<<<<<<< HEAD
+=======
+			path: "connectors/garmin_browser/index.ts",
+			line: 1297,
+			column: 3,
+			category: "provider_pacing_backpressure",
+			note: "summaryDays(): politeDelay before each one-day check read on connect.garmin.com, one request at a time; stops at the first check that fails or differs.",
+		},
+		{
+			path: "connectors/garmin_browser/collect.test.ts",
+			line: 4134,
+			column: 23,
+			category: "test_assertion_sequencing",
+			note: "range-refusal test: summaries() per refused or malformed range answer against its own fake page, asserting each case's reads and output in turn.",
+		},
+		{
+			path: "connectors/garmin_browser/collect.test.ts",
+			line: 4223,
+			column: 20,
+			category: "test_assertion_sequencing",
+			note: "short-run test: summaries() per grant length against its own fake page, asserting each case reads no range.",
+		},
+		{
+			path: "connectors/garmin_browser/collect.test.ts",
+			line: 4291,
+			column: 17,
+			category: "test_assertion_sequencing",
+			note: "range-empty test: summaries() per includesWellnessData value against its own fake page, asserting each case ships the day-by-day output.",
+		},
+		{
+			path: "connectors/garmin_browser/collect.test.ts",
+			line: 4349,
+			column: 17,
+			category: "test_assertion_sequencing",
+			note: "unworn-days test: summaries() per includesWellnessData value against its own fake page, asserting each case ships the day-by-day output.",
+		},
+		{
+>>>>>>> origin/main
 			path: "connectors/garmin_browser/journey.test.ts",
 			line: 186,
 			column: 3,
@@ -2513,119 +2873,147 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/github/index.ts",
-			line: 736,
+			line: 737,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/github/index.ts",
-			line: 769,
+			line: 771,
 			column: 3,
 			category: "dependent_pagination",
 			note: "guardGithubPagination(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/github/index.ts",
-			line: 863,
+			line: 865,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/github/index.ts",
-			line: 894,
+			line: 897,
 			column: 3,
 			category: "dependent_pagination",
 			note: "guardGithubPagination(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/github/index.ts",
-			line: 1003,
+			line: 1010,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/github/index.ts",
-			line: 1035,
+			line: 1052,
 			column: 3,
 			category: "dependent_pagination",
 			note: "guardGithubPagination(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/github/index.ts",
-			line: 1304,
+			line: 1321,
 			column: 16,
 			category: "ordered_protocol_emission",
 			note: "emitPullRequestItem(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/github/index.ts",
-			line: 1344,
+			line: 1361,
 			column: 3,
 			category: "dependent_pagination",
 			note: "guardGithubPagination(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/github/index.ts",
-			line: 1447,
+			line: 1464,
 			column: 18,
 			category: "dependent_pagination",
 			note: "drainPrSearchWindow(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/github/index.ts",
-			line: 1569,
+			line: 1586,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/github/index.ts",
+<<<<<<< HEAD
 			line: 1650,
+=======
+			line: 1662,
+>>>>>>> origin/main
 			column: 3,
 			category: "dependent_pagination",
 			note: "gh(): events page fetch; the emit-side cursor stop (no upstream since param) means each page's stop decision depends on the prior page's items",
 		},
 		{
 			path: "connectors/github/index.ts",
+<<<<<<< HEAD
 			line: 1771,
+=======
+			line: 1793,
+>>>>>>> origin/main
 			column: 3,
 			category: "provider_pacing_backpressure",
 			note: "ghGraphQl(): per-calendar-year contribution window request, sharing the run's rate governor with every REST call",
 		},
 		{
 			path: "connectors/github/index.ts",
+<<<<<<< HEAD
 			line: 1786,
+=======
+			line: 1815,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/github/index.ts",
+<<<<<<< HEAD
 			line: 1859,
+=======
+			line: 1888,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery (pinned_repositories)",
 		},
 		{
 			path: "connectors/github/index.ts",
+<<<<<<< HEAD
 			line: 1899,
+=======
+			line: 1928,
+>>>>>>> origin/main
 			column: 3,
 			category: "dependent_pagination",
 			note: "guardGithubPagination(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/github/index.ts",
+<<<<<<< HEAD
 			line: 1919,
+=======
+			line: 1948,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery (organizations)",
 		},
 		{
 			path: "connectors/github/index.ts",
+<<<<<<< HEAD
 			line: 1949,
+=======
+			line: 1978,
+>>>>>>> origin/main
 			column: 3,
 			category: "dependent_pagination",
 			note: "guardGithubPagination(): next request depends on the prior page's cursor/offset/response",
@@ -2639,91 +3027,112 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/github_browser/collector.ts",
-			line: 267,
-			column: 3,
+			line: 381,
+			column: 4,
 			category: "ordered_protocol_emission",
 			note: "Run each requested browser stream and its terminal messages in request order.",
 		},
 		{
 			path: "connectors/github_browser/collector.ts",
-			line: 282,
-			column: 21,
+			line: 396,
+			column: 22,
 			category: "dependent_pagination",
 			note: "Walk inventory pages in order; InventoryEvidence issues the next request only after it observes this page.",
 		},
 		{
 			path: "connectors/github_browser/collector.ts",
-			line: 288,
-			column: 34,
+			line: 402,
+			column: 35,
 			category: "ordered_protocol_emission",
 			note: "Emit each validated inventory entity before coverage can be reported.",
 		},
 		{
 			path: "connectors/github_browser/collector.ts",
-			line: 308,
-			column: 22,
+			line: 274,
+			column: 21,
 			category: "dependent_pagination",
 			note: "Fetch public events pages in order; InventoryEvidence issues the next request only after a bound Link continuation, otherwise withhold.",
 		},
 		{
 			path: "connectors/github_browser/collector.ts",
-			line: 320,
-			column: 36,
+			line: 286,
+			column: 35,
 			category: "ordered_protocol_emission",
 			note: "Emit each validated event before event coverage can be reported.",
 		},
 		{
 			path: "connectors/github_browser/collector.ts",
-			line: 350,
-			column: 13,
+			line: 437,
+			column: 14,
 			category: "ordered_browser_interaction",
 			note: "Contribution years share one browser page; finish each calendar read before navigating again.",
 		},
 		{
 			path: "connectors/github_browser/collector.ts",
-			line: 387,
-			column: 9,
+			line: 471,
+			column: 10,
 			category: "ordered_protocol_emission",
 			note: "Emit each validated contribution day before summary coverage can be reported.",
 		},
 		{
 			path: "connectors/github_browser/collector.ts",
-			line: 469,
-			column: 26,
+			line: 534,
+			column: 21,
 			category: "dependent_pagination",
-			note: "Pause between history search pages for the rate limit; InventoryEvidence issues each next page only after the previous page is observed.",
+			note: "Fetch history search pages in order, paced by GitHub's rate-limit headers; InventoryEvidence issues each next page only after the previous page is observed.",
 		},
 		{
 			path: "connectors/github_browser/collector.ts",
-			line: 502,
+			line: 565,
 			column: 34,
 			category: "ordered_protocol_emission",
 			note: "Emit each validated history item before stream coverage can be reported.",
 		},
 		{
 			path: "connectors/github_browser/collector.ts",
-			line: 554,
+			line: 617,
 			column: 20,
 			category: "dependent_pagination",
 			note: "Enumerate REST starred pages in order; InventoryEvidence issues the next request only after a bound Link continuation.",
 		},
 		{
 			path: "connectors/github_browser/index.ts",
-			line: 30,
+			line: 35,
 			column: 4,
 			category: "bounded_retry_polling",
 			note: "Retry navigation only after the prior shared-page navigation attempt fails.",
 		},
 		{
 			path: "connectors/github_browser/index.ts",
-			line: 79,
+			line: 84,
 			column: 4,
 			category: "bounded_retry_polling",
 			note: "Retry navigation only after the prior shared-page navigation attempt fails.",
 		},
 		{
+			path: "connectors/github_browser/rate-limit.ts",
+			line: 137,
+			column: 25,
+			category: "bounded_retry_polling",
+			note: "Wait out a spent rate-limit window, again only if another lane observed a newer spent window meanwhile, before the request and its one refusal retry; the run's total wait budget bounds the waits.",
+		},
+		{
+			path: "connectors/github_browser/rate-limit.ts",
+			line: 142,
+			column: 11,
+			category: "bounded_retry_polling",
+			note: "Wait out a retry-after cooldown another lane set, again only if a later refusal extended it meanwhile, before this lane's request; the run's total wait budget bounds the waits.",
+		},
+		{
+			path: "connectors/github_browser/rate-limit.test.ts",
+			line: 51,
+			column: 34,
+			category: "test_assertion_sequencing",
+			note: "Send the ten-request burst one call at a time so each response updates the observed allowance.",
+		},
+		{
 			path: "connectors/github_browser/protocol.test.ts",
-			line: 393,
+			line: 442,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Run each incomplete search case before checking its stream outcome.",
@@ -2967,36 +3376,81 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "run(): each run feeds the prior run's committed cursor into the next; the walk is the assertion",
 		},
 		{
+			path: "connectors/google_calendar/api.test.ts",
+			line: 97,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "listCalendars wrong-shape bodies: each body gets its own client and its rejection is checked before the next case.",
+		},
+		{
+			path: "connectors/google_calendar/api.test.ts",
+			line: 133,
+			column: 20,
+			category: "test_assertion_sequencing",
+			note: "listCalendars omitted items: each body gets its own client and its result is checked before the next case.",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 1013,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "collection_list terminal page without a total: each page shape runs its own collection in turn against a fresh fake page.",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 1068,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "collection_list complete inventories: each page shape runs its own collection in turn against a fresh fake page.",
+		},
+		{
 			path: "connectors/google_calendar/api.ts",
+<<<<<<< HEAD
 			line: 254,
 			column: 28,
+=======
+			line: 236,
+			column: 25,
+>>>>>>> origin/main
 			category: "dependent_pagination",
 			note: "listCalendars(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/google_calendar/index.ts",
+<<<<<<< HEAD
 			line: 245,
+=======
+			line: 236,
+>>>>>>> origin/main
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/google_calendar/index.ts",
+<<<<<<< HEAD
 			line: 461,
+=======
+			line: 426,
+>>>>>>> origin/main
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/google_calendar/index.ts",
+<<<<<<< HEAD
 			line: 492,
+=======
+			line: 452,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "ctx.progress(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/google_contacts/api.ts",
-			line: 303,
+			line: 309,
 			column: 26,
 			category: "dependent_pagination",
 			note: "listContactGroups(): next request depends on the prior page's cursor/offset/response",
@@ -3066,14 +3520,25 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_maps/index.ts",
+<<<<<<< HEAD
 			line: 526,
+=======
+			line: 585,
+>>>>>>> origin/main
 			column: 3,
 			category: "dependent_file_cursor",
 			note: "loadExports(): sequential file progress follows the discovered source order",
 		},
 		{
+			path: "connectors/google_maps_data_portability/index.test.ts",
+			line: 714,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "Each export state is collected before asserting its coverage, so the COMPLETE case cannot mask an incomplete state.",
+		},
+		{
 			path: "connectors/google_maps_data_portability/index.ts",
-			line: 310,
+			line: 318,
 			column: 18,
 			category: "dependent_pagination",
 			note: "collectResourceGroup(): next request depends on the prior page's cursor/offset/response",
@@ -3094,28 +3559,32 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_takeout/index.ts",
-			line: 203,
+			line: 239,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/google_takeout/index.ts",
-			line: 262,
+			line: 294,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/google_takeout/index.ts",
-			line: 316,
+			line: 359,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/google_takeout/index.ts",
+<<<<<<< HEAD
 			line: 431,
+=======
+			line: 476,
+>>>>>>> origin/main
 			column: 18,
 			category: "dependent_file_cursor",
 			note: "buildPhotoRecordForFile(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
@@ -3129,84 +3598,84 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/groupme/index.ts",
-			line: 335,
+			line: 336,
 			column: 27,
 			category: "dependent_file_cursor",
 			note: "reader.read(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
 		},
 		{
 			path: "connectors/groupme/index.ts",
-			line: 793,
+			line: 795,
 			column: 4,
 			category: "provider_pacing_backpressure",
 			note: "normalizeOneAttachment(): rate-limited/budget-gated blob-upload call",
 		},
 		{
 			path: "connectors/groupme/index.ts",
-			line: 962,
+			line: 964,
 			column: 3,
 			category: "dependent_pagination",
 			note: "fetchPaginatedList(): next request depends on the prior page's page-number cursor; no page-count ceiling, terminates on the natural short/empty page or NonProgressError",
 		},
 		{
 			path: "connectors/groupme/index.ts",
-			line: 1468,
+			line: 1470,
 			column: 18,
 			category: "provider_pacing_backpressure",
 			note: "emitInScopeGroupMessages(): toGroupMessageRecord() rate-limited/budget-gated blob-upload call",
 		},
 		{
 			path: "connectors/groupme/index.ts",
-			line: 1529,
+			line: 1531,
 			column: 3,
 			category: "dependent_pagination",
 			note: "collectGroupMessagesForwardFromCursor(): next request depends on the prior page's after_id cursor; no page-count ceiling, terminates on the natural short/empty page or NonProgressError",
 		},
 		{
 			path: "connectors/groupme/index.ts",
-			line: 1673,
+			line: 1675,
 			column: 3,
 			category: "dependent_pagination",
 			note: "collectGroupMessagesBackwardToNaturalEnd(): next request depends on the prior page's before_id cursor; no page-count ceiling, terminates on the natural short/empty page or NonProgressError",
 		},
 		{
 			path: "connectors/groupme/index.ts",
-			line: 2002,
+			line: 2009,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "collectGroupMe(): emit groups in provider order after cursor filtering.",
 		},
 		{
 			path: "connectors/groupme/index.ts",
-			line: 2038,
+			line: 2045,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "collectGroupMe(): emit direct messages in provider order after cursor filtering.",
 		},
 		{
 			path: "connectors/groupme/index.ts",
-			line: 2107,
+			line: 2114,
 			column: 3,
 			category: "dependent_pagination",
 			note: "collectDirectChatMessagesForChat(): next request depends on the prior page's before_id cursor; no page-count ceiling, terminates on the natural short/empty page or NonProgressError",
 		},
 		{
 			path: "connectors/groupme/index.ts",
-			line: 2151,
+			line: 2158,
 			column: 19,
 			category: "provider_pacing_backpressure",
 			note: "toDirectChatMessageRecord(): rate-limited/budget-gated blob-upload call",
 		},
 		{
 			path: "connectors/groupme/index.ts",
-			line: 2203,
+			line: 2210,
 			column: 24,
 			category: "shared_mutable_accumulator",
 			note: "collectDirectChatMessages(): loop body mutates a shared considered accumulator the next iteration reads",
 		},
 		{
 			path: "connectors/groupme/index.ts",
-			line: 2590,
+			line: 2597,
 			column: 25,
 			category: "shared_mutable_accumulator",
 			note: "collectGroupMessages(): loop body mutates shared considered/nextCursors accumulators the next iteration reads",
@@ -3227,63 +3696,63 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/heb/index.ts",
-			line: 1795,
+			line: 1803,
 			column: 18,
 			category: "dependent_pagination",
 			note: "resolveOrderDetail(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/heb/index.ts",
-			line: 1821,
+			line: 1833,
 			column: 22,
 			category: "ordered_protocol_emission",
 			note: "resolveOrderDetail loop: emitValidatedItem(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/heb/index.ts",
-			line: 1892,
+			line: 1906,
 			column: 18,
 			category: "dependent_pagination",
 			note: "recoverPendingOrderItemDetailGapPage(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/heb/index.ts",
-			line: 2028,
+			line: 2042,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "deps.emitItems: emitValidatedItem(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/heb/index.ts",
-			line: 2353,
+			line: 2369,
 			column: 5,
 			category: "dependent_pagination",
 			note: "processListOrder(): next request depends on the prior page's cursor/offset/response",
 		},
 		{
 			path: "connectors/heb/index.ts",
-			line: 2435,
+			line: 2451,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "reportListPageCeiling(): emitInventoryIncomplete(): one retryable SKIP_RESULT per affected stream, emitted in a fixed order",
 		},
 		{
 			path: "connectors/heb/index.ts",
-			line: 2963,
+			line: 2978,
 			column: 4,
 			category: "ordered_browser_interaction",
 			note: "collectNutrition(): emitInventoryIncomplete(): each product lookup emits its skip in source order before the next lookup navigates the shared page",
 		},
 		{
 			path: "connectors/heb/index.ts",
-			line: 3291,
+			line: 3306,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "collect(): emitInventoryIncomplete(): one retryable SKIP_RESULT per requested stream, emitted in a fixed order",
 		},
 		{
 			path: "connectors/heb/index.ts",
-			line: 3322,
+			line: 3337,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "collect(): reportReadFailure(): enumeration hit a read failure; one stream_collection_failed SKIP_RESULT (with recovery hint) per requested stream, emitted in a fixed order",
@@ -3318,14 +3787,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/icloud_notes/parsers.test.ts",
-			line: 708,
+			line: 858,
 			column: 20,
 			category: "test_assertion_sequencing",
 			note: "browser decompression parity: decodes each vector per format and compares with Node's zlib output in order",
 		},
 		{
 			path: "connectors/icloud_notes/parsers.ts",
-			line: 293,
+			line: 295,
 			column: 24,
 			category: "bounded_retry_polling",
 			note: "decodeNoteBody(): tries each of the three compression formats in order and stops at the first that decodes",
@@ -3423,21 +3892,33 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/imessage/index.ts",
+<<<<<<< HEAD
 			line: 391,
+=======
+			line: 376,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/imessage/index.ts",
+<<<<<<< HEAD
 			line: 441,
+=======
+			line: 431,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/imessage/index.ts",
+<<<<<<< HEAD
 			line: 718,
+=======
+			line: 712,
+>>>>>>> origin/main
 			column: 18,
 			category: "provider_pacing_backpressure",
 			note: "resolveAttachmentHydration(): rate-limited/budget-gated blob-upload call",
@@ -3493,13 +3974,18 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/linkedin/index.ts",
+<<<<<<< HEAD
 			line: 284,
+=======
+			line: 291,
+>>>>>>> origin/main
 			column: 18,
 			category: "bounded_retry_polling",
 			note: "fetchDashProfile(): tries each known decoration id in turn, stopping on first success.",
 		},
 		{
 			path: "connectors/linkedin/index.ts",
+<<<<<<< HEAD
 			line: 357,
 			column: 18,
 			category: "dependent_pagination",
@@ -3508,46 +3994,79 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/linkedin/index.ts",
 			line: 436,
+=======
+			line: 446,
+>>>>>>> origin/main
 			column: 18,
 			category: "dependent_pagination",
 			note: "fetchConnections(): next page's `start` offset depends on the prior page's element count.",
 		},
 		{
 			path: "connectors/linkedin/index.ts",
+<<<<<<< HEAD
 			line: 627,
+=======
+			line: 638,
+>>>>>>> origin/main
 			column: 18,
 			category: "provider_pacing_backpressure",
 			note: "resolveConnectionProfiles(): rate-limited batch profile resolution, sequential to respect politeDelay and consecutive-failure gating.",
 		},
 		{
 			path: "connectors/linkedin/index.ts",
+<<<<<<< HEAD
 			line: 644,
+=======
+			line: 655,
+>>>>>>> origin/main
 			column: 24,
 			category: "bounded_retry_polling",
 			note: "resolveConnectionProfiles(): singleton retry outcome is checked before continuing to the next member URN.",
 		},
 		{
 			path: "connectors/linkedin/index.ts",
+<<<<<<< HEAD
 			line: 666,
+=======
+			line: 677,
+>>>>>>> origin/main
 			column: 22,
 			category: "bounded_retry_polling",
 			note: "resolveConnectionProfiles(): retries unresolved members from a partial batch before emitting the connection records.",
 		},
 		{
 			path: "connectors/linkedin/index.ts",
+<<<<<<< HEAD
 			line: 953,
+=======
+			line: 964,
+>>>>>>> origin/main
 			column: 14,
 			category: "ordered_protocol_emission",
 			note: "collectLinkedIn(): each profile section stream (including its skills walk) emits its records, coverage and gap before the next stream starts.",
 		},
 		{
 			path: "connectors/linkedin/index.ts",
+<<<<<<< HEAD
 			line: 1135,
+=======
+			line: 1148,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRows(): covered rows must reach the sink in source order before the stream's coverage result.",
 		},
 		{
+<<<<<<< HEAD
+=======
+			path: "connectors/linkedin/index.ts",
+			line: 366,
+			column: 18,
+			category: "dependent_pagination",
+			note: "walkProfileSkills(): each skills page starts where the prior page's rows ended, and the walk stops on the provider total.",
+		},
+		{
+>>>>>>> origin/main
 			path: "connectors/linkedin/field-contract.test.ts",
 			line: 880,
 			column: 17,
@@ -3598,28 +4117,32 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/linkedin/integration.test.ts",
-			line: 1231,
+			line: 1245,
 			column: 17,
 			category: "test_assertion_sequencing",
 			note: "Two-run upsert scenarios mock global fetch and must not overlap.",
 		},
 		{
 			path: "connectors/linkedin/integration.test.ts",
-			line: 1391,
+			line: 1405,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "The truncated-section cases share buildCtx's global fetch shim, so their runs must not overlap.",
 		},
 		{
 			path: "connectors/linkedin/integration.test.ts",
-			line: 2494,
+			line: 2508,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "The UPSERT-ONLY fixture cases share buildCtx's global fetch shim, so their runs must not overlap.",
 		},
 		{
 			path: "connectors/linkedin/integration.test.ts",
+<<<<<<< HEAD
 			line: 2929,
+=======
+			line: 2940,
+>>>>>>> origin/main
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "The unproven skills-walk cases share collectProof's global fetch shim, so their runs must not overlap.",
@@ -3675,6 +4198,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/meta/index.ts",
+<<<<<<< HEAD
 			line: 1147,
 			column: 23,
 			category: "dependent_pagination",
@@ -3683,55 +4207,87 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/meta/index.ts",
 			line: 1935,
+=======
+			line: 1930,
+>>>>>>> origin/main
 			column: 26,
 			category: "bounded_retry_polling",
 			note: "waitForStableAdsDialog(): each serialized DOM classification must observe changes before deciding whether the 2.5-second settle window can finish.",
 		},
 		{
 			path: "connectors/meta/index.ts",
+<<<<<<< HEAD
 			line: 2572,
+=======
+			line: 2589,
+>>>>>>> origin/main
 			column: 76,
 			category: "ordered_protocol_emission",
 			note: "emitInventoryResult(): the inventory coverage or skip message is emitted before the stream's STATE, in order.",
 		},
 		{
 			path: "connectors/meta/index.ts",
+<<<<<<< HEAD
 			line: 2625,
+=======
+			line: 2642,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emitPostRecords(): emitRecord() for posts requires in-order Collection Profile emission.",
 		},
 		{
 			path: "connectors/meta/index.ts",
+<<<<<<< HEAD
 			line: 2637,
+=======
+			line: 2654,
+>>>>>>> origin/main
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "emitPostRecords(): emitRecord() for post_likes requires in-order Collection Profile emission.",
 		},
 		{
 			path: "connectors/meta/index.ts",
+<<<<<<< HEAD
 			line: 2652,
+=======
+			line: 2669,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emitFollowingRecords(): emitRecord() for following requires in-order Collection Profile emission.",
 		},
 		{
 			path: "connectors/meta/index.ts",
+<<<<<<< HEAD
 			line: 2716,
+=======
+			line: 2733,
+>>>>>>> origin/main
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "collectAllStreams(): report identity-dependent stream failures in requested stream order.",
 		},
 		{
 			path: "connectors/meta/index.ts",
+<<<<<<< HEAD
 			line: 2851,
 			column: 5,
+=======
+			line: 2871,
+			column: 6,
+>>>>>>> origin/main
 			category: "ordered_protocol_emission",
 			note: "collectAllStreams(): emitRecord() for ads requires in-order Collection Profile emission.",
 		},
 		{
 			path: "connectors/meta/index.ts",
+<<<<<<< HEAD
 			line: 2884,
+=======
+			line: 2914,
+>>>>>>> origin/main
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "collectAllStreams(): emit deferred inventory claims only after the run-wide authentication check, in stream order.",
@@ -3752,35 +4308,55 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/meta/integration.test.ts",
+<<<<<<< HEAD
 			line: 2810,
+=======
+			line: 2931,
+>>>>>>> origin/main
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "classifyAdsDialogInPage returns closed states for reviewer fixtures: one Chromium page is reloaded with each fixture in turn before classifying it.",
 		},
 		{
 			path: "connectors/muse/index.test.ts",
+<<<<<<< HEAD
 			line: 1707,
+=======
+			line: 1732,
+>>>>>>> origin/main
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "review tests: run one case, then assert its outcome before the next case.",
 		},
 		{
 			path: "connectors/muse/index.test.ts",
+<<<<<<< HEAD
 			line: 1822,
+=======
+			line: 1847,
+>>>>>>> origin/main
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "review tests: run one case, then assert its outcome before the next case.",
 		},
 		{
 			path: "connectors/muse/index.test.ts",
+<<<<<<< HEAD
 			line: 2127,
+=======
+			line: 2152,
+>>>>>>> origin/main
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "review tests: run one case, then assert its outcome before the next case.",
 		},
 		{
 			path: "connectors/muse/index.test.ts",
+<<<<<<< HEAD
 			line: 2176,
+=======
+			line: 2201,
+>>>>>>> origin/main
 			column: 11,
 			category: "test_assertion_sequencing",
 			note: "review tests: run one case, then assert its outcome before the next case.",
@@ -3843,42 +4419,143 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/muse/index.ts",
+<<<<<<< HEAD
 			line: 1099,
+=======
+			line: 1113,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "resolvePendingGaps(): DETAIL_GAP_RECOVERED for each served gap of the chat, in order.",
 		},
 		{
 			path: "connectors/muse/index.ts",
+<<<<<<< HEAD
 			line: 1164,
+=======
+			line: 1178,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_browser_interaction",
 			note: "hydrateChats(): read chats one at a time through the page's single gateway client, parent, gap then coverage in order.",
 		},
 		{
 			path: "connectors/muse/index.ts",
+<<<<<<< HEAD
 			line: 1341,
+=======
+			line: 1355,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "runChatStreams(): emit every conversation record before any child message, and resolve gone chats' gaps before the coverage.",
 		},
 		{
 			path: "connectors/muse/index.ts",
+<<<<<<< HEAD
 			line: 1373,
+=======
+			line: 1387,
+>>>>>>> origin/main
 			column: 8,
 			category: "ordered_browser_interaction",
 			note: "runChatStreams(): one revision check per chat through the page's single gateway client, in update-time order.",
 		},
 		{
 			path: "connectors/muse/index.ts",
+<<<<<<< HEAD
 			line: 1512,
+=======
+			line: 1674,
+			column: 5,
+			category: "dependent_pagination",
+			note: "runActivities(): next activity.list page uses before derived from the prior page's oldest timestamp.",
+		},
+		{
+			path: "connectors/muse/index.ts",
+			line: 1691,
+			column: 5,
+			category: "ordered_protocol_emission",
+			note: "runActivities(): emit a page's activities in order before its STATE.",
+		},
+		{
+			path: "connectors/muse/index.ts",
+			line: 1790,
+			column: 29,
+			category: "dependent_pagination",
+			note: "runGoals(): goals.list per app variant, next page with the prior page's cursor.",
+		},
+		{
+			path: "connectors/muse/index.ts",
+			line: 1804,
+			column: 6,
+			category: "ordered_protocol_emission",
+			note: "runGoals(): emit goals in order before STATE.",
+		},
+		{
+			path: "connectors/muse/index.ts",
+			line: 1863,
+			column: 4,
+			category: "ordered_protocol_emission",
+			note: "runScheduledTasks(): emit scheduled tasks in order before STATE.",
+		},
+		{
+			path: "connectors/muse/index.ts",
+			line: 1902,
+			column: 6,
+			category: "ordered_browser_interaction",
+			note: "runMemoryFiles(): read each memory file through the page's gateway client in turn.",
+		},
+		{
+			path: "connectors/muse/index.ts",
+			line: 1950,
+			column: 4,
+			category: "dependent_pagination",
+			note: "walkLibrary(): next fs.library page uses the offset after the prior page.",
+		},
+		{
+			path: "connectors/muse/index.ts",
+			line: 2007,
+			column: 17,
+			category: "bounded_retry_polling",
+			note: "runFiles(): repeat complete library walks until two agree, bounded by LIBRARY_WALKS.",
+		},
+		{
+			path: "connectors/muse/index.ts",
+			line: 2027,
+			column: 4,
+			category: "ordered_protocol_emission",
+			note: "runFiles(): emit file records in order before STATE.",
+		},
+		{
+			path: "connectors/muse/index.ts",
+			line: 2061,
+			column: 4,
+			category: "ordered_protocol_emission",
+			note: "runConnectedApps(): emit connected apps in order before STATE.",
+		},
+		{
+			path: "connectors/muse/index.ts",
+			line: 2125,
+			column: 4,
+			category: "ordered_protocol_emission",
+			note: "collectMuseWith(): report replaced-text counts per stream in order.",
+		},
+		{
+			path: "connectors/muse/index.ts",
+			line: 1526,
+>>>>>>> origin/main
 			column: 11,
 			category: "dependent_pagination",
 			note: "conversationsByResource(): one sessions.get per named chat, in order; an answer without the archived flag stops the push-down before more calls are made.",
 		},
 		{
 			path: "connectors/muse/index.ts",
+<<<<<<< HEAD
 			line: 1527,
+=======
+			line: 1541,
+>>>>>>> origin/main
 			column: 26,
 			category: "ordered_protocol_emission",
 			note: "conversationsByResource(): emit the fetched chat records in order.",
@@ -3962,14 +4639,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/netflix_export/index.ts",
-			line: 399,
+			line: 391,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/netflix_export/parsers.ts",
-			line: 187,
+			line: 189,
 			column: 26,
 			category: "dependent_file_cursor",
 			note: "fd.read(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
@@ -3983,13 +4660,18 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/notion/index.ts",
+<<<<<<< HEAD
 			line: 350,
+=======
+			line: 347,
+>>>>>>> origin/main
 			column: 3,
 			category: "dependent_pagination",
 			note: "emit each record before advancing the collection loop",
 		},
 		{
 			path: "connectors/oura/index.ts",
+<<<<<<< HEAD
 			line: 211,
 			column: 16,
 			category: "dependent_pagination",
@@ -3998,13 +4680,20 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/oura/index.ts",
 			line: 343,
+=======
+			line: 359,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "runStream(): emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/oura/index.ts",
+<<<<<<< HEAD
 			line: 403,
+=======
+			line: 485,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "collectSleep(): emitRecord(): Collection Profile protocol emission requiring in-order delivery",
@@ -4060,70 +4749,90 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/oura_browser/index.ts",
+<<<<<<< HEAD
 			line: 147,
+=======
+			line: 134,
+>>>>>>> origin/main
 			column: 18,
 			category: "dependent_pagination",
 			note: "The next Oura API v2 request depends on the preceding next_token.",
 		},
 		{
 			path: "connectors/oura_browser/index.ts",
+<<<<<<< HEAD
 			line: 243,
+=======
+			line: 226,
+>>>>>>> origin/main
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "Report each API v2 window before requesting its endpoints.",
 		},
 		{
 			path: "connectors/oura_browser/index.ts",
+<<<<<<< HEAD
 			line: 248,
+=======
+			line: 231,
+>>>>>>> origin/main
 			column: 26,
 			category: "ordered_browser_interaction",
 			note: "Read both sleep endpoints and the remaining streams in source order.",
 		},
 		{
 			path: "connectors/oura_browser/index.ts",
+<<<<<<< HEAD
 			line: 428,
+=======
+			line: 413,
+>>>>>>> origin/main
 			column: 9,
 			category: "ordered_protocol_emission",
 			note: "Acknowledge a previously complete range in requested stream order.",
 		},
 		{
 			path: "connectors/oura_browser/index.ts",
+<<<<<<< HEAD
 			line: 448,
+=======
+			line: 433,
+>>>>>>> origin/main
 			column: 7,
 			category: "ordered_protocol_emission",
 			note: "Emit each Oura record before the stream checkpoint.",
 		},
 		{
 			path: "connectors/perplexity/index.test.ts",
-			line: 989,
+			line: 1109,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each status (429, then 500) runs its own synthetic collection and asserts it stops the run before the next one starts.",
 		},
 		{
 			path: "connectors/perplexity/index.test.ts",
-			line: 1808,
+			line: 1928,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "The recovery-only run and the forward run each collect against their own synthetic library and are asserted before the next starts.",
 		},
 		{
 			path: "connectors/perplexity/index.test.ts",
-			line: 2165,
+			line: 2285,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each mocked-clock tick waits for the page's pending session read to reach its timer before advancing time again.",
 		},
 		{
 			path: "connectors/perplexity/index.test.ts",
-			line: 2252,
+			line: 2372,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each browser failure (closed page, destroyed context) runs its own collection and is asserted before the next.",
 		},
 		{
 			path: "connectors/perplexity/index.test.ts",
-			line: 2378,
+			line: 2498,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each malformed list time (absent, then unparseable) runs its own synthetic collection and is asserted before the next.",
@@ -4256,7 +4965,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/pocket/index.ts",
-			line: 191,
+			line: 193,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
@@ -4305,28 +5014,64 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/shopify/index.test.ts",
+<<<<<<< HEAD
 			line: 1055,
+=======
+			line: 1757,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "Run the changed-navigation and changed-URL cases in turn, each with its own recorder, before asserting prior fingerprints survive.",
+		},
+		{
+			path: "connectors/shopify/order-history-api.test.ts",
+			line: 407,
+			column: 17,
+			category: "test_assertion_sequencing",
+			note: "Run each navigation-change phase (during fetch, between pages, cached empty) in turn against a fresh reader before asserting it is rejected.",
+		},
+		{
+			path: "connectors/shopify/order-history-api.test.ts",
+			line: 430,
+			column: 18,
+			category: "test_assertion_sequencing",
+			note: "Read the cache on each attempt in turn to assert it never refetches or rebinds.",
+		},
+		{
+			path: "connectors/shopify/index.test.ts",
+			line: 1078,
+>>>>>>> origin/main
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "collectShopify(): each empty-cache fixture is checked in its own protocol recorder.",
 		},
 		{
 			path: "connectors/shopify/index.test.ts",
-			line: 1113,
+			line: 1156,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "collectShopify(): each missing or throwing empty-state reader is checked in its own recorder.",
 		},
 		{
 			path: "connectors/shopify/index.test.ts",
-			line: 1207,
+			line: 1250,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "collectShopify(): each pageInfo fixture uses its own protocol recorder.",
 		},
 		{
 			path: "connectors/shopify/index.test.ts",
+<<<<<<< HEAD
 			line: 1294,
+=======
+			line: 1458,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "collectShopify(): each page ownership/navigation case uses a fresh protocol recorder.",
+		},
+		{
+			path: "connectors/shopify/index.test.ts",
+			line: 1337,
+>>>>>>> origin/main
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "collectShopify(): null and rejected cache-read cases each use a fresh protocol recorder.",
@@ -4340,21 +5085,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/shopify/index.test.ts",
-			line: 1479,
+			line: 1522,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "collectShopify(): each never-settling browser operation is checked in its own recorder.",
 		},
 		{
 			path: "connectors/shopify/index.test.ts",
-			line: 1621,
+			line: 1664,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "Shop page readers: each origin is loaded into the shared test page and asserted before the next.",
 		},
 		{
 			path: "connectors/shopify/index.test.ts",
-			line: 1629,
+			line: 1672,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "Shop DOM cards: each origin's card markup replaces the shared test page content before it is counted.",
@@ -4431,7 +5176,11 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/shopify/order-history-api.ts",
+<<<<<<< HEAD
 			line: 301,
+=======
+			line: 298,
+>>>>>>> origin/main
 			column: 11,
 			category: "dependent_pagination",
 			note: "read(): walk order-history pages in cursor order, checking before and after each request that the page still belongs to the bound navigation.",
@@ -4445,35 +5194,35 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/signal/index.ts",
-			line: 747,
+			line: 797,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/signal/index.ts",
-			line: 783,
+			line: 833,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/signal/index.ts",
-			line: 799,
+			line: 849,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/signal/index.ts",
-			line: 1055,
+			line: 1105,
 			column: 5,
 			category: "dependent_file_cursor",
 			note: "walk(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
 		},
 		{
 			path: "connectors/signal/index.ts",
-			line: 1133,
+			line: 1187,
 			column: 18,
 			category: "dependent_pagination",
 			note: "resolveAttachmentHydration(): next request depends on the prior page's cursor/offset/response",
@@ -4606,6 +5355,16 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/spotify/completeness.test.ts",
+<<<<<<< HEAD
+=======
+			line: 2945,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "assertRejectedWithoutAuthority(): each known library row with a wrong resource identity is checked before continuing",
+		},
+		{
+			path: "connectors/spotify/completeness.test.ts",
+>>>>>>> origin/main
 			line: 1578,
 			column: 18,
 			category: "test_assertion_sequencing",
@@ -4641,35 +5400,35 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/spotify/completeness.test.ts",
-			line: 2477,
+			line: 2532,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "collectSavedTracks(): each non-object playlist detail container case is checked before continuing",
 		},
 		{
 			path: "connectors/spotify/completeness.test.ts",
-			line: 2524,
+			line: 2579,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "collectSavedTracks(): each non-object playlist item container case is checked before continuing",
 		},
 		{
 			path: "connectors/spotify/completeness.test.ts",
-			line: 2556,
+			line: 2611,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "collectSavedTracks(): each absent playlist detail field case is checked before continuing",
 		},
 		{
 			path: "connectors/spotify/completeness.test.ts",
-			line: 2617,
+			line: 2672,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "collectSavedTracks(): each absent playlist item field case is checked before continuing",
 		},
 		{
 			path: "connectors/spotify/completeness.test.ts",
-			line: 2680,
+			line: 2735,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "collectSavedTracks(): each absent saved-track field case is checked before continuing",
@@ -4704,126 +5463,126 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 1319,
+			line: 1382,
 			column: 20,
 			category: "dependent_file_cursor",
 			note: "read(): consumes each bounded response chunk in byte order before decoding the bundle",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 1342,
+			line: 1405,
 			column: 21,
 			category: "shared_mutable_accumulator",
 			note: "scan(): opens each Workbox cache before inspecting its entries for missing operation hashes",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 1364,
+			line: 1427,
 			column: 8,
 			category: "shared_mutable_accumulator",
 			note: "scan(): reads sized bundles in order and stops once the shared required-hash map is complete",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 1391,
+			line: 1454,
 			column: 24,
 			category: "shared_mutable_accumulator",
 			note: "scan(): fetches script bundles sequentially until the required operation hashes are found",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 1443,
+			line: 1506,
 			column: 24,
 			category: "shared_mutable_accumulator",
 			note: "scan(): fetches service-worker precache chunks sequentially, hinted first, until the required operation hashes are found",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 1460,
+			line: 1523,
 			column: 13,
 			category: "bounded_retry_polling",
 			note: "queryHashes(): each bounded scan retry checks whether the prior pass found every requested operation hash",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 1584,
+			line: 1647,
 			column: 18,
 			category: "bounded_retry_polling",
 			note: "gql(): each request retry depends on the preceding HTTP status and retry delay",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 1766,
+			line: 1829,
 			column: 21,
 			category: "dependent_pagination",
 			note: "collectSpotifyWebData(): libraryV3 offset advances from the prior page item count and total",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 1980,
+			line: 2043,
 			column: 22,
 			category: "dependent_pagination",
 			note: "collectSpotifyWebData(): playlist detail offset advances from each returned page and advertised total",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 2411,
+			line: 2474,
 			column: 18,
 			category: "dependent_pagination",
 			note: "collectSpotifyWebData(): saved-track offset advances from each returned page and advertised total",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 2465,
+			line: 2528,
 			column: 10,
 			category: "shared_mutable_accumulator",
 			note: "collectSpotifyWebData(): hashes each local URI before checking and recording its identity in source order",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 2661,
+			line: 2724,
 			column: 22,
 			category: "dependent_pagination",
 			note: "collectSpotifyWebData(): recently-played offset advances by the prior response length until Spotify ends the list or the page cap",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 2775,
+			line: 2838,
 			column: 20,
 			category: "dependent_pagination",
 			note: "collectSpotifyWebData(): top-ranking offset advances by the prior page length up to the declared request cap",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 3126,
+			line: 3189,
 			column: 32,
 			category: "ordered_protocol_emission",
 			note: "emitRecordsWithCoverage(): emits source records in order before the stream coverage boundary",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 3242,
+			line: 3305,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "spotifyCollect(): emits a retryable skip for each requested playlist stream when a playlist revision could not be proven",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 3454,
+			line: 3517,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "spotifyCollect(): playlist streams emit their failure, records, coverage, checkpoint and skip receipts in requested stream order",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 3537,
+			line: 3600,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "spotifyCollect(): isolated stream failures, records and typed coverage gaps are emitted in requested stream order",
 		},
 		{
 			path: "connectors/spotify/index.ts",
-			line: 3643,
+			line: 3706,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "spotifyCollect(): closes each requested stream left without a record, checkpoint or receipt with a skip, after every other emission",
@@ -4837,28 +5596,32 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/steam/index.ts",
-			line: 748,
-			column: 15,
+			line: 768,
+			column: 16,
 			category: "provider_pacing_backpressure",
 			note: "fetchPlayerSummaries(): steamApiRequest(): 100-id GetPlayerSummaries batches are sent one at a time through the shared per-provider pacing governor rather than fanned out concurrently",
 		},
 		{
 			path: "connectors/strava/parsers.ts",
-			line: 245,
+			line: 253,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "streamCsvRows(): each CSV row is emitted before parsing the next row to keep memory bounded",
 		},
 		{
 			path: "connectors/strava/parsers.ts",
-			line: 251,
+			line: 259,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "streamCsvRows(): the final CSV row is emitted before the parser returns",
 		},
 		{
 			path: "connectors/strava_browser/index.test.ts",
+<<<<<<< HEAD
 			line: 956,
+=======
+			line: 989,
+>>>>>>> origin/main
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic backfill run consumes the prior run's queue checkpoint before asserting the next 100-record batch.",
@@ -4907,17 +5670,46 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/twitter_archive/index.ts",
+<<<<<<< HEAD
 			line: 199,
+=======
+			line: 92,
+			column: 12,
+			category: "dependent_file_cursor",
+			note: "streamJsArchive(): advancing the async iterator reads the next archive entry in order while preserving backpressure from record delivery.",
+		},
+		{
+			path: "connectors/twitter_archive/index.ts",
+			line: 215,
+			column: 12,
+			category: "dependent_file_cursor",
+			note: "streamJsArchive(): advancing the async iterator reads the next conversation in order while preserving backpressure from record delivery.",
+		},
+		{
+			path: "connectors/twitter_archive/index.ts",
+			line: 178,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/uber/index.ts",
+<<<<<<< HEAD
 			line: 439,
+=======
+			line: 328,
+			column: 11,
+			category: "provider_pacing_backpressure",
+			note: "retryTripDetail(): each rate-limited GetTrip or GetReceipt attempt waits for the previous result and a growing delay.",
+		},
+		{
+			path: "connectors/uber/index.ts",
+			line: 576,
+>>>>>>> origin/main
 			column: 15,
 			category: "provider_pacing_backpressure",
-			note: "fetchGetTrip()/fetchFareBreakdown() per trip id, and emitRecord('trips'|'receipts', ...) after each — one detail-fetch loop shared by both streams, politely paced between trips (D5 revised: trips hydrates from GetTrip, receipts from GetReceipt).",
+			note: "collectAllStreams(): trip and receipt detail requests share one politely paced loop, and records are emitted in trip order.",
 		},
 		{
 			path: "connectors/usaa/credit-card-billing-stats.test.ts",
@@ -4935,105 +5727,105 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 389,
+			line: 390,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "deps.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 549,
+			line: 550,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emit(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 883,
+			line: 884,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "deps.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 953,
+			line: 954,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "deps.emit(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 997,
+			line: 998,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "deps.emit(): DETAIL_GAP_RECOVERED emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 1446,
+			line: 1447,
 			column: 4,
 			category: "ordered_browser_interaction",
 			note: "page.goto(): sequential Playwright action against the shared page/context",
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 2381,
+			line: 2382,
 			column: 19,
 			category: "bounded_retry_polling",
 			note: "runSingleLadderAttempt(): retry/backoff/poll loop gated on the prior attempt's outcome",
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 2573,
+			line: 2574,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "deps.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 2784,
+			line: 2785,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "deps.emit(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 3088,
+			line: 3081,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "deps.emit(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 3342,
+			line: 3335,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "deps.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 3383,
+			line: 3376,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "processPdfStatementRow(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 3605,
+			line: 3598,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "deps.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 3961,
+			line: 3954,
 			column: 20,
 			category: "ordered_browser_interaction",
 			note: "navigateToCardOrGap(): sequential Playwright action against the shared page/context",
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 3997,
+			line: 3990,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "emitCreditCardNavFailureGaps(): Collection Profile protocol emission requiring in-order delivery",
@@ -5061,7 +5853,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/usaa/statement-pdfs.ts",
-			line: 767,
+			line: 774,
 			column: 4,
 			category: "ordered_browser_interaction",
 			note: "hydrateOneStatement(): sequential Playwright action against the shared page/context",
@@ -5075,21 +5867,29 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/venmo/index.ts",
+<<<<<<< HEAD
 			line: 488,
+=======
+			line: 514,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/venmo/index.ts",
+<<<<<<< HEAD
 			line: 770,
+=======
+			line: 796,
+>>>>>>> origin/main
 			column: 4,
 			category: "dependent_pagination",
 			note: "walkPagesWithCeiling(): the next gap's start and remaining page budget depend on the prior gap's result",
 		},
 		{
 			path: "connectors/venmo/index.ts",
-			line: 966,
+			line: 992,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
@@ -5110,41 +5910,58 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/venmo/integration.test.ts",
+<<<<<<< HEAD
 			line: 1986,
+=======
+			line: 2024,
+>>>>>>> origin/main
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "collectAllStreams(): each missing-field case runs against its own context and asserts before the next",
 		},
 		{
 			path: "connectors/venmo/integration.test.ts",
+<<<<<<< HEAD
 			line: 2053,
+=======
+			line: 2091,
+>>>>>>> origin/main
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "collectAllStreams(): each stream's missing-field case runs against its own context and asserts before the next",
 		},
 		{
 			path: "connectors/venmo/integration.test.ts",
+<<<<<<< HEAD
 			line: 2083,
+=======
+			line: 2121,
+>>>>>>> origin/main
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "collectAllStreams(): each stream runs against its own context and asserts before the next",
 		},
 		{
 			path: "connectors/whatsapp/chat-identity-reconciliation.test.ts",
-			line: 242,
+			line: 267,
 			column: 23,
 			category: "test_assertion_sequencing",
 			note: "runImport(): test drives/asserts an ordered per-case side effect (each run's STATE cursor is threaded into the next run to prove the per-identityKey alias cap accumulates and plateaus correctly across 25 sequential imports)",
 		},
 		{
 			path: "connectors/whatsapp/index.ts",
+<<<<<<< HEAD
 			line: 165,
+=======
+			line: 175,
+>>>>>>> origin/main
 			column: 5,
 			category: "dependent_file_cursor",
 			note: "walk(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
 		},
 		{
 			path: "connectors/whatsapp/index.ts",
+<<<<<<< HEAD
 			line: 383,
 			column: 4,
 			category: "ordered_protocol_emission",
@@ -5153,19 +5970,27 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/whatsapp/index.ts",
 			line: 866,
+=======
+			line: 835,
+>>>>>>> origin/main
 			column: 18,
 			category: "provider_pacing_backpressure",
 			note: "buildAttachmentRecord(): rate-limited/budget-gated blob-upload call (wraps uploadBlob())",
 		},
 		{
 			path: "connectors/whatsapp/index.ts",
+<<<<<<< HEAD
 			line: 1311,
+=======
+			line: 1319,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emitStateForCursor(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/whatsapp/index.ts",
+<<<<<<< HEAD
 			line: 1396,
 			column: 8,
 			category: "dependent_file_cursor",
@@ -5182,6 +6007,10 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			path: "connectors/whatsapp/index.ts",
 			line: 1412,
 			column: 6,
+=======
+			line: 1404,
+			column: 36,
+>>>>>>> origin/main
 			category: "dependent_file_cursor",
 			note: "parseExportFile(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
 		},
@@ -5194,41 +6023,74 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/wholefoods/completion-evidence.test.ts",
-			line: 203,
+			line: 209,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "test drives/asserts the retryable inventory skip for each unproven page shape via collectOrders()",
 		},
 		{
 			path: "connectors/whatsapp_web/collect-fixes.test.ts",
-			line: 728,
+			line: 781,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "sendHistorySyncOnDemand(): test drives each gate case (throws, undefined, false) in turn against its own stub and asserts nothing was sent",
 		},
 		{
 			path: "connectors/whatsapp_web/collect-fixes.test.ts",
-			line: 802,
+			line: 922,
 			column: 16,
 			category: "test_assertion_sequencing",
 			note: "probeWhatsAppSessionOnPage(): test drives each signed-out page case in turn and asserts the probe says false and never navigates",
 		},
 		{
 			path: "connectors/whatsapp_web/collect-fixes.test.ts",
-			line: 845,
+			line: 965,
 			column: 24,
 			category: "dependent_pagination",
 			note: "readChatMessages(): test walks a chat chunk by chunk; each chunk resumes from the token the previous one returned",
 		},
 		{
 			path: "connectors/whatsapp_web/index.ts",
+<<<<<<< HEAD
 			line: 594,
+=======
+			line: 1277,
+			column: 3,
+			category: "dependent_pagination",
+			note: "forEachPendingGapPage(): handle(): each page of pending gaps is handled before the runtime is asked for the next one",
+		},
+		{
+			path: "connectors/whatsapp_web/index.ts",
+			line: 1778,
+			column: 5,
+			category: "ordered_protocol_emission",
+			note: "collectWith(): emitRecord(): Collection Profile protocol emission requiring in-order delivery (parents before children)",
+		},
+		{
+			path: "connectors/whatsapp_web/index.ts",
+			line: 1788,
+			column: 5,
+			category: "ordered_browser_interaction",
+			note: "collectWith(): hydrateChat(): one chat at a time in the shared page (its history request, settle wait and local walk), then its gap",
+		},
+		{
+			path: "connectors/whatsapp_web/index.ts",
+			line: 1805,
+			column: 6,
+			category: "ordered_browser_interaction",
+			note: "collectWith(): hydrateChat(): a requested message id not under the chat it names is looked for in the other chats, one at a time in the shared page, until it is found",
+		},
+		{
+			path: "connectors/whatsapp_web/index.ts",
+			line: 966,
+>>>>>>> origin/main
 			column: 40,
 			category: "bounded_retry_polling",
 			note: "waitForStores(): page.evaluate(): bounded readiness poll of the page's own module stores",
 		},
 		{
 			path: "connectors/whatsapp_web/index.ts",
+<<<<<<< HEAD
 			line: 856,
 			column: 3,
 			category: "ordered_protocol_emission",
@@ -5244,33 +6106,65 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/whatsapp_web/index.ts",
 			line: 983,
+=======
+			line: 795,
+			column: 12,
+			category: "bounded_retry_polling",
+			note: "ReloadAwareStore.read(): a store read is retried only after the page reloaded under it and booted again; recover() caps reloads per run",
+		},
+		{
+			path: "connectors/whatsapp_web/index.ts",
+			line: 808,
+			column: 34,
+			category: "bounded_retry_polling",
+			note: "ReloadAwareStore.recover(): waits again when the page navigates while booting; each pass counts against the per-run reload cap, and one page-context read for the run log precedes the give-up",
+		},
+		{
+			path: "connectors/whatsapp_web/index.ts",
+			line: 853,
+			column: 18,
+			category: "bounded_retry_polling",
+			note: "ReloadAwareStore.awaitBoot(): bounded poll of the reloaded app's screen and session state before its stores are awaited",
+		},
+		{
+			path: "connectors/whatsapp_web/index.ts",
+			line: 897,
+			column: 16,
+			category: "bounded_retry_polling",
+			note: "ReloadAwareStore.confirmSameAccount(): bounded re-read of the reloaded client's own ids until one matches the run's by kind",
+		},
+		{
+			path: "connectors/whatsapp_web/index.ts",
+			line: 1372,
+>>>>>>> origin/main
 			column: 14,
 			category: "bounded_retry_polling",
 			note: "waitForInitialSync(): wait(): bounded poll of a freshly linked client's own sync state until its first sync has caught up",
 		},
 		{
 			path: "connectors/whatsapp_web/index.ts",
-			line: 1004,
+			line: 1393,
 			column: 14,
 			category: "bounded_retry_polling",
 			note: "bounded re-read of the page's own collection (sync state and chat list, or group metadata) until the inventory is proven",
 		},
 		{
 			path: "connectors/whatsapp_web/index.ts",
-			line: 1038,
+			line: 1427,
 			column: 14,
 			category: "bounded_retry_polling",
 			note: "bounded re-read of the page's own collection (sync state and chat list, or group metadata) until the inventory is proven",
 		},
 		{
 			path: "connectors/whatsapp_web/index.ts",
-			line: 1079,
+			line: 1517,
 			column: 3,
 			category: "bounded_retry_polling",
 			note: "requestHistory(): wait(): bounded poll of one chat's history state after its on-demand request",
 		},
 		{
 			path: "connectors/whatsapp_web/index.ts",
+<<<<<<< HEAD
 			line: 1340,
 			column: 5,
 			category: "ordered_protocol_emission",
@@ -5289,38 +6183,58 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 6,
 			category: "ordered_browser_interaction",
 			note: "collectWith(): hydrateChat(): a requested message id not under the chat it names is looked for in the other chats, one at a time in the shared page, until it is found",
+=======
+			line: 1245,
+			column: 3,
+			category: "ordered_protocol_emission",
+			note: "emitRecovered(): emit(): one DETAIL_GAP_RECOVERED per pending gap of the chat, after its records",
+		},
+		{
+			path: "connectors/whatsapp_web/review-fixes.test.ts",
+			line: 519,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "test drives each run-level status (500, 429) in turn and asserts the run stops for a retry",
 		},
 		{
 			path: "connectors/whatsapp_web/index.ts",
-			line: 1398,
+			line: 2437,
+			column: 9,
+			category: "bounded_retry_polling",
+			note: "probeWhatsAppSessionOnPage(): page.evaluate(): bounded three-attempt poll for the app to know its own user, a second apart",
+>>>>>>> origin/main
+		},
+		{
+			path: "connectors/whatsapp_web/index.ts",
+			line: 1836,
 			column: 7,
 			category: "ordered_protocol_emission",
 			note: "collectWith(): emitRecord(): Collection Profile protocol emission requiring in-order delivery (parents before children)",
 		},
 		{
 			path: "connectors/whatsapp_web/index.ts",
-			line: 1497,
+			line: 1935,
 			column: 39,
 			category: "ordered_protocol_emission",
 			note: "collectWith(): emitRecord(): Collection Profile protocol emission requiring in-order delivery (records before the stream's STATE)",
 		},
 		{
 			path: "connectors/whatsapp_web/index.ts",
-			line: 1568,
+			line: 2006,
 			column: 40,
 			category: "ordered_protocol_emission",
 			note: "collectWith(): emitRecord(): Collection Profile protocol emission requiring in-order delivery (records before the stream's STATE)",
 		},
 		{
 			path: "connectors/whatsapp_web/index.ts",
-			line: 1732,
+			line: 2202,
 			column: 10,
 			category: "dependent_pagination",
 			note: "walkMessagesForChat(): readChatMessages(): each walk chunk resumes from the anchor the previous chunk left in the page",
 		},
 		{
 			path: "connectors/whatsapp_web/index.ts",
-			line: 1792,
+			line: 2262,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "walkMessagesForChat(): emitRecord(): Collection Profile protocol emission requiring in-order delivery",
@@ -5341,63 +6255,63 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/wholefoods/index.ts",
-			line: 278,
+			line: 294,
 			column: 3,
 			category: "dependent_pagination",
 			note: "walkSearchPages(): navigateAndSettle(): next search-results page is fetched sequentially against the shared browser page",
 		},
 		{
 			path: "connectors/wholefoods/index.ts",
-			line: 674,
+			line: 698,
 			column: 23,
 			category: "ordered_browser_interaction",
 			note: "lookupNutritionForProduct(): readTile(): inspect Whole Foods search tiles in order through the shared browser page, validating each product identity before accepting facts; a later tile must not be read once an earlier one is accepted",
 		},
 		{
 			path: "connectors/wholefoods/index.ts",
-			line: 837,
+			line: 861,
 			column: 4,
 			category: "ordered_browser_interaction",
 			note: "collectOrderStubs(): navigateAndSettle(): sequential Playwright navigation to each order's detail page against the shared page/context",
 		},
 		{
 			path: "connectors/wholefoods/index.ts",
-			line: 939,
+			line: 963,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "collectOrderStubs(): emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/wholefoods/index.ts",
-			line: 949,
+			line: 973,
 			column: 21,
 			category: "ordered_browser_interaction",
 			note: "collectOrderStubs(): lookupNutritionForProduct(): sequential Playwright navigation (Amazon product page, then Whole Foods product pages) against the shared page/context",
 		},
 		{
 			path: "connectors/wholefoods/index.ts",
-			line: 1132,
+			line: 1156,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "collectOrders(): report failed reads in source stream order before emitting the next stream outcome.",
 		},
 		{
 			path: "connectors/wholefoods/integration.test.ts",
-			line: 189,
+			line: 201,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "test drives/asserts order-before-items emission order via emitRecord()",
 		},
 		{
 			path: "connectors/wholefoods/integration.test.ts",
-			line: 335,
+			line: 347,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "test drives/asserts one nutrition record per source via emitRecord()",
 		},
 		{
 			path: "connectors/wholefoods/integration.test.ts",
-			line: 626,
+			line: 638,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "test drives/asserts an ordered per-case side effect via emitRecord()",
@@ -5495,119 +6409,152 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/whoop/index.ts",
+<<<<<<< HEAD
 			line: 438,
+=======
+			line: 440,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): sleep records must preserve source and protocol order",
 		},
 		{
 			path: "connectors/whoop/index.ts",
+<<<<<<< HEAD
 			line: 443,
+=======
+			line: 445,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): workout records must preserve source and protocol order",
 		},
 		{
 			path: "connectors/whoop/index.ts",
+<<<<<<< HEAD
 			line: 493,
+=======
+			line: 492,
+>>>>>>> origin/main
 			column: 25,
 			category: "provider_pacing_backpressure",
 			note: "fetchPath(): bounded WHOOP history windows stay sequential to avoid provider pressure",
 		},
 		{
 			path: "connectors/whoop/index.ts",
+<<<<<<< HEAD
 			line: 496,
 			column: 28,
+=======
+			line: 495,
+			column: 4,
+>>>>>>> origin/main
 			category: "ordered_protocol_emission",
 			note: "emitAggregateRecord(): records preserve WHOOP window order before cursor state",
 		},
 		{
 			path: "connectors/whoop/index.ts",
+<<<<<<< HEAD
 			line: 521,
+=======
+			line: 502,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emit(): stream cursor state follows all covered WHOOP records",
 		},
 		{
 			path: "connectors/whoop/integration.test.ts",
+<<<<<<< HEAD
 			line: 609,
+=======
+			line: 659,
+>>>>>>> origin/main
 			column: 37,
 			category: "test_assertion_sequencing",
 			note: "authorizationFor(): each case swaps the page globals (document, localStorage, fetch) in and out, so cookie cases run one at a time",
 		},
 		{
 			path: "connectors/whoop/integration.test.ts",
+<<<<<<< HEAD
 			line: 626,
+=======
+			line: 676,
+>>>>>>> origin/main
 			column: 29,
 			category: "test_assertion_sequencing",
 			note: "authorizationFor(): each case swaps the page globals (document, localStorage, fetch) in and out, so stored-token cases run one at a time",
 		},
 		{
 			path: "connectors/whoop/integration.test.ts",
+<<<<<<< HEAD
 			line: 671,
+=======
+			line: 721,
+>>>>>>> origin/main
 			column: 37,
 			category: "test_assertion_sequencing",
 			note: "authorizationFor(): each case swaps the page globals (document, localStorage, fetch) in and out, so empty-token cases run one at a time",
 		},
 		{
 			path: "connectors/whoop_browser/collect.test.ts",
-			line: 2263,
+			line: 2341,
 			column: 13,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic run consumes the prior run's STATE before asserting the next run's reads.",
 		},
 		{
 			path: "connectors/whoop_browser/collect.test.ts",
-			line: 2291,
+			line: 2313,
 			column: 13,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic run consumes the prior run's STATE before asserting the next run's reads.",
 		},
 		{
 			path: "connectors/whoop_browser/collect.test.ts",
-			line: 2424,
+			line: 2474,
 			column: 13,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic run consumes the prior run's STATE before asserting the next run's reads.",
 		},
 		{
 			path: "connectors/whoop_browser/collect.test.ts",
-			line: 2454,
+			line: 2504,
 			column: 13,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic run consumes the prior run's STATE before asserting the next run's reads.",
 		},
 		{
 			path: "connectors/whoop_browser/collect.test.ts",
-			line: 2652,
+			line: 2702,
 			column: 13,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic run consumes the prior run's STATE before asserting the next run's progress.",
 		},
 		{
 			path: "connectors/whoop_browser/index.test.ts",
-			line: 275,
+			line: 276,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "Each case swaps page globals, reads once and restores them before the next case.",
 		},
 		{
 			path: "connectors/whoop_browser/index.test.ts",
-			line: 318,
+			line: 319,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "Each case swaps page globals, reads once and restores them before the next case.",
 		},
 		{
 			path: "connectors/whoop_browser/index.test.ts",
-			line: 674,
+			line: 694,
 			column: 16,
 			category: "test_assertion_sequencing",
 			note: "Each status is probed on its own fake page and asserted before the next.",
 		},
 		{
 			path: "connectors/whoop_browser/index.test.ts",
-			line: 707,
+			line: 727,
 			column: 16,
 			category: "test_assertion_sequencing",
 			note: "Each probe case runs on its own fake page and is asserted before the next.",
@@ -5635,35 +6582,35 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/whoop_browser/index.ts",
-			line: 854,
+			line: 855,
 			column: 21,
 			category: "dependent_pagination",
 			note: "latestBefore(): steps back one paced window at a time until one holds a cycle; each read depends on the last finding none.",
 		},
 		{
 			path: "connectors/whoop_browser/index.ts",
-			line: 905,
+			line: 906,
 			column: 20,
 			category: "dependent_pagination",
 			note: "The walk reads one paced WHOOP window at a time; each starts where the last ended, which halving can move.",
 		},
 		{
 			path: "connectors/whoop_browser/index.ts",
-			line: 947,
+			line: 948,
 			column: 10,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): records follow the walk's order and precede each stream's STATE.",
 		},
 		{
 			path: "connectors/whoop_browser/index.ts",
-			line: 993,
+			line: 1006,
 			column: 17,
 			category: "dependent_pagination",
 			note: "Stretches are walked one after another, oldest first: they share the run's window budget, and one that stops ends the run.",
 		},
 		{
 			path: "connectors/whoop_browser/index.ts",
-			line: 1004,
+			line: 1017,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emit(): per-stream PROGRESS, SKIP_RESULT and STATE after all of that stream's records.",
@@ -5677,63 +6624,63 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/x_browser/index.ts",
-			line: 981,
+			line: 982,
 			column: 19,
 			category: "ordered_browser_interaction",
 			note: "The observer buffer is read from the one shared page until it is empty; each read removes what the next would see.",
 		},
 		{
 			path: "connectors/x_browser/index.ts",
-			line: 1242,
+			line: 1243,
 			column: 12,
 			category: "ordered_protocol_emission",
 			note: "Conversation-module members are read in list order; the owner's posts are emitted before the page's PROGRESS and the stream's STATE.",
 		},
 		{
 			path: "connectors/x_browser/index.ts",
-			line: 1575,
+			line: 1576,
 			column: 13,
 			category: "ordered_browser_interaction",
 			note: "The app's links to a view are followed one at a time on the shared page; the second link exists only after the first is followed.",
 		},
 		{
 			path: "connectors/x_browser/index.ts",
-			line: 1650,
+			line: 1651,
 			column: 19,
 			category: "dependent_pagination",
 			note: "A view is scrolled one step at a time; whether to scroll again depends on the response the previous step produced, and one action at a time is the connector's safety budget.",
 		},
 		{
 			path: "connectors/x_browser/index.ts",
-			line: 1668,
+			line: 1669,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "Buffered responses are read in arrival order, so records are emitted in list order and a later page cannot be read before an earlier one.",
 		},
 		{
 			path: "connectors/x_browser/index.ts",
-			line: 1974,
+			line: 1975,
 			column: 4,
 			category: "bounded_retry_polling",
 			note: "The owner's handle is looked up at most five times while the app renders its navigation after a page load.",
 		},
 		{
 			path: "connectors/x_browser/index.ts",
-			line: 2015,
+			line: 2016,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "One SKIP_RESULT per requested stream, in stream order, when the session is signed out.",
 		},
 		{
 			path: "connectors/x_browser/index.ts",
-			line: 2132,
+			line: 2133,
 			column: 3,
 			category: "ordered_browser_interaction",
 			note: "Views are opened and read one at a time on the shared page, each announced before it is opened; parallel views would multiply the requests X sees.",
 		},
 		{
 			path: "connectors/x_browser/index.ts",
-			line: 2167,
+			line: 2168,
 			column: 19,
 			category: "ordered_protocol_emission",
 			note: "Each stream's SKIP_RESULT and STATE are emitted in stream order after collection ends.",
@@ -5831,133 +6778,137 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/youtube/index.test.ts",
-			line: 2227,
+			line: 2258,
 			column: 42,
 			category: "test_assertion_sequencing",
 			note: "each history end-marker fixture is collected independently",
 		},
 		{
 			path: "connectors/youtube/index.test.ts",
-			line: 2558,
+			line: 2589,
 			column: 32,
 			category: "test_assertion_sequencing",
 			note: "each total-text placement fixture is collected independently",
 		},
 		{
 			path: "connectors/youtube/index.test.ts",
-			line: 2613,
+			line: 2644,
 			column: 23,
 			category: "test_assertion_sequencing",
 			note: "each subscriptions DOM veto fixture is collected independently",
 		},
 		{
 			path: "connectors/youtube/index.test.ts",
-			line: 2637,
+			line: 2668,
 			column: 23,
 			category: "test_assertion_sequencing",
 			note: "each liked-videos DOM veto fixture is collected independently",
 		},
 		{
 			path: "connectors/youtube/index.test.ts",
-			line: 3010,
+			line: 3042,
 			column: 33,
 			category: "test_assertion_sequencing",
 			note: "collectFromDocuments(): empty and unreadable playlist cases share browser globals and the diagnostic sink",
 		},
 		{
 			path: "connectors/youtube/pageshim.ts",
+<<<<<<< HEAD
 			line: 84,
+=======
+			line: 127,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
-			note: "collectYoutubeMobile(): emits each history row in source position order so the bounded prefix and its fingerprints stay ordered",
+			note: "walkHistory(): emits each history row in YouTube's order before the next continuation is requested",
 		},
 		{
 			path: "connectors/youtube/index.ts",
-			line: 470,
+			line: 471,
 			column: 18,
 			category: "ordered_browser_interaction",
 			note: "scroll waits for the prior renderer update before reading counts",
 		},
 		{
 			path: "connectors/youtube/index.ts",
-			line: 1108,
+			line: 1113,
 			column: 29,
 			category: "dependent_pagination",
 			note: "history batch offset advances only after the prior batch is accounted",
 		},
 		{
 			path: "connectors/youtube/index.ts",
-			line: 1261,
+			line: 1262,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "history records are emitted in browser order before advancing the checkpoint",
 		},
 		{
 			path: "connectors/youtube/index.ts",
-			line: 1295,
+			line: 1292,
 			column: 3,
 			category: "bounded_retry_polling",
 			note: "final history evidence refresh waits for response processing before deciding whether another consistent read is needed",
 		},
 		{
 			path: "connectors/youtube/index.ts",
-			line: 1419,
+			line: 1431,
 			column: 17,
 			category: "ordered_browser_interaction",
 			note: "playlist rows are read after the prior scroll on the shared page",
 		},
 		{
 			path: "connectors/youtube/index.ts",
-			line: 1576,
-			column: 31,
+			line: 1677,
+			column: 5,
 			category: "ordered_protocol_emission",
 			note: "playlist stream failures preserve requested stream order",
 		},
 		{
 			path: "connectors/youtube/index.ts",
-			line: 1751,
+			line: 1852,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "subscription records preserve browser page order",
 		},
 		{
 			path: "connectors/youtube/index.ts",
-			line: 1807,
+			line: 1909,
 			column: 7,
 			category: "ordered_protocol_emission",
 			note: "playlist index failures preserve requested stream order",
 		},
 		{
 			path: "connectors/youtube/index.ts",
-			line: 1828,
+			line: 1935,
 			column: 6,
 			category: "ordered_browser_interaction",
 			note: "playlist navigation shares the page with its subsequent read",
 		},
 		{
 			path: "connectors/youtube/index.ts",
-			line: 1876,
+			line: 1982,
 			column: 8,
 			category: "ordered_protocol_emission",
 			note: "playlist item records preserve browser order within each parent",
 		},
 		{
 			path: "connectors/youtube/index.ts",
-			line: 1896,
+			line: 2002,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "verified-empty playlist states preserve requested stream order",
 		},
 		{
 			path: "connectors/youtube/index.ts",
-			line: 1906,
+			line: 2012,
 			column: 18,
 			category: "ordered_browser_interaction",
 			note: "likes and Watch Later use the shared browser page sequentially",
 		},
 		{
 			path: "connectors/youtube/index.ts",
-			line: 1915,
+			line: 2020,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "saved video records preserve browser page order",
@@ -5971,56 +6922,56 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/youtube_takeout/index.ts",
-			line: 267,
+			line: 266,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "collectSubscriptions(): emit rows in export order.",
 		},
 		{
 			path: "connectors/youtube_takeout/index.ts",
-			line: 340,
+			line: 339,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collectPlaylists(): emit playlist rows in export order.",
 		},
 		{
 			path: "connectors/youtube_takeout/index.ts",
-			line: 354,
+			line: 353,
 			column: 20,
 			category: "dependent_file_cursor",
 			note: "collectPlaylists(): read one playlist file before emitting its rows.",
 		},
 		{
 			path: "connectors/youtube_takeout/index.ts",
-			line: 384,
+			line: 383,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collectPlaylists(): emit item rows in file order.",
 		},
 		{
 			path: "connectors/youtube_takeout/index.ts",
-			line: 424,
+			line: 423,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "collectNamedPlaylistStream(): emit rows in export order.",
 		},
 		{
 			path: "connectors/youtube_takeout/index.ts",
-			line: 476,
+			line: 535,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "collectWatchHistory(): emit cursor-ordered history records.",
 		},
 		{
 			path: "connectors/youtube_takeout/index.ts",
-			line: 517,
+			line: 577,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "collect(): emit missing-source skip results in stream order.",
 		},
 		{
 			path: "scripts/run-tests.mjs",
-			line: 60,
+			line: 61,
 			column: 2,
 			category: "dependent_file_cursor",
 			note: "collectTestFiles(): sequential glob() per fixed test-directory pattern; trivial fixed-size loop over 5 patterns, no reason to parallelize",
@@ -6384,28 +7335,28 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "src/browser-launch.ts",
-			line: 810,
+			line: 832,
 			column: 11,
 			category: "bounded_retry_polling",
 			note: "runAttempt(): retry/backoff/poll loop gated on the prior attempt's outcome",
 		},
 		{
 			path: "src/browser-launch.ts",
-			line: 1856,
+			line: 1916,
 			column: 21,
 			category: "dependent_file_cursor",
 			note: "readFile(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
 		},
 		{
 			path: "src/browser-launch.ts",
-			line: 1966,
+			line: 2026,
 			column: 14,
 			category: "shared_mutable_accumulator",
 			note: "closeRemoteDevToolsTarget(): loop body mutates a shared accumulator the next iteration reads",
 		},
 		{
 			path: "src/browser-launch.ts",
-			line: 1979,
+			line: 2039,
 			column: 25,
 			category: "shared_mutable_accumulator",
 			note: "fetchRemoteDevToolsTargets(): loop body mutates a shared accumulator the next iteration reads",
@@ -6475,6 +7426,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "src/connector-runtime.ts",
+<<<<<<< HEAD
 			line: 1409,
 			column: 4,
 			category: "ordered_protocol_emission",
@@ -6483,6 +7435,9 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "src/connector-runtime.ts",
 			line: 2361,
+=======
+			line: 2390,
+>>>>>>> origin/main
 			column: 7,
 			category: "shared_mutable_accumulator",
 			note: "closeBrowserContextPagesExcept(): loop body mutates a shared closed accumulator the next iteration reads",
@@ -6559,14 +7514,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "src/reference-blob-uploader.test.ts",
-			line: 47,
+			line: 48,
 			column: 11,
 			category: "test_assertion_sequencing",
 			note: "reader.read(): test drives/asserts an ordered per-case side effect",
 		},
 		{
 			path: "src/reference-blob-uploader.test.ts",
-			line: 118,
+			line: 119,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "assert.rejects(): test drives/asserts an ordered per-case side effect",
@@ -6600,6 +7555,16 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "test fixture collect(): emit the supplied records in order",
 		},
 		{
+<<<<<<< HEAD
+=======
+			path: "src/connector-runtime.ts",
+			line: 1425,
+			column: 4,
+			category: "ordered_protocol_emission",
+			note: "run(): report each unsupported bounded stream's SKIP_RESULT before collection starts",
+		},
+		{
+>>>>>>> origin/main
 			path: "src/__fixtures__/manifest-consent-time.ts",
 			line: 24,
 			column: 5,
@@ -6691,70 +7656,219 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "NAMESPACE_TESTS guard: sequential glob() per runner pattern, the same fixed-size loop run-tests.mjs uses",
 		},
 		{
+<<<<<<< HEAD
 			path: "connectors/slack_browser/collector.ts",
 			line: 381,
+=======
+			path: "connectors/shopify/index.test.ts",
+			line: 1896,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "Shop navigation matrix: await each scenario to keep one Chromium instance active while checking its protocol recorder and retained state",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 1747,
+			column: 4,
+			category: "test_assertion_sequencing",
+			note: "completeness withheld/duplicate child rows: each listed-row shape (none, or a duplicate pair) each case runs its own fake page in turn, and its assertions finish before the next case starts",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 1793,
+			column: 4,
+			category: "test_assertion_sequencing",
+			note: "pending child gap recovery: each video count (2 or 5) each case runs its own fake page in turn, and its assertions finish before the next case starts, so recovered-gap and STATE assertions stay per case",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 1854,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "short or duplicate terminal follower inventories: each user-list shape each case runs its own fake page in turn, and its assertions finish before the next case starts",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 1955,
+			column: 4,
+			category: "test_assertion_sequencing",
+			note: "short collection inventory never settles pending B: the duplicate and single inventory cases each case runs its own fake page in turn, and its assertions finish before the next case starts, so no settle-as-deleted outcome leaks into the next case",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 1880,
+			column: 4,
+			category: "test_assertion_sequencing",
+			note: "earlier reported total survives terminal pages: each terminal-page stream case each case runs its own fake page in turn, and its assertions finish before the next case starts",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 1999,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "complete counts and explicit empty inventories: the populated and empty cases each case runs its own fake page in turn, and its assertions finish before the next case starts",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 2034,
+			column: 4,
+			category: "test_assertion_sequencing",
+			note: "missing collection array cannot erase positive inventory: each total (1 or 2) each case runs its own fake page in turn, and its assertions finish before the next case starts",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 2184,
+			column: 18,
+			category: "test_assertion_sequencing",
+			note: "two sequential reads on one page, in order: the second protected read must reuse the first signed transport; the wire log asserts that order",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 2220,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "arbitrary or error JSON cannot confirm signing: each JSON answer each case runs its own fake page in turn, and its assertions finish before the next case starts",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 2241,
+			column: 18,
+			category: "test_assertion_sequencing",
+			note: "two sequential reads on one page, in order: the second protected read must be served without a duplicate successful read",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 2341,
+			column: 4,
+			category: "test_assertion_sequencing",
+			note: "malformed or temporary HTTP 200 account objects: each answer each case runs its own fake page in turn, and its assertions finish before the next case starts and must stay unknown",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 2370,
+			column: 16,
+			category: "test_assertion_sequencing",
+			note: "positive unauthenticated evidence: each answer each case runs its own fake page in turn, and its assertions finish before the next case starts; only the login-required shape may return signed_out",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 2393,
+			column: 16,
+			category: "test_assertion_sequencing",
+			note: "account challenge and server failures: each answer each case runs its own fake page in turn, and its assertions finish before the next case starts and must return unknown",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 2537,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "session retries: each failing answer shape runs ensureTikTokSession against its own fake page in turn, and its assertions finish before the next case starts",
+		},
+		{
+			path: "connectors/tiktok/parsers.test.ts",
+			line: 2571,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "bot check handoff: each challenge shape runs ensureTikTokSession against its own fake page in turn, and its assertions finish before the next case starts",
+		},
+		{
+			path: "connectors/anthropic/account-plan-multiorg.test.ts",
+			line: 190,
+			column: 31,
+			category: "test_assertion_sequencing",
+			note: "Malformed organization cases run in sequence because each collector harness replaces global fetch; each case's assertions finish before the next harness starts.",
+		},
+		// ─── connectors/slack_browser ────────────────────────────────────────
+		{
+			path: "connectors/slack_browser/collector.ts",
+			line: 1770,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collectTeam(): signed-in teams read one at a time so each run's records stay grouped by workspace",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
-			line: 427,
+			line: 436,
 			column: 5,
 			category: "shared_mutable_accumulator",
 			note: "runPool(): a lane awaits the worker while the shared state.next handoff advances; parallelizing the loop is what it already does",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
-			line: 484,
+			line: 493,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): directory records emit in users.list read order",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
-			line: 526,
+			line: 535,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): channel records emit in users.conversations order",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
-			line: 668,
+			line: 677,
 			column: 11,
 			category: "dependent_pagination",
 			note: "searchSinceFloor(): each search page's paging block names the next page; page 1's answer decides whether search is trusted at all",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
+<<<<<<< HEAD
 			line: 772,
+=======
+			line: 778,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "ctx.emitRecord(): a message family's attachment/reaction/file records emit in family order",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
+<<<<<<< HEAD
 			line: 800,
+=======
+			line: 835,
+>>>>>>> origin/main
 			column: 5,
 			category: "dependent_pagination",
 			note: "emitThread(): each replies page names the next cursor; the next request needs it",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
+<<<<<<< HEAD
 			line: 824,
+=======
+			line: 860,
+>>>>>>> origin/main
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "emitMessage(): thread replies emit in read order",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
+<<<<<<< HEAD
 			line: 881,
+=======
+			line: 927,
+			column: 4,
+			category: "dependent_pagination",
+			note: "walkHistory(): each history page names the next cursor; the next request needs it",
+		},
+		{
+			path: "connectors/slack_browser/collector.ts",
+			line: 913,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emitMessage(): history messages emit in newest-first read order",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
+<<<<<<< HEAD
 			line: 894,
 			column: 4,
 			category: "dependent_pagination",
@@ -6763,62 +7877,97 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		{
 			path: "connectors/slack_browser/collector.ts",
 			line: 993,
+=======
+			line: 1020,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emitThread(): search-found threads are read in parent order so replies land with their messages",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
+<<<<<<< HEAD
 			line: 1189,
+=======
+			line: 1217,
+>>>>>>> origin/main
 			column: 16,
 			category: "bounded_retry_polling",
 			note: "pendingDetailGaps(): each gap page answers with the gaps still pending; the loop ends on a page with nothing unseen",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
+<<<<<<< HEAD
 			line: 1234,
+=======
+			line: 1262,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "settlePendingGaps(): each settled conversation's pending gaps resolve in turn, before the run's single messages DETAIL_COVERAGE",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
+<<<<<<< HEAD
 			line: 1413,
+=======
+			line: 1441,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitDetailCoverage(): message_attachments and reactions report coverage for the messages read, one stream at a time in declared order",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
+<<<<<<< HEAD
 			line: 1440,
+=======
+			line: 1468,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRunCoverage(): one full-scan DETAIL_COVERAGE per stream, summed across workspaces, in declared order before the STATE messages",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
+<<<<<<< HEAD
 			line: 1531,
+=======
+			line: 1559,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitFingerprinted(): optional directory records emit in list order",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
+<<<<<<< HEAD
 			line: 1634,
+=======
+			line: 1662,
+>>>>>>> origin/main
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "ctx.emit(): the abort SKIP_RESULT per requested stream in declared order",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
+<<<<<<< HEAD
 			line: 1659,
+=======
+			line: 1687,
+>>>>>>> origin/main
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "ctx.emit(): STATE per fingerprinted stream in declared order",
 		},
 		{
 			path: "connectors/slack_browser/collector.ts",
+<<<<<<< HEAD
 			line: 1742,
+=======
+			line: 393,
+>>>>>>> origin/main
 			column: 4,
 			category: "dependent_pagination",
 			note: "listAll(): each list page names the next cursor in response_metadata; the next request needs it",
@@ -6845,6 +7994,16 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "call(): the paced retry loop is gated on the prior attempt's verdict (ratelimited/5xx/network_error)",
 		},
 		{
+<<<<<<< HEAD
+=======
+			path: "connectors/chatgpt/index.ts",
+			line: 3843,
+			column: 15,
+			category: "dependent_pagination",
+			note: "listPrimaryConversations(): each offset and terminal confirmation depends on the preceding primary page.",
+		},
+		{
+>>>>>>> origin/main
 			path: "connectors/chatgpt/collector-union.test.ts",
 			line: 219,
 			column: 18,
@@ -6867,7 +8026,11 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/polar_flow/index.test.ts",
+<<<<<<< HEAD
 			line: 797,
+=======
+			line: 806,
+>>>>>>> origin/main
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "unreadable-session test: collect() per corruption case against its own fake site, asserting each case's records and cursor in turn.",
@@ -6922,6 +8085,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "collectPolarFlow(): streams in manifest order; a lost sign-in on one skips every stream after it.",
 		},
 		{
+<<<<<<< HEAD
 			path: "connectors/google_maps/coverage.test.ts",
 			line: 653,
 			column: 4,
@@ -6955,5 +8119,12 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "each oversized-entry case runs the entrypoint once and asserts its own output before the next case",
+=======
+			path: "connectors/claude_code/index.ts",
+			line: 3459,
+			column: 6,
+			category: "ordered_protocol_emission",
+			note: "Publish each local coverage receipt after the source pass and its checkpoints; preserve protocol backpressure.",
+>>>>>>> origin/main
 		},
 	];

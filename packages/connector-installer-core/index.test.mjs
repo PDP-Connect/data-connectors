@@ -18,6 +18,33 @@ import {
   publishArtifact,
 } from "./oci-fixture.mjs";
 import { fetchResolvedArtifact, installFromLock, pruneInstalled, toPortableArtifactPath, verifyInstalled } from "./index.mjs";
+import { fetchWithRetry } from "./retry.mjs";
+
+test("returns the exact final server failure when the retry budget runs out", async () => {
+  const terminal = new Response("synthetic unavailable", { status: 503 });
+  const first = new Response(null, { status: 503 });
+  const responses = [first, terminal];
+  const retries = [];
+  const { fetchWithRetry } = await import("./retry.mjs");
+  const result = await fetchWithRetry("https://registry.example.test/fixture", {
+    attempts: 2, fetchImpl: async () => responses.shift(), sleep: async () => {},
+    onRetry: ({ status }) => { retries.push(status); },
+  });
+  assert.strictEqual(result, terminal);
+  assert.deepEqual(retries, [503]);
+  assert.equal(responses.length, 0);
+});
+
+test("a failed response cleanup does not abort the next retry", async () => {
+  const recovered = new Response(null, { status: 200 });
+  const responses = [{ status: 503, body: { cancel: async () => { throw new Error("synthetic cleanup"); } } }, recovered];
+  const { fetchWithRetry } = await import("./retry.mjs");
+  const result = await fetchWithRetry("https://registry.example.test/fixture", {
+    attempts: 2, fetchImpl: async () => responses.shift(), sleep: async () => {}, onRetry: () => {},
+  });
+  assert.strictEqual(result, recovered);
+  assert.equal(responses.length, 0);
+});
 
 function fixtureOptions(registry, signer) {
   return {
@@ -227,4 +254,39 @@ test("OCI reinstall truncates longer files and refuses hardlinked or directory l
       await assert.rejects(() => installFromLock(options), /single regular file/i);
     }
   });
+});
+
+test("a failed retry-response cleanup does not abandon a successful retry", async () => {
+  const sleeps = [];
+  const final = { status: 200 };
+  let calls = 0;
+  const result = await fetchWithRetry("https://example.invalid/fixture", {
+    fetchImpl: async () => ++calls === 1
+      ? { status: 503, body: { cancel: async () => { throw new Error("synthetic cleanup failure"); } } }
+      : final,
+    attempts: 2,
+    baseDelayMs: 10,
+    jitter: false,
+    sleep: async (ms) => { sleeps.push(ms); },
+    onRetry: () => {},
+  });
+  assert.equal(result, final);
+  assert.equal(calls, 2);
+  assert.deepEqual(sleeps, [10]);
+});
+
+test("an exhausted transport retry preserves the last error and never sleeps again", async () => {
+  const sleeps = [];
+  const final = new Error("synthetic final transport failure");
+  let calls = 0;
+  await assert.rejects(fetchWithRetry("https://example.invalid/fixture", {
+    fetchImpl: async () => { throw ++calls === 1 ? new Error("synthetic first failure") : final; },
+    attempts: 2,
+    baseDelayMs: 10,
+    jitter: false,
+    sleep: async (ms) => { sleeps.push(ms); },
+    onRetry: () => {},
+  }), (error) => error === final);
+  assert.equal(calls, 2);
+  assert.deepEqual(sleeps, [10]);
 });

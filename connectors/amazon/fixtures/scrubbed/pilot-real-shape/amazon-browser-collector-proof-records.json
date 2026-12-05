@@ -21,7 +21,12 @@
 				"payment_method_summary": null,
 				"gift_order": false,
 				"digital_order": false,
-				"item_count": 2
+				"subscription_order": false,
+				"item_count": 2,
+				"refunded_shipment_count": 0,
+				"shipment_count": 1,
+				"refund_total": null,
+				"refund_total_cents": null
 			}
 		},
 		{

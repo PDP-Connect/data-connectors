@@ -2,9 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+<<<<<<< HEAD
 import { createHash } from "node:crypto";
 import { opendir, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+=======
+import { utimesSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
+>>>>>>> origin/main
 import { join } from "node:path";
 import test from "node:test";
 import { assertUserFacingProgress } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
@@ -18,10 +23,21 @@ import {
 	buildEmptyExportDirFixture,
 	buildExportDirFixture,
 } from "./fixtures.ts";
+import { detectMimeType } from "./parsers.ts";
 import { photosSchema } from "./schemas.ts";
 import { walkDir } from "./walk.ts";
 
 const ENTRYPOINT = connectorEntrypoint("apple_photos");
+
+test("Apple Photos MIME parsing recognizes an uppercase suffix after multiple dots", () => {
+	assert.equal(detectMimeType("fixture.export.HEIC"), "image/heic");
+	assert.equal(detectMimeType("fixture.export.MOV"), "video/quicktime");
+});
+
+test("Apple Photos MIME parsing does not infer a type without a supported final suffix", () => {
+	assert.equal(detectMimeType("fixture"), "application/octet-stream");
+	assert.equal(detectMimeType("fixture.jpg.txt"), "application/octet-stream");
+});
 
 function records(
 	messages: readonly EmittedMessage[],
@@ -36,12 +52,27 @@ function records(
 		.map((m) => m.data);
 }
 
-function skips(
+function allSkips(
 	messages: readonly EmittedMessage[],
 ): Extract<EmittedMessage, { type: "SKIP_RESULT" }>[] {
 	return messages.filter(
 		(m): m is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
 			m.type === "SKIP_RESULT",
+	);
+}
+
+// runApplePhotos gives the connector no blob upload credential, so a run that
+// emits a photo also reports the once-per-run `blob_upload_unavailable` gap.
+// `skips` is the per-file disclosures; `uploadGaps` is that run-level gap.
+function skips(messages: readonly EmittedMessage[]) {
+	return allSkips(messages).filter(
+		(m) => m.reason !== "blob_upload_unavailable",
+	);
+}
+
+function uploadGaps(messages: readonly EmittedMessage[]) {
+	return allSkips(messages).filter(
+		(m) => m.reason === "blob_upload_unavailable",
 	);
 }
 
@@ -76,7 +107,7 @@ function runApplePhotos(
 		entrypoint: ENTRYPOINT,
 		env: {
 			APPLE_PHOTOS_EXPORT_DIR: exportDir,
-			PDPP_OWNER_TOKEN: "",
+			PDPP_BLOB_UPLOAD_TOKEN: "",
 			PDPP_RS_URL: "",
 			RS_URL: "",
 			...env,
@@ -89,6 +120,7 @@ function runApplePhotos(
 	});
 }
 
+<<<<<<< HEAD
 test("apple_photos walker skips a vanished supported photo and keeps the remaining photo", async () => {
 	const dir = buildExportDirFixture([
 		{ relPath: "vanished.jpg", contents: Buffer.from("fictional") },
@@ -195,6 +227,56 @@ test("apple_photos walker rethrows a supported-file permission failure", async (
 		await assert.rejects(files.next(), (error: unknown) => error === denied);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
+=======
+const syntheticPhotoRecord = {
+	id: "a".repeat(24),
+	filename: "invented.jpg",
+	content_type: "image/jpeg",
+	size_bytes: 7,
+	content_sha256: "b".repeat(64),
+	hydration_status: "hydrated",
+	hydration_error: null,
+	blob_ref: {
+		blob_id: "synthetic-blob",
+		mime_type: "image/jpeg",
+		sha256: "b".repeat(64),
+		size_bytes: 7,
+	},
+	taken_at: null,
+	file_modified_at: "2025-01-08T00:00:00Z",
+	latitude: null,
+	longitude: null,
+	camera_make: null,
+	camera_model: null,
+};
+
+test("apple_photos refuses a malformed nested blob digest even when the record digest is valid", () => {
+	assert.equal(photosSchema.safeParse(syntheticPhotoRecord).success, true);
+	const checked = photosSchema.safeParse({
+		...syntheticPhotoRecord,
+		blob_ref: { ...syntheticPhotoRecord.blob_ref, sha256: "short" },
+	});
+	assert.equal(checked.success, false);
+	if (!checked.success) {
+		assert.deepEqual(
+			checked.error.issues.map((issue) => issue.path),
+			[["blob_ref", "sha256"]],
+		);
+	}
+});
+
+test("apple_photos refuses a fractional blob byte count", () => {
+	const checked = photosSchema.safeParse({
+		...syntheticPhotoRecord,
+		blob_ref: { ...syntheticPhotoRecord.blob_ref, size_bytes: 7.5 },
+	});
+	assert.equal(checked.success, false);
+	if (!checked.success) {
+		assert.deepEqual(
+			checked.error.issues.map((issue) => issue.path),
+			[["blob_ref", "size_bytes"]],
+		);
+>>>>>>> origin/main
 	}
 });
 
@@ -318,6 +400,11 @@ test("apple_photos collects all four additional media extensions", async () => {
 		]);
 		assert.deepEqual(actual.sort(), [...samples].sort());
 		assert.equal(skips(result.messages).length, 0);
+		assert.equal(
+			uploadGaps(result.messages).length,
+			1,
+			"the missing upload credential is reported exactly once for the run",
+		);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -354,7 +441,11 @@ test("apple_photos reports grouped unsupported extensions and partial coverage",
 	}
 });
 
+<<<<<<< HEAD
 test("apple_photos still diagnoses unsupported entries while known photos are skipped", async () => {
+=======
+test("apple_photos re-reads files and unsupported files at or before its returned cursor", async () => {
+>>>>>>> origin/main
 	const older = new Date("2024-06-01T00:00:00.000Z");
 	const cursorTime = new Date("2024-06-10T00:00:00.000Z");
 	const dir = buildExportDirFixture([
@@ -372,6 +463,7 @@ test("apple_photos still diagnoses unsupported entries while known photos are sk
 			skips(first.messages)[0]?.message,
 			"Skipped 2 files with unsupported extensions: .dng 1, .xyz 1",
 		);
+		const firstPhotos = records(first.messages, "photos");
 		const checkpoint = states(first.messages).find(
 			(s) => s.stream === "photos",
 		);
@@ -380,11 +472,27 @@ test("apple_photos still diagnoses unsupported entries while known photos are sk
 		const second = await runApplePhotos(dir, ["photos"], {
 			photos: checkpoint.cursor,
 		});
+<<<<<<< HEAD
 		assert.equal(records(second.messages, "photos").length, 0);
 		assert.match(skips(second.messages)[0]?.message ?? "", /unsupported extensions/);
 		assert.match(
 			second.stderr,
 			/coverage \{"files_scanned":2,"reason":"unsupported_extensions","status":"partial","stream":"photos"\}/,
+=======
+		// The folder still holds the same files, so the run reads them again
+		// under the same ids and still reports the unsupported ones.
+		assert.deepEqual(
+			records(second.messages, "photos").map((r) => r.id),
+			firstPhotos.map((r) => r.id),
+		);
+		assert.equal(
+			skips(second.messages)[0]?.message,
+			"Skipped 2 files with unsupported extensions: .dng 1, .xyz 1",
+		);
+		assert.deepEqual(
+			states(second.messages).find((s) => s.stream === "photos")?.cursor,
+			checkpoint.cursor,
+>>>>>>> origin/main
 		);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
@@ -399,6 +507,7 @@ test("apple_photos treats a .DS_Store-only export as having no unsupported files
 		const result = await runApplePhotos(dir, ["photos"]);
 		assert.equal(records(result.messages, "photos").length, 0);
 		assert.deepEqual(skips(result.messages), []);
+		assert.deepEqual(uploadGaps(result.messages), []);
 		assert.match(
 			result.stderr,
 			/coverage \{"files_scanned":0,"reason":"collected","status":"collected","stream":"photos"\}/,
@@ -408,6 +517,7 @@ test("apple_photos treats a .DS_Store-only export as having no unsupported files
 	}
 });
 
+<<<<<<< HEAD
 test("apple_photos skips macOS metadata directories and does not count what is inside them", async () => {
 	const dir = buildExportDirFixture([
 		{ relPath: ".Spotlight-V100/Store-V2/index.db", contents: Buffer.from("x") },
@@ -421,6 +531,67 @@ test("apple_photos skips macOS metadata directories and does not count what is i
 		const result = await runApplePhotos(dir, ["photos"]);
 		assert.equal(records(result.messages, "photos").length, 0);
 		assert.deepEqual(skips(result.messages), []);
+=======
+test("apple_photos ignores .xmp sidecars beside exported photos", async () => {
+	const dir = buildExportDirFixture([
+		{ relPath: "photo.jpg", contents: Buffer.from("invented image") },
+		{ relPath: "photo.xmp", contents: Buffer.from("<x:xmpmeta />") },
+		{ relPath: "sub/other.XMP", contents: Buffer.from("<x:xmpmeta />") },
+		{ relPath: "sub/.DS_Store", contents: Buffer.from("") },
+	]);
+	try {
+		const result = await runApplePhotos(dir, ["photos"]);
+		assert.equal(records(result.messages, "photos").length, 1);
+		assert.deepEqual(
+			skips(result.messages).filter((s) => s.stream === "photos"),
+			[],
+		);
+		assert.match(
+			result.stderr,
+			/coverage \{"files_scanned":1,"reason":"collected","status":"collected","stream":"photos"\}/,
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("apple_photos ignores a file named exactly .xmp beside exported photos", async () => {
+	const dir = buildExportDirFixture([
+		{ relPath: "photo.jpg", contents: Buffer.from("invented image") },
+		{ relPath: ".xmp", contents: Buffer.from("<x:xmpmeta />") },
+	]);
+	try {
+		const result = await runApplePhotos(dir, ["photos"]);
+		assert.equal(records(result.messages, "photos").length, 1);
+		assert.deepEqual(
+			skips(result.messages).filter((s) => s.stream === "photos"),
+			[],
+		);
+		assert.match(
+			result.stderr,
+			/coverage \{"files_scanned":1,"reason":"collected","status":"collected","stream":"photos"\}/,
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("apple_photos still reports a .txt file as unsupported", async () => {
+	const dir = buildExportDirFixture([
+		{ relPath: "photo.jpg", contents: Buffer.from("invented image") },
+		{ relPath: "notes.txt", contents: Buffer.from("notes") },
+	]);
+	try {
+		const result = await runApplePhotos(dir, ["photos"]);
+		assert.equal(records(result.messages, "photos").length, 1);
+		const omitted = skips(result.messages);
+		assert.equal(omitted.length, 1);
+		assert.equal(omitted[0]?.reason, "source_incomplete");
+		assert.equal(
+			omitted[0]?.message,
+			"Skipped 1 file with unsupported extensions: .txt 1",
+		);
+>>>>>>> origin/main
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -467,6 +638,7 @@ test("apple_photos groups ordinary extensionless and unusual files without expos
 	}
 });
 
+<<<<<<< HEAD
 async function checkTransientUploadRetry(transientStatus: number): Promise<void> {
 	const older = new Date("2024-06-01T00:00:00.000Z");
 	const newer = new Date("2024-06-10T00:00:00.000Z");
@@ -629,25 +801,90 @@ test("apple_photos: a file dated a few hours ahead does not hide a photo that ar
 
 test("apple_photos imports later-discovered older originals and migrates legacy state", async () => {
 	const older = new Date("2024-06-01T00:00:00.000Z");
+=======
+test("photo record uses an uploaded blob's digest and size as the authoritative bytes", async () => {
+	const { buildPhotoRecord, hashId } = await import("./parsers.ts");
+	const blob = {
+		blob_id: "synthetic",
+		mime_type: "image/jpeg",
+		sha256: "b".repeat(64),
+		size_bytes: 12,
+	};
+	const record = buildPhotoRecord(
+		{
+			path: "/synthetic/photo.jpg",
+			sizeBytes: 42,
+			mtimeIso: "2030-01-01T00:00:00.000Z",
+		},
+		"photo.jpg",
+		{
+			blobRef: blob,
+			contentSha256: "a".repeat(64),
+			hydrationError: null,
+			hydrationStatus: "hydrated",
+			sizeBytes: 42,
+		},
+	);
+	assert.equal(record.content_sha256, blob.sha256);
+	assert.equal(record.size_bytes, blob.size_bytes);
+	assert.equal(record.id, hashId(`photo|${blob.sha256}`));
+});
+
+test("photo identity is unchanged when deferred bytes later get a blob reference", async () => {
+	const { buildPhotoRecord } = await import("./parsers.ts");
+	const file = {
+		path: "/synthetic/photo.jpg",
+		sizeBytes: 12,
+		mtimeIso: "2030-01-01T00:00:00.000Z",
+	};
+	const digest = "a".repeat(64);
+	const before = buildPhotoRecord(file, "photo.jpg", {
+		blobRef: null,
+		contentSha256: digest,
+		hydrationError: null,
+		hydrationStatus: "unavailable",
+		sizeBytes: 12,
+	});
+	const after = buildPhotoRecord(file, "photo.jpg", {
+		blobRef: {
+			blob_id: "synthetic",
+			mime_type: "image/jpeg",
+			sha256: digest,
+			size_bytes: 12,
+		},
+		contentSha256: digest,
+		hydrationError: null,
+		hydrationStatus: "hydrated",
+		sizeBytes: 12,
+	});
+	assert.equal(before.blob_ref, null);
+	assert.ok(after.blob_ref);
+	assert.equal(before.id, after.id);
+});
+
+test("apple_photos imports a file added after the last run whose mtime is older than the cursor", async () => {
+	// Finder, ditto, cp -p and unzip keep a copied file's original mtime, so
+	// a photo added to the export folder later can predate the cursor.
+	const older = new Date("1998-07-01T09:00:00.000Z");
+>>>>>>> origin/main
 	const newer = new Date("2024-06-10T00:00:00.000Z");
 	const dir = buildExportDirFixture([
-		{ relPath: "old.jpg", contents: Buffer.from("old"), mtime: older },
 		{ relPath: "new.jpg", contents: Buffer.from("new"), mtime: newer },
 		{ relPath: ".Trashes/ignored.jpg", contents: Buffer.from("ignored"), mtime: newer },
 	]);
 	try {
 		const first = await runApplePhotos(dir, ["photos"]);
 		const firstPhotos = records(first.messages, "photos");
-		assert.equal(firstPhotos.length, 2);
+		assert.equal(firstPhotos.length, 1);
 		const firstState = states(first.messages).find(
 			(s) => s.stream === "photos",
 		);
 		assert.ok(firstState, "expected a photos STATE checkpoint");
-		assert.equal(
-			(firstState.cursor as { last_modified: string }).last_modified,
-			newer.toISOString(),
-		);
+		assert.deepEqual(firstState.cursor, {
+			last_modified: newer.toISOString(),
+		});
 
+<<<<<<< HEAD
 		await writeFile(join(dir, "late.jpg"), Buffer.from("late"));
 		await utimes(join(dir, "late.jpg"), older, older);
 		const second = await runApplePhotos(dir, ["photos"], { photos: firstState.cursor });
@@ -658,6 +895,27 @@ test("apple_photos imports later-discovered older originals and migrates legacy 
 		assert.deepEqual(records(third.messages, "photos"), []);
 		const migrated = await runApplePhotos(dir, ["photos"], { photos: { last_modified: newer.toISOString() } });
 		assert.deepEqual(records(migrated.messages, "photos").map(row => row.filename).sort(), ["late.jpg", "new.jpg", "old.jpg"]);
+=======
+		const added = join(dir, "scan-1998.jpg");
+		writeFileSync(added, "scan");
+		utimesSync(added, older, older);
+		const second = await runApplePhotos(dir, ["photos"], {
+			photos: firstState.cursor,
+		});
+		const secondPhotos = records(second.messages, "photos");
+		assert.deepEqual(secondPhotos.map((p) => p.filename).sort(), [
+			"new.jpg",
+			"scan-1998.jpg",
+		]);
+		assert.equal(
+			secondPhotos.find((p) => p.filename === "new.jpg")?.id,
+			firstPhotos[0]?.id,
+		);
+		assert.deepEqual(
+			states(second.messages).find((s) => s.stream === "photos")?.cursor,
+			firstState.cursor,
+		);
+>>>>>>> origin/main
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}

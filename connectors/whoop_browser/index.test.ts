@@ -33,6 +33,7 @@ import {
 	type Settle,
 	SIGN_IN_SETTLE,
 } from "./index.ts";
+import { readElement, recordsFor } from "./parsers.ts";
 
 const NOW = new Date("2026-09-20T12:00:00.000Z");
 const APP = "https://app.whoop.com/";
@@ -655,6 +656,25 @@ test("a JSON 200 parses, whatever its charset", () => {
 				json: JSON.parse(BOOTSTRAP),
 			},
 		);
+	}
+});
+
+test("WHOOP records discard numerically invalid UTC offsets without losing the record", () => {
+	const during = "[2026-09-20T03:00:00Z,2026-09-20T04:00:00Z)";
+	const element = readElement({
+		cycle: { id: 1, during, timezone_offset: "+24:00" },
+		sleeps: [{ activity_id: 2, during, timezone_offset: "-1260" }],
+		workouts: [{ activity_id: 3, during, timezone_offset: "+1245" }],
+	});
+	assert.equal(element.kind, "cycle");
+	for (const [stream, offset] of [
+		["cycles", null],
+		["sleeps", null],
+		["workouts", "+12:45"],
+	] as const) {
+		const [built] = recordsFor(stream, element.cycle);
+		assert.equal(built?.kind, "record");
+		assert.equal(built.record.timezone_offset, offset);
 	}
 });
 

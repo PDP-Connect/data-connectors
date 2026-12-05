@@ -43,6 +43,7 @@ import {
 	SIGN_IN_ORIGIN,
 	SIGN_IN_SETTLE,
 } from "./index.ts";
+import { activityRow, activityRows, hrvRows, sleepRow } from "./parsers.ts";
 
 const NOW = new Date("2026-09-20T13:30:00.000Z");
 const APP = "https://connect.garmin.com/app/";
@@ -628,9 +629,25 @@ test("normaliseRetry sorts, merges spans that overlap, touch or nest, keeps apar
 	assert.deepEqual(normaliseRetry([]), []);
 });
 
+<<<<<<< HEAD
 test("normaliseRetry keeps 500 consecutive days in one span and preserves disjoint days", () => {
 	const days = Array.from({ length: 500 }, (_, n) =>
 		span(new Date(Date.UTC(2025, 0, 1 + n)).toISOString().slice(0, 10)),
+=======
+test("normaliseRetry keeps every unreadable day, however many", () => {
+	const year = span("2025-06-01", "2026-06-01");
+	assert.deepEqual(normaliseRetry([year]), { retry: [year], dropped: 0 });
+	assert.deepEqual(normaliseRetry([span("2026-09-16"), year]), {
+		retry: [year, span("2026-09-16")],
+		dropped: 0,
+	});
+	assert.deepEqual(
+		normaliseRetry([span("2025-01-01"), span("2025-03-01", "2026-03-01")]),
+		{
+			retry: [span("2025-01-01"), span("2025-03-01", "2026-03-01")],
+			dropped: 0,
+		},
+>>>>>>> origin/main
 	);
 	assert.deepEqual(normaliseRetry(days.toReversed()), [
 		span("2025-01-01", "2026-05-15"),
@@ -662,7 +679,11 @@ test("readCursor keeps each retry span whose days parse and run forward, drops t
 		}),
 		{ ...CURSOR, retry: [span("2026-07-01", "2026-07-06")] },
 	);
+<<<<<<< HEAD
 	// A long saved span is kept whole: no cap lets old days go.
+=======
+	// A long saved list is kept whole.
+>>>>>>> origin/main
 	assert.deepEqual(
 		readCursor({ ...CURSOR, retry: [span("2025-01-01", "2026-06-01")] }),
 		{ ...CURSOR, retry: [span("2025-01-01", "2026-06-01")] },
@@ -846,6 +867,7 @@ test("planDays re-reads the overlap it is given before the cursor, never before 
 		hrv: 29,
 		training_status: 7,
 		activities: 29,
+		heart_rate: 7,
 	});
 	const forward = (
 		overlap: number,
@@ -1218,6 +1240,19 @@ test("inRange holds a start to its grant as the runtime does, every fractional d
 });
 
 // ── Layer 3.1: probes ──────────────────────────────────────────────────────
+test("Garmin HRV envelope distinguishes verified empty from a missing list", () => {
+	assert.deepEqual(hrvRows(null), []);
+	assert.deepEqual(hrvRows({ hrvSummaries: [] }), []);
+	assert.equal(hrvRows({}), null);
+	assert.equal(hrvRows({ hrvSummaries: {} }), null);
+});
+
+test("Garmin activity rows distinguish an empty response from an unexpected envelope", () => {
+	assert.deepEqual(activityRows(null), []);
+	assert.deepEqual(activityRows([]), []);
+	assert.equal(activityRows({ activities: [] }), null);
+});
+
 test("probeSession from about:blank goes to the app once, then finds the session", async () => {
 	const s = site({ url: "about:blank" });
 	assert.equal(await probeSession(pageOn(s)), true);
@@ -1474,4 +1509,34 @@ test("a goto to the app that times out fails ensureSession before the owner is a
 		/Timeout/,
 	);
 	assert.deepEqual(requests, []);
+});
+
+test("activity record drift keeps a known start for range accounting without emitting a row", () => {
+	const window = { from: "2026-01-15", to: "2026-01-15" };
+	assert.deepEqual(
+		activityRow(
+			{
+				activityId: 42,
+				startTimeGMT: "2026-01-15 09:00:00",
+				startTimeLocal: "2026-01-15 10:00:00",
+				distance: "not a numeric measurement",
+			},
+			window,
+		),
+		{ kind: "unreadable", startAt: "2026-01-15T09:00:00.000Z" },
+	);
+});
+
+test("a synthetic sleep row with an invalid start does not infer an instant from its day", () => {
+	const window = { from: "2026-01-15", to: "2026-01-15" };
+	assert.deepEqual(
+		sleepRow(
+			{
+				calendarDate: "2026-01-15",
+				values: { gmtSleepStartTimeInMillis: "invalid" },
+			},
+			window,
+		),
+		{ kind: "unreadable" },
+	);
 });

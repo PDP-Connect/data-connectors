@@ -978,7 +978,17 @@ export async function collectStravaBrowser(
 		await ctx.reportStreamFailure?.(ACTIVITIES_STREAM, message);
 	}
 
+<<<<<<< HEAD
 	const requestedSince = rangeSince;
+=======
+	const listComplete = wasInventoryComplete || (listFinished && !failure);
+	const coveragePartial = Boolean(failure) || unreadable > 0 || unplaced > 0;
+	// An incomplete widening has not earned the new coverage boundary.
+	const requestedSince =
+		rangeExpanded && (!listFinished || coveragePartial)
+			? (stored.requested_since ?? null)
+			: rangeSince;
+>>>>>>> origin/main
 	const cursor: ActivitiesState = {
 		known_ids: [...knownIds],
 		pending_detail_ids: pendingIds,
@@ -988,7 +998,11 @@ export async function collectStravaBrowser(
 	const requestedFrom = timeRange?.since ?? "none";
 	const requestedTo = timeRange?.until ?? "none";
 	const coverageStatus =
+<<<<<<< HEAD
 		!listComplete || failure
+=======
+		coveragePartial
+>>>>>>> origin/main
 			? "partial"
 			: listed.length === 0
 				? "empty"

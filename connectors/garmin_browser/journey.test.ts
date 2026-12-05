@@ -252,6 +252,7 @@ const COUNTS: Record<(typeof STREAMS)[number], number> = {
 	hrv: 3,
 	training_status: 1,
 	activities: 2,
+	heart_rate: 1,
 };
 
 type ApiRead = {
@@ -535,7 +536,7 @@ test("garmin_browser: sign-in and collection keep one headless Patchright page",
 					"/gc-api/usersummary-service/usersummary/daily?calendarDate=2026-09-21",
 				],
 			);
-			assert.equal(reads.length, 1 + 4 + 6 + 4 + 4 + 90 + 4);
+			assert.equal(reads.length, 1 + 4 + 6 + 4 + 4 + 90 + 4 + 90);
 			for (const r of reads) {
 				assert.equal(r.method, "GET", r.path);
 				assert.equal(r.session, true, r.path);

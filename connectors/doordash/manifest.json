@@ -9,7 +9,11 @@
 	},
 	"connector_key": "doordash",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
+<<<<<<< HEAD
 	"version": "0.2.32",
+=======
+	"version": "0.2.37",
+>>>>>>> origin/main
 	"display_name": "DoorDash",
 	"brand": {
 		"icon": "icon.svg",
@@ -55,7 +59,7 @@
 		}
 	},
 	"capabilities": {
-		"human_interaction": ["manual_action", "otp"],
+		"human_interaction": ["manual_action"],
 		"refresh_policy": {
 			"recommended_mode": "manual",
 			"minimum_interval_seconds": 3600,

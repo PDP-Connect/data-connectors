@@ -29,11 +29,13 @@
  */
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
 	appendFile,
 	chmod,
 	mkdir,
 	mkdtemp,
+	readFile,
 	rename,
 	rm,
 	symlink,
@@ -45,8 +47,17 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { CodexArtifactLedger } from "./artifact-ledger.ts";
 import { scanRollouts } from "./index.ts";
-import type { RolloutJsonlGap, RolloutSourceGap } from "./types.ts";
+import { epochToIso } from "./parsers.ts";
+import type { RolloutFileCursor, RolloutJsonlGap, RolloutSourceGap } from "./types.ts";
+
+test("unrepresentable Codex thread epochs are treated as missing timestamps", () => {
+	assert.equal(epochToIso(Number.MAX_SAFE_INTEGER), null);
+	assert.equal(epochToIso(Number.MAX_VALUE), null);
+	assert.equal(epochToIso(0), null);
+	assert.equal(epochToIso(1_700_000_000.125), "2023-11-14T22:13:20.125Z");
+});
 
 const QUIET_OFF = { PDPP_CODEX_ACTIVE_ROLLOUT_QUIET_MS: "0" } as const;
 const SESSION_ID = "019d922d-c38b-7e11-ae99-9187af386148";
@@ -136,6 +147,50 @@ async function writeRollout(
 	return path;
 }
 
+test("Codex cursor only keeps capture proof for committed bytes", async (t) => {
+	const codexHome = await mkdtemp(join(tmpdir(), "pdpp-codex-capture-prefix-"));
+	t.after(() => rm(codexHome, { recursive: true, force: true }));
+	const committed = jsonl([sessionMetaLine()]);
+	const tail = '{"type":';
+	const file = `rollout-2026-04-15T00-00-00-${SESSION_ID}.jsonl`;
+	const check = async (body: string, markerExpected: boolean) => {
+		await writeRollout(codexHome, OLD_DATE_DIR, file, body);
+		const newFileCursors: Record<string, RolloutFileCursor> = {};
+		const digest = createHash("sha256").update(body).digest("hex");
+		let captures = 0;
+		// Fake storage only; the real scanner parses the fixture and commits its cursor.
+		await scanRollouts({
+			activeQuietMs: 0,
+			captureLedger: new CodexArtifactLedger({ enabled: true }),
+			captureFile: async ({ path }) => {
+				captures++;
+				assert.equal(await readFile(path, "utf8"), body);
+				return { status: "captured", sha256: digest };
+			},
+			emitRecord: () => {},
+			fileCursors: {},
+			fileMtimes: {},
+			newFileCursors,
+			newMtimes: {},
+			requested: new Map([["messages", { name: "messages" }]]),
+			roots: [{ baseDir: join(codexHome, "sessions"), label: "sessions" }],
+			rolloutAggregates: new Map(),
+			scanStartedAtMs: Date.now(),
+			seenCursorKeysThisScan: new Set(),
+			sourceGaps: {},
+		});
+		assert.equal(captures, markerExpected ? 1 : 0);
+		assert.equal(Object.values(newFileCursors).length, 1);
+		const cursor = Object.values(newFileCursors)[0];
+		assert.ok(cursor);
+		assert.equal(cursor.offset_bytes, Buffer.byteLength(committed));
+		assert.equal(cursor.size_bytes, Buffer.byteLength(committed));
+		assert.equal(cursor.captured_sha256, markerExpected ? digest : undefined);
+	};
+	await check(committed, true);
+	await check(committed + tail, false);
+});
+
 async function runCodex(input: {
 	codexHome: string;
 	streams: readonly string[];
@@ -208,6 +263,22 @@ function rolloutStateCursor(
 	assert.ok(state, `expected a ${stream} STATE cursor`);
 	return state.cursor as StateCursor;
 }
+
+test("artifact ledger counts spooled bodies without counting a deferred capture", () => {
+	const ledger = new CodexArtifactLedger({ enabled: true });
+	const digest = "a".repeat(64);
+	ledger.record("invented-a", "captured", digest);
+	ledger.record("invented-b", "captured", null);
+	assert.equal(ledger.pendingUpload, 1);
+});
+
+test("artifact backfill remembers distinct session update keys once", () => {
+	const ledger = new CodexArtifactLedger({ enabled: true });
+	ledger.noteBackfilled("invented-a");
+	ledger.noteBackfilled("invented-a");
+	ledger.noteBackfilled("invented-b");
+	assert.deepEqual([...ledger.backfilled], ["invented-a", "invented-b"]);
+});
 
 test("first run full-parses a rollout file and writes a rich per-file cursor", async () => {
 	const codexHome = await mkdtemp(join(tmpdir(), "pdpp-codex-append-first-"));
@@ -545,6 +616,31 @@ test("replaced-prefix rollout file (same size, changed head) full-reparses via t
 	assert.equal(contents.length, 3, "all three current messages re-parsed");
 });
 
+test("session fingerprint recovery skips malformed siblings and keeps recorded zero", async () => {
+	const { readPriorThreadFingerprints } = await import("./index.ts");
+	const result = readPriorThreadFingerprints({ state: { sessions: {
+		thread_fingerprints: {
+			malformed: [],
+			healthy: { updated_at: 8, message_count: 0, function_call_count: 2 },
+		},
+	} } });
+	assert.deepEqual([...result], [
+		["healthy", { updated_at: 8, message_count: 0, function_call_count: 2 }],
+	]);
+});
+
+test("wrong-type session fingerprint fields stay unknown without losing good fields", async () => {
+	const { readPriorThreadFingerprints } = await import("./index.ts");
+	const result = readPriorThreadFingerprints({ state: { sessions: {
+		thread_fingerprints: {
+			partial: { updated_at: "8", message_count: 3, function_call_count: false, retained_sha256: "" },
+		},
+	} } });
+	assert.deepEqual(result.get("partial"), {
+		updated_at: null, message_count: 3, function_call_count: null,
+	});
+});
+
 test("legacy file_mtimes-only cursor reparses once, then writes a rich cursor that enables tailing", async () => {
 	const codexHome = await mkdtemp(join(tmpdir(), "pdpp-codex-append-legacy-"));
 	const fileName = `rollout-2026-04-15T12-26-06-${SESSION_ID}.jsonl`;
@@ -661,6 +757,20 @@ test("a deferred (active-write) new file is NOT skipped next run — it parses o
 		2,
 		"deferred file parses fully on the next quiet run — no silent skip",
 	);
+});
+
+test("a rollout is eligible at the exact quiet-window cutoff", async () => {
+	const { shouldDeferActiveRolloutFile } = await import("./index.ts");
+	assert.equal(shouldDeferActiveRolloutFile({ nowMs: 1000, quietMs: 100, mtimeMs: 901 }), true);
+	assert.equal(shouldDeferActiveRolloutFile({ nowMs: 1000, quietMs: 100, mtimeMs: 900 }), false);
+});
+
+test("a changed body reference re-emits a session with an unchanged timestamp", async () => {
+	const { shouldReemitThreadSession } = await import("./index.ts");
+	const thread = { id: "synthetic-thread", updated_at: 8 } as Parameters<typeof shouldReemitThreadSession>[0];
+	const prior = { updated_at: 8, message_count: 0, function_call_count: 0 };
+	assert.equal(shouldReemitThreadSession(thread, undefined, prior), false);
+	assert.equal(shouldReemitThreadSession(thread, undefined, prior, true), true);
 });
 
 test("cursor records size_bytes == committed offset, NOT the larger raw stat size (active-append safety)", async () => {

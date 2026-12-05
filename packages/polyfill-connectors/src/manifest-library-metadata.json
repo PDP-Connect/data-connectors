@@ -151,7 +151,8 @@
 				"not_available": "This data isn't available through the current connection",
 				"pagination_cap_truncated": "There were more ChatGPT results than we could safely page through in one run, so we stopped early",
 				"parse_error": "ChatGPT sent back a response we couldn't read",
-				"shape_check_failed": "The data didn't look like we expected"
+				"shape_check_failed": "The data didn't look like we expected",
+				"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again"
 			}
 		}
 	},
@@ -355,6 +356,15 @@
 		}
 	},
 	{
+		"file": "google_maps_data_portability.json",
+		"manifest": {
+			"connector_key": "google-maps-data-portability",
+			"reason_display_messages": {
+				"archive_export_incomplete": "Google did not finish this Maps export, so no Maps data arrived for it; a later sync asks again"
+			}
+		}
+	},
+	{
 		"file": "google_messages.json",
 		"manifest": {
 			"connector_key": "google-messages",
@@ -402,8 +412,11 @@
 			"reason_display_messages": {
 				"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
 				"history_not_found": "We couldn't find any history to import",
+				"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
+				"photo_event_time_missing": "We skipped some photos or videos that have no usable date or time",
 				"photos_not_found": "We couldn't find your Google Photos export",
-				"records_not_found": "We didn't find any records to import"
+				"records_not_found": "We didn't find any records to import",
+				"timeline_kept_on_device": "Your Google Timeline is kept on your phone, so this Takeout export has no location history"
 			}
 		}
 	},
@@ -822,7 +835,9 @@
 		"manifest": {
 			"connector_key": "steam",
 			"reason_display_messages": {
-				"steam_optional_resource_unavailable": "Steam did not make this optional account data available"
+				"steam_optional_resource_unavailable": "Steam did not make this optional account data available",
+				"steam_response_malformed": "Steam sent an unreadable answer, so this data was skipped; a later sync retries",
+				"steam_friend_persona_batch_incomplete": "Some friend names and avatars could not be refreshed from Steam; a later sync retries"
 			}
 		}
 	},
@@ -890,7 +905,19 @@
 	},
 	{
 		"file": "uber.json",
+<<<<<<< HEAD
 		"manifest": { "connector_key": "uber", "reason_display_messages": {} }
+=======
+		"manifest": {
+			"connector_key": "uber",
+			"reason_display_messages": {
+				"trips_deferred_page_budget": "Uber trip history stopped early to stay within a safety limit",
+				"trips_deferred_detail_budget": "Uber trip detail stopped early to stay within a safety limit",
+				"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",
+				"trips_detail_interrupted": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
+			}
+		}
+>>>>>>> origin/main
 	},
 	{
 		"file": "usaa.json",

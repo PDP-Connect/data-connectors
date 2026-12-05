@@ -500,6 +500,70 @@ test("scenario-verify --json: a recorded-browser scenario's committed claim carr
 	}
 });
 
+// ─── the connector process's own fetch replays from the recording ───────
+
+test("scenario-verify: a recorded-browser run serves the connector process's own fetch calls from its recorded interactions, never the network", async () => {
+	const stubProvider = await startStubProvider();
+	const tmpDir = mkdtempSync(join(tmpdir(), "scenario-record-har-host-fetch-"));
+	const scenarioPath = join(tmpDir, "host-fetch.scenario.json");
+	const env = { PDPP_SCENARIO_STUB_BASE_URL: stubProvider.url };
+	const verifyArgs = [
+		"har-stub",
+		"--entrypoint",
+		HAR_STUB_CONNECTOR_PATH,
+		scenarioPath,
+	];
+	try {
+		const recordResult = runRecordCli(
+			[
+				"har-stub",
+				"--entrypoint",
+				HAR_STUB_CONNECTOR_PATH,
+				"--runs",
+				"1",
+				"--out",
+				scenarioPath,
+				"--record-har",
+			],
+			env,
+		);
+		assert.equal(
+			recordResult.code,
+			0,
+			`record should succeed; stdout=${recordResult.stdout} stderr=${recordResult.stderr}`,
+		);
+		const scenario = JSON.parse(
+			readFileSync(scenarioPath, "utf8"),
+		) as ConnectorScenario;
+		browserNetwork(scenario, 0);
+		assert.equal(scenario.runs[0]?.interactions.length, 1);
+		// Offline: the provider is gone, so a call that reached the network fails.
+		await stubProvider.close();
+
+		const replay = runVerifyCli(verifyArgs, env);
+		assert.equal(
+			replay.code,
+			0,
+			`verify should serve the host fetch from the recording; stdout=${replay.stdout} stderr=${replay.stderr}`,
+		);
+		assert.match(replay.stdout, /run 0: PASS/);
+		assert.doesNotMatch(replay.stdout, /unconsumed_interactions/);
+
+		// The served body is the recorded one: changing it changes the record.
+		const interaction = scenario.runs[0]?.interactions[0];
+		assert.ok(interaction);
+		interaction.response.body = { items: [{ id: "item-tampered" }] };
+		writeFileSync(scenarioPath, JSON.stringify(scenario));
+		const tampered = runVerifyCli(verifyArgs, env);
+		assert.notEqual(tampered.code, 0);
+		assert.match(tampered.stdout, /run 0: FAIL/);
+		assert.match(tampered.stdout, /item-tampered|record/);
+	} finally {
+		await stubProvider.close().catch(() => undefined);
+		rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
+
 // ─── a context-close failure never claims a HAR was written ──────────────
 
 test("scenario-record --record-har: a subprocess killed before it writes the HAR produces no scenario and no HAR/storageState files", () => {

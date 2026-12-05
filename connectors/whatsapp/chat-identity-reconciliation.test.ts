@@ -26,6 +26,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { deriveChatIdentityKey, messageContentFingerprint } from "./parsers.ts";
 
 const WHATSAPP_ENTRYPOINT = connectorEntrypoint("whatsapp");
 
@@ -79,7 +80,7 @@ async function runImport(
 		cwd: PACKAGE_ROOT,
 		entrypoint: WHATSAPP_ENTRYPOINT,
 		env: {
-			PDPP_OWNER_TOKEN: "",
+			PDPP_BLOB_UPLOAD_TOKEN: "",
 			PDPP_RS_URL: "",
 			RS_URL: "",
 			TZ: "America/Chicago",
@@ -93,6 +94,30 @@ async function runImport(
 	});
 	return { messages: result.messages };
 }
+
+test("participant ordering does not change the identity key or mutate the source order", () => {
+	const participants = Object.freeze(["Fixture B", "Fixture A"]);
+	assert.equal(
+		deriveChatIdentityKey(participants),
+		deriveChatIdentityKey(["Fixture A", "Fixture B"]),
+	);
+	assert.notEqual(
+		deriveChatIdentityKey(participants),
+		deriveChatIdentityKey(["Fixture A", "Fixture C"]),
+	);
+	assert.deepEqual(participants, ["Fixture B", "Fixture A"]);
+});
+
+test("equal messages preserve a stable fingerprint while repeated occurrences remain distinct", () => {
+	const message = {
+		author: "Fixture A",
+		content: "invented message",
+		sent_at: "2026-01-01T12:00:00.000Z",
+	};
+	const first = messageContentFingerprint(message, 0);
+	assert.equal(first, messageContentFingerprint({ ...message }, 0));
+	assert.notEqual(first, messageContentFingerprint(message, 1));
+});
 
 test("two DISTINCT chats sharing the same participant list stay distinct, not silently merged", async () => {
 	const importRoot = await mkdtemp(
@@ -353,5 +378,75 @@ test("two distinct chats sharing participants, seen across SEPARATE runs (not on
 	} finally {
 		await rm(importRootRun1, { force: true, recursive: true });
 		await rm(importRootRun2, { force: true, recursive: true });
+	}
+});
+
+test("participant lookup key is order-independent without mutating the input", async () => {
+	const { deriveChatIdentityKey } = await import("./parsers.ts");
+	const participants = Object.freeze(["Example B", "Example A"]);
+	assert.equal(
+		deriveChatIdentityKey(participants),
+		deriveChatIdentityKey(["Example A", "Example B"]),
+	);
+	assert.deepEqual(participants, ["Example B", "Example A"]);
+});
+
+test("overlap sampling keeps all evidence below the cap and none at zero capacity", async () => {
+	const { sampleUniform } = await import("./parsers.ts");
+	const fingerprints = Object.freeze(["example-one", "example-two"]);
+	assert.deepEqual(sampleUniform(fingerprints, 3), fingerprints);
+	assert.deepEqual(sampleUniform(fingerprints, 0), []);
+});
+
+test("an empty higher-priority alias list cannot shadow valid sibling evidence", async () => {
+	const { mintChatId, scanWhatsAppChatIdentity } = await import("./parsers.ts");
+	const lines = [
+		"[6/5/24, 9:15:22 AM] Alice: Hey Bob, are we still on for the trip?",
+		"[6/5/24, 9:16:00 AM] Bob: Yes! See you at 10.",
+	];
+	const summary = scanWhatsAppChatIdentity("chat.txt", lines);
+	// A synthetic canonical alias id, distinct from the provisional id a
+	// first-sight export would mint, so reusing it proves the saved alias
+	// was actually consulted.
+	const canonicalChatId = mintChatId(summary.identityKey, "1");
+	assert.notEqual(canonicalChatId, summary.chatId);
+	const importRoot = await mkdtemp(
+		join(tmpdir(), "pdpp-whatsapp-empty-alias-shadow-"),
+	);
+	try {
+		await writeFile(join(importRoot, "chat.txt"), lines.join("\n"));
+		// "chats" is checked before "messages": its empty list for this
+		// identityKey must not hide the valid alias saved under "messages".
+		const priorState = {
+			chats: {
+				chat_identity: { aliases: { [summary.identityKey]: [] } },
+			},
+			messages: {
+				chat_identity: {
+					aliases: {
+						[summary.identityKey]: [
+							{
+								chat_id: canonicalChatId,
+								fingerprint_sample: summary.messageFingerprintSample,
+							},
+						],
+					},
+				},
+			},
+		};
+		const { messages } = await runImport(importRoot, priorState);
+		const chats = chatRecords(messages);
+		assert.equal(chats.length, 1);
+		assert.equal(
+			chats[0]?.id,
+			canonicalChatId,
+			"the valid sibling alias must be used, keeping the canonical chat id",
+		);
+		assert.ok(
+			messageRecords(messages).every((m) => m.chat_id === canonicalChatId),
+			"messages must carry the canonical chat id",
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
 	}
 });

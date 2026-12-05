@@ -9,7 +9,11 @@
 	},
 	"connector_key": "github",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/github",
+<<<<<<< HEAD
 	"version": "0.7.12",
+=======
+	"version": "0.7.11",
+>>>>>>> origin/main
 	"display_name": "GitHub",
 	"brand": {
 		"icon": "icon.svg",
@@ -115,8 +119,7 @@
 					},
 					"created_at": {
 						"type": ["string", "null"],
-						"format": "date-time",
-						"x_pdpp_role": "event-time"
+						"format": "date-time"
 					},
 					"updated_at": {
 						"type": ["string", "null"],
@@ -838,10 +841,17 @@
 		{
 			"name": "events",
 			"required": true,
+<<<<<<< HEAD
 			"description": "The authenticated user's public activity (pushes, PRs, issues, stars, releases, and similar). GitHub's Events API only retains roughly the last 90 days; history older than that is not available from GitHub to any caller and is not a gap in this connector. Within those 90 days GitHub also returns at most the 300 most recent events, so older activity in that window may be missing too.",
 			"display": {
 				"label": "Your recent activity",
 				"detail": "Event type, timestamp, and repository for each public activity event, limited to GitHub's ~90-day retention window and its 300-event limit."
+=======
+			"description": "The authenticated user's public activity (pushes, PRs, issues, stars, releases, and similar). GitHub.com's public events timeline returns at most 300 events from the past 30 days; older history is not available from GitHub to any caller and is not a gap in this connector.",
+			"display": {
+				"label": "Your recent activity",
+				"detail": "Event type, timestamp, and repository for each public activity event, limited to at most 300 events from the past 30 days."
+>>>>>>> origin/main
 			},
 			"semantics": "append_only",
 			"schema": {

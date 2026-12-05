@@ -29,6 +29,7 @@ import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
+import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
 import {
 	buildDetailCoverageMessage,
 	type EmittedMessage,
@@ -137,13 +138,13 @@ function uploadBlob(args: {
 	stream: string;
 }): Promise<ReferenceBlobRef | null> {
 	const rsUrl = process.env.PDPP_RS_URL || process.env.RS_URL;
-	const ownerToken = process.env.PDPP_OWNER_TOKEN;
-	if (!(runtimeBlobUploadAvailable(process.env) && rsUrl && ownerToken)) {
+	const uploadToken = process.env.PDPP_BLOB_UPLOAD_TOKEN;
+	if (!(runtimeBlobUploadAvailable(process.env) && rsUrl && uploadToken)) {
 		return Promise.resolve(null);
 	}
 	const uploader = makeReferenceBlobUploader({
 		connectorInstanceId: process.env.PDPP_CONNECTOR_INSTANCE_ID || null,
-		ownerToken,
+		uploadToken,
 		rsUrl,
 	});
 	return uploader({
@@ -802,6 +803,7 @@ async function buildAttachmentRecord(
 	chatId: string,
 	attachment: ParsedWhatsAppAttachment,
 	attachmentLinkIndex: AttachmentMessageLinkIndex,
+	reportBlobUploadGap: () => Promise<void>,
 ): Promise<Record<string, unknown> | null> {
 	let bytes: Buffer;
 	try {
@@ -816,6 +818,7 @@ async function buildAttachmentRecord(
 	let hydrationStatus: "deferred" | "failed" | "hydrated" = "deferred";
 	let hydrationError: string | null = null;
 	try {
+		await reportBlobUploadGap();
 		blobRef = await uploadBlob({
 			bytes,
 			connectorId: "https://registry.pdpp.dev/connectors/whatsapp",
@@ -855,6 +858,7 @@ async function emitAttachmentRecords(
 	exportOrdinal: number,
 	exportTotal: number,
 	emit: EmitEvent,
+	reportBlobUploadGap: () => Promise<void>,
 ): Promise<{ covered: number; emitted: number; processed: number }> {
 	let emitted = 0;
 	let skipped = 0;
@@ -867,6 +871,7 @@ async function emitAttachmentRecords(
 			chatId,
 			attachment,
 			attachmentLinkIndex,
+			reportBlobUploadGap,
 		);
 		if (!record) {
 			skipped += 1;
@@ -1031,9 +1036,34 @@ function mergeAliasMapFrom(
 	for (const [identityKey, aliasListRaw] of Object.entries(
 		raw as Record<string, unknown>,
 	)) {
-		if (!map.has(identityKey)) {
-			map.set(identityKey, decodeAliasList(aliasListRaw));
+		// An empty (or wholly invalid) decoded list carries no evidence:
+		// never store it, or it would shadow valid aliases for the same
+		// identityKey saved under a later stream and the chat would be
+		// minted a new id. Valid sibling lists merge instead of
+		// first-stream-wins, deduped by chatId; a repeated chatId keeps
+		// the union of its fingerprint samples.
+		const decoded = decodeAliasList(aliasListRaw);
+		if (decoded.length === 0) {
+			continue;
 		}
+		const existing = map.get(identityKey) ?? [];
+		for (const alias of decoded) {
+			const priorIndex = existing.findIndex(
+				(candidate) => candidate.chatId === alias.chatId,
+			);
+			const prior = existing[priorIndex];
+			if (!prior) {
+				existing.push(alias);
+				continue;
+			}
+			existing[priorIndex] = {
+				chatId: prior.chatId,
+				fingerprintSample: [
+					...new Set([...prior.fingerprintSample, ...alias.fingerprintSample]),
+				],
+			};
+		}
+		map.set(identityKey, existing);
 	}
 }
 
@@ -1064,16 +1094,21 @@ export interface ChatIdentityCursor {
 		identityKey: string,
 		provisionalChatId: string,
 		messageFingerprints: readonly string[],
+		transcriptDigest?: string,
 	) => ChatIdentityResolution;
 	toState: () => { aliases: Record<string, unknown>; synced_at: string };
 }
-
 export function openChatIdentityCursor(
 	state: Record<string, unknown>,
 ): ChatIdentityCursor {
 	const aliasesByKey = decodeAliasesByIdentityKey(state);
 	return {
-		resolve(identityKey, provisionalChatId, messageFingerprints) {
+		resolve(
+			identityKey,
+			provisionalChatId,
+			messageFingerprints,
+			transcriptDigest,
+		) {
 			const existingAliases = aliasesByKey.get(identityKey) ?? [];
 			const incomingSet = new Set(messageFingerprints);
 			const matched = existingAliases.find((alias) =>
@@ -1105,9 +1140,15 @@ export function openChatIdentityCursor(
 			// match will independently re-derive the SAME overflow chatId
 			// (deterministic salt), so overflow exports still get stable,
 			// idempotent ids across runs -- they just don't get their own
-			// tracked alias slot.
+			// tracked alias slot. The collector always passes its full digest.
 			if (existingAliases.length >= MAX_ALIASES_PER_IDENTITY_KEY) {
-				return { ambiguous: true, chatId: mintChatId(identityKey, "overflow") };
+				return {
+					ambiguous: true,
+					chatId: mintChatId(
+						identityKey,
+						transcriptDigest ? `overflow:${transcriptDigest}` : "overflow",
+					),
+				};
 			}
 			// provisionalChatId (mintChatId(identityKey, "")) alone would collide
 			// with a future alias minted for the SAME identityKey (both derive
@@ -1185,6 +1226,7 @@ async function emitParsedExport(
 	progress: EmitProgress,
 	exportOrdinal: number,
 	exportTotal: number,
+	reportBlobUploadGap: () => Promise<void>,
 ): Promise<{
 	attachments: number;
 	attachmentsCovered: number;
@@ -1235,6 +1277,7 @@ async function emitParsedExport(
 				exportOrdinal,
 				exportTotal,
 				emit,
+				reportBlobUploadGap,
 			);
 			records += attachmentSummary.emitted;
 			attachmentsCovered += attachmentSummary.covered;
@@ -1358,6 +1401,12 @@ runConnector({
 		const cursors = openWhatsAppCursors(state);
 		const identityCursor = openChatIdentityCursor(state);
 		const skipStream = firstRequestedStream(requested);
+		// One gap per run, across every chat export, not one per attachment.
+		const reportBlobUploadGap = makeBlobUploadGapReporter({
+			connector: "whatsapp",
+			emit,
+			stream: "attachments",
+		});
 
 		const files = await discoverImportFilesOrThrow(importDir);
 		await progress(
@@ -1430,14 +1479,14 @@ runConnector({
 				// non-overlapping chat under it; this export is kept as its own
 				// distinct chatId rather than merged, and surfaced as a SKIP_RESULT
 				// diagnostic so the owner has visibility into the ambiguity instead
-				// of it being silently absorbed. messageFingerprintSample is
-				// pass 1's bounded RESERVOIR sample (see parsers.ts), not every
-				// fingerprint in the chat -- no full message array is ever built to
-				// compute it.
+				// of it being silently absorbed. The overlap uses a bounded sample;
+				// new overflow ids use a separate digest of the full parsed transcript.
+				// Neither requires holding all messages in memory.
 				const resolution = identityCursor.resolve(
 					chatSummary.identityKey,
 					chatSummary.chatId,
 					chatSummary.messageFingerprintSample,
+					chatSummary.transcriptDigest,
 				);
 				const { ambiguous, chatId } = resolution;
 				if (ambiguous) {
@@ -1462,6 +1511,7 @@ runConnector({
 					progress,
 					exportOrdinal,
 					files.length,
+					reportBlobUploadGap,
 				);
 				importedExports += 1;
 				totalAttachments += emitSummary.attachments;

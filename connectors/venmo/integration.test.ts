@@ -1391,6 +1391,7 @@ test("fetchAllFriends: a short non-empty page does not terminate the walk", asyn
 });
 
 test("collectAllStreams: a capped Venmo friends walk is partial and holds its fingerprint checkpoint", async () => {
+	// Each page holds different friends: a repeated page ends the walk early.
 	const page = Array.from({ length: 200 }, (_, i) => ({
 		id: String(30_000 + i),
 		username: `friend${i}`,
@@ -1399,7 +1400,14 @@ test("collectAllStreams: a capped Venmo friends walk is partial and holds its fi
 	const { fetchPath, calls } = makeScriptedFetch({
 		[`/users/${OWNER_ID}/friends`]: Array.from(
 			{ length: MAX_FRIENDS_PAGES },
-			() => ({ body: { data: page } }),
+			(_, pageIndex) => ({
+				body: {
+					data: page.map((friend) => ({
+						...friend,
+						id: String(Number(friend.id) + pageIndex * page.length),
+					})),
+				},
+			}),
 		),
 	});
 	const { ctx, messages } = makeCtx(
@@ -1703,6 +1711,36 @@ test("collectAllStreams: never calls globalThis.fetch — every read goes throug
 	} finally {
 		globalThis.fetch = original;
 	}
+});
+
+test("Venmo page fetch distinguishes an interrupted successful body from an empty one", async (t) => {
+	const { makePageFetch } = await import("./index.ts");
+	const page = {
+		evaluate: async (callback: (fetchUrl: string) => unknown, url: string) =>
+			callback(url),
+	} as unknown as Page;
+	let status = 200;
+	let interrupted = true;
+	t.mock.method(globalThis, "fetch", async () => {
+		const response = new Response(null, { status });
+		response.text = async () => {
+			if (interrupted) {
+				throw new Error("fixture read interrupted");
+			}
+			return "";
+		};
+		return response;
+	});
+	const fetchPath = makePageFetch(page);
+	await assert.rejects(
+		fetchPath("/account"),
+		/^Error: venmo_transport_error \[endpoint \/account\]: response_body_unreadable$/,
+	);
+	interrupted = false;
+	assert.deepEqual(await fetchPath("/account"), { status: 200, body: "" });
+	status = 503;
+	interrupted = true;
+	assert.deepEqual(await fetchPath("/account"), { status: 503, body: "" });
 });
 
 // ─── establishVenmoCollectOrigin: collect()'s own origin guard ─────────────

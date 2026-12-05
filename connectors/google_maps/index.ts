@@ -444,6 +444,22 @@ function discoveryFailureMessage(reason: DiscoveryIncompleteReason): string {
 	}
 }
 
+function normalizePersistedCursor(value: unknown): string | undefined {
+	// These frontiers are compared as strings, so only the canonical
+	// UTC timestamp shape produced by the connector is ordered safely.
+	if (
+		typeof value !== "string" ||
+		!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
+	) {
+		return undefined;
+	}
+	const milliseconds = Date.parse(value);
+	return Number.isFinite(milliseconds) &&
+		new Date(milliseconds).toISOString() === value
+		? value
+		: undefined;
+}
+
 async function loadExports(
 	ctx: CollectContext,
 	importDir: string,
@@ -453,8 +469,12 @@ async function loadExports(
 	const { files } = discovery;
 	const requestedPoints = ctx.requested.has("timeline_points");
 	const requestedSegments = ctx.requested.has("timeline_segments");
-	const pointSince = state.timeline_points?.last_timestamp;
-	const segmentSince = state.timeline_segments?.last_start_time;
+	const pointSince = normalizePersistedCursor(
+		state.timeline_points?.last_timestamp,
+	);
+	const segmentSince = normalizePersistedCursor(
+		state.timeline_segments?.last_start_time,
+	);
 	const summary: LoadSummary = {
 		complete: discovery.complete,
 		latestPoint: pointSince,

@@ -3,10 +3,9 @@
 
 import { parseHTML } from "linkedom";
 import { z } from "zod";
-import { eventRecord } from "../github/parsers.ts";
 import { type CollectionBoundary, type Continuation, InventoryEvidence, type InventoryTerminalProof } from "./inventory-evidence.ts";
 import type { BrowserPageObservation } from "./page-evidence.ts";
-import { type InventoryEndResult, boundCursor, inspectInventoryEnd } from "./page-evidence.ts";
+import { type InventoryEndResult, boundCursor, carriesCurrentPage, inspectInventoryEnd } from "./page-evidence.ts";
 import type {
 	LegacyContributionDay,
 	LegacyContributions,
@@ -175,6 +174,7 @@ function sourceCount(node: Element | null): number | undefined {
 	if (raw === undefined) return undefined;
 	const match = /^([0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?[km]?)(?:\s+(?:followers?|following|repositories|stars?|forks?))?$/iu.exec(raw);
 	if (!match?.[1]) return undefined;
+	if (!Number.isFinite(Number.parseFloat(match[1].replaceAll(",", "")))) return undefined;
 	const value = toInt(match[1]);
 	return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
@@ -974,8 +974,8 @@ export function inspectInventoryPage(
 		return url.origin === current.origin && url.pathname === current.pathname &&
 			url.searchParams.get("tab") === current.searchParams.get("tab") &&
 			url.hash === "" && url.searchParams.getAll("before").length === 1 &&
-			(url.searchParams.get("before") ?? "").trim() !== "" &&
-			Array.from(url.searchParams.keys()).every(key => key === "before" || key === "tab");
+			(url.searchParams.get("before") ?? "").trim() !== "" && carriesCurrentPage(url, current) &&
+			Array.from(url.searchParams.keys()).every(key => key === "before" || key === "tab" || key === "page");
 	};
 	const nextUrl = cursorNext !== null ? null : next !== null && !disabled ? githubUrl(next.getAttribute("href")) : null;
 	const foreignPagination = Array.from(pagination?.querySelectorAll("a[href]") ?? []).filter(link =>
@@ -1034,6 +1034,32 @@ function inventoryContinuation(result: InventoryEndResult): Continuation {
 	return { kind: "unknown", reason: result.reason };
 }
 
+// The last day a contribution graph covers, as GitHub states it on the graph:
+// `data-to="2026-12-02 23:59:59 -0500"`. GitHub draws the graph in the
+// viewer's time zone, so this is the viewer's date, which can be a day before
+// or after the UTC date.
+export interface ContributionWindowEnd {
+	date: string;
+	offsetMinutes: number;
+}
+
+// undefined: the graph does not state its end. null: it states one that is not
+// a well-formed end of day within UTC-14..+14.
+function contributionWindowEnd(document: ReturnType<typeof parseHTML>["document"]): ContributionWindowEnd | null | undefined {
+	const graphs = Array.from(document.querySelectorAll(".js-calendar-graph[data-to]"))
+		.filter(node => node.closest(OVERLAY_SELECTOR) === null);
+	if (graphs.length === 0) return undefined;
+	const values = new Set(graphs.map(node => node.getAttribute("data-to") ?? ""));
+	if (values.size !== 1) return null;
+	const match = /^(\d{4}-\d{2}-\d{2}) 23:59:59 ([+-])(\d{2})(\d{2})$/u.exec([...values][0] ?? "");
+	if (!match?.[1] || !match[3] || !match[4]) return null;
+	const date = match[1];
+	if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) return null;
+	const minutes = Number(match[3]) * 60 + Number(match[4]);
+	if (Number(match[4]) > 59 || minutes > 14 * 60) return null;
+	return { date, offsetMinutes: match[2] === "-" ? -minutes : minutes };
+}
+
 export function parseContributionHtml(html: string): {
 	days: LegacyContributionDay[];
 	rejectedDays: number;
@@ -1041,6 +1067,7 @@ export function parseContributionHtml(html: string): {
 	total: number;
 	complete: boolean;
 	unreadableFields: string[];
+	windowEnd?: ContributionWindowEnd | null;
 } {
 	const { document } = parseHTML(html);
 	const days: LegacyContributionDay[] = [];
@@ -1102,6 +1129,7 @@ export function parseContributionHtml(html: string): {
 			level,
 		});
 	}
+	const windowEnd = contributionWindowEnd(document);
 	const heading = contributionHeading(document);
 	if (heading !== null && isUnreadable(heading)) unreadableFields.push("total");
 	const headingMatch = /([\d,]+)\s+contribution/iu.exec(
@@ -1116,17 +1144,32 @@ export function parseContributionHtml(html: string): {
 		total: headingMatch?.[1]
 			? toInt(headingMatch[1])
 			: days.reduce((total, day) => total + day.count, 0),
+		...(windowEnd === undefined ? {} : { windowEnd }),
 	};
 }
 
+// The date the rolling graph must end on. When the graph states its end, that
+// is the viewer's date, and it must be the run's date at the graph's own UTC
+// offset; otherwise the graph must end on the run's UTC date.
+function rollingEndDate(fetchedAt: string, fetchedDate: string, windowEnd: ContributionWindowEnd | null | undefined): string | null {
+	if (windowEnd === undefined) return fetchedDate;
+	if (windowEnd === null) return null;
+	const instant = Date.parse(fetchedAt);
+	if (!Number.isFinite(instant)) return null;
+	const localDate = new Date(instant + windowEnd.offsetMinutes * 60_000).toISOString().slice(0, 10);
+	return localDate === windowEnd.date ? windowEnd.date : null;
+}
+
 export function buildContributionSnapshot(
-	graphs: Array<{ days: LegacyContributionDay[]; total: number; year: number; complete?: boolean }>,
+	graphs: Array<{ days: LegacyContributionDay[]; total: number; year: number; complete?: boolean; windowEnd?: ContributionWindowEnd | null }>,
 	fetchedAt: string,
 ): LegacyContributions | null {
 	const fetchedDate = /^\d{4}-\d{2}-\d{2}/u.exec(fetchedAt)?.[0];
 	const fetchedYear = fetchedDate ? Number(fetchedDate.slice(0, 4)) : NaN;
+	const rollingEnd = fetchedDate ? rollingEndDate(fetchedAt, fetchedDate, graphs[0]?.windowEnd) : null;
 	if (
 		!fetchedDate ||
+		!rollingEnd ||
 		!Number.isFinite(fetchedYear) ||
 		graphs.length !== 4 ||
 		new Set(graphs.map((graph) => graph.year)).size !== 4 ||
@@ -1134,7 +1177,7 @@ export function buildContributionSnapshot(
 	) {
 		return null;
 	}
-	const rollingStart = new Date(`${fetchedDate}T00:00:00Z`);
+	const rollingStart = new Date(`${rollingEnd}T00:00:00Z`);
 	rollingStart.setUTCDate(rollingStart.getUTCDate() - 364);
 	const rollingStartDate = rollingStart.toISOString().slice(0, 10);
 	for (const [index, graph] of graphs.entries()) {
@@ -1142,7 +1185,7 @@ export function buildContributionSnapshot(
 			return null;
 		const actualDates = new Set(graph.days.map((day) => day.date));
 		let date = index === 0 ? rollingStartDate : `${graph.year}-01-01`;
-		const endDate = index === 0 ? fetchedDate : `${graph.year}-12-31`;
+		const endDate = index === 0 ? rollingEnd : `${graph.year}-12-31`;
 		let expectedDays = 0;
 		while (date <= endDate) {
 			if (!actualDates.has(date)) return null;
@@ -1158,7 +1201,7 @@ export function buildContributionSnapshot(
 		for (const day of graph.days) {
 			if (
 				index === 0 &&
-				(day.date < rollingStartDate || day.date > fetchedDate)
+				(day.date < rollingStartDate || day.date > rollingEnd)
 			)
 				continue;
 			if (!daysByDate.has(day.date)) daysByDate.set(day.date, day);
@@ -1235,6 +1278,17 @@ export function parseLegacyEventPageItem(raw: unknown): ParsedItem<EventRow> {
 			unreadableFields.push(key);
 		}
 	};
+	// The Events API returns a compact PR reference without title/body on pull
+	// request and review events. Accept that known source shape; arbitrary
+	// missing detail still vetoes.
+	const compactPullRequest = (expectedNumber: unknown): boolean =>
+		pr.title === undefined && pr.body === undefined &&
+		typeof pr.id === "number" && Number.isSafeInteger(pr.id) && pr.id > 0 &&
+		typeof pr.number === "number" && Number.isSafeInteger(pr.number) && pr.number > 0 &&
+		expectedNumber === pr.number &&
+		pr.url === `https://api.github.com/repos/${value.repo}/pulls/${pr.number}` &&
+		typeof objectValue(pr.head).ref === "string" && objectValue(pr.head).ref !== "" &&
+		typeof objectValue(pr.base).ref === "string" && objectValue(pr.base).ref !== "";
 	switch (value.type) {
 		case "PushEvent": {
 			const commits = Array.isArray(payload.commits) ? payload.commits : undefined;
@@ -1256,16 +1310,8 @@ export function parseLegacyEventPageItem(raw: unknown): ParsedItem<EventRow> {
 				pr.html_url === `${htmlPrefix}${htmlNumber}` &&
 				(pr.number === undefined || pr.number === htmlNumber) &&
 				(payload.number === undefined || payload.number === htmlNumber);
-			// The Events API also returns a compact PR reference without title/body.
-			// Accept that known source shape; arbitrary missing detail still vetoes.
-			const compact = pr.title === undefined && pr.body === undefined &&
-				typeof pr.id === "number" && Number.isSafeInteger(pr.id) && pr.id > 0 &&
-				validNumber &&
-				payload.number === pr.number &&
-				pr.url === expectedApiUrl &&
-				(pr.html_url === undefined || matchingHtmlUrl) &&
-				typeof objectValue(pr.head).ref === "string" && objectValue(pr.head).ref !== "" &&
-				typeof objectValue(pr.base).ref === "string" && objectValue(pr.base).ref !== "";
+			const compact = compactPullRequest(payload.number) &&
+				(pr.html_url === undefined || matchingHtmlUrl);
 			requireField("action", typeof payload.action === "string");
 			requireField("title", compact || nullableText(pr.title));
 			if (pr.title === null) row.title = null;
@@ -1278,7 +1324,9 @@ export function parseLegacyEventPageItem(raw: unknown): ParsedItem<EventRow> {
 		}
 		case "PullRequestReviewEvent":
 			requireField("action", typeof review.state === "string");
-			requireField("title", nullableText(pr.title));
+			// A review payload has no top-level number; the PR reference carries it.
+			requireField("title", compactPullRequest(pr.number) || nullableText(pr.title));
+			if (pr.title === null) row.title = null;
 			requireField("body", nullableText(review.body));
 			requireField("url", nullableText(review.html_url));
 			break;
@@ -1342,14 +1390,17 @@ export function parseLegacyEventPageItem(raw: unknown): ParsedItem<EventRow> {
 function legacyEventValues(raw: unknown): LegacyEvent | null {
 	const parsed = eventApiSchema.safeParse(raw);
 	if (!parsed.success) return null;
-	const current = eventRecord({
-		id: parsed.data.id,
-		type: parsed.data.type,
-		created_at: parsed.data.created_at,
-		repo: parsed.data.repo,
-		...(parsed.data.public === undefined ? {} : { public: parsed.data.public }),
-	});
-	if (!current) return null;
+	// The schema accepts empty strings; an event without these four is unreadable.
+	if (
+		!(
+			parsed.data.id &&
+			parsed.data.type &&
+			parsed.data.created_at &&
+			parsed.data.repo.name
+		)
+	) {
+		return null;
+	}
 	const payload = objectValue(parsed.data.payload);
 	const pullRequest = objectValue(payload.pull_request);
 	const issue = objectValue(payload.issue);
@@ -1363,6 +1414,13 @@ function legacyEventValues(raw: unknown): LegacyEvent | null {
 		return rawRef?.startsWith("refs/heads/")
 			? rawRef.slice("refs/heads/".length)
 			: rawRef;
+	};
+	// A compact PR reference has no title; name the PR by number and head branch.
+	const pullRequestTitle = (): string | null => {
+		const number = numberValue(pullRequest.number);
+		const prBranch = stringValue(objectValue(pullRequest.head).ref);
+		return stringValue(pullRequest.title) ??
+			(number === null ? null : `PR #${number}${prBranch ? ` (${prBranch})` : ""}`);
 	};
 	const firstCommit = Array.isArray(payload.commits)
 		? objectValue(payload.commits[0])
@@ -1380,15 +1438,10 @@ function legacyEventValues(raw: unknown): LegacyEvent | null {
 				: numberValue(payload.size);
 			break;
 		case "PullRequestEvent": {
-			const head = objectValue(pullRequest.head);
-			const prBranch = stringValue(head.ref);
+			const prBranch = stringValue(objectValue(pullRequest.head).ref);
 			const number = numberValue(pullRequest.number);
 			extras.action = stringValue(payload.action);
-			extras.title =
-				stringValue(pullRequest.title) ??
-				(number === null
-					? null
-					: `PR #${number}${prBranch ? ` (${prBranch})` : ""}`);
+			extras.title = pullRequestTitle();
 			extras.body = stringValue(pullRequest.body)?.slice(0, 280) ?? null;
 			extras.url =
 				stringValue(pullRequest.html_url) ??
@@ -1399,7 +1452,7 @@ function legacyEventValues(raw: unknown): LegacyEvent | null {
 		}
 		case "PullRequestReviewEvent":
 			extras.action = stringValue(review.state)?.toLowerCase() ?? null;
-			extras.title = stringValue(pullRequest.title);
+			extras.title = pullRequestTitle();
 			extras.body = stringValue(review.body)?.slice(0, 280) ?? null;
 			extras.url = stringValue(review.html_url);
 			break;
@@ -1480,7 +1533,7 @@ function legacyEventValues(raw: unknown): LegacyEvent | null {
 		commits: extras.commits ?? null,
 		createdAt: parsed.data.created_at,
 		id: parsed.data.id,
-		isPublic: current.is_public === true,
+		isPublic: parsed.data.public ?? true,
 		repo: parsed.data.repo.name,
 		repoUrl: `https://github.com/${parsed.data.repo.name}`,
 		title: extras.title ?? null,

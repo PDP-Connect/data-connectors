@@ -24,6 +24,7 @@
  */
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -42,6 +43,28 @@ const REPO_ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const FIXTURE = fileURLToPath(
 	new URL("./stats-split-runtime-fixture.ts", import.meta.url),
 );
+
+test("fixture rejects invalid page sizes before startup", () => {
+	for (const pageSize of ["", "1.5", "9007199254740992"]) {
+		const child = spawnSync(process.execPath, ["--import", "tsx", FIXTURE], {
+			cwd: REPO_ROOT,
+			encoding: "utf8",
+			env: {
+				...process.env,
+				PDPP_TEST_REDDIT_LISTINGS: "{}",
+				PDPP_TEST_REDDIT_PAGE_SIZE: pageSize,
+			},
+			input: "",
+			timeout: 10_000,
+		});
+		assert.ifError(child.error);
+		assert.match(
+			child.stderr,
+			/PDPP_TEST_REDDIT_PAGE_SIZE must be a positive integer/,
+		);
+		assert.equal(child.status, 1);
+	}
+});
 
 const post = (name: string, created: number): RedditChild => ({
 	kind: "t3",

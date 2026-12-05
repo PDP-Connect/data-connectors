@@ -559,10 +559,8 @@ jobs:
           {
             echo "### Published \`${CONNECTOR}\` ${VERSION}"
             echo
-            echo "\`\`\`"
-            echo "${REPOSITORY}@${DIGEST}"
-            echo "${REPOSITORY}@${SOURCE_DECLARATION_DIGEST}"
-            echo "\`\`\`"
+            echo "- Artifact: \`${REPOSITORY}@${DIGEST}\`"
+            echo "- Source declaration referrer: \`${REPOSITORY}@${SOURCE_DECLARATION_DIGEST}\`"
             echo
             echo "Verify:"
             echo "\`\`\`"
@@ -756,3 +754,36 @@ jobs:
             }
           ' "$CATALOG_DIR/lookup.json" "$CATALOG_DIR/current-lookup.json"
           oras tag "ghcr.io/pdp-connect/connector-catalog@${DIGEST}" latest
+          node -e '
+            const fs = require("fs");
+            const catalogPath = process.argv[1];
+            const prevPath = process.argv[2];
+            const catalogDigest = process.argv[3];
+            const summaryPath = process.env.GITHUB_STEP_SUMMARY;
+            if (!summaryPath) process.exit(0);
+            const next = JSON.parse(fs.readFileSync(catalogPath, "utf8"));
+            const prev = fs.existsSync(prevPath) ? JSON.parse(fs.readFileSync(prevPath, "utf8")) : null;
+            const priorByKey = new Map((prev?.connectors ?? []).map(c => [c.connector_key, new Set((c.versions ?? []).map(v => v.version))]));
+            const added = [];
+            for (const c of next.connectors ?? []) {
+              const seen = priorByKey.get(c.connector_key) ?? new Set();
+              for (const v of c.versions ?? []) {
+                if (!seen.has(v.version)) added.push({ connector: c.connector_key, version: v.version, digest: v.digest });
+              }
+            }
+            added.sort((a, b) => a.connector.localeCompare(b.connector) || a.version.localeCompare(b.version));
+            const lines = [
+              "### Published connector catalog",
+              "",
+              "- Catalog: `ghcr.io/pdp-connect/connector-catalog@" + catalogDigest + "`",
+              "",
+            ];
+            if (added.length) {
+              lines.push("| Connector | Version | Digest |", "| --- | --- | --- |");
+              for (const row of added) lines.push("| `" + row.connector + "` | `" + row.version + "` | `" + row.digest + "` |");
+            } else {
+              lines.push("No new connector versions added in this catalog update.");
+            }
+            lines.push("");
+            fs.appendFileSync(summaryPath, lines.join("\n"));
+          ' "$CATALOG_DIR/catalog.json" "$CATALOG_DIR/previous/catalog.json" "$DIGEST"

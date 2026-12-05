@@ -389,11 +389,14 @@ function earliestAggregateCursor(
 	state: Record<string, unknown>,
 	requested: ReadonlySet<string>,
 ): string | null {
-	const values = AGGREGATE_STREAMS.filter((stream) => requested.has(stream))
-		.map((stream) => cursorThrough(state, stream))
+	const values = AGGREGATE_STREAMS.filter((stream) =>
+		requested.has(stream),
+	).map((stream) => cursorThrough(state, stream));
+	if (values.some((value) => value === null)) return null;
+	const ordered = values
 		.filter((value): value is string => value !== null)
 		.sort((left, right) => left.localeCompare(right));
-	return values[0] ?? null;
+	return ordered[0] ?? null;
 }
 
 function historyStart(bootstrap: WhoopBootstrap, cursor: string | null): Date {

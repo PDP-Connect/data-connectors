@@ -69,7 +69,12 @@
 import { existsSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir } from "node:os";
+<<<<<<< HEAD
 import { basename, join, relative } from "node:path";
+=======
+import { basename, extname, join } from "node:path";
+import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
+>>>>>>> origin/main
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -80,7 +85,11 @@ import {
 import {
 	advanceCursor,
 	buildPhotoRecord,
+<<<<<<< HEAD
 	hashId,
+=======
+	SUPPORTED_EXTENSIONS,
+>>>>>>> origin/main
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type { ApplePhotosState } from "./types.ts";
@@ -92,6 +101,18 @@ const MAX_PHOTO_BYTES_ENV = "PDPP_APPLE_PHOTOS_MAX_PHOTO_BYTES";
 // Progress cadence — emit a PROGRESS every N files so operators see motion
 // on large libraries.
 const PROGRESS_INTERVAL_FILES = 500;
+<<<<<<< HEAD
+=======
+const NON_MEDIA_MACOS_METADATA = new Set([
+	".DS_Store",
+	".Spotlight-V100",
+	".fseventsd",
+	".Trashes",
+]);
+// Sidecar files that accompany a photo (e.g. photo.xmp beside photo.jpg)
+// are not lost media, so they do not make coverage partial.
+const NON_MEDIA_SIDECAR_EXTENSIONS = new Set([".xmp"]);
+>>>>>>> origin/main
 
 /** The configured export directory path, regardless of whether it currently exists. */
 function configuredExportDir(): string {
@@ -163,6 +184,55 @@ function coverageMessage(
 		: found;
 }
 
+<<<<<<< HEAD
+=======
+/**
+ * Recursively walk `dir`, yielding one DiscoveredFile per supported media
+ * file. Uses async iteration over opendir so entries are streamed rather
+ * than materialized into one giant array.
+ */
+async function* walkDir(
+	dir: string,
+	unsupported: Map<string, number>,
+): AsyncGenerator<DiscoveredFile> {
+	const handle = await opendir(dir);
+	for await (const entry of handle) {
+		const entryPath = join(dir, entry.name);
+		if (entry.isDirectory()) {
+			yield* walkDir(entryPath, unsupported);
+			continue;
+		}
+		if (!entry.isFile()) {
+			continue;
+		}
+		if (!hasSupportedExtension(entry.name)) {
+			if (
+				NON_MEDIA_MACOS_METADATA.has(entry.name) ||
+				entry.name.toLowerCase() === ".xmp" ||
+				NON_MEDIA_SIDECAR_EXTENSIONS.has(extname(entry.name).toLowerCase())
+			) {
+				continue;
+			}
+			const extension = extname(entry.name).toLowerCase();
+			// Do not put arbitrary suffix text, names, or paths in a diagnostic.
+			const bucket = /^\.[a-z0-9]{1,12}$/.test(extension)
+				? extension
+				: extension
+					? "(other extension)"
+					: "(no extension)";
+			unsupported.set(bucket, (unsupported.get(bucket) ?? 0) + 1);
+			continue;
+		}
+		const st = await stat(entryPath);
+		yield {
+			path: entryPath,
+			sizeBytes: st.size,
+			mtimeIso: st.mtime.toISOString(),
+		};
+	}
+}
+
+>>>>>>> origin/main
 runConnector({
 	name: "apple_photos",
 	validateRecord,
@@ -204,6 +274,7 @@ runConnector({
 			return;
 		}
 
+<<<<<<< HEAD
 		const photosState = (state.photos ?? {}) as ApplePhotosState & {
 			pending_blob_uploads?: string[];
 		};
@@ -224,9 +295,24 @@ runConnector({
 			? photosState.emitted_file_fingerprints : []);
 		const seen = new Set<string>();
 		let walkFailures = 0;
+=======
+		// The export folder is a snapshot, not a feed: a file added later can
+		// carry an mtime at or before the newest one seen (Finder, ditto,
+		// cp -p and unzip all keep a file's original mtime). So every file is
+		// read on every run, and the cursor only records the latest mtime
+		// seen. Ids derive from content, so a file read before upserts itself.
+		const photosState = (state.photos ?? {}) as ApplePhotosState;
+		let latest = photosState.last_modified;
+>>>>>>> origin/main
 		let fileCount = 0;
 		const unsupported = new Map<string, number>();
 		const maxBytes = resolveMaxMediaBytes(MAX_PHOTO_BYTES_ENV);
+
+		const reportBlobUploadGap = makeBlobUploadGapReporter({
+			connector: "apple_photos",
+			emit,
+			stream: "photos",
+		});
 
 		connectorDiagnostic("apple_photos", "emit_start", {
 			pass: "emit",
@@ -234,6 +320,7 @@ runConnector({
 		});
 		await progress("Reading your exported photos");
 
+<<<<<<< HEAD
 		for await (const file of walkDir(dir, unsupported, undefined, undefined, undefined, () => { walkFailures++; })) {
 			// Keep full pending-upload keys compatible with checkpoints from older builds.
 			const fingerprint = hashId(JSON.stringify([relative(dir, file.path), file.mtimeIso, file.sizeBytes]));
@@ -241,6 +328,10 @@ runConnector({
 			seen.add(compact);
 			if (known.has(compact) && !previousPending.has(fingerprint)) continue;
 			fileCount++;
+=======
+		for await (const file of walkDir(dir, unsupported)) {
+			fileCount += 1;
+>>>>>>> origin/main
 			const filename = basename(file.path);
 			const hydration = await hydrateMediaBytes({
 				connectorId: CONNECTOR_ID,
@@ -249,6 +340,9 @@ runConnector({
 				maxBytes,
 				stream: "photos",
 			});
+			if (hydration.hydrationStatus === "unavailable") {
+				await reportBlobUploadGap();
+			}
 			const record = buildPhotoRecord(file, filename, hydration);
 			if (usableCursorMtime(file.mtimeIso)) {
 				latest = advanceCursor(latest, file.mtimeIso);

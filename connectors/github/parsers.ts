@@ -380,12 +380,21 @@ export function contributionDayRecord(
 export function flattenContributionDays(
 	collection: GitHubContributionsCollection | null | undefined,
 ): Array<{ count: number; date: string }> {
-	const weeks = collection?.contributionCalendar?.weeks ?? [];
+	const weeks = collection?.contributionCalendar?.weeks;
+	if (!Array.isArray(weeks)) {
+		// No calendar was observed; only an explicit array can prove an empty window.
+		throw new Error("github_contribution_calendar_unavailable");
+	}
 	const out: Array<{ count: number; date: string }> = [];
 	for (const week of weeks) {
 		for (const day of week.contributionDays ?? []) {
 			if (typeof day.date === "string" && day.date) {
-				out.push({ date: day.date, count: day.contributionCount ?? 0 });
+				const count = day.contributionCount;
+				if (count === undefined || count === null) {
+					// Do not return a partial dated inventory as measured coverage.
+					throw new Error("github_contribution_count_missing");
+				}
+				out.push({ date: day.date, count });
 			}
 		}
 	}
@@ -398,13 +407,18 @@ export function flattenContributionDays(
  * pinned but are out of scope here). `position` preserves the user's chosen
  * display order (GitHub has no other stable ordering key for pins).
  * Returns null for a node missing its identity (`nameWithOwner`) rather
- * than guessing one.
+ * than guessing one. A non-string identity (a number or object observed
+ * upstream) is missing identity too: it must not become a record id or a
+ * covered unit.
  */
 export function pinnedRepositoryRecord(
 	node: GitHubPinnedRepoNode,
 	position: number,
 ): Record<string, unknown> | null {
-	if (!node.nameWithOwner) {
+	if (
+		typeof node.nameWithOwner !== "string" ||
+		node.nameWithOwner.trim().length === 0
+	) {
 		return null;
 	}
 	const languageNodes = node.languages?.nodes ?? [];

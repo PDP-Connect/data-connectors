@@ -558,6 +558,30 @@ test("beta features keep only enabled slug keys; side endpoints keep counts and 
 	assertNoLeak([beta, memories, ci, tasks, client], "side projections");
 });
 
+test("task_stats folds unknown task statuses into other and missing into unknown", async () => {
+	installFakeSite({
+		"/tasks": () =>
+			json({
+				tasks: [
+					{ status: "active" },
+					{ status: "active" },
+					{ status: "paused" },
+					{ status: "my-custom-status-x" },
+					{},
+				],
+			}),
+	});
+	const tasks = await inPage("/tasks", "task_stats");
+	const body = tasks.json as Record<string, unknown>;
+	assert.equal(body.task_count, 5);
+	assert.deepEqual(body.by_status, {
+		active: 2,
+		paused: 1,
+		other: 1,
+		unknown: 1,
+	});
+});
+
 test("client context reports no country when the trace is unreachable or unknown", async () => {
 	installFakeSite({
 		"/cdn-cgi/trace": () => new Response("ip=203.0.113.7\nloc=XX\n"),
@@ -900,7 +924,21 @@ test("account_profile keeps the user and account creation times apart and prefer
 	assert.equal(r.network_country, null);
 	assert.equal(r.billing_currency, "PLN");
 	assert.deepEqual(r.enabled_beta_features, ["browsing", "canvas"]);
-	assert.deepEqual(r.scheduled_tasks_by_status, { active: 2 });
+	assert.deepEqual(r.scheduled_tasks_by_status, { active: 2, other: 1 });
+	assert.deepEqual(
+		buildAccountProfileRecord(
+			profileInput({
+				tasks: { count: 5, by_status: { active: 1, "zzz-custom": 4 } },
+			}),
+		).scheduled_tasks_by_status,
+		{ active: 1, other: 4 },
+	);
+	assert.deepEqual(
+		buildAccountProfileRecord(
+			profileInput({ tasks: { count: 0, by_status: {} } }),
+		).scheduled_tasks_by_status,
+		{},
+	);
 	assert.equal(r.project_file_count, 3);
 });
 
@@ -972,6 +1010,7 @@ function runHarness(
 		routes?: Record<string, Route>;
 		throwing?: Throwing;
 		state?: CollectContext["state"];
+		emittedAt?: string;
 	} = {},
 ) {
 	const harness = makeRecordingEmit(validateRecord);
@@ -995,6 +1034,7 @@ function runHarness(
 	};
 	const deps: StreamDeps = {
 		api,
+		...(opts.emittedAt === undefined ? {} : { emittedAt: opts.emittedAt }),
 		emit: harness.emit,
 		emitRecord: harness.emitRecord,
 		progress: () => Promise.resolve(),
@@ -2160,4 +2200,25 @@ test("task keys come from the task id or creation time, never its text", async (
 	assert.equal(projected.task_count, 3);
 	assert.deepEqual(projected.task_keys, ["task-a", `created-${Date.parse("2026-10-02T00:00:00Z")}`]);
 	assert.equal(JSON.stringify(projected).includes("CANARY"), false);
+});
+
+test("STATE fetched_at is the run's emittedAt, not a fresh clock read", async () => {
+	// Replay returns recorded clock values in read order; a fresh read here
+	// would shift whenever replay reads the clock a different number of times.
+	const emittedAt = "2001-02-03T04:05:06.000Z";
+	const { run, harness } = runHarness(["account_profile", "usage_summary"], {
+		emittedAt,
+	});
+	await run();
+	const fetchedAt = Object.fromEntries(
+		harness.protocolMessages.flatMap((m) =>
+			m.type === "STATE"
+				? [[m.stream, (m.cursor as { fetched_at?: unknown }).fetched_at]]
+				: [],
+		),
+	);
+	assert.deepEqual(fetchedAt, {
+		account_profile: emittedAt,
+		usage_summary: emittedAt,
+	});
 });

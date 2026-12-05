@@ -9,7 +9,11 @@
 	},
 	"connector_key": "discord-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
+<<<<<<< HEAD
 	"version": "0.1.22",
+=======
+	"version": "0.1.28",
+>>>>>>> origin/main
 	"display_name": "Discord (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",
@@ -115,8 +119,7 @@
 					"created_at": {
 						"type": "string",
 						"format": "date-time",
-						"description": "When the account was created, derived from the user id.",
-						"x_pdpp_role": "event-time"
+						"description": "When the account was created, derived from the user id."
 					}
 				},
 				"required": ["id", "username", "created_at"]

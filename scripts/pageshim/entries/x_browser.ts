@@ -32,7 +32,7 @@ import {
 } from "../../../connectors/x_browser/index.ts";
 import { validateRecord } from "../../../connectors/x_browser/schemas.ts";
 import { applyRequestedTimeRanges } from "../requested-time-range.ts";
-import { runOnPageShim, type ShimPage } from "../runtime.ts";
+import { definePageShimEntry, type ShimPage } from "../runtime.ts";
 
 // Defined by build.mjs from connectors/x_browser/manifest.json.
 declare const PAGESHIM_CONNECTOR_VERSION: string;
@@ -55,71 +55,61 @@ const summarizeCounts = (counts: Record<string, number>) => {
 	return { count, label: count === 1 ? "item" : "items", details };
 };
 
-(globalThis as Record<string, unknown>).__pageshimMain = (
-	page: ShimPage,
-	initialState: Record<string, unknown>,
-	supportsState: boolean,
-) =>
-	runOnPageShim(
-		page,
-		{
-			platform: "x",
-			scopes: STREAMS.map((stream) => `x.${stream}`),
-			version: PAGESHIM_CONNECTOR_VERSION,
-			loginUrl: LOGIN_URL,
-			loginMessage: "Sign in to X, then return here.",
-			validateRecord,
-			prepareProbe: (pw) => openXHome(pw as never),
-			probe: (pw) => probeXSession(pw as never),
-			collect: async (ctx) => {
-				const { requested } = ctx as unknown as {
-					requested: Map<
-						string,
-						{ time_range?: { since?: string; until?: string } }
-					>;
-				};
-				applyRequestedTimeRanges(
-					requested,
-					(page as ScopeEntriesPage).requestedScopeEntries?.(),
-					"x",
-				);
-				const context = ctx as unknown as XCollectContext;
-				await collectXBrowser(
-					{
-						...context,
-						emit: (message) =>
-							context.emit(
-								message.type === "SKIP_RESULT"
-									? { ...message, reason: "stream_collection_failed" }
-									: message,
-							),
-					},
-					typeof PAGESHIM_X_ACTION_DELAY_MS === "number"
-						? {
-								actionDelayMs: [
-									PAGESHIM_X_ACTION_DELAY_MS,
-									PAGESHIM_X_ACTION_DELAY_MS,
-								],
-							}
-						: {},
-				);
-			},
-			toScope: (_stream, records) => ({ records }),
-			streamScopeRecords: {
-				order: ["posts", "likes", "bookmarks"],
-				summarizeCounts,
-			},
-			summarize: (scopes) =>
-				summarizeCounts(
-					Object.fromEntries(
-						STREAMS.map((stream) => [
-							stream,
-							(scopes[`x.${stream}`] as { records?: unknown[] } | undefined)
-								?.records?.length ?? 0,
-						]),
+definePageShimEntry((page) => ({
+	platform: "x",
+	scopes: STREAMS.map((stream) => `x.${stream}`),
+	version: PAGESHIM_CONNECTOR_VERSION,
+	loginUrl: LOGIN_URL,
+	loginMessage: "Sign in to X, then return here.",
+	validateRecord,
+	prepareProbe: (pw) => openXHome(pw as never),
+	probe: (pw) => probeXSession(pw as never),
+	collect: async (ctx) => {
+		const { requested } = ctx as unknown as {
+			requested: Map<
+				string,
+				{ time_range?: { since?: string; until?: string } }
+			>;
+		};
+		applyRequestedTimeRanges(
+			requested,
+			(page as ScopeEntriesPage).requestedScopeEntries?.(),
+			"x",
+		);
+		const context = ctx as unknown as XCollectContext;
+		await collectXBrowser(
+			{
+				...context,
+				emit: (message) =>
+					context.emit(
+						message.type === "SKIP_RESULT"
+							? { ...message, reason: "stream_collection_failed" }
+							: message,
 					),
-				),
-		},
-		initialState,
-		supportsState,
-	);
+			},
+			typeof PAGESHIM_X_ACTION_DELAY_MS === "number"
+				? {
+						actionDelayMs: [
+							PAGESHIM_X_ACTION_DELAY_MS,
+							PAGESHIM_X_ACTION_DELAY_MS,
+						],
+					}
+				: {},
+		);
+	},
+	toScope: (_stream, records) => ({ records }),
+	streamScopeRecords: {
+		order: ["posts", "likes", "bookmarks"],
+		summarizeCounts,
+	},
+	summarize: (scopes) =>
+		summarizeCounts(
+			Object.fromEntries(
+				STREAMS.map((stream) => [
+					stream,
+					(scopes[`x.${stream}`] as { records?: unknown[] } | undefined)
+						?.records?.length ?? 0,
+				]),
+			),
+		),
+}));

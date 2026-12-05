@@ -33,6 +33,7 @@ export const DATE_BOUND_STREAMS = new Set([
 	"fitbit.daily_summaries",
 	"fitbit.sleep",
 	"garmin_browser.daily_summaries",
+	"garmin_browser.heart_rate",
 	"garmin_browser.hrv",
 	"garmin_browser.training_status",
 	"mountain_project.ticks",

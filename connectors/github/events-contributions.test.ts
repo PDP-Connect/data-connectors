@@ -24,6 +24,12 @@ import {
 	resolveContributionWindows,
 	type StreamCtx,
 } from "./index.ts";
+import {
+	contributionDayRecord,
+	eventRecord,
+	flattenContributionDays,
+	pinnedRepositoryRecord,
+} from "./parsers.ts";
 
 // Same rationale as index.test.ts: resolve pacing waits instantly so these
 // fetch-stubbing tests don't pay real wall-clock for the adaptive governor's
@@ -212,11 +218,17 @@ test("collectEvents: stops before the stored cursor and re-emits an event at the
 	);
 });
 
+<<<<<<< HEAD
 test("collectEvents: a run bounded below the stored cursor never moves the cursor back", async (t: TestContext) => {
+=======
+test("collectEvents: an earlier upper bound does not rewind the saved event cursor", async (t: TestContext) => {
+	const prior = "2026-06-02T00:00:00Z";
+>>>>>>> origin/main
 	installEventsFetch(t, [
 		[eventItem("3", "WatchEvent", "2026-06-03T00:00:00Z")],
 	]);
 	const { ctx, states } = makeCtx(["events"], {
+<<<<<<< HEAD
 		events: { last_created_at: "2026-06-02T00:00:00Z" },
 	});
 	ctx.requested.set("events", {
@@ -227,6 +239,22 @@ test("collectEvents: a run bounded below the stored cursor never moves the curso
 
 	const state = states.find((s) => s.stream === "events");
 	assert.deepEqual(state?.cursor, { last_created_at: "2026-06-02T00:00:00Z" });
+=======
+		events: { last_created_at: prior },
+	});
+	await collectEvents({
+		...ctx,
+		requested: new Map([
+			[
+				"events",
+				{ name: "events", time_range: { until: "2026-06-01T00:00:00Z" } },
+			],
+		]),
+	});
+	assert.deepEqual(states.find((state) => state.stream === "events")?.cursor, {
+		last_created_at: prior,
+	});
+>>>>>>> origin/main
 });
 
 test("collectEvents: malformed entries are dropped and surfaced as one bounded SKIP_RESULT", async (t: TestContext) => {
@@ -388,6 +416,54 @@ test("resolveContributionWindows: incremental run (since date) is one window to 
 	]);
 });
 
+test("resolveContributionWindows: an older incremental cursor uses clipped calendar years", () => {
+	const now = new Date("2025-01-02T00:00:00Z");
+	assert.deepEqual(resolveContributionWindows("2023-12-31", null, now), [
+		{ from: "2025-01-01T00:00:00Z", to: now.toISOString() },
+		{ from: "2024-01-01T00:00:00Z", to: "2024-12-31T23:59:59Z" },
+		{ from: "2023-12-31T00:00:00Z", to: "2023-12-31T23:59:59Z" },
+	]);
+});
+
+test("resolveContributionWindows: a year-old incremental cursor has no day gap", () => {
+	const now = new Date("2026-06-15T00:00:00Z");
+	assert.deepEqual(resolveContributionWindows("2025-06-15", null, now), [
+		{ from: "2026-01-01T00:00:00Z", to: now.toISOString() },
+		{ from: "2025-06-15T00:00:00Z", to: "2025-12-31T23:59:59Z" },
+	]);
+});
+
+test("collectContributions: clipped windows do not emit spillover days twice", async (t: TestContext) => {
+	const year = new Date().getUTCFullYear();
+	const previous = year - 1;
+	const first = year - 2;
+	const seen: string[] = [];
+	installContributionsFetch(t, (variables) => {
+		const from = String(variables.from);
+		seen.push(from.slice(0, 4));
+		const days = from.startsWith(String(year))
+			? [`${year}-01-01`, `${previous}-12-31`]
+			: from.startsWith(String(previous))
+				? [`${previous}-12-31`, `${year}-01-01`, `${previous}-12-31`]
+				: [`${first}-12-30`, `${first}-12-31`];
+		return graphQlContributionsResponse(
+			days.map((date) => ({ date, count: 1 })),
+		);
+	});
+	const { ctx, records, states } = makeCtx(["contributions"], {
+		contributions: { last_date: `${first}-12-30` },
+	});
+	await collectContributions(ctx);
+	assert.deepEqual(seen, [String(year), String(previous), String(first)]);
+	assert.deepEqual(
+		records.map((r) => r.data.date),
+		[`${year}-01-01`, `${previous}-12-31`, `${first}-12-31`],
+	);
+	assert.deepEqual(states.find((s) => s.stream === "contributions")?.cursor, {
+		last_date: `${year}-01-01`,
+	});
+});
+
 test("resolveContributionWindows: full resync partitions by calendar year back to account creation", () => {
 	const now = new Date("2026-06-15T00:00:00Z");
 	const windows = resolveContributionWindows(null, "2024-03-01T00:00:00Z", now);
@@ -435,17 +511,65 @@ test("collectPinnedRepositories: emits one record per pinned repo, in position o
 	assert.ok(states.find((s) => s.stream === "pinned_repositories"));
 });
 
-test("collectPinnedRepositories: a node missing identity is dropped and surfaced as SKIP_RESULT", async (t: TestContext) => {
+test("collectPinnedRepositories: blank and non-string identities remain uncovered", async (t: TestContext) => {
 	installPinnedFetch(t, [
+		{ nameWithOwner: 42, name: "numeric" },
+		{ nameWithOwner: " \t ", name: "blank" },
 		{ nameWithOwner: "octocat/hello" },
-		{ name: "no-owner" },
 	]);
-	const { ctx, records, skips } = makeCtx(["pinned_repositories"]);
+	const { ctx, records, skips, coverages } = makeCtx(["pinned_repositories"]);
 	await collectPinnedRepositories(ctx);
 
-	assert.equal(records.length, 1);
+	assert.deepEqual(
+		records.map(({ data }) => [data.id, data.position]),
+		[["octocat/hello", 0]],
+	);
+	assert.deepEqual(coverages, [
+		{ stream: "pinned_repositories", considered: 3, covered: 1 },
+	]);
+	assert.equal(skips.length, 1);
+	assert.equal(skips[0]?.reason, "github_pinned_item_missing_identity");
+	assert.deepEqual(skips[0]?.diagnostics, { dropped: 2, total_seen: 3 });
+});
+
+test("collectPinnedRepositories: a numeric nameWithOwner is a missing-identity gap, not a covered record", async (t: TestContext) => {
+	installPinnedFetch(t, [
+		{ nameWithOwner: "octocat/hello", name: "hello" },
+		{ nameWithOwner: 42, name: "numeric" },
+	]);
+	const { ctx, records, skips, coverages } = makeCtx(["pinned_repositories"]);
+	await collectPinnedRepositories(ctx);
+
+	assert.deepEqual(
+		records.map((r) => r.data.id),
+		["octocat/hello"],
+	);
 	const skip = skips.find((s) => s.stream === "pinned_repositories");
 	assert.equal(skip?.reason, "github_pinned_item_missing_identity");
+	assert.deepEqual(coverages, [
+		{ stream: "pinned_repositories", considered: 2, covered: 1 },
+	]);
+});
+
+test("pinnedRepositoryRecord: numeric and object nameWithOwner values return null", () => {
+	assert.equal(
+		pinnedRepositoryRecord(
+			{ nameWithOwner: 42 } as unknown as Parameters<
+				typeof pinnedRepositoryRecord
+			>[0],
+			0,
+		),
+		null,
+	);
+	assert.equal(
+		pinnedRepositoryRecord(
+			{ nameWithOwner: { owner: "octocat" } } as unknown as Parameters<
+				typeof pinnedRepositoryRecord
+			>[0],
+			0,
+		),
+		null,
+	);
 });
 
 test("collectPinnedRepositories: empty pin list emits no records and no SKIP_RESULT", async (t: TestContext) => {
@@ -508,6 +632,32 @@ test("collectOrganizations: paginates via the Link header", async (t: TestContex
 	);
 });
 
+for (const position of ["first", "second"] as const) {
+	test(`collectOrganizations: a malformed ${position} page never certifies completion`, async (t: TestContext) => {
+		mockFetch(t, async (input) => {
+			if (position === "second" && !String(input).includes("cursor=next")) {
+				return jsonResponse([orgItem(1, "invented-org")], {
+					headers: {
+						link: '<https://api.github.com/user/orgs?per_page=100&cursor=next>; rel="next"',
+					},
+				});
+			}
+			return jsonResponse(null);
+		});
+		const { ctx, records, coverages, states } = makeCtx(["organizations"]);
+		await assert.rejects(
+			collectOrganizations(ctx),
+			/GitHub organizations list returned a malformed 200 response; collection is incomplete/,
+		);
+		assert.deepEqual(
+			records.map((record) => record.data.login),
+			position === "first" ? [] : ["invented-org"],
+		);
+		assert.deepEqual(coverages, []);
+		assert.deepEqual(states, []);
+	});
+}
+
 test("collectOrganizations: empty membership emits no records", async (t: TestContext) => {
 	mockFetch(t, () => Promise.resolve(jsonResponse([])));
 	const { ctx, records, coverages } = makeCtx(["organizations"]);
@@ -516,4 +666,45 @@ test("collectOrganizations: empty membership emits no records", async (t: TestCo
 	assert.equal(records.length, 0);
 	const cov = coverages.find((c) => c.stream === "organizations");
 	assert.equal(cov?.considered, 0);
+});
+
+test("event projection preserves explicit non-public evidence", () => {
+	const base = {
+		id: "fixture-1",
+		type: "PushEvent",
+		created_at: "2026-01-02T00:00:00Z",
+		repo: { name: "sample/example" },
+	};
+	assert.equal(eventRecord({ ...base, public: false })?.is_public, false);
+	assert.equal(eventRecord(base)?.is_public, true);
+});
+
+test("calendar projection keeps zero days and a stable identity when a day changes", () => {
+	const days = flattenContributionDays({
+		contributionCalendar: {
+			weeks: [
+				{
+					contributionDays: [
+						{ contributionCount: 9 },
+						{ date: "2026-01-02", contributionCount: 0 },
+					],
+				},
+				{},
+				{ contributionDays: [{ date: "2026-01-03", contributionCount: 4 }] },
+			],
+		},
+	});
+	assert.deepEqual(days, [
+		{ date: "2026-01-02", count: 0 },
+		{ date: "2026-01-03", count: 4 },
+	]);
+	const before = contributionDayRecord("fixture-user", "2026-01-02", 0);
+	const after = contributionDayRecord("fixture-user", "2026-01-02", 3);
+	assert.equal(before.id, "fixture-user:2026-01-02");
+	assert.equal(before.id, after.id);
+	assert.equal(after.contribution_count, 3);
+	assert.notEqual(
+		after.id,
+		contributionDayRecord("other-user", "2026-01-02", 3).id,
+	);
 });

@@ -9,7 +9,11 @@
 	},
 	"connector_key": "venmo",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
+<<<<<<< HEAD
 	"version": "0.2.34",
+=======
+	"version": "0.2.39",
+>>>>>>> origin/main
 	"display_name": "Venmo",
 	"brand": {
 		"icon": "icon.svg",

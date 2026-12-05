@@ -547,7 +547,7 @@ async function loadFullGroupSnapshot(args: {
 	complete: boolean;
 }> {
 	const { authHeader, bookUrl, fetchImpl, trustedOrigins } = args;
-	const resources = await addressbookQueryAll({
+	const { resources, unreadable } = await addressbookQueryAll({
 		bookUrl,
 		authHeader,
 		fetchImpl,
@@ -556,7 +556,7 @@ async function loadFullGroupSnapshot(args: {
 		throw classifyCardDavRequestFailure(err, { retryableByDefault: true });
 	});
 	const cards: Array<{ card: ParsedVCard; uid: string }> = [];
-	let complete = true;
+	let complete = unreadable === 0;
 	for (const resource of resources) {
 		const [card] = parseVCards(resource.vcardText);
 		if (!card) {
@@ -813,7 +813,7 @@ export async function collectAddressBook(
 		// original string-pattern behavior) or one of davRequest's structural
 		// CardDavStructuralError shapes (never retryable — see
 		// classifyCardDavRequestFailure).
-		const resources = await addressbookQueryAll({
+		const { resources, unreadable } = await addressbookQueryAll({
 			bookUrl: book.url,
 			authHeader,
 			fetchImpl,
@@ -824,9 +824,9 @@ export async function collectAddressBook(
 		for (const resource of resources) {
 			await emitContactRecord(resource);
 		}
-		// Full-scan source: prune ids the server no longer returns so a real
-		// deletion tombstones instead of silently no-opping forever.
-		entityCursor.dropUnseenIds();
+		resourcesEnumerated += unreadable;
+		unparseableResources += unreadable;
+		if (unparseableResources === 0) entityCursor.dropUnseenIds();
 		connectorDiagnostic("apple_contacts", "address_book_synced", {
 			path: "bounded_full_snapshot",
 			contacts: contactCount,
@@ -885,6 +885,18 @@ export async function collectAddressBook(
 		total: Math.max(groupAnchor.serverGroupVCards, groupsEmitted),
 	});
 
+	// A full-boundary run (full_refresh, a legacy cursor, a stale-token
+	// resync, or the initial sync) that could not read every enumerated
+	// contact has not completed the initial sync: the token restored for
+	// the unread contact predates that enumeration, so saving it as a
+	// completed sync would let the next incremental delta skip the
+	// unread, unchanged contact until it happens to change. Clearing the
+	// marker makes the next run withhold the token and re-read the book.
+	// An incremental run keeps the prior marker, so its restored token
+	// still retries the unread change.
+	const initialSyncCompleted = contactsBoundaryEstablished
+		? unparseableResources === 0
+		: priorSync?.initial_sync_completed === true;
 	const contactsState =
 		(newState.contacts as Record<
 			string,
@@ -894,13 +906,14 @@ export async function collectAddressBook(
 				fingerprints?: Record<string, string>;
 			}
 		>) ?? {};
+	const safeSyncToken =
+		unparseableResources > 0
+			? priorSync?.sync_token
+			: resolvedSyncResult.syncToken;
 	contactsState[bookKey] = {
 		fingerprints: entityCursor.toState(),
-		initial_sync_completed:
-			priorSync?.initial_sync_completed === true || contactsBoundaryEstablished,
-		...(supportsSync && resolvedSyncResult.syncToken
-			? { sync_token: resolvedSyncResult.syncToken }
-			: {}),
+		initial_sync_completed: initialSyncCompleted,
+		...(supportsSync && safeSyncToken ? { sync_token: safeSyncToken } : {}),
 	};
 	newState.contacts = contactsState;
 	await emit({ type: "STATE", stream: "contacts", cursor: newState.contacts });
@@ -1091,6 +1104,19 @@ if (isMainModule(import.meta.url)) {
 					anyUnparseableResource || hadUnparseableResource;
 			}
 
+			// A changes-only feed cannot prove inventory coverage. Report unread
+			// changes as progress instead of promising complete inventory.
+			if (
+				requested.has("contacts") &&
+				anyUnparseableResource &&
+				!contactsBoundaryEstablished
+			) {
+				await progress("Some contacts could not be read and were skipped", {
+					stream: "contacts",
+					count: contactsCovered,
+					total: contactsConsidered,
+				});
+			}
 			// Withhold the contacts coverage claim entirely when no book established
 			// a full boundary this run. An incremental sync-collection delta is a
 			// change feed, not an inventory: its `considered` is the number of

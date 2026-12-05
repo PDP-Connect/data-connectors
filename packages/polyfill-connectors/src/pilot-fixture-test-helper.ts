@@ -5,7 +5,7 @@
  * Shared helper for connector pilot-real-shape fixture tests.
  *
  * Each schema-bearing connector ships a pilot fixture under
- * `fixtures/<connector>/scrubbed/pilot-real-shape/records/<stream>.jsonl`.
+ * `connectors/<connector>/fixtures/scrubbed/pilot-real-shape/records/<stream>.jsonl`.
  * The fixture is committed (synthetic-but-shape-real, no PII) and
  * locks the connector's emitted-record shape against schema drift —
  * any change to `schemas.ts` that rejects a row in the fixture surfaces
@@ -30,8 +30,7 @@ import type { ValidateRecord } from "./connector-runtime.ts";
 const JSONL_EXT_RE = /\.jsonl$/;
 
 export interface PilotFixtureTestArgs {
-	/** Connector directory name under `connectors/` (also matches the
-	 *  `fixtures/<connector>/` directory). */
+	/** Connector directory name under `connectors/`; fixtures live below it. */
 	connector: string;
 	/** Pilot fixtures lock record shape only; behavioral evidence belongs in focused connector tests. */
 	evidence?: "shape-only";
@@ -39,12 +38,10 @@ export interface PilotFixtureTestArgs {
 	 * Manifest streams deliberately excluded from the exact-inventory check,
 	 * each with a one-line reason (surfaced in the assertion message so an
 	 * empty or lazy reason is visible in review). Use ONLY when a stream has
-	 * no reviewed real-derived capture yet — a synthetic fixture must not be
-	 * placed under `pilot-real-shape/` to fake this check green (that
-	 * directory is reserved for reviewed real captures). The connector's own
-	 * test suite should cover the excluded stream's shape with a clearly
-	 * labeled SYNTHETIC fixture elsewhere until a real capture lands, at
-	 * which point the exemption should be removed.
+	 * no reviewed representative row yet. Pilot rows are synthetic with real
+	 * field formats, as AUTHORING.md and CONNECTOR-CHECKLIST.md require; they
+	 * lock schema shape and do not establish a live-account run. Remove the
+	 * exemption when a representative row is available.
 	 */
 	exemptStreams?: Record<string, string>;
 	/** Validator from the connector's `schemas.ts`. */

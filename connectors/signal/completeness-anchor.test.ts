@@ -23,10 +23,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	DEFAULT_MAX_ATTACHMENT_BYTES,
 	mergeEmittedIds,
+	parseCursorMs,
 	parseEmittedIds,
+	resolveMaxAttachmentBytes,
 	validateSourceTotal,
 } from "./index.ts";
+import {
+	buildConversationRecord,
+	buildMessageRecord,
+	extractReactionsFromMessageJson,
+} from "./parsers.ts";
 
 // ─── validateSourceTotal: fail closed ────────────────────────────────────
 
@@ -36,6 +44,33 @@ test("validateSourceTotal accepts a normal non-negative integer", () => {
 
 test("validateSourceTotal accepts a proven-empty zero", () => {
 	assert.equal(validateSourceTotal(0, "messages"), 0);
+});
+
+test("conversation projection does not guess an unfamiliar conversation kind or member count", () => {
+	assert.deepEqual(
+		buildConversationRecord({
+			id: "fixture-id",
+			type: "future-kind",
+			name: null,
+			e164: null,
+			groupId: null,
+			serviceId: null,
+		}),
+		{ id: "fixture-id", type: null, title: null, member_count: null },
+	);
+});
+
+test("reaction extraction keeps valid entries alongside rows with missing fields", () => {
+	assert.deepEqual(
+		extractReactionsFromMessageJson("fixture-id", {
+			reactions: [
+				{ emoji: "", fromId: "fixture-a" },
+				{ emoji: "👍", fromId: "fixture-b" },
+				{ emoji: "👍", fromId: "" },
+			],
+		}),
+		[{ messageId: "fixture-id", emoji: "👍", fromId: "fixture-b" }],
+	);
 });
 
 test("validateSourceTotal throws on undefined rather than defaulting to zero", () => {
@@ -130,6 +165,26 @@ test("mergeEmittedIds keeps an empty prior set intact on a cold start", () => {
 	assert.deepEqual(mergeEmittedIds(new Set(), ["a", "b"]), ["a", "b"]);
 });
 
+test("mergeEmittedIds preserves the oldest id when the merged length is exactly the cap", () => {
+	const prior = new Set(
+		Array.from({ length: 199_999 }, (_, i) => `fixture-${i}`),
+	);
+	const merged = mergeEmittedIds(prior, ["newest"]);
+	assert.equal(merged.length, 200_000);
+	assert.equal(merged[0], "fixture-0");
+	assert.equal(merged.at(-1), "newest");
+});
+
+test("a merged cursor is independent from prior and current inputs", () => {
+	const prior = new Set(["prior"]);
+	const current = ["current"];
+	const merged = mergeEmittedIds(prior, current);
+	merged[0] = "changed";
+	assert.deepEqual([...prior], ["prior"]);
+	assert.deepEqual(current, ["current"]);
+	assert.deepEqual(mergeEmittedIds(prior, current), ["prior", "current"]);
+});
+
 test("mergeEmittedIds truncates to the newest ids when the cursor cap binds", () => {
 	// 200_000 is the cap; build one over it and assert the OLDEST are dropped,
 	// never the newest — the watermark advances, so the newest ids are the
@@ -208,4 +263,51 @@ test("an id present in holdings but deleted upstream produces no finding", () =>
 		[],
 		"an upstream deletion must never be reported as a gap",
 	);
+});
+
+test("signal preserves send time and only falls back to receive time when needed", () => {
+	const sentAt = Date.parse("2024-06-05T13:00:00.000Z");
+	const receivedAtMs = sentAt + 60_000;
+	const row = {
+		body: "synthetic",
+		conversationId: "fixture-conversation",
+		id: "fixture-message",
+		json: "{invalid",
+		receivedAtMs,
+		sentAt,
+		sourceServiceId: null,
+		type: "incoming",
+	};
+
+	const sent = buildMessageRecord(row);
+	assert.equal(sent.record.sent_at, "2024-06-05T13:00:00.000Z");
+	assert.equal(sent.sentAtMs, sentAt);
+	assert.equal(sent.record.body, "synthetic");
+	assert.equal(sent.record.has_attachments, false);
+	assert.equal(sent.record.is_edited, false);
+
+	const received = buildMessageRecord({ ...row, sentAt: null });
+	assert.equal(received.record.sent_at, "2024-06-05T13:01:00.000Z");
+	assert.equal(received.sentAtMs, receivedAtMs);
+});
+
+test("signal normalizes serialized and unusable incremental cursors", () => {
+	assert.equal(parseCursorMs("1717592400000"), 1717592400000);
+	assert.equal(parseCursorMs(1717592400000.75), 1717592400000);
+	for (const value of [undefined, "invalid", -1, Infinity]) {
+		assert.equal(parseCursorMs(value), 0);
+	}
+});
+
+test("signal requires a positive whole-byte attachment limit override", () => {
+	assert.equal(
+		resolveMaxAttachmentBytes({ PDPP_SIGNAL_MAX_ATTACHMENT_BYTES: "4096" }),
+		4096,
+	);
+	for (const value of ["0", "-1", "1.5", "4096bytes"]) {
+		assert.equal(
+			resolveMaxAttachmentBytes({ PDPP_SIGNAL_MAX_ATTACHMENT_BYTES: value }),
+			DEFAULT_MAX_ATTACHMENT_BYTES,
+		);
+	}
 });

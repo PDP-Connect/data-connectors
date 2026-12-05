@@ -548,7 +548,12 @@ async function collectProfile(
 		response.players,
 		"response.players",
 	);
-	const [player] = players;
+	const player = players.find((summary) => summary?.steamid === steamid);
+	if (!player && players.length > 0) {
+		// A nonempty reply about a different identity cannot refresh the
+		// selected account. A genuinely empty list retains its prior meaning.
+		throw new Error("steam_profile_identity_not_found");
+	}
 	if (player) {
 		const record = profileRecord(player);
 		const covered = validateRecord("profile", record).ok ? 1 : 0;
@@ -593,10 +598,15 @@ async function collectOwnedGames(
 		{ stream: "owned_games" },
 	);
 	const response = requireSteamResponse(gamesRes);
-	const games = requireSteamArray<SteamOwnedGame>(
-		response.games,
-		"response.games",
-	);
+	// An account that owns nothing gets `{"response":{"game_count":0}}` with no
+	// `games` key (observed 2026-12-01 on a fresh canary account). That is a
+	// well-formed empty inventory. An absent list with any other count, or with
+	// no count at all (Steam's answer when game details are private), is still
+	// malformed and throws.
+	const games =
+		response.games === undefined && response.game_count === 0
+			? []
+			: requireSteamArray<SteamOwnedGame>(response.games, "response.games");
 	// Steam's own inventory size for this account. Load-bearing as the coverage
 	// denominator below so a truncated `games` array cannot read as complete.
 	const declaredTotal = steamDeclaredTotal(
@@ -661,14 +671,18 @@ async function collectRecentlyPlayed(
 		{ stream: "recently_played_games" },
 	);
 	const response = requireSteamResponse(recentRes);
-	// GetRecentlyPlayedGames omits `games` entirely when the account has played
-	// nothing in the trailing two-week window -- the documented shape is
-	// `{"response":{"total_count":0}}`. That is a well-formed empty answer, not a
-	// malformed one, so requiring an array here failed the whole run for an
-	// account that simply had not played recently (observed 2026-08-17:
-	// `steam_response_malformed: response.games must be an array`). Absent is
-	// empty; a present non-array is still a real protocol violation and still
-	// throws.
+	// A missing games list proves an empty window only when Steam reported zero.
+	if (response.games === undefined && response.total_count !== 0) {
+		await deps.emit({
+			type: "SKIP_RESULT",
+			stream: "recently_played_games",
+			reason: "steam_response_malformed",
+			message:
+				"Steam did not return a recent-games list or confirm the window was empty.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+		return;
+	}
 	const recentGames =
 		response.games === undefined
 			? []
@@ -730,7 +744,8 @@ const PLAYER_SUMMARIES_BATCH_SIZE = 100;
 /**
  * Batch-fetch persona fields (name, avatar, profile URL) for a set of
  * steamids via GetPlayerSummaries, chunked at the API's 100-id-per-call
- * limit. Returns a map keyed by steamid; a steamid absent from the response
+ * limit. Keep successful summaries and separately report failed batches.
+ * A steamid absent from a successful response
  * (private profile, deleted account) is simply absent from the map, and
  * `friendRecord` treats that as `null` persona fields rather than failing
  * the whole friends stream.
@@ -738,28 +753,34 @@ const PLAYER_SUMMARIES_BATCH_SIZE = 100;
 async function fetchPlayerSummaries(
 	apiKey: string,
 	steamids: readonly string[],
-): Promise<Map<string, SteamPlayerSummary>> {
-	const out = new Map<string, SteamPlayerSummary>();
+): Promise<{
+	personas: Map<string, SteamPlayerSummary>;
+	incomplete: Set<string>;
+}> {
+	const personas = new Map<string, SteamPlayerSummary>();
+	const incomplete = new Set<string>();
 	for (let i = 0; i < steamids.length; i += PLAYER_SUMMARIES_BATCH_SIZE) {
 		const batch = steamids.slice(i, i + PLAYER_SUMMARIES_BATCH_SIZE);
 		if (batch.length === 0) {
 			continue;
 		}
-		const res = await steamApiRequest<GetPlayerSummariesResponse>(
-			"/ISteamUser/GetPlayerSummaries/v0002",
-			apiKey,
-			{ steamids: batch.join(",") },
-		);
-		const response = requireSteamResponse(res);
-		const players = requireSteamArray<SteamPlayerSummary>(
-			response.players,
-			"response.players",
-		);
-		for (const player of players) {
-			out.set(player.steamid, player);
+		try {
+			const res = await steamApiRequest<GetPlayerSummariesResponse>(
+				"/ISteamUser/GetPlayerSummaries/v0002",
+				apiKey,
+				{ steamids: batch.join(",") },
+			);
+			const response = requireSteamResponse(res);
+			const players = requireSteamArray<SteamPlayerSummary>(
+				response.players,
+				"response.players",
+			);
+			for (const player of players) personas.set(player.steamid, player);
+		} catch {
+			for (const steamid of batch) incomplete.add(steamid);
 		}
 	}
-	return out;
+	return { personas, incomplete };
 }
 
 async function collectFriends(
@@ -803,28 +824,52 @@ async function collectFriends(
 		count: friends.length,
 	});
 
-	// Best-effort persona hydration: a failure here (rate limit, transient
-	// error) must not fail the whole friends stream, since relationship data
-	// (the required D3 parity fields) is already in hand. A degraded fetch
-	// falls back to an empty map, so every friend record still emits with
-	// null persona fields instead of the run aborting.
-	const personas = await fetchPlayerSummaries(
+	const { personas, incomplete } = await fetchPlayerSummaries(
 		apiKey,
 		friends.map((friend) => friend.steamid),
-	).catch((): Map<string, SteamPlayerSummary> => new Map());
+	);
 
 	const friendsCursor = openFingerprintCursor(
 		(newState.friends as unknown) ?? {},
 	);
+	const records = friends.map((friend) =>
+		friendRecord(friend, steamid, personas.get(friend.steamid)),
+	);
+	// A known friend with temporarily unavailable enrichment must not be
+	// overwritten with null. New friends still contribute relationship data.
 	const coverage = await emitSteamSnapshotRecords(
 		"friends",
-		friends.map((friend) =>
-			friendRecord(friend, steamid, personas.get(friend.steamid)),
-		),
-		friendsCursor,
+		records,
+		{
+			...friendsCursor,
+			shouldEmit: (record) => {
+				const { id, steamid: friendId } = record;
+				if (
+					typeof id === "string" &&
+					typeof friendId === "string" &&
+					incomplete.has(friendId) &&
+					friendsCursor.priorFingerprint(id) !== undefined
+				)
+					return false;
+				return friendsCursor.shouldEmit(record);
+			},
+		},
 		deps.emitRecord,
 	);
-	friendsCursor.dropUnseenIds();
+	if (incomplete.size === 0) {
+		friendsCursor.dropUnseenIds();
+	} else {
+		// The cursor preserves fingerprints of skipped records. A complete
+		// run will retry the enrichment and can safely prune records.
+		await deps.emit({
+			type: "SKIP_RESULT",
+			stream: "friends",
+			reason: "steam_friend_persona_batch_incomplete",
+			message:
+				"Some Steam friend names and avatars could not be refreshed. The sync can retry.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+	}
 	newState.friends = {
 		fetched_at: nowIso(),
 		fingerprints: friendsCursor.toState(),

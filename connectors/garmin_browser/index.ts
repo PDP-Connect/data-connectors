@@ -14,6 +14,7 @@ import type { Page } from "playwright";
 import { manualBrowserLogin } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import {
 	type BrowserCollectContext,
+	buildDetailCoverageMessage,
 	type EnsureSessionArgs,
 	politeDelay,
 	type RecordData,
@@ -65,6 +66,7 @@ export const OVERLAP: Record<Stream, number> = {
 	hrv: RANGE_OVERLAP_DAYS,
 	training_status: OVERLAP_DAYS,
 	activities: RANGE_OVERLAP_DAYS,
+	heart_rate: OVERLAP_DAYS,
 };
 /** The activities one request asks for, a size Garmin honours. An answer this full may have left some out. */
 export const PAGE_SIZE = 100;
@@ -83,7 +85,15 @@ export const TIME_RANGE_FIELD: Record<Stream, "date" | "start_at"> = {
 	hrv: "date",
 	training_status: "date",
 	activities: "start_at",
+	heart_rate: "date",
 };
+
+/**
+ * The streams that report DETAIL_COVERAGE once their reading completes: the days the run read
+ * (considered) and those that read cleanly, a record or a day Garmin holds nothing for (covered).
+ * An unreadable day is considered but not covered, and the retry list keeps it for the next run.
+ */
+export const COVERAGE_STREAMS: ReadonlySet<Stream> = new Set(["heart_rate"]);
 
 export interface Pacing {
 	maxDaysPerRun: number;
@@ -121,9 +131,13 @@ export const PACING: Pacing = {
 
 // ── Paths: every one a GET, none carrying the owner's handle ──────────────
 export function dayPath(stream: DayStream, day: string): string {
-	return stream === "daily_summaries"
-		? `/gc-api/usersummary-service/usersummary/daily?calendarDate=${day}`
-		: `/gc-api/metrics-service/metrics/trainingstatus/daily/${day}`;
+	if (stream === "daily_summaries") {
+		return `/gc-api/usersummary-service/usersummary/daily?calendarDate=${day}`;
+	}
+	if (stream === "heart_rate") {
+		return `/gc-api/wellness-service/wellness/dailyHeartRate?date=${day}`;
+	}
+	return `/gc-api/metrics-service/metrics/trainingstatus/daily/${day}`;
 }
 
 /** Many days' summaries in one request, as Garmin's Personal API documents it. */
@@ -472,8 +486,12 @@ async function fetchJson(
 // ── Days and cursors ───────────────────────────────────────────────────────
 /**
  * Owner-local days, YYYY-MM-DD: `next_day` is the first not yet read, `floor` where the contiguous
+<<<<<<< HEAD
  * read began. `retry` holds the days, as spans with both ends included, whose records did not all
  * read cleanly: later eligible runs read them again until they do; with none, the key is absent.
+=======
+ * read cleanly: later runs read them again until they do. With none, the key is absent.
+>>>>>>> origin/main
  * `retry_next` is the kept day the next run starts
  * reading again from, round to the oldest: present only when a run stopped before reading every
  * kept day again. `since_at` and `until_at`, for a stream consented by instant, are the grant
@@ -556,8 +574,16 @@ function subtract(spans: readonly Window[], cut: Window): Window[] {
 	});
 }
 
+<<<<<<< HEAD
 /** The sorted union of retry spans, merging overlap and adjacency without dropping days. */
 export function normaliseRetry(spans: readonly Window[]): Window[] {
+=======
+/** Sorts retry spans and merges spans that overlap or touch, without dropping days. */
+export function normaliseRetry(spans: readonly Window[]): {
+	retry: Window[];
+	dropped: number;
+} {
+>>>>>>> origin/main
 	const retry: Window[] = [];
 	const sorted = spans.toSorted((a, b) =>
 		a.from < b.from ? -1 : a.from > b.from ? 1 : 0,
@@ -570,7 +596,11 @@ export function normaliseRetry(spans: readonly Window[]): Window[] {
 			retry.push({ from, to });
 		}
 	}
+<<<<<<< HEAD
 	return retry;
+=======
+	return { retry, dropped: 0 };
+>>>>>>> origin/main
 }
 
 /** `spans` from the first day at or after `day` on, then round from the oldest to the day before it. */
@@ -972,9 +1002,15 @@ function mark(
 	cursor.retry = read.reduce((list, part) => subtract(list, part), spans);
 }
 
+<<<<<<< HEAD
 /** Normalises the retry list once a stream's reading is done. */
 function settle(cursor: DayCursor): void {
 	const retry = normaliseRetry(cursor.retry ?? []);
+=======
+/** Normalises the retry list once a stream's reading is done. No unreadable day is discarded. */
+function settle(cursor: DayCursor): number {
+	const { retry, dropped } = normaliseRetry(cursor.retry ?? []);
+>>>>>>> origin/main
 	if (retry.length > 0) {
 		cursor.retry = retry;
 	} else {
@@ -1057,7 +1093,9 @@ async function deliver(
 
 /**
  * What a stream's reading came to. `progressed` counts days (or windows) read in full; `retried`,
- * those of them read again that still did not read cleanly.
+ * those of them read again that still did not read cleanly. `days`, for a day stream, counts the
+ * days whose answer was read, and `unreadable` the records (for a day stream, days) that did not
+ * read cleanly. `complete`, for a day stream, says it read every day it planned, kept days too.
  */
 interface Walk {
 	failure: Failure | null;
@@ -1065,6 +1103,8 @@ interface Walk {
 	progressed: number;
 	retried: number;
 	unreadable: number;
+	days: number;
+	complete: boolean;
 }
 const walkFrom = (failure: Failure | null = null): Walk => ({
 	failure,
@@ -1072,6 +1112,8 @@ const walkFrom = (failure: Failure | null = null): Walk => ({
 	progressed: 0,
 	retried: 0,
 	unreadable: 0,
+	days: 0,
+	complete: false,
 });
 
 /**
@@ -1321,6 +1363,7 @@ async function walkDays(s: StreamRun, stream: DayStream): Promise<Walk> {
 				walk.failure = outcome;
 				return walk;
 			}
+			walk.days += 1;
 			const built: Built =
 				outcome.json === null
 					? { kind: "empty" }
@@ -1335,6 +1378,7 @@ async function walkDays(s: StreamRun, stream: DayStream): Promise<Walk> {
 	}
 	// Every kept day was read again: the next run starts from the oldest.
 	delete plan.cursor.retry_next;
+	walk.complete = true;
 	return walk;
 }
 
@@ -1455,7 +1499,9 @@ async function walkWindows(s: StreamRun, stream: RangeStream): Promise<Walk> {
 }
 
 const isDayStream = (stream: Stream): stream is DayStream =>
-	stream === "daily_summaries" || stream === "training_status";
+	stream === "daily_summaries" ||
+	stream === "training_status" ||
+	stream === "heart_rate";
 
 /**
  * Reads each requested stream in turn, from one page that stays on the app. The settings read
@@ -1504,6 +1550,30 @@ export async function collectGarminBrowser(
 				message: `${walk.unreadable} record(s) unreadable.`,
 			});
 		}
+<<<<<<< HEAD
+=======
+		if (dropped > 0) {
+			await ctx.emit({
+				type: "PROGRESS",
+				stream,
+				count: dropped,
+				message: `${dropped} day(s) of unreadable records could not be kept for another try.`,
+			});
+		}
+		// Only after the stream read every day it planned: a failed, deferred or capped read proves no boundary.
+		if (COVERAGE_STREAMS.has(stream) && walk.complete) {
+			await ctx.emit(
+				buildDetailCoverageMessage({
+					stream,
+					stateStream: stream,
+					requiredKeys: [],
+					hydratedKeys: [],
+					considered: walk.days,
+					covered: walk.days - walk.unreadable,
+				}),
+			);
+		}
+>>>>>>> origin/main
 		const reason: Reason | null = walk.failure
 			? walk.failure.reason
 			: walk.deferred

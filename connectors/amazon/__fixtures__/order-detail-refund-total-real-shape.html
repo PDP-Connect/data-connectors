@@ -1,0 +1,123 @@
+<!doctype html>
+<!--
+  Scrubbed from the markup of a real amazon.ca order detail page of a partly
+  returned order (2026-12): four one-item shipments, two delivered, one
+  "Return complete", one "Refunded". Ids, ASINs, titles, sellers, amounts,
+  names and addresses are synthetic; the element and data-component
+  structure is the live one. The charge summary ends with a "Refund Total"
+  row whose breakdown lives only in a popover data attribute. A returned
+  item's own return line (itemReturnEligibility) is empty; its status is on
+  the shipment.
+-->
+<html>
+<body>
+<div id="orderDetails">
+  <div data-component="orderCard">
+    <div class="a-box-inner">
+      <div data-component="shippingAddress">
+        <h5>Ship to</h5>
+        <ul class="a-unordered-list a-nostyle a-vertical">
+          <li><span class="a-list-item">Synthetic Person</span></li>
+          <li><span class="a-list-item">1 Example Street<br>TORONTO, ON M5V 0A1</span></li>
+          <li><span class="a-list-item">Canada</span></li>
+        </ul>
+      </div>
+      <div data-component="chargeSummary">
+        <div class="a-fixed-right-grid-col a-col-right" id="od-subtotals">
+          <h5>Order Summary</h5>
+          <ul class="a-unordered-list a-nostyle a-vertical">
+            <li><span class="a-list-item"><div class="a-row od-line-item-row">
+              <div class="a-column a-span7 od-line-item-row-label"><span class="a-size-base"><span>Item(s) Subtotal:</span></span></div>
+              <div class="a-column a-span5 od-line-item-row-content a-span-last"><span class="a-size-base a-color-base"> $185.00 </span></div>
+            </div></span></li>
+            <li><span class="a-list-item"><div class="a-row od-line-item-row">
+              <div class="a-column a-span7 od-line-item-row-label"><span class="a-size-base"><span>Shipping &amp; Handling:</span></span></div>
+              <div class="a-column a-span5 od-line-item-row-content a-span-last"><span class="a-size-base a-color-base"> $0.00 </span></div>
+            </div></span></li>
+            <li><span class="a-list-item"><div class="a-row od-line-item-row">
+              <div class="a-column a-span7 od-line-item-row-label"><span class="a-size-base"><span>Your Coupon Savings:</span></span></div>
+              <div class="a-column a-span5 od-line-item-row-content a-span-last"><span class="a-size-base a-color-base"> -$8.00 </span></div>
+            </div></span></li>
+            <li><span class="a-list-item"><div class="a-row od-line-item-row">
+              <div class="a-column a-span7 od-line-item-row-label"><span class="a-size-base"><span>Total before tax: <br></span></span></div>
+              <div class="a-column a-span5 od-line-item-row-content a-span-last"><span class="a-size-base a-color-base"> $177.00 </span></div>
+            </div></span></li>
+            <li><span class="a-list-item"><div class="a-row od-line-item-row">
+              <div class="a-column a-span7 od-line-item-row-label"><span class="a-size-base"><span>Estimated GST/HST:</span></span></div>
+              <div class="a-column a-span5 od-line-item-row-content a-span-last"><span class="a-size-base a-color-base"> $23.00 </span></div>
+            </div></span></li>
+            <li><span class="a-list-item"><div class="a-row od-line-item-row">
+              <div class="a-column a-span7 od-line-item-row-label"><span class="a-size-base a-color-base a-text-bold"><span>Grand Total:</span></span></div>
+              <div class="a-column a-span5 od-line-item-row-content a-span-last"><span class="a-size-base a-color-base a-text-bold"> $200.00 </span></div>
+            </div></span></li>
+            <li><span class="a-list-item"><div class="a-row od-line-item-row">
+              <div class="a-column a-span7 od-line-item-row-label">
+                <span class="a-declarative" data-action="a-popover" data-a-popover="{&quot;name&quot;:&quot;charge-summary-inline-popover-7&quot;,&quot;inlineContent&quot;:&quot;<span>Item(s) refund</span> $107.00 <span>Tax refund</span> $14.00 <span>Refund Total</span> $121.00&quot;}">
+                  <a href="javascript:void(0)" role="button" class="a-popover-trigger a-declarative"><span class="a-size-base a-color-base a-text-bold"><span>Refund Total</span></span><i class="a-icon a-icon-popover"></i></a>
+                </span>
+              </div>
+              <div class="a-column a-span5 od-line-item-row-content a-span-last"><span class="a-size-base a-color-base a-text-bold"> $121.00 </span></div>
+            </div></span></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div data-component="shipments">
+    <div class="a-box"><div class="a-box-inner">
+      <div data-component="shipmentStatus"><div class="a-row"><h4 class="a-color-base od-status-message"><span>Delivered 27 October</span></h4></div>
+        <div class="a-row od-status-message"><span>Package was left near the front door or porch</span></div></div>
+      <div data-component="purchasedItems"><div class="a-fixed-left-grid"><div class="a-fixed-left-grid-inner">
+        <div data-component="purchasedItemsLeftGrid"><div data-component="itemImage"><a class="a-link-normal" href="/dp/B0FAKE0101?ref_=fake"><img alt="" src="https://example.com/1.jpg"></a></div></div>
+        <div data-component="purchasedItemsRightGrid">
+          <div data-component="itemTitle"><div class="a-row"><a class="a-link-normal" href="/dp/B0FAKE0101?ref_=fake">Synthetic lamp shade</a></div></div>
+          <div data-component="orderedMerchant"><span class="a-size-small a-color-secondary">Sold by <a class="a-link-normal" href="/gp/aag/main?seller=FAKE">Synthetic Seller</a></span></div>
+          <div data-component="itemReturnEligibility"><span>Return window closed on November 26, 2026</span></div>
+          <div data-component="unitPrice"><span class="a-price a-text-price"><span class="a-offscreen">$45.00</span><span aria-hidden="true">$45.00</span></span></div>
+        </div>
+      </div></div></div>
+    </div></div>
+    <div class="a-box"><div class="a-box-inner">
+      <div data-component="shipmentStatus"><div class="a-row"><h4 class="a-color-base od-status-message"><span>Delivered 27 October</span></h4></div>
+        <div class="a-row od-status-message"><span>Package was left near the front door or porch</span></div></div>
+      <div data-component="purchasedItems"><div class="a-fixed-left-grid"><div class="a-fixed-left-grid-inner">
+        <div data-component="purchasedItemsLeftGrid"><div data-component="itemImage"><a class="a-link-normal" href="/dp/B0FAKE0102?ref_=fake"><img alt="" src="https://example.com/2.jpg"></a></div></div>
+        <div data-component="purchasedItemsRightGrid">
+          <div data-component="itemTitle"><div class="a-row"><a class="a-link-normal" href="/dp/B0FAKE0102?ref_=fake">Synthetic dumbbell</a></div></div>
+          <div data-component="orderedMerchant"><span class="a-size-small a-color-secondary">Sold by <a class="a-link-normal" href="/gp/aag/main?seller=FAKE">Synthetic Seller</a></span></div>
+          <div data-component="itemReturnEligibility"><span>Return window closed on November 26, 2026</span></div>
+          <div data-component="unitPrice"><span class="a-price a-text-price"><span class="a-offscreen">$25.00</span><span aria-hidden="true">$25.00</span></span></div>
+        </div>
+      </div></div></div>
+    </div></div>
+    <div class="a-box"><div class="a-box-inner">
+      <div data-component="shipmentStatus"><div class="a-row"><h4 class="a-color-base od-status-message"><span>Return complete</span></h4></div>
+        <div class="a-row od-status-message"><span>Your return is complete. Your refund has been issued.</span></div></div>
+      <div data-component="purchasedItems"><div class="a-fixed-left-grid"><div class="a-fixed-left-grid-inner">
+        <div data-component="purchasedItemsLeftGrid"><div data-component="itemImage"><a class="a-link-normal" href="/dp/B0FAKE0103?ref_=fake"><img alt="" src="https://example.com/3.jpg"></a></div></div>
+        <div data-component="purchasedItemsRightGrid">
+          <div data-component="itemTitle"><div class="a-row"><a class="a-link-normal" href="/dp/B0FAKE0103?ref_=fake">Synthetic pendant light</a></div></div>
+          <div data-component="orderedMerchant"><span class="a-size-small a-color-secondary">Sold by <a class="a-link-normal" href="/gp/aag/main?seller=FAKE">Synthetic Seller</a></span></div>
+          <div data-component="itemReturnEligibility"></div>
+          <div data-component="unitPrice"><span class="a-price a-text-price"><span class="a-offscreen">$30.00</span><span aria-hidden="true">$30.00</span></span></div>
+        </div>
+      </div></div></div>
+    </div></div>
+    <div class="a-box"><div class="a-box-inner">
+      <div data-component="shipmentStatus"><div class="a-row"><h4 class="a-color-base od-status-message"><span>Refunded</span></h4></div>
+        <div class="a-row od-status-message"><span>Your return is in transit. Your refund has been issued.</span></div></div>
+      <div data-component="purchasedItems"><div class="a-fixed-left-grid"><div class="a-fixed-left-grid-inner">
+        <div data-component="purchasedItemsLeftGrid"><div data-component="itemImage"><a class="a-link-normal" href="/dp/B0FAKE0104?ref_=fake"><img alt="" src="https://example.com/4.jpg"></a></div></div>
+        <div data-component="purchasedItemsRightGrid">
+          <div data-component="itemTitle"><div class="a-row"><a class="a-link-normal" href="/dp/B0FAKE0104?ref_=fake">Synthetic chandelier</a></div></div>
+          <div data-component="orderedMerchant"><span class="a-size-small a-color-secondary">Sold by <a class="a-link-normal" href="/gp/aag/main?seller=FAKE">Synthetic Seller</a></span></div>
+          <div data-component="itemReturnEligibility"></div>
+          <div data-component="unitPrice"><span class="a-price a-text-price"><span class="a-offscreen">$85.00</span><span aria-hidden="true">$85.00</span></span></div>
+        </div>
+      </div></div></div>
+    </div></div>
+  </div>
+  <div data-component="cancelled"></div>
+</div>
+</body>
+</html>

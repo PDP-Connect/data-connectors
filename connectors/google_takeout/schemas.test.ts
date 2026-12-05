@@ -228,6 +228,30 @@ test("photoEventTimeMs prefers photoTakenTime over creationTime", () => {
 	assert.ok(iso.startsWith("2024-06-05"));
 });
 
+test("photoEventTimeMs reads a Takeout timestamp of Unix seconds", () => {
+	assert.equal(
+		photoEventTimeMs({
+			photoTakenTime: {
+				timestamp: "1717600000",
+				formatted: "Jun 5, 2024, 3:06:40 PM UTC",
+			},
+			creationTime: { timestamp: "1717700000" },
+		}),
+		1_717_600_000_000,
+	);
+});
+
+test("photoEventTimeMs falls back to creationTime when photoTakenTime is unusable", () => {
+	assert.equal(
+		photoEventTimeMs({
+			photoTakenTime: { timestamp: "not a time" },
+			creationTime: { timestamp: "1717700000" },
+		}),
+		1_717_700_000_000,
+	);
+	assert.equal(photoEventTimeMs({ photoTakenTime: { timestamp: "" } }), null);
+});
+
 test("photos schema rejects out-of-range latitude", () => {
 	const rec = {
 		id: "a".repeat(24),
@@ -264,4 +288,66 @@ test("photos schema rejects an unrecognized hydration_status", () => {
 		hydration_error: null,
 	};
 	assert.equal(photosSchema.safeParse(rec).success, false);
+});
+
+test("an exact photo sidecar wins even when a plausible supplemental copy appears first", () => {
+	const filename = "synthetic-image.jpg";
+	assert.equal(
+		matchSidecarFilename(filename, [
+			"synthetic-image.jpg.supplemental-metadata.json",
+			"synthetic-image.jpg.json",
+		]),
+		"synthetic-image.jpg.json",
+	);
+});
+
+test("photo metadata keeps EXIF coordinates as a source group and preserves zero", () => {
+	const record = buildPhotoRecord(
+		"synthetic.jpg",
+		"2026-01-02T00:00:00Z",
+		null,
+		{
+			geoDataExif: { latitude: 0 },
+			geoData: { latitude: 1, longitude: 2, altitude: 3 },
+		},
+	);
+	assert.equal(record.latitude, 0);
+	assert.equal(record.longitude, null);
+	assert.equal(record.altitude, null);
+});
+
+test("search identity is the query, whether it comes from the title or the search link", () => {
+	const time = "2026-01-02T00:00:00Z";
+	const prefixed = buildSearchRecord({ time, title: "Searched for sample" });
+	const linked = buildSearchRecord({
+		time,
+		title: "Sample localized title",
+		titleUrl: "https://www.google.com/search?q=sample",
+	});
+	const different = buildSearchRecord({
+		time,
+		title: "Searched for other sample",
+	});
+	assert.ok(prefixed && linked && different);
+	assert.equal(prefixed.query, "sample");
+	assert.equal(linked.query, "sample");
+	assert.equal(prefixed.id, linked.id);
+	assert.notEqual(prefixed.id, different.id);
+});
+
+test("Search activity that is not a search builds no search record", () => {
+	const time = "2026-01-02T00:00:00Z";
+	for (const entry of [
+		{
+			time,
+			title: "Visited Example Domain",
+			titleUrl: "https://www.google.com/url?q=https://example.com/&usg=x",
+		},
+		{ time, title: "Visited Example Ad", titleUrl: "https://www.google.com" },
+		{ time, title: "2 notifications" },
+		{ time, title: "Google will start using new settings for Search" },
+		{ time, title: "sample", titleUrl: "https://example.com/search?q=x" },
+	]) {
+		assert.equal(buildSearchRecord(entry), null, entry.title);
+	}
 });

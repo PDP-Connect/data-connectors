@@ -75,7 +75,7 @@ export function validateDeclaredItemCount(value: unknown): number | null {
 	if (!Number.isFinite(value)) {
 		return null;
 	}
-	if (!Number.isInteger(value)) {
+	if (!Number.isSafeInteger(value)) {
 		return null;
 	}
 	if (value < 0) {

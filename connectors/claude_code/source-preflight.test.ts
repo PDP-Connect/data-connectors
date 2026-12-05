@@ -181,11 +181,28 @@ test("claude_code context_mode is diagnostics-only, not a requestable stream", a
 		'{"private":"do-not-emit"}',
 	);
 
-	const result = await runConnectorProcess({
+	const rejected = await runConnectorProcess({
 		env: { CLAUDE_CODE_HOME: claudeHome },
 		start: {
 			scope: {
 				streams: [{ name: "context_mode" }],
+			},
+			type: "START",
+		},
+	});
+	assert.notEqual(rejected.exitCode, 0);
+	const done = rejected.messages.findLast(
+		(message): message is Extract<EmittedMessage, { type: "DONE" }> =>
+			message.type === "DONE",
+	);
+	assert.equal(done?.status, "failed");
+	assert.match(done?.error?.message ?? "", /unknown requested stream: context_mode/);
+
+	const result = await runConnectorProcess({
+		env: { CLAUDE_CODE_HOME: claudeHome },
+		start: {
+			scope: {
+				streams: [{ name: "cache_inventory" }],
 			},
 			type: "START",
 		},

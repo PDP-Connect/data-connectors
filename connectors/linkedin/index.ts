@@ -49,6 +49,11 @@
  *     `profileEducations[].grade` value set.
  *
  * CHANGES
+ *   v0.3.46 (2026-11-18) - a full decoration that leaves out `summary` or
+ *     `industry` (a member with no About text or no industry) yields empty
+ *     fields, not a withheld profile row. Prod 2026-11-05..18: 203 of about
+ *     250 collected runs withheld the profile for it, and a profile-only
+ *     request failed outright.
  *   v0.3.3 (2026-09-24) — detect LinkedIn readiness during sign-in and
  *     continue collection automatically after `/voyager/api/me` succeeds.
  *   v0.3.2 (2026-09-24) — navigate to LinkedIn login before the manual
@@ -123,6 +128,11 @@ const LINKEDIN_FEED_URL = "https://www.linkedin.com/feed/";
 const LINKEDIN_LOGIN_URL = "https://www.linkedin.com/login";
 const SESSION_COOKIE = /li_at|JSESSIONID/;
 const CONNECTIONS_PAGE_SIZE = 40;
+<<<<<<< HEAD
+=======
+// LinkedIn caps first-degree connections at 30,000; still read the empty boundary.
+const CONNECTIONS_MAX = 30_000;
+>>>>>>> origin/main
 const RESOLVE_BATCH_SIZE = 20;
 const PAGE_DELAY_MS = 500;
 
@@ -323,6 +333,11 @@ async function fetchDashProfile(
 }
 
 const SKILLS_PAGE_SIZE = 20;
+<<<<<<< HEAD
+=======
+// Bound work even when the provider reports a nonsensical total or returns tiny pages.
+const SKILLS_MAX_PAGES = 100;
+>>>>>>> origin/main
 
 interface SkillsWalk {
 	/** Every skill, when the walk proved the whole list; otherwise absent. */
@@ -432,7 +447,11 @@ async function fetchConnections(
 		...(error ? { error } : {}),
 	});
 
+<<<<<<< HEAD
 	while (true) {
+=======
+	while (start <= CONNECTIONS_MAX) {
+>>>>>>> origin/main
 		const result = await voyagerFetch<VoyagerConnectionsResponse>(
 			page,
 			`/voyager/api/relationships/dash/connections?count=${CONNECTIONS_PAGE_SIZE}&q=search&sortType=RECENTLY_ADDED&start=${start}`,

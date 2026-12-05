@@ -22,7 +22,7 @@ import type {
  * display string like `"$12.34"`; parse that as a last resort. Never guess a
  * value from a display string that doesn't parse cleanly — return null.
  */
-const DOLLAR_STRING_RE = /^\$?(\d[\d,]*)\.(\d{2})$/;
+const DOLLAR_STRING_RE = /^\$?(\d+|\d{1,3}(?:,\d{3})+)\.(\d{2})$/;
 
 export function centsFromMonetary(
 	value: DoorDashMonetaryFields | string | number | null | undefined,
@@ -109,7 +109,9 @@ export function orderRecord(node: DoorDashOrderNode): OrderRecord | null {
 	if (!id) {
 		return null;
 	}
-	const items = Array.isArray(node.orderItems) ? node.orderItems : [];
+	const itemCount = Array.isArray(node.orderItems)
+		? node.orderItems.length
+		: null;
 	return {
 		id,
 		order_date: normalizeOrderDate(node.createdAt),
@@ -129,7 +131,7 @@ export function orderRecord(node: DoorDashOrderNode): OrderRecord | null {
 		// observed (it only ever captured a display total). Never fabricate
 		// one; null is the honest "not present on this response" signal.
 		payment_method_summary: null,
-		item_count: items.length > 0 ? items.length : node.orderItems ? 0 : null,
+		item_count: itemCount,
 	};
 }
 

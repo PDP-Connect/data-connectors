@@ -38,14 +38,16 @@ const nonNegativeCents = z.number().int().min(0).max(10_000_000_000);
 const accountIdSchema = z.string().min(1).max(128);
 
 // Clean-string guard: catches accidentally-captured DOM innerText leaks.
-const CRUFT_PATTERNS =
-	/Loading|Please wait|undefined|\[object Object\]|<[a-z]+>|\n\n/i;
+const CRUFT_PATTERNS = /\[object Object\]|<[a-z]+>|\n\n/i;
+// UI placeholders are standalone display states, not words inside merchant text.
+const UI_PLACEHOLDER =
+	/^(?:loading(?:[.!…,]*\s+please wait)?|please wait|undefined)[.!…]*$/i;
 const cleanString = (maxLen: number): z.ZodString =>
 	z
 		.string()
 		.min(1)
 		.max(maxLen)
-		.refine((s) => !CRUFT_PATTERNS.test(s), {
+		.refine((s) => !CRUFT_PATTERNS.test(s) && !UI_PLACEHOLDER.test(s.trim()), {
 			message: "looks like DOM/UI cruft",
 		});
 
@@ -154,6 +156,7 @@ export const balanceSchema = z.object({
 	as_of: dateTimeString,
 	ledger_balance_cents: cents.nullable(),
 	available_balance_cents: cents.nullable(),
+	currency: z.string().regex(/^[A-Z]{3}$/, "must be ISO-4217 3-letter code"),
 });
 
 // ─── Registry ───────────────────────────────────────────────────────────

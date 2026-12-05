@@ -70,6 +70,8 @@ function synthCache(overrides: Partial<ApolloCache> = {}): ApolloCache {
 for (const [label, price] of [
 	["split integer", "<span>$1</span><span>9.99</span>"],
 	["split currency and fraction", "<span>$</span><span>19</span><span>.99</span>"],
+	["whitespace around dollar split", "<span> $  </span> <span> 19 </span> <span> .99 </span>"],
+	["whitespace after incomplete dollar decimal", "<span>$19.</span> <span>99</span>"],
 ]) {
 	test(`parseDomOrderCards preserves ${label} price fragments`, () => {
 		const orders = parseDomOrderCards(
@@ -84,7 +86,11 @@ for (const [label, price] of [
 
 test("parseDomOrderCards keeps cents and unit for a split ISO-suffix price", () => {
 	const orders = parseDomOrderCards(
+<<<<<<< HEAD
 		'<div class="order-card"><a href="/orders/iso-split">Acme Goods</a><div><span>12</span><span>.50 USD</span></div><div>Shipped</div></div>',
+=======
+		'<div class="order-card"><a href="/orders/split-iso">Acme Goods</a><div><span>12</span><span>.50 USD</span></div><div>Shipped</div></div>',
+>>>>>>> origin/main
 	);
 	assert.equal(orders.length, 1);
 	assert.equal(orders[0]?.totalCents, 1250);
@@ -93,6 +99,7 @@ test("parseDomOrderCards keeps cents and unit for a split ISO-suffix price", () 
 });
 
 test("parseDomOrderCards does not join an ISO fraction across blocks or onto a complete price", () => {
+<<<<<<< HEAD
 	const blocks = parseDomOrderCards(
 		'<div class="order-card"><a href="/orders/iso-blocks">Acme Goods</a><div>12</div><div>.50 USD</div></div>',
 	);
@@ -101,17 +108,114 @@ test("parseDomOrderCards does not join an ISO fraction across blocks or onto a c
 		'<div class="order-card"><a href="/orders/iso-complete">Acme Goods</a><div><span>$12.34</span><span>.50 USD</span></div></div>',
 	);
 	assert.equal(complete[0]?.totalCents, 1234);
+=======
+	const blocked = parseDomOrderCards(
+		'<div class="order-card"><a href="/orders/blocked-iso">Acme Goods</a><div>12</div><div>.50 USD</div><div>Shipped</div></div>',
+	);
+	assert.notEqual(blocked[0]?.totalCents, 1250);
+	const complete = parseDomOrderCards(
+		'<div class="order-card"><a href="/orders/complete-iso">Acme Goods</a><div><span>$12.34</span><span>.50 USD</span></div><div>Shipped</div></div>',
+	);
+	assert.equal(complete[0]?.totalCents, 1234);
+	assert.equal(complete[0]?.currency, "USD");
+});
+
+test("parseDomOrderCards preserves the decimal in an inline ISO price", () => {
+	const [order] = parseDomOrderCards(
+		'<div class="order-card"><a href="/orders/inline-iso">Acme Goods</a><div><span>12</span><span>.50</span><span>USD</span></div><div>Shipped</div></div>',
+	);
+	assert.equal(order?.totalCents, 1250);
+	assert.equal(order?.currency, "USD");
+});
+
+test("parseDomOrderCards preserves ISO cents split inside the fractional digits", () => {
+	for (const price of [
+		"<span>12.</span><span>50 USD</span>",
+		"<span>12.5</span><span>0 USD</span>",
+		"<span>12</span><span>.50</span><span>USD</span>",
+	]) {
+		const [order] = parseDomOrderCards(`<div class="order-card"><a href="/orders/iso-fraction-split">Acme Goods</a><div>${price}</div><div>Shipped</div></div>`);
+		assert.equal(order?.totalCents, 1250, price);
+		assert.equal(order?.currency, "USD");
+	}
+});
+
+test("parseDomOrderCards joins an inline ISO decimal tail and a standalone currency", () => {
+	for (const fields of [
+		"<span>12.5</span><span>0</span><span>USD</span>",
+		"<span>12.</span><span>50</span><span>USD</span>",
+	]) {
+		const [order] = parseDomOrderCards(`<div class="order-card"><a href="/orders/iso-tail">Shop</a><div>${fields}<span>2 items</span></div><div>Shipped</div></div>`);
+		assert.equal(order?.totalCents, 1250, fields);
+		assert.equal(order?.currency, "USD");
+		assert.equal(order?.itemCount, 2);
+		assert.equal(order?.status, "Shipped");
+	}
+});
+
+test("parseDomOrderCards does not merge an independent ISO amount across blocks or depth", () => {
+	for (const fields of [
+		"<div><span>12.5</span></div><div><span>9</span><span>USD</span></div>",
+		"<div><span>12.5</span><span><b>9</b></span><span>USD</span></div>",
+	]) {
+		const [order] = parseDomOrderCards(`<div class="order-card"><a href="/orders/iso-separate">Shop</a>${fields}<div>Shipped</div></div>`);
+		assert.equal(order?.totalCents, 900, fields);
+		assert.equal(order?.currency, "USD");
+		assert.equal(order?.status, "Shipped");
+	}
+});
+
+test("parseDomOrderCards keeps a whole-dollar price separate from an adjacent item count", () => {
+	const [order] = parseDomOrderCards('<div class="order-card"><a href="/orders/whole-dollar-items">Acme Goods</a><div><span>$19</span><span>2 items</span></div><div>Shipped</div></div>');
+	assert.equal(order?.totalCents, 1900);
+	assert.equal(order?.itemCount, 2);
+});
+
+test("parseDomOrderCards preserves whole ISO and dollar-inline prices", () => {
+	for (const price of ["12.50 USD", "<span>$12</span><span>.50</span>"]) {
+		const [order] = parseDomOrderCards(`<div class="order-card"><a href="/orders/split-control">Shop</a><div>${price}</div></div>`);
+		assert.equal(order?.totalCents, 1250);
+		assert.equal(order?.currency, "USD");
+	}
+});
+
+test("parseDomOrderCards reads a decimal price in its own block as cents", () => {
+	const [order] = parseDomOrderCards(
+		'<div class="order-card"><a href="/orders/separate-blocks">Shop</a><div>12</div><div>.50 USD</div></div>',
+	);
+	assert.equal(order?.totalCents, 50);
+	assert.equal(order?.currency, "USD");
+});
+
+test("parseDomOrderCards joins a split ISO price only when the integer is its own fragment", () => {
+	for (const { fields, totalCents } of [
+		{ fields: "<span>12</span><span>.50 USD</span>", totalCents: 1250 },
+		{ fields: "<span>Order 12</span><span>.50 USD</span>", totalCents: 50 },
+		{ fields: "<span>.50 USD</span>", totalCents: 50 },
+	]) {
+		const [order] = parseDomOrderCards(
+			`<div class="order-card"><a href="/orders/split-fragments">Shop</a><div>${fields}</div></div>`,
+		);
+		assert.equal(order?.totalCents, totalCents, fields);
+		assert.equal(order?.currency, "USD");
+	}
+>>>>>>> origin/main
 });
 
 test("parseDomOrderCards keeps two orders that read the same but have different order links", () => {
 	const card = (id: string) =>
 		`<div class="order-card"><a href="/orders/${id}">Acme Goods</a><div><span>$12.50</span> <span>2 items</span></div><div>Delivered</div></div>`;
+<<<<<<< HEAD
 	const { orders, unkeyedCardCount } = parseDomOrderCardsWithCoverage(`<main>${card("same-a")}${card("same-b")}</main>`);
 	assert.equal(unkeyedCardCount, 0);
+=======
+	const orders = parseDomOrderCards(`<main>${card("same-a")}${card("same-b")}</main>`);
+>>>>>>> origin/main
 	assert.equal(orders.length, 2);
 	assert.equal(new Set(orders.map((order) => order.id)).size, 2);
 });
 
+<<<<<<< HEAD
 test("Shop DOM cards without their own order link are counted once and never emitted", () => {
 	const html = `<main>
 		<div class="order-card"><a href="/account/order-history">Acme Goods</a><a href="/merchant/acme">Store</a><div>2 items · $12.50</div></div>
@@ -121,6 +225,8 @@ test("Shop DOM cards without their own order link are counted once and never emi
 	assert.deepEqual(parseDomOrderCards(html), []);
 });
 
+=======
+>>>>>>> origin/main
 test("parseDomOrderCards reads status after a nested order summary", () => {
 	const orders = parseDomOrderCards(
 		'<div class="order-card"><a href="/orders/nested-summary">Acme Goods</a><div><span>$5.00</span> <span>2 items</span></div><div>Delivered</div></div>',

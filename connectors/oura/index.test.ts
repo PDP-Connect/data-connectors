@@ -26,7 +26,7 @@ function unpacedGovernor(): ReturnType<typeof createConnectorHttpGovernor> {
 }
 
 interface OuraPageFixture {
-	data: Array<{
+	data?: Array<{
 		average_breath?: number;
 		contributors?: Record<string, number>;
 		day: string;
@@ -72,6 +72,7 @@ function withOuraPages<T>(
 function withOuraEndpointPages<T>(
 	pagesByEndpoint: Record<string, OuraPageFixture[]>,
 	run: (requested: URL[]) => Promise<T>,
+	failureByEndpoint: Record<string, Error> = {},
 ): Promise<T> {
 	const original = globalThis.fetch;
 	const requested: URL[] = [];
@@ -80,6 +81,10 @@ function withOuraEndpointPages<T>(
 		const url = new URL(String(input));
 		requested.push(url);
 		const endpoint = url.pathname.split("/").at(-1) ?? "";
+		const failure = failureByEndpoint[endpoint];
+		if (failure) {
+			return Promise.reject(failure);
+		}
 		const queue = pagesByEndpoint[endpoint] ?? [];
 		const i = indexByEndpoint[endpoint] ?? 0;
 		indexByEndpoint[endpoint] = i + 1;
@@ -158,6 +163,27 @@ function truncationSkip(
 	);
 }
 
+test("a malformed final page cannot advance the activity checkpoint", async () => {
+	const { ctx, messages, records } = makeContext({
+		state: { activity: { last_day: "2030-01-01" } },
+	});
+	await assert.rejects(
+		withOuraPages(
+			[
+				{
+					data: [{ id: "synthetic-page-row", day: "2030-01-02" }],
+					next_token: "synthetic-next",
+				},
+				{ next_token: null },
+			],
+			() => collectOura(ctx, { httpGovernor: unpacedGovernor() }),
+		),
+		/oura_invalid_page: daily_activity response must contain a data array/,
+	);
+	assert.equal(records.length, 0);
+	assert.equal(lastStateCursor(messages, "activity"), undefined);
+});
+
 test("a walk that exhausts naturally advances the cursor and discloses no truncation", async () => {
 	// No `next_token` on the final page is the provider saying it has nothing
 	// more. This is the behavior-preservation case: unchanged from before.
@@ -186,6 +212,250 @@ test("a walk that exhausts naturally advances the cursor and discloses no trunca
 	);
 });
 
+<<<<<<< HEAD
+=======
+test("a capped walk is distinguishable from an exhausted one and holds the cursor at unread history", async () => {
+	// Two pages, both advertising a next_token, with a 1-page ceiling: the
+	// provider still has more when the budget runs out. Advancing `last_day` to
+	// 2026-08-02 would make every unread day after it unreachable.
+	const { ctx, messages, records } = makeContext({
+		state: { activity: { last_day: "2026-07-31" } },
+	});
+	await withOuraPages(
+		[
+			{
+				data: [{ id: "a1", day: "2026-08-02", score: 80 }],
+				next_token: "tok-2",
+			},
+			{
+				data: [{ id: "a2", day: "2026-08-03", score: 85 }],
+				next_token: "tok-3",
+			},
+		],
+		() => collectOura(ctx, { httpGovernor: unpacedGovernor(), maxPages: 1 }),
+	);
+
+	assert.equal(records.length, 1, "the enumerated prefix may still be emitted");
+
+	const skip = truncationSkip(messages, "activity");
+	assert.ok(skip, "a truncated walk must disclose itself to the owner");
+	assert.equal(skip.reason, "older_pages_deferred_page_budget");
+	assert.match(
+		skip.message,
+		/1-page limit/,
+		"the disclosed ceiling must be the one actually enforced",
+	);
+
+	assert.deepEqual(
+		lastStateCursor(messages, "activity"),
+		{ last_day: "2026-07-31" },
+		"a capped walk must hold the day it started from, never advance past unread history",
+	);
+});
+
+test("a capped walk with no prior cursor holds at null rather than claiming a latest day", async () => {
+	const { ctx, messages } = makeContext();
+	await withOuraPages(
+		[
+			{
+				data: [{ id: "a1", day: "2026-08-02", score: 80 }],
+				next_token: "tok-2",
+			},
+			{
+				data: [{ id: "a2", day: "2026-08-03", score: 85 }],
+				next_token: "tok-3",
+			},
+		],
+		() => collectOura(ctx, { httpGovernor: unpacedGovernor(), maxPages: 1 }),
+	);
+
+	assert.ok(
+		truncationSkip(messages, "activity"),
+		"a truncated first-ever walk still discloses truncation",
+	);
+	assert.deepEqual(
+		lastStateCursor(messages, "activity"),
+		{ last_day: null },
+		"a first run that is capped must not claim it reached a latest day",
+	);
+});
+
+test("the page ceiling is what stops the walk — it does not fetch past its budget", async () => {
+	const { ctx } = makeContext();
+	const requested = await withOuraPages(
+		[
+			{ data: [{ id: "a1", day: "2026-08-01" }], next_token: "tok-2" },
+			{ data: [{ id: "a2", day: "2026-08-02" }], next_token: "tok-3" },
+			{ data: [{ id: "a3", day: "2026-08-03" }], next_token: "tok-4" },
+		],
+		async (urls) => {
+			await collectOura(ctx, { httpGovernor: unpacedGovernor(), maxPages: 2 });
+			return urls;
+		},
+	);
+
+	assert.equal(requested.length, 2, "a 2-page budget fetches exactly 2 pages");
+	assert.equal(
+		requested[0]?.searchParams.get("next_token"),
+		null,
+		"the first page carries no continuation token",
+	);
+	assert.equal(
+		requested[1]?.searchParams.get("next_token"),
+		"tok-2",
+		"the second page follows the provider's token",
+	);
+});
+
+test("truncation is disclosed and the cursor withheld per stream, not once per run", async () => {
+	// Each Oura stream walks independently, so a cap reached on one stream must
+	// report and withhold on that stream alone.
+	const { ctx, messages } = makeContext({
+		state: {
+			sleep: { last_day: "2026-07-01" },
+			activity: { last_day: "2026-07-31" },
+		},
+		streams: [{ name: "sleep" }, { name: "activity" }],
+	});
+	await withOuraEndpointPages(
+		{
+			// sleep: one page, exhausted (both the session and daily_sleep walks).
+			sleep: [{ data: [{ id: "s1", day: "2026-08-05" }], next_token: null }],
+			daily_sleep: [
+				{
+					data: [{ id: "ds1", day: "2026-08-05", score: 80 }],
+					next_token: null,
+				},
+			],
+			// activity: still advertising more when the 1-page budget runs out.
+			daily_activity: [
+				{ data: [{ id: "a1", day: "2026-08-06" }], next_token: "tok-2" },
+			],
+		},
+		() => collectOura(ctx, { httpGovernor: unpacedGovernor(), maxPages: 1 }),
+	);
+
+	assert.equal(
+		truncationSkip(messages, "sleep"),
+		undefined,
+		"the exhausted stream must not claim truncation",
+	);
+	assert.deepEqual(
+		lastStateCursor(messages, "sleep"),
+		{ last_day: "2026-08-05" },
+		"the exhausted stream advances normally",
+	);
+
+	assert.ok(
+		truncationSkip(messages, "activity"),
+		"the capped stream discloses truncation",
+	);
+	assert.deepEqual(
+		lastStateCursor(messages, "activity"),
+		{ last_day: "2026-07-31" },
+		"the capped stream holds its own cursor",
+	);
+});
+
+test("same-day sleep sessions keep distinct ids and share the daily aggregate", async () => {
+	const { ctx, records } = makeContext({ streams: [{ name: "sleep" }] });
+	await withOuraEndpointPages(
+		{
+			sleep: [
+				{
+					data: [
+						{
+							id: "00000000-0000-4000-8000-000000000001",
+							day: "2026-08-05",
+							type: "long_sleep",
+						},
+						{
+							id: "00000000-0000-4000-8000-000000000002",
+							day: "2026-08-05",
+							type: "late_nap",
+						},
+					],
+					next_token: null,
+				},
+			],
+			daily_sleep: [
+				{
+					data: [
+						{
+							id: "aggregate-fixture",
+							day: "2026-08-05",
+							score: 81,
+							contributors: { efficiency: 88 },
+						},
+					],
+					next_token: null,
+				},
+			],
+		},
+		() => collectOura(ctx, { httpGovernor: unpacedGovernor() }),
+	);
+	assert.deepEqual(
+		records.map(({ stream, data }) => [
+			stream,
+			data.id,
+			data.type,
+			data.sleep_score,
+			data.contributors,
+		]),
+		[
+			[
+				"sleep",
+				"00000000-0000-4000-8000-000000000001",
+				"long_sleep",
+				81,
+				{ efficiency: 88 },
+			],
+			[
+				"sleep",
+				"00000000-0000-4000-8000-000000000002",
+				"late_nap",
+				81,
+				{ efficiency: 88 },
+			],
+		],
+	);
+});
+
+test("an exhausted activity response keeps the newest day when the last row is older", async () => {
+	const { ctx, records, messages } = makeContext({
+		state: { activity: { last_day: "2026-08-01" } },
+	});
+	await withOuraPages(
+		[
+			{
+				data: [
+					{
+						id: "00000000-0000-4000-8000-000000000003",
+						day: "2026-08-06",
+						score: 80,
+					},
+					{
+						id: "00000000-0000-4000-8000-000000000004",
+						day: "2026-08-03",
+						score: 79,
+					},
+				],
+				next_token: null,
+			},
+		],
+		() => collectOura(ctx, { httpGovernor: unpacedGovernor() }),
+	);
+	assert.deepEqual(
+		records.map(({ data }) => data.day),
+		["2026-08-06", "2026-08-03"],
+	);
+	assert.deepEqual(lastStateCursor(messages, "activity"), {
+		last_day: "2026-08-06",
+	});
+	assert.equal(truncationSkip(messages, "activity"), undefined);
+});
+
+>>>>>>> origin/main
 test("sleep joins its per-session document with the same day's daily_sleep score and contributors", async () => {
 	const { ctx, records } = makeContext({ streams: [{ name: "sleep" }] });
 	await withOuraEndpointPages(
@@ -279,6 +549,7 @@ test("each collection drains 120 pages before committing the latest cursor", asy
 	}
 });
 
+<<<<<<< HEAD
 for (const [stream, endpoint] of [
 	["activity", "daily_activity"],
 	["sleep", "daily_sleep"],
@@ -304,3 +575,49 @@ for (const [stream, endpoint] of [
 		assert.equal(lastStateCursor(messages, stream), undefined);
 	});
 }
+=======
+test("a rejected daily_sleep walk holds sleep and lets readiness and activity finish", async () => {
+	const { ctx, messages, records } = makeContext({
+		state: { sleep: { last_day: "2026-07-01" } },
+		streams: [{ name: "sleep" }, { name: "readiness" }, { name: "activity" }],
+	});
+	const failures: Array<{
+		message: string;
+		retryable: boolean;
+		stream: string;
+	}> = [];
+	ctx.reportStreamFailure = (stream, message, options) => {
+		failures.push({ stream, message, retryable: options?.retryable === true });
+		return Promise.resolve();
+	};
+
+	await withOuraEndpointPages(
+		{
+			sleep: [{ data: [{ id: "s1", day: "2026-08-05" }] }],
+			daily_readiness: [{ data: [{ id: "r1", day: "2026-08-06" }] }],
+			daily_activity: [{ data: [{ id: "a1", day: "2026-08-07" }] }],
+		},
+		() => collectOura(ctx, { httpGovernor: unpacedGovernor() }),
+		{ daily_sleep: new Error("fetch failed: synthetic helper failure") },
+	);
+
+	assert.deepEqual(failures, [
+		{
+			stream: "sleep",
+			message: "Could not read Oura daily sleep scores",
+			retryable: true,
+		},
+	]);
+	assert.deepEqual(
+		records.map(({ stream }) => stream),
+		["readiness", "activity"],
+	);
+	assert.equal(lastStateCursor(messages, "sleep"), undefined);
+	assert.deepEqual(lastStateCursor(messages, "readiness"), {
+		last_day: "2026-08-06",
+	});
+	assert.deepEqual(lastStateCursor(messages, "activity"), {
+		last_day: "2026-08-07",
+	});
+});
+>>>>>>> origin/main

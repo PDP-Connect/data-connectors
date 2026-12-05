@@ -83,6 +83,15 @@ export function parseChatsPage(json: unknown): Page<ChatRow> {
 	if (!parsed.success) {
 		throw new CharacterAiPayloadError("chats/recent", issuesOf(parsed.error));
 	}
+	const nextToken = nextTokenOf(parsed.data.meta);
+	if (parsed.data.chats === undefined) {
+		// An account with no chats answers without the list. Only the last page
+		// may say that: a page that points to more without a list is a real change.
+		if (nextToken !== null) {
+			throw new CharacterAiPayloadError("chats/recent", "chats: missing on a page that has a next page");
+		}
+		return { items: [], nextToken: null };
+	}
 	const items: ChatRow[] = [];
 	let unkeyed = 0;
 	for (const row of parsed.data.chats) {
@@ -104,7 +113,7 @@ export function parseChatsPage(json: unknown): Page<ChatRow> {
 	}
 	return {
 		items,
-		nextToken: nextTokenOf(parsed.data.meta),
+		nextToken,
 		...(unkeyed > 0 ? { unkeyed } : {}),
 	};
 }

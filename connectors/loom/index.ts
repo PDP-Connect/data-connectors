@@ -26,7 +26,9 @@ runConnector({
 				waitUntil: "domcontentloaded",
 				timeout: 30_000,
 			})
-			.catch((): undefined => undefined);
+			.catch((): never => {
+				throw new Error("loom_navigation_failed");
+			});
 		await politeDelay(3000);
 		await emit({
 			type: "SKIP_RESULT",

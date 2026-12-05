@@ -329,6 +329,17 @@ test("buildSlashCommandRecord: nested idPath + fallback base", () => {
 	assert.equal(r.mtime_epoch, 1);
 });
 
+test("extractContent: empty nested content does not hide outer text", () => {
+	assert.equal(extractContent({ content: [], text: "hello" }), "hello");
+	assert.equal(
+		extractContent({
+			content: [{ type: "text", text: "inner" }],
+			text: "outer",
+		}),
+		"inner",
+	);
+});
+
 // ─── applyProjectDirScope / parseCsvEnv ──────────────────────────────────
 
 test("applyProjectDirScope: include narrows by substring match", () => {

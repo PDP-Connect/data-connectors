@@ -9,7 +9,11 @@
 	},
 	"connector_key": "apple-health",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
+<<<<<<< HEAD
 	"version": "0.2.11",
+=======
+	"version": "0.2.16",
+>>>>>>> origin/main
 	"display_name": "Apple Health",
 	"brand": {
 		"icon": "icon.svg",

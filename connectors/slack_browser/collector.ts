@@ -119,8 +119,12 @@ export const MAX_SEARCH_PAGES = 100;
 export const DEFAULT_CONCURRENCY = 3;
 const MAX_PAGES_PER_THREAD = 200;
 const MAX_OTHER_LIST_PAGES = 500;
-// A channel inventory progress guard, not a listing-size limit.
-const NO_PROGRESS_PAGE_GUARD = 16;
+/**
+ * Backstop for the channel inventory, which may page through empty pages:
+ * far above any real workspace, low enough that a source that keeps handing
+ * out fresh cursors cannot hold the run forever.
+ */
+const MAX_INVENTORY_PAGES = 5000;
 /** Slack allows up to 999 per history page; fewer round trips on busy channels. */
 const HISTORY_PAGE_LIMIT = "999";
 const LIST_PAGE_LIMIT = "200";
@@ -356,7 +360,13 @@ function countFullScan(
 	);
 }
 
-/** Every page of a cursor-paginated list method. */
+/**
+ * Every page of a cursor-paginated list method. A `"to_end"` listing (the
+ * channel inventory) follows fresh cursors until Slack stops returning one:
+ * Slack filters these pages server-side, so a page can be empty and still
+ * carry a new cursor. It refuses a repeated cursor, and stops at a large
+ * page backstop. Other listings keep their smaller page bound.
+ */
 async function listAll<
 	T extends {
 		response_metadata?: { next_cursor?: string | undefined } | undefined;
@@ -367,14 +377,16 @@ async function listAll<
 	method: string,
 	params: Record<string, string>,
 	schema: ZodType<T>,
-	idsOf?: (page: T) => readonly string[],
+	extent: "bounded" | "to_end" = "bounded",
 ): Promise<T[]> {
 	const pages: T[] = [];
 	const seenCursors = new Set<string>();
-	const seenIds = new Set<string>();
-	let noProgress = 0;
 	let cursor = "";
-	for (let pageNo = 0; idsOf !== undefined || pageNo < MAX_OTHER_LIST_PAGES; pageNo += 1) {
+	for (
+		let pageNo = 0;
+		pageNo < (extent === "to_end" ? MAX_INVENTORY_PAGES : MAX_OTHER_LIST_PAGES);
+		pageNo += 1
+	) {
 		const answer = parseAnswer(
 			schema,
 			method,
@@ -386,20 +398,17 @@ async function listAll<
 		);
 		pages.push(answer);
 		cursor = answer.response_metadata?.next_cursor ?? "";
-		const before = seenIds.size;
-		for (const id of idsOf?.(answer) ?? []) seenIds.add(id);
 		if (cursor === "") {
 			return pages;
 		}
-		if (idsOf !== undefined) {
-			noProgress = seenIds.size === before ? noProgress + 1 : 0;
-			if (seenCursors.has(cursor) || noProgress > NO_PROGRESS_PAGE_GUARD) {
+		if (extent === "to_end") {
+			if (seenCursors.has(cursor)) {
 				throw new SlackApiError(method, PAGE_CAP_REASON, true, null);
 			}
 			seenCursors.add(cursor);
 		}
 	}
-	// Other list methods retain their existing bound; no partial checkpoint.
+	// The page bound ran out before a terminal cursor; no partial checkpoint.
 	throw new SlackApiError(method, PAGE_CAP_REASON, true, null);
 }
 
@@ -503,7 +512,7 @@ async function listConversations(
 		"users.conversations",
 		{ types, limit: LIST_PAGE_LIMIT, exclude_archived: "false" },
 		conversationsListSchema,
-		(page) => (page.channels ?? []).map((channel) => channel.id),
+		"to_end",
 	);
 	const allowed = new Set(
 		run.options.channelAllowlist.map((entry) => entry.toLowerCase()),
@@ -735,9 +744,12 @@ async function emitMessage(
 	);
 	const messageKey = family.message.id;
 	if (typeof messageKey === "string" && messageKey !== "") {
+<<<<<<< HEAD
 		// A Slack Connect channel seen by two signed-in teams, or a message
 		// reached both from history and from a thread, passes here more than
 		// once in a run: record it and its detail records once.
+=======
+>>>>>>> origin/main
 		if (run.messagesSeen.has(messageKey)) {
 			return;
 		}
@@ -775,6 +787,33 @@ async function emitMessage(
 }
 
 /** A whole thread. The parent comes back as the first reply and is emitted only when asked. */
+const PAGINATION_INCOMPLETE_REASON = "pagination_incomplete";
+
+function markPageSeen(
+	method: string,
+	messages: readonly { ts: string }[],
+	seenPages: Set<string>,
+): void {
+	if (messages.length === 0) return;
+	const key = JSON.stringify(messages.map((message) => message.ts));
+	if (seenPages.has(key)) {
+		throw new SlackApiError(method, PAGINATION_INCOMPLETE_REASON, true, null);
+	}
+	seenPages.add(key);
+}
+
+function continuingCursor(
+	method: string,
+	cursor: string,
+	seenCursors: Set<string>,
+): string {
+	if (cursor === "" || seenCursors.has(cursor)) {
+		throw new SlackApiError(method, PAGINATION_INCOMPLETE_REASON, true, null);
+	}
+	seenCursors.add(cursor);
+	return cursor;
+}
+
 async function emitThread(
 	run: Run,
 	team: SignedInTeam,
@@ -783,6 +822,8 @@ async function emitThread(
 	includeParent: boolean,
 ): Promise<void> {
 	let cursor = "";
+	const seenPages = new Set<string>();
+	const seenCursors = new Set<string>();
 	for (let pageNo = 0; pageNo < MAX_PAGES_PER_THREAD; pageNo += 1) {
 		const params: Record<string, string> = {
 			channel: channelId,
@@ -819,11 +860,13 @@ async function emitThread(
 			}
 			throw error;
 		}
+		markPageSeen("conversations.replies", answer.messages ?? [], seenPages);
 		for (const reply of answer.messages ?? []) {
 			if (reply.ts !== parentTs || (includeParent && pageNo === 0)) {
 				await emitMessage(run, channelId, reply);
 			}
 		}
+<<<<<<< HEAD
 		cursor = answer.response_metadata?.next_cursor ?? "";
 		if (!answer.has_more) {
 			return;
@@ -836,6 +879,14 @@ async function emitThread(
 				null,
 			);
 		}
+=======
+		if (!answer.has_more) return;
+		cursor = continuingCursor(
+			"conversations.replies",
+			answer.response_metadata?.next_cursor ?? "",
+			seenCursors,
+		);
+>>>>>>> origin/main
 	}
 	// The page cap ran out with `has_more` still true: the thread was not read
 	// to its end. Throwing sends the conversation to the gap handling instead
@@ -874,6 +925,8 @@ async function walkHistory(
 ): Promise<string | null> {
 	let cursor = "";
 	let newestTs: string | null = null;
+	const seenPages = new Set<string>();
+	const seenCursors = new Set<string>();
 	for (let pageNo = 0; pageNo < MAX_PAGES_PER_CONVERSATION; pageNo += 1) {
 		const answer = parseAnswer(
 			historySchema,
@@ -884,6 +937,7 @@ async function walkHistory(
 				historyParams(conversation.id, window, cursor),
 			),
 		);
+		markPageSeen("conversations.history", answer.messages ?? [], seenPages);
 		for (const message of answer.messages ?? []) {
 			const active =
 				isThreadParent(message) &&
@@ -907,6 +961,7 @@ async function walkHistory(
 			`${conversationLabel(conversation)}: ${run.messagesEmitted} messages read this run`,
 			{ count: run.messagesEmitted, stream: "messages" },
 		);
+<<<<<<< HEAD
 		cursor = answer.response_metadata?.next_cursor ?? "";
 		if (!answer.has_more) {
 			return newestTs;
@@ -919,6 +974,14 @@ async function walkHistory(
 				null,
 			);
 		}
+=======
+		if (!answer.has_more) return newestTs;
+		cursor = continuingCursor(
+			"conversations.history",
+			answer.response_metadata?.next_cursor ?? "",
+			seenCursors,
+		);
+>>>>>>> origin/main
 	}
 	await run.ctx.progress(
 		`${conversationLabel(conversation)}: stopped after ${MAX_PAGES_PER_CONVERSATION} pages with more history left`,
@@ -1122,7 +1185,8 @@ async function readConversation(
 			reason:
 				error.reason === "ratelimited"
 					? "rate_limited"
-					: error.reason === PAGE_CAP_REASON
+					: error.reason === PAGE_CAP_REASON ||
+							error.reason === PAGINATION_INCOMPLETE_REASON
 						? "temporary_unavailable"
 						: "retry_exhausted",
 		});

@@ -69,6 +69,7 @@ import {
 	runConnector,
 	type ValidateRecord,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { buildKnownDetailCoverage } from "../../packages/polyfill-connectors/src/detail-coverage-outcomes.ts";
 import { attachDownloadQueue } from "../../packages/polyfill-connectors/src/download-queue.ts";
 import {
 	type FingerprintCursor,
@@ -1589,6 +1590,7 @@ export async function emitAccountsStream(
 	deps: EmitDeps,
 	filteredAccounts: readonly ChaseAccount[],
 	fingerprintCursor?: FingerprintCursor,
+	fullInventory = true,
 ): Promise<void> {
 	// `covered` is the in-boundary accounts this run accounted for: emitted plus
 	// suppressed-because-unchanged. Counted independently at the loop site from
@@ -1644,9 +1646,10 @@ export async function emitAccountsStream(
 			covered,
 		}),
 	);
-	// Accounts enumeration is a full dashboard scan: prune fingerprints for
-	// accounts no longer present so a re-added account re-emits.
-	fingerprintCursor.dropUnseenIds();
+	// A scoped subset does not prove that an unselected account is absent.
+	if (fullInventory) {
+		fingerprintCursor.dropUnseenIds();
+	}
 	const cursor: Record<string, unknown> = { fetched_at: deps.emittedAt };
 	if (fingerprintCursor.size() > 0) {
 		cursor.fingerprints = fingerprintCursor.toState();
@@ -1769,6 +1772,13 @@ export function readPriorTransactionFingerprints(
  *   - cursor's max_seen_date is the MAX of the input dates (string
  *     compare is safe on ISO yyyy-mm-dd),
  *   - emittedAt propagates into every record's fetched_at.
+ *
+ * Returns how many records failed the stream schema. The runtime drops such
+ * a record and reports it as `shape_check_failed`, but nothing in that path
+ * reaches the account's coverage or cursor, so the caller must not credit the
+ * account or advance its cursor when this is non-zero. A rejected record is
+ * still handed to `emitRecord` for that report; it does not move the cursor
+ * and is not fingerprinted.
  */
 export async function emitTransactionsForAccount(
 	deps: EmitDeps,
@@ -1776,9 +1786,10 @@ export async function emitTransactionsForAccount(
 	activity: ActivityKind,
 	transactions: ReturnType<typeof extractFromQfx>["transactions"],
 	fingerprintCursor?: FingerprintCursor,
-): Promise<void> {
+): Promise<number> {
 	const prior = deps.maxSeenByAccount[account.internal_id];
 	let maxDate: string | null = prior?.max_seen_date ?? null;
+	let rejected = 0;
 	for (const t of transactions) {
 		if (!t.date) {
 			continue;
@@ -1798,6 +1809,11 @@ export async function emitTransactionsForAccount(
 			reference_number: t.reference_number,
 			source: `qfx_download_${activity}_${t.date}`,
 		};
+		if (!validateRecord("transactions", record).ok) {
+			rejected += 1;
+			await deps.emitRecord("transactions", record);
+			continue;
+		}
 		// Gate on a per-transaction fingerprint that excludes run/acquisition
 		// metadata (`fetched_at`, `source`). A posted transaction's identity
 		// (id = account_id|fitid) and its fields (date, amount, name, memo, …)
@@ -1826,6 +1842,7 @@ export async function emitTransactionsForAccount(
 			last_fetched_at: deps.emittedAt,
 		};
 	}
+	return rejected;
 }
 
 export async function emitCurrentActivityForAccount(
@@ -2140,42 +2157,19 @@ export async function emitTransactionsStateIfAny(
 }
 
 /**
- * Shared `AccountDetailOutcome[]` -> DETAIL_COVERAGE key-set derivation for
- * both account-detail producers riding the QFX pass (`transactions`,
- * `balances`). `hydrated` (reached, including a no-balance-block QFX for the
- * balances axis) and `no_activity` (reached, source had nothing to serve)
- * both count as accounted-for; only a `gap` (transient QFX download/parse
- * failure) is unaccounted. `considered`/`covered` are always the full
- * outcome/hydrated counts — including 0/0 when `outcomes` is empty, which
- * both callers only ever receive after a completed, non-empty account
- * enumeration (see `runTransactionsAndBalances`'s doc comment), never for an
- * unknown/session-dead scope.
- */
-function accountDetailCoverageKeys(outcomes: readonly AccountDetailOutcome[]): {
-	requiredKeys: string[];
-	hydratedKeys: string[];
-	gapKeys: string[];
-} {
-	return {
-		requiredKeys: outcomes.map((o) => o.accountId),
-		hydratedKeys: outcomes
-			.filter((o) => o.kind !== "gap")
-			.map((o) => o.accountId),
-		gapKeys: outcomes.filter((o) => o.kind === "gap").map((o) => o.accountId),
-	};
-}
-
-/**
  * Emit the per-run DETAIL_COVERAGE for the account -> balances detail
- * fan-out, using the same `AccountDetailOutcome[]` and key derivation
- * (`accountDetailCoverageKeys`) as `emitTransactionsDetailCoverage` — both
- * ride the same per-account QFX pass, so a `hydrated` account (balance
- * emitted, or QFX parsed with no balance block per `extractBalance`'s null
- * path — rare but possible) or a `no_activity` account (Chase's no-activity
- * confirmation page never serves a QFX response, so there is no
- * LEDGERBAL/AVAILBAL block to read this run, regardless of prior runs) are
- * both real coverage of this run's balance pass, never a gap. Only a `gap`
- * (transient QFX failure) is unaccounted.
+ * fan-out, using the same `AccountDetailOutcome[]` as
+ * `emitTransactionsDetailCoverage` — both ride the same per-account QFX pass,
+ * so a `hydrated` account (balance emitted, or QFX parsed with no balance
+ * block per `extractBalance`'s null path — rare but possible) or a
+ * `no_activity` account (Chase's no-activity confirmation page never serves a
+ * QFX response, so there is no LEDGERBAL/AVAILBAL block to read this run,
+ * regardless of prior runs) are both real coverage of this run's balance pass,
+ * never a gap. A `gap` outcome with `balanceEmitted: true` (usable balance
+ * emitted despite transaction debt) counts as `hydrated`, a `gap` with
+ * `balanceEmitted: false` (parsed balance rejected at emit) stays
+ * `unaccounted` without claiming a transport gap, and a transient QFX failure
+ * (`balanceEmitted: undefined`) lands in `gap_keys`.
  *
  * Only emitted when balances and accounts are both in scope. Unlike
  * `emitTransactionsDetailCoverage`, this does NOT require `wantsTransactions`:
@@ -2184,10 +2178,10 @@ function accountDetailCoverageKeys(outcomes: readonly AccountDetailOutcome[]): {
  * balances coverage independent of transactions.
  *
  * Deliberately does NOT suppress on `outcomes.length === 0` — see
- * `accountDetailCoverageKeys` and `runTransactionsAndBalances`'s doc comment
- * for why an empty `outcomes` here always means a real resource filter
- * narrowed a genuine, non-empty account enumeration to zero eligible
- * accounts (a proven 0/0), never an unknown/session-dead scope.
+ * `runTransactionsAndBalances`'s doc comment for why an empty `outcomes` here
+ * always means a real resource filter narrowed a genuine, non-empty account
+ * enumeration to zero eligible accounts (a proven 0/0), never an
+ * unknown/session-dead scope.
  */
 export async function emitBalancesDetailCoverage(
 	deps: EmitDeps,
@@ -2196,31 +2190,23 @@ export async function emitBalancesDetailCoverage(
 	if (!(deps.wantsBalances && deps.wantsAccounts)) {
 		return;
 	}
-	const { requiredKeys, hydratedKeys, gapKeys } = accountDetailCoverageKeys(
-		outcomes.map((outcome) =>
-			outcome.kind === "gap" && outcome.balanceEmitted
-				? { kind: "hydrated", accountId: outcome.accountId }
-				: outcome,
-		),
-	);
-	// A parsed but unaccepted balance is debt, not a fabricated transport gap.
-	const actualGapKeys = gapKeys.filter((key) =>
-		outcomes.some(
-			(outcome) =>
-				outcome.accountId === key &&
-				outcome.kind === "gap" &&
-				outcome.balanceEmitted === undefined,
-		),
-	);
+	// The transaction pass can return a usable balance despite transaction
+	// debt. A parsed but unaccepted balance owes coverage without a gap.
 	await deps.emit(
-		buildDetailCoverageMessage({
+		buildKnownDetailCoverage({
 			stream: "balances",
 			stateStream: "accounts",
-			requiredKeys,
-			hydratedKeys,
-			gapKeys: actualGapKeys,
-			considered: outcomes.length,
-			covered: hydratedKeys.length,
+			outcomes: outcomes.map((outcome) => {
+				if (outcome.kind !== "gap") return outcome;
+				if (outcome.balanceEmitted) {
+					return { kind: "hydrated", accountId: outcome.accountId } as const;
+				}
+				if (outcome.balanceEmitted === false) {
+					return { kind: "unaccounted", accountId: outcome.accountId } as const;
+				}
+				return outcome;
+			}),
+			keyOf: (outcome) => outcome.accountId,
 		}),
 	);
 }
@@ -2497,23 +2483,30 @@ export async function processParsedAccountQfx(
 	progressLabel = "?/?",
 ): Promise<AccountDetailOutcome> {
 	const { transactions, balance, integrity } = extractFromQfx(parsed);
-	const partial =
-		deps.wantsTransactions &&
-		(!integrity.sourceShapeValid || integrity.malformedCount > 0);
-	// Keep valid records, but never advance this account past an unknown row.
-	// An isolated cursor map also preserves the absence of a first-run cursor.
-	const transactionDeps = partial
-		? { ...deps, maxSeenByAccount: { ...deps.maxSeenByAccount } }
-		: deps;
-
+	// Keep valid records, but never advance this account past a row that was
+	// not read (malformed) or not accepted (rejected by the stream schema).
+	// Rows are emitted against an isolated cursor map that is copied back only
+	// when neither happened; that also preserves the absence of a first-run
+	// cursor.
+	const scratchCursors = { ...deps.maxSeenByAccount };
+	let rejectedCount = 0;
 	if (deps.wantsTransactions) {
-		await emitTransactionsForAccount(
-			transactionDeps,
+		rejectedCount = await emitTransactionsForAccount(
+			{ ...deps, maxSeenByAccount: scratchCursors },
 			account,
 			activity,
 			transactions,
 			deps.transactionsFingerprintCursor,
 		);
+	}
+	const partial =
+		deps.wantsTransactions &&
+		(!integrity.sourceShapeValid ||
+			integrity.malformedCount > 0 ||
+			rejectedCount > 0);
+	const advancedCursor = scratchCursors[account.internal_id];
+	if (deps.wantsTransactions && !partial && advancedCursor) {
+		deps.maxSeenByAccount[account.internal_id] = advancedCursor;
 	}
 
 	let balanceEmitted = false;
@@ -2526,6 +2519,7 @@ export async function processParsedAccountQfx(
 				as_of: balance.as_of,
 				ledger_balance_cents: balance.ledger_cents,
 				available_balance_cents: balance.available_cents,
+				currency: balance.currency,
 			},
 			{
 				beforeEmit: async () => {
@@ -2548,7 +2542,7 @@ export async function processParsedAccountQfx(
 			message:
 				"Some transaction rows could not be read; the account's saved position was kept",
 			recovery_hint: "retry_on_connector_upgrade",
-			diagnostics: { ...integrity },
+			diagnostics: { ...integrity, rejectedCount },
 		});
 		return {
 			kind: "gap",
@@ -2619,17 +2613,12 @@ export async function emitTransactionsDetailCoverage(
 	if (!(deps.wantsTransactions && deps.wantsAccounts)) {
 		return;
 	}
-	const { requiredKeys, hydratedKeys, gapKeys } =
-		accountDetailCoverageKeys(outcomes);
 	await deps.emit(
-		buildDetailCoverageMessage({
+		buildKnownDetailCoverage({
 			stream: "transactions",
 			stateStream: "accounts",
-			requiredKeys,
-			hydratedKeys,
-			gapKeys,
-			considered: outcomes.length,
-			covered: hydratedKeys.length,
+			outcomes,
+			keyOf: (outcome) => outcome.accountId,
 		}),
 	);
 }
@@ -3100,12 +3089,12 @@ export async function runStatements(
 		}
 		await emitStatementDetailCoverage(deps, outcomes);
 
-		// Statements is a full scan of the documents index: prune fingerprints
-		// (and the carried hydration pointers, in lockstep) for statements no
-		// longer listed so a re-appearance re-emits and a delisted statement
-		// stops being carried forever.
-		fingerprintCursor?.dropUnseenIds();
-		hydrationCursor?.dropUnseenIds();
+		// An unseen statement proves deletion only after a complete index scan.
+		// Row filters, time windows and errors must preserve prior cursor entries.
+		if (outcomes.length === rows.length) {
+			fingerprintCursor?.dropUnseenIds();
+			hydrationCursor?.dropUnseenIds();
+		}
 		const cursor: Record<string, unknown> = { fetched_at: deps.emittedAt };
 		if (fingerprintCursor && fingerprintCursor.size() > 0) {
 			cursor.fingerprints = fingerprintCursor.toState();
@@ -3360,6 +3349,7 @@ if (isMainModule(import.meta.url)) {
 						deps,
 						filteredAccounts,
 						accountsFingerprintCursor,
+						filteredAccounts.length === accounts.length,
 					);
 				}
 

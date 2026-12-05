@@ -1577,10 +1577,14 @@ export function classifyAdsDialogInPage(args: {
 	/** Further exact copy the source uses for an empty list (live ad topics). */
 	alternateEmptyMessages?: readonly string[];
 	emptyMessage: string;
-	/** The scraper expanded the list until its own expansion control was gone, so
-	 *  a list with no ARIA totals is the whole list the source offers. Supplied
-	 *  totals still must agree. */
-	expansionExhausted?: true;
+	/** The scraper clicked the expansion control until it was gone, so a list
+	 *  with no ARIA totals is the whole list the source offers. "dialog": the
+	 *  control (View all) reached every list in the dialog: it added a list, or
+	 *  every list present at the start grew or was replaced. "list": the control
+	 *  extends one list (See more, or View all that left a list unchanged), so it
+	 *  proves only a dialog with one list.
+	 *  Supplied totals still must agree. */
+	expansionExhausted?: "dialog" | "list";
 	traversalToken?: string;
 	requiredAffordance?: string;
 	/** Rows are themselves controls (live advertiser rows), so their text
@@ -1846,7 +1850,8 @@ export function classifyAdsDialogInPage(args: {
 						.every((position, index) => position === index + 1);
 		const totalProvesComplete =
 			advertisedCounts.length === 0
-				? args.expansionExhausted === true
+				? args.expansionExhausted === "dialog" ||
+					(args.expansionExhausted === "list" && lists.length === 1)
 				: sourceTotal !== null && sourceTotal === listItems.length;
 		allListsComplete &&= totalProvesComplete && positionsProveComplete;
 	}
@@ -2073,22 +2078,26 @@ export async function scrapeAdvertisers(
 			surface: "advertisers",
 		};
 	}
-	const result = await scrapeDialogListItems(
-		page,
-		"No advertisers",
-		undefined,
-		clock,
-	);
-	await closeDialog(page);
-	return { ...result, surface: "advertisers" };
+	return {
+		...await scrapeExpandedAdsNames(page, "No advertisers", ADS_SEE_MORE_RE, clock, { rowsAreControls: true }),
+		surface: "advertisers",
+	};
 }
 
 const ADS_SEE_MORE_RE = /^see more$/i;
+<<<<<<< HEAD
+=======
+const AD_TOPICS_TRAVERSAL_UI_RE = new RegExp(`${NON_TOPIC_RE.source}|${ADS_SEE_MORE_RE.source}`, "i");
+const ADS_MAX_EXPANSIONS = 50;
+const ADS_TRAVERSAL_SETTLE_MS = 2_500;
+>>>>>>> origin/main
 const ADS_EXPANSION_WAIT_MS = 10_000;
 
 type AdsTraversalRow = { description: string | null; name: string };
 type AdsTraversalState = {
  token: string; dialog: Element; lists: Element[]; url: string;
+ // Row count of each list at the first sample, to tell which lists a control reached.
+ initialRowCounts: Map<Element, number>;
  // Immutable JSON name/description signatures; null means unreadable forever.
  rows: AdsTraversalRow[]; unresolvedRows: (string | null)[]; failed: boolean;
 };
@@ -2096,8 +2105,8 @@ type AdsTraversalState = {
 /** Browser-local references bind every sample and click to one document/dialog.
  * The serialized token alone cannot revive the proof after navigation. */
 function inspectDialogExpansion(args: {
- click: boolean; label: string; token: string; initialize?: boolean;
-}): { clicked: boolean; visible: boolean; failed: boolean; loading: boolean; rows: AdsTraversalRow[] } {
+ click: boolean; label: string; token: string; initialize?: boolean; uiOnlyPatternSource?: string;
+}): { clicked: boolean; visible: boolean; failed: boolean; loading: boolean; coversDialog: boolean; rows: AdsTraversalRow[] } {
  const doc = document as Document & { __pdppAdsTraversal?: AdsTraversalState };
  const [visible] = [(element: Element): boolean => {
   if (!element.isConnected) return false;
@@ -2113,24 +2122,32 @@ function inspectDialogExpansion(args: {
  );
  const lists = Array.from(dialog?.querySelectorAll('[role="list"]') ?? []);
  if (args.initialize && dialog) {
-  doc.__pdppAdsTraversal = { token: args.token, dialog, lists, url: document.URL, rows: [], unresolvedRows: [], failed: false };
+  doc.__pdppAdsTraversal = { token: args.token, dialog, lists, url: document.URL, rows: [], unresolvedRows: [], failed: false,
+   initialRowCounts: new Map(lists.map(list => [list, list.querySelectorAll('[role="listitem"]').length])) };
  }
  const state = doc.__pdppAdsTraversal;
- if (!state || state.token !== args.token) return {clicked: false, visible: false, failed: true, loading: false, rows: []};
+ if (!state || state.token !== args.token) return {clicked: false, visible: false, failed: true, loading: false, coversDialog: false, rows: []};
  if (!dialog || dialog !== state.dialog || document.URL !== state.url ||
   state.lists.some(list => !lists.includes(list))) {
   state.failed = true;
-  return {clicked: false, visible: false, failed: true, loading: false, rows: state.rows};
+  return {clicked: false, visible: false, failed: true, loading: false, coversDialog: false, rows: state.rows};
  }
  state.lists = lists;
+ // Evidence that a control reached the whole dialog, not one list: every list
+ // present at the start grew or was replaced (hidden). A new list proves nothing
+ // about a list that stayed unchanged.
+ const coversDialog = Array.from(state.initialRowCounts, ([list, before]) =>
+   list.querySelectorAll('[role="listitem"]').length > before || !visible(list)).every(Boolean);
  const [normalize] = [(text: string) => text.replace(/\s+/g, " ").trim()] as const;
  const controls = Array.from(dialog.querySelectorAll('a, button, [role="button"], [role="link"]'))
   .filter(control => normalize(control.textContent ?? "").toLowerCase() === args.label.toLowerCase());
  const shown = controls.find(visible) as HTMLElement | undefined;
  const rows: AdsTraversalRow[] = [];
+ const uiOnly = args.uiOnlyPatternSource ? new RegExp(args.uiOnlyPatternSource, "i") : null;
  const hiddenRows: Element[] = [];
  let unreadable = false;
  for (const row of Array.from(dialog.querySelectorAll('[role="listitem"]'))) {
+  if (uiOnly?.test(normalize(row.textContent ?? ""))) continue;
   const rowControls = Array.from(row.querySelectorAll('a, button, [role="button"], [role="link"]'));
   // Only a single control with no other field text proves an interface row.
   const onlyControl = rowControls.length === 1 && normalize(row.textContent ?? "") === normalize(rowControls[0]?.textContent ?? "");
@@ -2211,7 +2228,7 @@ function inspectDialogExpansion(args: {
  // lasting defect of the baseline.
  const failed = state.failed || unreadable;
  // Snapshot before dispatch: a synchronous handler must not move the baseline.
- const snapshot = {clicked: false, visible: Boolean(shown), failed, loading, rows: rows.slice()};
+ const snapshot = {clicked: false, visible: Boolean(shown), failed, loading, coversDialog, rows: rows.slice()};
  if (state.failed) snapshot.rows = state.rows.slice();
  if (args.click && shown && !state.failed) {
   shown.click();
@@ -2222,14 +2239,14 @@ function inspectDialogExpansion(args: {
 
 let adsTraversalSequence = 0;
 async function expandAdsDialog(
- page: Page, label: string, clock: AdsSettleClock,
-): Promise<{ exhausted: boolean; failed: boolean; token: string; rows: AdsTraversalRow[] }> {
+ page: Page, label: string, clock: AdsSettleClock, uiOnly?: RegExp,
+): Promise<{ attempted: boolean; coversDialog: boolean; exhausted: boolean; failed: boolean; token: string; rows: AdsTraversalRow[] }> {
  const token = `meta-ads-${++adsTraversalSequence}`;
  let rows: AdsTraversalRow[] = [];
  let clickedOnce = false;
  let failed = false;
  const sample = async (click: boolean, initialize = false) => {
-  const result = await page.evaluate(inspectDialogExpansion, {click, initialize, label, token});
+  const result = await page.evaluate(inspectDialogExpansion, {click, initialize, label, token, ...(uiOnly ? {uiOnlyPatternSource: uiOnly.source} : {})});
   const validated = result.rows.filter(row => {
    // Validation does not need a digest. Hash only accepted output records.
    return adsSchema.safeParse({id: "00000000000000000000000000000000",
@@ -2273,7 +2290,7 @@ async function expandAdsDialog(
   maxPages: NO_PAGE_CEILING,
   fetchPage: async () => {
    const before = await sample(true);
-   if (!before.clicked) { failed ||= before.failed; return false; }
+   if (!before.clicked) { failed ||= before.failed || clickedOnce || initial.visible; return false; }
    clickedOnce = true;
    const after = await waitForGrowth(before.rows, clock.now() + ADS_EXPANSION_WAIT_MS);
    const keys = after.rows.map(row => JSON.stringify(row));
@@ -2284,9 +2301,38 @@ async function expandAdsDialog(
    return after.visible;
   },
  }).catch(() => { failed = true; return {truncated: false}; });
- const final = await sample(false).catch(() => ({failed: true, loading: false, visible: false, rows: []}));
- failed ||= walk.truncated || final.failed || final.loading;
- return {exhausted: clickedOnce && !initial.failed && !failed && !final.visible, failed: failed || (initial.failed && !clickedOnce), token, rows};
+ // A temporarily hidden footer is not terminal evidence.
+ if (clickedOnce && !failed && !walk.truncated) await clock.sleep(ADS_TRAVERSAL_SETTLE_MS);
+ const final = await sample(false).catch(() => ({failed: true, loading: false, visible: false, coversDialog: false, rows: []}));
+ failed ||= walk.truncated || final.failed || final.loading || final.visible;
+ return {attempted: initial.visible || clickedOnce || final.visible,
+  coversDialog: final.coversDialog, exhausted: clickedOnce && !initial.failed && !failed, failed: failed || (initial.failed && !clickedOnce), token, rows};
+}
+
+async function scrapeExpandedAdsNames(
+	page: Page, emptyMessage: string, uiOnly: RegExp, clock: AdsSettleClock,
+	extra: Partial<Parameters<typeof classifyAdsDialogInPage>[0]> = {},
+): Promise<{ items: string[]; reached: boolean; step: AdsSurfaceStep | null }> {
+	try {
+		const traversal = await expandAdsDialog(page, "See more", clock, uiOnly);
+		const result = await scrapeDialogListItems(page, emptyMessage, uiOnly, clock, {
+			...extra, traversalToken: traversal.token,
+			...(traversal.exhausted ? { expansionExhausted: "list" as const } : {}),
+		}).catch(() => ({items: [] as string[], reached: false, step: "destination_list_not_found" as const}));
+		const final = await page.evaluate(inspectDialogExpansion, {
+			click: false, label: "See more", token: traversal.token, uiOnlyPatternSource: uiOnly.source,
+		}).catch(() => ({failed: true, loading: false, visible: false, rows: [] as AdsTraversalRow[]}));
+		// If the control was never offered, the normal stable classifier
+		// still owns names and proof for the one-screen or empty dialog.
+		if (!traversal.attempted && !final.visible) return result;
+		const names = new Set([...traversal.rows, ...final.rows].map(row => row.name));
+		for (const name of result.items) names.add(name);
+		const reached = result.reached && !traversal.failed && !final.failed && !final.loading && !final.visible &&
+			result.items.length === names.size;
+		return {items: [...names], reached, step: reached ? result.step : "destination_list_not_found"};
+	} finally {
+		await closeDialog(page);
+	}
 }
 
 /** Advertisers via Manage info → "Advertisers using your activity or
@@ -2335,20 +2381,10 @@ async function scrapeAdvertisersFromManageInfo(
 		await closeDialog(page);
 		return failed("destination_list_not_found");
 	}
-	const traversal = await expandAdsDialog(page, "See more", clock);
-	const result = await scrapeDialogListItems(
-		page, "No advertisers", ADS_SEE_MORE_RE, clock,
-		{ rowsAreControls: true, traversalToken: traversal.token,
-			...(traversal.exhausted ? { expansionExhausted: true as const } : {}) },
-	).catch(() => ({items: [] as string[], reached: false, step: "destination_list_not_found" as const}));
-	const final = await page.evaluate(inspectDialogExpansion, {click: false, label: "See more", token: traversal.token})
-		.catch(() => ({failed: true, loading: false, rows: [] as AdsTraversalRow[]}));
-	const names = new Set([...traversal.rows, ...final.rows].map(row => row.name));
-	for (const name of result.items) names.add(name);
-	const reached = result.reached && !traversal.failed && !final.failed && !final.loading &&
-		(result.items.length === names.size || (names.size === 0 && result.reached));
-	await closeDialog(page);
-	return { items: [...names], reached, step: reached ? result.step : "destination_list_not_found", surface: "advertisers" };
+	return {
+		...await scrapeExpandedAdsNames(page, "No advertisers", ADS_SEE_MORE_RE, clock, { rowsAreControls: true }),
+		surface: "advertisers",
+	};
 }
 
 const ADS_EMPTY_LIST_SETTLE_MS = 2_500;
@@ -2375,17 +2411,11 @@ export async function scrapeAdTopics(
 			surface: "ad_topics",
 		};
 	}
-	const result = await scrapeDialogListItems(
-		page,
-		"No ad topics",
-		NON_TOPIC_RE,
-		clock,
-		{ alternateEmptyMessages: AD_TOPICS_EMPTY_MESSAGES },
-	);
 	return {
-		items: result.items,
-		reached: result.reached,
-		step: result.step,
+		...await scrapeExpandedAdsNames(
+			page, "No ad topics", AD_TOPICS_TRAVERSAL_UI_RE, clock,
+			{ alternateEmptyMessages: AD_TOPICS_EMPTY_MESSAGES },
+		),
 		surface: "ad_topics",
 	};
 }
@@ -2499,15 +2529,15 @@ export async function scrapeTargetingCategories(
 	const traversal = await expandAdsDialog(page, "View all", clock);
 	const finalCategories = await waitForStableAdsDialog(page, {
 		...classificationArgs, traversalToken: traversal.token,
-		...(traversal.exhausted ? {expansionExhausted: true as const} : {}),
+		...(traversal.exhausted ? {expansionExhausted: traversal.coversDialog ? "dialog" as const : "list" as const} : {}),
 	}, clock).catch(() => null);
 	const final = await page.evaluate(inspectDialogExpansion, {click: false, label: "View all", token: traversal.token})
-		.catch(() => ({failed: true, loading: false, rows: [] as AdsTraversalRow[]}));
+		.catch(() => ({failed: true, loading: false, visible: false, coversDialog: false, rows: [] as AdsTraversalRow[]}));
 	const items = [...traversal.rows];
 	for (const row of final.rows) {
 		if (!items.some(previous => JSON.stringify(previous) === JSON.stringify(row))) items.push(row);
 	}
-	const safe = !traversal.failed && !final.failed && !final.loading;
+	const safe = !traversal.failed && !final.failed && !final.loading && !final.visible;
 	const empty = safe && items.length === 0 && finalCategories?.kind === "verified_empty" &&
 		beforeExpansion.kind !== "data" && beforeExpansion.kind !== "loading" &&
 		beforeExpansion.hasPositiveSourceTotal !== true;
@@ -2841,26 +2871,39 @@ export async function collectAllStreams(
 			const adTopics = await scrapeSurface("ad_topics", () =>
 				scrapeAdTopics(page, adsClock),
 			);
-			const ads = await (mobile ? buildAdRecordsWebCrypto : buildAdRecords)({
-				adTopics: adTopics.items,
-				advertisers: advertisers.items,
-				categories: categories.items,
-			});
-			const readableAds = ads.filter((ad) => adsSchema.safeParse(ad).success);
-			for (const ad of readableAds) {
-				await emitRecord("ads", ad as RecordData);
+			let emittedAds = 0;
+			let fullyReadable = false;
+			let adsReadFailure: string | undefined;
+			try {
+				const ads = await (mobile ? buildAdRecordsWebCrypto : buildAdRecords)({
+					adTopics: adTopics.items, advertisers: advertisers.items, categories: categories.items,
+				});
+				const readableAds = ads.filter((ad) => adsSchema.safeParse(ad).success);
+				fullyReadable = readableAds.length === ads.length;
+				for (const ad of readableAds) {
+					await emitRecord("ads", ad as RecordData);
+					emittedAds += 1;
+				}
+			} catch {
+				adsReadFailure = "meta_ads_merge_or_emit_failed";
 			}
-			// The retained live dialogs state neither exact totals nor a terminal
-			// pagination signal. Layout/expansion diagnostics never prove inventory.
-			// An unreachable sub-section only names itself in the skip: the rows
-			// above still upsert and the other streams finish with their STATE.
+			// Reached means a source count, a proven terminal traversal, or
+			// source-authored empty evidence, never merely missing controls.
 			const unreached = [advertisers, adTopics, categories]
 				.filter((scrape) => !scrape.reached)
 				.map((scrape) => `${scrape.surface} (${scrape.step ?? "unread"})`);
-			await queueInventoryResult(ctx, "ads", readableAds.length, false,
+			await queueInventoryResult(
+				ctx,
+				"ads",
+				emittedAds,
+				!adsReadFailure && unreached.length === 0 && fullyReadable,
 				unreached.length > 0
 					? `the ads sections not reached: ${unreached.join(", ")}`
-					: undefined);
+					: !fullyReadable
+						? "some ads rows could not be validated"
+						: undefined,
+				adsReadFailure,
+			);
 		}
 		await Promise.all(responseReads);
 		await checkAuthentication();

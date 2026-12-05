@@ -17,8 +17,19 @@ import {
 	makeRecordingEmit,
 	skipPoliteDelays,
 } from "../../packages/polyfill-connectors/src/test-harness.ts";
-import { hebConnector } from "./index.ts";
+import { collectProfile, hebConnector } from "./index.ts";
+import { parseCurrencyCents, parseDetailQuantity } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
+
+test("detail quantity prefers the structured actual amount when both labels exist", () => {
+	assert.equal(parseDetailQuantity("Quantity: 4\nQty: 1.25 of 4"), 1.25);
+});
+
+test("currency conversion distinguishes missing prices from zero and accepts grouped amounts", () => {
+	assert.equal(parseCurrencyCents("Unavailable"), null);
+	assert.equal(parseCurrencyCents("$0.00"), 0);
+	assert.equal(parseCurrencyCents("$2 345.60"), 234_560);
+});
 
 // Pacing pauses are anti-bot courtesy that these tests do not assert on, so
 // they fire on the next tick instead of sleeping.
@@ -30,6 +41,40 @@ const FIXTURES_DIR = join(
 );
 
 const EMITTED_AT = "2026-10-05T12:00:00.000Z";
+
+test("profile navigation failure does not expose browser diagnostics", async () => {
+	const diagnostic = "Navigation failed: profile-fixture@example.invalid";
+	const page = {
+		goto: async () => {
+			throw new Error(diagnostic);
+		},
+	} as unknown as Page;
+	const messages: EmittedMessage[] = [];
+	await collectProfile(page, {
+		emit: async (message) => {
+			messages.push(message);
+		},
+		emitRecord: async () => {
+			throw new Error("unexpected record");
+		},
+		emittedAt: EMITTED_AT,
+		reportStreamFailure: async () => {
+			throw new Error("unexpected failure");
+		},
+		waitForHydration: async () => {
+			throw new Error("unexpected hydration");
+		},
+	});
+	assert.deepEqual(messages, [
+		{
+			type: "SKIP_RESULT",
+			stream: "profile",
+			reason: "profile_navigation_failed",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			message: "H-E-B profile page navigation failed.",
+		},
+	]);
+});
 
 function fixture(name: string): string {
 	return readFileSync(join(FIXTURES_DIR, name), "utf8");

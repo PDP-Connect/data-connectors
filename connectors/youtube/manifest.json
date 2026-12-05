@@ -9,7 +9,11 @@
 	},
 	"connector_key": "youtube",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
+<<<<<<< HEAD
 	"version": "0.2.50",
+=======
+	"version": "0.2.64",
+>>>>>>> origin/main
 	"mobile": { "pageshim": { "entry": "youtube.ts", "scope_prefix": "youtube", "login_url": "https://www.youtube.com/" } },
 	"display_name": "YouTube",
 	"brand": {
@@ -252,6 +256,14 @@
 				"detail": "Video titles and URLs from each visible playlist. Scrolling is bounded."
 			},
 			"semantics": "mutable_state",
+			"relationships": [
+				{
+					"name": "playlist",
+					"stream": "playlists",
+					"foreign_key": "playlist_id",
+					"cardinality": "has_one"
+				}
+			],
 			"schema": {
 				"type": "object",
 				"properties": {
@@ -459,6 +471,7 @@
 						"description": "Current zero-based position on the observed browser history page, newest first; position can change when videos are re-watched or history changes."
 					},
 					"watched_date": {
+						"x_pdpp_role": "event-time",
 						"type": ["string", "null"],
 						"format": "date",
 						"description": "Day from the browser section header; null when unrecognized."
@@ -487,6 +500,10 @@
 				},
 				"range_filters": {
 					"watched_date": ["gte", "gt", "lte", "lt"]
+				},
+				"aggregations": {
+					"count": true,
+					"group_by_time": ["watched_date"]
 				}
 			},
 			"coverage_strategy": "checkpoint_window",

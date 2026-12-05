@@ -7,6 +7,7 @@ import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import type { BrowserContext, Download, Page } from "playwright";
 import {
 	captureDownloadBody,
@@ -283,22 +284,29 @@ test("bodies() seals tracking: a download that starts after it is counted as lat
 	}
 });
 
-test("captureDownloadBody takes a file that lands during the last poll sleep, at the window end", async () => {
+test("captureDownloadBody takes a file that lands during the last poll sleep, at the window end", async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "remote-download-final-"));
 	try {
 		const late = join(dir, "late.zip");
-		// Polls every 100ms; window 250ms; the file lands at ~220ms, after the
-		// last in-loop check at 200ms.
-		setTimeout(() => {
-			writeFile(late, "landed").catch(() => undefined);
-		}, 220);
-		const body = await captureDownloadBody(
+		// Control the clock so slow CI disk I/O cannot outlive the 30ms gap.
+		// Keep the real file and read; the final check at 250ms must find it.
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const pending = captureDownloadBody(
 			fakeDownload({ path: late, url: "https://example.test/late.zip" }),
 			{
 				pollMs: 100,
 				windowMs: 250,
 			},
 		);
+		await nextTurn();
+		t.mock.timers.tick(100);
+		await nextTurn();
+		t.mock.timers.tick(100);
+		await nextTurn();
+		t.mock.timers.tick(20);
+		await writeFile(late, "landed");
+		t.mock.timers.tick(30);
+		const body = await pending;
 		assert.equal(body.bytes?.toString("utf8"), "landed");
 		assert.equal(body.unfinished, undefined);
 	} finally {

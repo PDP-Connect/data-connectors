@@ -6,7 +6,7 @@ import test from "node:test";
 import { fetchResolvedArtifact } from "../packages/connector-installer-core/index.mjs";
 import { FixtureRegistry, PINNED_IDENTITY, createFixtureVerifier, createSigner, publishArtifact } from "../packages/connector-installer-core/oci-fixture.mjs";
 import { generateConnectorCatalog, serializeConnectorCatalog } from "./generate-connector-catalog.mjs";
-import { verifyCatalogAdditions } from "./verify-catalog-additions.mjs";
+import { catalogAdditions, verifyCatalogAdditions } from "./verify-catalog-additions.mjs";
 
 const digest = (char) => `sha256:${char.repeat(64)}`;
 const connectorId = "https://github.com/PDP-Connect/data-connectors/connector/ynab";
@@ -103,4 +103,39 @@ test("a release left behind by a failed publish is reconciled once and verified"
   assert.equal(recovered.connectors[0].versions.length, 2);
   const retry = await generateConnectorCatalog({ ...options, previousCatalog: recovered });
   assert.equal(serializeConnectorCatalog(retry), serializeConnectorCatalog(recovered));
+});
+
+test("catalogAdditions and verifyCatalogAdditions return sorted newly added releases", async () => {
+  const old = { version: "0.3.0", digest: digest("a") };
+  const added = { version: "0.4.0", digest: digest("b") };
+  const second = {
+    connector_key: "amazon",
+    connector_id: "https://github.com/PDP-Connect/data-connectors/connector/amazon",
+    display_name: "Amazon",
+    tier: "supported",
+    runtime_requirements: { bindings: { browser: { required: true } } },
+    setup: { modality: "static_secret" },
+    versions: [{ version: "0.2.0", digest: digest("c") }],
+    latest: { version: "0.2.0", digest: digest("c") },
+  };
+  const nextCatalog = {
+    ...catalog([old, added]),
+    connectors: [catalog([old, added]).connectors[0], second],
+  };
+  const expected = [
+    { connector: "amazon", version: "0.2.0", digest: digest("c") },
+    { connector: "ynab", version: "0.4.0", digest: digest("b") },
+  ];
+  assert.deepEqual(catalogAdditions(nextCatalog, catalog([old])), expected);
+
+  const verified = await verifyCatalogAdditions(nextCatalog, catalog([old]), {
+    fetchArtifact: async (_source, entry) => ({
+      manifest: {
+        connector_id: entry.connectorKey === "amazon" ? second.connector_id : connectorId,
+        connector_key: entry.connectorKey,
+        version: entry.version,
+      },
+    }),
+  });
+  assert.deepEqual(verified, expected);
 });

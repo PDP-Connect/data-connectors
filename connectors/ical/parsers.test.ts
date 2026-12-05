@@ -20,6 +20,7 @@ import {
 	unescapeIcsText,
 	unfoldIcal,
 } from "./parsers.ts";
+import { eventsSchema } from "./schemas.ts";
 import type { IcsEvent } from "./types.ts";
 
 // ─── parseIcsDate ───────────────────────────────────────────────────────
@@ -34,6 +35,28 @@ test("parseIcsDate: local datetime → ISO without offset", () => {
 
 test("parseIcsDate: date-only → midnight UTC", () => {
 	assert.equal(parseIcsDate("20240704", true), "2024-07-04T00:00:00Z");
+});
+
+test("parseIcsDate rejects impossible date-only values", () => {
+	for (const raw of [
+		"2024",
+		"202402300",
+		"2024-6-5",
+		"abcdefgh",
+		"20240230",
+		"20230229",
+		"20240001",
+		"20241301",
+		"20240600",
+		"20240431",
+		"19000229",
+	]) {
+		assert.equal(parseIcsDate(raw, true), null, raw);
+	}
+	assert.equal(parseIcsDate("20240605", true), "2024-06-05T00:00:00Z");
+	assert.equal(parseIcsDate("20240229", true), "2024-02-29T00:00:00Z");
+	assert.equal(parseIcsDate("20000229", true), "2000-02-29T00:00:00Z");
+	assert.equal(parseIcsDate("00960229", true), "0096-02-29T00:00:00Z");
 });
 
 test("parseIcsDate: falls back to Date parser for RFC-like strings", () => {
@@ -112,6 +135,25 @@ test("parseIcsLine: ORGANIZER;CN=Boss:mailto:boss@x.com → params.CN preserved"
 	assert.ok(got);
 	assert.equal(got.params.CN, "Boss");
 	assert.equal(got.value, "mailto:boss@x.com");
+});
+
+test("parseIcs preserves an attendee with delimiters inside a quoted common name", () => {
+	const source = [
+		"BEGIN:VCALENDAR",
+		"BEGIN:VEVENT",
+		"UID:fixture",
+		'ATTENDEE;CN="Example: Planning; Group=West";ROLE=REQ-PARTICIPANT:mailto:fixture@example.invalid',
+		"END:VEVENT",
+		"END:VCALENDAR",
+	].join("\r\n");
+	const [event] = parseIcs(source, "Fixture Calendar");
+	assert.deepEqual(event?.attendees, [
+		{
+			email: "fixture@example.invalid",
+			name: "Example: Planning; Group=West",
+			role: "REQ-PARTICIPANT",
+		},
+	]);
 });
 
 test("parseIcsLine: line without ':' → null", () => {
@@ -290,9 +332,130 @@ test("hashId: deterministic 24-char hex", () => {
 	assert.notEqual(id, hashId("a|b|d"));
 });
 
+<<<<<<< HEAD
 test("parseIcsDate rejects invalid dates and overflow times", () => {
 	assert.equal(parseIcsDate("20240230T250000Z", false), null);
 	assert.equal(parseIcsDate("20240230", true), null);
 	assert.equal(parseIcsDate("20230229T120000", false), null);
 	assert.equal(parseIcsDate("20240229T120000Z", false), "2024-02-29T12:00:00Z");
+=======
+// ─── Partial and malformed calendar input ───────────────────────────────
+
+test("parseIcs: a truncated trailing event does not erase a completed event", () => {
+	const source = [
+		"BEGIN:VCALENDAR",
+		"BEGIN:VEVENT",
+		"UID:complete-event",
+		"DTSTART:20260110T090000Z",
+		"END:VEVENT",
+		"BEGIN:VEVENT",
+		"UID:unfinished-event",
+		"DTSTART:20260111T090000Z",
+	].join("\n");
+
+	assert.deepEqual(
+		parseIcs(source, "Fixture calendar").map((event) => event.uid),
+		["complete-event"],
+	);
+});
+
+test("buildEventRecord: malformed start skips only the affected event", () => {
+	const calendar = "Fixture calendar";
+	const source = [
+		"BEGIN:VEVENT",
+		"UID:bad-start",
+		"DTSTART:not-a-date",
+		"END:VEVENT",
+		"BEGIN:VEVENT",
+		"UID:good-start",
+		"DTSTART:20260110T090000Z",
+		"END:VEVENT",
+	].join("\n");
+
+	const records = parseIcs(source, calendar).map((event) =>
+		buildEventRecord(event, calendar),
+	);
+	assert.equal(records[0], null);
+	assert.equal(records[1]?.uid, "good-start");
+	assert.equal(records[1]?.start, "2026-01-10T09:00:00Z");
+});
+
+test("buildEventRecord: invalid optional end and attendee do not discard the event", () => {
+	const calendar = "Fixture calendar";
+	const source = [
+		"BEGIN:VEVENT",
+		"UID:optional-fields",
+		"DTSTART:20260110T090000Z",
+		"DTEND:not-a-date",
+		"ATTENDEE;CN=Missing address:urn:example:none",
+		"ATTENDEE;CN=Fictional attendee:mailto:fictional@example.test",
+		"END:VEVENT",
+	].join("\n");
+
+	const [event] = parseIcs(source, calendar);
+	assert.ok(event);
+	const record = buildEventRecord(event, calendar);
+	assert.ok(record);
+	assert.equal(record.end, null);
+	assert.deepEqual(
+		record.attendees.map((attendee) => attendee.email),
+		["fictional@example.test"],
+	);
+});
+
+test("buildEventRecord: TZID is carried additively; start, end and id unchanged", () => {
+	const cases = [
+		{
+			lines: [
+				"DTSTART;TZID=America/Chicago:20260105T090000",
+				"DTEND;TZID=America/New_York:20260105T110000",
+			],
+			start: "2026-01-05T09:00:00",
+			start_tzid: "America/Chicago",
+			end: "2026-01-05T11:00:00",
+			end_tzid: "America/New_York",
+		},
+		{
+			lines: ["DTSTART:20260105T090000", "DTEND:20260105T100000"],
+			start: "2026-01-05T09:00:00",
+			start_tzid: null,
+			end: "2026-01-05T10:00:00",
+			end_tzid: null,
+		},
+		{
+			lines: ["DTSTART:20260105T090000Z", "DTEND:20260105T100000Z"],
+			start: "2026-01-05T09:00:00Z",
+			start_tzid: null,
+			end: "2026-01-05T10:00:00Z",
+			end_tzid: null,
+		},
+		{
+			lines: [
+				"DTSTART;VALUE=DATE:20260105",
+				"DTEND;VALUE=DATE:20260106",
+			],
+			start: "2026-01-05T00:00:00Z",
+			start_tzid: null,
+			end: "2026-01-06T00:00:00Z",
+			end_tzid: null,
+		},
+	];
+	for (const c of cases) {
+		const [event] = parseIcs(
+			["BEGIN:VEVENT", "UID:tzid-fixture", ...c.lines, "END:VEVENT"].join(
+				"\r\n",
+			),
+			"cal",
+		);
+		assert.ok(event);
+		const rec = buildEventRecord(event, "cal");
+		assert.ok(rec);
+		assert.equal(rec.start, c.start);
+		assert.equal(rec.end, c.end);
+		assert.equal(rec.start_tzid, c.start_tzid);
+		assert.equal(rec.end_tzid, c.end_tzid);
+		assert.equal(rec.id, hashId(`cal|tzid-fixture|${c.start}`));
+		assert.ok(eventsSchema.safeParse(rec).success);
+	}
+>>>>>>> origin/main
 });

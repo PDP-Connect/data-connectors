@@ -18,9 +18,8 @@ import {
 	makeRecordingEmit,
 	type RecordingEmit,
 } from "../../packages/polyfill-connectors/src/test-harness.ts";
-import { collect, probeSession } from "./index.ts";
-import { SCHEMAS } from "./schemas.ts";
-import { validateRecord } from "./schemas.ts";
+import { collect, probeSession, walkGap } from "./index.ts";
+import { SCHEMAS, validateRecord } from "./schemas.ts";
 
 const asObject = (value: unknown): Record<string, unknown> =>
 	typeof value === "object" && value !== null
@@ -1124,4 +1123,23 @@ test("resources: the fallback search for a missing id stops once it is found and
 	assert.deepEqual(messagesOf(r, "DETAIL_COVERAGE")[0]?.optional_skip_keys, [
 		THIRD,
 	]);
+});
+
+test("a lost local walk anchor is reported as temporary incomplete coverage", () => {
+	const gap = walkGap({ status: 200, complete: false, stop: "lost_anchor" });
+	assert.deepEqual(gap, {
+		reason: "temporary_unavailable",
+		class: "local_walk_incomplete",
+		message:
+			"the local walk ended without the store's own short page (lost_anchor)",
+	});
+});
+
+test("a nonadvancing local walk reports exhausted history rather than success", () => {
+	const gap = walkGap({ status: 200, complete: false, stop: "no_progress" });
+	assert.deepEqual(gap, {
+		reason: "retry_exhausted",
+		class: "local_walk_page_cap",
+		message: "the local walk stopped after its page budget (no_progress)",
+	});
 });

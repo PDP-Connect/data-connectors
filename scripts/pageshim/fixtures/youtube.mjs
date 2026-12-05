@@ -102,3 +102,43 @@ export function historyEvidenceLossFixture(kind) {
 	}
 	return html(body);
 }
+
+// A signed-in history page whose list continues through in-page browse
+// requests. `pages` maps a continuation token to the response for it.
+const historyLockup = (id) => ({ lockupViewModel: { contentId: id, contentType: "LOCKUP_CONTENT_TYPE_VIDEO",
+	metadata: { lockupMetadataViewModel: { title: { content: "Synthetic " + id } } } } });
+const historySection = (label, ids) => ({ itemSectionRenderer: {
+	header: { itemSectionHeaderRenderer: { title: { simpleText: label } } }, contents: ids.map(historyLockup) } });
+const historyNext = (token) => ({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } });
+const signedInContext = { responseContext: { mainAppWebResponseContext: { loggedOut: false } } };
+export const historyBrowsePage = (ids, token = null, label = "Yesterday") => ({ ...signedInContext,
+	onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: [
+		historySection(label, ids), ...(token ? [historyNext(token)] : [])] } }] });
+export function historyWalkFixtures({ first, firstToken, pages = {}, requests = [] }) {
+	const data = { ...signedInContext, contents: { twoColumnBrowseResultsRenderer: { tabs: [{ tabRenderer: { selected: true,
+		content: { sectionListRenderer: { contents: [historySection("Today", first), ...(firstToken ? [historyNext(firstToken)] : [])] } } } }] } } };
+	const config = { INNERTUBE_CONTEXT: { client: { clientName: "WEB", clientVersion: "2.20261201" } },
+		INNERTUBE_API_KEY: "synthetic-key", INNERTUBE_CONTEXT_CLIENT_NAME: 1, INNERTUBE_CLIENT_VERSION: "2.20261201", SESSION_INDEX: 0 };
+	const rows = first.map((id) => '<ytd-video-renderer><a href="/watch?v=' + id + '"></a><h3>Synthetic</h3></ytd-video-renderer>').join("");
+	const history = html('<!doctype html><html><body>' + avatar +
+		'<ytd-item-section-renderer><div id="header"><span id="title">Today</span></div>' + rows + '</ytd-item-section-renderer>' +
+		'<script>document.cookie = "SAPISID=synthetic-sapisid; path=/";' +
+		'window.ytcfg = { data_: ' + JSON.stringify(config) + ', get(key) { return this.data_[key]; } };' +
+		'window.ytInitialData = ' + JSON.stringify(data) + '</script></body></html>');
+	return {
+		...youtubeFixtures,
+		resolve: (raw, request) => {
+			const url = new URL(raw);
+			if (url.pathname === "/feed/history") return history;
+			if (url.pathname === "/youtubei/v1/browse") {
+				const token = JSON.parse(request?.postData ?? "{}").continuation;
+				requests.push({ token, authorization: request?.headers?.authorization ?? null });
+				const response = pages[token];
+				if (typeof response === "number") return { status: response, contentType: "text/plain", body: "error" };
+				return response ? { status: 200, contentType: "application/json", body: JSON.stringify(response) }
+					: { status: 404, contentType: "text/plain", body: "unknown token" };
+			}
+			return resolveFixture(raw);
+		},
+	};
+}

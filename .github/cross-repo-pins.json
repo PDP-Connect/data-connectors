@@ -11,8 +11,8 @@
     "pdpp": {
       "owner": "PDP-Connect",
       "repo": "pdpp",
-      "sha": "fc500a069e21816ed8b17d4c43887b6021728f40",
-      "note": "Supersedes pinned SHA 541ebc38f0794d5c7c2d09198a978471dd61733e with fc500a069e21816ed8b17d4c43887b6021728f40 on main. This pin backs drift jobs (d) reference-contract."
+      "sha": "ebca7829c719123277ce03c5e46b50716347eb16",
+      "note": "Locale-independent terminal commit stream ordering in version 1. This pin backs drift job (d) reference-contract."
     }
   }
 }

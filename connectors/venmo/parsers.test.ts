@@ -8,6 +8,7 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import {
 	dollarsToCents,
+	normalizeVenmoDate,
 	parseTransactionStory,
 	profileRecord,
 	userRecord,
@@ -148,6 +149,26 @@ test("parseTransactionStory preserves an unknown payment amount as null", () => 
 	}
 });
 
+const SYNTHETIC_CHARGE: VenmoStory = {
+	id: "synthetic-story",
+	date_created: "2026-01-01T00:00:00Z",
+	payment: { id: "synthetic-payment", action: "charge" },
+};
+
+test("a zero-valued charge retains integer zero in the record", () => {
+	const record = validTransactionRecord({
+		...SYNTHETIC_CHARGE,
+		payment: { ...SYNTHETIC_CHARGE.payment, amount: 0 },
+	}, "synthetic-owner");
+	assert.equal(record.payment_type, "charge");
+	assert.equal(record.amount_cents, 0);
+});
+
+test("a charge without an observed amount does not invent a null or zero", () => {
+	const record = validTransactionRecord(SYNTHETIC_CHARGE, "synthetic-owner");
+	assert.equal(Object.hasOwn(record, "amount_cents"), false);
+});
+
 test("parseTransactionStory normalizes zone-less dates and retains alphanumeric payment ids", () => {
 	const record = validTransactionRecord(
 		{
@@ -279,6 +300,28 @@ test("partial payment snapshots cannot validate as complete", () => {
 	}
 });
 
+test("a present nonnumeric amount does not become a valid unknown amount", () => {
+	const parsed = parseTransactionStory({
+		...RAW_PAY_STORY,
+		payment: { ...RAW_PAY_STORY.payment, amount: "unknown" as unknown as number },
+	}, RAW_USER.id);
+	assert.equal(parsed.kind, "record");
+	if (parsed.kind !== "record") return;
+	assert.ok(Number.isNaN(parsed.record.amount_cents));
+	assert.equal(validateRecord("transactions", parsed.record).ok, false);
+});
+
+test("a present date-only value does not validate as a transaction instant", () => {
+	const parsed = parseTransactionStory({
+		...RAW_PAY_STORY,
+		date_created: "2026-01-01",
+	}, RAW_USER.id);
+	assert.equal(parsed.kind, "record");
+	if (parsed.kind !== "record") return;
+	assert.equal(parsed.record.date_created, "2026-01-01");
+	assert.equal(validateRecord("transactions", parsed.record).ok, false);
+});
+
 test("explicit source nulls remain null, including unknown actor ownership", () => {
 	const user = { ...RAW_USER, phone: null, about: null };
 	for (const parse of [profileRecord, userRecord]) {
@@ -329,6 +372,26 @@ test("parseTransactionStory treats a payment without an action as unfinished, no
 	});
 });
 
+test("transaction actor and target project only the documented counterparty fields", () => {
+	const actor = { ...RAW_USER, phone: "+15555550199", about: "Synthetic note" };
+	const record = validTransactionRecord({
+		...RAW_PAY_STORY,
+		payment: { ...RAW_PAY_STORY.payment, actor, target: { user: actor } },
+	}, RAW_USER.id);
+	const expected = { id: actor.id, username: actor.username, display_name: actor.display_name };
+	assert.deepEqual(record.actor, expected);
+	assert.deepEqual(record.target, expected);
+});
+
+test("transaction device preserves explicit null but omits an unreported app", () => {
+	const missingApp = { ...RAW_PAY_STORY };
+	delete missingApp.app;
+	assert.equal("device_used" in validTransactionRecord(missingApp, RAW_USER.id), false);
+	const unavailable = validTransactionRecord({ ...RAW_PAY_STORY, app: null }, RAW_USER.id);
+	assert.equal("device_used" in unavailable, true);
+	assert.equal(unavailable.device_used, null);
+});
+
 test("optional payment note remains absent rather than a source null", () => {
 	const payment = { ...RAW_PAY_STORY.payment };
 	delete payment.note;
@@ -338,6 +401,119 @@ test("optional payment note remains absent rather than a source null", () => {
 	);
 	assert.equal(Object.hasOwn(record, "note"), false);
 	assert.equal(validateRecord("transactions", record).ok, true);
+});
+
+test("a charge retains payer direction and only the allowed counterparty fields", () => {
+	const parsed = parseTransactionStory(
+		{
+			id: "story-1",
+			date_created: "2026-01-02T12:00:00Z",
+			payment: {
+				id: "payment-1",
+				action: "charge",
+				amount: 0,
+				actor: {
+					id: "requester",
+					username: "sample-a",
+					display_name: "Sample A",
+					phone: "synthetic",
+				},
+				target: {
+					user: {
+						id: "owner",
+						username: "sample-b",
+						display_name: "Sample B",
+						about: "not projected",
+					},
+				},
+			},
+		},
+		"owner",
+	);
+	assert.equal(parsed.kind, "record");
+	if (parsed.kind !== "record") return;
+	assert.equal(parsed.record.payment_type, "charge");
+	assert.equal(parsed.record.amount_cents, 0);
+	assert.equal(parsed.record.is_owner_actor, false);
+	assert.deepEqual(parsed.record.actor, {
+		id: "requester",
+		username: "sample-a",
+		display_name: "Sample A",
+	});
+	assert.deepEqual(parsed.record.target, {
+		id: "owner",
+		username: "sample-b",
+		display_name: "Sample B",
+	});
+});
+
+test("explicit offsets become UTC with the source's fractional digits", () => {
+	assert.equal(
+		normalizeVenmoDate("2026-01-02T01:00:00.123456+05:30"),
+		"2026-01-01T19:30:00.123456Z",
+	);
+	assert.equal(
+		normalizeVenmoDate("2026-12-31T22:30:00-04:00"),
+		"2027-01-01T02:30:00Z",
+	);
+	assert.equal(
+		normalizeVenmoDate("2026-01-02T08:10:00.5Z"),
+		"2026-01-02T08:10:00.5Z",
+	);
+	// Date would roll February 30 into March; an impossible value is not rewritten.
+	assert.equal(
+		normalizeVenmoDate("2026-02-30T01:00:00+05:30"),
+		"2026-02-30T01:00:00+05:30",
+	);
+});
+
+test("a transaction stores every projected date in UTC", () => {
+	const created = "2026-01-02T13:07:59.001+05:30";
+	const updated = "2026-01-02T04:07:59.123-04:00";
+	const completed = "2026-01-02T08:10:00.000123";
+	const parsed = parseTransactionStory(
+		{
+			id: "story-2",
+			date_created: created,
+			date_updated: updated,
+			payment: { id: "payment-2", action: "pay", date_completed: completed },
+		},
+		"owner",
+	);
+	assert.equal(parsed.kind, "record");
+	if (parsed.kind !== "record") return;
+	assert.equal(parsed.record.date_created, "2026-01-02T07:37:59.001Z");
+	assert.equal(parsed.record.date_updated, "2026-01-02T08:07:59.123Z");
+	assert.equal(parsed.record.date_completed, completed + "Z");
+	for (const key of ["date_created", "date_updated", "date_completed"]) {
+		assert.match(String(parsed.record[key]), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/);
+	}
+});
+
+test("transaction device metadata distinguishes absent and explicit null observations", () => {
+	const story = {
+		id: "story-3",
+		date_created: "2026-01-02T12:00:00Z",
+		payment: { id: "payment-3", action: "pay" },
+	};
+	const absent = parseTransactionStory(story, "owner");
+	const unset = parseTransactionStory({ ...story, app: null }, "owner");
+	const present = parseTransactionStory(
+		{ ...story, app: { name: "Sample App" } },
+		"owner",
+	);
+	assert.equal(absent.kind, "record");
+	assert.equal(unset.kind, "record");
+	assert.equal(present.kind, "record");
+	if (
+		absent.kind !== "record" ||
+		unset.kind !== "record" ||
+		present.kind !== "record"
+	)
+		return;
+	assert.equal(Object.hasOwn(absent.record, "device_used"), false);
+	assert.equal(unset.record.device_used, null);
+	assert.equal(present.record.device_used, "Sample App");
 });
 
 test("unknown and malformed stories are ambiguous, never known exclusions", () => {

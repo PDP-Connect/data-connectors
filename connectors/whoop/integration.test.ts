@@ -52,6 +52,45 @@ function scriptedFetch(
 	};
 }
 
+test("a newly selected aggregate starts at account history even beside a resumed stream", async () => {
+	const accountStart = "2026-01-01T00:00:00.000Z";
+	const source = scriptedFetch(
+		{
+			account: {
+				id: 1,
+				username: "synthetic",
+				email: "synthetic@example.com",
+				type: "synthetic",
+				user_id: 1,
+				created_at: accountStart,
+			},
+			user: { id: 1, first_name: "Synthetic", last_name: "Example" },
+			membership: { status: "synthetic", in_effect: true },
+		},
+		[],
+	);
+	const stateStreams: string[] = [];
+	await collectWhoop({
+		emit: async (message) => {
+			if (message.type === "STATE") stateStreams.push(message.stream);
+		},
+		emitRecord: async () => {
+			assert.fail("An empty source should not emit records");
+		},
+		fetchPath: source.fetch,
+		now: new Date("2026-04-01T00:00:00.000Z"),
+		requested: new Set(["cycles", "sleeps"]),
+		state: { cycles: { through: "2026-03-01T00:00:00.000Z" } },
+	});
+	assert.equal(
+		new URL(source.calls[1] ?? "/", "https://example.invalid").searchParams.get(
+			"startTime",
+		),
+		accountStart,
+	);
+	assert.deepEqual(stateStreams, ["cycles", "sleeps"]);
+});
+
 test("collectWhoop emits six validated streams before post-record state", async () => {
 	const bootstrap = await fixture("bootstrap.json");
 	const cycles = await fixture("cycles.json");
@@ -200,6 +239,55 @@ for (const [label, result, pattern] of [
 		);
 	});
 }
+
+test("WHOOP cycle projection preserves measured zero and missing range bounds", async () => {
+	const { cycleRecord } = await import("./parsers.ts");
+	assert.deepEqual(
+		cycleRecord({
+			cycle: { id: 42, days: null, scaled_strain: 0, day_kilojoules: 0 },
+			sleeps: [],
+		}),
+		{
+			id: "42",
+			cycle_id: 42,
+			days: null,
+			start_date: null,
+			end_date: null,
+			scaled_strain: 0,
+			day_kilojoules: 0,
+			day_avg_heart_rate: null,
+			day_max_heart_rate: null,
+		},
+	);
+});
+
+test("WHOOP workout projection keeps both bounds of a half-open source interval", async () => {
+	const { workoutRecords } = await import("./parsers.ts");
+	const start = "2026-01-01T10:00:00Z";
+	const end = "2026-01-01T10:30:00Z";
+	const during = `['${start}','${end}')`;
+	assert.deepEqual(
+		workoutRecords({
+			cycle: { id: 42 },
+			sleeps: [],
+			workouts: [{ activity_id: "synthetic-workout", during }],
+		}),
+		[
+			{
+				id: "synthetic-workout",
+				cycle_id: 42,
+				during,
+				start_at: start,
+				end_at: end,
+				timezone_offset: null,
+				sport_id: null,
+				kilojoules: null,
+				average_heart_rate: null,
+				max_heart_rate: null,
+			},
+		],
+	);
+});
 
 test("collectWhoop rejects bootstrap and aggregate schema drift", async () => {
 	const harness = makeRecordingEmit(validateRecord);
@@ -724,4 +812,253 @@ test("a 401 is retried only with a second, different token, and only a 401", asy
 	);
 	assert.deepEqual(server.authorizations, ["bearer eyJ.one"]);
 	assert.deepEqual(server.result, { status: 500, json: {} });
+});
+
+// One fully scored cycle from the fixture, varied per case below. Open ranges
+// and pending rows are synthetic shapes: no captured WHOOP response shows one.
+async function scoredCycle(): Promise<{
+	cycle: Record<string, unknown>;
+	recovery: Record<string, unknown>;
+	sleeps: Record<string, unknown>[];
+	workouts: Record<string, unknown>[];
+}> {
+	const [first] = (await fixture("cycles.json")) as {
+		cycle: Record<string, unknown>;
+		recovery: Record<string, unknown>;
+		sleeps: Record<string, unknown>[];
+		workouts: Record<string, unknown>[];
+	}[];
+	assert.ok(first);
+	return first;
+}
+
+async function collectCycle(
+	cycle: unknown,
+): Promise<ReturnType<typeof makeRecordingEmit>> {
+	const harness = makeRecordingEmit(validateRecord);
+	await collectWhoop({
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		fetchPath: scriptedFetch(await fixture("bootstrap.json"), [cycle]).fetch,
+		now: NOW,
+		requested: new Set(["cycles", "recoveries", "sleeps", "workouts"]),
+		state: {},
+	});
+	return harness;
+}
+
+function emittedData(
+	harness: ReturnType<typeof makeRecordingEmit>,
+	stream: string,
+): Record<string, unknown>[] {
+	return harness.emitted
+		.filter((record) => record.stream === stream)
+		.map((record) => record.data);
+}
+
+test("an open cycle range keeps its known start date and a null end", async () => {
+	const source = await scoredCycle();
+	const harness = await collectCycle({
+		...source,
+		cycle: { ...source.cycle, days: "['2026-07-10',)" },
+	});
+	const [cycle] = emittedData(harness, "cycles");
+	assert.equal(cycle?.days, "['2026-07-10',)");
+	assert.equal(cycle?.start_date, "2026-07-10");
+	assert.equal(cycle?.end_date, null);
+});
+
+test("an open sleep range keeps its known start and a null end", async () => {
+	const source = await scoredCycle();
+	const harness = await collectCycle({
+		...source,
+		sleeps: source.sleeps.map((sleep) => ({
+			...sleep,
+			during: "['2026-07-09T22:24:47.970Z',)",
+		})),
+	});
+	const [sleep] = emittedData(harness, "sleeps");
+	assert.equal(sleep?.start_at, "2026-07-09T22:24:47.970Z");
+	assert.equal(sleep?.end_at, null);
+});
+
+test("an open workout range keeps its known start and a null end", async () => {
+	const source = await scoredCycle();
+	const harness = await collectCycle({
+		...source,
+		workouts: source.workouts.map((workout) => ({
+			...workout,
+			during: "['2026-07-10T08:15:00.000Z',)",
+		})),
+	});
+	const [workout] = emittedData(harness, "workouts");
+	assert.equal(workout?.start_at, "2026-07-10T08:15:00.000Z");
+	assert.equal(workout?.end_at, null);
+});
+
+test("a pending recovery with null metrics is not emitted and does not fail the cycle", async () => {
+	const source = await scoredCycle();
+	const harness = await collectCycle({
+		...source,
+		recovery: {
+			state: "pending",
+			hrv_rmssd: null,
+			recovery_score: null,
+			created_at: null,
+			resting_heart_rate: null,
+			spo2: null,
+			skin_temp_celsius: null,
+		},
+	});
+	assert.equal(emittedData(harness, "cycles").length, 1);
+	assert.deepEqual(emittedData(harness, "recoveries"), []);
+	assert.equal(emittedData(harness, "sleeps").length, 1);
+});
+
+test("a pending sleep with null metrics is not emitted and does not fail the cycle", async () => {
+	const source = await scoredCycle();
+	const harness = await collectCycle({
+		...source,
+		sleeps: source.sleeps.map((sleep) => ({
+			...sleep,
+			state: "pending",
+			time_in_bed: null,
+			light_sleep_duration: null,
+			slow_wave_sleep_duration: null,
+			rem_sleep_duration: null,
+			wake_duration: null,
+			respiratory_rate: null,
+			score: null,
+		})),
+	});
+	assert.equal(emittedData(harness, "cycles").length, 1);
+	assert.equal(emittedData(harness, "recoveries").length, 1);
+	assert.deepEqual(emittedData(harness, "sleeps"), []);
+});
+
+test("a pending recovery with zero metrics is not emitted as a scored recovery", async () => {
+	const source = await scoredCycle();
+	const harness = await collectCycle({
+		...source,
+		recovery: {
+			state: "pending",
+			hrv_rmssd: 0,
+			recovery_score: 0,
+			created_at: "2026-07-10T17:59:12.250Z",
+			resting_heart_rate: 0,
+			spo2: 0,
+			skin_temp_celsius: 0,
+		},
+	});
+	assert.equal(emittedData(harness, "cycles").length, 1);
+	assert.deepEqual(emittedData(harness, "recoveries"), []);
+});
+
+test("a pending sleep is not emitted, whether its metrics are zero or look scored", async () => {
+	const source = await scoredCycle();
+	const [sleep] = source.sleeps;
+	assert.ok(sleep);
+	const harness = await collectCycle({
+		...source,
+		sleeps: [
+			{
+				...sleep,
+				state: "pending",
+				created_at: "2026-07-10T06:26:12.340Z",
+				time_in_bed: 0,
+				light_sleep_duration: 0,
+				slow_wave_sleep_duration: 0,
+				rem_sleep_duration: 0,
+				wake_duration: 0,
+				respiratory_rate: 0,
+				score: 0,
+			},
+			// Every value here is valid for the scored shape, so only the
+			// pending check keeps it out.
+			{
+				...sleep,
+				activity_id: "c2f6e4b3-8d0a-4f32-9b7e-4a1d2c3b0e95",
+				state: "pending",
+			},
+		],
+	});
+	assert.equal(emittedData(harness, "cycles").length, 1);
+	assert.deepEqual(emittedData(harness, "sleeps"), []);
+});
+
+test("a pending recovery with a wrongly typed metric still fails the parse", async () => {
+	const source = await scoredCycle();
+	await assert.rejects(
+		collectCycle({
+			...source,
+			recovery: { ...source.recovery, state: "pending", hrv_rmssd: "0.05" },
+		}),
+		/hrv_rmssd/u,
+	);
+});
+
+test("a pending sleep with a wrongly typed metric still fails the parse", async () => {
+	const source = await scoredCycle();
+	await assert.rejects(
+		collectCycle({
+			...source,
+			sleeps: source.sleeps.map((sleep) => ({
+				...sleep,
+				state: "pending",
+				wake_duration: "1478304",
+			})),
+		}),
+		/wake_duration/u,
+	);
+});
+
+test("a pending recovery deferred on one run is emitted by the next run inside the overlap", async () => {
+	const source = await scoredCycle();
+	const bootstrap = await fixture("bootstrap.json");
+	const requested = new Set(["cycles", "recoveries"]);
+	const first = makeRecordingEmit(validateRecord);
+	await collectWhoop({
+		emit: first.emit,
+		emitRecord: first.emitRecord,
+		fetchPath: scriptedFetch(bootstrap, [
+			{
+				...source,
+				cycle: { ...source.cycle, days: "['2026-07-10',)" },
+				recovery: { state: "pending", hrv_rmssd: null, recovery_score: null },
+			},
+		]).fetch,
+		now: new Date("2026-07-10T21:00:00.000Z"),
+		requested,
+		state: {},
+	});
+	assert.deepEqual(emittedData(first, "recoveries"), []);
+	const state: Record<string, unknown> = {};
+	for (const message of first.protocolMessages) {
+		if (message.type === "STATE") state[message.stream] = message.cursor;
+	}
+	assert.deepEqual(state.recoveries, { through: "2026-07-10T21:00:00.000Z" });
+
+	const second = makeRecordingEmit(validateRecord);
+	const refresh = scriptedFetch(bootstrap, [source]);
+	await collectWhoop({
+		emit: second.emit,
+		emitRecord: second.emitRecord,
+		fetchPath: refresh.fetch,
+		now: new Date("2026-07-11T21:00:00.000Z"),
+		requested,
+		state,
+	});
+	const cycleCall = refresh.calls.find((path) =>
+		path.includes("cycles/details"),
+	);
+	assert.equal(
+		new URL(cycleCall ?? "/", "https://example.invalid").searchParams.get(
+			"startTime",
+		),
+		"2026-07-03T21:00:00.000Z",
+	);
+	assert.deepEqual(
+		emittedData(second, "recoveries").map((row) => row.recovery_score),
+		[66],
+	);
 });

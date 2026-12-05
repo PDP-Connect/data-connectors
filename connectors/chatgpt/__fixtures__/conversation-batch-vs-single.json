@@ -1,0 +1,560 @@
+{
+	"batch": {
+		"title": "Synthetic conversation",
+		"create_time": 1760000000,
+		"update_time": 1760000100,
+		"mapping": {
+			"node-00": {
+				"id": "node-00",
+				"parent": null,
+				"children": ["node-01"],
+				"message": null
+			},
+			"node-01": {
+				"id": "node-01",
+				"parent": "node-00",
+				"children": ["node-02"],
+				"message": {
+					"id": "node-01",
+					"author": {
+						"role": "system",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000001,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": null,
+					"weight": 1.0,
+					"metadata": {
+						"is_visually_hidden_from_conversation": true,
+						"is_contextual_answers_system_message": true
+					},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-02": {
+				"id": "node-02",
+				"parent": "node-01",
+				"children": ["node-03"],
+				"message": {
+					"id": "node-02",
+					"author": {
+						"role": "system",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000002,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": null,
+					"weight": 0.0,
+					"metadata": {
+						"is_visually_hidden_from_conversation": true
+					},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-03": {
+				"id": "node-03",
+				"parent": "node-02",
+				"children": ["node-04"],
+				"message": {
+					"id": "node-03",
+					"author": {
+						"role": "user",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000003,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": null,
+					"weight": 1.0,
+					"metadata": {},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-04": {
+				"id": "node-04",
+				"parent": "node-03",
+				"children": ["node-05"],
+				"message": {
+					"id": "node-04",
+					"author": {
+						"role": "system",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000004,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": true,
+					"weight": 0.0,
+					"metadata": {
+						"is_visually_hidden_from_conversation": true
+					},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-05": {
+				"id": "node-05",
+				"parent": "node-04",
+				"children": ["node-06"],
+				"message": {
+					"id": "node-05",
+					"author": {
+						"role": "system",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000005,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": true,
+					"weight": 0.0,
+					"metadata": {
+						"is_visually_hidden_from_conversation": true
+					},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-06": {
+				"id": "node-06",
+				"parent": "node-05",
+				"children": ["node-07"],
+				"message": {
+					"id": "node-06",
+					"author": {
+						"role": "system",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000006,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": true,
+					"weight": 0.0,
+					"metadata": {
+						"is_visually_hidden_from_conversation": true
+					},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-07": {
+				"id": "node-07",
+				"parent": "node-06",
+				"children": ["node-08"],
+				"message": {
+					"id": "node-07",
+					"author": {
+						"role": "system",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000007,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": false,
+					"weight": 0.0,
+					"metadata": {
+						"is_visually_hidden_from_conversation": true
+					},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-08": {
+				"id": "node-08",
+				"parent": "node-07",
+				"children": ["node-09"],
+				"message": {
+					"id": "node-08",
+					"author": {
+						"role": "user",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000008,
+					"update_time": null,
+					"content": {
+						"content_type": "user_editable_context",
+						"user_profile": "synthetic profile",
+						"user_instructions": ""
+					},
+					"status": "finished_successfully",
+					"end_turn": null,
+					"weight": 0.0,
+					"metadata": {
+						"is_visually_hidden_from_conversation": true
+					},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-09": {
+				"id": "node-09",
+				"parent": "node-08",
+				"children": ["node-10"],
+				"message": {
+					"id": "node-09",
+					"author": {
+						"role": "assistant",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000009,
+					"update_time": null,
+					"content": {
+						"content_type": "model_editable_context",
+						"model_set_context": "synthetic context"
+					},
+					"status": "finished_successfully",
+					"end_turn": null,
+					"weight": 1.0,
+					"metadata": {
+						"is_visually_hidden_from_conversation": true
+					},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-10": {
+				"id": "node-10",
+				"parent": "node-09",
+				"children": ["node-11"],
+				"message": {
+					"id": "node-10",
+					"author": {
+						"role": "system",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000010,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": null,
+					"weight": 1.0,
+					"metadata": {
+						"is_visually_hidden_from_conversation": true
+					},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-11": {
+				"id": "node-11",
+				"parent": "node-10",
+				"children": ["node-12"],
+				"message": {
+					"id": "node-11",
+					"author": {
+						"role": "system",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000011,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": null,
+					"weight": 1.0,
+					"metadata": {
+						"is_visually_hidden_from_conversation": true
+					},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-12": {
+				"id": "node-12",
+				"parent": "node-11",
+				"children": ["node-13"],
+				"message": {
+					"id": "node-12",
+					"author": {
+						"role": "system",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000012,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": true,
+					"weight": 0.0,
+					"metadata": {
+						"is_visually_hidden_from_conversation": true
+					},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-13": {
+				"id": "node-13",
+				"parent": "node-12",
+				"children": ["node-14"],
+				"message": {
+					"id": "node-13",
+					"author": {
+						"role": "system",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000013,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": null,
+					"weight": 1.0,
+					"metadata": {
+						"is_visually_hidden_from_conversation": true
+					},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-14": {
+				"id": "node-14",
+				"parent": "node-13",
+				"children": ["node-15"],
+				"message": {
+					"id": "node-14",
+					"author": {
+						"role": "system",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000014,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": null,
+					"weight": 1.0,
+					"metadata": {
+						"is_visually_hidden_from_conversation": true,
+						"is_contextual_answers_system_message": true
+					},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-15": {
+				"id": "node-15",
+				"parent": "node-14",
+				"children": ["node-16"],
+				"message": {
+					"id": "node-15",
+					"author": {
+						"role": "system",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000015,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": null,
+					"weight": 0.0,
+					"metadata": {
+						"is_visually_hidden_from_conversation": true
+					},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-16": {
+				"id": "node-16",
+				"parent": "node-15",
+				"children": ["node-17"],
+				"message": {
+					"id": "node-16",
+					"author": {
+						"role": "system",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000016,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": null,
+					"weight": 0.0,
+					"metadata": {
+						"is_visually_hidden_from_conversation": true
+					},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-17": {
+				"id": "node-17",
+				"parent": "node-16",
+				"children": [],
+				"message": {
+					"id": "node-17",
+					"author": {
+						"role": "assistant",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000017,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": true,
+					"weight": 1.0,
+					"metadata": {},
+					"recipient": "all",
+					"channel": "final"
+				}
+			}
+		},
+		"current_node": "node-17",
+		"id": "conversation-scrubbed"
+	},
+	"single": {
+		"title": "Synthetic conversation",
+		"create_time": 1760000000,
+		"update_time": 1760000100,
+		"mapping": {
+			"node-00": {
+				"id": "node-00",
+				"parent": null,
+				"children": ["node-03"],
+				"message": null
+			},
+			"node-03": {
+				"id": "node-03",
+				"parent": "node-00",
+				"children": ["node-17"],
+				"message": {
+					"id": "node-03",
+					"author": {
+						"role": "user",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000003,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": null,
+					"weight": 1.0,
+					"metadata": {},
+					"recipient": "all",
+					"channel": null
+				}
+			},
+			"node-17": {
+				"id": "node-17",
+				"parent": "node-03",
+				"children": [],
+				"message": {
+					"id": "node-17",
+					"author": {
+						"role": "assistant",
+						"name": null,
+						"metadata": {}
+					},
+					"create_time": 1760000017,
+					"update_time": null,
+					"content": {
+						"content_type": "text",
+						"parts": ["synthetic text"]
+					},
+					"status": "finished_successfully",
+					"end_turn": true,
+					"weight": 1.0,
+					"metadata": {},
+					"recipient": "all",
+					"channel": "final"
+				}
+			}
+		},
+		"current_node": "node-17",
+		"async_status": null,
+		"atlas_mode_enabled": null,
+		"context_scopes": null,
+		"context_truncation_continuation": null,
+		"conversation_origin": null,
+		"conversation_template_id": null,
+		"default_model_slug": null,
+		"disabled_tool_ids": null,
+		"gizmo_id": null,
+		"gizmo_type": null,
+		"is_read_only": null,
+		"is_starred": null,
+		"is_study_mode": false,
+		"moderation_results": null,
+		"owner": null,
+		"pinned_time": null,
+		"plugin_ids": null,
+		"sectioned_conversation": null,
+		"sugar_item_id": null,
+		"voice": null,
+		"conversation_id": "conversation-scrubbed"
+	}
+}

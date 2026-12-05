@@ -19,7 +19,11 @@ import type { RedditChild } from "./types.ts";
 const listings = JSON.parse(
 	process.env.PDPP_TEST_REDDIT_LISTINGS ?? "{}",
 ) as Record<string, RedditChild[]>;
-const pageSize = Number(process.env.PDPP_TEST_REDDIT_PAGE_SIZE ?? "100");
+const rawPageSize = process.env.PDPP_TEST_REDDIT_PAGE_SIZE ?? "100";
+const pageSize = Number(rawPageSize);
+if (!/^[1-9][0-9]*$/.test(rawPageSize) || !Number.isSafeInteger(pageSize)) {
+	throw new Error("PDPP_TEST_REDDIT_PAGE_SIZE must be a positive integer");
+}
 const fetchLog = process.env.PDPP_TEST_REDDIT_FETCH_LOG;
 
 function listingPage(path: string) {

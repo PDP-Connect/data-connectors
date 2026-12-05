@@ -1,0 +1,14 @@
+{
+	"userProfilePK": 41001,
+	"calendarDate": "2026-09-17",
+	"startTimestampGMT": null,
+	"endTimestampGMT": null,
+	"startTimestampLocal": null,
+	"endTimestampLocal": null,
+	"maxHeartRate": null,
+	"minHeartRate": null,
+	"restingHeartRate": null,
+	"lastSevenDaysAvgRestingHeartRate": null,
+	"heartRateValueDescriptors": null,
+	"heartRateValues": null
+}

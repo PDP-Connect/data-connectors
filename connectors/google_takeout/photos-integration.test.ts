@@ -10,12 +10,17 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+<<<<<<< HEAD
 import { mkdir, mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
+=======
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+>>>>>>> origin/main
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
 import { assertUserFacingProgress } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	connectorEntrypoint,
@@ -68,18 +73,20 @@ async function runTakeoutImport(
 	importRoot: string,
 	streams: readonly string[],
 	env: Record<string, string> = {},
+	state?: Record<string, unknown>,
 ): Promise<{ messages: EmittedMessage[]; stderr: string }> {
 	return await runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
 		entrypoint: GOOGLE_TAKEOUT_ENTRYPOINT,
 		env: {
 			GOOGLE_TAKEOUT_DIR: importRoot,
-			PDPP_OWNER_TOKEN: "",
+			PDPP_BLOB_UPLOAD_TOKEN: "",
 			PDPP_RS_URL: "",
 			RS_URL: "",
 			...env,
 		},
 		start: {
+			...(state === undefined ? {} : { state }),
 			scope: { streams: streams.map((name) => ({ name })) },
 			type: "START",
 		},
@@ -262,6 +269,157 @@ test("requested missing Takeout stores emit redacted coverage progress", async (
 	}
 });
 
+test("a malformed location store skips its stream without advancing its cursor or dropping search", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-malformed-"));
+	try {
+		const locationDir = join(importRoot, "Location History (Timeline)");
+		const searchDir = join(importRoot, "My Activity", "Search");
+		await mkdir(locationDir, { recursive: true });
+		await mkdir(searchDir, { recursive: true });
+		await writeFile(join(locationDir, "Records.json"), '{"locations":[');
+		const time = "2026-01-15T12:00:00.000Z";
+		await writeFile(
+			join(searchDir, "MyActivity.json"),
+			JSON.stringify([{ time, title: "Searched for example flowers" }]),
+		);
+
+		const { messages } = await runTakeoutImport(importRoot, [
+			"location_history",
+			"search_history",
+		]);
+
+		assert.deepEqual(
+			skipResults(messages).map(({ stream, reason }) => [stream, reason]),
+			[["location_history", "records_not_found"]],
+		);
+		assert.deepEqual(records(messages, "location_history"), []);
+		assert.equal(
+			messages.some(
+				(m) => m.type === "STATE" && m.stream === "location_history",
+			),
+			false,
+		);
+		assert.deepEqual(
+			records(messages, "search_history").map(({ query, timestamp }) => [
+				query,
+				timestamp,
+			]),
+			[["example flowers", time]],
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("an unreadable photo sidecar preserves the photo and uses its file timestamp", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-bad-sidecar-"));
+	try {
+		const photosDir = join(importRoot, "Photos");
+		await mkdir(photosDir, { recursive: true });
+		const photoPath = join(photosDir, "sample.jpg");
+		const mtime = new Date("2026-01-15T12:00:00.000Z");
+		await writeFile(photoPath, TINY_JPEG_A);
+		await utimes(photoPath, mtime, mtime);
+		await writeFile(join(photosDir, "sample.jpg.json"), '{"title":');
+
+		const { messages, photos } = await runPhotosImport(importRoot);
+
+		// No upload credential is given, so the run reports its blob gap; the sidecar itself adds no skip.
+		assert.deepEqual(
+			skipResults(messages).map(({ reason }) => reason),
+			["blob_upload_unavailable"],
+		);
+		assert.equal(photos.length, 1);
+		assert.equal(photos[0]?.filename, "sample.jpg");
+		assert.equal(photos[0]?.event_time, mtime.toISOString());
+		assert.equal(photos[0]?.title, null);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("a photo's event time comes from its sidecar's Unix-seconds timestamp, not the file's mtime", async () => {
+	const importRoot = await mkdtemp(
+		join(tmpdir(), "pdpp-takeout-sidecar-time-"),
+	);
+	try {
+		const photosDir = join(importRoot, "Photos", "Photos from 2024");
+		await mkdir(photosDir, { recursive: true });
+		const photoPath = join(photosDir, "IMG_0002.jpg");
+		const mtime = new Date("2026-01-15T12:00:00.000Z");
+		await writeFile(photoPath, TINY_JPEG_A);
+		await utimes(photoPath, mtime, mtime);
+		// The keys and value shapes of a real Takeout sidecar: `timestamp` is
+		// a string of Unix seconds beside a human-readable `formatted` string.
+		await writeFile(
+			join(photosDir, "IMG_0002.jpg.supplemental-metadata.json"),
+			JSON.stringify({
+				title: "IMG_0002.jpg",
+				description: "",
+				imageViews: "0",
+				creationTime: {
+					timestamp: "1717700000",
+					formatted: "Jun 6, 2024, 6:53:20 PM UTC",
+				},
+				photoTakenTime: {
+					timestamp: "1717600000",
+					formatted: "Jun 5, 2024, 3:06:40 PM UTC",
+				},
+				geoData: {
+					latitude: 0,
+					longitude: 0,
+					altitude: 0,
+					latitudeSpan: 0,
+					longitudeSpan: 0,
+				},
+				url: "https://photos.google.com/photo/invented",
+				googlePhotosOrigin: { mobileUpload: { deviceType: "ANDROID_PHONE" } },
+			}),
+		);
+
+		const { photos } = await runPhotosImport(importRoot);
+
+		assert.equal(photos.length, 1);
+		assert.equal(photos[0]?.event_time, "2024-06-05T15:06:40.000Z");
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("photos are found under the Google Photos folder of a current export", async () => {
+	const importRoot = await mkdtemp(
+		join(tmpdir(), "pdpp-takeout-google-photos-"),
+	);
+	try {
+		// The layout of a real December 2026 export: Takeout/Google Photos/<album>/.
+		const albumDir = join(importRoot, "Google Photos", "Photos from 2018");
+		await mkdir(albumDir, { recursive: true });
+		await writeFile(join(albumDir, "VID_0001.mp4"), TINY_JPEG_A);
+		await writeFile(
+			join(albumDir, "VID_0001.mp4.supplemental-metadata.json"),
+			JSON.stringify({
+				title: "VID_0001.mp4",
+				photoTakenTime: {
+					timestamp: "1517600000",
+					formatted: "Feb 2, 2018, 7:33:20 PM UTC",
+				},
+			}),
+		);
+
+		const { messages, photos } = await runPhotosImport(importRoot);
+
+		assert.equal(
+			skipResults(messages).some(({ reason }) => reason === "photos_not_found"),
+			false,
+		);
+		assert.equal(photos.length, 1);
+		assert.equal(photos[0]?.filename, "VID_0001.mp4");
+		assert.equal(photos[0]?.event_time, "2018-02-02T19:33:20.000Z");
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
 test("photos stream collapses duplicate album copies of the same photo to one record via content hash", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-dup-"));
 	try {
@@ -357,6 +515,47 @@ test("photos stream reports directory-read failures without leaking the local pa
 	}
 });
 
+test("photos do not advance the cursor when a discovered file cannot be stat'd", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-stat-"));
+	try {
+		const photosDir = join(importRoot, "Photos");
+		const missingName = "private-fixture-photo.jpg";
+		const photoPath = join(photosDir, missingName);
+		const preload = join(importRoot, "stat-fault.mjs");
+		await mkdir(photosDir);
+		await writeFile(photoPath, Buffer.from("synthetic photo"));
+		// The child still sees a genuine Dirent during discovery. Fail only its
+		// subsequent timestamp stat, with the path-bearing error we must not surface.
+		await writeFile(preload, `
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+const originalStat = fs.stat;
+fs.stat = async (file, ...args) => {
+	if (file === ${JSON.stringify(photoPath)}) {
+		throw Object.assign(new Error(${JSON.stringify("fixture ENOENT " + photoPath)}), { code: "ENOENT" });
+	}
+	return originalStat(file, ...args);
+};
+syncBuiltinESMExports();
+`);
+		const { messages } = await runTakeoutImport(
+			importRoot,
+			["photos"],
+			{ NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+			{ photos: { last_timestamp: "2024-01-01T00:00:00.000Z" } },
+		);
+		assert.equal(messages.some((m) => m.type === "STATE" && m.stream === "photos"), false);
+		const skips = skipResults(messages).filter((m) => m.stream === "photos");
+		assert.equal(skips.length, 1);
+		assert.equal(skips[0]?.reason, "directory_read_failed");
+		assert.ok(skips[0]?.message?.includes("A discovered photo could not be read for its timestamp."));
+		assert.ok(!skips[0]?.message?.includes(importRoot));
+		assert.ok(!skips[0]?.message?.includes(missingName));
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
 test("photos stream hydrates bytes through the reference blob endpoint", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-hydrate-"));
 	try {
@@ -366,7 +565,7 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
 
 		await withBlobServer(
 			async (req) => {
-				assert.equal(req.headers.authorization, "Bearer owner-token");
+				assert.equal(req.headers.authorization, "Bearer upload-token");
 				assert.equal(req.headers["content-type"], "application/octet-stream");
 				const url = new URL(req.url ?? "", "http://127.0.0.1");
 				assert.equal(url.searchParams.get("mime_type"), "image/jpeg");
@@ -385,7 +584,7 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
 			},
 			async (baseUrl) => {
 				const { photos } = await runPhotosImport(importRoot, {
-					PDPP_OWNER_TOKEN: "owner-token",
+					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
 					PDPP_RS_URL: baseUrl,
 				});
 				assert.equal(photos.length, 1);
@@ -479,7 +678,7 @@ test("photos stream marks hydration failed (not fabricated deletion) when blob u
 			}),
 			async (baseUrl) => {
 				const { photos } = await runPhotosImport(importRoot, {
-					PDPP_OWNER_TOKEN: "owner-token",
+					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
 					PDPP_RS_URL: baseUrl,
 				});
 				assert.equal(
@@ -495,6 +694,47 @@ test("photos stream marks hydration failed (not fabricated deletion) when blob u
 					/IMG_2222|Photos from 2024/,
 				);
 			},
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("photos stream reports once per run that bytes were not uploaded when the runtime gave no blob upload credential", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-nogap-"));
+	try {
+		const photosDir = join(importRoot, "Photos", "Photos from 2024");
+		await mkdir(photosDir, { recursive: true });
+		await Promise.all(
+			(
+				[
+					["IMG_0001.jpg", TINY_JPEG_A],
+					["IMG_0002.jpg", TINY_JPEG_B],
+				] as const
+			).flatMap(([name, bytes]) => [
+				writeFile(join(photosDir, name), bytes),
+				writeFile(
+					join(photosDir, `${name}.json`),
+					JSON.stringify({ photoTakenTime: { timestamp: "1717600000" } }),
+				),
+			]),
+		);
+		const { messages, photos } = await runPhotosImport(importRoot, {
+			PDPP_OWNER_TOKEN: "legacy-owner-secret",
+			PDPP_RS_URL: "http://rs.local",
+		});
+		assert.equal(photos.length, 2);
+		for (const photo of photos) {
+			assert.equal(photo.hydration_status, "unavailable");
+		}
+		const gaps = skipResults(messages).filter(
+			(s) => s.reason === "blob_upload_unavailable",
+		);
+		assert.equal(gaps.length, 1, "exactly one gap per run, not per photo");
+		assert.equal(gaps[0]?.stream, "photos");
+		assert.ok(
+			!JSON.stringify(messages).includes("legacy-owner-secret"),
+			"token value leaked into the protocol stream",
 		);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });

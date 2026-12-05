@@ -19,6 +19,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { DOMParser } from "linkedom";
 import {
 	buildNutritionRecord,
 	buildOrderItemRecord,
@@ -1262,20 +1263,46 @@ test("buildProfileRecord builds the fixed-literal-id profile record", () => {
 
 test("buildProfileRecord withholds unread address and primary observations", () => {
 	const fields = { email: "shopper@example.com", name: "Reader", phone: null };
-	assert.equal(buildProfileRecord({
-		...fields, deliveryAddresses: null,
-	}, "2026-10-18T00:00:00Z"), null);
-	assert.equal(buildProfileRecord({
-		...fields, deliveryAddresses: [{
-			address: "Austin, TX 78701", label: null, is_primary: null,
-		}],
-	}, "2026-10-18T00:00:00Z"), null);
+	assert.equal(
+		buildProfileRecord(
+			{
+				...fields,
+				deliveryAddresses: null,
+			},
+			"2026-10-18T00:00:00Z",
+		),
+		null,
+	);
+	assert.equal(
+		buildProfileRecord(
+			{
+				...fields,
+				deliveryAddresses: [
+					{
+						address: "Austin, TX 78701",
+						label: null,
+						is_primary: null,
+					},
+				],
+			},
+			"2026-10-18T00:00:00Z",
+		),
+		null,
+	);
 	for (const is_primary of [true, false]) {
-		const record = buildProfileRecord({
-			...fields, deliveryAddresses: [{
-				address: "Austin, TX 78701", label: null, is_primary,
-			}],
-		}, "2026-10-18T00:00:00Z");
+		const record = buildProfileRecord(
+			{
+				...fields,
+				deliveryAddresses: [
+					{
+						address: "Austin, TX 78701",
+						label: null,
+						is_primary,
+					},
+				],
+			},
+			"2026-10-18T00:00:00Z",
+		);
 		assert.equal(record?.delivery_addresses[0]?.is_primary, is_primary);
 	}
 });
@@ -1354,4 +1381,54 @@ test("buildNutritionRecord uses unknown error outcome and observed product name 
 		thumbnail:
 			"https://images.heb.com/is/image/HEBGrocery/prd-small/000000999.jpg",
 	});
+});
+
+test("isIncapsulaBlocked bounds the incident-report shape by bytes, not characters", () => {
+	// 1,500 three-byte characters plus the incident fields: under 4,000
+	// characters but over the 4,000-byte bound, so it is not a tiny
+	// incident report and must not be classified as one.
+	const body = `<html><body><pre>{"incidentId":"1","hostName":"h","note":"${"€".repeat(1500)}"}</pre></body></html>`;
+	assert.ok(body.length < 4000);
+	assert.ok(Buffer.byteLength(body, "utf8") > 4000);
+	assert.equal(isIncapsulaBlocked(body), false);
+});
+
+test("isIncapsulaBlocked returns false for a plain text body", () => {
+	assert.equal(isIncapsulaBlocked("gateway unavailable"), false);
+});
+test("isIncapsulaBlocked does not classify an ordinary HTML page with an iframe as a block", () => {
+	assert.equal(
+		isIncapsulaBlocked(
+			"<html><body><h3>Weekly ad</h3><iframe></iframe></body></html>",
+		),
+		false,
+	);
+});
+test("isIncapsulaBlocked returns false for raw JSON", () => {
+	assert.equal(
+		isIncapsulaBlocked('{"incidentId":"1","hostName":"fixture"}'),
+		false,
+	);
+});
+test("isIncapsulaBlocked returns false for an empty body", () => {
+	assert.equal(isIncapsulaBlocked(""), false);
+});
+test("isIncapsulaBlocked returns false for malformed markup", () => {
+	assert.equal(isIncapsulaBlocked("<html"), false);
+});
+test("isIncapsulaBlocked returns false if the HTML parser throws", (t) => {
+	const html = "<html><body><iframe></iframe></body></html>";
+	assert.equal(isIncapsulaBlocked(html), true);
+	const parse = t.mock.method(DOMParser.prototype, "parseFromString", () => {
+		throw new Error("synthetic HTML parser failure");
+	});
+	assert.equal(isIncapsulaBlocked(html), false);
+	assert.equal(parse.mock.callCount(), 1, "the HTML parser was reached");
+});
+
+test("isIncapsulaBlocked still recognizes a small HTML block page", () => {
+	assert.equal(
+		isIncapsulaBlocked("<html><body><iframe></iframe></body></html>"),
+		true,
+	);
 });

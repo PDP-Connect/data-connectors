@@ -190,6 +190,39 @@ test("accountRecord: entity record no longer carries balance fields", () => {
 
 // ─── entity split: balance-only change does not churn the entity ────────────
 
+test("account coverage distinguishes a measured zero from an unmeasured stream", async () => {
+	const { aggregateAccountsCoverage } = await import("./index.ts");
+	assert.deepEqual(
+		aggregateAccountsCoverage([
+			{ budgetId: "zero", considered: 2, accountsCovered: 0 },
+		]),
+		{
+			accounts: { considered: 2, covered: 0 },
+			accountStats: null,
+		},
+	);
+});
+
+test("account and stats denominators use only budgets measured for that stream", async () => {
+	const { aggregateAccountsCoverage } = await import("./index.ts");
+	assert.deepEqual(
+		aggregateAccountsCoverage([
+			{ budgetId: "entities", considered: 3, accountsCovered: 2 },
+			{ budgetId: "stats", considered: 4, accountStatsCovered: 1 },
+			{
+				budgetId: "both",
+				considered: 2,
+				accountsCovered: 2,
+				accountStatsCovered: 2,
+			},
+		]),
+		{
+			accounts: { considered: 5, covered: 4 },
+			accountStats: { considered: 6, covered: 3 },
+		},
+	);
+});
+
 test("balance-only move: entity does NOT re-emit but account_stats records the new balance", () => {
 	const run1 = runPass(
 		{},
@@ -451,4 +484,46 @@ test("legacy accounts state with only server_knowledge (no fingerprints) yields 
 		0,
 		"subsequent run no-ops once fingerprints are seeded",
 	);
+});
+
+test("accountRecord distinguishes unlinked from unknown direct-import status", () => {
+	const unknown = accountRecord(acct(), BUDGET_A);
+	const unlinked = accountRecord(
+		{
+			...acct(),
+			direct_import_linked: false,
+			direct_import_in_error: false,
+		},
+		BUDGET_A,
+	);
+	assert.deepEqual(
+		[unknown.direct_import_linked, unknown.direct_import_in_error],
+		[null, null],
+	);
+	assert.deepEqual(
+		[unlinked.direct_import_linked, unlinked.direct_import_in_error],
+		[false, false],
+	);
+});
+
+test("accountRecord preserves an explicitly cleared note through the fingerprint cursor", () => {
+	const initial = openAccountCursor({}, BUDGET_A);
+	const prior = accountRecord(acct({ note: "synthetic note" }), BUDGET_A);
+	const cleared = accountRecord(acct({ note: "" }), BUDGET_A);
+	assert.equal(cleared.note, "");
+	assert.equal(initial.shouldEmit(prior), true);
+	const cursor = openAccountCursor(
+		{
+			accounts: { [BUDGET_A]: { fingerprints: initial.toState() } },
+		},
+		BUDGET_A,
+	);
+	assert.equal(cursor.shouldEmit(cleared), true);
+	const next = openAccountCursor(
+		{
+			accounts: { [BUDGET_A]: { fingerprints: cursor.toState() } },
+		},
+		BUDGET_A,
+	);
+	assert.equal(next.shouldEmit(cleared), false);
 });

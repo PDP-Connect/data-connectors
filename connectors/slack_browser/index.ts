@@ -336,10 +336,24 @@ export async function collect(
 		timing.timeoutMs,
 	);
 	if (signedIn.length === 0) {
+		let atSignIn = false;
+		try {
+			const here = new URL(
+				String(await ctx.page.evaluate(() => location.href)),
+			);
+			atSignIn =
+				(here.origin === APP_ORIGIN ||
+					here.origin === new URL(SIGNIN_URL).origin) &&
+				SIGNIN_PATH_RE.test(here.pathname);
+		} catch {
+			// An unreadable page is not evidence that the owner signed out.
+		}
 		await skipEveryStream(
 			ctx,
-			"sign_in_required",
-			"The Slack web client loaded without a signed-in workspace. Sign in again and run the connector once more.",
+			atSignIn ? "sign_in_required" : "collection_interrupted",
+			atSignIn
+				? "Slack opened its sign-in page. Sign in again and run the connector once more."
+				: "The Slack web client did not load a workspace in time. Retry the connector.",
 		);
 		return;
 	}

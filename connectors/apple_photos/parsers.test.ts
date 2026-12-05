@@ -10,7 +10,6 @@ import {
 	buildPhotoRecord,
 	detectMimeType,
 	hashId,
-	isBeforeCursor,
 } from "./parsers.ts";
 import type { DiscoveredFile } from "./types.ts";
 
@@ -214,24 +213,6 @@ test("buildPhotoRecord: fallback id (no content hash) still differs across disti
 });
 
 // ─── Cursor helpers ─────────────────────────────────────────────────────
-
-test("isBeforeCursor: no cursor → false (keep)", () => {
-	assert.equal(isBeforeCursor("2024-06-05T00:00:00.000Z", undefined), false);
-});
-
-test("isBeforeCursor: equal → true (skip already-emitted)", () => {
-	assert.equal(
-		isBeforeCursor("2024-06-05T00:00:00.000Z", "2024-06-05T00:00:00.000Z"),
-		true,
-	);
-});
-
-test("isBeforeCursor: strictly after cursor → false (keep)", () => {
-	assert.equal(
-		isBeforeCursor("2024-06-06T00:00:00.000Z", "2024-06-05T00:00:00.000Z"),
-		false,
-	);
-});
 
 test("advanceCursor: undefined prev → takes next", () => {
 	assert.equal(

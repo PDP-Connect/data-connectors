@@ -35,6 +35,7 @@ import type {
 	EmittedMessage,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { makeEmitRecord } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	type AccountDetailOutcome,
@@ -45,6 +46,7 @@ import {
 	emitTransactionsStateIfAny,
 	parseQfxFile,
 	processParsedAccountQfx,
+	runTransactionsAndBalances,
 	type StatementDetailOutcome,
 } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
@@ -246,8 +248,7 @@ test("emitTransactionsDetailCoverage: zero outcomes still emits an explicit cons
 	// non-empty enumeration to zero eligible accounts: a proven 0/0, not an
 	// unknown denominator. Suppressing this case would leave a real, completed
 	// scoped run permanently unmeasured — the same defect class fixed for
-	// Chase `balances` (connectors/chase/index.ts,
-	// accountDetailCoverageKeys).
+	// Chase `balances`, whose detail pass also reports known-zero coverage.
 	const { deps, messages } = makeHarness();
 	await emitTransactionsDetailCoverage(deps, []);
 
@@ -781,6 +782,183 @@ for (const amount of ["0", "-0.00", "+12.34", "-12.34", "0.01"]) {
 		assert.equal(records[0]?.amount, Math.round(Number(amount) * 100));
 	});
 }
+const qfxRowWith = (fitid: string, extra: string): string =>
+	`<STMTTRN><TRNTYPE>DEBIT</TRNTYPE><DTPOSTED>20260415</DTPOSTED><TRNAMT>-50.00</TRNAMT><FITID>${fitid}</FITID>${extra}</STMTTRN>`;
+
+test("real QFX: a transaction that states its own currency is labelled with it, not the statement default", async () => {
+	const { outcome, records } = await runQfxFixture(
+		VALID_QFX_ROW +
+			qfxRowWith(
+				"stated-eur",
+				"<CURRENCY><CURRATE>1.0837</CURRATE><CURSYM>EUR</CURSYM></CURRENCY>",
+			) +
+			qfxRowWith(
+				"converted-from-eur",
+				"<ORIGCURRENCY><CURRATE>1.0837</CURRATE><CURSYM>EUR</CURSYM></ORIGCURRENCY>",
+			),
+	);
+	assert.equal(outcome.kind, "hydrated");
+	assert.deepEqual(
+		records.map((r) => [r.fitid, r.amount, r.currency]),
+		[
+			["valid-1", -1234, "USD"],
+			// CURRENCY: TRNAMT is in CURSYM.
+			["stated-eur", -5000, "EUR"],
+			// ORIGCURRENCY: TRNAMT is already converted to CURDEF.
+			["converted-from-eur", -5000, "USD"],
+		],
+	);
+});
+
+test("real QFX: a transaction with an unreadable stated currency is a partial parse, not a statement-default amount", async () => {
+	const { deps, outcome, records, messages } = await runQfxFixture(
+		VALID_QFX_ROW +
+			qfxRowWith("no-symbol", "<CURRENCY><CURRATE>1.0837</CURRATE></CURRENCY>"),
+	);
+	assert.equal(outcome.kind, "gap");
+	assert.deepEqual(
+		records.map((r) => r.fitid),
+		["valid-1"],
+	);
+	assert.deepEqual(
+		deps.maxSeenByAccount[QFX_ACCOUNT.internal_id],
+		PRIOR_QFX_CURSOR,
+	);
+	assert.deepEqual(coverageOf(messages)?.gap_keys, [QFX_ACCOUNT.internal_id]);
+});
+
+test("real QFX: lower-case CURDEF and CURSYM are read as the upper-case ISO codes", async () => {
+	const rows =
+		VALID_QFX_ROW +
+		qfxRowWith(
+			"stated-eur",
+			"<CURRENCY><CURRATE>1.0837</CURRATE><CURSYM>eur</CURSYM></CURRENCY>",
+		);
+	const { emitted, outcome, deps } = await runQfxFixture(rows, {
+		body: `<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>usd</CURDEF><BANKTRANLIST>${rows}</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`,
+	});
+	assert.equal(outcome.kind, "hydrated");
+	assert.deepEqual(
+		emitted
+			.filter((m) => m.stream === "transactions")
+			.map((m) => [m.data.fitid, m.data.currency]),
+		[
+			["valid-1", "USD"],
+			["stated-eur", "EUR"],
+		],
+	);
+	assert.equal(
+		deps.maxSeenByAccount[QFX_ACCOUNT.internal_id]?.max_seen_date,
+		"2026-04-15",
+	);
+});
+
+for (const [curdef, expected] of [
+	["<CURDEF>CAD</CURDEF>", "CAD"],
+	["<CURDEF>cad</CURDEF>", "CAD"],
+	// No CURDEF keeps the connector's existing USD default.
+	["", "USD"],
+] as const) {
+	test(`real QFX: a balance snapshot carries the statement currency (${curdef || "no CURDEF"})`, async () => {
+		const { emitted, messages } = await runQfxFixture(VALID_QFX_ROW, {
+			body: `<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS>${curdef}<BANKTRANLIST>${VALID_QFX_ROW}</BANKTRANLIST><LEDGERBAL><BALAMT>125.50</BALAMT><DTASOF>20260422120000</DTASOF></LEDGERBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`,
+			wantsBalances: true,
+		});
+		assert.deepEqual(
+			emitted
+				.filter((m) => m.stream === "balances")
+				.map((m) => [m.data.ledger_balance_cents, m.data.currency]),
+			[[12_550, expected]],
+		);
+		const coverage = messages.find(
+			(m) => m.type === "DETAIL_COVERAGE" && m.stream === "balances",
+		);
+		assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
+		assert.deepEqual(coverage.hydrated_keys, [QFX_ACCOUNT.internal_id]);
+	});
+}
+
+// 81 characters: parses as a row, then fails the transactions schema's
+// 80-character FITID bound when emitted.
+const SCHEMA_REJECTED_QFX_ROW = qfxRowWith("9".repeat(81), "");
+
+test("real QFX: a row the stream schema rejects is a partial parse that holds the cursor", async () => {
+	const { deps, emitted, messages, outcome } = await runQfxFixture(
+		VALID_QFX_ROW + SCHEMA_REJECTED_QFX_ROW,
+	);
+	assert.equal(outcome.kind, "gap");
+	assert.deepEqual(
+		emitted.filter((m) => m.stream === "transactions").map((m) => m.data.fitid),
+		["valid-1"],
+		"valid sibling is retained",
+	);
+	assert.deepEqual(
+		deps.maxSeenByAccount[QFX_ACCOUNT.internal_id],
+		PRIOR_QFX_CURSOR,
+	);
+	assert.deepEqual(coverageOf(messages)?.hydrated_keys, []);
+	assert.deepEqual(coverageOf(messages)?.gap_keys, [QFX_ACCOUNT.internal_id]);
+	const skip = messages.find(
+		(m) => m.type === "SKIP_RESULT" && m.reason === "qfx_partial_parse",
+	);
+	assert.ok(skip && skip.type === "SKIP_RESULT");
+	assert.equal(
+		(skip.diagnostics as { rejectedCount?: number }).rejectedCount,
+		1,
+	);
+});
+
+test("real QFX: with the runtime's record emitter, a schema-rejected row is reported and gaps the account", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "chase-rejected-qfx-"));
+	try {
+		const path = join(dir, "activity.qfx");
+		await writeFile(
+			path,
+			`<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>USD</CURDEF><BANKTRANLIST>${VALID_QFX_ROW}${SCHEMA_REJECTED_QFX_ROW}</BANKTRANLIST></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`,
+		);
+		const { deps, messages } = makeHarness({
+			wantsBalances: false,
+			maxSeenByAccount: {
+				[QFX_ACCOUNT.internal_id]: { ...PRIOR_QFX_CURSOR },
+			},
+		});
+		const runtime = makeEmitRecord({
+			requested: deps.requested,
+			emit: deps.emit,
+			emittedAt: FROZEN_EMITTED_AT,
+			validateRecord,
+			isTombstone: undefined,
+			timeRangeFieldFor: () => null,
+		});
+		deps.emitRecord = runtime.emit;
+		const parsed = await parseQfxFile(path);
+		await runTransactionsAndBalances(
+			deps,
+			{} as Parameters<typeof runTransactionsAndBalances>[1],
+			[QFX_ACCOUNT],
+			(actualDeps, _page, account) =>
+				processParsedAccountQfx(actualDeps, account, "all", parsed),
+		);
+		await emitTransactionsStateIfAny(deps);
+		assert.deepEqual(runtime.counters.totalSkipped, 1);
+		assert.ok(
+			messages.some(
+				(m) => m.type === "SKIP_RESULT" && m.reason === "shape_check_failed",
+			),
+		);
+		assert.deepEqual(coverageOf(messages)?.gap_keys, [QFX_ACCOUNT.internal_id]);
+		const state = messages.find(
+			(m) => m.type === "STATE" && m.stream === "transactions",
+		);
+		assert.ok(state && state.type === "STATE");
+		assert.deepEqual((state.cursor as { per_account?: unknown }).per_account, {
+			[QFX_ACCOUNT.internal_id]: PRIOR_QFX_CURSOR,
+		});
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
 test("production balance no-hook rejection remains unaccounted, not hydrated or an invented gap", async () => {
 	const bad =
 		"<STMTTRN><DTPOSTED>20260410</DTPOSTED><TRNAMT>8.00</TRNAMT></STMTTRN>";

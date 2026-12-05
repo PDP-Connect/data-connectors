@@ -105,14 +105,15 @@ function isExpectedRequest(
 		const starsRoute =
 			stream === "starred" && url.pathname === `/stars/${username}`;
 		const expectedTab = stream === "repositories" ? "repositories" : "stars";
-		// A starred cursor request carries `after` and no page number. The walk
+		// A starred cursor request carries `after` and no page number of its own:
+		// GitHub echoes the first request's `page=1` into every cursor link. The walk
 		// accepts it only when an inspector bound it (see InventoryEvidence).
 		const cursorRequest = stream === "starred" && url.searchParams.has("after");
 		return (
 			url.origin === "https://github.com" &&
 			(profileRoute || starsRoute) &&
 			validSelection(url, starsRoute) &&
-			(cursorRequest ? !url.searchParams.has("page") : Number(url.searchParams.get("page")) === pageNumber) &&
+			(cursorRequest ? (!url.searchParams.has("page") || url.searchParams.get("page") === "1") : Number(url.searchParams.get("page")) === pageNumber) &&
 			(starsRoute || url.searchParams.get("tab") === expectedTab)
 		);
 	} catch {
@@ -214,7 +215,8 @@ function validContinuation(
 
 /**
  * The cursor value of a Next link that is a safe successor of `current`: same
- * origin, same path and same tab, one non-empty `after` value, nothing else.
+ * origin, same path and same tab, one non-empty `after` value, and at most the
+ * current page's own `page` value, nothing else.
  * Returns null for any other link, which stays an unknown continuation.
  */
 export function boundCursor(href: string, current: string): string | null {
@@ -227,12 +229,22 @@ export function boundCursor(href: string, current: string): string | null {
 			next.username !== "" || next.password !== "" || next.hash !== "" ||
 			next.pathname !== from.pathname || next.searchParams.get("tab") !== from.searchParams.get("tab") ||
 			cursor.length !== 1 || (cursor[0] ?? "").trim() === "" ||
-			!keys.every(key => key === "after" || key === "tab") ||
+			!keys.every(key => key === "after" || key === "tab" || key === "page") || !carriesCurrentPage(next, from) ||
 			next.searchParams.getAll("tab").length !== (from.searchParams.has("tab") ? 1 : 0)) return null;
 		return cursor[0] ?? null;
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * GitHub copies the current page's `page` parameter into its cursor links. A
+ * link may carry it only unchanged; any other page number is not this list's.
+ */
+export function carriesCurrentPage(link: URL, current: URL): boolean {
+	const values = link.searchParams.getAll("page");
+	return values.length === 0 || (values.length === 1 &&
+		current.searchParams.getAll("page").length === 1 && values[0] === current.searchParams.get("page"));
 }
 
 /** Inventory routes are unfiltered. Reject selection-changing and duplicate params. */

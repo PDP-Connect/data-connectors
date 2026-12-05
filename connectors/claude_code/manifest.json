@@ -9,7 +9,11 @@
 	},
 	"connector_key": "claude-code",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
+<<<<<<< HEAD
 	"version": "0.3.31",
+=======
+	"version": "0.3.38",
+>>>>>>> origin/main
 	"display_name": "Claude Code",
 	"brand": {
 		"icon": "icon.svg",
@@ -599,8 +603,7 @@
 					},
 					"first_session_date": {
 						"type": ["string", "null"],
-						"format": "date-time",
-						"x_pdpp_role": "event-time"
+						"format": "date-time"
 					},
 					"last_computed_date": {
 						"type": ["string", "null"],
@@ -735,8 +738,7 @@
 						"type": ["integer", "null"]
 					},
 					"mtime_epoch": {
-						"type": ["integer", "null"],
-						"x_pdpp_role": "event-time"
+						"type": ["integer", "null"]
 					},
 					"classification": {
 						"type": "string"
@@ -797,8 +799,7 @@
 						"type": ["integer", "null"]
 					},
 					"mtime_epoch": {
-						"type": ["integer", "null"],
-						"x_pdpp_role": "event-time"
+						"type": ["integer", "null"]
 					},
 					"classification": {
 						"type": "string"
@@ -859,8 +860,7 @@
 						"type": ["integer", "null"]
 					},
 					"mtime_epoch": {
-						"type": ["integer", "null"],
-						"x_pdpp_role": "event-time"
+						"type": ["integer", "null"]
 					},
 					"classification": {
 						"type": "string"
@@ -921,8 +921,7 @@
 						"type": ["integer", "null"]
 					},
 					"mtime_epoch": {
-						"type": ["integer", "null"],
-						"x_pdpp_role": "event-time"
+						"type": ["integer", "null"]
 					},
 					"classification": {
 						"type": "string"

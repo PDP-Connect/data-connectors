@@ -48,6 +48,24 @@ test("validateDeclaredItemCount refuses malformed counts", () => {
 	assert.equal(validateDeclaredItemCount("85"), null);
 });
 
+test("declared item count must be exactly representable", () => {
+	const safe = Number.MAX_SAFE_INTEGER;
+	assert.equal(validateDeclaredItemCount(safe), safe);
+	assert.equal(validateDeclaredItemCount(safe + 1), null);
+	assert.deepEqual(
+		tallyOrderItems({
+			orderId: "fixture-count",
+			declaredItemCount: safe + 1,
+			collectedItemCount: 3,
+		}),
+		{
+			status: "unavailable",
+			orderId: "fixture-count",
+			reason: "no_declared_count",
+		},
+	);
+});
+
 // ─── tallyOrderItems ─────────────────────────────────────────────────────
 
 test("tallyOrderItems confirms a fully-collected order", () => {

@@ -1,0 +1,555 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// The Slack source's record builders, copied from the archive profile
+// (connectors/slack/parsers.ts and connectors/slack/types.ts) so this
+// published connector imports no file from that held connector. The publish
+// version check hashes every file a connector imports
+// (scripts/connector-artifact-inputs.mjs), so importing them made any edit to
+// the held connector require a slack_browser release.
+//
+// Both profiles must still produce the same record for the same Slack object.
+// archive-parity.test.ts compares these builders and the schemas in
+// schemas.ts against the archive profile's; change both together.
+
+import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+
+// ─── Row and blob shapes ────────────────────────────────────────────────
+
+export interface WorkspaceRow {
+	DATA: Uint8Array | string | null;
+	ENTERPRISE_ID: string | null;
+	ID: number;
+	TEAM: string | null;
+	TEAM_ID: string | null;
+	URL: string | null;
+	USER_ID: string | null;
+	USERNAME: string | null;
+}
+
+export interface ChannelRow {
+	data: Uint8Array | string | null;
+	id: string;
+	name: string | null;
+}
+
+export interface UserRow {
+	data: Uint8Array | string | null;
+	id: string;
+	username: string | null;
+}
+
+export interface MessageRow {
+	CHANNEL_ID: string;
+	DATA: Uint8Array | string | null;
+	IS_PARENT: number | null;
+	NUM_FILES: number | null;
+	THREAD_TS: string | null;
+	TS: string;
+	TXT: string | null;
+}
+
+export interface FileRow {
+	data: Uint8Array | string | null;
+	filename: string | null;
+	id: string;
+	mode: string | null;
+	url: string | null;
+}
+
+export interface SlackDataBlob {
+	attachments?: Record<string, unknown>[];
+	blocks?: unknown[];
+	bot_id?: string;
+	client_msg_id?: string;
+	color?: string;
+	context_team_id?: string;
+	created?: number;
+	creator?: string;
+	deleted?: boolean;
+	domain?: string;
+	edited?: { ts?: string; user?: string };
+	email_domain?: string;
+	enterprise_name?: string;
+	enterprise_user?: { enterprise_id?: string };
+	external_type?: string;
+	files?: unknown[];
+	filetype?: string;
+	has_2fa?: boolean;
+	icon?: { image_230?: string; image_102?: string };
+	is_admin?: boolean;
+	is_app_user?: boolean;
+	is_archived?: boolean;
+	is_bot?: boolean;
+	is_channel?: boolean;
+	is_ext_shared?: boolean;
+	is_external?: boolean;
+	is_general?: boolean;
+	is_group?: boolean;
+	is_im?: boolean;
+	is_invited_user?: boolean;
+	is_member?: boolean;
+	is_mpim?: boolean;
+	is_org_shared?: boolean;
+	is_owner?: boolean;
+	is_primary_owner?: boolean;
+	is_private?: boolean;
+	is_public?: boolean;
+	is_read_only?: boolean;
+	is_restricted?: boolean;
+	is_shared?: boolean;
+	is_starred?: boolean;
+	is_stranger?: boolean;
+	is_ultra_restricted?: boolean;
+	latest_reply?: string;
+	metadata?: { event_type?: string };
+	mimetype?: string;
+	mode?: string;
+	name?: string;
+	name_normalized?: string;
+	num_members?: number;
+	original_h?: number;
+	original_w?: number;
+	parent_user_id?: string;
+	permalink?: string;
+	pinned_to?: string[];
+	pretty_type?: string;
+	previous_names?: string[];
+	profile?: {
+		real_name_normalized?: string;
+		display_name?: string;
+		display_name_normalized?: string;
+		first_name?: string;
+		last_name?: string;
+		email?: string;
+		phone?: string;
+		title?: string;
+		status_text?: string;
+		status_emoji?: string;
+		status_expiration?: number;
+		image_192?: string;
+	};
+	properties?: {
+		canvas?: {
+			file_id?: string;
+			is_empty?: boolean;
+			quip_thread_id?: string;
+		};
+		posting_restricted_to?: { type?: string };
+		threads_restricted_to?: { type?: string };
+	};
+	purpose?: { value?: string; creator?: string; last_set?: number };
+	reactions?: { name?: string; count?: number; users?: string[] }[];
+	real_name?: string;
+	reply_count?: number;
+	reply_users?: string[];
+	shared_team_ids?: string[];
+	size?: number;
+	subtype?: string;
+	team?: string;
+	team_id?: string;
+	text?: string;
+	timestamp?: number;
+	title?: string;
+	topic?: { value?: string; creator?: string; last_set?: number };
+	two_factor_type?: string;
+	tz?: string;
+	tz_label?: string;
+	tz_offset?: number;
+	updated?: number;
+	url_private?: string;
+	user?: string;
+	user_id?: string;
+	[field: string]: unknown;
+}
+
+// ─── Blob / time helpers ────────────────────────────────────────────────
+
+const TEXT_DECODER = new TextDecoder("utf-8");
+
+/**
+ * Slackdump stores most of the richness inside a DATA BLOB (full Slack
+ * API JSON). node:sqlite returns BLOB as Uint8Array, not Buffer — use
+ * TextDecoder. Malformed, missing or non-object blobs return an empty object.
+ */
+export function parseBlob(
+	blob: Uint8Array | string | null | undefined,
+): SlackDataBlob {
+	if (!blob) {
+		return {};
+	}
+	try {
+		let s: string;
+		if (typeof blob === "string") {
+			s = blob;
+		} else if (blob instanceof Uint8Array) {
+			s = TEXT_DECODER.decode(blob);
+		} else {
+			s = String(blob);
+		}
+		const parsed: unknown = JSON.parse(s);
+		return parsed !== null &&
+			typeof parsed === "object" &&
+			!Array.isArray(parsed)
+			? (parsed as SlackDataBlob)
+			: {};
+	} catch {
+		return {};
+	}
+}
+
+/** Slack "seconds.micros" string → ISO-8601 string (or null). A zero or
+ *  unparseable ts is absence, not 1970 — those feed `sent_at`/`last_read`,
+ *  which the manifest declares as the semantic-time source. */
+export function tsToIso(ts: string | null | undefined): string | null {
+	if (!ts || !/^\d+(?:\.\d+)?$/u.test(ts)) {
+		return null;
+	}
+	const sec = Number(ts);
+	if (!Number.isFinite(sec) || sec <= 0) {
+		return null;
+	}
+	const date = new Date(sec * 1000);
+	return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/** Epoch seconds → ISO-8601 string (or null). Zero is Slack's "unset", not
+ *  1970-01-01 — see tsToIso. */
+export function epochToIso(sec: number | null | undefined): string | null {
+	if (typeof sec !== "number" || !Number.isFinite(sec) || sec <= 0) {
+		return null;
+	}
+	const date = new Date(sec * 1000);
+	return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+// ─── Record builders ────────────────────────────────────────────────────
+
+export function buildWorkspaceRecord(
+	r: WorkspaceRow,
+	// Collection time is the envelope's job (PDPP spec-core), not `data`'s.
+	// Kept positionally so call sites and siblings stay stable.
+	_emittedAt: string,
+): RecordData {
+	const d = parseBlob(r.DATA);
+	return {
+		id: r.TEAM_ID ?? d.team_id ?? String(r.ID),
+		name: r.TEAM ?? d.team ?? null,
+		domain: d.domain ?? null,
+		email_domain: d.email_domain ?? null,
+		enterprise_id: r.ENTERPRISE_ID || null,
+		enterprise_name: d.enterprise_name ?? null,
+		url: r.URL ?? null,
+		icon_url: d.icon?.image_230 ?? d.icon?.image_102 ?? null,
+		authenticated_user_id: r.USER_ID ?? d.user_id ?? null,
+		authenticated_username: r.USERNAME ?? d.user ?? null,
+		authenticated_bot_id: d.bot_id || null,
+	};
+}
+
+/** Channel "is_*" kind/visibility flags. Ten of them so pulling into its
+ * own helper drops the parent's complexity score without losing legibility. */
+function channelKindFlags(d: SlackDataBlob): Record<string, boolean | null> {
+	return {
+		is_channel: d.is_channel ?? null,
+		is_group: d.is_group ?? null,
+		is_im: d.is_im ?? null,
+		is_mpim: d.is_mpim ?? null,
+		is_private: d.is_private ?? null,
+		is_shared: d.is_shared ?? null,
+		is_ext_shared: d.is_ext_shared ?? null,
+		is_org_shared: d.is_org_shared ?? null,
+		is_archived: d.is_archived ?? null,
+		is_general: d.is_general ?? null,
+		is_member: d.is_member ?? null,
+		is_read_only: d.is_read_only ?? null,
+	};
+}
+
+/** Channel topic/purpose subfields flattened into snake_case columns. */
+function channelTopicPurpose(d: SlackDataBlob): Record<string, unknown> {
+	return {
+		topic: d.topic?.value ?? null,
+		topic_creator: d.topic?.creator || null,
+		topic_last_set: d.topic?.last_set ?? null,
+		purpose: d.purpose?.value ?? null,
+		purpose_creator: d.purpose?.creator || null,
+		purpose_last_set: d.purpose?.last_set ?? null,
+	};
+}
+
+/** Channel `properties` subfields (canvas, posting/threads restrictions). */
+function channelPropertiesFlags(d: SlackDataBlob): Record<string, unknown> {
+	const canvas = d.properties?.canvas;
+	return {
+		has_canvas: canvas ? !canvas.is_empty : null,
+		canvas_file_id: canvas?.file_id || null,
+		posting_restricted: d.properties?.posting_restricted_to?.type !== undefined,
+		threads_restricted: d.properties?.threads_restricted_to?.type !== undefined,
+	};
+}
+
+/**
+ * Channel entity record: structural and identity fields only.
+ * `num_members` (a sampled metric) is projected into `channel_stats` to
+ * avoid creating false entity versions when only the membership count changes.
+ * See design: split-point-in-time-observation-streams.
+ */
+export function buildChannelRecord(r: ChannelRow): RecordData {
+	const d = parseBlob(r.data);
+	return {
+		id: r.id,
+		name: r.name ?? d.name ?? null,
+		name_normalized: d.name_normalized ?? null,
+		...channelKindFlags(d),
+		creator: d.creator || null,
+		created: d.created ?? null,
+		created_at: epochToIso(d.created),
+		...channelTopicPurpose(d),
+		user: d.user || null,
+		shared_team_ids: Array.isArray(d.shared_team_ids)
+			? d.shared_team_ids
+			: null,
+		context_team_id: d.context_team_id ?? null,
+		previous_names: Array.isArray(d.previous_names) ? d.previous_names : null,
+		...channelPropertiesFlags(d),
+	};
+}
+
+/** Flatten the `profile` subobject into snake_case columns. */
+function userProfileFields(
+	profile: NonNullable<SlackDataBlob["profile"]>,
+): Record<string, unknown> {
+	return {
+		real_name_normalized: profile.real_name_normalized ?? null,
+		display_name: profile.display_name ?? null,
+		display_name_normalized: profile.display_name_normalized ?? null,
+		first_name: profile.first_name ?? null,
+		last_name: profile.last_name ?? null,
+		email: profile.email ?? null,
+		phone: profile.phone ?? null,
+		title: profile.title ?? null,
+		status_text: profile.status_text || null,
+		status_emoji: profile.status_emoji || null,
+		status_expiration: profile.status_expiration ?? null,
+		image_192_url: profile.image_192 ?? null,
+	};
+}
+
+/** User role / membership flags — all boolean-ish nullable fields. */
+function userRoleFlags(d: SlackDataBlob): Record<string, boolean | null> {
+	return {
+		is_bot: d.is_bot ?? null,
+		is_admin: d.is_admin ?? null,
+		is_owner: d.is_owner ?? null,
+		is_primary_owner: d.is_primary_owner ?? null,
+		is_restricted: d.is_restricted ?? null,
+		is_ultra_restricted: d.is_ultra_restricted ?? null,
+		is_stranger: d.is_stranger ?? null,
+		is_invited_user: d.is_invited_user ?? null,
+		is_app_user: d.is_app_user ?? null,
+		deleted: d.deleted ?? null,
+	};
+}
+
+export function buildUserRecord(r: UserRow): RecordData {
+	const d = parseBlob(r.data);
+	const profile = d.profile || {};
+	return {
+		id: r.id,
+		team_id: d.team_id ?? null,
+		name: r.username ?? d.name ?? null,
+		real_name: d.real_name ?? null,
+		...userProfileFields(profile),
+		tz: d.tz ?? null,
+		tz_label: d.tz_label ?? null,
+		tz_offset: d.tz_offset ?? null,
+		color: d.color || null,
+		...userRoleFlags(d),
+		has_2fa: d.has_2fa ?? null,
+		two_factor_type: d.two_factor_type || null,
+		enterprise_id: d.enterprise_user?.enterprise_id || null,
+		updated: d.updated ?? null,
+	};
+}
+
+/** Derived shape for the single-pass MESSAGE co-traversal. Mutated fields
+ * (sent_at, id) are captured once, reused for reactions + attachments. */
+export interface ParsedMessage {
+	attachments: Record<string, unknown>[];
+	blob: SlackDataBlob;
+	channelId: string;
+	messageId: string;
+	row: MessageRow;
+	sentAt: string;
+	ts: string;
+}
+
+/**
+ * Decode a MessageRow + its DATA blob into the normalized fields the
+ * per-stream record builders need. `sentAtFallback` is used when the row's
+ * ts is unparseable — callers pass `nowIso()` to preserve prior behavior.
+ */
+export function parseMessageRow(
+	r: MessageRow,
+	sentAtFallback: string,
+): ParsedMessage {
+	const blob = parseBlob(r.DATA);
+	const ts = r.TS;
+	const sentAt = tsToIso(ts) ?? sentAtFallback;
+	const messageId = `${r.CHANNEL_ID}:${ts}`;
+	const attachments = Array.isArray(blob.attachments) ? blob.attachments : [];
+	return {
+		attachments,
+		blob,
+		channelId: r.CHANNEL_ID,
+		messageId,
+		row: r,
+		sentAt,
+		ts,
+	};
+}
+
+/** Total reaction count across all emoji reactions on a message. Falls back
+ * to `users.length` when an individual reaction omits `count`. */
+function countReactions(reactions: SlackDataBlob["reactions"]): number {
+	if (!Array.isArray(reactions)) {
+		return 0;
+	}
+	let total = 0;
+	for (const x of reactions) {
+		total += x?.count ?? x?.users?.length ?? 0;
+	}
+	return total;
+}
+
+/** Thread / reply columns — subtype-derived fields too. */
+function messageThreadFields(parsed: ParsedMessage): Record<string, unknown> {
+	const { blob: d, row: r } = parsed;
+	return {
+		thread_ts: r.THREAD_TS || null,
+		parent_user_id: d.parent_user_id || null,
+		is_thread_parent: r.IS_PARENT === 1 || Boolean(d.reply_count),
+		reply_count: d.reply_count ?? null,
+		reply_user_ids: Array.isArray(d.reply_users) ? d.reply_users : null,
+		latest_reply: d.latest_reply || null,
+		subtype: d.subtype || null,
+		is_tombstone: d.subtype === "tombstone",
+	};
+}
+
+/** File/attachment/block counts + reaction count + pinned-to summary. */
+function messageContentCounts(parsed: ParsedMessage): Record<string, unknown> {
+	const { blob: d, row: r, attachments } = parsed;
+	const pinnedTo = Array.isArray(d.pinned_to) ? d.pinned_to : null;
+	return {
+		has_files: (r.NUM_FILES ?? 0) > 0 || Array.isArray(d.files),
+		file_count: r.NUM_FILES ?? (Array.isArray(d.files) ? d.files.length : null),
+		has_attachments: attachments.length > 0,
+		attachment_count: attachments.length || null,
+		has_blocks: Array.isArray(d.blocks) && d.blocks.length > 0,
+		reaction_count: countReactions(d.reactions),
+		is_pinned: pinnedTo !== null && pinnedTo.length > 0,
+		pinned_to: pinnedTo,
+	};
+}
+
+export function buildMessageRecord(parsed: ParsedMessage): RecordData {
+	const { blob: d, row: r, channelId, messageId, sentAt, ts } = parsed;
+	return {
+		id: messageId,
+		channel_id: channelId,
+		user_id: d.user || null,
+		bot_id: d.bot_id || null,
+		team_id: d.team || d.team_id || null,
+		client_msg_id: d.client_msg_id || null,
+		ts,
+		sent_at: sentAt,
+		...messageThreadFields(parsed),
+		text: r.TXT ?? d.text ?? null,
+		edited_ts: d.edited?.ts || null,
+		edited_by: d.edited?.user || null,
+		...messageContentCounts(parsed),
+		metadata_event_type: d.metadata?.event_type || null,
+	};
+}
+
+/** Flatten a parsed message's reactions into one record per (emoji, user). */
+export function buildReactionRecords(parsed: ParsedMessage): RecordData[] {
+	const { reactions } = parsed.blob;
+	if (!Array.isArray(reactions)) {
+		return [];
+	}
+	const out: RecordData[] = [];
+	for (const reaction of reactions) {
+		const name = reaction?.name;
+		if (!name) {
+			continue;
+		}
+		const users = Array.isArray(reaction.users) ? reaction.users : [];
+		for (const u of users) {
+			out.push({
+				id: `${parsed.messageId}:${name}:${u}`,
+				message_id: parsed.messageId,
+				channel_id: parsed.channelId,
+				user_id: u,
+				emoji: name,
+			});
+		}
+	}
+	return out;
+}
+
+/** Flatten a parsed message's attachments into one record per index. */
+export function buildMessageAttachmentRecords(
+	parsed: ParsedMessage,
+): RecordData[] {
+	const out: RecordData[] = [];
+	for (let i = 0; i < parsed.attachments.length; i += 1) {
+		const a = (parsed.attachments[i] || {}) as Record<string, unknown>;
+		out.push({
+			id: `${parsed.messageId}:att:${i}`,
+			message_id: parsed.messageId,
+			channel_id: parsed.channelId,
+			index: i,
+			fallback: a.fallback ?? null,
+			service_name: a.service_name ?? null,
+			service_icon: a.service_icon ?? null,
+			title: a.title ?? null,
+			title_link: a.title_link ?? null,
+			text: a.text ?? null,
+			from_url: a.from_url ?? null,
+			image_url: a.image_url ?? null,
+			thumb_url: a.thumb_url ?? null,
+			author_name: a.author_name ?? null,
+			author_link: a.author_link ?? null,
+			color: a.color ?? null,
+		});
+	}
+	return out;
+}
+
+export function buildFileRecord(r: FileRow): RecordData {
+	const d = parseBlob(r.data);
+	return {
+		id: r.id,
+		name: r.filename ?? d.name ?? null,
+		title: d.title ?? null,
+		mimetype: d.mimetype ?? null,
+		filetype: d.filetype ?? null,
+		pretty_type: d.pretty_type ?? null,
+		size: d.size ?? null,
+		created: d.created ?? null,
+		created_at: epochToIso(d.created),
+		uploader_id: d.user || null,
+		is_public: d.is_public ?? null,
+		is_external: d.is_external ?? null,
+		is_starred: d.is_starred ?? null,
+		external_type: d.external_type || null,
+		mode: r.mode ?? d.mode ?? null,
+		permalink: d.permalink ?? null,
+		url_private: d.url_private ?? r.url ?? null,
+		original_w: d.original_w ?? null,
+		original_h: d.original_h ?? null,
+	};
+}

@@ -707,8 +707,18 @@ async function readWindow(
 			}
 		}
 		built.push(...listed.rows.map(activityRecord));
+<<<<<<< HEAD
 		// A declared page count wins over the usual short-page rule.
 		if (listed.rows.length === 0) return { ok: true, built };
+=======
+		// An empty page is terminal only if it does not contradict the provider's page count.
+		if (listed.rows.length === 0) {
+			if (listed.totalPage !== null && pageNumber < listed.totalPage) {
+				return SHAPELESS("An activity page before the declared end");
+			}
+			return { ok: true, built };
+		}
+>>>>>>> origin/main
 		if (listed.totalPage !== null) {
 			if (pageNumber >= listed.totalPage) return { ok: true, built };
 		} else if (listed.rows.length < PAGE_SIZE) {

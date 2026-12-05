@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { open } from "node:fs/promises";
 import { join, sep } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import {
 	hasZipLocalFileSignature,
 	readZipEntries,
@@ -179,6 +180,7 @@ async function readFileBounded(filePath: string): Promise<string | null> {
 	const fd = await open(filePath, "r");
 	try {
 		const buffer = Buffer.alloc(64 * 1024);
+		const decoder = new StringDecoder("utf8");
 		let content = "";
 		let totalBytes = 0;
 
@@ -189,7 +191,7 @@ async function readFileBounded(filePath: string): Promise<string | null> {
 				break;
 			}
 
-			content += buffer.toString("utf8", 0, bytesRead);
+			content += decoder.write(buffer.subarray(0, bytesRead));
 			totalBytes += bytesRead;
 		}
 
@@ -205,7 +207,7 @@ async function readFileBounded(filePath: string): Promise<string | null> {
 			return null;
 		}
 
-		return content;
+		return content + decoder.end();
 	} catch {
 		return null;
 	} finally {
@@ -303,7 +305,13 @@ function parseCSVContent(content: string): {
 
 	for (let i = 1; i < lines.length; i += 1) {
 		const line = lines[i];
-		if (!line) {
+		if (line === undefined) {
+			continue;
+		}
+		// A blank line between records makes no record, but a blank line
+		// inside a quoted field (currentLine still accumulating) is content:
+		// appending it below preserves the embedded newline.
+		if ((line === "" || line === "\r") && currentLine === "") {
 			continue;
 		}
 
@@ -337,7 +345,7 @@ function parseCSVContent(content: string): {
 }
 
 function parseHeaders(line: string): string[] {
-	return line.split(",").map((h) => h.trim().toLowerCase());
+	return splitCSVFields(line).map((header) => header.toLowerCase());
 }
 
 function isValidRow(): boolean {
@@ -532,7 +540,7 @@ export function inferDirectHistoryDateOrder(
 			continue;
 		}
 		const order = unambiguousOrderFor(components);
-		if (order) {
+		if (order && parseDirectHistoryDate(trimmed, order) !== null) {
 			if (inferredOrder && inferredOrder !== order) {
 				conflicting = true;
 			}

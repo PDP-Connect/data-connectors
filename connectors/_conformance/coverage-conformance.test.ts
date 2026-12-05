@@ -54,10 +54,11 @@
  *     — see the dedicated capability-pin section): the ONE strategy the
  *     shared oracle excludes from window-bounding, so its numerator must
  *     actually satisfy its denominator. This is the only strategy where
- *     `boundary_shortfall` is reachable, and it is proven here through
- *     GroupMe's real per-attachment hydration accounting (an unconfigured
- *     blob backend leaves `covered < considered`), not a synthetic
- *     envelope. `attachments` is not required, so it cannot appear in the
+ *     `boundary_shortfall` is reachable (the Reddit submitted-stream
+ *     mutation below reaches it through a real run). GroupMe's real per-attachment hydration accounting with an
+ *     unconfigured blob backend leaves `covered < considered` and also emits
+ *     a declared blob_upload_unavailable skip, which the oracle ranks first:
+ *     unresolved_attempt. `attachments` is not required, so it cannot appear in the
  *     aggregate required-stream gate/ratchet below — its proof lives
  *     entirely in the capability-pin tests, the same pattern already used
  *     for Amazon's zero-result and Reddit's malformed pins.
@@ -82,6 +83,8 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 
+import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
 import {
@@ -108,13 +111,17 @@ import {
 	GROUPME_ATTACHMENTS_SHORTFALL_DRIVER,
 	GROUPME_ATTACHMENTS_WITHHELD_DRIVER,
 	GROUPME_HIGH_VOLUME_DRIVER,
-	REDDIT_EXCLUDED_DRIVER,
 	GROUPME_ZERO_DIRECT_INVENTORY_DRIVER,
 	KNOWN_UNEXERCISED_COVERAGE,
+	REDDIT_EXCLUDED_DRIVER,
 	REDDIT_MALFORMED_DRIVER,
 	YNAB_ACCOUNT_STATS_TWO_BUDGETS_ONE_MALFORMED_DRIVER,
 	YNAB_ACCOUNT_STATS_ZERO_BUDGETS_DRIVER,
 } from "./coverage-conformance-drivers.ts";
+import {
+	LOCAL_REQUIRED_STREAMS,
+	withLocalFiles,
+} from "./local-files-driver.ts";
 
 /**
  * The aggregate gate's mechanical proof that `parent_detail_accounting` was
@@ -150,16 +157,19 @@ async function runParentDetailAccountingProbe(): Promise<{
 	const verdict = evaluateStreamCoherence(envelope, {
 		coverage_strategy: "parent_detail_accounting",
 	});
-	if (verdict.reason !== "boundary_shortfall" || verdict.proven !== false) {
+	// The run reports the missing upload credential as a SKIP_RESULT, and the
+	// oracle ranks a declared skip (coherence.ts rule 1) above the numerator
+	// check, so the uncovered attachment reads unresolved_attempt.
+	if (verdict.reason !== "unresolved_attempt" || verdict.proven !== false) {
 		return {
 			ok: false,
-			report: `parent_detail_accounting probe (groupme.attachments) expected proven=false/reason=boundary_shortfall, got proven=${verdict.proven}/reason=${verdict.reason} (envelope: considered=${envelope.considered}, covered=${envelope.covered})`,
+			report: `parent_detail_accounting probe (groupme.attachments) expected proven=false/reason=unresolved_attempt, got proven=${verdict.proven}/reason=${verdict.reason} (envelope: considered=${envelope.considered}, covered=${envelope.covered})`,
 		};
 	}
 	return {
 		ok: true,
 		report:
-			"groupme.attachments: real boundary_shortfall reached (parent_detail_accounting)",
+			"groupme.attachments: uncovered attachment reads unresolved_attempt (parent_detail_accounting)",
 	};
 }
 
@@ -186,6 +196,7 @@ const PROOF_REQUIRED_STRATEGIES: ReadonlySet<string> = new Set(
 );
 
 interface ManifestStream {
+	state_stream?: unknown;
 	coverage_policy?: unknown;
 	coverage_strategy?: unknown;
 	name?: unknown;
@@ -317,9 +328,7 @@ function deriveStreamEnvelope(
 	emittedCount?: number,
 ): StreamEvidenceEnvelope {
 	const stateForStream = messages.some(
-		(m) =>
-			(m as { type?: unknown; stream?: unknown }).type === "STATE" &&
-			(m as { stream?: unknown }).stream === stream,
+		(message) => message.type === "STATE" && message.stream === stream,
 	);
 	const protocolCollected = messages.filter(
 		(m) =>
@@ -407,6 +416,45 @@ function envelopeForDriverResult(
 	);
 }
 
+/** Profile 3.6: a state_stream child inherits an outcome, never parent counts. */
+function evaluateDriverStream(
+	result: Extract<DriverResult, { exercised: true }>,
+	manifest: ConnectorManifest,
+	stream: string,
+	seen: ReadonlySet<string> = new Set(),
+): ReturnType<typeof evaluateStreamCoherence> {
+	if (seen.has(stream))
+		throw new Error(`checkpoint dependency cycle at ${stream}`);
+	const entry = manifest.streams?.find(
+		(candidate) => candidate.name === stream,
+	);
+	const own = envelopeForDriverResult(result, stream);
+	if (typeof entry?.state_stream === "string") {
+		if (
+			result.messages.some(
+				(message) =>
+					message.type === "DETAIL_COVERAGE" && message.stream === stream,
+			)
+		) {
+			throw new Error(
+				`${stream}: state_stream children must not emit DETAIL_COVERAGE`,
+			);
+		}
+		if (own.skipped || own.pending_detail_gaps)
+			return evaluateStreamCoherence(
+				own,
+				proofDeclarationFor(manifest, stream),
+			);
+		return evaluateDriverStream(
+			result,
+			manifest,
+			entry.state_stream,
+			new Set([...seen, stream]),
+		);
+	}
+	return evaluateStreamCoherence(own, proofDeclarationFor(manifest, stream));
+}
+
 /** Run a driver and evaluate one of its streams under the shared oracle in
  *  one call — the common shape every capability-pin test below needs.
  *  Throws (failing the test with a clear message) if the driver reports
@@ -435,10 +483,7 @@ async function runAndEvaluate(
 		stream,
 		result.skippedRecords,
 	);
-	const verdict = evaluateStreamCoherence(
-		envelope,
-		proofDeclarationFor(manifest, stream),
-	);
+	const verdict = evaluateDriverStream(result, manifest, stream);
 	return { envelope, result, verdict };
 }
 
@@ -506,8 +551,7 @@ test("verified-coverage conformance: every exercised required stream proves cove
 			continue;
 		}
 		const envelope = envelopeForDriverResult(driverResult, stream);
-		const declaration = proofDeclarationFor(manifest, stream);
-		const verdict = evaluateStreamCoherence(envelope, declaration);
+		const verdict = evaluateDriverStream(driverResult, manifest, stream);
 
 		if (!verdict.proven) {
 			failures.push(
@@ -561,7 +605,7 @@ test("verified-coverage conformance: every exercised required stream proves cove
 		if (strategy === "parent_detail_accounting") {
 			// Verified above via the direct probe call, not window-bounding
 			// proof — a bare `provenStrategies.has(...)` check would be the wrong
-			// question for the one strategy where `boundary_shortfall`, not
+			// question for the one strategy where an uncovered attachment, not
 			// `proven: true`, IS the expected/discriminating outcome.
 			continue;
 		}
@@ -1175,7 +1219,7 @@ test("capability: GroupMe's high-volume group walk folds every page and group in
 // REDDIT_MALFORMED_DRIVER already prove claims outside the required-stream
 // loop.
 
-test("capability: GroupMe's real collect() path reaches a genuine boundary_shortfall for parent_detail_accounting when a blob backend is unconfigured", async () => {
+test("capability: GroupMe's real collect() path reads unresolved_attempt for parent_detail_accounting when a blob backend is unconfigured", async () => {
 	const { envelope, verdict } = await runAndEvaluate(
 		GROUPME_ATTACHMENTS_SHORTFALL_DRIVER,
 		"attachments",
@@ -1194,8 +1238,9 @@ test("capability: GroupMe's real collect() path reaches a genuine boundary_short
 	);
 	assert.equal(
 		verdict.reason,
-		"boundary_shortfall",
-		"parent_detail_accounting is excluded from window-bounding — covered < considered must surface as a real shortfall, not enumeration_boundary",
+		"unresolved_attempt",
+		// The missing upload credential is declared as a SKIP_RESULT, and the oracle ranks a declared skip above the covered < considered shortfall.
+		"the declared blob_upload_unavailable skip names the gap, so it outranks boundary_shortfall",
 	);
 });
 
@@ -1299,4 +1344,230 @@ test("count boundary: an explicit in-process count is kept, including an explici
 		1,
 		"a count for a different stream does not count for this one",
 	);
+});
+
+function receipt(messages: readonly EmittedMessage[], stream: string) {
+	return messages.find(
+		(
+			message,
+		): message is Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }> =>
+			message.type === "DETAIL_COVERAGE" && message.stream === stream,
+	);
+}
+function stateOf(messages: readonly EmittedMessage[]) {
+	return Object.fromEntries(
+		messages.flatMap((message) =>
+			message.type === "STATE" ? [[message.stream, message.cursor]] : [],
+		),
+	);
+}
+function localOutcome(
+	connector: "claude_code" | "codex",
+	messages: readonly EmittedMessage[],
+	stream: string,
+) {
+	const manifest = readManifest(connector);
+	assert.ok(manifest);
+	return evaluateDriverStream({ exercised: true, messages }, manifest, stream);
+}
+for (const connector of ["claude_code", "codex"] as const) {
+	test(`local collectors: ${connector} measures populated sources and unchanged snapshots`, async () => {
+		await withLocalFiles(connector, async ({ run }) => {
+			const first = await run();
+			const manifest = readManifest(connector);
+			assert.ok(manifest);
+			for (const stream of LOCAL_REQUIRED_STREAMS[connector]) {
+				const entry: ManifestStream | undefined = manifest.streams?.find(
+					(value) => value.name === stream,
+				);
+				const expected =
+					connector === "claude_code" && stream === "messages" ? 2 : 1;
+				assert.equal(
+					first.filter(
+						(message) => message.type === "RECORD" && message.stream === stream,
+					).length,
+					expected,
+					stream,
+				);
+				if (entry?.state_stream)
+					assert.equal(
+						receipt(first, stream),
+						undefined,
+						`${stream} inherits ${String(entry.state_stream)}`,
+					);
+				else {
+					assert.equal(receipt(first, stream)?.considered, expected, stream);
+					assert.equal(receipt(first, stream)?.covered, expected, stream);
+				}
+				assert.equal(
+					localOutcome(connector, first, stream).proven,
+					true,
+					stream,
+				);
+			}
+			const second = await run(stateOf(first));
+			for (const stream of LOCAL_REQUIRED_STREAMS[connector])
+				assert.equal(
+					localOutcome(connector, second, stream).proven,
+					true,
+					stream,
+				);
+			for (const stream of connector === "claude_code"
+				? ["skills", "slash_commands", "usage"]
+				: ["rules", "prompts", "skills"]) {
+				assert.equal(
+					receipt(second, stream)?.considered,
+					1,
+					`${stream} remains enumerated`,
+				);
+				assert.equal(
+					receipt(second, stream)?.covered,
+					1,
+					`${stream} remains covered`,
+				);
+			}
+			assert.equal(
+				second.filter(
+					(message) =>
+						message.type === "RECORD" && message.stream === "messages",
+				).length,
+				0,
+			);
+		});
+	});
+	test(`local collectors: ${connector} proves genuinely empty sources`, async () => {
+		await withLocalFiles(
+			connector,
+			async ({ run }) => {
+				const messages = await run();
+				const manifest = readManifest(connector);
+				assert.ok(manifest);
+				for (const stream of LOCAL_REQUIRED_STREAMS[connector]) {
+					const entry = manifest.streams?.find(
+						(value) => value.name === stream,
+					);
+					if (entry?.state_stream)
+						assert.equal(receipt(messages, stream), undefined);
+					else {
+						const expected = stream === "usage" ? 1 : 0; // Claude emits its explicit missing-stats record.
+						assert.equal(
+							receipt(messages, stream)?.considered,
+							expected,
+							stream,
+						);
+						assert.equal(receipt(messages, stream)?.covered, expected, stream);
+					}
+					assert.equal(
+						localOutcome(connector, messages, stream).proven,
+						true,
+						stream,
+					);
+				}
+			},
+			true,
+		);
+	});
+	test(`local collectors: ${connector} malformed transcript never proves complete coverage`, async () => {
+		await withLocalFiles(connector, async ({ run, transcript }) => {
+			const first = await run();
+			await appendFile(transcript, "not-json\n");
+			const broken = await run(stateOf(first));
+			const repeated = await run(stateOf(broken));
+			for (const messages of [broken, repeated]) {
+				assert.equal(
+					localOutcome(connector, messages, "messages").proven,
+					false,
+				);
+				assert.equal(
+					receipt(messages, "sessions"),
+					undefined,
+					"failed child source also withholds parent coverage",
+				);
+			}
+		});
+	});
+	test(`local collectors: ${connector} unreadable skill is unknown rather than empty`, async () => {
+		await withLocalFiles(connector, async ({ run, home }) => {
+			const skill = join(home, "skills/demo/SKILL.md");
+			await rm(skill);
+			await mkdir(skill);
+			const messages = await run({}, ["skills"]);
+			assert.equal(localOutcome(connector, messages, "skills").proven, false);
+			assert.equal(receipt(messages, "skills"), undefined);
+		});
+	});
+	test(`local collectors: ${connector} children require parent coverage and never emit their own`, async () => {
+		await withLocalFiles(connector, async ({ run }) => {
+			const messages = await run();
+			const manifest = readManifest(connector);
+			assert.ok(manifest);
+			const children =
+				manifest.streams?.filter(
+					(entry) => entry.state_stream === "sessions",
+				) ?? [];
+			assert.ok(children.length > 0);
+			const withheld = messages.filter(
+				(message) =>
+					!(
+						message.type === "DETAIL_COVERAGE" && message.stream === "sessions"
+					),
+			);
+			for (const child of children) {
+				const stream = String(child.name);
+				assert.equal(receipt(messages, stream), undefined);
+				assert.equal(localOutcome(connector, messages, stream).proven, true);
+				assert.equal(
+					localOutcome(connector, withheld, stream).proven,
+					false,
+					"a bare parent checkpoint does not prove coverage",
+				);
+			}
+		});
+	});
+}
+test("local collectors: malformed Claude usage remains unproven across retries", async () => {
+	await withLocalFiles("claude_code", async ({ run, home }) => {
+		await writeFile(join(home, "stats-cache.json"), "{");
+		const first = await run({}, ["usage"]),
+			second = await run(stateOf(first), ["usage"]);
+		for (const messages of [first, second])
+			assert.equal(
+				localOutcome("claude_code", messages, "usage").proven,
+				false,
+			);
+	});
+});
+test("local collectors: deferred Codex rollout withholds parent coverage", async () => {
+	await withLocalFiles("codex", async ({ run }) => {
+		const messages = await run({}, undefined, "3600000");
+		assert.equal(localOutcome("codex", messages, "messages").proven, false);
+		assert.equal(receipt(messages, "sessions"), undefined);
+	});
+});
+test("local collectors: a schema-rejected Claude message invalidates its parent's coverage", async () => {
+	await withLocalFiles("claude_code", async ({ run, transcript }) => {
+		const text = await readFile(transcript, "utf8");
+		await writeFile(
+			transcript,
+			text.replaceAll('"isSidechain":false', '"isSidechain":null'),
+		);
+		const messages = await run();
+		assert.equal(
+			localOutcome("claude_code", messages, "messages").proven,
+			false,
+		);
+		assert.equal(receipt(messages, "sessions"), undefined);
+	});
+});
+
+test("local collectors: unreadable Codex thread index remains unproven on a quiet retry", async () => {
+	await withLocalFiles("codex", async ({ run, home }) => {
+		await writeFile(join(home, "state_5.sqlite"), "not a database");
+		const first = await run(),
+			second = await run(stateOf(first));
+		for (const messages of [first, second]) {
+			assert.equal(localOutcome("codex", messages, "sessions").proven, false);
+			assert.equal(receipt(messages, "sessions"), undefined);
+		}
+	});
 });

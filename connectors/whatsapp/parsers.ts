@@ -160,6 +160,8 @@ export interface WhatsAppChatSummary {
 	 *  (reservoir sampling, not fixed-stride) — see scanWhatsAppChatIdentity's
 	 *  doc comment for why stride sampling was replaced. */
 	messageFingerprintSample: string[];
+	/** Order-sensitive digest of all parsed messages, not of the random sample. */
+	transcriptDigest: string;
 	participants: string[];
 	title: string;
 }
@@ -274,6 +276,17 @@ export function messageContentFingerprint(
 		.update(key)
 		.digest("hex")
 		.slice(0, MESSAGE_ID_HASH_LENGTH);
+}
+
+/** Fixed-size occurrence-map key; preserve the legacy concatenation exactly. */
+export function occurrenceKey(
+	author: string,
+	sent_at: string,
+	content: string,
+): string {
+	return createHash("sha256")
+		.update(`${author}${sent_at}${content}`)
+		.digest("hex");
 }
 
 function deriveMessageId(
@@ -773,6 +786,7 @@ class ChatIdentityAccumulator {
 	private readonly fingerprintSampler = new ReservoirSampler<string>(
 		MESSAGE_FINGERPRINT_SAMPLE_SIZE,
 	);
+	private readonly transcriptHash = createHash("sha256");
 	private messageCount = 0;
 	private attachmentMessageCount = 0;
 	private firstSentAt: string | null = null;
@@ -795,9 +809,18 @@ class ChatIdentityAccumulator {
 		if (this.lastSentAt === null || message.sent_at > this.lastSentAt) {
 			this.lastSentAt = message.sent_at;
 		}
-		const dedupeKey = `${message.author}${message.sent_at}${message.content}`;
+		const dedupeKey = occurrenceKey(
+			message.author,
+			message.sent_at,
+			message.content,
+		);
 		const occurrenceIndex = this.occurrenceSeen.get(dedupeKey) ?? 0;
 		this.occurrenceSeen.set(dedupeKey, occurrenceIndex + 1);
+		this.transcriptHash
+			.update(
+				JSON.stringify([message.author, message.sent_at, message.content]),
+			)
+			.update("\n");
 		this.fingerprintSampler.push(
 			messageContentFingerprint(message, occurrenceIndex),
 		);
@@ -816,6 +839,7 @@ class ChatIdentityAccumulator {
 			lastSentAt: this.lastSentAt,
 			messageCount: this.messageCount,
 			messageFingerprintSample: this.fingerprintSampler.toArray(),
+			transcriptDigest: this.transcriptHash.digest("hex"),
 			participants: [...participants],
 			title: whatsappChatTitleFromFilename(filename),
 		};
@@ -904,7 +928,7 @@ export function streamWhatsAppChatMessages(
 			);
 		}
 		const hasAttachment = WHATSAPP_ATTACHMENT_RE.test(raw.content);
-		const dedupeKey = `${raw.author}${raw.sent_at}${raw.content}`;
+		const dedupeKey = occurrenceKey(raw.author, raw.sent_at, raw.content);
 		const occurrenceIndex = occurrenceSeen.get(dedupeKey) ?? 0;
 		occurrenceSeen.set(dedupeKey, occurrenceIndex + 1);
 		onMessage({
@@ -955,7 +979,7 @@ export async function streamWhatsAppChatMessagesAsync(
 			);
 		}
 		const hasAttachment = WHATSAPP_ATTACHMENT_RE.test(raw.content);
-		const dedupeKey = `${raw.author}${raw.sent_at}${raw.content}`;
+		const dedupeKey = occurrenceKey(raw.author, raw.sent_at, raw.content);
 		const occurrenceIndex = occurrenceSeen.get(dedupeKey) ?? 0;
 		occurrenceSeen.set(dedupeKey, occurrenceIndex + 1);
 		pending = onMessage({

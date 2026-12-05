@@ -95,6 +95,11 @@ export function normalizeStartTime(value: unknown): string | null {
 		return null;
 	}
 	const [, date, time, zone] = match;
+	// Validate the source calendar day separately from the UTC conversion.
+	const day = new Date(`${date}T00:00:00Z`);
+	if (Number.isNaN(day.getTime()) || day.toISOString().slice(0, 10) !== date) {
+		return null;
+	}
 	const offset = zone === "Z" ? "Z" : `${zone?.slice(0, 3)}:${zone?.slice(-2)}`;
 	const instant = new Date(`${date}T${time}${offset}`);
 	if (Number.isNaN(instant.getTime())) {

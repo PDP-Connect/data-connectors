@@ -48,10 +48,24 @@ import {
 import {
 	buildChat,
 	buildMessage,
+	chatKind,
 	parseChatWalk,
+	secondsToIso,
 	TextTally,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
+
+test("chat kind prefers explicit server metadata and falls back to the synthetic key", () => {
+	assert.equal(chatKind("example@g.us", "lid"), "user");
+	assert.equal(chatKind("example@g.us", ""), "group");
+	assert.equal(chatKind("example@unknown"), "other");
+});
+
+test("epoch normalization preserves fractions and rejects implausible dates", () => {
+	assert.equal(secondsToIso(946_684_800.125), "2000-01-01T00:00:00.125Z");
+	assert.equal(secondsToIso(946_684_799), null);
+	assert.equal(secondsToIso("946684800"), null);
+});
 
 const fixture = (name: string): unknown =>
 	JSON.parse(
@@ -536,6 +550,8 @@ const stubMsg = (
  */
 function vmRunner(modules: Record<string, unknown>): ScriptRunner {
 	const sandbox = vm.createContext({
+		setTimeout,
+		clearTimeout,
 		window: {
 			require: (name: string) => {
 				if (!(name in modules)) throw new Error(`no module ${name}`);
@@ -659,6 +675,43 @@ test("fix 5: the in-page walk reports a non-200 page mid-walk as incomplete", as
 	);
 });
 
+test("a successful local page without a message list is incomplete, not the store's end", async () => {
+	const chatId = "peer-one@lid";
+	const stub = stubChat({ chatId, total: MESSAGE_PAGE_SIZE + 1, inMemory: 1 });
+	const originalFind = stub.modules.WAWebDBMessageFindLocal.msgFindBefore;
+	const page = vmRunner({
+		...stub.modules,
+		WAWebDBMessageFindLocal: {
+			async msgFindBefore(args: Parameters<typeof originalFind>[0]) {
+				if (stub.calls() === 1) return { status: 200 };
+				return originalFind(args);
+			},
+		},
+	});
+	const walk = (await readChatMessages(page, chatId)) as {
+		complete: boolean;
+		stop: string;
+		messages: unknown[];
+	};
+	assert.equal(walk.complete, false);
+	assert.equal(walk.stop, "missing_messages");
+	assert.equal(
+		walk.messages.length,
+		MESSAGE_PAGE_SIZE,
+		"the earlier page is kept",
+	);
+	const ended = (await readChatMessages(vmRunner(stub.modules), chatId)) as {
+		complete: boolean;
+		stop: string;
+	};
+	assert.equal(
+		ended.complete,
+		true,
+		"an actual empty list still ends the walk",
+	);
+	assert.equal(ended.stop, "short_page");
+});
+
 test("fix 5: the in-page walk ends a chunk on its page budget and says more remains", async () => {
 	const stub = stubChat({
 		chatId: "peer-one@lid",
@@ -748,6 +801,73 @@ test("fix 5: the history request is not sent when its gate cannot be verified or
 		true,
 	);
 	assert.equal(sent.length, 1);
+});
+
+test("the history request does not wait for the phone: a request that never settles still returns", async () => {
+	// Live on 0.1.11: with the gate on, sendPeerDataOperationRequest waited
+	// for the phone's answer, which never came, and the whole run hung on the
+	// first chat that needed history. The send must return within a bound and
+	// leave the settling to the caller's bounded re-read loop.
+	const sent: unknown[] = [];
+	let lateRejection: ((error: Error) => void) | undefined;
+	const runner = vmRunner({
+		WAWebSyncGatingUtils: { isHistorySyncOnDemandEnabled: () => true },
+		WAWebSendNonMessageDataRequest: {
+			sendPeerDataOperationRequest: (...args: unknown[]) => {
+				sent.push(args);
+				return new Promise((_resolve, reject) => {
+					lateRejection = reject;
+				});
+			},
+		},
+		"WAWebProtobufsE2E.pb": {
+			Message$PeerDataOperationRequestType: { HISTORY_SYNC_ON_DEMAND: 3 },
+		},
+	});
+	const started = Date.now();
+	const answer = asObject(
+		await sendHistorySyncOnDemand(runner, "peer-one@lid", 50),
+	);
+	assert.ok(Date.now() - started < 2_000, "the send returned within its bound");
+	assert.equal(answer.sent, true, "a dispatched request counts as sent");
+	assert.equal(answer.acknowledged, false);
+	assert.equal(sent.length, 1);
+	// A late failure of the unanswered request must not surface as an
+	// unhandled rejection in the page.
+	lateRejection?.(new Error("late"));
+	await new Promise((resolve) => setTimeout(resolve, 10));
+	// A request that answers in time is acknowledged.
+	const quick = vmRunner({
+		WAWebSyncGatingUtils: { isHistorySyncOnDemandEnabled: () => true },
+		WAWebSendNonMessageDataRequest: {
+			sendPeerDataOperationRequest: async () => undefined,
+		},
+		"WAWebProtobufsE2E.pb": {
+			Message$PeerDataOperationRequestType: { HISTORY_SYNC_ON_DEMAND: 3 },
+		},
+	});
+	const acked = asObject(
+		await sendHistorySyncOnDemand(quick, "peer-one@lid", 50),
+	);
+	assert.equal(acked.sent, true);
+	assert.equal(acked.acknowledged, true);
+	// A request that fails before the bound is still not sent.
+	const failing = vmRunner({
+		WAWebSyncGatingUtils: { isHistorySyncOnDemandEnabled: () => true },
+		WAWebSendNonMessageDataRequest: {
+			sendPeerDataOperationRequest: async () => {
+				throw new Error("no socket");
+			},
+		},
+		"WAWebProtobufsE2E.pb": {
+			Message$PeerDataOperationRequestType: { HISTORY_SYNC_ON_DEMAND: 3 },
+		},
+	});
+	const failed = asObject(
+		await sendHistorySyncOnDemand(failing, "peer-one@lid", 50),
+	);
+	assert.equal(failed.sent, false);
+	assert.equal(failed.reason, "history_sync_on_demand_send_failed");
 });
 
 test("pageshim probe: signed in only when the app knows its own user, and it never navigates", async () => {
@@ -897,4 +1017,17 @@ test("manifest: no stream claims incremental reads, messages are mutable, groups
 		assert.equal(s.incremental, false, String(s.name));
 	assert.equal(byName.get("messages")?.semantics, "mutable_state");
 	assert.equal(byName.get("groups")?.consent_time_field, undefined);
+});
+
+test("timestamps preserve UTC milliseconds and do not coerce strings", () => {
+	assert.equal(secondsToIso(1_704_067_200.125), "2024-01-01T00:00:00.125Z");
+	assert.equal(secondsToIso("1704067200.125"), null);
+	assert.equal(secondsToIso(Number.POSITIVE_INFINITY), null);
+});
+
+test("timestamps accept the inclusive source range and reject adjacent seconds", () => {
+	assert.equal(secondsToIso(946_684_800), "2000-01-01T00:00:00.000Z");
+	assert.equal(secondsToIso(7_258_118_400), "2200-01-01T00:00:00.000Z");
+	assert.equal(secondsToIso(946_684_799), null);
+	assert.equal(secondsToIso(7_258_118_401), null);
 });

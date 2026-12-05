@@ -20,7 +20,7 @@
 /** The page global that holds the observer's buffer. */
 export const OBSERVER_GLOBAL = "__pdppXObserver";
 /** Bump when observer semantics change; incompatible wrappers need a fresh page. */
-const OBSERVER_VERSION = 4;
+const OBSERVER_VERSION = 5;
 
 export interface ObserverConfig {
 	/** How much of a non-200 body is kept for an operation that is not wanted. */
@@ -160,6 +160,7 @@ export function installObserverScript(config: ObserverConfig): string {
 		try {
 			const request = describe(url);
 			if (request) requests.set(this, request);
+			else requests.delete(this);
 		} catch (error) {}
 		return xhrOpen.apply(this, arguments);
 	};
@@ -179,7 +180,7 @@ export function installObserverScript(config: ObserverConfig): string {
 									: "",
 						);
 					} catch (error) {}
-				});
+				}, { once: true });
 			}
 		} catch (error) {}
 		return xhrSend.apply(this, arguments);
@@ -293,6 +294,18 @@ export const DRAWER_OPEN_SELECTORS = [
  */
 export const DRAWER_DIALOG_SELECTOR = '[role="dialog"]';
 
+/**
+ * The wide layout's account switcher button, at the foot of the left
+ * navigation. It is present when the navigation has no Profile entry (seen at
+ * 1280 px on 2026-12-01).
+ */
+export const ACCOUNT_SWITCHER_SELECTOR =
+	'[data-testid="SideNav_AccountSwitcher_Button"]';
+
+/** The owner's avatar inside the switcher; its test id ends in the handle. */
+export const SWITCHER_AVATAR_SELECTOR =
+	'[data-testid^="UserAvatar-Container-"]';
+
 /** The drawer's link to the validated handle's profile. */
 export function drawerProfileSelector(handle: string): string {
 	return `${DRAWER_DIALOG_SELECTOR} a[href="/${handle}"]`;
@@ -347,10 +360,15 @@ export function openDrawerScript(
  * The wide layout's link is read first. When it is absent, the handle comes
  * from the open account drawer without reading any text: an anchor whose own
  * href path is `/<handle>/following`, with an anchor to `/<handle>` beside it
- * in the same dialog. There is no other source: the `twid` cookie gives the
- * owner's numeric id but not the handle, and `window.__INITIAL_STATE__` is
- * undefined on a signed-in page. When no link is present the handle is null
- * and the caller stops; it is never guessed.
+ * in the same dialog. Last, for a wide layout whose navigation has no Profile
+ * entry (seen on a signed-in x.com home at 1280 px on 2026-12-01: Home,
+ * Explore, Notifications, Follow, Chat, Calls, Grok, More, and the account
+ * switcher), the test id of the owner's avatar inside the app's own account
+ * switcher button, `UserAvatar-Container-<handle>`. No text is read. The
+ * `twid` cookie gives the owner's numeric id but not the handle, and
+ * `window.__INITIAL_STATE__` is undefined on a signed-in page. When none of
+ * these is present the handle is null and the caller stops; it is never
+ * guessed.
  */
 export const OWNER_HANDLE_SCRIPT = `(() => {
 	const HANDLE = /^[A-Za-z0-9_]{1,15}$/;
@@ -378,6 +396,11 @@ export const OWNER_HANDLE_SCRIPT = `(() => {
 			if (pathOf(other) === own) return { handle: match[1], via: "drawer_following" };
 		}
 	}
+	const switcher = document.querySelector(${JSON.stringify(ACCOUNT_SWITCHER_SELECTOR)});
+	const avatar = switcher && switcher.querySelector ? switcher.querySelector(${JSON.stringify(SWITCHER_AVATAR_SELECTOR)}) : null;
+	const avatarId = avatar ? String(avatar.getAttribute("data-testid") || "") : "";
+	const avatarMatch = /^UserAvatar-Container-([A-Za-z0-9_]{1,15})$/.exec(avatarId);
+	if (avatarMatch) return { handle: avatarMatch[1], via: "account_switcher" };
 	return { handle: null, via: "none" };
 })()`;
 

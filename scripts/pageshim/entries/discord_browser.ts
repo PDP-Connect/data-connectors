@@ -22,7 +22,7 @@ import {
 } from "../../../connectors/discord_browser/index.ts";
 import { validateRecord } from "../../../connectors/discord_browser/schemas.ts";
 import { applyRequestedTimeRanges } from "../requested-time-range.ts";
-import { runOnPageShim, type ShimPage } from "../runtime.ts";
+import { definePageShimEntry, type ShimPage } from "../runtime.ts";
 
 // Defined by build.mjs from connectors/discord_browser/manifest.json.
 declare const PAGESHIM_CONNECTOR_VERSION: string;
@@ -42,59 +42,49 @@ const summarizeCounts = (counts: Record<string, number>) => {
 	return { count, label: count === 1 ? "item" : "items", details };
 };
 
-(globalThis as Record<string, unknown>).__pageshimMain = (
-	page: ShimPage,
-	initialState: Record<string, unknown>,
-	supportsState: boolean,
-) =>
-	runOnPageShim(
-		page,
-		{
-			platform: "discord",
-			scopes: STREAMS.map((stream) => `discord.${stream}`),
-			version: PAGESHIM_CONNECTOR_VERSION,
-			loginUrl: LOGIN_URL,
-			loginMessage: "Sign in to Discord, then return here.",
-			validateRecord,
-			prepareProbe: async (pw) => {
-				await openDiscordApp(pw as never);
-			},
-			probe: (pw) => probeDiscordBrowserSession(pw as never),
-			collect: async (ctx) => {
-				const { requested } = ctx as unknown as {
-					requested: Map<
-						string,
-						{ time_range?: { since?: string; until?: string } }
-					>;
-				};
-				applyRequestedTimeRanges(
-					requested,
-					(page as ScopeEntriesPage).requestedScopeEntries?.(),
-					"discord",
-				);
-				await collectDiscordBrowser(ctx as unknown as DiscordCollectContext, {
-					deferredWork: "progress",
-				});
-			},
-			toScope: (_stream, records) => ({ records }),
-			streamScopeRecords: {
-				order: ["messages"],
-				summarizeCounts,
-			},
-			summarize: (scopes) =>
-				summarizeCounts(
-					Object.fromEntries(
-						STREAMS.map((stream) => [
-							stream,
-							(
-								scopes[`discord.${stream}`] as
-									| { records?: unknown[] }
-									| undefined
-							)?.records?.length ?? 0,
-						]),
-					),
-				),
-		},
-		initialState,
-		supportsState,
-	);
+definePageShimEntry((page) => ({
+	platform: "discord",
+	scopes: STREAMS.map((stream) => `discord.${stream}`),
+	version: PAGESHIM_CONNECTOR_VERSION,
+	loginUrl: LOGIN_URL,
+	loginMessage: "Sign in to Discord, then return here.",
+	validateRecord,
+	prepareProbe: async (pw) => {
+		await openDiscordApp(pw as never);
+	},
+	probe: (pw) => probeDiscordBrowserSession(pw as never),
+	collect: async (ctx) => {
+		const { requested } = ctx as unknown as {
+			requested: Map<
+				string,
+				{ time_range?: { since?: string; until?: string } }
+			>;
+		};
+		applyRequestedTimeRanges(
+			requested,
+			(page as ScopeEntriesPage).requestedScopeEntries?.(),
+			"discord",
+		);
+		await collectDiscordBrowser(ctx as unknown as DiscordCollectContext, {
+			deferredWork: "progress",
+		});
+	},
+	toScope: (_stream, records) => ({ records }),
+	streamScopeRecords: {
+		order: ["messages"],
+		summarizeCounts,
+	},
+	summarize: (scopes) =>
+		summarizeCounts(
+			Object.fromEntries(
+				STREAMS.map((stream) => [
+					stream,
+					(
+						scopes[`discord.${stream}`] as
+							| { records?: unknown[] }
+							| undefined
+					)?.records?.length ?? 0,
+				]),
+			),
+		),
+}));

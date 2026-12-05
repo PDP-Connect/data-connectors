@@ -86,6 +86,19 @@ export async function chatGptUsageFetchInBrowser(
 	// in the page. Shorthand methods and inline callbacks are left alone.
 	const h = {
 		SLUG: /^[a-z0-9][a-z0-9._:-]{0,63}$/,
+		// Stable scheduled-task states. Anything else folds into "other"
+		// so a provider-chosen status never becomes its own published key.
+		TASK_STATUSES: [
+			"active",
+			"paused",
+			"completed",
+			"cancelled",
+			"canceled",
+			"failed",
+			"disabled",
+			"expired",
+			"unknown",
+		],
 		OPAQUE_ID: /^[A-Za-z0-9_-]{1,128}$/,
 		isObj(v: unknown): v is Record<string, unknown> {
 			return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -100,6 +113,11 @@ export async function chatGptUsageFetchInBrowser(
 		},
 		lowerSlug(v: unknown): string | null {
 			return typeof v === "string" ? h.slug(v.toLowerCase()) : null;
+		},
+		taskStatus(v: unknown): string {
+			const s = h.slug(v);
+			if (s === null) return "unknown";
+			return h.TASK_STATUSES.includes(s) ? s : "other";
 		},
 		opaqueId(v: unknown): string | null {
 			return typeof v === "string" && h.OPAQUE_ID.test(v) ? v : null;
@@ -540,10 +558,7 @@ export async function chatGptUsageFetchInBrowser(
 							: null;
 					const byStatus = new Map<string, number>();
 					for (const t of tasks ?? []) {
-						h.bump(
-							byStatus,
-							(h.isObj(t) ? h.slug(t.status) : null) ?? "unknown",
-						);
+						h.bump(byStatus, h.isObj(t) ? h.taskStatus(t.status) : "unknown");
 					}
 					return {
 						task_count: tasks ? tasks.length : null,
@@ -741,6 +756,21 @@ const ROLE_KEYS = [
 ] as const;
 
 const SLUG = /^[a-z0-9][a-z0-9._:-]{0,63}$/;
+
+// Stable scheduled-task states kept as their own keys; every other
+// by_status key folds into "other" with its count summed.
+const TASK_STATUS_KEYS: ReadonlySet<string> = new Set([
+	"active",
+	"paused",
+	"completed",
+	"cancelled",
+	"canceled",
+	"failed",
+	"disabled",
+	"expired",
+	"unknown",
+	"other",
+]);
 export const OPAQUE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 export interface ConversationUsageProjection {
@@ -1491,8 +1521,17 @@ export function buildAccountProfileRecord(
 		scheduled_task_count: input.tasks?.count ?? null,
 		scheduled_tasks_by_status: input.tasks
 			? Object.fromEntries(
-					Object.entries(input.tasks.by_status)
-						.filter(([k, v]) => SLUG.test(k) && countOrNull(v) !== null)
+					Object.entries(
+						Object.entries(input.tasks.by_status).reduce<
+							Record<string, number>
+						>((acc, [k, v]) => {
+							const count = countOrNull(v);
+							if (count === null) return acc;
+							const key = TASK_STATUS_KEYS.has(k) ? k : "other";
+							acc[key] = (acc[key] ?? 0) + count;
+							return acc;
+						}, {}),
+					)
 						.sort(([a], [b]) => (a < b ? -1 : 1))
 						.slice(0, 32),
 				)

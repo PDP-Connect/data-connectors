@@ -21,8 +21,9 @@
  *   - pull_requests via updated_at (search ordered desc)
  *   - gists via `since` + updated_at
  *   - events via created_at (emit-side skip; the Events API has no `since`
- *     param). Provider-side 90-day rolling window: history older than that
- *     is genuinely unavailable, not a connector gap.
+ *     param). GitHub.com's public events timeline returns at most 300
+ *     events from the past 30 days; older history is not available from
+ *     GitHub to any caller, not a connector gap.
  *   - contributions via date (daily counts, GraphQL `contributionsCollection`)
  *   - pinned_repositories, organizations: no cursor. Both are small
  *     (pins capped at 6 by GitHub; org membership lists are typically small)
@@ -737,6 +738,7 @@ async function emitRepositoriesPage(
 		latest = cursorBeforeUntil(
 			laterIso(latest, r.pushed_at),
 			streamUntil(ctx, "repositories"),
+			latest,
 		);
 	}
 	return { evaluated, latest, stop: false };
@@ -864,6 +866,7 @@ async function emitStarredPage(
 		latest = cursorBeforeUntil(
 			laterIso(latest, starredAt),
 			streamUntil(ctx, "starred"),
+			latest,
 		);
 	}
 	return { dropped, evaluated, latest, stop: false };
@@ -983,10 +986,14 @@ function streamUntil(ctx: StreamCtx, stream: string): string | null {
 function cursorBeforeUntil<T extends string | null | undefined>(
 	cursor: T,
 	until: string | null,
+	previous: string | null | undefined,
 ): T | string {
-	return cursor && until && isAtOrAfterUntil(cursor, until)
-		? new Date(Date.parse(until) - 1000).toISOString()
-		: cursor;
+	if (!cursor || !until || !isAtOrAfterUntil(cursor, until)) return cursor;
+	const cappedAt = Date.parse(until) - 1000;
+	// A bounded read can constrain new progress, never undo prior progress.
+	return previous && Date.parse(previous) >= cappedAt
+		? previous
+		: new Date(cappedAt).toISOString();
 }
 
 async function emitIssuesPage(
@@ -1001,7 +1008,7 @@ async function emitIssuesPage(
 			continue;
 		}
 		await ctx.emitRecord("issues", issueRecord(it));
-		latest = cursorBeforeUntil(laterIso(latest, it.updated_at), until);
+		latest = cursorBeforeUntil(laterIso(latest, it.updated_at), until, latest);
 	}
 	return latest;
 }
@@ -1014,7 +1021,8 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 		| undefined;
 	const priorUpdated = issuesState?.last_updated_at;
 	// Prefer explicit scope time_range.since over stored cursor (narrower wins).
-	const sinceParam = req?.time_range?.since || priorUpdated || null;
+	const explicitSince = req?.time_range?.since;
+	const sinceParam = explicitSince || priorUpdated || null;
 	const until = req?.time_range?.until || null;
 	let latestUpdated: string | null | undefined = priorUpdated;
 	const qs = [
@@ -1025,7 +1033,16 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 		"direction=desc",
 	];
 	if (sinceParam) {
-		qs.push(`since=${encodeURIComponent(sinceParam)}`);
+		// GitHub's `since` is exclusive and timestamps have one-second
+		// resolution, so a stored cursor is shifted back one second: an issue
+		// edited in the cursor's second is re-read (idempotent) instead of
+		// being excluded forever. An explicit time_range window is not moved.
+		const cursorMs = Date.parse(sinceParam);
+		const querySince =
+			explicitSince || !Number.isFinite(cursorMs)
+				? sinceParam
+				: new Date(cursorMs - 1000).toISOString().replace(/\.000Z$/, "Z");
+		qs.push(`since=${encodeURIComponent(querySince)}`);
 	}
 	let path: string | null = `/issues?${qs.join("&")}`;
 	let pageIndex = 0;
@@ -1302,7 +1319,7 @@ async function emitPullRequestPage(
 			continue;
 		}
 		const item = await emitPullRequestItem(ctx, it, latest);
-		latest = cursorBeforeUntil(item.latest, until);
+		latest = cursorBeforeUntil(item.latest, until, latest);
 		emitted += 1;
 		if (item.detailFailed) {
 			detailFailed += 1;
@@ -1465,6 +1482,24 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		pageIndex = result.pageIndexEnd;
 	}
 
+	// Stream-level evidence that some PR records are degraded: the search summary
+	// was emitted but the per-PR detail fetch failed (merged_at, commit/diff
+	// stats, reviewers are absent on those records). One bounded summary per run
+	// (count only — no repo/PR identifiers). Records are NOT dropped, so this is
+	// a coverage-degradation marker, not a terminal skip of the items.
+	if (detailFailedTotal > 0) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "pull_requests",
+			reason: "pr_detail_fetch_failed",
+			message: `${String(detailFailedTotal)} of ${String(emittedCount)} pull request record(s) emitted without detail fields (per-PR detail fetch failed)`,
+			diagnostics: {
+				detail_failed: detailFailedTotal,
+				total_emitted: emittedCount,
+				total_seen: fetchedTotal,
+			},
+		});
+	}
 	// Terminal-gap evidence: a window whose reported total exceeded the search
 	// cap could not be fully drained, so the oldest PRs in that window were never
 	// emitted. One bounded summary per run (counts only — no PR identifiers). The
@@ -1491,24 +1526,6 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		});
 	}
 
-	// Stream-level evidence that some PR records are degraded: the search summary
-	// was emitted but the per-PR detail fetch failed (merged_at, commit/diff
-	// stats, reviewers are absent on those records). One bounded summary per run
-	// (count only — no repo/PR identifiers). Records are NOT dropped, so this is
-	// a coverage-degradation marker, not a terminal skip of the items.
-	if (detailFailedTotal > 0) {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: "pull_requests",
-			reason: "pr_detail_fetch_failed",
-			message: `${String(detailFailedTotal)} of ${String(emittedCount)} pull request record(s) emitted without detail fields (per-PR detail fetch failed)`,
-			diagnostics: {
-				detail_failed: detailFailedTotal,
-				total_emitted: emittedCount,
-				total_seen: fetchedTotal,
-			},
-		});
-	}
 	// Declare the enumerated inventory as `considered` ONLY when every window
 	// drained fully. A cap-truncated window could not see its oldest results, so
 	// the run's true denominator is unknowable — leave `considered` unknown and
@@ -1567,12 +1584,13 @@ async function emitGistsPage(
 			continue;
 		}
 		await ctx.emitRecord("gists", gistRecord(g));
-		latest = cursorBeforeUntil(laterIso(latest, g.updated_at), until);
+		latest = cursorBeforeUntil(laterIso(latest, g.updated_at), until, latest);
 	}
 	return latest;
 }
 
 /**
+<<<<<<< HEAD
  * GitHub's Events API is a rolling window: the docs state it returns "the
  * most recent 90 days" of a user's public activity, capped at 300 events /
  * 10 pages of 100 (in practice 3 pages cover the whole window). There is no
@@ -1580,6 +1598,14 @@ async function emitGistsPage(
  * `created_at` is strictly before the stored cursor (an event at the saved second is re-emitted under its stable id, so a late tie is not lost) rather than asking the API
  * to filter. History older than 90 days is genuinely unavailable — this is
  * stated honestly in the manifest description, not silently truncated.
+=======
+ * GitHub.com's public events timeline returns at most 300 events from the
+ * past 30 days; older history is not available from GitHub to any caller.
+ * There is no `since` query param, so incrementality is emit-side: skip any
+ * event whose `created_at` is at or before the stored cursor rather than
+ * asking the API to filter. This limit is stated honestly in the manifest
+ * description, not silently truncated.
+>>>>>>> origin/main
  */
 const GITHUB_EVENTS_MAX_PAGES = 3;
 const GITHUB_EVENTS_PER_PAGE = 100;
@@ -1608,6 +1634,7 @@ function emitEventsPage(
 			continue;
 		}
 		emitted.push(ctx.emitRecord("events", rec));
+<<<<<<< HEAD
 		// A bounded run may hold the cursor below `until`, but never below the
 		// cursor already stored: that would only re-read what was delivered.
 		latest = laterIso(
@@ -1616,6 +1643,12 @@ function emitEventsPage(
 				laterIso(latest, e.created_at),
 				streamUntil(ctx, "events"),
 			),
+=======
+		latest = cursorBeforeUntil(
+			laterIso(latest, e.created_at),
+			streamUntil(ctx, "events"),
+			latest,
+>>>>>>> origin/main
 		);
 	}
 	return { droppedMalformed, emitted, latest, stop: false };
@@ -1682,7 +1715,7 @@ export async function collectEvents(ctx: StreamCtx): Promise<void> {
 		});
 	}
 	// The provider's own window is the honest boundary here (there is no
-	// larger inventory to compare against — everything older than 90 days is
+	// larger inventory to compare against — everything older than 30 days is
 	// unavailable to any caller, not just this connector), so a full,
 	// non-early-stopped walk of the window can declare `considered` against
 	// what was actually enumerated this run.
@@ -1721,18 +1754,27 @@ query($login: String!, $from: DateTime!, $to: DateTime!) {
  * account's creation year, one calendar-year window per request, newest
  * first — mirroring `resolvePrSearchWindows`'s per-year partitioning for the
  * same reason (a provider-side window cap, not a search-result cap here, but
- * the same "one window per calendar year" shape applies). An incremental run
- * uses a single window from the stored cursor date to now.
+ * the same "one window per calendar year" shape applies). Incremental runs
+ * clip the newest and oldest windows to now and the stored cursor day.
  */
 export function resolveContributionWindows(
 	sinceDate: string | null,
 	accountCreatedAt: string | null | undefined,
 	now: Date = new Date(),
 ): Array<{ from: string; to: string }> {
-	if (sinceDate) {
-		return [{ from: `${sinceDate}T00:00:00Z`, to: now.toISOString() }];
-	}
 	const currentYear = now.getUTCFullYear();
+	if (sinceDate) {
+		const sinceYear = isoYear(sinceDate);
+		if (sinceYear === null || sinceYear >= currentYear) {
+			return [{ from: `${sinceDate}T00:00:00Z`, to: now.toISOString() }];
+		}
+		return prCreatedWindows(currentYear, sinceYear).map(
+			({ from, to }, index) => ({
+				from: `${from < sinceDate ? sinceDate : from}T00:00:00Z`,
+				to: index === 0 ? now.toISOString() : `${to}T23:59:59Z`,
+			}),
+		);
+	}
 	const floorYear = isoYear(accountCreatedAt) ?? currentYear;
 	return prCreatedWindows(currentYear, floorYear).map(({ from, to }) => ({
 		from: `${from}T00:00:00Z`,
@@ -1762,6 +1804,7 @@ export async function collectContributions(ctx: StreamCtx): Promise<void> {
 
 	let latestDate: string | null | undefined = priorDate;
 	let totalConsidered = 0;
+	const emittedDates = new Set<string>();
 	for (const window of windows) {
 		const pageExtra = {
 			stream: "contributions",
@@ -1778,10 +1821,17 @@ export async function collectContributions(ctx: StreamCtx): Promise<void> {
 		const days = flattenContributionDays(
 			response.data?.user?.contributionsCollection,
 		);
+		const fromDay = window.from.slice(0, 10);
+		const toDay = window.to.slice(0, 10);
 		for (const day of days) {
-			if (priorDate && day.date <= priorDate) {
+			if (
+				(priorDate && day.date <= priorDate) ||
+				(sinceDate && (day.date < fromDay || day.date > toDay)) ||
+				emittedDates.has(day.date)
+			) {
 				continue;
 			}
+			emittedDates.add(day.date);
 			totalConsidered += 1;
 			await ctx.emitRecord(
 				"contributions",

@@ -5,11 +5,11 @@
  * End-to-end tests for the YouTube Takeout connector, driven through the
  * real connector protocol as a subprocess: proves START -> RECORD -> STATE
  * -> DONE, scope filtering (a stream absent from scope.streams emits
- * nothing), and cursor behavior for watch history.
+ * nothing), and that watch history re-reads the whole archive on every run.
  */
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -86,7 +86,7 @@ async function run(
 		cwd: PACKAGE_ROOT,
 		entrypoint: ENTRYPOINT,
 		env: {
-			PDPP_OWNER_TOKEN: "",
+			PDPP_BLOB_UPLOAD_TOKEN: "",
 			PDPP_RS_URL: "",
 			RS_URL: "",
 			YOUTUBE_TAKEOUT_DIR: dir,
@@ -145,7 +145,6 @@ test("watch_history: a real-shaped watch-history.json emits RECORD -> STATE for 
 				expected_file_present: true,
 				emitted_count: 1,
 				enumerated_count: 2,
-				resumed_from_cursor: false,
 			});
 			assert.doesNotMatch(
 				result.stderr,
@@ -178,17 +177,138 @@ test("watch_history: a real-shaped watch-history.json emits RECORD -> STATE for 
 	);
 });
 
-test("watch_history: a second run resumes from the cursor rather than re-emitting", async () => {
+test("watch_history: a later archive yields entries at or before the saved cursor", async () => {
+	// A Takeout archive is a full snapshot. The second one holds the first
+	// one's entry, one more at the saved cursor's time, one older entry that
+	// arrived late, and one newer entry; all four must be emitted.
+	const cursor = "2024-06-05T13:45:22.123Z";
+	const watch = (time: string, id: string) => ({
+		header: "YouTube",
+		title: `Watched video ${id}`,
+		titleUrl: `https://www.youtube.com/watch?v=${id}`,
+		time,
+	});
+	const first = [watch(cursor, "first000001")];
+	const second = [
+		...first,
+		watch(cursor, "samets00002"),
+		watch("2024-06-01T08:00:00.500Z", "older000003"),
+		watch("2024-06-09T10:00:00.400Z", "newer000004"),
+	];
 	await withExportDir(
 		{
 			"YouTube and YouTube Music/history/watch-history.json":
-				WATCH_HISTORY_JSON,
+				JSON.stringify(first),
 		},
 		async (dir) => {
-			const second = await run(dir, ["watch_history"], {
-				watch_history: { last_timestamp: "2024-06-05T13:45:22.123Z" },
+			const firstRun = await run(dir, ["watch_history"]);
+			const firstIds = recordsOf(firstRun, "watch_history").map((r) => r.id);
+			assert.equal(firstIds.length, 1);
+
+			await writeFile(
+				join(dir, "YouTube and YouTube Music/history/watch-history.json"),
+				JSON.stringify(second),
+				"utf8",
+			);
+			const secondRun = await run(dir, ["watch_history"], {
+				watch_history: { last_timestamp: cursor },
 			});
-			assert.equal(recordsOf(second, "watch_history").length, 0);
+			const records = recordsOf(secondRun, "watch_history");
+			assert.deepEqual(records.map((r) => String(r.video_id)).sort(), [
+				"first000001",
+				"newer000004",
+				"older000003",
+				"samets00002",
+			]);
+			// The entry both archives hold keeps its id, so the store upserts it.
+			assert.ok(records.some((r) => r.id === firstIds[0]));
+			const state = messagesOf(secondRun, "STATE").find(
+				(m) => (m as { stream?: string }).stream === "watch_history",
+			) as { cursor?: Record<string, unknown> } | undefined;
+			assert.equal(state?.cursor?.last_timestamp, "2024-06-09T10:00:00.400Z");
+		},
+	);
+});
+
+test("watch_history: an impossible saved cursor is replaced by the latest real entry time", async () => {
+	// Jun 31 does not exist; Date.parse would roll it into Jul 1 and the old
+	// lexicographic comparison would keep it ahead of every real entry. The
+	// invalid state must be replaced by a real reviewable time, and entries
+	// at or before it must still emit.
+	const watch = (time: string, id: string) => ({
+		header: "YouTube",
+		title: `Watched video ${id}`,
+		titleUrl: `https://www.youtube.com/watch?v=${id}`,
+		time,
+	});
+	const entries = [
+		watch("2024-06-05T13:45:22.123Z", "latest00001"),
+		watch("2024-06-05T13:45:22.123Z", "equal000002"),
+		watch("2024-06-01T08:00:00.500Z", "older000003"),
+	];
+	await withExportDir(
+		{
+			"YouTube and YouTube Music/history/watch-history.json":
+				JSON.stringify(entries),
+		},
+		async (dir) => {
+			const result = await run(dir, ["watch_history"], {
+				watch_history: { last_timestamp: "2024-06-31T13:45:22.123Z" },
+			});
+			const records = recordsOf(result, "watch_history");
+			assert.deepEqual(records.map((r) => String(r.video_id)).sort(), [
+				"equal000002",
+				"latest00001",
+				"older000003",
+			]);
+			const state = messagesOf(result, "STATE").find(
+				(m) => (m as { stream?: string }).stream === "watch_history",
+			) as { cursor?: Record<string, unknown> } | undefined;
+			assert.equal(state?.cursor?.last_timestamp, "2024-06-05T13:45:22.123Z");
+		},
+	);
+});
+
+test("watch_history: a saved offset cursor is normalized to canonical UTC", async () => {
+	// 15:45+02:00 is 13:45Z. Lexicographically the offset form sorts after a
+	// genuinely newer 14:00Z entry, so it must be normalized before comparing;
+	// the instant itself is preserved when nothing newer arrives.
+	const watch = (time: string, id: string) => ({
+		header: "YouTube",
+		title: `Watched video ${id}`,
+		titleUrl: `https://www.youtube.com/watch?v=${id}`,
+		time,
+	});
+	await withExportDir(
+		{
+			"YouTube and YouTube Music/history/watch-history.json": JSON.stringify([
+				watch("2024-06-05T13:45:22.123Z", "equal000001"),
+			]),
+		},
+		async (dir) => {
+			const stateOf = (result: { messages?: unknown[] }) =>
+				messagesOf(result, "STATE").find(
+					(m) => (m as { stream?: string }).stream === "watch_history",
+				) as { cursor?: Record<string, unknown> } | undefined;
+			const saved = {
+				watch_history: { last_timestamp: "2024-06-05T15:45:22.123+02:00" },
+			};
+			const preserved = await run(dir, ["watch_history"], saved);
+			assert.equal(
+				stateOf(preserved)?.cursor?.last_timestamp,
+				"2024-06-05T13:45:22.123Z",
+			);
+			await writeFile(
+				join(dir, "YouTube and YouTube Music/history/watch-history.json"),
+				JSON.stringify([watch("2024-06-05T14:00:00.000Z", "newer000002")]),
+				"utf8",
+			);
+			const advanced = await run(dir, ["watch_history"], saved);
+			assert.equal(recordsOf(advanced, "watch_history").length, 1);
+			assert.equal(
+				stateOf(advanced)?.cursor?.last_timestamp,
+				"2024-06-05T14:00:00.000Z",
+			);
 		},
 	);
 });
@@ -210,6 +330,47 @@ test("playlists + playlist_items: an index file with one per-item CSV emits both
 			const items = recordsOf(result, "playlist_items");
 			assert.equal(items.length, 2);
 			assert.equal(items[0]?.video_id, "vid1");
+		},
+	);
+});
+
+// playlist_items.playlist_id is derived from the per-playlist file name, not
+// read from playlists.csv, so it cannot join to playlists.id. Any declared
+// relationship must join on the records the connector emits.
+test("every declared relationship joins emitted child rows to a parent row", async () => {
+	const manifest = JSON.parse(
+		await readFile(new URL("./manifest.json", import.meta.url), "utf8"),
+	) as {
+		streams: Array<{
+			name: string;
+			primary_key?: string[];
+			relationships?: Array<{ stream: string; foreign_key: string }>;
+		}>;
+	};
+	await withExportDir(
+		{
+			"YouTube and YouTube Music/playlists/playlists.csv":
+				"Playlist Id,Playlist Name\nPL1,My Mix\n",
+			"YouTube and YouTube Music/playlists/My Mix-videos.csv":
+				"Video Id,Playlist Video Creation Timestamp\nvid1,2024-01-01T00:00:00Z\n",
+		},
+		async (dir) => {
+			const result = await run(dir);
+			for (const child of manifest.streams) {
+				for (const link of child.relationships ?? []) {
+					const parent = manifest.streams.find((s) => s.name === link.stream);
+					const parentKey = parent?.primary_key?.[0] ?? "id";
+					const parentIds = new Set(
+						recordsOf(result, link.stream).map((r) => r[parentKey]),
+					);
+					for (const row of recordsOf(result, child.name)) {
+						assert.ok(
+							parentIds.has(row[link.foreign_key]),
+							`${child.name}.${link.foreign_key}=${String(row[link.foreign_key])} matches no ${link.stream}.${parentKey}`,
+						);
+					}
+				}
+			}
 		},
 	);
 });

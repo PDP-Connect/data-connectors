@@ -9,7 +9,11 @@
 	},
 	"connector_key": "anthropic",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
+<<<<<<< HEAD
 	"version": "0.2.70",
+=======
+	"version": "0.2.76",
+>>>>>>> origin/main
 	"protocol_capabilities": ["BLOB"],
 	"display_name": "Claude (Anthropic)",
 	"brand": {
@@ -241,7 +245,8 @@
 					},
 					"create_time": {
 						"type": ["string", "null"],
-						"format": "date-time"
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
 					},
 					"update_time": {
 						"type": ["string", "null"],
@@ -410,7 +415,8 @@
 					},
 					"create_time": {
 						"type": ["string", "null"],
-						"format": "date-time"
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
 					},
 					"update_time": {
 						"type": ["string", "null"],
@@ -553,7 +559,8 @@
 					},
 					"create_time": {
 						"type": ["string", "null"],
-						"format": "date-time"
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
 					},
 					"update_time": {
 						"type": ["string", "null"],

@@ -40,6 +40,15 @@ test("parseCurrencyCents: returns null for empty/unparseable input", () => {
 	assert.equal(parseCurrencyCents("Unable to display"), null);
 });
 
+test("tripRecord preserves the sign of a padded refund fare", () => {
+	const fare = "  -$4.50  ";
+	const record = tripRecord("fixture-trip", { fare }, undefined);
+	assert.ok(record);
+	assert.equal(record.fare_total, fare);
+	assert.equal(record.fare_total_cents, -450);
+	assert.equal(parseCurrencyCents(" ($4.50) "), -450);
+});
+
 test("parseCurrencyCode: resolves a known currency symbol", () => {
 	assert.equal(parseCurrencyCode("$18.42"), "USD");
 	assert.equal(parseCurrencyCode("€40.95"), "EUR");
@@ -72,9 +81,26 @@ test("parseIsoDateTime: returns null for unparseable input", () => {
 	assert.equal(parseIsoDateTime("not a date"), null);
 	assert.equal(parseIsoDateTime(null), null);
 });
+test("parseIsoDateTime: returns null for a missing or empty timestamp", () => {
+	assert.equal(parseIsoDateTime(undefined), null);
+	assert.equal(parseIsoDateTime(""), null);
+});
+
+test("parseIsoDateTime: rejects an out-of-range clock with an explicit offset", () => {
+	assert.equal(parseIsoDateTime("2026-04-15T12:60:00+01:30"), null);
+	assert.equal(
+		parseIsoDateTime("2026-04-15T12:59:00+01:30"),
+		"2026-04-15T11:29:00.000Z",
+	);
+});
 
 test("parseDistanceMeters: converts kilometers to meters", () => {
 	assert.equal(parseDistanceMeters("29.49", "kilometers"), 29_490);
+});
+
+test("parseDistanceMeters: a blank display distance is missing, not zero", () => {
+	assert.equal(parseDistanceMeters("   ", "miles"), null);
+	assert.equal(parseDistanceMeters("0", "miles"), 0);
 });
 
 test("parseDistanceMeters: converts miles to meters", () => {
@@ -99,10 +125,50 @@ test("parseDurationSeconds: parses an hours-and-minutes display string", () => {
 	assert.equal(parseDurationSeconds("1 hour 12 minutes"), 4320);
 });
 
+test("parseDurationSeconds preserves an hours-only duration", () => {
+	assert.equal(parseDurationSeconds("2 hours"), 7200);
+});
+
+test("receiptRecord preserves a fare label when its amount is unavailable", () => {
+	const record = receiptRecord("invented-trip", [
+		{ slug: "fare_total", label: "Total", amountRaw: "$11.00" },
+		{ slug: "example_fee", label: "Example fee", amountRaw: "Unavailable" },
+	]);
+	assert.equal(record?.fare_total_cents, 1100);
+	assert.deepEqual(record?.fare_breakdown, [
+		{ label: "Example fee", amount_cents: null },
+	]);
+});
+
+test("parseDurationSeconds recognises receipt abbreviations", () => {
+	assert.equal(parseDurationSeconds("1 hr 5 min"), 3900);
+	assert.equal(parseDurationSeconds("2 hrs"), 7200);
+	assert.equal(parseDurationSeconds("45 mins"), 2700);
+});
+
+test("parseIsoDateTime rejects impossible clock and offset components", () => {
+	for (const value of ["24:00:00+01:30", "25:00:00+01:30", "12:59:60+01:30", "12:59:00+24:00", "12:59:00+99:99", "12:59:00+01:60", "12:59:00-24:00"]) {
+		assert.equal(parseIsoDateTime(`2026-04-15T${value}`), null, value);
+	}
+	assert.equal(parseIsoDateTime("2026-04-15T23:59:59+01:30"), "2026-04-15T22:29:59.000Z");
+	assert.equal(parseIsoDateTime("2026-04-15T00:30:00+01:30"), "2026-04-14T23:00:00.000Z");
+});
+
 test("parseDurationSeconds: returns null for empty/unparseable input", () => {
 	assert.equal(parseDurationSeconds(null), null);
 	assert.equal(parseDurationSeconds(""), null);
 	assert.equal(parseDurationSeconds("unavailable"), null);
+});
+
+test("parseDistanceMeters: zero remains a measured distance in either supported unit", () => {
+	assert.equal(parseDistanceMeters("0", "kilometers"), 0);
+	assert.equal(parseDistanceMeters("0", "miles"), 0);
+	assert.equal(parseDistanceMeters("", "miles"), null);
+});
+
+test("parseDurationSeconds: hour-only and explicit zero are valid durations", () => {
+	assert.equal(parseDurationSeconds("2 hours"), 7200);
+	assert.equal(parseDurationSeconds("0 minutes"), 0);
 });
 
 test("activityTripId: prefers the uuid field", () => {
@@ -178,6 +244,29 @@ test("tripRecord: falls back to vehicleDisplayName when receipt carries no vehic
 	assert.equal(record.product_type, "UberX");
 });
 
+test("tripRecord: intermediate waypoints do not replace the first and last labels", () => {
+	const got = tripRecord(
+		"synthetic-waypoints",
+		{
+			waypoints: ["Start", "Intermediate A", "Intermediate B", "Finish"],
+		},
+		undefined,
+	);
+	assert.equal(got?.pickup_address, "Start");
+	assert.equal(got?.dropoff_address, "Finish");
+});
+
+test("tripRecord: prefers a supplied receipt product over a different trip display name", () => {
+	const got = tripRecord(
+		"synthetic-product",
+		{
+			vehicleDisplayName: "Legacy Label",
+		},
+		{ vehicleType: "Current Label" },
+	);
+	assert.equal(got?.product_type, "Current Label");
+});
+
 test("tripRecord: nulls every field cleanly with no trip evidence beyond an id", () => {
 	const record = tripRecord("trip-3", {}, undefined);
 	assert.ok(record);
@@ -206,6 +295,7 @@ test("tripRecord: keeps the source's distance unit and duration text as display 
 	assert.ok(record);
 	assert.equal(record.distance_display, "12.3 miles");
 	assert.equal(record.duration_display, "1 hr 5 min");
+	assert.equal(record.duration_seconds, 3900);
 });
 
 test("tripRecord: leaves distance_display null for an unrecognised unit", () => {
@@ -222,6 +312,14 @@ test("tripRecord: returns null when GetTrip produced no trip at all", () => {
 	assert.equal(tripRecord("trip-4", undefined, undefined), null);
 });
 
+test("tripRecord preserves the sign of a fare padded with whitespace", () => {
+	const fare = " -$4.50 ";
+	const record = tripRecord("synthetic-trip", { fare }, undefined);
+	assert.ok(record);
+	assert.equal(record.fare_total, fare);
+	assert.equal(record.fare_total_cents, -450);
+});
+
 test("parseFareBreakdown: extracts label/amount pairs by data-testid, ignoring unrelated HTML", () => {
 	const html = `<div class="fare-breakdown-wrapper"><div class="fare-breakdown-item"><span data-testid="fare_line_item_label_trip_fare" class="fare-breakdown-name">Trip fare</span><span data-testid="fare_line_item_amount_trip_fare" class="fare-breakdown-amount">€40.95</span></div><div class="fare-breakdown-item"><span data-testid="fare_line_item_label_promotion" class="fare-breakdown-name">Promotion</span><span data-testid="fare_line_item_amount_promotion" class="fare-breakdown-amount">-€6.44</span></div></div><div class="unrelated"><span>Not a fare line</span></div>`;
 	const lines = parseFareBreakdown(html);
@@ -235,6 +333,22 @@ test("parseFareBreakdown: returns an empty array for missing/empty input", () =>
 	assert.deepEqual(parseFareBreakdown(null), []);
 	assert.deepEqual(parseFareBreakdown(""), []);
 	assert.deepEqual(parseFareBreakdown("<html>no fare lines here</html>"), []);
+});
+
+test("activityTripId: skips unavailable buttons before a usable trip link", () => {
+	assert.equal(
+		activityTripId({
+			buttons: [{}, { url: "/help" }, { url: "/trips/def-456" }],
+		}),
+		"def-456",
+	);
+});
+
+test("parseFareBreakdown: does not combine labels and amounts with different item keys", () => {
+	const html =
+		'<span data-testid="fare_line_item_label_example">Example</span>' +
+		'<span data-testid="fare_line_item_amount_other">$2</span>';
+	assert.deepEqual(parseFareBreakdown(html), []);
 });
 
 test("receiptRecord: builds a full detail record from fare_breakdown lines", () => {
@@ -289,6 +403,7 @@ test("receiptRecord: returns null with no fare-breakdown evidence at all", () =>
 	assert.equal(receiptRecord("trip-3", []), null);
 });
 
+<<<<<<< HEAD
 test("tripRecord: a single waypoint is the pickup only, not also the drop-off", () => {
 	const record = tripRecord("trip-wp", { waypoints: ["12 Main St"] }, undefined);
 	assert.ok(record);
@@ -297,4 +412,14 @@ test("tripRecord: a single waypoint is the pickup only, not also the drop-off", 
 	const two = tripRecord("trip-wp2", { waypoints: ["12 Main St", "99 Oak Ave"] }, undefined);
 	assert.ok(two);
 	assert.equal(two.dropoff_address, "99 Oak Ave");
+=======
+test("parseDistanceMeters: preserves an explicit zero in a supported unit", () => {
+	assert.equal(parseDistanceMeters("0", "kilometers"), 0);
+	assert.equal(parseDistanceMeters("0", "miles"), 0);
+});
+
+test("parseDurationSeconds: preserves zero minutes and accepts an hours-only display", () => {
+	assert.equal(parseDurationSeconds("0 minutes"), 0);
+	assert.equal(parseDurationSeconds("2 hours"), 7200);
+>>>>>>> origin/main
 });

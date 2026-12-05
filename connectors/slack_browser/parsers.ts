@@ -6,8 +6,9 @@
 // with fixture JSON alone.
 //
 // The archive profile stores each Slack object as a JSON blob and reads it
-// back through ../slack/parsers.ts; this profile hands the same builders the
-// same JSON, so both profiles produce the same record for the same object.
+// back through its record builders; this profile hands copies of the same
+// builders (archive-records.ts) the same JSON, so both profiles produce the
+// same record for the same object.
 
 import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
@@ -19,9 +20,10 @@ import {
 	buildUserRecord,
 	buildWorkspaceRecord,
 	epochToIso,
+	type MessageRow,
 	parseMessageRow,
-} from "../slack/parsers.ts";
-import type { MessageRow, WorkspaceRow } from "../slack/types.ts";
+	type WorkspaceRow,
+} from "./archive-records.ts";
 import type {
 	AuthTestAnswer,
 	ConversationKind,
@@ -158,7 +160,7 @@ export function buildMessageFamily(
 		// A file with no id has no key to emit under, but the message still
 		// says has_files/file_count, so dropping it silently would lose it.
 		// The count comes back with the family as a per-message gap.
-		if (file.id === undefined) {
+		if (!file.id?.trim()) {
 			fileGaps += 1;
 			continue;
 		}

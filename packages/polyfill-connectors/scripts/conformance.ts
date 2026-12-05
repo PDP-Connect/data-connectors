@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * `conformance <connector>` — the one command a connector author runs to
- * find out whether their connector is ready for review.
+ * `conformance <connector>` — report a connector's mechanical conformance
+ * and unresolved review requirements. Maintenance with inherited gaps uses
+ * the separate base/head review in AUTHORING.md.
  *
  * Steps:
  *
@@ -25,20 +26,23 @@
  *
  * HONESTY CONTRACT:
  *   - A check that cannot run reports UNKNOWN. It never becomes a PASS.
- *   - ADVISORY steps print, they do not fail: each is a decision for the
- *     author, and some do not apply to every connector.
+ *   - required_for_review decides whether a finding blocks conformance.
+ *     An advisory checker (such as mock mutation) can be required by a tier.
+ *     Optional weaknesses still print as gaps, never as passes.
  *   - Passing every step means "nothing mechanical is wrong". It does NOT
  *     mean the connector works against a real account. The evidence step
- *     says whether the author recorded such a run; a reviewer still reads
- *     the PR (CONNECTOR-REVIEW.md).
+ *     describes the bound claim and its limitations; a reviewer separately
+ *     assesses real-account evidence (CONNECTOR-REVIEW.md).
  *
  * Usage (from the repository root):
  *   npm run conformance -- <connector>
  *   npm run conformance -- <connector> --json
  *   npm run conformance -- <connector> --static   (skip tests and mock mutation; used by CI)
+ * Full mode exits nonzero for every unmet required review check, including
+ * UNKNOWN and WEAK. Static mode remains inspection, never review readiness.
  */
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { isMainModule } from "@pdpp/connector-protocol";
@@ -69,6 +73,7 @@ import {
 	type Verdict,
 } from "./conformance-readiness.ts";
 import { evaluateConnectorEvidence } from "./connector-evidence-summary.ts";
+import type { ConnectorMutationResult } from "./mock-mutation-check.ts";
 
 export function checkManifest(connector: string): Step {
 	const file = manifestPath(connector);
@@ -112,8 +117,11 @@ export function checkManifest(connector: string): Step {
 	}
 }
 
-function checkTests(connector: string): Step {
-	const dir = join(CONNECTORS_DIR, connector);
+export function checkTests(
+	connector: string,
+	connectorsRoot: string = CONNECTORS_DIR,
+): Step {
+	const dir = join(connectorsRoot, connector);
 	if (!existsSync(dir)) {
 		return {
 			detail: `no connector directory at connectors/${connector}`,
@@ -134,33 +142,29 @@ function checkTests(connector: string): Step {
 			verdict: "UNKNOWN",
 		};
 	}
-	try {
-		execFileSync(
-			process.execPath,
-			["--test", "--import", "tsx", ...testFiles.map((f) => join(dir, f))],
-			{
-				cwd: PACKAGE_ROOT,
-				encoding: "utf8",
-				// A passing suite can print more than the 1 MB default (chatgpt's
-				// diagnostics run to ~3 MB), and ENOBUFS would read as a failure.
-				maxBuffer: 64 * 1024 * 1024,
-				stdio: "pipe",
-				timeout: 300_000,
-			},
-		);
+	// Only the exit status decides this step, so the suite's output is
+	// discarded rather than buffered. Any buffer bound is one a passing suite
+	// can outgrow: chatgpt's prints about 72 MB, past the 64 MB this used to
+	// hold, and the overflow (ENOBUFS) read as a failing suite.
+	const run = spawnSync(
+		process.execPath,
+		["--test", "--import", "tsx", ...testFiles.map((f) => join(dir, f))],
+		{ cwd: PACKAGE_ROOT, stdio: "ignore", timeout: 300_000 },
+	);
+	if (run.status === 0 && !run.error) {
 		return {
 			detail: `${testFiles.length} test file(s) pass`,
 			name: "tests",
 			verdict: "PASS",
 		};
-	} catch {
-		return {
-			detail: `suite FAILS — run: npx tsx --test connectors/${connector}/*.test.ts`,
-			name: "tests",
-			nextAction: `run \`npx tsx --test connectors/${connector}/*.test.ts\` locally and fix the failing assertion(s) before anything else here matters`,
-			verdict: "FAIL",
-		};
 	}
+	const how = run.error ? `did not finish (${run.error.message})` : "FAILS";
+	return {
+		detail: `suite ${how} — run: npx tsx --test connectors/${connector}/*.test.ts`,
+		name: "tests",
+		nextAction: `run \`npx tsx --test connectors/${connector}/*.test.ts\` locally and fix the failing assertion(s) before anything else here matters`,
+		verdict: "FAIL",
+	};
 }
 
 const PILOT_GUIDE =
@@ -220,22 +224,23 @@ function checkMockMutation(connector: string): Step {
 			],
 			{ cwd: PACKAGE_ROOT, encoding: "utf8", stdio: "pipe", timeout: 600_000 },
 		);
-		const parsed = JSON.parse(out) as Array<{
-			detail: string;
-			verdict: string;
-		}>;
+		const parsed = JSON.parse(out) as ConnectorMutationResult[];
 		const [first] = parsed;
 		if (!first) {
 			return {
 				advisory: true,
 				detail: "no result",
+				mockMutationInconclusive: true,
 				name: "mock mutation",
 				verdict: "UNKNOWN",
 			};
 		}
-		const verdict = first.verdict as Verdict;
+		const { verdict } = first;
+		const inconclusive = first.inconclusive.length > 0;
 		let nextAction: string | undefined;
-		if (verdict === "UNKNOWN") {
+		if (inconclusive) {
+			nextAction = `fix the failed or incomplete test in the detail above and rerun \`node --import tsx scripts/mock-mutation-check.ts --connector=${connector}\``;
+		} else if (verdict === "UNKNOWN") {
 			nextAction = `this connector's test(s) have no request-path-matching literal (identifier === "/foo", .startsWith("/foo"), .includes("/foo")) — if it makes real HTTP requests, add a fake-server/route assertion that checks the actual path, not just query params or headers`;
 		} else if (verdict === "WEAK") {
 			nextAction =
@@ -244,6 +249,7 @@ function checkMockMutation(connector: string): Step {
 		return {
 			advisory: true,
 			detail: first.detail,
+			...(inconclusive ? { mockMutationInconclusive: true } : {}),
 			name: "mock mutation",
 			...(nextAction ? { nextAction } : {}),
 			verdict,
@@ -252,6 +258,7 @@ function checkMockMutation(connector: string): Step {
 		return {
 			advisory: true,
 			detail: `could not run: ${err instanceof Error ? err.message.slice(0, 120) : String(err)}`,
+			mockMutationInconclusive: true,
 			name: "mock mutation",
 			nextAction: `run \`node --import tsx scripts/mock-mutation-check.ts --connector=${connector}\` directly to see the underlying error`,
 			verdict: "UNKNOWN",
@@ -308,12 +315,10 @@ function baseManifest(connector: string):
 			encoding: "utf8",
 			stdio: "pipe",
 		});
-	const refs = [
-		process.env.CONFORMANCE_BASE_REF,
-		"upstream/main",
-		"origin/main",
-		"main",
-	].filter((ref): ref is string => Boolean(ref));
+	const explicitBase = process.env.CONFORMANCE_BASE_REF;
+	const refs = explicitBase
+		? [explicitBase]
+		: ["upstream/main", "origin/main", "main"];
 	for (const ref of refs) {
 		let revision: string;
 		try {
@@ -490,7 +495,15 @@ function reportSubject(connector: string) {
 	};
 }
 
-function jsonReport(
+type ReviewFinding = Step & { required_for_review: boolean };
+
+function requiredReviewGaps(steps: readonly ReviewFinding[]): ReviewFinding[] {
+	return steps.filter(
+		(step) => step.required_for_review && step.verdict !== "PASS",
+	);
+}
+
+export function jsonReport(
 	connector: string,
 	staticOnly: boolean,
 	subject: ReturnType<typeof reportSubject>,
@@ -522,7 +535,10 @@ function jsonReport(
 		: undefined;
 	const findings = steps.map((step) => ({
 		...step,
-		...(step.name === "mock mutation" && noHttpReason
+		...(step.name === "mock mutation" &&
+		noHttpReason &&
+		!step.mockMutationInconclusive &&
+		(step.verdict === "UNKNOWN" || step.verdict === "PASS")
 			? {
 					detail: `${step.detail}; author declares no HTTP requests: ${noHttpReason}`,
 				}
@@ -534,13 +550,26 @@ function jsonReport(
 			noHttpExemption: Boolean(noHttpReason),
 		}),
 	}));
+	if (!baseline && (tier === "preview" || tier === "supported")) {
+		findings.push({
+			name: "base context",
+			verdict: "UNKNOWN",
+			detail:
+				"base revision is unavailable; tier-dependent legacy requirements cannot be established",
+			nextAction:
+				"fetch the intended base and set CONFORMANCE_BASE_REF to its commit SHA; an invalid explicit ref is not replaced by a different branch",
+			required_for_review: true,
+		});
+	}
 
+	// `pdpp.conformance-report/1` permits additive fields; consumers validate known fields and ignore unknown keys.
 	return {
 		schema: "pdpp.conformance-report/1",
 		base_revision: baseline?.revision ?? null,
 		connector,
 		tier,
 		mode: staticOnly ? "static" : "full",
+		review_ready: !staticOnly && requiredReviewGaps(findings).length === 0,
 		subject,
 		isKnownScaffold,
 		steps: findings,
@@ -569,15 +598,16 @@ function main(): void {
 	const isKnownScaffold = (
 		KNOWN_SCAFFOLD_CONNECTORS as readonly string[]
 	).includes(connector);
+	const report = jsonReport(
+		connector,
+		staticOnly,
+		subject,
+		isKnownScaffold,
+		steps,
+	);
 
 	if (jsonOut) {
-		console.log(
-			JSON.stringify(
-				jsonReport(connector, staticOnly, subject, isKnownScaffold, steps),
-				null,
-				2,
-			),
-		);
+		console.log(JSON.stringify(report, null, 2));
 	} else {
 		console.log(`\nconformance: ${connector}\n`);
 		if (isKnownScaffold) {
@@ -591,29 +621,45 @@ function main(): void {
 				console.log(`  → ${s.nextAction}`);
 			}
 		}
-		const blocking = steps.filter((s) => !s.advisory && s.verdict === "FAIL");
-		const unknown = steps.filter(
-			(s) => !s.advisory && (s.verdict === "UNKNOWN" || s.verdict === "WEAK"),
-		);
-		// An advisory WEAK/UNKNOWN still qualifies the all-clear: a decorative mock
-		// means the suite that just passed would not have caught a wrong path, which
-		// is precisely how jellyfin shipped green and broken.
-		const softGaps = steps.filter(
-			(s) => s.advisory && (s.verdict === "WEAK" || s.verdict === "UNKNOWN"),
-		);
-		let summary: string;
-		if (blocking.length > 0) {
-			summary = `\nNOT READY — ${blocking.length} blocking failure(s).`;
-		} else if (unknown.length + softGaps.length > 0) {
-			summary = `\nNo blocking failures, but ${unknown.length + softGaps.length} check(s) could not run or found soft spots. That is a gap, not a pass.`;
+		const gaps = requiredReviewGaps(report.steps);
+		if (staticOnly) {
+			console.log(
+				"\nStatic inspection only — full review readiness is not established.",
+			);
+			const failures = report.steps.filter(
+				(step) => !step.advisory && step.verdict === "FAIL",
+			);
+			if (failures.length > 0) {
+				console.log(
+					`NOT READY — ${failures.length} blocking failure(s): ${failures.map((step) => step.name).join(", ")}.`,
+				);
+			}
+		} else if (gaps.length > 0) {
+			console.log(
+				`\nCONFORMANCE NOT PASSED — ${gaps.map((step) => `${step.name}: ${step.verdict}`).join(", ")}.`,
+			);
 		} else {
-			summary =
-				"\nNothing mechanical is wrong. This does NOT mean it works against a real account — only a real run shows that.";
+			console.log("\nRequired review checks passed.");
+			const optionalGaps = report.steps.filter(
+				(step) =>
+					!step.required_for_review &&
+					["UNKNOWN", "WEAK", "FAIL"].includes(step.verdict),
+			);
+			if (optionalGaps.length > 0) {
+				console.log(
+					`Unresolved optional checks — ${optionalGaps.map((step) => `${step.name}: ${step.verdict}`).join(", ")}. These are gaps, not passes; disclose their reasons in the PR.`,
+				);
+			}
+			console.log(
+				"This does not establish every stream against a live account.",
+			);
 		}
-		console.log(summary);
 	}
 
-	process.exit(steps.some((s) => !s.advisory && s.verdict === "FAIL") ? 1 : 0);
+	const failed = staticOnly
+		? steps.some((step) => !step.advisory && step.verdict === "FAIL")
+		: !report.review_ready;
+	process.exit(failed ? 1 : 0);
 }
 
 if (isMainModule(import.meta.url)) {

@@ -41,6 +41,7 @@ import {
 import {
 	collectFitbit,
 	consentTimeField,
+	coverageMessage,
 	type DailyFamily,
 	dailyTaint,
 	type FamilyName,
@@ -530,6 +531,34 @@ function withWalk(
 	family.walk = { ...family.walk, ...change };
 }
 
+test("sleep-score columns follow trimmed header names rather than column order", async () => {
+	const { readScoreRow, resolveScoreColumns } = await import("./parsers.ts");
+	const columns = resolveScoreColumns([
+		" overall_score ",
+		"unused",
+		"sleep_log_entry_id",
+	]);
+	assert.deepEqual(columns, { id: 2, score: 0, width: 3 });
+	assert.ok(columns);
+	assert.deepEqual(readScoreRow(["72", "ignored", "123"], columns), {
+		kind: "value",
+		key: "123",
+		reading: { value: 72, unreadable: false, present: true },
+	});
+});
+
+test("a duplicate score header is ambiguous even if only one spelling is padded", async () => {
+	const { resolveScoreColumns } = await import("./parsers.ts");
+	assert.equal(
+		resolveScoreColumns([
+			"overall_score",
+			" overall_score ",
+			"sleep_log_entry_id",
+		]),
+		null,
+	);
+});
+
 test("reasonFor: the device beats size, size beats a cut file, a cut file beats a changed layout", () => {
 	const device = dailyRead();
 	withWalk(device, "steps", { oversizedFiles: 1 });
@@ -653,6 +682,27 @@ const NOT_STEPS = [
 	"very_active_minutes",
 	"resting_heart_rate_bpm",
 ];
+
+test("sleep-score rows of the wrong width cannot be attributed to a log", async () => {
+	const { readScoreRow } = await import("./parsers.ts");
+	const columns = { id: 0, score: 1, width: 3 };
+	assert.deepEqual(readScoreRow(["123", "72"], columns), {
+		kind: "unplaceable",
+	});
+	assert.equal(readScoreRow(["  "], columns), null);
+});
+
+test("an unreadable sleep score retains the log key without inventing a value", async () => {
+	const { readScoreRow } = await import("./parsers.ts");
+	assert.deepEqual(
+		readScoreRow(["123", "unavailable"], { id: 0, score: 1, width: 2 }),
+		{
+			kind: "value",
+			key: "123",
+			reading: { value: null, unreadable: true, present: true },
+		},
+	);
+});
 
 test("fields_unavailable: the fields no object carried, also beside a row that could not be placed", () => {
 	const read = dailyRead();
@@ -912,4 +962,22 @@ test("consentTimeField: a UTC start for activities, the date for the daily strea
 		);
 	}
 	assert.throws(() => new StreamRead(["exercise"]).family("sleep"), RangeError);
+});
+
+test("owner progress distinguishes an empty import from a completed import", () => {
+	assert.equal(
+		coverageMessage("daily_summaries", "empty", 0),
+		"Fitbit daily summaries: none imported.",
+	);
+	assert.equal(
+		coverageMessage("sleep", "complete", 2),
+		"Fitbit sleep logs: 2 imported.",
+	);
+});
+
+test("owner progress reports a partial import without hiding saved records", () => {
+	assert.equal(
+		coverageMessage("activities", "partial", 2),
+		"Fitbit activities: 2 imported; some could not be read.",
+	);
 });

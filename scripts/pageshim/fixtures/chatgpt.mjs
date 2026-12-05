@@ -207,9 +207,28 @@ export function resolveFixture(raw) {
 	return { status: 404, contentType: "text/html", body: "<html></html>" };
 }
 
+// The connector reads conversation detail only from POST
+// /conversations/batch. Answer a batch from the per-conversation responses of
+// `resolve`, so a test that rewrites /conversation/{id} responses rewrites the
+// batched ones too.
+export const withConversationBatch = (resolve) => (raw, init = {}) => {
+	const url = new URL(raw);
+	if (url.pathname !== "/backend-api/conversations/batch") return resolve(raw, init);
+	if (!loggedIn) return { status: 401, contentType: "application/json", body: "{}" };
+	let ids = [];
+	try {
+		ids = JSON.parse(init.postData ?? "{}").conversation_ids ?? [];
+	} catch {}
+	const items = (Array.isArray(ids) ? ids : [])
+		.map((id) => resolve(`${url.origin}/backend-api/conversation/${encodeURIComponent(id)}`))
+		.filter((response) => response.status === 200)
+		.map((response) => JSON.parse(response.body));
+	return json(items);
+};
+
 export const chatgptFixtures = {
 	hosts: /^https:\/\/chatgpt\.com\//,
-	resolve: resolveFixture,
+	resolve: withConversationBatch(resolveFixture),
 	setLoggedIn,
 	loginUrl: "https://chatgpt.com/auth/login",
 	homeUrl: "https://chatgpt.com/",

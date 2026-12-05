@@ -136,18 +136,33 @@ test("repeated page tokens retain read rows but cannot complete inventory", asyn
   assert.equal(h.messages.some((message) => message.type === "STATE"), false);
 });
 
-for (const status of [401, 403]) {
+for (const [status, action, note] of [
+  [401, "refresh_credentials", /Sign in to Oura again/],
+  [403, "not_retriable", /Oura denied access/],
+  [503, "retry_by_runtime", /did not prove complete coverage/],
+] as const) {
   test(`page-two HTTP ${status} retains page-one rows without STATE`, async () => {
     const h = harness({ streams: ["readiness"], answers: (_endpoint, token) =>
-      token ? { status } : { data: replay.daily_readiness, next_token: "page-two" } });
+      token ? { status } : { data: [{ id: id(301), day: DAY }], next_token: "page-two" } });
     await collectOuraBrowser(h.ctx, ACCESS);
     assert.deepEqual(h.records.map(({ data }) => data.id), [id(301)]);
-    assert.deepEqual(h.messages.filter((message) => message.type === "SKIP_RESULT").map((message) =>
-      [message.reason, message.recovery_hint]), [["inventory_not_proven_complete",
-        { action: "retry_by_runtime", retryable: true }]]);
+    const refusal = h.messages.find((message) => message.type === "SKIP_RESULT");
+    assert.equal(refusal?.reason, "inventory_not_proven_complete");
+    assert.match(refusal?.message ?? "", note);
+    assert.deepEqual(refusal?.recovery_hint, { action, retryable: status === 503 });
     assert.equal(h.messages.some((message) => message.type === "STATE"), false);
   });
 }
+
+test("mixed access and temporary failures keep retryable partial coverage", async () => {
+  const h = harness({ streams:["sleep"], answers: endpoint =>
+    ({ status: endpoint === "daily_sleep" ? 403 : 503 }) });
+  await collectOuraBrowser(h.ctx, ACCESS);
+  const refusal = h.messages.find((message) => message.type === "SKIP_RESULT");
+  assert.match(refusal?.message ?? "", /sign-in or access refusals/);
+  assert.deepEqual(refusal?.recovery_hint, { action:"retry_by_runtime", retryable:true });
+  assert.equal(h.messages.some((message) => message.type === "STATE"), false);
+});
 
 test("an exclusive until and a lower bound constrain requests and emitted records", async () => {
   const h = harness({ streams: ["readiness"], since: "2026-09-23T12:00:00Z", until: "2026-09-24T00:00:00Z",
@@ -282,6 +297,36 @@ for (const malformed of ["", "not-a-day", "2026-02-30", "2026-9-23", "2026-09-23
   });
 }
 
+// Precise edges for the Sep 23 chunk (inclusive requested API end Sep 24):
+// one day before the start and one day past the tolerated trailing day must
+// both withhold STATE, so a bound widened by a day cannot pass.
+for (const outside of ["2026-09-22", "2026-09-25", "2026-08-01", "2026-10-01"]) {
+  test(`a terminal Oura chunk cannot checkpoint an out-of-window activity day ${outside}`, async () => {
+    const h = harness({ streams: ["activity"], answers: () => ({
+      data: [...replay.daily_activity, { ...replay.daily_activity[0], id: id(999), day: outside }],
+      next_token: null,
+    }) });
+    await collectOuraBrowser(h.ctx, ACCESS);
+    assert.deepEqual(h.records.map(({ data }) => data.id), [id(401)]);
+    assert.equal(h.messages.some((message) => message.type === "STATE"), false);
+    assert.equal(h.messages.find((message) => message.type === "SKIP_RESULT")?.reason, "inventory_not_proven_complete");
+  });
+}
+
+test("empty and adjacent end-date terminal activity pages still complete", async () => {
+  const empty = harness({ streams: ["activity"], answers: () => ({ data: [], next_token: null }) });
+  await collectOuraBrowser(empty.ctx, ACCESS);
+  assert.equal(empty.records.length, 0);
+  assert.equal(empty.messages.some((message) => message.type === "STATE"), true);
+  const edge = harness({ streams: ["activity"], answers: (_endpoint, _token, window) => ({
+    data: [...replay.daily_activity, { ...replay.daily_activity[0], id: id(999), day: window.end }],
+    next_token: null,
+  }) });
+  await collectOuraBrowser(edge.ctx, ACCESS);
+  assert.deepEqual(edge.records.map(({ data }) => data.id), [id(401)]);
+  assert.equal(edge.messages.some((message) => message.type === "STATE"), true);
+});
+
 test("a terminal page with an empty id withholds STATE", async () => {
   const h = harness({ streams: ["readiness"], answers: () => ({
     data: [...replay.daily_readiness, { ...replay.daily_readiness[0], id: "" }], next_token: null,
@@ -289,4 +334,47 @@ test("a terminal page with an empty id withholds STATE", async () => {
   await collectOuraBrowser(h.ctx, ACCESS);
   assert.deepEqual(h.records.map(({ data }) => data.id), [id(301)]);
   assert.equal(h.messages.some((message) => message.type === "STATE"), false);
+});
+
+test("an incomplete sleep endpoint preserves its records and does not block readiness STATE", async () => {
+  const h = harness({ streams: ["sleep", "readiness"], answers: (endpoint) =>
+    endpoint === "sleep" ? { status: 503 } :
+      { data: replay[endpoint as keyof typeof replay], next_token: null } });
+  await collectOuraBrowser(h.ctx, ACCESS);
+  assert.deepEqual(h.calls.map(({ endpoint }) => endpoint), ["daily_sleep", "sleep", "daily_readiness"]);
+  assert.deepEqual(h.records.map(({ stream, data }) => [stream, data.id]),
+    [["sleep", id(201)], ["readiness", id(301)]]);
+  assert.deepEqual(h.messages.flatMap((message) => message.type === "SKIP_RESULT" ?
+    [[message.stream, message.reason]] : []), [["sleep", "inventory_not_proven_complete"]]);
+  assert.deepEqual(h.messages.flatMap((message) => message.type === "STATE" ? [message.stream] : []),
+    ["readiness"]);
+});
+
+test("50 distinct advancing tokens with no terminal page cannot advance STATE", async () => {
+  const h = harness({ streams: ["readiness"], answers: (_endpoint, token) => ({
+    data: token === null ? replay.daily_readiness : [],
+    next_token: String(Number(token) + 1),
+  }) });
+  await collectOuraBrowser(h.ctx, ACCESS);
+  assert.deepEqual(h.calls.map(({ token }) => token), [null, ...Array.from({ length: 49 }, (_, i) => String(i + 1))]);
+  assert.deepEqual(h.records.map(({ data }) => data.id), [id(301)]);
+  assert.equal(h.messages.find((message) => message.type === "SKIP_RESULT")?.reason, "inventory_not_proven_complete");
+  assert.equal(h.messages.some((message) => message.type === "STATE"), false);
+});
+
+test("an unbounded full refresh ignores a same-account cursor and requests the initial snapshot", async () => {
+  const h = harness({ streams: ["readiness"], openRange: true,
+    state: { readiness: { ...cursor, account: ACCESS.account } },
+    answers: () => ({ data: [], next_token: null }) });
+  await collectOuraBrowser({ ...h.ctx, collectionMode: "full_refresh" }, ACCESS);
+  assert.equal(h.calls[0]?.start, initialStartDate(new Date(`${today}T00:00:00Z`)));
+  assert.equal(h.calls.length, 3);
+  noSkip(h);
+  const nextDay = new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  const state = h.messages.find((message) => message.type === "STATE");
+  assert.deepEqual(state, { type: "STATE", stream: "readiness", cursor: {
+    account: ACCESS.account, api_v2: true, next_day: nextDay,
+    refresh_from: new Date(Date.parse(`${today}T00:00:00Z`) - 2 * 86_400_000).toISOString().slice(0, 10),
+    requested_since: null,
+  } });
 });

@@ -228,13 +228,14 @@ test("addressbookQueryAll: bounded full snapshot fallback returns every contact"
 			fetchImpl,
 			trustedOrigins: [server.origin],
 		});
-		const resources = await addressbookQueryAll({
+		const { resources, unreadable } = await addressbookQueryAll({
 			bookUrl: books[0]?.url as string,
 			authHeader: AUTH_HEADER,
 			fetchImpl,
 			trustedOrigins: [server.origin],
 		});
 		assert.equal(resources.length, 2);
+		assert.equal(unreadable, 0);
 		const names = resources.map((r) => r.vcardText).join("\n");
 		assert.equal(names.includes("Carol Example"), true);
 		assert.equal(names.includes("Dave Example"), true);
@@ -255,7 +256,7 @@ test("addressbookQueryAll: decodes iCloud numeric line-break entities before par
         </D:prop></D:propstat>
       </D:response>
     </D:multistatus>`;
-	const resources = await addressbookQueryAll({
+	const { resources } = await addressbookQueryAll({
 		authHeader: AUTH_HEADER,
 		bookUrl,
 		fetchImpl: async () => syntheticResponse(207, {}, xml),
@@ -563,6 +564,31 @@ test("syncCollectionReport: a genuinely transient HTTP-status failure is a plain
 	}
 });
 
+test("syncCollectionReport: mixed member failure withholds the replacement token", async () => {
+	const bookUrl = "https://contacts.example.test/card/";
+	const read = (last: string) => syncCollectionReport({
+		bookUrl,
+		authHeader: AUTH_HEADER,
+		fetchImpl: async () => syntheticResponse(207, {}, `<multistatus xmlns="DAV:">
+<response><href>/card/accepted.vcf</href><propstat><prop><address-data>BEGIN:VCARD</address-data></prop><status>HTTP/1.1 200 OK</status></propstat></response>
+<response><href>/card/deleted.vcf</href><status>HTTP/1.1 404 Not Found</status></response>
+<response><href>/card/bodyless.vcf</href><propstat><prop><address-data/></prop><status>HTTP/1.1 404 Not Found</status></propstat></response>
+${last}<sync-token>replacement-token</sync-token></multistatus>`),
+		trustedOrigins: ["https://contacts.example.test"],
+		priorSyncToken: "prior-token",
+	});
+	await assert.rejects(
+		read("<response><href>/card/unavailable.vcf</href><status>HTTP/1.1 503 Service Unavailable</status></response>"),
+		/carddav_sync_collection_failed: member status=503/,
+	);
+
+	const complete = await read("");
+	assert.equal(complete.syncToken, "replacement-token");
+	assert.deepEqual(complete.resources.map(({ href }) => href), [bookUrl + "accepted.vcf"]);
+	assert.deepEqual(complete.deletedHrefs, [bookUrl + "deleted.vcf"]);
+	assert.deepEqual(complete.hrefsMissingBodies, [bookUrl + "bodyless.vcf"]);
+});
+
 test("syncCollectionReport: reports enumerated members that carry no inlined address-data", async () => {
 	// Verbatim shape of iCloud's sync-collection multistatus (probe against
 	// p196-contacts.icloud.com, 2026-08-19): getetag only, no address-data, and
@@ -596,6 +622,36 @@ test("syncCollectionReport: reports enumerated members that carry no inlined add
 	// The collection's own href is not a member resource.
 	assert.equal(result.resources.length, 0);
 	assert.equal(result.deletedHrefs.length, 0);
+});
+
+test("vCard keeps escaped address delimiters inside their component", () => {
+	const raw = [
+		"BEGIN:VCARD",
+		"VERSION:3.0",
+		"FN:Fixture",
+		String.raw`ADR;TYPE=work:;;Suite\; 2\, West;Example City;EX;00000;Example Land`,
+		"END:VCARD",
+	].join("\r\n");
+	const [card] = parseVCards(raw);
+	assert.equal(card?.addresses[0]?.street, "Suite; 2, West");
+	assert.equal(card?.addresses[0]?.city, "Example City");
+	assert.equal(card?.addresses[0]?.country, "Example Land");
+	assert.deepEqual(card?.addresses[0]?.types, ["WORK"]);
+});
+
+test("vCard preserves repeated labelled communications without treating PREF as a kind", () => {
+	const raw = [
+		"BEGIN:VCARD",
+		"VERSION:3.0",
+		"FN:Fixture",
+		"EMAIL;TYPE=home,pref:home@example.invalid",
+		"EMAIL;TYPE=work:work@example.invalid",
+		"END:VCARD",
+	].join("\r\n");
+	assert.deepEqual(parseVCards(raw)[0]?.emails, [
+		{ types: ["HOME"], value: "home@example.invalid" },
+		{ types: ["WORK"], value: "work@example.invalid" },
+	]);
 });
 
 test("addressbookMultiget: fetches vCard bodies for explicitly requested hrefs", async () => {
@@ -644,4 +700,102 @@ test("addressbookMultiget: fetches vCard bodies for explicitly requested hrefs",
 	} finally {
 		await server.close();
 	}
+});
+
+test("addressbookQueryAll does not interpret a successful non-DAV body as an empty book", async () => {
+	await assert.rejects(
+		addressbookQueryAll({
+			bookUrl: "https://carddav.example.test/book/",
+			authHeader: AUTH_HEADER,
+			fetchImpl: async () => syntheticResponse(200, {}, "<html><body>Maintenance</body></html>"),
+			trustedOrigins: ["https://carddav.example.test"],
+		}),
+		CardDavStructuralError,
+	);
+});
+
+test("addressbookQueryAll retains unreadable members in snapshot accounting", async () => {
+	const card = buildVCard({ uid: "fixture", fn: "Fixture Person" }).trim();
+	const response = (name: string, value: string) =>
+		`<d:response><d:href>/book/${name}.vcf</d:href><d:propstat><d:prop>${value}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>`;
+	const body = `<d:multistatus xmlns:d="DAV:" xmlns:a="urn:ietf:params:xml:ns:carddav">${response("one", `<a:address-data>${card}</a:address-data>`)}${response("missing", "")}${response("two", `<a:address-data>${card}</a:address-data>`)}</d:multistatus>`;
+	const result = await addressbookQueryAll({
+		bookUrl: "https://carddav.example.test/book/",
+		authHeader: AUTH_HEADER,
+		fetchImpl: async () => syntheticResponse(207, {}, body),
+		trustedOrigins: ["https://carddav.example.test"],
+	});
+	assert.deepEqual(result, {
+		resources: [
+			{ href: "https://carddav.example.test/book/one.vcf", vcardText: card },
+			{ href: "https://carddav.example.test/book/two.vcf", vcardText: card },
+		],
+		unreadable: 1,
+	});
+});
+
+test("a multistatus with a top-level responsedescription keeps its card", async () => {
+	const card = buildVCard({ uid: "fixture", fn: "Fixture Person" }).trim();
+	const body = (tail: string) => `<D:multistatus xmlns:D="DAV:" xmlns:A="urn:ietf:params:xml:ns:carddav" xmlns:X="urn:fixture"><D:response><D:href>/book/one.vcf</D:href><D:propstat><D:prop><A:address-data>${card}</A:address-data></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>${tail}</D:multistatus>`;
+	const query = (tail: string) => addressbookQueryAll({
+		bookUrl: "https://carddav.example.test/book/",
+		authHeader: AUTH_HEADER,
+		fetchImpl: async () => syntheticResponse(207, {}, body(tail)),
+		trustedOrigins: ["https://carddav.example.test"],
+	});
+	assert.deepEqual(await query("<D:responsedescription>fixture notice</D:responsedescription>"), {
+		resources: [{ href: "https://carddav.example.test/book/one.vcf", vcardText: card }],
+		unreadable: 0,
+	});
+	await assert.rejects(query("<X:responsedescription>fixture notice</X:responsedescription>"), CardDavStructuralError);
+	await assert.rejects(query("<D:unrelated/>"), CardDavStructuralError);
+});
+
+test("CardDAV contact results distinguish property and resource failures", async () => {
+	const bookUrl = "https://carddav.example.test/book/";
+	const card = buildVCard({ uid: "fixture", fn: "Fixture Person" }).trim();
+	const propstat = (code: number, value: string) =>
+		`<d:propstat><d:prop>${value}</d:prop><d:status>HTTP/1.1 ${code} Test</d:status></d:propstat>`;
+	const address = `<a:address-data>${card}</a:address-data>`;
+	const response = (name: string, body: string) =>
+		`<d:response><d:href>/book/${name}.vcf</d:href>${body}</d:response>`;
+	const body = `<d:multistatus xmlns:d="DAV:" xmlns:a="urn:ietf:params:xml:ns:carddav">
+		${response("optional", propstat(404, "<d:displayname/>") + propstat(200, address))}
+		${response("failed-data", propstat(200, "<d:getetag>known</d:getetag>") + propstat(404, address))}
+		${response("gone", propstat(200, address) + "<d:status>HTTP/1.1 404 Not Found</d:status>")}
+	</d:multistatus>`;
+	const args = {
+		bookUrl,
+		authHeader: AUTH_HEADER,
+		fetchImpl: async () => syntheticResponse(207, {}, body),
+		trustedOrigins: ["https://carddav.example.test"],
+	};
+	const expected = [{ href: bookUrl + "optional.vcf", vcardText: card }];
+
+	assert.deepEqual(await addressbookQueryAll(args), {
+		resources: expected,
+		unreadable: 2,
+	});
+	const sync = await syncCollectionReport({
+		...args,
+		fetchImpl: async () =>
+			syntheticResponse(
+				207,
+				{},
+				body.replace("</d:multistatus>", "<d:sync-token>new-token</d:sync-token></d:multistatus>"),
+			),
+		priorSyncToken: "",
+	});
+	assert.deepEqual(sync.resources, expected);
+	assert.deepEqual(sync.deletedHrefs, [bookUrl + "gone.vcf"]);
+	assert.deepEqual(sync.hrefsMissingBodies, [bookUrl + "failed-data.vcf"]);
+	assert.deepEqual(
+		await addressbookMultiget({
+			...args,
+			hrefs: ["optional", "failed-data", "gone"].map(
+				(name) => bookUrl + name + ".vcf",
+			),
+		}),
+		expected,
+	);
 });

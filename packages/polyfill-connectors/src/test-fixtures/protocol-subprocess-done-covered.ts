@@ -1,0 +1,80 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import {
+	buildFullScanCoverageMessage,
+	runConnector,
+} from "../connector-runtime.ts";
+
+// One stream of each kind for the run end's `covered` list.
+const knownManifest = process.env.PDPP_TEST_KNOWN_DONE_MANIFEST === "true";
+runConnector({
+	name: knownManifest ? "youtube" : "protocol-subprocess-done-covered",
+	...(knownManifest ? {} : { timeRangeField: "updated_at" }),
+	async collect({ emit, emitRecord, requested }) {
+		// Rows, no whole-stream report.
+		await emitRecord("rows", { id: "r1", updated_at: "2026-01-01T00:00:00Z" });
+		await emitRecord("rows", { id: "r2", updated_at: "2026-02-01T00:00:00Z" });
+		// Read to its end, found empty, and reported as read in full.
+		await emit(buildFullScanCoverageMessage("empty_proven", 0));
+		// Ended empty with a checkpoint but no whole-stream report.
+		await emit({
+			type: "STATE",
+			stream: "empty_unreported",
+			cursor: { verified_empty: true },
+		});
+		// Rows, but the connector's own report leaves one item unread.
+		await emitRecord("uncovered", { id: "u1" });
+		await emit({
+			type: "DETAIL_COVERAGE",
+			reference_only: true,
+			stream: "uncovered",
+			state_stream: "uncovered",
+			required_keys: [],
+			hydrated_keys: [],
+			considered: 2,
+			covered: 1,
+		});
+		if (requested.has("shape_proven")) {
+			await emitRecord("shape_proven", { id: "shape" });
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "shape_proven",
+				reason: "shape_check_unmodeled_value",
+				message: "The row was retained with an unmodeled field.",
+			});
+			await emit(buildFullScanCoverageMessage("shape_proven", 1));
+		}
+		if (requested.has("bad_counts")) {
+			await emitRecord("bad_counts", { id: "counts" });
+			await emit({
+				...buildFullScanCoverageMessage("bad_counts", 1),
+				covered: 2,
+			});
+		}
+		if (requested.has("window_receipt")) {
+			await emitRecord("window_receipt", { id: "one" });
+			await emit({
+				type: "DETAIL_COVERAGE",
+				reference_only: true,
+				stream: "window_receipt",
+				state_stream: "window_receipt",
+				considered: 1,
+				covered: 1,
+				required_keys: [],
+				hydrated_keys: [],
+			});
+		}
+		if (requested.has("duplicate_proofs")) {
+			await emit(buildFullScanCoverageMessage("duplicate_proofs", 0));
+			await emit(buildFullScanCoverageMessage("duplicate_proofs", 0));
+		}
+		// Skipped.
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "skipped",
+			reason: "not_available",
+			message: "not available",
+		});
+	},
+});

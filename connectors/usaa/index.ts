@@ -56,6 +56,7 @@ import {
 	runConnector,
 	type ValidateRecord,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { buildKnownDetailCoverage } from "../../packages/polyfill-connectors/src/detail-coverage-outcomes.ts";
 import {
 	attachDownloadQueue,
 	type DownloadQueue,
@@ -2831,22 +2832,14 @@ export async function emitTransactionsDetailCoverage(
 	if (!enumerationComplete) {
 		return;
 	}
-	const requiredKeys = outcomes.map((o) => o.accountId);
-	const hydratedKeys = outcomes
-		.filter((o) => o.kind === "hydrated" || o.kind === "no_activity")
-		.map((o) => o.accountId);
-	const gapKeys = outcomes
-		.filter((o) => o.kind === "gap")
-		.map((o) => o.accountId);
-	await emitDetailCoverage(deps, {
-		stream: "transactions",
-		stateStream: "accounts",
-		requiredKeys,
-		hydratedKeys,
-		gapKeys,
-		considered: outcomes.length,
-		covered: hydratedKeys.length,
-	});
+	await deps.emit(
+		buildKnownDetailCoverage({
+			stream: "transactions",
+			stateStream: "accounts",
+			outcomes,
+			keyOf: (outcome) => outcome.accountId,
+		}),
+	);
 }
 
 export interface PendingExportWindow {

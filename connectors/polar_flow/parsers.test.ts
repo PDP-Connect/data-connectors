@@ -19,7 +19,9 @@ import {
 	parseTrainingRow,
 	parseTrainingSummary,
 	profileRecord,
+	rowDate,
 	sleepRecord,
+	sleepRows,
 	trainingSessionRecord,
 	userId,
 	utcOffset,
@@ -38,6 +40,15 @@ function valid(stream: Stream, built: Built): Record<string, unknown> {
 	return built.record;
 }
 
+test("durationSeconds: preserves a positive subsecond interval", () => {
+	assert.equal(durationSeconds("PT0.125S"), 0.125);
+});
+
+test("durationSeconds: rejects explicit zero and date-based durations", () => {
+	assert.equal(durationSeconds("PT0S"), null);
+	assert.equal(durationSeconds("P1D"), null);
+});
+
 test("localTime normalises Polar's zoneless times and refuses anything else", () => {
 	assert.equal(localTime("2026-11-03 07:12:09.000"), "2026-11-03T07:12:09");
 	assert.equal(localTime("2026-11-03T07:12:09"), "2026-11-03T07:12:09");
@@ -47,6 +58,19 @@ test("localTime normalises Polar's zoneless times and refuses anything else", ()
 	assert.equal(localTime("2026-02-30 07:12:09.000"), null);
 	assert.equal(localTime("2026-11-03 24:00:00"), null);
 	assert.equal(localTime(1793776329000), null);
+});
+
+test("localTime keeps leap days and refuses the same date in a non-leap year", () => {
+	assert.equal(localTime("2024-02-29 23:59:59"), "2024-02-29T23:59:59");
+	assert.equal(localTime("2025-02-29 23:59:59"), null);
+});
+
+test("localTime accepts up to nine fractional digits and emits whole seconds", () => {
+	assert.equal(
+		localTime("2026-01-01T00:00:00.123456789"),
+		"2026-01-01T00:00:00",
+	);
+	assert.equal(localTime("2026-01-01T00:00:00.1234567890"), null);
 });
 
 test("profile: Polar's sleep goal is in seconds", () => {
@@ -166,6 +190,34 @@ test("training session: list fields plus the analysis summary's", () => {
 		has_training_target: false,
 		heart_rate_samples: null,
 	});
+});
+
+const syntheticHeartRateRow = {
+	id: 123,
+	duration: 60,
+	hrAvg: 0,
+	sportId: 1,
+	startDate: "2030-01-01T12:00:00",
+};
+
+test("recorded heart rate can come from the summary maximum alone", async () => {
+	const { recordedHeartRate } = await import("./parsers.ts");
+	assert.equal(
+		recordedHeartRate(syntheticHeartRateRow, { id: 123, hrMax: 140 }),
+		true,
+	);
+});
+
+test("zero readings in list and summary do not trigger heart-rate detail hydration", async () => {
+	const { recordedHeartRate } = await import("./parsers.ts");
+	assert.equal(
+		recordedHeartRate(syntheticHeartRateRow, {
+			id: 123,
+			hrAverage: 0,
+			hrMax: 0,
+		}),
+		false,
+	);
 });
 
 test("heart rate samples: every second Polar recorded, gaps kept, trailing gaps dropped", () => {
@@ -293,6 +345,32 @@ test("heart rate samples: exercises in start order; a long session is thinned ev
 	assert.ok(JSON.stringify(record).length < 200_000);
 });
 
+test("heart rate detail rejects a noncanonical exercise identifier", () => {
+	const result = heartRateSamples(
+		{
+			id: 123,
+			samples: {
+				"01": { HEART_RATE: { samples: { interval: "PT1S", values: [100] } } },
+			},
+		},
+		123,
+	);
+	assert.equal(result, "unreadable");
+});
+
+test("heart rate detail reports an interval beyond the supported hour as unreadable", () => {
+	const result = heartRateSamples(
+		{
+			id: 123,
+			samples: {
+				"1": { HEART_RATE: { samples: { interval: "PT1H1S", values: [100] } } },
+			},
+		},
+		123,
+	);
+	assert.equal(result, "unreadable");
+});
+
 test("training session: a manual entry's zero heart rate and empty device read as null", () => {
 	const data = fixtureData();
 	const row = parseTrainingRow(data.training[1]);
@@ -402,6 +480,48 @@ test("daily activity: a recorded day, a day nothing recorded and a day past the 
 	});
 });
 
+test("daily activity: a valid sync alone keeps the day but invalid sync times do not", () => {
+	const day = "2026-11-03";
+	const sync = 1_700_000_000_000;
+	const activity = (lastSync: number, stepCount = 0) => ({
+		dataPanelData: { stepCount },
+		activityGraphData: { lastSync },
+	});
+	assert.equal(
+		valid("daily_activity", dailyActivityRecord(day, activity(sync)))
+			.last_sync_at,
+		"2023-11-14T22:13:20.000Z",
+	);
+	for (const bad of [0, -1, 1.25, 253_402_300_800_000]) {
+		assert.deepEqual(dailyActivityRecord(day, activity(bad)), {
+			kind: "empty",
+		});
+		const kept = valid(
+			"daily_activity",
+			dailyActivityRecord(day, activity(bad, 7)),
+		);
+		assert.equal(kept.steps, 7);
+		assert.equal(kept.last_sync_at, null);
+	}
+});
+
+test("Nightly Recharge: fractional ratings are unknown but zero measured HRV is retained", () => {
+	const row = valid(
+		"nightly_recharge",
+		nightlyRechargeRecord({
+			date: "2026-11-03",
+			recoveryIndicator: 2.5,
+			ansRate: 1.5,
+			ansStatus: 3,
+			rmssd: 0,
+		}),
+	);
+	assert.equal(row.nightly_recharge_status, null);
+	assert.equal(row.ans_charge_status, null);
+	assert.equal(row.ans_charge, null);
+	assert.equal(row.hrv_rmssd_ms, 0);
+});
+
 test("sleep: a scored night and an unscored one, dated by the wake-up day", () => {
 	const { sleep } = fixtureData();
 	const scored = valid("sleep", sleepRecord(sleep[0]));
@@ -473,4 +593,16 @@ test("Nightly Recharge: a night with no value is empty, a status out of range is
 	assert.deepEqual(nightlyRechargeRecord({ date: "05.11.2026", rmssd: 40 }), {
 		kind: "unreadable",
 	});
+});
+
+test("rowDate reads only a calendar-day string and rejects timestamp-shaped metadata", () => {
+	assert.equal(rowDate({ date: "2026-09-30" }), "2026-09-30");
+	assert.equal(rowDate({ date: "2026-09-30T00:00:00Z" }), null);
+	assert.equal(rowDate({}), null);
+});
+
+test("sleepRows keeps an empty list distinct from a malformed aggregate shape", () => {
+	assert.deepEqual(sleepRows([]), []);
+	assert.equal(sleepRows({ rows: [] }), null);
+	assert.equal(sleepRows(null), null);
 });

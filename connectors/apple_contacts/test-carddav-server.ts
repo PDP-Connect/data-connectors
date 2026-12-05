@@ -40,6 +40,7 @@ export interface FakeServerOptions {
 	 * mistaken for an empty INVENTORY.
 	 */
 	enforceRfc6578IncrementalSemantics?: boolean;
+	omitMultigetBody?: (href: string) => boolean;
 	/** When true, `addressbook-multiget` answers 404 for every requested href.
 	 *  Models a member the server enumerated but whose body it will not hand
 	 *  over, so the client must report considered-but-not-covered rather than a
@@ -165,6 +166,7 @@ export async function startFakeCardDavServer(
 		syncReportRedirectsToUnsafeOrigin = false,
 		syncCollectionOmitsAddressData = false,
 		multigetReturnsNoBodies = false,
+		omitMultigetBody,
 	} = options;
 	const contacts = new Map<string, FakeContact>();
 	const deletedHrefs = new Set<string>();
@@ -273,9 +275,10 @@ export async function startFakeCardDavServer(
 						return href;
 					}
 				})();
-				const contact = multigetReturnsNoBodies
-					? undefined
-					: [...contacts.values()].find((c) => c.href === path);
+				const contact =
+					multigetReturnsNoBodies || omitMultigetBody?.(path)
+						? undefined
+						: [...contacts.values()].find((c) => c.href === path);
 				if (!contact) {
 					return `<D:response><D:href>${href}</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>`;
 				}

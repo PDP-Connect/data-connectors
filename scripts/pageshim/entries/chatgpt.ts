@@ -3,7 +3,7 @@
 
 import { collectChatGpt } from "../../../connectors/chatgpt/index.ts";
 import { validateRecord } from "../../../connectors/chatgpt/schemas.ts";
-import { runOnPageShim, type ShimPage } from "../runtime.ts";
+import { definePageShimEntry, type ShimPage } from "../runtime.ts";
 import { applyRequestedTimeRanges } from "../requested-time-range.ts";
 
 declare const PAGESHIM_CONNECTOR_VERSION: string;
@@ -56,47 +56,34 @@ const count = (scope: unknown): number => {
 	return Array.isArray(records) ? records.length : 0;
 };
 
-(globalThis as Record<string, unknown>).__pageshimMain = (page: ShimPage) =>
-	runOnPageShim(page, {
-		platform: "chatgpt",
-		scopes: STREAMS.map((s) => `chatgpt.${s}`),
-		version: PAGESHIM_CONNECTOR_VERSION,
-		loginUrl: `${CHATGPT_ORIGIN}/auth/login`,
-		loginMessage: "Sign in to ChatGPT, then return here.",
-		prepareProbe: async (facade) => {
-			await (facade as Facade).goto(`${CHATGPT_ORIGIN}/`);
-		},
-		validateRecord,
-		probe: (facade) => probe(facade as never),
-		collect: (ctx) => {
-			const { requested } = ctx as unknown as {
-				requested: Map<string, { time_range?: { since?: string; until?: string } }>;
-			};
-			applyRequestedTimeRanges(
-				requested,
-				(page as ScopeEntriesPage).requestedScopeEntries?.(),
-				"chatgpt",
-			);
-			return collectChatGpt(ctx as never);
-		},
-		toScope: (_stream, records) => ({ records }),
-		streamScopeRecords: {
-			order: ["messages", "conversations"],
-			summarizeCounts: (counts) => {
-				const details = Object.fromEntries(
-					STREAMS.map((stream) => [stream, counts[stream] ?? 0]),
-				);
-				const conversations = details.conversations;
-				return {
-					count: conversations,
-					label: conversations === 1 ? "conversation" : "conversations",
-					details,
-				};
-			},
-		},
-		summarize: (scopes) => {
+definePageShimEntry((page) => ({
+	platform: "chatgpt",
+	scopes: STREAMS.map((s) => `chatgpt.${s}`),
+	version: PAGESHIM_CONNECTOR_VERSION,
+	loginUrl: `${CHATGPT_ORIGIN}/auth/login`,
+	loginMessage: "Sign in to ChatGPT, then return here.",
+	prepareProbe: async (facade) => {
+		await (facade as Facade).goto(`${CHATGPT_ORIGIN}/`);
+	},
+	validateRecord,
+	probe: (facade) => probe(facade as never),
+	collect: (ctx) => {
+		const { requested } = ctx as unknown as {
+			requested: Map<string, { time_range?: { since?: string; until?: string } }>;
+		};
+		applyRequestedTimeRanges(
+			requested,
+			(page as ScopeEntriesPage).requestedScopeEntries?.(),
+			"chatgpt",
+		);
+		return collectChatGpt(ctx as never);
+	},
+	toScope: (_stream, records) => ({ records }),
+	streamScopeRecords: {
+		order: ["messages", "conversations"],
+		summarizeCounts: (counts) => {
 			const details = Object.fromEntries(
-				STREAMS.map((s) => [s, count(scopes[`chatgpt.${s}`])]),
+				STREAMS.map((stream) => [stream, counts[stream] ?? 0]),
 			);
 			const conversations = details.conversations;
 			return {
@@ -105,4 +92,16 @@ const count = (scope: unknown): number => {
 				details,
 			};
 		},
-	});
+	},
+	summarize: (scopes) => {
+		const details = Object.fromEntries(
+			STREAMS.map((s) => [s, count(scopes[`chatgpt.${s}`])]),
+		);
+		const conversations = details.conversations;
+		return {
+			count: conversations,
+			label: conversations === 1 ? "conversation" : "conversations",
+			details,
+		};
+	},
+}));

@@ -275,6 +275,7 @@ export function createOrderHistoryApiReader({
 	now?: () => number;
 }): OrderHistoryApiReader {
 	const pages: OrderHistoryApiPage[] = [];
+	const seenOrderIds = new Set<string>();
 	const cursors = new Set<string>();
 	let nextAfter: string | null = null;
 	let ended = false;
@@ -311,6 +312,16 @@ export function createOrderHistoryApiReader({
 					if (!isTransientOrderHistoryStatus(reply.status)) consecutiveFailures += 1;
 					break;
 				}
+				const pageOrderIds = connection.nodes.flatMap((node) => {
+					const id = orderId(orderOf(node)?.id);
+					return id === null ? [] : [id];
+				});
+				if ((connection.nodes.length > 0 || connection.pageInfo.hasNextPage) &&
+					!pageOrderIds.some((id) => !seenOrderIds.has(id))) {
+					consecutiveFailures += 1;
+					break;
+				}
+				for (const id of pageOrderIds) seenOrderIds.add(id);
 				consecutiveFailures = 0;
 				pages.push({ after: nextAfter, connection, ...(identity === null ? {} : { identity }) });
 				const cursor = connection.pageInfo.endCursor;

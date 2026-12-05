@@ -314,3 +314,99 @@ test("twitter_archive end-to-end: periodic progress is plain text, ordinal goes 
 		/\[twitter_archive-diagnostic\] stream_progress \{"phase":"emit","pass":"emit","stream":"tweets","item":10000\}/,
 	);
 });
+
+test("record delivery rejection is not an archive read error", async () => {
+	// Dynamic namespace import: on the base code runTweetsStream is not
+	// exported, so this test loads and fails by assertion there instead of
+	// failing to link on a name that does not exist yet.
+	type RunTweetsStream = (ctx: {
+		emit: (msg: EmittedMessage) => Promise<void>;
+		emitRecord: (stream: string, rec: Record<string, unknown>) => Promise<void>;
+		importDir: string;
+		state: undefined;
+	}) => Promise<void>;
+	const indexModule = (await import("./index.ts")) as {
+		runTweetsStream?: RunTweetsStream;
+	};
+	assert.equal(
+		typeof indexModule.runTweetsStream,
+		"function",
+		"runTweetsStream must be exported so a rejecting sink can drive it",
+	);
+	const runTweetsStream = indexModule.runTweetsStream as RunTweetsStream;
+
+	const dir = mkdtempSync(join(tmpdir(), "tw-delivery-"));
+	mkdirSync(join(dir, "data"));
+	const entries = [1, 2].map((n) => ({
+		tweet: {
+			id_str: String(2000 + n),
+			full_text: `tweet ${n}`,
+			created_at: `Wed Jun 0${4 + n} 13:45:22 +0000 2024`,
+			entities: { media: [], urls: [] },
+		},
+	}));
+	writeFileSync(
+		join(dir, "data", "tweets.js"),
+		`window.YTD.tweets.part0 = ${JSON.stringify(entries)};\n`,
+	);
+
+	const messages: EmittedMessage[] = [];
+	const sinkError = new Error("sink rejected the record");
+	let delivered = 0;
+	await assert.rejects(
+		runTweetsStream({
+			importDir: dir,
+			state: undefined,
+			emit: (msg) => {
+				messages.push(msg);
+				return Promise.resolve();
+			},
+			emitRecord: () => {
+				delivered += 1;
+				return delivered === 2 ? Promise.reject(sinkError) : Promise.resolve();
+			},
+		}),
+		(err: unknown) => err === sinkError,
+	);
+	assert.equal(delivered, 2);
+	assert.equal(
+		messages.some(
+			(m) => m.type === "SKIP_RESULT" && m.reason === "archive_not_found",
+		),
+		false,
+		"a delivery rejection must not be reported as archive_not_found",
+	);
+	assert.equal(
+		messages.some((m) => m.type === "STATE" && m.stream === "tweets"),
+		false,
+		"no tweets STATE may follow a failed delivery",
+	);
+
+	// Malformed-archive control: an archive read failure keeps its reason.
+	const badDir = mkdtempSync(join(tmpdir(), "tw-delivery-bad-"));
+	mkdirSync(join(badDir, "data"));
+	writeFileSync(
+		join(badDir, "data", "tweets.js"),
+		"window.YTD.tweets.part0 = { not an array }",
+	);
+	const badMessages: EmittedMessage[] = [];
+	await runTweetsStream({
+		importDir: badDir,
+		state: undefined,
+		emit: (msg) => {
+			badMessages.push(msg);
+			return Promise.resolve();
+		},
+		emitRecord: () => Promise.resolve(),
+	});
+	const skips = badMessages.filter(
+		(m): m is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
+			m.type === "SKIP_RESULT",
+	);
+	assert.equal(skips.length, 1);
+	assert.equal(skips[0]?.reason, "archive_not_found");
+	assert.equal(
+		badMessages.some((m) => m.type === "STATE" && m.stream === "tweets"),
+		false,
+	);
+});

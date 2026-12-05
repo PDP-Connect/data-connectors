@@ -345,3 +345,14 @@ test("PageShim rejects legacy API method names as capability declarations", () =
 		assert.equal(isPageShimCapable(connector), false, name);
 	}
 });
+
+test("every PageShim entry runs through the shared entry point, which hands it the host's saved state", () => {
+	const entries = new URL("./entries/", import.meta.url);
+	const names = readdirSync(entries).filter((name) => name.endsWith(".ts"));
+	assert.ok(names.length > 0);
+	for (const name of names) {
+		const source = readFileSync(new URL(name, entries), "utf8");
+		assert.match(source, /\bdefinePageShimEntry\(/, `${name} uses definePageShimEntry`);
+		assert.doesNotMatch(source, /__pageshimMain|runOnPageShim/, `${name} does not define its own host entry point`);
+	}
+});

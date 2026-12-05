@@ -759,6 +759,7 @@ export async function collectWhoopBrowser(
 		sleeps: 0,
 		workouts: 0,
 	};
+	const memberCaps = new Map<Stream, number>();
 	const plans = new Map<Stream, StreamPlan>();
 	let windows = 0;
 	/** Windows that re-read a week already delivered to its grant's end: not held to maxWindowsPerRun. */
@@ -951,15 +952,27 @@ export async function collectWhoopBrowser(
 								(startAt === undefined || delivers(stream, startAt))
 							) {
 								unreadable[stream] += 1;
+								if (stream === "workouts" || stream === "recoveries") {
+									// Replay this whole window, even when the malformed member has no parseable start.
+									memberCaps.set(
+										stream,
+										Math.min(from, memberCaps.get(stream) ?? from),
+									);
+								}
 							}
 						}
 					}
 				}
 				from = window.end;
 				for (const plan of own) {
+					const ownerStream = streams.find(
+						(stream) => plans.get(stream) === plan,
+					);
 					const reach = Math.min(
 						window.end,
 						plan.until ?? Number.POSITIVE_INFINITY,
+						(ownerStream ? memberCaps.get(ownerStream) : undefined) ??
+							Number.POSITIVE_INFINITY,
 					);
 					if (reach > Date.parse(plan.cursor.through)) {
 						plan.cursor.through = new Date(reach).toISOString();
@@ -1010,9 +1023,11 @@ export async function collectWhoopBrowser(
 		}
 		const reason: Reason | null = failure
 			? failure.reason
-			: deferred
-				? "source_limit_reached"
-				: null;
+			: memberCaps.has(stream)
+				? "source_unreadable"
+				: deferred
+					? "source_limit_reached"
+					: null;
 		if (reason) {
 			await ctx.emit({
 				type: "SKIP_RESULT",
@@ -1021,6 +1036,9 @@ export async function collectWhoopBrowser(
 				recovery_hint: hintFor(reason),
 				message:
 					failure?.message ??
+					(memberCaps.has(stream)
+						? "WHOOP returned an unreadable record in this stream. Its window remains pending."
+						: null) ??
 					`Read ${windows} windows; the next run continues from the saved point.`,
 			});
 		}

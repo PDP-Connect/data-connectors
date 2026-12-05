@@ -9,7 +9,11 @@
 	},
 	"connector_key": "jellyfin",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
+<<<<<<< HEAD
 	"version": "0.2.26",
+=======
+	"version": "0.2.27",
+>>>>>>> origin/main
 	"display_name": "Jellyfin",
 	"brand": {
 		"icon": "icon.svg",

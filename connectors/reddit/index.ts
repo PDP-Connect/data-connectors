@@ -142,7 +142,7 @@ const PAGE_DELAY_MS = 500;
  * other HTTP 4xx (except the existing 429 path), and parse errors are not.
  */
 export const REDDIT_RETRYABLE_PATTERN =
-	/ECONN|ETIMEDOUT|fetch failed|reddit_rate_limited|reddit_http_(?:0|5\d\d)\b/i;
+	/ECONN|ETIMEDOUT|fetch failed|reddit_rate_limited|^reddit_http_(?:0|5\d\d)\b/i;
 
 const REDDIT_TERMINAL_DIAGNOSTIC_MAX = 240;
 const REDDIT_AUTH_FAILURE_RE =

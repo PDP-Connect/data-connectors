@@ -34,6 +34,7 @@ export interface SearchHistoryEntry {
 	header?: string;
 	time?: string;
 	title?: string;
+	titleUrl?: string;
 }
 
 export interface StreamTimestampState {
@@ -41,7 +42,7 @@ export interface StreamTimestampState {
 }
 
 export interface PhotoMetadataFile {
-	creationTime?: { timestamp?: string };
+	creationTime?: { formatted?: string; timestamp?: string };
 	description?: string;
 	geoData?: {
 		latitude?: number;
@@ -54,7 +55,7 @@ export interface PhotoMetadataFile {
 		altitude?: number;
 	};
 	imageViews?: number;
-	photoTakenTime?: { timestamp?: string };
+	photoTakenTime?: { formatted?: string; timestamp?: string };
 	title?: string;
 }
 

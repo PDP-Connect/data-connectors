@@ -182,6 +182,21 @@ for (const name of pageShimConnectors(
 			const r = await run({ scopes: c.scopes });
 			assertComplete(r);
 			assert.equal(r.calls.showBrowser, undefined, "must not ask for login");
+			// The phone's stream sync stores only a scope's `records` array: a
+			// scope in any other shape syncs nothing.
+			for (const scope of c.scopes)
+				assert.ok(
+					Array.isArray(r.result[scope]?.records),
+					`${scope} has no records array`,
+				);
+			// Keyed connectors: stream sync keys each record by its id.
+			if (c.keyedRecords)
+				for (const scope of c.scopes)
+					for (const record of r.result[scope].records)
+						assert.ok(
+							typeof record.id === "string" && record.id.length > 0,
+							`${scope} record without an id: ${JSON.stringify(record).slice(0, 120)}`,
+						);
 		});
 
 		await t.test("thin host: every scope streams and matches the one-message result", async () => {
@@ -727,7 +742,7 @@ test("chatgpt: one publishing bundle handles full, ranged, legacy, and invalid r
 		}
 		return response;
 	};
-	const fixtures = { ...fx.pageshimCase.fixtures, resolve };
+	const fixtures = { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) };
 	const built = await buildPageshim({
 		connector: "chatgpt",
 		outfile: join(out, "chatgpt-publishing-range.js"),
@@ -937,7 +952,7 @@ test("chatgpt: a windowed conversations-only run keeps list items that carry onl
 	try {
 		r = await runHarness({
 			bundle: built.outfile,
-			fixtures: { ...fx.pageshimCase.fixtures, resolve },
+			fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 			scopes: thirtyDayScopes(["chatgpt.conversations"]),
 			resultStreaming: true,
 			resultSpoolDirectory: join(out, "chatgpt-update-time-only-stream"),
@@ -992,7 +1007,7 @@ test("chatgpt: 30-day PageShim filters old details and keeps scanning mixed page
 	try {
 		r = await runHarness({
 			bundle: built.outfile,
-			fixtures: { ...fx.pageshimCase.fixtures, resolve },
+			fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 			scopes: thirtyDayScopes(fx.pageshimCase.scopes),
 			resultStreaming: true,
 			resultSpoolDirectory: join(out, "chatgpt-30d-stream"),
@@ -1077,7 +1092,7 @@ test("chatgpt: the published bundle streams a large 30-day result only when the 
 	const run = (name, resultStreaming) =>
 		runHarness({
 			bundle: built.outfile,
-			fixtures: { ...fx.pageshimCase.fixtures, resolve },
+			fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 			scopes: thirtyDayScopes(fx.pageshimCase.scopes, now),
 			env: {
 				PDPP_CHATGPT_PACING_INITIAL_INTERVAL_MS: "1",
@@ -1162,7 +1177,7 @@ test("chatgpt: 30-day bundle stops after three old pages without fetching old de
 	};
 	const run = await runHarness({
 		bundle: built.outfile,
-		fixtures: { ...fx.pageshimCase.fixtures, resolve },
+		fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 		scopes: thirtyDayScopes(fx.pageshimCase.scopes),
 		resultStreaming: true,
 		gotoDelayMs: 0,
@@ -1238,7 +1253,7 @@ test("chatgpt: 30-day walk keeps later in-window rows after older rows on unorde
 	try {
 		run = await runHarness({
 			bundle: built.outfile,
-			fixtures: { ...fx.pageshimCase.fixtures, resolve },
+			fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 			scopes: thirtyDayScopes(fx.pageshimCase.scopes),
 			initialState: {
 				"chatgpt.conversations": {
@@ -1332,7 +1347,7 @@ test("chatgpt: 30-day PageShim skips missing times and includes later window pag
 	try {
 		r = await runHarness({
 			bundle: built.outfile,
-			fixtures: { ...fx.pageshimCase.fixtures, resolve },
+			fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 			scopes: thirtyDayScopes(fx.pageshimCase.scopes),
 			resultStreaming: true,
 			resultSpoolDirectory: join(out, "chatgpt-30d-multipage-stream"),
@@ -1408,7 +1423,7 @@ test("chatgpt: capped PageShim walk reports partial with omitted detail evidence
 		{
 			errorClass: "partial",
 			reason:
-				"PageShim collected a bounded ChatGPT prefix with conversation details pending. PageShim does not persist STATE or DETAIL_GAP recovery state, so another PageShim run starts a new bounded walk instead of resuming this omitted tail.",
+				"PageShim collected a bounded ChatGPT prefix with conversation details pending. PageShim keeps no DETAIL_GAP recovery state and saves no checkpoint for this stream, so another PageShim run walks again from its last saved checkpoint instead of resuming this omitted tail.",
 			disposition: "degraded",
 			scope: "chatgpt.messages",
 			phase: "collect",
@@ -2438,7 +2453,7 @@ test("strava_browser: records and fail-closed paths on the PageShim host", {
 			assertCleanRun(r);
 			assert.deepEqual(r.result.errors, []);
 			assert.deepEqual(
-				r.result["strava.activities"].activities.map((a) => [
+				r.result["strava.activities"].records.map((a) => [
 					a.id,
 					a.start_date_local,
 				]),
@@ -2499,8 +2514,8 @@ test("strava_browser: records and fail-closed paths on the PageShim host", {
 		assertCleanRun(r);
 		assert.deepEqual(r.result.errors, []);
 		const scopePayload = r.result["strava.activities"];
-		assert.deepEqual(Object.keys(scopePayload), ["activities"]);
-		const activities = scopePayload.activities;
+		assert.deepEqual(Object.keys(scopePayload), ["records"]);
+		const activities = scopePayload.records;
 		assert.deepEqual(
 			activities.map((a) => [a.id, a.activity_type, a.freshness]),
 			[
@@ -2618,7 +2633,7 @@ test("strava_browser: records and fail-closed paths on the PageShim host", {
 				JSON.parse(
 					await readFile(r.streamScopeFiles["strava.activities"], "utf8"),
 				),
-				{ activities: [] },
+				{ records: [] },
 			);
 			// The mobile host reads this to tell an empty account from a list
 			// it could not read: both arrive as an empty scope.
@@ -2771,7 +2786,7 @@ test("strava_browser: every PageShim run delivers the whole activity list, even 
 	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
 	assertCleanRun(first);
 	assert.deepEqual(first.result.errors, []);
-	assert.equal(first.result["strava.activities"].activities.length, 205);
+	assert.equal(first.result["strava.activities"].records.length, 205);
 	assert.deepEqual(first.data.scopeCounts, {
 		"strava.activities": { found: 205, ok: true },
 	});
@@ -2831,7 +2846,7 @@ test("strava_browser: every PageShim run delivers the whole activity list, even 
 		assert.deepEqual(next.ret, { ok: true }, next.log.slice(-20).join("\n"));
 		assertCleanRun(next);
 		assert.deepEqual(next.result.errors, []);
-		const ids = next.result["strava.activities"].activities.map((a) => a.id);
+		const ids = next.result["strava.activities"].records.map((a) => a.id);
 		assert.equal(ids.length, 205, `the ${label} run must deliver every activity`);
 		assert.equal(new Set(ids).size, 205, `the ${label} run must not repeat an id`);
 		assert.deepEqual(
@@ -2953,7 +2968,7 @@ test("strava_browser: a large activity list streams only when the host offers pa
 		"utf8",
 	);
 	assert.ok(scope.length > 125 * 1024, `${scope.length}`);
-	assert.equal(JSON.parse(scope).activities.length, 2000);
+	assert.equal(JSON.parse(scope).records.length, 2000);
 	// The checkpoint stays small however long the list is: the id lists the
 	// collector keeps for desktop detail work are not sent to the host.
 	assert.deepEqual(large.states["strava.activities"], {
@@ -2989,7 +3004,7 @@ test("strava_browser: old shell without initialState does not receive STATE", {
 	});
 	assert.deepEqual(run.ret, { ok: true }, run.log.slice(-20).join("\n"));
 	assertCleanRun(run);
-	assert.ok(run.result["strava.activities"].activities.length > 0);
+	assert.ok(run.result["strava.activities"].records.length > 0);
 	assert.deepEqual(run.stateMessages, []);
 });
 
@@ -3845,28 +3860,143 @@ for (const handlerOn of ["renderer", "anchor"]) test(`youtube: profile email com
 	}
 });
 
-test("youtube: capped history upserts the prefix without claiming completion or checkpoint", { timeout: 180_000 }, async () => {
+const historyIds = (prefix, count) => Array.from({ length: count }, (_, index) => prefix.repeat(10) + index);
+const historyRecordId = (id) => createHash("sha256").update("history|" + id).digest("hex").slice(0, 24);
+
+test("youtube: history walks browse continuations to YouTube's own end and commits STATE on both hosts", { timeout: 180_000 }, async () => {
 	const fx = await import("./fixtures/youtube.mjs");
-	const built = await buildPageshim({ connector: "youtube", outfile: join(out, "youtube-prefix.js") });
-	const fixtures = { ...fx.youtubeFixtures, resolve: (raw) =>
-		new URL(raw).pathname === "/feed/history" ? fx.historyPrefixFixture(60) : fx.resolveFixture(raw) };
+	const built = await buildPageshim({ connector: "youtube", outfile: join(out, "youtube-history-walk.js") });
+	const [first, second, third] = [historyIds("a", 3), historyIds("b", 2), historyIds("c", 1)];
 	for (const resultStreaming of [false, true]) {
-	const run = await runHarness({ bundle: built.outfile, fixtures, scopes: ["youtube.watch_history"], resultStreaming,
-		resultSpoolDirectory: join(out, `youtube-prefix-${resultStreaming}`),
-		initialState: { "youtube.watch_history": { complete: true, backfill_anchor_id: "prior" } } });
-	assert.deepEqual(run.ret, { ok: true });
+		const requests = [];
+		const fixtures = fx.historyWalkFixtures({ first, firstToken: "t1", requests,
+			pages: { t1: fx.historyBrowsePage(second, "t2"), t2: fx.historyBrowsePage(third) } });
+		const run = await runHarness({ bundle: built.outfile, fixtures, scopes: ["youtube.watch_history"], resultStreaming,
+			resultSpoolDirectory: join(out, `youtube-history-walk-${resultStreaming}`) });
+		assert.deepEqual(run.ret, { ok: true });
+		assertCleanRun(run);
+		const result = resultStreaming ? run.streamDone : run.result;
+		const scope = resultStreaming ? JSON.parse(await readFile(run.streamScopeFiles["youtube.watch_history"], "utf8")) : run.result["youtube.watch_history"];
+		assert.deepEqual(result.errors, []);
+		assert.match(run.data.status, /^Complete!/);
+		assert.deepEqual(scope.records.map((row) => row.video_id), [...first, ...second, ...third]);
+		assert.equal(scope.records[0].id, historyRecordId(first[0]));
+		assert.deepEqual(requests.map((request) => request.token), ["t1", "t2"]);
+		for (const request of requests) assert.match(request.authorization ?? "", /^SAPISIDHASH \d+_[0-9a-f]{40}$/);
+		const state = run.states["youtube.watch_history"];
+		assert.equal(state.complete, true);
+		assert.equal(state.evidence, "youtube_history_browse_end");
+		assert.equal(state.head_anchor_ids.length, 3);
+		assert.ok(state.head_anchor_ids[0].startsWith(first[0] + "|"));
+	}
+});
+
+for (const [kind, last] of [
+	["http-error", 500],
+	["signed-out", { ...(await import("./fixtures/youtube.mjs")).historyBrowsePage(historyIds("c", 1)), responseContext: { mainAppWebResponseContext: { loggedOut: true } } }],
+	["unparsed-row", { ...(await import("./fixtures/youtube.mjs")).historyBrowsePage([]), onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: [
+		{ itemSectionRenderer: { contents: [{ lockupViewModel: { contentType: "LOCKUP_CONTENT_TYPE_VIDEO" } }] } }] } }] }],
+	["repeated-token", (await import("./fixtures/youtube.mjs")).historyBrowsePage(historyIds("c", 1), "t1")],
+]) {
+	test(`youtube: history ${kind} keeps the rows read, without completion or checkpoint`, { timeout: 180_000 }, async () => {
+		const fx = await import("./fixtures/youtube.mjs");
+		const built = await buildPageshim({ connector: "youtube", outfile: join(out, `youtube-history-${kind}.js`) });
+		const [first, second] = [historyIds("a", 3), historyIds("b", 2)];
+		const prior = { "youtube.watch_history": { complete: true, backfill_anchor_id: "prior" } };
+		for (const resultStreaming of [false, true]) {
+			const fixtures = fx.historyWalkFixtures({ first, firstToken: "t1",
+				pages: { t1: fx.historyBrowsePage(second, "t2"), t2: last } });
+			const run = await runHarness({ bundle: built.outfile, fixtures, scopes: ["youtube.watch_history"], resultStreaming,
+				resultSpoolDirectory: join(out, `youtube-history-${kind}-${resultStreaming}`), initialState: structuredClone(prior) });
+			assert.deepEqual(run.ret, { ok: true });
+			assertCleanRun(run);
+			const result = resultStreaming ? run.streamDone : run.result;
+			const scope = resultStreaming ? JSON.parse(await readFile(run.streamScopeFiles["youtube.watch_history"], "utf8")) : run.result["youtube.watch_history"];
+			const saved = scope.records.map((row) => row.video_id);
+			assert.deepEqual(saved.slice(0, 5), [...first, ...second]);
+			assert.equal(result.errors.length, 1);
+			assert.match(result.errors[0].reason, /inventory_not_proven_complete/);
+			assert.equal(result.errors[0].errorClass, "partial");
+			assert.match(run.data.status, /^Partial:/);
+			assert.deepEqual(run.stateMessages, []);
+			assert.deepEqual(run.states, prior);
+		}
+	});
+}
+
+// A history row's identity is the video and its watch date, which two
+// watches can share. Rows a complete walk started with therefore never prove
+// that a later run has reached old history: each run walks to YouTube's end.
+for (const [kind, before, after] of [
+	// [A] complete; A deleted, B watched, A watched again the same day.
+	["deleted-and-rewatched", { first: ["aaaaaaaaaa0"] }, { first: ["aaaaaaaaaa0"], firstToken: "t1", pages: { t1: ["bbbbbbbbbb0"] } }],
+	// Three same-day repeat watches rebuild the saved three-row head.
+	["head-rebuilt-by-repeats", { first: historyIds("a", 3), firstToken: "t1", pages: { t1: historyIds("b", 1) } },
+		{ first: historyIds("a", 3), firstToken: "t1", pages: { t1: historyIds("n", 2) } }],
+	// The newest row was deleted and nothing was rewatched.
+	["head-deleted", { first: historyIds("a", 4) }, { first: historyIds("a", 4).slice(1), firstToken: "t1", pages: { t1: historyIds("b", 1) } }],
+]) {
+	test(`youtube: a history run after a complete walk still reads to YouTube's end (${kind})`, { timeout: 180_000 }, async () => {
+		const fx = await import("./fixtures/youtube.mjs");
+		const built = await buildPageshim({ connector: "youtube", outfile: join(out, `youtube-history-again-${kind}.js`) });
+		const fixturesFor = ({ first, firstToken, pages = {} }, requests = []) => fx.historyWalkFixtures({ first, firstToken, requests,
+			pages: Object.fromEntries(Object.entries(pages).map(([token, ids]) => [token, fx.historyBrowsePage(ids)])) });
+		const complete = await runHarness({ bundle: built.outfile, scopes: ["youtube.watch_history"], fixtures: fixturesFor(before) });
+		assertCleanRun(complete);
+		assert.equal(complete.states["youtube.watch_history"].complete, true);
+		for (const resultStreaming of [false, true]) {
+			const requests = [];
+			const run = await runHarness({ bundle: built.outfile, scopes: ["youtube.watch_history"], resultStreaming,
+				resultSpoolDirectory: join(out, `youtube-history-again-${kind}-${resultStreaming}`),
+				initialState: structuredClone(complete.states), fixtures: fixturesFor(after, requests) });
+			assertCleanRun(run);
+			const result = resultStreaming ? run.streamDone : run.result;
+			const scope = resultStreaming ? JSON.parse(await readFile(run.streamScopeFiles["youtube.watch_history"], "utf8")) : run.result["youtube.watch_history"];
+			assert.deepEqual(result.errors, []);
+			assert.match(run.data.status, /^Complete!/);
+			assert.deepEqual(requests.map((request) => request.token), ["t1"]);
+			assert.deepEqual(scope.records.map((row) => row.video_id), [...after.first, ...after.pages.t1]);
+			assert.equal(run.states["youtube.watch_history"].evidence, "youtube_history_browse_end");
+		}
+	});
+}
+
+test("youtube: a complete history walk with no video rows saves no head rows from the prior cursor", { timeout: 180_000 }, async () => {
+	const fx = await import("./fixtures/youtube.mjs");
+	const built = await buildPageshim({ connector: "youtube", outfile: join(out, "youtube-history-no-rows.js") });
+	const prior = { "youtube.watch_history": { version: 2, complete: true, head_anchor_ids: ["aaaaaaaaaa0|2026-01-01"] } };
+	const run = await runHarness({ bundle: built.outfile, scopes: ["youtube.watch_history"], initialState: structuredClone(prior),
+		fixtures: fx.historyWalkFixtures({ first: [], firstToken: "t1", pages: { t1: fx.historyBrowsePage([]) } }) });
 	assertCleanRun(run);
-	const result = resultStreaming ? run.streamDone : run.result;
-	const scope = resultStreaming ? JSON.parse(await readFile(run.streamScopeFiles["youtube.watch_history"], "utf8")) : run.result["youtube.watch_history"];
-	assert.equal(scope.records.length, 50);
-	assert.deepEqual(scope.records.map((row) => row.video_id), Array.from({ length: 50 }, (_, index) => `synthetic-history-${index}`));
-	assert.equal(scope.records[0].id, createHash("sha256").update("history|synthetic-history-0").digest("hex").slice(0, 24));
-	assert.match(result.errors[0].reason, /inventory_not_proven_complete/);
-	assert.deepEqual(run.states, { "youtube.watch_history": { complete: true, backfill_anchor_id: "prior" } });
-	assert.deepEqual(run.stateMessages, []);
-	assert.equal(result.errors.length, 1);
-	assert.equal(result.errors[0].errorClass, "partial");
-	assert.match(run.data.status, /^Partial:/);
+	assert.deepEqual(run.result.errors, []);
+	assert.equal(run.states["youtube.watch_history"].evidence, "youtube_history_browse_end");
+	assert.deepEqual(run.states["youtube.watch_history"].head_anchor_ids, []);
+});
+
+test("youtube: a history page with an unparsed entry beside the saved head rows writes no checkpoint", { timeout: 180_000 }, async () => {
+	const fx = await import("./fixtures/youtube.mjs");
+	const built = await buildPageshim({ connector: "youtube", outfile: join(out, "youtube-history-head-gap.js") });
+	const first = historyIds("a", 3);
+	const complete = await runHarness({ bundle: built.outfile, scopes: ["youtube.watch_history"],
+		fixtures: fx.historyWalkFixtures({ first }) });
+	assertCleanRun(complete);
+	assert.equal(complete.states["youtube.watch_history"].complete, true);
+	const unreadable = { lockupViewModel: { contentType: "LOCKUP_CONTENT_TYPE_VIDEO" } };
+	const page = fx.historyBrowsePage(first, null, "Today");
+	const section = page.onResponseReceivedActions[0].appendContinuationItemsAction.continuationItems[0].itemSectionRenderer;
+	section.contents.unshift(unreadable);
+	for (const resultStreaming of [false, true]) {
+		const run = await runHarness({ bundle: built.outfile, scopes: ["youtube.watch_history"], resultStreaming,
+			resultSpoolDirectory: join(out, `youtube-history-head-gap-${resultStreaming}`),
+			initialState: structuredClone(complete.states),
+			fixtures: fx.historyWalkFixtures({ first: historyIds("n", 1), firstToken: "t1", pages: { t1: page } }) });
+		assertCleanRun(run);
+		const result = resultStreaming ? run.streamDone : run.result;
+		assert.equal(result.errors.length, 1);
+		assert.match(result.errors[0].reason, /inventory_not_proven_complete: .*\(rows_unparsed\)/);
+		assert.match(run.data.status, /^Partial:/);
+		assert.deepEqual(run.stateMessages, []);
+		assert.deepEqual(run.states, complete.states);
 	}
 });
 
@@ -3904,13 +4034,15 @@ test("meta: independent streams preserve posts gaps, WebCrypto ids and accepted 
   assert.equal(r.data.error, undefined);
   assert.match(r.data.status, /^Partial:/);
   const result = resultStreaming ? r.streamDone : r.result;
-  assert.deepEqual(result.errors.map(e => e.scope), ["instagram.posts", "instagram.post_likes", "instagram.ads"]);
+  // The fixture's ads dialogs carry source totals that match their rows, so ads is complete.
+  assert.deepEqual(result.errors.map(e => e.scope), ["instagram.posts", "instagram.post_likes"]);
   assert.ok(result.errors.every(e => /not proven complete/.test(e.reason)));
-  for (const error of result.errors.slice(0, 2)) {
+  for (const error of result.errors) {
    assert.match(error.reason, /passive GraphQL.*page-minted/);
   }
-  assert.deepEqual(r.stateMessages.map(m => m.stream), ["instagram.following"]);
+  assert.deepEqual(r.stateMessages.map(m => m.stream), ["instagram.following", "instagram.ads"]);
   assert.deepEqual(r.states["instagram.following"], {});
+  assert.deepEqual(r.states["instagram.ads"], {});
   const scope = async name => resultStreaming
    ? JSON.parse(await readFile(r.streamScopeFiles["instagram." + name], "utf8"))
    : r.result["instagram." + name];
@@ -4434,4 +4566,40 @@ test("linkedin: owner-bound inventories, same-origin CSRF and accepted STATE", {
   assert.equal(error.reason, "LinkedIn experience read failed: http_503");
   assert.equal(exportedText(r).includes(SENTINEL), false);
  });
+});
+
+test("chatgpt: a phone run saves its checkpoints and the next run resumes from them", {
+	timeout: 180_000,
+}, async () => {
+	const fx = await import("./fixtures/chatgpt.mjs");
+	const built = await buildPageshim({
+		connector: "chatgpt",
+		outfile: join(out, "chatgpt-resume.js"),
+	});
+	const first = await runHarness({
+		bundle: built.outfile,
+		fixtures: fx.pageshimCase.fixtures,
+		scopes: fx.pageshimCase.scopes,
+	});
+	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+	assert.deepEqual(first.result.exportSummary, fx.pageshimCase.exportSummary);
+	assert.deepEqual(
+		Object.keys(first.states).sort(),
+		["chatgpt.conversations", "chatgpt.messages"],
+		"the host saved this run's checkpoints",
+	);
+	fx.requestedPaths.length = 0;
+	const second = await runHarness({
+		bundle: built.outfile,
+		fixtures: fx.pageshimCase.fixtures,
+		scopes: fx.pageshimCase.scopes,
+		initialState: first.states,
+	});
+	assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+	assert.deepEqual(second.result.errors, []);
+	assert.deepEqual(
+		second.result.exportSummary,
+		fx.pageshimCase.emptyExportSummary,
+		"nothing changed since the saved checkpoint, so nothing is collected again",
+	);
 });

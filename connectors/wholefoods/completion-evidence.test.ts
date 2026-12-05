@@ -10,13 +10,19 @@ import {
 	buildOrderRecord,
 	collectOrders,
 } from "./index.ts";
-import { acceptNutrition } from "./nutrition-acceptance.ts";
+import {
+	acceptNutrition,
+	noMatch,
+	pageEvidence,
+	selectNutrition,
+} from "./nutrition-acceptance.ts";
 import {
 	parseAmazonProductNutritionDom,
 	parseOrderDetailDom,
 } from "./parsers.ts";
 import { nutritionSchema, validateRecord } from "./schemas.ts";
 import { parseWholeFoodsProductPageDom } from "./test-support.ts";
+import type { NutritionFacts } from "./types.ts";
 
 const AMAZON_PANEL = `<html><body><div id="nic-nutrition-facts">Calories 150 Total Fat 8g Total Carbohydrate 37g Protein 3g</div></body></html>`;
 
@@ -244,4 +250,123 @@ test("nutrition key must agree with its source product identity", () => {
 		nutritionSchema.safeParse({ ...record, id: "B087654321" }).success,
 		false,
 	);
+});
+
+test("failed nutrition evidence cannot become absence or partial panel", () => {
+	const absent = {
+		kind: "proven_absent",
+		proof: "page_without_panel",
+	} as const;
+	const panel = { kind: "panel" } as const;
+	const failed = {
+		kind: "unknown",
+		failure: { status: "error", cause: "navigation_failed" },
+	} as const;
+
+	assert.equal(pageEvidence([absent]), "none");
+	assert.deepEqual(noMatch([absent]), {
+		status: "not_found",
+		cause: "no_match",
+	});
+	assert.equal(pageEvidence([absent, panel]), "partial");
+	assert.deepEqual(noMatch([absent, panel]), {
+		status: "error",
+		cause: "panel_partial",
+	});
+	const failed2 = {
+		kind: "unknown",
+		failure: { status: "error", cause: "http_error" },
+	} as const;
+	const blocked = {
+		kind: "unknown",
+		failure: { status: "blocked", cause: "robot_check" },
+	} as const;
+	const assertUnknown = (
+		answers: Parameters<typeof pageEvidence>[0],
+		failure:
+			| typeof failed.failure
+			| typeof failed2.failure
+			| typeof blocked.failure,
+	) => {
+		const order = JSON.stringify(answers);
+		assert.equal(pageEvidence(answers), "unknown", order);
+		assert.deepEqual(noMatch(answers), failure, order);
+	};
+
+	const samples = [absent, panel, failed] as const;
+	for (const [i, first] of samples.entries()) {
+		for (const [j, second] of samples.entries()) {
+			if (i === j) continue;
+			const third = samples.find((_, k) => k !== i && k !== j);
+			assert.ok(third);
+			assertUnknown([first, second, third], failed.failure);
+		}
+	}
+	for (const answers of [[failed], [absent, failed], [failed, absent]]) {
+		assertUnknown(answers, failed.failure);
+	}
+	assertUnknown([failed, failed2], failed.failure);
+	assertUnknown([failed2, failed], failed2.failure);
+
+	const mixed = [absent, panel, failed, blocked];
+	for (const answers of [
+		[failed, blocked],
+		[blocked, failed],
+		mixed,
+		[...mixed].reverse(),
+	]) {
+		assertUnknown(answers, blocked.failure);
+	}
+
+	assert.equal(pageEvidence([panel, panel]), "partial");
+	assert.deepEqual(noMatch([panel, panel]), {
+		status: "error",
+		cause: "panel_partial",
+	});
+	assert.equal(pageEvidence([absent, absent]), "none");
+	assert.deepEqual(noMatch([absent, absent]), {
+		status: "not_found",
+		cause: "no_match",
+	});
+});
+
+test("panel selection skips an incomplete first panel and retains a stated upper bound", () => {
+	const complete = {
+		addedSugarG: null,
+		allergens: null,
+		calciumMg: null,
+		calories: 120,
+		carbsG: 11,
+		category: [],
+		cholesterolMg: null,
+		confidence: "high",
+		coreStated: ["calories", "carbs", "fat", "protein"],
+		fatG: 3,
+		fiberG: null,
+		highlights: [],
+		ingredients: null,
+		ironMg: null,
+		proteinG: null,
+		potassiumMg: null,
+		rawNutritionText: "Protein <1 g",
+		servingSize: null,
+		servingsPerContainer: null,
+		saturatedFatG: null,
+		sodiumMg: null,
+		source: "amazon_product_page",
+		sugarG: null,
+		transFatG: null,
+		vitaminDMcg: null,
+		upc: null,
+	} satisfies NutritionFacts;
+	const partial = {
+		...complete,
+		calories: 140,
+		coreStated: ["calories", "carbs", "fat"],
+	} satisfies NutritionFacts;
+	assert.equal(selectNutrition([partial]), null);
+	assert.deepEqual(selectNutrition([partial, complete]), {
+		...complete,
+		accepted: true,
+	});
 });

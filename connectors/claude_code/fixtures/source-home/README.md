@@ -1,9 +1,8 @@
 # Claude Code local-collector source-home fixtures
 
 These directories are committed, fully-synthetic Claude Code source homes used
-by `connectors/claude_code/source-inventory.fixture.test.ts` to exercise the
-local source-inventory classification contract from
-`openspec/changes/complete-local-agent-collectors`.
+by [the multi-device binding fixture test](../../multidevice-binding.fixture.test.ts)
+to verify that records from two source homes stay associated with the right device.
 
 No real local user data, secrets, tokens, cookies, or machine identifiers are
 present. Every file that stands in for a sensitive store contains an obvious
@@ -35,6 +34,6 @@ committable.
   colliding.
 
 `projects/` here intentionally contains no `*.jsonl` transcript content; the
-inventory and skills/commands/file-history/diagnostics paths are what these
-fixtures cover. Transcript-shape coverage lives in the existing
-`fixtures/claude_code/pilot-real-shape/` and `records/` fixtures.
+  inventory and skills/commands/file-history/diagnostics paths are what these
+  fixtures cover. Transcript-shape coverage lives in the synthetic rows at
+  `connectors/claude_code/fixtures/scrubbed/pilot-real-shape/records/`.

@@ -11,7 +11,7 @@
 // pending exports, but not one-shot URLs from newer multi-part exports.
 import { collectAnthropic } from "../../../connectors/anthropic/index.ts";
 import { validateRecord } from "../../../connectors/anthropic/schemas.ts";
-import { runOnPageShim, type ShimPage } from "../runtime.ts";
+import { definePageShimEntry, type ShimPage } from "../runtime.ts";
 import {
 	bindExportHost,
 	type ExportHostPage,
@@ -56,13 +56,9 @@ const count = (scope: unknown): number => {
 	return Array.isArray(records) ? records.length : 0;
 };
 
-(globalThis as Record<string, unknown>).__pageshimMain = (
-	page: ShimPage,
-	initialState: Record<string, unknown>,
-	supportsState: boolean,
-) => {
+definePageShimEntry((page) => {
 	bindExportHost(page as ExportHostPage);
-	return runOnPageShim(page, {
+	return {
 		platform: "claude",
 		scopes: STREAMS.map((s) => `claude.${s}`),
 		version: PAGESHIM_CONNECTOR_VERSION,
@@ -121,5 +117,5 @@ const count = (scope: unknown): number => {
 				details,
 			};
 		},
-	}, initialState, supportsState);
-};
+	};
+});

@@ -33,6 +33,40 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { pagesSchema } from "./schemas.ts";
+
+const pageMetadata = {
+	id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+	object: "page",
+	parent_type: null,
+	parent_id: null,
+	title: null,
+	url: null,
+	archived: false,
+	created_time: null,
+	last_edited_time: null,
+	created_by_id: null,
+	last_edited_by_id: null,
+};
+
+test("page metadata accepts explicit null title but requires the title key", () => {
+	assert.equal(pagesSchema.safeParse(pageMetadata).success, true);
+	assert.equal(
+		pagesSchema.safeParse({ ...pageMetadata, title: undefined }).success,
+		false,
+	);
+});
+
+test("page metadata accepts a title exactly at the declared limit", () => {
+	assert.equal(
+		pagesSchema.safeParse({ ...pageMetadata, title: "x".repeat(4000) }).success,
+		true,
+	);
+	assert.equal(
+		pagesSchema.safeParse({ ...pageMetadata, title: "x".repeat(4001) }).success,
+		false,
+	);
+});
 
 const ENTRYPOINT = connectorEntrypoint("notion");
 const GOOD_PAGE_ID = "11111111-1111-4111-8111-111111111111";
@@ -129,6 +163,35 @@ test("a page rejected by the schema is considered but not covered", async () => 
 	);
 });
 
+test("a page title retains the order and spacing of its text segments", async () => {
+	const input = {
+		...JSON.parse(page(GOOD_PAGE_ID, "unused")),
+		properties: {
+			Category: { type: "select", select: { name: "Fixture" } },
+			Name: {
+				type: "title",
+				title: [{ plain_text: "Project " }, { plain_text: "notes" }],
+			},
+		},
+	};
+	const messages = await runWithPages(JSON.stringify([input]));
+	const record = messages.find(
+		(m) => m.type === "RECORD" && m.stream === "pages",
+	);
+	assert.ok(record && record.type === "RECORD");
+	assert.equal(record.data.title, "Project notes");
+});
+
+test("a workspace page retains the parent kind without inventing a parent id", async () => {
+	const messages = await runWithPages(`[${page(GOOD_PAGE_ID, "Fixture")}]`);
+	const record = messages.find(
+		(m) => m.type === "RECORD" && m.stream === "pages",
+	);
+	assert.ok(record && record.type === "RECORD");
+	assert.equal(record.data.parent_type, "workspace");
+	assert.equal(record.data.parent_id, null);
+});
+
 test("an archived page still counts as covered, so deletion is not read as loss", async () => {
 	// Notion reports a deleted page in-band as `archived: true`. It is a valid
 	// record and the runtime tombstones it; it must NOT depress coverage, or
@@ -156,6 +219,26 @@ test("a clean enumeration still reads fully covered", async () => {
 	const coverage = pagesCoverage(messages);
 	assert.equal(coverage.considered, 2);
 	assert.equal(coverage.covered, 2);
+});
+
+test("an invalid page ID is considered but the only page is not covered or emitted", async () => {
+	const messages = await runWithPages(`[${page("not-a-uuid", "Invented")}]`);
+	const coverage = pagesCoverage(messages);
+	assert.equal(coverage.considered, 1);
+	assert.equal(coverage.covered, 0);
+	assert.equal(
+		messages.some((m) => m.type === "RECORD" && m.stream === "pages"),
+		false,
+	);
+});
+
+test("a title at the schema limit remains covered", async () => {
+	const messages = await runWithPages(
+		`[${page(GOOD_PAGE_ID, "x".repeat(4000))}]`,
+	);
+	const coverage = pagesCoverage(messages);
+	assert.equal(coverage.considered, 1);
+	assert.equal(coverage.covered, 1);
 });
 
 test("a steady-state run whose cursor suppresses every page still reads fully covered", async () => {

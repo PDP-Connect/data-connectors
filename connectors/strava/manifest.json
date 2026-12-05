@@ -9,7 +9,11 @@
 	},
 	"connector_key": "strava",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
+<<<<<<< HEAD
 	"version": "1.0.36",
+=======
+	"version": "1.0.39",
+>>>>>>> origin/main
 	"display_name": "Strava",
 	"brand": {
 		"icon": "icon.svg",

@@ -108,12 +108,14 @@ function stripComments(source: string): string {
 
 /**
  * The DETAIL_COVERAGE construction sites this fleet uses. `buildDetailCoverageMessage`
- * returns the message (caller emits it) and `emitDetailCoverage` emits directly;
- * both take an object literal carrying `stream`. A raw `type: "DETAIL_COVERAGE"`
- * literal is included so a connector bypassing the helpers is still caught.
+ * and `buildKnownDetailCoverage` return the message (caller emits it), and
+ * `emitDetailCoverage` emits directly; each takes an object literal carrying
+ * `stream`. A raw `type: "DETAIL_COVERAGE"` literal is included so a connector
+ * bypassing the helpers is still caught.
  */
 const COVERAGE_CONSTRUCTORS = [
 	"buildDetailCoverageMessage",
+	"buildKnownDetailCoverage",
 	"emitDetailCoverage",
 	'"DETAIL_COVERAGE"',
 ];
@@ -268,4 +270,18 @@ test("fleet: no manifest state_stream-parented stream constructs a DETAIL_COVERA
 		[],
 		`state_stream-parented streams must not emit DETAIL_COVERAGE:\n${violations.join("\n")}`,
 	);
+});
+
+test("coverageStreamNames detects buildKnownDetailCoverage calls", () => {
+	const source = `
+		await deps.emit(
+			buildKnownDetailCoverage({
+				stream: "message_bodies",
+				stateStream: "messages",
+				outcomes,
+				keyOf: (o) => o.id,
+			}),
+		);
+	`;
+	assert.deepEqual([...coverageStreamNames(source)], ["message_bodies"]);
 });

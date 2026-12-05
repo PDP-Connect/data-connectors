@@ -17,10 +17,12 @@ export interface IcsEvent {
 	calendar_name: string;
 	description?: string;
 	end?: string | null;
+	end_tzid?: string | null;
 	location?: string;
 	organizer_email?: string;
 	rrule?: string;
 	start?: string | null;
+	start_tzid?: string | null;
 	status?: string;
 	summary?: string;
 	uid?: string;
@@ -50,11 +52,13 @@ export interface IcsEventOut {
 	calendar_name: string;
 	description: string | null;
 	end: string | null;
+	end_tzid: string | null;
 	id: string;
 	location: string | null;
 	organizer_email: string | null;
 	rrule: string | null;
 	start: string;
+	start_tzid: string | null;
 	status: string | null;
 	summary: string | null;
 	uid: string;

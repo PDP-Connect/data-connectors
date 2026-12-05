@@ -18,8 +18,15 @@
 import {
 	consentTimeFieldResolver,
 	makeEmitRecord,
+	type StreamScope,
 	withholdsBoundedProgress,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	isBoundedStreamScope,
+	normalizeRequestedScopes,
+	StreamCoverageObserver,
+	type WholeStreamEvidence,
+} from "../../packages/polyfill-connectors/src/stream-coverage.ts";
 import { timeRangeUnsupportedReason } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	CollectionOutcome,
@@ -82,6 +89,12 @@ const EVALUATE_RESULT_MAX_UNITS = 64 * 1024 * 1024;
 const ERROR_TEXT_MAX_UNITS = 4 * 1024;
 const EVALUATE_RESULT_STORE = "__pdppPageshimEvaluateResults";
 const DEFAULT_BRIDGE_CALL_TIMEOUT_MS = 30_000;
+// Navigation (`goto`) on slow residential proxies can legitimately exceed 30s
+// (RSS bounds page.goto with a 45-60s floor). Scale `goto` to 2.5x the base
+// bridge timeout (75s at default 30s) so slow loads are bounded by the host's
+// own nav timeout while hung bridges still fail cleanly (and fast test overrides
+// like 50ms stay fast at 125ms).
+const GOTO_BRIDGE_TIMEOUT_MULTIPLIER = 2.5;
 
 declare const PAGESHIM_BRIDGE_CALL_TIMEOUT_MS: number;
 
@@ -89,7 +102,16 @@ declare const PAGESHIM_BRIDGE_CALL_TIMEOUT_MS: number;
 // its own login wait, so the per-call bridge timeout does not apply.
 const USER_WAIT_CALLS = new Set<PropertyKey>(["promptUser"]);
 
-function withBridgeCallTimeout(
+export function bridgeCallTimeoutFor(
+	property: PropertyKey,
+	baseTimeoutMs: number,
+): number {
+	return property === "goto"
+		? Math.round(baseTimeoutMs * GOTO_BRIDGE_TIMEOUT_MULTIPLIER)
+		: baseTimeoutMs;
+}
+
+export function withBridgeCallTimeout(
 	shim: ShimPage,
 	onBridgeCall: (
 		method: string,
@@ -97,12 +119,15 @@ function withBridgeCallTimeout(
 		result: unknown,
 		elapsedMs: number,
 	) => void,
+	overrideTimeoutMs?: number,
 ): ShimPage {
-	const timeoutMs =
-		typeof PAGESHIM_BRIDGE_CALL_TIMEOUT_MS === "number" &&
-		PAGESHIM_BRIDGE_CALL_TIMEOUT_MS > 0
-			? PAGESHIM_BRIDGE_CALL_TIMEOUT_MS
-			: DEFAULT_BRIDGE_CALL_TIMEOUT_MS;
+	const baseTimeoutMs =
+		typeof overrideTimeoutMs === "number" && overrideTimeoutMs > 0
+			? overrideTimeoutMs
+			: typeof PAGESHIM_BRIDGE_CALL_TIMEOUT_MS === "number" &&
+					PAGESHIM_BRIDGE_CALL_TIMEOUT_MS > 0
+				? PAGESHIM_BRIDGE_CALL_TIMEOUT_MS
+				: DEFAULT_BRIDGE_CALL_TIMEOUT_MS;
 	return new Proxy(shim, {
 		get(target, property, receiver) {
 			const value = Reflect.get(target, property, receiver);
@@ -117,6 +142,7 @@ function withBridgeCallTimeout(
 						result = await value.apply(target, args);
 						return result;
 					}
+					const callTimeoutMs = bridgeCallTimeoutFor(property, baseTimeoutMs);
 					result = await Promise.race([
 						value.apply(target, args),
 						new Promise<never>((_, reject) => {
@@ -124,10 +150,10 @@ function withBridgeCallTimeout(
 								() =>
 									reject(
 										new Error(
-											`PageShim bridge call ${String(property)} timed out after ${timeoutMs}ms`,
+											`PageShim bridge call ${String(property)} timed out after ${callTimeoutMs}ms`,
 										),
 									),
-								timeoutMs,
+								callTimeoutMs,
 							);
 						}),
 					]);
@@ -283,6 +309,26 @@ export function playwrightPageFacade(shim: ShimPage) {
 				? `(${fn.toString()})(${arg === undefined ? "" : JSON.stringify(arg)})`
 				: String(fn),
 		);
+	const hostRequest = async (
+		url: string,
+		method: "GET" | "POST",
+		headers?: Record<string, string>,
+		body?: string,
+	) => {
+		const r = await shim.httpFetch(url, {
+			method,
+			...(headers ? { headers } : {}),
+			...(body !== undefined ? { body } : {}),
+		});
+		return {
+			ok: () => r.ok,
+			status: () => r.status,
+			text: async () => r.text,
+			json: async () => r.json,
+			headers: () => r.headers,
+			dispose: async () => {},
+		};
+	};
 	const facade = {
 		goto: async (url: string, _opts?: unknown) => {
 			await shim.goto(url);
@@ -299,7 +345,11 @@ export function playwrightPageFacade(shim: ShimPage) {
 			const timeout = opts?.timeout ?? 30_000;
 			const started = Date.now();
 			for (;;) {
-				if (await evaluate(fn, arg)) return { dispose: async () => {} };
+				// The handle holds the value this read saw; jsonValue() does
+				// not read the page again, so it cannot see a later value.
+				const value = await evaluate(fn, arg);
+				if (value)
+					return { jsonValue: async () => value, dispose: async () => {} };
 				if (Date.now() - started >= timeout)
 					throw new Error(`waitForFunction timed out after ${timeout}ms`);
 				await shim.sleep(
@@ -307,24 +357,99 @@ export function playwrightPageFacade(shim: ShimPage) {
 				);
 			}
 		},
+		// A timer in the runner, not a bridge call: the bridge-call timeout
+		// does not bound it.
+		waitForTimeout: (ms: number) =>
+			new Promise<void>((resolve) => setTimeout(resolve, ms)),
+		// The phone has no input events (`page_input`), so a click is a
+		// script click on the first match. Like Playwright's actionability
+		// check, it waits until the target is attached, visible, enabled and
+		// reachable, and fails with the reason if the target never gets there.
+		locator: (selector: string) => ({
+			count: async () =>
+				(await evaluate(
+					(s: string) => document.querySelectorAll(s).length,
+					selector,
+				)) as number,
+			first: () => ({
+				click: async (opts?: { timeout?: number }) => {
+					for (const key of Object.keys(opts ?? {}))
+						if (key !== "timeout")
+							throw new Error(`locator_click_unsupported_option: ${key}`);
+					const timeout = opts?.timeout ?? 30_000;
+					// Playwright reads 0 as "no limit"; a run must not wait
+					// without one.
+					if (
+						typeof timeout !== "number" ||
+						!Number.isFinite(timeout) ||
+						timeout <= 0
+					)
+						throw new Error(
+							`locator_click_invalid_timeout: ${String(timeout)}`,
+						);
+					const deadline = performance.now() + timeout;
+					const pageDeadline = Date.now() + timeout;
+					for (;;) {
+						const outcome = (await evaluate(({ selector, pageDeadline }: { selector: string; pageDeadline: number }) => {
+							const element = document.querySelector<HTMLElement>(selector);
+							if (!element) return "missing";
+							const box = element.getBoundingClientRect();
+							if (
+								box.width === 0 ||
+								box.height === 0 ||
+								getComputedStyle(element).visibility !== "visible"
+							)
+								return "hidden";
+							if (
+								element.matches(":disabled") ||
+								element.closest('[aria-disabled="true"]')
+							)
+								return "disabled";
+							element.scrollIntoView({ block: "center", behavior: "instant" });
+							// Like Playwright, test the center of the part inside the
+							// viewport: a target wider or taller than the screen has
+							// its own center off screen, where nothing is hit.
+							const { x, y, width, height } = element.getBoundingClientRect();
+							const left = Math.max(x, 0);
+							const top = Math.max(y, 0);
+							const right = Math.min(x + width, window.innerWidth);
+							const bottom = Math.min(y + height, window.innerHeight);
+							if (right <= left || bottom <= top) return "obscured";
+							const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+							if (!element.contains(hit)) return "obscured";
+							// A bridge retry may arrive in the page after its caller's deadline.
+							if (Date.now() >= pageDeadline) return "timeout";
+							element.click();
+							return "clicked";
+						}, { selector, pageDeadline })) as string;
+						if (outcome === "clicked") return;
+						if (outcome === "timeout")
+							throw new Error(`locator_click_target_timeout: ${selector}`);
+						// No new check starts at or after the deadline, so a
+						// target that becomes clickable late is not clicked.
+						const remaining = deadline - performance.now();
+						if (remaining > 0) await shim.sleep(Math.min(100, remaining));
+						if (performance.now() >= deadline)
+							throw new Error(`locator_click_target_${outcome}: ${selector}`);
+					}
+				},
+			}),
+		}),
 		context: () => ({
+			// GET and POST are one host request; the host applies the same
+			// origin rules to both.
 			request: {
-				get: async (
+				get: (url: string, opts?: { headers?: Record<string, string> }) =>
+					hostRequest(url, "GET", opts?.headers),
+				post: async (
 					url: string,
-					opts?: { headers?: Record<string, string> },
+					opts?: { data?: unknown; headers?: Record<string, string> },
 				) => {
-					const r = await shim.httpFetch(url, {
-						method: "GET",
-						...(opts?.headers ? { headers: opts.headers } : {}),
-					});
-					return {
-						ok: () => r.ok,
-						status: () => r.status,
-						text: async () => r.text,
-						json: async () => r.json,
-						headers: () => r.headers,
-						dispose: async () => {},
-					};
+					if (opts?.data !== undefined && typeof opts.data !== "string")
+						throw new Error(
+							"request.post on PageShim sends string data only",
+						);
+					return hostRequest(url, "POST", opts?.headers, opts?.data);
 				},
 			},
 		}),
@@ -423,11 +548,76 @@ function resolveRequestedScopes(
 	return deduped;
 }
 
-export async function runOnPageShim(
+/** Give the runtime and the collector one snapshot of the optional host metadata. */
+function withScopeEntriesSnapshot(page: ShimPage): ShimPage {
+	let snapshot: { value: unknown } | undefined;
+	return new Proxy(page, {
+		get(target, property, receiver) {
+			if (property !== "requestedScopeEntries") return Reflect.get(target, property, receiver);
+			return () => {
+				if (snapshot) return snapshot.value;
+				let read: unknown;
+				try {
+					read = Reflect.get(target, property, receiver);
+				} catch {
+					// Older hosts reject access to bridge members they do not offer.
+					read = undefined;
+				}
+				snapshot = { value: typeof read === "function" ? read.call(target) : undefined };
+				return snapshot.value;
+			};
+		},
+	});
+}
+
+function readHostScopeEntries(page: ShimPage, selected: string[]): Map<string, StreamScope> {
+	const entries = (page as ShimPage & { requestedScopeEntries?: () => unknown }).requestedScopeEntries?.();
+	if (entries === undefined) return new Map();
+	if (!Array.isArray(entries)) throw new Error("invalid requested scope metadata");
+	return normalizeRequestedScopes(
+		entries.map(entry => typeof entry === "string" ? { name: entry } : entry),
+		new Set(selected),
+	);
+}
+
+/** What the host hands a run: the checkpoints an earlier run saved, and
+ * whether it saves the ones this run sends. */
+type HostState = {
+	initialState: Record<string, unknown>;
+	supportsState: boolean;
+};
+
+/**
+ * The one way an entry runs on the PageShim host. The build's footer calls
+ * `__pageshimMain(page, initialState, supportsState)`; this passes the host's
+ * saved state into the run, so an entry supplies only its connector config.
+ * `makeConnector` receives the page for configs that read from it.
+ */
+export function definePageShimEntry(
+	makeConnector: (page: ShimPage) => PageshimConnector,
+): void {
+	(globalThis as Record<string, unknown>).__pageshimMain = (
+		page: ShimPage,
+		initialState: unknown,
+		supportsState: unknown,
+	) => {
+		const host = withScopeEntriesSnapshot(page);
+		return runOnPageShim(host, makeConnector(host), {
+			initialState:
+				initialState !== null &&
+				typeof initialState === "object" &&
+				!Array.isArray(initialState)
+					? (initialState as Record<string, unknown>)
+					: {},
+			supportsState: supportsState === true,
+		});
+	};
+}
+
+async function runOnPageShim(
 	pageShim: ShimPage,
 	connector: PageshimConnector,
-	initialState: Record<string, unknown> = {},
-	supportsState = false,
+	{ initialState, supportsState }: HostState,
 ): Promise<void> {
 	let observeBridgeCall:
 		| ((
@@ -456,7 +646,7 @@ export async function runOnPageShim(
 			.filter((scope) => scope.startsWith(prefix))
 			.map((scope) => [scope.slice(prefix.length), scope]),
 	);
-	const requested = new Map(
+	const requested = new Map<string, StreamScope>(
 		requestedScopes
 			.filter((s) => s.startsWith(prefix))
 			.map((s) => [
@@ -466,6 +656,15 @@ export async function runOnPageShim(
 				},
 			]),
 	);
+	const hostBounded = new Set<string>();
+	if (!initError) {
+		try {
+			for (const scope of readHostScopeEntries(pageShim, requestedScopes).values())
+				if (isBoundedStreamScope(scope)) hostBounded.add(scope.name.slice(prefix.length));
+		} catch (error) {
+			initError = error;
+		}
+	}
 	if (!initError && connector.prepareRequested) {
 		try {
 			connector.prepareRequested(requested);
@@ -477,6 +676,7 @@ export async function runOnPageShim(
 	const state: Record<string, unknown> = {};
 	for (const [stream, scope] of scopeByStream)
 		if (Object.hasOwn(initialState, scope)) state[stream] = initialState[scope];
+	const coverage = new StreamCoverageObserver(requested, false, hostBounded);
 	const outcome = new CollectionOutcome(prefix, requested.keys());
 	const streamedStreams = new Set<string>();
 	// A thin host accepts streamed results only (mobile-host-v1 amendment A6).
@@ -787,6 +987,7 @@ export async function runOnPageShim(
 		unit >= 0xd800 && unit <= 0xdbff;
 	const emitMessage = async (msg: Msg): Promise<void> => {
 		if (streamFailure) throw streamFailure;
+		coverage.observe(msg);
 		switch (msg.type) {
 			case "RECORD": {
 				const stream = String(msg.stream);
@@ -964,8 +1165,7 @@ export async function runOnPageShim(
 		for (const [stream, scope] of requested) {
 			const unsupported = timeRangeUnsupportedReason(
 				stream,
-				(scope as { time_range?: { since?: string; until?: string } })
-					.time_range,
+				scope.time_range,
 				timeRangeFieldFor(stream),
 			);
 			if (unsupported !== null)
@@ -976,21 +1176,31 @@ export async function runOnPageShim(
 					message: unsupported,
 				});
 		}
-		const finalized = outcome.finalize(
-			new Set(
-				[...requested]
-					.filter(
-						([, scope]) =>
-							(scope as { time_range?: unknown }).time_range !== undefined,
-					)
-					.map(([stream]) => stream),
-			),
-			emitRecord.withheldAtOrAfterUntil,
-		);
+		const withheld = emitRecord.withheldAtOrAfterUntil;
+		const { covered, wholeStreamEvidence: evidence } = coverage.finish(withheld);
+		const boundedStreams = new Set(hostBounded);
+		for (const [stream, scope] of requested)
+			if (isBoundedStreamScope(scope)) boundedStreams.add(stream);
+		const finalized = outcome.finalize(boundedStreams, withheld);
 		const errors = finalized.errors;
 		const outcomesByStream = new Map(
 			finalized.streams.map((stream) => [stream.stream, stream]),
 		);
+		const wholeStreamEvidence: Record<string, WholeStreamEvidence> =
+			Object.fromEntries(Object.entries(evidence).map(
+				([stream, proof]) => [`${prefix}${stream}`, proof],
+			));
+		const sendDone = (
+			scopeCount: number,
+			exportSummary: unknown,
+		): Promise<void> =>
+			sendStreamMessage("result:done", {
+				scopeCount,
+				exportSummary,
+				errors,
+				covered,
+				wholeStreamEvidence,
+			});
 		const completionStatus = (summary: { count: number; label: string }) =>
 			`${finalized.partial ? "Partial:" : "Complete!"} ${summary.count} ${summary.label}`;
 		const flushCheckpoints = async (): Promise<void> => {
@@ -1013,8 +1223,10 @@ export async function runOnPageShim(
 				// host can tell "collected, none" from "not collected". A
 				// windowed stream is not: no rows in the window says nothing
 				// about older ones.
+				const final = outcomesByStream.get(stream);
 				const confirmedEmpty =
-					outcomesByStream.get(stream)?.confirmedEmptyInventory === true &&
+					(final?.confirmedEmptyInventory === true ||
+						Object.hasOwn(evidence, stream)) &&
 					!streamedStreams.has(stream);
 				if (buffered.length === 0 && !confirmedEmpty) continue;
 				await beginStreamScope(stream);
@@ -1024,11 +1236,7 @@ export async function runOnPageShim(
 			if (streamedScopeCount > 0) {
 				await flushCheckpoints();
 				const exportSummary = streamConfig.summarizeCounts(streamCounts);
-				await sendStreamMessage("result:done", {
-					scopeCount: streamedScopeCount,
-					exportSummary,
-					errors,
-				});
+				await sendDone(streamedScopeCount, exportSummary);
 				await shim.setData("status", completionStatus(exportSummary));
 				return;
 			}
@@ -1041,6 +1249,9 @@ export async function runOnPageShim(
 		// bounds and deferred/partial errors still describe its coverage.
 		for (const stream of finalized.streams) {
 			if (connector.emptyScopeFromCheckpoint && stream.emptyFromCheckpoint)
+				scopes[stream.scope] ??= connector.toScope(stream.stream, []);
+			// A host clears a stream on whole-stream evidence only for a scope it received.
+			if (streamingHost && Object.hasOwn(evidence, stream.stream))
 				scopes[stream.scope] ??= connector.toScope(stream.stream, []);
 		}
 		// An omitted scope still carries its incomplete outcome on thin hosts.
@@ -1071,11 +1282,7 @@ export async function runOnPageShim(
 			}
 			await flushCheckpoints();
 			const exportSummary = connector.summarize(scopes);
-			await sendStreamMessage("result:done", {
-				scopeCount: scopeEntries.length,
-				exportSummary,
-				errors,
-			});
+			await sendDone(scopeEntries.length, exportSummary);
 			await shim.setData("status", completionStatus(exportSummary));
 			return;
 		}

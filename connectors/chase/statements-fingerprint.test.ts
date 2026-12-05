@@ -48,7 +48,13 @@ import {
 	type EmitDeps,
 	emitStatementIndexOnly,
 	readPriorStatementFingerprints,
+	runStatements,
 } from "./index.ts";
+import {
+	parseDateDelivered,
+	parseStatementsListDom,
+	shortHash,
+} from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type { StatementRow } from "./types.ts";
 
@@ -279,12 +285,13 @@ async function emitHydratedSuccess(
 	pdfSha256: string,
 	fingerprint: ReturnType<typeof openFingerprintCursor>,
 	hydration: StatementHydrationCursor,
+	date = DATE,
 ): Promise<void> {
 	const record = {
 		id,
 		account_id: ACCT,
 		title: row.title,
-		date_delivered: DATE,
+		date_delivered: date,
 		account_reference: row.account_reference,
 		document_url: `file://${pdfPath}`,
 		pdf_path: pdfPath,
@@ -567,4 +574,90 @@ test("AC-6: a delisted statement is pruned, never carried forward as a phantom",
 		true,
 		"the still-listed statement is retained",
 	);
+});
+
+test("a statement filtered by the delivery window keeps its two prior cursors", async () => {
+	const html = `<html><body><button id="button-documentsAccordion-0">Sapphire Preferred *9241</button>
+		<table id="accountsTable-0"><caption>Sapphire Preferred *9241</caption><tbody><tr>
+		<td>Jan 12, 2026</td><td>January 2026 Statement</td><td>4 pages</td><td>
+		<a id="accountsTable-0-row0-cell3-requestThisDocumentAnchor-download" href="#">Download</a>
+		</td></tr></tbody></table></body></html>`;
+	const listed = parseStatementsListDom(html);
+	assert.equal(
+		listed.length,
+		1,
+		"the fixture really enumerates one statement row",
+	);
+	const row = listed[0]!;
+	const date = parseDateDelivered(row.date_delivered_raw);
+	assert.equal(date, "2026-01-12");
+	const id = shortHash(`${row.account_reference ?? ""}|${date}|${row.title}`);
+	const before = makeDeps(FROZEN_EMITTED_AT_1);
+	const seed = openCursors({});
+	await emitHydratedSuccess(
+		before.deps,
+		before.deps.emit,
+		id,
+		row,
+		"/tmp/chase/synthetic.pdf",
+		"a".repeat(64),
+		seed.fingerprint,
+		seed.hydration,
+		date!,
+	);
+	const initial = nextStateFrom(before.messages).statements as Record<
+		string,
+		unknown
+	>;
+	assert.ok(initial.fingerprints && initial.hydration);
+
+	const run = makeDeps(FROZEN_EMITTED_AT_2);
+	const cursor = openCursors({ statements: initial });
+	let downloads = 0;
+	const page = {
+		goto: async () => {},
+		content: async () => html,
+		locator: (selector: string) => {
+			if (selector.startsWith("#accountsTable-")) {
+				downloads++;
+				throw new Error("a filtered statement must not download");
+			}
+			return { first: () => ({ waitFor: async () => {} }) };
+		},
+	} as unknown as Parameters<typeof runStatements>[1];
+	const deps: EmitDeps = {
+		...run.deps,
+		requested: new Map<string, StreamScope>([
+			[
+				"statements",
+				{
+					name: "statements",
+					time_range: { since: "2026-02-01T00:00:00.000Z" },
+				},
+			],
+		]),
+	};
+	await runStatements(
+		deps,
+		page,
+		[],
+		[],
+		null,
+		cursor.fingerprint,
+		cursor.hydration,
+	);
+	assert.equal(downloads, 0);
+	assert.equal(run.emitted.length, 0);
+	assert.equal(
+		run.messages.filter(
+			(msg) => msg.type === "STATE" && msg.stream === "statements",
+		).length,
+		1,
+	);
+	const current = nextStateFrom(run.messages).statements as Record<
+		string,
+		unknown
+	>;
+	assert.deepEqual(current.fingerprints, initial.fingerprints);
+	assert.deepEqual(current.hydration, initial.hydration);
 });

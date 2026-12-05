@@ -10,6 +10,8 @@ import {
 	portableUnprovenEnumerationSkip,
 } from "../../packages/polyfill-connectors/src/unproven-enumeration.ts";
 
+import { hasUncoveredInventory, isCollectionSkip } from "../../packages/polyfill-connectors/src/stream-coverage.ts";
+
 type Message = { type: string; [key: string]: unknown };
 export type ConnectorError = {
 	errorClass: string;
@@ -79,28 +81,6 @@ export function fatalCollectionError(
 				)
 			: {}),
 	};
-}
-
-function hasUncoveredInventory(value: Record<string, unknown>): boolean {
-	const { considered, covered } = value;
-	if (
-		typeof considered === "number" &&
-		Number.isFinite(considered) &&
-		typeof covered === "number" &&
-		Number.isFinite(covered) &&
-		considered >= 0 &&
-		covered >= 0 &&
-		covered < considered
-	)
-		return true;
-	const hydrated = new Set(
-		Array.isArray(value.hydrated_keys) ? value.hydrated_keys : [],
-	);
-	return (
-		(Array.isArray(value.gap_keys) && value.gap_keys.length > 0) ||
-		(Array.isArray(value.required_keys) &&
-			value.required_keys.some((key) => !hydrated.has(key)))
-	);
 }
 
 // Receipt storage has a separate budget from record chunks. Reserve room for
@@ -200,10 +180,10 @@ export type FinalStreamOutcome = {
 	checkpoint: { cursor: unknown } | undefined;
 	emptyFromCheckpoint: boolean;
 	confirmedEmptyInventory: boolean;
+
 };
 
-/** Owns coverage and candidate checkpoints for a run. Serializers only consume
- * the finalized outcome; receipt summarization cannot make coverage complete. */
+/** Stages checkpoints and summarizes PageShim collection errors. */
 export class CollectionOutcome {
 	private prefix: string;
 	readonly counts: Record<string, number> = {};
@@ -237,6 +217,7 @@ export class CollectionOutcome {
 		this.stream(stream).checkpoint = { cursor };
 	}
 	skip(message: Message): void {
+		if (!isCollectionSkip(message)) return;
 		const skip: Message = isUnprovenEnumerationSkip(message)
 			? portableUnprovenEnumerationSkip(message)
 			: message;
@@ -295,7 +276,7 @@ export class CollectionOutcome {
 	}
 	finalize(
 		boundedStreams: ReadonlySet<string>,
-		withheldAtOrAfterUntil: ReadonlySet<string> = new Set(),
+		withheldAtOrAfterUntil: ReadonlySet<string>,
 	): {
 		streams: FinalStreamOutcome[];
 		errors: ConnectorError[];
@@ -307,7 +288,7 @@ export class CollectionOutcome {
 				this.receipts.add({
 					errorClass: "partial",
 					reason: stream.detailGap
-						? "PageShim collected a bounded ChatGPT prefix with conversation details pending. PageShim does not persist STATE or DETAIL_GAP recovery state, so another PageShim run starts a new bounded walk instead of resuming this omitted tail."
+						? "PageShim collected a bounded ChatGPT prefix with conversation details pending. PageShim keeps no DETAIL_GAP recovery state and saves no checkpoint for this stream, so another PageShim run walks again from its last saved checkpoint instead of resuming this omitted tail."
 						: "Detail coverage leaves requested inventory uncollected.",
 					disposition: this.counts[stream.stream] ? "degraded" : "omitted",
 					scope: `${this.prefix}${stream.stream}`,
@@ -317,16 +298,19 @@ export class CollectionOutcome {
 				stream.checkpointBlocked || withheldAtOrAfterUntil.has(stream.stream)
 					? undefined
 					: stream.checkpoint;
+			const bounded =
+				boundedStreams.has(stream.stream) ||
+				withheldAtOrAfterUntil.has(stream.stream);
+			const confirmedEmptyInventory =
+				checkpoint !== undefined && !partial && !bounded;
+			const emitted = this.counts[stream.stream] ?? 0;
 			return {
 				stream: stream.stream,
 				scope: `${this.prefix}${stream.stream}`,
 				partial,
 				checkpoint,
 				emptyFromCheckpoint: checkpoint !== undefined,
-				confirmedEmptyInventory:
-					checkpoint !== undefined &&
-					!partial &&
-					!boundedStreams.has(stream.stream),
+				confirmedEmptyInventory,
 			};
 		});
 		const errors = this.receipts.finish().map((error) => ({

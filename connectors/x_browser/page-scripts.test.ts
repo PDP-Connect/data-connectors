@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
 import {
+	ACCOUNT_SWITCHER_SELECTOR,
 	DRAWER_DIALOG_SELECTOR,
 	DRAWER_OPEN_SELECTORS,
 	drawerProfileSelector,
@@ -17,6 +18,7 @@ import {
 	OWNER_HANDLE_SCRIPT,
 	openDrawerScript,
 	POLL_SCRIPT,
+	SWITCHER_AVATAR_SELECTOR,
 	scrollScript,
 } from "./page-scripts.ts";
 
@@ -54,6 +56,8 @@ function fakePage(
 		innerHeight?: number;
 		innerWidth?: number;
 		links?: Record<string, { href: string; tagName?: string }>;
+		/** The test id of the avatar inside the account switcher button. */
+		switcherAvatarTestId?: string;
 		/** Controls inside a nav-like container. */
 		navControls?: FakeControl[];
 		/** Controls anywhere else in the document. */
@@ -62,23 +66,15 @@ function fakePage(
 	} = {},
 ) {
 	const sent: Xhr[] = [];
-	class Xhr {
-		private readonly listeners: Array<() => void> = [];
+	class Xhr extends EventTarget {
 		response: unknown = null;
 		responseText = "";
 		responseType = "";
 		status = 0;
-		addEventListener(type: string, listener: () => void): void {
-			if (type === "loadend") {
-				this.listeners.push(listener);
-			}
-		}
 		finish(status: number, body: string): void {
 			this.status = status;
 			this.responseText = body;
-			for (const listener of this.listeners) {
-				listener();
-			}
+			this.dispatchEvent(new Event("loadend"));
 		}
 		open(method: string, url: string): string {
 			return `opened ${method} ${url}`;
@@ -142,6 +138,21 @@ function fakePage(
 			name === "href" ? new URL(link.href).pathname : null,
 		tagName: "A",
 	}));
+	const switcher =
+		options.switcherAvatarTestId === undefined
+			? null
+			: {
+					tagName: "BUTTON",
+					querySelector: (selector: string) =>
+						selector === SWITCHER_AVATAR_SELECTOR
+							? {
+									getAttribute: (name: string) =>
+										name === "data-testid"
+											? options.switcherAvatarTestId
+											: null,
+								}
+							: null,
+				};
 	const dialog =
 		options.drawerLinks === undefined
 			? null
@@ -161,7 +172,9 @@ function fakePage(
 			querySelector: (selector: string) =>
 				selector === DRAWER_DIALOG_SELECTOR
 					? dialog
-					: (links.get(selector) ?? null),
+					: selector === ACCOUNT_SWITCHER_SELECTOR
+						? switcher
+						: (links.get(selector) ?? null),
 			querySelectorAll: (selector: string) =>
 				selector === LAYOUT_CONTAINER_SELECTOR
 					? [{ querySelectorAll: () => containerControls }]
@@ -458,6 +471,50 @@ test("fetch is observed too, and still resolves for the app", async () => {
 	assert.equal(entries[0].body, `body of ${graphql("UserByScreenName")}`);
 });
 
+test("an observed fetch rejection remains a rejection for the app", async () => {
+	const page = fakePage();
+	const failure = new Error("synthetic fetch failed");
+	page.window["fetch"] = async () => {
+		throw failure;
+	};
+	page.run(INSTALL);
+	const fetchInPage = page.window["fetch"] as (
+		input: string,
+	) => Promise<Response>;
+	await assert.rejects(
+		fetchInPage(graphql("UserByScreenName")),
+		(error) => error === failure,
+	);
+	const { entries } = page.run(POLL_SCRIPT);
+	assert.equal(entries.length, 1);
+	assert.equal(entries[0].status, 0);
+	assert.equal(entries[0].body, "");
+});
+
+test("unreadable observer copy does not consume the app's response", async () => {
+	const page = fakePage();
+	const original = new Response("synthetic body", { status: 200 });
+	original.clone = () => {
+		const copy = new Response();
+		copy.text = async () => {
+			throw new Error("synthetic clone read failed");
+		};
+		return copy;
+	};
+	page.window["fetch"] = async () => original;
+	page.run(INSTALL);
+	const fetchInPage = page.window["fetch"] as (
+		input: string,
+	) => Promise<Response>;
+	const returned = await fetchInPage(graphql("UserByScreenName"));
+	assert.equal(returned, original);
+	assert.equal(await returned.text(), "synthetic body");
+	const { entries } = page.run(POLL_SCRIPT);
+	assert.equal(entries.length, 1);
+	assert.equal(entries[0].status, 200);
+	assert.equal(entries[0].body, "");
+});
+
 test("the poll reads the session from the twid and ct0 cookies", () => {
 	const read = (cookie: string, path = "/home") =>
 		fakePage({ cookie, path }).run(POLL_SCRIPT);
@@ -536,6 +593,37 @@ test("the owner handle comes only from the app's own links", () => {
 		handle: null,
 		via: "none",
 	});
+	// The wide layout with no Profile entry: the account switcher's avatar
+	// test id ends in the handle.
+	const switcher = fakePage({
+		switcherAvatarTestId: "UserAvatar-Container-sample_owner",
+	});
+	assert.deepEqual(switcher.run(OWNER_HANDLE_SCRIPT), {
+		handle: "sample_owner",
+		via: "account_switcher",
+	});
+	// The profile link still wins when both are present.
+	const both = fakePage({
+		switcherAvatarTestId: "UserAvatar-Container-other_owner",
+		links: {
+			'a[data-testid="AppTabBar_Profile_Link"]': {
+				href: "https://x.com/sample_owner",
+			},
+		},
+	});
+	assert.equal(both.run(OWNER_HANDLE_SCRIPT).via, "profile_link");
+	// A test id that is not a handle is not a handle.
+	for (const testid of [
+		"UserAvatar-Container-unknown/path",
+		"UserAvatar-Container-",
+		"UserAvatar-Container-a_handle_far_too_long",
+	]) {
+		assert.equal(
+			fakePage({ switcherAvatarTestId: testid }).run(OWNER_HANDLE_SCRIPT)
+				.handle,
+			null,
+		);
+	}
 	// No link: no handle. Page state is not consulted (x.com has none).
 	const bare = fakePage({ cookie: "twid=u%3D7; ct0=abc" });
 	bare.window["__INITIAL_STATE__"] = {
@@ -854,6 +942,79 @@ test("no page script uses eval or builds a function from text", () => {
 			/\beval\s*\(|new Function|setTimeout\s*\(\s*["'`]/,
 		);
 	}
+});
+
+test("reusing one XHR records only its own completion and leaves fetch unchanged", async () => {
+	const page = fakePage();
+	const fetchBody = '{"data":{"user":"fetch"}}';
+	const nativeResponse = {
+		status: 200,
+		clone: () => ({ text: async () => fetchBody }),
+	};
+	page.window["fetch"] = async () => nativeResponse;
+	page.run(INSTALL);
+	const xhr = new page.Xhr();
+	const firstVariables = '{"userId":"first"}';
+	const secondVariables = '{"screen_name":"second"}';
+	const firstBody = '{"data":{"likes":"first-response"}}';
+	const secondBody = '{"data":{"user":"second-response"}}';
+	xhr.open("GET", graphql("Likes", firstVariables));
+	xhr.send("first-request");
+	xhr.finish(200, firstBody);
+	xhr.open("GET", graphql("UserByScreenName", secondVariables));
+	xhr.send("second-request");
+	xhr.finish(201, secondBody);
+	assert.deepEqual(page.sent, [xhr, xhr]);
+	const expected = [
+		{
+			operation: "Likes",
+			variables: firstVariables,
+			status: 200,
+			body: firstBody,
+		},
+		{
+			operation: "UserByScreenName",
+			variables: secondVariables,
+			status: 201,
+			body: secondBody,
+		},
+	].map((entry) => ({
+		...entry,
+		wanted: true,
+		refused: false,
+		errorCode: null,
+		postCount: 0,
+	}));
+	const observed = [
+		...page.run(POLL_SCRIPT).entries,
+		...page.run(POLL_SCRIPT).entries,
+	];
+	assert.deepEqual(observed, expected);
+	assert.deepEqual(page.run(POLL_SCRIPT).entries, []);
+	assert.equal(page.run(`window[${JSON.stringify(OBSERVER_GLOBAL)}].seen`), 2);
+	const fetchInPage = page.window["fetch"] as (
+		input: string,
+	) => Promise<typeof nativeResponse>;
+	assert.equal(
+		await fetchInPage(graphql("UserByScreenName", '{"screen_name":"fetch"}')),
+		nativeResponse,
+	);
+	// Both fake fetch and clone.text are already-resolved promises.
+	await Promise.resolve();
+	assert.deepEqual(page.run(POLL_SCRIPT).entries, [
+		{
+			operation: "UserByScreenName",
+			variables: '{"screen_name":"fetch"}',
+			status: 200,
+			wanted: true,
+			body: fetchBody,
+			refused: false,
+			errorCode: null,
+			postCount: 0,
+		},
+	]);
+	assert.deepEqual(page.run(POLL_SCRIPT).entries, []);
+	assert.equal(page.run(`window[${JSON.stringify(OBSERVER_GLOBAL)}].seen`), 3);
 });
 
 test("a fresh collection discards buffered entries, overflow and late XHR responses", () => {

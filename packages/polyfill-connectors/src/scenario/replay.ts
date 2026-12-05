@@ -722,10 +722,15 @@ export function createReplayFetch(
 		);
 		servedResponseBodies.set(interaction.seq, interaction.response.body);
 
-		return new Response(
+		const response = new Response(
 			serializeResponseBody(interaction.response.body),
 			bodyToResponseInit(interaction.response),
 		);
+		// A live fetch's Response names the URL it answered; connectors check
+		// it (github_browser compares it with the URL it asked for), so a
+		// replayed one names the request's URL too.
+		Object.defineProperty(response, "url", { value: request.url });
+		return response;
 	}) as typeof fetch;
 
 	return {

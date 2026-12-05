@@ -33,6 +33,8 @@ import type {
  * 1970-01-01 — returning null keeps "unknown" falsifiable downstream instead
  * of sorting a timeless record to the beginning of time.
  */
+const UNZONED_ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/i;
+
 export function tsToIso(v: unknown): string | null {
 	if (v === null || v === undefined) {
 		return null;
@@ -46,7 +48,9 @@ export function tsToIso(v: unknown): string | null {
 			return Number.isNaN(d.getTime()) ? null : d.toISOString();
 		}
 		if (typeof v === "string") {
-			const d = new Date(v);
+			const value = v.trim();
+			// Unzoned ISO date-times are source UTC, not the collector host zone.
+			const d = new Date(UNZONED_ISO_TIME.test(value) ? `${value}Z` : v);
 			return Number.isNaN(d.getTime()) ? null : d.toISOString();
 		}
 	} catch {
@@ -649,7 +653,11 @@ export function extractMessageWithBlob(
 					: (m.metadata?.finish_details?.type ?? null),
 			citations: m.metadata?.citations ?? [],
 			tool_calls: extractToolCalls(m, oversize),
-			attachment_ids: (m.metadata?.attachments ?? [])
+			// A non-list attachments value must not lose the whole message.
+			attachment_ids: (Array.isArray(m.metadata?.attachments)
+				? m.metadata.attachments
+				: []
+			)
 				.map((a) => a.id)
 				.filter(Boolean),
 			on_current_branch: onCurrentBranch,
@@ -707,6 +715,11 @@ export function extractMessage(
 
 // ─── Memories ───────────────────────────────────────────────────────────
 
+function memoryUpdatedAt(value: unknown): string | null {
+	if (typeof value === "number") return tsToIso(value);
+	return typeof value === "string" && value ? value : null;
+}
+
 export function buildMemoryRecord(m: RawMemoryEntry): RecordData | null {
 	if (m.id === undefined) {
 		return null;
@@ -718,7 +731,12 @@ export function buildMemoryRecord(m: RawMemoryEntry): RecordData | null {
 			tsToIso(m.created_at) ??
 			tsToIso(m.createdAt) ??
 			tsToIso(m.created_timestamp),
+<<<<<<< HEAD
 		updated_at: tsToIso(m.updated_at) ?? tsToIso(m.updatedAt),
+=======
+		// Strings pass through unchanged; an epoch number becomes ISO like created_at.
+		updated_at: memoryUpdatedAt(m.updated_at || m.updatedAt),
+>>>>>>> origin/main
 		type: m.type || null,
 	};
 }

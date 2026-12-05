@@ -3,8 +3,8 @@
 
 // Provider-shaped ChatGPT responses for a projected export, including the
 // `/conversations/batch` endpoint that the connector uses for detail reads.
-// The sibling `chatgpt.mjs` fixture has no batch endpoint and tops out at 51
-// one-message conversations; this one serves any size.
+// The sibling `chatgpt.mjs` fixture tops out at 51 one-message
+// conversations; this one serves any size.
 
 const respond = (status, body, contentType = "application/json") => ({
 	status,

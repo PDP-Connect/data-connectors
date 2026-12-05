@@ -13,6 +13,8 @@ import {
 	scrapeAdvertisers,
 	scrapeTargetingCategories,
 } from "./index.ts";
+import { buildAdRecordsWebCrypto } from "./mobile.ts";
+import { buildAdRecords } from "./parsers.ts";
 
 type ClassifierArgs = Parameters<typeof classifyAdsDialogInPage>[0];
 type Classification = ReturnType<typeof classifyAdsDialogInPage>;
@@ -263,6 +265,23 @@ const advertisersArgs = {
 	uiOnlyPatternSource: "\\bRemove\\b",
 } satisfies ClassifierArgs;
 
+test("classifyAdsDialogInPage: a style-hidden spinner does not override visible empty evidence", () => {
+	const result = classify(
+		'<section role="dialog"><div style="display:none"><div role="progressbar"></div></div><div role="list"></div><p>No advertisers</p></section>',
+		advertisersArgs,
+	);
+	assert.deepEqual(result, { kind: "verified_empty" });
+});
+
+test("classifyAdsDialogInPage: a hidden mirror does not duplicate a counted row", () => {
+	const row = '<div role="listitem" aria-posinset="1">Invented Shop <button>Remove</button></div>';
+	const result = classify(
+		`<section role="dialog"><div role="list" aria-setsize="1">${row}</div><div role="list" style="display:none">${row}</div></section>`,
+		advertisersArgs,
+	);
+	assert.deepEqual(result, { kind: "data", complete: true, items: ["Invented Shop"] });
+});
+
 test("classifyAdsDialogInPage: visible explicit empty message is verified empty", () => {
 	assert.deepEqual(
 		classify(
@@ -488,6 +507,9 @@ test("scrapeAdTopics: waits through hidden-then-revealed topic fixture before co
 			},
 			NodeFilter: { SHOW_TEXT: 4 },
 		});
+		if (result === undefined) {
+			return Promise.resolve(undefined);
+		}
 		return Promise.resolve(JSON.parse(JSON.stringify(result)));
 	};
 	const page = {
@@ -942,3 +964,29 @@ for (const surface of ["advertisers", "categories"] as const) {
   });
  }
 }
+
+test("mobile and desktop Ads keep the same typed keys after trimming and dropping blank rows", async () => {
+ const input = {
+  advertisers: ["  Café  ", ""],
+  adTopics: ["Café", "   "],
+  categories: [{name: "Café", description: null}, {name: "\t", description: "not a row"}],
+ };
+ const mobile = await buildAdRecordsWebCrypto(input);
+ assert.deepEqual(mobile, buildAdRecords(input));
+ assert.deepEqual(mobile.map(({kind, name}) => [kind, name]),
+  [["advertiser", "Café"], ["ad_topic", "Café"], ["ad_category", "Café"]]);
+ assert.equal(new Set(mobile.map(({id}) => id)).size, 3);
+});
+
+test("changing category description updates data without re-keying the category on either platform", async () => {
+ const earlier = {advertisers: [], adTopics: [], categories: [{name: "Synthetic category", description: null}]};
+ const later = {...earlier, categories: [{name: "  Synthetic category ", description: "New description"}]};
+ const before = buildAdRecords(earlier);
+ const after = await buildAdRecordsWebCrypto(later);
+ assert.equal(before.length, 1);
+ assert.equal(after.length, 1);
+ assert.equal(before[0]?.id, after[0]?.id);
+ assert.equal(before[0]?.description, null);
+ assert.equal(after[0]?.description, "New description");
+ assert.deepEqual(after, buildAdRecords(later));
+});

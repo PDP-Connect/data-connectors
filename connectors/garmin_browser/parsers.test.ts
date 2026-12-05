@@ -18,11 +18,13 @@ import {
 	activityRow,
 	activityRows,
 	type Built,
+	dailyHeartRate,
 	dailySummary,
 	dayRecord,
 	hrvRow,
 	hrvRows,
 	isDay,
+	MAX_HEART_RATE_SAMPLES,
 	rowRecord,
 	siteTimeZone,
 	sleepRow,
@@ -576,6 +578,263 @@ test("trainingStatus: a field of the wrong type, an entry that is not an object,
 	}
 });
 
+// ── heart_rate ─────────────────────────────────────────────────────────────
+const heartDay = "2026-09-16";
+const heartBody = (): Obj => fixture("daily-heart-rate.json");
+/** The fixture's first sample: 00:00 on 16 September in Pacific/Auckland. */
+const HEART_START = 1_789_473_600_000;
+const at = (minutes: number): string =>
+	new Date(HEART_START + minutes * 60_000).toISOString();
+
+test("dailyHeartRate sets every field by hand, leaves out null samples, and reads no profile id", () => {
+	const built = dailyHeartRate(heartDay, heartBody());
+	assert.deepEqual(recordOf(built), {
+		id: heartDay,
+		date: heartDay,
+		resting_heart_rate_bpm: 52,
+		min_heart_rate_bpm: 47,
+		max_heart_rate_bpm: 161,
+		seven_day_average_resting_heart_rate_bpm: 53,
+		samples: [
+			{ at: at(0), bpm: 58 },
+			{ at: at(2), bpm: 57 },
+			{ at: at(6), bpm: 61 },
+			{ at: at(8), bpm: 104 },
+			{ at: at(10), bpm: 96 },
+		],
+	});
+	assert.equal(at(0), "2026-09-15T12:00:00.000Z");
+	assert.deepEqual(dayRecord("heart_rate", heartDay, heartBody()), built);
+	assert.doesNotMatch(JSON.stringify(built), /41001/);
+});
+
+test("dailyHeartRate: a day with no values and no samples is empty", () => {
+	assert.equal(
+		kindOf(
+			dailyHeartRate("2026-09-17", fixture("daily-heart-rate-empty.json")),
+		),
+		"empty",
+	);
+	assert.equal(
+		kindOf(
+			dailyHeartRate(
+				heartDay,
+				merged(heartBody(), {
+					restingHeartRate: null,
+					minHeartRate: undefined,
+					maxHeartRate: null,
+					lastSevenDaysAvgRestingHeartRate: null,
+					heartRateValues: [[HEART_START, null]],
+				}),
+			),
+		),
+		"empty",
+	);
+});
+
+test("dailyHeartRate: daily values without samples, or samples without daily values, are a record", () => {
+	const noSamples = recordOf(
+		dailyHeartRate(heartDay, merged(heartBody(), { heartRateValues: null })),
+	);
+	assert.deepEqual(noSamples.samples, []);
+	assert.equal(noSamples.max_heart_rate_bpm, 161);
+	const onlySamples = recordOf(
+		dailyHeartRate(
+			heartDay,
+			merged(heartBody(), {
+				restingHeartRate: null,
+				minHeartRate: null,
+				maxHeartRate: null,
+				lastSevenDaysAvgRestingHeartRate: null,
+			}),
+		),
+	);
+	assert.equal(onlySamples.resting_heart_rate_bpm, null);
+	assert.equal((onlySamples.samples as unknown[]).length, 5);
+});
+
+test("dailyHeartRate: another day's heart rate under this day's date is unreadable", () => {
+	assert.deepEqual(dailyHeartRate("2026-09-17", heartBody()), {
+		kind: "unreadable",
+	});
+});
+
+test("dailyHeartRate: samples follow the descriptors' order, and come out oldest first", () => {
+	const record = recordOf(
+		dailyHeartRate(
+			heartDay,
+			merged(heartBody(), {
+				heartRateValueDescriptors: [
+					{ key: "heartrate", index: 0 },
+					{ key: "timestamp", index: 1 },
+				],
+				heartRateValues: [
+					[70, HEART_START + 120_000],
+					[60, HEART_START],
+				],
+			}),
+		),
+	);
+	assert.deepEqual(record.samples, [
+		{ at: at(0), bpm: 60 },
+		{ at: at(2), bpm: 70 },
+	]);
+	const withoutDescriptors = recordOf(
+		dailyHeartRate(
+			heartDay,
+			merged(heartBody(), { heartRateValueDescriptors: undefined }),
+		),
+	);
+	assert.equal((withoutDescriptors.samples as unknown[]).length, 5);
+});
+
+test("dailyHeartRate: missing sample cells are unreadable, but explicit null gaps stay gaps", () => {
+	const gap = recordOf(
+		dailyHeartRate(
+			heartDay,
+			merged(heartBody(), {
+				heartRateValueDescriptors: [
+					{ key: "heartrate", index: 0 },
+					{ key: "timestamp", index: 2 },
+				],
+				heartRateValues: [
+					[null, "ignored", HEART_START],
+					[60, "ignored", HEART_START + 120_000],
+				],
+			}),
+		),
+	);
+	assert.deepEqual(gap.samples, [{ at: at(2), bpm: 60 }]);
+
+	const missing = dailyHeartRate(
+		heartDay,
+		merged(heartBody(), {
+			heartRateValueDescriptors: [
+				{ key: "timestamp", index: 0 },
+				{ key: "heartrate", index: 999 },
+			],
+			heartRateValues: [[HEART_START, 60]],
+		}),
+	);
+	assert.deepEqual(missing, { kind: "unreadable" });
+});
+
+test("dailyHeartRate: a null BPM never bypasses invalid sample timestamps", () => {
+	for (const invalid of [null, "not-a-timestamp", -1]) {
+		assert.deepEqual(
+			dailyHeartRate(
+				heartDay,
+				merged(heartBody(), {
+					heartRateValues: [
+						[invalid, null],
+						[HEART_START + 120_000, 60],
+					],
+				}),
+			),
+			{ kind: "unreadable" },
+		);
+	}
+});
+
+test("dailyHeartRate: a seven-day-only value is a record, not an empty day", () => {
+	const day = { calendarDate: heartDay, lastSevenDaysAvgRestingHeartRate: 53 };
+	const record = recordOf(dailyHeartRate(heartDay, day));
+	assert.equal(record.seven_day_average_resting_heart_rate_bpm, 53);
+	assert.deepEqual(record.samples, []);
+});
+
+test("dailyHeartRate: malformed seven-day-only value is unreadable", () => {
+	assert.deepEqual(
+		dailyHeartRate(heartDay, {
+			calendarDate: heartDay,
+			lastSevenDaysAvgRestingHeartRate: "unreadable",
+		}),
+		{ kind: "unreadable" },
+	);
+});
+
+test("dailyHeartRate: the one-day row cap also counts explicit null gaps", () => {
+	const rows = (count: number) =>
+		Array.from({ length: count }, () => [HEART_START, null]);
+	assert.equal(
+		kindOf(
+			dailyHeartRate(
+				heartDay,
+				merged(heartBody(), {
+					heartRateValues: rows(MAX_HEART_RATE_SAMPLES),
+				}),
+			),
+		),
+		"record",
+	);
+	assert.equal(
+		kindOf(
+			dailyHeartRate(
+				heartDay,
+				merged(heartBody(), {
+					heartRateValues: rows(MAX_HEART_RATE_SAMPLES + 1),
+				}),
+			),
+		),
+		"unreadable",
+	);
+});
+
+test("dailyHeartRate: a field or sample in a shape the parser does not know makes the day unreadable", () => {
+	const changes: Obj[] = [
+		{ restingHeartRate: "52" },
+		{ maxHeartRate: Number.NaN },
+		{ heartRateValues: {} },
+		{ heartRateValues: [{ timestamp: HEART_START, value: 60 }] },
+		{ heartRateValues: [[HEART_START, "60"]] },
+		{ heartRateValues: [["2026-09-16T00:00:00", 60]] },
+		{ heartRateValues: [[null, 60]] },
+		{ heartRateValueDescriptors: {} },
+		{ heartRateValueDescriptors: [{ key: "timestamp", index: 0 }] },
+		{
+			heartRateValueDescriptors: [
+				{ key: "timestamp", index: 0 },
+				{ key: "heartrate", index: 0 },
+			],
+		},
+	];
+	for (const change of changes) {
+		assert.deepEqual(
+			dailyHeartRate(heartDay, merged(heartBody(), change)),
+			{ kind: "unreadable" },
+			JSON.stringify(change),
+		);
+	}
+	assert.deepEqual(dailyHeartRate(heartDay, []), { kind: "unreadable" });
+});
+
+test("dailyHeartRate: more samples than one day can hold is unreadable", () => {
+	const rows = (count: number): unknown[] =>
+		Array.from({ length: count }, (_, i) => [HEART_START + i * 30_000, 60]);
+	assert.equal(
+		kindOf(
+			dailyHeartRate(
+				heartDay,
+				merged(heartBody(), {
+					heartRateValues: rows(MAX_HEART_RATE_SAMPLES),
+				}),
+			),
+		),
+		"record",
+	);
+	assert.equal(
+		kindOf(
+			dailyHeartRate(
+				heartDay,
+				merged(heartBody(), {
+					heartRateValues: rows(MAX_HEART_RATE_SAMPLES + 1),
+				}),
+			),
+		),
+		"unreadable",
+	);
+});
+
 // ── sleep ──────────────────────────────────────────────────────────────────
 test("sleepRows takes individualStats, null as none, and refuses any other envelope", () => {
 	assert.deepEqual(sleepRows(null), []);
@@ -1044,12 +1303,13 @@ function fixtureRecords(): Array<[Stream, RecordData]> {
 			"activities",
 			recordOf(activityRow(row, WINDOW)),
 		]),
+		["heart_rate", recordOf(dailyHeartRate(heartDay, heartBody()))],
 	];
 }
 
 test("every record the fixtures build passes Zod cleanly and the manifest schema, with exactly the manifest's keys", () => {
 	const records = fixtureRecords();
-	assert.equal(records.length, 9);
+	assert.equal(records.length, 10);
 	assert.deepEqual(
 		new Set(records.map(([stream]) => stream)),
 		new Set(STREAMS),
@@ -1116,6 +1376,36 @@ test("unit guards: a value out of range fails Zod and the manifest alike, and th
 		["activities", "average_heart_rate_bpm", 1, true],
 		["activities", "max_heart_rate_bpm", 300.5, false],
 		["activities", "average_heart_rate_bpm", 0, false],
+		["heart_rate", "max_heart_rate_bpm", 300, true],
+		["heart_rate", "max_heart_rate_bpm", 301, false],
+		["heart_rate", "resting_heart_rate_bpm", 0, false],
+		["heart_rate", "seven_day_average_resting_heart_rate_bpm", 52.5, false],
+		["heart_rate", "samples", [], true],
+		[
+			"heart_rate",
+			"samples",
+			[{ at: "2026-09-15T12:00:00.000Z", bpm: 300 }],
+			true,
+		],
+		[
+			"heart_rate",
+			"samples",
+			[{ at: "2026-09-15T12:00:00.000Z", bpm: 0 }],
+			false,
+		],
+		[
+			"heart_rate",
+			"samples",
+			[{ at: "2026-09-15T12:00:00.000Z", bpm: 60.5 }],
+			false,
+		],
+		[
+			"heart_rate",
+			"samples",
+			[{ at: "2026-09-15T12:00:00.000Z", bpm: 60, x: 1 }],
+			false,
+		],
+		["heart_rate", "samples", [{ bpm: 60 }], false],
 	];
 	for (const [stream, key, value, ok] of cases) {
 		const record = { ...base.get(stream), [key]: value } as RecordData;

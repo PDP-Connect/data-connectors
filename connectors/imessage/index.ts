@@ -73,6 +73,7 @@ import { homedir } from "node:os";
 import { basename, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isMainModule } from "@pdpp/connector-protocol";
+import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	type EmittedMessage,
@@ -221,6 +222,7 @@ function resolveSafeAttachmentPath(
 	return { ok: true, path: realCandidate };
 }
 
+<<<<<<< HEAD
 function parseAppleInteger(raw: unknown): bigint | null {
 	if (typeof raw === "number") return Number.isSafeInteger(raw) ? BigInt(raw) : null;
 	if (typeof raw !== "string" || !/^-?\d{1,19}$/.test(raw)) return null;
@@ -244,6 +246,20 @@ function appleDateToIso(value: bigint | null): string | null {
 	const appleMs = value > APPLE_NANOS_THRESHOLD ? value / NANOS_PER_MS : value * MS_PER_SEC;
 	const date = new Date(Number(BigInt(APPLE_EPOCH_SEC) * MS_PER_SEC + appleMs));
 	return Number.isFinite(date.valueOf()) ? date.toISOString() : null;
+=======
+export function appleDateToIso(raw: number | null | undefined): string | null {
+	if (!raw) {
+		return null;
+	}
+	// Newer macOS: nanoseconds; older: seconds. Heuristic: > 1e10 → nanos.
+	const n = Number(raw);
+	if (!Number.isFinite(n)) {
+		return null;
+	}
+	const sec = n > APPLE_NANOS_THRESHOLD ? n / APPLE_NANOS_DIVISOR : n;
+	const date = new Date((APPLE_EPOCH_SEC + sec) * MS_PER_SEC);
+	return Number.isNaN(date.getTime()) ? null : date.toISOString();
+>>>>>>> origin/main
 }
 
 // Returns true when `table` exists in the opened database. chat.db's schema
@@ -279,22 +295,35 @@ function queryMessageRows(
 	since: bigint,
 	hasChatJoin: boolean,
 ): IterableIterator<MessageRow> {
+<<<<<<< HEAD
 	const chatIdSelect = hasChatJoin ? "cmj.chat_id as chat_id" : "NULL as chat_id";
 	const chatJoin = hasChatJoin
 		? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID"
 		: "";
+=======
+	const hasChatJoin = tableExists(db, "chat_message_join");
+>>>>>>> origin/main
 	return db
 		.prepare(
 			`
         SELECT m.ROWID as id, m.guid, m.handle_id, m.service, m.is_from_me,
                m.text, CAST(m.date AS TEXT) AS date, CAST(m.date_read AS TEXT) AS date_read, m.cache_has_attachments,
                h.id as handle,
+<<<<<<< HEAD
                ${chatIdSelect}
         FROM message m
         LEFT JOIN handle h ON m.handle_id = h.ROWID
         ${chatJoin}
         WHERE (CASE WHEN m.date > ${APPLE_NANOS_THRESHOLD} THEN m.date ELSE m.date * ${NANOS_PER_SEC} END) >= ? OR m.date IS NULL
         ORDER BY (CASE WHEN m.date > ${APPLE_NANOS_THRESHOLD} THEN m.date ELSE m.date * ${NANOS_PER_SEC} END) ASC
+=======
+               ${hasChatJoin ? "cmj.chat_id" : "NULL"} as chat_id
+        FROM message m
+        LEFT JOIN handle h ON m.handle_id = h.ROWID
+        ${hasChatJoin ? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID" : ""}
+        WHERE m.date > ? OR m.date IS NULL
+        ORDER BY m.date ASC
+>>>>>>> origin/main
       `,
 		)
 		.iterate(appleDateInNanos(since)) as IterableIterator<MessageRow>;
@@ -373,6 +402,8 @@ async function emitMessageRows({
 	let latestApple = since;
 	let itemOrdinal = 0;
 	let skippedNullDate = 0;
+	let emitted = 0;
+	let lastProgress = -1;
 	for (const r of rows) {
 		itemOrdinal += 1;
 		const appleDate = parseAppleInteger(r.date);
@@ -399,8 +430,14 @@ async function emitMessageRows({
 			date_read: appleDateToIso(parseAppleInteger(r.date_read)),
 			has_attachments: Boolean(r.cache_has_attachments),
 		});
+<<<<<<< HEAD
 		if (appleDate !== null && appleDateInNanos(appleDate) > appleDateInNanos(latestApple)) {
 			latestApple = appleDate;
+=======
+		emitted += 1;
+		if (r.date && Number(r.date) > latestApple) {
+			latestApple = Number(r.date);
+>>>>>>> origin/main
 		}
 		if (itemOrdinal % PROGRESS_INTERVAL_ROWS === 0) {
 			connectorDiagnostic("imessage", "stage_progress", {
@@ -409,10 +446,14 @@ async function emitMessageRows({
 				stream: "messages",
 				item: itemOrdinal,
 			});
-			await progress(`Imported ${itemOrdinal} messages`, {
+			lastProgress = emitted;
+			await progress(`Imported ${emitted} messages`, {
 				stream: "messages",
 			});
 		}
+	}
+	if (itemOrdinal > 0 && lastProgress !== emitted) {
+		await progress(`Imported ${emitted} messages`, { stream: "messages" });
 	}
 	if (skippedNullDate > 0) {
 		await emit({
@@ -465,13 +506,13 @@ function uploadAttachmentBlob(args: {
 	recordKey: string;
 }): Promise<ReferenceBlobRef | null> {
 	const rsUrl = process.env.PDPP_RS_URL || process.env.RS_URL;
-	const ownerToken = process.env.PDPP_OWNER_TOKEN;
-	if (!(runtimeBlobUploadAvailable(process.env) && rsUrl && ownerToken)) {
+	const uploadToken = process.env.PDPP_BLOB_UPLOAD_TOKEN;
+	if (!(runtimeBlobUploadAvailable(process.env) && rsUrl && uploadToken)) {
 		return Promise.resolve(null);
 	}
 	const uploader = makeReferenceBlobUploader({
 		connectorInstanceId: process.env.PDPP_CONNECTOR_INSTANCE_ID || null,
-		ownerToken,
+		uploadToken,
 		rsUrl,
 	});
 	return uploader({
@@ -622,6 +663,7 @@ async function resolveAttachmentHydration(
 	id: string,
 	maxBytes: number,
 	attachmentsRoot: string,
+	reportBlobUploadGap: () => Promise<void>,
 ): Promise<AttachmentHydrationResult> {
 	if (!r.filename) {
 		return {
@@ -662,6 +704,7 @@ async function resolveAttachmentHydration(
 		return local;
 	}
 	try {
+		await reportBlobUploadGap();
 		const blobRef = await uploadAttachmentBlob({
 			bytes: local.bytes,
 			mimeType: contentType,
@@ -691,11 +734,13 @@ async function emitAttachmentRows({
 	emitRecord,
 	maxBytes,
 	progress,
+	reportBlobUploadGap,
 }: {
 	attachmentsRoot: string;
 	db: DatabaseSync;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	maxBytes: number;
+	reportBlobUploadGap: () => Promise<void>;
 	progress: (message: string, extra?: Record<string, unknown>) => Promise<void>;
 }): Promise<number> {
 	if (
@@ -721,6 +766,7 @@ async function emitAttachmentRows({
 			id,
 			maxBytes,
 			attachmentsRoot,
+			reportBlobUploadGap,
 		);
 
 		await emitRecord("attachments", {
@@ -900,6 +946,11 @@ if (isMainModule(import.meta.url)) {
 					emitRecord,
 					maxBytes,
 					progress,
+					reportBlobUploadGap: makeBlobUploadGapReporter({
+						connector: "imessage",
+						emit,
+						stream: "attachments",
+					}),
 				});
 				if (emitted === 0 && !hasAttachmentTables) {
 					await emit({

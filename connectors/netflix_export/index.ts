@@ -20,8 +20,13 @@
  * Streams:
  *   - viewing_activity
  *
- * Incremental: track latest timestamp per stream in state. Full snapshot export
- * diffed locally against prior state for new/deleted records.
+ * Each import is a full snapshot, and the cursor is never used to skip rows:
+ * the direct CSV is per profile while the cursor is one per stream, so a
+ * second profile's CSV holds rows older than the first profile's newest, and
+ * a later export can hold viewing dated before an earlier export's newest
+ * row. Every row is emitted on every run; record ids derive from the row's
+ * content, so a row imported before upserts itself. STATE still records the
+ * latest viewing time seen.
  */
 
 import {
@@ -347,8 +352,7 @@ async function collectViewingActivity(
 	}
 	const { order: dateOrder } = dateOrderResult;
 
-	const since = streamState?.last_timestamp;
-	let latest: string | undefined = since;
+	let latest: string | undefined = streamState?.last_timestamp;
 	let skippedCount = 0;
 	let emittedCount = 0;
 
@@ -380,18 +384,6 @@ async function collectViewingActivity(
 
 		// Skip rows that couldn't be parsed
 		if (!rec) {
-			skippedCount += 1;
-			continue;
-		}
-
-		// Replay the cursor day for day-precision history; occurrence ids upsert it.
-		// Full exports retain the exclusive exact-timestamp cursor.
-		if (
-			since &&
-			(schema === "direct_history"
-				? rec.watched_at.slice(0, 10) < since.slice(0, 10)
-				: rec.watched_at <= since)
-		) {
 			skippedCount += 1;
 			continue;
 		}

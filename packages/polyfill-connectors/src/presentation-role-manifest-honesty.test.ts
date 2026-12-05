@@ -9,6 +9,9 @@ import test from "node:test";
 interface JsonSchema {
 	type?: string | string[];
 	x_pdpp_role?: string;
+	x_pdpp_type?: string;
+	x_pdpp_currency?: string;
+	x_pdpp_currency_field?: string;
 }
 
 interface ManifestStream {
@@ -37,6 +40,35 @@ const FIELD_ROLES = new Set([
 	"media",
 ]);
 const STRING_ROLES = new Set(["primary-title", "secondary", "actor", "media"]);
+const CURRENCY_UNITS = new Set([
+	"currency_minor_units",
+	"currency_milliunits",
+	"currency_major_units",
+]);
+const UNDENOMINATED_AMOUNTS = new Set([
+	"amazon.orders.order_total_cents", // Orders carry formatted text, with no ISO field.
+	"ynab.transactions.amount", // The currency is on the related budget.
+]);
+// Services that serve only US accounts may state a fixed currency on records
+// that carry no currency field. Multi-currency services name a field instead.
+const US_ONLY_FIXED_CURRENCY_CONNECTORS = new Map([
+	["heb", "USD"], // heb.com orders from H-E-B's US stores.
+	["usaa", "USD"], // USAA holds US-dollar accounts for US members.
+	["wholefoods", "USD"], // Orders are read from amazon.com.
+]);
+
+// These snapshots have no field that belongs in a presentation slot.
+const ROLELESS_STREAMS = new Set([
+	"chase.balances",
+	"reddit.submitted_stats",
+	"reddit.comments_stats",
+	"reddit.upvoted_stats",
+	"reddit.downvoted_stats",
+	"reddit.hidden_stats",
+	"slack.dm_read_states",
+	"usaa.account_stats",
+	"claude-code.usage",
+]);
 
 function schemaTypes(schema: JsonSchema): string[] {
 	const { type } = schema;
@@ -63,6 +95,7 @@ function readManifest(file: string): ConnectorManifest {
 
 test("connector manifest streams declare presentation roles for model and UI surfaces", () => {
 	const violations: string[] = [];
+	const rolelessStreams = new Set(ROLELESS_STREAMS);
 
 	for (const file of manifestFiles()) {
 		const manifest = readManifest(file);
@@ -80,9 +113,12 @@ test("connector manifest streams declare presentation roles for model and UI sur
 			});
 
 			if (roleEntries.length === 0) {
-				violations.push(
-					`${connectorKey}.${streamName}: no schema.properties[field].x_pdpp_role declarations`,
-				);
+				const streamKey = `${connectorKey}.${streamName}`;
+				if (!rolelessStreams.delete(streamKey)) {
+					violations.push(
+						`${streamKey}: no schema.properties[field].x_pdpp_role declarations`,
+					);
+				}
 				continue;
 			}
 
@@ -114,5 +150,106 @@ test("connector manifest streams declare presentation roles for model and UI sur
 		}
 	}
 
+	for (const key of rolelessStreams) {
+		violations.push(`${key}: remove the stale roleless-stream exception`);
+	}
 	assert.deepEqual(violations, []);
+});
+
+test("headline amounts declare their currency unit and how to find their currency", () => {
+	const violations: string[] = [];
+
+	for (const file of manifestFiles()) {
+		const manifest = readManifest(file);
+		const connectorKey = manifest.connector_key ?? file.replace(/\.json$/, "");
+		for (const stream of manifest.streams ?? []) {
+			const properties = stream.schema?.properties ?? {};
+			for (const [field, schema] of Object.entries(properties)) {
+				if (schema.x_pdpp_role !== "amount") continue;
+
+				const key = `${connectorKey}.${stream.name}.${field}`;
+				const {
+					x_pdpp_type: unit,
+					x_pdpp_currency: currency,
+					x_pdpp_currency_field: currencyField,
+				} = schema;
+				if (unit === undefined || !CURRENCY_UNITS.has(unit)) {
+					violations.push(`${key}: missing or unknown currency unit`);
+				}
+
+				if (currency !== undefined && currencyField !== undefined) {
+					violations.push(`${key}: declare only one currency source`);
+				} else if (currency !== undefined) {
+					if (typeof currency !== "string" || !/^[A-Z]{3}$/.test(currency)) {
+						violations.push(
+							`${key}: expected a three-letter ISO currency code`,
+						);
+					}
+				} else if (currencyField !== undefined) {
+					if (
+						typeof currencyField !== "string" ||
+						currencyField === field ||
+						!Object.hasOwn(properties, currencyField) ||
+						!schemaTypes(properties[currencyField] ?? {}).includes("string")
+					) {
+						violations.push(
+							`${key}: currency field must name a sibling string field`,
+						);
+					}
+				} else if (!UNDENOMINATED_AMOUNTS.has(key)) {
+					violations.push(`${key}: missing currency or currency field`);
+				}
+			}
+		}
+	}
+
+	assert.equal(violations.length, 0, violations.join("\n"));
+});
+
+test("a fixed currency is declared only for a US-only service whose record has no currency field", () => {
+	const violations: string[] = [];
+	const unusedFixedCurrencyConnectors = new Set(
+		US_ONLY_FIXED_CURRENCY_CONNECTORS.keys(),
+	);
+
+	for (const file of manifestFiles()) {
+		const manifest = readManifest(file);
+		const connectorKey = manifest.connector_key ?? file.replace(/\.json$/, "");
+		for (const stream of manifest.streams ?? []) {
+			const properties = stream.schema?.properties ?? {};
+			for (const [field, schema] of Object.entries(properties)) {
+				const { x_pdpp_currency: currency } = schema;
+				if (currency === undefined) continue;
+
+				const key = `${connectorKey}.${stream.name}.${field}`;
+				const allowed = US_ONLY_FIXED_CURRENCY_CONNECTORS.get(connectorKey);
+				if (allowed === undefined) {
+					violations.push(
+						`${key}: fixed currency ${currency} on a service not listed as US-only; name the record's currency field instead`,
+					);
+					continue;
+				}
+				unusedFixedCurrencyConnectors.delete(connectorKey);
+				if (currency !== allowed) {
+					violations.push(`${key}: expected ${allowed}, found ${currency}`);
+				}
+				const currencySibling = Object.entries(properties).find(
+					([name, sibling]) =>
+						name !== field &&
+						/(^|_)currency$/.test(name) &&
+						schemaTypes(sibling).includes("string"),
+				);
+				if (currencySibling !== undefined) {
+					violations.push(
+						`${key}: the record has a ${currencySibling[0]} field; reference it with x_pdpp_currency_field`,
+					);
+				}
+			}
+		}
+	}
+
+	for (const key of unusedFixedCurrencyConnectors) {
+		violations.push(`${key}: remove the stale US-only fixed-currency entry`);
+	}
+	assert.equal(violations.length, 0, violations.join("\n"));
 });

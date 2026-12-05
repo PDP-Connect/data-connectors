@@ -13,8 +13,8 @@ import {
 	rm,
 	writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { createServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -43,7 +43,22 @@ import {
 	slackdumpProgressChanged,
 } from "./index.ts";
 
+import { selectCommittedMaxTs } from "./parsers.ts";
+
 const execFileAsync = promisify(execFile);
+
+test("an empty or older Slack walk preserves its previous committed message cursor", () => {
+	const prior = "1700000002.000002";
+	assert.equal(selectCommittedMaxTs(prior, null), prior);
+	assert.equal(selectCommittedMaxTs(prior, "1700000001.999999"), prior);
+});
+
+test("newer Slack messages advance the committed cursor at fractional-second precision", () => {
+	const prior = "1700000002.000002";
+	const newer = "1700000002.000003";
+	assert.equal(selectCommittedMaxTs(prior, newer), newer);
+	assert.equal(selectCommittedMaxTs(null, newer), newer);
+});
 
 /**
  * Where the connector will look for `<workspace>`'s archive, given an artifact

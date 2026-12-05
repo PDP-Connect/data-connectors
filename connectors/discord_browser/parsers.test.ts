@@ -32,6 +32,29 @@ function assertValid(stream: string, record: unknown): void {
 	assert.equal(parsed.ok, true, JSON.stringify(parsed));
 }
 
+test("an empty search page still requires an exact nonnegative total", () => {
+	for (const total_results of [undefined, "0", -1, 0.5]) {
+		assert.deepEqual(
+			parseSearchPage({ messages: [], total_results }, SEARCHED),
+			{ ok: false },
+		);
+	}
+});
+
+test("an explicitly empty search page has no unreadable positions", () => {
+	assert.deepEqual(
+		parseSearchPage({ messages: [], total_results: 0 }, SEARCHED),
+		{
+			ok: true,
+			groups: 0,
+			hits: [],
+			total: 0,
+			unreadable: 0,
+			unreadablePositions: [],
+		},
+	);
+});
+
 test("a snowflake is a decimal id, compared as a number and dated by its bits", () => {
 	assert.equal(snowflake(OWNER), OWNER);
 	assert.equal(snowflake(552_071_489_126_400), null);
@@ -42,6 +65,28 @@ test("a snowflake is a decimal id, compared as a number and dated by its bits", 
 	assert.equal(compareSnowflakes(OWNER, "99999999999999999"), 1);
 	assert.equal(compareSnowflakes(OWNER, OWNER), 0);
 	assert.equal(snowflakeInstant(OWNER), "2019-03-04T10:15:00.000Z");
+});
+
+test("Discord distinguishes an unreadable connection envelope from an empty list", async () => {
+	const { buildConnectionRecords } = await import("./parsers.ts");
+	assert.deepEqual(buildConnectionRecords({ connections: [] }), { ok: false });
+	assert.deepEqual(buildConnectionRecords([]), {
+		ok: true,
+		records: [],
+		unreadable: 0,
+	});
+});
+
+test("Discord reports malformed connections rather than treating them as an empty list", async () => {
+	const { buildConnectionRecords } = await import("./parsers.ts");
+	assert.deepEqual(
+		buildConnectionRecords([null, [], { id: 12, type: false }]),
+		{
+			ok: true,
+			records: [],
+			unreadable: 3,
+		},
+	);
 });
 
 test("the profile record keeps named fields only", () => {
@@ -149,6 +194,36 @@ test("connection records never carry a third-party access token", () => {
 	});
 });
 
+test("linked accounts with the same local identifier stay distinct by service", () => {
+	const parsed = buildConnectionRecords([
+		{ id: "demo", type: "one", verified: false },
+		{ id: "demo", type: "two", verified: true },
+	]);
+	assert.ok(parsed.ok);
+	assert.equal(parsed.unreadable, 0);
+	assert.deepEqual(
+		parsed.records.map(({ id, verified }) => ({ id, verified })),
+		[
+			{ id: "one:demo", verified: false },
+			{ id: "two:demo", verified: true },
+		],
+	);
+});
+
+test("an unreadable connection does not discard a readable sibling", () => {
+	const parsed = buildConnectionRecords([
+		{ id: "missing-type" },
+		{ type: "demo" },
+		{ type: "demo", id: "kept" },
+	]);
+	assert.ok(parsed.ok);
+	assert.equal(parsed.unreadable, 2);
+	assert.deepEqual(
+		parsed.records.map(({ id }) => id),
+		["demo:kept"],
+	);
+});
+
 test("a search page yields one hit per group and drops the context messages", () => {
 	const parsed = parseSearchPage(fixture("search-messages.json"), SEARCHED);
 	assert.ok(parsed.ok);
@@ -206,6 +281,50 @@ test("a message record keeps the owner's text, times and attachment names", () =
 	for (const hit of parsed.hits) assertValid("messages", hit.record);
 });
 
+test("Discord search records distinguish explicit false and zero from omitted flags", () => {
+	const parsed = parseSearchPage(
+		{
+			total_results: 2,
+			messages: [
+				[{ id: "1", author: { id: "2" }, pinned: false, type: 0 }],
+				[{ id: "3", author: { id: "2" } }],
+			],
+		},
+		SEARCHED,
+	);
+	assert.ok(parsed.ok);
+	assert.deepEqual(
+		parsed.hits.map(({ record }) => [record.pinned, record.type]),
+		[
+			[false, 0],
+			[null, null],
+		],
+	);
+});
+
+test("Discord search normalizes source offsets and leaves an invalid edited time absent", () => {
+	const parsed = parseSearchPage(
+		{
+			total_results: 1,
+			messages: [
+				[
+					{
+						id: "1",
+						author: { id: "2" },
+						timestamp: "2026-01-02T03:04:05+02:00",
+						edited_timestamp: "not a timestamp",
+					},
+				],
+			],
+		},
+		SEARCHED,
+	);
+	assert.ok(parsed.ok);
+	assert.equal(parsed.hits[0]?.record.timestamp, "2026-01-02T01:04:05.000Z");
+	assert.equal(parsed.hits[0]?.timestampMs, Date.UTC(2026, 0, 2, 1, 4, 5));
+	assert.equal(parsed.hits[0]?.record.edited_timestamp, null);
+});
+
 test("a message with no timestamp is dated by its id", () => {
 	const parsed = parseSearchPage(
 		{
@@ -228,6 +347,50 @@ test("a message with no timestamp is dated by its id", () => {
 	assert.equal(parsed.hits[0]?.record.content, null);
 	assert.equal(parsed.hits[0]?.authorId, OWNER);
 	assertValid("messages", parsed.hits[0]?.record);
+});
+
+test("Discord keeps a valid zero-byte attachment beside an unreadable attachment", () => {
+	const parsed = parseSearchPage(
+		{
+			total_results: 1,
+			messages: [
+				[
+					{
+						id: "1",
+						author: { id: "2" },
+						attachments: [
+							{ id: 7, size: 1 },
+							{ id: "8", size: 0 },
+							{ id: "9", size: "24" },
+						],
+					},
+				],
+			],
+		},
+		SEARCHED,
+	);
+	assert.ok(parsed.ok);
+	assert.equal(parsed.unreadable, 0);
+	assert.deepEqual(parsed.hits[0]?.record.attachments, [
+		{ id: "8", filename: null, content_type: null, size: 0 },
+		{ id: "9", filename: null, content_type: null, size: null },
+	]);
+});
+
+test("Discord assigns a message to the searched server when the row disagrees", () => {
+	const parsed = parseSearchPage(
+		{
+			total_results: 1,
+			messages: [
+				[{ id: "1", author: { id: "2" }, guild_id: "3", channel_id: "4" }],
+			],
+		},
+		SEARCHED,
+	);
+	assert.ok(parsed.ok);
+	assert.equal(parsed.hits[0]?.record.server_id, SEARCHED.id);
+	assert.equal(parsed.hits[0]?.record.server_name, SEARCHED.name);
+	assert.equal(parsed.hits[0]?.record.channel_id, "4");
 });
 
 test("a hit without a usable author id is unreadable, not a silent skip", () => {
@@ -354,4 +517,66 @@ test("the wait a response asks for comes from its body, then its header", () => 
 	assert.equal(retryAfterMs({ retry_after: -1 }, null), null);
 	assert.equal(isGlobalRateLimit(fixture("rate-limited.json")), false);
 	assert.equal(isGlobalRateLimit({ retry_after: 1, global: true }), true);
+});
+
+test("connection IDs preserve service identity when linked account IDs collide", () => {
+	const parsed = buildConnectionRecords([
+		{ type: "github", id: "fixture-42", name: "sample-a" },
+		{ type: "spotify", id: "fixture-42", name: "sample-b" },
+	]);
+	assert.ok(parsed.ok);
+	assert.equal(parsed.unreadable, 0);
+	assert.deepEqual(
+		parsed.records.map(({ id, type, account_id }) => [id, type, account_id]),
+		[
+			["github:fixture-42", "github", "fixture-42"],
+			["spotify:fixture-42", "spotify", "fixture-42"],
+		],
+	);
+});
+
+test("search retains raw group indices across an unreadable group", () => {
+	const first = {
+		id: "1551201258700800013",
+		author: { id: OWNER },
+	};
+	const last = { ...first, id: "1550431687802880011" };
+	const parsed = parseSearchPage(
+		{ total_results: 8, messages: [[first], [], [last]] },
+		SEARCHED,
+	);
+	assert.ok(parsed.ok);
+	assert.equal(parsed.total, 8);
+	assert.equal(parsed.groups, 3);
+	assert.equal(parsed.unreadable, 1);
+	assert.deepEqual(parsed.unreadablePositions, [1]);
+	assert.deepEqual(
+		parsed.hits.map(({ id, position }) => [id, position]),
+		[
+			[first.id, 0],
+			[last.id, 2],
+		],
+	);
+});
+
+test("search inventory counts must be representable nonnegative integers", () => {
+	for (const total_results of ["0", -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+		assert.deepEqual(
+			parseSearchPage({ total_results, messages: [] }, SEARCHED),
+			{
+				ok: false,
+			},
+		);
+	}
+	assert.deepEqual(
+		parseSearchPage({ total_results: 0, messages: [] }, SEARCHED),
+		{
+			ok: true,
+			total: 0,
+			groups: 0,
+			hits: [],
+			unreadable: 0,
+			unreadablePositions: [],
+		},
+	);
 });

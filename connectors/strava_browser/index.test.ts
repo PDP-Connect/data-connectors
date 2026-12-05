@@ -22,6 +22,7 @@ import {
 	type StravaCollectContext,
 	TRAINING_URL,
 } from "./index.ts";
+import { parseTrainingActivitiesPage } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 
 /** Run `fn` with diagnostics captured; returns the lines written. */
@@ -274,6 +275,7 @@ const FAST = {
 };
 const BOTH = ["activities"];
 
+<<<<<<< HEAD
 test("a short nonfinal page does not complete the Strava inventory", async () => {
 	const models = JSON.parse(syntheticActivityPages(3)["1"] as string).models;
 	const page = (n: number, rows: unknown[]) => JSON.stringify({ models: rows, page: n, perPage: 20, total: 3 });
@@ -332,6 +334,24 @@ for (const phase of ["detail evaluate", "gear navigation"] as const) {
 	});
 }
 
+=======
+test("training page parser accepts an explicitly empty inventory", () => {
+	assert.deepEqual(
+		parseTrainingActivitiesPage('{"models":[],"total":0,"perPage":25}'),
+		{ ok: true, models: [], perPage: 25, total: 0 },
+	);
+});
+
+test("training page parser rejects unusable pagination metadata even with an empty list", () => {
+	for (const [total, perPage] of [[0, 0], [0.5, 25]]) {
+		assert.deepEqual(
+			parseTrainingActivitiesPage(JSON.stringify({ models: [], total, perPage })),
+			{ ok: false, message: "The activity list had no usable total or perPage." },
+		);
+	}
+});
+
+>>>>>>> origin/main
 test("shares the strava source and its stream names", () => {
 	// The contract identity is asserted against the published declaration in
 	// packages/connector-installer-core/source-declaration.test.mjs.
@@ -752,6 +772,80 @@ test("a since moved one day earlier re-walks the full list", async () => {
 	assert.equal(await walk("2026-09-01T00:00:00Z"), 2);
 	assert.equal(await walk("2026-09-01"), 1, "an unchanged since stops early");
 });
+
+test("an interrupted widening keeps the prior since and retries the full list", async () => {
+	const priorSince = "2026-09-02";
+	const range = { since: "2026-09-01" };
+	const widened = harness(
+		BOTH,
+		{
+			activities: {
+				known_ids: ["90000000005", "90000000004"],
+				pending_detail_ids: [],
+				list_complete: true,
+				requested_since: priorSince,
+			},
+		},
+		range,
+	);
+	await withStrava(
+		() => {
+			throw new TypeError("Failed to fetch");
+		},
+		() => collectStravaBrowser(widened.ctx, FAST),
+	);
+	const interrupted = widened.cursor() as { requested_since: string | null };
+	assert.equal(interrupted.requested_since, priorSince);
+	assert.equal(widened.skips().length, 1);
+
+	const log: string[] = [];
+	const retried = harness(BOTH, { activities: interrupted }, range);
+	await withStrava(listFetcher(PAGES, log), () =>
+		collectStravaBrowser(retried.ctx, FAST),
+	);
+	assert.equal(log.length, 2);
+	assert.equal(
+		(retried.cursor() as { requested_since: string | null }).requested_since,
+		range.since,
+	);
+});
+
+for (const issue of ["unreadable", "unplaced"] as const) {
+	test(`a widened list with an ${issue} activity keeps the prior boundary`, async () => {
+		const page = JSON.parse(PAGES["2"] as string) as {
+			models: Array<Record<string, unknown>>;
+		};
+		if (issue === "unreadable") {
+			page.models.push({});
+		} else {
+			delete page.models[0]?.start_date_local_raw;
+		}
+		const priorSince = "2026-09-02";
+		const log: string[] = [];
+		const h = harness(
+			["activities"],
+			{
+				activities: {
+					known_ids: ["90000000005", "90000000004"],
+					pending_detail_ids: [],
+					list_complete: true,
+					requested_since: priorSince,
+				},
+			},
+			{ since: "2026-09-01" },
+		);
+		const lines = await captureDiagnostics(() =>
+			withStrava(listFetcher({ ...PAGES, "2": JSON.stringify(page) }, log), () =>
+				collectStravaBrowser(h.ctx, FAST),
+			),
+		);
+		assert.equal(log.length, 2);
+		const coverage = coverageOf(lines);
+		assert.equal(coverage.status, "partial");
+		assert.equal(coverage.unreadable, issue === "unreadable" ? 1 : 0);
+		assert.equal((h.cursor() as { requested_since: string | null }).requested_since, priorSince);
+	});
+}
 
 test("an unreadable row marks the run summary partial", async () => {
 	const page = JSON.parse(PAGES["1"] as string) as { models: unknown[] };

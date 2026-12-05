@@ -32,6 +32,7 @@ import {
 	type WhoopCollectContext,
 	WINDOW_DAYS,
 } from "./index.ts";
+import { parseRange, toInstant } from "./parsers.ts";
 import { type Stream, validateRecord } from "./schemas.ts";
 
 const DAY = 86_400_000;
@@ -947,8 +948,18 @@ test("collect: a value outside its unit guard is counted unreadable and never re
 		{ stream: "cycles", count: 1 },
 		{ stream: "recoveries", count: 1 },
 	]);
-	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(cursorsOf(h), everyStream(cursorAt(FLOOR, NOW)));
+	assert.ok(
+		messagesOf(h, "SKIP_RESULT").some((entry) => entry.stream === "recoveries"),
+	);
+	assert.ok(
+		!messagesOf(h, "SKIP_RESULT").some((entry) => entry.stream === "cycles"),
+	);
+	const recoveryState = statesOf(h).recoveries as { through: string };
+	assert.ok(Date.parse(recoveryState.through) < NOW.getTime());
+	assert.equal(
+		(statesOf(h).workouts as { through: string }).through,
+		NOW.toISOString(),
+	);
 });
 
 test("collect: an element whose cycle does not parse costs every record it holds", async () => {
@@ -1222,6 +1233,45 @@ test("collect: a walk window of only unreadable cycles, holding nothing granted,
 	});
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
 	assert.deepEqual(cursorsOf(h), { workouts: cursorAt(since, NOW) });
+});
+
+test("a mixed granted window remains incomplete", async () => {
+	const start = Date.parse("2026-09-14T00:00:00.000Z");
+	const streams = ["cycles", "workouts"] as const;
+	const ranges = {
+		cycles: { since: iso(start) },
+		workouts: { since: iso(start) },
+	};
+	const cycle = cycleAt(1_000_000_882, start + HOUR);
+	const healthy = workoutAt(980, start + 2 * HOUR);
+	const bad = { ...healthy, during: "malformed" };
+	const run = (workout: typeof healthy) =>
+		collect(fakeWhoop(serve([holding(cycle, { workouts: [workout] })])), {
+			ranges,
+			streams,
+		});
+	const partial = await run(bad);
+	const partialState = statesOf(partial) as Record<string, { through: string }>;
+	assert.ok(
+		messagesOf(partial, "SKIP_RESULT").some(
+			(entry) => entry.stream === "workouts",
+		),
+	);
+	assert.ok(
+		!messagesOf(partial, "SKIP_RESULT").some(
+			(entry) => entry.stream === "cycles",
+		),
+	);
+	assert.deepEqual(idsOf(partial, "cycles"), ["1000000882"]);
+	assert.ok(partialState.workouts);
+	assert.ok(partialState.cycles);
+	assert.ok(Date.parse(partialState.workouts.through) <= start + 2 * HOUR);
+	assert.equal(Date.parse(partialState.cycles.through), NOW.getTime());
+	const control = await run(healthy);
+	const controlState = statesOf(control) as Record<string, { through: string }>;
+	assert.deepEqual(messagesOf(control, "SKIP_RESULT"), []);
+	assert.ok(controlState.workouts);
+	assert.equal(Date.parse(controlState.workouts.through), NOW.getTime());
 });
 
 test("collect: a granted record whose own start does not parse is counted, and an unreadable cycle holding one stops the run", async () => {
@@ -2823,4 +2873,17 @@ test("collect: a cycle outside a window is dropped there without a count, and on
 	assert.deepEqual(messagesOf(h, "PROGRESS"), []);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
 	assert.deepEqual(cursorsOf(h), everyStream(cursorAt(FLOOR, NOW)));
+});
+
+test("parseRange rejects extra bounds but preserves an explicitly unbounded end", () => {
+	assert.equal(parseRange("[sample,extra,unexpected)"), null);
+	assert.deepEqual(parseRange("[sample,infinity)"), {
+		lower: "sample",
+		upper: null,
+	});
+});
+
+test("toInstant rejects impossible calendar days instead of rolling them forward", () => {
+	assert.equal(toInstant("2025-02-29T12:00:00Z"), null);
+	assert.equal(toInstant("2024-02-29T12:00:00Z"), "2024-02-29T12:00:00.000Z");
 });

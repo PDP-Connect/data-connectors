@@ -254,7 +254,10 @@ const KNOWN_MISSING_REQUIRED = new Map([
 	["chase.transactions", "aebf48ca28b93ade"],
 	["chase.current_activity", "941cb66bfef81f48"],
 	["chase.statements", "42f171687cb31b07"],
-	["chase.balances", "fe1f0c87463b52cf"],
+	// The schema gained an optional currency property; the stream still has the
+	// same implicit required default. Its balances then gained currency units
+	// that name that property, and dropped the amount role, with the same default.
+	["chase.balances", "9da3ca1e90bcc6e6"],
 	// consent_time_field moved from create_time to update_time; the stream still
 	// has the same implicit required default.
 	// The already-integrated memories.type schema changed this fingerprint before
@@ -290,19 +293,18 @@ const KNOWN_MISSING_REQUIRED = new Map([
 	// explicitly (the encouraged shrink path) when it gained a semantic-time
 	// field. It is separately grantable and optional, so a body failure must
 	// not fail the whole connector run.
-	["gmail.attachments", "3883a623c52d9879"],
+	["gmail.attachments", "52e9d79dbcf463f0"], // re-frozen: event-time role edit only
 	// google_maps.timeline_points left this map by declaring `required: false`
 	// explicitly (the encouraged shrink path) when its `coverage_strategy`
 	// moved to `snapshot_import_receipt`, matching its already-explicit
 	// sibling `timeline_segments`. A Timeline export can contain points
 	// without segments or vice versa, so neither is load-bearing.
-	["google_maps_data_portability.archive_jobs", "1bdf641fe46f4606"],
+	["google_maps_data_portability.archive_jobs", "69e4ca6b73821cff"], // re-frozen: event-time role edit only
 	["google_takeout.location_history", "4541b67d9dca3a75"],
 	["google_takeout.youtube_watch_history", "a457e03d943b3122"],
 	["google_takeout.search_history", "d7b77b2dd865f3a5"],
 	["heb.orders", "e101aa13608ba531"],
 	["heb.order_items", "fce890eedac84f8b"],
-	["ical.events", "868ee3c02c299d62"],
 	["imessage.messages", "d3da2aabba2487c9"],
 	["linkedin.profile", "3395f862d4b24d20"],
 	["linkedin.experience", "2be57c6594dce57f"],
@@ -352,25 +354,25 @@ const KNOWN_MISSING_REQUIRED = new Map([
 	["twitter_archive.direct_messages", "2b3c295be264d6ac"],
 	["uber.trips", "e5a6e4ab2ce5e2f6"],
 	["usaa.accounts", "e84b330b3528e79a"],
-	["usaa.account_stats", "6e2bfff947a4439b"],
+	["usaa.account_stats", "0d666fc52e4d1396"], // re-frozen: currency declarations and event-time role edit only
 	["usaa.transactions", "10acd92563f820bd"],
 	["usaa.statements", "88963a59e76fe12e"],
 	["usaa.inbox_messages", "87b8505cb1e29936"],
 	["usaa.credit_card_billing", "cbbb29355db0e09c"],
-	["usaa.credit_card_billing_stats", "0d0030ccbfe038e4"],
-	["whatsapp.chats", "bda40161868cb51d"],
+	["usaa.credit_card_billing_stats", "995822529931b96b"], // re-frozen: currency declarations and event-time role edit only
+	["whatsapp.chats", "f3d331ce4bad905c"], // re-frozen: event-time role edit only
 	["whatsapp.messages", "0ca393093fdd3ee7"],
 	["whatsapp.attachments", "b34fceb4e643d2b0"],
 	["wholefoods.orders", "b53a3045fa8d5242"],
 	["wholefoods.order_items", "64da9ffc7bab5eaf"],
 	["ynab.budgets", "e8476b164b31a208"],
 	["ynab.accounts", "db6d5e850d1e0547"],
-	["ynab.account_stats", "97b5e61008b1e538"],
+	["ynab.account_stats", "d46926a0eb84aa19"],
 	["ynab.category_groups", "bbae3e5ae7aa0797"],
 	["ynab.categories", "e97af498f620ac5e"],
 	["ynab.payees", "adbaeb2df184bbf7"],
 	["ynab.payee_locations", "2a7c30e0d389d609"],
-	["ynab.transactions", "25ca417c1dc282d3"],
+	["ynab.transactions", "6049d64c0b2fe783"],
 	["ynab.scheduled_transactions", "5f8dfe081f555d8d"],
 	["ynab.months", "365a162a9071baf5"],
 	["ynab.month_categories", "9a04c2a4f7c6d957"],

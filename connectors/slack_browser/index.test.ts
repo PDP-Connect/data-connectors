@@ -154,6 +154,29 @@ test("the run starts under the shipped manifest: no timeRangeField override", ()
 	assert.equal(resolver("channels"), null);
 });
 
+test("a message and its details are emitted once when two teams see the same channel", async () => {
+	const streams = ["messages", "message_attachments", "reactions", "files"];
+	const single = harness(streams);
+	const singleApi = await run(single);
+	const shared = harness(streams);
+	const api = fakeApi();
+	await collectSlackBrowser(
+		shared.ctx,
+		{ api, concurrency: 1, now: () => FIXTURE_NOW },
+		[TEAM, { ...TEAM, id: "T0987654321" }],
+		DEFAULT_OPTIONS,
+	);
+	// The fixture exposes the same history independently to both teams.
+	const channel = "C0123456789";
+	assert.equal(historyCalls(api, channel).length, 2 * historyCalls(singleApi, channel).length);
+	for (const stream of ["messages", "message_attachments", "reactions", "files"]) {
+		assert.ok(single.of(stream).length > 0, stream);
+		assert.deepEqual(shared.of(stream).map((row) => row.id), single.of(stream).map((row) => row.id), stream);
+	}
+	assert.ok(shared.of("messages").some((record) => record.id === "C0123456789:1790450000.000200"));
+	assert.ok(shared.of("messages").some((record) => record.id === "C0123456789:1790400000.000100"));
+});
+
 test("a first run reads the window, active threads, and the directory, then checkpoints", async () => {
 	const h = harness(ALL_STREAMS);
 	const api = await run(h);
@@ -292,6 +315,7 @@ test("an empty reminders.list is a proven-empty enumeration, not a partial run",
 	assert.deepEqual(coverage, {
 		type: "DETAIL_COVERAGE",
 		reference_only: true,
+		whole_stream: true,
 		stream: "reminders",
 		state_stream: "reminders",
 		required_keys: [],
@@ -931,7 +955,11 @@ for (const [method, channel] of [
 		);
 		const [gap] = h.gaps();
 		assert.equal(gap?.record_key, channel);
+<<<<<<< HEAD
 		assert.equal(gap?.reason, "retry_exhausted");
+=======
+		assert.equal(gap?.reason, "temporary_unavailable");
+>>>>>>> origin/main
 		const cursor = h.state("messages")?.channel_last_ts as Record<string, string>;
 		assert.equal(cursor[channel], undefined, "the unread tail must stay eligible");
 	});
@@ -1072,22 +1100,56 @@ test("an answer this connector does not recognise on a required stream fails clo
 	assert.deepEqual(h.of("users"), []);
 });
 
-for (const mode of ["long", "no-progress", "repeat"] as const) {
+for (const mode of ["long", "empty", "repeat"] as const) {
 	test(`channel inventory ${mode}: only a terminal cursor commits`, async () => {
 		const h = harness(["channels"]);
 		let pages = 0;
 		const api = fakeApi((call) => {
 			if (call.method !== "users.conversations") return undefined;
 			pages += 1;
-			const ceiling = mode === "long" ? 501 : mode === "repeat" ? 2 : 18;
-			assert.ok(pages <= ceiling, "nonterminal inventory must be bounded");
+			const ceiling = mode === "long" ? 501 : mode === "repeat" ? 2 : 21;
+			assert.ok(
+				pages <= ceiling,
+				"inventory must not request a page after its terminal cursor",
+			);
 			assert.equal(call.params.cursor, pages === 1 ? undefined : String(pages));
-			const id = "C" + String(mode === "no-progress" ? 1 : pages).padStart(10, "0");
+			const id = "C" + String(pages).padStart(10, "0");
+			const channels =
+				mode === "empty"
+					? pages < 21
+						? []
+						: [
+								{
+									id: "C0123456789",
+									name: "synthetic-first",
+									is_channel: true,
+									is_member: true,
+								},
+								{
+									id: "C0987654321",
+									name: "synthetic-second",
+									is_channel: true,
+									is_member: true,
+								},
+							]
+					: [
+							{
+								id,
+								name: "synthetic-" + id,
+								is_channel: true,
+								is_member: true,
+							},
+						];
 			return {
 				ok: true,
-				channels: [{ id, name: "synthetic-" + id, is_channel: true, is_member: true }],
+				channels,
 				response_metadata: {
-					next_cursor: mode === "long" && pages === 501 ? "" : mode === "repeat" ? "2" : String(pages + 1),
+					next_cursor:
+						mode === "repeat"
+							? "2"
+							: pages === ceiling
+								? ""
+								: String(pages + 1),
 				},
 			};
 		});
@@ -1096,15 +1158,83 @@ for (const mode of ["long", "no-progress", "repeat"] as const) {
 			assert.equal(pages, 501);
 			assert.equal(h.of("channels").length, 501);
 			assert.ok(h.state("channels"));
+		} else if (mode === "empty") {
+			assert.equal(pages, 21);
+			assert.deepEqual(
+				h
+					.of("channels")
+					.map((row) => row.id)
+					.sort(),
+				["C0123456789", "C0987654321"],
+			);
+			assert.ok(h.state("channels"));
+			assert.equal(
+				h.skips().some((entry) => entry.stream === "channels"),
+				false,
+			);
 		} else {
-			assert.equal(pages, mode === "repeat" ? 2 : 18);
+			assert.equal(pages, 2);
 			assert.equal(h.of("channels").length, 0);
 			assert.equal(h.state("channels"), undefined);
-			assert.equal(h.coverage().some((entry) => entry.stream === "channels"), false);
-			assert.ok(h.skips().some((entry) => entry.stream === "channels" && entry.reason === "collection_interrupted"));
+			assert.equal(
+				h.coverage().some((entry) => entry.stream === "channels"),
+				false,
+			);
+			assert.ok(
+				h
+					.skips()
+					.some(
+						(entry) =>
+							entry.stream === "channels" &&
+							entry.reason === "collection_interrupted",
+					),
+			);
+			assert.ok(
+				h
+					.skips()
+					.some(
+						(entry) =>
+							entry.stream === "channels" &&
+							entry.message?.includes("(page_cap_reached)"),
+					),
+			);
 		}
 	});
 }
+
+test("channel inventory that never ends stops at the page backstop without committing", async () => {
+	const h = harness(["channels"]);
+	let pages = 0;
+	const api = fakeApi((call) => {
+		if (call.method !== "users.conversations") return undefined;
+		pages += 1;
+		assert.ok(pages <= 5000, "inventory must stop at its page backstop");
+		assert.equal(call.params.cursor, pages === 1 ? undefined : String(pages));
+		return {
+			ok: true,
+			channels: [],
+			response_metadata: { next_cursor: String(pages + 1) },
+		};
+	});
+	await run(h, api);
+	assert.equal(pages, 5000);
+	assert.equal(h.of("channels").length, 0);
+	assert.equal(h.state("channels"), undefined);
+	assert.equal(
+		h.coverage().some((entry) => entry.stream === "channels"),
+		false,
+	);
+	assert.ok(
+		h
+			.skips()
+			.some(
+				(entry) =>
+					entry.stream === "channels" &&
+					entry.reason === "collection_interrupted" &&
+					entry.message?.includes("(page_cap_reached)"),
+			),
+	);
+});
 
 test("conversation kinds and the allowlist narrow what is asked for", async () => {
 	const kinds = harness(["messages"]);
@@ -1437,9 +1567,9 @@ test("options default to full history and preserve explicit Slack limits", async
 	}
 });
 
-test("collect skips every stream when the client has no signed-in workspace", async () => {
+test("collect asks for sign-in when Slack shows its explicit sign-in page", async () => {
 	const skips: Array<{ reason: string; stream: string }> = [];
-	const page = clientPage([], []);
+	const page = clientPage([], [SIGNIN_URL]);
 	const ctx = {
 		emit: async (message: { reason?: string; stream?: string }) => {
 			skips.push({

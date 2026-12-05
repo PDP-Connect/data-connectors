@@ -62,8 +62,46 @@ export function parseIcsDate(raw: string | undefined, isDateOnly: boolean): stri
 		const normalized = `${date}T${time}${isDateOnly || raw.endsWith("Z") ? "Z" : ""}`;
 		return isValidCalendarTimestamp(normalized) ? normalized : null;
 	}
+<<<<<<< HEAD
 	const date = new Date(raw);
 	return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+=======
+	if (isDateOnly) {
+		if (!/^\d{8}$/.test(raw)) return null;
+		const year = Number(raw.slice(0, 4));
+		const month = Number(raw.slice(4, 6));
+		const day = Number(raw.slice(6, 8));
+		const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+		const monthDays = [
+			31,
+			leap ? 29 : 28,
+			31,
+			30,
+			31,
+			30,
+			31,
+			31,
+			30,
+			31,
+			30,
+			31,
+		];
+		if (month < 1 || month > 12 || day < 1 || day > monthDays[month - 1]!)
+			return null;
+		return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}T00:00:00Z`;
+	}
+	if (ICAL_DATETIME_UTC_RE.test(raw)) {
+		return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}T${raw.slice(9, 11)}:${raw.slice(11, 13)}:${raw.slice(13, 15)}Z`;
+	}
+	if (ICAL_DATETIME_LOCAL_RE.test(raw)) {
+		return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}T${raw.slice(9, 11)}:${raw.slice(11, 13)}:${raw.slice(13, 15)}`;
+	}
+	const d = new Date(raw);
+	if (!Number.isNaN(d.getTime())) {
+		return d.toISOString();
+	}
+	return null;
+>>>>>>> origin/main
 }
 
 /**
@@ -74,18 +112,35 @@ export function parseIcsDate(raw: string | undefined, isDateOnly: boolean): stri
  */
 export function parseIcsLine(raw: string): IcsLine | null {
 	const line = raw.trim();
-	const sepIdx = line.indexOf(":");
-	if (sepIdx < 0) {
-		return null;
+	const parts: string[] = [];
+	let quoted = false;
+	let partStart = 0;
+	let sepIdx = -1;
+	for (let i = 0; i < line.length; i += 1) {
+		const ch = line[i];
+		if (ch === '"') quoted = !quoted;
+		else if (!quoted && ch === ";") {
+			parts.push(line.slice(partStart, i));
+			partStart = i + 1;
+		} else if (!quoted && ch === ":") {
+			parts.push(line.slice(partStart, i));
+			sepIdx = i;
+			break;
+		}
 	}
-	const key = line.slice(0, sepIdx);
+	if (sepIdx < 0) return null;
 	const value = line.slice(sepIdx + 1);
-	const [name, ...paramPairs] = key.split(";");
+	const [name, ...paramPairs] = parts;
 	const params: Record<string, string | undefined> = {};
-	for (const p of paramPairs) {
-		const [k, v] = p.split("=");
-		if (k) {
-			params[k.toUpperCase()] = v;
+	for (const pair of paramPairs) {
+		const eq = pair.indexOf("=");
+		const key = eq < 0 ? pair : pair.slice(0, eq);
+		const paramValue = eq < 0 ? undefined : pair.slice(eq + 1);
+		if (key) {
+			params[key.toUpperCase()] =
+				paramValue?.startsWith('"') && paramValue.endsWith('"')
+					? paramValue.slice(1, -1)
+					: paramValue;
 		}
 	}
 	return {
@@ -143,10 +198,18 @@ export function applyIcsProperty(event: IcsEvent, line: IcsLine): void {
 			return;
 		case "DTSTART":
 			event.start = parseIcsDate(line.value, line.isDateOnly);
+			event.start_tzid =
+				line.isDateOnly || ICAL_DATETIME_UTC_RE.test(line.value)
+					? null
+					: line.params.TZID || null;
 			event.all_day = line.isDateOnly;
 			return;
 		case "DTEND":
 			event.end = parseIcsDate(line.value, line.isDateOnly);
+			event.end_tzid =
+				line.isDateOnly || ICAL_DATETIME_UTC_RE.test(line.value)
+					? null
+					: line.params.TZID || null;
 			return;
 		case "ORGANIZER":
 			applyOrganizer(event, line.value);
@@ -223,7 +286,9 @@ export function buildEventRecord(
 		description: event.description ?? null,
 		location: event.location ?? null,
 		start: event.start,
+		start_tzid: event.start_tzid ?? null,
 		end: event.end ?? null,
+		end_tzid: event.end_tzid ?? null,
 		all_day: !!event.all_day,
 		organizer_email: event.organizer_email ?? null,
 		attendees: event.attendees,

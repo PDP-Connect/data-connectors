@@ -2,11 +2,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+	cpSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import test from "node:test";
-import { checkManifest, readinessSteps } from "../scripts/conformance.ts";
+import {
+	checkManifest,
+	jsonReport,
+	readinessSteps,
+} from "../scripts/conformance.ts";
 import {
 	checkCoverageProof,
 	checkEvidence,
@@ -22,7 +35,164 @@ import {
 	type Step,
 	stripComments,
 } from "../scripts/conformance-readiness.ts";
-import { connectorsDir, repoRoot } from "./connector-paths.ts";
+import { connectorsDir, packageRoot, repoRoot } from "./connector-paths.ts";
+
+test("full conformance exits nonzero for a required unknown; optional gaps and static inspection stay distinct", () => {
+	const isolatedRoot = mkdtempSync(join(tmpdir(), "pdpp-conformance-exit-"));
+	const isolatedPackage = join(isolatedRoot, "packages/polyfill-connectors");
+	const fixture = join(isolatedRoot, "connectors", "conformance_exit");
+	const connector = basename(fixture);
+	const manifest = {
+		version: "0.1.0",
+		capabilities: { public_listing: { tier: "development" } },
+		streams: [{ name: "items", coverage_strategy: "full_inventory" }],
+	};
+	const invoke = (staticOnly: boolean, jsonOut = true, baseRef = "HEAD") =>
+		spawnSync(
+			process.execPath,
+			[
+				"--import",
+				"tsx",
+				"packages/polyfill-connectors/scripts/conformance.ts",
+				connector,
+				...(jsonOut ? ["--json"] : []),
+				...(staticOnly ? ["--static"] : []),
+			],
+			{
+				cwd: isolatedRoot,
+				encoding: "utf8",
+				env: { ...process.env, CONFORMANCE_BASE_REF: baseRef },
+			},
+		);
+	try {
+		// Fleet tests enumerate connectors concurrently. Keep the synthetic
+		// manifest out of the checkout they inspect while exercising the real CLI.
+		mkdirSync(isolatedPackage, { recursive: true });
+		for (const directory of ["scripts", "src"]) {
+			cpSync(join(packageRoot, directory), join(isolatedPackage, directory), {
+				recursive: true,
+			});
+		}
+		cpSync(join(repoRoot, "package.json"), join(isolatedRoot, "package.json"));
+		symlinkSync(
+			join(repoRoot, "node_modules"),
+			join(isolatedRoot, "node_modules"),
+			"dir",
+		);
+		mkdirSync(fixture, { recursive: true });
+		// Submission checking imports this shared escaping primitive.
+		symlinkSync(
+			join(connectorsDir, "anthropic"),
+			join(isolatedRoot, "connectors", "anthropic"),
+			"dir",
+		);
+		writeFileSync(join(fixture, "manifest.json"), JSON.stringify(manifest));
+		writeFileSync(join(fixture, "index.ts"), "export {};\n");
+		writeFileSync(
+			join(fixture, "index.test.ts"),
+			'import test from "node:test";\ntest("synthetic collection prerequisite", () => {});\n',
+		);
+		const full = invoke(false);
+		assert.ok(full.stdout, full.stderr);
+		const report = JSON.parse(full.stdout);
+		assert.ok(
+			report.steps.some(
+				(step: Step & { required_for_review: boolean }) =>
+					step.name === "coverage" &&
+					step.verdict === "UNKNOWN" &&
+					step.required_for_review,
+			),
+		);
+		assert.equal(full.status, 1, full.stderr || full.stdout);
+		assert.equal(report.review_ready, false);
+		const inspected = invoke(true);
+		assert.equal(inspected.status, 0, inspected.stderr);
+		assert.equal(JSON.parse(inspected.stdout).review_ready, false);
+		// No coverage strategy means there is no coverage proof requirement.
+		// Evidence/fixture gaps are optional for this development-tier fixture.
+		writeFileSync(
+			join(fixture, "manifest.json"),
+			JSON.stringify({ ...manifest, streams: [{ name: "items" }] }),
+		);
+		const ready = invoke(false);
+		assert.equal(ready.status, 0, ready.stderr || ready.stdout);
+		assert.equal(JSON.parse(ready.stdout).review_ready, true);
+		writeFileSync(join(fixture, "manifest.json"), "not JSON");
+		const brokenStatic = invoke(true, false);
+		assert.equal(brokenStatic.status, 1);
+		assert.match(brokenStatic.stdout, /NOT READY.*manifest/s);
+		writeFileSync(
+			join(fixture, "manifest.json"),
+			JSON.stringify({ ...manifest, streams: [{ name: "items" }] }),
+		);
+		writeFileSync(
+			join(fixture, "index.test.ts"),
+			[
+				'import test from "node:test";',
+				'const matchesPath = (path: string) => path === "/expected";',
+				'test("decorative path matcher", () => { matchesPath("/expected"); });',
+			].join("\n"),
+		);
+		const optionalWeak = invoke(false, false);
+		assert.equal(
+			optionalWeak.status,
+			0,
+			optionalWeak.stderr || optionalWeak.stdout,
+		);
+		assert.match(optionalWeak.stdout, /optional checks.*mock mutation: WEAK/is);
+		assert.match(optionalWeak.stdout, /gap.*not.*pass/is);
+		writeFileSync(
+			join(fixture, "manifest.json"),
+			JSON.stringify({
+				...manifest,
+				capabilities: { public_listing: { tier: "preview" } },
+				streams: [{ name: "items" }],
+			}),
+		);
+		const requiredWeak = invoke(false);
+		assert.equal(requiredWeak.status, 1);
+		assert.ok(
+			JSON.parse(requiredWeak.stdout).steps.some(
+				(step: Step & { required_for_review: boolean }) =>
+					step.name === "mock mutation" &&
+					step.verdict === "WEAK" &&
+					step.required_for_review,
+			),
+		);
+		// A bad explicit base must not silently fall back to another valid ref.
+		const git = (...args: string[]) =>
+			execFileSync("git", ["-C", isolatedRoot, ...args], { stdio: "pipe" });
+		git("init", "--initial-branch=fixture");
+		git(
+			"-c",
+			"user.name=Synthetic fixture",
+			"-c",
+			"user.email=fixture@example.invalid",
+			"-c",
+			"commit.gpgsign=false",
+			"commit",
+			"--allow-empty",
+			"-m",
+			"Synthetic base",
+		);
+		git("update-ref", "refs/remotes/upstream/main", "HEAD");
+		const noBase = invoke(false, true, "missing-conformance-base");
+		assert.equal(noBase.status, 1);
+		const noBaseReport = JSON.parse(noBase.stdout);
+		assert.equal(noBaseReport.base_revision, null);
+		assert.equal(noBaseReport.review_ready, false);
+		assert.ok(
+			noBaseReport.steps.some(
+				(step: Step & { required_for_review: boolean }) =>
+					step.name === "base context" &&
+					step.verdict === "UNKNOWN" &&
+					step.required_for_review,
+			),
+		);
+	} finally {
+		rmSync(isolatedRoot, { recursive: true, force: true });
+	}
+});
 
 test("JSON conformance identifies its revision, scan mode and dirty subject", () => {
 	const marker = join(
@@ -249,6 +419,86 @@ test("only an explicit leading no-HTTP assertion exempts UNKNOWN mutation", () =
 	);
 });
 
+test("no-HTTP reasons support one-line block, multi-line block and line comments", () => {
+	for (const header of [
+		"/* @conformance-no-http reads local files only */",
+		"/**\n * @conformance-no-http reads local files only\n */",
+		"// @conformance-no-http reads local files only",
+	]) {
+		assert.equal(
+			declaredNoHttpExemption(`${header}\nexport {};`),
+			"reads local files only",
+			header,
+		);
+	}
+});
+
+test("JSON no-HTTP note only qualifies UNKNOWN and PASS mock mutation findings", () => {
+	const directory = mkdtempSync(join(connectorsDir, "conformance-no-http-"));
+	const connector = basename(directory);
+	try {
+		writeFileSync(
+			join(directory, "index.ts"),
+			"// @conformance-no-http reads local files only\nexport {};\n",
+		);
+		writeFileSync(
+			join(directory, "manifest.json"),
+			JSON.stringify({
+				capabilities: { public_listing: { tier: "supported" } },
+			}),
+		);
+		const verdicts = ["WEAK", "UNKNOWN", "PASS", "FAIL", "ADVISORY"] as const;
+		const steps: Step[] = verdicts.map((verdict) => ({
+			name: "mock mutation",
+			verdict,
+			detail: "synthetic mutation detail",
+			advisory: true,
+		}));
+		steps.push({
+			name: "mock mutation",
+			verdict: "UNKNOWN",
+			detail: "unmodified mock test timed out",
+			mockMutationInconclusive: true,
+			advisory: true,
+		});
+		const report = jsonReport(
+			connector,
+			false,
+			{
+				revision: null,
+				clean: false,
+				source_digest: null,
+				declaration_digest: null,
+			},
+			false,
+			steps,
+		);
+		for (const step of report.steps.filter(
+			(finding) => finding.name === "mock mutation",
+		)) {
+			if (step.mockMutationInconclusive) {
+				assert.equal(step.detail, "unmodified mock test timed out");
+				assert.equal(step.required_for_review, true);
+				continue;
+			}
+			assert.equal(
+				step.detail,
+				step.verdict === "UNKNOWN" || step.verdict === "PASS"
+					? "synthetic mutation detail; author declares no HTTP requests: reads local files only"
+					: "synthetic mutation detail",
+				step.verdict,
+			);
+			assert.equal(
+				step.required_for_review,
+				step.verdict !== "UNKNOWN",
+				`${step.verdict} gating must not change`,
+			);
+		}
+	} finally {
+		rmSync(directory, { recursive: true, force: true });
+	}
+});
+
 test("conformance points a missing manifest at connectors/<key>/manifest.json", () => {
 	const step = checkManifest("no_such_connector");
 	assert.equal(step.verdict, "FAIL");
@@ -472,6 +722,24 @@ test("shared helpers: rate-limit errors with no retryablePattern are flagged", (
 	assert.match(step.nextAction ?? "", /retryable-pattern/);
 	const withPattern = checkSharedHelpers(
 		`${source}\nrunConnector({ retryablePattern: /rate_limited/ });`,
+		browserManifest,
+	);
+	assert.equal(withPattern.verdict, "PASS");
+});
+
+test("shared helpers: hyphenated rate-limit errors need a retryablePattern", () => {
+	const source = [
+		'throw new Error("x-rate-limited-try-later");',
+		"runConnector({ name: 'x', collect });",
+	].join("\n");
+	const withoutPattern = checkSharedHelpers(source, browserManifest);
+	assert.equal(withoutPattern.verdict, "WEAK");
+	assert.match(withoutPattern.nextAction ?? "", /retryable-pattern/);
+	const withPattern = checkSharedHelpers(
+		source.replace(
+			"collect });",
+			"collect, retryablePattern: /rate-limited/ });",
+		),
 		browserManifest,
 	);
 	assert.equal(withPattern.verdict, "PASS");

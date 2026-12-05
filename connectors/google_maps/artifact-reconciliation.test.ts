@@ -52,7 +52,7 @@ async function runImportWithStderr(
 		entrypoint: ENTRYPOINT,
 		env: {
 			GOOGLE_MAPS_TIMELINE_DIR: importRoot,
-			PDPP_OWNER_TOKEN: "",
+			PDPP_BLOB_UPLOAD_TOKEN: "",
 			PDPP_RS_URL: "",
 			RS_URL: "",
 		},
@@ -92,6 +92,27 @@ function coverageFor(
 	);
 	return all[0] as Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }>;
 }
+
+test("buffered parser orders invented points and coalesces repeated records", async () => {
+	const { parseGoogleMapsExport } = await import("./parsers.ts");
+	const old = { latitudeE7: 1, longitudeE7: 2, timestampMs: "1000" };
+	const next = { ...old, timestampMs: "2000" };
+	const result = parseGoogleMapsExport({ locations: [next, old, { ...old }] });
+	assert.deepEqual(
+		result.points.map((point) => point.timestamp),
+		["1970-01-01T00:00:01.000Z", "1970-01-01T00:00:02.000Z"],
+	);
+});
+
+test("streamed element parser does not turn the legacy unset time into a point", async () => {
+	const { parseGoogleMapsExportElement } = await import("./parsers.ts");
+	const result = parseGoogleMapsExportElement("legacy_records", {
+		latitudeE7: 1,
+		longitudeE7: 2,
+		timestampMs: "0",
+	});
+	assert.deepEqual(result, { points: [], segments: [] });
+});
 
 test("a point element with no timestamp stays in the denominator as considered-but-not-covered", async () => {
 	const importRoot = await mkdtemp(

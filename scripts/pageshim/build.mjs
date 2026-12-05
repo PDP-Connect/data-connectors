@@ -263,6 +263,9 @@ export async function buildPageshim({
 			PAGESHIM_CONNECTOR_STREAMS: JSON.stringify(
 				manifest.streams.map((stream) => stream.name),
 			),
+			// A stream the manifest declares full refresh replaces what a host
+			// holds on every run, so the runtime reports it covered only with a
+			// live record or whole-stream evidence.
 			// The runtime reads each stream's consent_time_field by this name.
 			PAGESHIM_CONNECTOR_MANIFEST: JSON.stringify(connector),
 		},
@@ -305,7 +308,7 @@ function genericPageshimEntry(connector, manifest, config) {
 		contents: `
 import * as implementation from ${JSON.stringify(connectorModule)};
 import * as schemaModule from ${JSON.stringify(schemasModule)};
-import { runOnPageShim, type ShimPage } from ${JSON.stringify(join(HERE, "runtime.ts"))};
+import { definePageShimEntry, type ShimPage } from ${JSON.stringify(join(HERE, "runtime.ts"))};
 import { applyRequestedScopeEntries } from ${JSON.stringify(join(HERE, "requested-scope-entries.ts"))};
 type GenericConfig = {
 	platform: string;
@@ -339,12 +342,7 @@ function requestedScopeEntries(page: ShimPage): unknown {
   }
   return method?.call(page);
 }
-(globalThis as Record<string, unknown>).__pageshimMain = (
-  page: ShimPage,
-  initialState: Record<string, unknown>,
-  supportsState: boolean,
-) =>
-  runOnPageShim(page, {
+definePageShimEntry((page) => ({
     ...config,
     validateRecord: validateRecord as never,
     probe: (pw) => probe(pw as never),
@@ -373,7 +371,7 @@ function requestedScopeEntries(page: ShimPage): unknown {
         details,
       };
     },
-  }, initialState, supportsState);
+  }));
 `,
 		loader: "ts",
 		resolveDir: REPO,

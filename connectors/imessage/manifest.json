@@ -9,7 +9,11 @@
 	},
 	"connector_key": "imessage",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
+<<<<<<< HEAD
 	"version": "0.1.30",
+=======
+	"version": "0.1.33",
+>>>>>>> origin/main
 	"display_name": "iMessage (macOS)",
 	"brand": {
 		"icon": "icon.svg",

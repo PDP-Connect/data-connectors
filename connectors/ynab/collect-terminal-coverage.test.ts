@@ -213,7 +213,11 @@ function fakeRequest(budgets: readonly BudgetFixture[]): {
 function makeCtx(
 	streamNames: readonly string[],
 	state: Record<string, unknown> = {},
-): { ctx: CollectContext; messages: EmittedMessage[] } {
+): {
+	ctx: CollectContext;
+	emitted: ReturnType<typeof makeRecordingEmit>["emitted"];
+	messages: EmittedMessage[];
+} {
 	const harness = makeRecordingEmit(validateRecord);
 	const ctx: CollectContext = {
 		assist: () => Promise.reject(new Error("not used")),
@@ -231,7 +235,7 @@ function makeCtx(
 		sendInteraction: () => Promise.reject(new Error("not used")),
 		state,
 	};
-	return { ctx, messages: harness.protocolMessages };
+	return { ctx, emitted: harness.emitted, messages: harness.protocolMessages };
 }
 
 function coverageFor(
@@ -280,6 +284,84 @@ const ALL_STREAMS = [
 	"payee_locations",
 	"scheduled_transactions",
 ];
+
+test("YNAB composite record IDs match the fields that identify their row", () => {
+	const month = "2026-08-01";
+	const monthRow = {
+		id: `${BUDGET_A}|${month}`,
+		budget_id: BUDGET_A,
+		month,
+		income: 1,
+		budgeted: 2,
+		activity: -3,
+		to_be_budgeted: 4,
+		age_of_money: null,
+		note: null,
+		deleted: false,
+	};
+	const categoryRow = {
+		id: `${BUDGET_A}:${month}:${PAYEE_1}`,
+		budget_id: BUDGET_A,
+		month,
+		category_id: PAYEE_1,
+		category_name: "Groceries",
+		category_group_id: null,
+		category_group_name: null,
+		budgeted: 100,
+		activity: -40,
+		balance: 60,
+		goal_type: null,
+		goal_target: null,
+		goal_percentage_complete: null,
+		goal_months_to_budget: null,
+		goal_creation_month: null,
+		goal_under_funded: null,
+		goal_overall_funded: null,
+		goal_overall_left: null,
+		hidden: false,
+		note: null,
+		deleted: false,
+	};
+	const statsRow = {
+		id: `${ACCOUNT_1}:${month}`,
+		account_id: ACCOUNT_1,
+		budget_id: BUDGET_A,
+		observed_on: month,
+		balance: 100,
+		cleared_balance: 80,
+		uncleared_balance: 20,
+	};
+	const cases = [
+		["months", monthRow, [`${BUDGET_A}|bad`, `${BUDGET_B}|${month}`]],
+		[
+			"month_categories",
+			categoryRow,
+			[
+				`${BUDGET_B}:${month}:${PAYEE_1}`,
+				`${BUDGET_A}:2026-09-01:${PAYEE_1}`,
+				`${BUDGET_A}:${month}:${PAYEE_LOC_1}`,
+			],
+		],
+		[
+			"account_stats",
+			statsRow,
+			[`${ACCOUNT_2}:${month}`, `${ACCOUNT_1}:2026-09-01`, `${ACCOUNT_1}:bad`],
+		],
+	] as const;
+	for (const [stream, record, invalidIds] of cases) {
+		assert.ok(
+			validateRecord(stream, record).ok,
+			`${stream}: accepts its own id`,
+		);
+		for (const id of invalidIds) {
+			assert.equal(
+				validateRecord(stream, { ...record, id }).ok,
+				false,
+				`${stream}: rejects ${id}`,
+			);
+		}
+	}
+});
 
 // ─── Multi-budget, nonzero, fresh: every required stream proves coverage ──
 
@@ -603,7 +685,7 @@ test("ynabCollect: a run on an established (many-runs-old) connection still prov
 	const fixtures: BudgetFixture[] = [
 		{ id: BUDGET_A, accounts: [account(ACCOUNT_1)] },
 	];
-	const { request, knowledgeSeenFor } = fakeRequest(fixtures);
+	const { request, requestsFor } = fakeRequest(fixtures);
 
 	// First run: fresh (no prior state) — proves the boundary and commits a
 	// server_knowledge cursor (still recorded for other consumers of state,
@@ -614,6 +696,49 @@ test("ynabCollect: a run on an established (many-runs-old) connection still prov
 	const firstCov = coverageFor(first.messages, "accounts");
 	assert.ok(firstCov, "fresh run proves accounts coverage");
 	assert.equal(firstCov?.considered, 1);
+	const expectedAccount = {
+		id: ACCOUNT_1,
+		budget_id: BUDGET_A,
+		name: "Checking",
+		type: "checking",
+		on_budget: true,
+		closed: false,
+		transfer_payee_id: null,
+		direct_import_linked: null,
+		direct_import_in_error: null,
+		last_reconciled_at: null,
+		note: null,
+		debt_interest_rates: null,
+		debt_minimum_payments: null,
+		debt_escrow_amounts: null,
+		deleted: false,
+	};
+	function expectedStats(run: ReturnType<typeof makeCtx>) {
+		const state = run.messages.find(
+			(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
+				m.type === "STATE" && m.stream === "account_stats",
+		);
+		assert.ok(state, "run commits the observation day");
+		const { observed_on } = state.cursor as Record<string, unknown>;
+		assert.ok(typeof observed_on === "string");
+		assert.match(observed_on, /^\d{4}-\d{2}-\d{2}$/);
+		return {
+			stream: "account_stats",
+			data: {
+				id: `${ACCOUNT_1}:${observed_on}`,
+				account_id: ACCOUNT_1,
+				budget_id: BUDGET_A,
+				observed_on,
+				balance: 100_000,
+				cleared_balance: 100_000,
+				uncleared_balance: 0,
+			},
+		};
+	}
+	assert.deepEqual(first.emitted, [
+		{ stream: "accounts", data: expectedAccount },
+		expectedStats(first),
+	]);
 
 	const stateMsg = first.messages.find(
 		(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
@@ -630,11 +755,12 @@ test("ynabCollect: a run on an established (many-runs-old) connection still prov
 	});
 	await ynabCollect(second.ctx, request);
 
-	assert.equal(
-		knowledgeSeenFor(`/budgets/${BUDGET_A}/accounts`),
-		undefined,
-		"collectAccounts must never send a knowledge cursor — /accounts is a full walk on every run, like payee_locations/scheduled_transactions",
+	assert.deepEqual(
+		requestsFor(`/budgets/${BUDGET_A}/accounts`),
+		[undefined, undefined],
+		"neither inventory pass sends a knowledge cursor",
 	);
+	assert.deepEqual(second.emitted, [expectedStats(second)]);
 
 	const secondCov = coverageFor(second.messages, "accounts");
 	assert.ok(

@@ -26,6 +26,22 @@ export interface ListEndRequest {
 	readonly sessionPresent?: boolean;
 	/** Latest completed history-list response observed during this traversal. */
 	readonly latestHistoryResponse?: HistoryResponseEvidence | null;
+	/**
+	 * The `list` id of the playlist the caller opened (`LL` for liked videos).
+	 * When set, a page showing another playlist is blocked and cannot prove
+	 * the list empty or ended.
+	 */
+	readonly expectedListId?: string | undefined;
+}
+
+/**
+ * The `list` id a playlist read opened, failing closed when the URL has
+ * none: without it the end checks cannot tell one playlist from another.
+ */
+export function requirePlaylistListId(url: string): string {
+	const listId = new URL(url).searchParams.get("list");
+	if (!listId) throw new Error("youtube_playlist_url_missing_list");
+	return listId;
 }
 
 export interface HistoryResponseEvidence {
@@ -72,27 +88,26 @@ export interface ListEnd {
 	readonly latestHistoryResponse: HistoryResponseEvidence | null;
 }
 
-type UnknownObject = Record<string, unknown>;
-
-function asObject(value: unknown): UnknownObject | null {
-	return typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as UnknownObject)
-		: null;
-}
-
-/** Extract continuation facts from one response already correlated to history. */
-export function readHistoryResponseEvidence(
-	value: unknown,
-	requestedContinuation: string | null,
-	previouslyRequested: ReadonlySet<string>,
-): HistoryResponseEvidence {
-	const tokens = new Set<string>();
+/**
+ * Continuation facts from one history browse response. The source is a
+ * string so the same code runs in Node (Desktop's response tracker) and in
+ * the page (the mobile continuation walk); see the module comment.
+ */
+export const HISTORY_RESPONSE_EVIDENCE_SOURCE = `(value, requestedContinuation, previouslyRequested) => {
+	const ITEM_KEYS = new Set([
+		"videoRenderer", "gridVideoRenderer", "playlistVideoRenderer", "playlistPanelVideoRenderer",
+		"compactVideoRenderer", "videoWithContextRenderer", "richItemRenderer", "lockupViewModel",
+		"shortsLockupViewModel", "reelItemRenderer",
+	]);
+	const asObject = (node) =>
+		typeof node === "object" && node !== null && !Array.isArray(node) ? node : null;
+	const tokens = new Set();
 	let recognized = false;
 	let hasContinuation = false;
 	let itemCount = 0;
 	let bounded = true;
 	let visited = 0;
-	const visit = (node: unknown): void => {
+	const visit = (node) => {
 		visited += 1;
 		if (visited > 10000) {
 			bounded = false;
@@ -108,7 +123,7 @@ export function readHistoryResponseEvidence(
 		const object = asObject(node);
 		if (!object) return;
 		for (const [key, child] of Object.entries(object)) {
-			if (ITEM_KEYS_FOR_HISTORY.has(key)) itemCount += 1;
+			if (ITEM_KEYS.has(key)) itemCount += 1;
 			if (
 				key === "appendContinuationItemsAction" ||
 				key === "reloadContinuationItemsCommand" ||
@@ -118,10 +133,9 @@ export function readHistoryResponseEvidence(
 				recognized = true;
 			if (key === "continuationItemRenderer" && asObject(child)) {
 				hasContinuation = true;
-				const renderer = asObject(child);
-				const endpoint = asObject(renderer?.continuationEndpoint);
+				const endpoint = asObject(child.continuationEndpoint);
 				const command = asObject(endpoint?.continuationCommand);
-				const direct = asObject(renderer?.continuationCommand);
+				const direct = asObject(child.continuationCommand);
 				const token =
 					typeof command?.token === "string"
 						? command.token
@@ -162,20 +176,99 @@ export function readHistoryResponseEvidence(
 		repeatedContinuation:
 			nextContinuation !== null && previouslyRequested.has(nextContinuation),
 	};
-}
+}`;
 
-const ITEM_KEYS_FOR_HISTORY = new Set([
-	"videoRenderer",
-	"gridVideoRenderer",
-	"playlistVideoRenderer",
-	"playlistPanelVideoRenderer",
-	"compactVideoRenderer",
-	"videoWithContextRenderer",
-	"richItemRenderer",
-	"lockupViewModel",
-	"shortsLockupViewModel",
-	"reelItemRenderer",
-]);
+/** Extract continuation facts from one response already correlated to history. */
+export const readHistoryResponseEvidence = Object.defineProperty(
+	new Function(
+		"value",
+		"requestedContinuation",
+		"previouslyRequested",
+		`return (${HISTORY_RESPONSE_EVIDENCE_SOURCE})(value, requestedContinuation, previouslyRequested);`,
+	),
+	"name",
+	{ value: "readHistoryResponseEvidence" },
+) as (
+	value: unknown,
+	requestedContinuation: string | null,
+	previouslyRequested: ReadonlySet<string>,
+) => HistoryResponseEvidence;
+
+/**
+ * The first end check a list read failed, or null when the source proved
+ * exhaustion. `enumerationEnded` is this returning null; the names exist so a
+ * failed read can say which proof was missing.
+ */
+export type ListEndGap =
+	| "blocked"
+	| "repeat_token"
+	| "discarded_rows"
+	| "continuation"
+	| "rows_unread"
+	| "dom_exceeds_data"
+	| "empty_conflict"
+	| "declared_mismatch"
+	| "no_end_proof";
+
+export function listEndGap(
+	end: ListEnd | null | undefined,
+	renderedCount: number,
+	continuationFollowed = false,
+	discardedRows = 0,
+): ListEndGap | null {
+	if (!end || end.pageBlocked !== false) return "blocked";
+	const latestHistoryResponse = end.latestHistoryResponse;
+	const historyResponseIsCurrent = latestHistoryResponse?.recognized === true;
+	if (historyResponseIsCurrent && latestHistoryResponse.repeatedContinuation)
+		return "repeat_token";
+	const dataHasContinuation = historyResponseIsCurrent
+		? latestHistoryResponse.hasContinuation
+		: end.dataHasContinuation;
+	const historySourceItemCount =
+		end.dataItemCount + (latestHistoryResponse?.continuationItemCount ?? 0);
+	if (discardedRows > 0) return "discarded_rows";
+	if (
+		(!historyResponseIsCurrent && end.domHasContinuation) ||
+		dataHasContinuation
+	)
+		return "continuation";
+	if (
+		(end.domItemCount !== null && end.domItemCount > renderedCount) ||
+		(end.dataReadable && historySourceItemCount > renderedCount)
+	)
+		return "rows_unread";
+	if (
+		!historyResponseIsCurrent &&
+		end.dataReadable &&
+		end.domItemCount !== null &&
+		end.domItemCount > end.dataItemCount
+	)
+		return "dom_exceeds_data";
+	if (
+		end.verifiedEmpty &&
+		(renderedCount > 0 || (end.domItemCount !== null && end.domItemCount > 0))
+	)
+		return "empty_conflict";
+	if (
+		!historyResponseIsCurrent &&
+		end.declaredTotal !== null &&
+		end.declaredTotal !== renderedCount
+	)
+		return "declared_mismatch";
+	if (historyResponseIsCurrent) return null;
+	if (end.domHasEndMarker || continuationFollowed) return null;
+	if (
+		end.dataReadable &&
+		!end.dataHasContinuation &&
+		!end.domHasContinuation &&
+		end.dataItemCount > 0 &&
+		renderedCount >= end.dataItemCount &&
+		(end.domItemCount === null || renderedCount >= end.domItemCount)
+	)
+		return null;
+	if (end.verifiedEmpty && renderedCount === 0) return null;
+	return "no_end_proof";
+}
 
 /**
  * True only when the source proves exhaustion: a verified empty list has no
@@ -190,53 +283,9 @@ export function enumerationEnded(
 	continuationFollowed = false,
 	discardedRows = 0,
 ): boolean {
-	if (!end || end.pageBlocked !== false) return false;
-	const latestHistoryResponse = end.latestHistoryResponse;
-	const historyResponseIsCurrent = latestHistoryResponse?.recognized === true;
-	if (historyResponseIsCurrent && latestHistoryResponse.repeatedContinuation)
-		return false;
-	const dataHasContinuation = historyResponseIsCurrent
-		? latestHistoryResponse.hasContinuation
-		: end.dataHasContinuation;
-	const historySourceItemCount =
-		end.dataItemCount + (latestHistoryResponse?.continuationItemCount ?? 0);
-	const knownRowsExceedEmitted =
-		(end.domItemCount !== null && end.domItemCount > renderedCount) ||
-		(end.dataReadable && historySourceItemCount > renderedCount);
-	const renderedRowsMissingFromData =
-		!historyResponseIsCurrent &&
-		end.dataReadable &&
-		end.domItemCount !== null &&
-		end.domItemCount > end.dataItemCount;
-	const declaredMismatch =
-		!historyResponseIsCurrent &&
-		end.declaredTotal !== null &&
-		end.declaredTotal !== renderedCount;
-	if (
-		discardedRows > 0 ||
-		(!historyResponseIsCurrent && end.domHasContinuation) ||
-		dataHasContinuation ||
-		knownRowsExceedEmitted ||
-		renderedRowsMissingFromData ||
-		(end.verifiedEmpty &&
-			(renderedCount > 0 ||
-				(end.domItemCount !== null && end.domItemCount > 0))) ||
-		declaredMismatch
-	)
-		return false;
-	if (historyResponseIsCurrent) return true;
-	if (end.domHasEndMarker || continuationFollowed) return true;
-	if (
-		end.dataReadable &&
-		!end.dataHasContinuation &&
-		!end.domHasContinuation &&
-		end.dataItemCount > 0 &&
-		renderedCount >= end.dataItemCount &&
-		(end.domItemCount === null || renderedCount >= end.domItemCount)
-	)
-		return true;
-	if (end.verifiedEmpty) return renderedCount === 0;
-	return false;
+	return (
+		listEndGap(end, renderedCount, continuationFollowed, discardedRows) === null
+	);
 }
 
 const PAGE_DATA_HELPERS = String.raw`
@@ -301,15 +350,20 @@ const PAGE_DATA_HELPERS = String.raw`
 		try { return new URL(window.location.href); } catch { return null; }
 	};
 	const onPlaylistIndexPage = () => targetLocation()?.pathname === "/feed/playlists";
-	const onPlaylistPage = () => {
-		const url = targetLocation();
-		return url?.pathname === "/playlist" && Boolean(url.searchParams.get("list"));
+	// Set by readListEnd when the caller knows which playlist it opened. A page
+	// showing any other playlist is not that list's evidence.
+	let expectedListId = null;
+	const onExpectedPlaylist = (url) => {
+		const list = url?.searchParams.get("list");
+		return url?.pathname === "/playlist" && Boolean(list) &&
+			(expectedListId === null || list === expectedListId);
 	};
+	const onPlaylistPage = () => onExpectedPlaylist(targetLocation());
 	const onSubscriptionsPage = () => targetLocation()?.pathname === "/feed/channels";
 	const onTargetRoute = (kind) => {
 		const url = targetLocation();
 		if (kind === "history") return url?.pathname === "/feed/history";
-		if (kind === "playlist") return url?.pathname === "/playlist" && Boolean(url.searchParams.get("list"));
+		if (kind === "playlist") return onExpectedPlaylist(url);
 		if (kind === "playlist-index") return onPlaylistIndexPage();
 		if (kind === "subscriptions") return onSubscriptionsPage();
 		return false;
@@ -529,6 +583,9 @@ const LIST_END_FUNCTION = `(request) => {
 	${PAGE_DATA_HELPERS}
 	const kind = typeof request === "string" ? request : request.kind;
 	const sessionPresent = typeof request === "string" ? true : request.sessionPresent !== false;
+	if (typeof request !== "string" && typeof request.expectedListId === "string") {
+		expectedListId = request.expectedListId;
+	}
 	const facts = pageDataFacts(kind === "playlist-index");
 	const historyFacts = kind === "history" ? historyDataFacts() : [];
 	let declaredTotal = null;

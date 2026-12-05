@@ -30,6 +30,7 @@ import type {
 const HASH_SLUG_LEN = 32;
 const CENTS_MULTIPLIER = 100;
 const QFX_TRANSACTION_AMOUNT_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+const QFX_CURRENCY_SYMBOL_RE = /^[A-Z]{3}$/;
 
 // ─── Shared module-scope regexes (Biome useTopLevelRegex) ────────────────
 // These were hoisted from page.evaluate() callbacks when we moved DOM
@@ -382,6 +383,13 @@ function parseVisibleAmount(text: string, selectedRaw?: string, description?: st
 	if (!raw) {
 		return null;
 	}
+<<<<<<< HEAD
+=======
+	return amountTokenCents(match[0], text);
+}
+
+function amountTokenCents(raw: string, text: string): number | null {
+>>>>>>> origin/main
 	const leading = raw.trimStart()[0];
 	const cue = description ?? normalizedText.slice(0, match?.index ?? 0);
 	const sign =
@@ -393,6 +401,28 @@ function parseVisibleAmount(text: string, selectedRaw?: string, description?: st
 	const normalized = raw.replace(/[$,\s+()\-]/g, "");
 	const n = Number(normalized);
 	return Number.isFinite(n) ? Math.round(n * CENTS_MULTIPLIER) * sign : null;
+}
+
+/**
+ * The amount is the first money token that fills a whole column: the
+ * description can mention other amounts, and a balance column can follow the
+ * amount. Without such a column, the last token is the amount, because
+ * description text comes before it.
+ */
+function findAmountColumn(text: string): RegExpExecArray | undefined {
+	let last: RegExpExecArray | undefined;
+	for (const found of text.matchAll(new RegExp(AMOUNT_RE.source, "g"))) {
+		const before = text.slice(0, found.index).trimEnd();
+		const after = text.slice(found.index + found[0].length).trimStart();
+		if (
+			(before === "" || before.endsWith(",")) &&
+			(after === "" || after.startsWith(","))
+		) {
+			return found;
+		}
+		last = found;
+	}
+	return last;
 }
 
 function inferActivityStatus(text: string): CurrentActivityStatus {
@@ -476,6 +506,7 @@ function parseMdsActivityDataValues(
 		firstComma >= 0 && PENDING_RE.test(normalizedRaw.slice(0, firstComma))
 			? firstComma + 1
 			: 0;
+<<<<<<< HEAD
 	// The Amount column follows the description, so a price quoted inside the
 	// description must not win: take the rightmost money-shaped match.
 	const amountText = normalizedRaw.slice(searchStart);
@@ -490,6 +521,12 @@ function parseMdsActivityDataValues(
 	const amountRaw = useBare ? bare[1] : marked?.[0];
 	if (!amountRaw) return null;
 	const amountOffset = searchStart + (useBare ? bareIndex : marked!.index);
+=======
+	const afterDate = normalizedRaw.slice(searchStart);
+	const amountMatch = findAmountColumn(afterDate);
+	if (!amountMatch) return null;
+	const amountOffset = searchStart + amountMatch.index;
+>>>>>>> origin/main
 	// Extract before splitting: commas inside a dollar amount are not columns.
 	const beforeAmount = normalizedRaw.slice(0, amountOffset);
 	const withoutAmount =
@@ -532,9 +569,21 @@ function parseMdsActivityDataValues(
 		return null;
 	}
 
+<<<<<<< HEAD
 	const description = normalizeDescription(parts.slice(descriptionStart, amountIndex).join(", "));
 	const amountCents = parseVisibleAmount(amountText, amountRaw, description);
 	if (amountCents === null || !description || description.length > 240) {
+=======
+	const amountCents = amountTokenCents(amountMatch[0], afterDate);
+	if (amountCents === null) {
+		return null;
+	}
+
+	const description = normalizeDescription(
+		parts.slice(descriptionStart, amountIndex).join(", "),
+	);
+	if (!description || description.length > 240) {
+>>>>>>> origin/main
 		return null;
 	}
 
@@ -843,6 +892,39 @@ export interface QfxExtractionIntegrity {
 	sourceShapeValid: boolean;
 }
 
+/**
+ * The currency TRNAMT is denominated in. OFX lets a STMTTRN override the
+ * statement's CURDEF with a <CURRENCY> aggregate, whose CURSYM then names
+ * the amount's currency. <ORIGCURRENCY> is the opposite case: TRNAMT is
+ * already converted to CURDEF, so it does not change the label.
+ *
+ * Returns null when the row states a currency that cannot be read: labelling
+ * that amount with the statement default would assert a currency the source
+ * contradicts.
+ */
+function transactionCurrency(
+	txn: OfxValue,
+	statementCurrency: string,
+): string | null {
+	const stated = ofxGet(txn, "CURRENCY");
+	if (stated === undefined) {
+		return statementCurrency;
+	}
+	const symbol = normalizeCurrencyCode(
+		ofxString(ofxGet(stated, "CURSYM")) ?? "",
+	);
+	return QFX_CURRENCY_SYMBOL_RE.test(symbol) ? symbol : null;
+}
+
+/**
+ * ISO 4217 codes are upper case, but OFX writers do not all follow that
+ * (`<CURDEF>usd`). Compare and emit them in upper case so a lower-case code
+ * names the same currency instead of failing the records' `^[A-Z]{3}$` check.
+ */
+export function normalizeCurrencyCode(code: string): string {
+	return code.trim().toUpperCase();
+}
+
 function extractTransactions(
 	stmt: OfxValue,
 	currency: string,
@@ -866,8 +948,10 @@ function extractTransactions(
 		const fitid = ofxString(ofxGet(t, "FITID")) ?? "";
 		const date = ofxDateToIso(ofxGet(t, "DTPOSTED"));
 		const parsedDate = date ? Date.parse(`${date}T00:00:00.000Z`) : Number.NaN;
+		const txnCurrency = transactionCurrency(t, currency);
 		if (
 			!(
+				txnCurrency &&
 				QFX_TRANSACTION_AMOUNT_RE.test(amtStr) &&
 				Number.isFinite(Number(amtStr)) &&
 				Number.isSafeInteger(amountCents) &&
@@ -883,7 +967,7 @@ function extractTransactions(
 			fitid,
 			date,
 			amount_cents: amountCents,
-			currency,
+			currency: txnCurrency,
 			type: ofxString(ofxGet(t, "TRNTYPE")),
 			name: ofxString(ofxGet(t, "NAME")),
 			memo: ofxString(ofxGet(t, "MEMO")),
@@ -902,7 +986,10 @@ function extractTransactions(
 	};
 }
 
-function extractBalance(stmt: OfxValue): QfxBalance | null {
+function extractBalance(
+	stmt: OfxValue,
+	currency: string,
+): QfxBalance | null {
 	const ledgerBal = ofxGet(stmt, "LEDGERBAL");
 	const availBal = ofxGet(stmt, "AVAILBAL");
 	if (!(ledgerBal || availBal)) {
@@ -922,6 +1009,7 @@ function extractBalance(stmt: OfxValue): QfxBalance | null {
 			ledgerAmt === null ? null : Math.round(ledgerAmt * CENTS_MULTIPLIER),
 		available_cents:
 			availAmt === null ? null : Math.round(availAmt * CENTS_MULTIPLIER),
+		currency,
 	};
 }
 
@@ -975,9 +1063,10 @@ export function extractFromQfx(
 		};
 	}
 
-	const currency = ofxString(ofxGet(stmt, "CURDEF")) ?? "USD";
+	const curdef = ofxString(ofxGet(stmt, "CURDEF"));
+	const currency = curdef === null ? "USD" : normalizeCurrencyCode(curdef);
 	const { transactions, integrity } = extractTransactions(stmt, currency);
-	const balance = extractBalance(stmt);
+	const balance = extractBalance(stmt, currency);
 	return { transactions, balance, integrity };
 }
 

@@ -1056,7 +1056,7 @@ test("createChatGptApi.fetchBatch posts capped conversation batch requests", asy
 	assert.deepEqual(backendCalls, [
 		{
 			auth: { accessToken: "fake-token", deviceId: "fake-device" },
-			body: { conversation_ids: ["c1", "c2"] },
+			body: { conversation_ids: ["c1", "c2"], include_full_history: true },
 			method: "POST",
 			parseJson: true,
 			path: "/conversations/batch",
@@ -3564,7 +3564,70 @@ test("runMessagesAndConversationsWithDetail: batch detail happy path avoids per-
 	assert.deepEqual(coverage.gapKeys, []);
 });
 
-test("runMessagesAndConversationsWithDetail: batch omissions fall back only for omitted ids", async () => {
+test("runMessagesAndConversationsWithDetail: capped batch requests hold the same ids whatever the response timing", async () => {
+	// Replay serves recorded batch responses by request body, so a capped run
+	// must send the same batches however fast the provider answers. Each batch
+	// covers the conversations the cap can still hydrate when the pass starts.
+	const runWithBatchDelays = async (delaysMs: readonly number[]) => {
+		const harness = makeRecordingEmit(validateRecord);
+		const batchCalls: string[][] = [];
+		const fetches: string[] = [];
+		const api: ChatGptApi = {
+			auth: (): Promise<never> =>
+				Promise.reject(new Error("fakeApi.auth() unused in this test")),
+			fetch: (path: string): Promise<ChatGptFetchResult> => {
+				fetches.push(path);
+				return Promise.resolve(
+					makeDetailOkForConversation(path.replace("/conversation/", "")),
+				);
+			},
+			fetchBatch: async (
+				ids: readonly string[],
+			): Promise<ChatGptFetchResult[]> => {
+				const delayMs = delaysMs[batchCalls.length] ?? 0;
+				batchCalls.push([...ids]);
+				await new Promise((resolve) => setTimeout(resolve, delayMs));
+				return ids.map((id) => makeDetailOkForConversation(id));
+			},
+		};
+		const deps: StreamDeps = {
+			api,
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			progress: (): Promise<void> => Promise.resolve(),
+			requested: new Map(
+				["conversations", "messages"].map((name) => [name, { name }]),
+			),
+		};
+		const coverage = await runMessagesAndConversationsWithDetail(
+			deps,
+			Array.from({ length: 40 }, (_, i) => makeConvo({ id: `convo-${i}` })),
+			makeEmitConversation(deps),
+			{
+				random: () => 0,
+				sleep: () => undefined,
+				runBudget: new ChatGptRunBudget({ maxFetches: 35 }),
+				batchMaxParallelism: 4,
+			},
+		);
+		return { batchCalls, fetches, hydrated: coverage.hydratedKeys };
+	};
+	const ids = (from: number, to: number) =>
+		Array.from({ length: to - from }, (_, i) => `convo-${from + i}`);
+	// The second batch answers last, after the lane has hydrated the first.
+	for (const delaysMs of [[0, 0, 0, 0], [0, 30, 0, 0]]) {
+		const run = await runWithBatchDelays(delaysMs);
+		assert.deepEqual(
+			run.batchCalls,
+			[ids(0, 10), ids(10, 20), ids(20, 30), ids(30, 35)],
+			`batch ids with batch response delays ${delaysMs.join(",")} ms`,
+		);
+		assert.deepEqual(run.fetches, [], "every hydrated conversation came from a batch");
+		assert.deepEqual(run.hydrated, ids(0, 35));
+	}
+});
+
+test("runMessagesAndConversationsWithDetail: an id a lane batch omits is requested in a batch of its own", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	const batchCalls: string[][] = [];
 	const fetches: string[] = [];
@@ -3580,7 +3643,7 @@ test("runMessagesAndConversationsWithDetail: batch omissions fall back only for 
 			batchCalls.push([...ids]);
 			return Promise.resolve(
 				ids
-					.filter((id) => id !== "convo-2")
+					.filter((id) => id !== "convo-2" || ids.length === 1)
 					.map((id) => makeDetailOkForConversation(id)),
 			);
 		},
@@ -3606,12 +3669,11 @@ test("runMessagesAndConversationsWithDetail: batch omissions fall back only for 
 		{ random: () => 0, sleep: () => undefined },
 	);
 
-	assert.deepEqual(batchCalls, [["convo-1", "convo-2", "convo-3"]]);
-	assert.deepEqual(
-		fetches,
-		["/conversation/convo-2"],
-		"only the omitted id falls back to per-id GET",
-	);
+	assert.deepEqual(batchCalls, [
+		["convo-1", "convo-2", "convo-3"],
+		["convo-2"],
+	]);
+	assert.deepEqual(fetches, [], "no detail comes from the single read");
 	assert.deepEqual(coverage.hydratedKeys, ["convo-1", "convo-2", "convo-3"]);
 	assert.deepEqual(coverage.gapKeys, []);
 });
@@ -3832,7 +3894,8 @@ test("runMessagesAndConversationsWithDetail: a short batch or served 429 resets 
 			});
 			await new Promise((resolve) => setImmediate(resolve));
 			activeBatchRequests -= 1;
-			if (ids[0] === "convo-41") {
+			if (ids[0] === "convo-41" && ids.length > 1) {
+				// The lane batch omits convo-41; its own batch returns it.
 				return ids.slice(1).map((id) => makeDetailOkForConversation(id));
 			}
 			if (ids[0] === "convo-51") {
@@ -3888,7 +3951,7 @@ test("runMessagesAndConversationsWithDetail: a short batch or served 429 resets 
 	assert.deepEqual(coverage.gapKeys, []);
 });
 
-test("runMessagesAndConversationsWithDetail: unavailable batch endpoint degrades to existing GET path", async () => {
+test("runMessagesAndConversationsWithDetail: an unavailable batch endpoint reports conversations incomplete, not short", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	const batchCalls: string[][] = [];
 	const fetches: string[] = [];
@@ -3926,14 +3989,24 @@ test("runMessagesAndConversationsWithDetail: unavailable batch endpoint degrades
 		{ random: () => 0, sleep: () => undefined },
 	);
 
-	assert.deepEqual(batchCalls, [["convo-1", "convo-2", "convo-3"]]);
-	assert.deepEqual(fetches, [
-		"/conversation/convo-1",
-		"/conversation/convo-2",
-		"/conversation/convo-3",
+	assert.deepEqual(batchCalls, [
+		["convo-1", "convo-2", "convo-3"],
+		["convo-1"],
+		["convo-2"],
+		["convo-3"],
 	]);
-	assert.deepEqual(coverage.hydratedKeys, ["convo-1", "convo-2", "convo-3"]);
-	assert.deepEqual(coverage.gapKeys, []);
+	assert.deepEqual(
+		fetches,
+		["/conversation/convo-1", "/conversation/convo-2", "/conversation/convo-3"],
+		"the single read only tells a present conversation from a gone one",
+	);
+	assert.deepEqual(coverage.hydratedKeys, []);
+	assert.deepEqual(coverage.gapKeys, ["convo-1", "convo-2", "convo-3"]);
+	assert.equal(
+		harness.emitted.some((record) => record.stream === "messages"),
+		false,
+		"no message comes from the single read, which leaves out hidden nodes",
+	);
 	assert.deepEqual(
 		diagnostics.filter((line) => line.includes("batch conversation-detail")),
 		[
@@ -3967,9 +4040,12 @@ test("runMessagesAndConversationsWithDetail: planned provider deferrals of batch
 		},
 		fetchBatch: (ids: readonly string[]): Promise<ChatGptFetchResult[]> => {
 			batchCalls.push([...ids]);
-			// The circuit is open for the first three requests. Each is deferred
-			// before it reaches the endpoint.
-			if (batchCalls.length <= 3) {
+			// The circuit is open for the first three lane batches. Each is
+			// deferred before it reaches the endpoint.
+			if (
+				ids.length > 1 &&
+				batchCalls.filter((call) => call.length > 1).length <= 3
+			) {
 				return Promise.reject(
 					new ChatGptPlannedProviderBudgetDeferredError(
 						"ChatGPT provider budget gate closed (circuit_open); deferring remaining conversation details",
@@ -3999,17 +4075,18 @@ test("runMessagesAndConversationsWithDetail: planned provider deferrals of batch
 	);
 
 	assert.deepEqual(
-		batchCalls,
+		batchCalls.filter((call) => call.length > 1),
 		Array.from({ length: 6 }, (_, chunk) =>
 			ids.slice(chunk * 10, chunk * 10 + 10),
 		),
 		"every chunk is still requested as a batch",
 	);
 	assert.deepEqual(
-		fetches,
-		ids.slice(0, 30).map((id) => `/conversation/${id}`),
-		"only the deferred chunks are fetched one at a time",
+		batchCalls.filter((call) => call.length === 1),
+		ids.slice(0, 30).map((id) => [id]),
+		"only the deferred chunks are requested one conversation at a time",
 	);
+	assert.deepEqual(fetches, [], "no detail comes from the single read");
 	assert.deepEqual(coverage.hydratedKeys, ids);
 	assert.deepEqual(coverage.gapKeys, []);
 	assert.deepEqual(
@@ -10906,6 +10983,96 @@ test("runSharedConversationsStream: paginates shared conversations and emits STA
 	assert.equal(coverage.covered, 101);
 });
 
+async function assertRepeatedSharesPageIsIncomplete(
+	second: (firstPage: Record<string, unknown>[]) => Record<string, unknown>[],
+): Promise<void> {
+	const firstPageItems = Array.from({ length: 100 }, (_, idx) => ({
+		share_id: `s-${idx}`,
+		conversation_id: `c-${idx}`,
+		title: `Share ${idx}`,
+		create_time: 1_700_000_000 + idx,
+	}));
+	{
+		const { deps, emitted, messages } = makeHarness({
+			fetchQueue: [
+				{ status: 200, json: { items: firstPageItems } },
+				{ status: 200, json: { items: second(firstPageItems) } },
+			],
+			requested: ["shared_conversations"],
+		});
+
+		await runSharedConversationsStream(deps);
+
+		assert.equal(
+			emitted.filter((r) => r.stream === "shared_conversations").length,
+			100,
+		);
+		assert.equal(sharedConversationsCoverage(messages), undefined);
+		assert.equal(
+			messages.filter(
+				(m) => m.type === "STATE" && m.stream === "shared_conversations",
+			).length,
+			0,
+		);
+		const skip = messages.find(
+			(m): m is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
+				m.type === "SKIP_RESULT" && m.stream === "shared_conversations",
+		);
+		assert.equal(skip?.reason, "shared_conversations_page_repeated");
+	}
+}
+
+test("runSharedConversationsStream: a short page that only repeats shares already read is not a complete scan", async () => {
+	await assertRepeatedSharesPageIsIncomplete((first) => first.slice(70));
+});
+
+test("runSharedConversationsStream: a full page that only repeats shares already read is not a complete scan", async () => {
+	await assertRepeatedSharesPageIsIncomplete((first) => [
+		...first.slice(90),
+		...first.slice(0, 90),
+	]);
+});
+
+test("runSharedConversationsStream: a short last page that overlaps the previous one still completes", async () => {
+	const firstPageItems = Array.from({ length: 100 }, (_, idx) => ({
+		share_id: `s-${idx}`,
+		conversation_id: `c-${idx}`,
+		title: `Share ${idx}`,
+		create_time: 1_700_000_000 + idx,
+	}));
+	const { deps, emitted, messages } = makeHarness({
+		fetchQueue: [
+			{ status: 200, json: { items: firstPageItems } },
+			{
+				status: 200,
+				json: {
+					items: [
+						firstPageItems[99],
+						{
+							share_id: "s-100",
+							conversation_id: "c-100",
+							title: "New share",
+							create_time: 1_700_000_100,
+						},
+					],
+				},
+			},
+		],
+		requested: ["shared_conversations"],
+	});
+
+	await runSharedConversationsStream(deps);
+
+	assert.equal(
+		emitted.filter((r) => r.stream === "shared_conversations").length,
+		101,
+	);
+	const coverage = sharedConversationsCoverage(messages);
+	assert.ok(coverage);
+	assert.equal(coverage.considered, 101);
+	assert.equal(coverage.covered, 101);
+});
+
 test("runSharedConversationsStream: hitting the PAGINATION_SAFETY_LIMIT with more full pages remaining is truncation — no coverage, no STATE, no fingerprint pruning", async () => {
 	// 51 full (100-item) pages so offset crosses the 5000-item safety cap while
 	// every page is still full — unambiguous proof there was more to list.
@@ -11466,6 +11633,75 @@ test("runSharedConversationsStream: a deleted share is pruned so it does not blo
 		"the re-shared conversation re-emits after having been pruned",
 	);
 	assert.equal(shares[0]?.data.id, "s-1");
+});
+
+test("a shared link row without an id does not prune known shares", async () => {
+	const shareA = {
+		share_id: "share-a",
+		conversation_id: "conversation-a",
+		title: "Share A",
+		create_time: 1_700_000_000,
+	};
+	const first = makeHarness({
+		fetchQueue: [{ status: 200, json: { items: [shareA] } }],
+		requested: ["shared_conversations"],
+	});
+	await runSharedConversationsStream(first.deps, {});
+	const priorCursor = lastStateCursor(first.messages, "shared_conversations");
+
+	const malformed = makeHarness({
+		fetchQueue: [
+			{
+				status: 200,
+				json: {
+					items: [
+						{
+							conversation_id: "conversation-a",
+							title: "Share A",
+							create_time: 1_700_000_000,
+						},
+					],
+				},
+			},
+		],
+		requested: ["shared_conversations"],
+	});
+	await runSharedConversationsStream(malformed.deps, {
+		shared_conversations: priorCursor,
+	});
+	const malformedCursor = lastStateCursor(
+		malformed.messages,
+		"shared_conversations",
+	);
+	assert.ok(
+		"share-a" in (malformedCursor.fingerprints as Record<string, unknown>),
+		"a malformed row leaves earlier share fingerprints in saved state",
+	);
+	const malformedCoverage = sharedConversationsCoverage(malformed.messages);
+	assert.ok(malformedCoverage);
+	const covered = malformedCoverage.covered;
+	const considered = malformedCoverage.considered;
+	assert.ok(typeof covered === "number" && typeof considered === "number");
+	assert.ok(
+		covered < considered,
+		"a malformed row must not claim full coverage",
+	);
+
+	const cleanEmpty = makeHarness({
+		fetchQueue: [{ status: 200, json: { items: [] } }],
+		requested: ["shared_conversations"],
+	});
+	await runSharedConversationsStream(cleanEmpty.deps, {
+		shared_conversations: priorCursor,
+	});
+	const emptyCursor = lastStateCursor(
+		cleanEmpty.messages,
+		"shared_conversations",
+	);
+	assert.ok(
+		!("share-a" in (emptyCursor.fingerprints as Record<string, unknown>)),
+		"a clean empty scan still prunes the missing share",
+	);
 });
 
 // ─── Cold-state preflight source-pressure classifier ─────────────────────
@@ -13859,8 +14095,13 @@ async function collectWithOversizeMessage(
 					},
 				});
 			}
-			if (path.endsWith("/big-convo")) {
-				return Promise.resolve({ status: 200, json: detail });
+			// The full detail comes from the batch endpoint; the single read
+			// leaves out hidden nodes and is never the message source.
+			if (path === "/conversations/batch") {
+				return Promise.resolve({
+					status: 200,
+					json: [{ ...detail, id: "big-convo" }],
+				});
 			}
 			return Promise.resolve({ status: 404, json: null });
 		}) as Page["evaluate"],

@@ -29,6 +29,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { CodexArtifactLedger } from "./artifact-ledger.ts";
 import { cursorKeyForEntry } from "./index.ts";
 
 // ─── cursorKeyForEntry (pure, I/O-free) ─────────────────────────────────
@@ -60,6 +61,23 @@ test("cursorKeyForEntry: keys by the UUID extracted from the filename, ignoring 
 test("cursorKeyForEntry: falls back to the full path for a filename with no extractable UUID", () => {
 	const path = "/home/user/.codex/sessions/2026/04/15/rollout-legacy.jsonl";
 	assert.equal(cursorKeyForEntry({ file: "rollout-legacy.jsonl", path }), path);
+});
+
+test("cursorKeyForEntry normalizes differently cased filenames to the same key", () => {
+	const id = "11111111-abcd-4321-abcd-111111111111";
+	const upper = rolloutFileName(id.toUpperCase());
+	const lower = rolloutFileName(id);
+	assert.equal(cursorKeyForEntry({ file: upper, path: `before/${upper}` }), id);
+	assert.equal(cursorKeyForEntry({ file: lower, path: `after/${lower}` }), id);
+});
+
+test("cursorKeyForEntry retains separate legacy keys when a parent name resembles a rollout", () => {
+	const file = "rollout-legacy.jsonl";
+	const parent = rolloutFileName("11111111-abcd-4321-abcd-111111111111");
+	const first = `first/${parent}/${file}`;
+	const second = `second/${parent}/${file}`;
+	assert.equal(cursorKeyForEntry({ file, path: first }), first);
+	assert.equal(cursorKeyForEntry({ file, path: second }), second);
 });
 
 const QUIET_OFF = { PDPP_CODEX_ACTIVE_ROLLOUT_QUIET_MS: "0" } as const;
@@ -551,4 +569,34 @@ test("safety case 4 (naming-collision guard): the filesystem relocation concept 
 		parsersSource.includes("archived: t.archived === 1 || t.archived === true"),
 		"threads.archived (Codex's own in-app archive boolean) is untouched by this change",
 	);
+});
+
+test("artifact ledger retries a failed body by identity without disturbing a sibling", () => {
+	const ledger = new CodexArtifactLedger({ enabled: true });
+	const earlier = "a".repeat(64);
+	const latest = "b".repeat(64);
+	ledger.record("synthetic-a", "failed", null);
+	assert.equal(ledger.capturedMarker("synthetic-a", earlier), undefined);
+	assert.equal(ledger.isSettled("synthetic-a", earlier), false);
+	assert.equal(ledger.capturedMarker("synthetic-b", earlier), earlier);
+	assert.equal(ledger.isSettled("synthetic-b", earlier), true);
+	assert.equal(ledger.pendingUpload, 0);
+	ledger.record("synthetic-a", "captured", latest);
+	ledger.noteBackfilled("synthetic-a");
+	assert.equal(ledger.size, 0);
+	assert.equal(ledger.capturedMarker("synthetic-a", earlier), latest);
+	assert.deepEqual([...ledger.backfilled], ["synthetic-a"]);
+	assert.equal(ledger.pendingUpload, 1);
+});
+
+test("capture-disabled ledger carries prior evidence without creating a new upload debt", () => {
+	const ledger = new CodexArtifactLedger({ enabled: false });
+	const prior = "c".repeat(64);
+	ledger.record("synthetic-a", "failed", null);
+	ledger.record("synthetic-b", "captured", "d".repeat(64));
+	assert.equal(ledger.isSettled("synthetic-a", undefined), true);
+	assert.equal(ledger.capturedMarker("synthetic-a", prior), prior);
+	assert.equal(ledger.capturedMarker("synthetic-b", undefined), undefined);
+	assert.equal(ledger.size, 0);
+	assert.equal(ledger.pendingUpload, 0);
 });

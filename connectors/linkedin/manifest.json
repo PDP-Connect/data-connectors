@@ -9,7 +9,11 @@
 	},
 	"connector_key": "linkedin",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/linkedin",
+<<<<<<< HEAD
 	"version": "0.3.45",
+=======
+	"version": "0.3.54",
+>>>>>>> origin/main
 	"display_name": "LinkedIn",
 	"brand": {
 		"icon": "icon.svg",

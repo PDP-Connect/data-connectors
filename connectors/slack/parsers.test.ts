@@ -55,6 +55,9 @@ test("parseBlob: returns empty object for null / empty / garbage", () => {
 	assert.deepEqual(parseBlob(undefined), {});
 	assert.deepEqual(parseBlob(""), {});
 	assert.deepEqual(parseBlob("{not json"), {});
+	for (const payload of ["null", "[]", "true", "17", '"text"']) {
+		assert.deepEqual(parseBlob(payload), {});
+	}
 });
 
 test("parseBlob: decodes Uint8Array payload", () => {
@@ -311,6 +314,59 @@ test("buildMessageRecord: pulls counts + thread + reactions from blob", () => {
 	assert.equal(rec.edited_ts, "1713999991.000000");
 });
 
+function messageRecordWithReactions(reactions: unknown) {
+	const row: MessageRow = {
+		CHANNEL_ID: "C-invented",
+		TS: "1714000000.000100",
+		THREAD_TS: null,
+		IS_PARENT: 0,
+		TXT: "synthetic reaction test",
+		NUM_FILES: null,
+		DATA: JSON.stringify({ reactions }),
+	};
+	return buildMessageRecord(parseMessageRow(row, "2026-04-22T00:00:00.000Z"));
+}
+
+test("buildMessageRecord: null reactions do not discard the message", () => {
+	const rec = messageRecordWithReactions([
+		null,
+		{ count: 2 },
+		{ users: ["invented-a", "invented-b"] },
+	]);
+	assert.equal(rec.id, "C-invented:1714000000.000100");
+	assert.equal(rec.text, "synthetic reaction test");
+	assert.equal(rec.reaction_count, 4);
+});
+
+test("buildMessageRecord: ignores non-object reaction entries", () => {
+	const rec = messageRecordWithReactions([
+		false,
+		true,
+		7,
+		"invented-reaction",
+		{ count: 2 },
+		{ users: ["invented-a", "invented-b"] },
+	]);
+	assert.equal(rec.reaction_count, 4);
+});
+
+test("buildMessageRecord: empty or non-array reactions count as zero", () => {
+	for (const reactions of [undefined, null, [], {}, "invented", 7, false]) {
+		assert.equal(messageRecordWithReactions(reactions).reaction_count, 0);
+	}
+});
+
+test("buildMessageRecord: preserves counts, zero and users fallback", () => {
+	const rec = messageRecordWithReactions([
+		{ count: 3, users: ["invented-a"] },
+		{ count: 0, users: ["invented-b", "invented-c"] },
+		{ users: ["invented-d", "invented-e"] },
+		{},
+	]);
+	assert.equal(rec.reaction_count, 5);
+	assert.equal(messageRecordWithReactions([{ count: 0 }]).reaction_count, 0);
+});
+
 test("buildReactionRecords: expands (emoji, user) into per-user rows", () => {
 	const parsed = parseMessageRow(
 		messageRowFromFixture(),
@@ -354,6 +410,30 @@ test("buildMessageAttachmentRecords: one per attachment, id ordered by index", (
 });
 
 // ─── File + canvas + channel-canvas index ──────────────────────────────
+
+test("literal-null message and file blobs use archive columns", () => {
+	const row = { ...messageRowFromFixture(), DATA: "null" };
+	const message = () =>
+		buildMessageRecord(parseMessageRow(row, "2026-04-22T00:00:00.000Z"));
+	const file = () =>
+		buildFileRecord({
+			id: "F1",
+			filename: "a.pdf",
+			url: "https://files.slack.com/a.pdf",
+			mode: "hosted",
+			data: "null",
+		});
+	assert.doesNotThrow(message);
+	assert.doesNotThrow(file);
+	assert.equal(message().id, "C1:1714000000.000100");
+	assert.equal(message().sent_at, tsToIso(row.TS));
+	assert.equal(message().user_id, null);
+	assert.equal(message().metadata_event_type, null);
+	assert.equal(file().id, "F1");
+	assert.equal(file().name, "a.pdf");
+	assert.equal(file().mimetype, null);
+	assert.equal(file().created_at, null);
+});
 
 test("buildFileRecord: flattens core file metadata", () => {
 	const rec = buildFileRecord({

@@ -8,7 +8,7 @@ import {
 	enumerationEnded,
 	readHistoryResponseEvidence,
 	type ListEnd,
-	readListEnd,
+	readListEnd, requirePlaylistListId,
 	readPageReadiness,
 } from "./page-evidence.ts";
 
@@ -246,6 +246,70 @@ test("the selected liked-videos tab's recognized empty message proves an empty l
 	setPageLocation(window, "https://www.youtube.com/playlist?list=LL");
 	try {
 		assert.equal(readListEnd("playlist").verifiedEmpty, true);
+	} finally {
+		globals.document = undefined;
+		globals.window = undefined;
+	}
+});
+
+test("an empty page of another playlist is not evidence for the playlist the caller opened", () => {
+	const data = {
+		contents: {
+			twoColumnBrowseResultsRenderer: {
+				tabs: [
+					{
+						tabRenderer: {
+							selected: true,
+							content: {
+								sectionListRenderer: {
+									contents: [
+										{
+											itemSectionRenderer: {
+												contents: [
+													{
+														messageRenderer: {
+															text: {
+																runs: [{ text: "No videos in this playlist" }],
+															},
+														},
+													},
+												],
+											},
+										},
+									],
+								},
+							},
+						},
+					},
+				],
+			},
+		},
+	};
+	const { document, window } = parseHTML(
+		`<script>var ytInitialData = ${JSON.stringify(data)};</script>`,
+	);
+	const globals = globalThis as Record<string, unknown>;
+	globals.document = document;
+	globals.window = window;
+	try {
+		// Redirected to a different, empty playlist while reading liked videos.
+		setPageLocation(window, "https://www.youtube.com/playlist?list=PLsomeoneelse");
+		const elsewhere = readListEnd({
+			kind: "playlist",
+			sessionPresent: true,
+			expectedListId: "LL",
+		});
+		assert.equal(elsewhere.verifiedEmpty, false);
+		assert.equal(elsewhere.pageBlocked, true);
+		// The same empty page on the opened playlist is still proof.
+		setPageLocation(window, "https://www.youtube.com/playlist?list=LL");
+		const opened = readListEnd({
+			kind: "playlist",
+			sessionPresent: true,
+			expectedListId: "LL",
+		});
+		assert.equal(opened.verifiedEmpty, true);
+		assert.equal(opened.pageBlocked, false);
 	} finally {
 		globals.document = undefined;
 		globals.window = undefined;
@@ -717,4 +781,19 @@ test("only an authenticated selected history empty message proves a zero-row end
 		globals.document = undefined;
 		globals.window = undefined;
 	}
+});
+
+test("a playlist read without a list parameter fails closed", () => {
+	assert.throws(
+		() => requirePlaylistListId("https://www.youtube.com/playlist"),
+		/youtube_playlist_url_missing_list/,
+	);
+	assert.throws(
+		() => requirePlaylistListId("https://www.youtube.com/playlist?list="),
+		/youtube_playlist_url_missing_list/,
+	);
+	assert.equal(
+		requirePlaylistListId("https://www.youtube.com/playlist?list=LL"),
+		"LL",
+	);
 });

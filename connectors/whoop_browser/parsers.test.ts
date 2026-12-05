@@ -1005,6 +1005,8 @@ test("start_at is a range's lower bound: an open upper is a null end; no lower, 
 			`[,'${B}')`,
 			`['${A}','soon')`,
 			"['2026-09-14','2026-09-15')",
+			"['2026-09-14T24:00:00Z',)",
+			`['${A}','2026-09-15T24:00:00+1000']`,
 		]) {
 			assert.deepEqual(
 				kinds(builtWith(stream, { during })),

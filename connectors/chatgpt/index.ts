@@ -5,9 +5,11 @@
 
 /**
  * PDPP ChatGPT Connector (v0.2.0)
- * Change note: conversation detail hydration prefers ChatGPT's capped batch
- * endpoint and falls back to the existing per-id detail fetch for omissions or
- * endpoint unavailability.
+ * Change note: conversation detail hydration reads ChatGPT's capped batch
+ * endpoint, the only one that returns a conversation's full mapping. A
+ * conversation a lane batch does not return is requested in a batch of its
+ * own; `GET /conversation/{id}` is read only for its status, because it leaves
+ * out hidden nodes.
  *
  * Uses an isolated Patchright profile under the deployment-owned profile root
  * (host default `~/.pdpp/profiles/chatgpt/`) via `acquireIsolatedBrowser`. Initial credentialing happens through the
@@ -2060,7 +2062,12 @@ export function createChatGptApi({
 				projection,
 			});
 		},
-		async fetchBatch(ids: readonly string[]): Promise<ChatGptFetchResult[]> {
+		async fetchBatch(
+			ids: readonly string[],
+			{
+				laneContext,
+			}: { laneContext?: AdaptiveLaneRunContext | undefined } = {},
+		): Promise<ChatGptFetchResult[]> {
 			const conversationIds = Array.from(ids);
 			if (conversationIds.length > CHATGPT_CONVERSATION_BATCH_MAX_IDS) {
 				throw new Error(
@@ -2071,8 +2078,11 @@ export function createChatGptApi({
 				return [];
 			}
 			const result = await fetchWithRetry("/conversations/batch", {
-				body: { conversation_ids: conversationIds },
+				// The full mapping, hidden nodes included. The web app sends
+				// `false` when it needs only the conversation's metadata.
+				body: { conversation_ids: conversationIds, include_full_history: true },
 				captureResult: true,
+				laneContext,
 				method: "POST",
 				parseJson: true,
 			});
@@ -2406,6 +2416,13 @@ export {
 
 export interface StreamDeps {
 	api: ChatGptApi;
+	/**
+	 * The run's `emittedAt` (read once per run), used for every STATE
+	 * timestamp. Replay returns recorded clock values in read order, so a fresh
+	 * clock read late in a run gets a different value whenever replay reads the
+	 * clock a different number of times, and `final_state` stops matching.
+	 */
+	emittedAt?: string;
 	/** Optional clock seam for deterministic list retry tests. */
 	sleep?: (milliseconds: number) => Promise<void>;
 	detailGaps?: CollectContext["detailGaps"];
@@ -2470,6 +2487,25 @@ export interface StreamDeps {
 		c: ConversationListItem,
 		outcome: "settled" | "retry",
 	) => Promise<void>;
+}
+
+/** The `fetched_at` a STATE cursor stores: the run's emittedAt. */
+function stateFetchedAt(deps: Pick<StreamDeps, "emittedAt">): string {
+	return deps.emittedAt ?? nowIso();
+}
+
+/**
+ * The clock the messages STATE reads for `pacing_recorded_at_ms`: the run's
+ * emittedAt, for the reason `StreamDeps.emittedAt` gives. The warm-start
+ * staleness guard then measures from the start of the run that learned the
+ * interval, which can only make a learned interval look older, never fresher.
+ */
+function statePacingClock(
+	deps: Pick<StreamDeps, "emittedAt">,
+): () => number {
+	const emittedAtMs =
+		deps.emittedAt === undefined ? Number.NaN : Date.parse(deps.emittedAt);
+	return Number.isFinite(emittedAtMs) ? () => emittedAtMs : Date.now;
 }
 
 /** Mutable holder shared by the recovery and forward detail passes of one run. */
@@ -2553,7 +2589,7 @@ export async function runMemoriesStream(deps: StreamDeps): Promise<void> {
 	deps.emit({
 		type: "STATE",
 		stream: "memories",
-		cursor: { fetched_at: nowIso() },
+		cursor: { fetched_at: stateFetchedAt(deps) },
 	});
 	deps.emit(
 		buildChatGptRejectAwareFullScanCoverageMessage(
@@ -2640,7 +2676,7 @@ export async function runCustomInstructionsStream(
 	deps.emit({
 		type: "STATE",
 		stream: "custom_instructions",
-		cursor: { fetched_at: nowIso(), fingerprints: fingerprintCursor.toState() },
+		cursor: { fetched_at: stateFetchedAt(deps), fingerprints: fingerprintCursor.toState() },
 	});
 	// A singleton full scan: the account has exactly one custom-instructions
 	// boundary, and reaching here means it was successfully observed (readable
@@ -2657,9 +2693,9 @@ export async function runCustomInstructionsStream(
 }
 
 const ACCOUNTS_CHECK_PATH = "/accounts/check/v4-2023-04-27";
-// Set by the PageShim (mobile) entry. That host has no node:crypto and never
-// persists STATE, so the fingerprint gate has nothing to compare against there:
-// the plan is emitted on every run without a fingerprint STATE.
+// Set by the PageShim (mobile) entry, which added the plan when that host had
+// no node:crypto, so the fingerprint gate had nothing to hash with there: the
+// plan is emitted on every run without a fingerprint STATE.
 const CHATGPT_ACCOUNT_PLAN_STATELESS_ENV =
 	"PDPP_CHATGPT_ACCOUNT_PLAN_STATELESS";
 
@@ -2760,7 +2796,7 @@ export async function runAccountPlanStream(
 	deps.emit({
 		type: "STATE",
 		stream: "account_plan",
-		cursor: { fetched_at: nowIso(), fingerprints: fingerprintCursor.toState() },
+		cursor: { fetched_at: stateFetchedAt(deps), fingerprints: fingerprintCursor.toState() },
 	});
 	deps.emit(buildFullScanCoverageMessage("account_plan", records.length));
 }
@@ -2913,6 +2949,18 @@ export async function processConversationDetail(
 			performance.now() - processingStarted,
 		);
 	};
+	if (detail.fullHistoryUnavailable) {
+		// The source answered for the conversation, but only with the view that
+		// leaves out hidden nodes. Emit no message from it: the retryable gap
+		// keeps the whole conversation owed.
+		reportProcessingTime();
+		await emitConversation(c, null);
+		const reason = "detail_full_history_unavailable";
+		if (!deps.conversationDetailOnly) {
+			await deps.emit(makeIncompleteConversationDetailGap(c, reason));
+		}
+		return { complete: false, reason };
+	}
 	if (detail.status !== 200 || !detail.json?.mapping) {
 		chatGptDiagnostic(
 			`${detail.status === 200 ? "missing_mapping" : "http_error"}: a conversation detail returned http ${detail.status}`,
@@ -3530,7 +3578,7 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 		deps.emit({
 			type: "STATE",
 			stream: "custom_gpts",
-			cursor: { fetched_at: nowIso() },
+			cursor: { fetched_at: stateFetchedAt(deps) },
 		});
 		// A clean walk proves coverage of each distinct owned ID once; a listed
 		// item rejected for a missing id keeps `covered` below `considered`.
@@ -3565,10 +3613,27 @@ export async function runSharedConversationsStream(
 	let offset = 0;
 	const limit = 100;
 	let sawError = false;
+	let sawRejected = false;
 	let page = 0;
+<<<<<<< HEAD
 	const seen = new Set<string>();
 	// Listed shares with no usable id: counted as considered, never covered.
 	let rejected = 0;
+=======
+	// The enumerated boundary: every share `/shared_conversations` listed across
+	// all pages, counted here at the enumeration site. Deliberately NOT the
+	// emitted count — a share the fingerprint gate suppressed as unchanged was
+	// still genuinely observed, and aliasing the two would make a byte-identical
+	// no-op re-list read as an incomplete scan (`DetailCoverageParams.considered`).
+	let considered = 0;
+	// Items accounted for: emitted OR fingerprint-suppressed-as-unchanged (both
+	// are genuinely observed outcomes). A share `buildSharedConversationRecord`
+	// rejects (no usable id) is neither and does NOT count toward `covered` —
+	// leaving `considered > covered` on any run with a reject, per
+	// `DetailCoverageParams.covered`'s contract.
+	let covered = 0;
+	const seenShareIds = new Set<string>();
+>>>>>>> origin/main
 	for (;;) {
 		const classified = classifyChatGptListPage<RawSharedConversation>(
 			await deps.api.fetch(
@@ -3589,6 +3654,7 @@ export async function runSharedConversationsStream(
 			break;
 		}
 		const { items } = classified;
+<<<<<<< HEAD
 		const before = seen.size;
 		const rejectedBefore = rejected;
 		if (!items.length) break;
@@ -3596,6 +3662,21 @@ export async function runSharedConversationsStream(
 			const rec = item && typeof item === "object" ? buildSharedConversationRecord(item) : null;
 			if (!rec || typeof rec.id !== "string" || !rec.id.trim()) {
 				rejected += 1;
+=======
+		if (!items.length) {
+			break;
+		}
+		// A share listed again on a later page (the list shifted under the
+		// walk) is counted once. A page with no new share means the offset
+		// did not advance, so the walk cannot prove it reached the end.
+		let fresh = 0;
+		let repeated = 0;
+		for (const s of items) {
+			const rec = buildSharedConversationRecord(s);
+			if (!rec) {
+				considered += 1;
+				sawRejected = true;
+>>>>>>> origin/main
 				emitChatGptShapeCheckFailed(
 					"shared_conversations",
 					item,
@@ -3603,14 +3684,39 @@ export async function runSharedConversationsStream(
 				);
 				continue;
 			}
+<<<<<<< HEAD
 			if (seen.has(rec.id)) continue;
 			seen.add(rec.id);
+=======
+			const id = String(rec.id);
+			if (seenShareIds.has(id)) {
+				repeated += 1;
+				continue;
+			}
+			seenShareIds.add(id);
+			fresh += 1;
+			considered += 1;
+			covered += 1;
+>>>>>>> origin/main
 			if (fingerprintCursor.shouldEmit(rec)) {
 				await deps.emitRecord("shared_conversations", rec);
 			}
 		}
+<<<<<<< HEAD
 		if (items.length >= limit && seen.size === before && rejected === rejectedBefore) {
 			reportOwnedListStalled(deps, "shared_conversations");
+=======
+		if (fresh === 0 && repeated > 0) {
+			deps.emit({
+				type: "SKIP_RESULT",
+				stream: "shared_conversations",
+				reason: "shared_conversations_page_repeated",
+				message:
+					"shared_conversations listed a page of shares it had already read; the list did not advance",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				diagnostics: { offset, page, repeated },
+			});
+>>>>>>> origin/main
 			sawError = true;
 			break;
 		}
@@ -3641,14 +3747,17 @@ export async function runSharedConversationsStream(
 		}
 	}
 	if (!sawError) {
-		// Only prune after a clean full pass — an aborted/errored scan never saw
-		// every id and must not drop carry-forward entries it failed to observe.
-		fingerprintCursor.dropUnseenIds();
+		// Only prune after a clean full pass — an aborted/errored scan or a
+		// rejected row may hide an id and must not drop carry-forward entries it
+		// failed to identify.
+		if (!sawRejected) {
+			fingerprintCursor.dropUnseenIds();
+		}
 		deps.emit({
 			type: "STATE",
 			stream: "shared_conversations",
 			cursor: {
-				fetched_at: nowIso(),
+				fetched_at: stateFetchedAt(deps),
 				fingerprints: fingerprintCursor.toState(),
 			},
 		});
@@ -4023,7 +4132,12 @@ async function listConversationsSinceCursor(
 			inOrderConversationSearchPages(recovery),
 		);
 	}
-	const pages = prefetchingConversationSearchPages(deps, width, recovery, startCursor);
+	const pages = prefetchingConversationSearchPages(
+		deps,
+		width,
+		recovery,
+		startCursor,
+	);
 	// Hold this pass's skips until the list is verified, so a discarded pass
 	// never reports a failure that the in-order walk then contradicts.
 	const heldSkips: Parameters<StreamDeps["emit"]>[0][] = [];
@@ -4170,7 +4284,10 @@ async function walkConversationSearch(
 			...(resumeBackfill
 				? {
 						backfillItems: [...backfillTailById.values()],
-						verifiedSuffixProgress: conversationBackfillAt(conversationsById.values(), cursor),
+						verifiedSuffixProgress: conversationBackfillAt(
+							conversationsById.values(),
+							cursor,
+						),
 					}
 				: {}),
 		};
@@ -4179,8 +4296,16 @@ async function walkConversationSearch(
 	const deferred = (): ConversationListResult => ({
 		items: [...conversationsById.values()],
 		truncated: true,
-		...(resumeBackfill && contiguous && resumeBoundarySeen && conversationsById.size > 0
-			? { verifiedSuffixProgress: conversationBackfillAt(conversationsById.values(), cursor) }
+		...(resumeBackfill &&
+		contiguous &&
+		resumeBoundarySeen &&
+		conversationsById.size > 0
+			? {
+					verifiedSuffixProgress: conversationBackfillAt(
+						conversationsById.values(),
+						cursor,
+					),
+				}
 			: {}),
 		backfill:
 			conversationsById.size > 0
@@ -4455,16 +4580,26 @@ async function walkConversationSearch(
 					action: "retry_by_runtime",
 					retryable: true,
 				},
-				diagnostics: { cursor, start_cursor: resumeStartCursor, collected: conversationsById.size },
+				diagnostics: {
+					cursor,
+					start_cursor: resumeStartCursor,
+					collected: conversationsById.size,
+				},
 			});
 			return {
 				items: [...conversationsById.values()],
 				truncated: true,
-				backfill: contiguous && (!resumeBackfill || resumeBoundarySeen)
-					? conversationBackfillAt(conversationsById.values(), cursor)
-					: (resumeBackfill ?? conversationBackfillAt([], 0)),
+				backfill:
+					contiguous && (!resumeBackfill || resumeBoundarySeen)
+						? conversationBackfillAt(conversationsById.values(), cursor)
+						: (resumeBackfill ?? conversationBackfillAt([], 0)),
 				...(resumeBackfill && contiguous && resumeBoundarySeen
-					? { verifiedSuffixProgress: conversationBackfillAt(conversationsById.values(), cursor) }
+					? {
+							verifiedSuffixProgress: conversationBackfillAt(
+								conversationsById.values(),
+								cursor,
+							),
+						}
 					: {}),
 			};
 		}
@@ -4877,7 +5012,10 @@ function prefetchingConversationSearchPages(
 				const limit = inFlight.has(cursor) ? width : width - 1;
 				for (let ahead = 1; ahead < width; ahead += 1) {
 					const next = cursor + ahead * CONVERSATION_PAGE_SIZE;
-					if (outstanding >= limit || next - startCursor >= CONVERSATION_SEARCH_SLICE) {
+					if (
+						outstanding >= limit ||
+						next - startCursor >= CONVERSATION_SEARCH_SLICE
+					) {
 						break;
 					}
 					if (inFlight.has(next)) {
@@ -5790,6 +5928,7 @@ function conversationListItemFromGap(
 
 export type ConversationDetailIncompleteReason =
 	| "branch_structurally_incomplete"
+	| "detail_full_history_unavailable"
 	| "detail_http_error"
 	| "detail_mapping_missing"
 	| "message_shape_rejected";
@@ -6326,14 +6465,17 @@ export async function runMessagesAndConversationsWithDetail(
 		);
 	}
 
-	function conversationIdsWithinDetailBudget(): string[] {
-		const remainingDetailBudget = Number.isFinite(runBudget.maxFetches)
-			? Math.max(0, runBudget.maxFetches - runBudget.count)
-			: convosToSync.length;
-		return convosToSync
-			.slice(0, remainingDetailBudget)
-			.map((conversation) => conversation.id);
-	}
+	// Batch requests cover only conversations the run cap can still hydrate.
+	// The lane hydrates in list order and spends one unit of the cap per
+	// hydration, so that is the first `remaining` conversations of this pass,
+	// fixed here when the pass starts. Reading the cap again when each batch is
+	// sent made a batch's ids depend on how far the lane had got by then: the
+	// same run sent different batches depending on response timing, and its
+	// recording could not be replayed. A conversation past this end that the
+	// lane still reaches (an earlier one did not spend the cap) is read alone.
+	const batchBudgetEnd = Number.isFinite(runBudget.maxFetches)
+		? Math.max(0, runBudget.maxFetches - runBudget.count)
+		: convosToSync.length;
 
 	function cachedBatchDetailId(
 		detail: ChatGptFetchResult,
@@ -6452,11 +6594,9 @@ export async function runMessagesAndConversationsWithDetail(
 		) {
 			const start = nextBatchStart;
 			nextBatchStart = start + CHATGPT_CONVERSATION_BATCH_MAX_IDS;
-			const budgetIds = new Set(conversationIdsWithinDetailBudget());
 			const chunkIds = convosToSync
-				.slice(start, nextBatchStart)
-				.map((conversation) => conversation.id)
-				.filter((id) => budgetIds.has(id));
+				.slice(start, Math.min(nextBatchStart, batchBudgetEnd))
+				.map((conversation) => conversation.id);
 			if (chunkIds.length === 0) continue;
 			const request = fetchConversationDetailBatch(
 				fetchBatch,
@@ -7001,14 +7141,64 @@ export async function runMessagesAndConversationsWithDetail(
 		// CHATGPT_CIRCUIT_WAIT_OUT_MAX_CYCLES consecutive waits with no success.
 		for (;;) {
 			try {
-				return await deps.api.fetch(
-					`/conversation/${encodeURIComponent(c.id)}`,
-					{ laneContext },
-				);
+				return await fetchConversationDetailAlone(c, laneContext);
 			} catch (err) {
 				await handleCircuitOpenForWaitOut(err);
 			}
 		}
+	}
+
+	/**
+	 * Read one conversation's full detail outside a lane batch: a batch
+	 * request for this id alone.
+	 *
+	 * `GET /conversation/{id}` is not a full detail. It leaves out the hidden
+	 * nodes (system and context messages, hidden tool calls) and relinks the
+	 * remaining nodes' parents across the gaps; nothing in the response says
+	 * so. Live, it returned 3 of 18 nodes for one conversation the batch
+	 * returned whole. It is read only for its status when the batch does not
+	 * return the conversation: 404 or 410 means the conversation is gone, any
+	 * other failure stays a failure, and a 200 marks the detail
+	 * `fullHistoryUnavailable` so the conversation is reported incomplete
+	 * instead of emitted short.
+	 *
+	 * An API without `fetchBatch` (test fakes only; the production API has
+	 * it) keeps the single read.
+	 */
+	async function fetchConversationDetailAlone(
+		c: ConversationListItem,
+		laneContext: AdaptiveLaneRunContext,
+	): Promise<ChatGptFetchResult> {
+		const singlePath = `/conversation/${encodeURIComponent(c.id)}`;
+		const { fetchBatch } = deps.api;
+		if (!fetchBatch) {
+			return deps.api.fetch(singlePath, { laneContext });
+		}
+		let batchServed = true;
+		try {
+			const ownId = new Set([c.id]);
+			const detail = (await fetchBatch([c.id], { laneContext })).find(
+				(item) => cachedBatchDetailId(item, ownId) !== null,
+			);
+			if (detail) return detail;
+		} catch (err) {
+			// Source pressure and planned deferrals keep their own handling (wait
+			// out, or defer the tail). Any other failure is a batch the source did
+			// not serve, as in a lane batch.
+			if (
+				err instanceof ChatGptRecoverableRetryExhaustedError ||
+				err instanceof ChatGptPlannedProviderBudgetDeferredError
+			) {
+				throw err;
+			}
+			batchServed = false;
+		}
+		const single = await deps.api.fetch(singlePath, { laneContext });
+		if (single.status !== 200) return single;
+		chatGptDiagnostic(
+			`full_history_unavailable: a conversation the ${batchServed ? "batch endpoint did not return" : "batch endpoint failed for"} answered the single read; its detail is reported incomplete, not emitted without its hidden nodes`,
+		);
+		return { status: 200, json: null, fullHistoryUnavailable: true };
 	}
 
 	// Request batches before the lane's first launch, and again as each
@@ -7576,7 +7766,10 @@ function persistChatGptPacingStateOnly(
 	// The updated 404 obligations, or null when the run changed none.
 	notFoundTable: NotFoundTable | null,
 ): void {
-	const pacingFields = buildChatGptPacingStateFields(deps.providerBudget);
+	const pacingFields = buildChatGptPacingStateFields(
+		deps.providerBudget,
+		statePacingClock(deps),
+	);
 	if (Object.keys(pacingFields).length === 0 && notFoundTable === null) {
 		return;
 	}
@@ -7855,7 +8048,8 @@ async function walkConversationsAndMessages(
 			}
 			const suffixProgress = backfill.verifiedSuffixProgress;
 			const nextBackfill = forward.truncated
-				? suffixProgress && suffixProgress.position_hint > savedBackfill.position_hint
+				? suffixProgress &&
+					suffixProgress.position_hint > savedBackfill.position_hint
 					? suffixProgress
 					: savedBackfill
 				: backfill.backfill;
@@ -8358,7 +8552,10 @@ async function emitMessagesCoverageAndState(
 			last_update_time: maxMessagesUpdate,
 			...(backfill === null ? {} : { backfill }),
 			...notFoundCursorFields(notFoundTable),
-			...buildChatGptPacingStateFields(deps.providerBudget),
+			...buildChatGptPacingStateFields(
+				deps.providerBudget,
+				statePacingClock(deps),
+			),
 		},
 	});
 }
@@ -8510,6 +8707,7 @@ export async function collectChatGpt(
 
 	const deps: StreamDeps = {
 		api,
+		emittedAt: ctx.emittedAt,
 		sleep: (milliseconds) =>
 			new Promise((resolve) => setTimeout(resolve, milliseconds)),
 		detailGaps: ctx.detailGaps,

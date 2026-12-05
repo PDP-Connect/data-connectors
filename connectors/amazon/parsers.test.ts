@@ -1051,6 +1051,16 @@ test("parseAmazonProfileDom: signed-in non-Prime nav bar (Try Prime upsell is no
 	});
 });
 
+test("parseAmazonProfileDom does not confuse a signed-in name with the sign-in greeting", () => {
+	const parse = (greeting: string) =>
+		parseAmazonProfileDom(
+			`<a id="nav-link-accountList"><span class="nav-line-1">${greeting}</span></a>`,
+		);
+	assert.equal(parse("Hello, Design Interiors").name, "Design Interiors");
+	assert.equal(parse("Hello, sign in").name, null);
+	assert.equal(parse("Hello, Sign in!").is_prime, null);
+});
+
 test("parseAmazonProfileDom: signed-out nav bar yields null name and null is_prime", () => {
 	const html = `<html><body>
 		<div id="nav-link-accountList"><span class="nav-line-1">Hello, sign in</span></div>

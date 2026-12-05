@@ -162,6 +162,35 @@ function statusCodeOf(block: string): number | null {
 	return m?.[1] ? Number(m[1]) : null;
 }
 
+// A propstat failure applies only to the properties in that block.
+const PROPSTAT_RE =
+	/<((?:[A-Za-z_][\w.-]*:)?propstat)(?=\s|>)[^>]*>([\s\S]*?)<\/\1\s*>/gi;
+
+function statusAllowsData(status: number | null): boolean {
+	return status === null || (status >= 200 && status < 300);
+}
+
+function contactResponseOf(block: string) {
+	const propstats = [...block.matchAll(PROPSTAT_RE)];
+	const resource = block.replace(PROPSTAT_RE, "");
+	const status = statusCodeOf(resource);
+	const properties = propstats.length
+		? propstats
+				.map((match) => match[2] ?? "")
+				.filter((propstat) => statusAllowsData(statusCodeOf(propstat)))
+				.map((propstat) => extractTag(propstat, "prop") ?? "")
+		: [resource];
+	let vcardText: string | null = null;
+	let etag: string | null = null;
+	if (statusAllowsData(status)) {
+		for (const prop of properties) {
+			vcardText ||= extractTag(prop, "address-data");
+			etag ||= extractTag(prop, "getetag");
+		}
+	}
+	return { status, vcardText, etag };
+}
+
 const ADDRESSBOOK_RESOURCETYPE_RE = /addressbook/i;
 
 const ADDRESSBOOK_SET_BODY = `<?xml version="1.0" encoding="utf-8" ?>
@@ -354,10 +383,14 @@ export async function syncCollectionReport(args: {
 		if (!href) {
 			continue;
 		}
-		const status = statusCodeOf(block);
+		const { status, vcardText, etag } = contactResponseOf(block);
 		if (status === 404) {
 			deletedHrefs.push(new URL(href, res.finalUrl).toString());
 			continue;
+		}
+		if (status !== null && (status < 200 || status >= 300)) {
+			// Do not return the replacement token for an incomplete delta.
+			throw new Error(`carddav_sync_collection_failed: member status=${String(status)}`);
 		}
 		const absoluteHref = new URL(href, res.finalUrl).toString();
 		// The collection's own href appears in the multistatus alongside its
@@ -366,14 +399,12 @@ export async function syncCollectionReport(args: {
 		if (isSameCollection(absoluteHref, res.finalUrl)) {
 			continue;
 		}
-		const vcardText = extractTag(block, "address-data");
 		if (!vcardText) {
 			// Enumerated member with no inlined body: record it for the multiget
 			// follow-up rather than dropping it.
 			hrefsMissingBodies.push(absoluteHref);
 			continue;
 		}
-		const etag = extractTag(block, "getetag");
 		resources.push({
 			href: absoluteHref,
 			...(etag ? { etag } : {}),
@@ -439,11 +470,10 @@ export async function addressbookMultiget(args: {
 		}
 		for (const block of extractAllHrefBlocks(res.text)) {
 			const href = extractTag(block, "href");
-			const vcardText = extractTag(block, "address-data");
+			const { vcardText, etag } = contactResponseOf(block);
 			if (!(href && vcardText)) {
 				continue;
 			}
-			const etag = extractTag(block, "getetag");
 			resources.push({
 				href: new URL(href, res.finalUrl).toString(),
 				...(etag ? { etag } : {}),
@@ -452,6 +482,41 @@ export async function addressbookMultiget(args: {
 		}
 	}
 	return resources;
+}
+
+function addressbookSnapshotBlocks(xml: string): string[] {
+	const document = xml.trim().replace(/^<\?xml\s[^?]*\?>\s*/, "");
+	const root = /^<((?:[A-Za-z_][\w.-]*:)?multistatus)(\s[^<>]*)?(?:\/>|>([\s\S]*)<\/\1\s*>)$/.exec(document);
+	const prefix = root?.[1]?.split(":") ?? [];
+	const attributes = root?.[2] ?? "";
+	const namespace = prefix.length === 2 ? "xmlns:" + prefix[0] : "xmlns";
+	const namespaces = (attrs: string) => new Map(
+		[...attrs.matchAll(/\s(xmlns(?::[A-Za-z_][\w.-]*)?)\s*=\s*(["'])([^"']*)\2/g)]
+			.map(([, key, , value]) => [key, value] as const),
+	);
+	const rootNamespaces = namespaces(attributes);
+	if (!root || rootNamespaces.get(namespace) !== "DAV:") {
+		throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
+	}
+	const blocks: string[] = [];
+	const body = (root[3] ?? "").replace(/<!--[\s\S]*?-->/g, "");
+	const unmatched = body.replace(
+		/<((?:[A-Za-z_][\w.-]*:)?response)(?:\s[^<>]*)?>([\s\S]*?)<\/\1\s*>/g,
+		(_full, _tag: string, block: string) => {
+			blocks.push(block);
+			return "";
+		},
+	).trim();
+	if (unmatched) {
+		// A multistatus may end with a single DAV response description.
+		const description = /^<((?:([A-Za-z_][\w.-]*):)?responsedescription)(\s[^<>]*)?(?:\/>|>[^<]*<\/\1\s*>)$/.exec(unmatched);
+		const key = description?.[2] ? "xmlns:" + description[2] : "xmlns";
+		const declared = description && (namespaces(description[3] ?? "").get(key) ?? rootNamespaces.get(key));
+		if (declared !== "DAV:" || !body.trimEnd().endsWith(unmatched)) {
+			throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
+		}
+	}
+	return blocks;
 }
 
 /** Bounded full snapshot via `addressbook-query` (RFC 6352 §8.6) — the
@@ -466,7 +531,7 @@ export async function addressbookQueryAll(args: {
 	bookUrl: string;
 	fetchImpl: DiscoveryFetch;
 	trustedOrigins: string[];
-}): Promise<VCardResource[]> {
+}): Promise<{ resources: VCardResource[]; unreadable: number }> {
 	const { authHeader, bookUrl, fetchImpl, trustedOrigins } = args;
 	const res = await davRequest(
 		fetchImpl,
@@ -483,20 +548,27 @@ export async function addressbookQueryAll(args: {
 		);
 	}
 	const resources: VCardResource[] = [];
-	for (const block of extractAllHrefBlocks(res.text)) {
+	let unreadable = 0;
+	for (const block of addressbookSnapshotBlocks(res.text)) {
 		const href = extractTag(block, "href");
-		const vcardText = extractTag(block, "address-data");
-		if (!(href && vcardText)) {
+		if (!href) {
+			unreadable += 1;
 			continue;
 		}
-		const etag = extractTag(block, "getetag");
+		const absoluteHref = new URL(href, res.finalUrl).toString();
+		if (isSameCollection(absoluteHref, res.finalUrl)) continue;
+		const { vcardText, etag } = contactResponseOf(block);
+		if (!vcardText) {
+			unreadable += 1;
+			continue;
+		}
 		resources.push({
-			href: new URL(href, res.finalUrl).toString(),
+			href: absoluteHref,
 			...(etag ? { etag } : {}),
 			vcardText: decodeXmlEntities(vcardText),
 		});
 	}
-	return resources;
+	return { resources, unreadable };
 }
 
 const NUMERIC_XML_ENTITY_RE = /&#(?:x([0-9a-fA-F]+)|([0-9]+));/g;

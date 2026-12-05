@@ -23,7 +23,9 @@ const EVENT_RECORD = {
 	description: "Cleaning + checkup\nBring insurance card",
 	location: "123 Main St, Suite 200",
 	start: "2024-06-05T13:00:00Z",
+	start_tzid: null,
 	end: "2024-06-05T14:00:00Z",
+	end_tzid: null,
 	all_day: false,
 	organizer_email: "front-desk@dental.example",
 	attendees: [
@@ -85,6 +87,21 @@ test("events schema rejects a missing start (cursor field must be present)", () 
 	assert.equal(eventsSchema.safeParse(withoutStart).success, false);
 });
 
+test("events schema keeps a named timezone and rejects an empty one", () => {
+	const named = {
+		...EVENT_RECORD,
+		start: "2024-06-05T09:00:00",
+		start_tzid: "America/New_York",
+		end: "2024-06-05T10:00:00",
+		end_tzid: "America/New_York",
+	};
+	assert.ok(eventsSchema.safeParse(named).success);
+	assert.equal(
+		eventsSchema.safeParse({ ...EVENT_RECORD, start_tzid: "" }).success,
+		false,
+	);
+});
+
 test("events schema rejects a non-datetime start (raw VEVENT value leaked through)", () => {
 	assert.equal(
 		eventsSchema.safeParse({ ...EVENT_RECORD, start: "20240605T130000Z" })
@@ -114,5 +131,40 @@ test("validateRecord reports issues for a drifted events record", () => {
 	assert.equal(result.ok, false);
 	if (!result.ok) {
 		assert.ok(result.issues.some((i) => i.path === "id"));
+	}
+});
+
+test("validateRecord rejects a raw iCal end value while allowing an absent end", () => {
+	const malformed = validateRecord("events", {
+		...EVENT_RECORD,
+		end: "20240605T140000Z",
+	});
+	assert.equal(malformed.ok, false);
+	if (!malformed.ok) {
+		assert.deepEqual(
+			malformed.issues.map((issue) => issue.path),
+			["end"],
+		);
+	}
+	assert.equal(
+		validateRecord("events", { ...EVENT_RECORD, end: null }).ok,
+		true,
+	);
+});
+
+test("validateRecord identifies the attendee with a malformed address", () => {
+	const result = validateRecord("events", {
+		...EVENT_RECORD,
+		attendees: [
+			{ email: "participant@example.invalid", name: null, role: null },
+			{ email: "not-an-address", name: null, role: null },
+		],
+	});
+	assert.equal(result.ok, false);
+	if (!result.ok) {
+		assert.deepEqual(
+			result.issues.map((issue) => issue.path),
+			["attendees.1.email"],
+		);
 	}
 });

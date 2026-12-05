@@ -7,7 +7,9 @@
  * DoorDash account has been connected for this lane yet (see
  * connectors/doordash/index.ts header). This test only proves schemas.ts
  * accepts the shapes this connector's parsers are designed to emit; it
- * does not satisfy the proof-gate's real-capture requirement.
+ * establishes no live-account capture. The current pilot fixture check
+ * permits labeled synthetic rows for schema drift; any historical cutover
+ * requirement for independent real-capture proof remains separate.
  */
 
 import assert from "node:assert/strict";

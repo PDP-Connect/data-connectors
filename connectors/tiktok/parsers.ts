@@ -43,6 +43,8 @@ function text(
 
 const digitString = z.string().regex(DIGITS);
 const count = z.number().int().nonnegative();
+/** Unix seconds a JavaScript Date can hold (its range ends at 8.64e15 ms). */
+const unixSeconds = count.max(8_640_000_000_000);
 
 /** TikTok's envelope: a status code of 0 means the call succeeded. */
 const envelopeSchema = z.object({
@@ -201,7 +203,7 @@ const authorSchema = z.object({
 
 const itemSchema = z.object({
 	id: digitString,
-	createTime: count,
+	createTime: unixSeconds,
 	desc: z.string().optional(),
 	author: authorSchema.optional(),
 	authorStats: authorStatsSchema,
@@ -466,16 +468,21 @@ export function collectionItemCount(collection: Collection): number | null {
 
 // ─── records ─────────────────────────────────────────────────────────────
 
-/** An RFC 3339 UTC instant from Unix seconds. */
-export function secondsToInstant(seconds: number): string {
-	return new Date(seconds * 1000).toISOString();
+/** An RFC 3339 UTC instant from Unix seconds, or null when out of range. */
+export function secondsToInstant(seconds: number): string | null {
+	const date = new Date(seconds * 1000);
+	return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 function httpsUrl(value: unknown): string | null {
 	if (typeof value !== "string" || value.length > 2000) return null;
 	try {
 		const url = new URL(value);
-		return url.protocol === "https:" ? value : null;
+		return url.protocol === "https:" &&
+			url.username === "" &&
+			url.password === ""
+			? value
+			: null;
 	} catch {
 		return null;
 	}

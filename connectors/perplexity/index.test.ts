@@ -806,6 +806,126 @@ const threadReads = (requests: readonly ServedRequest[]) =>
 			request.url.pathname !== "/rest/thread/list_ask_threads",
 	);
 
+test("an unreadable library row does not claim the remaining details succeeded", async () => {
+	const library = scriptedLibrary({
+		listPage: () => [
+			threadItem(1, true),
+			{ ...threadItem(2, false), context_uuid: undefined, uuid: undefined },
+		],
+		thread: () =>
+			new Response("{}", {
+				status: 404,
+				headers: { "content-type": "application/json" },
+			}),
+	});
+	await withBrowser(library.serve, async () => {
+		const h = harness(ALL_STREAMS, page());
+		await collectPerplexity(h.ctx, { threadDelayMs: 0 });
+		assert.equal(threadReads(library.requests).length, 1);
+		assert.equal(
+			h.records.filter((record) => record.stream === "conversations").length,
+			1,
+		);
+		const notices = h.messages.flatMap((message) =>
+			message.type === "SKIP_RESULT" &&
+			message.message?.includes("could not be read from the library list")
+				? [message.message]
+				: [],
+		);
+		assert.equal(notices.length, 2);
+		for (const notice of notices) {
+			assert.doesNotMatch(notice, /everything else was collected normally/i);
+			assert.match(notice, /attempt to read the remaining threads/);
+			assert.match(notice, /no checkpoint/);
+		}
+		assert.ok(
+			h.messages.some((message) => String(message.type) === "DETAIL_GAP"),
+		);
+		assert.ok(
+			!h.messages.some(
+				(message) =>
+					message.type === "STATE" ||
+					String(message.type) === "DETAIL_COVERAGE",
+			),
+		);
+	});
+});
+test("mixed unreadable inventory and details never claim the other rows were collected normally", async () => {
+	const library = scriptedLibrary({
+		listPage: () => [
+			{ ...threadItem(1, true), query_count: 2 },
+			{ ...threadItem(2, false), context_uuid: undefined, uuid: undefined },
+			threadItem(3, false),
+		],
+		thread: (slug) =>
+			slug === threadSlug(1)
+				? Response.json({
+						entries: [...entriesOf(1), ...entriesOf(2, () => 42).slice(1)],
+						has_next_page: false,
+					})
+				: Response.json({}, { status: 404 }),
+	});
+	await withBrowser(library.serve, async () => {
+		const h = harness(ALL_STREAMS, page());
+		await collectPerplexity(h.ctx, { threadDelayMs: 0 });
+		const skips = h.messages.filter(
+			(message) => message.type === "SKIP_RESULT",
+		);
+		assert.equal(
+			skips.filter((message) =>
+				message.message?.includes("could not be read from the library list"),
+			).length,
+			2,
+		);
+		assert.equal(skips.filter(isUnreadableSkip).length, 1);
+		for (const skip of skips)
+			assert.doesNotMatch(
+				skip.message ?? "",
+				/everything else was collected normally/i,
+			);
+		assert.ok(
+			h.messages.some((message) => String(message.type) === "DETAIL_GAP"),
+		);
+		assert.ok(
+			!h.messages.some(
+				(message) =>
+					message.type === "STATE" ||
+					String(message.type) === "DETAIL_COVERAGE",
+			),
+		);
+	});
+});
+
+test("a conversations-only import describes readable conversations without promising detail reads", async () => {
+	const library = scriptedLibrary({
+		listPage: () => [
+			threadItem(1, true),
+			{ ...threadItem(2, false), context_uuid: undefined, uuid: undefined },
+		],
+	});
+	await withBrowser(library.serve, async () => {
+		const h = harness(["conversations"], page());
+		await collectPerplexity(h.ctx, { threadDelayMs: 0 });
+		assert.equal(threadReads(library.requests).length, 0);
+		assert.equal(
+			h.records.filter((record) => record.stream === "conversations").length,
+			1,
+		);
+		const skip = h.messages.find(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				message.message?.includes("could not be read from the library list"),
+		);
+		assert.ok(skip?.type === "SKIP_RESULT");
+		assert.match(skip.message ?? "", /readable conversations/i);
+		assert.doesNotMatch(
+			skip.message ?? "",
+			/attempt to read the remaining threads/i,
+		);
+		assert.ok(!h.messages.some((message) => message.type === "STATE"));
+	});
+});
+
 test("a short list page that says there is more is followed, not taken as the end", async () => {
 	const library = scriptedLibrary({
 		listPage: (offset) =>

@@ -8,7 +8,34 @@ import { chromium } from "playwright";
 import { packageRoot } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { collectYoutubeBrowser } from "./index.ts";
+import { collectYoutubeHistoryPageShim } from "./pageshim.ts";
 import { validateRecord } from "./schemas.ts";
+
+test("mobile history navigation failure does not claim it read a prefix", async () => {
+	const emitted: unknown[] = [];
+	const ctx = {
+		requested: new Map([["watch_history", {}]]),
+		page: {
+			goto: async () => {
+				throw new Error("invented navigation failure");
+			},
+		},
+		emit: async (message: unknown) => {
+			emitted.push(message);
+		},
+	} as unknown as Parameters<typeof collectYoutubeHistoryPageShim>[0];
+	await collectYoutubeHistoryPageShim(ctx);
+	assert.deepEqual(emitted, [
+		{
+			type: "SKIP_RESULT",
+			stream: "watch_history",
+			reason: "inventory_not_proven_complete",
+			message:
+				"YouTube mobile history could not be opened. No history was read. Reopen YouTube and retry.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		},
+	]);
+});
 
 const card =
 	'<yt-lockup-view-model class="content-id-abc123XYZ0"><a href="/watch?v=abc123XYZ0"></a><h3 title="Real title"></h3><span aria-label="Go to channel Creator"></span><span class="ytBadgeShapeText">4:30</span></yt-lockup-view-model>';

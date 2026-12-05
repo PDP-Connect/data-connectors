@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { parse as parseYaml } from "yaml";
+import { buildSourceDeclaration, serializeSourceDeclaration } from "../packages/connector-installer-core/source-declaration.mjs";
 import {
   filterAbsentVersions,
   PublishSelectionError,
@@ -222,6 +223,59 @@ test("an unrelated root file does not select a connector", async () => {
   }
 });
 
+for (const path of ["package-lock.json", "packages/polyfill-connectors/package-lock.json"]) {
+  const lock = () => ({
+    lockfileVersion: 3,
+    packages: {
+      "": { name: "fixture" },
+      "node_modules/prod": { version: "1.0.0", resolved: "https://example.invalid/prod", integrity: "sha512-prod", devOptional: true },
+      "node_modules/dev": { version: "1.0.0", integrity: "sha512-dev", dev: true },
+      "node_modules/dev-optional": { version: "1.0.0", integrity: "sha512-optional", dev: true, devOptional: true },
+    },
+  });
+  async function compare(change) {
+    const repo = makeRepo();
+    try {
+      const original = lock();
+      repo.write(path, JSON.stringify(original));
+      const base = repo.commit("add lockfile fixture");
+      repo.write(path, JSON.stringify(change(original)));
+      const head = repo.commit("change lockfile fixture");
+      return [
+        await artifactInputHash({ commit: base, manifest: "oura", cwd: repo.dir }),
+        await artifactInputHash({ commit: head, manifest: "oura", cwd: repo.dir }),
+      ];
+    } finally {
+      rmSync(repo.dir, { recursive: true, force: true });
+    }
+  }
+
+  test(`${path}: dev-only integrity changes do not change artifact identity`, async () => {
+    const [before, after] = await compare((doc) => {
+      doc.packages["node_modules/dev"].integrity = "sha512-new";
+      doc.packages["node_modules/dev-optional"].integrity = "sha512-new";
+      return doc;
+    });
+    assert.equal(after, before);
+  });
+
+  test(`${path}: production dependency changes change artifact identity`, async () => {
+    const [before, after] = await compare((doc) => {
+      doc.packages["node_modules/prod"].integrity = "sha512-new";
+      return doc;
+    });
+    assert.notEqual(after, before);
+  });
+
+  test(`${path}: lockfile key order does not change artifact identity`, async () => {
+    const [before, after] = await compare((doc) => ({
+      packages: Object.fromEntries(Object.entries(doc.packages).reverse().map(([key, value]) => [key, Object.fromEntries(Object.entries(value).reverse())])),
+      lockfileVersion: doc.lockfileVersion,
+    }));
+    assert.equal(after, before);
+  });
+}
+
 test("a root developer script does not change non-PageShim artifact identity", async () => {
   const repo = makeRepo();
   try {
@@ -296,6 +350,46 @@ test("sibling runtime metadata does not change shared SourceDeclaration identity
     repo.write("connectors/oura_browser/manifest.json", JSON.stringify(sibling));
     const afterCommit = repo.commit("add sibling runtime metadata");
     const after = await artifactInputHash({ commit: afterCommit, manifest: "oura", cwd: repo.dir });
+    assert.equal(after, before);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test("adding an excluded same-source scaffold preserves a published sibling's artifact hash", async () => {
+  const repo = makeRepo();
+  try {
+    const initialRows = CONNECTORS.map((connector) => ({ ...connector, exclusionReason: null }));
+    const declarationFor = (rows) => {
+      const members = rows
+        .filter(({ exclusionReason }) => exclusionReason === null)
+        .map(({ manifest }) => JSON.parse(readFileSync(join(repo.dir, `connectors/${manifest}/manifest.json`), "utf8")))
+        .filter(({ source }) => source?.id === SOURCES.oura)
+        .map((profile) => ({
+          ...profile,
+          source: { ...profile.source, display: { name: "Oura" } },
+        }));
+      return serializeSourceDeclaration(buildSourceDeclaration(members));
+    };
+    const declarationBefore = declarationFor(initialRows);
+    const before = await artifactInputHash({ commit: repo.after, manifest: "oura", cwd: repo.dir });
+    repo.write(
+      "connectors/loom/manifest.json",
+      JSON.stringify({
+        connector_key: "loom",
+        source: { id: SOURCES.oura },
+        version: "0.1.0",
+        streams: [{ name: "loom_records", schema: { type: "object" } }],
+      }),
+    );
+    const nextRows = [
+      ...initialRows,
+      { manifest: "loom", connectorKey: "loom", exclusionReason: "collects no owner data yet" },
+    ];
+    repo.writeAllowlist(nextRows);
+    const afterCommit = repo.commit("add excluded same-source scaffold");
+    const after = await artifactInputHash({ commit: afterCommit, manifest: "oura", cwd: repo.dir });
+    assert.deepEqual(declarationFor(nextRows), declarationBefore);
     assert.equal(after, before);
   } finally {
     rmSync(repo.dir, { recursive: true, force: true });

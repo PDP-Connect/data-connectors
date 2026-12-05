@@ -42,6 +42,7 @@ const IDS: Record<Stream, string[]> = {
 	training_status: ["2026-09-16"],
 	// The run at 06:30Z on the 14th, then the ride at 19:15Z on the 15th (the 16th locally).
 	activities: ["41000101", "41000102"],
+	heart_rate: ["2026-09-16"],
 };
 const RECORDS = Object.values(IDS).flat().length;
 
@@ -294,6 +295,7 @@ test(
 			hrv: 3,
 			training_status: 1,
 			activities: 2,
+			heart_rate: 1,
 		});
 		assertCursors(
 			run,
@@ -496,6 +498,7 @@ test("garmin_browser: every stream keys on id; sleep and activities consent and 
 		hrv: "date",
 		training_status: "date",
 		activities: "start_at",
+		heart_rate: "date",
 	});
 	// The runtime bounds each stream by the manifest's consent field, by calendar day for the
 	// daily streams, which the connector reads by day, and to the instant for the rest.

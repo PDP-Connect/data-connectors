@@ -116,6 +116,55 @@ test("collector uses the contribution page loader that waits for rendered calend
 });
 
 
+// Replay feeds recorded clock values in read order. Record and checkpoint times
+// must come from the run's single reading, not from however many reads a run makes.
+test("record and checkpoint times come from the run's emittedAt, never a fresh clock read", async () => {
+	const emittedAt = "2025-09-24T12:00:00.000Z";
+	const runDay = new Date(emittedAt);
+	let clock = Date.parse("2026-12-02T21:51:48.000Z");
+	const contributionPageLoads: string[] = [];
+	const states: Array<{ stream: string; cursor: Record<string, unknown> }> = [];
+	const records: Array<{ stream: string; data: Record<string, unknown> }> = [];
+	const calendar = (start: string, end: string): string => {
+		let html = '<h2 id="js-contribution-activity-description" class="f4 text-normal mb-2">0 contributions</h2>';
+		for (let date = new Date(`${start}T00:00:00Z`); date.toISOString().slice(0, 10) <= end; date.setUTCDate(date.getUTCDate() + 1))
+			html += `<td class="ContributionCalendar-day" data-date="${date.toISOString().slice(0, 10)}" data-count="0" data-level="0"></td>`;
+		return html;
+	};
+	const rollingStart = new Date(runDay);
+	rollingStart.setUTCDate(rollingStart.getUTCDate() - 364);
+	await collectGitHubBrowser(
+		{
+			emit: async (message) => {
+				if (message.type === "STATE") states.push({ stream: message.stream, cursor: message.cursor as Record<string, unknown> });
+			},
+			emitRecord: async (stream, data) => { records.push({ stream, data }); },
+			emittedAt,
+			progress: async () => {},
+			requested: new Set(["contributions", "events"]),
+			state: {},
+		},
+		{
+			fetchPublicJson: async (url) => ({ ...apiObservation(url, []), link: null }),
+			// Every read returns a later time, as the live clock does.
+			now: () => { clock += 1_000; return new Date(clock); },
+			openPage: async (url) => pageObservation(url, profilePlaceholder),
+			openContributionPage: async (url) => {
+				contributionPageLoads.push(url);
+				const year = Number(/from=(\d{4})/u.exec(url)?.[1] ?? runDay.getUTCFullYear());
+				return pageObservation(url, withOwner(year === runDay.getUTCFullYear()
+					? calendar(rollingStart.toISOString().slice(0, 10), emittedAt.slice(0, 10))
+					: calendar(`${year}-01-01`, `${year}-12-31`)));
+			},
+			sleep: async () => {},
+		},
+	);
+	assert.equal(contributionPageLoads[0], "https://github.com/sample-user");
+	assert.deepEqual(contributionPageLoads.slice(1).map((url) => /from=(\d{4})/u.exec(url)?.[1]), ["2024", "2023", "2022"]);
+	assert.deepEqual(records.map(({ stream, data }) => [stream, data.fetchedAt]).sort(), [["contributions", emittedAt], ["events", emittedAt]]);
+	assert.deepEqual(states.map(({ stream, cursor }) => [stream, cursor.fetched_at]).sort(), [["contributions", emittedAt], ["events", emittedAt]]);
+});
+
 test("collector skips contribution snapshots when any year view is unavailable", async () => {
 	const profile = await readFixture("profile.html");
 	let current = '<h2 class="f4 text-normal mb-2">3 contributions</h2>';
@@ -706,6 +755,86 @@ test("compact pull-request event payloads publish the observed events window", a
 	);
 });
 
+// Scrubbed from a live Events API page: review events carry the same compact PR
+// reference as PullRequestEvent, with no title, body or html_url.
+const compactReviewEvent = (id: string, state: string) => ({
+	id,
+	type: "PullRequestReviewEvent",
+	actor: { id: 1001, login: "sample-user", display_login: "sample-user", gravatar_id: "", url: "https://api.github.com/users/sample-user", avatar_url: "https://avatars.githubusercontent.com/u/1001?" },
+	repo: { id: 2002, name: "sample-owner/demo", url: "https://api.github.com/repos/sample-owner/demo" },
+	payload: {
+		action: "created",
+		review: {
+			id: 3003,
+			node_id: "PRR_sample",
+			user: { login: "sample-user", id: 1001, type: "User", site_admin: false },
+			body: null,
+			commit_id: "abc",
+			state,
+			html_url: "https://github.com/sample-owner/demo/pull/7#pullrequestreview-3003",
+			pull_request_url: "https://api.github.com/repos/sample-owner/demo/pulls/7",
+			_links: {
+				html: { href: "https://github.com/sample-owner/demo/pull/7#pullrequestreview-3003" },
+				pull_request: { href: "https://api.github.com/repos/sample-owner/demo/pulls/7" },
+			},
+			submitted_at: "2026-10-19T12:00:00Z",
+			updated_at: "2026-10-19T12:00:00Z",
+		},
+		pull_request: {
+			url: "https://api.github.com/repos/sample-owner/demo/pulls/7",
+			id: 77,
+			number: 7,
+			head: { ref: "feature", sha: "abc", repo: { id: 2002, url: "https://api.github.com/repos/sample-owner/demo", name: "demo" } },
+			base: { ref: "main", sha: "def", repo: { id: 2002, url: "https://api.github.com/repos/sample-owner/demo", name: "demo" } },
+		},
+	},
+	public: true,
+	created_at: "2026-10-19T12:00:00Z",
+});
+
+test("compact pull-request review events no longer withhold the events window", async () => {
+	const messages: Array<{ type: string }> = [];
+	const records: Array<{ stream: string; data: Record<string, unknown> }> = [];
+	await collectGitHubBrowser(
+		{
+			emit: async (message) => {
+				messages.push(message);
+			},
+			emitRecord: async (stream, data) => {
+				records.push({ stream, data });
+			},
+			progress: async () => {},
+			requested: new Set(["events"]),
+			state: {},
+		},
+		{
+			fetchPublicJson: async (url) => ({
+				...apiObservation(url, [
+					compactReviewEvent("201", "commented"),
+					compactReviewEvent("202", "approved"),
+				]),
+				link: null,
+			}),
+			now: () => new Date("2026-10-20T17:00:00Z"),
+			openPage: async (url) => pageObservation(url, profilePlaceholder),
+			sleep: async () => {},
+		},
+	);
+	assert.deepEqual(
+		messages.map((message) => message.type),
+		["STATE", "DETAIL_COVERAGE"],
+	);
+	assert.equal(records.length, 1);
+	const events = records[0]?.data.events as Array<Record<string, unknown>>;
+	assert.deepEqual(
+		events.map(({ id, action, title, body, url }) => ({ id, action, title, body, url })),
+		[
+			{ id: "201", action: "commented", title: "PR #7 (feature)", body: null, url: "https://github.com/sample-owner/demo/pull/7#pullrequestreview-3003" },
+			{ id: "202", action: "approved", title: "PR #7 (feature)", body: null, url: "https://github.com/sample-owner/demo/pull/7#pullrequestreview-3003" },
+		],
+	);
+});
+
 test("two-identity starred cards cannot publish with terminal pagination and no counter", async () => {
 	const messages: EmittedMessage[] = [];
 	const prior = { starred: { fetched_at: "2026-10-01T00:00:00Z" } };
@@ -810,25 +939,41 @@ test(`overlapping contribution views ${countConflict ? "withhold conflicting cou
 // unauthenticated REST rate limit, transport) never read the inventory. It is
 // a failed read reported through reportStreamFailure, not an unproven
 // enumeration (Collection Profile 5.5).
-for (const { stream, services } of [
+for (const { stream, sourceStatus, label, services } of [
 	{
 		stream: "events",
+		sourceStatus: "http_429",
+		label: "wrapped",
 		services: {
 			fetchPublicJson: async (): Promise<never> => {
-				throw new Error("github_browser_http_429");
+				throw new Error("page.evaluate: Error: github_browser_http_429\n    at eval");
 			},
 		},
 	},
 	{
 		stream: "history",
+		sourceStatus: "http_403",
+		label: "wrapped",
 		services: {
 			fetchPublicJson: async (): Promise<never> => {
-				throw new Error("github_browser_http_403");
+				throw new Error("page.evaluate: Error: github_browser_http_403");
+			},
+		},
+	},
+	{
+		stream: "events",
+		sourceStatus: "http_429",
+		label: "structured",
+		services: {
+			fetchPublicJson: async (): Promise<never> => {
+				throw { status: 429 };
 			},
 		},
 	},
 	{
 		stream: "contributions",
+		sourceStatus: undefined,
+		label: "transport",
 		services: {
 			openContributionPage: async (): Promise<never> => {
 				throw new Error("net::ERR_TIMED_OUT at https://github.com/sample-user");
@@ -836,7 +981,7 @@ for (const { stream, services } of [
 		},
 	},
 ] as const) {
-	test(`a ${stream} request that throws is a reported stream failure, not an unproven inventory`, async () => {
+	test(`a ${stream} request (${label}) that throws is a reported stream failure, not an unproven inventory`, async () => {
 		const profile = await readFixture("profile.html");
 		const messages: Array<{ type: string; stream?: string; reason?: string }> = [];
 		const reports: Array<{ stream: string; message: string; options: unknown }> = [];
@@ -868,9 +1013,11 @@ for (const { stream, services } of [
 		);
 		assert.equal(reports.length, 1);
 		assert.equal(reports[0]?.stream, stream);
+		// A 429 is GitHub's rate limit and is reported as one; other failures are generic.
+		const cause = sourceStatus === "http_429" ? "http_rate_limited" : "source_request_failed";
 		assert.equal(
 			reports[0]?.message,
-			"GitHub requests for this stream failed: source_request_failed.",
+			`GitHub requests for this stream failed: ${cause}.`,
 		);
 		const options = reports[0]?.options as {
 			recoveryHint: unknown;
@@ -880,14 +1027,36 @@ for (const { stream, services } of [
 			action: "retry_by_runtime",
 			retryable: true,
 		});
-		assert.equal(options.diagnostics.reason, "source_request_failed");
+		assert.equal(options.diagnostics.reason, cause);
 		assert.equal(
 			options.diagnostics.source_error,
-			stream === "events" ? "http_429" : stream === "history" ? "http_403" : undefined,
+			sourceStatus,
 		);
 		assert.doesNotMatch(JSON.stringify(reports), /https:\/\/github\.com/u);
 	});
 }
+
+test("an ordinary 200 history response still publishes the proven empty snapshot", async () => {
+	const profile = await readFixture("profile.html");
+	const messages: Array<{ type: string; stream?: string }> = [];
+	await collectGitHubBrowser(
+		{
+			emit: async (message) => { messages.push(message); },
+			emitRecord: async () => {},
+			progress: async () => {},
+			reportStreamFailure: async () => { assert.fail("unexpected stream failure"); },
+			requested: new Set(["history"]),
+			state: {},
+		},
+		{
+			fetchPublicJson: async (url) => apiObservation(url, { items: [], total_count: 0, incomplete_results: false }),
+			now: () => new Date("2026-01-01T00:00:00Z"),
+			openPage: async (url) => pageObservation(url, profile),
+			sleep: async () => {},
+		},
+	);
+	assert.equal(messages.filter((message) => message.type === "STATE" && message.stream === "history").length, 1);
+});
 
 for (const [field, container, brokenEntry] of [
 	["pinnedRepositories", '<div class="js-pinned-items-reorder-container"></div>', '<div class="js-pinned-items-reorder-container"><li><a href="/sponsors/sample-user">Sponsor</a></li></div>'],

@@ -9,7 +9,11 @@
 	},
 	"connector_key": "google-maps",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
+<<<<<<< HEAD
 	"version": "0.1.26",
+=======
+	"version": "0.1.30",
+>>>>>>> origin/main
 	"display_name": "Google Maps Timeline Import",
 	"brand": {
 		"icon": "icon.svg",

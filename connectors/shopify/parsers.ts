@@ -50,10 +50,22 @@ export function canonicalShopUrl(value: string): string {
 
 const CENTS_PER_UNIT = 100;
 const SHOP_ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+
+function isValidShopDateTime(value: unknown): value is string {
+	if (typeof value !== "string" || !SHOP_ISO_DATETIME_RE.test(value) ||
+		!Number.isFinite(Date.parse(value))) return false;
+	// Date.parse can normalize an impossible source day (for example Feb 29
+	// in a common year). Validate the calendar day independently of its offset.
+	const day = value.slice(0, 10);
+	const midnight = new Date(`${day}T00:00:00Z`);
+	return Number.isFinite(midnight.getTime()) && midnight.toISOString().startsWith(day);
+}
 const PAGINATED_LIST_KEY_RE = /^deliveriesOrdersList:/;
 const CURSOR_LIST_KEY_RE = /^deliveriesOrdersList\(/;
+// An ISO amount may start at its decimal point (".50 USD"); the lookbehind
+// keeps a match from starting inside a longer number.
 const SHOP_MONEY_RE =
-	/(?:\$\s*([\d,]+(?:\.\d{1,2})?)|([\d,]+(?:\.\d{1,2})?)\s*(USD|EUR|GBP|CAD)\b)/i;
+	/(?:\$\s*([\d,]+(?:\.\d{1,2})?)|(?<![\d.,])([\d,]*\.\d{1,2}|[\d,]+)\s*(USD|EUR|GBP|CAD)\b)/i;
 const SHOP_ITEM_COUNT_RE = /\b(\d+)\s*items?\b/i;
 const SHOP_STATUS_RE =
 	/^(delivered|shipped|in transit|processing|cancelled|canceled|fulfilled|partially fulfilled|not shipped)$/i;
@@ -69,8 +81,12 @@ const CARD_HIDDEN_TAGS = new Set(["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT"]);
 // Separate fields unless adjacent inline fragments continue an unfinished price.
 function cardText(node: Node): string {
 	let text = "";
-	const walk = (current: Node): void => {
+	let lastFragment = "";
+	let lastDepth = -1;
+	let pendingIso: { text: string; depth: number } | undefined;
+	const walk = (current: Node, depth: number): void => {
 		if (current.nodeType === 3) {
+<<<<<<< HEAD
 			const fragment = current.nodeValue ?? "";
 			// SHOP_MONEY_RE accepts $ as its only currency symbol. A completed
 			// fraction or a block boundary must not absorb the next numeric field.
@@ -82,6 +98,43 @@ function cardText(node: Node): string {
 				&& /^\.\d{1,2}\s*(?:USD|EUR|GBP|CAD)\b/i.test(fragment);
 			if (!continuesDollarPrice && !continuesIsoPrice) text += " ";
 			text += fragment;
+=======
+			const fragment = (current.nodeValue ?? "").trim();
+			if (!fragment) return;
+			// Join only a whole numeric continuation. A neighboring count or
+			// status is a different field, even if it starts with a digit.
+			const dollar = text.trimEnd().match(/(?:^|\s)\$([\d,]*(?:\.\d{0,1})?)$/);
+			const continuesDollarPrice = dollar !== null
+				&& /^[\d,.]+$/.test(fragment)
+				&& /^[\d,]+(?:\.\d{0,2})?$/.test(dollar[1] + fragment);
+
+			// Keep the existing 12 + .50 + USD form. Also repair a split
+			// inside the fraction when the next fragment supplies the unit.
+			// An intervening block resets lastFragment.
+			const startsIsoFraction = /^[\d,]+$/.test(lastFragment)
+				&& /^\.\d{1,2}(?:\s*(?:USD|EUR|GBP|CAD)\b|$)/i.test(fragment);
+			const isoTail = fragment.match(/^(\d{1,2})\s*(?:USD|EUR|GBP|CAD)$/i);
+			const completesIsoFraction = /^[\d,]+\.\d?$/.test(lastFragment)
+				&& isoTail !== null
+				&& /^[\d,]+\.\d{1,2}$/.test(lastFragment + isoTail[1]);
+
+			// Hold a possible numeric continuation until an adjacent sibling-depth
+			// currency confirms it; otherwise leave the two fields separate.
+			const carryIso = lastDepth === depth
+				&& /^[\d,]+\.\d?$/.test(lastFragment)
+				&& /^\d{1,2}$/.test(fragment)
+				&& /^[\d,]+\.\d{1,2}$/.test(lastFragment + fragment)
+				? { text: text.trimEnd() + fragment, depth }
+				: undefined;
+			if (pendingIso?.depth === depth && /^(?:USD|EUR|GBP|CAD)$/i.test(fragment))
+				text = pendingIso.text + " " + fragment;
+			else if (continuesDollarPrice || startsIsoFraction || completesIsoFraction)
+				text = text.trimEnd() + fragment;
+			else text += " " + fragment;
+			pendingIso = carryIso;
+			lastFragment = fragment;
+			lastDepth = depth;
+>>>>>>> origin/main
 			return;
 		}
 		const tag = current.nodeType === 1
@@ -89,11 +142,19 @@ function cardText(node: Node): string {
 			: "";
 		if (CARD_HIDDEN_TAGS.has(tag)) return;
 		const block = CARD_BLOCK_TAGS.has(tag);
-		if (block) text += " ";
-		for (const child of current.childNodes) walk(child);
-		if (block) text += " ";
+		if (block) {
+			text += " ";
+			lastFragment = "";
+			pendingIso = undefined;
+		}
+		for (const child of current.childNodes) walk(child, depth + 1);
+		if (block) {
+			text += " ";
+			lastFragment = "";
+			pendingIso = undefined;
+		}
 	};
-	walk(node);
+	walk(node, 0);
 	return text.replace(/\s+/g, " ").trim();
 }
 
@@ -142,6 +203,7 @@ export function parseDomOrderCardsWithCoverage(html: string): DomOrderCoverage {
 		const itemCount = text.match(SHOP_ITEM_COUNT_RE);
 		if (!money && !itemCount) continue;
 
+<<<<<<< HEAD
 		const orderUrl = resolveCardOrderUrl(card);
 		if (orderUrl === null) {
 			unkeyedCardCount += 1;
@@ -149,6 +211,15 @@ export function parseDomOrderCardsWithCoverage(html: string): DomOrderCoverage {
 		}
 		// Equal visible text does not make two order links the same order.
 		const key = canonicalShopUrl(orderUrl.href);
+=======
+		const orderUrl = resolveCardOrderUrl(card, url);
+		// Two orders can read the same (same shop, same total, same item count);
+		// their order links are what tell them apart, so key on the link and use
+		// the visible text only when the card has no order link of its own.
+		const key = /\/orders?\//.test(orderUrl.pathname)
+			? canonicalShopUrl(orderUrl.href)
+			: text.slice(0, 120);
+>>>>>>> origin/main
 		if (seen.has(key)) continue;
 		seen.add(key);
 
@@ -486,8 +557,7 @@ function parseOrderWithCoverage(cache: ApolloCache, ref: string): ParsedOrderCov
 	const status = order.displayStatus;
 	const placedAtValue = typeof placedAt === "string" ? placedAt : null;
 	const statusValue = typeof status === "string" ? status : null;
-	const validPlacedAt = typeof placedAt === "string" && placedAt.length > 0 &&
-		SHOP_ISO_DATETIME_RE.test(placedAt) && Number.isFinite(Date.parse(placedAt));
+	const validPlacedAt = isValidShopDateTime(placedAt);
 	fields.push(field("placed_at", !Object.hasOwn(order, "createdAt")
 		? "UNAVAILABLE" : placedAt === null || placedAt === ""
 			? "EXPLICIT_EMPTY" : validPlacedAt ? "READ" : "UNAVAILABLE",

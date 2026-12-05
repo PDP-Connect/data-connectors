@@ -6,9 +6,10 @@
  * scenario-record — the live-capture half of the developer capture→verify
  * loop for the connector-verification scenario harness (src/scenario/*.ts).
  *
- * Runs a connector's own entrypoint as a real subprocess, exactly the way
- * `bin/connector-dev.ts` does (`node --import tsx connectors/<name>/index.ts`,
- * START on stdin, JSONL RECORD/STATE/DONE on stdout), but with the
+ * Runs a connector's own entrypoint as a real subprocess
+ * (`node --import tsx connectors/<name>/index.ts`, START on stdin, JSONL
+ * RECORD/STATE/DONE on stdout), like `bin/connector-dev.ts` except that
+ * connector-dev strips types natively instead of loading tsx, and with the
  * subprocess's `globalThis.fetch` patched via a `NODE_OPTIONS --import
  * <preload>` module (src/scenario/subprocess-fetch-preloads.ts's
  * `writeRecordPreload`) so every HTTP interaction it makes is captured. The
@@ -251,6 +252,11 @@ import {
 	KNOWN_CONNECTOR_NAMES,
 	readManifest,
 } from "../src/orchestrator.ts";
+import {
+	type CapturedConnectorSettings,
+	captureConnectorSettings,
+	connectorSettingsPolicy,
+} from "../src/scenario/connector-settings.ts";
 import {
 	emptyDetailGapsPage,
 	isDetailGapsPageRequestLine,
@@ -3016,6 +3022,7 @@ function buildScenario(
 		usedEntrypointOverride: boolean;
 	},
 	capturedAt: string,
+	connectorSettings: CapturedConnectorSettings,
 ): BuiltScenario {
 	const { runs, complete, normalizerNames, browserCaptures } = captureResult;
 	const allInteractions = runs.flatMap((r) => r.interactions);
@@ -3083,6 +3090,7 @@ function buildScenario(
 					}
 				: {}),
 		},
+		connector_settings: { env: connectorSettings.env },
 		capture: {
 			captured_at: capturedAt,
 			evidence_class: evidenceClass,
@@ -3320,6 +3328,33 @@ function reportFilesystemInputForRecord(args: CliArgs): boolean {
 	}
 }
 
+/**
+ * Captures the connector tuning knobs this recording runs with (see
+ * src/scenario/connector-settings.ts) and says which ones were captured, and
+ * which namespace variables were set but not captured (names only, never
+ * values), so the operator knows replay needs those set by hand.
+ */
+function captureConnectorSettingsForRecord(
+	args: CliArgs,
+): CapturedConnectorSettings {
+	const policy = connectorSettingsPolicy(
+		args.connector,
+		args.entrypoint ? undefined : readManifest(args.connector),
+	);
+	const settings = captureConnectorSettings(policy, process.env);
+	const capturedText =
+		settings.env.length === 0
+			? "(none set)"
+			: settings.env.map(([name, value]) => `${name}=${value}`).join(", ");
+	process.stdout.write(`connector settings captured: ${capturedText}\n`);
+	if (settings.uncaptured.length > 0) {
+		process.stdout.write(
+			`connector settings NOT captured (credential, location or non-knob value): ${settings.uncaptured.join(", ")} - scenario-verify does not set these; if one changes what the connector requests, set it the same way when replaying\n`,
+		);
+	}
+	return settings;
+}
+
 async function main(): Promise<void> {
 	const args = parseArgs(process.argv.slice(2));
 	let resolved: ResolvedConnector;
@@ -3358,6 +3393,7 @@ async function main(): Promise<void> {
 		process.exitCode = 1;
 		return;
 	}
+	const connectorSettings = captureConnectorSettingsForRecord(args);
 
 	// FIX B: every generated preload/capture file for this invocation lives
 	// inside this single 0700 workspace, cleaned up here in `finally` on EVERY
@@ -3383,6 +3419,7 @@ async function main(): Promise<void> {
 			captureResult,
 			{ manifestPath, connectorDir, usedEntrypointOverride },
 			capturedAt,
+			connectorSettings,
 		);
 
 		const outPath = args.out

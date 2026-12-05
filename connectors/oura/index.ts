@@ -37,6 +37,11 @@ import { ouraPacingProfile } from "../../packages/polyfill-connectors/src/provid
 import { validateRecord } from "./schemas.ts";
 
 const API = "https://api.ouraring.com/v2/usercollection";
+<<<<<<< HEAD
+=======
+const MAX_PAGES = 100;
+const RETRYABLE_ERROR_PATTERN = /rate_limited|ECONN|fetch failed/i;
+>>>>>>> origin/main
 
 // Single per-provider send governor + retry layer (shared convergence
 // primitive). `maxAttempts: 1` keeps today's behavior byte-identical: a 429
@@ -198,6 +203,7 @@ async function fetchAll<T>(
 	const all: T[] = [];
 	const used = new Set<string>();
 	let nextToken: string | undefined;
+<<<<<<< HEAD
 	do {
 		const params: OuraParams = {};
 		if (startDate) {
@@ -215,6 +221,28 @@ async function fetchAll<T>(
 		nextToken = json.next_token || undefined;
 	} while (nextToken);
 	return all;
+=======
+	const walk = await walkPagesWithCeiling({
+		maxPages,
+		fetchPage: async () => {
+			const params: OuraParams = {};
+			if (startDate) {
+				params.start_date = startDate;
+			}
+			if (nextToken) {
+				params.next_token = nextToken;
+			}
+			const json = await oura<T>(governor, endpoint, token, params);
+			if (!Array.isArray(json?.data)) {
+				throw new Error(`oura_invalid_page: ${endpoint} response must contain a data array`);
+			}
+			all.push(...json.data);
+			nextToken = json.next_token || undefined;
+			return Boolean(nextToken);
+		},
+	});
+	return { rows: all, truncated: walk.truncated };
+>>>>>>> origin/main
 }
 
 /**
@@ -366,7 +394,9 @@ async function runStream<T extends OuraRow>(
  * fetch, not an independently-requestable stream.
  */
 async function collectSleep(
-	args: Omit<RunStreamArgs<OuraSleepSession>, "config">,
+	args: Omit<RunStreamArgs<OuraSleepSession>, "config"> & {
+		reportStreamFailure: CollectContext["reportStreamFailure"];
+	},
 ): Promise<void> {
 	const {
 		token,
@@ -375,6 +405,11 @@ async function collectSleep(
 		emit,
 		emitRecord,
 		progress,
+<<<<<<< HEAD
+=======
+		reportStreamFailure,
+		maxPages,
+>>>>>>> origin/main
 		governor,
 	} = args;
 	const streamName = "sleep";
@@ -388,8 +423,35 @@ async function collectSleep(
 			"daily_sleep",
 			token,
 			startDate,
+<<<<<<< HEAD
 		),
 	]);
+=======
+			maxPages,
+		).catch((error: unknown) => {
+			const message = error instanceof Error ? error.message : String(error);
+			// Keep account-wide authentication and throttling failures fatal.
+			if (message === "oura_auth_failed" || message === "oura_rate_limited") {
+				throw error;
+			}
+			return { error, message };
+		}),
+	]);
+	if ("error" in dailySleep) {
+		if (!reportStreamFailure) {
+			throw dailySleep.error;
+		}
+		// An unread helper is not an empty helper: emit neither sleep records
+		// nor its checkpoint, but allow independent streams to make progress.
+		await reportStreamFailure(
+			streamName,
+			"Could not read Oura daily sleep scores",
+			{ retryable: RETRYABLE_ERROR_PATTERN.test(dailySleep.message) },
+		);
+		return;
+	}
+	const truncated = sessions.truncated || dailySleep.truncated;
+>>>>>>> origin/main
 	const streamState = state[streamName] as { last_day?: string } | undefined;
 	const priorDay: string | null = streamState?.last_day || null;
 
@@ -440,6 +502,11 @@ export async function collectOura(
 			emit,
 			emitRecord,
 			progress,
+<<<<<<< HEAD
+=======
+			reportStreamFailure: ctx.reportStreamFailure,
+			maxPages,
+>>>>>>> origin/main
 			governor,
 		});
 	}
@@ -483,7 +550,11 @@ if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "oura",
 		validateRecord,
+<<<<<<< HEAD
 		retryablePattern: /rate_limited|oura_pagination_token_repeated|ECONN|fetch failed/i,
+=======
+		retryablePattern: RETRYABLE_ERROR_PATTERN,
+>>>>>>> origin/main
 		auth: { kind: "env", required: ["OURA_PERSONAL_ACCESS_TOKEN"] },
 		collect: (ctx) => collectOura(ctx),
 	});

@@ -136,6 +136,16 @@ test("readNoteRecord and readFolderRecord: invalid UTF-8 in a title, snippet or 
 
 // ─── epochMsToIso ────────────────────────────────────────────────────────
 
+test("CloudKit text rejects noncanonical base64 pad bits instead of accepting an alias", () => {
+	assert.equal(decodeBase64Text("YQ=="), "a");
+	assert.equal(decodeBase64Text("YR=="), null);
+});
+
+test("CloudKit text distinguishes a wrapped base64 value from a plain unpadded value", () => {
+	assert.equal(decodeBase64Text("YWI"), "ab");
+	assert.equal(decodeBase64Text("YW\nI"), null);
+});
+
 test("epochMsToIso: converts a positive epoch-ms number to ISO-8601", async () => {
 	assert.equal(epochMsToIso(1_700_000_000_000), "2023-11-14T22:13:20.000Z");
 });
@@ -147,6 +157,18 @@ test("epochMsToIso: accepts zero and rejects negative, non-finite, or non-number
 	assert.equal(epochMsToIso(Number.MAX_VALUE), null);
 	assert.equal(epochMsToIso("2023-01-01"), null);
 	assert.equal(epochMsToIso(undefined), null);
+});
+
+test("decodeBase64Text: rejects noncanonical padding bits rather than aliasing valid text", () => {
+	assert.equal(decodeBase64Text("YQ=="), "a");
+	assert.equal(decodeBase64Text("YQ"), "a");
+	assert.equal(decodeBase64Text("YR=="), null);
+});
+
+test("epochMsToIso: refuses a finite timestamp outside the Date range", () => {
+	const endpoint = 8_640_000_000_000_000;
+	assert.equal(epochMsToIso(endpoint), null);
+	assert.equal(epochMsToIso(endpoint + 1), null);
 });
 
 // ─── decodeNoteBodyBytes / decodeNoteBody (protobuf decode) ────────────
@@ -424,6 +446,34 @@ function b64(s: string): string {
 	return Buffer.from(s, "utf-8").toString("base64");
 }
 
+test("readNoteRecord distinguishes an unreadable pin from an unpinned note", async () => {
+	const got = await readNoteRecord({
+		recordName: "inline-note-pin",
+		fields: {
+			TitleEncrypted: { value: null },
+			TextDataEncrypted: { value: "" },
+			IsPinned: { value: "unknown" },
+		},
+	});
+	assert.equal(got.record?.is_pinned, null);
+	assert.ok(got.unavailableFields.some(({ field, reason }) =>
+		field === "is_pinned" && reason === "expected_boolean_flag"));
+});
+
+test("readNoteRecord distinguishes unreadable attachment metadata from no attachments", async () => {
+	const got = await readNoteRecord({
+		recordName: "inline-note-attachments",
+		fields: {
+			TitleEncrypted: { value: null },
+			TextDataEncrypted: { value: "" },
+			Attachments: { value: [null] },
+		},
+	});
+	assert.equal(got.record?.has_attachments, null);
+	assert.ok(got.unavailableFields.some(({ field, reason }) =>
+		field === "has_attachments" && reason === "malformed_attachment_reference"));
+});
+
 test("buildNoteRecord: maps a well-formed CloudKit Note record to the notes schema shape", async () => {
 	const bodyText = "A synthetic note body used only for this unit test.";
 	const compressedBody = gzipSync(encodeBodyText(bodyText)).toString("base64");
@@ -526,6 +576,37 @@ test("readNoteRecord: CloudKit sparse optional fields use legacy empty defaults"
 	assert.equal(result.record?.modified_at, null);
 	assert.equal(result.record?.has_attachments, false);
 	assert.equal(result.record?.text_content, null);
+});
+
+const folderReadFixture: CloudKitRecord = {
+	recordName: "fixture-note",
+	recordType: "Note",
+	fields: {
+		TitleEncrypted: { value: null },
+		Folder: { value: { recordName: "fixture-folder" } },
+		IsPinned: { value: null },
+		Attachments: { value: [] },
+		TextDataEncrypted: { value: "" },
+	},
+};
+
+test("an incomplete folder scan retains the note's folder reference and marks the name pending", async () => {
+	const result = await readNoteRecord(folderReadFixture);
+	assert.equal(result.record?.folder_id, "fixture-folder");
+	assert.equal(result.record?.folder_name, null);
+	assert.equal(result.unavailableFields.find(({ field }) => field === "folder_name")?.reason,
+		"folder_projection_incomplete");
+});
+
+test("a known unreadable folder is distinct from a missing folder after a complete scan", async () => {
+	const result = await readNoteRecord(folderReadFixture, new Map(), {
+		folderScanComplete: true,
+		unavailableFolderIds: new Set(["fixture-folder"]),
+	});
+	assert.equal(result.record?.folder_id, "fixture-folder");
+	assert.equal(result.record?.folder_name, null);
+	assert.equal(result.unavailableFields.find(({ field }) => field === "folder_name")?.reason,
+		"folder_name_unavailable");
 });
 
 test("readNoteRecord: an unresolved folder reference leaves folder_name unavailable", async () => {
@@ -641,6 +722,47 @@ test("buildNoteRecord: falls back to created/modified.timestamp when field-level
 	assert.equal(built?.modified_at, "2023-11-16T02:00:00.000Z");
 });
 
+test("readNoteRecord: an explicit epoch zero wins over record metadata", async () => {
+	const record: CloudKitRecord = {
+		recordName: "synthetic-epoch",
+		recordType: "Note",
+		fields: { CreationDate: { value: 0 } },
+		created: { timestamp: 60_000 },
+	};
+	const result = await readNoteRecord(record);
+	assert.equal(result.record?.created_at, "1970-01-01T00:00:00.000Z");
+	assert.equal(result.unavailableFields.some(({ field }) => field === "created_at"), false);
+});
+
+test("readNoteRecord: dates beyond four-digit schema years are withheld without losing the note", async () => {
+	const boundary = Date.UTC(10_000, 0, 1);
+	const result = await readNoteRecord({
+		recordName: "synthetic-date-boundary",
+		recordType: "Note",
+		fields: {
+			CreationDate: { value: boundary - 1 },
+			ModificationDate: { value: boundary },
+		},
+	});
+	assert.equal(result.record?.created_at, "9999-12-31T23:59:59.999Z");
+	assert.equal(result.record?.modified_at, null);
+	assert.ok(result.unavailableFields.some(({ field, reason }) =>
+		field === "modified_at" && reason === "invalid_timestamp"));
+});
+
+test("readNoteRecord: a malformed explicit timestamp is not replaced by valid metadata", async () => {
+	const record: CloudKitRecord = {
+		recordName: "synthetic-invalid-date",
+		recordType: "Note",
+		fields: { ModificationDate: { value: -1 } },
+		modified: { timestamp: 60_000 },
+	};
+	const result = await readNoteRecord(record);
+	assert.equal(result.record?.modified_at, null);
+	assert.ok(result.unavailableFields.some(({ field, reason }) =>
+		field === "modified_at" && reason === "invalid_timestamp"));
+});
+
 test("buildNoteRecord: null when recordName is absent (unusable record)", async () => {
 	assert.equal(await buildNoteRecord({ fields: {} } as CloudKitRecord), null);
 });
@@ -666,6 +788,34 @@ test("buildFolderRecord: null when recordName is absent", async () => {
 		} as CloudKitRecord),
 		null,
 	);
+});
+
+test("readFolderRecord retains the ID but withholds a present non-text title", () => {
+	const got = readFolderRecord({
+		recordType: "Folder",
+		recordName: "synthetic-folder",
+		fields: { TitleEncrypted: { value: 17 } },
+	});
+	assert.deepEqual(got.record, { id: "synthetic-folder", name: null });
+	assert.deepEqual(got.unavailableFields.map(({ field, reason }) => [field, reason]), [
+		["name", "expected_base64_text"],
+	]);
+});
+
+test("readNoteRecord honors an explicitly empty direct folder instead of the legacy list", async () => {
+	const got = await readNoteRecord({
+		recordType: "Note",
+		recordName: "synthetic-note",
+		fields: {
+			TitleEncrypted: { value: null },
+			TextDataEncrypted: { value: "" },
+			Folder: { value: null },
+			Folders: { value: [{ recordName: "synthetic-legacy-folder" }] },
+		},
+	}, new Map([["synthetic-legacy-folder", "Synthetic Folder"]]));
+	assert.equal(got.record?.folder_id, null);
+	assert.equal(got.record?.folder_name, null);
+	assert.equal(got.unavailableFields.some(({ field }) => field.startsWith("folder_")), false);
 });
 
 test("readFolderRecord: absent and explicit empty titles fall back to recordName", async () => {
@@ -1052,4 +1202,52 @@ test("body text that decompresses under no format is undecodable with a recorded
 		result.unavailableFields.map(({ reason }) => reason),
 		["body_not_compressed"],
 	);
+});
+
+test("readNoteRecord: invalid explicit timestamp is not replaced by otherwise valid metadata", async () => {
+	const result = await readNoteRecord({
+		recordName: "synthetic-note",
+		recordType: "Note",
+		created: { timestamp: 1_700_000_000_000 },
+		fields: {
+			TitleEncrypted: { value: null },
+			TextDataEncrypted: { value: null },
+			CreationDate: { value: "not-a-timestamp" },
+		},
+	});
+	assert.equal(result.record?.created_at, null);
+	assert.deepEqual(
+		result.unavailableFields.map(({ field, reason }) => [field, reason]),
+		[["created_at", "invalid_timestamp"]],
+	);
+});
+
+test("readNoteRecord: incomplete folder scan and unreadable observed folder stay distinguishable", async () => {
+	const record: CloudKitRecord = {
+		recordName: "synthetic-note",
+		recordType: "Note",
+		fields: {
+			TitleEncrypted: { value: null },
+			TextDataEncrypted: { value: null },
+			Folder: { value: { recordName: "synthetic-folder" } },
+		},
+	};
+	const incomplete = await readNoteRecord(record, new Map(), {
+		folderScanComplete: false,
+	});
+	const unreadable = await readNoteRecord(record, new Map(), {
+		folderScanComplete: false,
+		unavailableFolderIds: new Set(["synthetic-folder"]),
+	});
+	for (const [result, expected] of [
+		[incomplete, "folder_projection_incomplete"],
+		[unreadable, "folder_name_unavailable"],
+	] as const) {
+		assert.equal(result.record?.folder_id, "synthetic-folder");
+		assert.equal(result.record?.folder_name, null);
+		assert.deepEqual(
+			result.unavailableFields.map(({ field, reason }) => [field, reason]),
+			[["folder_name", expected]],
+		);
+	}
 });

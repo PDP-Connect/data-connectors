@@ -39,7 +39,13 @@ const CUSTOMER_ID_RE = /"customerId":"([A-Z0-9]+)"/;
 const NAV_SIGN_IN_RE = /^\s*hello,\s*sign\s+in\s*$/i;
 const WHITESPACE_RE = /\s+/g;
 const QTY_RE = /(?:Qty|Quantity)[:\s]*(\d+(?:\.\d+)?)/i;
-const PRICE_RE = /\$(\d+(?:\.\d{2})?)/;
+const PRICE_RE = /([−-]\s*|\(\s*)?\$([−-]\s*)?(\d+(?:\.\d{2})?)/;
+
+/** Keep the first displayed amount; a credit is not an unsigned charge. */
+function unsignedDollarAmount(text: string): string | undefined {
+	const price = PRICE_RE.exec(text);
+	return price && !(price[1] || price[2]) ? price[3] : undefined;
+}
 const NUTRITION_HEADING_RE = /nutrition\s*facts/i;
 const SERVING_SIZE_RE = /Serving [Ss]ize[:\s]*([^\n]+)/;
 const SERVINGS_PER_CONTAINER_RE =
@@ -329,7 +335,7 @@ function coreStatedOf(stated: Record<CoreRow, Stated | null>): CoreRow[] {
 const IN_STORE_ITEM_LIST_SELECTOR = "#f3_food_ItemList";
 // "Qty: 1 @ $7.99 each" | "Qty: 2.17 lb @ $6.99/lb"
 const IN_STORE_QTY_RE =
-	/Qty:\s*(\d+(?:\.\d+)?)(?:\s+([A-Za-z]+))?\s*@\s*\$(\d+(?:\.\d+)?)/i;
+	/Qty:\s*(\d+(?:\.\d+)?)(?:\s+([A-Za-z]+))?\s*@\s*\$(\d+(?:\.\d+)?)(?:\s*\/(lb|oz|kg|g)\b|\s+(each)\b)?/i;
 
 /** Elements that show an order-detail page has finished rendering: legacy
  *  item grid, cancelled order, sign-in form, in-store list, or delivery items. */
@@ -718,7 +724,7 @@ export function parseOrderDetailDom(html: string): OrderDetail {
 		// reports it and omits only that item record.
 		const rowText = textOf(itemRow);
 		const quantity = QTY_RE.exec(rowText)?.[1];
-		const price = PRICE_RE.exec(rowText)?.[1];
+		const price = unsignedDollarAmount(rowText);
 		const img = itemRow.querySelector<HTMLImageElement>(
 			'img[src*="images-amazon"], img[src*="m.media-amazon"]',
 		);
@@ -788,7 +794,7 @@ function parseDeliveryOrderItems(document: Document): OrderDetailItem[] | null {
 			continue;
 		}
 		const quantity = QTY_RE.exec(rowText)?.[1];
-		const price = PRICE_RE.exec(rowText)?.[1];
+		const price = unsignedDollarAmount(rowText);
 		const image = row.querySelector<HTMLImageElement>("img");
 
 		items.push({
@@ -860,10 +866,11 @@ function parseInStoreItems(document: Document): OrderDetailItem[] | null {
 		const img = row.querySelector<HTMLImageElement>(
 			'img[src*="images-amazon"], img[src*="m.media-amazon"]',
 		);
-		const lineTotal = PRICE_RE.exec(
+		const lineTotal = unsignedDollarAmount(
 			textOf(row.querySelector(".a-column.a-span2.a-span-last")),
-		)?.[1];
+		);
 		const unitPrice = qty?.[3];
+		const priceUnit = (qty?.[4] ?? qty?.[5])?.toLowerCase() ?? null;
 		items.push({
 			imageUrl: img?.getAttribute("src") ?? null,
 			lineTotalDollars: lineTotal ? Number(lineTotal) : null,
@@ -871,10 +878,8 @@ function parseInStoreItems(document: Document): OrderDetailItem[] | null {
 			productId,
 			productUrl: productId ? absoluteAmazonUrl(href) : null,
 			quantity: qty?.[1] ? Number(qty[1]) : null,
-			quantityUnit: qty?.[2] ?? (/\beach\b/i.test(rowText) ? "each" : null),
-			priceUnit:
-				/\/(lb|oz|kg|g)\b/i.exec(rowText)?.[1]?.toLowerCase() ??
-				(/\beach\b/i.test(rowText) ? "each" : null),
+			quantityUnit: qty?.[2] ?? (priceUnit === "each" ? "each" : null),
+			priceUnit,
 			unitPriceDollars: unitPrice ? Number(unitPrice) : null,
 		});
 	}

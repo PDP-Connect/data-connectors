@@ -31,7 +31,7 @@ const CENTS_MULTIPLIER = 100;
 // ─── Module-scope regexes (Biome useTopLevelRegex) ───────────────────────
 
 const CURRENCY_RE = /-?\$?([\d,]+\.\d{2})/;
-const NEGATIVE_PREFIX_RE = /^-|\(/;
+const NEGATIVE_PREFIX_RE = /^\s*(?:-|\(|\$\s*[-(])/;
 const COMMA_RE = /,/g;
 const CHECK_NUMBER_RE = /CHECK\s*#?\s*0*(\d+)/i;
 const DESCRIPTION_HEADER_RE = /^(description|payee|merchant|memo)$/i;
@@ -95,7 +95,8 @@ const CREDIT_SECTION_END_RE =
 const CREDIT_TXN_LINE_RE =
 	/^(\d{1,2})\/(\d{1,2})\s+(\d{1,2})\/(\d{1,2})\s+(.+?)\s+(-?\$?[\d,]+\.\d{2}-?)\s*$/;
 const LAST4_REF_RE = /\*(\d{4})/;
-const MET_RE = /met/i;
+const MET_RE = /\bmet\b/i;
+const NOT_MET_RE = /\bnot(?:\s+(?:been|yet|currently|already|previously|quite|fully)){0,4}\s+met\b|\bunmet\b/i;
 const UNREAD_RE = /UNREAD/i;
 const EXTERNAL_ACCOUNT_FRESHNESS_SUFFIX_RE = /\s+as of\b.*$/i;
 
@@ -921,7 +922,9 @@ export function buildCreditCardBillingStatsRecord(
 		),
 		cash_rewards_cents: currencyToCents(billing["Cash Rewards"] ?? null),
 		billing_status: billing["Billing Information"] ?? null,
-		minimum_payment_met: MET_RE.test(billing["Billing Information"] ?? ""),
+		minimum_payment_met:
+			!NOT_MET_RE.test(billing["Billing Information"] ?? "") &&
+			MET_RE.test(billing["Billing Information"] ?? ""),
 	};
 }
 

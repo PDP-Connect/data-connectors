@@ -1450,7 +1450,7 @@ async function reportUnreadable(
 		type: "SKIP_RESULT",
 		stream: "messages",
 		reason: "records_unreadable",
-		message: `${parts.join(" and ")}, so they were skipped. Everything else was collected normally. A newer version of this connector may read them.`,
+		message: `${parts.join(" and ")}, so they were skipped. A newer version of this connector may read them.`,
 		recovery_hint: { ...RETRY_ON_CONNECTOR_UPGRADE },
 	});
 }
@@ -1589,7 +1589,7 @@ export async function collectPerplexity(
 				await failStream(
 					ctx,
 					stream,
-					`${String(unreadableThreads)} Perplexity thread(s) could not be read from the library list and were skipped. Everything else was collected normally.`,
+					`${String(unreadableThreads)} Perplexity thread(s) could not be read from the library list and were skipped. ${wantsMessages ? "This run will attempt to read the remaining threads" : "This run will keep readable conversations"} but will save no checkpoint.`,
 					RETRY_ON_CONNECTOR_UPGRADE,
 				);
 			}

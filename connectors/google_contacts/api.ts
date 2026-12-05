@@ -188,12 +188,17 @@ function membershipGroupIds(value: unknown): string[] {
 	return out;
 }
 
-function toPerson(value: unknown): Person | null {
+function toPerson(value: unknown): Person {
 	const obj = asObject(value);
 	const metadata = asObject(obj.metadata);
 	const resourceName = asString(obj.resourceName);
 	if (!resourceName) {
-		return null;
+		// A member with no usable identity is malformed page evidence, not a
+		// row to silently drop: dropping it would let the caller treat the
+		// page as a complete inventory. Reject the page instead. (An omitted
+		// `connections` field is still the source-confirmed empty page, and
+		// a valid tombstone still parses below.)
+		throw new Error("google_people_invalid_person");
 	}
 	return {
 		addresses: asArray(obj.addresses).map(toAddress),
@@ -279,9 +284,10 @@ export class GooglePeopleClient {
 			}
 			throw error;
 		}
-		const people = asArray(body.connections)
-			.map(toPerson)
-			.filter((person): person is Person => person !== null);
+		if (body.connections !== undefined && !Array.isArray(body.connections)) {
+			throw new Error("google_people_invalid_connections");
+		}
+		const people = asArray(body.connections).map(toPerson);
 		return {
 			nextPageToken: asString(body.nextPageToken),
 			nextSyncToken: asString(body.nextSyncToken),

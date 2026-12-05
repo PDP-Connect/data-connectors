@@ -15,7 +15,11 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
+<<<<<<< HEAD
 				"version": "0.2.32",
+=======
+				"version": "0.2.39",
+>>>>>>> origin/main
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -82,13 +86,13 @@
 					{
 						"name": "orders",
 						"required": true,
-						"description": "Amazon retail orders scraped from Your Orders, on the Amazon store the account shops on (amazon.com, amazon.ca, amazon.co.uk, ...), every year the store lists.",
+						"description": "Amazon orders, including subscription charges, scraped from Your Orders, on the Amazon store the account shops on (amazon.com, amazon.ca, amazon.co.uk, ...), every year the store lists.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
 						"display": {
 							"label": "Your Amazon orders",
-							"detail": "Order IDs, dates, totals, delivery status, shipping summaries, the shipping address postal code (ZIP or postal code only), payment method summary, recipient name, and the Amazon store. Per-item breakdowns live in the order_items stream."
+							"detail": "Order IDs, dates, totals, delivery status, shipping summaries, the shipping address postal code (ZIP or postal code only), payment method summary, recipient name, the Amazon store, whether the order is a subscription charge, and how many shipments were refunded, with the refund total when the order page shows one. Per-item breakdowns live in the order_items stream."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -106,10 +110,13 @@
 									"type": ["string", "null"]
 								},
 								"order_total_cents": {
+									"x_pdpp_role": "amount",
+									"x_pdpp_type": "currency_minor_units",
 									"type": ["integer", "null"]
 								},
 								"delivery_status": {
-									"type": ["string", "null"]
+									"type": ["string", "null"],
+									"description": "The status line of the order's shipments on the Your Orders list, such as \"Delivered 27 October\". Shipments whose status says they were returned or refunded are left out when another shipment has a status (refunded_shipment_count counts them). Several different statuses are sorted and joined with \"; \". Null when no shipment shows a status."
 								},
 								"status_detail": {
 									"type": ["string", "null"],
@@ -133,7 +140,12 @@
 									"type": "boolean"
 								},
 								"digital_order": {
-									"type": "boolean"
+									"type": "boolean",
+									"description": "True for a digital order, whose order number starts with D (\"D01-...\"), such as a subscription charge."
+								},
+								"subscription_order": {
+									"type": "boolean",
+									"description": "True when Your Orders lists the order as a subscription charge (\"Subscription charged on\"), such as a monthly Prime Video channel. Its order_date is the charge date and order_total the amount charged."
 								},
 								"item_count": {
 									"type": ["integer", "null"]
@@ -141,6 +153,22 @@
 								"store": {
 									"type": ["string", "null"],
 									"description": "The Amazon store the order was placed on, such as amazon.com or amazon.ca."
+								},
+								"shipment_count": {
+									"type": ["integer", "null"],
+									"description": "Number of shipments the Your Orders list shows for the order. Null when the list shows no shipment."
+								},
+								"refunded_shipment_count": {
+									"type": ["integer", "null"],
+									"description": "Number of those shipments whose status says a refund was issued (\"Return complete\", \"Refunded\", \"Your refund has been issued\"). Equal to shipment_count when every shipment was refunded, lower for a partial return. order_total and order_total_cents still hold the original charge. Null when shipment_count is null or the store's pages are not in English."
+								},
+								"refund_total": {
+									"type": ["string", "null"],
+									"description": "Amount refunded on the order, as the order detail page's \"Refund Total\" row shows it. Null when the connector did not read the detail page (it reads one per run) or the page shows no refund. It can differ from order_total even when every item was returned, for example when shipping was not refunded."
+								},
+								"refund_total_cents": {
+									"type": ["integer", "null"],
+									"description": "refund_total in cents. Null when refund_total is null."
 								}
 							},
 							"required": ["id", "order_date"]
@@ -183,8 +211,13 @@
 									"payment_method_summary",
 									"gift_order",
 									"digital_order",
+									"subscription_order",
 									"item_count",
-									"store"
+									"store",
+									"shipment_count",
+									"refunded_shipment_count",
+									"refund_total",
+									"refund_total_cents"
 								]
 							}
 						],
@@ -259,10 +292,12 @@
 									"type": ["string", "null"]
 								},
 								"returned": {
-									"type": "boolean"
+									"type": "boolean",
+									"description": "True when refund_status says the item was returned or refunded. False does not prove the item was kept: when several products share a refunded shipment, the page does not say which of them went back, and the order's refunded_shipment_count still counts that shipment."
 								},
 								"refund_status": {
-									"type": ["string", "null"]
+									"type": ["string", "null"],
+									"description": "The item's return or refund line from the order page, or, when the item has none, the status of the refunded shipment that holds only this item (\"Return complete\", \"Refunded\")."
 								}
 							},
 							"required": ["id", "order_id", "order_date", "name"]
@@ -400,7 +435,11 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
+<<<<<<< HEAD
 				"version": "0.2.70",
+=======
+				"version": "0.2.76",
+>>>>>>> origin/main
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -654,7 +693,8 @@
 								},
 								"create_time": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"update_time": {
 									"type": ["string", "null"],
@@ -857,7 +897,8 @@
 								},
 								"create_time": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"update_time": {
 									"type": ["string", "null"],
@@ -1028,7 +1069,8 @@
 								},
 								"create_time": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"update_time": {
 									"type": ["string", "null"],
@@ -1115,7 +1157,11 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
+<<<<<<< HEAD
 				"version": "0.3.24",
+=======
+				"version": "0.3.31",
+>>>>>>> origin/main
 				"display_name": "Claude (Live Session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -1198,7 +1244,8 @@
 								},
 								"create_time": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"update_time": {
 									"type": ["string", "null"],
@@ -1571,7 +1618,11 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
+<<<<<<< HEAD
 				"version": "0.1.27",
+=======
+				"version": "0.1.31",
+>>>>>>> origin/main
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -1981,7 +2032,11 @@
 				},
 				"connector_key": "apple-health",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
+<<<<<<< HEAD
 				"version": "0.2.11",
+=======
+				"version": "0.2.16",
+>>>>>>> origin/main
 				"display_name": "Apple Health",
 				"brand": {
 					"icon": "icon.svg",
@@ -3626,7 +3681,11 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
+<<<<<<< HEAD
 				"version": "0.1.33",
+=======
+				"version": "0.1.35",
+>>>>>>> origin/main
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -3788,7 +3847,11 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
+<<<<<<< HEAD
 				"version": "0.1.11",
+=======
+				"version": "0.1.18",
+>>>>>>> origin/main
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -3862,7 +3925,8 @@
 								},
 								"create_time": {
 									"type": "string",
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"last_interaction_time": {
 									"type": ["string", "null"],
@@ -4062,7 +4126,11 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
+<<<<<<< HEAD
 				"version": "0.2.26",
+=======
+				"version": "0.2.34",
+>>>>>>> origin/main
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -4248,13 +4316,15 @@
 									"x_pdpp_role": "event-time"
 								},
 								"amount": {
+									"x_pdpp_role": "amount",
+									"x_pdpp_currency_field": "currency",
 									"type": "integer",
-									"x_pdpp_type": "currency",
+									"x_pdpp_type": "currency_minor_units",
 									"description": "Signed amount in cents. Negative for debits, positive for credits."
 								},
 								"currency": {
 									"type": "string",
-									"description": "Always 'USD' for Chase retail accounts. QFX CURDEF."
+									"description": "ISO 4217 code of the currency `amount` is in: the transaction's own QFX CURRENCY/CURSYM when it states one, otherwise the statement's CURDEF. 'USD' when the statement names no currency."
 								},
 								"type": {
 									"type": ["string", "null"],
@@ -4385,15 +4455,18 @@
 								},
 								"activity_date": {
 									"type": "string",
-									"format": "date"
+									"format": "date",
+									"x_pdpp_role": "event-time"
 								},
 								"posted_date": {
 									"type": ["string", "null"],
 									"format": "date"
 								},
 								"amount": {
+									"x_pdpp_role": "amount",
+									"x_pdpp_currency_field": "currency",
 									"type": "integer",
-									"x_pdpp_type": "currency",
+									"x_pdpp_type": "currency_minor_units",
 									"description": "Signed amount in cents. Negative for visible debits, positive for visible credits."
 								},
 								"currency": {
@@ -4597,13 +4670,20 @@
 									"description": "QFX DTASOF — when Chase measured the balance."
 								},
 								"ledger_balance_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"],
-									"description": "QFX LEDGERBAL.",
-									"x_pdpp_role": "amount"
+									"description": "QFX LEDGERBAL."
 								},
 								"available_balance_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"],
 									"description": "QFX AVAILBAL."
+								},
+								"currency": {
+									"type": "string",
+									"description": "ISO 4217 code of the currency both balances are in: the statement's QFX CURDEF. 'USD' when the statement names no currency. Absent on snapshots collected before connector 0.2.28."
 								}
 							},
 							"required": ["id", "account_id", "as_of"]
@@ -4666,7 +4746,11 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
+<<<<<<< HEAD
 				"version": "0.3.22",
+=======
+				"version": "0.3.30",
+>>>>>>> origin/main
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -4740,7 +4824,8 @@
 								},
 								"update_time": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"is_archived": {
 									"type": ["boolean", "null"]
@@ -4851,7 +4936,8 @@
 								},
 								"create_time": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"finish_reason": {
 									"type": ["string", "null"]
@@ -6269,7 +6355,8 @@
 					"not_available": "This data isn't available through the current connection",
 					"pagination_cap_truncated": "There were more ChatGPT results than we could safely page through in one run, so we stopped early",
 					"parse_error": "ChatGPT sent back a response we couldn't read",
-					"shape_check_failed": "The data didn't look like we expected"
+					"shape_check_failed": "The data didn't look like we expected",
+					"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again"
 				}
 			}
 		},
@@ -6288,7 +6375,11 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
+<<<<<<< HEAD
 				"version": "0.3.31",
+=======
+				"version": "0.3.38",
+>>>>>>> origin/main
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -6890,8 +6981,7 @@
 								},
 								"first_session_date": {
 									"type": ["string", "null"],
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"last_computed_date": {
 									"type": ["string", "null"],
@@ -7067,8 +7157,7 @@
 									"type": ["integer", "null"]
 								},
 								"mtime_epoch": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "event-time"
+									"type": ["integer", "null"]
 								},
 								"classification": {
 									"type": "string"
@@ -7129,8 +7218,7 @@
 									"type": ["integer", "null"]
 								},
 								"mtime_epoch": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "event-time"
+									"type": ["integer", "null"]
 								},
 								"classification": {
 									"type": "string"
@@ -7191,8 +7279,7 @@
 									"type": ["integer", "null"]
 								},
 								"mtime_epoch": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "event-time"
+									"type": ["integer", "null"]
 								},
 								"classification": {
 									"type": "string"
@@ -7253,8 +7340,7 @@
 									"type": ["integer", "null"]
 								},
 								"mtime_epoch": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "event-time"
+									"type": ["integer", "null"]
 								},
 								"classification": {
 									"type": "string"
@@ -7394,7 +7480,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.16",
+				"version": "0.3.23",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -7749,8 +7835,7 @@
 									"type": ["string", "null"]
 								},
 								"mtime_epoch": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "event-time"
+									"type": ["integer", "null"]
 								}
 							},
 							"required": ["id", "ruleset", "rule_text", "rule_index"]
@@ -7919,8 +8004,7 @@
 									"type": ["integer", "null"]
 								},
 								"mtime_epoch": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "event-time"
+									"type": ["integer", "null"]
 								},
 								"classification": {
 									"type": "string"
@@ -7981,8 +8065,7 @@
 									"type": ["integer", "null"]
 								},
 								"mtime_epoch": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "event-time"
+									"type": ["integer", "null"]
 								},
 								"classification": {
 									"type": "string"
@@ -8043,8 +8126,7 @@
 									"type": ["integer", "null"]
 								},
 								"mtime_epoch": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "event-time"
+									"type": ["integer", "null"]
 								},
 								"classification": {
 									"type": "string"
@@ -8105,8 +8187,7 @@
 									"type": ["integer", "null"]
 								},
 								"mtime_epoch": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "event-time"
+									"type": ["integer", "null"]
 								},
 								"classification": {
 									"type": "string"
@@ -8167,8 +8248,7 @@
 									"type": ["integer", "null"]
 								},
 								"mtime_epoch": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "event-time"
+									"type": ["integer", "null"]
 								},
 								"classification": {
 									"type": "string"
@@ -8278,7 +8358,11 @@
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
+<<<<<<< HEAD
 				"version": "0.1.4",
+=======
+				"version": "0.1.10",
+>>>>>>> origin/main
 				"display_name": "COROS (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -8448,7 +8532,6 @@
 								"distance_m": {
 									"type": ["number", "null"],
 									"minimum": 0,
-									"x_pdpp_role": "amount",
 									"description": "Distance, in metres; null for an activity without one."
 								},
 								"calories_kcal": {
@@ -8580,7 +8663,6 @@
 									"type": ["number", "null"],
 									"exclusiveMinimum": 0,
 									"exclusiveMaximum": 1000,
-									"x_pdpp_role": "amount",
 									"description": "Average overnight heart rate variability, in milliseconds; null for a night without a reading."
 								},
 								"hrv_normal_low_ms": {
@@ -8801,7 +8883,11 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
+<<<<<<< HEAD
 				"version": "0.1.22",
+=======
+				"version": "0.1.28",
+>>>>>>> origin/main
 				"display_name": "Discord (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -8907,8 +8993,7 @@
 								"created_at": {
 									"type": "string",
 									"format": "date-time",
-									"description": "When the account was created, derived from the user id.",
-									"x_pdpp_role": "event-time"
+									"description": "When the account was created, derived from the user id."
 								}
 							},
 							"required": ["id", "username", "created_at"]
@@ -9261,7 +9346,11 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
+<<<<<<< HEAD
 				"version": "0.2.32",
+=======
+				"version": "0.2.37",
+>>>>>>> origin/main
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -9307,7 +9396,7 @@
 					}
 				},
 				"capabilities": {
-					"human_interaction": ["manual_action", "otp"],
+					"human_interaction": ["manual_action"],
 					"refresh_policy": {
 						"recommended_mode": "manual",
 						"minimum_interval_seconds": 3600,
@@ -9481,7 +9570,7 @@
 				},
 				"connector_key": "facebook",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-				"version": "0.1.12",
+				"version": "0.1.20",
 				"display_name": "Facebook",
 				"brand": {
 					"icon": "icon.svg",
@@ -9596,7 +9685,8 @@
 								},
 								"create_time": {
 									"type": "string",
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"text": {
 									"type": ["string", "null"],
@@ -9773,7 +9863,8 @@
 								},
 								"time": {
 									"type": "string",
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"title": {
 									"type": ["string", "null"],
@@ -9838,7 +9929,8 @@
 								},
 								"time": {
 									"type": "string",
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"title": {
 									"type": ["string", "null"],
@@ -9913,7 +10005,7 @@
 				},
 				"connector_key": "fitbit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/fitbit",
-				"version": "0.1.11",
+				"version": "0.1.17",
 				"display_name": "Fitbit",
 				"brand": {
 					"icon": "icon.svg",
@@ -10181,8 +10273,7 @@
 								},
 								"sleep_score": {
 									"type": ["number", "null"],
-									"description": "Fitbit's overall sleep score for the log, 0 to 100, from the export's sleep score file. Null when Fitbit gave the log no score, and when the uploaded files include no sleep score file; the run's coverage diagnostic then names sleep_score in fields_unavailable, when the rest of the sleep files were read in full. Also null when the score, or part of the sleep score file, could not be read; the report then names sleep_score in fields_unreadable.",
-									"x_pdpp_role": "amount"
+									"description": "Fitbit's overall sleep score for the log, 0 to 100, from the export's sleep score file. Null when Fitbit gave the log no score, and when the uploaded files include no sleep score file; the run's coverage diagnostic then names sleep_score in fields_unavailable, when the rest of the sleep files were read in full. Also null when the score, or part of the sleep score file, could not be read; the report then names sleep_score in fields_unreadable."
 								},
 								"asleep_duration_s": {
 									"type": ["number", "null"],
@@ -10277,7 +10368,11 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
+<<<<<<< HEAD
 				"version": "0.1.11",
+=======
+				"version": "0.1.17",
+>>>>>>> origin/main
 				"display_name": "Garmin (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -10304,7 +10399,11 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "high",
 						"background_safe": false,
+<<<<<<< HEAD
 						"rationale": "Collection reads the daily summaries, sleep, HRV, training status and activities that connect.garmin.com loads for the owner's own signed-in session, from inside that page, with the page's own request token; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Garmin's own sign-in page. The first run reads from the start of the grant, or the last 90 days when the grant sets no start, oldest first. Each later run first re-reads recent days and then continues from where the last run stopped. It re-reads the last week of daily summaries and training status, which Garmin may still be scoring. It re-reads sleep, HRV and activities from four weeks before the last run's day, so a night or an activity that a watch syncs up to four weeks late is still collected. Days whose records did not read cleanly are kept and read again on later runs until they do, and the run reports how many records were unreadable. For sleep, HRV and activities, the whole four-week window that held such a record is kept. A run stops re-reading kept days for a stream once a week of them, or one four-week window, still fails. One run reads at most 90 days per daily stream and 40 four-week windows per range stream, re-reads included. A window holding more activities than one request returns is read again in smaller parts. Requests go one at a time with pauses."
+=======
+						"rationale": "Collection reads the daily summaries, sleep, HRV, training status, activities and daily heart rate that connect.garmin.com loads for the owner's own signed-in session, from inside that page, with the page's own request token; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Garmin's own sign-in page. The first run reads from the start of the grant, or the last 90 days when the grant sets no start, oldest first. Each later run first re-reads recent days and then continues from where the last run stopped. It re-reads the last week of daily summaries, training status and daily heart rate, which Garmin may still be scoring or a watch may still be syncing. It re-reads sleep, HRV and activities from four weeks before the last run's day, so a night or an activity that a watch syncs up to four weeks late is still collected. Days whose records did not read cleanly are kept and read again on later runs until they do, up to 366 such days per stream: past that, the oldest are no longer kept, and the run reports how many. For sleep, HRV and activities, the whole four-week window that held such a record is kept. A run stops re-reading kept days for a stream once a week of them, or one four-week window, still fails. One run reads at most 90 days per daily stream and 40 four-week windows per range stream, re-reads included. A window holding more activities than one request returns is read again in smaller parts. Requests go one at a time with pauses."
+>>>>>>> origin/main
 					},
 					"public_listing": {
 						"tier": "development"
@@ -10336,7 +10435,6 @@
 								"steps": {
 									"type": ["integer", "null"],
 									"minimum": 0,
-									"x_pdpp_role": "amount",
 									"description": "Steps over the day."
 								},
 								"resting_heart_rate_bpm": {
@@ -10440,7 +10538,6 @@
 									"type": ["integer", "null"],
 									"minimum": 0,
 									"maximum": 86400,
-									"x_pdpp_role": "amount",
 									"description": "Time asleep, in seconds: deep, light and REM sleep together."
 								},
 								"deep_sleep_duration_s": {
@@ -10557,7 +10654,6 @@
 									"type": ["integer", "null"],
 									"exclusiveMinimum": 0,
 									"exclusiveMaximum": 1000,
-									"x_pdpp_role": "amount",
 									"description": "Average overnight heart rate variability, in milliseconds; null for a night with no overnight reading, while the status and seven-day average carry on."
 								},
 								"weekly_average_ms": {
@@ -10636,7 +10732,6 @@
 								"weekly_training_load": {
 									"type": ["number", "null"],
 									"minimum": 0,
-									"x_pdpp_role": "amount",
 									"description": "Training load over the seven days to this one, in Garmin's load units; null where the watch does not report it."
 								},
 								"training_paused": {
@@ -10721,7 +10816,6 @@
 								"distance_m": {
 									"type": ["number", "null"],
 									"minimum": 0,
-									"x_pdpp_role": "amount",
 									"description": "Distance, in metres; null for an activity without one."
 								},
 								"calories_kcal": {
@@ -10779,6 +10873,109 @@
 						},
 						"coverage_strategy": "checkpoint_window",
 						"freshness_strategy": "manual_as_of"
+					},
+					{
+						"name": "heart_rate",
+						"required": false,
+						"description": "Garmin's heart rate for each of the owner's local calendar days: the day's resting, lowest and highest heart rate, Garmin's seven-day average resting heart rate, and every intraday sample the watch recorded, usually one every two minutes. A day the watch recorded no heart rate for has no record.",
+						"display": {
+							"label": "Your Garmin heart rate",
+							"detail": "Resting, lowest and highest heart rate for each day, and the heart rate measured through the day, usually every two minutes."
+						},
+						"semantics": "mutable_state",
+						"schema": {
+							"type": "object",
+							"properties": {
+								"id": {
+									"type": "string",
+									"description": "The day, YYYY-MM-DD; one record per day."
+								},
+								"date": {
+									"type": "string",
+									"format": "date",
+									"x_pdpp_role": "event-time",
+									"description": "The owner's local calendar day, as Garmin dates it."
+								},
+								"resting_heart_rate_bpm": {
+									"type": ["integer", "null"],
+									"minimum": 1,
+									"maximum": 300,
+									"description": "Resting heart rate for the day, in beats per minute."
+								},
+								"min_heart_rate_bpm": {
+									"type": ["integer", "null"],
+									"minimum": 1,
+									"maximum": 300,
+									"description": "Lowest heart rate over the day, in beats per minute."
+								},
+								"max_heart_rate_bpm": {
+									"type": ["integer", "null"],
+									"minimum": 1,
+									"maximum": 300,
+									"description": "Highest heart rate over the day, in beats per minute."
+								},
+								"seven_day_average_resting_heart_rate_bpm": {
+									"type": ["integer", "null"],
+									"minimum": 1,
+									"maximum": 300,
+									"description": "Garmin's average resting heart rate over the seven days ending on this day, in beats per minute."
+								},
+								"samples": {
+									"type": "array",
+									"maxItems": 2880,
+									"description": "The day's intraday heart rate, oldest first: each sample's instant in UTC and beats per minute. Gaps Garmin recorded, such as the watch off the wrist, are left out; an empty list is a day with daily values but no samples.",
+									"items": {
+										"type": "object",
+										"properties": {
+											"at": {
+												"type": "string",
+												"format": "date-time",
+												"description": "When the sample was taken, RFC 3339 in UTC with milliseconds."
+											},
+											"bpm": {
+												"type": "integer",
+												"minimum": 1,
+												"maximum": 300,
+												"description": "Heart rate, in beats per minute."
+											}
+										},
+										"required": ["at", "bpm"],
+										"additionalProperties": false
+									}
+								}
+							},
+							"required": [
+								"id",
+								"date",
+								"resting_heart_rate_bpm",
+								"min_heart_rate_bpm",
+								"max_heart_rate_bpm",
+								"seven_day_average_resting_heart_rate_bpm",
+								"samples"
+							],
+							"additionalProperties": false
+						},
+						"primary_key": ["id"],
+						"cursor_field": "date",
+						"consent_time_field": "date",
+						"selection": {
+							"fields": true,
+							"resources": true
+						},
+						"incremental": true,
+						"query": {
+							"range_filters": {
+								"date": ["gte", "gt", "lte", "lt"],
+								"resting_heart_rate_bpm": ["gte", "gt", "lte", "lt"],
+								"max_heart_rate_bpm": ["gte", "gt", "lte", "lt"]
+							},
+							"aggregations": {
+								"count": true,
+								"group_by_time": ["date"]
+							}
+						},
+						"coverage_strategy": "checkpoint_window",
+						"freshness_strategy": "manual_as_of"
 					}
 				],
 				"reason_display_messages": {
@@ -10804,7 +11001,11 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
+<<<<<<< HEAD
 				"version": "0.7.12",
+=======
+				"version": "0.7.11",
+>>>>>>> origin/main
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -10910,8 +11111,7 @@
 								},
 								"created_at": {
 									"type": ["string", "null"],
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"updated_at": {
 									"type": ["string", "null"],
@@ -11633,10 +11833,17 @@
 					{
 						"name": "events",
 						"required": true,
+<<<<<<< HEAD
 						"description": "The authenticated user's public activity (pushes, PRs, issues, stars, releases, and similar). GitHub's Events API only retains roughly the last 90 days; history older than that is not available from GitHub to any caller and is not a gap in this connector. Within those 90 days GitHub also returns at most the 300 most recent events, so older activity in that window may be missing too.",
 						"display": {
 							"label": "Your recent activity",
 							"detail": "Event type, timestamp, and repository for each public activity event, limited to GitHub's ~90-day retention window and its 300-event limit."
+=======
+						"description": "The authenticated user's public activity (pushes, PRs, issues, stars, releases, and similar). GitHub.com's public events timeline returns at most 300 events from the past 30 days; older history is not available from GitHub to any caller and is not a gap in this connector.",
+						"display": {
+							"label": "Your recent activity",
+							"detail": "Event type, timestamp, and repository for each public activity event, limited to at most 300 events from the past 30 days."
+>>>>>>> origin/main
 						},
 						"semantics": "append_only",
 						"schema": {
@@ -11942,7 +12149,7 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.21",
+				"version": "0.3.32",
 				"display_name": "GitHub (browser session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -12641,7 +12848,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.32",
+				"version": "0.2.38",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -12758,8 +12965,7 @@
 								"date": {
 									"type": ["string", "null"],
 									"format": "date-time",
-									"x_pdpp_type": "timestamp",
-									"x_pdpp_role": "event-time"
+									"x_pdpp_type": "timestamp"
 								},
 								"received_at": {
 									"type": "string",
@@ -13079,7 +13285,8 @@
 								},
 								"message_received_at": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"body_text": {
 									"type": ["string", "null"],
@@ -13183,7 +13390,8 @@
 								},
 								"message_received_at": {
 									"type": "string",
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"blob_ref": {
 									"type": ["object", "null"],
@@ -13318,7 +13526,11 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
+<<<<<<< HEAD
 				"version": "0.1.27",
+=======
+				"version": "0.1.31",
+>>>>>>> origin/main
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -13594,7 +13806,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.25",
+				"version": "0.1.30",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -13836,7 +14048,11 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
+<<<<<<< HEAD
 				"version": "0.1.26",
+=======
+				"version": "0.1.30",
+>>>>>>> origin/main
 				"display_name": "Google Maps Timeline Import",
 				"brand": {
 					"icon": "icon.svg",
@@ -14117,7 +14333,7 @@
 				},
 				"connector_key": "google-maps-data-portability",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps-data-portability",
-				"version": "0.1.26",
+				"version": "0.1.28",
 				"display_name": "Google Maps Data Portability",
 				"brand": {
 					"icon": "icon.svg",
@@ -14137,6 +14353,9 @@
 						"GOOGLE_DATAPORTABILITY_CLIENT_SECRET",
 						"GOOGLE_DATAPORTABILITY_REDIRECT_URI"
 					]
+				},
+				"reason_display_messages": {
+					"archive_export_incomplete": "Google did not finish this Maps export, so no Maps data arrived for it; a later sync asks again"
 				},
 				"capabilities": {
 					"auth": {
@@ -14300,8 +14519,7 @@
 								},
 								"start_time": {
 									"type": ["string", "null"],
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"export_time": {
 									"type": ["string", "null"],
@@ -14525,7 +14743,11 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
+<<<<<<< HEAD
 				"version": "0.1.29",
+=======
+				"version": "0.1.35",
+>>>>>>> origin/main
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -14681,10 +14903,10 @@
 					},
 					{
 						"name": "search_history",
-						"description": "Google search queries from My Activity.",
+						"description": "Google search queries from My Activity. Only entries that are searches are imported; visited result pages, notification digests and other notices in the same Search activity file are left out.",
 						"display": {
 							"label": "Your Google search history",
-							"detail": "Search queries with timestamps and products (Search, Maps, Images, etc.)."
+							"detail": "Search queries with timestamps and products (Search, Maps, Images, etc.). Pages you visited from results and Search notifications are not included."
 						},
 						"semantics": "append_only",
 						"schema": {
@@ -14737,7 +14959,7 @@
 						"description": "Photos and videos from Google Takeout.",
 						"display": {
 							"label": "Your Google photos and videos",
-							"detail": "Photos/videos with metadata: timestamps, title, description, geolocation when available. Full-resolution media. Parsed from Google Takeout Photos/ directory."
+							"detail": "Photos/videos with metadata: timestamps, title, description, geolocation when available. Full-resolution media. Parsed from the Google Takeout Google Photos/ directory (Photos/ in older exports)."
 						},
 						"semantics": "append_only",
 						"schema": {
@@ -14838,8 +15060,11 @@
 				"reason_display_messages": {
 					"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
 					"history_not_found": "We couldn't find any history to import",
+					"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
+					"photo_event_time_missing": "We skipped some photos or videos that have no usable date or time",
 					"photos_not_found": "We couldn't find your Google Photos export",
-					"records_not_found": "We didn't find any records to import"
+					"records_not_found": "We didn't find any records to import",
+					"timeline_kept_on_device": "Your Google Timeline is kept on your phone, so this Takeout export has no location history"
 				}
 			}
 		},
@@ -14858,7 +15083,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.26",
+				"version": "0.1.32",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -15319,7 +15544,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.31",
+				"version": "0.6.40",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -15438,6 +15663,9 @@
 									"type": ["string", "null"]
 								},
 								"total_cents": {
+									"x_pdpp_role": "amount",
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
 								},
 								"item_count": {
@@ -15576,6 +15804,8 @@
 									"type": ["string", "null"]
 								},
 								"line_total_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
 								},
 								"order_date": {
@@ -15919,7 +16149,11 @@
 				},
 				"connector_key": "ical",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
+<<<<<<< HEAD
 				"version": "0.1.27",
+=======
+				"version": "0.1.32",
+>>>>>>> origin/main
 				"display_name": "Calendar (iCal)",
 				"brand": {
 					"icon": "icon.svg",
@@ -15950,6 +16184,7 @@
 				"streams": [
 					{
 						"name": "events",
+						"required": true,
 						"description": "Calendar events from .ics files.",
 						"display": {
 							"label": "Your calendar events",
@@ -15981,7 +16216,13 @@
 									"format": "date-time",
 									"x_pdpp_role": "event-time"
 								},
+								"start_tzid": {
+									"type": ["string", "null"]
+								},
 								"end": {
+									"type": ["string", "null"]
+								},
+								"end_tzid": {
 									"type": ["string", "null"]
 								},
 								"all_day": {
@@ -16052,7 +16293,7 @@
 				},
 				"connector_key": "icloud-notes",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
-				"version": "0.1.47",
+				"version": "0.1.54",
 				"display_name": "iCloud Notes",
 				"brand": {
 					"icon": "icon.svg",
@@ -16276,7 +16517,11 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
+<<<<<<< HEAD
 				"version": "0.1.29",
+=======
+				"version": "0.1.33",
+>>>>>>> origin/main
 				"display_name": "iMessage (macOS)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16522,7 +16767,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.10",
+				"version": "0.1.18",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -16791,6 +17036,7 @@
 									"description": "Per-service grants inside this connection, each as {service_id, label, connected, read_only, notification_issue}. Google Workspace only."
 								},
 								"connected_at": {
+									"x_pdpp_role": "event-time",
 									"type": ["string", "null"],
 									"format": "date-time",
 									"description": "When the connection was made, as Instinct reports it (ISO 8601). Instinct reports it only for the local iMessage relay; null for every other connection."
@@ -16823,7 +17069,8 @@
 							},
 							"aggregations": {
 								"count": true,
-								"group_by": ["provider"]
+								"group_by": ["provider"],
+								"group_by_time": ["connected_at"]
 							}
 						},
 						"coverage_strategy": "full_inventory",
@@ -17693,7 +17940,11 @@
 				},
 				"connector_key": "linkedin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/linkedin",
+<<<<<<< HEAD
 				"version": "0.3.45",
+=======
+				"version": "0.3.54",
+>>>>>>> origin/main
 				"display_name": "LinkedIn",
 				"brand": {
 					"icon": "icon.svg",
@@ -18155,7 +18406,7 @@
 				},
 				"connector_key": "loom",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/loom",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "Loom",
 				"brand": {
 					"icon": "icon.svg",
@@ -18321,7 +18572,11 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
+<<<<<<< HEAD
 				"version": "0.4.45",
+=======
+				"version": "0.4.50",
+>>>>>>> origin/main
 				"display_name": "Instagram (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -18506,6 +18761,14 @@
 							"detail": "Post id, liker id, username and profile picture. Sample, not a full likers list."
 						},
 						"semantics": "mutable_state",
+						"relationships": [
+							{
+								"name": "post",
+								"stream": "posts",
+								"foreign_key": "post_id",
+								"cardinality": "has_one"
+							}
+						],
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -18673,7 +18936,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.2",
+				"version": "0.1.9",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",
@@ -19098,7 +19361,11 @@
 				},
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
+<<<<<<< HEAD
 				"version": "0.1.14",
+=======
+				"version": "0.1.21",
+>>>>>>> origin/main
 				"display_name": "Muse (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -19715,7 +19982,7 @@
 				},
 				"connector_key": "netflix-export",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
-				"version": "0.1.31",
+				"version": "0.1.38",
 				"display_name": "Netflix Export",
 				"brand": {
 					"icon": "icon.svg",
@@ -19890,7 +20157,11 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
+<<<<<<< HEAD
 				"version": "0.1.28",
+=======
+				"version": "0.1.32",
+>>>>>>> origin/main
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
@@ -20109,7 +20380,11 @@
 				},
 				"connector_key": "oura",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
+<<<<<<< HEAD
 				"version": "0.1.30",
+=======
+				"version": "0.1.35",
+>>>>>>> origin/main
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -20226,8 +20501,7 @@
 									"type": ["number", "null"]
 								},
 								"sleep_score": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "amount"
+									"type": ["integer", "null"]
 								},
 								"daily_sleep_id": {
 									"type": ["string", "null"]
@@ -20299,8 +20573,7 @@
 									"x_pdpp_role": "event-time"
 								},
 								"score": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "amount"
+									"type": ["integer", "null"]
 								},
 								"timestamp": {
 									"type": ["string", "null"],
@@ -20360,8 +20633,7 @@
 									"x_pdpp_role": "event-time"
 								},
 								"score": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "amount"
+									"type": ["integer", "null"]
 								},
 								"timestamp": {
 									"type": ["string", "null"],
@@ -20447,7 +20719,11 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
+<<<<<<< HEAD
 				"version": "0.1.56",
+=======
+				"version": "0.1.61",
+>>>>>>> origin/main
 				"display_name": "Oura (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -20547,8 +20823,7 @@
 									"type": ["number", "null"]
 								},
 								"sleep_score": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "amount"
+									"type": ["integer", "null"]
 								},
 								"daily_sleep_id": {
 									"type": ["string", "null"]
@@ -20620,8 +20895,7 @@
 									"x_pdpp_role": "event-time"
 								},
 								"score": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "amount"
+									"type": ["integer", "null"]
 								},
 								"timestamp": {
 									"type": ["string", "null"],
@@ -20681,8 +20955,7 @@
 									"x_pdpp_role": "event-time"
 								},
 								"score": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "amount"
+									"type": ["integer", "null"]
 								},
 								"timestamp": {
 									"type": ["string", "null"],
@@ -20785,7 +21058,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.11",
+				"version": "0.1.18",
 				"display_name": "Perplexity (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -20861,6 +21134,7 @@
 									"description": "The display model that answered, as the library shows it."
 								},
 								"create_time": {
+									"x_pdpp_role": "event-time",
 									"type": ["string", "null"],
 									"format": "date-time",
 									"description": "When the thread was created, taken from its first entry's creation time while the thread's entries are being read. Null on a conversations-only run or when the thread has no readable entry, because the list endpoint carries no creation time."
@@ -21056,7 +21330,7 @@
 				},
 				"connector_key": "pocket",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/pocket",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "Pocket",
 				"brand": {
 					"icon": "icon.svg",
@@ -21185,7 +21459,11 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
+<<<<<<< HEAD
 				"version": "0.1.3",
+=======
+				"version": "0.1.10",
+>>>>>>> origin/main
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -21442,7 +21720,6 @@
 								"distance_m": {
 									"type": ["number", "null"],
 									"minimum": 0,
-									"x_pdpp_role": "amount",
 									"description": "Distance, in metres; null for a session without one."
 								},
 								"calories_kcal": {
@@ -21602,7 +21879,6 @@
 								"steps": {
 									"type": ["integer", "null"],
 									"minimum": 0,
-									"x_pdpp_role": "amount",
 									"description": "Steps over the day."
 								},
 								"active_time_min": {
@@ -21777,7 +22053,6 @@
 									"type": "integer",
 									"minimum": 0,
 									"maximum": 172800,
-									"x_pdpp_role": "amount",
 									"description": "From the start to the end of the night, in seconds."
 								},
 								"sleep_score": {
@@ -21874,7 +22149,6 @@
 									"type": ["integer", "null"],
 									"minimum": 1,
 									"maximum": 6,
-									"x_pdpp_role": "amount",
 									"description": "Nightly Recharge status on Polar's 1 (very poor) to 6 (very good) scale."
 								},
 								"ans_charge": {
@@ -21988,7 +22262,7 @@
 				},
 				"connector_key": "readwise",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/readwise",
-				"version": "0.1.0",
+				"version": "0.1.6",
 				"display_name": "Readwise",
 				"brand": {
 					"icon": "icon.svg",
@@ -22032,6 +22306,7 @@
 						"recommended_mode": "automatic",
 						"recommended_interval_seconds": 86400,
 						"minimum_interval_seconds": 3600,
+						"maximum_staleness_seconds": 604800,
 						"interaction_posture": "none",
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "low",
@@ -22309,7 +22584,7 @@
 				},
 				"connector_key": "reddit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/reddit",
-				"version": "0.4.9",
+				"version": "0.4.18",
 				"display_name": "Reddit",
 				"brand": {
 					"icon": "icon.svg",
@@ -22434,6 +22709,7 @@
 									"type": ["boolean", "null"]
 								},
 								"created_utc": {
+									"x_pdpp_role": "event-time",
 									"type": "string",
 									"format": "date-time"
 								}
@@ -22480,8 +22756,7 @@
 									"type": "string"
 								},
 								"score": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "amount"
+									"type": ["integer", "null"]
 								},
 								"num_comments": {
 									"type": ["integer", "null"]
@@ -22561,6 +22836,7 @@
 									"type": ["string", "null"]
 								},
 								"created_utc": {
+									"x_pdpp_role": "event-time",
 									"type": "string",
 									"format": "date-time"
 								}
@@ -22607,8 +22883,7 @@
 									"type": "string"
 								},
 								"score": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "amount"
+									"type": ["integer", "null"]
 								},
 								"gilded": {
 									"type": ["integer", "null"]
@@ -22806,8 +23081,7 @@
 									"type": "string"
 								},
 								"score": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "amount"
+									"type": ["integer", "null"]
 								},
 								"num_comments": {
 									"type": ["integer", "null"]
@@ -22931,8 +23205,7 @@
 									"type": "string"
 								},
 								"score": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "amount"
+									"type": ["integer", "null"]
 								},
 								"num_comments": {
 									"type": ["integer", "null"]
@@ -23056,8 +23329,7 @@
 									"type": "string"
 								},
 								"score": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "amount"
+									"type": ["integer", "null"]
 								},
 								"num_comments": {
 									"type": ["integer", "null"]
@@ -23109,7 +23381,11 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
+<<<<<<< HEAD
 				"version": "0.2.44",
+=======
+				"version": "0.2.48",
+>>>>>>> origin/main
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -23172,6 +23448,9 @@
 									"type": ["string", "null"]
 								},
 								"total_cents": {
+									"x_pdpp_role": "amount",
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
 								},
 								"currency": {
@@ -23244,7 +23523,7 @@
 				},
 				"connector_key": "signal",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/signal",
-				"version": "0.1.2",
+				"version": "0.1.4",
 				"display_name": "Signal Desktop",
 				"brand": {
 					"icon": "icon.svg",
@@ -23557,7 +23836,7 @@
 				},
 				"connector_key": "slack",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
-				"version": "0.7.3",
+				"version": "0.7.5",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
@@ -24961,8 +25240,7 @@
 									"format": "date-time"
 								},
 								"unread_count": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "amount"
+									"type": ["integer", "null"]
 								},
 								"unread_count_display": {
 									"type": ["integer", "null"]
@@ -25156,7 +25434,11 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
+<<<<<<< HEAD
 				"version": "0.1.9",
+=======
+				"version": "0.1.18",
+>>>>>>> origin/main
 				"display_name": "Slack (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -26352,7 +26634,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.59",
+				"version": "0.1.66",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
@@ -26857,7 +27139,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.26",
+				"version": "0.1.32",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -26903,7 +27185,9 @@
 					}
 				},
 				"reason_display_messages": {
-					"steam_optional_resource_unavailable": "Steam did not make this optional account data available"
+					"steam_optional_resource_unavailable": "Steam did not make this optional account data available",
+					"steam_response_malformed": "Steam sent an unreadable answer, so this data was skipped; a later sync retries",
+					"steam_friend_persona_batch_incomplete": "Some friend names and avatars could not be refreshed from Steam; a later sync retries"
 				},
 				"capabilities": {
 					"human_interaction": [],
@@ -27132,6 +27416,7 @@
 									"type": ["string", "null"]
 								},
 								"rtime_last_played": {
+									"x_pdpp_role": "event-time",
 									"type": ["integer", "null"]
 								}
 							},
@@ -27173,6 +27458,7 @@
 									"x_pdpp_role": "secondary"
 								},
 								"friend_since": {
+									"x_pdpp_role": "event-time",
 									"type": "integer",
 									"description": "Unix epoch seconds, as returned by Steam's GetFriendList. Not named *_at because it is raw epoch seconds, not ISO-8601 (see the profile stream's timecreated/lastlogoff for the same convention)."
 								},
@@ -27249,7 +27535,11 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
+<<<<<<< HEAD
 				"version": "1.0.36",
+=======
+				"version": "1.0.39",
+>>>>>>> origin/main
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -27456,7 +27746,11 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
+<<<<<<< HEAD
 				"version": "0.1.50",
+=======
+				"version": "0.1.58",
+>>>>>>> origin/main
 				"display_name": "Strava (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -27656,7 +27950,7 @@
 				},
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-				"version": "0.3.15",
+				"version": "0.3.23",
 				"display_name": "TikTok (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -27765,8 +28059,7 @@
 								"created_at": {
 									"type": ["string", "null"],
 									"format": "date-time",
-									"description": "When the account was created, in UTC.",
-									"x_pdpp_role": "event-time"
+									"description": "When the account was created, in UTC."
 								}
 							},
 							"required": [
@@ -28138,6 +28431,14 @@
 							"detail": "For each collection, the videos in it: who posted each, its caption and when it was posted."
 						},
 						"semantics": "mutable_state",
+						"relationships": [
+							{
+								"name": "collection",
+								"stream": "favorite_collections",
+								"foreign_key": "collection_id",
+								"cardinality": "has_one"
+							}
+						],
 						"parent_streams": ["favorite_collections"],
 						"schema": {
 							"type": "object",
@@ -28398,7 +28699,11 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
+<<<<<<< HEAD
 				"version": "0.1.28",
+=======
+				"version": "0.1.32",
+>>>>>>> origin/main
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",
@@ -28581,7 +28886,11 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
+<<<<<<< HEAD
 				"version": "1.0.31",
+=======
+				"version": "1.0.39",
+>>>>>>> origin/main
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -28654,8 +28963,7 @@
 									"type": ["string", "null"]
 								},
 								"fare_total_cents": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "amount"
+									"type": ["integer", "null"]
 								},
 								"distance_meters": {
 									"type": ["number", "null"]
@@ -28728,6 +29036,8 @@
 									"type": ["string", "null"]
 								},
 								"fare_total_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"],
 									"x_pdpp_role": "amount"
 								},
@@ -28777,7 +29087,16 @@
 						"freshness_strategy": "manual_as_of"
 					}
 				],
+<<<<<<< HEAD
 				"reason_display_messages": {}
+=======
+				"reason_display_messages": {
+					"trips_deferred_page_budget": "Uber trip history stopped early to stay within a safety limit",
+					"trips_deferred_detail_budget": "Uber trip detail stopped early to stay within a safety limit",
+					"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",
+					"trips_detail_interrupted": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
+				}
+>>>>>>> origin/main
 			}
 		},
 		{
@@ -28795,7 +29114,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.25",
+				"version": "0.2.34",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -28926,14 +29245,16 @@
 								},
 								"observed_on": {
 									"type": "string",
-									"format": "date",
-									"x_pdpp_role": "event-time"
+									"format": "date"
 								},
 								"balance_cents": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "amount"
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency": "USD",
+									"type": ["integer", "null"]
 								},
 								"available_balance_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
 								}
 							},
@@ -29001,6 +29322,9 @@
 									"x_pdpp_role": "event-time"
 								},
 								"amount": {
+									"x_pdpp_role": "amount",
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": "integer"
 								},
 								"currency": {
@@ -29020,6 +29344,8 @@
 									"type": ["string", "null"]
 								},
 								"balance_after_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
 								},
 								"source": {
@@ -29273,6 +29599,8 @@
 									"x_pdpp_role": "primary-title"
 								},
 								"credit_limit_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
 								},
 								"annual_percent_rate": {
@@ -29334,17 +29662,21 @@
 								},
 								"observed_on": {
 									"type": "string",
-									"format": "date",
-									"x_pdpp_role": "event-time"
+									"format": "date"
 								},
 								"current_balance_cents": {
-									"type": ["integer", "null"],
-									"x_pdpp_role": "amount"
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency": "USD",
+									"type": ["integer", "null"]
 								},
 								"available_credit_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
 								},
 								"cash_rewards_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
 								},
 								"billing_status": {
@@ -29457,7 +29789,11 @@
 				},
 				"connector_key": "venmo",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
+<<<<<<< HEAD
 				"version": "0.2.34",
+=======
+				"version": "0.2.39",
+>>>>>>> origin/main
 				"display_name": "Venmo",
 				"brand": {
 					"icon": "icon.svg",
@@ -29853,7 +30189,11 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
+<<<<<<< HEAD
 				"version": "0.2.30",
+=======
+				"version": "0.2.35",
+>>>>>>> origin/main
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
@@ -29959,8 +30299,7 @@
 								},
 								"first_message_date": {
 									"type": ["string", "null"],
-									"format": "date-time",
-									"x_pdpp_role": "event-time"
+									"format": "date-time"
 								},
 								"last_message_date": {
 									"type": ["string", "null"],
@@ -30180,7 +30519,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.10",
+				"version": "0.1.19",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30565,8 +30904,7 @@
 								"created_at": {
 									"type": ["string", "null"],
 									"format": "date-time",
-									"description": "The time the group was created.",
-									"x_pdpp_role": "event-time"
+									"description": "The time the group was created."
 								},
 								"owner": {
 									"type": ["string", "null"],
@@ -30660,7 +30998,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.49",
+				"version": "0.3.56",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",
@@ -30759,6 +31097,9 @@
 									"type": ["string", "null"]
 								},
 								"total_cents": {
+									"x_pdpp_role": "amount",
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
 								},
 								"item_count": {
@@ -30795,6 +31136,14 @@
 							"detail": "Product name, quantity, price."
 						},
 						"semantics": "mutable_state",
+						"relationships": [
+							{
+								"name": "order",
+								"stream": "orders",
+								"foreign_key": "order_id",
+								"cardinality": "has_one"
+							}
+						],
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -30822,6 +31171,8 @@
 									"type": ["number", "null"]
 								},
 								"unit_price_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
 								},
 								"quantity_unit": {
@@ -30831,6 +31182,8 @@
 									"type": ["string", "null"]
 								},
 								"line_total_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
 								}
 							},
@@ -31009,7 +31362,11 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
+<<<<<<< HEAD
 				"version": "0.1.32",
+=======
+				"version": "0.1.37",
+>>>>>>> origin/main
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -31503,7 +31860,7 @@
 				},
 				"connector_key": "whoop-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-				"version": "0.1.9",
+				"version": "0.1.14",
 				"display_name": "WHOOP (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -31923,7 +32280,7 @@
 				},
 				"connector_key": "x-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-				"version": "0.1.21",
+				"version": "0.1.31",
 				"display_name": "X (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -32089,6 +32446,7 @@
 									"description": "What the post is: an original post, a reply to another post, a quote of another post, or a repost. A reply that also quotes is a reply."
 								},
 								"created_at": {
+									"x_pdpp_role": "event-time",
 									"type": "string",
 									"description": "When the post was created, ISO-8601 UTC.",
 									"format": "date-time"
@@ -32622,7 +32980,11 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
+<<<<<<< HEAD
 				"version": "0.3.29",
+=======
+				"version": "0.3.34",
+>>>>>>> origin/main
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
@@ -32953,8 +33315,7 @@
 									"x_pdpp_role": "event-time"
 								},
 								"balance": {
-									"type": "integer",
-									"x_pdpp_role": "amount"
+									"type": "integer"
 								},
 								"cleared_balance": {
 									"type": "integer"
@@ -33321,6 +33682,8 @@
 									"x_pdpp_role": "event-time"
 								},
 								"amount": {
+									"x_pdpp_role": "amount",
+									"x_pdpp_type": "currency_milliunits",
 									"type": "integer"
 								},
 								"payee_id": {
@@ -34034,7 +34397,11 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
+<<<<<<< HEAD
 				"version": "0.2.50",
+=======
+				"version": "0.2.64",
+>>>>>>> origin/main
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",
@@ -34287,6 +34654,14 @@
 							"detail": "Video titles and URLs from each visible playlist. Scrolling is bounded."
 						},
 						"semantics": "mutable_state",
+						"relationships": [
+							{
+								"name": "playlist",
+								"stream": "playlists",
+								"foreign_key": "playlist_id",
+								"cardinality": "has_one"
+							}
+						],
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -34494,6 +34869,7 @@
 									"description": "Current zero-based position on the observed browser history page, newest first; position can change when videos are re-watched or history changes."
 								},
 								"watched_date": {
+									"x_pdpp_role": "event-time",
 									"type": ["string", "null"],
 									"format": "date",
 									"description": "Day from the browser section header; null when unrecognized."
@@ -34522,6 +34898,10 @@
 							},
 							"range_filters": {
 								"watched_date": ["gte", "gt", "lte", "lt"]
+							},
+							"aggregations": {
+								"count": true,
+								"group_by_time": ["watched_date"]
 							}
 						},
 						"coverage_strategy": "checkpoint_window",
@@ -34555,7 +34935,7 @@
 				},
 				"connector_key": "youtube-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube-takeout",
-				"version": "0.1.3",
+				"version": "0.1.4",
 				"display_name": "YouTube Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -34625,7 +35005,9 @@
 							"type": "object",
 							"properties": {
 								"id": {
-									"type": ["string", "null"],
+									"type": "string",
+									"minLength": 1,
+									"pattern": "\\S",
 									"description": "Google's channel id."
 								},
 								"channel_url": {

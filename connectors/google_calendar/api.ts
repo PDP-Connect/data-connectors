@@ -55,12 +55,22 @@ export class CalendarSyncTokenExpiredError extends Error {
 	}
 }
 
+<<<<<<< HEAD
 export class CalendarListingError extends Error {
 	readonly reason: string;
 	constructor(reason: string) {
 		super(reason);
 		this.reason = reason;
 		this.name = "CalendarListingError";
+=======
+/** Thrown when a calendarList response has the wrong shape, so it cannot
+ *  be told apart from a genuinely empty list. The message never echoes
+ *  the response body. */
+export class CalendarListUnreadableError extends Error {
+	constructor() {
+		super("google_calendar_unreadable_calendar_list");
+		this.name = "CalendarListUnreadableError";
+>>>>>>> origin/main
 	}
 }
 
@@ -251,8 +261,20 @@ export class GoogleCalendarClient {
 			if (pageToken) {
 				url.searchParams.set("pageToken", pageToken);
 			}
+<<<<<<< HEAD
 			const body = asListBody(await this.request(url), "calendar_list_malformed_page");
 			for (const item of body.items) {
+=======
+			const raw: unknown = await this.request(url);
+			if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+				throw new CalendarListUnreadableError();
+			}
+			const body = raw as Record<string, unknown>;
+			if ("items" in body && !Array.isArray(body.items)) {
+				throw new CalendarListUnreadableError();
+			}
+			for (const item of asArray(body.items)) {
+>>>>>>> origin/main
 				const entry = toCalendarListEntry(item);
 				if (!entry) {
 					throw new CalendarListingError("calendar_list_malformed_page");
@@ -338,10 +360,22 @@ export class GoogleCalendarClient {
 		if (!response.ok) {
 			throw new CalendarApiError(response.status, text.slice(0, 500));
 		}
+<<<<<<< HEAD
 		try {
 			return JSON.parse(text);
 		} catch {
 			throw new CalendarListingError("calendar_list_malformed_page");
+=======
+		if (!text) return {};
+		try {
+			return JSON.parse(text);
+		} catch {
+			// Keep the error typed without exposing a possibly private response.
+			const bodyType = /^<html(?:\s|>)/i.test(text.trimStart())
+				? "<html>"
+				: "invalid JSON";
+			throw new CalendarApiError(response.status, bodyType);
+>>>>>>> origin/main
 		}
 	}
 }

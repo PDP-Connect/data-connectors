@@ -17,6 +17,50 @@ import type {
 	InitiateArchiveResult,
 } from "./api.ts";
 import { collectGoogleMapsDataPortability } from "./index.ts";
+import { validateRecord } from "./schemas.ts";
+
+const ARCHIVE_METADATA_ROW = {
+	access_type: null,
+	archive_job_id: null,
+	download_url_count: 0,
+	export_time: null,
+	id: "maps.starred_places:not_started",
+	resource_group: "maps.starred_places",
+	source: "google_data_portability_api",
+	start_time: null,
+	state: null,
+};
+
+test("archive_jobs accepts zero download URLs and nullable unobserved metadata", () => {
+	assert.equal(validateRecord("archive_jobs", ARCHIVE_METADATA_ROW).ok, true);
+	assert.equal(
+		validateRecord("archive_jobs", {
+			...ARCHIVE_METADATA_ROW,
+			archive_job_id: "synthetic-job",
+			start_time: "2026-01-01T01:02:03.000Z",
+			state: "IN_PROGRESS",
+		}).ok,
+		true,
+	);
+});
+
+test("archive_jobs rejects invalid count, date and provenance independently", () => {
+	for (const [field, value] of [
+		["download_url_count", -1],
+		["download_url_count", 0.5],
+		["export_time", "unknown"],
+		["source", "unrelated"],
+	] as const) {
+		assert.equal(
+			validateRecord("archive_jobs", {
+				...ARCHIVE_METADATA_ROW,
+				[field]: value,
+			}).ok,
+			false,
+			`must reject invalid ${field}: ${value}`,
+		);
+	}
+});
 
 class FakeGoogleDataPortabilityClient {
 	readonly calls: Array<{ input?: unknown; method: string }> = [];
@@ -162,10 +206,12 @@ test("Google Maps Data Portability connector initiates archive jobs for authoriz
 		"maps.starred_places",
 		"myactivity.maps",
 	]);
-	assert.deepEqual(coverage.hydrated_keys, [
+	assert.deepEqual(coverage.hydrated_keys, []);
+	assert.deepEqual(coverage.gap_keys, [
 		"maps.starred_places",
 		"myactivity.maps",
 	]);
+	assert.equal(coverage.covered, 0);
 	assert.deepEqual(coverage.optional_skip_keys ?? [], []);
 	const state = messages.find((msg) => msg.type === "STATE");
 	assert.ok(state);
@@ -211,6 +257,127 @@ test("Google Maps Data Portability connector resumes an in-progress archive inst
 	assert.equal(firstRecord.data.archive_job_id, "job-existing");
 });
 
+test("a replacement archive never inherits settled timestamps from its predecessor", async () => {
+	const client = new FakeGoogleDataPortabilityClient();
+	const options = {
+		clientFactory: () => client,
+		env: { GOOGLE_DATAPORTABILITY_ACCESS_TOKEN: "synthetic-only" },
+	};
+	const resource = "myactivity.maps";
+	const stateWith = (
+		id: string,
+		state: string,
+		start_time: string | null,
+		export_time: string | null,
+	) => ({
+		google_maps_data_portability: {
+			archive_jobs: {
+				[resource]: { archive_job_id: id, state, start_time, export_time },
+			},
+		},
+	});
+	const streams = [{ name: "archive_jobs", resources: [resource] }];
+	const fresh = makeContext({
+		state: stateWith(
+			"settled-previous",
+			"COMPLETE",
+			"2026-05-01T00:00:00Z",
+			"2026-05-02T00:00:00Z",
+		),
+		streams,
+	});
+	await collectGoogleMapsDataPortability(fresh.ctx, options);
+	assert.equal(fresh.records[0]?.data.archive_job_id, "job-activity");
+	assert.equal(fresh.records[0]?.data.start_time, null);
+	assert.equal(fresh.records[0]?.data.export_time, null);
+	assert.deepEqual(
+		client.calls.map(({ method }) => method),
+		["checkAccessType", "initiateArchive"],
+	);
+
+	const poll = makeContext({
+		state: stateWith("job-activity", "IN_PROGRESS", null, null),
+		streams,
+	});
+	await collectGoogleMapsDataPortability(poll.ctx, options);
+	assert.equal(poll.records[0]?.data.start_time, "2026-06-10T00:00:00Z");
+	assert.equal(poll.records[0]?.data.export_time, "2026-06-11T00:00:00Z");
+	assert.deepEqual(client.calls.at(-1), {
+		method: "getArchiveState",
+		input: "job-activity",
+	});
+});
+
+function pendingArchiveContext() {
+	return makeContext({
+		state: {
+			google_maps_data_portability: {
+				archive_jobs: {
+					"maps.starred_places": {
+						archive_job_id: "fictional-pending",
+						state: "IN_PROGRESS",
+					},
+				},
+			},
+		},
+		streams: [{ name: "archive_jobs", resources: ["maps.starred_places"] }],
+	});
+}
+
+test("a failed poll neither restarts nor checkpoints the pending archive", async () => {
+	const h = pendingArchiveContext();
+	const client = new FakeGoogleDataPortabilityClient();
+	client.getArchiveState = async (jobId) => {
+		client.calls.push({ method: "getArchiveState", input: jobId });
+		throw new Error("synthetic poll failure");
+	};
+	await assert.rejects(
+		collectGoogleMapsDataPortability(h.ctx, {
+			clientFactory: () => client,
+			env: { GOOGLE_DATAPORTABILITY_ACCESS_TOKEN: "synthetic-only" },
+		}),
+		/synthetic poll failure/,
+	);
+	assert.deepEqual(client.calls, [
+		{ method: "checkAccessType" },
+		{ method: "getArchiveState", input: "fictional-pending" },
+	]);
+	assert.deepEqual(h.records, []);
+	assert.equal(
+		h.messages.some((message) => message.type === "STATE"),
+		false,
+	);
+});
+
+test("a rejected archive record does not checkpoint the completed poll", async () => {
+	const h = pendingArchiveContext();
+	const client = new FakeGoogleDataPortabilityClient();
+	const attempted: unknown[] = [];
+	const ctx = {
+		...h.ctx,
+		emitRecord: async (_stream: string, data: RecordData) => {
+			attempted.push(data.state);
+			throw new Error("synthetic sink failure");
+		},
+	};
+	await assert.rejects(
+		collectGoogleMapsDataPortability(ctx, {
+			clientFactory: () => client,
+			env: { GOOGLE_DATAPORTABILITY_ACCESS_TOKEN: "synthetic-only" },
+		}),
+		/synthetic sink failure/,
+	);
+	assert.deepEqual(attempted, ["COMPLETE"]);
+	assert.equal(
+		h.messages.some((message) => message.type === "STATE"),
+		false,
+	);
+	assert.equal(
+		h.messages.some((message) => message.type === "DETAIL_COVERAGE"),
+		false,
+	);
+});
+
 test("Google Maps Data Portability leaves unauthorized resource groups unaccounted", async () => {
 	const fakeClient = new FakeGoogleDataPortabilityClient();
 	const { ctx, messages, records } = makeContext({
@@ -237,10 +404,11 @@ test("Google Maps Data Portability leaves unauthorized resource groups unaccount
 		"maps.starred_places",
 		"maps.photos_videos",
 	]);
-	assert.deepEqual(coverage.hydrated_keys, ["maps.starred_places"]);
+	assert.deepEqual(coverage.hydrated_keys, []);
+	assert.deepEqual(coverage.gap_keys, ["maps.starred_places"]);
 	assert.deepEqual(coverage.optional_skip_keys ?? [], []);
 	assert.equal(coverage.considered, 2);
-	assert.equal(coverage.covered, 1);
+	assert.equal(coverage.covered, 0);
 });
 
 test("Google Maps Data Portability reports zero authorized groups without accepting their absence", async () => {
@@ -256,10 +424,19 @@ test("Google Maps Data Portability reports zero authorized groups without accept
 				GOOGLE_DATAPORTABILITY_ACCESS_TOKEN: "ya29.access",
 			},
 		}),
-		/google_dataportability_no_authorized_resource_groups/,
+		{
+			code: "google_dataportability_no_authorized_resource_groups",
+			message: /Choose groups that are already covered, then try again\./,
+			retryable: false,
+		},
 	);
 
+	assert.deepEqual(fakeClient.calls, [{ method: "checkAccessType" }]);
 	assert.equal(records.length, 0);
+	assert.equal(
+		messages.some((msg) => msg.type === "STATE"),
+		false,
+	);
 	const coverage = messages.find((msg) => msg.type === "DETAIL_COVERAGE");
 	assert.ok(coverage);
 	assert.deepEqual(coverage.required_keys, ["maps.photos_videos"]);
@@ -503,4 +680,63 @@ test("Google Maps Data Portability successful checkpoints accumulate both jobs w
 	);
 	assert.equal(records.length, 2);
 	assert.equal(messages.at(-1)?.type, "DETAIL_COVERAGE");
+});
+
+test("an export still in progress is not reported covered", async () => {
+	for (const state of ["IN_PROGRESS", "FAILED", "COMPLETE"] as const) {
+		class PollClient extends FakeGoogleDataPortabilityClient {
+			override getArchiveState(
+				archiveJobId: string,
+			): Promise<ArchiveStateResult> {
+				this.calls.push({ input: archiveJobId, method: "getArchiveState" });
+				return Promise.resolve({
+					exportTime: null,
+					name: `archiveJobs/${archiveJobId}/portabilityArchiveState`,
+					startTime: "2026-06-10T00:00:00Z",
+					state,
+					urls: state === "COMPLETE" ? ["https://storage.example/x.zip"] : [],
+				});
+			}
+		}
+		const { ctx, messages } = makeContext({
+			state: {
+				google_maps_data_portability: {
+					archive_jobs: {
+						"maps.starred_places": {
+							archive_job_id: "job-existing",
+							state: "IN_PROGRESS",
+						},
+					},
+				},
+			},
+			streams: [{ name: "archive_jobs", resources: ["maps.starred_places"] }],
+		});
+		await collectGoogleMapsDataPortability(ctx, {
+			clientFactory: () => new PollClient(),
+			env: {
+				GOOGLE_DATAPORTABILITY_ACCESS_TOKEN: "synthetic-test-token",
+				GOOGLE_DATAPORTABILITY_AUTHORIZED_RESOURCE_GROUPS:
+					"maps.starred_places",
+			},
+		});
+		const coverage = messages.find((msg) => msg.type === "DETAIL_COVERAGE");
+		assert.ok(coverage);
+		if (state === "COMPLETE") {
+			assert.deepEqual(coverage.hydrated_keys, ["maps.starred_places"]);
+			assert.equal(coverage.covered, 1);
+		} else {
+			assert.deepEqual(
+				coverage.hydrated_keys,
+				[],
+				`${state} must not be covered`,
+			);
+			assert.deepEqual(coverage.gap_keys, ["maps.starred_places"]);
+			assert.equal(coverage.covered, 0);
+		}
+		if (state === "FAILED") {
+			const skip = messages.find((msg) => msg.type === "SKIP_RESULT");
+			assert.ok(skip);
+			assert.equal(skip.reason, "archive_export_incomplete");
+		}
+	}
 });

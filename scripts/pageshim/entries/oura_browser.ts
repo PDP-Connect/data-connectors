@@ -5,7 +5,7 @@ import { ensureOuraApiAccess, OURA_LOGIN_URL, probeOuraCachedApiAccess, probeOur
 import { collectOuraBrowser } from "../../../connectors/oura_browser/index.ts";
 import { validateRecord } from "../../../connectors/oura_browser/schemas.ts";
 import { applyRequestedScopeEntries } from "../requested-scope-entries.ts";
-import { runOnPageShim, type ShimPage } from "../runtime.ts";
+import { definePageShimEntry, type ShimPage } from "../runtime.ts";
 import type { Page } from "playwright";
 
 declare const PAGESHIM_CONNECTOR_VERSION: string;
@@ -19,49 +19,18 @@ function requestedScopeEntries(page: ShimPage): unknown {
 	} catch { return undefined; }
 }
 
-function withOuraTokenPost(page: ShimPage, pw: Page): Page {
-	return Object.assign(Object.create(pw) as Page, {
-		context: () => {
-			const context = pw.context();
-			return {
-				...context,
-				request: {
-					...context.request,
-					post: async (url: string, options: { data?: string; headers?: Record<string, string> }) => {
-						const result = await page.httpFetch(url, {
-							method: "POST", headers: options.headers,
-							body: options.data,
-						});
-						return {
-							ok: () => result.ok,
-							status: () => result.status,
-							json: async () => result.json,
-							text: async () => result.text,
-							dispose: async () => {},
-						};
-					},
-				},
-			};
-		},
-	});
-}
-
-(globalThis as Record<string, unknown>).__pageshimMain = (
-	page: ShimPage,
-	initialState: Record<string, unknown>,
-	supportsState: boolean,
-) => runOnPageShim(page, {
+definePageShimEntry((page) => ({
 	platform: "oura",
 	scopes: streams.map((stream) => `oura.${stream}`),
 	version: PAGESHIM_CONNECTOR_VERSION,
 	loginUrl: OURA_LOGIN_URL,
 	loginMessage: "Sign in to the Oura Developer Portal, then return here.",
 	validateRecord,
-	probe: async (pw) => Boolean(await probeOuraCachedApiAccess(withOuraTokenPost(page, pw as Page))) ||
+	probe: async (pw) => Boolean(await probeOuraCachedApiAccess(pw as Page)) ||
 		await probeOuraSignInInProgress(pw as Page) || await probeOuraPortalSession(pw as Page),
 	prepareRequested: (requested) => applyRequestedScopeEntries(requested, requestedScopeEntries(page), "oura"),
 	collect: async (ctx) => {
-		const pw = withOuraTokenPost(page, ctx.page as Page);
+		const pw = ctx.page as Page;
 		const access = await ensureOuraApiAccess(pw, async (url, message, ready) => {
 			const current = await pw.evaluate(() => location.href).catch(() => "");
 			await page.showBrowser(current === url ? undefined : url);
@@ -83,4 +52,4 @@ function withOuraTokenPost(page: ShimPage, pw: Page): Page {
 		const count = Object.values(counts).reduce((sum, value) => sum + value, 0);
 		return { count, label: count === 1 ? "record" : "records", details: counts };
 	},
-}, initialState, supportsState);
+}));

@@ -9,7 +9,11 @@
 	},
 	"connector_key": "notion",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
+<<<<<<< HEAD
 	"version": "0.1.28",
+=======
+	"version": "0.1.32",
+>>>>>>> origin/main
 	"display_name": "Notion",
 	"brand": {
 		"icon": "icon.svg",

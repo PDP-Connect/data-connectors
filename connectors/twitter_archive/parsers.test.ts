@@ -177,6 +177,28 @@ test("buildTweetRecord: missing or malformed media arrays count as zero", () => 
 	}
 });
 
+test("buildTweetRecord counts URLs only when the archive provides an array", () => {
+	const tweet = unwrapTweetEntry(TWEET_ENTRY_MODERN);
+	for (const [urls, count] of [
+		["abc", 0],
+		[{ length: 11 }, 0],
+		[{}, 0],
+		[null, 0],
+		[42, 0],
+		[true, 0],
+		[[], 0],
+		[[{}, {}], 2],
+	] as const) {
+		const record = buildTweetRecord(
+			unwrapTweetEntry({
+				tweet: { ...tweet, entities: { ...tweet.entities, urls } },
+			}),
+		);
+		assert.ok(record);
+		assert.equal(record.url_count, count);
+	}
+});
+
 test("buildTweetRecord: reply tweet populates reply fields", () => {
 	const t = unwrapTweetEntry(TWEET_REPLY);
 	const rec = buildTweetRecord(t);

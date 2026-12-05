@@ -1188,7 +1188,13 @@ export function pageBeforeSince(page: ItemPage, since: string): boolean {
 	if (listed.length === 0) return false;
 	const before = (instant: string): boolean =>
 		isOutsideTimeRange({ since }, instant);
-	if (!listed.every((item) => before(secondsToInstant(item.createTime))))
+	// An unreadable timestamp proves nothing about the page's age.
+	if (
+		!listed.every((item) => {
+			const instant = secondsToInstant(item.createTime);
+			return instant !== null && before(instant);
+		})
+	)
 		return false;
 	const cursor = page.cursor;
 	if (cursor === null || !/^[0-9]{13}$/.test(cursor)) return false;
@@ -1854,6 +1860,12 @@ export async function collectTikTok(
 				added += 1;
 			}
 			if (!page.hasMore) {
+				if (pages > 0 && added === 0 && total === null) {
+					throw new TikTokStop(
+						"incomplete",
+						"/api/user/collection_list/ said it had more but gave no new page",
+					);
+				}
 				return {
 					entries,
 					list: [...byId.values()],

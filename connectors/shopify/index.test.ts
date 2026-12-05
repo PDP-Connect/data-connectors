@@ -433,6 +433,29 @@ test("collectShopify emits a RECORD per order then a STATE, in order", async () 
 	assert.ok(last && last.kind === "message" && last.message.type === "STATE");
 });
 
+test("Shopify parser distinguishes an explicitly absent merchant from an unreadable reference", async () => {
+	const { parseOrderRef } = await import("./parsers.ts");
+	const ref = "Order:fixture";
+	const base = { id: "fixture", createdAt: null, displayStatus: null,
+		effectiveTotalPrice: null, totalItemCount: null, lineItems: null };
+	const explicit = parseOrderRef({ [ref]: { ...base, shop: null } }, ref);
+	assert.ok(explicit);
+	assert.equal(explicit.merchantName, null);
+	assert.equal(parseOrderRef({ [ref]: { ...base, shop: { __ref: "Shop:missing-fixture" } } }, ref), null);
+});
+
+test("Shopify parser distinguishes explicitly absent item titles from an unreadable reference", async () => {
+	const { parseOrderRef } = await import("./parsers.ts");
+	const ref = "Order:fixture";
+	const item = "Item:fixture";
+	const order = { id: "fixture", createdAt: null, displayStatus: null, effectiveTotalPrice: null,
+		totalItemCount: null, shop: null, lineItems: { nodes: [{ __ref: item }] } };
+	const explicit = parseOrderRef({ [ref]: order, [item]: { productTitle: null } }, ref);
+	assert.ok(explicit);
+	assert.deepEqual(explicit.lineItemTitles, []);
+	assert.equal(parseOrderRef({ [ref]: order }, ref), null);
+});
+
 test("collectShopify emits RECORD data matching the field contract (order_number, line_item_titles, detail_url)", async () => {
 	const { emit, emitRecord, emitted } = makeRecordingEmit(validateRecord);
 	await collectShopify({
@@ -1100,6 +1123,26 @@ test("collectShopify confirms an empty account with verified page evidence when 
 	assert.equal(skip.reason, "shopify_order_history_evidence_timeout");
 });
 
+test("Shopify parser withholds a row whose display status is malformed", async () => {
+	const { parseOrderRef } = await import("./parsers.ts");
+	const ref = "Order:synthetic-1";
+	const order = { id: "synthetic-1", createdAt: null, displayStatus: null,
+		effectiveTotalPrice: null, totalItemCount: null, shop: null, lineItems: null };
+	assert.ok(parseOrderRef({ [ref]: order }, ref));
+	assert.equal(parseOrderRef({ [ref]: { ...order, displayStatus: {} } }, ref), null);
+});
+
+test("Shopify parser does not turn a blank item count into zero", async () => {
+	const { parseOrderRef } = await import("./parsers.ts");
+	const ref = "Order:synthetic-2";
+	const order = { id: "synthetic-2", createdAt: null, displayStatus: null,
+		effectiveTotalPrice: null, totalItemCount: 0, shop: null, lineItems: null };
+	const explicitZero = parseOrderRef({ [ref]: order }, ref);
+	assert.ok(explicitZero);
+	assert.equal(explicitZero.itemCount, 0);
+	assert.equal(parseOrderRef({ [ref]: { ...order, totalItemCount: " " } }, ref), null);
+});
+
 test("collectShopify fails closed when the empty-state reader is missing or throws", async () => {
 	for (const readVerifiedEmptyState of [undefined, () => Promise.reject(new Error("page closed"))]) {
 		const run = makeRecordingEmit(validateRecord);
@@ -1636,6 +1679,26 @@ test("Shop page readers recognize both origins and reject lookalike order pages 
 	}
 });
 
+const projectedOrder = {
+	id: "example-order", detailUrl: "https://shop.app/account/order-history",
+	currency: null, itemCount: null, lineItemTitles: [], merchantName: null,
+	orderNumber: null, placedAt: null, status: null, totalCents: null,
+};
+
+test("Shop order projection distinguishes a known zero from an unavailable total and item count", () => {
+	const zero = orderRecord({ ...projectedOrder, totalCents: 0, itemCount: 0 });
+	const unknown = orderRecord(projectedOrder);
+	assert.equal(zero.total_cents, 0);
+	assert.equal(zero.item_count, 0);
+	assert.equal(unknown.total_cents, null);
+	assert.equal(unknown.item_count, null);
+});
+
+test("Shop order projection retains an explicitly empty date without converting missing dates", () => {
+	assert.equal(orderRecord({ ...projectedOrder, placedAt: "" }).order_date, "");
+	assert.equal(orderRecord(projectedOrder).order_date, null);
+});
+
 test("Shop order records keep the same primary key and fingerprint fields across domains", () => {
 	const order = {
 		id: "https://shop.app/orders/same-order", detailUrl: "https://shop.app/orders/same-order",
@@ -1887,4 +1950,24 @@ test("real Shop navigation preserves read failures alongside withheld rows", asy
 				failedRead ? [] : ["gid://shopify/Order/1"]);
 		});
 	}
+});
+
+import { parseOrderRef } from "./parsers.ts";
+
+test("Shopify parser retains an explicit zero total instead of using a fallback total", () => {
+	const order = parseOrderRef({ "Order:fixture": {
+		id: "fixture", createdAt: null, displayStatus: null, shop: null, lineItems: null, totalItemCount: 0,
+		effectiveTotalPrice: { amount: 0, currencyCode: "USD" },
+		totalPriceAfterOfferApplied: { amount: 1, currencyCode: "USD" },
+	} }, "Order:fixture");
+	assert.equal(order?.totalCents, 0);
+	assert.equal(order?.itemCount, 0);
+});
+
+test("Shopify parser distinguishes explicit empty line items from unresolved references", () => {
+	const core = { id: "fixture", createdAt: null, displayStatus: null, shop: null, totalItemCount: null, effectiveTotalPrice: null };
+	const empty = parseOrderRef({ "Order:fixture": { ...core, lineItems: { nodes: [] } } }, "Order:fixture");
+	const unresolved = parseOrderRef({ "Order:fixture": { ...core, lineItems: { nodes: [{ __ref: "LineItem:missing" }] } } }, "Order:fixture");
+	assert.deepEqual(empty?.lineItemTitles, []);
+	assert.equal(unresolved, null);
 });

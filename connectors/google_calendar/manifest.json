@@ -9,7 +9,11 @@
 	},
 	"connector_key": "google-calendar",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
+<<<<<<< HEAD
 	"version": "0.1.27",
+=======
+	"version": "0.1.31",
+>>>>>>> origin/main
 	"display_name": "Google Calendar",
 	"brand": {
 		"icon": "icon.svg",

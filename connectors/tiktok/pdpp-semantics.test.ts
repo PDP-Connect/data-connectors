@@ -395,6 +395,14 @@ test("time_range: pageBeforeSince needs every unpinned video and the cursor befo
 		),
 		false,
 	);
+	// A video whose time cannot be read proves nothing and does not throw.
+	assert.equal(
+		pageBeforeSince(
+			page({ ...second, itemList: [video("1", 1e15, false)] }),
+			SINCE,
+		),
+		false,
+	);
 });
 
 // ─── resources push-down ─────────────────────────────────────────────────

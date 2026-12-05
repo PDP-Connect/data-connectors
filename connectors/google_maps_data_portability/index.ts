@@ -6,6 +6,7 @@
 import { isMainModule } from "@pdpp/connector-protocol";
 import {
 	type CollectContext,
+	createConnectorFailure,
 	emitDetailCoverage,
 	nowIso,
 	type RecordData,
@@ -235,13 +236,16 @@ async function collectResourceGroup({
 		});
 		({ archiveJobId } = initiated);
 		stateName = "IN_PROGRESS";
+		// Settled timestamps belong to the previous job, not this new export.
+		startTime = null;
+		exportTime = null;
 	}
 
 	if (archiveJobId && pollExisting) {
 		const archiveState = await client.getArchiveState(archiveJobId);
 		stateName = archiveState.state;
-		({ startTime } = archiveState);
-		({ exportTime } = archiveState);
+		startTime = archiveState.startTime ?? startTime;
+		exportTime = archiveState.exportTime ?? exportTime;
 		({ urls } = archiveState);
 	}
 
@@ -297,13 +301,17 @@ export async function collectGoogleMapsDataPortability(
 			considered: selected.length,
 			covered: 0,
 		});
-		throw new Error("google_dataportability_no_authorized_resource_groups");
+		throw createConnectorFailure(
+			"google_dataportability_no_authorized_resource_groups",
+			"None of the requested Google Maps data groups are covered by the current grant. Choose groups that are already covered, then try again.",
+		);
 	}
 
 	const nextJobs: Record<string, ArchiveJobCursor> = {
 		...(state.archive_jobs ?? {}),
 	};
-	const emitted: string[] = [];
+	const hydrated: string[] = [];
+	const gapKeys: string[] = [];
 	const timeRange = archiveStreamTimeRange(ctx);
 
 	for (const resourceGroup of resourceGroups) {
@@ -316,35 +324,56 @@ export async function collectGoogleMapsDataPortability(
 			timeRange,
 		});
 		nextJobs[resourceGroup] = archiveCursorFromRecord(record);
-		const checkpoint = () => ctx.emit({
-			type: "STATE",
-			stream: "archive_jobs",
-			cursor: {
-				google_maps_data_portability: {
-					archive_jobs: { ...nextJobs },
-					fetched_at: nowIso(),
+		const checkpoint = () =>
+			ctx.emit({
+				type: "STATE",
+				stream: "archive_jobs",
+				cursor: {
+					google_maps_data_portability: {
+						archive_jobs: { ...nextJobs },
+						fetched_at: nowIso(),
+					},
 				},
-			},
-		});
+			});
 		const emitRecord = () => ctx.emitRecord("archive_jobs", record);
 		// Persist newly consumed grants before publishing their records. A polled
 		// terminal cursor must still wait for its record: otherwise a failed
 		// emission could make a retry initiate a different archive.
-		const initiatedJob = Boolean(record.archive_job_id) &&
+		const initiatedJob =
+			Boolean(record.archive_job_id) &&
 			!shouldPollExisting(cursorForResource(state, resourceGroup));
 		await (initiatedJob
 			? checkpoint().then(emitRecord)
 			: emitRecord().then(checkpoint));
-		emitted.push(resourceGroup);
+		if (record.state === "COMPLETE") {
+			hydrated.push(resourceGroup);
+		} else {
+			gapKeys.push(resourceGroup);
+			if (record.state === "FAILED" || record.state === "CANCELLED") {
+				await ctx.emit({
+					type: "SKIP_RESULT",
+					stream: "archive_jobs",
+					reason: "archive_export_incomplete",
+					message: `Google Maps export for ${resourceGroup} ended ${record.state}; no Maps data arrived for this group`,
+					diagnostics: { resource_group: resourceGroup, state: record.state },
+				});
+			} else {
+				await ctx.progress(
+					`Google Maps export for ${resourceGroup} is still pending (${record.state ?? "unknown"}); not covered yet`,
+					{ stream: "archive_jobs" },
+				);
+			}
+		}
 	}
 
 	await emitDetailCoverage(ctx, {
 		stream: "archive_jobs",
 		stateStream: "archive_jobs",
 		requiredKeys: selected,
-		hydratedKeys: emitted,
+		hydratedKeys: hydrated,
+		gapKeys,
 		considered: selected.length,
-		covered: emitted.length,
+		covered: hydrated.length,
 	});
 }
 

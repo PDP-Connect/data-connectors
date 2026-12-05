@@ -19,6 +19,7 @@
 import { isMainModule } from "@pdpp/connector-protocol";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { isMainModule } from "@pdpp/connector-protocol";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	type EmittedMessage,
@@ -84,9 +85,36 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 		message: "Reading your tweets",
 	});
 	let itemOrdinal = 0;
+<<<<<<< HEAD
 	let unreadable = 0;
+=======
+	const iterator = streamJsArchive(path)[Symbol.asyncIterator]();
+>>>>>>> origin/main
 	try {
-		for await (const raw of streamJsArchive(path)) {
+		for (;;) {
+			let step: IteratorResult<unknown>;
+			try {
+				step = await iterator.next();
+			} catch (err) {
+				// Only advancing the archive iterator is an archive read failure.
+				// A present-but-malformed archive (not a window.YTD assignment,
+				// truncated, or non-array body) is reported as a missing archive,
+				// matching the prior whole-file parser that returned null for any
+				// non-array body. Delivery errors below propagate unchanged, so a
+				// sink failure is never misreported as a bad archive and no STATE
+				// cursor is emitted after it.
+				await emit({
+					type: "SKIP_RESULT",
+					stream: "tweets",
+					reason: "archive_not_found",
+					message: `Twitter archive tweets data could not be parsed: ${(err as Error).message}`,
+				});
+				return;
+			}
+			if (step.done) {
+				break;
+			}
+			const raw = step.value;
 			itemOrdinal += 1;
 			const tweet = unwrapTweetEntry(raw);
 			const rec = buildTweetRecord(tweet);
@@ -113,9 +141,14 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 				});
 			}
 		}
+<<<<<<< HEAD
 	} catch {
 		await reportUnreadableArchive(emit, "tweets");
 		return;
+=======
+	} finally {
+		await iterator.return?.(undefined);
+>>>>>>> origin/main
 	}
 	// Entries with no usable id or time cannot be ordered, so holding the
 	// cursor would only repeat the same unreadable entries; report them.
@@ -229,8 +262,27 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 		message: "Reading your direct messages",
 	});
 	let conversationOrdinal = 0;
+	const iterator = streamJsArchive(path)[Symbol.asyncIterator]();
 	try {
-		for await (const rawConvo of streamJsArchive(path)) {
+		for (;;) {
+			let step: IteratorResult<unknown>;
+			try {
+				step = await iterator.next();
+			} catch (err) {
+				// Only advancing the archive iterator is an archive read failure;
+				// delivery errors below propagate unchanged and emit no STATE.
+				await emit({
+					type: "SKIP_RESULT",
+					stream: "direct_messages",
+					reason: "archive_not_found",
+					message: `Twitter archive direct-message data could not be parsed: ${(err as Error).message}`,
+				});
+				return;
+			}
+			if (step.done) {
+				break;
+			}
+			const rawConvo = step.value;
 			conversationOrdinal += 1;
 			await emitDmConversation(rawConvo, cursor, emitRecord);
 			if (conversationOrdinal % 1000 === 0) {
@@ -247,9 +299,14 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 				});
 			}
 		}
+<<<<<<< HEAD
 	} catch {
 		await reportUnreadableArchive(emit, "direct_messages");
 		return;
+=======
+	} finally {
+		await iterator.return?.(undefined);
+>>>>>>> origin/main
 	}
 	if (cursor.unreadable > 0) {
 		await reportUnreadableRows(emit, "direct_messages", cursor.unreadable);

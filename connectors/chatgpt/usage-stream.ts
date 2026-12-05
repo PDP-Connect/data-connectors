@@ -51,7 +51,10 @@ import type {
 	CollectContext,
 	RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { buildFullScanCoverageMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	buildFullScanCoverageMessage,
+	nowIso,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import type { StreamDeps } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
@@ -996,7 +999,8 @@ async function emitGated(
 		type: "STATE",
 		stream,
 		cursor: {
-			fetched_at: new Date().toISOString(),
+			// The run's emittedAt, not a fresh clock read (see StreamDeps.emittedAt).
+			fetched_at: deps.emittedAt ?? nowIso(),
 			fingerprints: cursor.toState(),
 		},
 	});

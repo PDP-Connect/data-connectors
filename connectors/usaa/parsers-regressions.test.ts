@@ -1,0 +1,89 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+	buildCreditCardBillingStatsRecord,
+	currencyToCents,
+	rowsToTransactions,
+} from "./parsers.ts";
+
+test("currency keeps minus signs before or after the dollar symbol", () => {
+	for (const input of [
+		"$-123.45",
+		"-$123.45",
+		" $-123.45 ",
+		"($123.45)",
+		"-123.45",
+	]) {
+		assert.equal(currencyToCents(input), -12345);
+	}
+	assert.equal(currencyToCents("$123.45"), 12345);
+	assert.equal(currencyToCents(""), null);
+	assert.equal(currencyToCents(null), null);
+	const [result] = rowsToTransactions(
+		[
+			["Date", "Description", "Amount", "Balance"],
+			["2026-08-04", "Fixture shop", "-4.50", "$-123.45"],
+		],
+		{ accountId: "A1", accountName: null, fetchedAt: "2026-08-05T00:00:00Z" },
+	);
+	assert.equal(result?.amount, -450);
+	assert.equal(result?.balance_after_cents, -12345);
+});
+
+test("billing does not label unmet or absent minimum payment evidence as met", () => {
+	const account = { account_id_raw: "fixture-account" } as Parameters<
+		typeof buildCreditCardBillingStatsRecord
+	>[0];
+	for (const [status, met] of [
+		["Minimum payment met", true],
+		["Minimum payment not met", false],
+		["Minimum payment unmet", false],
+		["", false],
+		[undefined, false],
+	] as const) {
+		const billing = {
+			"Current Balance": "$-123.45",
+			"Available Credit": "$-3.50",
+			"Cash Rewards": "$-1.10",
+			...(status === undefined ? {} : { "Billing Information": status }),
+		};
+		const result = buildCreditCardBillingStatsRecord(
+			account,
+			billing,
+			"2026-08-05",
+		);
+		assert.equal(result.minimum_payment_met, met, String(status));
+		assert.equal(result.current_balance_cents, -12345);
+		assert.equal(result.available_credit_cents, -350);
+		assert.equal(result.cash_rewards_cents, -110);
+	}
+});
+
+test("not yet met is not met", () => {
+	const account = { account_id_raw: "fixture-account" } as Parameters<
+		typeof buildCreditCardBillingStatsRecord
+	>[0];
+	for (const [status, expected] of [
+		["Minimum payment not yet met", false],
+		["Minimum payment has not been fully met", false],
+		["Not due yet. Minimum payment met", true],
+	] as const) {
+		assert.equal(
+			buildCreditCardBillingStatsRecord(
+				account,
+				{ "Billing Information": status },
+				"2026-08-05",
+			).minimum_payment_met,
+			expected,
+		);
+	}
+});
+
+test("dollar then space then parenthesis is negative", () => {
+	assert.equal(currencyToCents("$ (123.45)"), -12345);
+	assert.equal(currencyToCents(" $(1,234.56) "), -123456);
+	assert.equal(currencyToCents("$ 123.45"), 12345);
+});

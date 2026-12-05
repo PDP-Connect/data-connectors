@@ -1506,6 +1506,7 @@ function buildHebDetailGap(
 		elapsedMs?: number | undefined;
 		pollCount?: number | undefined;
 	} = {},
+	itemCount?: number | null,
 ) {
 	const elapsedMs = Math.max(0, Math.round(metrics.elapsedMs ?? 0));
 	const pollCount = Math.max(0, Math.floor(metrics.pollCount ?? 0));
@@ -1524,6 +1525,9 @@ function buildHebDetailGap(
 			kind: "heb.order_detail",
 			order_id: orderId,
 			...(orderDate ? { order_date: orderDate } : {}),
+			...(typeof itemCount === "number" && Number.isSafeInteger(itemCount) && itemCount > 0
+				? { item_count: itemCount }
+				: {}),
 		},
 		error: {
 			class: classifyHebDetailFailure(failureKind),
@@ -1727,6 +1731,7 @@ function readRecoverableHebOrderDetailGap(
 	gap: BrowserCollectContext["detailGaps"][number],
 ): {
 	gapId: string;
+	itemCount: number | undefined;
 	orderDate: string | undefined;
 	orderId: string;
 	recordKey: string | number;
@@ -1748,6 +1753,9 @@ function readRecoverableHebOrderDetailGap(
 			: undefined;
 	return {
 		gapId: gap.gap_id,
+		itemCount: typeof locator.item_count === "number" && Number.isSafeInteger(locator.item_count) && locator.item_count > 0
+			? locator.item_count
+			: undefined,
 		orderDate,
 		orderId,
 		recordKey: gap.record_key ?? orderId,
@@ -1797,6 +1805,7 @@ async function recoverPendingOrderItemDetailGapPage(
 			detailSurfaceTimeoutMs: deps.detailSurfaceTimeoutMs,
 			sendInteraction: deps.sendInteraction,
 			waitForHydration: deps.waitForHydration,
+			...(locator.itemCount === undefined ? {} : { expectedItemCount: locator.itemCount }),
 		});
 		if (result.status === "hydrated") {
 			if (!locator.orderDate) {
@@ -1812,6 +1821,9 @@ async function recoverPendingOrderItemDetailGapPage(
 						"temporary_unavailable",
 						"parse_missing",
 						locator.orderDate,
+						undefined,
+						{},
+						locator.itemCount,
 					),
 				);
 				reDeferred += 1;
@@ -1844,6 +1856,7 @@ async function recoverPendingOrderItemDetailGapPage(
 						locator.orderDate,
 						result.diagnostic,
 						{ elapsedMs: result.elapsedMs, pollCount: result.pollCount },
+						locator.itemCount,
 					),
 				);
 				reDeferred += 1;
@@ -1873,6 +1886,7 @@ async function recoverPendingOrderItemDetailGapPage(
 				locator.orderDate,
 				result.diagnostic,
 				{ elapsedMs: result.elapsedMs, pollCount: result.pollCount },
+				locator.itemCount,
 			),
 		);
 		reDeferred += 1;
@@ -2185,6 +2199,7 @@ async function fetchDetailAndRecordCoverage(
 					orderDate,
 					result.diagnostic,
 					{ elapsedMs: result.elapsedMs, pollCount: result.pollCount },
+					listOrder.itemCount,
 				),
 			);
 		}
@@ -2197,6 +2212,7 @@ async function fetchDetailAndRecordCoverage(
 					orderDate,
 					result.diagnostic,
 					{ elapsedMs: result.elapsedMs, pollCount: result.pollCount },
+					listOrder.itemCount,
 				),
 			);
 		}
@@ -2754,14 +2770,13 @@ export async function collectProfile(
 			timeout: NAV_TIMEOUT_MS,
 		});
 		responseSucceeded = response?.ok() === true;
-	} catch (error) {
-		const message = error instanceof Error ? error.message : String(error);
+	} catch {
 		await deps.emit({
 			type: "SKIP_RESULT",
 			stream: "profile",
 			reason: "profile_navigation_failed",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
-			message: `H-E-B profile page navigation failed: ${message.slice(0, 160)}`,
+			message: "H-E-B profile page navigation failed.",
 		});
 		return;
 	}

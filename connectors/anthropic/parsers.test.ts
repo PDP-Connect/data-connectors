@@ -32,6 +32,7 @@ import {
 	flattenMessageText,
 	INLINE_TEXT_MAX_UNITS,
 	isoOrNull,
+	messageOmissionTimestamp,
 	omittedFieldCountOf,
 	oversizeTextOf,
 	parseClassifiedExport,
@@ -70,6 +71,48 @@ test("parseJsonArrayChunks reads bounded UTF-16 chunks and emits one value at a 
 	]);
 	assert.ok(calls.length > 1);
 	assert.ok(calls.every(([, length]) => length <= 8));
+});
+
+test("chunked export parsing propagates a mid-entry read failure without emitting an unread value", async () => {
+	const source = "[1,2]";
+	const failure = new Error("synthetic export reader interrupted");
+	const seen: unknown[] = [];
+	const offsets: number[] = [];
+	await assert.rejects(
+		parseJsonArrayChunks(
+			async (_name, offset, length) => {
+				offsets.push(offset);
+				if (offset > 0) throw failure;
+				return source.slice(offset, offset + length);
+			},
+			{ name: "synthetic.json", size: source.length },
+			(value) => {
+				seen.push(value);
+			},
+			3,
+		),
+		(error) => error === failure,
+	);
+	assert.deepEqual(seen, [1]);
+	assert.deepEqual(offsets, [0, 3]);
+});
+
+test("chunked export parsing stops after the consumer fails to accept a value", async () => {
+	const source = "[1,2,3]";
+	const failure = new Error("synthetic record sink interrupted");
+	const seen: unknown[] = [];
+	await assert.rejects(
+		parseJsonArrayChunks(
+			async (_name, offset, length) => source.slice(offset, offset + length),
+			{ name: "synthetic.json", size: source.length },
+			async (value) => {
+				seen.push(value);
+				if (value === 2) throw failure;
+			},
+		),
+		(error) => error === failure,
+	);
+	assert.deepEqual(seen, [1, 2]);
 });
 
 test("pipelined entry reader overlaps calls, preserves order, and restarts after short reads", async () => {
@@ -219,6 +262,29 @@ test("profile metadata distinguishes absent, malformed, and ambiguous rosters", 
 	);
 });
 
+test("duplicate wrapped roster files stay ambiguous even when both names match", () => {
+	const first = { users: [{ full_name: "Fictional Owner" }] };
+	const second = { users: [{ full_name: "Fictional Owner" }] };
+	assert.deepEqual(
+		resolveExportedProfile([first, second], "Fictional Owner", true),
+		{ fullName: null, nameSource: "none", metadataStatus: "ambiguous" },
+	);
+});
+
+test("a blank wrapped roster permits fallback only for the current export", () => {
+	const files = [{ users: [{ full_name: "  " }] }];
+	assert.deepEqual(resolveExportedProfile(files, "Fictional Owner", true), {
+		fullName: "Fictional Owner",
+		nameSource: "browser_menu",
+		metadataStatus: "malformed",
+	});
+	assert.deepEqual(resolveExportedProfile(files, "Fictional Owner", false), {
+		fullName: null,
+		nameSource: "none",
+		metadataStatus: "malformed",
+	});
+});
+
 // ─── flattenMessageText ─────────────────────────────────────────────────
 
 test("flattenMessageText: prefers text field over content blocks", () => {
@@ -251,6 +317,29 @@ test("flattenMessageText: non-record input returns empty string, does not throw"
 	assert.equal(flattenMessageText(null), "");
 	assert.equal(flattenMessageText("a string"), "");
 	assert.equal(flattenMessageText(undefined), "");
+});
+
+test("flattenMessageText: uses a bare legacy content object when text is empty", () => {
+	assert.equal(
+		flattenMessageText({ text: "", content: { text: "legacy note" } }),
+		"legacy note",
+	);
+});
+
+test("flattenMessageText: preserves mixed legacy block order without empty separators", () => {
+	assert.equal(
+		flattenMessageText({
+			content: [
+				"first",
+				null,
+				{ content: "second" },
+				{ text: "" },
+				{},
+				{ text: "third" },
+			],
+		}),
+		"first\nsecond\nthird",
+	);
 });
 
 // ─── parseMessage ────────────────────────────────────────────────────────
@@ -317,6 +406,29 @@ test("parseMessage: a control character in content is represented, not dropped",
 });
 
 // ─── parseConversation ───────────────────────────────────────────────────
+
+test("message omission uses creation time even without a message id", async () => {
+	const { messageOmissionTimestamp } = await import("./parsers.ts");
+	const created_at = "2026-06-01T00:00:00.000Z";
+	const updated_at = "2026-06-02T00:00:00.000Z";
+	assert.equal(
+		messageOmissionTimestamp({ created_at, updated_at }),
+		Date.parse(created_at),
+	);
+});
+
+test("message omission falls back to update time or explicitly has no time", async () => {
+	const { messageOmissionTimestamp } = await import("./parsers.ts");
+	const updated_at = "2026-06-02T00:00:00.000Z";
+	assert.equal(
+		messageOmissionTimestamp({ created_at: "unknown", updated_at }),
+		Date.parse(updated_at),
+	);
+	assert.equal(
+		messageOmissionTimestamp({ created_at: "unknown", updated_at: null }),
+		null,
+	);
+});
 
 test("parseConversation: messages sorted by created_at, stable on out-of-order input", () => {
 	const parsed = parseConversation({
@@ -395,6 +507,37 @@ test("parseProjectDocument: reads uuid, and candidate filename/content keys", ()
 		create_time: "2025-01-01T00:00:00.000Z",
 		update_time: null,
 	});
+});
+
+test("parseProjectDocument prefers canonical fields when aliases are also supplied", () => {
+	const doc = parseProjectDocument(
+		{
+			uuid: "fixture-primary",
+			id: "fixture-legacy",
+			filename: "primary.txt",
+			file_name: "legacy.txt",
+			content: "primary body",
+			text: "legacy body",
+		},
+		"fixture-project",
+	);
+	assert.equal(doc?.id, "fixture-primary");
+	assert.equal(doc?.filename, "primary.txt");
+	assert.equal(doc?.content, "primary body");
+});
+
+test("parseProjectDocument preserves legacy aliases when canonical fields are absent", () => {
+	const doc = parseProjectDocument(
+		{
+			id: "fixture-legacy",
+			file_name: "legacy.txt",
+			body: "legacy body",
+		},
+		"fixture-project",
+	);
+	assert.equal(doc?.id, "fixture-legacy");
+	assert.equal(doc?.filename, "legacy.txt");
+	assert.equal(doc?.content, "legacy body");
 });
 
 test("parseProjectDocument: a doc with no uuid is dropped, never fabricates an id", () => {
@@ -969,6 +1112,18 @@ test("no text field is ever truncated to a former schema cap", () => {
 	);
 });
 
+test("inline text budget admits an exact-fit ordinary string and refuses one more unit", async () => {
+	const { escapedLengthExceeds } = await import("./safe-escape.ts");
+	assert.equal(escapedLengthExceeds("hello", 5).exceeds, false);
+	assert.equal(escapedLengthExceeds("hello!", 5).exceeds, true);
+});
+
+test("inline text budget counts supplementary Unicode in UTF-16 units", async () => {
+	const { escapedLengthExceeds } = await import("./safe-escape.ts");
+	assert.equal(escapedLengthExceeds("🙂", 2).exceeds, false);
+	assert.equal(escapedLengthExceeds("🙂", 1).exceeds, true);
+});
+
 test("a field whose escaped text is over the inline cap is left absent and counted, never cut", () => {
 	// 3M NULs are 3M raw units but 18M escaped: over the 10M inline cap.
 	const nuls = "\u0000".repeat(3_000_000);
@@ -1112,6 +1267,40 @@ test("buildAccountPlanRecord: an entry without an id gives no record; a bad crea
 			buildAccountPlanRecord({ uuid: "o", created_at })?.account_created_at,
 			null,
 		);
+});
+
+test("omission accounting can place a message without an identity, using creation before update", () => {
+	const created_at = "2026-01-01T12:00:00Z";
+	const updated_at = "2026-01-03T12:00:00Z";
+	assert.equal(
+		messageOmissionTimestamp({ created_at, updated_at }),
+		Date.parse(created_at),
+	);
+	assert.equal(
+		messageOmissionTimestamp({ created_at: "invalid", updated_at }),
+		Date.parse(updated_at),
+	);
+	assert.equal(
+		messageOmissionTimestamp({ created_at: 123, updated_at: "invalid" }),
+		null,
+	);
+});
+
+test("mixed legacy content blocks keep readable strings in source order", () => {
+	assert.equal(
+		flattenMessageText({
+			text: "",
+			content: [
+				"plain",
+				null,
+				{ content: "legacy content" },
+				{ text: "" },
+				{ unreadable: 1 },
+				{ text: "modern text" },
+			],
+		}),
+		"plain\nlegacy content\nmodern text",
+	);
 });
 
 test("ISO timestamps require a complete valid datetime and preserve valid input", () => {

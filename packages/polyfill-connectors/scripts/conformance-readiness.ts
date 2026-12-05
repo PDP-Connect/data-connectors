@@ -20,6 +20,8 @@ export interface Step {
 	readonly advisory?: boolean;
 	readonly detail: string;
 	readonly name: string;
+	/** A trial could not establish its result. A no-HTTP claim cannot exempt it. */
+	readonly mockMutationInconclusive?: boolean;
 	/** The specific command or edit that moves this step off its current verdict. Absent only for PASS. */
 	readonly nextAction?: string;
 	readonly verdict: Verdict;
@@ -60,7 +62,11 @@ export function requiredForReview(
 	return (
 		["evidence", "pilot fixture"].includes(step.name) ||
 		(step.name === "mock mutation" &&
-			!(step.verdict === "UNKNOWN" && context.noHttpExemption))
+			!(
+				step.verdict === "UNKNOWN" &&
+				context.noHttpExemption &&
+				!step.mockMutationInconclusive
+			))
 	);
 }
 
@@ -105,12 +111,14 @@ export function declaredNoHttpExemption(source: string): string | undefined {
 		source.match(
 			/^(?:#![^\n]*(?:\n|$))?\s*(?:(?:\/\/[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)\s*)*/,
 		)?.[0] ?? "";
-	const reason = header
-		.match(
-			/(?:^|\n)[\t ]*(?:\*|\/\/)[\t ]*@conformance-no-http[\t ]+([^\r\n]+)/,
-		)?.[1]
-		?.replace(/\*\/\s*$/, "")
-		.trim();
+	const match = header.match(
+		/(?:^|\n)[\t ]*(\*|\/\/|\/\*)[\t ]*@conformance-no-http[\t ]+([^\r\n]+)/,
+	);
+	if (!match) return undefined;
+	const raw = match[2] ?? "";
+	const reason = (
+		match[1] === "//" ? raw : (raw.split("*/", 1)[0] ?? "")
+	).trim();
 	return reason || undefined;
 }
 
@@ -368,9 +376,9 @@ export interface SharedHelperRule {
 }
 
 /**
- * One row per job the shared package already does well. Add a row whenever
- * a practice is extracted from a good connector into
- * packages/polyfill-connectors, so every later connector is checked for it.
+ * One row per job the shared package already does well. Add a row only when a
+ * shared helper replaces a hand-rolled pattern that a static regex can detect
+ * reliably without false positives.
  */
 export const SHARED_HELPER_RULES: readonly SharedHelperRule[] = [
 	{
@@ -397,7 +405,7 @@ export const SHARED_HELPER_RULES: readonly SharedHelperRule[] = [
  * error message; its default (/ECONN|ETIMEDOUT|timeout/i) matches neither.
  */
 const RETRYABLE_ERROR_THROWN =
-	/throw\s+new\s+\w*Error\(\s*[`'"][^`'"\n]*(?:rate_?limit|_5xx|http_\$\{|\b429\b|\b5\d\d\b)/i;
+	/throw\s+new\s+\w*Error\(\s*[`'"][^`'"\n]*(?:rate[_-]?limit|_5xx|http_\$\{|\b429\b|\b5\d\d\b)/i;
 /**
  * The governor throws ConnectorRateLimitedError (`<name>_rate_limited`) when
  * 429s persist. Unless the connector catches it, only `retryablePattern`

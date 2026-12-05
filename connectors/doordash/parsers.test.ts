@@ -63,6 +63,16 @@ test("centsFromMonetary: unparseable string -> null, never guessed", () => {
 	assert.equal(centsFromMonetary("N/A"), null);
 });
 
+test("orderRecord rejects malformed thousands separators in a charged total", () => {
+	const record = orderRecord({
+		orderUuid: "synthetic-malformed-total",
+		totalCharged: { displayString: "$12,34.56" },
+		grandTotal: { unitAmount: 1234 },
+	});
+	assert.equal(record?.total_cents, 1234);
+	assert.equal(centsFromMonetary("$1234.56"), 123_456);
+});
+
 test("centsFromMonetary: empty monetary object -> null", () => {
 	assert.equal(centsFromMonetary({}), null);
 });
@@ -180,6 +190,18 @@ test("orderRecord: item_count is null when orderItems is entirely absent", () =>
 	assert.equal(record?.item_count, null);
 });
 
+test("orderRecord: an unreadable orderItems field does not assert zero items", () => {
+	const [node] = parseOrdersResponse({
+		data: {
+			orders: [
+				{ orderUuid: "fixture-order", orderItems: { unavailable: true } },
+			],
+		},
+	});
+	assert.ok(node);
+	assert.equal(orderRecord(node)?.item_count, null);
+});
+
 test("orderRecord: missing money fields become null, never zero-guessed", () => {
 	const record = orderRecord({
 		orderUuid: "order-bare",
@@ -222,6 +244,26 @@ test("orderItemRecords: missing quantity defaults to 1, never 0", () => {
 	assert.equal(items[0]?.quantity, 1);
 });
 
+test("orderItemRecords keeps source positions when a blank item is omitted", () => {
+	const records = orderItemRecords("fixture-order", [
+		{ name: "First" },
+		{ name: "" },
+		{ name: "Third" },
+	]);
+	assert.deepEqual(
+		records.map((r) => r.id),
+		["fixture-order-item-0", "fixture-order-item-2"],
+	);
+});
+
+test("orderItemRecords preserves explicit zero quantity and zero price", () => {
+	const [record] = orderItemRecords("fixture-order", [
+		{ name: "Fixture", quantity: 0, price: { unitAmount: 0 } },
+	]);
+	assert.equal(record?.quantity, 0);
+	assert.equal(record?.unit_price_cents, 0);
+});
+
 test("orderItemRecords: no items array -> empty result", () => {
 	assert.deepEqual(orderItemRecords("order-1", null), []);
 	assert.deepEqual(orderItemRecords("order-1", undefined), []);
@@ -262,4 +304,34 @@ test("parseOrdersResponse: unwraps the top-level data envelope and returns [] on
 test("parseOrdersResponse: also handles a response with no 'data' wrapper", () => {
 	const nodes = parseOrdersResponse({ orders: [SYNTHETIC_NODE] });
 	assert.equal(nodes.length, 1);
+});
+
+test("parseOrdersResponse: null data does not emit order-shaped error metadata", () => {
+	const response = {
+		data: null,
+		errors: [
+			{
+				message: "Synthetic source error",
+				extensions: { orders: [{ orderUuid: "synthetic-metadata" }] },
+			},
+		],
+	};
+	assert.deepEqual(parseOrdersResponse(response), []);
+});
+
+test("orderItemRecords: dropping whitespace names preserves the next item's source index", () => {
+	const items = orderItemRecords("synthetic-parent", [
+		{ name: "   " },
+		{ name: "Example item", quantity: 2 },
+	]);
+	assert.deepEqual(items, [
+		{
+			id: "synthetic-parent-item-1",
+			order_id: "synthetic-parent",
+			name: "Example item",
+			quantity: 2,
+			unit_price_cents: null,
+			customizations: [],
+		},
+	]);
 });

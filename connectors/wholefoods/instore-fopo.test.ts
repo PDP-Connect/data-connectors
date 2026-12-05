@@ -88,6 +88,36 @@ test("a weighed in-store row keeps its weight, per-weight price and line total",
 	assert.equal(weighed?.lineTotalDollars, 8.1);
 });
 
+test("in-store units come from the Qty line, not product copy", () => {
+	const parse = (title: string, qty = "") =>
+		parsers.parseOrderDetailDom(`
+		<div id="f3_food_ItemList">
+			<div class="a-row a-spacing-base">
+				<div class="a-column a-span10"><div class="a-column a-span10"><a href="/dp/B0TESTBBBB">${title}</a><div>${qty}</div></div></div>
+				<div class="a-column a-span2 a-span-last">$15.17</div>
+			</div>
+		</div>`).items[0];
+	for (const title of [
+		"Each &amp; Every Deodorant",
+		"Fixture compare price/lb",
+	]) {
+		const item = parse(title);
+		assert.ok(item);
+		assert.equal(item.quantityUnit, null);
+		assert.equal(item.priceUnit, null);
+		assert.equal(item.lineTotalDollars, 15.17);
+	}
+	const each = parse("Ordinary bar", "Qty: 1 @ $5.00 each");
+	assert.equal(each?.quantity, 1);
+	assert.equal(each?.quantityUnit, "each");
+	assert.equal(each?.priceUnit, "each");
+	const weight = parse("Baked apples", "Qty: 2.17 lb @ $6.99/lb");
+	assert.equal(weight?.quantity, 2.17);
+	assert.equal(weight?.quantityUnit, "lb");
+	assert.equal(weight?.unitPriceDollars, 6.99);
+	assert.equal(weight?.priceUnit, "lb");
+});
+
 test("a weighed row counts as one search row when reconciling item counts", () => {
 	const { items } = parsers.parseOrderDetailDom(FIXTURE);
 	assert.equal(connector.orderDetailCountsMatch(STUB, items), true);

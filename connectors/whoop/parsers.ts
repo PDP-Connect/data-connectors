@@ -5,7 +5,9 @@ import type { RecordData } from "../../packages/polyfill-connectors/src/connecto
 import { bootstrapResponseSchema, cyclesResponseSchema } from "./schemas.ts";
 import type { WhoopBootstrap, WhoopCycleRecord } from "./types.ts";
 
-const RANGE_RE = /^\['([^']+)','([^']+)'\)$/;
+// A range still in progress may arrive with no end, as ['2026-07-10',).
+// No captured WHOOP response shows one yet.
+const RANGE_RE = /^\['([^']+)',(?:'([^']+)')?\)$/;
 
 export function parseCyclesResponse(value: unknown): WhoopCycleRecord[] {
 	return cyclesResponseSchema.parse(value);

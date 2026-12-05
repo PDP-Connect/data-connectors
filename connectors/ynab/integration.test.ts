@@ -14,7 +14,19 @@ import {
 	monthCategoryRecord,
 	rewindOneMonth,
 } from "./index.ts";
+<<<<<<< HEAD
 import { validateRecord } from "./schemas.ts";
+=======
+import { transactionsSchema, validateRecord } from "./schemas.ts";
+
+test("YNAB transactions accept only real Gregorian dates", () => {
+	const date = transactionsSchema.shape.date;
+	for (const input of ["2024-02-29", "2025-04-30"])
+		assert.equal(date.safeParse(input).success, true, input);
+	for (const input of ["2025-02-29", "2024-04-31"])
+		assert.equal(date.safeParse(input).success, false, input);
+});
+>>>>>>> origin/main
 
 test("YNAB datetime validation accepts offsets and precision without accepting impossible timestamps", () => {
 	const id = "00000000-0000-4000-8000-000000000000";

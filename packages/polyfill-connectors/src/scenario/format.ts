@@ -804,9 +804,23 @@ export interface ScenarioRun {
 	user_interactions?: ScenarioUserInteraction[];
 }
 
+/**
+ * ADDITIVE — the connector tuning knobs the recording ran with, captured by
+ * scenario-record and applied by scenario-verify. Only allowlisted names and
+ * knob-shaped values (numbers, booleans, integer lists) are ever written; no
+ * credential, token, URL or path is. Absent for a scenario recorded before this
+ * field existed, which replays with the shell's environment as before. See
+ * src/scenario/connector-settings.ts.
+ */
+export interface ScenarioConnectorSettings {
+	/** Sorted [name, value] pairs; empty when no knob was set. */
+	env: [string, string][];
+}
+
 export interface ConnectorScenario {
 	capture: ScenarioCapture;
 	connector: ScenarioConnectorRef;
+	connector_settings?: ScenarioConnectorSettings;
 	format: typeof SCENARIO_FORMAT;
 	normalizers?: ScenarioNormalizer[];
 	runs: ScenarioRun[];

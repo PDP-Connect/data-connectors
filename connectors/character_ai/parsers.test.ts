@@ -1291,6 +1291,17 @@ test("a list response without the pagination envelope is unreadable, not the end
 	(explicitNull.meta as Record<string, unknown>).next_token = null;
 	assert.equal(parseChatsPage(explicitNull).nextToken, null);
 
+	// An account that has never chatted answers without `chats` (2026-12-04).
+	const { chats: _rows, ...noChats } = chats;
+	(noChats.meta as Record<string, unknown>) = { next_token: "" };
+	assert.deepEqual(parseChatsPage(noChats), { items: [], nextToken: null });
+	// Without the list, a page that points to more is a payload change, not an empty account.
+	const noChatsMore = { ...noChats, meta: { next_token: "abc" } };
+	assert.throws(
+		() => parseChatsPage(noChatsMore),
+		/character_ai_invalid_payload: chats\/recent/,
+	);
+
 	const { meta: _meta, ...noMeta } = chats;
 	const h = harness(fakePage(defaultRoute({ chats: () => json(noMeta) }), []));
 	await assert.rejects(
@@ -1508,6 +1519,17 @@ test("the latest time is chosen at full fractional precision, offsets normalized
 		latestTime(["2026-01-01T00:00:00.000001Z", "2026-01-01T00:00:00Z"]),
 		"2026-01-01T00:00:00.000001Z",
 	);
+});
+
+test("latestTime returns null when there is no timestamp to select", () => {
+	assert.equal(latestTime([]), null);
+	assert.equal(latestTime([null, null]), null);
+});
+
+test("latestTime preserves the first spelling when two timestamps represent the same instant", () => {
+	const first = "2026-01-01T01:00:00.500+01:00";
+	const second = "2026-01-01T00:00:00.5Z";
+	assert.equal(latestTime([first, second]), first);
 });
 
 // ─── Later gap pages, page interruptions, session handoff ───────────────
@@ -2500,4 +2522,92 @@ test("a leased gap that fails again is reported as attempted, by its lease", asy
 			.length,
 		0,
 	);
+});
+
+test("a completed token walk preserves first-seen keyed rows and all unkeyed counts", async () => {
+	const tokens: Array<string | null> = [];
+	const first = { id: "a", title: "first-seen" };
+	const other = { id: "b", title: "another row" };
+	const result = await walkTokenPages({
+		maxPages: 2,
+		keyOf: (row: typeof first) => row.id,
+		fetchPage: async (token) => {
+			tokens.push(token);
+			return token === null
+				? { items: [first], nextToken: "continue", unkeyed: 2 }
+				: {
+						items: [{ ...first, title: "later copy" }, other],
+						nextToken: null,
+						unkeyed: 3,
+					};
+		},
+	});
+	assert.deepEqual(tokens, [null, "continue"]);
+	assert.deepEqual(result, {
+		complete: true,
+		items: [first, other],
+		unkeyed: 5,
+	});
+});
+
+test("an unkeyed-only continuation cannot produce another request or discard prior evidence", async () => {
+	const tokens: Array<string | null> = [];
+	const result = await walkTokenPages({
+		maxPages: 4,
+		keyOf: (value: string) => value,
+		fetchPage: async (token) => {
+			tokens.push(token);
+			return token === null
+				? { items: ["a"], nextToken: "continue", unkeyed: 1 }
+				: { items: [], nextToken: "unverified", unkeyed: 2 };
+		},
+	});
+	assert.deepEqual(tokens, [null, "continue"]);
+	assert.equal(result.complete, false);
+	assert.deepEqual(result.items, ["a"]);
+	assert.equal(result.unkeyed, 3);
+});
+
+test("unbounded empty history reports a retry before any messages coverage", async () => {
+	const [chat] = CHATS.chats as Array<{ chat_id: string }>;
+	assert.ok(chat);
+	const h = harness(
+		fakePage(
+			defaultRoute({
+				chats: () =>
+					json({ ...CHATS, chats: [chat], meta: { next_token: "" } }),
+				[chat.chat_id]: () => json(fixture("get-neo-turns-uuid-end.json")),
+			}),
+			[],
+		),
+	);
+	const events: unknown[][] = [];
+	const ctx: BrowserCollectContext = {
+		...h.ctx,
+		emit: async (message) => {
+			if (message.type === "DETAIL_COVERAGE" && message.stream === "messages") {
+				events.push([
+					"coverage",
+					message.stream,
+					message.considered,
+					message.covered,
+				]);
+			}
+			await h.ctx.emit(message);
+		},
+		reportStreamFailure: async (stream, message, options) => {
+			if (stream === "messages") {
+				events.push([
+					"failure",
+					stream,
+					options?.recoveryHint?.action,
+					options?.retryable,
+				]);
+			}
+			await h.ctx.reportStreamFailure?.(stream, message, options);
+		},
+	};
+	await collectCharacterAi(ctx);
+	assert.ok(h.records.some((record) => record.stream === "chats"));
+	assert.deepEqual(events, [["failure", "messages", "retry_by_runtime", true]]);
 });

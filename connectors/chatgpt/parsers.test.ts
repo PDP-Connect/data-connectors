@@ -32,6 +32,7 @@ import {
 	isEscapedUnit,
 	maxUpdateTimeIso,
 	messageRecordId,
+	minUpdateTimeIso,
 	reconcileEmittedBranchMessages,
 	resolveGizmoIsPublic,
 	toMessageRecord,
@@ -1706,6 +1707,21 @@ test("maxUpdateTimeIso: empty list → null", () => {
 	assert.equal(maxUpdateTimeIso([]), null);
 });
 
+test("minUpdateTimeIso compares normalized instants, not the raw date spelling", () => {
+	assert.equal(minUpdateTimeIso([
+		{ id: "first", update_time: "2025-01-01T10:00:00Z" },
+		{ id: "second", update_time: "2025-01-01T11:00:00+02:00" },
+	]), "2025-01-01T09:00:00.000Z");
+});
+
+test("minUpdateTimeIso returns no boundary when every timestamp is absent or invalid", () => {
+	assert.equal(minUpdateTimeIso([
+		{ id: "missing" }, { id: "sentinel", update_time: 0 },
+		{ id: "invalid", update_time: "not-a-date" },
+	]), null);
+});
+
+
 // ─── pdpp-safe-escape-v1: the contract a reader mirrors ────────────────────
 
 // A reader implements the decoder from the manifest text alone. This one uses
@@ -2182,4 +2198,43 @@ test("encodeToolCallStrings: array holes stay holes and an explicit undefined st
 	) as unknown[];
 	assert.equal(Object.hasOwn(encodedUndefined, 0), true);
 	assert.equal(encodedUndefined[0], undefined);
+});
+
+test("buildMemoryRecord: an epoch-seconds updated_at becomes ISO; strings pass through", () => {
+	assert.equal(
+		buildMemoryRecord({ id: "m1", updated_at: 1700000000 } as never)
+			?.updated_at,
+		"2023-11-14T22:13:20.000Z",
+	);
+	assert.equal(
+		buildMemoryRecord({ id: "m2", updatedAt: 1700000000 } as never)?.updated_at,
+		"2023-11-14T22:13:20.000Z",
+	);
+	assert.equal(
+		buildMemoryRecord({ id: "m3", updated_at: "2024-01-01T00:00:00Z" })
+			?.updated_at,
+		"2024-01-01T00:00:00Z",
+	);
+	assert.equal(buildMemoryRecord({ id: "m4" })?.updated_at, null);
+});
+
+test("extractMessage: a non-list attachments value keeps the message with no attachment ids", () => {
+	for (const attachments of [{ id: "a1" }, "a1"]) {
+		const rec = extractMessage(
+			"n-att",
+			{
+				parent: null,
+				children: [],
+				message: {
+					author: { role: "user" },
+					content: { content_type: "text", parts: ["hi"] },
+					metadata: { attachments },
+				},
+			} as unknown as ChatGptNode,
+			"c1",
+			true,
+		);
+		assert.equal(rec?.content, "hi");
+		assert.deepEqual(rec?.attachment_ids, []);
+	}
 });

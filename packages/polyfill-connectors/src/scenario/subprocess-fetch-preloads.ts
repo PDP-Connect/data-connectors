@@ -1365,10 +1365,14 @@ globalThis.fetch = async (input, init) => {
   const serialized = envelope.is_raw_text || typeof envelope.body === "string"
     ? envelope.body
     : JSON.stringify(envelope.body);
-  return new Response(envelope.body === null ? null : serialized, {
+  const response = new Response(envelope.body === null ? null : serialized, {
     status: envelope.status,
     ...(Object.keys(headers).length > 0 ? { headers } : {}),
   });
+  // Name the URL the connector asked for, as a live fetch's Response does
+  // (replay.ts's in-process fetch does the same).
+  Object.defineProperty(response, "url", { value: request.url });
+  return response;
 };
 
 // FIX 2(c): patch Date.now()/new Date() (no-args) to a monotonically

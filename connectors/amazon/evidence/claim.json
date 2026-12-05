@@ -1,0 +1,27 @@
+{
+  "schema": "pdpp.connector-claim/1",
+  "connector": "amazon",
+  "captured_at": "2026-12-04T03:09:57.539Z",
+  "verified_at": "2026-12-04T03:18:34.251Z",
+  "claim": "diagnostic_replay",
+  "limitations": [
+    "non-recorded-http driver - canonical replay is defined only for recorded-http",
+    "network isolation: process-local only - descendant escape not excluded",
+    "recorded-browser: verified against capture of 2026-12-04T03:09:57.539Z; asserts nothing about the live provider"
+  ],
+  "coverage": [],
+  "runs": 2,
+  "drivers": [
+    "recorded-browser"
+  ],
+  "captured_with": {
+    "source_digest": "d0efddc83f2aca5d5ef1555c58ae51ba6351c14c01f31a0802970711070538c9",
+    "declaration_digest": "3761c112a5392505214a0b11ba091d41d789b85490a26af1aa9221544a6763ac"
+  },
+  "verified_subject": {
+    "source_digest": "d0efddc83f2aca5d5ef1555c58ae51ba6351c14c01f31a0802970711070538c9",
+    "declaration_digest": "3761c112a5392505214a0b11ba091d41d789b85490a26af1aa9221544a6763ac"
+  },
+  "scenario_path": "2026-12-04T03-09-57.539Z-scenario.json",
+  "scenario_status": "candidate oracle"
+}

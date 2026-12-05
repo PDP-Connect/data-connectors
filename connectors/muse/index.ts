@@ -948,10 +948,22 @@ async function hydrateChat(
 			sinceMs !== null &&
 			page.events.length > 0 &&
 			page.events.every((e) => e.occurred_at_ms < sinceMs);
+<<<<<<< HEAD
 		if (
 			(!page.hasMore || pastSince) &&
 			(fresh.length > 0 || page.events.length === 0)
 		) {
+=======
+		if (fresh.length === 0 && (page.events.length > 0 || page.hasMore)) {
+			return {
+				kind: "gap",
+				errorClass: "muse_history_page_repeated",
+				message:
+					"chat.history returned no new messages on a nonempty or continuing page",
+			};
+		}
+		if (!page.hasMore || pastSince) {
+>>>>>>> origin/main
 			// the source's end signal. When a continuation page did not report
 			// the revision, one more first-page read confirms the chat did not
 			// change while it was walked.
@@ -973,6 +985,7 @@ async function hydrateChat(
 			}
 			return finish();
 		}
+<<<<<<< HEAD
 		if (fresh.length === 0) {
 			return {
 				kind: "gap",
@@ -980,6 +993,8 @@ async function hydrateChat(
 				message: "chat.history returned no new messages",
 			};
 		}
+=======
+>>>>>>> origin/main
 		let smallest: number | null = null;
 		for (const e of page.events) {
 			if (typeof e.seq !== "number" || !Number.isFinite(e.seq)) {
@@ -1669,9 +1684,12 @@ export async function runActivities(
 			if (items.length === 0) break;
 			// A page with nothing new is expected after an inclusive request (see
 			// nextActivityCursor), which decides whether the walk can go on.
-			const fresh = items.filter((a) => !seen.has(activityId(a)));
-			for (const a of fresh) {
-				seen.add(activityId(a));
+			let freshCount = 0;
+			for (const a of items) {
+				const id = activityId(a);
+				if (seen.has(id)) continue;
+				seen.add(id);
+				freshCount += 1;
 				await emitBuilt(ctx, tally, ACTIVITIES, buildActivityRecord(a));
 			}
 			// The oldest activity across all days of the page.
@@ -1697,7 +1715,7 @@ export async function runActivities(
 			const next = nextActivityCursor({
 				oldestRaw,
 				oldestIso,
-				freshCount: fresh.length,
+				freshCount,
 				tiedFullPage,
 				previous: before,
 				ceiling,
@@ -1940,7 +1958,11 @@ async function walkLibrary(gateway: MuseGateway): Promise<LibraryWalk> {
 		}
 		if (fresh.length === 0 && (page.entries.length > 0 || page.hasMore)) {
 			throw new StreamFailure(
+<<<<<<< HEAD
 				"Muse's file library returned no new files; nothing was checkpointed.",
+=======
+				"Muse's file library returned no new files on a nonempty or continuing page; nothing was checkpointed.",
+>>>>>>> origin/main
 			);
 		}
 		if (!page.hasMore) {
@@ -1951,6 +1973,7 @@ async function walkLibrary(gateway: MuseGateway): Promise<LibraryWalk> {
 			}
 			return { entries, pages: pageIndex + 1 };
 		}
+<<<<<<< HEAD
 		const nextOffset = offset + page.entries.length;
 		if (!Number.isSafeInteger(nextOffset) || nextOffset <= offset) {
 			throw new StreamFailure(
@@ -1958,6 +1981,9 @@ async function walkLibrary(gateway: MuseGateway): Promise<LibraryWalk> {
 			);
 		}
 		offset = nextOffset;
+=======
+		offset += page.entries.length;
+>>>>>>> origin/main
 	}
 }
 

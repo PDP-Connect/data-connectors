@@ -8,6 +8,9 @@
  */
 
 import assert from "node:assert/strict";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
 	buildViewingActivityRecord,
@@ -16,11 +19,32 @@ import {
 	hashId,
 	inferDirectHistoryDateOrder,
 	inferDirectHistoryDateOrderFromRows,
+	parseCSVContentForValidation,
+	parseCSVFile,
 	parseCSVLine,
 	parseDirectHistoryDate,
 	parseFullExportDurationSeconds,
 	parseFullExportStartTime,
 } from "./parsers.ts";
+
+test("parseCSVFile preserves UTF-8 text split across file reads", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "netflix-parser-"));
+	try {
+		const file = join(dir, "synthetic.csv");
+		const header = "Title,Date\n";
+		const prefix = "x".repeat(64 * 1024 - Buffer.byteLength(header) - 1);
+		const title = prefix + "\u00e9\u{1f3ac}";
+		await writeFile(file, `${header}${title},2026-04-03\n`);
+		const parsed = await parseCSVFile(file);
+		assert.equal(parsed.error, undefined);
+		assert.equal(parsed.malformedCount, 0);
+		assert.equal(parsed.rows.length, 1);
+		assert.equal(parsed.rows[0]?.title?.length, title.length);
+		assert.equal(parsed.rows[0]?.title?.slice(-3), title.slice(-3));
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
 
 test("parseCSVLine handles basic comma-separated fields", () => {
 	const headers = [
@@ -413,4 +437,29 @@ test("full-export timestamps reject calendar rollover but accept leap days", () 
 		parseFullExportStartTime("2024-02-29 23:59"),
 		"2024-02-29T23:59:00.000Z",
 	);
+});
+
+test("parseCSV preserves a blank line inside a quoted field and skips inter-record blank lines", () => {
+	const parsed = parseCSVContentForValidation(
+		'Title,Date\n"First\n\nSecond",2024-01-15\n\nPlain,2024-01-16\n',
+	);
+	assert.equal(parsed.error, undefined);
+	assert.equal(parsed.malformedCount, 0);
+	assert.equal(parsed.rows.length, 2);
+	assert.equal(parsed.rows[0]?.title, "First\n\nSecond");
+	assert.equal(parsed.rows[0]?.date, "2024-01-15");
+	assert.equal(parsed.rows[1]?.title, "Plain");
+	assert.equal(parsed.rows[1]?.date, "2024-01-16");
+});
+
+test("parseCSV preserves a CRLF blank inside a quoted value without creating an inter-record row", () => {
+	const parsed = parseCSVContentForValidation(
+		'Title,Date\r\n"First\r\n\r\nSecond",2024-01-15\r\n\r\nPlain,2024-01-16\r\n',
+	);
+	assert.equal(parsed.error, undefined);
+	assert.equal(parsed.malformedCount, 0);
+	assert.deepEqual(parsed.rows, [
+		{ title: "First\r\n\r\nSecond", date: "2024-01-15" },
+		{ title: "Plain", date: "2024-01-16" },
+	]);
 });

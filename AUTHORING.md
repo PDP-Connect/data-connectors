@@ -121,7 +121,7 @@ The rules behind each step are in the [connector authoring guide](packages/polyf
    node --import tsx packages/polyfill-connectors/bin/scenario-record.ts <key>
    ```
 
-   It prints the path of the scenario file, under `packages/polyfill-connectors/runs/<key>/`. The scenario holds your account data and stays on your machine. For a browser connector, add `--record-har`. It also saves the HTTP archive (HAR) and the browser's storage state, and without them a browser scenario cannot replay.
+   It prints the path of the scenario file, under `packages/polyfill-connectors/runs/<key>/`. The scenario holds your account data and stays on your machine. It also stores the tuning settings the run used, such as `PDPP_CHATGPT_MAX_DETAIL_FETCHES_PER_RUN=40`: variables named `PDPP_<KEY>_*` or listed in the manifest's `runtime_requirements.environment_variables`, with a number or boolean value and no credential, location or endpoint word in the name. Step 6 replays with those values and stops if your shell sets a different one. The command names, without values, any other such variable it did not store. For a browser connector, add `--record-har`. It also saves the HTTP archive (HAR) and the browser's storage state, and without them a browser scenario cannot replay.
 
 6. Replay the scenario against your code.
 
@@ -151,18 +151,30 @@ The rules behind each step are in the [connector authoring guide](packages/polyf
 8. Run the conformance report.
 
    ```bash
-   npm run conformance -- <key>
+   npm --silent run conformance -- <key> --json
    ```
+
+   `--silent` keeps npm's command banner off stdout so the output parses as JSON.
+   Run it when you start changing an existing connector as well as on the final
+   source, so inherited required gaps are visible before you promise delivery.
+   Full mode exits nonzero when any `required_for_review` result is not `PASS`,
+   including `UNKNOWN` and `WEAK`. JSON output exposes `review_ready`; only full
+   mode with every required result passing can set it to `true`. This is a
+   connector-conformance result, not a universal merge condition for unrelated
+   maintenance. Use the base/head review below for inherited gaps. Optional
+   findings must be explained in the PR. A green static CI summary is not a
+   full-conformance pass. An advisory checker can be required at a particular
+   tier; `required_for_review`, not its label or glyph alone, decides this.
 
    The report has one line per check, and each check line starts with a mark.
 
    | Mark | Meaning | What you do |
    |---|---|---|
    | `✔` | pass | Nothing |
-   | `✖` | fail | Fix it |
-   | `?` | unknown | Fix it. A connector that makes no HTTP requests keeps `?` on `mock mutation`; say why in its header comment and in the PR |
-   | `⚠` | weak | Fix it, or give the reason it does not apply in the PR |
-   | `·` | advisory | Fix it, or give the reason it does not apply in the PR |
+   | `✖` | fail | A required failure blocks full conformance; fix it, or use the inherited-gap maintenance review below when eligible |
+   | `?` | unknown | No proof was established. Required unknowns block full conformance; optional unknowns need disclosure. The connector checklist's explicit no-HTTP rule determines whether mock mutation is required |
+   | `⚠` | weak | Weak proof is not a pass. Required weaknesses block full conformance; optional weaknesses need disclosure |
+   | `·` | advisory | Resolve or explain the finding; check `required_for_review` for the applicable tier |
 
    The [connector checklist](packages/polyfill-connectors/CONNECTOR-CHECKLIST.md) explains each check and what each tier needs.
 
@@ -173,6 +185,11 @@ The rules behind each step are in the [connector authoring guide](packages/polyf
    3. Add the connector to `REAL_UNLISTED_CONNECTORS` in `packages/polyfill-connectors/src/connector-conformance-roster.ts`, with the test file that runs its collection.
    4. Add a coverage driver to `CONNECTOR_DRIVERS` in `connectors/_conformance/coverage-conformance-drivers.ts`. A driver runs the connector against a fake local server and lists the streams it covers; `driveJellyfin` is an example.
    5. Run `npm run connector-implementation-index:generate` and commit `connector-implementation-index.json`.
+   6. Regenerate the consent-time fields with [the generator](packages/polyfill-connectors/scripts/generate-consent-time-fields.ts) by running `(cd packages/polyfill-connectors && node --experimental-strip-types scripts/generate-consent-time-fields.ts)` and commit the generated files.
+   7. For a connector with saved credentials, regenerate the static-secret registry with [the generator](packages/polyfill-connectors/scripts/generate-static-secret-registry.ts) by running `(cd packages/polyfill-connectors && node --experimental-strip-types scripts/generate-static-secret-registry.ts)` and commit the generated file.
+   8. Run `npm run polyfill-library-metadata:generate` and commit `packages/polyfill-connectors/src/manifest-library-metadata.json`.
+   9. Raise the manifest count by one in the "every shipped manifest declares exactly one typed public lifecycle tier" test in `packages/polyfill-connectors/src/public-listing-manifest-honesty.test.ts`.
+   10. If `(cd packages/polyfill-connectors && npm run check:noAwaitInLoops-conformance)` reports a new finding, remove the sequential await or add a reviewed allowlist entry with the reason.
 
    Then run `npm test`. It fails until each of these is done, and each failing test names the file to change.
 
@@ -184,15 +201,45 @@ The rules behind each step are in the [connector authoring guide](packages/polyf
     | `preview` | Every user, with a warning to use data that is not critical | Propose it in the PR when `evidence`, `pilot fixture` and `mock mutation` show `✔`. A connector that makes no HTTP requests can keep `?` on `mock mutation`. Move the connector from `REAL_UNLISTED_CONNECTORS` to `PRODUCTION_READY_CONNECTORS` in the same PR |
     | `supported` | Every user, with no tier warning | Only a maintainer sets it, after a run against a real account |
 
-    The maintainer decides the tier. The PR description states these four things.
+    The maintainer decides the tier. The PR description states these five things.
 
     1. What the connector collects.
     2. What it leaves out, and why.
     3. How you tested it, with the `streams exercised` line from step 6.
     4. Each `conformance` line you left open, with its reason.
+    5. The full JSON report for the clean final PR commit, including its revision, digests and `subject.clean: true`. For inherited gaps, include the comparable base report and review below. Dirty local reports are useful while developing but do not bind merge evidence to a commit.
 
     Describe the connector, not the tools that helped you write it. On the PR, the "Connector evidence summary" job runs `conformance` with `--static`, which skips the tests and the mock-mutation check, so run the full report locally.
 
 ## Change an existing connector
 
 Make the change, then do steps 4 to 8 for that connector. A change to the code or the manifest needs a higher version in `manifest.json`, and a new `connector-implementation-index.json`; [docs/publishing.md](docs/publishing.md) gives the rule.
+
+### Review an existing connector with inherited gaps
+
+Full conformance remains strict: a required non-PASS result exits 1 and leaves
+`review_ready: false`. An existing connector can therefore remain nonconformant
+while a specific maintenance fix is suitable to merge. Do not relabel the gap,
+lower the tier, add an exemption or weaken a test to make the command green.
+
+A maintainer may accept unchanged inherited gaps only after all of these hold:
+
+1. Compare full reports on clean base and head checkouts using the intended PR
+   base SHA in `CONFORMANCE_BASE_REF`. Keep the scope, configuration and review
+   rules comparable. If this PR changes the checker, distinguish checker changes
+   from regressions in the connector. Preserve nonzero results and their reports.
+2. There are no new or worsened required gaps or regressions. An unchanged
+   `UNKNOWN` does not prove changed behavior was exercised. Add focused proof
+   where this change affects an area hidden by an inherited gap.
+3. The fix has its own failing-before/passing-after proof and passes its normal
+   CI checks. Both reports identify their actual revisions and digests; the final
+   head report has `subject.clean: true`.
+4. The PR names each inherited gap and explains why accepting this change does
+   not depend on closing it. The maintainer reviews that exception explicitly;
+   neither a successful command nor green CI silently accepts it.
+
+New connectors and tier promotions must satisfy all requirements for the
+proposed tier. A new stream or capability cannot inherit a gap from an older
+one. Optional weak or unknown checks remain disclosed gaps, even when required
+checks pass. If the intended base cannot be resolved, fetch it and rerun rather
+than guessing which legacy exceptions apply.
