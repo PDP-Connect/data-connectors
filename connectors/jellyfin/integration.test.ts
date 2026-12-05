@@ -84,6 +84,7 @@ class FakeJellyfinServer {
 		| "decreasing_total"
 		| "oversized"
 		| "no_content_length"
+		| "impossible_playback_dates"
 		| "mixed_playback_dates"
 		| "valid_playback_dates"
 		| "repeated_page" = "normal";
@@ -275,13 +276,18 @@ class FakeJellyfinServer {
 
 						if (
 							this.responseMode === "mixed_playback_dates" ||
+							this.responseMode === "impossible_playback_dates" ||
 							this.responseMode === "valid_playback_dates"
 						) {
 							const dates = [
-								"2026-06-10T20:00:00.000Z",
+								this.responseMode === "impossible_playback_dates"
+									? "2026-02-28T12:00:00Z"
+									: "2026-06-10T20:00:00.000Z",
 								this.responseMode === "mixed_playback_dates"
 									? "not-a-date"
-									: "2026-06-11T20:00:00.000Z",
+									: this.responseMode === "impossible_playback_dates"
+										? "2026-02-30T12:00:00Z"
+										: "2026-06-11T20:00:00.000Z",
 							];
 							const items = dates.map((date, i) => ({
 								Id: `playback-${i}`,
@@ -466,6 +472,31 @@ test("one unreadable last-played date keeps the rest of the page", async () => {
 		};
 		await verifyMode("mixed_playback_dates", null, true);
 		await verifyMode("valid_playback_dates", "2026-06-11T20:00:00.000Z", false);
+	} finally {
+		await server.stop();
+	}
+});
+
+test("an impossible last-played date is unreadable, not moved to another day", async () => {
+	const server = new FakeJellyfinServer();
+	const baseUrl = await server.start();
+	try {
+		server.setResponseMode("impossible_playback_dates");
+		const { ctx, messages, records } = makeContext({
+			credentials: { base_url: baseUrl, secret: "test-secret-key-12345" },
+			streams: [{ name: "items" }],
+		});
+		await collect(ctx);
+		const items = records.filter((record) => record.stream === "items");
+		assert.deepEqual(
+			items.map(({ data }) => data.last_played_date),
+			["2026-02-28T12:00:00.000Z", null],
+		);
+		assert.ok(
+			messages.some(
+				(m) => m.type === "PROGRESS" && /1 unreadable playback/.test(m.message),
+			),
+		);
 	} finally {
 		await server.stop();
 	}

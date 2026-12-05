@@ -1300,12 +1300,23 @@ if (isMainModule(import.meta.url)) {
 
 // Offset-free Jellyfin ISO timestamps are treated as UTC, not the runner's local timezone.
 function normalizeLastPlayedDate(raw: unknown): string | null {
-	if (typeof raw !== "string" || raw.trim() === "") return null;
-	const value = raw.trim();
-	const unzoned = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/u.test(
-		value,
-	);
-	const time = Date.parse(unzoned ? `${value}Z` : value);
+	if (typeof raw !== "string") return null;
+	const parts =
+		/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::(\d{2})(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/u.exec(
+			raw.trim(),
+		);
+	if (!parts) return null;
+	const [, minutes, seconds = "00", fraction = "", zone = "Z"] = parts;
+	const clock = `${minutes}:${seconds}`;
+	// Reject calendar normalization independently of the offset: Feb 30
+	// and 24:00 must not silently turn into a different day.
+	const wall = Date.parse(`${clock}Z`);
+	if (
+		!Number.isFinite(wall) ||
+		new Date(wall).toISOString().slice(0, 19) !== clock
+	)
+		return null;
+	const time = Date.parse(`${clock}${fraction}${zone}`);
 	return Number.isFinite(time) ? new Date(time).toISOString() : null;
 }
 
