@@ -822,9 +822,17 @@
 									"format": "date-time"
 								},
 								"attachments": {
+									"x_pdpp_role": "attachments",
 									"type": ["array", "null"],
 									"items": {
-										"type": "object"
+										"type": "object",
+										"properties": {
+											"file_name": {
+												"type": ["string", "null"],
+												"x_pdpp_role": "primary-title",
+												"x_pdpp_text_encoding": "pdpp-safe-escape-v1"
+											}
+										}
 									},
 									"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
 									"description": "Attachment objects as exported. Every string key and string value inside is encoded as pdpp-safe-escape-v1 (see messages.content for the encoding)."
@@ -1373,9 +1381,17 @@
 									"format": "date-time"
 								},
 								"attachments": {
+									"x_pdpp_role": "attachments",
 									"type": ["array", "null"],
 									"items": {
-										"type": "object"
+										"type": "object",
+										"properties": {
+											"file_name": {
+												"type": ["string", "null"],
+												"x_pdpp_role": "primary-title",
+												"x_pdpp_text_encoding": "pdpp-safe-escape-v1"
+											}
+										}
 									},
 									"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
 									"description": "Attachment objects as exported. Every string key and string value inside is encoded as pdpp-safe-escape-v1 (see messages.content for the encoding)."
@@ -4928,6 +4944,7 @@
 									"description": "Tool calls. Every string inside every entry, at any depth and including object keys, is in the pdpp-safe-escape-v1 encoding (decode it as content is decoded). An entry that carries a message body may use text_ref \"content\" in place of text when the message content is blob-backed (blob_ref) or omitted: the body is the content field."
 								},
 								"attachment_ids": {
+									"x_pdpp_role": "attachments",
 									"type": "array"
 								},
 								"on_current_branch": {
@@ -8862,7 +8879,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "Discord (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9213,6 +9230,7 @@
 									"description": "The id of the message this one replies to. Only the id: the other message is not collected."
 								},
 								"attachments": {
+									"x_pdpp_role": "attachments",
 									"type": "array",
 									"description": "Files the owner attached. Names and sizes only; no file content and no download link.",
 									"items": {
@@ -9224,7 +9242,8 @@
 											},
 											"filename": {
 												"type": ["string", "null"],
-												"maxLength": 500
+												"maxLength": 500,
+												"x_pdpp_role": "primary-title"
 											},
 											"content_type": {
 												"type": ["string", "null"],
@@ -16705,7 +16724,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -17390,6 +17409,7 @@
 									"description": "Display name of the agent that originated the message, when another agent sent it."
 								},
 								"attachments": {
+									"x_pdpp_role": "attachments",
 									"type": "array",
 									"description": "Files attached to the message, without their short-lived download links.",
 									"items": {
@@ -17409,7 +17429,8 @@
 											},
 											"filename": {
 												"type": ["string", "null"],
-												"description": "Attachment file name."
+												"description": "Attachment file name.",
+												"x_pdpp_role": "primary-title"
 											},
 											"byte_size": {
 												"type": ["integer", "null"],

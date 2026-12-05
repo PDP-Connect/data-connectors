@@ -204,9 +204,17 @@
 						"format": "date-time"
 					},
 					"attachments": {
+						"x_pdpp_role": "attachments",
 						"type": ["array", "null"],
 						"items": {
-							"type": "object"
+							"type": "object",
+							"properties": {
+								"file_name": {
+									"type": ["string", "null"],
+									"x_pdpp_role": "primary-title",
+									"x_pdpp_text_encoding": "pdpp-safe-escape-v1"
+								}
+							}
 						},
 						"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
 						"description": "Attachment objects as exported. Every string key and string value inside is encoded as pdpp-safe-escape-v1 (see messages.content for the encoding)."

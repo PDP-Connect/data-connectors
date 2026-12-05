@@ -9,7 +9,7 @@
 	},
 	"connector_key": "discord-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-	"version": "0.1.28",
+	"version": "0.1.29",
 	"display_name": "Discord (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",
@@ -360,6 +360,7 @@
 						"description": "The id of the message this one replies to. Only the id: the other message is not collected."
 					},
 					"attachments": {
+						"x_pdpp_role": "attachments",
 						"type": "array",
 						"description": "Files the owner attached. Names and sizes only; no file content and no download link.",
 						"items": {
@@ -371,7 +372,8 @@
 								},
 								"filename": {
 									"type": ["string", "null"],
-									"maxLength": 500
+									"maxLength": 500,
+									"x_pdpp_role": "primary-title"
 								},
 								"content_type": {
 									"type": ["string", "null"],
