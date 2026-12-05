@@ -100,6 +100,7 @@ async function runRealNotionConnector(
 	mode:
 		| "complete"
 		| "provider_failure"
+		| "credential_rejected"
 		| "contradictory_pagination"
 		| "malformed_success"
 		| "verified_empty"
@@ -113,6 +114,9 @@ async function runRealNotionConnector(
 		`
 const mode = ${JSON.stringify(mode)};
 globalThis.fetch = async (_input, init) => {
+  if (mode === "credential_rejected") {
+    return new Response(null, { status: 401 });
+  }
   if (mode === "provider_failure") {
     return new Response(JSON.stringify({ message: "bounded mock provider failure" }), { status: 503 });
   }
@@ -350,4 +354,17 @@ test("Notion database validation identifies a scalar property-name list", async 
 		result.issues.map((issue) => issue.path),
 		["property_names"],
 	);
+});
+
+test("a rejected credential asks for new credentials", async () => {
+	const rejected = await runRealNotionConnector("credential_rejected");
+	const failed = lastDone(rejected.messages);
+	assert.equal(failed.status, "failed");
+	assert.deepEqual(failed.error?.recovery_hint, {
+		action: "refresh_credentials",
+		retryable: false,
+	});
+	const unavailable = await runRealNotionConnector("provider_failure");
+	assert.equal(lastDone(unavailable.messages).status, "failed");
+	assert.equal(lastDone(unavailable.messages).error?.recovery_hint, undefined);
 });

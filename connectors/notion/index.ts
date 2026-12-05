@@ -18,6 +18,7 @@ import type { EmittedMessage } from "@pdpp/connector-protocol";
 import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
 	buildDetailCoverageMessage,
+	createConnectorFailure,
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -144,8 +145,14 @@ async function ntn(
 		}
 		throw error;
 	}
-	if (raw.status === 401) {
-		throw new Error("notion_auth_failed");
+	if (raw.status === 401 || raw.status === 403) {
+		throw createConnectorFailure("notion_auth_failed", "notion_auth_failed", {
+			recoveryHint: {
+				action:
+					raw.status === 401 ? "refresh_credentials" : "manual_action_required",
+				retryable: false,
+			},
+		});
 	}
 	if (raw.status < 200 || raw.status >= 300) {
 		throw new Error(
