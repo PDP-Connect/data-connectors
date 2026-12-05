@@ -276,8 +276,9 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 			{ messages: { last_apple_date: t0 } },
 		);
 		const secondMsgs = records(second.messages, "messages");
-		assert.equal(secondMsgs.length, 1);
-		assert.equal(secondMsgs[0]?.id, "MSG-2");
+		// The message at the saved instant is replayed under its stable id so a
+		// late tie is never lost; the newer message follows it.
+		assert.deepEqual(secondMsgs.map((r) => r.id), ["MSG-1", "MSG-2"]);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -304,9 +305,11 @@ test("iMessage preserves adjacent integer nanoseconds across a real cursor resum
 
 		const second = await runImessage(nextPath, ["messages"], {}, { messages: state1.cursor });
 		const records2 = records(second.messages, "messages");
-		assert.deepEqual(records2.map((r) => r.id), ["NANO-2"]);
+		// The row at the saved instant is replayed under its stable id so a late tie is never lost.
+		assert.deepEqual(records2.map((r) => r.id), ["NANO-1", "NANO-2"]);
 		assert.equal(records2[0]?.date, records1[0]?.date, "display precision does not control the cursor");
 		assert.equal(records2[0]?.date_read, records2[0]?.date);
+		assert.equal(records2[1]?.date, records1[0]?.date);
 		assert.deepEqual(states(second.messages).find((s) => s.stream === "messages")?.cursor,
 			{ last_apple_date: "800000000000000002" });
 	} finally {
@@ -332,6 +335,50 @@ test("iMessage reads a seconds-format message dated after a nanosecond cursor", 
 		assert.deepEqual(records(run.messages, "messages").map((r) => r.id), ["SEC-2"]);
 		assert.deepEqual(states(run.messages).find((s) => s.stream === "messages")?.cursor,
 			{ last_apple_date: "900000000" });
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage keeps a message that arrives at the saved instant, and asks for a retry of attachments when links are missing", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-tie-"));
+	const dbPath = join(dir, "chat.db");
+	try {
+		buildChatDbFixture(dbPath, {
+			chatIds: [1],
+			handles: [{ id: "+15551234567", rowid: 10 }],
+			messages: [
+				{ chatId: 1, dateAppleSec: 900000000, guid: "A", handleRowid: 10, isFromMe: false, rowid: 1, text: "a" },
+				{ chatId: 1, dateAppleSec: 900000000, guid: "B", handleRowid: 10, isFromMe: false, rowid: 2, text: "b" },
+			],
+		});
+		const run = await runImessage(dbPath, ["messages"], {}, { messages: { last_apple_date: "900000000" } });
+		assert.deepEqual(records(run.messages, "messages").map((r) => r.id).sort(), ["A", "B"]);
+
+		const db = new DatabaseSync(dbPath);
+		try {
+			db.exec("DROP TABLE chat_message_join");
+		} finally {
+			db.close();
+		}
+		const noLinks = await runImessage(dbPath, ["attachments"], {});
+		assert.deepEqual(skips(noLinks.messages).filter((s) => s.reason === "chat_message_join_table_missing").map((s) => s.stream), ["attachments"]);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage can resume from a cursor too large to scale to nanoseconds", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-big-"));
+	const dbPath = join(dir, "chat.db");
+	try {
+		buildChatDbFixture(dbPath, {
+			chatIds: [1],
+			handles: [{ id: "+15551234567", rowid: 10 }],
+			messages: [{ chatId: 1, dateAppleSec: 900000000, guid: "A", handleRowid: 10, isFromMe: false, rowid: 1, text: "a" }],
+		});
+		const run = await runImessage(dbPath, ["messages"], {}, { messages: { last_apple_date: "9223372037" } });
+		assert.equal(states(run.messages).some((s) => s.stream === "messages"), true);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -608,6 +655,7 @@ test("iMessage keeps messages when their conversation links table is missing", a
 		assert.equal(states(messages).some((s) => s.stream === "participants"), false);
 		const unavailable = skips(messages).filter((s) => s.reason === "chat_message_join_table_missing");
 		assert.deepEqual(unavailable.map((s) => s.stream).sort(), ["messages", "participants"]);
+		// attachments were not requested here, so no skip is emitted for them.
 		for (const skip of unavailable) {
 			assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
 		}

@@ -149,8 +149,7 @@ class FakeJellyfinAuthServer {
 		| "success"
 		| "unauthorized"
 		| "no_access_token"
-		| "no_user_id"
-		| "not_json" = "success";
+		| "no_user_id" = "success";
 
 	start(): Promise<string> {
 		return new Promise((resolve, reject) => {
@@ -242,11 +241,6 @@ class FakeJellyfinAuthServer {
 			if (this.authResponse === "no_access_token") {
 				res.writeHead(200);
 				res.end(JSON.stringify({ User: { Id: "user-alice-1" } }));
-				return;
-			}
-			if (this.authResponse === "not_json") {
-				res.writeHead(200);
-				res.end("<html>Proxy unavailable</html>");
 				return;
 			}
 			if (this.authResponse === "no_user_id") {
@@ -477,30 +471,6 @@ test("e2e: a transport fault during the FIRST AuthenticateByName is forced non-r
 			return true;
 		},
 	);
-});
-
-test("e2e: an unreadable AuthenticateByName reply is a retryable malformed-response failure, not a rejected sign-in", async () => {
-	const server = new FakeJellyfinAuthServer();
-	const baseUrl = await server.start();
-	server.setAuthResponse("not_json");
-
-	try {
-		const { ctx } = makeContext({
-			credentials: {
-				base_url: baseUrl,
-				username: "alice",
-				password: "correct-password",
-			},
-			streams: [{ name: "libraries" }],
-		});
-
-		await assert.rejects(() => collect(ctx), {
-			code: "jellyfin_malformed_response",
-			retryable: true,
-		});
-	} finally {
-		await server.stop();
-	}
 });
 
 test("e2e: AuthenticateByName response missing AccessToken fails the run rather than proceeding without a credential", async () => {

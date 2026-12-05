@@ -231,7 +231,11 @@ function parseAppleInteger(raw: unknown): bigint | null {
 // One archive can hold seconds-format and nanosecond-format dates. Compare
 // them on one scale (nanoseconds); the saved cursor keeps the row's own text.
 function appleDateInNanos(value: bigint): bigint {
-	return value > APPLE_NANOS_THRESHOLD ? value : value * NANOS_PER_SEC;
+	if (value > APPLE_NANOS_THRESHOLD) return value;
+	// A seconds value this large cannot be a real date; clamp so the scaled
+	// cursor can still be bound as a SQLite integer.
+	const scaled = value * NANOS_PER_SEC;
+	return scaled > MAX_SQLITE_INTEGER ? MAX_SQLITE_INTEGER : scaled;
 }
 
 function appleDateToIso(value: bigint | null): string | null {
@@ -289,7 +293,7 @@ function queryMessageRows(
         FROM message m
         LEFT JOIN handle h ON m.handle_id = h.ROWID
         ${chatJoin}
-        WHERE (CASE WHEN m.date > ${APPLE_NANOS_THRESHOLD} THEN m.date ELSE m.date * ${NANOS_PER_SEC} END) > ? OR m.date IS NULL
+        WHERE (CASE WHEN m.date > ${APPLE_NANOS_THRESHOLD} THEN m.date ELSE m.date * ${NANOS_PER_SEC} END) >= ? OR m.date IS NULL
         ORDER BY (CASE WHEN m.date > ${APPLE_NANOS_THRESHOLD} THEN m.date ELSE m.date * ${NANOS_PER_SEC} END) ASC
       `,
 		)
@@ -837,16 +841,16 @@ if (isMainModule(import.meta.url)) {
 			}
 
 			if (!canReadConversationLinks()) {
-				for (const stream of ["messages", "participants"] as const) {
+				for (const stream of ["messages", "participants", "attachments"] as const) {
 					if (!requested.has(stream)) continue;
 					await emit({
 						type: "SKIP_RESULT",
 						stream,
 						reason: "chat_message_join_table_missing",
 						message:
-							stream === "messages"
-								? "Messages were read without their conversation links and will be read again on the next run."
-								: "Conversation links could not be read from this message archive.",
+							stream === "participants"
+								? "Conversation links could not be read from this message archive."
+								: "Records were read without their conversation links and will be read again on the next run.",
 						recovery_hint: { action: "retry_by_runtime", retryable: true },
 					});
 				}
