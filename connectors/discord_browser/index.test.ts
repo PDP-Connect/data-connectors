@@ -1820,3 +1820,39 @@ test("the manifest states the manual, non-background posture", () => {
 	);
 	assert.equal(manifest.mobile.pageshim.login_url, LOGIN_URL);
 });
+test("a short search page with a larger total_results is not the end", async () => {
+	const all = messagesBy(OWNER, 3);
+	await Promise.all(
+		[3, 2].map(async (total) => {
+			const fake = fakeDiscord({
+				respond: discordApi({ [SERVER_A]: all }, (path) => {
+					const url = new URL(path, ORIGIN);
+					if (
+						!url.pathname.endsWith("/messages/search") ||
+						!url.pathname.includes(`/guilds/${SERVER_A}/`)
+					)
+						return undefined;
+					const offset = Number(url.searchParams.get("offset"));
+					return {
+						status: 200,
+						body: {
+							total_results: total,
+							messages: all
+								.slice(offset, Math.min(offset + 2, total))
+								.map((row) => [row]),
+						},
+					};
+				}),
+			});
+			const h = harness(fake, ["messages"]);
+			await collectDiscordBrowser(h.ctx, fast());
+			assert.equal(h.of("messages").length, total);
+			assert.deepEqual(
+				searches(fake)
+					.filter((call) => call.path.includes(`/guilds/${SERVER_A}/`))
+					.map((call) => call.path.split("offset=")[1]),
+				total === 3 ? ["0", "2"] : ["0"],
+			);
+		}),
+	);
+});

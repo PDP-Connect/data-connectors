@@ -131,7 +131,7 @@ export const HEADER_CAPTURE_TIMEOUT_MS = 30_000;
 /** How long one in-page request may take. Under the PageShim bridge timeout. */
 const REQUEST_TIMEOUT_MS = 20_000;
 /** Results per search page. Discord fixes it; the walk only relies on it. */
-const SEARCH_PAGE_SIZE = 25;
+// Advance search by the raw positions explained by each response, not a fixed page size.
 /** Discord refuses a search offset past this. */
 const MAX_SEARCH_OFFSET = 9975;
 /** How long the app may take to show its signed-in or signed-out view. */
@@ -675,10 +675,10 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			budget.messagesLeft -= 1;
 			newestEmitted ??= hit.id;
 		}
-		if (page.groups < SEARCH_PAGE_SIZE || offset + page.groups >= page.total) {
-			return finish();
-		}
-		offset += SEARCH_PAGE_SIZE;
+		if (offset + page.groups >= page.total) return finish();
+		// A short page can still have an unread tail; a zero-length one cannot advance.
+		if (page.groups === 0) return { kind: "skipped", refused: false };
+		offset += page.groups;
 	}
 }
 

@@ -411,6 +411,16 @@ async function collectViewingActivity(
 		}
 	}
 
+	if (skippedCount > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "csv_parse_error",
+			recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
+			message: `Skipped ${skippedCount} of ${rows.length} Netflix viewing history rows because they could not be read.`,
+		});
+	}
+
 	// Update state with the latest timestamp seen
 	await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
 }

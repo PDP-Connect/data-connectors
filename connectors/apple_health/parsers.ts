@@ -550,6 +550,24 @@ export function nextTag(buf: string, from: number): ScannedTag | null {
 		if (tag !== null) {
 			return tag;
 		}
+		if (open === "Record") {
+			// A bounded malformed Record still belongs to the inventory. Preserve
+			// genuinely unfinished tags, and do not consume the next tag on resync.
+			let quote: string | null = null;
+			for (let i = headEnd; i < buf.length; i++) {
+				const char = buf[i];
+				if (char === "<") {
+					return { attrs: null, close, end: i, open, selfClosing: true };
+				}
+				if (quote !== null) {
+					if (char === quote) quote = null;
+				} else if (char === '"' || char === "'") {
+					quote = char;
+				} else if (char === ">") {
+					return { attrs: null, close, end: i + 1, open, selfClosing: true };
+				}
+			}
+		}
 		re.lastIndex = m.index + 1;
 	}
 	return null;

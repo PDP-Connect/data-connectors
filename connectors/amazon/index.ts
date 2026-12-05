@@ -31,6 +31,7 @@ import { resolveLoginCredentials } from "../../packages/polyfill-connectors/src/
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	type BrowserCollectContext,
+	createConnectorFailure,
 	type DetailGapMessage,
 	emitDetailCoverage,
 	politeDelay,
@@ -1752,7 +1753,14 @@ async function reportEmptyPageDiagnostics(
 				: { missing_diagnostics: true },
 		});
 	}
-	throw new Error(`amazon_empty_list_page_${classification.reason}`);
+	const code = `amazon_empty_list_page_${classification.reason}`;
+	if (classification.reason === "source_auth_or_challenge") {
+		throw createConnectorFailure(code, code, {
+			retryable: false,
+			recoveryHint: { action: "refresh_credentials", retryable: false },
+		});
+	}
+	throw new Error(code);
 }
 
 /** The path of a URL with ids masked, never its query or host. */

@@ -271,13 +271,13 @@ function queryMessageRows(
 		.prepare(
 			`
         SELECT m.ROWID as id, m.guid, m.handle_id, m.service, m.is_from_me,
-               m.text, m.date, m.date_read, m.cache_has_attachments,
+               m.text, CASE WHEN m.date <= 0 THEN NULL ELSE m.date END AS date, m.date_read, m.cache_has_attachments,
                h.id as handle,
                ${hasChatJoin ? "cmj.chat_id" : "NULL"} as chat_id
         FROM message m
         LEFT JOIN handle h ON m.handle_id = h.ROWID
         ${hasChatJoin ? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID" : ""}
-        WHERE m.date > ? OR m.date IS NULL
+        WHERE m.date > ? OR m.date IS NULL OR m.date <= 0
         ORDER BY m.date ASC
       `,
 		)
@@ -356,21 +356,21 @@ async function emitMessageRows({
 }): Promise<number> {
 	let latestApple = since;
 	let itemOrdinal = 0;
-	let skippedNullDate = 0;
+	const skippedNullDate = new Set<number>();
 	let emitted = 0;
 	let lastProgress = -1;
 	for (const r of rows) {
 		itemOrdinal += 1;
 		const isoDate = appleDateToIso(r.date);
 		if (isoDate === null) {
-			// A message row with an unusable date (NULL, zero, or a non-finite
-			// value) has no honest cursor position. Substituting the run's wall
+			// The query re-reads missing and non-positive dates for diagnostics.
+			// They have no honest cursor position. Substituting the run's wall
 			// clock (new Date()) would be non-deterministic: the same row would
 			// get a different `date` on every run, and since the cursor only
 			// advances from `r.date` (never from the fallback), the row would
 			// also never age out of future `since` windows. Skip it with a
 			// diagnostic instead of fabricating a timestamp.
-			skippedNullDate += 1;
+			skippedNullDate.add(r.id);
 			continue;
 		}
 		await emitRecord("messages", {
@@ -404,12 +404,12 @@ async function emitMessageRows({
 	if (itemOrdinal > 0 && lastProgress !== emitted) {
 		await progress(`Imported ${emitted} messages`, { stream: "messages" });
 	}
-	if (skippedNullDate > 0) {
+	if (skippedNullDate.size > 0) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream: "messages",
 			reason: "message_date_unusable",
-			message: `Skipped ${skippedNullDate} message(s) with a missing or unusable date; they cannot be placed on the date cursor without fabricating a timestamp.`,
+			message: `Skipped ${skippedNullDate.size} message(s) with a missing or unusable date; they cannot be placed on the date cursor without fabricating a timestamp.`,
 		});
 	}
 	return latestApple;

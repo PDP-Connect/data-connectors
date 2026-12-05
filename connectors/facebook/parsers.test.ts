@@ -346,6 +346,39 @@ describe("posts", () => {
 });
 
 describe("friends", () => {
+	it("a null edge in the FRIENDS list keeps the readable friends and reports one unresolved edge", () => {
+		const payload = loadFixture(FRIENDS);
+		const clean = pickConnection(payload.data, matchFriendsConnection);
+		assert.ok(clean);
+		const mixed = pickConnection(
+			{
+				section_type: "FRIENDS",
+				pageItems: { edges: [clean.edges[0], { node: null }] },
+			},
+			matchFriendsConnection,
+		);
+		assert.ok(mixed);
+		const nodes = mixed.edges.map(nodeOf);
+		assert.equal(nodes.filter((node) => node === null).length, 1);
+		assert.equal(
+			nodes
+				.flatMap((node) =>
+					node ? [parseFriendNode(node, newTextCounter())] : [],
+				)
+				.filter(Boolean).length,
+			1,
+		);
+		const suggestion = {
+			node: { friendship_status: "CAN_REQUEST", node: { id: "100026" } },
+		};
+		assert.equal(
+			pickConnection(
+				{ pageItems: { edges: [suggestion] } },
+				matchFriendsConnection,
+			),
+			null,
+		);
+	});
 	it("matches the friends list and reads each friend", () => {
 		const payload = loadFixture(FRIENDS);
 		const connection = pickConnection(payload.data, matchFriendsConnection);

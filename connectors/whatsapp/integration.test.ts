@@ -661,3 +661,60 @@ test("WhatsApp keeps distinct saturated-alias transcripts separate and stable on
 		await rm(importRoot, { recursive: true, force: true });
 	}
 });
+
+test("a zip with two chat exports is rejected, not imported first-wins", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-zip-layout-"));
+	try {
+		const stagedDir = join(importRoot, "artifact_123");
+		await mkdir(stagedDir, { recursive: true });
+		const zipPath = join(stagedDir, "chat export.zip");
+		const first = { name: "WhatsApp Chat - Alice.txt", data: VALID_EXPORT };
+		const run = () =>
+			runConnectorProtocolSubprocess({
+				allowFailedDone: true,
+				cwd: PACKAGE_ROOT,
+				entrypoint: WHATSAPP_ENTRYPOINT,
+				env: {
+					PDPP_BLOB_UPLOAD_TOKEN: "",
+					PDPP_RS_URL: "",
+					RS_URL: "",
+					WHATSAPP_EXPORT_DIR: importRoot,
+				},
+				start: {
+					scope: { streams: [{ name: "chats" }, { name: "messages" }] },
+					type: "START",
+				},
+			});
+		await writeFile(
+			zipPath,
+			makeStoredZip([
+				first,
+				{
+					name: "WhatsApp Chat - Casey.txt",
+					data: VALID_EXPORT.replaceAll("Alice", "Casey"),
+				},
+			]),
+		);
+		const refused = await run();
+		assert.equal(records(refused.messages, "chats").length, 0);
+		assert.equal(records(refused.messages, "messages").length, 0);
+		const done = refused.messages.at(-1);
+		assert.ok(done?.type === "DONE" && done.status === "failed");
+		assert.match(JSON.stringify(done), /upload one chat per ZIP/i);
+
+		await writeFile(
+			zipPath,
+			makeStoredZip([
+				first,
+				{ name: "notes.txt", data: "These are unrelated notes." },
+			]),
+		);
+		const normal = await run();
+		assert.equal(records(normal.messages, "chats").length, 1);
+		assert.equal(records(normal.messages, "messages").length, 2);
+		const success = normal.messages.at(-1);
+		assert.ok(success?.type === "DONE" && success.status === "succeeded");
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});

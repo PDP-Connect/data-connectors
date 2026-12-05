@@ -3052,3 +3052,81 @@ test("a terminal boundary rejects an impossible discarded count", () => {
 		);
 	}
 });
+
+test("counts an Episode playlist row as uncovered and withholds the full-scan STATE", async () => {
+	for (const kind of ["Episode", "PodcastEpisode", "Track"]) {
+		const result = await collectSavedTracks(
+			(_offset, _index, operationName, variables) => {
+				if (operationName === "libraryV3") {
+					return {
+						data: {
+							me: {
+								libraryV3: {
+									offset: 0,
+									totalCount: 1,
+									items: [
+										{
+											item: {
+												data: {
+													__typename: "Playlist",
+													uri: "spotify:playlist:pl1",
+												},
+											},
+										},
+									],
+								},
+							},
+						},
+					};
+				}
+				return {
+					data: {
+						playlistV2: {
+							uri: String(variables?.uri),
+							name: "List",
+							content: {
+								totalCount: 1,
+								offset: variables?.offset,
+								items: [
+									{
+										itemV2: {
+											data: {
+												__typename: kind,
+												uri: "spotify:track:t1",
+												name: "Title",
+												artists: { items: [] },
+											},
+										},
+									},
+								],
+							},
+						},
+					},
+				};
+			},
+			{ requested: ["playlist_items"] },
+		);
+		const coverage = result.messages.find(
+			(m) => m.type === "DETAIL_COVERAGE" && m.stream === "playlist_items",
+		) as { considered?: number; covered?: number } | undefined;
+		assert.deepEqual(
+			[coverage?.considered, coverage?.covered],
+			[1, kind === "Track" ? 1 : 0],
+		);
+		assert.equal(
+			result.messages.some(
+				(m) => m.type === "STATE" && m.stream === "playlist_items",
+			),
+			kind === "Track",
+		);
+		assert.equal(
+			result.messages.some(
+				(m) =>
+					m.type === "SKIP_RESULT" &&
+					m.stream === "playlist_items" &&
+					m.reason === "spotify_playlist_rows_unsupported",
+			),
+			kind !== "Track",
+		);
+	}
+});

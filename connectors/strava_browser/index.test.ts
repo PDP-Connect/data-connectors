@@ -786,6 +786,23 @@ for (const issue of ["unreadable", "unplaced"] as const) {
 	});
 }
 
+test("a first scan with an unreadable activity does not save list_complete", async () => {
+	for (const unreadable of [true, false]) {
+		const pages = syntheticActivityPages(21);
+		if (unreadable) {
+			const older = JSON.parse(pages["2"] as string) as { models: Array<{ id?: number }> };
+			delete older.models[0]?.id;
+			pages["2"] = JSON.stringify(older);
+		}
+		const h = harness(["activities"]);
+		const requests: string[] = [];
+		await withStrava(listFetcher(pages, requests), () => collectStravaBrowser(h.ctx, FAST));
+		assert.equal(requests.length, 2);
+		assert.equal((h.cursor() as { list_complete: boolean }).list_complete, !unreadable);
+		assert.equal(h.of("activities").length, unreadable ? 20 : 21);
+	}
+});
+
 test("an unreadable row marks the run summary partial", async () => {
 	const page = JSON.parse(PAGES["1"] as string) as { models: unknown[] };
 	page.models.push({});

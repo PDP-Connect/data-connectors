@@ -139,6 +139,26 @@ test("accounts considered: a fresh run declares considered === covered === enume
 	);
 });
 
+test("accounts considered: unreadable dashboard tiles leave the stream partial", async () => {
+	const accounts = [makeAccount({ internal_id: "A1" })];
+	const run = makeDeps(FROZEN_EMITTED_AT_1);
+	const cursor = openFingerprintCursor(undefined, {
+		excludeFromFingerprint: ["fetched_at"],
+	});
+	await Reflect.apply(emitAccountsStream, undefined, [
+		run.deps,
+		accounts,
+		cursor,
+		true,
+		1,
+	]);
+
+	const coverage = accountsSelfCoverage(run.messages);
+	assert.ok(coverage, "accounts emits a self-coverage message");
+	assert.equal(coverage.considered, 2);
+	assert.equal(coverage.covered, 1);
+});
+
 test("accounts considered: a steady-state run declares covered === considered while collected is 0", async () => {
 	const accounts = [
 		makeAccount({ internal_id: "A1" }),

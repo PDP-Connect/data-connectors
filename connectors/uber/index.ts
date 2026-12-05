@@ -366,12 +366,14 @@ export async function fetchAllActivities(
 	activities: UberActivity[];
 	truncated: boolean;
 	incomplete: boolean;
+	identityless?: number;
 }> {
 	const seenContinuations = new Set<string>();
 	let incomplete = false;
 	const all: UberActivity[] = [];
 	const seenIds = new Set<string>();
 	let rawItemsSeen = 0;
+	let identityless = 0;
 	let nextPageToken: string | undefined;
 	const walk = await walkPagesWithCeiling({
 		maxPages: MAX_ACTIVITY_PAGES,
@@ -475,7 +477,10 @@ export async function fetchAllActivities(
 			for (const activity of page) {
 				rawItemsSeen += 1;
 				const id = activityTripId(activity);
-				if (id && !seenIds.has(id)) {
+				if (!id) {
+					identityless += 1;
+					incomplete = true;
+				} else if (!seenIds.has(id)) {
 					seenIds.add(id);
 					all.push(activity);
 				}
@@ -501,7 +506,12 @@ export async function fetchAllActivities(
 			"uber_graphql_error [endpoint Activities]: no activity carried a trip id",
 		);
 	}
-	return { activities: all, truncated: walk.truncated, incomplete };
+	return {
+		activities: all,
+		truncated: walk.truncated,
+		incomplete,
+		...(identityless > 0 ? { identityless } : {}),
+	};
 }
 
 /** One trip's raw GetTrip result, kept as-is so the caller decides how to turn it into a trips RECORD. */
@@ -552,10 +562,12 @@ export async function collectAllStreams(
 		return;
 	}
 
-	const { activities, truncated, incomplete } = await fetchAllActivities(
-		fetchPath,
-		delay,
-	);
+	const {
+		activities,
+		truncated,
+		incomplete,
+		identityless = 0,
+	} = await fetchAllActivities(fetchPath, delay);
 	const tripIds = activities
 		.map((a) => activityTripId(a))
 		.filter((id): id is string => Boolean(id))
@@ -653,7 +665,12 @@ export async function collectAllStreams(
 				reason: "trips_source_incomplete",
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 				message:
-					"Uber answered part of the trip history with errors or repeated a page; the next run reads it again",
+					identityless > 0
+						? `Uber returned ${identityless} activity rows without trip IDs; trip history is incomplete`
+						: "Uber answered part of the trip history with errors or repeated a page; the next run reads it again",
+				...(identityless > 0
+					? { diagnostics: { identityless_rows: identityless } }
+					: {}),
 			});
 		}
 		if (detailStopped) {
@@ -702,7 +719,7 @@ export async function collectAllStreams(
 				stateStream: "trips",
 				requiredKeys: tripsRequired,
 				hydratedKeys: tripsHydrated,
-				considered: tripsRequired.length,
+				considered: tripsRequired.length + identityless,
 				covered: tripsHydrated.length,
 			}),
 		);

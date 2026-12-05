@@ -166,6 +166,7 @@ export async function waitForOrdersResponse(
 // ─── Collect ─────────────────────────────────────────────────────────────
 
 export interface CollectOrdersResult {
+	invalidMembers: number;
 	nodes: DoorDashOrderNode[];
 	truncated: boolean;
 }
@@ -201,6 +202,7 @@ export async function collectOrderNodes(args: {
 
 	const seen = new Set<string>();
 	const nodes: DoorDashOrderNode[] = [];
+	let invalidMembers = 0;
 
 	const addNodes = (newNodes: DoorDashOrderNode[]): number => {
 		let added = 0;
@@ -229,7 +231,9 @@ export async function collectOrderNodes(args: {
 			.catch((): undefined => undefined);
 	});
 	if (initialBody.kind === "body") {
-		addNodes(parseOrdersResponse(initialBody.body));
+		const orders = parseOrdersResponse(initialBody.body);
+		invalidMembers += orders.invalidMembers;
+		addNodes(orders);
 	}
 	await progress?.("Fetched DoorDash orders page", {
 		phase: "page",
@@ -250,7 +254,9 @@ export async function collectOrderNodes(args: {
 				unreadable = true;
 				return false;
 			}
-			const added = addNodes(parseOrdersResponse(body.body));
+			const orders = parseOrdersResponse(body.body);
+			invalidMembers += orders.invalidMembers;
+			const added = addNodes(orders);
 			await progress?.("Fetched DoorDash orders page", {
 				phase: "page",
 				page_index: pageNumber,
@@ -264,7 +270,7 @@ export async function collectOrderNodes(args: {
 		},
 	});
 
-	return { nodes, truncated: unreadable || walk.truncated };
+	return { invalidMembers, nodes, truncated: unreadable || walk.truncated };
 }
 
 export async function collectAllStreams(
@@ -281,7 +287,7 @@ export async function collectAllStreams(
 		return;
 	}
 
-	const { nodes, truncated } = await collectOrderNodes({
+	const { invalidMembers, nodes, truncated } = await collectOrderNodes({
 		page,
 		progress,
 		...(delay ? { delay } : {}),
@@ -291,6 +297,33 @@ export async function collectAllStreams(
 	let ordersCovered = 0;
 	let itemsCovered = 0;
 	let itemsConsidered = 0;
+	if (wantsOrders && invalidMembers > 0) {
+		connectorDiagnostic("doordash", "shape_check_failed", {
+			stream: "orders",
+			reason: "order node missing orderUuid",
+		});
+		await emit({
+			type: "PROGRESS",
+			stream: "orders",
+			message: "Skipped an order DoorDash returned without an ID",
+		});
+	}
+
+	if (wantsItems && invalidMembers > 0) {
+		// An order row with no ID cannot be split into items, so its items are
+		// unknown. Say so for the child stream too, instead of letting item
+		// coverage read as a complete (or empty) history.
+		connectorDiagnostic("doordash", "shape_check_failed", {
+			stream: "order_items",
+			reason: "order node missing orderUuid",
+		});
+		await emit({
+			type: "PROGRESS",
+			stream: "order_items",
+			message:
+				"Skipped an order DoorDash returned without an ID; its items could not be read",
+		});
+	}
 
 	for (const node of nodes) {
 		const order = orderRecord(node);
@@ -366,7 +399,7 @@ export async function collectAllStreams(
 		}
 	}
 
-	if (nodes.length === 0) {
+	if (nodes.length === 0 && invalidMembers === 0) {
 		// Zero orders observed across the whole walk is a drift signal, not
 		// necessarily "no data" — the GraphQL response for the order list never
 		// arrived (or arrived empty). Report it so a selector/endpoint break is
@@ -401,7 +434,7 @@ export async function collectAllStreams(
 				stateStream: "orders",
 				requiredKeys: [],
 				hydratedKeys: [],
-				considered: ordersConsidered,
+				considered: ordersConsidered + invalidMembers,
 				covered: ordersCovered,
 			}),
 		);
@@ -413,7 +446,8 @@ export async function collectAllStreams(
 				stateStream: "order_items",
 				requiredKeys: [],
 				hydratedKeys: [],
-				considered: itemsConsidered,
+				// Each unreadable order holds at least one unknown item.
+				considered: itemsConsidered + invalidMembers,
 				covered: itemsCovered,
 			}),
 		);
