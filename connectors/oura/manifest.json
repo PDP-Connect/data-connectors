@@ -9,7 +9,7 @@
 	},
 	"connector_key": "oura",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-	"version": "0.1.35",
+	"version": "0.1.36",
 	"display_name": "Oura",
 	"brand": {
 		"icon": "icon.svg",
@@ -37,7 +37,7 @@
 					"required": true,
 					"secret": true,
 					"autocomplete": "off",
-					"help_url": "https://cloud.ouraring.com/personal-access-tokens",
+					"help_url": "https://developer.ouraring.com/applications",
 					"help_text": "Create a personal access token in your Oura account developer settings, then paste it here.",
 					"env": ["OURA_PERSONAL_ACCESS_TOKEN"]
 				}
