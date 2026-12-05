@@ -119,6 +119,26 @@ const DISCOVERY_PROPFIND_FAILED_PREFIX = "carddav_discovery_propfind_failed:";
  * carddav_auth_rejected sentinel discoverCardDav documents as its stable
  * auth-rejection signal.
  */
+const HTTP_AUTH_STATUS =
+	/^carddav_(?:discovery_(?:propfind|home_set)|list_addressbooks|sync_collection|addressbook_(?:multiget|query))_failed: status=(401|403)$/;
+
+function cardDavAuthFailure(err: Error): Error | null {
+	const status = HTTP_AUTH_STATUS.exec(err.message)?.[1];
+	if (!status) return null;
+	return createConnectorFailure(
+		APPLE_CONTACTS_ERROR_CODE.AUTH_FAILED,
+		"Contacts service did not authorize this request",
+		{
+			cause: err,
+			recoveryHint: {
+				action:
+					status === "401" ? "refresh_credentials" : "manual_action_required",
+				retryable: false,
+			},
+		},
+	);
+}
+
 function classifyDiscoveryFailure(err: unknown): Error {
 	if (err instanceof CardDavRedirectOriginError) {
 		return createConnectorFailure(
@@ -134,9 +154,12 @@ function classifyDiscoveryFailure(err: unknown): Error {
 				"Apple ID or app-specific password was rejected",
 				{
 					cause: err,
+					recoveryHint: { action: "refresh_credentials", retryable: false },
 				},
 			);
 		}
+		const authFailure = cardDavAuthFailure(err);
+		if (authFailure) return authFailure;
 		return createConnectorFailure(
 			APPLE_CONTACTS_ERROR_CODE.DISCOVERY_FAILED,
 			err.message,
@@ -165,6 +188,10 @@ function classifyCardDavRequestFailure(
 	options: { retryableByDefault: boolean },
 ): Error {
 	const message = err instanceof Error ? err.message : String(err);
+	if (err instanceof Error && !(err instanceof CardDavStructuralError)) {
+		const authFailure = cardDavAuthFailure(err);
+		if (authFailure) return authFailure;
+	}
 	if (err instanceof CardDavStructuralError) {
 		return createConnectorFailure(
 			APPLE_CONTACTS_ERROR_CODE.CARDDAV_REQUEST_FAILED,

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import { assertUserFacingProgress } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
@@ -956,7 +957,7 @@ test("apple_contacts integration: incremental group requests re-enumerate a genu
 	}
 });
 
-test("apple_contacts integration: fails cleanly on rejected credentials", async () => {
+test("a rejected credential asks for new credentials", async () => {
 	const server = await startFakeCardDavServer({
 		username: USERNAME,
 		password: PASSWORD,
@@ -980,6 +981,10 @@ test("apple_contacts integration: fails cleanly on rejected credentials", async 
 		// channel); error.message is human-readable free-form text that still
 		// goes through the same redaction as any other connector diagnostic.
 		assert.equal(done.error?.code, "auth_failed");
+		assert.deepEqual(done.error?.recovery_hint, {
+			action: "refresh_credentials",
+			retryable: false,
+		});
 		assert.equal(
 			done.error?.message,
 			"Apple ID or app-specific password was rejected",
@@ -1420,5 +1425,37 @@ test("apple_contacts integration: an iCloud group vCard becomes a group, not a p
 		assert.equal(contactsCoverage.covered, 2);
 	} finally {
 		await server.close();
+	}
+});
+
+test("an unavailable CardDAV service does not ask for new credentials", async () => {
+	const server = createServer((_req, res) => {
+		res.statusCode = 503;
+		res.end();
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	try {
+		const address = server.address();
+		assert.ok(address && typeof address !== "string");
+		const result = await runConnectorProtocolSubprocess({
+			cwd: CWD,
+			entrypoint: ENTRYPOINT,
+			start: startMessage(),
+			env: {
+				APPLE_ID: USERNAME,
+				APPLE_APP_SPECIFIC_PASSWORD: PASSWORD,
+				APPLE_CARDDAV_ORIGIN: `http://127.0.0.1:${address.port}`,
+			},
+			allowFailedDone: true,
+		});
+		const done = result.messages.findLast((m) => m.type === "DONE");
+		assert.ok(done && done.type === "DONE");
+		assert.equal(done.status, "failed");
+		assert.equal(done.error?.code, "discovery_failed");
+		assert.equal(done.error?.recovery_hint, undefined);
+	} finally {
+		await new Promise<void>((resolve, reject) =>
+			server.close((error) => (error ? reject(error) : resolve())),
+		);
 	}
 });
