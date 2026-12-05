@@ -151,6 +151,15 @@ function schemaTypes(schema: JsonSchema): string[] {
 	return [];
 }
 
+/** True when the schema's type is `wanted`, optionally with null, and nothing else. */
+function onlyTypes(schema: JsonSchema, wanted: string): boolean {
+	const types = schemaTypes(schema);
+	return (
+		types.includes(wanted) &&
+		types.every((type) => type === wanted || type === "null")
+	);
+}
+
 /**
  * Problems with one property declared `x_pdpp_role: "attachments"`. The role
  * marks a list of file references, so the field must be an array. The item
@@ -162,8 +171,10 @@ export function attachmentsProblems(schema: JsonSchema): string[] {
 		return [];
 	}
 	const problems: string[] = [];
-	if (!schemaTypes(schema).includes("array")) {
-		problems.push('x_pdpp_role="attachments" requires an array field');
+	if (!onlyTypes(schema, "array")) {
+		problems.push(
+			'x_pdpp_role="attachments" requires an array field (null allowed, nothing else)',
+		);
 	}
 	const itemProperties = Object.entries(schema.items?.properties ?? {});
 	const names = itemProperties.filter(
@@ -175,7 +186,7 @@ export function attachmentsProblems(schema: JsonSchema): string[] {
 		);
 	}
 	for (const [name, item] of names) {
-		if (!schemaTypes(item).includes("string")) {
+		if (!onlyTypes(item, "string")) {
 			problems.push(
 				`attachment item ${name} is primary-title but not a string`,
 			);
@@ -443,6 +454,13 @@ test("attachmentsProblems refuses a field that is not an array", () => {
 		}).length,
 		1,
 	);
+	assert.equal(
+		attachmentsProblems({
+			x_pdpp_role: "attachments",
+			type: ["array", "string"],
+		}).length,
+		1,
+	);
 	assert.deepEqual(attachmentsProblems({ type: "string" }), []);
 });
 
@@ -472,6 +490,14 @@ test("attachmentsProblems checks the file-name property of attachment items", ()
 	assert.equal(
 		attachmentsProblems(
 			withItems({ size: { type: "integer", x_pdpp_role: "primary-title" } }),
+		).length,
+		1,
+	);
+	assert.equal(
+		attachmentsProblems(
+			withItems({
+				name: { type: ["string", "integer"], x_pdpp_role: "primary-title" },
+			}),
 		).length,
 		1,
 	);

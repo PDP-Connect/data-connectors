@@ -829,7 +829,8 @@
 										"properties": {
 											"file_name": {
 												"type": ["string", "null"],
-												"x_pdpp_role": "primary-title"
+												"x_pdpp_role": "primary-title",
+												"x_pdpp_text_encoding": "pdpp-safe-escape-v1"
 											}
 										}
 									},
@@ -1387,7 +1388,8 @@
 										"properties": {
 											"file_name": {
 												"type": ["string", "null"],
-												"x_pdpp_role": "primary-title"
+												"x_pdpp_role": "primary-title",
+												"x_pdpp_text_encoding": "pdpp-safe-escape-v1"
 											}
 										}
 									},

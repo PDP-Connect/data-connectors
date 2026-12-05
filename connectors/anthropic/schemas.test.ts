@@ -380,6 +380,7 @@ test("the manifest declares pdpp-safe-escape-v1 on exactly the fields the parser
 		"account_profile.properties.plan",
 		"conversations.properties.title",
 		"messages.properties.attachments",
+		"messages.properties.attachments.items.properties.file_name",
 		"messages.properties.content",
 		"project_documents.properties.content",
 		"project_documents.properties.filename",
