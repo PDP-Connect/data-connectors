@@ -825,7 +825,13 @@
 									"x_pdpp_role": "attachments",
 									"type": ["array", "null"],
 									"items": {
-										"type": "object"
+										"type": "object",
+										"properties": {
+											"file_name": {
+												"type": ["string", "null"],
+												"x_pdpp_role": "primary-title"
+											}
+										}
 									},
 									"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
 									"description": "Attachment objects as exported. Every string key and string value inside is encoded as pdpp-safe-escape-v1 (see messages.content for the encoding)."
@@ -1377,7 +1383,13 @@
 									"x_pdpp_role": "attachments",
 									"type": ["array", "null"],
 									"items": {
-										"type": "object"
+										"type": "object",
+										"properties": {
+											"file_name": {
+												"type": ["string", "null"],
+												"x_pdpp_role": "primary-title"
+											}
+										}
 									},
 									"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
 									"description": "Attachment objects as exported. Every string key and string value inside is encoded as pdpp-safe-escape-v1 (see messages.content for the encoding)."
@@ -9228,7 +9240,8 @@
 											},
 											"filename": {
 												"type": ["string", "null"],
-												"maxLength": 500
+												"maxLength": 500,
+												"x_pdpp_role": "primary-title"
 											},
 											"content_type": {
 												"type": ["string", "null"],
@@ -15033,7 +15046,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.33",
+				"version": "0.1.32",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -15194,7 +15207,6 @@
 									"x_pdpp_role": "event-time"
 								},
 								"attachments": {
-									"x_pdpp_role": "attachments",
 									"type": "array",
 									"items": {
 										"type": "object",
@@ -15334,7 +15346,6 @@
 									"x_pdpp_role": "event-time"
 								},
 								"attachments": {
-									"x_pdpp_role": "attachments",
 									"type": "array",
 									"items": {
 										"type": "object",
@@ -17416,7 +17427,8 @@
 											},
 											"filename": {
 												"type": ["string", "null"],
-												"description": "Attachment file name."
+												"description": "Attachment file name.",
+												"x_pdpp_role": "primary-title"
 											},
 											"byte_size": {
 												"type": ["integer", "null"],

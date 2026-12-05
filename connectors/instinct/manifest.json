@@ -705,7 +705,8 @@
 								},
 								"filename": {
 									"type": ["string", "null"],
-									"description": "Attachment file name."
+									"description": "Attachment file name.",
+									"x_pdpp_role": "primary-title"
 								},
 								"byte_size": {
 									"type": ["integer", "null"],

@@ -372,7 +372,8 @@
 								},
 								"filename": {
 									"type": ["string", "null"],
-									"maxLength": 500
+									"maxLength": 500,
+									"x_pdpp_role": "primary-title"
 								},
 								"content_type": {
 									"type": ["string", "null"],

@@ -13,6 +13,8 @@ interface JsonSchema {
 	x_pdpp_type?: string;
 	x_pdpp_currency?: string;
 	x_pdpp_currency_field?: string;
+	items?: JsonSchema;
+	properties?: Record<string, JsonSchema>;
 }
 
 interface ManifestStream {
@@ -151,15 +153,45 @@ function schemaTypes(schema: JsonSchema): string[] {
 
 /**
  * Problems with one property declared `x_pdpp_role: "attachments"`. The role
- * marks a list of file references, so the field must be an array.
+ * marks a list of file references, so the field must be an array. The item
+ * property that holds the file name may declare `primary-title`; there can be
+ * at most one, and it must be a string.
  */
 export function attachmentsProblems(schema: JsonSchema): string[] {
 	if (schema.x_pdpp_role !== "attachments") {
 		return [];
 	}
-	return schemaTypes(schema).includes("array")
-		? []
-		: ['x_pdpp_role="attachments" requires an array field'];
+	const problems: string[] = [];
+	if (!schemaTypes(schema).includes("array")) {
+		problems.push('x_pdpp_role="attachments" requires an array field');
+	}
+	const itemProperties = Object.entries(schema.items?.properties ?? {});
+	const names = itemProperties.filter(
+		([, item]) => item.x_pdpp_role === "primary-title",
+	);
+	if (names.length > 1) {
+		problems.push(
+			`attachment items declare ${names.length} primary-title properties`,
+		);
+	}
+	for (const [name, item] of names) {
+		if (!schemaTypes(item).includes("string")) {
+			problems.push(
+				`attachment item ${name} is primary-title but not a string`,
+			);
+		}
+	}
+	for (const [name, item] of itemProperties) {
+		if (
+			item.x_pdpp_role !== undefined &&
+			item.x_pdpp_role !== "primary-title"
+		) {
+			problems.push(
+				`attachment item ${name} declares x_pdpp_role="${String(item.x_pdpp_role)}"; only primary-title names a file`,
+			);
+		}
+	}
+	return problems;
 }
 
 function manifestFiles(): string[] {
@@ -412,4 +444,41 @@ test("attachmentsProblems refuses a field that is not an array", () => {
 		1,
 	);
 	assert.deepEqual(attachmentsProblems({ type: "string" }), []);
+});
+
+test("attachmentsProblems checks the file-name property of attachment items", () => {
+	const withItems = (properties: Record<string, JsonSchema>): JsonSchema => ({
+		x_pdpp_role: "attachments",
+		type: "array",
+		items: { type: "object", properties },
+	});
+	assert.deepEqual(
+		attachmentsProblems(
+			withItems({
+				filename: { type: ["string", "null"], x_pdpp_role: "primary-title" },
+			}),
+		),
+		[],
+	);
+	assert.equal(
+		attachmentsProblems(
+			withItems({
+				name: { type: "string", x_pdpp_role: "primary-title" },
+				filename: { type: "string", x_pdpp_role: "primary-title" },
+			}),
+		).length,
+		1,
+	);
+	assert.equal(
+		attachmentsProblems(
+			withItems({ size: { type: "integer", x_pdpp_role: "primary-title" } }),
+		).length,
+		1,
+	);
+	assert.equal(
+		attachmentsProblems(
+			withItems({ sent: { type: "string", x_pdpp_role: "event-time" } }),
+		).length,
+		1,
+	);
 });
