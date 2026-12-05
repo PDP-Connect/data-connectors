@@ -40,6 +40,7 @@ const FIELD_ROLES = new Set([
 	"amount",
 	"media",
 	"reading-path",
+	"attachments",
 ]);
 const STRING_ROLES = new Set(["primary-title", "secondary", "actor", "media"]);
 const CURRENCY_UNITS = new Set([
@@ -148,6 +149,19 @@ function schemaTypes(schema: JsonSchema): string[] {
 	return [];
 }
 
+/**
+ * Problems with one property declared `x_pdpp_role: "attachments"`. The role
+ * marks a list of file references, so the field must be an array.
+ */
+export function attachmentsProblems(schema: JsonSchema): string[] {
+	if (schema.x_pdpp_role !== "attachments") {
+		return [];
+	}
+	return schemaTypes(schema).includes("array")
+		? []
+		: ['x_pdpp_role="attachments" requires an array field'];
+}
+
 function manifestFiles(): string[] {
 	return manifestFileNames()
 		.filter((name) => name.endsWith(".json"))
@@ -211,6 +225,14 @@ test("connector manifest streams declare presentation roles for model and UI sur
 					violations.push(
 						`${connectorKey}.${streamName}.${field}: x_pdpp_role="reading-path" requires a boolean field`,
 					);
+				}
+			}
+
+			for (const { field } of roleEntries) {
+				for (const problem of attachmentsProblems(
+					stream.schema?.properties?.[field] ?? {},
+				)) {
+					violations.push(`${connectorKey}.${streamName}.${field}: ${problem}`);
 				}
 			}
 
@@ -364,4 +386,30 @@ test("actorValuesProblems rejects malformed declarations", () => {
 		}).length,
 		1,
 	);
+});
+
+test("attachmentsProblems refuses a field that is not an array", () => {
+	assert.deepEqual(
+		attachmentsProblems({ x_pdpp_role: "attachments", type: "array" }),
+		[],
+	);
+	assert.deepEqual(
+		attachmentsProblems({
+			x_pdpp_role: "attachments",
+			type: ["array", "null"],
+		}),
+		[],
+	);
+	assert.equal(
+		attachmentsProblems({ x_pdpp_role: "attachments", type: "string" }).length,
+		1,
+	);
+	assert.equal(
+		attachmentsProblems({
+			x_pdpp_role: "attachments",
+			type: ["boolean", "null"],
+		}).length,
+		1,
+	);
+	assert.deepEqual(attachmentsProblems({ type: "string" }), []);
 });

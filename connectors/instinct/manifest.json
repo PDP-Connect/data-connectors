@@ -685,6 +685,7 @@
 						"description": "Display name of the agent that originated the message, when another agent sent it."
 					},
 					"attachments": {
+						"x_pdpp_role": "attachments",
 						"type": "array",
 						"description": "Files attached to the message, without their short-lived download links.",
 						"items": {

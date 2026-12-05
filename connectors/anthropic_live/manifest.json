@@ -204,6 +204,7 @@
 						"format": "date-time"
 					},
 					"attachments": {
+						"x_pdpp_role": "attachments",
 						"type": ["array", "null"],
 						"items": {
 							"type": "object"

@@ -170,6 +170,7 @@
 						"x_pdpp_role": "event-time"
 					},
 					"attachments": {
+						"x_pdpp_role": "attachments",
 						"type": "array",
 						"items": {
 							"type": "object",
@@ -309,6 +310,7 @@
 						"x_pdpp_role": "event-time"
 					},
 					"attachments": {
+						"x_pdpp_role": "attachments",
 						"type": "array",
 						"items": {
 							"type": "object",
