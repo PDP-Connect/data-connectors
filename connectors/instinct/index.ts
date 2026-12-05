@@ -116,6 +116,7 @@ import {
 	chatReadPlan,
 	chatRecord,
 	connectionRecords,
+	deliveredAll,
 	deviceRecords,
 	eventEpochSeconds,
 	hasSubSecondTime,
@@ -127,7 +128,6 @@ import {
 	shouldEmitEvent,
 	stopBelowSecond,
 	toIso,
-	deliveredAll,
 	trustedPeopleRecords,
 	vaultEntryRecords,
 } from "./parsers.ts";
@@ -397,8 +397,15 @@ function transportFailure(
 	if (status === 401 || status === 403) {
 		return createConnectorFailure(
 			INSTINCT_AUTH_FAILED,
-			`Instinct answered ${String(status)} on ${operation}; the session is no longer signed in.`,
-			{ retryable: false },
+			`Instinct did not authorize ${operation} (HTTP ${String(status)}).`,
+			{
+				retryable: false,
+				recoveryHint: {
+					action:
+						status === 401 ? "refresh_credentials" : "manual_action_required",
+					retryable: false,
+				},
+			},
 		);
 	}
 	if (status === 429) {
@@ -694,7 +701,9 @@ export async function ensureInstinctSession(
 	}
 	if (!args.interactive) {
 		connectorDiagnostic("instinct", "signed_out_unattended", {});
-		throw new Error(INSTINCT_AUTH_FAILED);
+		throw createConnectorFailure(INSTINCT_AUTH_FAILED, INSTINCT_AUTH_FAILED, {
+			recoveryHint: { action: "refresh_credentials", retryable: false },
+		});
 	}
 
 	try {
@@ -736,7 +745,9 @@ export async function ensureInstinctSession(
 			code === "browser_sign_in_cancelled"
 		) {
 			connectorDiagnostic("instinct", "sign_in_not_completed", { code });
-			throw new Error(INSTINCT_AUTH_FAILED);
+			throw createConnectorFailure(INSTINCT_AUTH_FAILED, INSTINCT_AUTH_FAILED, {
+				recoveryHint: { action: "manual_action_required", retryable: false },
+			});
 		}
 		throw error;
 	}
@@ -748,7 +759,9 @@ export async function ensureInstinctSession(
 		.catch((): undefined => undefined);
 	if ((await readSession(args.graphql)) === "signed_out") {
 		connectorDiagnostic("instinct", "signed_out_after_sign_in", {});
-		throw new Error(INSTINCT_AUTH_FAILED);
+		throw createConnectorFailure(INSTINCT_AUTH_FAILED, INSTINCT_AUTH_FAILED, {
+			recoveryHint: { action: "manual_action_required", retryable: false },
+		});
 	}
 }
 
@@ -993,7 +1006,10 @@ async function readProfile(args: CollectInstinctArgs): Promise<ProfileRead> {
 		throw createConnectorFailure(
 			INSTINCT_AUTH_FAILED,
 			"Instinct no longer answers for a signed-in account.",
-			{ retryable: false },
+			{
+				retryable: false,
+				recoveryHint: { action: "refresh_credentials", retryable: false },
+			},
 		);
 	}
 	const flagsFailed = (parsed.data.errors ?? []).some(

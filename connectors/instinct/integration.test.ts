@@ -924,6 +924,12 @@ test("a 500 on one stream fails that stream only, retryably", async () => {
 		["devices"],
 	);
 	assert.equal(failures[0]?.retryable, true);
+	assert.deepEqual(
+		wire(harness).find(
+			(m) => m.type === "SKIP_RESULT" && m.stream === "devices",
+		)?.recovery_hint,
+		{ action: "retry_by_runtime", retryable: true },
+	);
 	assert.ok(!stateStreams(harness).includes("devices"));
 	assert.ok(stateStreams(harness).includes("chats"));
 });
@@ -953,11 +959,22 @@ test("a GraphQL error on devices fails devices with no checkpoint", async () => 
 	assert.deepEqual(stateStreams(harness), []);
 });
 
-test("a signed-out answer mid-run stops the whole run with a bare code", async () => {
+test("a rejected credential asks for new credentials", async () => {
 	await assert.rejects(
 		runCollect(ALL_STREAMS, {}, { InstinctVault: { json: null, status: 401 } }),
-		(error: unknown) =>
-			(error as { code?: unknown }).code === "instinct_auth_failed",
+		(error: unknown) => {
+			assert.ok(error instanceof Error);
+			const terminal = error as Error & {
+				code?: unknown;
+				recoveryHint?: unknown;
+			};
+			assert.equal(terminal.code, "instinct_auth_failed");
+			assert.deepEqual(terminal.recoveryHint, {
+				action: "refresh_credentials",
+				retryable: false,
+			});
+			return true;
+		},
 	);
 });
 
