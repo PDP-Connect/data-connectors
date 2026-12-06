@@ -4,11 +4,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BrowserContext, Locator, Page } from "playwright";
+import { USAA_RETRYABLE_PATTERN } from "../../../../connectors/usaa/index.ts";
 import type {
 	InteractionRequest,
 	InteractionResponse,
 } from "../connector-runtime.ts";
 import type { CaptureSession } from "../fixture-capture.ts";
+import { buildSessionEstablishTerminalError } from "../session-establish.ts";
 import { classifyUsaaLoginStepFailure, ensureUsaaSession } from "./usaa.ts";
 
 const DASHBOARD_URL = "https://www.usaa.com/my/usaa";
@@ -127,6 +129,7 @@ function makeInteractionHarness(
 function makePasswordStepFailurePage(
 	bodyText: string,
 	dashboardBodyText?: string,
+	options: { memberIdMissing?: boolean; filled?: string[] } = {},
 ): Page {
 	const memberIdLocator: Pick<Locator, "press"> = {
 		press: (): Promise<void> => Promise.resolve(),
@@ -153,7 +156,10 @@ function makePasswordStepFailurePage(
 	> => [
 		{ name: "memberId", placeholder: "", type: "text" },
 	]) as Page["evaluate"];
-	fake.fill = (): Promise<void> => Promise.resolve();
+	fake.fill = ((selector: string): Promise<void> => {
+		options.filled?.push(selector);
+		return Promise.resolve();
+	}) as Page["fill"];
 	fake.getByRole = (() => {
 		const empty: Pick<Locator, "count" | "isVisible" | "nth"> = {
 			count: (): Promise<number> => Promise.resolve(0),
@@ -178,6 +184,11 @@ function makePasswordStepFailurePage(
 	fake.waitForSelector = ((selector: string): Promise<never> => {
 		if (selector === 'input[name="password"]') {
 			return Promise.reject(new Error("password field unavailable"));
+		}
+		if (selector === 'input[name="memberId"]' && options.memberIdMissing) {
+			return Promise.reject(
+				new Error("page.waitForSelector: Timeout 20000ms exceeded"),
+			);
 		}
 		return Promise.resolve({} as never);
 	}) as Page["waitForSelector"];
@@ -1552,4 +1563,110 @@ test("ensureUsaaSession stops re-prompting when retry copy appears but the code 
 			"a page with no usable code entry must not be prompted against again",
 		);
 	});
+});
+
+function makeCaptureSpy(labels: string[]): CaptureSession {
+	return {
+		baseDir: "/tmp/fake-usaa-capture",
+		keepOnSuccess: false,
+		runId: "fake-run",
+		captureDom: (_page, label): Promise<void> => {
+			labels.push(label);
+			return Promise.resolve();
+		},
+		captureHttp: (): void => undefined,
+		finalize: (): void => undefined,
+		markSucceeded: (): void => undefined,
+		hasRegisteredSecrets: (): boolean => false,
+		registerSecrets: (): void => undefined,
+		recordRecord: (): void => undefined,
+	};
+}
+
+test("ensureUsaaSession asks the owner to sign in when the member ID field never appears, fills nothing, and continues once a session is verified", async () => {
+	await withUsaaCredentials(async () => {
+		const filled: string[] = [];
+		const page = makePasswordStepFailurePage("Welcome to USAA", "Log Off", {
+			filled,
+			memberIdMissing: true,
+		});
+		const context = makeContext([
+			[],
+			[makeCookie("UsaaMbWebMemberLoggedIn", "true")],
+		]);
+		const interactions = makeInteractionHarness();
+		const labels: string[] = [];
+
+		const ok = await ensureUsaaSession({
+			capture: makeCaptureSpy(labels),
+			context,
+			page,
+			sendInteraction: interactions.sendInteraction,
+		});
+
+		assert.equal(ok, true);
+		assert.deepEqual(filled, []);
+		assert.deepEqual(labels, ["usaa-member-id-missing"]);
+		assert.equal(interactions.requests.length, 1);
+		assert.equal(interactions.requests[0]?.kind, "manual_action");
+		assert.match(
+			interactions.requests[0]?.message ?? "",
+			/sign-in form did not load/,
+		);
+	});
+});
+
+test("ensureUsaaSession fails non-retryably with usaa_sign_in_form_missing when manual sign-in does not establish a session", async () => {
+	await withUsaaCredentials(async () => {
+		const filled: string[] = [];
+		const page = makePasswordStepFailurePage("Welcome to USAA", undefined, {
+			filled,
+			memberIdMissing: true,
+		});
+		const interactions = makeInteractionHarness();
+		const labels: string[] = [];
+		let thrown: unknown;
+
+		try {
+			await ensureUsaaSession({
+				capture: makeCaptureSpy(labels),
+				context: makeContext([[], []]),
+				page,
+				sendInteraction: interactions.sendInteraction,
+			});
+		} catch (err) {
+			thrown = err;
+		}
+
+		assert.ok(thrown instanceof Error);
+		assert.match(thrown.message, /^usaa_sign_in_form_missing classification=/);
+		assert.match(thrown.message, /url=/);
+		assert.match(thrown.message, /inputs=/);
+		assert.deepEqual(filled, []);
+		assert.deepEqual(labels, ["usaa-member-id-missing"]);
+		assert.equal(interactions.requests.length, 1);
+		assert.equal(
+			buildSessionEstablishTerminalError(
+				"usaa",
+				thrown.message,
+				USAA_RETRYABLE_PATTERN,
+			).retryable,
+			false,
+		);
+	});
+});
+
+test("usaa_sign_in_form_missing is never retryable, even when classified source_unavailable; real transient failures still are", () => {
+	const retryable = (message: string): boolean =>
+		buildSessionEstablishTerminalError("usaa", message, USAA_RETRYABLE_PATTERN)
+			.retryable;
+	assert.equal(
+		retryable(
+			"usaa_sign_in_form_missing classification=source_unavailable url=https://www.usaa.com/timeout inputs=[]; manual action did not establish a session",
+		),
+		false,
+	);
+	assert.equal(retryable("page.goto: net::ERR_ECONNRESET"), true);
+	assert.equal(retryable("page.goto: Timeout 30000ms exceeded"), true);
+	assert.equal(retryable("source_unavailable: USAA reported an outage"), true);
 });

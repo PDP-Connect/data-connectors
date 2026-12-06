@@ -78,6 +78,8 @@ const MANUAL_LOGIN_MESSAGE_CHOICE_MISSING =
 // to the established owner handoff.
 const MANUAL_LOGIN_MESSAGE_SOURCE_UNAVAILABLE_SUFFIX =
 	" USAA's page reported its own system as unavailable, but this exact failure has recurred — if USAA works normally in your own browser, this may be an automated sign-in issue rather than a real outage.";
+const MANUAL_LOGIN_MESSAGE_SIGN_IN_FORM_MISSING =
+	"USAA's sign-in form did not load, so the connector could not start sign-in. Sign in to USAA in the open browser. The import resumes when sign-in succeeds.";
 const STACK_TRACE_LOCATION_SUFFIX_RE = /\s+at\s+https?:\/\/\S+$/i;
 
 interface EnsureUsaaSessionArgs {
@@ -504,11 +506,25 @@ async function dispatchTextCodeAndComplete(
 	return await completeOtpChallenge({ context, page, sendInteraction });
 }
 
-async function submitMemberId(page: Page, username: string): Promise<boolean> {
+type SubmitMemberIdResult =
+	| "password_ready"
+	| "password_missing"
+	| "form_missing";
+
+async function submitMemberId(
+	page: Page,
+	username: string,
+): Promise<SubmitMemberIdResult> {
 	// Give React a beat to initialize the form. USAA's SPA renders the
 	// memberId input immediately but hasn't bound React event handlers yet —
 	// filling in that <1s window produces a value that React discards.
-	await page.waitForSelector(MEMBER_ID_INPUT, { timeout: 20_000 });
+	const formShown = await page
+		.waitForSelector(MEMBER_ID_INPUT, { timeout: 20_000 })
+		.then((): true => true)
+		.catch((): false => false);
+	if (!formShown) {
+		return "form_missing";
+	}
 	await page.waitForTimeout(1500);
 	await page.fill(MEMBER_ID_INPUT, username);
 	// Wait until Next is enabled; USAA gates it on client-side validation.
@@ -528,8 +544,68 @@ async function submitMemberId(page: Page, username: string): Promise<boolean> {
 	await page.click("#next-button");
 	return page
 		.waitForSelector('input[name="password"]', { timeout: 25_000 })
-		.then((): true => true)
-		.catch((): false => false);
+		.then((): SubmitMemberIdResult => "password_ready")
+		.catch((): SubmitMemberIdResult => "password_missing");
+}
+
+async function probeInputs(page: Page): Promise<InputProbe[]> {
+	return await page
+		.evaluate((): InputProbe[] => {
+			const els = document.querySelectorAll("input");
+			return Array.from(els).map(
+				(i): InputProbe => ({
+					name: i.name,
+					type: i.type,
+					placeholder: i.placeholder,
+				}),
+			);
+		})
+		.catch((): InputProbe[] => []);
+}
+
+/**
+ * The member ID field never appeared. Never fill or submit a credential here:
+ * save evidence, ask the owner to sign in by hand, and fail terminally (not
+ * retryable: a scheduler retry reaches the same page) only if that does not
+ * produce a verified session.
+ */
+async function handleSignInFormMissing({
+	assist,
+	capture,
+	completeAssistance,
+	context,
+	page,
+	sendInteraction,
+}: EnsureUsaaSessionArgs): Promise<true> {
+	await capture
+		?.captureDom(page, "usaa-member-id-missing")
+		.catch((): undefined => undefined);
+	const body = await page
+		.locator("body")
+		.innerText()
+		.catch((): string => "");
+	const classification = classifyUsaaLoginStepFailure(body);
+	const inputs = await probeInputs(page);
+	if (
+		await requestManualLoginRecovery(
+			{
+				...(assist ? { assist } : {}),
+				...(completeAssistance ? { completeAssistance } : {}),
+				context,
+				page,
+				sendInteraction,
+			},
+			MANUAL_LOGIN_MESSAGE_SIGN_IN_FORM_MISSING,
+		)
+	) {
+		return true;
+	}
+	// Not retryable: a scheduler retry reaches the same page. The leading code
+	// token is what USAA_RETRYABLE_PATTERN (connectors/usaa/index.ts) exempts,
+	// so a classification of source_unavailable cannot flip this to retryable.
+	throw new Error(
+		`usaa_sign_in_form_missing classification=${classification} url=${page.url()} inputs=${JSON.stringify(inputs)}; manual action did not establish a session`,
+	);
 }
 
 async function handlePasswordFieldStall(
@@ -556,8 +632,12 @@ async function handlePasswordFieldStall(
 		);
 		if (recoveryOutcome === "recovered") {
 			try {
-				if (await submitMemberId(page, username)) {
+				const resumed = await submitMemberId(page, username);
+				if (resumed === "password_ready") {
 					return "password_ready";
+				}
+				if (resumed === "form_missing") {
+					recoveryOutcome = "resume_error";
 				}
 			} catch {
 				recoveryOutcome = "resume_error";
@@ -578,18 +658,7 @@ async function handlePasswordFieldStall(
 			?.captureDom(page, "usaa-password-field-stall")
 			.catch((): undefined => undefined);
 	}
-	const inputs = await page
-		.evaluate((): InputProbe[] => {
-			const els = document.querySelectorAll("input");
-			return Array.from(els).map(
-				(i): InputProbe => ({
-					name: i.name,
-					type: i.type,
-					placeholder: i.placeholder,
-				}),
-			);
-		})
-		.catch((): InputProbe[] => []);
+	const inputs = await probeInputs(page);
 	const diagnostic = passwordStepFailureDiagnostic({
 		body,
 		inputs,
@@ -712,8 +781,18 @@ export async function ensureUsaaSession({
 		}
 		throw err;
 	}
+	const memberIdResult = await submitMemberId(page, username);
+	if (memberIdResult === "form_missing") {
+		return await handleSignInFormMissing({
+			...assistHooks,
+			capture: capture ?? null,
+			context,
+			page,
+			sendInteraction,
+		});
+	}
 	if (
-		!(await submitMemberId(page, username)) &&
+		memberIdResult === "password_missing" &&
 		(await handlePasswordFieldStall(
 			{
 				...assistHooks,
@@ -762,18 +841,7 @@ export async function ensureUsaaSession({
 		?.captureDom(page, "usaa-post-password-no-session")
 		.catch((): undefined => undefined);
 	const classification = classifyUsaaLoginStepFailure(finalText);
-	const inputs = await page
-		.evaluate((): InputProbe[] => {
-			const els = document.querySelectorAll("input");
-			return Array.from(els).map(
-				(i): InputProbe => ({
-					name: i.name,
-					type: i.type,
-					placeholder: i.placeholder,
-				}),
-			);
-		})
-		.catch((): InputProbe[] => []);
+	const inputs = await probeInputs(page);
 	// `classification` here is a diagnostic label, not proof of provider
 	// uptime — see the comment on MANUAL_LOGIN_MESSAGE_SOURCE_UNAVAILABLE_SUFFIX.
 	// It is folded into the thrown diagnostic so downstream classification/logs
