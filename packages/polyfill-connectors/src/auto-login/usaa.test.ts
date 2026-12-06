@@ -11,6 +11,7 @@ import type {
 } from "../connector-runtime.ts";
 import type { CaptureSession } from "../fixture-capture.ts";
 import { buildSessionEstablishTerminalError } from "../session-establish.ts";
+import { isConnectorErrorCodeShaped } from "../terminal-error.ts";
 import { classifyUsaaLoginStepFailure, ensureUsaaSession } from "./usaa.ts";
 
 const DASHBOARD_URL = "https://www.usaa.com/my/usaa";
@@ -186,9 +187,11 @@ function makePasswordStepFailurePage(
 			return Promise.reject(new Error("password field unavailable"));
 		}
 		if (selector === 'input[name="memberId"]' && options.memberIdMissing) {
-			return Promise.reject(
-				new Error("page.waitForSelector: Timeout 20000ms exceeded"),
+			const timeout = new Error(
+				"page.waitForSelector: Timeout 20000ms exceeded",
 			);
+			timeout.name = "TimeoutError";
+			return Promise.reject(timeout);
 		}
 		return Promise.resolve({} as never);
 	}) as Page["waitForSelector"];
@@ -1639,9 +1642,10 @@ test("ensureUsaaSession fails non-retryably with usaa_sign_in_form_missing when 
 		}
 
 		assert.ok(thrown instanceof Error);
-		assert.match(thrown.message, /^usaa_sign_in_form_missing classification=/);
-		assert.match(thrown.message, /url=/);
-		assert.match(thrown.message, /inputs=/);
+		// The whole message is the code, so session-establish keeps it as the
+		// failure's typed code; no URL or page detail rides along.
+		assert.equal(thrown.message, "usaa_sign_in_form_missing");
+		assert.equal(isConnectorErrorCodeShaped(thrown.message), true);
 		assert.deepEqual(filled, []);
 		assert.deepEqual(labels, ["usaa-member-id-missing"]);
 		assert.equal(interactions.requests.length, 1);
@@ -1656,17 +1660,24 @@ test("ensureUsaaSession fails non-retryably with usaa_sign_in_form_missing when 
 	});
 });
 
-test("usaa_sign_in_form_missing is never retryable, even when classified source_unavailable; real transient failures still are", () => {
-	const retryable = (message: string): boolean =>
-		buildSessionEstablishTerminalError("usaa", message, USAA_RETRYABLE_PATTERN)
-			.retryable;
-	assert.equal(
-		retryable(
-			"usaa_sign_in_form_missing classification=source_unavailable url=https://www.usaa.com/timeout inputs=[]; manual action did not establish a session",
-		),
-		false,
-	);
-	assert.equal(retryable("page.goto: net::ERR_ECONNRESET"), true);
-	assert.equal(retryable("page.goto: Timeout 30000ms exceeded"), true);
-	assert.equal(retryable("source_unavailable: USAA reported an outage"), true);
+test("a closed browser while waiting for the member ID field keeps its own error and asks the owner for nothing", async () => {
+	await withUsaaCredentials(async () => {
+		const page = makePasswordStepFailurePage("Welcome to USAA", undefined, {});
+		page.waitForSelector = ((): Promise<never> =>
+			Promise.reject(
+				new Error(
+					"page.waitForSelector: Target page, context or browser has been closed",
+				),
+			)) as Page["waitForSelector"];
+		const interactions = makeInteractionHarness();
+		await assert.rejects(
+			ensureUsaaSession({
+				context: makeContext([[], []]),
+				page,
+				sendInteraction: interactions.sendInteraction,
+			}),
+			/has been closed/,
+		);
+		assert.equal(interactions.requests.length, 0);
+	});
 });

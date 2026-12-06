@@ -518,10 +518,17 @@ async function submitMemberId(
 	// Give React a beat to initialize the form. USAA's SPA renders the
 	// memberId input immediately but hasn't bound React event handlers yet —
 	// filling in that <1s window produces a value that React discards.
+	// Only a wait that ran out of time means the form is missing. Any other
+	// failure (a closed page or browser) keeps its own error.
 	const formShown = await page
 		.waitForSelector(MEMBER_ID_INPUT, { timeout: 20_000 })
 		.then((): true => true)
-		.catch((): false => false);
+		.catch((err: unknown): false => {
+			if (err instanceof Error && err.name === "TimeoutError") {
+				return false;
+			}
+			throw err;
+		});
 	if (!formShown) {
 		return "form_missing";
 	}
@@ -565,9 +572,8 @@ async function probeInputs(page: Page): Promise<InputProbe[]> {
 
 /**
  * The member ID field never appeared. Never fill or submit a credential here:
- * save evidence, ask the owner to sign in by hand, and fail terminally (not
- * retryable: a scheduler retry reaches the same page) only if that does not
- * produce a verified session.
+ * save evidence, ask the owner to sign in by hand, and fail terminally only if
+ * that does not produce a verified session.
  */
 async function handleSignInFormMissing({
 	assist,
@@ -580,12 +586,6 @@ async function handleSignInFormMissing({
 	await capture
 		?.captureDom(page, "usaa-member-id-missing")
 		.catch((): undefined => undefined);
-	const body = await page
-		.locator("body")
-		.innerText()
-		.catch((): string => "");
-	const classification = classifyUsaaLoginStepFailure(body);
-	const inputs = await probeInputs(page);
 	if (
 		await requestManualLoginRecovery(
 			{
@@ -600,12 +600,10 @@ async function handleSignInFormMissing({
 	) {
 		return true;
 	}
-	// Not retryable: a scheduler retry reaches the same page. The leading code
-	// token is what USAA_RETRYABLE_PATTERN (connectors/usaa/index.ts) exempts,
-	// so a classification of source_unavailable cannot flip this to retryable.
-	throw new Error(
-		`usaa_sign_in_form_missing classification=${classification} url=${page.url()} inputs=${JSON.stringify(inputs)}; manual action did not establish a session`,
-	);
+	// A bare code-shaped message becomes the failure's typed code, so the app
+	// can name the reason, and it matches no retryable pattern: a scheduler
+	// retry would reach the same page. The page itself is in the capture above.
+	throw new Error("usaa_sign_in_form_missing");
 }
 
 async function handlePasswordFieldStall(

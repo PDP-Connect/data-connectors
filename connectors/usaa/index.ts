@@ -4113,12 +4113,8 @@ async function maybeRunCreditCardBillingStreams(
 
 // ─── Connector entry point ────────────────────────────────────────────────
 
-// `usaa_sign_in_form_missing` (auto-login/usaa.ts) is exempt: a scheduler retry
-// reaches the same page, and its diagnostic can carry `source_unavailable` or
-// a url containing "timeout". The session-establish wrapper tests both the raw
-// message and `usaa_session_failed: <message>`, so allow that prefix.
 export const USAA_RETRYABLE_PATTERN =
-	/^(?!(?:usaa_session_failed: )?usaa_sign_in_form_missing)[\s\S]*(?:ECONN|ETIMEDOUT|timeout|source_unavailable)/i;
+	/ECONN|ETIMEDOUT|timeout|source_unavailable/i;
 
 // Guarded so `import "./index.ts"` in tests doesn't spin up the runtime
 // and block the Node event loop on stdin. Only fires when this module
