@@ -6,7 +6,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { hydrateMediaBytes } from "./local-media-blob-hydration.ts";
+import { hydratePhotoMediaBytes } from "./photo-local-media-hydration.ts";
 
 for (const status of [500, 408, 429, "transport", 415] as const) {
 	test(`local media classifies blob upload failure ${status}`, async (t) => {
@@ -38,7 +38,7 @@ for (const status of [500, 408, 429, "transport", 415] as const) {
 				new Response(JSON.stringify({ error: "fixture failure" }), { status }),
 			);
 		});
-		const result = await hydrateMediaBytes({
+		const result = await hydratePhotoMediaBytes({
 			connectorId: "fixture",
 			filePath,
 			fileName: "fixture.jpg",

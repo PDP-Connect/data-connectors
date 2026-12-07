@@ -37,10 +37,10 @@ import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/conn
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
-	hydrateMediaBytes,
 	resolveMaxMediaBytes,
 	sanitizeHydrationError,
 } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
+import { hydratePhotoMediaBytes } from "../../packages/polyfill-connectors/src/photo-local-media-hydration.ts";
 import {
 	buildLocationRecord,
 	buildPhotoRecord,
@@ -427,7 +427,7 @@ async function buildPhotoRecordForFile(
 		return null;
 	}
 	const ts = new Date(tsMs).toISOString();
-	const hydration = await hydrateMediaBytes({
+	const hydration = await hydratePhotoMediaBytes({
 		connectorId: "https://registry.pdpp.dev/connectors/google-takeout",
 		fileName: file.name,
 		filePath: join(file.dir, file.name),

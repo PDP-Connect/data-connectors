@@ -37,14 +37,8 @@ export type ReferenceBlobUploadFailureKind =
 	| "source_content_failed"
 	| "transport";
 
-// Keep the broad HTTP family stable for callers that classify existing
-// activity receipts. A second classification distinguishes retryable 4xx
-// responses without asking callers to parse diagnostic text.
-type RetryableHttpFailure = "request_timeout" | "rate_limited";
-
 export class ReferenceBlobUploadFailure extends Error {
 	readonly kind: ReferenceBlobUploadFailureKind;
-	readonly retryableHttp?: RetryableHttpFailure;
 
 	constructor(
 		kind: ReferenceBlobUploadFailureKind,
@@ -262,18 +256,6 @@ function httpFailureKind(status: number): ReferenceBlobUploadFailureKind {
 	return "transport";
 }
 
-function retryableHttpFailure(
-	status: number,
-): RetryableHttpFailure | undefined {
-	if (status === 408) {
-		return "request_timeout";
-	}
-	if (status === 429) {
-		return "rate_limited";
-	}
-	return undefined;
-}
-
 async function fetchUploadResponse(args: {
 	fetchFn: typeof fetch;
 	requestInit: StreamingRequestInit;
@@ -333,14 +315,10 @@ async function validatedBlobUploadResponse(
 				? (extractErrorFieldMessage((body as Record<string, unknown>).error) ??
 					response.statusText)
 				: response.statusText;
-		const failure = new ReferenceBlobUploadFailure(
+		throw new ReferenceBlobUploadFailure(
 			httpFailureKind(response.status),
 			`blob upload failed (${response.status}): ${message}`,
 		);
-		const retryableHttp = retryableHttpFailure(response.status);
-		throw retryableHttp === undefined
-			? failure
-			: Object.assign(failure, { retryableHttp });
 	}
 	if (!isBlobUploadResponse(body)) {
 		throw new ReferenceBlobUploadFailure(

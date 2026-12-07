@@ -55,7 +55,7 @@
  *
  * BLOB HYDRATION: media bytes are read, sha256-hashed, and (when the
  * runtime has blob-upload bindings configured) uploaded through
- * src/local-media-blob-hydration.ts — the SAME shared hydration module
+ * src/photo-local-media-hydration.ts — the same photo hydration module
  * google_takeout's photos stream uses, so size-cap enforcement, MIME
  * detection, hydration-status vocabulary, and the reference-blob-uploader
  * call are implemented exactly once, not duplicated per connector. A
@@ -74,10 +74,8 @@ import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/sr
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import {
-	hydrateMediaBytes,
-	resolveMaxMediaBytes,
-} from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
+import { resolveMaxMediaBytes } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
+import { hydratePhotoMediaBytes } from "../../packages/polyfill-connectors/src/photo-local-media-hydration.ts";
 import {
 	advanceCursor,
 	buildPhotoRecord,
@@ -294,7 +292,7 @@ runConnector({
 		for await (const file of walkDir(dir, unsupported)) {
 			fileCount += 1;
 			const filename = basename(file.path);
-			const hydration = await hydrateMediaBytes({
+			const hydration = await hydratePhotoMediaBytes({
 				connectorId: CONNECTOR_ID,
 				fileName: filename,
 				filePath: file.path,
