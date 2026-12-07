@@ -12777,7 +12777,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.38",
+				"version": "0.2.39",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -12874,6 +12874,7 @@
 								"from_name": {
 									"type": ["string", "null"],
 									"x_pdpp_type": "person",
+									"x_pdpp_actor_kind": "person-name",
 									"x_pdpp_role": "actor"
 								},
 								"from_email": {
@@ -16430,7 +16431,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "iMessage (macOS)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16471,6 +16472,7 @@
 				"streams": [
 					{
 						"name": "messages",
+						"required": true,
 						"description": "iMessage + SMS messages from ~/Library/Messages/chat.db (macOS).",
 						"display": {
 							"label": "Your iMessages",
@@ -16488,6 +16490,7 @@
 								},
 								"handle": {
 									"type": ["string", "null"],
+									"x_pdpp_actor_kind": "person-name",
 									"x_pdpp_role": "actor"
 								},
 								"service": {
@@ -30040,7 +30043,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.35",
+				"version": "0.2.36",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30182,6 +30185,7 @@
 					},
 					{
 						"name": "messages",
+						"required": true,
 						"description": "Messages from WhatsApp chat exports.",
 						"display": {
 							"label": "Your WhatsApp messages",
@@ -30199,6 +30203,7 @@
 								},
 								"author": {
 									"type": ["string", "null"],
+									"x_pdpp_actor_kind": "person-name",
 									"x_pdpp_role": "actor"
 								},
 								"content": {

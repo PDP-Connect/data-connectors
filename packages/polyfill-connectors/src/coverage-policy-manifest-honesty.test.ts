@@ -305,7 +305,6 @@ const KNOWN_MISSING_REQUIRED = new Map([
 	["google_takeout.search_history", "d7b77b2dd865f3a5"],
 	["heb.orders", "e101aa13608ba531"],
 	["heb.order_items", "fce890eedac84f8b"],
-	["imessage.messages", "d3da2aabba2487c9"],
 	["linkedin.profile", "3395f862d4b24d20"],
 	["linkedin.experience", "2be57c6594dce57f"],
 	["linkedin.education", "25502e171aedae30"],
@@ -361,7 +360,6 @@ const KNOWN_MISSING_REQUIRED = new Map([
 	["usaa.credit_card_billing", "cbbb29355db0e09c"],
 	["usaa.credit_card_billing_stats", "995822529931b96b"], // re-frozen: currency declarations and event-time role edit only
 	["whatsapp.chats", "f3d331ce4bad905c"], // re-frozen: event-time role edit only
-	["whatsapp.messages", "0ca393093fdd3ee7"],
 	["whatsapp.attachments", "b34fceb4e643d2b0"],
 	["wholefoods.orders", "b53a3045fa8d5242"],
 	["wholefoods.order_items", "64da9ffc7bab5eaf"],

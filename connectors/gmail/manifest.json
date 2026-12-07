@@ -9,7 +9,7 @@
 	},
 	"connector_key": "gmail",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-	"version": "0.2.38",
+	"version": "0.2.39",
 	"display_name": "Gmail",
 	"brand": {
 		"icon": "icon.svg",
@@ -106,6 +106,7 @@
 					"from_name": {
 						"type": ["string", "null"],
 						"x_pdpp_type": "person",
+						"x_pdpp_actor_kind": "person-name",
 						"x_pdpp_role": "actor"
 					},
 					"from_email": {

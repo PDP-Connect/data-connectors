@@ -1,0 +1,48 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import assert from "node:assert/strict";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import test from "node:test";
+import Ajv from "ajv/dist/2020.js";
+
+const connectors = new URL("../connectors/", import.meta.url);
+const load = (url) => JSON.parse(readFileSync(url, "utf8"));
+const validate = new Ajv({ allErrors: true, strict: true }).compile(load(new URL("./connector-manifest.schema.json", import.meta.url)));
+
+test("known sender fields with display names or handles declare their kind", () => {
+  for (const [connector, field] of [["gmail", "from_name"], ["imessage", "handle"], ["whatsapp", "author"]]) {
+    const manifest = load(new URL(`${connector}/manifest.json`, connectors));
+    const actor = manifest.streams.find((stream) => stream.name === "messages").schema.properties[field];
+    assert.equal(actor.x_pdpp_role, "actor", connector);
+    assert.equal(actor.x_pdpp_actor_kind, "person-name", `${connector}/messages/${field}`);
+  }
+});
+
+test("the optional person-name kind requires an actor and cannot overlap a role-value map", () => {
+  const accepts = (field) => validate({ streams: [{ schema: { properties: { sender: field } } }] });
+  const actor = { x_pdpp_role: "actor" };
+  const person = { ...actor, x_pdpp_actor_kind: "person-name" };
+  assert.ok(accepts(actor), "legacy actors still validate");
+  assert.ok(accepts(person));
+  assert.ok(!accepts({ x_pdpp_actor_kind: "person-name" }));
+  assert.ok(!accepts({ ...person, x_pdpp_role: "primary-title" }));
+  assert.ok(!accepts({ ...actor, x_pdpp_actor_kind: "role-value" }));
+  assert.ok(!accepts({ ...person, x_pdpp_actor_values: { self: ["user"] } }));
+});
+
+test("every connector's declared person-name kind is on an actor field and not a role-value mapping", () => {
+  function inspect(value, path) {
+    if (!value || typeof value !== "object") return;
+    if (Object.hasOwn(value, "x_pdpp_actor_kind")) {
+      assert.equal(value.x_pdpp_actor_kind, "person-name", path);
+      assert.equal(value.x_pdpp_role, "actor", path);
+      assert.equal(Object.hasOwn(value, "x_pdpp_actor_values"), false, path);
+    }
+    for (const [key, child] of Object.entries(value)) inspect(child, `${path}/${key}`);
+  }
+  for (const name of readdirSync(connectors).sort()) {
+    const path = new URL(`${name}/manifest.json`, connectors);
+    if (existsSync(path)) inspect(load(path), name);
+  }
+});
