@@ -8318,7 +8318,7 @@
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.10",
+				"version": "0.1.13",
 				"display_name": "COROS (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -8817,7 +8817,7 @@
 					}
 				],
 				"reason_display_messages": {
-					"collection_interrupted": "COROS Training Hub stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
+					"collection_interrupted": "Some COROS records could not be imported. The next sync retries the incomplete period.",
 					"sign_in_required": "COROS Training Hub needs you to sign in again before this can continue.",
 					"source_limit_reached": "This run read as much COROS history as one run allows. The next run continues from where this one stopped.",
 					"source_unreadable": "COROS Training Hub answered with something this connector doesn't recognise, so nothing more was read. COROS may have changed its site; please report this rather than retrying."
@@ -20612,7 +20612,7 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.61",
+				"version": "0.1.63",
 				"display_name": "Oura (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -27412,7 +27412,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.39",
+				"version": "1.0.41",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -27595,7 +27595,7 @@
 				],
 				"reason_display_messages": {
 					"collection_interrupted": "Your export file ended earlier than expected, so some activities are missing. Ask Strava for a fresh copy of your account and upload the new download.",
-					"records_unreadable": "Some entries in your export couldn't be read and were skipped — everything else imported normally. Importing the same file again won't recover them.",
+					"records_unreadable": "Some activities in your export couldn’t be read. Import a corrected export to recover them; importing the same file won’t help.",
 					"sign_in_required": "Strava needs you to sign in again before this can continue.",
 					"source_limit_reached": "We read up to the limit this import allows, so older activities haven't been collected yet.",
 					"source_unreadable": "That file isn't a Strava export we can read. It should be the .zip Strava emails you — not one you've unzipped, and not a single activity file.",
@@ -27619,7 +27619,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.58",
+				"version": "0.1.61",
 				"display_name": "Strava (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -31209,7 +31209,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.37",
+				"version": "0.1.39",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -31243,6 +31243,9 @@
 						"tier": "supported",
 						"rationale": "Live owner testing proved all six streams and checkpointed session reuse; first connection still requires the owner to sign in through the isolated WHOOP browser profile. Promoted to supported by the repository owner for stable parity with the WHOOP connector already shipped in the production desktop app."
 					}
+				},
+				"reason_display_messages": {
+					"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry."
 				},
 				"streams": [
 					{

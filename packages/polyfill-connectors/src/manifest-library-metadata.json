@@ -212,7 +212,7 @@
 		"manifest": {
 			"connector_key": "coros-browser",
 			"reason_display_messages": {
-				"collection_interrupted": "COROS Training Hub stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
+				"collection_interrupted": "Some COROS records could not be imported. The next sync retries the incomplete period.",
 				"sign_in_required": "COROS Training Hub needs you to sign in again before this can continue.",
 				"source_limit_reached": "This run read as much COROS history as one run allows. The next run continues from where this one stopped.",
 				"source_unreadable": "COROS Training Hub answered with something this connector doesn't recognise, so nothing more was read. COROS may have changed its site; please report this rather than retrying."
@@ -854,7 +854,7 @@
 			"connector_key": "strava",
 			"reason_display_messages": {
 				"collection_interrupted": "Your export file ended earlier than expected, so some activities are missing. Ask Strava for a fresh copy of your account and upload the new download.",
-				"records_unreadable": "Some entries in your export couldn't be read and were skipped — everything else imported normally. Importing the same file again won't recover them.",
+				"records_unreadable": "Some activities in your export couldn’t be read. Import a corrected export to recover them; importing the same file won’t help.",
 				"sign_in_required": "Strava needs you to sign in again before this can continue.",
 				"source_limit_reached": "We read up to the limit this import allows, so older activities haven't been collected yet.",
 				"source_unreadable": "That file isn't a Strava export we can read. It should be the .zip Strava emails you — not one you've unzipped, and not a single activity file.",
@@ -996,6 +996,15 @@
 				"wholefoods_order_item_count_unverified": "Some Whole Foods orders were imported, but their item counts could not be checked against your order history",
 				"stream_collection_failed": "Observed Whole Foods records were imported, but the source did not prove the inventory complete. Retry to refresh.",
 				"wholefoods_nutrition_unread": "Some Whole Foods products' nutrition panels could not be read, so those products have no nutrition row. Retry to read them."
+			}
+		}
+	},
+	{
+		"file": "whoop.json",
+		"manifest": {
+			"connector_key": "whoop",
+			"reason_display_messages": {
+				"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry."
 			}
 		}
 	},

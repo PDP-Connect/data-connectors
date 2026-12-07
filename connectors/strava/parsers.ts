@@ -369,6 +369,51 @@ export interface ParsedStart {
 	readonly basis: "utc" | "local" | "unknown";
 }
 
+const START_ZONE_SUFFIX_RE = /(Z|[+-]\d{2}:?\d{2})$/;
+
+/**
+ * A start time as milliseconds since the epoch, for ordering only. A start
+ * time with a stated zone (`Z`, `+02:00`, `+0200`) is read exactly; one with
+ * no zone is read as UTC so the order is total and repeatable. Null when the
+ * text is not a date at all. String order is wrong across zones: `06:00+05:00`
+ * is 01:00Z, which sorts after `02:00Z` as text but before it in time.
+ */
+export function startInstantMs(iso: string): number | null {
+	const zone = START_ZONE_SUFFIX_RE.exec(iso)?.[1];
+	let text = iso;
+	if (zone === undefined) {
+		text = `${iso}Z`;
+	} else if (zone !== "Z" && !zone.includes(":")) {
+		text = `${iso.slice(0, -2)}:${iso.slice(-2)}`;
+	}
+	const ms = Date.parse(text);
+	return Number.isNaN(ms) ? null : ms;
+}
+/** Store a checkpoint at an unambiguous instant without changing the record's source clock. */
+export function canonicalStartCursor(
+	iso: string | null | undefined,
+): string | null {
+	if (!iso) return null;
+	const ms = startInstantMs(iso);
+	return ms === null
+		? null
+		: new Date(ms).toISOString().replace(/\.000Z$/, "Z");
+}
+
+/** True when `start` is strictly before `cursor` in time. Unreadable times fall back to string order. */
+export function startIsBefore(start: string, cursor: string): boolean {
+	const a = startInstantMs(start);
+	const b = startInstantMs(cursor);
+	return a !== null && b !== null ? a < b : start < cursor;
+}
+
+/** True when `start` is strictly after `cursor` in time. Unreadable times fall back to string order. */
+export function startIsAfter(start: string, cursor: string): boolean {
+	const a = startInstantMs(start);
+	const b = startInstantMs(cursor);
+	return a !== null && b !== null ? a > b : start > cursor;
+}
+
 function validActivityDay(day: string): boolean {
 	const midnight = new Date(day + "T00:00:00Z");
 	return (
