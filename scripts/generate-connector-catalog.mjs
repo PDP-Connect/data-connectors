@@ -387,6 +387,12 @@ async function readPublishedMetadata({
     connector_key: connectorKey,
     connector_id: config.connector_id,
     display_name: config.display_name,
+    ...(profile.source?.id === undefined ? {} : {
+      source: {
+        id: profile.source.id,
+        ...(profile.source.display?.name === undefined ? {} : { display: { name: profile.source.display.name } }),
+      },
+    }),
     tier: config.tier,
     runtime_requirements: { bindings: projectCatalogBindings(bindings) },
     setup: { modality: modality ?? null },
@@ -422,6 +428,7 @@ export async function generateConnectorCatalog({
   generatedAt,
   previousCatalog = null,
   refreshMetadata = false,
+  catalogVersion = "1.0",
   connectors = PUBLISHABLE_CONNECTORS,
   credential = undefined,
   scheme = "https",
@@ -431,6 +438,9 @@ export async function generateConnectorCatalog({
   lookupImpl = lookupManifest,
   fetchImpl = fetch,
 }) {
+  if (!["1.0", "1.1"].includes(catalogVersion)) {
+    throw new Error("catalog version must be 1.0 or 1.1");
+  }
   // Check identities and exclusions before any request. Development-tier
   // readiness is checked against published metadata after it is read.
   for (const connector of connectors) assertPublishableRow(connector);
@@ -495,9 +505,14 @@ export async function generateConnectorCatalog({
       .sort((left, right) => compareSemver(parseSemver(left.version), parseSemver(right.version)));
     if (versions.length === 0) continue;
     const latest = versions.at(-1);
-    const metadata = !refreshMetadata && known?.latest.version === latest.version && known.latest.digest === latest.digest
+    const metadata = !refreshMetadata &&
+      // A v1.0 cache never recorded source identity. Fetch the same digest on
+      // upgrade; a missing source in v1.1 is already an observed absence.
+      (catalogVersion === "1.0" || previousCatalog?.catalog_version === "1.1") &&
+      known?.latest.version === latest.version && known.latest.digest === latest.digest
       ? { connector_key: known.connector_key, connector_id: known.connector_id, display_name: known.display_name,
-        tier: known.tier, runtime_requirements: known.runtime_requirements, setup: known.setup, version: latest.version }
+        tier: known.tier, runtime_requirements: known.runtime_requirements, setup: known.setup, version: latest.version,
+        ...(known.source === undefined ? {} : { source: known.source }) }
       : await readPublishedMetadata({
         registry,
         repository: name,
@@ -509,20 +524,24 @@ export async function generateConnectorCatalog({
         fetchImpl,
       });
     assertDevelopmentTier(connector, metadata);
+    const { source, ...connectorMetadata } = metadata;
     catalogConnectors.push({
-      ...metadata,
+      ...connectorMetadata,
+      ...(catalogVersion === "1.1" && source !== undefined ? { source } : {}),
       latest: { version: metadata.version, digest: latest.digest },
       versions,
     });
   }
   const catalog = {
-    catalog_version: "1.0",
+    catalog_version: catalogVersion,
     generated_at: new Date(Date.parse(generatedAt)).toISOString(),
     source_commit: sourceCommit,
     connectors: catalogConnectors.map(({ version, ...connector }) => connector),
   };
   if (previousCatalog !== null) {
-    const comparable = (value) => JSON.stringify(sortObjectKeys(value.connectors));
+    const comparable = (value) => JSON.stringify(sortObjectKeys({
+      catalog_version: value.catalog_version, connectors: value.connectors,
+    }));
     if (comparable(catalog) === comparable(previousCatalog) &&
         (!refreshMetadata || sourceCommit === previousCatalog.source_commit)) {
       catalog.generated_at = previousCatalog.generated_at;
@@ -596,6 +615,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       sourceCommit,
       generatedAt,
       previousCatalog,
+      catalogVersion: args["catalog-version"] ?? "1.0",
       refreshMetadata: args["refresh-metadata"] === "true",
       scheme: process.env.CONNECTOR_CATALOG_SCHEME === "http" ? "http" : "https",
       timeoutMs: Number(process.env.CONNECTOR_CATALOG_TIMEOUT_MS) || undefined,
