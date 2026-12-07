@@ -26,8 +26,11 @@ const primaryAmounts = new Map([
   ["usaa/credit_card_billing_stats/properties/current_balance_cents", "currency_minor_units"],
   ["wholefoods/orders/properties/total_cents", "currency_minor_units"],
   ["wholefoods/order_items/properties/line_total_cents", "currency_minor_units"],
+  ["ynab/account_stats/properties/balance", "currency_milliunits"],
+  ["ynab/categories/properties/balance", "currency_milliunits"],
+  ["ynab/month_categories/properties/balance", "currency_milliunits"],
+  ["ynab/scheduled_transactions/properties/amount", "currency_milliunits"],
   ["ynab/transactions/properties/amount", "currency_milliunits"],
-
 ]);
 
 const secondaryMoney = new Map([
@@ -38,6 +41,20 @@ const secondaryMoney = new Map([
   ["usaa/credit_card_billing_stats/properties/available_credit_cents", "Unused capacity is not the current card balance."],
   ["usaa/credit_card_billing_stats/properties/cash_rewards_cents", "Rewards accrued are separate from the card balance."],
   ["wholefoods/order_items/properties/unit_price_cents", "Price per unit is not the total for the line item."],
+  ["ynab/account_stats/properties/cleared_balance", "Cleared entries make up only part of the account balance."],
+  ["ynab/account_stats/properties/uncleared_balance", "Uncleared entries make up only part of the account balance."],
+  ["ynab/categories/properties/budgeted", "Assigned funds are distinct from the remaining category balance."],
+  ["ynab/categories/properties/activity", "Spending activity is distinct from the remaining category balance."],
+  ["ynab/categories/properties/goal_target", "The funding target is distinct from the remaining category balance."],
+  ["ynab/categories/properties/goal_under_funded", "The amount still due this period is progress toward the funding target."],
+  ["ynab/categories/properties/goal_overall_funded", "The amount funded across periods is progress toward the funding target."],
+  ["ynab/categories/properties/goal_overall_left", "The amount still due across periods is progress toward the funding target."],
+  ["ynab/month_categories/properties/budgeted", "Assigned funds are distinct from the remaining category balance."],
+  ["ynab/month_categories/properties/activity", "Spending activity is distinct from the remaining category balance."],
+  ["ynab/month_categories/properties/goal_target", "The funding target is distinct from the remaining category balance."],
+  ["ynab/month_categories/properties/goal_under_funded", "The amount still due this period is progress toward the funding target."],
+  ["ynab/month_categories/properties/goal_overall_funded", "The amount funded across periods is progress toward the funding target."],
+  ["ynab/month_categories/properties/goal_overall_left", "The amount still due across periods is progress toward the funding target."],
 ]);
 
 function isMoney(schema) {

@@ -484,7 +484,7 @@ test("extractContent: code and execution output are fenced so markdown keeps the
 	]) {
 		const out = extractContent(content) as string;
 		const lines = out.split("\n");
-		const open = lines[0].match(/^(`+)/)?.[1] ?? "";
+		const open = lines[0]?.match(/^(`+)/)?.[1] ?? "";
 		assert.ok(open.length >= 5, "fence is longer than the longest inner run (4)");
 		assert.equal(lines[lines.length - 1], open, "closing fence matches");
 		assert.equal(lines.slice(1, -1).join("\n"), nested, "body is verbatim");
@@ -2302,9 +2302,11 @@ test("record content: unrecognized shapes are capped then fenced; quote excerpts
 	}) as string;
 	const lines = big.split("\n");
 	assert.equal(lines.length, 3);
-	assert.match(lines[0], /^`{3,}$/);
-	assert.equal(lines[2], lines[0]);
-	assert.ok(lines[1].endsWith("…"));
+	const [opening, content, closing] = lines;
+	assert.ok(opening && content);
+	assert.match(opening, /^`{3,}$/);
+	assert.equal(closing, opening);
+	assert.ok(content.endsWith("…"));
 
 	// Title and link stay prose; the excerpt is fenced.
 	assert.equal(

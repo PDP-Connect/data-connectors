@@ -270,6 +270,7 @@ interface ManifestStream {
 	name: string;
 	required: boolean;
 	schema: { properties: Record<string, unknown>; required?: string[] };
+	singular_label?: string;
 }
 
 function manifestStreamList(): ManifestStream[] {
@@ -375,6 +376,7 @@ test("parity: every health-area stream declares the same contract, differing onl
 			name: _name,
 			description: _description,
 			display: _display,
+			singular_label: _singularLabel,
 			...contract
 		} = stream;
 		return JSON.stringify(contract);
