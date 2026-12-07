@@ -9,7 +9,7 @@
 	},
 	"connector_key": "muse",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-	"version": "0.1.21",
+	"version": "0.1.22",
 	"display_name": "Muse (Meta)",
 	"brand": {
 		"icon": "icon.svg",
@@ -136,6 +136,7 @@
 					},
 					"role": {
 						"type": ["string", "null"],
+						"x_pdpp_actor_values": {"self": ["user"], "service": ["assistant"]},
 						"x_pdpp_role": "actor"
 					},
 					"text": {

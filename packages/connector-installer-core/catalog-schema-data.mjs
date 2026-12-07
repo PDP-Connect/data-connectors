@@ -250,13 +250,40 @@ export const connectorManifestSchema = {
     }
   ],
   "$defs": {
+    "actorValues": {
+      "description": "Literal actor-role values for rendering roles in a conversation. Values must not overlap classes.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "self": {
+          "$ref": "#/$defs/actorValueList"
+        },
+        "service": {
+          "$ref": "#/$defs/actorValueList"
+        },
+        "other": {
+          "$ref": "#/$defs/actorValueList"
+        },
+        "step": {
+          "$ref": "#/$defs/actorValueList"
+        }
+      }
+    },
+    "actorValueList": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
     "actorAnnotatedSchema": {
       "anyOf": [
         {
           "type": "boolean"
         },
         {
-          "$comment": "The actor annotation rules hold at any depth: every schema-valued keyword is checked, so x_pdpp_actor_kind cannot be placed under items, additionalProperties, a combinator or a definition to avoid them.",
+          "$comment": "The actor annotation rules hold at any depth: every schema-valued keyword is checked, so actor annotations cannot be placed under items, additionalProperties, a combinator or a definition to avoid them.",
           "type": "object",
           "properties": {
             "x_pdpp_role": {},
@@ -264,6 +291,9 @@ export const connectorManifestSchema = {
               "enum": [
                 "person-name"
               ]
+            },
+            "x_pdpp_actor_values": {
+              "$ref": "#/$defs/actorValues"
             },
             "items": {
               "$ref": "#/$defs/actorAnnotatedSchema"
@@ -370,6 +400,26 @@ export const connectorManifestSchema = {
                 "const": "actor"
               },
               "x_pdpp_actor_values": false
+            }
+          },
+          "else": {
+            "if": {
+              "required": [
+                "x_pdpp_actor_values"
+              ],
+              "properties": {
+                "x_pdpp_actor_values": {}
+              }
+            },
+            "then": {
+              "required": [
+                "x_pdpp_role"
+              ],
+              "properties": {
+                "x_pdpp_role": {
+                  "const": "actor"
+                }
+              }
             }
           }
         }

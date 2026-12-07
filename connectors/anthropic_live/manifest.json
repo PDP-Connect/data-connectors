@@ -9,7 +9,7 @@
 	},
 	"connector_key": "anthropic-live",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-	"version": "0.3.31",
+	"version": "0.3.32",
 	"display_name": "Claude (Live Session)",
 	"brand": {
 		"icon": "icon.svg",
@@ -163,6 +163,7 @@
 					"conversation_id": { "type": "string" },
 					"role": {
 						"type": ["string", "null"],
+						"x_pdpp_actor_values": {"self": ["human"], "service": ["assistant"]},
 						"x_pdpp_role": "actor"
 					},
 					"parent_id": {

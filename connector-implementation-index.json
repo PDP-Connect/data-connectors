@@ -431,7 +431,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.77",
+				"version": "0.2.78",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -770,6 +770,10 @@
 								},
 								"role": {
 									"type": ["string", "null"],
+									"x_pdpp_actor_values": {
+										"self": ["human"],
+										"service": ["assistant"]
+									},
 									"x_pdpp_role": "actor"
 								},
 								"parent_id": {
@@ -1150,7 +1154,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.3.31",
+				"version": "0.3.32",
 				"display_name": "Claude (Live Session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -1318,6 +1322,10 @@
 								},
 								"role": {
 									"type": ["string", "null"],
+									"x_pdpp_actor_values": {
+										"self": ["human"],
+										"service": ["assistant"]
+									},
 									"x_pdpp_role": "actor"
 								},
 								"parent_id": {
@@ -4718,7 +4726,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.30",
+				"version": "0.3.31",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -4883,6 +4891,11 @@
 								},
 								"role": {
 									"type": ["string", "null"],
+									"x_pdpp_actor_values": {
+										"self": ["user"],
+										"service": ["assistant"],
+										"step": ["tool", "system"]
+									},
 									"x_pdpp_role": "actor"
 								},
 								"content": {
@@ -6344,7 +6357,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.38",
+				"version": "0.3.39",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -6526,6 +6539,10 @@
 								},
 								"role": {
 									"type": ["string", "null"],
+									"x_pdpp_actor_values": {
+										"self": ["user"],
+										"service": ["assistant"]
+									},
 									"x_pdpp_role": "actor"
 								},
 								"type": {
@@ -7445,7 +7462,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.23",
+				"version": "0.3.24",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -7643,6 +7660,11 @@
 								},
 								"role": {
 									"type": ["string", "null"],
+									"x_pdpp_actor_values": {
+										"self": ["user"],
+										"service": ["assistant"],
+										"step": ["developer"]
+									},
 									"x_pdpp_role": "actor"
 								},
 								"type": {
@@ -16701,7 +16723,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -17370,6 +17392,10 @@
 								"role": {
 									"type": ["string", "null"],
 									"description": "Who wrote the message (e.g. user, assistant).",
+									"x_pdpp_actor_values": {
+										"self": ["user"],
+										"service": ["assistant"]
+									},
 									"x_pdpp_role": "actor"
 								},
 								"content": {
@@ -19296,7 +19322,7 @@
 				},
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "Muse (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -19423,6 +19449,10 @@
 								},
 								"role": {
 									"type": ["string", "null"],
+									"x_pdpp_actor_values": {
+										"self": ["user"],
+										"service": ["assistant"]
+									},
 									"x_pdpp_role": "actor"
 								},
 								"text": {
@@ -20981,7 +21011,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "Perplexity (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -21135,6 +21165,10 @@
 								},
 								"role": {
 									"type": "string",
+									"x_pdpp_actor_values": {
+										"self": ["user"],
+										"service": ["assistant"]
+									},
 									"x_pdpp_role": "actor",
 									"enum": ["user", "assistant"]
 								},
