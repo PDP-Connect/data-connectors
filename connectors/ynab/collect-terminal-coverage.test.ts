@@ -42,7 +42,7 @@ import type {
 	EmittedMessage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
-import { ynabCollect } from "./index.ts";
+import { type YnabRequest, ynabCollect } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
 const BUDGET_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -217,6 +217,7 @@ function makeCtx(
 	ctx: CollectContext;
 	emitted: ReturnType<typeof makeRecordingEmit>["emitted"];
 	messages: EmittedMessage[];
+	events: ReturnType<typeof makeRecordingEmit>["events"];
 } {
 	const harness = makeRecordingEmit(validateRecord);
 	const ctx: CollectContext = {
@@ -235,7 +236,12 @@ function makeCtx(
 		sendInteraction: () => Promise.reject(new Error("not used")),
 		state,
 	};
-	return { ctx, emitted: harness.emitted, messages: harness.protocolMessages };
+	return {
+		ctx,
+		emitted: harness.emitted,
+		messages: harness.protocolMessages,
+		events: harness.events,
+	};
 }
 
 function coverageFor(
@@ -545,10 +551,7 @@ test("ynabCollect: established zero streams prove empty only after a fresh provi
 	}
 	assert.equal(knowledgeSeenFor(`/budgets/${BUDGET_A}/categories`), undefined);
 	assert.equal(knowledgeSeenFor(`/budgets/${BUDGET_A}/payees`), undefined);
-	assert.equal(
-		knowledgeSeenFor(`/budgets/${BUDGET_A}/transactions`),
-		undefined,
-	);
+	assert.equal(knowledgeSeenFor(`/budgets/${BUDGET_A}/transactions`), 30);
 	assert.equal(knowledgeSeenFor(`/budgets/${BUDGET_A}/months`), undefined);
 	assert.equal(
 		knowledgeSeenFor(`/budgets/${BUDGET_A}/scheduled_transactions`),
@@ -560,8 +563,8 @@ test("ynabCollect: established zero streams prove empty only after a fresh provi
 	]);
 	assert.deepEqual(requestsFor(`/budgets/${BUDGET_A}/payees`), [20, undefined]);
 	assert.deepEqual(requestsFor(`/budgets/${BUDGET_A}/transactions`), [
-		30,
 		undefined,
+		30,
 	]);
 	assert.deepEqual(requestsFor(`/budgets/${BUDGET_A}/months`), [40, undefined]);
 	assert.deepEqual(requestsFor(`/budgets/${BUDGET_A}/scheduled_transactions`), [
@@ -905,3 +908,144 @@ test("ynabCollect: an account present in run 1 and absent from run 2's full list
 // only the `request` boundary faked; this file intentionally keeps their
 // count to the minimum the distinct scenarios (fresh/zero/malformed/
 // incremental) require.
+
+const TXN_PATH = `/budgets/${BUDGET_A}/transactions`;
+const ORDINARY_TXN = "66666666-6666-4666-8666-666666666666";
+const HISTORICAL_TXN = "77777777-7777-4777-8777-777777777777";
+
+function txn(id: string, fields: Record<string, unknown> = {}) {
+	return {
+		id,
+		date: "2026-04-10",
+		account_id: ACCOUNT_1,
+		amount: -1000,
+		approved: true,
+		cleared: "cleared",
+		deleted: false,
+		...fields,
+	};
+}
+
+type TxnAnswer = (options: {
+	knowledge?: number;
+	sinceDate?: string;
+}) => unknown;
+function txnRequest(
+	window: TxnAnswer,
+	detail?: (id: string) => unknown,
+): YnabRequest {
+	const delegate = fakeRequest([{ id: BUDGET_A }]).request;
+	return async <T>(
+		endpoint: string,
+		token: string,
+		options = {},
+	): Promise<T> => {
+		if (endpoint === TXN_PATH) return window(options) as T;
+		if (detail && endpoint.startsWith(TXN_PATH + "/"))
+			return detail(
+				decodeURIComponent(endpoint.slice(TXN_PATH.length + 1)),
+			) as T;
+		return await delegate<T>(endpoint, token, options);
+	};
+}
+
+function txnCursor(run: ReturnType<typeof makeCtx>) {
+	const message = run.messages.find(
+		(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
+			m.type === "STATE" && m.stream === "transactions",
+	);
+	assert.ok(message);
+	return (message.cursor as Record<string, Record<string, unknown>>)[BUDGET_A];
+}
+
+function assertTransactionsBeforeState(run: ReturnType<typeof makeCtx>) {
+	const stateAt = run.events.findIndex(
+		(e) =>
+			e.kind === "message" &&
+			e.message.type === "STATE" &&
+			e.message.stream === "transactions",
+	);
+	const rowAt = run.events.findLastIndex(
+		(e) => e.kind === "record" && e.stream === "transactions",
+	);
+	assert.ok(
+		rowAt >= 0 && stateAt > rowAt,
+		"STATE follows the last transaction record",
+	);
+}
+
+test("YNAB first transaction run explicitly requests its whole history", async () => {
+	const run = makeCtx(["transactions"]);
+	await ynabCollect(
+		run.ctx,
+		txnRequest((options) => {
+			assert.deepEqual(options, { sinceDate: "1900-01-01" });
+			return {
+				data: {
+					transactions: [txn(HISTORICAL_TXN, { date: "2008-01-01" })],
+					server_knowledge: 50,
+				},
+			};
+		}),
+	);
+	assert.equal(run.emitted[0]?.data.id, HISTORICAL_TXN);
+	assert.equal(txnCursor(run).history_backfilled, true);
+	assertTransactionsBeforeState(run);
+});
+
+test("YNAB existing cursor fills old history once, with delta taking precedence", async () => {
+	const run = makeCtx(["transactions"], {
+		transactions: { [BUDGET_A]: { server_knowledge: 40 } },
+	});
+	const calls: Array<{ knowledge?: number; sinceDate?: string }> = [];
+	const request = txnRequest((options) => {
+		calls.push(options);
+		const rows =
+			options.knowledge === undefined
+				? [
+						txn(HISTORICAL_TXN, { date: "2008-01-01" }),
+						txn(ORDINARY_TXN, { amount: -2000 }),
+					]
+				: [txn(ORDINARY_TXN, { amount: -3000 })];
+		return { data: { transactions: rows, server_knowledge: 50 } };
+	});
+	await ynabCollect(run.ctx, request);
+	assert.deepEqual(calls, [{ sinceDate: "1900-01-01" }, { knowledge: 40 }]);
+	assert.deepEqual(
+		run.emitted.map(({ data }) => [data.id, data.amount]),
+		[
+			[HISTORICAL_TXN, -1000],
+			[ORDINARY_TXN, -3000],
+		],
+	);
+	assert.deepEqual(txnCursor(run), {
+		server_knowledge: 50,
+		history_backfilled: true,
+	});
+	assertTransactionsBeforeState(run);
+	calls.length = 0;
+	await ynabCollect(
+		makeCtx(["transactions"], { transactions: { [BUDGET_A]: txnCursor(run) } })
+			.ctx,
+		request,
+	);
+	assert.deepEqual(calls, [{ knowledge: 50 }]);
+});
+
+test("YNAB failed history backfill emits delta rows but holds its marker and cursor", async () => {
+	const run = makeCtx(["transactions"], {
+		transactions: { [BUDGET_A]: { server_knowledge: 40 } },
+	});
+	await ynabCollect(
+		run.ctx,
+		txnRequest((options) => {
+			if (options.knowledge === undefined) throw new Error("ynab_http_500");
+			return {
+				data: { transactions: [txn(ORDINARY_TXN)], server_knowledge: 50 },
+			};
+		}),
+	);
+	assert.deepEqual(txnCursor(run), { server_knowledge: 40 });
+	assert.equal(run.emitted[0]?.data.id, ORDINARY_TXN);
+	assertTransactionsBeforeState(run);
+});

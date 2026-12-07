@@ -427,7 +427,9 @@ export function createYnabRequest(
 					});
 					const retryAfter = res.headers.get("retry-after");
 					return {
-						body: res.ok ? await res.text() : await res.text().catch((): string => ""),
+						body: res.ok
+							? await res.text()
+							: await res.text().catch((): string => ""),
 						...(retryAfter === null
 							? {}
 							: { headers: { "retry-after": retryAfter } }),
@@ -1565,6 +1567,14 @@ export function aggregatePayeeLocationsCoverage(
 	};
 }
 
+const TRANSACTION_HISTORY_FLOOR = "1900-01-01";
+
+interface YnabTransactionCursor {
+	server_knowledge?: number;
+	since_date?: string;
+	history_backfilled?: true;
+}
+
 async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 	const {
 		budgetId,
@@ -1581,16 +1591,23 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 	const stream = requested.get("transactions");
 	const knowledge = priorKnowledge(state, "transactions", budgetId);
 	const txnState = state.transactions as
-		| Record<string, { server_knowledge?: number; since_date?: string }>
+		| Record<string, YnabTransactionCursor>
 		| undefined;
-	const priorSinceDate = txnState?.[budgetId]?.since_date;
+	const prior = txnState?.[budgetId];
 	const scopeSince = stream?.time_range?.since
 		? utcDateForTimestamp(stream.time_range.since)
 		: undefined;
+	const requestedSince = [scopeSince, prior?.since_date]
+		.filter(
+			(value): value is string =>
+				typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value),
+		)
+		.sort()
+		.at(-1);
 	const sinceDate =
-		knowledge === undefined
-			? scopeSince || priorSinceDate || undefined
-			: undefined;
+		requestedSince && requestedSince > TRANSACTION_HISTORY_FLOOR
+			? requestedSince
+			: TRANSACTION_HISTORY_FLOOR;
 	await progress("Fetching YNAB transactions window", {
 		stream: "transactions",
 		phase: "fetch",
@@ -1623,40 +1640,64 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		}
 	}
 
-	let res = await request<YnabTransactionsResponse>(
-		`/budgets/${budgetId}/transactions`,
-		token,
-		{
-			...(knowledge === undefined ? {} : { knowledge }),
-			...(sinceDate === undefined ? {} : { sinceDate }),
-		},
-		progress,
-		{
-			stream: "transactions",
-			phase: "fetch",
-			offset_ordinal: budgetOrdinal,
-			cursor_present: knowledge !== undefined || sinceDate !== undefined,
-		},
-	);
-	let enumeratedFresh = knowledge === undefined;
-	if (!enumeratedFresh && res.data.transactions.length === 0) {
-		res = await request<YnabTransactionsResponse>(
-			`/budgets/${budgetId}/transactions`,
+	const transactionPath = `/budgets/${budgetId}/transactions`;
+	const readWindow = async (options: YnabFetchOptions) => {
+		const res = await request<YnabTransactionsResponse>(
+			transactionPath,
 			token,
-			{},
+			options,
 			progress,
 			{
 				stream: "transactions",
 				phase: "fetch",
 				offset_ordinal: budgetOrdinal,
-				cursor_present: false,
+				cursor_present: options.knowledge !== undefined,
 			},
 		);
-		enumeratedFresh = true;
+		if (
+			!Array.isArray(res?.data?.transactions) ||
+			!Number.isSafeInteger(res.data.server_knowledge) ||
+			res.data.server_knowledge < 0
+		) {
+			throw new Error("ynab_response_malformed: invalid transaction window");
+		}
+		return res.data;
+	};
+	let historyBackfilled = prior?.history_backfilled === true;
+	let backfillFailed = false;
+	let backfill: YnabTransactionsResponse["data"] | undefined;
+	if (knowledge !== undefined && !historyBackfilled) {
+		try {
+			backfill = await readWindow({ sinceDate });
+			historyBackfilled = true;
+		} catch (error) {
+			if (isYnabRetryableError(error)) throw error;
+			backfillFailed = true;
+		}
 	}
+	const window = await readWindow(
+		knowledge === undefined ? { sinceDate } : { knowledge },
+	);
+	if (knowledge === undefined) historyBackfilled = true;
+	const fallback =
+		knowledge !== undefined &&
+		window.transactions.length === 0 &&
+		!backfill &&
+		!backfillFailed
+			? await readWindow({ sinceDate })
+			: undefined;
+	const enumeratedFresh = knowledge === undefined || !!backfill || !!fallback;
+	// An upgrade full read supplies live history only. The normal window is read
+	// afterward and takes precedence. Keep its cursor even if a subsequent
+	// fallback snapshot has a newer value; the next delta must see that gap.
+	const byId = new Map<string, YnabTransaction>();
+	for (const row of backfill?.transactions ?? []) {
+		if (row.deleted === false) byId.set(row.id, row);
+	}
+	for (const row of (fallback ?? window).transactions) byId.set(row.id, row);
 	let emittedTransactions = 0;
 	const records: RecordData[] = [];
-	for (const t of res.data.transactions) {
+	for (const t of byId.values()) {
 		if (!withinTimeRange(t.date, stream?.time_range)) {
 			continue;
 		}
@@ -1669,19 +1710,22 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		stream: "transactions",
 		phase: "page",
 		offset_ordinal: budgetOrdinal,
-		item_count: res.data.transactions.length,
-		total_seen: res.data.transactions.length,
+		item_count: byId.size,
+		total_seen: byId.size,
 		cursor_present: true,
 		count: emittedTransactions,
-		total: res.data.transactions.length,
+		total: byId.size,
 	});
 	const txns =
 		(newState.transactions as
-			| Record<string, { server_knowledge: number; since_date?: string }>
+			| Record<string, YnabTransactionCursor>
 			| undefined) ?? {};
 	txns[budgetId] = {
-		server_knowledge: res.data.server_knowledge,
-		...(sinceDate === undefined ? {} : { since_date: sinceDate }),
+		server_knowledge: backfillFailed
+			? (knowledge ?? window.server_knowledge)
+			: window.server_knowledge,
+		...(requestedSince === undefined ? {} : { since_date: sinceDate }),
+		...(historyBackfilled ? { history_backfilled: true } : {}),
 	};
 	newState.transactions = txns;
 	await emit({
