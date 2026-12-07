@@ -9,7 +9,7 @@
 	},
 	"connector_key": "ynab",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-	"version": "0.3.37",
+	"version": "0.3.38",
 	"display_name": "YNAB",
 	"brand": {
 		"icon": "icon.svg",
@@ -68,6 +68,9 @@
 		"public_listing": {
 			"tier": "supported"
 		}
+	},
+	"reason_display_messages": {
+		"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets. Try syncing again to finish."
 	},
 	"streams": [
 		{
