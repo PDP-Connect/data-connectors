@@ -123,6 +123,7 @@
 		},
 		{
 			"name": "account_stats",
+			"required": true,
 			"description": "Daily balance snapshot for each USAA account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
 			"singular_label": "Your daily USAA account balance",
 			"display": {
@@ -538,6 +539,7 @@
 		},
 		{
 			"name": "credit_card_billing_stats",
+			"required": true,
 			"description": "Daily per-cycle billing snapshot for each credit card, keyed by {card_id}:{YYYY-MM-DD} (UTC). One record per card per calendar day; re-running on the same day with the same values is idempotent. Preserves a balance/rewards/billing-status time series without creating false entity-version churn on the credit_card_billing stream.",
 			"singular_label": "Your daily credit card balance",
 			"display": {

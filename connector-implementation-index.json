@@ -11129,6 +11129,7 @@
 					},
 					{
 						"name": "user_stats",
+						"required": true,
 						"description": "Sampled metrics for the authenticated user, keyed by {user_id}:{YYYY-MM-DD}. One record per calendar day (UTC); re-running on the same day is idempotent. Preserves a time series of follower/following/repo counts without creating false entity-version churn on the user stream.",
 						"singular_label": "Your daily GitHub profile snapshot",
 						"display": {
@@ -11385,6 +11386,7 @@
 					},
 					{
 						"name": "issues",
+						"required": true,
 						"description": "Issues and pull requests across all repos the user has access to, authored by or assigned to them. GitHub's /issues endpoint returns both issues and PRs; the is_pull_request flag lets downstream consumers split them.",
 						"singular_label": "Your issue or PR",
 						"display": {
@@ -24070,6 +24072,7 @@
 					},
 					{
 						"name": "channel_stats",
+						"required": true,
 						"description": "Sampled member counts per channel, keyed by {channel_id}:{YYYY-MM-DD}. One record per channel per calendar day (UTC); re-running on the same day is idempotent. Preserves a time series of membership volume without creating false entity-version churn on the channels stream.",
 						"singular_label": "Daily Slack channel member count",
 						"display": {
@@ -24786,6 +24789,7 @@
 					},
 					{
 						"name": "canvases",
+						"required": true,
 						"description": "Slack Canvas documents attached to channels (mimetype application/vnd.slack-docs, filetype 'quip'). Archive captures canvas metadata; content bodies live behind files.slack.com authenticated URLs and are not materialized here.",
 						"singular_label": "Slack canvas",
 						"display": {
@@ -29117,6 +29121,7 @@
 					},
 					{
 						"name": "account_stats",
+						"required": true,
 						"description": "Daily balance snapshot for each USAA account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
 						"singular_label": "Your daily USAA account balance",
 						"display": {
@@ -29532,6 +29537,7 @@
 					},
 					{
 						"name": "credit_card_billing_stats",
+						"required": true,
 						"description": "Daily per-cycle billing snapshot for each credit card, keyed by {card_id}:{YYYY-MM-DD} (UTC). One record per card per calendar day; re-running on the same day with the same values is idempotent. Preserves a balance/rewards/billing-status time series without creating false entity-version churn on the credit_card_billing stream.",
 						"singular_label": "Your daily credit card balance",
 						"display": {
@@ -33168,6 +33174,7 @@
 					},
 					{
 						"name": "account_stats",
+						"required": true,
 						"description": "Daily balance snapshot for each account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
 						"singular_label": "Daily account balance",
 						"display": {

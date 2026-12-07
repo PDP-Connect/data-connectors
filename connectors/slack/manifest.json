@@ -336,6 +336,7 @@
 		},
 		{
 			"name": "channel_stats",
+			"required": true,
 			"description": "Sampled member counts per channel, keyed by {channel_id}:{YYYY-MM-DD}. One record per channel per calendar day (UTC); re-running on the same day is idempotent. Preserves a time series of membership volume without creating false entity-version churn on the channels stream.",
 			"singular_label": "Daily Slack channel member count",
 			"display": {
@@ -1052,6 +1053,7 @@
 		},
 		{
 			"name": "canvases",
+			"required": true,
 			"description": "Slack Canvas documents attached to channels (mimetype application/vnd.slack-docs, filetype 'quip'). Archive captures canvas metadata; content bodies live behind files.slack.com authenticated URLs and are not materialized here.",
 			"singular_label": "Slack canvas",
 			"display": {

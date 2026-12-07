@@ -192,6 +192,7 @@
 		},
 		{
 			"name": "user_stats",
+			"required": true,
 			"description": "Sampled metrics for the authenticated user, keyed by {user_id}:{YYYY-MM-DD}. One record per calendar day (UTC); re-running on the same day is idempotent. Preserves a time series of follower/following/repo counts without creating false entity-version churn on the user stream.",
 			"singular_label": "Your daily GitHub profile snapshot",
 			"display": {
@@ -448,6 +449,7 @@
 		},
 		{
 			"name": "issues",
+			"required": true,
 			"description": "Issues and pull requests across all repos the user has access to, authored by or assigned to them. GitHub's /issues endpoint returns both issues and PRs; the is_pull_request flag lets downstream consumers split them.",
 			"singular_label": "Your issue or PR",
 			"display": {
