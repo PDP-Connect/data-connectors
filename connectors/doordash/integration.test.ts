@@ -73,6 +73,8 @@ function fakePage(): Page {
 	return {
 		evaluate: async () => undefined,
 		goto: async () => null,
+		on: () => undefined,
+		off: () => undefined,
 	} as unknown as Page;
 }
 
@@ -128,7 +130,7 @@ test("collectOrderNodes: single page, no scroll continuation when the scroll yie
 		},
 	});
 	assert.equal(result.nodes.length, 2);
-	assert.equal(result.incompletePage, 1);
+	assert.equal(result.incompletePage, null);
 	assert.equal(
 		waitCalls,
 		2,
@@ -160,7 +162,7 @@ test("collectOrderNodes: dedupes overlapping orderUuid across pages", async () =
 		result.nodes.map((n) => n.orderUuid),
 		["order-1", "order-2", "order-3"],
 	);
-	assert.equal(result.incompletePage, 2);
+	assert.equal(result.incompletePage, null);
 });
 
 test("collectOrderNodes: walks 45 unique pages before an observed empty result", async () => {
@@ -252,7 +254,7 @@ test("collectOrderNodes: isolated duplicate pages do not stop or accumulate acro
 		result.nodes.map((node) => node.orderUuid),
 		["synthetic-1", "synthetic-2", "synthetic-3"],
 	);
-	assert.equal(result.incompletePage, 5);
+	assert.equal(result.incompletePage, null);
 	assert.equal(calls, 6);
 	assert.equal(scrolls, 5);
 });
@@ -267,18 +269,6 @@ test("collectOrderNodes: two consecutive zero-add pages end cleanly", async () =
 	assert.equal(result.nodes.length, 1);
 	assert.equal(result.truncated, false);
 	assert.equal(calls, 3);
-});
-
-test("collectOrderNodes: no response on second scroll marks history incomplete", async () => {
-	const { result, calls, scrolls } = await walkResponses([
-		responseWith("synthetic-1"),
-		responseWith("synthetic-2"),
-		{ kind: "none" },
-	]);
-	assert.equal(result.nodes.length, 2);
-	assert.equal(result.incompletePage, 2);
-	assert.equal(calls, 3);
-	assert.equal(scrolls, 2);
 });
 
 function capturePage(
@@ -312,14 +302,19 @@ test("waitForOrdersResponse distinguishes absence from unreadable JSON", async (
 			capturePage(["unreadable"]),
 			async () => undefined,
 		),
-		{ kind: "unreadable" },
+		{
+			kind: "unreadable",
+		},
 	);
 	assert.deepEqual(
 		await waitForOrdersResponse(
 			capturePage([{ body: null }]),
 			async () => undefined,
 		),
-		{ kind: "body", body: null },
+		{
+			kind: "body",
+			body: null,
+		},
 	);
 });
 
@@ -713,6 +708,7 @@ for (const errorPage of [0, 1]) {
 
 test("DoorDash does not read a failed HTTP response as empty JSON", async () => {
 	const page = {
+		...fakePage(),
 		waitForResponse: async () => ({
 			ok: () => false,
 			json: async () => graphqlEnvelope([]),
@@ -721,4 +717,37 @@ test("DoorDash does not read a failed HTTP response as empty JSON", async () => 
 	assert.deepEqual(await waitForOrdersResponse(page, async () => undefined), {
 		kind: "unreadable",
 	});
+});
+
+test("a scroll that sends an orders request without a response leaves history incomplete", async () => {
+	let observeRequest: ((request: { url: () => string }) => void) | undefined;
+	const page = {
+		...capturePage([
+			{ body: graphqlEnvelope([makeOrderNode("newer")]) },
+			{ body: graphqlEnvelope([makeOrderNode("older")]) },
+			"none",
+		]),
+		on: (_event: string, listener: typeof observeRequest) => {
+			observeRequest = listener;
+		},
+		off: () => {
+			observeRequest = undefined;
+		},
+	} as unknown as Page;
+	let scroll = 0;
+	const result = await collectOrderNodes({
+		page,
+		delay: async () => undefined,
+		scrollFn: async () => {
+			if (++scroll === 2) {
+				observeRequest?.({
+					url: () =>
+						"https://www.doordash.com/graphql/getConsumerOrdersWithDetails",
+				});
+			}
+		},
+	});
+	assert.equal(result.nodes.length, 2);
+	assert.equal(result.incompletePage, 2);
+	assert.equal(observeRequest, undefined);
 });

@@ -27,9 +27,8 @@
  * Pagination: DoorDash's orders page infinite-scrolls, firing a repeat
  * `getConsumerOrdersWithDetails` request as the owner (or an automated
  * scroll) nears the bottom. Same approach as the legacy scraper: scroll,
- * capture, repeat, stop after two consecutive zero-add responses, no response, or a page-count
- * ceiling is hit (`MAX_SCROLL_PAGES`, mirrors Reddit's `MAX_PAGES` safety
- * cap pattern from src/page-ceiling.ts).
+ * capture, and repeat until a bottom scroll triggers no orders request or
+ * two consecutive responses add no orders.
  *
  * ## Incremental cursor — NOT implemented; full refresh only
  *
@@ -42,8 +41,7 @@
  * ("don't invent cursors where the platform has none") and the task's
  * explicit instruction to default to full refresh when a stable stop
  * condition can't be justified, this connector performs a FULL REFRESH every
- * run: it walks the order list from the top on every invocation, bounded by
- * `MAX_SCROLL_PAGES`, and does not persist or consult a STATE cursor.
+ * run: it walks the order list from the top and does not use a STATE cursor.
  * `manifests/doordash.json` reflects this (`incremental: false`,
  * `coverage_strategy: full_inventory`). Re-evaluate this once a live capture
  * shows the real request/response shape.
@@ -94,7 +92,7 @@
  */
 
 import { isMainModule } from "@pdpp/connector-protocol";
-import type { Page, Response } from "playwright";
+import type { Page, Request, Response } from "playwright";
 import { ensureDoorDashSession } from "../../packages/polyfill-connectors/src/auto-login/doordash.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
@@ -127,8 +125,8 @@ export const DOORDASH_RETRYABLE_PATTERN =
 
 /**
  * Wait for the next `getConsumerOrdersWithDetails` response after triggering
- * `action` (a navigation or scroll). Absence on timeout cannot prove the end of history;
- * an observed response whose JSON is unreadable must not certify exhaustion.
+ * `action` (a navigation or scroll). A request without a usable response
+ * is a gap. A scroll that triggers no request can end a readable walk.
  */
 export type OrdersResponse =
 	| { kind: "none" }
@@ -139,21 +137,31 @@ export async function waitForOrdersResponse(
 	page: Page,
 	action: () => Promise<void>,
 ): Promise<OrdersResponse> {
-	const responsePromise = page
-		.waitForResponse((res: Response) => ORDERS_GRAPHQL_URL_RE.test(res.url()), {
-			timeout: RESPONSE_WAIT_TIMEOUT_MS,
-		})
-		.catch((): null => null);
-	await action();
-	const response = await responsePromise;
-	if (!response) {
-		return { kind: "none" };
-	}
-	if (!response.ok()) return { kind: "unreadable" };
+	let requestedOrders = false;
+	const observeRequest = (req: Request): void => {
+		if (ORDERS_GRAPHQL_URL_RE.test(req.url())) requestedOrders = true;
+	};
+	page.on("request", observeRequest);
 	try {
-		return { kind: "body", body: await response.json() };
-	} catch {
-		return { kind: "unreadable" };
+		const responsePromise = page
+			.waitForResponse(
+				(res: Response) => ORDERS_GRAPHQL_URL_RE.test(res.url()),
+				{
+					timeout: RESPONSE_WAIT_TIMEOUT_MS,
+				},
+			)
+			.catch((): null => null);
+		await action();
+		const response = await responsePromise;
+		if (!response) return { kind: requestedOrders ? "unreadable" : "none" };
+		if (!response.ok()) return { kind: "unreadable" };
+		try {
+			return { kind: "body", body: await response.json() };
+		} catch {
+			return { kind: "unreadable" };
+		}
+	} finally {
+		page.off("request", observeRequest);
 	}
 }
 
@@ -263,11 +271,8 @@ export async function collectOrderNodes(args: {
 			break;
 		}
 		if (body.kind === "none") {
-			incompletePage = initialUnseen
-				? initialPartial || nodes.length > 0
-					? 0
-					: null
-				: pageNumber;
+			incompletePage =
+				initialUnseen && (initialPartial || nodes.length > 0) ? 0 : null;
 			break;
 		}
 		const payload = body.body;
@@ -288,7 +293,7 @@ export async function collectOrderNodes(args: {
 		}
 		zeroAddResponses = added === 0 ? zeroAddResponses + 1 : 0;
 		// DoorDash can repeat the current page while the next scroll renders.
-		// Two observed zero-add responses are the terminal signal, not silence.
+		// Two consecutive zero-add responses also end the walk.
 		if (zeroAddResponses >= 2) {
 			incompletePage =
 				initialUnseen && (initialPartial || nodes.length > 0) ? 0 : null;
