@@ -3443,7 +3443,7 @@ function emitChatGptShapeCheckFailed(
 			? Object.keys(raw as Record<string, unknown>)
 			: null;
 	// Record-level: one rejected item must not mark the whole stream skipped.
-	// The stream's DETAIL_COVERAGE already counts it as considered, not covered.
+	// The caller decides whether the rejection leaves its scan unproven.
 	chatGptDiagnostic(
 		`shape_check_failed: ${stream} list item rejected: ${reason} (raw_type=${raw === null ? "null" : typeof raw}, raw_keys=${rawKeys === null ? "null" : rawKeys.join(",")})`,
 	);
@@ -3484,7 +3484,7 @@ function reportOwnedListStalled(
 		stream,
 		reason: "owned_list_stalled",
 		message:
-			"The source did not advance, so this run could not verify the full list.",
+			"The source did not provide a verifiable full list, so this run will be retried.",
 		recovery_hint: { action: "retry_by_runtime", retryable: true },
 	});
 }
@@ -3566,17 +3566,21 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 		}
 		if (cursor !== null) cursors.add(cursor);
 	} while (cursor);
+	if (!anyError && rejected > 0) {
+		reportOwnedListStalled(deps, "custom_gpts");
+		anyError = true;
+	}
 	if (!anyError) {
 		deps.emit({
 			type: "STATE",
 			stream: "custom_gpts",
 			cursor: { fetched_at: stateFetchedAt(deps) },
 		});
-		// A clean walk counts each owned ID once; rejected rows are not covered.
+		// A clean walk counts each owned ID once.
 		deps.emit(
 			buildChatGptRejectAwareFullScanCoverageMessage(
 				"custom_gpts",
-				ids.size + rejected,
+				ids.size,
 				ids.size,
 			),
 		);
@@ -3609,18 +3613,6 @@ export async function runSharedConversationsStream(
 	let consecutiveEmptyPages = 0;
 	let maxTotal: number | null = null;
 	let page = 0;
-	// The enumerated boundary: every share `/shared_conversations` listed across
-	// all pages, counted here at the enumeration site. Deliberately NOT the
-	// emitted count — a share the fingerprint gate suppressed as unchanged was
-	// still genuinely observed, and aliasing the two would make a byte-identical
-	// no-op re-list read as an incomplete scan (`DetailCoverageParams.considered`).
-	let considered = 0;
-	// Items accounted for: emitted OR fingerprint-suppressed-as-unchanged (both
-	// are genuinely observed outcomes). A share `buildSharedConversationRecord`
-	// rejects (no usable id) is neither and does NOT count toward `covered` —
-	// leaving `considered > covered` on any run with a reject, per
-	// `DetailCoverageParams.covered`'s contract.
-	let covered = 0;
 	const seenShareIds = new Set<string>();
 	for (;;) {
 		const reply = await deps.api.fetch(
@@ -3641,16 +3633,18 @@ export async function runSharedConversationsStream(
 		}
 		const { items } = classified;
 		const total = classified.json.total;
-		// A weaker later total cannot erase evidence of a remaining inventory.
-		if (
-			typeof total === "number" &&
-			Number.isSafeInteger(total) &&
-			total >= 0
-		) {
+		const usableTotal =
+			typeof total === "number" && Number.isSafeInteger(total) && total >= 0;
+		// Absent total is a legacy response shape. A present but malformed
+		// total cannot turn a short page into evidence that the list ended.
+		const malformedTotal =
+			Object.hasOwn(classified.json, "total") && !usableTotal;
+		if (usableTotal) {
+			// A weaker later total cannot erase evidence of remaining inventory.
 			maxTotal = Math.max(maxTotal ?? 0, total);
 		}
 		const more = maxTotal !== null && offset + items.length < maxTotal;
-		if (!items.length) {
+		if (!items.length && !malformedTotal) {
 			if (more) {
 				// Shared links use offset/limit and report the inventory total.
 				// An empty page below that total is not the end of the inventory.
@@ -3672,7 +3666,6 @@ export async function runSharedConversationsStream(
 			const rec =
 				s && typeof s === "object" ? buildSharedConversationRecord(s) : null;
 			if (!rec) {
-				considered += 1;
 				sawRejected = true;
 				emitChatGptShapeCheckFailed(
 					"shared_conversations",
@@ -3688,11 +3681,14 @@ export async function runSharedConversationsStream(
 			}
 			seenShareIds.add(id);
 			fresh += 1;
-			considered += 1;
-			covered += 1;
 			if (fingerprintCursor.shouldEmit(rec)) {
 				await deps.emitRecord("shared_conversations", rec);
 			}
+		}
+		if (malformedTotal) {
+			reportOwnedListStalled(deps, "shared_conversations");
+			sawError = true;
+			break;
 		}
 		if (fresh === 0 && (repeated > 0 || items.length >= limit || more)) {
 			deps.emit({
@@ -3714,18 +3710,16 @@ export async function runSharedConversationsStream(
 	// cannot prove exhaustive coverage of the reported distinct inventory.
 	if (
 		!sawError &&
-		(crossedEmptyPage || (maxTotal !== null && seenShareIds.size < maxTotal))
+		(sawRejected ||
+			crossedEmptyPage ||
+			(maxTotal !== null && seenShareIds.size < maxTotal))
 	) {
 		reportOwnedListStalled(deps, "shared_conversations");
 		sawError = true;
 	}
 	if (!sawError) {
-		// Only prune after a clean full pass — an aborted/errored scan or a
-		// rejected row may hide an id and must not drop carry-forward entries it
-		// failed to identify.
-		if (!sawRejected) {
-			fingerprintCursor.dropUnseenIds();
-		}
+		// Prune stale IDs only after an exhaustive, readable scan.
+		fingerprintCursor.dropUnseenIds();
 		deps.emit({
 			type: "STATE",
 			stream: "shared_conversations",
@@ -3734,19 +3728,12 @@ export async function runSharedConversationsStream(
 				fingerprints: fingerprintCursor.toState(),
 			},
 		});
-		// `shared_conversations` is a full scan with no detail-hydration phase, so
-		// the enumerated boundary is its own coverage. Emitting this only on a
-		// clean pass is the point: an account with zero shares then proves
-		// considered === covered === 0 instead of leaving a committed checkpoint
-		// with no positive evidence behind it, while every failure path above
-		// breaks out before reaching here and proves nothing. `covered` may be
-		// strictly less than `considered` when a listed share was rejected for a
-		// missing id/share_id — see the reject-tracking comment above.
+		// An unchanged fingerprint is still evidence that the ID was seen.
 		deps.emit(
 			buildChatGptRejectAwareFullScanCoverageMessage(
 				"shared_conversations",
-				considered,
-				covered,
+				seenShareIds.size,
+				seenShareIds.size,
 			),
 		);
 	}

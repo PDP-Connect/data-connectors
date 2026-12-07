@@ -351,6 +351,89 @@ const shareForOwnedList = (id: string) => ({
 	create_time: 1_700_000_000,
 });
 
+test("owned-list shared malformed totals retry without pruning; absent total remains supported", async () => {
+	const prior = ownedListHarness(async () => ({
+		status: 200,
+		json: { items: [shareForOwnedList("a"), shareForOwnedList("b")], total: 2 },
+	}));
+	await runSharedConversationsStream(prior.deps);
+	const state = prior.harness.protocolMessages.find(
+		(message) => message.type === "STATE",
+	);
+	assert.ok(state?.type === "STATE");
+	await Promise.all(
+		["2", -1, 1.5, null].map(async (total) => {
+			const { harness, deps } = ownedListHarness(async () => ({
+				status: 200,
+				// Deliberately malformed provider reply.
+				json: {
+					items: [shareForOwnedList("a"), shareForOwnedList("c")],
+					total: total as unknown as number,
+				},
+			}));
+			await runSharedConversationsStream(deps, {
+				shared_conversations: state.cursor,
+			});
+			assert.deepEqual(
+				harness.emitted.map(({ data }) => data.id),
+				["c"],
+			);
+			assertOwnedListRetry(harness.protocolMessages);
+		}),
+	);
+	const legacy = ownedListHarness(async () => ({
+		status: 200,
+		json: { items: [shareForOwnedList("a"), shareForOwnedList("c")] },
+	}));
+	await runSharedConversationsStream(legacy.deps, {
+		shared_conversations: state.cursor,
+	});
+	assert.deepEqual(
+		legacy.harness.emitted.map(({ data }) => data.id),
+		["c"],
+	);
+	assert.ok(
+		legacy.harness.protocolMessages.some((message) => message.type === "STATE"),
+	);
+	assert.ok(
+		legacy.harness.protocolMessages.every(
+			(message) => message.type !== "SKIP_RESULT",
+		),
+	);
+});
+
+test("owned-list mixed terminal GPT page keeps readable records but retries", async () => {
+	const { harness, deps } = ownedListHarness(async () => ({
+		status: 200,
+		json: {
+			items: [gptForOwnedList("g-a"), { display_name: "missing id" }],
+			cursor: null,
+		},
+	}));
+	await runCustomGptsStream(deps);
+	assert.deepEqual(
+		harness.emitted.map(({ data }) => data.id),
+		["g-a"],
+	);
+	assertOwnedListRetry(harness.protocolMessages);
+});
+
+test("owned-list mixed terminal shared page keeps readable records but retries", async () => {
+	const { harness, deps } = ownedListHarness(async () => ({
+		status: 200,
+		json: {
+			items: [shareForOwnedList("a"), { title: "missing id" }],
+			total: 1,
+		},
+	}));
+	await runSharedConversationsStream(deps);
+	assert.deepEqual(
+		harness.emitted.map(({ data }) => data.id),
+		["a"],
+	);
+	assertOwnedListRetry(harness.protocolMessages);
+});
+
 test("owned-list malformed GPT continuation retains the valid prefix and retries", async () => {
 	const { harness, deps } = ownedListHarness(async () => ({
 		status: 200,

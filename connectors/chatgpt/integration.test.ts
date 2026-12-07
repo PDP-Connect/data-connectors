@@ -10666,11 +10666,7 @@ test("runCustomGptsStream: COUNTERWEIGHT — a populated scan still emits record
 	assert.equal(coverage.covered, 2);
 });
 
-test("runCustomGptsStream: considered counts enumerated items, and covered excludes a rejected one (bounded shape_check_failed diagnostic)", async () => {
-	// A raw item `buildGizmoRecord` rejects is still an item the source listed
-	// (`considered`), but it was neither emitted nor fingerprint-suppressed, so
-	// it must NOT inflate `covered` — this run reads 1-of-2 (`partial`), not a
-	// falsely-complete 1-of-1 or a falsely-complete 2-of-2.
+test("runCustomGptsStream: rejected custom GPT leaves the scan unproven and diagnosable", async () => {
 	const { deps, emitted, messages } = makeHarness({
 		fetchQueue: [
 			{
@@ -10693,16 +10689,15 @@ test("runCustomGptsStream: considered counts enumerated items, and covered exclu
 		1,
 		"the unusable item yields no record",
 	);
-	const coverage = customGptsCoverage(messages);
-	assert.ok(coverage);
-	assert.equal(coverage.considered, 2, "both listed items were weighed");
-	assert.equal(coverage.covered, 1, "covered excludes the rejected item");
-
-	assert.equal(
-		messages.filter((m) => m.type === "SKIP_RESULT").length,
-		0,
-		"a rejected item must not emit a stream-level SKIP_RESULT",
+	assert.ok(
+		!messages.some((m) => m.type === "STATE" || m.type === "DETAIL_COVERAGE"),
 	);
+	const skip = messages.find((m) => m.type === "SKIP_RESULT");
+	assert.equal(skip?.reason, "owned_list_stalled");
+	assert.deepEqual(skip?.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
 	const shapeCheck = recordDiagnostic(
 		messages,
 		"shape_check_failed: ",
@@ -11264,13 +11259,7 @@ test("runSharedConversationsStream: successful EMPTY enumeration proves zero cov
 	assert.equal(coverage.covered, 0);
 });
 
-test("runSharedConversationsStream: a rejected record counts toward considered but NOT covered, and gets a bounded shape_check_failed diagnostic", async () => {
-	// buildSharedConversationRecord returning null for a malformed item must not
-	// shrink `considered` — the source still listed it — but it is ALSO not
-	// emitted or fingerprint-suppressed-as-unchanged, so it must not inflate
-	// `covered` either. considered > covered here is the run correctly reading
-	// `partial` rather than fabricating `complete` over a silently-dropped item
-	// (`DetailCoverageParams.covered`'s documented contract).
+test("runSharedConversationsStream: rejected shared conversation leaves the scan unproven and diagnosable", async () => {
 	const { deps, emitted, messages } = makeHarness({
 		fetchQueue: [
 			{
@@ -11300,24 +11289,15 @@ test("runSharedConversationsStream: a rejected record counts toward considered b
 
 	const shares = emitted.filter((r) => r.stream === "shared_conversations");
 	assert.equal(shares.length, 1, "only the well-formed record emits");
-	const coverage = sharedConversationsCoverage(messages);
-	assert.ok(coverage);
-	assert.equal(
-		coverage.considered,
-		2,
-		"considered counts both listed items, not just the emitted one",
+	assert.ok(
+		!messages.some((m) => m.type === "STATE" || m.type === "DETAIL_COVERAGE"),
 	);
-	assert.equal(
-		coverage.covered,
-		1,
-		"covered excludes the rejected item — it was neither emitted nor suppressed",
-	);
-
-	assert.equal(
-		messages.filter((m) => m.type === "SKIP_RESULT").length,
-		0,
-		"a rejected record must not emit a stream-level SKIP_RESULT",
-	);
+	const skip = messages.find((m) => m.type === "SKIP_RESULT");
+	assert.equal(skip?.reason, "owned_list_stalled");
+	assert.deepEqual(skip?.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
 	const shapeCheck = recordDiagnostic(
 		messages,
 		"shape_check_failed: ",
@@ -11677,22 +11657,25 @@ test("a shared link row without an id does not prune known shares", async () => 
 	await runSharedConversationsStream(malformed.deps, {
 		shared_conversations: priorCursor,
 	});
-	const malformedCursor = lastStateCursor(
-		malformed.messages,
-		"shared_conversations",
-	);
 	assert.ok(
-		"share-a" in (malformedCursor.fingerprints as Record<string, unknown>),
-		"a malformed row leaves earlier share fingerprints in saved state",
+		!malformed.messages.some(
+			(m) => m.type === "STATE" || m.type === "DETAIL_COVERAGE",
+		),
+		"the malformed scan must not replace prior fingerprints or prove coverage",
 	);
-	const malformedCoverage = sharedConversationsCoverage(malformed.messages);
-	assert.ok(malformedCoverage);
-	const covered = malformedCoverage.covered;
-	const considered = malformedCoverage.considered;
-	assert.ok(typeof covered === "number" && typeof considered === "number");
-	assert.ok(
-		covered < considered,
-		"a malformed row must not claim full coverage",
+	const skip = malformed.messages.find((m) => m.type === "SKIP_RESULT");
+	assert.equal(skip?.reason, "owned_list_stalled");
+	const recovered = makeHarness({
+		fetchQueue: [{ status: 200, json: { items: [shareA] } }],
+		requested: ["shared_conversations"],
+	});
+	await runSharedConversationsStream(recovered.deps, {
+		shared_conversations: priorCursor,
+	});
+	assert.equal(
+		recovered.emitted.length,
+		0,
+		"prior unchanged share stays suppressed",
 	);
 
 	const cleanEmpty = makeHarness({
