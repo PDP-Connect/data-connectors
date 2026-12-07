@@ -1656,17 +1656,18 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 			? scopeSince
 			: TRANSACTION_HISTORY_FLOOR;
 	const resources = resourceSet(stream);
-	const unscoped = !resources && !timeRange?.since && !timeRange?.until;
-	const scopeFingerprint = unscoped
-		? undefined
-		: JSON.stringify([
-				resources ? [...resources].sort() : null,
-				timeRange?.since ?? null,
-				timeRange?.until ?? null,
-			]);
+	const dateScoped = Boolean(timeRange?.since || timeRange?.until);
+	const unscoped = !resources && !dateScoped;
+	const scopeFingerprint = JSON.stringify([
+		resources ? [...resources].sort() : null,
+		timeRange?.since ? Date.parse(timeRange.since) : null,
+		timeRange?.until ? Date.parse(timeRange.until) : null,
+	]);
+	const priorKnowledge = prior?.server_knowledge;
 	const scopeChanged =
-		prior !== undefined && prior.scope_fingerprint !== scopeFingerprint;
-	const knowledge = scopeChanged ? undefined : prior?.server_knowledge;
+		priorKnowledge !== undefined &&
+		prior?.scope_fingerprint !== scopeFingerprint;
+	const knowledge = scopeChanged ? undefined : priorKnowledge;
 	const inScope = (row: YnabTransaction) =>
 		withinTimeRange(row.date, timeRange);
 	const fetchContext = {
@@ -1719,11 +1720,11 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		return res.data;
 	};
 	let backfill: YnabTransactionsResponse["data"] | undefined;
-	if (knowledge !== undefined && !prior?.history_backfilled) {
+	if (unscoped && knowledge !== undefined && !prior?.history_backfilled) {
 		try {
 			backfill = await readWindow({ sinceDate }, knowledge);
 		} catch (error) {
-			if (stopTransactionDetails(error)) throw error;
+			if (stopTransactionDetails(error)) transactionDetails.remaining = 0;
 		}
 	}
 	// Rewind through changes (including deletes), not a live-only inventory.
@@ -1733,14 +1734,14 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 			: knowledge === undefined
 				? { sinceDate }
 				: { knowledge },
+		priorKnowledge,
 	);
 	const cursor = window.server_knowledge;
-	const carried = new Set(
+	const pending = new Set(
 		Array.isArray(prior?.pending_hidden_check)
 			? prior.pending_hidden_check.filter(validTransactionId)
 			: [],
 	);
-	const pending = new Set(carried);
 	const current = new Map<string, YnabTransaction>();
 	let invalidIds = 0;
 	for (const row of window.transactions) {
@@ -1751,15 +1752,36 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		current.set(row.id, row);
 		if (matchedImport(row)) pending.add(row.id);
 	}
-	const recordFor = (row: YnabTransaction) =>
-		row.deleted === true
-			? { id: row.id, deleted: true }
-			: transactionRecord(row, budgetId, accountTypeById);
-	const valid = (row: YnabTransaction) =>
-		validateRecord("transactions", recordFor(row)).ok;
-	let reconciled = scopeChanged
-		? unscoped
-		: prior?.hidden_match_reconciled === true;
+	const staged = new WeakMap<
+		YnabTransaction,
+		{ record: RecordData; valid: boolean }
+	>();
+	const stage = (row: YnabTransaction) => {
+		let entry = staged.get(row);
+		if (!entry) {
+			const date =
+				typeof row.date === "string" &&
+				utcDateForTimestamp(row.date) === row.date
+					? row.date
+					: undefined;
+			const record =
+				row.deleted === true
+					? { id: row.id, deleted: true, ...(date ? { date } : {}) }
+					: transactionRecord(row, budgetId, accountTypeById);
+			entry = {
+				record,
+				valid:
+					row.deleted === true
+						? validTransactionId(row.id)
+						: validateRecord("transactions", record).ok,
+			};
+			staged.set(row, entry);
+		}
+		return entry;
+	};
+	// The scope-change replay already checked the hidden history when unscoped.
+	let reconciled =
+		prior?.hidden_match_reconciled === true || (scopeChanged && unscoped);
 	const replayNeeded = knowledge !== undefined && unscoped && !reconciled;
 	if (replayNeeded) {
 		try {
@@ -1770,7 +1792,7 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 			for (const row of replay.transactions) {
 				if (!validTransactionId(row?.id) || !matchedImport(row)) continue;
 				const newer = current.get(row.id);
-				if (!newer || matchedImport(newer) || !valid(newer))
+				if (!newer || matchedImport(newer) || !stage(newer).valid)
 					pending.add(row.id);
 			}
 			reconciled = true;
@@ -1789,7 +1811,7 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		if (
 			pending.has(id) &&
 			(((scopeChanged || knowledge !== undefined) && matchedImport(row)) ||
-				!valid(row) ||
+				!stage(row).valid ||
 				(row.deleted !== true && !inScope(row)))
 		) {
 			rows.delete(id);
@@ -1817,7 +1839,7 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 			!pending.has(row.id) ||
 			rows.has(row.id) ||
 			!inScope(row) ||
-			!valid(row)
+			!stage(row).valid
 		)
 			continue;
 		const newer = current.get(row.id);
@@ -1831,15 +1853,15 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		.slice(0, allowance)) {
 		if (transactionDetails.remaining === 0) break;
 		transactionDetails.remaining -= 1;
+		retried.add(id);
 		try {
 			const detail = await request<{ data: { transaction: YnabTransaction } }>(
 				`${transactionPath}/${encodeURIComponent(id)}`,
 				token,
 			);
 			const row = detail?.data?.transaction;
-			if (row?.id === id && valid(row)) {
+			if (row?.id === id && stage(row).valid) {
 				rows.set(id, row);
-				continue;
 			}
 		} catch (error) {
 			if (error instanceof YnabHttpError && error.status === 404) {
@@ -1851,27 +1873,36 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 				break;
 			}
 		}
-		retried.add(id);
 	}
 
-	const records: RecordData[] = [];
-	const emitTransaction = async (id: string, record: RecordData) => {
-		records.push(record);
+	const considered = new Set(pending);
+	let covered = 0;
+	const emitTransaction = async (
+		id: string,
+		record: RecordData,
+		valid = true,
+	) => {
+		considered.add(id);
+		// A bare delete has no date with which to authorize a scoped emission.
+		if (record.deleted === true && dateScoped && !record.date) {
+			pending.add(id);
+			return;
+		}
 		await trackAndEmit("transactions", record);
 		if (
-			pending.has(id) &&
-			!(scopeChanged && carried.has(id)) &&
-			validateRecord("transactions", record).ok &&
+			valid &&
 			(isRecordSelected?.("transactions", record) ??
 				(!resources || resources.has(id)))
-		)
+		) {
+			covered += 1;
 			pending.delete(id);
+		}
 	};
 	for (const id of deletes) await emitTransaction(id, { id, deleted: true });
 	for (const [id, row] of rows) {
-		const candidate = pending.has(id);
-		if (candidate && row.deleted !== true && !inScope(row)) continue;
-		await emitTransaction(id, recordFor(row));
+		if (pending.has(id) && row.deleted !== true && !inScope(row)) continue;
+		const { record, valid } = stage(row);
+		await emitTransaction(id, record, valid);
 	}
 	const enumeratedFull =
 		unscoped &&
@@ -1890,7 +1921,7 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		item_count: rows.size,
 		total_seen: rows.size,
 		cursor_present: true,
-		count: records.length,
+		count: covered,
 		total: rows.size,
 	});
 	const txns =
@@ -1899,9 +1930,7 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 			| undefined) ?? {};
 	txns[budgetId] = {
 		server_knowledge: cursor,
-		...(scopeFingerprint === undefined
-			? {}
-			: { scope_fingerprint: scopeFingerprint }),
+		scope_fingerprint: scopeFingerprint,
 		...(reconciled ? { hidden_match_reconciled: true } : {}),
 		...(pending.size
 			? {
@@ -1910,7 +1939,7 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 					),
 				}
 			: {}),
-		...((!scopeChanged && prior?.history_backfilled) || enumeratedFull
+		...(prior?.history_backfilled || enumeratedFull
 			? { history_backfilled: true }
 			: {}),
 	};
@@ -1920,11 +1949,7 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		stream: "transactions",
 		cursor: newState.transactions,
 	});
-	const coverage = coverageForRecords("transactions", records, enumeratedFresh);
-	return {
-		...coverage,
-		considered: coverage.considered + pending.size + invalidIds,
-	};
+	return { considered: considered.size + invalidIds, covered, enumeratedFresh };
 }
 
 /**
