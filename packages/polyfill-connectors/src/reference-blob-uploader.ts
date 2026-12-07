@@ -262,7 +262,9 @@ function httpFailureKind(status: number): ReferenceBlobUploadFailureKind {
 	return "transport";
 }
 
-function retryableHttpFailure(status: number): RetryableHttpFailure | undefined {
+function retryableHttpFailure(
+	status: number,
+): RetryableHttpFailure | undefined {
 	if (status === 408) {
 		return "request_timeout";
 	}

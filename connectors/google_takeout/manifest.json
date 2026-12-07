@@ -312,8 +312,8 @@
 			},
 			"coverage_strategy": "snapshot_import_receipt",
 			"freshness_strategy": "manual_as_of"
-			}
-		],
+		}
+	],
 	"reason_display_messages": {
 		"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
 		"history_not_found": "We couldn't find any history to import",
