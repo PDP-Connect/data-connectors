@@ -3106,6 +3106,12 @@ test("collectAnthropic: export_data 500 and network error keep export_request_fa
 	});
 	assert.equal(network.skip.reason, "export_request_failed");
 	assert.deepEqual(network.skip.diagnostics, { http_status: 0 });
+	assert.equal(network.exportPosts, 1);
+	assert.equal(
+		typeof (network.states[0]?.cursor as Record<string, unknown> | undefined)
+			?.last_export_requested_at,
+		"string",
+	);
 });
 
 // ─── Split export: nonce download is a manifest (2026-09-22 layout) ──────

@@ -810,6 +810,7 @@ async function requestExport(
 				ok: false,
 				status: 0,
 				format: null,
+				exportMayHaveStarted: true,
 				...(controller.signal.aborted ? { requestTimedOut: true } : {}),
 			};
 		} finally {
@@ -3047,7 +3048,9 @@ export async function collectAnthropic({
 					signal,
 				);
 				const result = await post();
-				return !result.ok && result.status === 0 ? first : result;
+				return !result.ok && result.status === 0 && !result.exportMayHaveStarted
+					? first
+					: result;
 			};
 			const poll = async (): Promise<RequestExportResult> => {
 				let result: RequestExportResult = first;
@@ -3112,7 +3115,7 @@ export async function collectAnthropic({
 						: {}),
 				};
 			}
-			if (acknowledged.requestTimedOut)
+			if (acknowledged.requestTimedOut || acknowledged.exportMayHaveStarted)
 				return { ...verificationFailure, exportMayHaveStarted: true };
 			if (acknowledged.status !== 0 && !acknowledged.verificationRequired)
 				return acknowledged;
