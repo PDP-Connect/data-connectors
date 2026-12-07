@@ -18,7 +18,6 @@ import {
 	readSavedZipEntryChunk,
 	withExportDownloads,
 } from "../shims/anthropic-export.ts";
-import { deferPendingClaudeExport } from "../anthropic-export-pending.ts";
 import { applyRequestedTimeRanges } from "../requested-time-range.ts";
 
 // Defined by build.mjs from connectors/anthropic/manifest.json.
@@ -92,8 +91,6 @@ definePageShimEntry((page) => {
 			);
 			return collectAnthropic({
 				...ctx,
-				emit: (message: Parameters<typeof ctx.emit>[0]) =>
-					ctx.emit(deferPendingClaudeExport(message)),
 				page: withExportDownloads(ctx.page as object),
 				readZipEntryChunk: readSavedZipEntryChunk,
 				entriesValidated: true,

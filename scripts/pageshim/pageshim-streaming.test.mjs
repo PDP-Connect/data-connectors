@@ -1275,3 +1275,36 @@ for (const [label, scopes] of [
 		assert.equal(run.streamDone, null);
 	});
 }
+
+test("Claude request bookkeeping survives a collection skip without proving coverage", { timeout: 60_000 }, async () => {
+	const scope = "chatgpt.conversations";
+	const synced_at = "2026-01-01T00:00:00Z";
+	const pending_export = {
+		organization_id: "fixture-org",
+		nonce: "fixture-nonce",
+		requested_at: "2026-01-02T00:00:00Z",
+	};
+	const run = await runCoverageOutcome([
+		{
+			type: "STATE",
+			stream: "conversations",
+			export_request_only: true,
+			cursor: { synced_at, pending_export },
+		},
+		{
+			type: "SKIP_RESULT",
+			stream: "conversations",
+			reason: "export_pending",
+			message: "Export is still pending.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		},
+	], { initialState: { [scope]: { synced_at } } });
+
+	assertCleanRun(run);
+	assert.deepEqual(run.ret, { ok: true });
+	assert.deepEqual(run.states[scope], { synced_at, pending_export });
+	assert.deepEqual(run.streamDone.covered, []);
+	assert.deepEqual(run.streamDone.wholeStreamEvidence, {});
+	assert.equal(run.streamDone.errors[0].code, "export_pending");
+	assert.equal(run.streamDone.errors[0].errorClass, "partial");
+});
