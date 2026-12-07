@@ -1174,6 +1174,7 @@
 			"name": "stars",
 			"required": false,
 			"description": "Messages, files, or channels the user has starred/saved. Collected via a direct stars.list call using the connector's existing session credential (slackdump's archive mode does not call this method, but the credential it already captures does).",
+			"singular_label": "Your starred or saved item",
 			"display": {
 				"label": "Your starred and saved items",
 				"detail": "Messages, files, and channels you starred or saved in Slack."

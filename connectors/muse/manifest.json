@@ -9,7 +9,7 @@
 	},
 	"connector_key": "muse",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-	"version": "0.1.21",
+	"version": "0.1.22",
 	"display_name": "Muse (Meta)",
 	"brand": {
 		"icon": "icon.svg",
@@ -203,6 +203,7 @@
 		{
 			"name": "activities",
 			"description": "What the agent did, from Muse's activity log: tasks it ran, searches, reminders it set, files it changed.",
+			"singular_label": "Step your Muse agent took",
 			"display": {
 				"label": "Your Muse agent activity",
 				"detail": "Activity type, title, status, the task it belonged to and when it happened."

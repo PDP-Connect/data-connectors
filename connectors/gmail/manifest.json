@@ -9,7 +9,7 @@
 	},
 	"connector_key": "gmail",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-	"version": "0.2.38",
+	"version": "0.2.42",
 	"display_name": "Gmail",
 	"brand": {
 		"icon": "icon.svg",
@@ -301,6 +301,7 @@
 			"compaction_fingerprint": {
 				"exclude_keys": []
 			},
+			"singular_label": "Your email text",
 			"display": {
 				"label": "Your conversations",
 				"detail": "One row per email thread: participants, message counts, first/last dates, labels, unread/flagged counts."

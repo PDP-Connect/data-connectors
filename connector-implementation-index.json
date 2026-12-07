@@ -9957,7 +9957,7 @@
 				},
 				"connector_key": "fitbit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/fitbit",
-				"version": "0.1.17",
+				"version": "0.1.18",
 				"display_name": "Fitbit",
 				"brand": {
 					"icon": "icon.svg",
@@ -10019,6 +10019,7 @@
 						"name": "activities",
 						"required": false,
 						"description": "Exercises Fitbit logged, read from the exercise files in the owner's Google Takeout export. Start times are UTC; no local time is read. Links to route files, heart rate, calories and device details are excluded at the schema. An exercise name is published only as the code of a Fitbit exercise type this import lists, so a name the owner typed is left out unless it matches one.",
+						"singular_label": "Your Fitbit workout",
 						"display": {
 							"label": "Your Fitbit exercise",
 							"detail": "Each exercise Fitbit logged: its kind, when it is one of the common Fitbit exercise types this import recognises (a name you typed yourself shows as a type only when it matches one), the start date and time (UTC), distance and elapsed time. Each keeps Fitbit's own log id. No other exercise names, no route or route link, no local start times, no heart rate or calories, and no device details."
@@ -12783,7 +12784,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.38",
+				"version": "0.2.42",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -13080,6 +13081,7 @@
 						"compaction_fingerprint": {
 							"exclude_keys": []
 						},
+						"singular_label": "Your email text",
 						"display": {
 							"label": "Your conversations",
 							"detail": "One row per email thread: participants, message counts, first/last dates, labels, unread/flagged counts."
@@ -19281,7 +19283,7 @@
 				},
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "Muse (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -19475,6 +19477,7 @@
 					{
 						"name": "activities",
 						"description": "What the agent did, from Muse's activity log: tasks it ran, searches, reminders it set, files it changed.",
+						"singular_label": "Step your Muse agent took",
 						"display": {
 							"label": "Your Muse agent activity",
 							"detail": "Activity type, title, status, the task it belonged to and when it happened."
@@ -19898,7 +19901,7 @@
 				},
 				"connector_key": "netflix-export",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
-				"version": "0.1.38",
+				"version": "0.1.39",
 				"display_name": "Netflix Export",
 				"brand": {
 					"icon": "icon.svg",
@@ -19973,6 +19976,7 @@
 						"name": "viewing_activity",
 						"required": false,
 						"description": "Netflix viewing activity from either the immediate Download all export or the full data export.",
+						"singular_label": "Title you watched on Netflix",
 						"display": {
 							"label": "Your Netflix viewing history",
 							"detail": "Titles watched, with date (day-only from the immediate export, full timestamp/device/duration from the full data export). watched_at_precision and source_schema say which source each record came from."
@@ -24904,6 +24908,7 @@
 						"name": "stars",
 						"required": false,
 						"description": "Messages, files, or channels the user has starred/saved. Collected via a direct stars.list call using the connector's existing session credential (slackdump's archive mode does not call this method, but the credential it already captures does).",
+						"singular_label": "Your starred or saved item",
 						"display": {
 							"label": "Your starred and saved items",
 							"detail": "Messages, files, and channels you starred or saved in Slack."
@@ -26369,6 +26374,7 @@
 						"name": "stars",
 						"required": false,
 						"description": "Messages, files, or channels the signed-in user has starred or saved. Read with stars.list over the signed-in session.",
+						"singular_label": "Your starred or saved item",
 						"display": {
 							"label": "Your starred and saved items",
 							"detail": "Messages, files, and channels you starred or saved in Slack."
@@ -34269,7 +34275,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.64",
+				"version": "0.2.65",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",
@@ -34696,6 +34702,7 @@
 						"name": "watch_history",
 						"required": false,
 						"description": "Observed history entries keyed by video and normalized viewing date, reconciled from the signed-in browser list. Scheduled runs stream bounded backfill batches and refresh the recent head; completion covers the observed traversal, while YouTube history can change between runs. Watch dates have day precision.",
+						"singular_label": "Video you watched on YouTube",
 						"display": {
 							"label": "Your watch history",
 							"detail": "Observed viewing dates are upserted by video and viewing date while history is traversed and the recent head is refreshed. A date is recorded when its section label can be resolved; no watch time is invented."

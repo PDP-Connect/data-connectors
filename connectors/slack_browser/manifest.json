@@ -1036,6 +1036,7 @@
 			"name": "stars",
 			"required": false,
 			"description": "Messages, files, or channels the signed-in user has starred or saved. Read with stars.list over the signed-in session.",
+			"singular_label": "Your starred or saved item",
 			"display": {
 				"label": "Your starred and saved items",
 				"detail": "Messages, files, and channels you starred or saved in Slack."
