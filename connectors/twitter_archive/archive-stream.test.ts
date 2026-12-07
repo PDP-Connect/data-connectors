@@ -244,7 +244,9 @@ test("twitter_archive end-to-end: incremental cursor skips already-emitted tweet
 		start: {
 			type: "START",
 			scope: { streams: [{ name: "tweets" }] },
-			// cursor at the first tweet's created_at → only later tweets emit.
+			// cursor at the first tweet's created_at → that tweet is re-emitted
+			// (timestamps have one-second resolution, so a tie may be a new
+			// entry) and later tweets emit.
 			state: { tweets: { last_created_at: "2024-06-05T13:45:22.000Z" } },
 		},
 	});
@@ -252,7 +254,7 @@ test("twitter_archive end-to-end: incremental cursor skips already-emitted tweet
 	const tweets = recordsFor(result.messages, "tweets");
 	assert.deepEqual(
 		tweets.map((t) => t.id),
-		["1002", "1003"],
+		["1001", "1002", "1003"],
 	);
 });
 

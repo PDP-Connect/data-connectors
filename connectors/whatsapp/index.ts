@@ -1401,9 +1401,14 @@ runConnector({
 				continue;
 			}
 			const exportOrdinal = index + 1;
+			const exportSkips: Extract<EmittedMessage, { type: "SKIP_RESULT" }>[] =
+				[];
 			const { closeSource, result } = await parseExportFile(
 				f,
-				emit,
+				async (event) => {
+					if (event.type === "SKIP_RESULT") exportSkips.push(event);
+					else await emit(event);
+				},
 				progress,
 				exportOrdinal,
 				files.length,
@@ -1411,8 +1416,14 @@ runConnector({
 			);
 			if (!result) {
 				closeSource();
+				for (const skip of exportSkips) {
+					for (const stream of STREAM_PRIORITY) {
+						if (requested.has(stream)) await emit({ ...skip, stream });
+					}
+				}
 				continue;
 			}
+			for (const skip of exportSkips) await emit(skip);
 			const { source, summary: chatSummary } = result;
 			try {
 				// Resolve this export's provisional (identityKey-derived) chatId

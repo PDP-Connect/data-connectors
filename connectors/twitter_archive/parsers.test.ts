@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { streamJsArchive } from "./archive-stream.ts";
+import { runDirectMessagesStream, runTweetsStream } from "./index.ts";
 import {
 	DM_ENTRY,
 	DM_ENTRY_WITH_MALFORMED,
@@ -63,14 +68,14 @@ test("toIntOrNull: non-numeric string → null", () => {
 
 test("unwrapTweetEntry: modern layout → .tweet", () => {
 	const t = unwrapTweetEntry(TWEET_ENTRY_MODERN);
-	assert.equal(t.id_str, "1234567890");
-	assert.equal(t.full_text, "Hello world!");
+	assert.equal(t?.id_str, "1234567890");
+	assert.equal(t?.full_text, "Hello world!");
 });
 
 test("unwrapTweetEntry: legacy layout → entry itself", () => {
 	const t = unwrapTweetEntry(TWEET_ENTRY_LEGACY);
-	assert.equal(t.id_str, "9999");
-	assert.equal(t.full_text, "Legacy shape");
+	assert.equal(t?.id_str, "9999");
+	assert.equal(t?.full_text, "Legacy shape");
 });
 
 // ─── buildTweetRecord ───────────────────────────────────────────────────
@@ -93,6 +98,7 @@ test("buildTweetRecord: modern tweet → full record with media/url counts", () 
 
 test("buildTweetRecord: counts all extended media without changing other fields", () => {
 	const tweet = unwrapTweetEntry(TWEET_ENTRY_MODERN);
+	assert.ok(tweet);
 	const original = buildTweetRecord(tweet);
 	assert.ok(original);
 	const rec = buildTweetRecord(
@@ -123,6 +129,7 @@ test("buildTweetRecord: extended media repeats rather than adds the first item",
 
 test("buildTweetRecord: an empty extended media array takes precedence", () => {
 	const tweet = unwrapTweetEntry(TWEET_ENTRY_MODERN);
+	assert.ok(tweet);
 	const original = buildTweetRecord(tweet);
 	assert.ok(original);
 	assert.deepEqual(
@@ -151,6 +158,7 @@ test("buildTweetRecord: malformed extended media falls back to entities", () => 
 
 test("buildTweetRecord: missing or malformed media arrays count as zero", () => {
 	const tweet = unwrapTweetEntry(TWEET_ENTRY_MODERN);
+	assert.ok(tweet);
 	const original = buildTweetRecord(tweet);
 	assert.ok(original);
 	for (const media of [undefined, null, "not-an-array", { length: 4 }]) {
@@ -226,21 +234,24 @@ test("buildTweetRecord: full_text preferred over text when both present", () => 
 
 test("unwrapDmConversation: wrapped entry → conversation", () => {
 	const c = unwrapDmConversation(DM_ENTRY);
+	assert.ok(c);
 	assert.equal(c.conversationId, "111-222");
 	assert.equal(c.messages?.length, 2);
 });
 
 test("unwrapDmMessage: wrapped message → DMShape", () => {
 	const c = unwrapDmConversation(DM_ENTRY);
+	assert.ok(c);
 	const m = c.messages?.[0];
 	assert.ok(m);
 	const dm = unwrapDmMessage(m);
-	assert.equal(dm.id, "m1");
-	assert.equal(dm.text, "hey");
+	assert.equal(dm?.id, "m1");
+	assert.equal(dm?.text, "hey");
 });
 
 test("buildDmRecord: populated DM → full record", () => {
 	const c = unwrapDmConversation(DM_ENTRY);
+	assert.ok(c);
 	const m = c.messages?.[0];
 	assert.ok(m);
 	const dm = unwrapDmMessage(m);
@@ -256,6 +267,7 @@ test("buildDmRecord: populated DM → full record", () => {
 
 test("buildDmRecord: malformed message without createdAt → null", () => {
 	const c = unwrapDmConversation(DM_ENTRY_WITH_MALFORMED);
+	assert.ok(c);
 	const bad = c.messages?.[1];
 	assert.ok(bad);
 	const dm = unwrapDmMessage(bad);
@@ -268,10 +280,10 @@ test("isBeforeCursor: no cursor → false (keep)", () => {
 	assert.equal(isBeforeCursor("2024-06-05T13:00:00.000Z", undefined), false);
 });
 
-test("isBeforeCursor: equal timestamp → true (skip already-emitted)", () => {
+test("isBeforeCursor: equal timestamp → false (keep ties)", () => {
 	assert.equal(
 		isBeforeCursor("2024-06-05T13:00:00.000Z", "2024-06-05T13:00:00.000Z"),
-		true,
+		false,
 	);
 });
 
@@ -295,4 +307,127 @@ test("advanceCursor: monotonic max across prev/next combinations", () => {
 		advanceCursor("2024-06-06T00:00:00.000Z", "2024-06-05T00:00:00.000Z"),
 		"2024-06-06T00:00:00.000Z",
 	);
+});
+
+test("tweet archive keeps a newly added same-second tweet and reports unreadable rows", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "twitter-archive-test-"));
+	const file = join(dir, "data", "tweets.js");
+	const records: string[] = [];
+	const messages: Array<
+		Parameters<Parameters<typeof runTweetsStream>[0]["emit"]>[0]
+	> = [];
+	const since = "2024-06-05T13:00:00.000Z";
+	const tweet = (id: string) => ({ tweet: { id_str: id, created_at: since } });
+	const run = (state: { last_created_at: string } | undefined) =>
+		runTweetsStream({
+			importDir: dir,
+			state,
+			emit: async (msg) => {
+				messages.push(msg);
+			},
+			emitRecord: async (_stream, row) => {
+				records.push(String(row.id));
+			},
+		});
+	try {
+		await mkdir(join(dir, "data"));
+		await writeFile(
+			file,
+			"window.YTD.tweets.part0 = " + JSON.stringify([tweet("first")]),
+		);
+		await run(undefined);
+		assert.deepEqual(records, ["first"]);
+		assert.ok(
+			messages.some(
+				(msg) =>
+					msg.type === "STATE" &&
+					(msg.cursor as { last_created_at?: string } | undefined)
+						?.last_created_at === since,
+			),
+		);
+		records.length = 0;
+		messages.length = 0;
+		await writeFile(
+			file,
+			"window.YTD.tweets.part0 = " +
+				JSON.stringify([tweet("first"), null, tweet("second")]),
+		);
+		await run({ last_created_at: since });
+		assert.deepEqual(records, ["first", "second"]);
+		assert.ok(
+			messages.some(
+				(msg) =>
+					msg.type === "SKIP_RESULT" &&
+					msg.reason === "archive_unreadable_rows" &&
+					/1 unreadable/.test(msg.message ?? ""),
+			),
+		);
+		assert.ok(messages.some((msg) => msg.type === "STATE"));
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("malformed conversation and DM elements do not hide valid same-second messages", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "twitter-dm-test-"));
+	const records: string[] = [];
+	const messages: Array<
+		Parameters<Parameters<typeof runDirectMessagesStream>[0]["emit"]>[0]
+	> = [];
+	const since = "2024-06-05T13:00:00.000Z";
+	try {
+		await mkdir(join(dir, "data"));
+		await writeFile(
+			join(dir, "data", "direct-messages.js"),
+			"window.YTD.direct_messages.part0 = " +
+				JSON.stringify([
+					null,
+					{
+						dmConversation: {
+							conversationId: "fixture",
+							messages: [
+								false,
+								{ messageCreate: { id: "new", createdAt: since } },
+							],
+						},
+					},
+				]),
+		);
+		await runDirectMessagesStream({
+			importDir: dir,
+			state: { last_created_at: since },
+			emit: async (msg) => {
+				messages.push(msg);
+			},
+			emitRecord: async (_stream, row) => {
+				records.push(String(row.id));
+			},
+		});
+		assert.deepEqual(records, ["new"]);
+		assert.ok(
+			messages.some(
+				(msg) =>
+					msg.type === "SKIP_RESULT" &&
+					msg.reason === "archive_unreadable_rows" &&
+					/2 unreadable/.test(msg.message ?? ""),
+			),
+		);
+		assert.ok(messages.some((msg) => msg.type === "STATE"));
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("archive rejects a prefix larger than 64 KiB before reading data", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "twitter-prefix-test-"));
+	const path = join(dir, "huge-prefix.js");
+	try {
+		await writeFile(path, "x".repeat(65_537) + "[]");
+		await assert.rejects(
+			streamJsArchive(path).next(),
+			/assignment prefix exceeds 64 KiB/,
+		);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
 });
