@@ -1612,11 +1612,10 @@ function validTransactionId(id: unknown): id is string {
 
 function stopTransactionDetails(error: unknown): boolean {
 	return (
+		isYnabRetryableError(error) ||
 		(error instanceof YnabHttpError &&
-			(error.status === 401 || error.status === 403)) ||
-		(error instanceof Error &&
-			(error.message === "ynab_auth_failed" ||
-				error.message === "ynab_rate_limited"))
+			[401, 403, 429].includes(error.status)) ||
+		(error instanceof Error && error.message === "ynab_auth_failed")
 	);
 }
 
@@ -1641,7 +1640,6 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		| undefined;
 	const prior = txnState?.[budgetId];
 	const timeRange = stream?.time_range;
-	const resources = resourceSet(stream);
 	const scopeSince = timeRange?.since
 		? utcDateForTimestamp(timeRange.since)
 		: undefined;
@@ -1655,9 +1653,9 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		scopeSince && scopeSince > TRANSACTION_HISTORY_FLOOR
 			? scopeSince
 			: TRANSACTION_HISTORY_FLOOR;
-	const unscoped = !resources && !timeRange?.since && !timeRange?.until;
+	const unscoped =
+		!resourceSet(stream) && !timeRange?.since && !timeRange?.until;
 	const inScope = (row: YnabTransaction) =>
-		(!resources || resources.has(row.id)) &&
 		withinTimeRange(row.date, timeRange);
 	const fetchContext = {
 		stream: "transactions",
@@ -1686,7 +1684,10 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 	}
 
 	const transactionPath = `/budgets/${budgetId}/transactions`;
-	const readWindow = async (options: YnabFetchOptions) => {
+	const readWindow = async (
+		options: YnabFetchOptions,
+		floor = options.knowledge,
+	) => {
 		const res = await request<YnabTransactionsResponse>(
 			transactionPath,
 			token,
@@ -1701,20 +1702,22 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		) {
 			throw new Error("ynab_response_malformed: invalid transaction window");
 		}
+		if (floor !== undefined && res.data.server_knowledge < floor)
+			throw new Error("ynab_response_stale: transaction window");
 		return res.data;
 	};
 	let backfill: YnabTransactionsResponse["data"] | undefined;
 	if (knowledge !== undefined && !prior?.history_backfilled) {
 		try {
-			backfill = await readWindow({ sinceDate });
+			backfill = await readWindow({ sinceDate }, knowledge);
 		} catch (error) {
-			if (isYnabRetryableError(error)) throw error;
+			if (stopTransactionDetails(error)) throw error;
 		}
 	}
 	const window = await readWindow(
 		knowledge === undefined ? { sinceDate } : { knowledge },
 	);
-	const cursor = Math.max(knowledge ?? 0, window.server_knowledge);
+	const cursor = window.server_knowledge;
 	const pending = new Set(
 		Array.isArray(prior?.pending_hidden_check)
 			? prior.pending_hidden_check.filter(validTransactionId)
@@ -1741,7 +1744,9 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 	if (replayNeeded) {
 		try {
 			const replay =
-				knowledge === 1 ? window : await readWindow({ knowledge: 1 });
+				knowledge === 1
+					? window
+					: await readWindow({ knowledge: 1 }, knowledge);
 			for (const row of replay.transactions) {
 				if (!validTransactionId(row?.id) || !matchedImport(row)) continue;
 				const newer = current.get(row.id);
@@ -1780,10 +1785,7 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		backfill && backfill.server_knowledge >= cursor ? backfill : undefined;
 	if (!full && unresolved.length > allowance && allowance > 0) {
 		try {
-			const observed = await readWindow({
-				sinceDate: TRANSACTION_HISTORY_FLOOR,
-			});
-			if (observed.server_knowledge >= cursor) full = observed;
+			full = await readWindow({ sinceDate: TRANSACTION_HISTORY_FLOOR }, cursor);
 		} catch (error) {
 			if (stopTransactionDetails(error)) transactionDetails.remaining = 0;
 		}
@@ -1842,16 +1844,11 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 	for (const id of deletes) await emitTransaction(id, { id, deleted: true });
 	for (const [id, row] of rows) {
 		const candidate = pending.has(id);
-		if (!(candidate && row.deleted === true) && !inScope(row)) {
-			// A confirmed live row outside today's selection needs no emission, just as its delta would not.
-			if (candidate && row.deleted === false && valid(row)) pending.delete(id);
-			continue;
-		}
+		if (!(candidate && row.deleted === true) && !inScope(row)) continue;
 		await emitTransaction(id, recordFor(row));
 	}
 	const enumeratedFull =
-		unscoped &&
-		(knowledge === undefined || (backfill?.server_knowledge ?? -1) >= cursor);
+		unscoped && (knowledge === undefined || backfill !== undefined);
 	const enumeratedFresh =
 		enumeratedFull && pending.size === 0 && (!replayNeeded || reconciled);
 	const windowLabel =

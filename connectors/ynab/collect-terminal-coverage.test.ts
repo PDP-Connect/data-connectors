@@ -1471,13 +1471,13 @@ test("scope fix: a selected resource does not hide another candidate's own-id de
 	);
 	assert.deepEqual(
 		run.emitted.filter(({ data }) => !data.deleted).map(({ data }) => data.id),
-		[S],
+		[S, ORDINARY_TXN],
 	);
 	assert.equal(txnCursor(run).pending_hidden_check, undefined);
 	assert.equal(txnCursor(run).server_knowledge, 50);
 });
 
-test("scope fix: a valid live detail outside the current time range retires pending without emission", async () => {
+test("scope fix: a live detail outside the current time range stays pending until unscoped sync", async () => {
 	const run = queueRun({ pending_hidden_check: [H] });
 	run.ctx.requested.set("transactions", {
 		name: "transactions",
@@ -1504,10 +1504,24 @@ test("scope fix: a valid live detail outside the current time range retires pend
 	);
 	assert.deepEqual(run.emitted, []);
 	assert.deepEqual(deletes(run), []);
-	assert.equal(txnCursor(run).pending_hidden_check, undefined);
+	assert.deepEqual(txnCursor(run).pending_hidden_check, [H]);
+
+	const later = queueRun(txnCursor(run));
+	await ynabCollect(
+		later.ctx,
+		txnRequest(
+			() => txnWindow([], 51),
+			(id) => ({ data: { transaction: txn(id, { date: "2019-01-01" }) } }),
+		),
+	);
+	assert.deepEqual(
+		later.emitted.map(({ data }) => data.id),
+		[H],
+	);
+	assert.equal(txnCursor(later).pending_hidden_check, undefined);
 });
 
-test("scope fix: a resource-only run cannot claim full history or emit unrelated live rows", async () => {
+test("scope fix: a resource-only run emits unselected ordinary rows without claiming full history", async () => {
 	const run = makeCtx(["transactions"]);
 	run.ctx.requested.set("transactions", {
 		name: "transactions",
@@ -1521,7 +1535,7 @@ test("scope fix: a resource-only run cannot claim full history or emit unrelated
 	assert.equal(txnCursor(run).hidden_match_reconciled, undefined);
 	assert.deepEqual(
 		run.emitted.map(({ data }) => data.id),
-		[S],
+		[S, ORDINARY_TXN],
 	);
 });
 
@@ -1569,37 +1583,114 @@ test("scope fix: a failed required replay cannot turn a full list into a fresh e
 	);
 });
 
-test("scope fix: 401 or 403 stops the detail pass without dropping queued work", async () => {
-	await Promise.all(
-		[new Error("ynab_auth_failed"), new YnabHttpError(403, "forbidden")].map(
-			async (error) => {
-				const run = queueRun({ pending_hidden_check: [H, S] });
-				const seen: string[] = [];
-				await ynabCollect(
-					run.ctx,
-					txnRequest(
-						() => txnWindow([]),
-						(id) => {
-							seen.push(id);
-							throw error;
-						},
-					),
-				);
-				assert.deepEqual(seen, [H]);
-				assert.deepEqual(txnCursor(run).pending_hidden_check, [H, S]);
-				assert.equal(txnCursor(run).server_knowledge, 50);
-			},
+for (const error of [
+	new YnabHttpError(401, "unauthorized"),
+	new YnabHttpError(403, "forbidden"),
+	new YnabHttpError(429, "fixture"),
+	new Error("ynab_auth_failed"),
+	new Error("ynab_rate_limited"),
+	new Error("retryable status 503"),
+]) {
+	test(`scope fix: detail pass stops on ${error.message} without dropping queued work`, async () => {
+		const run = queueRun({ pending_hidden_check: [H, S] });
+		const seen: string[] = [];
+		await ynabCollect(
+			run.ctx,
+			txnRequest(
+				() => txnWindow([]),
+				(id) => {
+					seen.push(id);
+					throw error;
+				},
+			),
+		);
+		assert.deepEqual(seen, [H]);
+		assert.deepEqual(txnCursor(run).pending_hidden_check, [H, S]);
+		assert.equal(txnCursor(run).server_knowledge, 50);
+	});
+}
+
+test("scope fix: a stale delta emits neither rows nor a replacement checkpoint", async () => {
+	const run = queueRun({ server_knowledge: 100, pending_hidden_check: [H] });
+	const prior = structuredClone(run.ctx.state);
+	await assert.rejects(
+		ynabCollect(
+			run.ctx,
+			txnRequest(() => txnWindow([txn(S)], 90)),
 		),
+		/ynab_response_stale/,
 	);
+	assert.deepEqual(run.emitted, []);
+	assert.equal(
+		run.messages.some(({ type }) => type === "STATE"),
+		false,
+	);
+	assert.deepEqual(run.ctx.state, prior);
 });
 
-test("scope fix: a stale provider window cannot regress the durable cursor", async () => {
-	const run = queueRun({ server_knowledge: 100 });
+test("scope fix: stale backfill rows cannot resurrect an already deleted row", async () => {
+	const run = queueRun({
+		server_knowledge: 100,
+		history_backfilled: undefined,
+	});
 	await ynabCollect(
 		run.ctx,
-		txnRequest(() => txnWindow([txn(S)], 90)),
+		txnRequest(({ sinceDate }) =>
+			sinceDate ? txnWindow([txn(S)], 90) : txnWindow([txn(ORDINARY_TXN)], 101),
+		),
 	);
-	assert.equal(txnCursor(run).server_knowledge, 100);
+	assert.deepEqual(
+		run.emitted.map(({ data }) => data.id),
+		[ORDINARY_TXN],
+	);
+	assert.equal(txnCursor(run).history_backfilled, undefined);
+	assert.equal(txnCursor(run).server_knowledge, 101);
+});
+
+test("scope fix: stale replay cannot claim the hidden history was reconciled", async () => {
+	const run = queueRun({
+		server_knowledge: 100,
+		hidden_match_reconciled: undefined,
+	});
+	await ynabCollect(
+		run.ctx,
+		txnRequest(({ knowledge }) =>
+			knowledge === 1
+				? txnWindow([pair()], 90)
+				: txnWindow([txn(ORDINARY_TXN)], 101),
+		),
+	);
+	assert.deepEqual(
+		run.emitted.map(({ data }) => data.id),
+		[ORDINARY_TXN],
+	);
+	assert.equal(txnCursor(run).hidden_match_reconciled, undefined);
+	assert.equal(txnCursor(run).server_knowledge, 101);
+});
+
+test("scope fix: a backfill and replay at the prior cursor combine with the fresh delta", async () => {
+	const run = queueRun({
+		server_knowledge: 100,
+		history_backfilled: undefined,
+		hidden_match_reconciled: undefined,
+	});
+	await ynabCollect(
+		run.ctx,
+		txnRequest(({ sinceDate, knowledge }) =>
+			sinceDate
+				? txnWindow([txn(S)], 100)
+				: knowledge === 1
+					? txnWindow([], 100)
+					: txnWindow([txn(ORDINARY_TXN)], 101),
+		),
+	);
+	assert.deepEqual(
+		run.emitted.map(({ data }) => data.id),
+		[S, ORDINARY_TXN],
+	);
+	assert.equal(txnCursor(run).history_backfilled, true);
+	assert.equal(txnCursor(run).hidden_match_reconciled, true);
+	assert.equal(txnCursor(run).server_knowledge, 101);
 });
 
 test("scope fix: invalid candidate IDs and departed budgets cannot stay in the queue", async () => {
