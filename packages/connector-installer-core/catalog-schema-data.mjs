@@ -180,6 +180,17 @@ export const connectorManifestSchema = {
   "description": "Machine-readable half of docs/spec/collection-profile.md Section 3.3: binding instances, kinds, interface versions, typed constraints, binding features, and filesystem inputs. Other manifest fields are outside this schema's scope, except the coverage_stores declaration rule of Section 7.1.1, which reads only `streams` and `protocol_capabilities`. String patterns for constraint grammars (Section 3.3.4, 3.3.5) are a necessary but not sufficient structural check: they accept the canonical output of schemas/connector-binding-grammar.mjs, but full IDNA canonicalization, IPv4-looking-label rejection, and IPv6 normalization are that module's job, not this schema's. A string this schema accepts can still be non-canonical in a way only that module detects.",
   "type": "object",
   "properties": {
+    "streams": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "$ref": "#/$defs/actorAnnotatedSchema"
+          }
+        }
+      }
+    },
     "runtime_requirements": {
       "type": "object",
       "properties": {
@@ -227,6 +238,73 @@ export const connectorManifestSchema = {
     }
   ],
   "$defs": {
+    "actorValues": {
+      "description": "Literal actor-role values for rendering roles in a conversation. Values must not overlap classes.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "self": {
+          "$ref": "#/$defs/actorValueList"
+        },
+        "service": {
+          "$ref": "#/$defs/actorValueList"
+        },
+        "other": {
+          "$ref": "#/$defs/actorValueList"
+        },
+        "step": {
+          "$ref": "#/$defs/actorValueList"
+        }
+      }
+    },
+    "actorValueList": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "actorAnnotatedSchema": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "x_pdpp_role": {},
+            "x_pdpp_actor_values": {
+              "$ref": "#/$defs/actorValues"
+            },
+            "properties": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            }
+          },
+          "if": {
+            "required": [
+              "x_pdpp_actor_values"
+            ],
+            "properties": {
+              "x_pdpp_actor_values": {}
+            }
+          },
+          "then": {
+            "required": [
+              "x_pdpp_role"
+            ],
+            "properties": {
+              "x_pdpp_role": {
+                "const": "actor"
+              }
+            }
+          }
+        }
+      ]
+    },
     "bindings": {
       "type": "object",
       "propertyNames": {
