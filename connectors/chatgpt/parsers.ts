@@ -136,6 +136,20 @@ function extractMultimodalContent(content: ChatGptContent): string | null {
 	return joinStringParts(content);
 }
 
+/**
+ * Wrap literal text in a fenced code block. The fence is longer than any
+ * backtick run in the body, so the content field stays valid markdown that
+ * shows the text literally.
+ */
+function fenceCode(body: string, lang = ""): string {
+	let longest = 0;
+	for (const run of body.match(/`+/g) ?? []) {
+		longest = Math.max(longest, run.length);
+	}
+	const fence = "`".repeat(Math.max(3, longest + 1));
+	return `${fence}${lang}\n${body}\n${fence}`;
+}
+
 /** Assistant-authored tool call bodies: `{ content_type: "code", language, text }`. */
 function extractCodeContent(content: ChatGptContent): string | null {
 	const body = typeof content.text === "string" ? content.text : "";
@@ -143,7 +157,7 @@ function extractCodeContent(content: ChatGptContent): string | null {
 	if (!(body || lang)) {
 		return null;
 	}
-	return lang ? `\`\`\`${lang}\n${body}\n\`\`\`` : body;
+	return fenceCode(body, lang);
 }
 
 /**
@@ -212,7 +226,7 @@ function extractTetherQuote(content: ChatGptContent): string | null {
 /** Python / code-interpreter stdout: `{ content_type: "execution_output", text }`. */
 function extractExecutionOutput(content: ChatGptContent): string | null {
 	if (typeof content.text === "string") {
-		return content.text || null;
+		return content.text ? fenceCode(content.text) : null;
 	}
 	return null;
 }

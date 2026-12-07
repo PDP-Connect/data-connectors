@@ -465,9 +465,30 @@ test("extractContent: code with language → fenced block", () => {
 	assert.equal(out, "```python\nprint(1)\n```");
 });
 
-test("extractContent: code without language → raw body", () => {
+test("extractContent: code without language → fenced block", () => {
 	const out = extractContent({ content_type: "code", text: "echo hi" });
-	assert.equal(out, "echo hi");
+	assert.equal(out, "```\necho hi\n```");
+});
+
+test("extractContent: code and execution output are fenced so markdown keeps them literal", () => {
+	const body = "# comment\n\n- option";
+	assert.equal(
+		extractContent({ content_type: "code", text: body }),
+		`\`\`\`\n${body}\n\`\`\``,
+	);
+	// A body that itself holds a ``` fence needs a longer outer fence.
+	const nested = "print('a')\n```\n# not a heading\n````\nend";
+	for (const content of [
+		{ content_type: "code", language: "markdown", text: nested },
+		{ content_type: "execution_output", text: nested },
+	]) {
+		const out = extractContent(content) as string;
+		const lines = out.split("\n");
+		const open = lines[0].match(/^(`+)/)?.[1] ?? "";
+		assert.ok(open.length >= 5, "fence is longer than the longest inner run (4)");
+		assert.equal(lines[lines.length - 1], open, "closing fence matches");
+		assert.equal(lines.slice(1, -1).join("\n"), nested, "body is verbatim");
+	}
 });
 
 test("extractContent: code empty body + empty language → null", () => {
@@ -520,7 +541,7 @@ test("extractContent: tether_quote stacks title + url + text newline-joined", ()
 test("extractContent: execution_output returns text or null", () => {
 	assert.equal(
 		extractContent({ content_type: "execution_output", text: "stdout" }),
-		"stdout",
+		"```\nstdout\n```",
 	);
 	assert.equal(extractContent({ content_type: "execution_output" }), null);
 });
