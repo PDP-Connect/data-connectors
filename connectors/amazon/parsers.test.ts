@@ -1141,6 +1141,8 @@ for (const labels of [
 		["Total", "$10.50"],
 		["Total", "$1.20"],
 	],
+		[["Subtotal", "$8.00"], ["Order Total:", "$10.50"], ["Total savings", "$1.20"]],
+		[["ORDER   TOTAL", "$10.50"]],
 ]) {
 	test(`parseOrderDetailDom: finds the first exact total after ${labels[0]?.[0]}`, () => {
 		const rows = labels

@@ -406,7 +406,7 @@ const FOPO_CARD_TAIL_PREFIX_RE = /^\*/;
 const HTML_TAG_RE = /<[^>]*>/g;
 const FOPO_QTY_RE = /\bQty:\s*(\d+(?:\.\d+)?)/i;
 const UFPO_ITEM_ROW_ID_RE = /^([A-Z0-9]{10})-item-grid-row$/;
-const UFPO_TOTAL_LABEL_RE = /^total\s*:?$/i;
+const UFPO_TOTAL_LABEL_RE = /^(?:order\s+)?total\s*:?$/i;
 
 const PAY_METHOD_MAX_LEN = 200;
 const ADDRESS_MAX_LEN = 240;
