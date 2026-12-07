@@ -37,12 +37,14 @@ import {
 	evaluateStreamCoherence,
 	type StreamEvidenceEnvelope,
 } from "@pdpp/reference-contract/evidence";
-import type {
-	CollectContext,
-	EmittedMessage,
+import {
+	type CollectContext,
+	type EmittedMessage,
+	makeEmitRecord,
+	withholdsBoundedProgress,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
-import { ynabCollect } from "./index.ts";
+import { YnabHttpError, type YnabRequest, ynabCollect } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
 const BUDGET_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -217,6 +219,7 @@ function makeCtx(
 	ctx: CollectContext;
 	emitted: ReturnType<typeof makeRecordingEmit>["emitted"];
 	messages: EmittedMessage[];
+	events: ReturnType<typeof makeRecordingEmit>["events"];
 } {
 	const harness = makeRecordingEmit(validateRecord);
 	const ctx: CollectContext = {
@@ -226,7 +229,19 @@ function makeCtx(
 		credentials: { YNAB_PERSONAL_ACCESS_TOKEN: "test-token" },
 		detailGaps: [],
 		emit: harness.emit,
-		emitRecord: harness.emitRecord,
+		emitRecord: (stream, data, options) =>
+			stream === "transactions" &&
+			data.deleted === true &&
+			typeof data.id === "string"
+				? harness.emit({
+						type: "RECORD",
+						stream,
+						key: data.id,
+						data: { id: data.id },
+						op: "delete",
+						emitted_at: "2026-08-10T00:00:00Z",
+					})
+				: harness.emitRecord(stream, data, options),
 		emittedAt: "2026-08-10T00:00:00Z",
 		progress: () => Promise.resolve(),
 		requestDetailGapPage: () => Promise.resolve([]),
@@ -235,7 +250,12 @@ function makeCtx(
 		sendInteraction: () => Promise.reject(new Error("not used")),
 		state,
 	};
-	return { ctx, emitted: harness.emitted, messages: harness.protocolMessages };
+	return {
+		ctx,
+		emitted: harness.emitted,
+		messages: harness.protocolMessages,
+		events: harness.events,
+	};
 }
 
 function coverageFor(
@@ -502,7 +522,11 @@ test("ynabCollect: established zero streams prove empty only after a fresh provi
 		categories: { [BUDGET_A]: { server_knowledge: 10 } },
 		payees: { [BUDGET_A]: { server_knowledge: 20 } },
 		transactions: {
-			[BUDGET_A]: { server_knowledge: 30, since_date: "2026-01-01" },
+			[BUDGET_A]: {
+				server_knowledge: 30,
+				scope_fingerprint: UNSCOPED_TXNS,
+				since_date: "2026-01-01",
+			},
 		},
 		months: { [BUDGET_A]: { server_knowledge: 40 } },
 		month_categories: { [BUDGET_A]: { last_fetched_month: "2026-07-01" } },
@@ -545,10 +569,7 @@ test("ynabCollect: established zero streams prove empty only after a fresh provi
 	}
 	assert.equal(knowledgeSeenFor(`/budgets/${BUDGET_A}/categories`), undefined);
 	assert.equal(knowledgeSeenFor(`/budgets/${BUDGET_A}/payees`), undefined);
-	assert.equal(
-		knowledgeSeenFor(`/budgets/${BUDGET_A}/transactions`),
-		undefined,
-	);
+	assert.equal(knowledgeSeenFor(`/budgets/${BUDGET_A}/transactions`), 1);
 	assert.equal(knowledgeSeenFor(`/budgets/${BUDGET_A}/months`), undefined);
 	assert.equal(
 		knowledgeSeenFor(`/budgets/${BUDGET_A}/scheduled_transactions`),
@@ -560,8 +581,9 @@ test("ynabCollect: established zero streams prove empty only after a fresh provi
 	]);
 	assert.deepEqual(requestsFor(`/budgets/${BUDGET_A}/payees`), [20, undefined]);
 	assert.deepEqual(requestsFor(`/budgets/${BUDGET_A}/transactions`), [
-		30,
 		undefined,
+		30,
+		1,
 	]);
 	assert.deepEqual(requestsFor(`/budgets/${BUDGET_A}/months`), [40, undefined]);
 	assert.deepEqual(requestsFor(`/budgets/${BUDGET_A}/scheduled_transactions`), [
@@ -905,3 +927,1221 @@ test("ynabCollect: an account present in run 1 and absent from run 2's full list
 // only the `request` boundary faked; this file intentionally keeps their
 // count to the minimum the distinct scenarios (fresh/zero/malformed/
 // incremental) require.
+
+const TXN_PATH = `/budgets/${BUDGET_A}/transactions`;
+const ORDINARY_TXN = "66666666-6666-4666-8666-666666666666";
+const HISTORICAL_TXN = "77777777-7777-4777-8777-777777777777";
+
+function txn(id: string, fields: Record<string, unknown> = {}) {
+	return {
+		id,
+		date: "2026-04-10",
+		account_id: ACCOUNT_1,
+		amount: -1000,
+		approved: true,
+		cleared: "cleared",
+		deleted: false,
+		...fields,
+	};
+}
+
+type TxnAnswer = (options: {
+	knowledge?: number;
+	sinceDate?: string;
+}) => unknown;
+function txnRequest(
+	window: TxnAnswer,
+	detail?: (id: string) => unknown,
+): YnabRequest {
+	const delegate = fakeRequest([{ id: BUDGET_A }]).request;
+	return async <T>(
+		endpoint: string,
+		token: string,
+		options = {},
+	): Promise<T> => {
+		if (endpoint === TXN_PATH) return window(options) as T;
+		if (detail && endpoint.startsWith(`${TXN_PATH}/`))
+			return detail(
+				decodeURIComponent(endpoint.slice(TXN_PATH.length + 1)),
+			) as T;
+		return await delegate<T>(endpoint, token, options);
+	};
+}
+
+function txnCursor(run: ReturnType<typeof makeCtx>) {
+	const message = run.messages.find(
+		(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
+			m.type === "STATE" && m.stream === "transactions",
+	);
+	assert.ok(message);
+	const budget = (message.cursor as Record<string, Record<string, unknown>>)[
+		BUDGET_A
+	];
+	assert.ok(budget);
+	return budget;
+}
+
+function assertTransactionsBeforeState(run: ReturnType<typeof makeCtx>) {
+	const stateAt = run.events.findIndex(
+		(e) =>
+			e.kind === "message" &&
+			e.message.type === "STATE" &&
+			e.message.stream === "transactions",
+	);
+	const rowAt = run.events.findLastIndex(
+		(e) => e.kind === "record" && e.stream === "transactions",
+	);
+	assert.ok(
+		rowAt >= 0 && stateAt > rowAt,
+		"STATE follows the last transaction record",
+	);
+}
+
+test("YNAB first transaction run explicitly requests its whole history", async () => {
+	const run = makeCtx(["transactions"]);
+	await ynabCollect(
+		run.ctx,
+		txnRequest((options) => {
+			assert.deepEqual(options, { sinceDate: "1900-01-01" });
+			return {
+				data: {
+					transactions: [txn(HISTORICAL_TXN, { date: "2008-01-01" })],
+					server_knowledge: 50,
+				},
+			};
+		}),
+	);
+	assert.equal(run.emitted[0]?.data.id, HISTORICAL_TXN);
+	assert.equal(txnCursor(run).history_backfilled, true);
+	assertTransactionsBeforeState(run);
+});
+
+test("YNAB scoped first run does not mark the whole history backfilled", async () => {
+	const run = makeCtx(["transactions"]);
+	run.ctx.requested.set("transactions", {
+		name: "transactions",
+		time_range: { since: "2026-01-01T00:00:00Z" },
+	});
+	await ynabCollect(
+		run.ctx,
+		txnRequest((options) => {
+			assert.deepEqual(options, { sinceDate: "2026-01-01" });
+			return {
+				data: { transactions: [txn(ORDINARY_TXN)], server_knowledge: 50 },
+			};
+		}),
+	);
+	assert.equal(run.emitted[0]?.data.id, ORDINARY_TXN);
+	assert.equal(txnCursor(run).history_backfilled, undefined);
+	assertTransactionsBeforeState(run);
+});
+
+test("YNAB existing cursor fills old history once, with delta taking precedence", async () => {
+	const run = makeCtx(["transactions"], {
+		transactions: {
+			[BUDGET_A]: {
+				server_knowledge: 40,
+				scope_fingerprint: UNSCOPED_TXNS,
+				hidden_match_reconciled: true,
+			},
+		},
+	});
+	const calls: Array<{ knowledge?: number; sinceDate?: string }> = [];
+	const request = txnRequest((options) => {
+		calls.push(options);
+		const rows =
+			options.knowledge === undefined
+				? [
+						txn(HISTORICAL_TXN, { date: "2008-01-01" }),
+						txn(ORDINARY_TXN, { amount: -2000 }),
+					]
+				: [txn(ORDINARY_TXN, { amount: -3000 })];
+		return { data: { transactions: rows, server_knowledge: 50 } };
+	});
+	await ynabCollect(run.ctx, request);
+	assert.deepEqual(calls, [{ sinceDate: "1900-01-01" }, { knowledge: 40 }]);
+	assert.deepEqual(
+		run.emitted.map(({ data }) => [data.id, data.amount]),
+		[
+			[HISTORICAL_TXN, -1000],
+			[ORDINARY_TXN, -3000],
+		],
+	);
+	assert.deepEqual(txnCursor(run), {
+		server_knowledge: 50,
+		scope_fingerprint: UNSCOPED_TXNS,
+		history_backfilled: true,
+		hidden_match_reconciled: true,
+	});
+	assertTransactionsBeforeState(run);
+	calls.length = 0;
+	await ynabCollect(
+		makeCtx(["transactions"], { transactions: { [BUDGET_A]: txnCursor(run) } })
+			.ctx,
+		request,
+	);
+	assert.deepEqual(calls, [{ knowledge: 50 }]);
+});
+
+test("YNAB failed history backfill leaves its marker unset without blocking the delta", async () => {
+	const run = makeCtx(["transactions"], {
+		transactions: {
+			[BUDGET_A]: {
+				server_knowledge: 40,
+				scope_fingerprint: UNSCOPED_TXNS,
+				hidden_match_reconciled: true,
+			},
+		},
+	});
+	await ynabCollect(
+		run.ctx,
+		txnRequest((options) => {
+			if (options.knowledge === undefined)
+				throw new YnabHttpError(429, "fixture rate limit");
+			return {
+				data: { transactions: [txn(ORDINARY_TXN)], server_knowledge: 50 },
+			};
+		}),
+	);
+	assert.deepEqual(txnCursor(run), {
+		server_knowledge: 50,
+		scope_fingerprint: UNSCOPED_TXNS,
+		hidden_match_reconciled: true,
+	});
+	assert.equal(run.emitted[0]?.data.id, ORDINARY_TXN);
+	assertTransactionsBeforeState(run);
+});
+
+const H = "eeeeeeee-eeee-4eee-8eee-000000000099";
+const S = "ffffffff-ffff-4fff-8fff-000000000099";
+const F = "1900-01-01";
+const UNSCOPED_TXNS = "[null,null]";
+const pair = (id = H, partner = S) =>
+	txn(id, { import_id: "fixture-import", matched_transaction_id: partner });
+const txnWindow = (transactions: unknown[], knowledge = 50) => ({
+	data: { transactions, server_knowledge: knowledge },
+});
+const missingMatch = () => new YnabHttpError(404, "fixture not found");
+
+function queueRun(cursor: Record<string, unknown> = {}) {
+	return makeCtx(["transactions"], {
+		transactions: {
+			[BUDGET_A]: {
+				server_knowledge: 40,
+				scope_fingerprint: UNSCOPED_TXNS,
+				history_backfilled: true,
+				hidden_match_reconciled: true,
+				...cursor,
+			},
+		},
+	});
+}
+
+function deletes(run: ReturnType<typeof makeCtx>) {
+	return run.messages.flatMap((m) =>
+		m.type === "RECORD" && m.op === "delete" && m.stream === "transactions"
+			? [m]
+			: [],
+	);
+}
+
+test("YNAB confirms both rows by detail when the candidate queue is small", async () => {
+	const run = queueRun();
+	const calls: Array<string | number | undefined> = [];
+	const details: string[] = [];
+	await ynabCollect(
+		run.ctx,
+		txnRequest(
+			({ sinceDate, knowledge }) => {
+				calls.push(sinceDate ?? knowledge);
+				return sinceDate
+					? txnWindow([{ ...pair(S, H), amount: -1234 }], 51)
+					: txnWindow([pair(), pair(S, H)]);
+			},
+			(id) => {
+				details.push(id);
+				if (id === H) throw missingMatch();
+				return { data: { transaction: txn(id, { amount: -1234 }) } };
+			},
+		),
+	);
+	assert.deepEqual(calls, [40]);
+	assert.deepEqual(details, [H, S]);
+	assert.deepEqual(
+		deletes(run).map((m) => [m.key, m.data]),
+		[[H, { id: H }]],
+	);
+	assert.deepEqual(
+		run.emitted.map(({ data }) => [data.id, data.amount]),
+		[[S, -1234]],
+	);
+	assert.equal(txnCursor(run).pending_hidden_check, undefined);
+	assert.ok(
+		run.events.findIndex(
+			(e) => e.kind === "message" && e.message.type === "RECORD",
+		) <
+			run.events.findIndex(
+				(e) =>
+					e.kind === "message" &&
+					e.message.type === "STATE" &&
+					e.message.stream === "transactions",
+			),
+	);
+	assertTransactionsBeforeState(run);
+});
+
+test("YNAB drains 62 hidden current rows across two syncs without holding the cursor", async () => {
+	const ids = Array.from(
+		{ length: 62 },
+		(_, i) => `eeeeeeee-eeee-4eee-8eee-${String(i).padStart(12, "0")}`,
+	);
+	const reads: string[] = [];
+	const req = txnRequest(
+		({ sinceDate, knowledge }) =>
+			sinceDate
+				? txnWindow([], 61)
+				: knowledge === 40
+					? txnWindow(ids.map((id) => pair(id)))
+					: txnWindow([], 60),
+		(id) => {
+			reads.push(id);
+			throw missingMatch();
+		},
+	);
+	const first = queueRun();
+	await ynabCollect(first.ctx, req);
+	assert.deepEqual(reads, ids.slice(0, 60));
+	assert.equal(txnCursor(first).server_knowledge, 50);
+	assert.deepEqual(txnCursor(first).pending_hidden_check, ids.slice(60));
+	assert.equal(deletes(first).length, 60);
+	const second = queueRun(txnCursor(first));
+	reads.length = 0;
+	await ynabCollect(second.ctx, req);
+	assert.deepEqual(reads, ids.slice(60));
+	assert.deepEqual(
+		deletes(second).map((m) => m.key),
+		ids.slice(60),
+	);
+	assert.equal(txnCursor(second).server_knowledge, 60);
+	assert.equal(txnCursor(second).pending_hidden_check, undefined);
+});
+
+test("YNAB keeps failed and malformed detail rows queued and counts them as uncovered", async () => {
+	const run = queueRun();
+	await ynabCollect(
+		run.ctx,
+		txnRequest(
+			({ sinceDate }) =>
+				sinceDate
+					? txnWindow([])
+					: txnWindow([pair(), pair(S, H), txn(ORDINARY_TXN)]),
+			(id) => {
+				if (id === H) throw new YnabHttpError(500, "fixture unavailable");
+				return { data: { transaction: txn(id, { amount: 1.25 }) } };
+			},
+		),
+	);
+	assert.deepEqual(txnCursor(run).pending_hidden_check, [H, S]);
+	assert.equal(txnCursor(run).server_knowledge, 50);
+	assert.equal(deletes(run).length, 0);
+	const coverage = coverageFor(run.messages, "transactions");
+	assert.equal(coverage?.considered, 3);
+	assert.equal(coverage?.covered, 1);
+});
+
+test("YNAB emits a valid detail row, and an own-id 404 needs no surviving partner", async () => {
+	const run = queueRun();
+	await ynabCollect(
+		run.ctx,
+		txnRequest(
+			({ sinceDate }) =>
+				sinceDate ? txnWindow([]) : txnWindow([pair(), pair(S, H)]),
+			(id) => {
+				if (id === H) throw missingMatch();
+				return { data: { transaction: txn(id, { deleted: true }) } };
+			},
+		),
+	);
+	assert.deepEqual(
+		deletes(run).map((m) => m.key),
+		[H, S],
+	);
+	assert.equal(txnCursor(run).pending_hidden_check, undefined);
+
+	const live = queueRun();
+	await ynabCollect(
+		live.ctx,
+		txnRequest(
+			({ sinceDate }) => (sinceDate ? txnWindow([]) : txnWindow([pair()])),
+			(id) => ({ data: { transaction: txn(id, { amount: -6700 }) } }),
+		),
+	);
+	assert.deepEqual(
+		live.emitted.map(({ data }) => [data.id, data.amount]),
+		[[H, -6700]],
+	);
+	assert.equal(deletes(live).length, 0);
+	assert.equal(txnCursor(live).pending_hidden_check, undefined);
+});
+
+test("YNAB failed list and nonconfirming details leave candidates pending without emitting", async () => {
+	const run = queueRun();
+	await ynabCollect(
+		run.ctx,
+		txnRequest(
+			({ sinceDate }) => {
+				if (sinceDate) throw new YnabHttpError(503, "fixture list unavailable");
+				return txnWindow([pair(), pair(S, H)]);
+			},
+			() => {
+				throw new YnabHttpError(500, "fixture detail unavailable");
+			},
+		),
+	);
+	assert.equal(run.emitted.length, 0);
+	assert.equal(deletes(run).length, 0);
+	assert.deepEqual(txnCursor(run).pending_hidden_check, [H, S]);
+});
+
+test("YNAB replay feeds the pending list and marks only successful unscoped enumeration", async () => {
+	const run = queueRun({ hidden_match_reconciled: undefined });
+	const calls: Array<string | number | undefined> = [];
+	await ynabCollect(
+		run.ctx,
+		txnRequest(
+			({ sinceDate, knowledge }) => {
+				calls.push(sinceDate ?? knowledge);
+				if (sinceDate) return txnWindow([]);
+				return txnWindow(
+					knowledge === 1 ? [pair(), txn(HISTORICAL_TXN)] : [txn(ORDINARY_TXN)],
+				);
+			},
+			() => {
+				throw new YnabHttpError(500, "fixture");
+			},
+		),
+	);
+	assert.deepEqual(calls, [40, 1]);
+	assert.deepEqual(
+		run.emitted.map(({ data }) => data.id),
+		[ORDINARY_TXN],
+	);
+	assert.equal(txnCursor(run).hidden_match_reconciled, true);
+	assert.deepEqual(txnCursor(run).pending_hidden_check, [H]);
+});
+
+test("YNAB with no candidates or pending work does not read a confirmation list", async () => {
+	const run = queueRun();
+	await ynabCollect(
+		run.ctx,
+		txnRequest(
+			(options) => {
+				assert.deepEqual(options, { knowledge: 40 });
+				return txnWindow([txn(ORDINARY_TXN)]);
+			},
+			() => assert.fail("ordinary transaction must not use detail"),
+		),
+	);
+	assert.equal(run.emitted.length, 1);
+});
+
+test("YNAB rate limit stops details; pending tombstones survive resource and date gates", async () => {
+	const run = txnWire(
+		{
+			hidden_match_reconciled: undefined,
+			pending_hidden_check: [H, S],
+		},
+		{
+			time_range: { since: "2026-06-01" },
+			resources: [H],
+		},
+	);
+	const reads: string[] = [];
+	await ynabCollect(
+		run.ctx,
+		txnRequest(
+			() => txnWindow([]),
+			(id) => {
+				reads.push(id);
+				throw missingMatch();
+			},
+		),
+	);
+	assert.deepEqual(reads, [H, S]);
+	assert.deepEqual(run.ids(), []);
+	// The scoped wire cannot deliver one ID at all, or a dateless
+	// tombstone for the other. Neither absence is an acknowledgment.
+	assert.deepEqual(txnCursor(run).pending_hidden_check, [H, S]);
+
+	const limited = queueRun({ pending_hidden_check: [H, S] });
+	reads.length = 0;
+	await ynabCollect(
+		limited.ctx,
+		txnRequest(
+			() => txnWindow([]),
+			(id) => {
+				reads.push(id);
+				throw new Error("ynab_rate_limited");
+			},
+		),
+	);
+	assert.deepEqual(reads, [H]);
+	assert.deepEqual(txnCursor(limited).pending_hidden_check, [S, H]);
+	assert.equal(deletes(limited).length, 0);
+});
+
+test("YNAB moves a failing detail behind untried work and honors explicit deletions", async () => {
+	const ids = Array.from(
+		{ length: 61 },
+		(_, i) => `eeeeeeee-eeee-4eee-8eee-${String(i).padStart(12, "0")}`,
+	);
+	const [failing] = ids;
+	assert.ok(failing);
+	const seen: string[] = [];
+	const req = txnRequest(
+		({ sinceDate, knowledge }) =>
+			sinceDate
+				? txnWindow([], 60)
+				: knowledge === 40
+					? txnWindow(ids.map((id) => pair(id)))
+					: txnWindow([txn(S, { deleted: true })], 60),
+		(id) => {
+			seen.push(id);
+			if (id === failing)
+				throw new YnabHttpError(500, "fixture detail unavailable");
+			throw missingMatch();
+		},
+	);
+	const first = queueRun();
+	await ynabCollect(first.ctx, req);
+	assert.deepEqual(txnCursor(first).pending_hidden_check, [
+		ids.at(-1),
+		failing,
+	]);
+	const second = queueRun(txnCursor(first));
+	seen.length = 0;
+	await ynabCollect(second.ctx, req);
+	assert.deepEqual(seen, [ids.at(-1), failing]);
+	assert.deepEqual(txnCursor(second).pending_hidden_check, [failing]);
+	assert.deepEqual(
+		deletes(second).map(({ key, data }) => [key, data]),
+		[
+			[ids.at(-1), { id: ids.at(-1) }],
+			[S, { id: S }],
+		],
+	);
+});
+
+test("scope fix: widening a dated sync restores the history floor", async () => {
+	const first = makeCtx(["transactions"]);
+	first.ctx.requested.set("transactions", {
+		name: "transactions",
+		time_range: { since: "2026-01-01" },
+	});
+	await ynabCollect(
+		first.ctx,
+		txnRequest(() => txnWindow([], 40)),
+	);
+	const next = queueRun(txnCursor(first));
+	// Preserve the actual first checkpoint, including absent markers.
+	next.ctx.state.transactions = { [BUDGET_A]: txnCursor(first) };
+	const floors: string[] = [];
+	await ynabCollect(
+		next.ctx,
+		txnRequest(({ sinceDate, knowledge }) => {
+			if (sinceDate) floors.push(sinceDate);
+			return txnWindow(
+				knowledge === 1 ? [txn(HISTORICAL_TXN, { date: "2008-01-01" })] : [],
+			);
+		}),
+	);
+	assert.deepEqual(floors, [F]);
+	assert.equal(txnCursor(next).history_backfilled, undefined);
+	assert.equal(txnCursor(next).hidden_match_reconciled, true);
+	assert.equal(txnCursor(next).scope_fingerprint, UNSCOPED_TXNS);
+	assert.equal(txnCursor(next).since_date, undefined);
+	assert.equal(next.emitted[0]?.data.id, HISTORICAL_TXN);
+});
+
+test("scope fix: a resource filter keeps a hidden own-id deletion pending until widening", async () => {
+	const run = txnWire({}, { resources: [S] });
+	const seen: string[] = [];
+	const request = txnRequest(
+		() => txnWindow([pair(), txn(S), txn(ORDINARY_TXN)]),
+		(id) => {
+			seen.push(id);
+			throw missingMatch();
+		},
+	);
+	await ynabCollect(run.ctx, request);
+	assert.deepEqual(seen, [H]);
+	assert.deepEqual(run.ids(), [S]);
+	assert.deepEqual(txnCursor(run).pending_hidden_check, [H]);
+	assert.equal(txnCursor(run).server_knowledge, 50);
+	const wide = txnWire(txnCursor(run));
+	await ynabCollect(wide.ctx, request);
+	assert.deepEqual(
+		wide.messages
+			.filter((m) => m.type === "RECORD" && m.op === "delete")
+			.map((m) => (m.type === "RECORD" ? [m.key, m.data] : null)),
+		[[H, { id: H }]],
+	);
+});
+
+test("scope fix: a live detail outside the current time range stays pending until unscoped sync", async () => {
+	const run = queueRun({ pending_hidden_check: [H] });
+	run.ctx.requested.set("transactions", {
+		name: "transactions",
+		time_range: { since: "2026-05-01" },
+	});
+	const seen: string[] = [];
+	await ynabCollect(
+		run.ctx,
+		txnRequest(
+			({ sinceDate }) =>
+				sinceDate
+					? txnWindow([txn(H, { date: "2019-01-01" })])
+					: txnWindow([pair()]),
+			(id) => {
+				seen.push(id);
+				return { data: { transaction: txn(id, { date: "2019-01-01" }) } };
+			},
+		),
+	);
+	assert.deepEqual(
+		seen,
+		[H],
+		"a small queue resolves directly, without a full history read",
+	);
+	assert.deepEqual(run.emitted, []);
+	assert.deepEqual(deletes(run), []);
+	assert.deepEqual(txnCursor(run).pending_hidden_check, [H]);
+
+	const later = queueRun(txnCursor(run));
+	await ynabCollect(
+		later.ctx,
+		txnRequest(
+			() => txnWindow([], 51),
+			(id) => ({ data: { transaction: txn(id, { date: "2019-01-01" }) } }),
+		),
+	);
+	assert.deepEqual(
+		later.emitted.map(({ data }) => data.id),
+		[H],
+	);
+	assert.equal(txnCursor(later).pending_hidden_check, undefined);
+});
+
+test("scope fix: a resource-only run emits unselected ordinary rows without claiming full history", async () => {
+	const run = makeCtx(["transactions"]);
+	run.ctx.requested.set("transactions", {
+		name: "transactions",
+		resources: [S],
+	});
+	await ynabCollect(
+		run.ctx,
+		txnRequest(() => txnWindow([txn(S), txn(ORDINARY_TXN)])),
+	);
+	assert.equal(txnCursor(run).history_backfilled, undefined);
+	assert.equal(txnCursor(run).hidden_match_reconciled, undefined);
+	assert.deepEqual(
+		run.emitted.map(({ data }) => data.id),
+		[S, ORDINARY_TXN],
+	);
+});
+
+test("scope fix: an invalid observation cannot clear an existing pending ID", async () => {
+	const run = queueRun({ pending_hidden_check: [H] });
+	const seen: string[] = [];
+	await ynabCollect(
+		run.ctx,
+		txnRequest(
+			() => txnWindow([txn(H, { amount: 1.25 })]),
+			(id) => {
+				seen.push(id);
+				throw new YnabHttpError(500, "unavailable");
+			},
+		),
+	);
+	assert.deepEqual(txnCursor(run).pending_hidden_check, [H]);
+	assert.equal(txnCursor(run).server_knowledge, 50);
+	assert.equal(run.emitted.length, 0);
+	assert.equal(deletes(run).length, 0);
+	assert.deepEqual(seen, [H]);
+	assert.equal(coverageFor(run.messages, "transactions")?.considered, 1);
+	assert.equal(coverageFor(run.messages, "transactions")?.covered, 0);
+});
+
+test("scope fix: a failed required replay cannot turn a full list into a fresh empty proof", async () => {
+	const run = queueRun({ hidden_match_reconciled: undefined });
+	const queries: Array<{ knowledge?: number; sinceDate?: string }> = [];
+	await ynabCollect(
+		run.ctx,
+		txnRequest((options) => {
+			queries.push(options);
+			if (options.knowledge === 1)
+				throw new YnabHttpError(500, "replay unavailable");
+			return txnWindow([]);
+		}),
+	);
+	assert.equal(txnCursor(run).hidden_match_reconciled, undefined);
+	assert.equal(txnCursor(run).server_knowledge, 50);
+	assert.equal(coverageFor(run.messages, "transactions"), undefined);
+	assert.deepEqual(
+		queries,
+		[{ knowledge: 40 }, { knowledge: 1 }],
+		"a quiet checkpoint needs no redundant full-list fallback",
+	);
+});
+
+for (const error of [
+	new YnabHttpError(401, "unauthorized"),
+	new YnabHttpError(403, "forbidden"),
+	new YnabHttpError(429, "fixture"),
+	new Error("ynab_auth_failed"),
+	new Error("ynab_rate_limited"),
+	new Error("retryable status 503"),
+]) {
+	test(`scope fix: detail pass stops on ${error.message} without dropping queued work`, async () => {
+		const run = queueRun({ pending_hidden_check: [H, S] });
+		const seen: string[] = [];
+		await ynabCollect(
+			run.ctx,
+			txnRequest(
+				() => txnWindow([]),
+				(id) => {
+					seen.push(id);
+					throw error;
+				},
+			),
+		);
+		assert.deepEqual(seen, [H]);
+		assert.deepEqual(txnCursor(run).pending_hidden_check, [S, H]);
+		assert.equal(txnCursor(run).server_knowledge, 50);
+	});
+}
+
+test("scope fix: a stale delta emits neither rows nor a replacement checkpoint", async () => {
+	const run = queueRun({ server_knowledge: 100, pending_hidden_check: [H] });
+	const prior = structuredClone(run.ctx.state);
+	await assert.rejects(
+		ynabCollect(
+			run.ctx,
+			txnRequest(() => txnWindow([txn(S)], 90)),
+		),
+		/ynab_response_stale/,
+	);
+	assert.deepEqual(run.emitted, []);
+	assert.equal(
+		run.messages.some(({ type }) => type === "STATE"),
+		false,
+	);
+	assert.deepEqual(run.ctx.state, prior);
+});
+
+test("scope fix: stale backfill rows cannot resurrect an already deleted row", async () => {
+	const run = queueRun({
+		server_knowledge: 100,
+		history_backfilled: undefined,
+	});
+	await ynabCollect(
+		run.ctx,
+		txnRequest(({ sinceDate }) =>
+			sinceDate ? txnWindow([txn(S)], 90) : txnWindow([txn(ORDINARY_TXN)], 101),
+		),
+	);
+	assert.deepEqual(
+		run.emitted.map(({ data }) => data.id),
+		[ORDINARY_TXN],
+	);
+	assert.equal(txnCursor(run).history_backfilled, undefined);
+	assert.equal(txnCursor(run).server_knowledge, 101);
+});
+
+test("scope fix: stale replay cannot claim the hidden history was reconciled", async () => {
+	const run = queueRun({
+		server_knowledge: 100,
+		hidden_match_reconciled: undefined,
+	});
+	await ynabCollect(
+		run.ctx,
+		txnRequest(({ knowledge }) =>
+			knowledge === 1
+				? txnWindow([pair()], 90)
+				: txnWindow([txn(ORDINARY_TXN)], 101),
+		),
+	);
+	assert.deepEqual(
+		run.emitted.map(({ data }) => data.id),
+		[ORDINARY_TXN],
+	);
+	assert.equal(txnCursor(run).hidden_match_reconciled, undefined);
+	assert.equal(txnCursor(run).server_knowledge, 101);
+});
+
+test("scope fix: a backfill and replay at the prior cursor combine with the fresh delta", async () => {
+	const run = queueRun({
+		server_knowledge: 100,
+		history_backfilled: undefined,
+		hidden_match_reconciled: undefined,
+	});
+	await ynabCollect(
+		run.ctx,
+		txnRequest(({ sinceDate, knowledge }) =>
+			sinceDate
+				? txnWindow([txn(S)], 100)
+				: knowledge === 1
+					? txnWindow([], 100)
+					: txnWindow([txn(ORDINARY_TXN)], 101),
+		),
+	);
+	assert.deepEqual(
+		run.emitted.map(({ data }) => data.id),
+		[S, ORDINARY_TXN],
+	);
+	assert.equal(txnCursor(run).history_backfilled, true);
+	assert.equal(txnCursor(run).hidden_match_reconciled, true);
+	assert.equal(txnCursor(run).server_knowledge, 101);
+});
+
+test("scope fix: invalid candidate IDs cannot stay in the queue, and a departed budget keeps its queue", async () => {
+	const run = queueRun({ pending_hidden_check: ["invalid", H] });
+	const stored = run.ctx.state.transactions as Record<string, unknown>;
+	stored[BUDGET_B] = { server_knowledge: 23, pending_hidden_check: [S] };
+	const seen: string[] = [];
+	await ynabCollect(
+		run.ctx,
+		txnRequest(
+			() => txnWindow([pair("also-invalid")]),
+			(id) => {
+				seen.push(id);
+				throw missingMatch();
+			},
+		),
+	);
+	assert.deepEqual(seen, [H]);
+	assert.equal(txnCursor(run).pending_hidden_check, undefined);
+	const final = run.messages.find(
+		(m) => m.type === "STATE" && m.stream === "transactions",
+	);
+	assert.ok(final?.type === "STATE");
+	assert.deepEqual((final.cursor as Record<string, unknown>)[BUDGET_B], {
+		server_knowledge: 23,
+		pending_hidden_check: [S],
+	});
+});
+
+test("scope fix: a large positive list after replay failure salvages survivors, not completeness", async () => {
+	const ids = Array.from(
+		{ length: 61 },
+		(_, i) => `cccccccc-cccc-4ccc-8ccc-${String(i).padStart(12, "0")}`,
+	);
+	const run = queueRun({
+		hidden_match_reconciled: undefined,
+		pending_hidden_check: ids,
+	});
+	const labels: string[] = [];
+	run.ctx.progress = (label) => {
+		labels.push(label);
+		return Promise.resolve();
+	};
+	const calls: Array<string | number | undefined> = [];
+	await ynabCollect(
+		run.ctx,
+		txnRequest(
+			({ sinceDate, knowledge }) => {
+				calls.push(sinceDate ?? knowledge);
+				if (knowledge === 1) throw new YnabHttpError(500, "replay unavailable");
+				if (sinceDate)
+					return txnWindow([{ id: "bad-row" }, ...ids.map((id) => txn(id))]);
+				return txnWindow([]);
+			},
+			() =>
+				assert.fail("the positive list resolves all of the known candidates"),
+		),
+	);
+	assert.deepEqual(calls, [40, 1, F]);
+	assert.equal(run.emitted.length, ids.length);
+	assert.equal(deletes(run).length, 0);
+	assert.equal(txnCursor(run).hidden_match_reconciled, undefined);
+	assert.equal(txnCursor(run).pending_hidden_check, undefined);
+	assert.ok(
+		labels.some((label) =>
+			label.includes("checkpoint window; older duplicate checks still pending"),
+		),
+	);
+	assert.equal(
+		coverageFor(run.messages, "transactions")?.considered,
+		ids.length,
+	);
+});
+
+test("scope fix: the detail cap is shared across budgets without starving the second", async () => {
+	const ids = Array.from(
+		{ length: 61 },
+		(_, i) => `dddddddd-dddd-4ddd-8ddd-${String(i).padStart(12, "0")}`,
+	);
+	const prior = Object.fromEntries(
+		[BUDGET_A, BUDGET_B].map((id) => [
+			id,
+			{
+				server_knowledge: 40,
+				scope_fingerprint: UNSCOPED_TXNS,
+				history_backfilled: true,
+				hidden_match_reconciled: true,
+			},
+		]),
+	);
+	const run = makeCtx(["transactions"], { transactions: prior });
+	const delegate = fakeRequest([{ id: BUDGET_A }, { id: BUDGET_B }]).request;
+	const counts = new Map<string, number>();
+	const req: YnabRequest = async <T>(
+		endpoint: string,
+		token: string,
+		options?: { knowledge?: number; sinceDate?: string },
+	): Promise<T> => {
+		const match = endpoint.match(/^\/budgets\/([^/]+)\/transactions(\/.*)?$/);
+		if (!match) return delegate<T>(endpoint, token, options);
+		const id = match[1] ?? "";
+		if (match[2]) {
+			counts.set(id, (counts.get(id) ?? 0) + 1);
+			throw missingMatch();
+		}
+		return (
+			options?.sinceDate
+				? txnWindow([])
+				: txnWindow(ids.map((key) => pair(key)))
+		) as T;
+	};
+	await ynabCollect(run.ctx, req);
+	assert.deepEqual([...counts.values()], [30, 30]);
+});
+
+test("scope fix: an invalid scope cannot consume a valid delta cursor", async () => {
+	const run = queueRun();
+	run.ctx.requested.set("transactions", {
+		name: "transactions",
+		time_range: { since: "not-a-date" },
+	});
+	await assert.rejects(
+		ynabCollect(
+			run.ctx,
+			txnRequest(() => txnWindow([txn(S)])),
+		),
+		/ynab_invalid_transaction_time_range/,
+	);
+	assert.equal(
+		run.messages.some(
+			(message) =>
+				message.type === "STATE" && message.stream === "transactions",
+		),
+		false,
+	);
+});
+
+function txnWire(
+	cursor: Record<string, unknown>,
+	scope: {
+		resources?: readonly string[];
+		time_range?: { since?: string; until?: string };
+	} = {},
+) {
+	const run = queueRun(cursor);
+	const messages: EmittedMessage[] = [];
+	run.ctx.requested.set("transactions", { name: "transactions", ...scope });
+	const emit = async (message: EmittedMessage) => {
+		messages.push(message);
+	};
+	const wire = makeEmitRecord({
+		emit,
+		emittedAt: run.ctx.emittedAt,
+		requested: run.ctx.requested,
+		validateRecord,
+		isTombstone: (_stream, data) => data.deleted === true,
+		timeRangeFieldFor: (stream) =>
+			stream === "transactions" ? { field: "date", format: "date" } : null,
+		recordKeyFields: { transactions: ["id"] },
+	});
+	run.ctx.emitRecord = wire.emit;
+	run.ctx.isRecordSelected = wire.isSelected;
+	run.ctx.emit = async (message) => {
+		if (!withholdsBoundedProgress(message, wire.withheldAtOrAfterUntil))
+			await emit(message);
+	};
+	const ids = () =>
+		messages.flatMap((message) =>
+			message.type === "RECORD" && message.stream === "transactions"
+				? [message.key]
+				: [],
+		);
+	return { ...run, messages, ids };
+}
+
+test("scope checkpoint: widening replays excluded ordinary and pending records on the wire", async () => {
+	const narrow = txnWire({ pending_hidden_check: [H] }, { resources: [S] });
+	const queries: Array<{ knowledge?: number; sinceDate?: string }> = [];
+	const request = txnRequest(
+		(options) => {
+			queries.push(options);
+			return options.knowledge === 50
+				? txnWindow([], 51)
+				: txnWindow([txn(ORDINARY_TXN), txn(S)], 50);
+		},
+		(id) => ({ data: { transaction: txn(id) } }),
+	);
+	await ynabCollect(narrow.ctx, request);
+	assert.deepEqual(narrow.ids(), [S]);
+	const checkpoint = txnCursor(narrow);
+	const wide = txnWire(checkpoint);
+	await ynabCollect(wide.ctx, request);
+	assert.deepEqual(new Set(wide.ids()), new Set([ORDINARY_TXN, S, H]));
+	assert.deepEqual(queries, [
+		{ knowledge: 1, sinceDate: F },
+		{ knowledge: 1, sinceDate: F },
+	]);
+	assert.equal(txnCursor(wide).scope_fingerprint, UNSCOPED_TXNS);
+	assert.equal(txnCursor(wide).pending_hidden_check, undefined);
+});
+
+test("scope checkpoint: until exclusion at the wire holds STATE and the next run rereads it", async () => {
+	const prior = { server_knowledge: 40 };
+	const bounded = txnWire(prior, { time_range: { until: "2026-05-01" } });
+	const request = txnRequest(() =>
+		txnWindow([
+			txn(S, { date: "2026-04-30" }),
+			txn(ORDINARY_TXN, { date: "2026-05-01" }),
+		]),
+	);
+	await ynabCollect(bounded.ctx, request);
+	assert.deepEqual(bounded.ids(), [S]);
+	assert.equal(
+		bounded.messages.some((m) => m.type === "STATE"),
+		false,
+	);
+	const later = txnWire(prior);
+	await ynabCollect(later.ctx, request);
+	assert.deepEqual(later.ids(), [S, ORDINARY_TXN]);
+});
+
+test("scope checkpoint: a repeated until-bounded sync keeps reading from the saved cursor", async () => {
+	const prior = { server_knowledge: 40, scope_fingerprint: UNSCOPED_TXNS };
+	const queries: Array<{ knowledge?: number; sinceDate?: string }> = [];
+	const request = txnRequest((options) => {
+		queries.push(options);
+		return txnWindow([
+			txn(S, { date: "2026-04-30" }),
+			txn(ORDINARY_TXN, { date: "2026-05-01" }),
+		]);
+	});
+	const scope = { time_range: { until: "2026-05-01" } };
+	const first = txnWire(prior, scope);
+	await ynabCollect(first.ctx, request);
+	const again = txnWire(prior, scope);
+	await ynabCollect(again.ctx, request);
+	assert.deepEqual(first.ids(), [S]);
+	assert.deepEqual(again.ids(), [S]);
+	assert.deepEqual(queries, [{ knowledge: 40 }, { knowledge: 40 }]);
+});
+
+test("scope checkpoint: an unchanged unscoped run keeps the existing delta requests", async () => {
+	const queries: Array<{ knowledge?: number; sinceDate?: string }> = [];
+	const check = async (run: ReturnType<typeof txnWire>, knowledge: number) => {
+		await ynabCollect(
+			run.ctx,
+			txnRequest((options) => {
+				queries.push(options);
+				return txnWindow([], knowledge);
+			}),
+		);
+		const checkpoint = txnCursor(run);
+		assert.equal(checkpoint.scope_fingerprint, UNSCOPED_TXNS);
+		return checkpoint;
+	};
+	const first = await check(txnWire({ server_knowledge: 40 }), 50);
+	await check(txnWire(first), 51);
+	assert.deepEqual(queries, [{ knowledge: 40 }, { knowledge: 50 }]);
+});
+
+test("scope checkpoint: scope change retires an inherited pending row only after selected output", async () => {
+	const first = txnWire({ pending_hidden_check: [H] }, { resources: [H, S] });
+	const q: Array<{ knowledge?: number; sinceDate?: string }> = [];
+	const request = txnRequest(
+		(options) => {
+			q.push(options);
+			return txnWindow([]);
+		},
+		(id) => ({ data: { transaction: txn(id) } }),
+	);
+	await ynabCollect(first.ctx, request);
+	assert.deepEqual(first.ids(), [H]);
+	assert.equal(txnCursor(first).pending_hidden_check, undefined);
+	const reordered = txnWire(txnCursor(first), { resources: [S, H, S] });
+	await ynabCollect(reordered.ctx, request);
+	assert.deepEqual(q, [{ knowledge: 1, sinceDate: F }, { knowledge: 50 }]);
+	assert.deepEqual(reordered.ids(), []);
+	assert.equal(txnCursor(reordered).pending_hidden_check, undefined);
+});
+
+test("round 6: a provider-dated tombstone crosses the stable since gate", async () => {
+	const scope = { time_range: { since: "2026-01-01" } };
+	const first = txnWire({}, scope);
+	await ynabCollect(
+		first.ctx,
+		txnRequest(() => txnWindow([], 40)),
+	);
+	const next = txnWire(txnCursor(first), scope);
+	await ynabCollect(
+		next.ctx,
+		txnRequest(() =>
+			txnWindow([txn(H, { deleted: true, date: "2026-04-10" })], 50),
+		),
+	);
+	assert.deepEqual(
+		deletes(next).map(({ key, data }) => [key, data]),
+		[[H, { id: H }]],
+	);
+	assert.equal(txnCursor(next).server_knowledge, 50);
+});
+
+test("round 6: a changed scope rewinds the request but still rejects a stale response", async () => {
+	const narrow = txnWire({}, { resources: [S] });
+	await ynabCollect(
+		narrow.ctx,
+		txnRequest(() => txnWindow([], 100)),
+	);
+	const wide = txnWire(txnCursor(narrow));
+	const requests: Array<{ knowledge?: number; sinceDate?: string }> = [];
+	await assert.rejects(
+		ynabCollect(
+			wide.ctx,
+			txnRequest((options) => {
+				requests.push(options);
+				return txnWindow([txn(H)], 90);
+			}),
+		),
+		/ynab_response_stale/,
+	);
+	assert.deepEqual(requests, [{ knowledge: 1, sinceDate: F }]);
+	assert.deepEqual(wide.ids(), []);
+	assert.equal(
+		wide.messages.some((m) => m.type === "STATE"),
+		false,
+	);
+});
+
+test("round 6: a legacy checkpoint of unknown scope replays exactly once", async () => {
+	const legacy = txnWire({
+		server_knowledge: 50,
+		scope_fingerprint: undefined,
+		history_backfilled: undefined,
+		hidden_match_reconciled: undefined,
+	});
+	const requests: Array<{ knowledge?: number; sinceDate?: string }> = [];
+	const fake = txnRequest((options) => {
+		requests.push(options);
+		return options.knowledge === 1
+			? txnWindow([txn(H)], 51)
+			: txnWindow([], 52);
+	});
+	await ynabCollect(legacy.ctx, fake);
+	assert.deepEqual(legacy.ids(), [H]);
+	assert.deepEqual(requests, [{ knowledge: 1, sinceDate: F }]);
+	const next = txnWire(txnCursor(legacy));
+	assert.ok(txnCursor(legacy).scope_fingerprint);
+	await ynabCollect(next.ctx, fake);
+	assert.equal(requests.filter(({ knowledge }) => knowledge === 1).length, 1);
+	assert.equal(requests.at(-1)?.knowledge, 51);
+});
+
+test("round 6: reached pending IDs rotate even when their records cannot be emitted", async () => {
+	const scope = { time_range: { since: "2026-05-01" } };
+	const first = txnWire({}, scope);
+	await ynabCollect(
+		first.ctx,
+		txnRequest(() => txnWindow([], 40)),
+	);
+	const older = Array.from(
+		{ length: 61 },
+		(_, i) => `ffffffff-ffff-4fff-8fff-${String(i).padStart(12, "0")}`,
+	);
+	const cursor = { ...txnCursor(first), pending_hidden_check: [...older, H] };
+	const checked: string[] = [];
+	const fake = txnRequest(
+		({ sinceDate }) =>
+			txnWindow(sinceDate ? older.map((id) => txn(id)) : [], 50),
+		(id) => {
+			checked.push(id);
+			if (id === H) throw missingMatch();
+			return { data: { transaction: txn(id) } };
+		},
+	);
+	const next = txnWire(cursor, scope);
+	await ynabCollect(next.ctx, fake);
+	const last = txnWire(txnCursor(next), scope);
+	await ynabCollect(last.ctx, fake);
+	assert.deepEqual(checked.slice(0, 60), older.slice(0, 60));
+	assert.deepEqual(checked.slice(60, 62), [older[60], H]);
+	assert.equal(last.ids().length, 0);
+	assert.ok(
+		(txnCursor(last).pending_hidden_check as string[] | undefined)?.includes(H),
+	);
+});
+
+test("round 6: coverage counts selected output and pending IDs only once", async () => {
+	const scope = { resources: [S] };
+	const first = txnWire({}, scope);
+	await ynabCollect(
+		first.ctx,
+		txnRequest(() => txnWindow([], 40)),
+	);
+	const run = txnWire(
+		{ ...txnCursor(first), pending_hidden_check: [H] },
+		scope,
+	);
+	await ynabCollect(
+		run.ctx,
+		txnRequest(
+			() => txnWindow([txn(ORDINARY_TXN), txn(S)], 50),
+			(id) => ({ data: { transaction: txn(id) } }),
+		),
+	);
+	assert.deepEqual(run.ids(), [S]);
+	const coverage = coverageFor(run.messages, "transactions");
+	assert.equal(coverage?.covered, 1);
+	assert.equal(coverage?.considered, 3);
+	assert.deepEqual(txnCursor(run).pending_hidden_check, [H]);
+});
+
+test("round 6: scoped deltas do not keep backfilling; changing scope preserves earned markers", async () => {
+	const scope = { resources: [S] };
+	const initial = txnWire({}, scope);
+	await ynabCollect(
+		initial.ctx,
+		txnRequest(() => txnWindow([], 40)),
+	);
+	const same = txnWire(txnCursor(initial), scope);
+	const queries: Array<{ knowledge?: number; sinceDate?: string }> = [];
+	await ynabCollect(
+		same.ctx,
+		txnRequest((options) => {
+			queries.push(options);
+			return txnWindow([], 50);
+		}),
+	);
+	assert.deepEqual(queries, [{ knowledge: 40 }]);
+	const prior = txnWire({});
+	await ynabCollect(
+		prior.ctx,
+		txnRequest(() => txnWindow([], 51)),
+	);
+	const narrowed = txnWire(
+		{ ...txnCursor(prior), hidden_match_reconciled: true },
+		scope,
+	);
+	await ynabCollect(
+		narrowed.ctx,
+		txnRequest(() => txnWindow([], 52)),
+	);
+	assert.equal(txnCursor(narrowed).history_backfilled, true);
+	assert.equal(txnCursor(narrowed).hidden_match_reconciled, true);
+});

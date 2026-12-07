@@ -785,6 +785,19 @@ async function runAccountProfile(
 		});
 		return;
 	}
+	if (memory.status === "failed") {
+		// Keep the facts that were observed, but not a checkpoint or complete
+		// coverage for a profile whose memory source could not be read.
+		await deps.emitRecord("account_profile", record);
+		await deps.emit({
+			type: "SKIP_RESULT",
+			stream: "account_profile",
+			reason: "http_error",
+			message: "The account profile was read in part, but memory settings could not be read",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+		return;
+	}
 	if (projects.status === "partial" || tasks.status === "partial") {
 		// Keep the observed profile, but partial inventories cannot checkpoint it.
 		await deps.emitRecord("account_profile", record);

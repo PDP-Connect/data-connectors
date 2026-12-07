@@ -1055,9 +1055,9 @@ export async function collectStravaBrowser(
 				? `Finished reading Strava activities: ${emitted} saved, ${pendingIds.length} details still to fetch`
 				: `Finished reading Strava activities: ${emitted} saved`,
 	});
-	// If a duplicate page is followed by a failure instead of progress, do
-	// not commit this inventory: the missing pages can be read on retry.
-	if (!failure || consecutiveNoProgress === 0) {
+	// An incomplete list keeps the prior cursor. After a complete list,
+	// detail interruptions can still checkpoint the retry queue.
+	if (listComplete) {
 		await ctx.emit({ type: "STATE", stream: ACTIVITIES_STREAM, cursor });
 	}
 }

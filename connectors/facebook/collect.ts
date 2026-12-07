@@ -1098,7 +1098,7 @@ export async function collectFacebook(
 			try {
 				await runStream(ctx, services, viewer, me, stream);
 			} catch (error) {
-				if (isRunEndingError(error)) throw error;
+				if (isRunEndingError(error, "stream")) throw error;
 				await failStream(ctx, stream, error);
 			}
 		}

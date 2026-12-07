@@ -52,6 +52,7 @@
  */
 
 import { isMainModule } from "@pdpp/connector-protocol";
+import { RetryExhaustedError } from "@pdpp/connector-protocol/http-retry";
 import {
 	buildCollectionRateProgress,
 	buildPacingStateFields,
@@ -61,6 +62,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
 	buildDetailCoverageMessage,
+	type CollectContext,
 	createConnectorFailure,
 	type EmittedMessage,
 	nowIso,
@@ -262,6 +264,32 @@ function githubRetryAfter(
 	return String(Math.max(0, Math.ceil(resetSeconds - Date.now() / 1000)));
 }
 
+// Mark failures at the provider boundary. A collector's writer or progress error
+// must not be mistaken for an unread provider response.
+const unreadGithubResponses = new WeakSet<Error>();
+
+function unreadGithubResponse(error: Error): Error {
+	unreadGithubResponses.add(error);
+	return error;
+}
+
+function parseGithubJson<T>(body: string): T {
+	try {
+		return JSON.parse(body) as T;
+	} catch (error) {
+		if (error instanceof SyntaxError) unreadGithubResponse(error);
+		throw error;
+	}
+}
+
+function malformedGithubResponse(message: string): Error {
+	return unreadGithubResponse(
+		createConnectorFailure("github_malformed_response", message, {
+			retryable: true,
+		}),
+	);
+}
+
 async function gh<T>(
 	ctx: StreamCtx,
 	path: string,
@@ -338,17 +366,35 @@ async function gh<T>(
 				{ cause: error },
 			);
 		}
+		// Only a verified 5xx retry exhaustion is stream-local. Account-wide
+		// rate limits above, auth, and other governor or writer errors still throw.
+		if (error instanceof RetryExhaustedError) {
+			const cause = error.originalCause;
+			if (
+				cause &&
+				typeof cause === "object" &&
+				"status" in cause &&
+				typeof cause.status === "number" &&
+				cause.status >= 500 &&
+				cause.status < 600
+			) {
+				unreadGithubResponse(error);
+			}
+		}
 		throw error;
 	}
 	if (isGithubBadCredentials(raw)) {
 		throw new Error("github_auth_failed");
 	}
 	if (raw.status < 200 || raw.status >= 300) {
-		throw new Error(
+		const error = new Error(
 			`github_http_${String(raw.status)}: ${raw.body.slice(0, 200)}`,
 		);
+		throw raw.status >= 500 && raw.status < 600
+			? unreadGithubResponse(error)
+			: error;
 	}
-	const data = JSON.parse(raw.body) as T;
+	const data = parseGithubJson<T>(raw.body);
 	const nextUrl = parseNextLink(raw.link);
 	return { data, nextUrl };
 }
@@ -467,22 +513,38 @@ async function ghGraphQl<T>(
 				{ cause: error },
 			);
 		}
+		// Only a verified 5xx retry exhaustion is stream-local. Account-wide
+		// rate limits above, auth, and other governor or writer errors still throw.
+		if (error instanceof RetryExhaustedError) {
+			const cause = error.originalCause;
+			if (
+				cause &&
+				typeof cause === "object" &&
+				"status" in cause &&
+				typeof cause.status === "number" &&
+				cause.status >= 500 &&
+				cause.status < 600
+			) {
+				unreadGithubResponse(error);
+			}
+		}
 		throw error;
 	}
 	if (isGithubBadCredentials(raw)) {
 		throw new Error("github_auth_failed");
 	}
 	if (raw.status < 200 || raw.status >= 300) {
-		throw new Error(
+		const error = new Error(
 			`github_http_${String(raw.status)}: ${raw.body.slice(0, 200)}`,
 		);
+		throw raw.status >= 500 && raw.status < 600
+			? unreadGithubResponse(error)
+			: error;
 	}
-	const parsed = JSON.parse(raw.body) as GitHubGraphQlResponse;
+	const parsed = parseGithubJson<GitHubGraphQlResponse>(raw.body);
 	if (parsed.errors && parsed.errors.length > 0) {
-		throw createConnectorFailure(
-			"github_malformed_response",
+		throw malformedGithubResponse(
 			`GitHub GraphQL request failed: ${parsed.errors.map((e) => e.message ?? e.type ?? "unknown error").join("; ")}`,
-			{ retryable: true },
 		);
 	}
 	return parsed as T;
@@ -490,10 +552,8 @@ async function ghGraphQl<T>(
 
 function parseGithubListResponse<T>(data: unknown, stream: string): T[] {
 	if (!Array.isArray(data)) {
-		throw createConnectorFailure(
-			"github_malformed_response",
+		throw malformedGithubResponse(
 			`GitHub ${stream} list returned a malformed 200 response; collection is incomplete`,
-			{ retryable: true },
 		);
 	}
 	return data as T[];
@@ -1126,10 +1186,8 @@ function parsePrSearchResponse(data: unknown): {
 	total_count: number;
 } {
 	if (!data || typeof data !== "object") {
-		throw createConnectorFailure(
-			"github_malformed_response",
+		throw malformedGithubResponse(
 			"GitHub pull-request search returned a malformed 200 response; collection is incomplete",
-			{ retryable: true },
 		);
 	}
 	const { items, total_count: totalCount } = data as {
@@ -1137,18 +1195,14 @@ function parsePrSearchResponse(data: unknown): {
 		total_count?: unknown;
 	};
 	if (!(Array.isArray(items) && Number.isInteger(totalCount))) {
-		throw createConnectorFailure(
-			"github_malformed_response",
+		throw malformedGithubResponse(
 			"GitHub pull-request search returned a malformed 200 response; collection is incomplete",
-			{ retryable: true },
 		);
 	}
 	const count = totalCount as number;
 	if (count < 0 || count < items.length || (count > 0 && items.length === 0)) {
-		throw createConnectorFailure(
-			"github_malformed_response",
+		throw malformedGithubResponse(
 			"GitHub pull-request search returned a malformed 200 response; collection is incomplete",
-			{ retryable: true },
 		);
 	}
 	return { items: items as GitHubIssue[], total_count: count };
@@ -1381,10 +1435,8 @@ async function drainPrSearchWindow(
 			page = await gh<GitHubSearchResponse>(ctx, path, {}, pageExtra);
 		} catch (error) {
 			if (error instanceof SyntaxError) {
-				throw createConnectorFailure(
-					"github_malformed_response",
+				throw malformedGithubResponse(
 					"GitHub pull-request search returned invalid JSON in a 200 response; collection is incomplete",
-					{ retryable: true },
 				);
 			}
 			throw error;
@@ -2011,6 +2063,96 @@ export async function collectGists(ctx: StreamCtx): Promise<void> {
 	});
 }
 
+export async function collectGithub(
+	{
+		state,
+		requested,
+		credentials,
+		emit,
+		emitRecord,
+		progress,
+		reportStreamFailure,
+	}: CollectContext,
+	governor?: ConnectorHttpGovernor,
+): Promise<void> {
+	const token =
+		credentials.GITHUB_PERSONAL_ACCESS_TOKEN || credentials.GITHUB_TOKEN;
+	if (!token) {
+		throw new Error("github_auth_failed");
+	}
+	// Warm-start the adaptive rate controller from the prior run's learned
+	// interval (line 1 of the seam: restore).
+	const httpGovernor = governor ?? restoreGithubPacing(state);
+	const ctx: StreamCtx = {
+		token,
+		state,
+		requested,
+		emit,
+		emitRecord,
+		httpGovernor,
+		progress,
+	};
+
+	const collectors = [
+		[["user", "user_stats"], collectUser],
+		[["repositories"], collectRepositories],
+		[["starred"], collectStarred],
+		[["issues"], collectIssues],
+		[["pull_requests"], collectPullRequests],
+		[["gists"], collectGists],
+		[["events"], collectEvents],
+		[["contributions"], collectContributions],
+		[["pinned_repositories"], collectPinnedRepositories],
+		[["organizations"], collectOrganizations],
+	] as const;
+	await collectors.reduce(async (preceding, [streams, collect]) => {
+		await preceding;
+		const affected = streams.filter((stream) => requested.has(stream));
+		if (!affected.length) return;
+		try {
+			await collect(ctx);
+		} catch (error) {
+			if (!(error instanceof Error && unreadGithubResponses.has(error)))
+				throw error;
+			await affected.reduce(async (reported, stream) => {
+				await reported;
+				const message = `Could not finish reading GitHub ${stream}`;
+				if (reportStreamFailure) {
+					await reportStreamFailure(stream, message, { retryable: true });
+				} else {
+					await emit({
+						type: "SKIP_RESULT",
+						stream,
+						reason: "stream_collection_failed",
+						message,
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					});
+				}
+			}, Promise.resolve());
+		}
+	}, Promise.resolve());
+
+	// Surface the controller's live rate to the operator (legibility) using the
+	// shared helper — a connector author never hand-rolls rate observability.
+	const collectionRate = buildCollectionRateProgress(httpGovernor);
+	if (collectionRate) {
+		console.error("[github-debug] collection rate", collectionRate);
+	}
+	// Persist the FINAL learned interval so the next run warm-starts from it.
+	// It rides the already-declared `user` stream cursor (re-emitted here,
+	// last-write-wins, merged with the fingerprint cursor collectUser built).
+	// Skipped when `user` was not collected — warm-start simply does not
+	// persist this run rather than emitting a STATE for an undeclared stream.
+	const pacingFields = buildPacingStateFields(httpGovernor);
+	if (ctx.userCursor && Object.keys(pacingFields).length > 0) {
+		await emit({
+			type: "STATE",
+			stream: "user",
+			cursor: { ...ctx.userCursor, ...pacingFields },
+		});
+	}
+}
+
 if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "github",
@@ -2021,82 +2163,6 @@ if (isMainModule(import.meta.url)) {
 			kind: "env",
 			required: [["GITHUB_PERSONAL_ACCESS_TOKEN", "GITHUB_TOKEN"]],
 		},
-		async collect({
-			state,
-			requested,
-			credentials,
-			emit,
-			emitRecord,
-			progress,
-		}) {
-			const token =
-				credentials.GITHUB_PERSONAL_ACCESS_TOKEN || credentials.GITHUB_TOKEN;
-			if (!token) {
-				throw new Error("github_auth_failed");
-			}
-			// Warm-start the adaptive rate controller from the prior run's learned
-			// interval (line 1 of the seam: restore).
-			const httpGovernor = restoreGithubPacing(state);
-			const ctx: StreamCtx = {
-				token,
-				state,
-				requested,
-				emit,
-				emitRecord,
-				httpGovernor,
-				progress,
-			};
-
-			if (requested.has("user") || requested.has("user_stats")) {
-				await collectUser(ctx);
-			}
-			if (requested.has("repositories")) {
-				await collectRepositories(ctx);
-			}
-			if (requested.has("starred")) {
-				await collectStarred(ctx);
-			}
-			if (requested.has("issues")) {
-				await collectIssues(ctx);
-			}
-			if (requested.has("pull_requests")) {
-				await collectPullRequests(ctx);
-			}
-			if (requested.has("gists")) {
-				await collectGists(ctx);
-			}
-			if (requested.has("events")) {
-				await collectEvents(ctx);
-			}
-			if (requested.has("contributions")) {
-				await collectContributions(ctx);
-			}
-			if (requested.has("pinned_repositories")) {
-				await collectPinnedRepositories(ctx);
-			}
-			if (requested.has("organizations")) {
-				await collectOrganizations(ctx);
-			}
-
-			// Surface the controller's live rate to the operator (legibility) using the
-			// shared helper — a connector author never hand-rolls rate observability.
-			const collectionRate = buildCollectionRateProgress(httpGovernor);
-			if (collectionRate) {
-				console.error("[github-debug] collection rate", collectionRate);
-			}
-			// Persist the FINAL learned interval so the next run warm-starts from it.
-			// It rides the already-declared `user` stream cursor (re-emitted here,
-			// last-write-wins, merged with the fingerprint cursor collectUser built).
-			// Skipped when `user` was not collected — warm-start simply does not
-			// persist this run rather than emitting a STATE for an undeclared stream.
-			const pacingFields = buildPacingStateFields(httpGovernor);
-			if (ctx.userCursor && Object.keys(pacingFields).length > 0) {
-				await emit({
-					type: "STATE",
-					stream: "user",
-					cursor: { ...ctx.userCursor, ...pacingFields },
-				});
-			}
-		},
+		collect: (ctx) => collectGithub(ctx),
 	});
 }

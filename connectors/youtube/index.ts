@@ -1715,127 +1715,153 @@ export async function collectYoutubeBrowser(
 		await ctx.emitRecord(stream, record);
 	};
 	if (requested.has("profile")) {
-		await page.goto(HOME, { waitUntil: "domcontentloaded" });
-		const homeState = await waitForContent(
-			page,
-			"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
-		);
-		if (homeState !== "content") {
-			await skipUnreadable(ctx, "profile", "youtube_profile_home_not_ready");
-		} else {
-			await page
-				.locator(
-					"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
-				)
-				.first()
-				.click();
-			const headerState = await waitForContent(
+		let record: Record<string, unknown> | undefined;
+		let output: (() => Promise<void>) | undefined;
+		try {
+			await page.goto(HOME, { waitUntil: "domcontentloaded" });
+			const homeState = await waitForContent(
 				page,
-				"ytd-active-account-header-renderer",
+				"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
 			);
-			if (headerState !== "content") {
-				await skipUnreadable(
-					ctx,
-					"profile",
-					"youtube_profile_account_header_unreadable",
-				);
+			if (homeState !== "content") {
+				output = () =>
+					skipUnreadable(ctx, "profile", "youtube_profile_home_not_ready");
 			} else {
-				const account = await page.evaluate(
-					readOwnAccount as () => ReturnType<typeof readOwnAccount>,
+				await page
+					.locator(
+						"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
+					)
+					.first()
+					.click();
+				const headerState = await waitForContent(
+					page,
+					"ytd-active-account-header-renderer",
 				);
-				// The avatar menu itself does not show the email on current YouTube;
-				// the Switch account view does, in the signed-in account's header.
-				const own = {
-					...account,
-					email: account.email ?? (await readSwitchAccountEmail(page)),
-				};
-				if (!own.channel_url) {
-					if (own.email) {
-						await emit("profile", {
-							id: own.email,
-							channel_id: null,
-							channel_url: null,
-							title: null,
-							handle: null,
-							...(own.email ? { email: own.email } : {}),
-							joined_at: null,
-							avatar_url: null,
-							description: null,
-							country: null,
-							subscriber_count: null,
-							view_count: null,
-							video_count: null,
-						});
-					} else {
-						await ctx.emit({
-							type: "SKIP_RESULT",
-							stream: "profile",
-							reason: "youtube_profile_channel_link_unavailable",
-							recovery_hint: { action: "retry_by_runtime", retryable: true },
-							message:
-								"The signed-in account header did not expose an own-channel link.",
-						});
-					}
-				} else {
-					await page.goto(own.channel_url, { waitUntil: "domcontentloaded" });
-					const channelState = await waitForChannelIdentity(page);
-					if (channelState !== "content") {
-						await skipUnreadable(
+				if (headerState !== "content") {
+					output = () =>
+						skipUnreadable(
 							ctx,
 							"profile",
-							"youtube_profile_channel_page_unreadable",
+							"youtube_profile_account_header_unreadable",
 						);
+				} else {
+					const account = await page.evaluate(
+						readOwnAccount as () => ReturnType<typeof readOwnAccount>,
+					);
+					// The avatar menu itself does not show the email on current YouTube;
+					// the Switch account view does, in the signed-in account's header.
+					const own = {
+						...account,
+						email: account.email ?? (await readSwitchAccountEmail(page)),
+					};
+					if (!own.channel_url) {
+						if (own.email) {
+							record = {
+								id: own.email,
+								channel_id: null,
+								channel_url: null,
+								title: null,
+								handle: null,
+								...(own.email ? { email: own.email } : {}),
+								joined_at: null,
+								avatar_url: null,
+								description: null,
+								country: null,
+								subscriber_count: null,
+								view_count: null,
+								video_count: null,
+							};
+						} else {
+							output = () =>
+								ctx.emit({
+									type: "SKIP_RESULT",
+									stream: "profile",
+									reason: "youtube_profile_channel_link_unavailable",
+									recovery_hint: {
+										action: "retry_by_runtime",
+										retryable: true,
+									},
+									message:
+										"The signed-in account header did not expose an own-channel link.",
+								});
+						}
 					} else {
-						const channel = await page.evaluate(
-							readChannelPage as () => ReturnType<typeof readChannelPage>,
-						);
-						let about: ReturnType<typeof readChannelAbout> | null = null;
-						let aboutUnreadable = false;
-						try {
-							await page.goto(`${own.channel_url.replace(/\/$/, "")}/about`, {
-								waitUntil: "domcontentloaded",
-							});
-							const aboutState = await waitForChannelAbout(page);
-							if (aboutState === "unreadable") {
-								await skipUnreadable(
+						await page.goto(own.channel_url, { waitUntil: "domcontentloaded" });
+						const channelState = await waitForChannelIdentity(page);
+						if (channelState !== "content") {
+							output = () =>
+								skipUnreadable(
 									ctx,
 									"profile",
-									"youtube_profile_about_page_unreadable",
+									"youtube_profile_channel_page_unreadable",
 								);
-								aboutUnreadable = true;
-							} else if (aboutState === "content")
-								about = await page.evaluate(
-									readChannelAbout as () => ReturnType<typeof readChannelAbout>,
-								);
-						} catch {
-							await skipUnreadable(
-								ctx,
-								"profile",
-								"youtube_profile_about_page_unreadable",
+						} else {
+							const channel = await page.evaluate(
+								readChannelPage as () => ReturnType<typeof readChannelPage>,
 							);
-							aboutUnreadable = true;
-						}
-						if (!aboutUnreadable) {
-							await emit("profile", {
-								id: channel.channel_id ?? own.channel_url,
-								channel_id: channel.channel_id,
-								channel_url: own.channel_url,
-								title: channel.title,
-								handle: channel.handle,
-								...(own.email ? { email: own.email } : {}),
-								joined_at: about?.joined_at ?? null,
-								avatar_url: channel.avatar_url,
-								description: about?.description ?? null,
-								country: about?.country ?? null,
-								subscriber_count: parseCount(about?.subscriber_count_text),
-								view_count: parseCount(about?.view_count_text),
-								video_count: parseCount(about?.video_count_text),
-							});
+							let about: ReturnType<typeof readChannelAbout> | null = null;
+							let aboutUnreadable = false;
+							try {
+								await page.goto(`${own.channel_url.replace(/\/$/, "")}/about`, {
+									waitUntil: "domcontentloaded",
+								});
+								const aboutState = await waitForChannelAbout(page);
+								if (aboutState === "unreadable") {
+									output = () =>
+										skipUnreadable(
+											ctx,
+											"profile",
+											"youtube_profile_about_page_unreadable",
+										);
+									aboutUnreadable = true;
+								} else if (aboutState === "content")
+									about = await page.evaluate(
+										readChannelAbout as () => ReturnType<
+											typeof readChannelAbout
+										>,
+									);
+							} catch {
+								output = () =>
+									skipUnreadable(
+										ctx,
+										"profile",
+										"youtube_profile_about_page_unreadable",
+									);
+								aboutUnreadable = true;
+							}
+							if (!aboutUnreadable) {
+								record = {
+									id: channel.channel_id ?? own.channel_url,
+									channel_id: channel.channel_id,
+									channel_url: own.channel_url,
+									title: channel.title,
+									handle: channel.handle,
+									...(own.email ? { email: own.email } : {}),
+									joined_at: about?.joined_at ?? null,
+									avatar_url: channel.avatar_url,
+									description: about?.description ?? null,
+									country: about?.country ?? null,
+									subscriber_count: parseCount(about?.subscriber_count_text),
+									view_count: parseCount(about?.view_count_text),
+									video_count: parseCount(about?.video_count_text),
+								};
+							}
 						}
 					}
 				}
 			}
+		} catch (error) {
+			// A closed browser cannot serve any of the remaining streams.
+			if ("isClosed" in page && page.isClosed()) throw error;
+			output = () =>
+				streams.fail(
+					"profile",
+					"YouTube profile navigation or parsing failed.",
+				);
 		}
+		// Do not turn a failed output write into a recoverable page read.
+		if (record) await emit("profile", record);
+		else await output?.();
 	}
 	if (requested.has("subscriptions")) {
 		try {

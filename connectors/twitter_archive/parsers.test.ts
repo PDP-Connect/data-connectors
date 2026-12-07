@@ -360,7 +360,7 @@ test("tweet archive keeps a newly added same-second tweet and reports unreadable
 				(msg) =>
 					msg.type === "SKIP_RESULT" &&
 					msg.reason === "archive_unreadable_rows" &&
-					/1 unreadable/.test(msg.message ?? ""),
+					/Skipped 1 Twitter archive/.test(msg.message ?? ""),
 			),
 		);
 		assert.equal(
@@ -413,7 +413,7 @@ test("malformed conversation and DM elements do not hide valid same-second messa
 				(msg) =>
 					msg.type === "SKIP_RESULT" &&
 					msg.reason === "archive_unreadable_rows" &&
-					/2 unreadable/.test(msg.message ?? ""),
+					/Skipped 2 Twitter archive/.test(msg.message ?? ""),
 			),
 		);
 		assert.equal(
@@ -479,7 +479,7 @@ test("a repaired DM between the old and proposed cursors is replayed", async () 
 		assert.equal(first.checkpoint, undefined);
 		assert.equal(first.skips.length, 1);
 		assert.equal(first.skips[0]?.reason, "archive_unreadable_rows");
-		assert.match(first.skips[0]?.message ?? "", /1 unreadable/);
+		assert.match(first.skips[0]?.message ?? "", /Skipped 1 Twitter archive/);
 		assert.deepEqual(second.skips, []);
 		assert.deepEqual(second.checkpoint?.cursor, { last_created_at: latest });
 	} finally {

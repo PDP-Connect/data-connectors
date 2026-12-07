@@ -389,7 +389,7 @@ test("all unreadable activity rows can reach the provider total without a second
 	assert.deepEqual(listPages, ["1"]);
 	assert.deepEqual(h.of("activities"), []);
 	assert.equal(h.skips()[0]?.reason, "records_unreadable");
-	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, false);
+	assert.ok(!h.messages.some((message) => message.type === "STATE"));
 });
 
 test("an all-unidentifiable activity page cannot loop or replace the saved list", async () => {
@@ -445,7 +445,7 @@ test("a PageShim list failure after one good page still emits no prefix or state
 	assert.ok(!h.messages.some((message) => message.type === "STATE"));
 });
 
-test("an empty page below the distinct advertised count leaves a retryable partial checkpoint", async () => {
+test("an empty page below the distinct advertised count leaves a retryable gap without a checkpoint", async () => {
 	const models = JSON.parse(syntheticActivityPages(4)["1"] as string).models;
 	const page = (n: number, rows: unknown[]) =>
 		JSON.stringify({ models: rows, page: n, perPage: 2, total: 4 });
@@ -459,7 +459,7 @@ test("an empty page below the distinct advertised count leaves a retryable parti
 		() => collectStravaBrowser(h.ctx, FAST),
 	);
 	assert.equal(h.of("activities").length, 3);
-	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, false);
+	assert.ok(!h.messages.some((message) => message.type === "STATE"));
 	assert.ok(
 		h
 			.skips()
@@ -969,12 +969,11 @@ test("an interrupted widening keeps the prior since and retries the full list", 
 		},
 		() => collectStravaBrowser(widened.ctx, FAST),
 	);
-	const interrupted = widened.cursor() as { requested_since: string | null };
-	assert.equal(interrupted.requested_since, priorSince);
+	assert.ok(!widened.messages.some((message) => message.type === "STATE"));
 	assert.equal(widened.skips().length, 1);
 
 	const log: string[] = [];
-	const retried = harness(BOTH, { activities: interrupted }, range);
+	const retried = harness(BOTH, widened.ctx.state, range);
 	await withStrava(listFetcher(PAGES, log), () =>
 		collectStravaBrowser(retried.ctx, FAST),
 	);
@@ -1019,12 +1018,38 @@ for (const issue of ["unreadable", "unplaced"] as const) {
 		const coverage = coverageOf(lines);
 		assert.equal(coverage.status, "partial");
 		assert.equal(coverage.unreadable, issue === "unreadable" ? 1 : 0);
-		assert.equal(
-			(h.cursor() as { requested_since: string | null }).requested_since,
-			priorSince,
-		);
+		assert.ok(!h.messages.some((message) => message.type === "STATE"));
 	});
 }
+
+test("a first scan with an unreadable activity does not save list_complete", async () => {
+	for (const unreadable of [true, false]) {
+		const pages = syntheticActivityPages(21);
+		if (unreadable) {
+			const older = JSON.parse(pages["2"] as string) as {
+				models: Array<{ id?: number }>;
+			};
+			delete older.models[0]?.id;
+			pages["2"] = JSON.stringify(older);
+		}
+		const h = harness(["activities"]);
+		const requests: string[] = [];
+		await withStrava(listFetcher(pages, requests), () =>
+			collectStravaBrowser(h.ctx, FAST),
+		);
+		if (unreadable) {
+			assert.equal(requests.length, 3);
+			assert.ok(!h.messages.some((message) => message.type === "STATE"));
+		} else {
+			assert.equal(requests.length, 2);
+			assert.equal(
+				(h.cursor() as { list_complete: boolean }).list_complete,
+				true,
+			);
+		}
+		assert.equal(h.of("activities").length, unreadable ? 20 : 21);
+	}
+});
 
 test("an unreadable row marks the run summary partial", async () => {
 	const page = JSON.parse(PAGES["1"] as string) as { models: unknown[] };

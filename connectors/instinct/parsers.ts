@@ -493,12 +493,14 @@ export const CHAT_EVENT_TEXT_MAX = 1_000_000;
  * carrying NULs or other control bytes becomes `null` instead of breaking the
  * Postgres JSONB invariant downstream.
  */
-function chatText(value: unknown): string | null {
+function chatText(value: unknown, onWithheld?: () => void): string | null {
 	if (typeof value !== "string" || value.length === 0) {
 		return null;
 	}
 	const result = safeTextPreview(value, CHAT_EVENT_TEXT_MAX);
-	return result.kind === "text" ? result.preview : null;
+	if (result.kind === "text") return result.preview;
+	onWithheld?.();
+	return null;
 }
 
 /** Nesting bound for a copied block; deeper values are dropped. */
@@ -564,7 +566,11 @@ export function chatRecord(chat: Chat, lastEventAt: string | null): RecordData {
 	};
 }
 
-export function chatEventRecord(chatId: string, event: ChatEvent): RecordData {
+export function chatEventRecord(
+	chatId: string,
+	event: ChatEvent,
+	onWithheld?: () => void,
+): RecordData {
 	const message = event.message ?? null;
 	const tool = event.toolInvocation ?? null;
 	const response = event.toolResponse ?? null;
@@ -581,10 +587,10 @@ export function chatEventRecord(chatId: string, event: ChatEvent): RecordData {
 			mime_type: nullableText(attachment.mimeType),
 		})),
 		chat_id: chatId,
-		content: chatText(message?.content),
+		content: chatText(message?.content, onWithheld),
 		created_at: toIso(event.createdAt),
 		draft_field: plainBlock(event.draftField),
-		error_message: chatText(event.error?.message),
+		error_message: chatText(event.error?.message, onWithheld),
 		has_screenshot: event.screenshot !== null && event.screenshot !== undefined,
 		id: event.id,
 		interaction: plainBlock(event.interaction),
@@ -594,12 +600,12 @@ export function chatEventRecord(chatId: string, event: ChatEvent): RecordData {
 		origin_kind: nullableText(message?.origin?.kind),
 		read_at: toIso(message?.readAt),
 		role: nullableText(message?.role),
-		thinking: chatText(event.thinking?.thinking),
-		tool_arguments: chatText(tool?.arguments),
+		thinking: chatText(event.thinking?.thinking, onWithheld),
+		tool_arguments: chatText(tool?.arguments, onWithheld),
 		tool_call_id: nullableText(tool?.toolId ?? response?.toolId),
 		tool_is_error: response?.isError ?? null,
 		tool_name: nullableText(tool?.toolName ?? response?.toolName),
-		tool_response: chatText(response?.response),
+		tool_response: chatText(response?.response, onWithheld),
 		type: event.type,
 	};
 }

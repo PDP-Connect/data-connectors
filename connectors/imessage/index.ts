@@ -306,13 +306,13 @@ function queryMessageRows(
 		.prepare(
 			`
         SELECT m.ROWID as id, m.guid, m.handle_id, m.service, m.is_from_me,
-               m.text, CAST(m.date AS TEXT) AS date, CAST(m.date_read AS TEXT) AS date_read, m.cache_has_attachments,
+               m.text, CAST(CASE WHEN m.date > 0 THEN m.date END AS TEXT) AS date, CAST(m.date_read AS TEXT) AS date_read, m.cache_has_attachments,
                h.id as handle,
                ${hasChatJoin ? "cmj.chat_id" : "NULL"} as chat_id
         FROM message m
         LEFT JOIN handle h ON m.handle_id = h.ROWID
         ${hasChatJoin ? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID" : ""}
-        WHERE (${time}) >= ? OR m.date IS NULL
+        WHERE (${time}) >= ? OR m.date IS NULL OR m.date <= 0
         ORDER BY (${time}) ASC, m.ROWID ASC
       `,
 		)
@@ -388,10 +388,10 @@ async function emitMessageRows({
 	progress: (message: string, extra?: Record<string, unknown>) => Promise<void>;
 	rows: Iterable<MessageRow>;
 	since: bigint;
-}): Promise<bigint> {
+}): Promise<bigint | null> {
 	let latestApple = since;
 	let itemOrdinal = 0;
-	let skippedNullDate = 0;
+	const skippedNullDate = new Set<number>();
 	let emitted = 0;
 	let lastProgress = -1;
 	for (const r of rows) {
@@ -399,14 +399,14 @@ async function emitMessageRows({
 		const appleDate = parseAppleInteger(r.date);
 		const isoDate = appleDateToIso(appleDate);
 		if (isoDate === null) {
-			// A message row with an unusable date (NULL, zero, or a non-finite
-			// value) has no honest cursor position. Substituting the run's wall
+			// The query re-reads missing and non-positive dates for diagnostics.
+			// They have no honest cursor position. Substituting the run's wall
 			// clock (new Date()) would be non-deterministic: the same row would
 			// get a different `date` on every run, and since the cursor only
 			// advances from `r.date` (never from the fallback), the row would
 			// also never age out of future `since` windows. Skip it with a
 			// diagnostic instead of fabricating a timestamp.
-			skippedNullDate += 1;
+			skippedNullDate.add(r.id);
 			continue;
 		}
 		await emitRecord("messages", {
@@ -443,13 +443,14 @@ async function emitMessageRows({
 	if (itemOrdinal > 0 && lastProgress !== emitted) {
 		await progress(`Imported ${emitted} messages`, { stream: "messages" });
 	}
-	if (skippedNullDate > 0) {
+	if (skippedNullDate.size > 0) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream: "messages",
 			reason: "message_date_unusable",
-			message: `Skipped ${skippedNullDate} message(s) with a missing or unusable date; they cannot be placed on the date cursor without fabricating a timestamp.`,
+			message: `Skipped ${skippedNullDate.size} message(s) with a missing or unusable date; they cannot be placed on the date cursor without fabricating a timestamp.`,
 		});
+		return null;
 	}
 	return latestApple;
 }
@@ -839,7 +840,7 @@ if (isMainModule(import.meta.url)) {
 				// Row iteration is lazy: query errors surface while stepping the iterator,
 				// so the emit loop runs inside the failure boundary that maps any query
 				// failure to `imessage_db_query_failed` (and leaves STATE unemitted).
-				let latestApple: bigint;
+				let latestApple: bigint | null;
 				try {
 					const rows = queryMessageRows(db, since, canReadConversationLinks());
 					connectorDiagnostic("imessage", "stage_progress", {
@@ -865,7 +866,7 @@ if (isMainModule(import.meta.url)) {
 
 				// Rows read without their conversation link carry a null chat_id. The
 				// cursor stays put so a later run, with the table back, re-reads them.
-				if (canReadConversationLinks()) {
+				if (latestApple !== null && canReadConversationLinks()) {
 					await emit({
 						type: "STATE",
 						stream: "messages",

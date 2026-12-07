@@ -349,8 +349,56 @@ test("parseOrdersResponse: retains orders after a null GraphQL list entry", () =
 
 test("parseOrdersResponse: salvages a valid sibling from an already incomplete page", () => {
 	const order = { ...SYNTHETIC_NODE, orderUuid: "synthetic-later-order" };
-	const data = { consumer: { ordersWithDetails: { orders: [{ broken: true }, order] } } };
+	const data = {
+		consumer: { ordersWithDetails: { orders: [{ broken: true }, order] } },
+	};
 	assert.deepEqual(parseOrdersResponse(data, true), [order]);
-	assert.deepEqual(parseOrdersResponse(data), []);
+	const fallback = parseOrdersResponse(data);
+	assert.deepEqual(fallback, [order]);
+	assert.equal(fallback.invalidMembers, 1);
+	assert.deepEqual(
+		parseOrdersResponse({ alternate: [{ broken: true }, order] }),
+		[],
+	);
 	assert.deepEqual(parseOrdersResponse({ orders: [order] }), [order]);
+});
+
+test("a damaged order with one recognized field counts as malformed", () => {
+	for (const damaged of [
+		{ store: null },
+		{ orderUuid: " \t" },
+		{ orderUuid: 123 },
+	]) {
+		const orders = parseOrdersResponse({
+			data: { orders: [damaged, SYNTHETIC_NODE] },
+		});
+		assert.equal(orders.invalidMembers, 1);
+		assert.equal(orders.rawLength, 2);
+		assert.deepEqual([...orders], [SYNTHETIC_NODE]);
+	}
+});
+
+test("an all-malformed order list is not reported as zero orders", () => {
+	const orders = parseOrdersResponse({
+		data: { consumer: { orders: [{}, {}] } },
+	});
+	assert.equal(orders.rawLength, 2);
+	assert.equal(orders.invalidMembers, 2);
+	assert.deepEqual(orders, []);
+	const empty = parseOrdersResponse({ data: { orders: [] } });
+	assert.equal(empty.rawLength, 0);
+	assert.equal(empty.invalidMembers, 0);
+	const unrelated = parseOrdersResponse({ data: { inventory: [{}, {}] } });
+	assert.equal(unrelated.rawLength, 0);
+});
+
+test("an all-malformed fallback does not shadow a structural order match", () => {
+	const orders = parseOrdersResponse({
+		data: {
+			first: { orders: [{}] },
+			second: { alternate: [SYNTHETIC_NODE] },
+		},
+	});
+	assert.deepEqual([...orders], [SYNTHETIC_NODE]);
+	assert.equal(orders.invalidMembers, 0);
 });

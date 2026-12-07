@@ -503,3 +503,100 @@ test("record delivery rejection is not an archive read error", async () => {
 		false,
 	);
 });
+
+test("runTweetsStream reports a tweet with an unparseable created_at as skipped", async () => {
+	const { runTweetsStream, runDirectMessagesStream } = await import(
+		"./index.ts"
+	);
+	const dir = mkdtempSync(join(tmpdir(), "tw-unreadable-"));
+	const data = join(dir, "data");
+	mkdirSync(data);
+	const events: EmittedMessage[] = [];
+	const recorded: string[] = [];
+	const ctx = {
+		emit: async (message: EmittedMessage) => {
+			events.push(message);
+		},
+		emitRecord: async (stream: string) => {
+			recorded.push(stream);
+		},
+		importDir: dir,
+		state: undefined,
+	};
+	const tweet = (id: string, created_at: string) => ({
+		tweet: {
+			id_str: id,
+			created_at,
+			full_text: "Synthetic",
+			entities: { media: [], urls: [] },
+		},
+	});
+	const good = tweet("1000", "Wed Jun 05 13:45:22 +0000 2024");
+	const write = (rows: unknown[]) =>
+		writeFileSync(
+			join(data, "tweets.js"),
+			`window.YTD.tweets.part0 = ${JSON.stringify(rows)};\n`,
+		);
+	try {
+		write([good, tweet("1001", "not a date")]);
+		await runTweetsStream(ctx);
+		assert.deepEqual(recorded, ["tweets"]);
+		const skip = events.findIndex(
+			(m) =>
+				m.type === "SKIP_RESULT" &&
+				/Skipped 1 Twitter archive tweet/.test(m.message ?? ""),
+		);
+		const state = events.findIndex(
+			(m) => m.type === "STATE" && m.stream === "tweets",
+		);
+		assert.ok(
+			skip >= 0 && state === -1,
+			"one unreadable tweet must be reported without STATE",
+		);
+		events.length = recorded.length = 0;
+		write([good]);
+		await runTweetsStream(ctx);
+		assert.deepEqual(recorded, ["tweets"]);
+		assert.equal(
+			events.some((m) => m.type === "SKIP_RESULT"),
+			false,
+		);
+		events.length = recorded.length = 0;
+		const dm = (id: string, createdAt: string) => ({
+			messageCreate: {
+				id,
+				createdAt,
+				senderId: "1",
+				recipientId: "2",
+				text: "Synthetic",
+			},
+		});
+		writeFileSync(
+			join(data, "direct-messages.js"),
+			`window.YTD.direct_messages.part0 = ${JSON.stringify([
+				{
+					dmConversation: {
+						conversationId: "1-2",
+						messages: [
+							dm("2121", "2024-06-05T13:45:22Z"),
+							dm("2122", "bad date"),
+						],
+					},
+				},
+			])};\n`,
+		);
+		await runDirectMessagesStream(ctx);
+		assert.deepEqual(recorded, ["direct_messages"]);
+		const dmSkip = events.findIndex(
+			(m) =>
+				m.type === "SKIP_RESULT" &&
+				/Skipped 1 Twitter archive direct message/.test(m.message ?? ""),
+		);
+		const dmState = events.findIndex(
+			(m) => m.type === "STATE" && m.stream === "direct_messages",
+		);
+		assert.ok(dmSkip >= 0 && dmState === -1);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});

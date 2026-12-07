@@ -206,6 +206,50 @@ function ids(messages: readonly EmittedMessage[]): Set<string> {
 	return out;
 }
 
+test("a location point at epoch zero is emitted, not dropped", async () => {
+	const root = await mkdtemp(join(tmpdir(), "takeout-location-epoch-"));
+	try {
+		const folder = join(root, "Location History (Timeline)");
+		await mkdir(folder, { recursive: true });
+		const recordsPath = join(folder, "Records.json");
+		const locations: unknown[] = [
+			{ timestampMs: "0", latitudeE7: 100, longitudeE7: 100 },
+			{ timestamp: "2026-01-02T00:00:00Z", latitudeE7: 200, longitudeE7: 200 },
+		];
+		await writeFile(recordsPath, JSON.stringify({ locations }));
+		const clean = await runImport(root, {});
+		const timestamps = ["1970-01-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z"];
+		const timestamp = (row: Record<string, unknown>) => String(row.timestamp);
+		assert.deepEqual(emitted(clean, "location_history", timestamp), timestamps);
+		assert.ok(
+			!clean.some(
+				(message) =>
+					message.type === "SKIP_RESULT" &&
+					message.stream === "location_history",
+			),
+		);
+
+		locations.push({ timestamp: "not a date" });
+		await writeFile(recordsPath, JSON.stringify({ locations }));
+		const mixed = await runImport(root, {});
+		assert.deepEqual(emitted(mixed, "location_history", timestamp), timestamps);
+		const skip = mixed.findIndex(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				message.stream === "location_history" &&
+				message.reason === "location_records_malformed" &&
+				/1 unreadable/.test(message.message ?? ""),
+		);
+		const state = mixed.findIndex(
+			(message) =>
+				message.type === "STATE" && message.stream === "location_history",
+		);
+		assert.ok(skip >= 0 && skip < state);
+	} finally {
+		await rm(root, { force: true, recursive: true });
+	}
+});
+
 test("a later Takeout archive yields entries at or before the saved cursor", async () => {
 	const root = await mkdtemp(join(tmpdir(), "takeout-reimport-"));
 	try {

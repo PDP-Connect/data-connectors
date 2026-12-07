@@ -57,7 +57,11 @@ import {
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { google_contactsPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
-import { GooglePeopleClient, PeopleSyncTokenExpiredError } from "./api.ts";
+import {
+	GooglePeopleClient,
+	PeopleApiError,
+	PeopleSyncTokenExpiredError,
+} from "./api.ts";
 import { validateRecord } from "./schemas.ts";
 
 const REFRESH_TOKEN_ENV_VAR = "GOOGLE_CONTACTS_REFRESH_TOKEN";
@@ -364,13 +368,42 @@ export async function collectGoogleContacts(
 		: new GooglePeopleClient({ accessToken });
 	const state = (ctx.state as GoogleContactsState) ?? {};
 
+	let groups: ContactGroup[] | undefined;
 	if (wantsGroups) {
-		const groups = await httpGovernor.request(
-			() => client.listContactGroups(),
-			(value) => ({ status: 200, value }),
-		);
+		try {
+			groups = (
+				await httpGovernor.request(
+					() => client.listContactGroups(),
+					(value) => ({ status: 200, value }),
+				)
+			).value;
+		} catch (error) {
+			const cause =
+				error instanceof Error && "originalCause" in error
+					? error.originalCause
+					: error;
+			// Do not hide account-wide auth or quota failures, or an unknown error.
+			const endpointFailed =
+				cause instanceof SyntaxError ||
+				(cause instanceof PeopleApiError &&
+					cause.status >= 500 &&
+					cause.status < 600);
+			if (!wantsPeople || !endpointFailed) {
+				throw error;
+			}
+			await ctx.emit({
+				type: "SKIP_RESULT",
+				stream: "contact_groups",
+				reason: "contact_groups_fetch_incomplete",
+				message:
+					"Google Contacts groups could not be read. Your contacts can still be collected.",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			});
+		}
+	}
+	if (groups !== undefined) {
 		const groupsCursor = openFingerprintCursor(state.contact_groups);
-		for (const group of groups.value) {
+		for (const group of groups) {
 			const record = contactGroupRecord(group);
 			if (groupsCursor.shouldEmit(record)) {
 				await ctx.emitRecord("contact_groups", record);

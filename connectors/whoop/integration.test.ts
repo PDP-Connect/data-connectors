@@ -334,7 +334,7 @@ test("WHOOP workout projection keeps both bounds of a half-open source interval"
 	);
 });
 
-test("collectWhoop rejects bootstrap and aggregate schema drift", async () => {
+test("collectWhoop rejects bootstrap schema drift", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	await assert.rejects(
 		collectWhoop({
@@ -346,19 +346,100 @@ test("collectWhoop rejects bootstrap and aggregate schema drift", async () => {
 			state: {},
 		}),
 	);
-	await assert.rejects(
-		collectWhoop({
+});
+
+const syntheticHistoryBootstrap = {
+	account: {
+		id: 1,
+		username: "synthetic",
+		email: "synthetic@example.com",
+		type: "synthetic",
+		user_id: 1,
+		created_at: "2025-01-01T00:00:00.000Z",
+	},
+	user: { id: 1, first_name: "Synthetic", last_name: "Example" },
+	membership: { status: "synthetic", in_effect: true },
+};
+const historyStreams = ["cycles", "recoveries", "sleeps", "workouts"];
+
+for (const [label, failedWindow, failure] of [
+	["HTTP 503", 1, { status: 503, json: null }],
+	["invalid JSON", 1, { status: 200, json: null, invalidJson: true }],
+	["schema drift", 1, { status: 200, json: { unexpected: true } }],
+	["network response", 1, { status: 0, json: null }],
+	["transport failure after a usable window", 2, new Error("synthetic transport failure")],
+] as const) {
+	test(`WHOOP history ${label} leaves profile and body complete`, async () => {
+		const harness = makeRecordingEmit(validateRecord);
+		let windows = 0;
+		await collectWhoop({
 			emit: harness.emit,
 			emitRecord: harness.emitRecord,
-			fetchPath: scriptedFetch(await fixture("bootstrap.json"), [
-				{ cycle: { id: "drift" } },
-			]).fetch,
+			fetchPath: async (path) => {
+				if (path.startsWith("/users-service")) {
+					return { status: 200, json: syntheticHistoryBootstrap };
+				}
+				windows += 1;
+				if (windows === failedWindow) {
+					if (failure instanceof Error) throw failure;
+					return failure;
+				}
+				return { status: 200, json: [{ cycle: { id: 42 }, sleeps: [] }] };
+			},
 			now: NOW,
-			requested: new Set(["cycles"]),
+			requested: new Set(["profile", "body", ...historyStreams]),
 			state: {},
-		}),
-	);
-});
+		});
+		assert.equal(windows, failedWindow);
+		assert.deepEqual(
+			harness.emitted.map(({ stream }) => stream),
+			failedWindow === 1 ? ["profile", "body"] : ["profile", "body", "cycles"],
+		);
+		assert.deepEqual(
+			harness.protocolMessages.flatMap((message) =>
+				message.type === "STATE" ? [message.stream] : [],
+			),
+			["profile", "body"],
+		);
+		assert.deepEqual(
+			harness.protocolMessages.flatMap((message) =>
+				message.type === "SKIP_RESULT"
+					? [[message.stream, message.reason, message.recovery_hint]]
+					: [],
+			),
+			historyStreams.map((stream) => [
+				stream,
+				"whoop_history_unreadable",
+				{ action: "retry_by_runtime", retryable: true },
+			]),
+		);
+	});
+}
+
+for (const [status, pattern] of [
+	[401, /owner_repair_required/u],
+	[403, /owner_repair_required/u],
+	[429, /rate_limited/u],
+] as const) {
+	test(`WHOOP history ${status} still fails account-wide`, async () => {
+		const harness = makeRecordingEmit(validateRecord);
+		await assert.rejects(
+			collectWhoop({
+				emit: harness.emit,
+				emitRecord: harness.emitRecord,
+				fetchPath: async (path) =>
+					path.startsWith("/users-service")
+						? { status: 200, json: syntheticHistoryBootstrap }
+						: { status, json: null },
+				now: NOW,
+				requested: new Set(["cycles"]),
+				state: {},
+			}),
+			pattern,
+		);
+		assert.deepEqual(harness.protocolMessages, []);
+	});
+}
 
 test("collectWhoop names a page transport failure as a network error", async () => {
 	const harness = makeRecordingEmit(validateRecord);

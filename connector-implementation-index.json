@@ -431,7 +431,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.78",
+				"version": "0.2.81",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -1111,9 +1111,10 @@
 					"export_request_failed": "Claude couldn't start preparing your data export. This will retry automatically.",
 					"export_rate_limited": "Claude is limiting export requests for this account. No new export is requested before the time Claude gave, or for 24 hours if Claude gave no time.",
 					"export_auth_rejected": "Claude rejected the export request. Sign in to Claude again, then retry.",
+					"export_verification_required": "Claude needs to confirm it's you. Try again, tap Export data, and enter the code Claude emails you.",
 					"export_response_unrecognized": "Claude answered the export request in a format this connector does not recognize. Your existing data was not changed.",
 					"export_part_download_failed": "Part of your Claude data export could not be downloaded (the link may have already been used or expired). A later run downloads the same export again when it can, or requests a new one after 24 hours.",
-					"export_layout_unrecognized": "Your Claude data export arrived in a format this connector does not recognize, so nothing was imported. Your existing data was not changed.",
+					"export_layout_unrecognized": "Your Claude data export arrived in an unfamiliar format. We couldn't import the archive.",
 					"export_recently_requested": "A Claude data export was requested less than 24 hours ago. To avoid sending you another email, a new export will be requested later.",
 					"export_items_unparseable": "Some items in your Claude data export could not be read and were not imported.",
 					"export_conversation_incomplete": "Some conversations or messages in your Claude data export could not be fully read. Affected data has not been marked as fully imported.",
@@ -2017,7 +2018,7 @@
 				},
 				"connector_key": "apple-health",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
-				"version": "0.2.17",
+				"version": "0.2.18",
 				"display_name": "Apple Health",
 				"brand": {
 					"icon": "icon.svg",
@@ -3662,7 +3663,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.38",
+				"version": "0.1.37",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -4718,7 +4719,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.33",
+				"version": "0.3.32",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -8844,7 +8845,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.28",
+				"version": "0.1.30",
 				"display_name": "Discord (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9266,7 +9267,7 @@
 					"discord_client_request_not_seen": "The Discord app didn't make a request of its own in time, so nothing could be read safely. Nothing was collected. Discord may have changed its site; please report this if it keeps happening.",
 					"discord_run_limit_reached": "This run reached its safety limit of about 1,000 messages and 25 servers. Everything collected is saved; the next run reads the range again from your newest message and the host skips what it already has.",
 					"discord_servers_skipped": "Some of your servers couldn't be searched this time, usually because search is switched off there or Discord's search index wasn't ready. Everything else was collected normally.",
-					"discord_source_unreadable": "Discord answered in a form this connector doesn't recognise, so nothing more was read. Discord may have changed its site; please report this rather than retrying.",
+					"discord_source_unreadable": "Some Discord data could not be read. If the problem persists, please report it.",
 					"discord_records_unreadable": "Some entries in Discord's answer couldn't be read and were skipped. Everything else was collected normally.",
 					"discord_collection_interrupted": "Discord stopped answering partway through, so some data is missing. What was collected is saved, and the next run reads the range again from your newest message."
 				},
@@ -9303,7 +9304,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.40",
+				"version": "0.2.39",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -9524,7 +9525,7 @@
 				},
 				"connector_key": "facebook",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-				"version": "0.1.20",
+				"version": "0.1.22",
 				"display_name": "Facebook",
 				"brand": {
 					"icon": "icon.svg",
@@ -10947,7 +10948,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.12",
+				"version": "0.7.13",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -12065,7 +12066,8 @@
 					"github_pinned_item_missing_identity": "We skipped a pinned repository whose identity was unavailable",
 					"pr_detail_fetch_failed": "We saved these pull requests but couldn't load every detail",
 					"pr_search_cap_truncated": "There were more results than the service will return, so the oldest couldn't be collected",
-					"starred_entry_missing_repo": "We skipped a starred entry whose repository was unavailable"
+					"starred_entry_missing_repo": "We skipped a starred entry whose repository was unavailable",
+					"stream_collection_failed": "We couldn’t read all of this GitHub data. Other available data was saved, and we’ll retry this part."
 				}
 			}
 		},
@@ -13743,7 +13745,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.30",
+				"version": "0.1.31",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -13966,6 +13968,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"contact_groups_fetch_incomplete": "We couldn’t read your contact groups. Your contacts can still be collected, and we’ll retry the groups.",
 					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your contacts, so some contacts haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
 				}
 			}
@@ -14676,7 +14679,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.38",
+				"version": "0.1.37",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -15015,7 +15018,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.32",
+				"version": "0.1.33",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -16081,7 +16084,7 @@
 				},
 				"connector_key": "ical",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
-				"version": "0.1.35",
+				"version": "0.1.34",
 				"display_name": "Calendar (iCal)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16204,7 +16207,8 @@
 					"calendar_events_incomplete": "A calendar source had unfinished events; export or download it again, then retry sync",
 					"ics_fetch_failed": "We couldn't download the calendar feed",
 					"no_calendar_sources": "No calendars are configured to import from",
-					"source_incomplete": "Some calendar files could not be read; check access and sync again"
+					"source_incomplete": "Some calendar files could not be read; check access and sync again",
+					"invalid_record": "We skipped calendar events without a usable start time or UID"
 				}
 			}
 		},
@@ -16447,7 +16451,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.34",
+				"version": "0.1.35",
 				"display_name": "iMessage (macOS)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16694,7 +16698,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -17503,6 +17507,7 @@
 					"instinct_request_rejected": "Instinct refused one of the requests, so collection stopped.",
 					"instinct_source_unreadable": "Instinct answered in a form this connector does not recognise. Instinct may have changed its app; please report this.",
 					"instinct_stream_incomplete": "Instinct did not show the end of this list, so it was not saved as complete.",
+					"text_withheld_unsafe": "Some chat text was hidden because it contained unsafe content.",
 					"scope_not_supported": "This part of your Instinct data cannot be collected with the selection you made: account details have no date to limit by, and chat events are collected only together with your chats.",
 					"stream_collection_failed": "Instinct did not show all of this part of your account, so it was not saved as complete. Try again later."
 				},
@@ -17607,7 +17612,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.28",
+				"version": "0.2.29",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -18498,7 +18503,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.50",
+				"version": "0.4.51",
 				"display_name": "Instagram (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -18858,7 +18863,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.9",
+				"version": "0.1.10",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",
@@ -19283,7 +19288,7 @@
 				},
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "Muse (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -19900,7 +19905,7 @@
 				},
 				"connector_key": "netflix-export",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
-				"version": "0.1.38",
+				"version": "0.1.39",
 				"display_name": "Netflix Export",
 				"brand": {
 					"icon": "icon.svg",
@@ -20075,7 +20080,7 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-				"version": "0.1.32",
+				"version": "0.1.33",
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
@@ -20294,7 +20299,7 @@
 				},
 				"connector_key": "oura",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-				"version": "0.1.35",
+				"version": "0.1.36",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -20612,7 +20617,8 @@
 					}
 				],
 				"reason_display_messages": {
-					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
+					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped",
+					"stream_collection_failed": "We couldn’t read all of this Oura data. Other available data was saved, and we’ll retry this part."
 				}
 			}
 		},
@@ -20966,7 +20972,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "Perplexity (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -21367,7 +21373,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.10",
+				"version": "0.1.11",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -22488,7 +22494,7 @@
 				},
 				"connector_key": "reddit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/reddit",
-				"version": "0.4.18",
+				"version": "0.4.19",
 				"display_name": "Reddit",
 				"brand": {
 					"icon": "icon.svg",
@@ -23715,6 +23721,7 @@
 				],
 				"reason_display_messages": {
 					"backfill_check_unproven_legacy_cursor": "We couldn't check for older messages this run; the next run will check properly",
+					"invalid_record": "We skipped reactions without a readable emoji or sender",
 					"message_date_unusable": "We skipped a message with a date we couldn't read",
 					"no_attachments_exported": "sigtop found no attachments to export for this account",
 					"source_rows_below_watermark_unreachable": "Signal has older messages we haven't saved — run a full refresh to collect them"
@@ -26530,7 +26537,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.66",
+				"version": "0.1.68",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
@@ -27035,7 +27042,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.32",
+				"version": "0.1.33",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -27638,7 +27645,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.61",
+				"version": "0.1.60",
 				"display_name": "Strava (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -27838,7 +27845,7 @@
 				},
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-				"version": "0.3.23",
+				"version": "0.3.24",
 				"display_name": "TikTok (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -28587,7 +28594,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.35",
+				"version": "0.1.34",
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",
@@ -28751,7 +28758,8 @@
 				"reason_display_messages": {
 					"archive_malformed": "The export archive could not be read",
 					"archive_unreadable_rows": "Some export entries could not be read",
-					"archive_not_found": "We couldn't find an export archive to read"
+					"archive_not_found": "We couldn't find an export archive to read",
+					"invalid_record": "We skipped archive entries that could not be read"
 				}
 			}
 		},
@@ -28770,7 +28778,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.40",
+				"version": "1.0.42",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -28991,7 +28999,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.34",
+				"version": "0.2.35",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -30062,7 +30070,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.36",
+				"version": "0.2.37",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30388,7 +30396,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.19",
+				"version": "0.1.20",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
@@ -31267,7 +31275,8 @@
 					}
 				},
 				"reason_display_messages": {
-					"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry."
+					"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry.",
+					"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
 				},
 				"streams": [
 					{
@@ -32148,7 +32157,7 @@
 				},
 				"connector_key": "x-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "X (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -32848,7 +32857,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.34",
+				"version": "0.3.37",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",

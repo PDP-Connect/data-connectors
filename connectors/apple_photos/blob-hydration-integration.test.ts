@@ -399,9 +399,7 @@ test("photos stream retries an unreadable file without losing a readable sibling
 				assert.equal(
 					failed?.id,
 					createHash("sha256")
-						.update(
-							`photo|${unreadableName}|${info.size}|${info.mtime.toISOString()}`,
-						)
+						.update(JSON.stringify(["photo-path", unreadable, info.size]))
 						.digest("hex")
 						.slice(0, 24),
 				);

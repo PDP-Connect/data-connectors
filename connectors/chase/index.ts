@@ -332,7 +332,9 @@ function chaseCurrentActivityDiagnostic(
 	return diagnostic;
 }
 
-async function discoverAccounts(page: Page): Promise<ChaseAccount[]> {
+async function discoverAccounts(
+	page: Page,
+): Promise<ChaseAccount[] & { readonly unreadable: number }> {
 	// Navigate to dashboard overview — not the generic /dashboard URL which
 	// often redirects to the last-viewed account. Overview consistently lists
 	// all accounts.
@@ -365,7 +367,7 @@ async function discoverAccounts(page: Page): Promise<ChaseAccount[]> {
 		const html = await page.content();
 		return parseDashboardAccountsDom(html);
 	} catch {
-		return [];
+		return parseDashboardAccountsDom("");
 	}
 }
 
@@ -1591,6 +1593,7 @@ export async function emitAccountsStream(
 	filteredAccounts: readonly ChaseAccount[],
 	fingerprintCursor?: FingerprintCursor,
 	fullInventory = true,
+	unreadableAccounts = 0,
 ): Promise<void> {
 	// `covered` is the in-boundary accounts this run accounted for: emitted plus
 	// suppressed-because-unchanged. Counted independently at the loop site from
@@ -1642,10 +1645,21 @@ export async function emitAccountsStream(
 			stateStream: "accounts",
 			requiredKeys: [],
 			hydratedKeys: [],
-			considered: filteredAccounts.length,
+			considered: filteredAccounts.length + unreadableAccounts,
 			covered,
 		}),
 	);
+	if (unreadableAccounts > 0) {
+		await deps.emit({
+			type: "SKIP_RESULT",
+			stream: "accounts",
+			reason: "selectors_pending",
+			message: "Some Chase accounts could not be read. Retry to collect them.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			diagnostics: { unreadable_accounts: unreadableAccounts },
+		});
+		return;
+	}
 	// A scoped subset does not prove that an unselected account is absent.
 	if (fullInventory) {
 		fingerprintCursor.dropUnseenIds();
@@ -2283,7 +2297,7 @@ export async function collectChaseAccountInventory({
 	emit,
 	page,
 }: Pick<BrowserCollectContext, "capture" | "emit" | "page">): Promise<
-	ChaseAccount[]
+	ChaseAccount[] & { readonly unreadable: number }
 > {
 	const accounts = await discoverAccounts(page);
 	if (accounts.length === 0) {
@@ -3368,6 +3382,7 @@ if (isMainModule(import.meta.url)) {
 						filteredAccounts,
 						accountsFingerprintCursor,
 						filteredAccounts.length === accounts.length,
+						accounts.unreadable,
 					);
 				}
 

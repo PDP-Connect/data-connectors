@@ -153,11 +153,12 @@ async function reportUnreadableRows(
 	stream: "tweets" | "direct_messages",
 	count: number,
 ): Promise<void> {
+	const noun = stream === "tweets" ? "tweet" : "direct message";
 	await emit({
 		type: "SKIP_RESULT",
 		stream,
 		reason: "archive_unreadable_rows",
-		message: `Skipped ${count} unreadable archive entries. Retry with a complete export.`,
+		message: `Skipped ${count} Twitter archive ${noun}${count === 1 ? "" : "s"} because ${count === 1 ? "the record" : "the records"} could not be read. Retry with a complete export.`,
 		...(stream === "direct_messages"
 			? { recovery_hint: { action: "manual_action_required", retryable: true } }
 			: {}),

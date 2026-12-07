@@ -282,3 +282,20 @@ test("extractReactionsFromMessageJson drops a reaction missing emoji or fromId r
 	);
 	assert.deepEqual(extractReactionsFromMessageJson("msg-1", json), []);
 });
+
+test("extractReactionsFromMessageJson reports reactions dropped for missing emoji or fromId", () => {
+	const mixed = extractReactionsFromMessageJson(
+		"msg-1",
+		parseMessageJson(
+			'{"reactions":[{"emoji":"👍","fromId":"a"},{"emoji":"","fromId":"b"},{"emoji":"❤️"}]}',
+		),
+	);
+	assert.equal(mixed.length, 1);
+	assert.equal(mixed.droppedCount, 2);
+	const clean = extractReactionsFromMessageJson(
+		"msg-1",
+		parseMessageJson('{"reactions":[{"emoji":"👍","fromId":"a"}]}'),
+	);
+	assert.equal(clean.droppedCount, 0);
+	assert.deepEqual([...clean], [...mixed]);
+});

@@ -555,7 +555,12 @@ export function nextTag(buf: string, from: number): ScannedTag | null {
 		let quote: string | undefined;
 		for (let at = headEnd; at < buf.length; at += 1) {
 			const char = buf[at];
-			if (char === "<") break;
+			if (char === "<") {
+				if (open === "Record") {
+					return { attrs: null, close, end: at, open, selfClosing: true };
+				}
+				break;
+			}
 			if (quote !== undefined) {
 				if (char === quote) quote = undefined;
 			} else if (char === '"' || char === "'") {

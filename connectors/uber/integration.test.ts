@@ -296,7 +296,7 @@ test("collectAllStreams: trips DETAIL_COVERAGE is self-mapped (state_stream === 
 	assert.equal(coverage.covered, 1);
 });
 
-test("collectAllStreams: an activity with no usable trip id is dropped, not emitted with a fabricated id", async () => {
+test("a mixed Activities page reports the identityless row", async () => {
 	const { fetchPath } = makeScriptedFetch({
 		activitiesPages: [
 			{ body: activitiesBody([{ title: "no id" }, { uuid: "trip-1" }]) },
@@ -310,7 +310,17 @@ test("collectAllStreams: an activity with no usable trip id is dropped, not emit
 		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "trips",
 	);
 	assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
-	assert.equal(coverage.considered, 1, "only the valid trip was buffered");
+	assert.equal(
+		coverage.considered,
+		2,
+		"the identityless row is considered but not covered",
+	);
+	const note = messages.find(
+		(m) => m.type === "SKIP_RESULT" && m.reason === "trips_source_incomplete",
+	);
+	assert.ok(note && note.type === "SKIP_RESULT");
+	assert.match(note.message, /1 activity rows without trip IDs/u);
+	assert.deepEqual(note.diagnostics, { identityless_rows: 1 });
 	assert.equal(coverage.covered, 1);
 	assert.deepEqual(coverage.required_keys, ["trip-1"]);
 	assert.deepEqual(
@@ -984,7 +994,7 @@ const detailFailureFetch = (
 	{ operation: "GetReceipt", status: 429, transport: false, attempts: 3 },
 	{ operation: "GetTrip", status: 200, transport: true, attempts: 1 },
 	{ operation: "GetReceipt", status: 200, transport: true, attempts: 1 },
-	{ operation: "GetTrip", status: 401, transport: false, attempts: 1 },
+	{ operation: "GetTrip", status: 403, transport: false, attempts: 1 },
 	{ operation: "GetReceipt", status: 403, transport: false, attempts: 1 },
 ].forEach(({ operation, status, transport, attempts }) => {
 	const failure = transport
@@ -992,7 +1002,7 @@ const detailFailureFetch = (
 		: status === 429
 			? "a rate limit past its retries"
 			: `a trip-level HTTP ${status}`;
-	test(`collectAllStreams: ${operation} with ${failure} keeps emitted trips and reports a retryable gap`, async () => {
+	test(`collectAllStreams: ${operation} with ${failure} stops only its detail stream`, async () => {
 		const { calls, scripted } = detailFailureFetch(
 			operation,
 			status,
@@ -1004,32 +1014,123 @@ const detailFailureFetch = (
 		assert.deepEqual(
 			calls,
 			operation === "GetTrip"
-				? ["Activities", ...failedCalls]
-				: ["Activities", "GetTrip:trip-1", ...failedCalls],
-			"no request for the next trip",
+				? [
+						"Activities",
+						...failedCalls,
+						"GetReceipt:trip-1",
+						"GetReceipt:trip-2",
+					]
+				: ["Activities", "GetTrip:trip-1", ...failedCalls, "GetTrip:trip-2"],
+			"only the healthy stream continues",
 		);
 		assert.deepEqual(
-			emitted.map((record) => record.stream),
-			operation === "GetTrip" ? [] : ["trips"],
+			emitted.map(({ stream, data }) => [stream, data.id]),
+			["trip-1", "trip-2"].map((id) => [
+				operation === "GetTrip" ? "receipts" : "trips",
+				id,
+			]),
 		);
 		assert.deepEqual(
 			messages
 				.filter((message) => message.type === "SKIP_RESULT")
 				.map((skip) => [skip.stream, skip.reason, skip.recovery_hint]),
-			["trips", "receipts"].map((stream) => [
-				stream,
-				"trips_detail_interrupted",
-				{ action: "retry_by_runtime", retryable: true },
-			]),
+			[
+				[
+					operation === "GetTrip" ? "trips" : "receipts",
+					"trips_detail_interrupted",
+					{ action: "retry_by_runtime", retryable: true },
+				],
+			],
 		);
 		const coverage = messages.find(
 			(message) => message.type === "DETAIL_COVERAGE",
 		);
 		assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
 		assert.equal(coverage.considered, 2);
-		assert.equal(coverage.covered, operation === "GetTrip" ? 0 : 1);
+		assert.equal(coverage.covered, operation === "GetTrip" ? 0 : 2);
+		assert.ok(messages.every((m) => m.type !== "STATE"));
 	});
 });
+
+test("collectAllStreams: a 401 before any record stops both streams and rethrows", async () => {
+	const { calls, scripted } = detailFailureFetch("GetTrip", 401, false);
+	const { ctx, emitted } = makeCtx(["trips", "receipts"]);
+	await assert.rejects(
+		collectAllStreams(ctx, scripted, NO_DELAY),
+		/uber_session_expired/,
+	);
+	assert.deepEqual(calls, ["Activities", "GetTrip:trip-1"]);
+	assert.deepEqual(emitted, []);
+});
+
+test("collectAllStreams: a 401 after a record preserves it and reports remaining work", async () => {
+	const { calls, scripted } = detailFailureFetch("GetReceipt", 401, false);
+	const { ctx, emitted, messages } = makeCtx(["trips", "receipts"]);
+	await collectAllStreams(ctx, scripted, NO_DELAY);
+	assert.deepEqual(calls, [
+		"Activities",
+		"GetTrip:trip-1",
+		"GetReceipt:trip-1",
+	]);
+	assert.deepEqual(
+		emitted.map(({ stream, data }) => [stream, data.id]),
+		[["trips", "trip-1"]],
+	);
+	assert.deepEqual(
+		messages.filter((m) => m.type === "SKIP_RESULT").map((m) => m.stream),
+		["trips", "receipts"],
+	);
+	assert.ok(messages.every((m) => m.type !== "STATE"));
+});
+
+for (const [failed, status, body] of [
+	["GetTrip", 500, "synthetic failure"],
+	["GetReceipt", 200, "not JSON"],
+] as const) {
+	test(`collectAllStreams: ${failed} response failure reports only its stream gap`, async () => {
+		const { scripted, calls } = detailFailureFetch(failed, 200, false);
+		const { ctx, emitted, messages } = makeCtx(["trips", "receipts"]);
+		await collectAllStreams(
+			ctx,
+			async (operation, query, vars) => {
+				const good = await scripted(operation, query, vars);
+				return operation === failed && vars.tripUUID === "trip-1"
+					? { status, body }
+					: good;
+			},
+			NO_DELAY,
+		);
+		const healthy = failed === "GetTrip" ? "receipts" : "trips";
+		const affected = failed === "GetTrip" ? "trips" : "receipts";
+		assert.deepEqual(
+			emitted.map(({ stream, data }) => [stream, data.id]),
+			[
+				[healthy, "trip-1"],
+				["trips", "trip-2"],
+				["receipts", "trip-2"],
+			],
+		);
+		assert.equal(calls.length, 5);
+		assert.deepEqual(
+			messages
+				.filter((m) => m.type === "SKIP_RESULT")
+				.map(({ stream, reason, recovery_hint }) => {
+					assert.ok(recovery_hint && typeof recovery_hint === "object");
+					return [stream, reason, recovery_hint.retryable];
+				}),
+			[
+				[
+					affected,
+					affected === "receipts"
+						? "receipt_hydration_failed"
+						: "trips_detail_interrupted",
+					true,
+				],
+			],
+		);
+		assert.ok(messages.every((m) => m.type !== "STATE"));
+	});
+}
 
 test("collectAllStreams: a rate-limited GetTrip is retried and hydrates the trip", async () => {
 	const { fetchPath } = makeScriptedFetch({

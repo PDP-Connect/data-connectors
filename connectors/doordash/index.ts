@@ -172,6 +172,7 @@ function reportsGraphqlErrors(
 }
 
 export interface CollectOrdersResult {
+	invalidMembers: number;
 	nodes: DoorDashOrderNode[];
 	truncated: boolean;
 	incompletePage: number | null;
@@ -207,6 +208,7 @@ export async function collectOrderNodes(args: {
 
 	const seen = new Set<string>();
 	const nodes: DoorDashOrderNode[] = [];
+	let invalidMembers = 0;
 
 	const addNodes = (newNodes: DoorDashOrderNode[]): number => {
 		let added = 0;
@@ -240,11 +242,9 @@ export async function collectOrderNodes(args: {
 	const initialPartial = reportsGraphqlErrors(initialPayload);
 	const initialUnseen = initialBody.kind !== "body" || initialPartial;
 	if (initialBody.kind === "body") {
-		addNodes(
-			parseOrdersResponse(
-				initialPartial ? initialPayload.data : initialPayload, initialPartial,
-			),
-		);
+		const orders = parseOrdersResponse(initialPayload, initialPartial);
+		invalidMembers += orders.invalidMembers;
+		addNodes(orders);
 	}
 	await progress?.("Fetched DoorDash orders page", {
 		phase: "page",
@@ -272,9 +272,9 @@ export async function collectOrderNodes(args: {
 		}
 		const payload = body.body;
 		const partial = reportsGraphqlErrors(payload);
-		const added = addNodes(
-			parseOrdersResponse(partial ? payload.data : payload, partial),
-		);
+		const orders = parseOrdersResponse(payload, partial);
+		invalidMembers += orders.invalidMembers;
+		const added = addNodes(orders);
 		await progress?.("Fetched DoorDash orders page", {
 			phase: "page",
 			page_index: pageNumber,
@@ -296,7 +296,12 @@ export async function collectOrderNodes(args: {
 		}
 		await delay(SCROLL_SETTLE_MS);
 	}
-	return { nodes, truncated: incompletePage !== null, incompletePage };
+	return {
+		invalidMembers,
+		nodes,
+		truncated: incompletePage !== null,
+		incompletePage,
+	};
 }
 
 export async function collectAllStreams(
@@ -313,7 +318,7 @@ export async function collectAllStreams(
 		return;
 	}
 
-	const { nodes, incompletePage } = await collectOrderNodes({
+	const { invalidMembers, nodes, incompletePage } = await collectOrderNodes({
 		page,
 		progress,
 		...(delay ? { delay } : {}),
@@ -323,6 +328,33 @@ export async function collectAllStreams(
 	let ordersCovered = 0;
 	let itemsCovered = 0;
 	let itemsConsidered = 0;
+	if (wantsOrders && invalidMembers > 0) {
+		connectorDiagnostic("doordash", "shape_check_failed", {
+			stream: "orders",
+			reason: "order node missing orderUuid",
+		});
+		await emit({
+			type: "PROGRESS",
+			stream: "orders",
+			message: "Skipped an order DoorDash returned without an ID",
+		});
+	}
+
+	if (wantsItems && invalidMembers > 0) {
+		// An order row with no ID cannot be split into items, so its items are
+		// unknown. Say so for the child stream too, instead of letting item
+		// coverage read as a complete (or empty) history.
+		connectorDiagnostic("doordash", "shape_check_failed", {
+			stream: "order_items",
+			reason: "order node missing orderUuid",
+		});
+		await emit({
+			type: "PROGRESS",
+			stream: "order_items",
+			message:
+				"Skipped an order DoorDash returned without an ID; its items could not be read",
+		});
+	}
 
 	for (const node of nodes) {
 		const order = orderRecord(node);
@@ -386,7 +418,7 @@ export async function collectAllStreams(
 		if (wantsItems) await reportIncomplete("order_items");
 	}
 
-	if (nodes.length === 0 && incompletePage === null) {
+	if (nodes.length === 0 && invalidMembers === 0 && incompletePage === null) {
 		// Zero orders observed across the whole walk is a drift signal, not
 		// necessarily "no data" — the GraphQL response for the order list never
 		// arrived (or arrived empty). Report it so a selector/endpoint break is
@@ -421,7 +453,7 @@ export async function collectAllStreams(
 				stateStream: "orders",
 				requiredKeys: [],
 				hydratedKeys: [],
-				considered: ordersConsidered,
+				considered: ordersConsidered + invalidMembers,
 				covered: ordersCovered,
 			}),
 		);
@@ -433,7 +465,8 @@ export async function collectAllStreams(
 				stateStream: "order_items",
 				requiredKeys: [],
 				hydratedKeys: [],
-				considered: itemsConsidered,
+				// Each unreadable order holds at least one unknown item.
+				considered: itemsConsidered + invalidMembers,
 				covered: itemsCovered,
 			}),
 		);

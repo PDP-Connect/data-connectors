@@ -99,7 +99,8 @@ export function restaurantName(
 /** Stable, source-local order id. DoorDash's `orderUuid` is the platform's
  *  own primary key for an order — never derive a synthetic id. */
 export function orderId(node: DoorDashOrderNode): string | null {
-	return node.orderUuid ?? null;
+	const id = node.orderUuid;
+	return typeof id === "string" && id.trim().length > 0 ? id : null;
 }
 
 // ─── Record builders ────────────────────────────────────────────────────
@@ -212,26 +213,63 @@ function looksLikeOrderNode(value: unknown): value is DoorDashOrderNode {
 	);
 }
 
-function looksLikeOrderList(values: unknown[], recoverLaterSibling: boolean): boolean {
+function looksLikeOrderList(
+	values: unknown[],
+	recoverLaterSibling: boolean,
+): boolean {
 	return recoverLaterSibling
 		? values.some(looksLikeOrderNode)
 		: looksLikeOrderNode(values.find((node) => node !== null));
+}
+
+/** Counts are non-enumerable so existing array consumers see only valid orders. */
+export type ParsedDoorDashOrders = DoorDashOrderNode[] & {
+	readonly rawLength: number;
+	readonly invalidMembers: number;
+};
+
+function withOrderCounts(rows: readonly unknown[]): ParsedDoorDashOrders {
+	const orders = rows.filter(
+		(row): row is DoorDashOrderNode => isRecord(row) && orderId(row) !== null,
+	);
+	return Object.defineProperties(orders, {
+		rawLength: { value: rows.length },
+		invalidMembers: { value: rows.length - orders.length },
+	}) as ParsedDoorDashOrders;
 }
 
 export function findOrderNodesInResponse(
 	body: unknown,
 	depth = 0,
 	recoverLaterSibling = false,
-): DoorDashOrderNode[] | null {
+): ParsedDoorDashOrders | null {
+	let fallback: readonly unknown[] | undefined;
+	const matched = findOrderList(body, depth, recoverLaterSibling, (rows) => {
+		fallback ??= rows;
+	});
+	return matched ?? (fallback ? withOrderCounts(fallback) : null);
+}
+
+function findOrderList(
+	body: unknown,
+	depth: number,
+	recoverLaterSibling: boolean,
+	noteFallback: (rows: readonly unknown[]) => void,
+): ParsedDoorDashOrders | null {
 	if (body === null || body === undefined || depth > 6) {
 		return null;
 	}
 	if (Array.isArray(body)) {
 		if (looksLikeOrderList(body, recoverLaterSibling)) {
-			return body.filter(looksLikeOrderNode);
+			return withOrderCounts(body);
 		}
 		for (const entry of body) {
-			const found = findOrderNodesInResponse(entry, depth + 1, recoverLaterSibling);
+			const found = findOrderList(
+				entry,
+				depth + 1,
+				recoverLaterSibling,
+				noteFallback,
+			);
 			if (found) {
 				return found;
 			}
@@ -245,11 +283,20 @@ export function findOrderNodesInResponse(
 				Array.isArray(value) &&
 				looksLikeOrderList(value, recoverLaterSibling)
 			) {
-				return value.filter(looksLikeOrderNode);
+				return withOrderCounts(value);
 			}
 		}
 		for (const key of Object.keys(body)) {
-			const found = findOrderNodesInResponse(body[key], depth + 1, recoverLaterSibling);
+			const value = body[key];
+			if (key === "orders" && Array.isArray(value) && value.length > 0) {
+				noteFallback(value);
+			}
+			const found = findOrderList(
+				value,
+				depth + 1,
+				recoverLaterSibling,
+				noteFallback,
+			);
 			if (found) {
 				return found;
 			}
@@ -265,7 +312,10 @@ export function findOrderNodesInResponse(
 export function parseOrdersResponse(
 	body: unknown,
 	recoverLaterSibling = false,
-): DoorDashOrderNode[] {
+): ParsedDoorDashOrders {
 	const data = isRecord(body) && "data" in body ? body.data : body;
-	return findOrderNodesInResponse(data, 0, recoverLaterSibling) ?? [];
+	return (
+		findOrderNodesInResponse(data, 0, recoverLaterSibling) ??
+		withOrderCounts([])
+	);
 }

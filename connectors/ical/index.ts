@@ -124,19 +124,19 @@ interface EventCursor {
 	latest: string | undefined;
 }
 
-async function emitEventsFromSource(
+export async function emitEventsFromSource(
 	src: IcsSource,
 	cursor: EventCursor,
 	emitRecord: (stream: string, rec: Record<string, unknown>) => Promise<void>,
 	progress: (message: string, opts?: { stream?: string }) => Promise<void>,
-): Promise<boolean> {
+): Promise<{ malformed: boolean; unreadable: number }> {
 	await progress(`Parsing ${src.name}`, { stream: "events" });
 	const parsed = parseIcsWithStatus(src.text, src.name);
-	let incomplete = parsed.incomplete;
+	let unreadable = 0;
 	for (const e of parsed.events) {
 		const rec = buildEventRecord(e, src.name);
 		if (!rec) {
-			incomplete = true;
+			unreadable += 1;
 			continue;
 		}
 		cursor.latest = advanceCursor(cursor.latest, rec.start);
@@ -144,7 +144,7 @@ async function emitEventsFromSource(
 		// Preserve the existing ID formula; a moved start still has a new ID.
 		await emitRecord("events", { ...rec });
 	}
-	return incomplete;
+	return { malformed: parsed.incomplete, unreadable };
 }
 
 runConnector({
@@ -178,14 +178,16 @@ runConnector({
 		};
 
 		let malformedEvents = false;
+		let unreadable = 0;
 		for (const src of sources) {
-			const sourceIncomplete = await emitEventsFromSource(
+			const result = await emitEventsFromSource(
 				src,
 				cursor,
 				emitRecord,
 				progress,
 			);
-			if (sourceIncomplete) malformedEvents = true;
+			malformedEvents ||= result.malformed;
+			unreadable += result.unreadable;
 		}
 		if (malformedEvents) {
 			await emit({
@@ -195,6 +197,16 @@ runConnector({
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 				message:
 					"A calendar source had unreadable events. Export or download it again, then retry sync.",
+			});
+			return;
+		}
+		if (unreadable > 0) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "events",
+				reason: "invalid_record",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				message: `Skipped ${unreadable} unreadable calendar event(s) with no UID or usable start time.`,
 			});
 			return;
 		}

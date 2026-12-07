@@ -316,6 +316,17 @@ test("regression: distinct pages that happen to share a first item ID must still
 			999,
 			"the repeated ID cannot prove a distinct item",
 		);
+		assert.ok(
+			messages.some(
+				(message) =>
+					message.type === "SKIP_RESULT" && message.stream === "items",
+			),
+		);
+		assert.ok(
+			!messages.some(
+				(message) => message.type === "STATE" && message.stream === "items",
+			),
+		);
 	} finally {
 		await server.stop();
 	}

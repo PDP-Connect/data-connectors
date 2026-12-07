@@ -457,7 +457,7 @@ async function pageJson(
 function stopsTheRun(message: string): boolean {
 	// A closed page or a destroyed execution context is the browser going
 	// away, not one thread failing: every later read would fail the same way.
-	return /perplexity_(?:auth_failed|challenge|internal_api_)|has been closed|Execution context was destroyed/.test(
+	return /perplexity_(?:auth_failed|challenge|internal_api_429)|has been closed|Execution context was destroyed/.test(
 		message,
 	);
 }
@@ -1242,7 +1242,11 @@ type ThreadRead =
 			readonly incomplete: number;
 			readonly unreadable: number;
 	  }
-	| { readonly kind: "failed"; readonly message: string };
+	| {
+			readonly kind: "failed";
+			readonly message: string;
+			readonly serviceError: boolean;
+	  };
 
 async function readThread(
 	page: BrowserCollectContext["page"],
@@ -1258,7 +1262,13 @@ async function readThread(
 		if (stopsTheRun(message)) {
 			throw error;
 		}
-		return { kind: "failed", message };
+		return {
+			kind: "failed",
+			message,
+			// The exact status marker comes from pageJson, after it has ruled out
+			// auth and challenge responses. Only this thread's detail is unread.
+			serviceError: /\bperplexity_internal_api_5\d{2}\b/.test(message),
+		};
 	}
 	const messages: MessageRecord[] = [];
 	let createTime: string | null = null;
@@ -1607,6 +1617,7 @@ export async function collectPerplexity(
 	const unreadableKeys: string[] = [];
 	const slugless: string[] = [];
 	const gapKeys: string[] = [];
+	let hasThreadServiceError = false;
 	let incompleteEntries = 0;
 	let unreadableEntries = 0;
 	let threadsWithoutSlug = 0;
@@ -1735,6 +1746,9 @@ export async function collectPerplexity(
 			unreadableEntries += read.unreadable;
 		}
 		gapKeys.push(thread.id);
+		if (read.kind === "failed" && read.serviceError) {
+			hasThreadServiceError = true;
+		}
 		const why =
 			read.kind === "failed"
 				? { class: "thread_detail_failed", message: bounded(read.message) }
@@ -1835,6 +1849,15 @@ export async function collectPerplexity(
 			considered: listed.length,
 			covered: hydrated.length + skippedUnchanged.length + outsideRange.length,
 		});
+		if (hasThreadServiceError) {
+			await failStream(
+				ctx,
+				"messages",
+				"Some Perplexity threads could not be opened. The available messages were saved; retry to read the remaining threads.",
+				RETRY_BY_RUNTIME,
+			);
+			return;
+		}
 		// A walk stopped at the cutoff never saw the older threads. What was
 		// remembered about them still holds (a full refresh skips nothing on
 		// it, but does not forget it), so it is carried forward; a walk that

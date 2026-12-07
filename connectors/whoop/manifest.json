@@ -41,7 +41,8 @@
 		}
 	},
 	"reason_display_messages": {
-		"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry."
+		"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry.",
+		"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
 	},
 	"streams": [
 		{

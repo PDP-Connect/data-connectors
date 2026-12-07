@@ -2486,6 +2486,66 @@ test("runMemoriesStream: 500 → SKIP_RESULT('http_error') with status diagnosti
 	);
 });
 
+test("an exhausted memories server error allows custom instructions to finish", async () => {
+	const { deps, emitted, messages } = makeHarness();
+	const paths: string[] = [];
+	deps.api.fetch = async (path) => {
+		paths.push(path);
+		if (path.startsWith("/memories?")) {
+			throw new ChatGptRecoverableRetryExhaustedError("Fixture server error", {
+				class: "temporary_unavailable",
+				httpStatus: 503,
+				hasStructuredResponse: true,
+			});
+		}
+		assert.equal(path, "/user_system_messages");
+		return { status: 200, json: {} };
+	};
+	// This is the same ordered pair of helpers in collectChatGpt, shared by
+	// PageShim and the desktop collector.
+	await runMemoriesStream(deps);
+	await runCustomInstructionsStream(deps);
+	assert.equal(paths.length, 2);
+	assert.equal(
+		emitted.some((record) => record.stream === "memories"),
+		false,
+	);
+	assert.equal(
+		emitted.some((record) => record.stream === "custom_instructions"),
+		true,
+	);
+	const skip = messages.find((event) => event.type === "SKIP_RESULT");
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.equal(skip.stream, "memories");
+	assert.equal(skip.reason, "http_error");
+	const hint = skip.recovery_hint;
+	assert.ok(hint && typeof hint === "object");
+	assert.equal(hint.retryable, true);
+	const states = messages.filter((event) => event.type === "STATE");
+	assert.deepEqual(
+		states.map((event) => event.stream),
+		["custom_instructions"],
+	);
+});
+
+test("an unclassified memories server response still ends the collection", async () => {
+	const { deps, messages } = makeHarness();
+	const original = new ChatGptRecoverableRetryExhaustedError(
+		"Fixture unclassified response",
+		{ class: "temporary_unavailable", httpStatus: 503 },
+	);
+	deps.api.fetch = async () => {
+		throw original;
+	};
+	await assert.rejects(
+		() => runMemoriesStream(deps),
+		(error) => error === original,
+	);
+	assert.equal(
+		messages.some((event) => event.type === "SKIP_RESULT"),
+		false,
+	);
+});
 function memoriesCoverage(
 	messages: readonly EmittedMessage[],
 ): Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }> | undefined {

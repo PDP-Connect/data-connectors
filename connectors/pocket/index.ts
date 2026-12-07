@@ -131,14 +131,15 @@ async function fetchPocketPage(
 		}
 		throw new Error(msg);
 	}
-	const data = (await res.json()) as PocketGetResponse;
-	if (
-		!(data.list && typeof data.list === "object") ||
-		Array.isArray(data.list)
-	) {
-		return [];
-	}
-	return Object.values(data.list) as PocketItem[];
+	const data = (await res.json()) as PocketGetResponse | null;
+	const list = data?.list;
+	if (!list || typeof list !== "object")
+		throw new Error("pocket_malformed_response");
+	const items = Array.isArray(list) ? list : Object.values(list);
+	// Validate the whole page before collection can emit records or advance state.
+	if (!items.every(isPocketItem))
+		throw new Error("pocket_malformed_response");
+	return items;
 }
 
 runConnector({
@@ -207,3 +208,46 @@ runConnector({
 		});
 	},
 });
+
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isPocketItem(value: unknown): value is PocketItem {
+	if (
+		!isObject(value) ||
+		typeof value.item_id !== "string" ||
+		value.item_id.trim() === ""
+	)
+		return false;
+	const strings = [
+		"status",
+		"given_url",
+		"resolved_url",
+		"favorite",
+		"word_count",
+		"time_to_read",
+	];
+	const titles = ["given_title", "resolved_title"];
+	const times = ["time_added", "time_updated", "time_read", "time_favorited"];
+	return (
+		strings.every(
+			(k) => value[k] === undefined || typeof value[k] === "string",
+		) &&
+		titles.every((k) => value[k] == null || typeof value[k] === "string") &&
+		times.every(
+			(k) =>
+				value[k] === undefined ||
+				typeof value[k] === "string" ||
+				typeof value[k] === "number",
+		) &&
+		(value.tags === undefined || isObject(value.tags)) &&
+		(value.authors === undefined ||
+			(isObject(value.authors) &&
+				Object.values(value.authors).every(
+					(author) =>
+						isObject(author) &&
+						(author.name === undefined || typeof author.name === "string"),
+				)))
+	);
+}

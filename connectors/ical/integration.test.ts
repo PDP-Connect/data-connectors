@@ -65,9 +65,7 @@ test("iCal re-reads later-added earlier and same-day events under the existing c
 	assert.ok(!second.messages.some((msg) => msg.type === "STATE"));
 	assert.ok(
 		second.messages.some(
-			(msg) =>
-				msg.type === "SKIP_RESULT" &&
-				msg.reason === "calendar_events_incomplete",
+			(msg) => msg.type === "SKIP_RESULT" && msg.reason === "invalid_record",
 		),
 	);
 	const legacy = await sync(dir, {

@@ -227,19 +227,16 @@ async function collectLocationHistory(
 		});
 		return;
 	}
-	await emitCoverageProgress(emit, {
-		items: json.locations.length,
-		reason: "collected",
-		status: "collected",
-		stream,
-	});
 	let latest: string | undefined = streamState?.last_timestamp;
 	diagnoseEmitStart(stream, json.locations.length);
 	let itemOrdinal = 0;
+	let unreadable = 0;
 	for (const loc of json.locations) {
 		itemOrdinal += 1;
-		const tsUnixMs = locationTimestampMs(loc);
-		if (!tsUnixMs) {
+		const tsUnixMs =
+			loc !== null && typeof loc === "object" ? locationTimestampMs(loc) : null;
+		if (tsUnixMs === null || Math.abs(tsUnixMs) > 8.64e15) {
+			unreadable += 1;
 			continue;
 		}
 		const ts = new Date(tsUnixMs).toISOString();
@@ -250,6 +247,20 @@ async function collectLocationHistory(
 		if (!latest || ts > latest) {
 			latest = ts;
 		}
+	}
+	await emitCoverageProgress(emit, {
+		items: json.locations.length - unreadable,
+		reason: "collected",
+		status: "collected",
+		stream,
+	});
+	if (unreadable > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "location_records_malformed",
+			message: `Google Takeout contained ${unreadable} unreadable location record(s) with no usable timestamp`,
+		});
 	}
 	await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
 }

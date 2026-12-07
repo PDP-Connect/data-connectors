@@ -506,7 +506,30 @@ test("parseDashboardAccountsDom: label without numeric id is skipped", () => {
 	const html = `<!doctype html><html><body>
     <span id="accounts-name-link-button-not-a-number-label">Junk</span>
   </body></html>`;
-	assert.deepEqual(parseDashboardAccountsDom(html), []);
+	const accounts = parseDashboardAccountsDom(html);
+	assert.deepEqual(accounts, []);
+	assert.equal(accounts.unreadable, 1);
+});
+
+test("a malformed button for a readable account does not add an unreadable tile", () => {
+	const accounts = parseDashboardAccountsDom(`
+		<button id="accounts-name-link-button-123-mobile">Checking (...1234)</button>
+		<span id="accounts-name-link-button-123-label">Checking (...1234)</span>
+	`);
+	assert.deepEqual(
+		accounts.map((account) => account.internal_id),
+		["123"],
+	);
+	assert.equal(accounts.unreadable, 0);
+});
+
+test("distinct unreadable tiles count even when they reuse the same broken ID", () => {
+	const accounts = parseDashboardAccountsDom(`
+		<div><button id="accounts-name-link-button-broken">First tile</button></div>
+		<div><button id="accounts-name-link-button-broken">Second tile</button></div>
+	`);
+	assert.deepEqual(accounts, []);
+	assert.equal(accounts.unreadable, 2);
 });
 
 // ─── parseCurrentActivityDom ────────────────────────────────────────────
@@ -1110,4 +1133,23 @@ test("a price in a Chase description does not hide a final bare amount", () => {
 		parseCurrentActivityDom(html, "2026-05-15")[0]?.amount_cents,
 		-1925,
 	);
+});
+
+test("an unmatched account button is counted as unreadable", () => {
+	const valid =
+		'<button id="accounts-name-link-button-123">Checking (...1234)</button>';
+	const malformed =
+		'<button id="accounts-name-link-button-account-456">Savings (...4567)</button>';
+	const accounts = parseDashboardAccountsDom(valid + malformed);
+	assert.deepEqual(
+		accounts.map((account) => account.internal_id),
+		["123"],
+	);
+	assert.equal(
+		(accounts as typeof accounts & { unreadable?: number }).unreadable,
+		1,
+	);
+
+	const clean = parseDashboardAccountsDom(valid);
+	assert.equal((clean as typeof clean & { unreadable?: number }).unreadable, 0);
 });
