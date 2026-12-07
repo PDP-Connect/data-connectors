@@ -65,6 +65,20 @@ describe("buildSourceDeclaration", () => {
     assert.equal(result.ok, true, JSON.stringify(result.errors));
   });
 
+  it("does not project a manifest-only stream singular label into the declaration", () => {
+    const profile = structuredClone(validProfile);
+    profile.streams[0].singular_label = "Your sleep session";
+    const declaration = buildSourceDeclaration([profile]);
+    assert.equal(Object.hasOwn(declaration.streams[0], "singular_label"), false);
+    assert.equal(Object.hasOwn(declaration.streams[0].display, "singular_label"), false);
+    assert.deepEqual(
+      serializeSourceDeclaration(declaration),
+      serializeSourceDeclaration(buildSourceDeclaration([validProfile])),
+    );
+    assert.equal(validateSourceDeclaration(declaration).ok, true);
+    assert.equal(profile.streams[0].singular_label, "Your sleep session");
+  });
+
   it("carries the manifest's own facts, not invented ones", () => {
     const declaration = buildSourceDeclaration([validProfile]);
     assert.equal(declaration.source.kind, "connector");

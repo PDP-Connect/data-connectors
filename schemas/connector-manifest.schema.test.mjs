@@ -846,3 +846,66 @@ test("shipped OTP interaction and posture sets are equal", () => {
     .map(({ path }) => path).sort();
   assert.deepEqual(fromPosture, declared, "OTP signals must identify the same shipped manifests");
 });
+
+test("accepts an omitted or nonblank stream singular label, but rejects blank or non-string overrides", () => {
+  const stream = { name: "example", display: { label: "Albums" } };
+  for (const value of [stream, { ...stream, singular_label: "Album" }]) {
+    assert.equal(validate({ streams: [value] }), true, JSON.stringify(validate.errors));
+  }
+  for (const singular_label of ["", " \t\n\u00a0", "　", null, 7, ["Album"]]) {
+    const manifest = { streams: [{ ...stream, singular_label }] };
+    assert.equal(validate(manifest), false, `accepted ${JSON.stringify(singular_label)}`);
+    assert.match(validate.errors[0].instancePath, /\/streams\/0\/singular_label$/);
+  }
+});
+
+const approvedSingularLabels = new Map(Object.entries({
+  "Your exported photos and videos": "Your exported photo or video",
+  "Your Google photos and videos": "Your Google photo or video",
+  "Your likes and reactions": "Your like or reaction",
+  "Your issues and PRs": "Your issue or PR",
+  "Your Google Maps visits and activities": "Your Google Maps visit or activity",
+  "Link previews and message attachments": "Link preview or message attachment",
+  "People and bots in your Slack workspace": "Person or bot in your Slack workspace",
+  "Your messages in servers": "Your message in a server",
+  "Messages from your GroupMe groups": "Message from a GroupMe group",
+  "People your Instinct trusts": "Person your Instinct trusts",
+  "Slack canvases": "Slack canvas",
+  "Your USAA account balances (daily)": "Your daily USAA account balance",
+  "Your credit card balances (daily)": "Your daily credit card balance",
+  "Account balances (daily)": "Daily account balance",
+  "Slack channel member counts (daily)": "Daily Slack channel member count",
+  "Your GitHub profile metrics (daily)": "Your daily GitHub profile snapshot",
+  "Files shared in Slack": "File shared in Slack",
+  "Services connected to your Instinct": "Service connected to your Instinct",
+  "Your chats with your agent": "Your chat with your agent",
+  "Likes on your posts": "Like on one of your posts",
+  "Accounts you follow": "Account you follow",
+  "Accounts you follow on TikTok": "Account you follow on TikTok",
+  "Videos you liked on TikTok": "Video you liked on TikTok",
+  "Videos in your TikTok Favorites collections": "Video in a TikTok Favorites collection",
+  "Posts you liked on X": "Post you liked on X",
+  "Posts you bookmarked on X": "Post you bookmarked on X",
+  "Your lab and test results": "Your lab or test result",
+  "Your Google Messages": "Your message in Google Messages",
+  "What your Instinct vault holds": "Item in your Instinct vault",
+  "Your conversations with your agent": "Step in a conversation with your agent"
+}));
+
+test("the canonical fleet uses every approved singular on every matching stream", () => {
+  const seen = new Set();
+  for (const { path, manifest } of connectorManifests()) {
+    for (const { name, display, singular_label } of manifest.streams ?? []) {
+      const where = `${path}#${name}`;
+      if (singular_label !== undefined) {
+        assert.equal(typeof singular_label, "string", where);
+        assert.ok(singular_label.trim(), where);
+      }
+      if (approvedSingularLabels.has(display?.label)) {
+        seen.add(display.label);
+        assert.equal(singular_label, approvedSingularLabels.get(display.label), where);
+      }
+    }
+  }
+  assert.deepEqual([...seen].sort(), [...approvedSingularLabels.keys()].sort());
+});

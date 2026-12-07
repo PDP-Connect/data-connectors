@@ -2016,7 +2016,7 @@
 				},
 				"connector_key": "apple-health",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
-				"version": "0.2.16",
+				"version": "0.2.17",
 				"display_name": "Apple Health",
 				"brand": {
 					"icon": "icon.svg",
@@ -2582,6 +2582,7 @@
 						"name": "lab_results",
 						"required": false,
 						"description": "Apple Health records of the types HealthKit's documentation groups under Lab and test results: blood glucose, insulin delivery, inhaler usage, forced vital capacity, forced expiratory volume, peak expiratory flow rate, electrodermal activity, peripheral perfusion index and number of times fallen. Clinical records from healthcare providers, which Health keeps apart from these, are not included. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
+						"singular_label": "Your lab or test result",
 						"display": {
 							"label": "Your lab and test results",
 							"detail": "Blood glucose, insulin delivery, inhaler use, lung function (forced vital capacity, FEV1 and peak expiratory flow), electrodermal activity, peripheral perfusion index, and the number of times you fell. Health records that a doctor, clinic or hospital shared with Health are not included. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
@@ -3661,7 +3662,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.35",
+				"version": "0.1.36",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -3696,6 +3697,7 @@
 						"name": "photos",
 						"required": true,
 						"description": "File-level metadata AND hydrated bytes for images and videos exported from Photos.app, within a configured size cap. Uses the same shared local-media blob hydration module as google_takeout's photos stream (src/local-media-blob-hydration.ts) — bounded local read, sha256 content hash, MIME-by-extension, and upload through the runtime's reference-blob-uploader when blob-upload bindings are configured. A record's `id` is derived from content_sha256 alone, so the same photo present in more than one Photos.app export collapses to one record rather than duplicating.",
+						"singular_label": "Your exported photo or video",
 						"display": {
 							"label": "Your exported photos and videos",
 							"detail": "Filename, size, content hash, MIME type, file-modified timestamp, and (within the size cap) hydrated bytes for each file found in the Photos.app export directory. hydration_status/hydration_error explain when bytes are absent (oversized or unreadable) without dropping the record. EXIF/XMP fields (taken date, GPS, camera) are present in the schema but not populated in this cut — a bounded, explicit omission, not silently missing coverage."
@@ -8839,7 +8841,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "Discord (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9130,6 +9132,7 @@
 						"name": "messages",
 						"required": false,
 						"description": "Messages the owner themselves wrote in servers, from the most recent 90 days. Other people's messages are never collected, and neither are direct messages or group DMs. A run saves at most about 1,000 messages from at most 25 servers; later runs continue with the remaining servers. Discord's search listing stops at offset 9,975, accepted as a server's range end; a server whose walk is cut short by an interruption, an unreadable group, the budget or a refusal is read from its newest message again on the next run.",
+						"singular_label": "Your message in a server",
 						"display": {
 							"label": "Your messages in servers",
 							"detail": "The text you wrote, when you sent and edited it, the server and channel, and the names and sizes of files you attached. No direct messages, and nothing written by anyone else."
@@ -9518,7 +9521,7 @@
 				},
 				"connector_key": "facebook",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-				"version": "0.1.20",
+				"version": "0.1.21",
 				"display_name": "Facebook",
 				"brand": {
 					"icon": "icon.svg",
@@ -9794,6 +9797,7 @@
 						"name": "reactions",
 						"required": false,
 						"description": "Likes and reactions from the person's activity log.",
+						"singular_label": "Your like or reaction",
 						"display": {
 							"label": "Your likes and reactions",
 							"detail": "When you liked or reacted, what Facebook says you reacted to, and the post's link and text."
@@ -11125,6 +11129,7 @@
 					{
 						"name": "user_stats",
 						"description": "Sampled metrics for the authenticated user, keyed by {user_id}:{YYYY-MM-DD}. One record per calendar day (UTC); re-running on the same day is idempotent. Preserves a time series of follower/following/repo counts without creating false entity-version churn on the user stream.",
+						"singular_label": "Your daily GitHub profile snapshot",
 						"display": {
 							"label": "Your GitHub profile metrics (daily)",
 							"detail": "Daily snapshot of public_repos, public_gists, followers, following counts. Each record covers one calendar day."
@@ -11380,6 +11385,7 @@
 					{
 						"name": "issues",
 						"description": "Issues and pull requests across all repos the user has access to, authored by or assigned to them. GitHub's /issues endpoint returns both issues and PRs; the is_pull_request flag lets downstream consumers split them.",
+						"singular_label": "Your issue or PR",
 						"display": {
 							"label": "Your issues and PRs",
 							"detail": "Issue/PR number, title, body, labels, assignees, milestone, reactions, comment count, repository, state, timestamps, and a flag indicating which are pull requests."
@@ -13973,7 +13979,7 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.30",
+				"version": "0.1.31",
 				"display_name": "Google Maps Timeline Import",
 				"brand": {
 					"icon": "icon.svg",
@@ -14148,6 +14154,7 @@
 						"name": "timeline_segments",
 						"required": false,
 						"description": "Google Maps Timeline visits, activities, and path segments.",
+						"singular_label": "Your Google Maps visit or activity",
 						"display": {
 							"label": "Your Google Maps visits and activities",
 							"detail": "Normalized Timeline visits, activities, and movement segments when the export provides semantic Timeline entries."
@@ -14549,6 +14556,7 @@
 						"name": "messages",
 						"required": true,
 						"description": "Google Messages read from the paired Android device's local gmcli archive: `gmcli --json --full chats list --limit <M>` enumerates conversations (M = GMCLI_MAX_CHATS + 1 — an explicit --limit is always passed, never left to gmcli's own default of 50, which would otherwise silently cap enumeration upstream of this connector's own bounding), then `gmcli messages list --conv <id> --json --full --limit <N> --order desc` fetches each conversation's NEWEST messages, up to the bound (Message rows — verified from github.com/johnlindquist/gmkit's internal/store/messages.go source: message_id, conversation_id, source_platform, sender_id, body, timestamp_ms, is_from_me). `--order desc` (not asc): with a flat --limit and no pagination cursor, a full page always drops whatever falls outside the fetched N — newest-first keeps a growing conversation's new activity observable on every run, at the cost of older history beyond the fetched window (a `gmcli_per_chat_limit_reached` SKIP_RESULT surfaces that honestly; it is not a claim of eventual historical convergence). This is a different, complete-listing command from `messages search` (which requires a query term and returns a different struct meant for keyword search) — this connector never uses search for archive collection. No exotic fields (reactions, media, reply-threading, RCS-vs-SMS transport distinction) are claimed. Media attachments are not downloaded (gmcli media download is out of scope). BOUNDED: gmcli's CLI exposes only a flat --limit (no pagination cursor) — this connector caps messages per conversation (GMCLI_MESSAGES_PER_CHAT_LIMIT, default 500) and conversations scanned per run (GMCLI_MAX_CHATS, default 200). gmcli's own `chats list` already returns conversations sorted newest-active-first server-side (`last_message_ts DESC, updated_at DESC`); this connector re-sorts by last_message_time_ms descending with a conversation_id tie-break for a documented total order it does not have to trust gmcli's own secondary-sort behavior to guarantee. A conversation that returns a full page is flagged via a `gmcli_per_chat_limit_reached` SKIP_RESULT, and a chat-list truncation (the probed M+1-th row present) is flagged via a separate `gmcli_chat_scan_limit_reached` SKIP_RESULT that reports only a lower-bound total ('at least N conversations exist') — neither is ever silently presented as complete history. Resume is best-effort only — gmcli's exact resume-cursor semantics were not independently verified from source.",
+						"singular_label": "Your message in Google Messages",
 						"display": {
 							"label": "Your Google Messages",
 							"detail": "Message id, conversation id/name, sender identifier, body text, sent timestamp, and direction (from/to you) for each message in the gmcli-synced archive, bounded per conversation. Requires the Android device to have been QR-paired via `gmcli auth` (run manually by you) and to remain online for gmcli to sync."
@@ -14664,7 +14672,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.35",
+				"version": "0.1.36",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -14874,6 +14882,7 @@
 					{
 						"name": "photos",
 						"description": "Photos and videos from Google Takeout.",
+						"singular_label": "Your Google photo or video",
 						"display": {
 							"label": "Your Google photos and videos",
 							"detail": "Photos/videos with metadata: timestamps, title, description, geolocation when available. Full-resolution media. Parsed from the Google Takeout Google Photos/ directory (Photos/ in older exports)."
@@ -15000,7 +15009,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.32",
+				"version": "0.1.33",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -15127,6 +15136,7 @@
 					{
 						"name": "group_messages",
 						"description": "Messages in GroupMe groups.",
+						"singular_label": "Message from a GroupMe group",
 						"display": {
 							"label": "Messages from your GroupMe groups",
 							"detail": "Message ID, sender, text, creation timestamp, attachments (images/files/emojis), and like count. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."
@@ -16676,7 +16686,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -16891,6 +16901,7 @@
 						"name": "connections",
 						"required": false,
 						"description": "Third-party accounts the owner connected to Instinct so the agent can act in them, one record per connected account.",
+						"singular_label": "Service connected to your Instinct",
 						"display": {
 							"label": "Services connected to your Instinct",
 							"detail": "Every outside account you linked - Google Workspace, Outlook, Linear, Notion, GitHub, Slack, Granola, Shop wallet, WHOOP, Stripe Link, WhatsApp, iMessage - with the account identity, whether it is the default for its provider, whether access was revoked, and for Google Workspace which individual services (Gmail, Calendar, Drive, ...) are switched on."
@@ -17077,6 +17088,7 @@
 						"name": "trusted_people",
 						"required": false,
 						"description": "The owner's agent-to-agent trust list: people whose Instinct may reach theirs, people they blocked, and pending requests in both directions.",
+						"singular_label": "Person your Instinct trusts",
 						"display": {
 							"label": "People your Instinct trusts",
 							"detail": "Everyone on your agent-to-agent list - trusted, blocked, asking to connect, or asked by you - with their display name, the phone numbers the request came from, when it was created, and when a pending request expires."
@@ -17165,6 +17177,7 @@
 						"name": "vault_entries",
 						"required": false,
 						"description": "Inventory of what the owner's Instinct vault holds. Metadata only - entry kind, label, and which fields are filled. Never the stored values.",
+						"singular_label": "Item in your Instinct vault",
 						"display": {
 							"label": "What your Instinct vault holds",
 							"detail": "One row per saved vault item - logins, cards, addresses, phone numbers - showing its kind, its label, whether your agent put it there, and which of that kind's fields are filled in. The secret values themselves are never read or exported."
@@ -17234,6 +17247,7 @@
 						"name": "chats",
 						"required": true,
 						"description": "The owner's chats with their Instinct agent, as listed by the app's /agent page. A time range selects chats by last_event_at, the time of their newest event: a chat with events inside the range but a newer event after its end is not included, although its events in the range are. A chat with no events has no last_event_at, so while any chat has none, a run with an end time does not save its progress for chats and chat events.",
+						"singular_label": "Your chat with your agent",
 						"display": {
 							"label": "Your chats with your agent",
 							"detail": "Each chat Instinct keeps with your agent (for example the main chat that gathers every channel, and a WhatsApp channel chat): its title, source, status, and whether a turn is in progress."
@@ -17307,6 +17321,7 @@
 						"name": "chat_events",
 						"required": true,
 						"description": "Every event in the owner's chats with their Instinct agent: the owner's messages and the agent's tool calls, tool responses, interactions, thinking, and errors. The agent's replies over WhatsApp and SMS are sent through tool calls, so they appear in tool_arguments rather than as message events. Message text, draft field values, interactions, thinking, and tool arguments and results are copied as the app shows them, so they can hold anything the agent typed or read, including values it took from the vault. A regular run reads only events newer than those already collected, so a change Instinct makes to an older event later, such as read_at or an answer to an interaction, is picked up only by a full refresh or when that part of the history is read again.",
+						"singular_label": "Step in a conversation with your agent",
 						"display": {
 							"label": "Your conversations with your agent",
 							"detail": "Each event in your chats: messages you sent and their read time, the tools your agent called with their arguments and responses, approvals it asked for and your answers, and errors. Attachments are listed by name, type, and size; their download links are not kept. Message text, form values, approvals, and tool inputs and outputs are kept as the app shows them, so they can include anything your agent typed or read, such as details it filled in from your vault."
@@ -18479,7 +18494,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.50",
+				"version": "0.4.51",
 				"display_name": "Instagram (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -18659,6 +18674,7 @@
 						"name": "post_likes",
 						"required": false,
 						"description": "Likers of the user's own posts (bounded top-likers sample per post; Instagram exposes no full-likers listing endpoint from a logged-in web session).",
+						"singular_label": "Like on one of your posts",
 						"display": {
 							"label": "Likes on your posts",
 							"detail": "Post id, liker id, username and profile picture. Sample, not a full likers list."
@@ -18719,6 +18735,7 @@
 						"name": "following",
 						"required": false,
 						"description": "Accounts the user follows.",
+						"singular_label": "Account you follow",
 						"display": {
 							"label": "Accounts you follow",
 							"detail": "Username, name, private/verified status."
@@ -24050,6 +24067,7 @@
 					{
 						"name": "channel_stats",
 						"description": "Sampled member counts per channel, keyed by {channel_id}:{YYYY-MM-DD}. One record per channel per calendar day (UTC); re-running on the same day is idempotent. Preserves a time series of membership volume without creating false entity-version churn on the channels stream.",
+						"singular_label": "Daily Slack channel member count",
 						"display": {
 							"label": "Slack channel member counts (daily)",
 							"detail": "Daily snapshot of num_members for each channel. Each record covers one calendar day."
@@ -24163,6 +24181,7 @@
 						"compaction_fingerprint": {
 							"exclude_keys": []
 						},
+						"singular_label": "Person or bot in your Slack workspace",
 						"display": {
 							"label": "People and bots in your Slack workspace",
 							"detail": "Username, real name, display name, email (when visible), timezone, bot flag, admin/owner flags, deletion status."
@@ -24507,6 +24526,7 @@
 						"name": "message_attachments",
 						"required": false,
 						"description": "Link-preview unfurls and bot-generated rich attachments inlined on messages. One row per (message, attachment index).",
+						"singular_label": "Link preview or message attachment",
 						"display": {
 							"label": "Link previews and message attachments",
 							"detail": "Unfurled links (URL, title, description, source service, thumbnail) and bot-generated rich attachments on messages."
@@ -24661,6 +24681,7 @@
 						"compaction_fingerprint": {
 							"exclude_keys": []
 						},
+						"singular_label": "File shared in Slack",
 						"display": {
 							"label": "Files shared in Slack",
 							"detail": "Filename, mimetype, size, upload time, uploader, public/private flags, title."
@@ -24762,6 +24783,7 @@
 					{
 						"name": "canvases",
 						"description": "Slack Canvas documents attached to channels (mimetype application/vnd.slack-docs, filetype 'quip'). Archive captures canvas metadata; content bodies live behind files.slack.com authenticated URLs and are not materialized here.",
+						"singular_label": "Slack canvas",
 						"display": {
 							"label": "Slack canvases",
 							"detail": "For each channel canvas: canvas file ID, host channel, author, size, is_empty flag, quip thread ID (Slack's internal doc ID), title, created/updated time, permalink. Document bodies are not in this export."
@@ -25315,7 +25337,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "Slack (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -25586,6 +25608,7 @@
 						"compaction_fingerprint": {
 							"exclude_keys": []
 						},
+						"singular_label": "Person or bot in your Slack workspace",
 						"display": {
 							"label": "People and bots in your Slack workspace",
 							"detail": "Username, real name, display name, email (when visible), timezone, bot flag, admin/owner flags, deletion status."
@@ -25931,6 +25954,7 @@
 						"name": "message_attachments",
 						"required": false,
 						"description": "Link-preview unfurls and bot-generated rich attachments inlined on the messages this run read. One row per (message, attachment index).",
+						"singular_label": "Link preview or message attachment",
 						"display": {
 							"label": "Link previews and message attachments",
 							"detail": "Unfurled links (URL, title, description, source service, thumbnail) and bot-generated rich attachments on messages."
@@ -26085,6 +26109,7 @@
 						"compaction_fingerprint": {
 							"exclude_keys": []
 						},
+						"singular_label": "File shared in Slack",
 						"display": {
 							"label": "Files shared in Slack",
 							"detail": "Filename, mimetype, size, upload time, uploader, public/private flags, title."
@@ -27819,7 +27844,7 @@
 				},
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-				"version": "0.3.23",
+				"version": "0.3.24",
 				"display_name": "TikTok (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -28083,6 +28108,7 @@
 						"name": "likes",
 						"required": false,
 						"description": "Videos the owner liked, in the order TikTok lists them: who posted each and its caption. TikTok does not say when a video was liked, so this stream cannot be limited to a date range. Every run reads the whole list again to TikTok's own end signal (a run limited to chosen videos stops once all of them were read), so a caption or author name can change between runs; a video unliked since an earlier run is no longer listed and is not reported as removed. The video files are not collected.",
+						"singular_label": "Video you liked on TikTok",
 						"display": {
 							"label": "Videos you liked on TikTok",
 							"detail": "The videos you liked: who posted each, its caption and when it was posted."
@@ -28295,6 +28321,7 @@
 						"name": "collection_items",
 						"required": false,
 						"description": "Which saved videos sit in which Favorites collection: one record per video in a collection, with who posted it and its caption. Each collection is read to TikTok's own end signal (a run limited to chosen collections or videos reads only the collections they name); a collection whose list TikTok did not finish is retried on the next run, and one whose answer cannot be read fails the stream. The video files are not collected.",
+						"singular_label": "Video in a TikTok Favorites collection",
 						"display": {
 							"label": "Videos in your TikTok Favorites collections",
 							"detail": "For each collection, the videos in it: who posted each, its caption and when it was posted."
@@ -28386,6 +28413,7 @@
 						"name": "following",
 						"required": false,
 						"description": "Accounts the owner follows: handle, display name and id. Every run reads the whole list again (a run limited to chosen accounts stops once all of them were read); the stream fails rather than reports complete when TikTok cuts the list short.",
+						"singular_label": "Account you follow on TikTok",
 						"display": {
 							"label": "Accounts you follow on TikTok",
 							"detail": "Each account's handle, display name and id, and whether it is verified or private."
@@ -28969,7 +28997,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.34",
+				"version": "0.2.35",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -29084,6 +29112,7 @@
 					{
 						"name": "account_stats",
 						"description": "Daily balance snapshot for each USAA account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
+						"singular_label": "Your daily USAA account balance",
 						"display": {
 							"label": "Your USAA account balances (daily)",
 							"detail": "Daily snapshot of balance and available balance (cents). Each record covers one calendar day for one account."
@@ -29498,6 +29527,7 @@
 					{
 						"name": "credit_card_billing_stats",
 						"description": "Daily per-cycle billing snapshot for each credit card, keyed by {card_id}:{YYYY-MM-DD} (UTC). One record per card per calendar day; re-running on the same day with the same values is idempotent. Preserves a balance/rewards/billing-status time series without creating false entity-version churn on the credit_card_billing stream.",
+						"singular_label": "Your daily credit card balance",
 						"display": {
 							"label": "Your credit card balances (daily)",
 							"detail": "Daily snapshot of current balance, available credit, cash rewards (cents), and the cycle billing status / minimum-payment-met flag. Each record covers one calendar day for one card."
@@ -32123,7 +32153,7 @@
 				},
 				"connector_key": "x-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "X (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -32441,6 +32471,7 @@
 						"name": "likes",
 						"required": false,
 						"description": "Posts the signed-in owner liked on X, with who wrote each and its text. X does not say when a post was liked, so this stream cannot be limited to a date range. The first run reads at most about 100 of the newest; later runs add what is newer than the last run. Older history is not read: use the X archive for that.",
+						"singular_label": "Post you liked on X",
 						"display": {
 							"label": "Posts you liked on X",
 							"detail": "The posts you liked: who wrote each, its text, when it was posted, links, hashtags, mentions, media addresses and its counts."
@@ -32612,6 +32643,7 @@
 						"name": "bookmarks",
 						"required": false,
 						"description": "Posts the signed-in owner bookmarked on X, with who wrote each and its text. X does not say when a post was bookmarked, so this stream cannot be limited to a date range. The first run reads at most about 100 of the newest; later runs add what is newer than the last run. Older history is not read: use the X archive for that.",
+						"singular_label": "Post you bookmarked on X",
 						"display": {
 							"label": "Posts you bookmarked on X",
 							"detail": "The posts you bookmarked: who wrote each, its text, when it was posted, links, hashtags, mentions, media addresses and its counts."
@@ -32823,7 +32855,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.34",
+				"version": "0.3.35",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
@@ -33131,6 +33163,7 @@
 					{
 						"name": "account_stats",
 						"description": "Daily balance snapshot for each account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
+						"singular_label": "Daily account balance",
 						"display": {
 							"label": "Account balances (daily)",
 							"detail": "Daily snapshot of balance, cleared_balance, and uncleared_balance (YNAB milliunits). Each record covers one calendar day for one account."

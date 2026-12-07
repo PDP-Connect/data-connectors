@@ -9,7 +9,7 @@
 	},
 	"connector_key": "facebook",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-	"version": "0.1.20",
+	"version": "0.1.21",
 	"display_name": "Facebook",
 	"brand": {
 		"icon": "icon.svg",
@@ -285,6 +285,7 @@
 			"name": "reactions",
 			"required": false,
 			"description": "Likes and reactions from the person's activity log.",
+			"singular_label": "Your like or reaction",
 			"display": {
 				"label": "Your likes and reactions",
 				"detail": "When you liked or reacted, what Facebook says you reacted to, and the post's link and text."

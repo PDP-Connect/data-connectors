@@ -337,6 +337,7 @@
 		{
 			"name": "channel_stats",
 			"description": "Sampled member counts per channel, keyed by {channel_id}:{YYYY-MM-DD}. One record per channel per calendar day (UTC); re-running on the same day is idempotent. Preserves a time series of membership volume without creating false entity-version churn on the channels stream.",
+			"singular_label": "Daily Slack channel member count",
 			"display": {
 				"label": "Slack channel member counts (daily)",
 				"detail": "Daily snapshot of num_members for each channel. Each record covers one calendar day."
@@ -450,6 +451,7 @@
 			"compaction_fingerprint": {
 				"exclude_keys": []
 			},
+			"singular_label": "Person or bot in your Slack workspace",
 			"display": {
 				"label": "People and bots in your Slack workspace",
 				"detail": "Username, real name, display name, email (when visible), timezone, bot flag, admin/owner flags, deletion status."
@@ -794,6 +796,7 @@
 			"name": "message_attachments",
 			"required": false,
 			"description": "Link-preview unfurls and bot-generated rich attachments inlined on messages. One row per (message, attachment index).",
+			"singular_label": "Link preview or message attachment",
 			"display": {
 				"label": "Link previews and message attachments",
 				"detail": "Unfurled links (URL, title, description, source service, thumbnail) and bot-generated rich attachments on messages."
@@ -948,6 +951,7 @@
 			"compaction_fingerprint": {
 				"exclude_keys": []
 			},
+			"singular_label": "File shared in Slack",
 			"display": {
 				"label": "Files shared in Slack",
 				"detail": "Filename, mimetype, size, upload time, uploader, public/private flags, title."
@@ -1049,6 +1053,7 @@
 		{
 			"name": "canvases",
 			"description": "Slack Canvas documents attached to channels (mimetype application/vnd.slack-docs, filetype 'quip'). Archive captures canvas metadata; content bodies live behind files.slack.com authenticated URLs and are not materialized here.",
+			"singular_label": "Slack canvas",
 			"display": {
 				"label": "Slack canvases",
 				"detail": "For each channel canvas: canvas file ID, host channel, author, size, is_empty flag, quip thread ID (Slack's internal doc ID), title, created/updated time, permalink. Document bodies are not in this export."

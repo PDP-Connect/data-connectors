@@ -9,7 +9,7 @@
 	},
 	"connector_key": "slack-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-	"version": "0.1.18",
+	"version": "0.1.19",
 	"display_name": "Slack (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",
@@ -275,6 +275,7 @@
 			"compaction_fingerprint": {
 				"exclude_keys": []
 			},
+			"singular_label": "Person or bot in your Slack workspace",
 			"display": {
 				"label": "People and bots in your Slack workspace",
 				"detail": "Username, real name, display name, email (when visible), timezone, bot flag, admin/owner flags, deletion status."
@@ -620,6 +621,7 @@
 			"name": "message_attachments",
 			"required": false,
 			"description": "Link-preview unfurls and bot-generated rich attachments inlined on the messages this run read. One row per (message, attachment index).",
+			"singular_label": "Link preview or message attachment",
 			"display": {
 				"label": "Link previews and message attachments",
 				"detail": "Unfurled links (URL, title, description, source service, thumbnail) and bot-generated rich attachments on messages."
@@ -774,6 +776,7 @@
 			"compaction_fingerprint": {
 				"exclude_keys": []
 			},
+			"singular_label": "File shared in Slack",
 			"display": {
 				"label": "Files shared in Slack",
 				"detail": "Filename, mimetype, size, upload time, uploader, public/private flags, title."
