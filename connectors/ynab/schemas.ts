@@ -333,7 +333,13 @@ export const SCHEMAS: Record<string, z.ZodTypeAny> = {
 	categories: categoriesSchema,
 	payees: payeesSchema,
 	payee_locations: payeeLocationsSchema,
-	transactions: transactionsSchema,
+	transactions: z.union([
+		transactionsSchema,
+		z.strictObject({
+			id: transactionsSchema.shape.id,
+			deleted: z.literal(true),
+		}),
+	]),
 	scheduled_transactions: scheduledTransactionsSchema,
 	months: monthsSchema,
 	month_categories: monthCategoriesSchema,

@@ -32,7 +32,7 @@
  * and most-recent month).
  */
 
-import { isMainModule } from "@pdpp/connector-protocol";
+import { isMainModule, resourceSet } from "@pdpp/connector-protocol";
 import { redactTransportDetail } from "@pdpp/connector-protocol/http-retry";
 import {
 	type ConnectorHttpGovernor,
@@ -401,6 +401,15 @@ export type YnabRequest = <T>(
 	extra?: Parameters<ProgressFn>[1],
 ) => Promise<T>;
 
+export class YnabHttpError extends Error {
+	readonly status: number;
+
+	constructor(status: number, message: string) {
+		super(message);
+		this.status = status;
+	}
+}
+
 export function createYnabRequest(
 	governor: Pick<ConnectorHttpGovernor, "request">,
 ): YnabRequest {
@@ -473,7 +482,8 @@ export function createYnabRequest(
 			throw new Error("ynab_auth_failed");
 		}
 		if (result.status < 200 || result.status >= 300) {
-			throw new Error(
+			throw new YnabHttpError(
+				result.status,
 				`ynab_http_${String(result.status)} [endpoint ${endpointLabel(path)}]: ${errorDetail(result.body)}`,
 			);
 		}
@@ -926,10 +936,14 @@ export interface BudgetCtx {
 	budgetId: string;
 	budgetOrdinal?: number;
 	emit: EmitFn;
+	emittedAt?: string;
 	newState: Record<string, unknown>;
 	progress: ProgressFn;
 	request: YnabRequest;
-	requested: Map<string, { time_range?: TimeRange }>;
+	requested: Map<
+		string,
+		{ time_range?: TimeRange; resources?: readonly unknown[] }
+	>;
 	state: Record<string, unknown>;
 	token: string;
 	trackAndEmit: TrackedEmitRecord;
@@ -1573,6 +1587,21 @@ interface YnabTransactionCursor {
 	server_knowledge?: number;
 	since_date?: string;
 	history_backfilled?: true;
+	hidden_match_reconciled?: true;
+	pending_hidden_check?: string[];
+}
+
+// YNAB allows 200 requests per hour per token; bound detail work per budget.
+const MATCH_CHECK_LIMIT = 60;
+
+function matchedImport(row: YnabTransaction): boolean {
+	return (
+		row.deleted === false &&
+		typeof row.import_id === "string" &&
+		row.import_id.length > 0 &&
+		typeof row.matched_transaction_id === "string" &&
+		row.matched_transaction_id.length > 0
+	);
 }
 
 async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
@@ -1585,6 +1614,7 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		newState,
 		requested,
 		emit,
+		emittedAt = nowIso(),
 		trackAndEmit,
 		progress,
 	} = ctx;
@@ -1683,24 +1713,142 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		knowledge === undefined ? { sinceDate } : { knowledge },
 	);
 	if (knowledge === undefined) historyBackfilled = unscopedHistory;
+	const resources = resourceSet(stream);
+	const allowed = (id: string) => !resources || resources.has(id);
+	const pending = new Set(
+		Array.isArray(prior?.pending_hidden_check)
+			? prior.pending_hidden_check.filter(
+					(id) => typeof id === "string" && id.length > 0,
+				)
+			: [],
+	);
+	let limited = false;
+	let reconciled = prior?.hidden_match_reconciled === true;
+	const candidateIds = (rows: YnabTransaction[]) =>
+		rows
+			.filter((row) => matchedImport(row) && allowed(row.id))
+			.map((row) => row.id);
+	const deltaIds = new Set(window.transactions.map(({ id }) => id));
+	if (knowledge !== undefined) {
+		for (const id of candidateIds(window.transactions)) pending.add(id);
+		for (const row of window.transactions) {
+			if (!matchedImport(row)) pending.delete(row.id);
+		}
+	}
+	if (knowledge !== undefined && unscopedHistory && !resources && !reconciled) {
+		try {
+			const replay =
+				knowledge === 1 ? window : await readWindow({ knowledge: 1 });
+			for (const id of candidateIds(replay.transactions)) {
+				if (!deltaIds.has(id)) pending.add(id);
+			}
+			reconciled = true;
+		} catch (error) {
+			limited = error instanceof Error && error.message === "ynab_rate_limited";
+		}
+	}
+
+	const wanted = [...pending].filter(allowed);
+	let full: YnabTransactionsResponse["data"] | undefined;
+	if (wanted.length > 0 && !limited) {
+		try {
+			const observed = await readWindow({
+				sinceDate: TRANSACTION_HISTORY_FLOOR,
+			});
+			if (
+				observed.server_knowledge >= window.server_knowledge &&
+				observed.transactions.every(
+					(row) =>
+						typeof row?.id === "string" && typeof row.deleted === "boolean",
+				)
+			) {
+				full = observed;
+			}
+		} catch (error) {
+			limited = error instanceof Error && error.message === "ynab_rate_limited";
+		}
+	}
 	const fallback =
 		knowledge !== undefined &&
 		window.transactions.length === 0 &&
 		!backfill &&
 		!backfillFailed
-			? await readWindow({ sinceDate })
+			? wanted.length > 0 && sinceDate === TRANSACTION_HISTORY_FLOOR
+				? full
+				: limited
+					? undefined
+					: await readWindow({ sinceDate })
 			: undefined;
-	const enumeratedFresh = knowledge === undefined || !!backfill || !!fallback;
-	// An upgrade full read supplies live history only. The normal window is read
-	// afterward and takes precedence. Keep its cursor even if a subsequent
-	// fallback snapshot has a newer value; the next delta must see that gap.
 	const byId = new Map<string, YnabTransaction>();
 	for (const row of backfill?.transactions ?? []) {
 		if (row.deleted === false) byId.set(row.id, row);
 	}
 	for (const row of (fallback ?? window).transactions) byId.set(row.id, row);
+	for (const id of wanted) byId.delete(id);
+	for (const row of full?.transactions ?? []) {
+		if (row.deleted !== false || !pending.has(row.id) || !allowed(row.id))
+			continue;
+		if (
+			!validateRecord(
+				"transactions",
+				transactionRecord(row, budgetId, accountTypeById),
+			).ok
+		)
+			continue;
+		pending.delete(row.id);
+		byId.set(row.id, row);
+	}
+
+	const tombstones: RecordData[] = [];
+	for (const id of wanted
+		.filter((key) => pending.has(key))
+		.slice(0, MATCH_CHECK_LIMIT)) {
+		if (limited) break;
+		let row: YnabTransaction | undefined;
+		let deleted = false;
+		try {
+			const detail = await request<{ data: { transaction: YnabTransaction } }>(
+				`${transactionPath}/${encodeURIComponent(id)}`,
+				token,
+			);
+			row = detail?.data?.transaction;
+		} catch (error) {
+			if (error instanceof Error && error.message === "ynab_rate_limited")
+				break;
+			deleted = error instanceof YnabHttpError && error.status === 404;
+		}
+		pending.delete(id);
+		if (deleted && validateRecord("transactions", { id, deleted: true }).ok) {
+			tombstones.push({ id, deleted: true });
+		} else if (
+			row?.id === id &&
+			validateRecord(
+				"transactions",
+				transactionRecord(row, budgetId, accountTypeById),
+			).ok
+		) {
+			if (row.deleted) tombstones.push({ id, deleted: true });
+			else byId.set(id, row);
+		} else {
+			pending.add(id);
+		}
+	}
 	let emittedTransactions = 0;
-	const records: RecordData[] = [];
+	const records: RecordData[] = [...tombstones];
+	// A keyed delete contains no dated transaction data. Check resource scope
+	// before lookup and emit the tombstone without the live-row time gate.
+	for (const { id } of tombstones) {
+		if (typeof id !== "string") continue;
+		await emit({
+			type: "RECORD",
+			stream: "transactions",
+			key: id,
+			data: { id },
+			op: "delete",
+			emitted_at: emittedAt,
+		});
+		emittedTransactions += 1;
+	}
 	for (const t of byId.values()) {
 		if (!withinTimeRange(t.date, stream?.time_range)) {
 			continue;
@@ -1725,9 +1873,9 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 			| Record<string, YnabTransactionCursor>
 			| undefined) ?? {};
 	txns[budgetId] = {
-		server_knowledge: backfillFailed
-			? (knowledge ?? window.server_knowledge)
-			: window.server_knowledge,
+		server_knowledge: window.server_knowledge,
+		...(reconciled ? { hidden_match_reconciled: true } : {}),
+		...(pending.size ? { pending_hidden_check: [...pending] } : {}),
 		...(requestedSince === undefined ? {} : { since_date: sinceDate }),
 		...(historyBackfilled ? { history_backfilled: true } : {}),
 	};
@@ -1737,7 +1885,12 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		stream: "transactions",
 		cursor: newState.transactions,
 	});
-	return coverageForRecords("transactions", records, enumeratedFresh);
+	const coverage = coverageForRecords(
+		"transactions",
+		records,
+		pending.size === 0 && (knowledge === undefined || !!backfill || !!fallback),
+	);
+	return { ...coverage, considered: coverage.considered + pending.size };
 }
 
 /**
@@ -2470,6 +2623,7 @@ export async function ynabCollect(
 		requested,
 		credentials,
 		emit,
+		emittedAt,
 		emitRecord: runtimeEmitRecord,
 		progress,
 	}: CollectContext,
@@ -2561,7 +2715,8 @@ export async function ynabCollect(
 			token,
 			state,
 			newState,
-			requested: requested as Map<string, { time_range?: TimeRange }>,
+			emittedAt,
+			requested,
 			emit,
 			trackAndEmit,
 			progress: progressWithCounters,
