@@ -337,7 +337,7 @@ export function chatGptAllowsInteractiveAuthRepair(
 	return triggerKind === "manual";
 }
 
-async function checkSession(page: Page): Promise<boolean> {
+export async function checkSession(page: Page): Promise<boolean> {
 	try {
 		const r = await page.evaluate(async (): Promise<SessionResponse | null> => {
 			try {

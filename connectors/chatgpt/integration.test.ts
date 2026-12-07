@@ -14114,12 +14114,15 @@ async function collectWithOversizeMessage(
 		"q".repeat(INLINE_CAP + 5),
 		"assistant",
 	),
+	memoryRefusal?: { signedIn: boolean; securityResponse?: boolean },
 ): Promise<{
 	events: Array<{ kind: "BLOB" | "RECORD"; key: string }>;
 	records: Array<Record<string, unknown>>;
+	protocol: EmittedMessage[];
 }> {
 	const events: Array<{ kind: "BLOB" | "RECORD"; key: string }> = [];
 	const records: Array<Record<string, unknown>> = [];
+	const protocol: EmittedMessage[] = [];
 	const detail = {
 		title: "Big",
 		create_time: 1_700_000_000,
@@ -14131,14 +14134,26 @@ async function collectWithOversizeMessage(
 		},
 	};
 	const fakePage = {
+		url: () => "https://chatgpt.com/",
 		evaluate: ((fn: unknown, arg?: unknown): Promise<unknown> => {
 			if (typeof fn === "function" && arg === undefined) {
+				if (memoryRefusal && String(fn).includes("/api/auth/session")) {
+					return Promise.resolve(memoryRefusal.signedIn ? { user: {} } : {});
+				}
 				return Promise.resolve("https://chatgpt.com/");
 			}
 			if (arg === undefined) {
 				return Promise.resolve({ accessToken: "tok", deviceId: "dev" });
 			}
 			const { path } = arg as { path: string };
+			if (memoryRefusal && path.startsWith("/memories?")) {
+				return Promise.resolve({
+					status: 403,
+					json: memoryRefusal.securityResponse
+						? { error: { message: "Security challenge" } }
+						: { error: { message: "Data is not available" } },
+				});
+			}
 			if (path.startsWith("/conversations/search?")) {
 				const cursor = Number(
 					new URLSearchParams(path.split("?")[1]).get("cursor"),
@@ -14172,7 +14187,9 @@ async function collectWithOversizeMessage(
 		["conversations", { name: "conversations" }],
 		["messages", messagesScope],
 	]);
+	if (memoryRefusal) requested.set("memories", { name: "memories" });
 	const emit = (msg: EmittedMessage): Promise<void> => {
+		protocol.push(msg);
 		if (msg.type === "BLOB")
 			events.push({ kind: "BLOB", key: String(msg.key) });
 		if (msg.type === "RECORD" && msg.stream === "messages") {
@@ -14204,7 +14221,58 @@ async function collectWithOversizeMessage(
 		requested,
 		state: {},
 	} as unknown as Parameters<typeof collectChatGpt>[0]);
-	return { events, records };
+	return { events, records, protocol };
+}
+
+test("collectChatGpt: a verified memories refusal preserves conversations and messages", async () => {
+	const { protocol } = await collectWithOversizeMessage(
+		{ name: "messages" },
+		userNode("a0", [], "ordinary fixture", "assistant"),
+		{ signedIn: true },
+	);
+	for (const stream of ["conversations", "messages"]) {
+		assert.ok(
+			protocol.some(
+				(event) => event.type === "RECORD" && event.stream === stream,
+			),
+		);
+		assert.ok(
+			protocol.some(
+				(event) => event.type === "STATE" && event.stream === stream,
+			),
+		);
+	}
+	const skip = protocol.find(
+		(event) => event.type === "SKIP_RESULT" && event.stream === "memories",
+	);
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.equal(skip.reason, "not_available");
+	assert.deepEqual(skip.recovery_hint, { action: "not_retriable", retryable: false });
+	assert.ok(
+		!protocol.some(
+			(event) => event.type === "STATE" && event.stream === "memories",
+		),
+	);
+});
+
+for (const [reason, memoryRefusal] of [
+	["the session has expired", { signedIn: false }],
+	[
+		"the provider reports a security challenge",
+		{ signedIn: true, securityResponse: true },
+	],
+] as const) {
+	test(`collectChatGpt: a memories refusal stops the sync when ${reason}`, async () => {
+		await assert.rejects(
+			() =>
+				collectWithOversizeMessage(
+					{ name: "messages" },
+					userNode("a0", [], "ordinary fixture", "assistant"),
+					memoryRefusal,
+				),
+			/got 403 .*auth - not retryable/u,
+		);
+	});
 }
 
 test("collectChatGpt: a blob-backed message emits its BLOB event immediately before its RECORD", async () => {
