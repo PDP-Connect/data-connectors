@@ -1151,7 +1151,7 @@ async function readHistoryVideoList(
 			}
 			if (totalRows === 0) {
 				const emptyEvidence = exhaustionEvidence(currentEnd, 0, false);
-				if (emptyEvidence.kind === "page-data-empty") {
+				if (!parseGap && emptyEvidence.kind === "page-data-empty") {
 					verifiedEmpty = true;
 					sourceEnded = true;
 					evidence = emptyEvidence;
@@ -1161,7 +1161,7 @@ async function readHistoryVideoList(
 				stopReason = "empty-unproven";
 				break;
 			}
-			if (resumeAnchor && !resumeAnchorFound) {
+			if (!parseGap && resumeAnchor && !resumeAnchorFound) {
 				// The saved boundary was deleted or moved out of this traversal.
 				// Restart from the head and reconcile every visible row; never treat
 				// a missing anchor as permission to skip an unknown prefix.
@@ -1173,8 +1173,18 @@ async function readHistoryVideoList(
 				lastAccounted = null;
 				continue;
 			}
-			const end = exhaustionEvidence(currentEnd, parsedCount, false);
-			if (end.kind !== "unproven" && parsedCount === totalRows) {
+			// The rendered boundary can stop further scrolling, but the walk
+			// cannot prove complete if one of those slots did not parse.
+			const end = exhaustionEvidence(
+				currentEnd,
+				parseGap ? offset : parsedCount,
+				false,
+			);
+			if (parseGap && offset === totalRows && end.kind !== "unproven") {
+				stopReason = "parse-gap";
+				break;
+			}
+			if (!parseGap && end.kind !== "unproven" && parsedCount === totalRows) {
 				sourceEnded = true;
 				evidence = end;
 				stopReason = "source-end";
@@ -1213,7 +1223,7 @@ async function readHistoryVideoList(
 				stopReason = "continuation-cycle";
 				break;
 			}
-			if (afterScroll && parsedCount === afterScroll.totalRows) {
+			if (!parseGap && afterScroll && parsedCount === afterScroll.totalRows) {
 				const refreshedEnd = exhaustionEvidence(currentEnd, parsedCount, false);
 				if (refreshedEnd.kind !== "unproven") {
 					sourceEnded = true;
@@ -1297,7 +1307,6 @@ async function readHistoryVideoList(
 			scannedCount += 1;
 			offset += 1;
 		}
-		if (parseGap) break;
 	}
 	let stableEnd = false;
 	for (let refresh = 0; refresh < 3; refresh += 1) {
