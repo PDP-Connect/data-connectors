@@ -1115,7 +1115,7 @@ test("YNAB failed history backfill leaves its marker unset without blocking the 
 const H = "eeeeeeee-eeee-4eee-8eee-000000000099";
 const S = "ffffffff-ffff-4fff-8fff-000000000099";
 const F = "1900-01-01";
-const UNSCOPED_TXNS = "[null,null,null]";
+const UNSCOPED_TXNS = "[null,null]";
 const pair = (id = H, partner = S) =>
 	txn(id, { import_id: "fixture-import", matched_transaction_id: partner });
 const txnWindow = (transactions: unknown[], knowledge = 50) => ({
@@ -1704,7 +1704,7 @@ test("scope fix: a backfill and replay at the prior cursor combine with the fres
 	assert.equal(txnCursor(run).server_knowledge, 101);
 });
 
-test("scope fix: invalid candidate IDs and departed budgets cannot stay in the queue", async () => {
+test("scope fix: invalid candidate IDs cannot stay in the queue, and a departed budget keeps its queue", async () => {
 	const run = queueRun({ pending_hidden_check: ["invalid", H] });
 	const stored = run.ctx.state.transactions as Record<string, unknown>;
 	stored[BUDGET_B] = { server_knowledge: 23, pending_hidden_check: [S] };
@@ -1727,6 +1727,7 @@ test("scope fix: invalid candidate IDs and departed budgets cannot stay in the q
 	assert.ok(final?.type === "STATE");
 	assert.deepEqual((final.cursor as Record<string, unknown>)[BUDGET_B], {
 		server_knowledge: 23,
+		pending_hidden_check: [S],
 	});
 });
 
@@ -1920,6 +1921,26 @@ test("scope checkpoint: until exclusion at the wire holds STATE and the next run
 	const later = txnWire(prior);
 	await ynabCollect(later.ctx, request);
 	assert.deepEqual(later.ids(), [S, ORDINARY_TXN]);
+});
+
+test("scope checkpoint: a repeated until-bounded sync keeps reading from the saved cursor", async () => {
+	const prior = { server_knowledge: 40, scope_fingerprint: UNSCOPED_TXNS };
+	const queries: Array<{ knowledge?: number; sinceDate?: string }> = [];
+	const request = txnRequest((options) => {
+		queries.push(options);
+		return txnWindow([
+			txn(S, { date: "2026-04-30" }),
+			txn(ORDINARY_TXN, { date: "2026-05-01" }),
+		]);
+	});
+	const scope = { time_range: { until: "2026-05-01" } };
+	const first = txnWire(prior, scope);
+	await ynabCollect(first.ctx, request);
+	const again = txnWire(prior, scope);
+	await ynabCollect(again.ctx, request);
+	assert.deepEqual(first.ids(), [S]);
+	assert.deepEqual(again.ids(), [S]);
+	assert.deepEqual(queries, [{ knowledge: 40 }, { knowledge: 40 }]);
 });
 
 test("scope checkpoint: an unchanged unscoped run keeps the existing delta requests", async () => {

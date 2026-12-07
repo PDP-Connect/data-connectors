@@ -338,6 +338,7 @@ export const SCHEMAS: Record<string, z.ZodTypeAny> = {
 		z.strictObject({
 			id: transactionsSchema.shape.id,
 			deleted: z.literal(true),
+			date: transactionsSchema.shape.date.optional(),
 		}),
 	]),
 	scheduled_transactions: scheduledTransactionsSchema,

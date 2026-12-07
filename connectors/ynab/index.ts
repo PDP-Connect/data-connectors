@@ -1658,10 +1658,12 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 	const resources = resourceSet(stream);
 	const dateScoped = Boolean(timeRange?.since || timeRange?.until);
 	const unscoped = !resources && !dateScoped;
+	// `until` stays out of the fingerprint: the runtime refuses to save STATE
+	// after withholding a row at or after `until`, so such a cursor never
+	// passes a row a wider sync would need.
 	const scopeFingerprint = JSON.stringify([
 		resources ? [...resources].sort() : null,
 		timeRange?.since ? Date.parse(timeRange.since) : null,
-		timeRange?.until ? Date.parse(timeRange.until) : null,
 	]);
 	const priorKnowledge = prior?.server_knowledge;
 	const scopeChanged =
@@ -2715,26 +2717,6 @@ export async function ynabCollect(
 	);
 	const { budgets } = budgetsRes.data;
 	const budgetIds = budgets.map((b) => b.id);
-	const transactions = newState.transactions as
-		| Record<string, YnabTransactionCursor>
-		| undefined;
-	if (requested.has("transactions") && transactions) {
-		const present = new Set(budgetIds);
-		let changed = false;
-		for (const [id, entry] of Object.entries(transactions)) {
-			if (!present.has(id) && entry?.pending_hidden_check !== undefined) {
-				delete entry.pending_hidden_check;
-				changed = true;
-			}
-		}
-		if (changed && budgetIds.length === 0) {
-			await emit({
-				type: "STATE",
-				stream: "transactions",
-				cursor: transactions,
-			});
-		}
-	}
 	const transactionDetails = {
 		remaining: MATCH_CHECK_LIMIT,
 		budgetsLeft: budgetIds.length,
