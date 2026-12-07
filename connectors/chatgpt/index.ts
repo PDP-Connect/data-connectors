@@ -72,6 +72,21 @@ import { createRepairBudget } from "../../packages/polyfill-connectors/src/repai
 import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
+	advanceDetailProgress,
+	CONVERSATION_BACKFILL_PER_RUN,
+	countRowsRead,
+	type DetailProgress,
+	detailListCursor,
+	encodeDetailProgress,
+	planDetailReads,
+	readDetailProgress,
+} from "./conversation-detail-progress.ts";
+import { drainDetailWindows } from "./detail-lane-drain.ts";
+import {
+	DetailNotFoundTracker,
+	type NotFoundTable,
+} from "./detail-not-found.ts";
+import {
 	blobSpoolDir,
 	type MessageBlobRef,
 	measureMessageBlob,
@@ -95,16 +110,6 @@ import {
 	toMessageRecord,
 	tsToIso,
 } from "./parsers.ts";
-import {
-	advanceDetailProgress,
-	CONVERSATION_BACKFILL_PER_RUN,
-	countRowsRead,
-	type DetailProgress,
-	detailListCursor,
-	encodeDetailProgress,
-	planDetailReads,
-	readDetailProgress,
-} from "./conversation-detail-progress.ts";
 import { validateRecord as validateRecordRaw } from "./schemas.ts";
 import {
 	isSourceUnrepresentable,
@@ -125,11 +130,6 @@ import type {
 	RawMemoryEntry,
 	RawSharedConversation,
 } from "./types.ts";
-import { drainDetailWindows } from "./detail-lane-drain.ts";
-import {
-	DetailNotFoundTracker,
-	type NotFoundTable,
-} from "./detail-not-found.ts";
 import {
 	chatGptUsageFetchInBrowser,
 	usageCaptureBody,
@@ -2500,9 +2500,7 @@ function stateFetchedAt(deps: Pick<StreamDeps, "emittedAt">): string {
  * staleness guard then measures from the start of the run that learned the
  * interval, which can only make a learned interval look older, never fresher.
  */
-function statePacingClock(
-	deps: Pick<StreamDeps, "emittedAt">,
-): () => number {
+function statePacingClock(deps: Pick<StreamDeps, "emittedAt">): () => number {
 	const emittedAtMs =
 		deps.emittedAt === undefined ? Number.NaN : Date.parse(deps.emittedAt);
 	return Number.isFinite(emittedAtMs) ? () => emittedAtMs : Date.now;
@@ -2676,7 +2674,10 @@ export async function runCustomInstructionsStream(
 	deps.emit({
 		type: "STATE",
 		stream: "custom_instructions",
-		cursor: { fetched_at: stateFetchedAt(deps), fingerprints: fingerprintCursor.toState() },
+		cursor: {
+			fetched_at: stateFetchedAt(deps),
+			fingerprints: fingerprintCursor.toState(),
+		},
 	});
 	// A singleton full scan: the account has exactly one custom-instructions
 	// boundary, and reaching here means it was successfully observed (readable
@@ -2796,7 +2797,10 @@ export async function runAccountPlanStream(
 	deps.emit({
 		type: "STATE",
 		stream: "account_plan",
-		cursor: { fetched_at: stateFetchedAt(deps), fingerprints: fingerprintCursor.toState() },
+		cursor: {
+			fetched_at: stateFetchedAt(deps),
+			fingerprints: fingerprintCursor.toState(),
+		},
 	});
 	deps.emit(buildFullScanCoverageMessage("account_plan", records.length));
 }
@@ -3471,12 +3475,16 @@ function buildChatGptRejectAwareFullScanCoverageMessage(
 	});
 }
 
-function reportOwnedListStalled(deps: StreamDeps, stream: "custom_gpts" | "shared_conversations"): void {
+function reportOwnedListStalled(
+	deps: StreamDeps,
+	stream: "custom_gpts" | "shared_conversations",
+): void {
 	deps.emit({
 		type: "SKIP_RESULT",
 		stream,
 		reason: "owned_list_stalled",
-		message: "The source did not advance, so this run could not verify the full list.",
+		message:
+			"The source did not advance, so this run could not verify the full list.",
 		recovery_hint: { action: "retry_by_runtime", retryable: true },
 	});
 }
@@ -3532,8 +3540,12 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 		const next = res.json?.cursor;
 		cursor = typeof next === "string" && next ? next : null;
 		pages += 1;
-		if ((cursor !== null && cursors.has(cursor)) ||
-			(page.items.length > 0 && ids.size === before && (cursor !== null || rejected === rejectedBefore))) {
+		if (
+			(cursor !== null && cursors.has(cursor)) ||
+			(page.items.length > 0 &&
+				ids.size === before &&
+				(cursor !== null || rejected === rejectedBefore))
+		) {
 			reportOwnedListStalled(deps, "custom_gpts");
 			anyError = true;
 			break;
@@ -3598,16 +3610,13 @@ export async function runSharedConversationsStream(
 		const reply = await deps.api.fetch(
 			`/shared_conversations?offset=${offset}&limit=${limit}&order=created`,
 		);
-		const classified = classifyChatGptListPage<RawSharedConversation>(
-			reply,
-			{
-				stream: "shared_conversations",
-				endpointLabel: "shared_conversations",
-				page,
-				notAvailableOn404: true,
-				listKeys: ["items"],
-			},
-		);
+		const classified = classifyChatGptListPage<RawSharedConversation>(reply, {
+			stream: "shared_conversations",
+			endpointLabel: "shared_conversations",
+			page,
+			notAvailableOn404: true,
+			listKeys: ["items"],
+		});
 		page += 1;
 		if (!classified.ok) {
 			deps.emit(classified.skip);
@@ -3636,7 +3645,8 @@ export async function runSharedConversationsStream(
 		let fresh = 0;
 		let repeated = 0;
 		for (const s of items) {
-			const rec = s && typeof s === "object" ? buildSharedConversationRecord(s) : null;
+			const rec =
+				s && typeof s === "object" ? buildSharedConversationRecord(s) : null;
 			if (!rec) {
 				considered += 1;
 				sawRejected = true;

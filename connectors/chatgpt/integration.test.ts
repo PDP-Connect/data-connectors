@@ -77,8 +77,8 @@ import {
 } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	emptyConversationDetail,
-	readConversationDetail,
 	NO_DETAIL_WAITS,
+	readConversationDetail,
 	withEmptyConversationDetails,
 } from "./__fixtures__/empty-conversation-details.ts";
 import { withEmptyPrimaryList } from "./__fixtures__/empty-primary-list.ts";
@@ -111,12 +111,12 @@ import {
 	resolveChatGptProviderBudget,
 	resolveChatGptRateLimitDensityStop,
 	runAccountPlanStream,
-	runConversationsAndMessagesStreams as runUnionStreams,
 	runCustomGptsStream,
 	runCustomInstructionsStream,
 	runMemoriesStream,
 	runMessagesAndConversationsWithDetail,
 	runSharedConversationsStream,
+	runConversationsAndMessagesStreams as runUnionStreams,
 	type StreamDeps,
 	setChatGptDiagnosticSink,
 	shouldKeepRetryingChatGptDetail,
@@ -2306,7 +2306,9 @@ test("partial search resumes its backfill after collecting new arrivals", async 
 		"the replayed overlap was read in run 1, so run 2 does not emit it again",
 	);
 	const finalRun = await completePrimaryAfterSearch(
-		secondDeps, second, firstCursor.last_update_time,
+		secondDeps,
+		second,
+		firstCursor.last_update_time,
 	);
 	// The detail pass checkpoints every 25 settled rows; the last STATE is final.
 	const finalState = finalRun.protocolMessages
@@ -3615,14 +3617,21 @@ test("runMessagesAndConversationsWithDetail: capped batch requests hold the same
 	const ids = (from: number, to: number) =>
 		Array.from({ length: to - from }, (_, i) => `convo-${from + i}`);
 	// The second batch answers last, after the lane has hydrated the first.
-	for (const delaysMs of [[0, 0, 0, 0], [0, 30, 0, 0]]) {
+	for (const delaysMs of [
+		[0, 0, 0, 0],
+		[0, 30, 0, 0],
+	]) {
 		const run = await runWithBatchDelays(delaysMs);
 		assert.deepEqual(
 			run.batchCalls,
 			[ids(0, 10), ids(10, 20), ids(20, 30), ids(30, 35)],
 			`batch ids with batch response delays ${delaysMs.join(",")} ms`,
 		);
-		assert.deepEqual(run.fetches, [], "every hydrated conversation came from a batch");
+		assert.deepEqual(
+			run.fetches,
+			[],
+			"every hydrated conversation came from a batch",
+		);
 		assert.deepEqual(run.hydrated, ids(0, 35));
 	}
 });
@@ -6296,7 +6305,10 @@ test("runConversationsAndMessagesStreams: empty forward poll emits zero coverage
 		[
 			[
 				"messages",
-				{ enumeration_version: 1, last_update_time: "2026-06-15T00:00:00.000Z" },
+				{
+					enumeration_version: 1,
+					last_update_time: "2026-06-15T00:00:00.000Z",
+				},
 			],
 			[
 				"conversations",
@@ -6471,7 +6483,9 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 		"a conversation reordered by update is collected",
 	);
 	const finalRun = await completePrimaryAfterSearch(
-		second.deps, second.harness, firstCursor.last_update_time,
+		second.deps,
+		second.harness,
+		firstCursor.last_update_time,
 	);
 	const secondState = finalRun.protocolMessages.find(
 		(message) => message.type === "STATE" && message.stream === "conversations",
@@ -6699,7 +6713,9 @@ test("runConversationsAndMessagesStreams: equal-time rows moved before the resum
 		"the unseen equal-time row is collected after moving before the saved boundary ID",
 	);
 	const finalRun = await completePrimaryAfterSearch(
-		second.deps, second.harness, firstCursor.last_update_time,
+		second.deps,
+		second.harness,
+		firstCursor.last_update_time,
 	);
 	assert.ok(
 		finalRun.protocolMessages.some(
@@ -6895,7 +6911,11 @@ test("runConversationsAndMessagesStreams: CURSOR SAFETY — a truncated walk lea
 		);
 	}
 
-	const finalRun = await completePrimaryAfterSearch(run2Deps, run2, priorCursorIso);
+	const finalRun = await completePrimaryAfterSearch(
+		run2Deps,
+		run2,
+		priorCursorIso,
+	);
 	const finalListCoverage = finalRun.protocolMessages.find(
 		(m): m is Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }> =>
 			m.type === "DETAIL_COVERAGE" && m.stream === "conversations",
@@ -6930,7 +6950,8 @@ test("runConversationsAndMessagesStreams: CURSOR SAFETY — a truncated walk lea
 		"older backfill items do not move the newest-seen watermark backwards",
 	);
 	assert.equal(
-		(finalStates.at(-1)?.cursor as { backfill?: unknown } | undefined)?.backfill,
+		(finalStates.at(-1)?.cursor as { backfill?: unknown } | undefined)
+			?.backfill,
 		undefined,
 		"the completed backfill clears its continuation",
 	);
@@ -7308,19 +7329,25 @@ test("runConversationsAndMessagesStreams: hitting the PAGINATION_SAFETY_LIMIT mi
 	);
 	assert.ok(skip);
 	assert.equal(skip.reason, "pagination_cap_truncated");
-	assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
+	assert.deepEqual(skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
 });
 
 test("conversation search slices resume past 5000 while a truncated head still leaves coverage open", async () => {
 	const prior = "2000-01-01T00:00:00.000Z";
-	const row = (index: number) => makeConvo({
-		id: `synthetic-history-${index}`,
-		update_time: 1_700_100_000 - index,
-	});
+	const row = (index: number) =>
+		makeConvo({
+			id: `synthetic-history-${index}`,
+			update_time: 1_700_100_000 - index,
+		});
 	const total = 17_100; // 12,000 older rows after the initial boundary.
 	const start = {
 		position_hint: 5100,
-		oldest_update_time: new Date(Number(row(5099).update_time) * 1000).toISOString(),
+		oldest_update_time: new Date(
+			Number(row(5099).update_time) * 1000,
+		).toISOString(),
 		boundary_ids: [row(5099).id],
 	};
 	const run = async (backfill: typeof start, stallSuffix = false) => {
@@ -7330,40 +7357,70 @@ test("conversation search slices resume past 5000 while a truncated head still l
 			auth: (): Promise<never> => Promise.reject(new Error("unused")),
 			fetch: async (path: string): Promise<ChatGptFetchResult> => {
 				if (path.startsWith("/conversations/search?")) {
-					const cursor = Number(new URLSearchParams(path.split("?")[1]).get("cursor"));
+					const cursor = Number(
+						new URLSearchParams(path.split("?")[1]).get("cursor"),
+					);
 					cursors.push(cursor);
 					if (stallSuffix && cursor >= backfill.position_hint - 30) {
 						return { status: 503, json: null };
 					}
-					return { status: 200, json: {
-						items: Array.from({ length: Math.min(30, Math.max(0, total - cursor)) }, (_, i) => row(cursor + i)),
-						next_cursor: cursor + 30 < total ? cursor + 30 : null,
-					} };
+					return {
+						status: 200,
+						json: {
+							items: Array.from(
+								{ length: Math.min(30, Math.max(0, total - cursor)) },
+								(_, i) => row(cursor + i),
+							),
+							next_cursor: cursor + 30 < total ? cursor + 30 : null,
+						},
+					};
 				}
-				if (path.startsWith("/conversation/")) return emptyConversationDetail(path);
+				if (path.startsWith("/conversation/"))
+					return emptyConversationDetail(path);
 				throw new Error(`unexpected fetch ${path}`);
 			},
 		};
-		await runConversationsAndMessagesStreams({
-			api, emit: harness.emit, emitRecord: harness.emitRecord,
-			sleep: () => Promise.resolve(), progress: () => Promise.resolve(),
-			requested: new Map([["conversations", { name: "conversations" }]]),
-		}, { conversations: {
-			enumeration_version: 1, last_update_time: prior,
-			detail_version: 2, detail_frontier: null, backfill,
-		} } as CollectContext["state"],
-		{ detailPacing: { random: () => 0, sleep: () => undefined } });
+		await runConversationsAndMessagesStreams(
+			{
+				api,
+				emit: harness.emit,
+				emitRecord: harness.emitRecord,
+				sleep: () => Promise.resolve(),
+				progress: () => Promise.resolve(),
+				requested: new Map([["conversations", { name: "conversations" }]]),
+			},
+			{
+				conversations: {
+					enumeration_version: 1,
+					last_update_time: prior,
+					detail_version: 2,
+					detail_frontier: null,
+					backfill,
+				},
+			} as CollectContext["state"],
+			{ detailPacing: { random: () => 0, sleep: () => undefined } },
+		);
 		const states = harness.protocolMessages.filter(
 			(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
 				m.type === "STATE" && m.stream === "conversations",
 		);
 		assert.ok(states.length);
-		const cursor = states.at(-1)?.cursor as { last_update_time: string; backfill: typeof start };
+		const cursor = states.at(-1)?.cursor as {
+			last_update_time: string;
+			backfill: typeof start;
+		};
 		assert.equal(cursor.last_update_time, prior);
-		assert.ok(harness.protocolMessages.some(
-			(m) => m.type === "SKIP_RESULT" && m.reason === "pagination_cap_truncated",
-		), "head still truncates");
-		assert.equal(harness.protocolMessages.some((m) => m.type === "DETAIL_COVERAGE"), false);
+		assert.ok(
+			harness.protocolMessages.some(
+				(m) =>
+					m.type === "SKIP_RESULT" && m.reason === "pagination_cap_truncated",
+			),
+			"head still truncates",
+		);
+		assert.equal(
+			harness.protocolMessages.some((m) => m.type === "DETAIL_COVERAGE"),
+			false,
+		);
 		return { cursors, backfill: cursor.backfill };
 	};
 	const first = await run(start);
@@ -7372,9 +7429,16 @@ test("conversation search slices resume past 5000 while a truncated head still l
 	const second = await run(first.backfill);
 	assert.equal(second.backfill.position_hint, 15060);
 	const third = await run(second.backfill);
-	assert.ok(third.cursors.includes(total), "third suffix reads the provider's terminal probe");
+	assert.ok(
+		third.cursors.includes(total),
+		"third suffix reads the provider's terminal probe",
+	);
 	assert.equal(third.backfill.position_hint, total);
-	assert.deepEqual((await run(start, true)).backfill, start, "a stalled suffix cannot replace its saved boundary");
+	assert.deepEqual(
+		(await run(start, true)).backfill,
+		start,
+		"a stalled suffix cannot replace its saved boundary",
+	);
 });
 
 // ─── task 16: bounded cap-tail deferral materialization ──────────────────────
@@ -10389,8 +10453,9 @@ test("custom GPTs reach the provider end beyond the former cap", async () => {
 	assert.equal(calls, 52);
 	const coverage = customGptsCoverage(harness.protocolMessages);
 	assert.equal(coverage?.covered, 52);
-	assert.ok(harness.protocolMessages.some((message) => message.type === "STATE"));
-
+	assert.ok(
+		harness.protocolMessages.some((message) => message.type === "STATE"),
+	);
 });
 
 test("runCustomGptsStream: hitting the GIZMO_MAX_PAGES cap exactly when the source also runs out (no next cursor) is honest completion", async () => {
@@ -11078,8 +11143,9 @@ test("shared links reach the provider end beyond the former cap", async () => {
 	assert.equal(calls, 53);
 	const coverage = sharedConversationsCoverage(harness.protocolMessages);
 	assert.equal(coverage?.covered, 5200);
-	assert.ok(harness.protocolMessages.some((message) => message.type === "STATE"));
-
+	assert.ok(
+		harness.protocolMessages.some((message) => message.type === "STATE"),
+	);
 });
 
 test("runSharedConversationsStream: 404 → SKIP_RESULT('not_available'), no record", async () => {

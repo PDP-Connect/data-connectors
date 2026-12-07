@@ -28,7 +28,6 @@ import {
 import {
 	buildChatRecord,
 	buildMessageRecord,
-	CharacterAiPayloadError,
 	checkTurn,
 	compareTimes,
 	latestTime,
@@ -1718,21 +1717,33 @@ test("malformed cookie is unreadable, not signed out or a sign-in handoff", asyn
 		cookie: "HTTP_AUTHORIZATION=%",
 	});
 	const session = sessionArgs(page);
-	const response = await neoFetch(page, { path: "/user/", query: {}, timeoutMs: 1000 });
+	const response = await neoFetch(page, {
+		path: "/user/",
+		query: {},
+		timeoutMs: 1000,
+	});
 	assert.equal(response.malformedToken, true);
 	assert.equal(await checkCharacterAiSession(page), "unknown");
-	await assert.rejects(ensureCharacterAiSession(session.args, noDelay), /character_ai_interrupted/);
+	await assert.rejects(
+		ensureCharacterAiSession(session.args, noDelay),
+		/character_ai_interrupted/,
+	);
 	assert.deepEqual(session.handoffs, []);
 });
 
 test("foreign-only turn pages advance to the next token; unbounded walk reaches the last page", async () => {
 	const other = CHAT_IDS[1] ?? "";
-	const result = await walkTokenPages({
+	const result = await walkTokenPages<
+		ReturnType<typeof parseTurnsPage>["items"][number]
+	>({
 		keyOf: (turn) => turn.turn_key.turn_id,
-		fetchPage: async (token) => parseTurnsPage(
-			token === null ? turnsFor(other, "next") : turnsFor(FIXTURE_CHAT_ID, null),
-			FIXTURE_CHAT_ID,
-		),
+		fetchPage: async (token) =>
+			parseTurnsPage(
+				token === null
+					? turnsFor(other, "next")
+					: turnsFor(FIXTURE_CHAT_ID, null),
+				FIXTURE_CHAT_ID,
+			),
 	});
 	assert.equal(result.complete, true);
 	assert.equal(result.unkeyed, 3);

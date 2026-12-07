@@ -33,7 +33,8 @@ import type {
  * 1970-01-01 — returning null keeps "unknown" falsifiable downstream instead
  * of sorting a timeless record to the beginning of time.
  */
-const UNZONED_ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/i;
+const UNZONED_ISO_TIME =
+	/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/i;
 
 export function tsToIso(v: unknown): string | null {
 	if (v === null || v === undefined) {
@@ -641,8 +642,7 @@ export function extractMessageWithBlob(
 			parent_id: node.parent ?? null,
 			children_ids: node.children ?? [],
 			role: m.author?.role ?? null,
-			content:
-				oversize || raw === null ? null : encodePdppSafeText(raw),
+			content: oversize || raw === null ? null : encodePdppSafeText(raw),
 			non_string_parts: extractNonStringParts(m.content),
 			content_type: m.content?.content_type ?? null,
 			model_slug: m.metadata?.model_slug ?? null,

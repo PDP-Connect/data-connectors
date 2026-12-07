@@ -1207,10 +1207,16 @@ async function processChat(
 	// longer holds back the rest of the chat.
 	await emitTurns(ctx, sorted.storable);
 	if (foreignTurns > 0) {
-		await recordGap(ctx, chat.chat_id, gapOutcome(
-			"retry_exhausted", "chat_turns_unreadable",
-			`${foreignTurns} turn(s) belonged to a different chat and were skipped`,
-		), deps);
+		await recordGap(
+			ctx,
+			chat.chat_id,
+			gapOutcome(
+				"retry_exhausted",
+				"chat_turns_unreadable",
+				`${foreignTurns} turn(s) belonged to a different chat and were skipped`,
+			),
+			deps,
+		);
 		return { status: "withheld", recordInScope, recordEmitted: false };
 	}
 	const [unstorable] = sorted.unstorable;

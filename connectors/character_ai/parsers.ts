@@ -90,7 +90,10 @@ export function parseChatsPage(json: unknown): Page<ChatRow> {
 		// An account with no chats answers without the list. Only the last page
 		// may say that: a page that points to more without a list is a real change.
 		if (nextToken !== null) {
-			throw new CharacterAiPayloadError("chats/recent", "chats: missing on a page that has a next page");
+			throw new CharacterAiPayloadError(
+				"chats/recent",
+				"chats: missing on a page that has a next page",
+			);
 		}
 		return { items: [], nextToken: null };
 	}
@@ -132,7 +135,9 @@ export function parseTurnsPage(json: unknown, chatId: string): Page<ApiTurn> {
 	return {
 		items,
 		nextToken: nextTokenOf(parsed.data.meta),
-		...(foreign > 0 ? { unkeyed: foreign, foreignOnly: items.length === 0 } : {}),
+		...(foreign > 0
+			? { unkeyed: foreign, foreignOnly: items.length === 0 }
+			: {}),
 	};
 }
 
@@ -417,7 +422,11 @@ export async function walkTokenPages<T>(args: {
 	const seenTokens = new Set<string>();
 	let token: string | null = null;
 	let unkeyed = 0;
-	for (let pageIndex = 0; args.maxPages === undefined || pageIndex < args.maxPages; pageIndex += 1) {
+	for (
+		let pageIndex = 0;
+		args.maxPages === undefined || pageIndex < args.maxPages;
+		pageIndex += 1
+	) {
 		const page = await args.fetchPage(token);
 		unkeyed += page.unkeyed ?? 0;
 		let added = 0;

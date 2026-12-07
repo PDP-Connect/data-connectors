@@ -110,7 +110,10 @@ test("missing and unsupported content do not assert empty text", () => {
 			},
 		};
 		const extracted = extractMessage(
-			"synthetic", node, "synthetic-conversation", true,
+			"synthetic",
+			node,
+			"synthetic-conversation",
+			true,
 		);
 		assert.ok(extracted);
 		const wire = toMessageRecord(extracted, "synthetic-conversation");
@@ -424,12 +427,15 @@ test("messages declaration accepts the explicit empty string emitted on the wire
 	) as {
 		streams: Array<{ name: string; schema: Record<string, unknown> }>;
 	};
-	const messages = manifest.streams.find((stream) => stream.name === "messages");
+	const messages = manifest.streams.find(
+		(stream) => stream.name === "messages",
+	);
 	assert.ok(messages);
 	// The runtime schema above also checks formats; here check the real public
 	// declaration, including nullable content, without custom annotation keywords.
 	const validate = new Ajv2020({
-		strict: false, validateFormats: false,
+		strict: false,
+		validateFormats: false,
 	}).compile(messages.schema);
 	for (const contentType of ["text", "multimodal_text"]) {
 		const node = textNode("");
@@ -1041,14 +1047,25 @@ test("buildMemoryRecord: created_at is null for an undated memory", () => {
 });
 
 test("buildMemoryRecord normalizes the last change without dropping undated memories", () => {
-	const value = buildMemoryRecord({ id: "memory", updated_at: "2025-10-02T14:00:00+02:00" });
+	const value = buildMemoryRecord({
+		id: "memory",
+		updated_at: "2025-10-02T14:00:00+02:00",
+	});
 	assert.equal(value?.updated_at, "2025-10-02T12:00:00.000Z");
-	const undated = buildMemoryRecord({ id: "undated", updated_at: "not a date" });
+	const undated = buildMemoryRecord({
+		id: "undated",
+		updated_at: "not a date",
+	});
 	assert.ok(undated);
 	assert.equal(undated.updated_at, null);
-	assert.equal(buildMemoryRecord({
-		id: "fallback", updated_at: "not a date", updatedAt: "2025-03-02T00:00:00Z",
-	})?.updated_at, "2025-03-02T00:00:00.000Z");
+	assert.equal(
+		buildMemoryRecord({
+			id: "fallback",
+			updated_at: "not a date",
+			updatedAt: "2025-03-02T00:00:00Z",
+		})?.updated_at,
+		"2025-03-02T00:00:00.000Z",
+	);
 });
 
 test("buildMemoryRecord: type is null when absent", () => {
@@ -1696,19 +1713,25 @@ test("maxUpdateTimeIso: empty list → null", () => {
 });
 
 test("minUpdateTimeIso compares normalized instants, not the raw date spelling", () => {
-	assert.equal(minUpdateTimeIso([
-		{ id: "first", update_time: "2025-01-01T10:00:00Z" },
-		{ id: "second", update_time: "2025-01-01T11:00:00+02:00" },
-	]), "2025-01-01T09:00:00.000Z");
+	assert.equal(
+		minUpdateTimeIso([
+			{ id: "first", update_time: "2025-01-01T10:00:00Z" },
+			{ id: "second", update_time: "2025-01-01T11:00:00+02:00" },
+		]),
+		"2025-01-01T09:00:00.000Z",
+	);
 });
 
 test("minUpdateTimeIso returns no boundary when every timestamp is absent or invalid", () => {
-	assert.equal(minUpdateTimeIso([
-		{ id: "missing" }, { id: "sentinel", update_time: 0 },
-		{ id: "invalid", update_time: "not-a-date" },
-	]), null);
+	assert.equal(
+		minUpdateTimeIso([
+			{ id: "missing" },
+			{ id: "sentinel", update_time: 0 },
+			{ id: "invalid", update_time: "not-a-date" },
+		]),
+		null,
+	);
 });
-
 
 // ─── pdpp-safe-escape-v1: the contract a reader mirrors ────────────────────
 

@@ -9,9 +9,9 @@ import { NO_DETAIL_WAITS } from "./__fixtures__/empty-conversation-details.ts";
 import { makePagingApi } from "./__fixtures__/paging-conversation-api.ts";
 import {
 	ChatGptRecoverableRetryExhaustedError,
+	runConversationsAndMessagesStreams,
 	runCustomGptsStream,
 	runSharedConversationsStream,
-	runConversationsAndMessagesStreams,
 } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 import type {
@@ -209,21 +209,36 @@ test("owned lists follow a documented next page after an empty page", async () =
 	const calls: string[] = [];
 	const harness = makeRecordingEmit(validateRecord);
 	const api: ChatGptApi = {
-		auth: async () => { throw new Error("unexpected auth"); },
+		auth: async () => {
+			throw new Error("unexpected auth");
+		},
 		fetch: async (path = "") => {
 			calls.push(path);
 			if (path.includes("gizmos")) {
 				return {
 					status: 200,
 					json: path.includes("cursor=next")
-						? { items: [{ id: "g-later", display_name: "Later GPT" }], cursor: null }
+						? {
+								items: [{ id: "g-later", display_name: "Later GPT" }],
+								cursor: null,
+							}
 						: { items: [], cursor: "next" },
 				};
 			}
 			return {
 				status: 200,
 				json: path.includes("offset=100")
-					? { items: [{ share_id: "s-later", conversation_id: "c-later", title: "Later share", create_time: 1700000000 }], total: 101 }
+					? {
+							items: [
+								{
+									share_id: "s-later",
+									conversation_id: "c-later",
+									title: "Later share",
+									create_time: 1700000000,
+								},
+							],
+							total: 101,
+						}
 					: { items: [], total: 101 },
 			};
 		},
@@ -237,17 +252,28 @@ test("owned lists follow a documented next page after an empty page", async () =
 	};
 	await runCustomGptsStream(deps);
 	await runSharedConversationsStream(deps);
-	assert.deepEqual(calls.map((path) => new URL(path, "https://example.test").pathname), [
-		"/gizmos/mine", "/gizmos/mine", "/shared_conversations", "/shared_conversations",
-	]);
-	assert.deepEqual(harness.emitted.map((record) => record.stream), ["custom_gpts", "shared_conversations"]);
+	assert.deepEqual(
+		calls.map((path) => new URL(path, "https://example.test").pathname),
+		[
+			"/gizmos/mine",
+			"/gizmos/mine",
+			"/shared_conversations",
+			"/shared_conversations",
+		],
+	);
+	assert.deepEqual(
+		harness.emitted.map((record) => record.stream),
+		["custom_gpts", "shared_conversations"],
+	);
 });
 
 test("a custom GPT page that repeats IDs is retryable and never checkpoints", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	let calls = 0;
 	const api: ChatGptApi = {
-		auth: async () => { throw new Error("unexpected auth"); },
+		auth: async () => {
+			throw new Error("unexpected auth");
+		},
 		fetch: async () => ({
 			status: 200,
 			json: {
@@ -257,12 +283,25 @@ test("a custom GPT page that repeats IDs is retryable and never checkpoints", as
 		}),
 	};
 	await runCustomGptsStream({
-		api, emit: harness.emit, emitRecord: harness.emitRecord,
-		progress: async () => {}, requested: new Map(),
+		api,
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		progress: async () => {},
+		requested: new Map(),
 	});
 	assert.equal(harness.emitted.length, 1);
-	const skip = harness.protocolMessages.find((message) => message.type === "SKIP_RESULT");
+	const skip = harness.protocolMessages.find(
+		(message) => message.type === "SKIP_RESULT",
+	);
 	assert.ok(skip?.type === "SKIP_RESULT");
-	assert.equal(skip.recovery_hint?.retryable, true);
-	assert.ok(harness.protocolMessages.every((message) => message.type !== "STATE" && message.type !== "DETAIL_COVERAGE"));
+	assert.equal(
+		typeof skip.recovery_hint === "object" && skip.recovery_hint.retryable,
+		true,
+	);
+	assert.ok(
+		harness.protocolMessages.every(
+			(message) =>
+				message.type !== "STATE" && message.type !== "DETAIL_COVERAGE",
+		),
+	);
 });
