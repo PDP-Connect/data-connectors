@@ -209,7 +209,7 @@ async function hostMain({
 			]);
 			if (r?.ok !== true)
 				return r || { ok: false, error: "extractZipEntries returned nothing" };
-			return { ok: true, handle: r.handle, names: r.names, entries: r.entries };
+			return { ok: true, handle: r.handle, names: r.names, entries: r.entries, partialErrors: r.partialErrors };
 		},
 		readZipEntryChunk: (h, name, offset, length) =>
 			call("readZipEntryChunk", [
