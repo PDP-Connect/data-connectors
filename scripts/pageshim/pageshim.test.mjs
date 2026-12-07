@@ -2202,6 +2202,7 @@ test(`anthropic: eight-part split export reads only supported parts through boun
 		built.outfile,
 		`"use strict";\n${readFileSync(built.outfile, "utf8")}`,
 	);
+	const accountId = "multipart-fixture-account";
 	const partData = [
 		{
 			category: "conversations",
@@ -2245,7 +2246,7 @@ test(`anthropic: eight-part split export reads only supported parts through boun
 		},
 		{
 			category: "light_metadata",
-			entry: ["users.json", [{ full_name: "Sample User" }]],
+			entry: ["users.json", [{ uuid: accountId, full_name: "Sample User" }]],
 		},
 	];
 	const manifest = JSON.parse(readFileSync(
@@ -2265,6 +2266,13 @@ test(`anthropic: eight-part split export reads only supported parts through boun
 		...c.fixtures,
 		resolve(raw) {
 			const url = new URL(raw);
+			if (url.pathname === "/api/account") {
+				return {
+					status: 200,
+					contentType: "application/json",
+					body: JSON.stringify({ uuid: accountId }),
+				};
+			}
 			if (
 				url.pathname ===
 				"/api/organizations/org-syn-0000-0000-0000-000000000001/export_data"
