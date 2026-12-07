@@ -2236,3 +2236,52 @@ test("extractMessage: a non-list attachments value keeps the message with no att
 		assert.deepEqual(rec?.attachment_ids, []);
 	}
 });
+
+function messageContent(role: string, content: Record<string, unknown>) {
+	return extractMessage(
+		"n1",
+		{
+			parent: null,
+			children: [],
+			message: { author: { role }, content },
+		} as ChatGptNode,
+		"c1",
+		true,
+	)?.content;
+}
+
+test("record content: tool-authored text and multiline system errors are fenced; user and assistant prose is not", () => {
+	const body = "# not a heading\n\n- not a list\n```\nstill literal";
+	for (const contentType of ["text", "multimodal_text"]) {
+		assert.equal(
+			messageContent("tool", { content_type: contentType, parts: [body] }),
+			`\`\`\`\`\n${body}\n\`\`\`\``,
+		);
+		for (const role of ["user", "assistant"]) {
+			assert.equal(
+				messageContent(role, { content_type: contentType, parts: [body] }),
+				body,
+			);
+		}
+	}
+	assert.equal(
+		messageContent("system", {
+			content_type: "system_error",
+			name: "ToolError",
+			text: "# line one\n- line two",
+		}),
+		"```\nToolError: # line one\n- line two\n```",
+	);
+});
+
+test("code fence info string: only a single safe token survives, the body always does", () => {
+	const body = "x = 1\n# keep me";
+	assert.equal(
+		extractContent({ content_type: "code", language: "c++", text: body }),
+		`\`\`\`c++\n${body}\n\`\`\``,
+	);
+	for (const language of ["py\nthon", "py`thon", "a b", "x".repeat(33)]) {
+		const out = extractContent({ content_type: "code", language, text: body });
+		assert.equal(out, `\`\`\`\n${body}\n\`\`\``, JSON.stringify(language));
+	}
+});

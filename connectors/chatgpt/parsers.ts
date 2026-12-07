@@ -136,12 +136,17 @@ function extractMultimodalContent(content: ChatGptContent): string | null {
 	return joinStringParts(content);
 }
 
+const SAFE_FENCE_LANGUAGE = /^[A-Za-z0-9_+.#-]{1,32}$/;
+
 /**
  * Wrap literal text in a fenced code block. The fence is longer than any
  * backtick run in the body, so the content field stays valid markdown that
  * shows the text literally.
  */
-function fenceCode(body: string, lang = ""): string {
+function fenceCode(body: string, language = ""): string {
+	// The info string comes from source metadata: keep it only when it is one
+	// safe token, so it cannot end the fence line or open markup.
+	const lang = SAFE_FENCE_LANGUAGE.test(language) ? language : "";
 	let longest = 0;
 	for (const run of body.match(/`+/g) ?? []) {
 		longest = Math.max(longest, run.length);
@@ -262,7 +267,9 @@ function extractSystemError(content: ChatGptContent): string | null {
 	if (typeof content.text === "string" && content.text) {
 		pieces.push(content.text);
 	}
-	return pieces.join(": ") || null;
+	const text = pieces.join(": ");
+	// A diagnostic is literal output, not prose.
+	return text ? fenceCode(text) : null;
 }
 
 /** User custom-instructions shape (observed on imported conversations). */
@@ -436,6 +443,7 @@ export interface ExtractedContent {
  */
 export function extractContentParts(
 	content: ChatGptContent | undefined,
+	authorRole?: string | null,
 ): ExtractedContent {
 	if (!content || typeof content !== "object") {
 		return { raw: null, sourceUnrepresentable: false };
@@ -443,6 +451,14 @@ export function extractContentParts(
 	const type = content.content_type;
 	const handler = type ? CONTENT_EXTRACTORS[type] : undefined;
 	let raw = handler ? handler(content) : extractFallback(content);
+	// Text a tool wrote is literal output, not the user's or assistant's prose.
+	if (
+		raw !== null &&
+		authorRole === "tool" &&
+		(type === "text" || type === "multimodal_text")
+	) {
+		raw = fenceCode(raw);
+	}
 	const sourceUnrepresentable =
 		!handler && raw !== null && raw.length > FALLBACK_MAX_CHARS;
 	if (sourceUnrepresentable && raw !== null) {
@@ -631,7 +647,8 @@ export function extractNonStringParts(
 
 /** The source text of a message node, before escaping. */
 export function extractRawMessageText(node: ChatGptNode): string | null {
-	return extractContentParts(node.message?.content).raw;
+	return extractContentParts(node.message?.content, node.message?.author?.role)
+		.raw;
 }
 
 export function extractMessageWithBlob(
@@ -644,7 +661,10 @@ export function extractMessageWithBlob(
 	if (!m) {
 		return { oversize: false, record: null, sourceUnrepresentable: false };
 	}
-	const { raw, sourceUnrepresentable } = extractContentParts(m.content);
+	const { raw, sourceUnrepresentable } = extractContentParts(
+		m.content,
+		m.author?.role,
+	);
 	const oversize = raw !== null && escapedLengthExceeds(raw).exceeds;
 	return {
 		oversize,
