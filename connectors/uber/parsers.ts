@@ -181,7 +181,7 @@ export function tripRecord(
 		completed_at: parseIsoDateTime(trip.dropoffTime),
 		pickup_address: waypoints[0] ?? null,
 		dropoff_address:
-			waypoints.length > 0 ? waypoints[waypoints.length - 1] : null,
+			waypoints.length > 1 ? waypoints[waypoints.length - 1] : null,
 		driver_name: trip.driver || null,
 		fare_total: trip.fare ?? null,
 		fare_total_cents: parseCurrencyCents(trip.fare),
