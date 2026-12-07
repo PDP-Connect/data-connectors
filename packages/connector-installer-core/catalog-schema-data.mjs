@@ -185,6 +185,13 @@ export const connectorManifestSchema = {
       "items": {
         "type": "object",
         "properties": {
+          "display": {
+            "$comment": "singular_label sits beside display, never inside it: the PDPP source declaration's display object is closed. Only this one key is refused; other display keys stay open.",
+            "type": "object",
+            "properties": {
+              "singular_label": false
+            }
+          },
           "singular_label": {
             "type": "string",
             "pattern": "\\S",

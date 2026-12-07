@@ -3,12 +3,13 @@
 
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import Ajv from "ajv/dist/2020.js";
 
+import { connectorManifestSchema } from "../packages/connector-installer-core/catalog-schema-data.mjs";
 import { findDuplicateJsonKeys, normalizeFilesystemInputs, deepEqualJson, isCanonicalWebHost } from "./connector-binding-grammar.mjs";
 
 const schemaDir = dirname(fileURLToPath(import.meta.url));
@@ -859,53 +860,78 @@ test("accepts an omitted or nonblank stream singular label, but rejects blank or
   }
 });
 
+// The approved singular for each stream, keyed by connector directory and stream name.
 const approvedSingularLabels = new Map(Object.entries({
-  "Your exported photos and videos": "Your exported photo or video",
-  "Your Google photos and videos": "Your Google photo or video",
-  "Your likes and reactions": "Your like or reaction",
-  "Your issues and PRs": "Your issue or PR",
-  "Your Google Maps visits and activities": "Your Google Maps visit or activity",
-  "Link previews and message attachments": "Link preview or message attachment",
-  "People and bots in your Slack workspace": "Person or bot in your Slack workspace",
-  "Your messages in servers": "Your message in a server",
-  "Messages from your GroupMe groups": "Message from a GroupMe group",
-  "People your Instinct trusts": "Person your Instinct trusts",
-  "Slack canvases": "Slack canvas",
-  "Your USAA account balances (daily)": "Your daily USAA account balance",
-  "Your credit card balances (daily)": "Your daily credit card balance",
-  "Account balances (daily)": "Daily account balance",
-  "Slack channel member counts (daily)": "Daily Slack channel member count",
-  "Your GitHub profile metrics (daily)": "Your daily GitHub profile snapshot",
-  "Files shared in Slack": "File shared in Slack",
-  "Services connected to your Instinct": "Service connected to your Instinct",
-  "Your chats with your agent": "Your chat with your agent",
-  "Likes on your posts": "Like on one of your posts",
-  "Accounts you follow": "Account you follow",
-  "Accounts you follow on TikTok": "Account you follow on TikTok",
-  "Videos you liked on TikTok": "Video you liked on TikTok",
-  "Videos in your TikTok Favorites collections": "Video in a TikTok Favorites collection",
-  "Posts you liked on X": "Post you liked on X",
-  "Posts you bookmarked on X": "Post you bookmarked on X",
-  "Your lab and test results": "Your lab or test result",
-  "Your Google Messages": "Your message in Google Messages",
-  "What your Instinct vault holds": "Item in your Instinct vault",
-  "Your conversations with your agent": "Step in a conversation with your agent"
+  "apple_health/lab_results": "Your lab or test result",
+  "apple_photos/photos": "Your exported photo or video",
+  "discord_browser/messages": "Your message in a server",
+  "facebook/reactions": "Your like or reaction",
+  "fitbit/activities": "Your Fitbit workout",
+  "github/user_stats": "Your daily GitHub profile snapshot",
+  "github/issues": "Your issue or PR",
+  "gmail/message_bodies": "Your email text",
+  "google_maps/timeline_segments": "Your Google Maps visit or activity",
+  "google_messages/messages": "Your message in Google Messages",
+  "google_takeout/photos": "Your Google photo or video",
+  "groupme/group_messages": "Message from a GroupMe group",
+  "instinct/connections": "Service connected to your Instinct",
+  "instinct/trusted_people": "Person your Instinct trusts",
+  "instinct/vault_entries": "Item in your Instinct vault",
+  "instinct/chats": "Your chat with your agent",
+  "instinct/chat_events": "Step in a conversation with your agent",
+  "meta/post_likes": "Like on one of your posts",
+  "meta/following": "Account you follow",
+  "muse/activities": "Step your Muse agent took",
+  "netflix_export/viewing_activity": "Title you watched on Netflix",
+  "slack/channel_stats": "Daily Slack channel member count",
+  "slack/users": "Person or bot in your Slack workspace",
+  "slack/message_attachments": "Link preview or message attachment",
+  "slack/files": "File shared in Slack",
+  "slack/canvases": "Slack canvas",
+  "slack/stars": "Your starred or saved item",
+  "slack_browser/users": "Person or bot in your Slack workspace",
+  "slack_browser/message_attachments": "Link preview or message attachment",
+  "slack_browser/files": "File shared in Slack",
+  "slack_browser/stars": "Your starred or saved item",
+  "tiktok/likes": "Video you liked on TikTok",
+  "tiktok/collection_items": "Video in a TikTok Favorites collection",
+  "tiktok/following": "Account you follow on TikTok",
+  "usaa/account_stats": "Your daily USAA account balance",
+  "usaa/credit_card_billing_stats": "Your daily credit card balance",
+  "wholefoods/profile": "Your Amazon account for Whole Foods",
+  "x_browser/likes": "Post you liked on X",
+  "x_browser/bookmarks": "Post you bookmarked on X",
+  "ynab/account_stats": "Daily account balance",
+  "youtube/watch_history": "Video you watched on YouTube"
 }));
 
-test("the canonical fleet uses every approved singular on every matching stream", () => {
-  const seen = new Set();
+test("the canonical fleet declares exactly the approved singulars, on exactly the approved streams", () => {
+  assert.equal(approvedSingularLabels.size, 41);
+  const declared = new Map();
   for (const { path, manifest } of connectorManifests()) {
-    for (const { name, display, singular_label } of manifest.streams ?? []) {
-      const where = `${path}#${name}`;
-      if (singular_label !== undefined) {
-        assert.equal(typeof singular_label, "string", where);
-        assert.ok(singular_label.trim(), where);
-      }
-      if (approvedSingularLabels.has(display?.label)) {
-        seen.add(display.label);
-        assert.equal(singular_label, approvedSingularLabels.get(display.label), where);
-      }
+    const connector = basename(dirname(path));
+    for (const { name, singular_label } of manifest.streams ?? []) {
+      if (singular_label === undefined) continue;
+      assert.equal(typeof singular_label, "string", `${connector}/${name}`);
+      assert.ok(singular_label.trim(), `${connector}/${name}`);
+      declared.set(`${connector}/${name}`, singular_label);
     }
   }
-  assert.deepEqual([...seen].sort(), [...approvedSingularLabels.keys()].sort());
+  assert.deepEqual(Object.fromEntries([...declared].sort()), Object.fromEntries([...approvedSingularLabels].sort()));
+});
+
+test("singular_label belongs beside display, so it is rejected inside display by both manifest validators", () => {
+  const misplaced = (value) => ({ streams: [{ name: "example", display: { label: "Albums", singular_label: value } }] });
+  const validators = [
+    ["schemas/connector-manifest.schema.json", validate],
+    ["catalog-schema-data.mjs", new Ajv({ strict: true, allErrors: true }).compile(connectorManifestSchema)],
+  ];
+  for (const [where, check] of validators) {
+    for (const value of ["Album", "", null, 7]) {
+      assert.equal(check(misplaced(value)), false, `${where} accepted display.singular_label ${JSON.stringify(value)}`);
+      assert.ok(check.errors.some((error) => /\/streams\/0\/display\/singular_label$/.test(error.instancePath)), where);
+    }
+    assert.equal(check({ streams: [{ name: "example", display: { label: "Albums" }, singular_label: "Album" }] }), true, where);
+    assert.equal(check({ streams: [{ name: "example", display: { label: "Albums", detail: "Other display keys stay open" } }] }), true, where);
+  }
 });
