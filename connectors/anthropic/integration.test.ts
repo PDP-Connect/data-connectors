@@ -2118,7 +2118,7 @@ test("collectAnthropic: manifest without a projects category skips projects and 
 	);
 });
 
-test("collectAnthropic: manifest projects part with unknown content skips projects and project_documents only", async () => {
+test("collectAnthropic: manifest projects part with unknown content keeps readable conversations and marks both content groups incomplete", async () => {
 	const convZip = await buildManifestPartZip([
 		{ name: "conversations.json", content: CONVERSATIONS_JSON },
 	]);
@@ -2149,15 +2149,12 @@ test("collectAnthropic: manifest projects part with unknown content skips projec
 
 	assert.equal(emitted.filter((r) => r.stream === "conversations").length, 1);
 	const skips = skipsOf(protocolMessages);
-	assert.deepEqual(skips.map((s) => s.stream).sort(), [
-		"project_documents",
-		"projects",
-	]);
-	assert.ok(skips.every((s) => s.reason === "export_items_unparseable"));
-	const projectStates = statesOf(protocolMessages).filter(
-		(m) => m.stream === "projects",
+	assert.deepEqual(
+		skips.map((s) => s.stream).sort(),
+		[...CONTENT_STREAMS].sort(),
 	);
-	assert.equal(projectStates.length, 0);
+	assert.ok(skips.every((s) => s.reason === "export_items_unparseable"));
+	assertNoSyncedAt(protocolMessages, CONTENT_STREAMS);
 });
 
 test("collectAnthropic: layout_unrecognized PROGRESS caps the entry names", async () => {
@@ -3439,6 +3436,156 @@ test("collectAnthropic: a failed part of a nonce manifest keeps the pending nonc
 		assert.match(skip.message as string, /downloads the same export again/);
 	}
 });
+
+test("split export: a metadata download failure cannot hide incomplete manifest inventory", async () => {
+	const downloads = await splitExportDownloads();
+	const manifest = JSON.parse(downloads.manifestBytes.toString("utf8"));
+	manifest.total_files += 1;
+	downloads.manifestBytes = Buffer.from(JSON.stringify(manifest));
+	const pending = {
+		organization_id: "org-1",
+		nonce: "inventory-and-download-failure",
+		requested_at: "2026-01-01T00:00:00.000Z",
+	};
+	const run = makeContext({
+		streams: ["account_profile", "conversations"],
+		state: {
+			conversations: {
+				pending_export: pending,
+				synced_at: pending.requested_at,
+			},
+		},
+		fetchStub: oldFormatFetchStub({ exportRequests: 0 }),
+	});
+	serveSplitExport(
+		run.page,
+		pending.nonce,
+		downloads,
+		"synthetic-part-light_metadata",
+	);
+	await collectAnthropic(run.ctx);
+
+	assert.deepEqual(
+		skipsOf(run.protocolMessages).map(({ stream, reason }) => [stream, reason]),
+		[
+			["account_profile", "export_part_download_failed"],
+			["conversations", "export_manifest_incomplete"],
+		],
+	);
+	assert.deepEqual(statesOf(run.protocolMessages), []);
+	assert.ok(run.emitted.some(({ stream }) => stream === "conversations"));
+});
+
+for (const [mode, failedCategory] of [
+	["download", "light_metadata"],
+	["download", "conversations"],
+	["reader", "light_metadata"],
+	["archive", "light_metadata"],
+] as const) {
+	test(`split export: ${mode} failure in ${failedCategory} skips only its consumers`, async () => {
+		const downloads = await splitExportDownloads();
+		if (mode === "archive") {
+			const name = "users.json";
+			const archive = await buildManifestPartZip([{ name, content: [] }]);
+			// Keep the directory intact and make the entry fail to decompress.
+			archive[30 + Buffer.byteLength(name)] = 0xff;
+			downloads.zipsByToken.set("synthetic-part-light_metadata", archive);
+		}
+		const counter = { exportRequests: 0 };
+		const pending = {
+			organization_id: "org-1",
+			nonce: "partition-retry",
+			requested_at: "2026-01-01T00:00:00.000Z",
+		};
+		const { ctx, emitted, page, protocolMessages } = makeContext({
+			streams: ["account_profile", "account_plan", ...CONTENT_STREAMS],
+			state: { conversations: { pending_export: pending } },
+			fetchStub: oldFormatFetchStub(counter),
+		});
+		serveSplitExport(
+			page,
+			pending.nonce,
+			downloads,
+			mode === "download" ? `synthetic-part-${failedCategory}` : undefined,
+		);
+		let readerFailed = false;
+		await collectAnthropic({
+			...ctx,
+			...(mode === "reader"
+				? {
+						readZipEntryChunk: (
+							name: string,
+							offset: number,
+							length: number,
+						) => {
+							if (name === "users.json") {
+								readerFailed = true;
+								return Promise.reject(
+									new Error("synthetic reader unavailable"),
+								);
+							}
+							const dir =
+								name === "conversations.json"
+									? "conversations-000"
+									: "projects-000";
+							const text = JSON.stringify(
+								JSON.parse(
+									readFileSync(join(SPLIT_EXPORT_DIR, dir, name), "utf8"),
+								),
+							);
+							return Promise.resolve(text.slice(offset, offset + length));
+						},
+					}
+				: {}),
+		});
+		assert.equal(readerFailed, mode === "reader");
+		assert.equal(counter.exportRequests, 0);
+		const affected =
+			failedCategory === "light_metadata"
+				? ["account_profile"]
+				: CONTENT_STREAMS;
+		const skips =
+			failedCategory === "light_metadata"
+				? skipsOf(protocolMessages)
+				: skipsAfterUnverifiedProfile(protocolMessages);
+		assert.deepEqual(
+			skips.map(({ stream }) => stream).sort(),
+			[...affected].sort(),
+		);
+		for (const skip of skips) {
+			assert.equal(skip.reason, "export_part_download_failed");
+			assert.deepEqual(skip.recovery_hint, {
+				action: "retry_by_runtime",
+				retryable: true,
+			});
+			assert.doesNotMatch(skip.message ?? "", /synthetic reader unavailable/);
+		}
+		const counts = recordCounts(emitted);
+		assert.equal(counts.account_plan, 1);
+		if (failedCategory === "light_metadata") {
+			assert.deepEqual(counts, {
+				account_plan: 1,
+				conversations: 2,
+				messages: 3,
+				projects: 2,
+				project_documents: 1,
+			});
+			const states = statesOf(protocolMessages);
+			assert.deepEqual(
+				states.map(({ stream }) => stream).sort(),
+				[...CONTENT_STREAMS].sort(),
+			);
+			const cursor = states.find(({ stream }) => stream === "conversations")
+				?.cursor as Record<string, unknown> | undefined;
+			assert.ok(cursor?.synced_at);
+			assert.deepEqual(cursor.pending_export, pending);
+			assert.equal(cursor.consumed_export, undefined);
+		} else {
+			assert.deepEqual(counts, { account_plan: 1, account_profile: 1 });
+			assert.deepEqual(statesOf(protocolMessages), []);
+		}
+	});
+}
 
 test("collectAnthropic: within 24 h of a consumed export, downloads that export again instead of skipping", async () => {
 	const downloads = await splitExportDownloads();
@@ -4766,6 +4913,27 @@ test("manifest partitions: a conversations gap skips conversations and messages 
 	assertSelfMapped(run, "project_documents", 2);
 });
 
+test("an unreadable project member makes both content groups incomplete", async () => {
+	const run = await runPartitions([
+		conversationsPart(),
+		{
+			...COMPLETE_PROJECTS_PART,
+			entries: [
+				...COMPLETE_PROJECTS_PART.entries,
+				{ name: "projects/corrupt.json", content: new RawJson("{") },
+			],
+		},
+		COMPLETE_METADATA_PART,
+	]);
+	assertStreamsSkipped(run, [
+		"conversations",
+		"messages",
+		"projects",
+		"project_documents",
+	]);
+	assert.ok(run.recordsOf("conversations").length > 0);
+});
+
 test("manifest inventory count mismatch skips every content stream instead of only withholding coverage", async () => {
 	const run = await runFullCompletion("manifest", {
 		partitions: [
@@ -5522,7 +5690,7 @@ test("merged export proves the streams it reads alongside five unread categories
 	}
 });
 
-test("missing or truncated conversation entries leave project and document coverage intact", async () => {
+test("a flat conversations file is isolated, but an unreadable split member blocks project coverage", async () => {
 	for (const entries of [
 		[],
 		[{ name: "conversations.json", content: new RawJson("[") }],
@@ -5537,6 +5705,7 @@ test("missing or truncated conversation entries leave project and document cover
 			COMPLETE_METADATA_PART,
 		]);
 		for (const run of [merged, manifest]) {
+			const projectsCovered = run === merged || entries.length === 0;
 			for (const stream of ["conversations", "messages"]) {
 				assert.equal(
 					coverageOf(run.protocolMessages, stream).length,
@@ -5544,16 +5713,19 @@ test("missing or truncated conversation entries leave project and document cover
 					stream,
 				);
 			}
-			assert.equal(coverageOf(run.protocolMessages, "projects")[0]?.covered, 1);
+			assert.equal(
+				coverageOf(run.protocolMessages, "projects")[0]?.covered,
+				projectsCovered ? 1 : undefined,
+			);
 			assert.equal(
 				coverageOf(run.protocolMessages, "project_documents")[0]?.covered,
-				2,
+				projectsCovered ? 2 : undefined,
 			);
 		}
 	}
 });
 
-test("missing or truncated project entries leave conversation and message coverage intact", async () => {
+test("an unreadable split member blocks cross-category coverage, while a flat project is isolated", async () => {
 	for (const entries of [[], projectEntry(0, new RawJson("{"))]) {
 		const merged = await runOldFormat([...CONV_ENTRY, ...entries], {
 			streams: ALL_PLUS_MESSAGES,
@@ -5565,6 +5737,7 @@ test("missing or truncated project entries leave conversation and message covera
 			COMPLETE_METADATA_PART,
 		]);
 		for (const run of [merged, manifest]) {
+			const conversationsCovered = run === merged || entries.length === 0;
 			for (const stream of ["projects", "project_documents"]) {
 				assert.equal(
 					coverageOf(run.protocolMessages, stream).length,
@@ -5574,9 +5747,12 @@ test("missing or truncated project entries leave conversation and message covera
 			}
 			assert.equal(
 				coverageOf(run.protocolMessages, "conversations")[0]?.covered,
-				1,
+				conversationsCovered ? 1 : undefined,
 			);
-			assert.equal(coverageOf(run.protocolMessages, "messages")[0]?.covered, 1);
+			assert.equal(
+				coverageOf(run.protocolMessages, "messages")[0]?.covered,
+				conversationsCovered ? 1 : undefined,
+			);
 		}
 	}
 });

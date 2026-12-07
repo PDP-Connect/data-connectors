@@ -16,6 +16,7 @@ import { definePageShimEntry, type ShimPage } from "../runtime.ts";
 import {
 	bindExportHost,
 	type ExportHostPage,
+	hasPartialArchive,
 	readSavedZipEntryChunk,
 	withExportDownloads,
 } from "../shims/anthropic-export.ts";
@@ -119,6 +120,7 @@ definePageShimEntry((page) => {
 				},
 				page: withExportDownloads(collect.page),
 				readZipEntryChunk: readSavedZipEntryChunk,
+				hasPartialArchive,
 				entriesValidated: true,
 				setExportCover,
 				storeSourceRecords: false,

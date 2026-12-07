@@ -1012,6 +1012,10 @@ interface ProjectZipFile {
 	json: unknown;
 }
 
+function isManifestContentCategory(category: string | undefined) {
+	return category === "conversations" || category === "projects";
+}
+
 /** Which source could contain records this connector reads? Content parts
  * are classified by JSON shape. A flat archive has fixed entry names. */
 function exportEntrySource(name: string, category?: string) {
@@ -1022,7 +1026,7 @@ function exportEntrySource(name: string, category?: string) {
 		if (name.startsWith("projects/") && name.endsWith(".json"))
 			return "projects";
 	}
-	if (category === "conversations" || category === "projects") return category;
+	if (isManifestContentCategory(category)) return category;
 	return undefined;
 }
 
@@ -1269,11 +1273,21 @@ function safeJsonParse(text: string): unknown {
 
 // ─── Multi-part manifest download (new format) ─────────────────────────
 
-interface ManifestPartDownloadResult {
-	category: string;
-	filename: string;
-	outcome: "downloaded" | "download_failed";
-	entries: ManifestPartFile[];
+type ManifestPartDownloadResult = { category: string } & (
+	| { outcome: "downloaded"; entries: ManifestPartFile[] }
+	| { outcome: "download_failed"; entries: readonly [] }
+);
+
+/** Both content categories feed all four content streams by shape. */
+function manifestPartFeedsStream(category: string, stream: string): boolean {
+	if (category === "light_metadata") return stream === ACCOUNT_PROFILE_STREAM;
+	return (
+		isManifestContentCategory(category) &&
+		(stream === CONVERSATIONS_STREAM ||
+			stream === MESSAGES_STREAM ||
+			stream === PROJECTS_STREAM ||
+			stream === PROJECT_DOCUMENTS_STREAM)
+	);
 }
 
 /**
@@ -1288,39 +1302,23 @@ async function downloadManifestPart(
 	dataFile: ManifestDataFile,
 	readChunk?: AnthropicZipEntryChunkReader,
 ): Promise<ManifestPartDownloadResult> {
-	const attempt = await attemptDownload(page, dataFile.export_url);
-	if (!attempt.ready || !attempt.zipPath) {
-		return {
-			category: dataFile.category,
-			filename: dataFile.filename,
-			outcome: "download_failed",
-			entries: [],
-		};
-	}
+	const { category } = dataFile;
+	const failed = { category, outcome: "download_failed", entries: [] } as const;
 	try {
-		const entries = readChunk
-			? await readManifestPartZipChunks(
-					attempt.zipPath,
-					readChunk,
-					dataFile.category,
-				)
-			: readManifestPartZip(attempt.zipPath, dataFile.category);
-		return {
-			category: dataFile.category,
-			filename: dataFile.filename,
-			outcome: "downloaded",
-			entries,
-		};
+		const attempt = await attemptDownload(page, dataFile.export_url);
+		try {
+			if (!attempt.ready || !attempt.zipPath) return failed;
+			const entries = readChunk
+				? await readManifestPartZipChunks(attempt.zipPath, readChunk, category)
+				: readManifestPartZip(attempt.zipPath, category);
+			return { category, outcome: "downloaded", entries };
+		} finally {
+			await attempt.cleanup?.();
+		}
 	} catch (error) {
-		if (!(error instanceof HostArchiveReadError)) throw error;
-		return {
-			category: dataFile.category,
-			filename: dataFile.filename,
-			outcome: "download_failed",
-			entries: [],
-		};
-	} finally {
-		await attempt.cleanup?.();
+		if (readChunk && !(error instanceof HostArchiveReadError)) throw error;
+		// An unreadable part proves no boundary. Keep its URL, path and contents private.
+		return failed;
 	}
 }
 
@@ -1427,29 +1425,30 @@ async function emitLayoutUnrecognizedSkip(
 async function emitManifestPartFailureSkip(
 	emit: (msg: EmittedMessage) => Promise<void>,
 	requested: Map<string, unknown>,
+	skipped: Set<string>,
 	failedParts: readonly ManifestPartDownloadResult[],
 	resumableByNonce: boolean,
 ): Promise<void> {
-	const failedList = failedParts
-		.map((p) => `${p.category} (${p.filename})`)
-		.join(", ");
 	const next = resumableByNonce
-		? "The export request is checkpointed, so the next run downloads " +
-			"the same export again without requesting a new one."
-		: "A fresh export must be requested on the next run — this " +
-			"manifest's other part URLs cannot be reused.";
+		? "The export request is checkpointed, so the next run downloads the same export again if Claude still serves it."
+		: "A fresh export must be requested on a later run — these part URLs cannot be reused.";
 	for (const stream of EXPORT_STREAMS) {
-		if (!requested.has(stream)) {
+		const relevant = failedParts.filter(({ category }) =>
+			manifestPartFeedsStream(category, stream),
+		);
+		if (
+			!requested.has(stream) ||
+			skipped.has(stream) ||
+			relevant.length === 0
+		) {
 			continue;
 		}
+		skipped.add(stream);
 		await emit({
 			type: "SKIP_RESULT",
 			stream,
 			reason: "export_part_download_failed",
-			message:
-				`${failedParts.length} of this export's parts could not be ` +
-				`downloaded (one-shot URL already used, expired, or never ` +
-				`became ready): ${failedList}. ${next}`,
+			message: `${relevant.length} ${relevant.length === 1 ? "part" : "parts"} needed by ${stream} could not be downloaded or read. ${next}`,
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	}
@@ -1484,12 +1483,14 @@ export async function collectAnthropic({
 	sendInteraction,
 	setExportCover,
 	readZipEntryChunk: readHostChunk,
+	hasPartialArchive,
 	entriesValidated,
 	storeSourceRecords = true,
 	bufferMeter = new BufferMeter(),
 	testOverrides,
 }: BrowserCollectContext & {
 	readZipEntryChunk?: AnthropicZipEntryChunkReader;
+	hasPartialArchive?: (path: string) => boolean;
 	entriesValidated?: boolean;
 	storeSourceRecords?: boolean;
 	/** Phone's native cover while the export request is in progress. */
@@ -2132,7 +2133,7 @@ export async function collectAnthropic({
 		browserProfileAppliesToExport: boolean,
 		exportBookkeeping: Pick<
 			AnthropicCursorState,
-			"consumed_export" | "last_export_requested_at"
+			"consumed_export" | "last_export_requested_at" | "pending_export"
 		>,
 		/** In-scope manifest entries whose content matched no known shape,
 		 * counted by the parent stream they would have fed. */
@@ -2149,7 +2150,19 @@ export async function collectAnthropic({
 		 * of an empty account, so projects and project_documents are skipped. */
 		projectsBoundaryMissing = false,
 		manifestIncompleteStreams: readonly string[] = [],
+		failedParts: readonly ManifestPartDownloadResult[] = [],
+		resumableByNonce = false,
 	): Promise<void> {
+		const skipped = new Set(conversationSkipped);
+		if (failedParts.length > 0) {
+			await emitManifestPartFailureSkip(
+				emit,
+				requested,
+				skipped,
+				failedParts,
+				resumableByNonce,
+			);
+		}
 		const selectedConversations: Array<{
 			record: (typeof parsed.conversations)[number];
 			source: SourceRecordEnvelope;
@@ -2183,7 +2196,10 @@ export async function collectAnthropic({
 			}
 		}
 		let profileDelivered = false;
-		if (requested.has(ACCOUNT_PROFILE_STREAM)) {
+		if (
+			requested.has(ACCOUNT_PROFILE_STREAM) &&
+			!skipped.has(ACCOUNT_PROFILE_STREAM)
+		) {
 			const identityVerified = matchesExportRoster(userFiles);
 			const profileAppliesToExport =
 				browserProfileAppliesToExport || identityVerified;
@@ -2325,7 +2341,6 @@ export async function collectAnthropic({
 			deliveredCounts.get(stream)
 				? `${stream} is partial and was not checkpointed.`
 				: `${stream} was not imported and was not checkpointed.`;
-		const skipped = new Set(conversationSkipped);
 		for (const stream of manifestIncompleteStreams) {
 			if (!requested.has(stream) || skipped.has(stream)) {
 				continue;
@@ -2531,6 +2546,7 @@ export async function collectAnthropic({
 		>,
 		parsedProjects: ParsedExport,
 		projectsBoundaryMissing: boolean,
+		archiveIncomplete: boolean,
 	): Promise<void> {
 		if (!readZipEntryChunk)
 			throw new Error("Anthropic incremental export reader is unavailable");
@@ -2540,6 +2556,7 @@ export async function collectAnthropic({
 		// is unrecognized.
 		const emitProjectsWithoutConversations = async () => {
 			if (
+				!archiveIncomplete &&
 				parsedProjects.projects.length === 0 &&
 				!matchesExportRoster(userFiles)
 			) {
@@ -2565,6 +2582,7 @@ export async function collectAnthropic({
 				true,
 				false,
 				projectsBoundaryMissing,
+				archiveIncomplete ? EXPORT_STREAMS : [],
 			);
 		};
 		if (!entriesValidated) {
@@ -2779,6 +2797,7 @@ export async function collectAnthropic({
 			false,
 			false,
 			projectsBoundaryMissing,
+			archiveIncomplete ? EXPORT_STREAMS : [],
 		);
 	}
 
@@ -3190,6 +3209,7 @@ export async function collectAnthropic({
 				);
 				return "done";
 			}
+			const archiveIncomplete = hasPartialArchive?.(attempt.zipPath) === true;
 			const streamedArchive = readZipEntryChunk
 				? await readExportZipMetadata(attempt.zipPath, readZipEntryChunk)
 				: null;
@@ -3211,6 +3231,7 @@ export async function collectAnthropic({
 			// Projects are read from their own entries, so a missing or
 			// unreadable conversations entry does not hide them.
 			if (
+				!archiveIncomplete &&
 				!recognized &&
 				projectFiles.length === 0 &&
 				!matchesExportRoster(userFiles)
@@ -3247,6 +3268,7 @@ export async function collectAnthropic({
 					},
 					parsedProjects,
 					projectsBoundaryMissing,
+					archiveIncomplete,
 				);
 				return "done";
 			}
@@ -3273,6 +3295,7 @@ export async function collectAnthropic({
 				!Array.isArray(conversationsJson),
 				false,
 				projectsBoundaryMissing,
+				archiveIncomplete ? EXPORT_STREAMS : [],
 			);
 			return "done";
 		} catch (error) {
@@ -3301,17 +3324,20 @@ export async function collectAnthropic({
 		resumableByNonce: boolean,
 	): Promise<void> {
 		const dataFiles = manifest.data_files.filter(isManifestDataFile);
-		const wantsProfile = requested.has(ACCOUNT_PROFILE_STREAM);
-		const wantsContent =
-			wantsConversations || wantsMessages || wantsProjects || wantsDocuments;
 		const outOfScopeCategories = new Set<string>();
 		const partsToDownload = dataFiles.filter(({ category }) => {
-			// Both content categories can carry cross-classified records.
-			if (category === "conversations" || category === "projects")
-				return wantsContent;
-			if (category === "light_metadata") return wantsProfile;
-			outOfScopeCategories.add(category);
-			return false;
+			if (
+				!EXPORT_STREAMS.some((stream) =>
+					manifestPartFeedsStream(category, stream),
+				)
+			) {
+				outOfScopeCategories.add(category);
+				return false;
+			}
+			return EXPORT_STREAMS.some(
+				(stream) =>
+					requested.has(stream) && manifestPartFeedsStream(category, stream),
+			);
 		});
 		await progress(`Downloading ${partsToDownload.length} export part(s)...`, {
 			stream: CONVERSATIONS_STREAM,
@@ -3334,15 +3360,9 @@ export async function collectAnthropic({
 		}
 
 		const failed = results.filter((r) => r.outcome === "download_failed");
-		if (failed.length > 0) {
-			await emitManifestPartFailureSkip(
-				emit,
-				requested,
-				failed,
-				resumableByNonce,
-			);
-			return;
-		}
+		const contentPartFailed = failed.some(({ category }) =>
+			isManifestContentCategory(category),
+		);
 
 		// Only accept present, contiguous category-local parts starting at 0.
 		// The real part-numbering contract is not captured in our fixtures;
@@ -3378,6 +3398,7 @@ export async function collectAnthropic({
 				dataFiles.length &&
 			new Set(dataFiles.map((part) => part.filename)).size === dataFiles.length;
 		if (
+			!contentPartFailed &&
 			manifestInventoryComplete &&
 			!dataFiles.some((part) => part.category === "projects") &&
 			(requested.has(PROJECTS_STREAM) ||
@@ -3399,6 +3420,11 @@ export async function collectAnthropic({
 		// in a conversations part.
 		let conversationsSourceFound = false;
 		for (const result of results) {
+			if (
+				result.outcome === "download_failed" ||
+				(contentPartFailed && isManifestContentCategory(result.category))
+			)
+				continue;
 			const accountedMalformedConversations = new Set<unknown>();
 			// In a conversations part, a project discriminator or unmatched shape
 			// must not hide a missing or malformed conversation child list.
@@ -3476,13 +3502,13 @@ export async function collectAnthropic({
 			) {
 				conversationsSourceFound = true;
 			}
-			if (
-				result.category === "conversations" ||
-				result.category === "projects"
-			) {
-				unclassifiedEntries[result.category] +=
-					classified.unclassifiedEntryNames.length;
-			}
+			// A member we could not classify can contain records for either
+			// content group, just like an unreadable part.
+			const unread = classified.unclassifiedEntryNames.length;
+			if (manifestPartFeedsStream(result.category, CONVERSATIONS_STREAM))
+				unclassifiedEntries.conversations += unread;
+			if (manifestPartFeedsStream(result.category, PROJECTS_STREAM))
+				unclassifiedEntries.projects += unread;
 		}
 
 		if (outOfScopeCategories.size > 0) {
@@ -3511,6 +3537,7 @@ export async function collectAnthropic({
 		}
 
 		if (
+			failed.length === 0 &&
 			!recognizedPart &&
 			rawUserProfiles.length === 0 &&
 			manifestInventoryComplete
@@ -3527,12 +3554,17 @@ export async function collectAnthropic({
 		conversationsBoundary =
 			conversationsManifestBoundary && conversationsSourceFound;
 		const parsed = parseClassifiedExport(rawConversations, rawProjects);
+		const { consumed_export, ...requestBookkeeping } = exportBookkeeping;
 		await emitParsed(
 			parsed,
 			exportOrganizationId,
 			rawUserProfiles,
 			browserProfileAppliesToExport,
-			exportBookkeeping,
+			// A healthy conversations checkpoint must keep the nonce while a
+			// sibling stream still needs the export.
+			failed.length > 0 && resumableByNonce && consumed_export
+				? { ...requestBookkeeping, pending_export: consumed_export }
+				: exportBookkeeping,
 			unclassifiedEntries,
 			!conversationsSourceFound,
 			!conversationsManifestBoundary,
@@ -3542,6 +3574,8 @@ export async function collectAnthropic({
 				: metadataManifestBoundary
 					? []
 					: [ACCOUNT_PROFILE_STREAM],
+			failed,
+			resumableByNonce,
 		);
 	}
 }
