@@ -674,6 +674,7 @@ type RequestExportResult =
 			verificationRequired?: true;
 			requestTimedOut?: true;
 			exportMayHaveStarted?: true;
+			pendingNonce?: string;
 			/** Top-level key names (never values) of a 2xx JSON body that
 			 * had neither `nonce` nor `data_files`. */
 			bodyKeys?: string[];
@@ -708,16 +709,19 @@ async function requestExport(
 ): Promise<RequestExportResult> {
 	const performRequest = async ({
 		orgId,
-		timeout,
+		expiresAt,
 	}: {
 		orgId: string;
-		timeout: number | undefined;
+		expiresAt: number | undefined;
 	}): Promise<RequestExportResult> => {
+		const remaining = expiresAt === undefined ? undefined : expiresAt - Date.now();
+		if (remaining !== undefined && remaining <= 0)
+			return { ok: false, status: 0, format: null };
 		const controller = new AbortController();
 		const timer =
-			timeout === undefined
+			remaining === undefined
 				? undefined
-				: setTimeout(() => controller.abort(), timeout);
+				: setTimeout(() => controller.abort(), remaining);
 		try {
 			const res = await fetch(
 				`https://claude.ai/api/organizations/${orgId}/export_data`,
@@ -814,7 +818,7 @@ async function requestExport(
 	};
 	return page.evaluate(performRequest, {
 		orgId: organizationId,
-		timeout: timeoutMs,
+		expiresAt: timeoutMs === undefined ? undefined : Date.now() + timeoutMs,
 	});
 }
 
@@ -2788,17 +2792,27 @@ export async function collectAnthropic({
 		const failure = classifyExportRequestFailure(req, Date.now());
 		const exportMayHaveStarted = failure.exportMayHaveStarted || req.exportMayHaveStarted;
 		if (failure.retryNotBefore || exportMayHaveStarted) {
+			const requestedAt = nowIso();
 			await emit({
 				type: "STATE",
 				stream: CONVERSATIONS_STREAM,
 				cursor: {
-					...priorCursor,
+					...(req.pendingNonce === undefined
+						? priorCursor
+						: cursorWithoutExportRefs(priorCursor)),
 					...(failure.retryNotBefore
 						? { export_retry_not_before: failure.retryNotBefore }
 						: {}),
 					...(exportMayHaveStarted
-						? { last_export_requested_at: nowIso() }
+						? { last_export_requested_at: requestedAt }
 						: {}),
+					...(req.pendingNonce === undefined ? {} : {
+						pending_export: {
+							organization_id: organizationId,
+							nonce: req.pendingNonce,
+							requested_at: requestedAt,
+						},
+					}),
 				},
 			});
 		}
@@ -2880,19 +2894,29 @@ export async function collectAnthropic({
 			verificationRequired: true,
 		};
 		const cover = setExportCover;
+		let coverUpdates = Promise.resolve();
+		const showCover = (screen: "waiting" | "hidden") => {
+			if (cover) coverUpdates = coverUpdates.then(() => cover(screen)).catch(() => {});
+		};
 		let cancelled = false;
+		const interactionAbort = new AbortController();
+		let dispatched: Promise<RequestExportResult> | undefined;
+		const post = () => budget.wait((timeout) => {
+			if (cancelled) return Promise.resolve(verificationFailure);
+			dispatched = requestExport(page, orgId, timeout).catch((): RequestExportResult => ({
+				ok: false,
+				status: 0,
+				format: null,
+				requestTimedOut: true,
+			}));
+			return dispatched;
+		});
 
 		async function run(): Promise<RequestExportResult> {
-			if (cover) await budget.wait(() => cover("waiting"));
-			const first = await budget.wait((timeout) =>
-				requestExport(page, orgId, timeout),
-			);
-			if (!first.ok && first.requestTimedOut) return verificationFailure;
-			if (first.ok) {
-				verificationFailure = { ...verificationFailure, exportMayHaveStarted: true };
-				return first;
-			}
-			if (!first.verificationRequired) return first;
+			showCover("waiting");
+			const first = await post();
+			if (!first.ok && first.requestTimedOut) throw new Error("Claude export request outcome is uncertain");
+			if (first.ok || !first.verificationRequired) return first;
 			verificationFailure = first;
 
 			await budget.wait((timeout) =>
@@ -2906,40 +2930,29 @@ export async function collectAnthropic({
 					stream: CONVERSATIONS_STREAM,
 				}),
 			);
-			if (cover) await budget.wait(() => cover("hidden"));
+			showCover("hidden");
 
-			const retry = async () => {
-				await budget.wait((timeout) =>
-					page.waitForTimeout(Math.min(EXPORT_VERIFICATION_POLL_MS, timeout)),
-				);
-				if (cancelled) return first;
-				const result = await budget.wait((timeout) =>
-					requestExport(page, orgId, timeout).catch(() => first),
-				);
-				if (result.ok) {
-					verificationFailure = { ...verificationFailure, exportMayHaveStarted: true };
-					return result;
-				}
-				if (result.status === 0) return first;
-				if (!result.verificationRequired)
-					throw new Error("Claude stopped accepting verification polls");
-				return result;
-			};
 			const poll = async (): Promise<RequestExportResult> => {
 				let result: RequestExportResult = first;
 				while (!result.ok && result.verificationRequired && !cancelled) {
-					result = await retry();
+					await budget.wait((timeout) =>
+						page.waitForTimeout(Math.min(EXPORT_VERIFICATION_POLL_MS, timeout)),
+					);
+					result = await post();
+					if (!result.ok && result.requestTimedOut)
+						throw new Error("Claude export request outcome is uncertain");
+					if (!result.ok && result.status === 0) result = first;
 				}
 				return result;
 			};
 
 			if (cover) {
 				const result = await poll();
-				await budget.wait(() => cover("waiting"));
+				showCover("waiting");
 				return result;
 			}
-			// A provider success is not a host acknowledgment. Keep both gates,
-			// and don't dispatch a late prompt if its host preparation stalls.
+			// The Desktop prompt can finish independently of the provider poll.
+			// Only a successful provider response needs the host acknowledgment.
 			const interaction = budget.wait(() =>
 				manualAction(
 					{ page, message: EXPORT_VERIFICATION_INSTRUCTION },
@@ -2950,45 +2963,50 @@ export async function collectAnthropic({
 								...request,
 								timeout_seconds: Math.ceil(timeout / 1000),
 							});
-						}),
+						}, interactionAbort.signal),
 				),
+				interactionAbort.signal,
 			).then((response) => {
-				if (response.status !== "success") {
-					cancelled = true;
+				if (response.status !== "success")
 					throw new Error("Claude export verification interaction did not complete");
-				}
 			});
-			const [result] = await Promise.all([poll(), interaction]);
-			return result;
+			const result = poll();
+			return Promise.race([
+				result.then(async (value) => {
+					if (value.ok) await interaction;
+					return value;
+				}),
+				interaction.then(() => result),
+			]);
 		}
 
-		let result: RequestExportResult;
 		try {
-			result = await run();
+			return await run();
 		} catch {
-			result = verificationFailure;
+			cancelled = true;
+			interactionAbort.abort();
+			if (!dispatched) return verificationFailure;
+			const acknowledged = await budget.settleRequest(dispatched);
+			if (acknowledged?.ok) {
+				return {
+					...verificationFailure,
+					exportMayHaveStarted: true,
+					...(acknowledged.format === "old" ? { pendingNonce: acknowledged.nonce } : {}),
+				};
+			}
+			if (!acknowledged || acknowledged.requestTimedOut)
+				return { ...verificationFailure, exportMayHaveStarted: true };
+			if (acknowledged.status !== 0 && !acknowledged.verificationRequired)
+				return acknowledged;
+			return verificationFailure;
 		} finally {
 			cancelled = true;
+			interactionAbort.abort();
+			showCover("hidden");
+			// Cover commands stay ordered, but the display result cannot
+			// replace a provider response or extend the verification budget.
+			if (cover) await budget.wait(() => coverUpdates).catch(() => {});
 		}
-		if (cover) {
-			let hideStarted = false;
-			try {
-				await budget.wait(() => {
-					hideStarted = true;
-					return cover("hidden");
-				});
-			} catch {
-				// Initiate best-effort display cleanup if the deadline prevented
-				// the bounded cleanup from starting. Never wait a second time.
-				if (!hideStarted) {
-					void Promise.resolve()
-						.then(() => cover("hidden"))
-						.catch(() => {});
-				}
-				result = verificationFailure;
-			}
-		}
-		return result;
 	}
 
 	/** Returns "link_spent" when a resumed export can no longer be
