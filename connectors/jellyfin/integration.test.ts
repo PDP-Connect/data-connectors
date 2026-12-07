@@ -281,10 +281,10 @@ class FakeJellyfinServer {
 							}));
 							res.writeHead(200);
 							res.end(JSON.stringify({ Items: items, TotalRecordCount: 100 }));
-						} else if (startIndex === 500) {
+						} else if (startIndex === 50) {
 							const items = Array.from({ length: 50 }, (_, i) => ({
-								Id: `item-${500 + i}`,
-								Name: `Item ${500 + i}`,
+								Id: `item-${50 + i}`,
+								Name: `Item ${50 + i}`,
 								Type: "Movie",
 								UserData: { PlayCount: 0, Played: false },
 							}));
@@ -421,6 +421,7 @@ test("e2e: items coverage declares the server-reported TotalRecordCount as the d
 		// The denominator is the server's own inventory size, not the emit count:
 		// the fake server reports 100 and serves 100 across two pages.
 		assert.equal(coverage.considered, 100);
+		assert.equal(coverage.covered, 100);
 		assert.equal(
 			coverage.covered,
 			records.filter((r) => r.stream === "items").length,

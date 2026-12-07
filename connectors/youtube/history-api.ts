@@ -11,8 +11,8 @@
  * itself sends. The first page is the page-load data (`ytInitialData`).
  *
  * Rows and end evidence come from the same response, so every row is
- * accounted for: a page is usable only when each video entry in its item
- * sections parsed. The continuation facts come from the shared
+ * accounted for: parsed rows retain their source positions, and a page with
+ * an unreadable video cannot prove complete history. The continuation facts come from the shared
  * `HISTORY_RESPONSE_EVIDENCE_SOURCE` parser that Desktop uses.
  *
  * Like page-evidence.ts, the page code is one string, so the function sent to
@@ -53,6 +53,8 @@ export interface HistoryApiPage {
 	readonly evidence: HistoryResponseEvidence | null;
 	/** Parsed videos in page order, each with its section's date label. */
 	readonly rows: readonly BrowserVideo[];
+	/** Zero-based source video positions, excluding non-video entries. */
+	readonly rowPositions: readonly number[];
 	/** Video entries found in the page's item sections. */
 	readonly videoItems: number;
 	/** Entries that are not single videos (Shorts shelves, messages). */
@@ -189,6 +191,7 @@ const HISTORY_API_FUNCTION = String.raw`async (request) => {
 	const UNSECTIONED_SKIPPED = new Set(["shortsLockupViewModel", "reelItemRenderer"]);
 	const readRows = (root) => {
 		const rows = [];
+		const rowPositions = [];
 		let videoItems = 0;
 		let skippedItems = 0;
 		let visited = 0;
@@ -215,8 +218,11 @@ const HISTORY_API_FUNCTION = String.raw`async (request) => {
 						skippedItems += 1;
 						continue;
 					}
+					if (parsed) {
+						rows.push(parsed);
+						rowPositions.push(videoItems);
+					}
 					videoItems += 1;
-					if (parsed) rows.push(parsed);
 				}
 				return;
 			}
@@ -236,10 +242,10 @@ const HISTORY_API_FUNCTION = String.raw`async (request) => {
 			}
 		};
 		visit(root);
-		return { rows, videoItems, skippedItems, bounded: visited <= 20000 };
+		return { rows, rowPositions, videoItems, skippedItems, bounded: visited <= 20000 };
 	};
 	const failed = (failure, status = null) => ({
-		ok: false, failure, status, signedIn: false, evidence: null, rows: [], videoItems: 0, skippedItems: 0,
+		ok: false, failure, status, signedIn: false, evidence: null, rows: [], rowPositions: [], videoItems: 0, skippedItems: 0,
 	});
 	const page = (data, requestedToken, status) => {
 		const read = readRows(data);
@@ -260,6 +266,7 @@ const HISTORY_API_FUNCTION = String.raw`async (request) => {
 				new Set(),
 			),
 			rows: read.rows,
+			rowPositions: read.rowPositions,
 			videoItems: read.videoItems,
 			skippedItems: read.skippedItems,
 		};

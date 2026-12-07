@@ -1593,8 +1593,8 @@ async function emitGistsPage(
  * GitHub.com's public events timeline returns at most 300 events from the
  * past 30 days; older history is not available from GitHub to any caller.
  * There is no `since` query param, so incrementality is emit-side: skip any
- * event whose `created_at` is at or before the stored cursor rather than
- * asking the API to filter. This limit is stated honestly in the manifest
+ * event whose `created_at` is strictly before the stored cursor. Events at
+ * the saved second keep their stable IDs when re-emitted, preserving late ties. This limit is stated honestly in the manifest
  * description, not silently truncated.
  */
 const GITHUB_EVENTS_MAX_PAGES = 3;
@@ -1615,7 +1615,7 @@ function emitEventsPage(
 	let droppedMalformed = 0;
 	const emitted: Promise<void>[] = [];
 	for (const e of items) {
-		if (priorCreatedAt && e.created_at && e.created_at <= priorCreatedAt) {
+		if (priorCreatedAt && e.created_at && e.created_at < priorCreatedAt) {
 			return { droppedMalformed, emitted, latest, stop: true };
 		}
 		const rec = eventRecord(e);

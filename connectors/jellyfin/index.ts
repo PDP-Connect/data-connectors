@@ -93,7 +93,9 @@ import {
 // ─── Configuration ────────────────────────────────────────────────────────
 
 let MAX_JSON_BYTES = 50 * 1024 * 1024; // 50MB per response (streaming byte cap, injectable for testing)
-let MAX_PAGES_PER_STREAM = 1000; // Guard against infinite pagination (injectable for testing)
+// Jellyfin uses offsets over a mutable library with no stable snapshot. Bound
+// runaway enumeration if reordered results never reach the end.
+let MAX_PAGES_PER_STREAM = 1000;
 
 // A bounded in-run retry budget can still end in a transient provider error.
 // Keep those errors eligible for the runtime's cross-run recovery path while
@@ -138,7 +140,7 @@ function validateBaseUrl(urlStr: string): URL {
 	const isLoopback =
 		url.hostname === "localhost" ||
 		url.hostname === "127.0.0.1" ||
-		url.hostname === "::1";
+		url.hostname === "[::1]";
 	if (url.protocol === "http:" && !isLoopback) {
 		throw new Error("jellyfin_base_url_requires_https_non_loopback");
 	}
@@ -352,7 +354,7 @@ async function jellyfinRequest<T>(
 				if (retryResult.value.status < 200 || retryResult.value.status >= 300) {
 					throw new Error(`jellyfin_http_${String(retryResult.value.status)}`);
 				}
-				return JSON.parse(retryResult.value.body) as T;
+				return parseJellyfinJson<T>(retryResult.value.body);
 			}
 		}
 		throw new Error("jellyfin_auth_failed");
@@ -360,7 +362,19 @@ async function jellyfinRequest<T>(
 	if (result.value.status < 200 || result.value.status >= 300) {
 		throw new Error(`jellyfin_http_${String(result.value.status)}`);
 	}
-	return JSON.parse(result.value.body) as T;
+	return parseJellyfinJson<T>(result.value.body);
+}
+
+function parseJellyfinJson<T>(body: string): T {
+	try {
+		return JSON.parse(body) as T;
+	} catch {
+		throw createConnectorFailure(
+			"jellyfin_malformed_response",
+			"jellyfin_malformed_response: Jellyfin returned an unreadable response",
+			{ retryable: true },
+		);
+	}
 }
 
 interface AuthenticateByNameResult {
@@ -862,15 +876,13 @@ async function fetchLibraries(
 }
 
 async function collectLibraries(
-	conn: JellyfinConn,
+	views: readonly Record<string, unknown>[],
 	ctx: Pick<CollectContext, "emit" | "emitRecord" | "progress" | "state">,
 	now: string,
 ): Promise<void> {
 	const { state, emitRecord, emit, progress } = ctx;
-	await progress("Fetching Jellyfin libraries", { stream: "libraries" });
 
 	const libraryCursor = openLibraryCursor(state);
-	const views = await fetchLibraries(conn);
 
 	for (const view of views) {
 		const rec = libraryRecord(view);
@@ -911,7 +923,9 @@ async function collectItemsForLibrary(
 	let pageCount = 0;
 	let priorTotal: number | undefined;
 	let lastPageFingerprint: string | undefined; // Full ordered-ID fingerprint of the previous page
-	let covered = 0;
+	// Repeated IDs can be emitted safely under stable IDs, but they cannot
+	// cover two distinct positions in the source's inventory.
+	const coveredIds = new Set<string>();
 
 	while (hasMore) {
 		// Guard against infinite pagination (max pages configurable for testing)
@@ -961,15 +975,20 @@ async function collectItemsForLibrary(
 
 		for (const item of pageItems) {
 			const rec = itemRecord(item as Record<string, unknown>, libraryId);
-			if (validateRecord("items", rec).ok) {
-				covered += 1;
+			if (typeof rec.id === "string" && validateRecord("items", rec).ok) {
+				coveredIds.add(rec.id);
 			}
 			await emitRecord("items", rec);
 		}
 
 		lastPageFingerprint = currentPageFingerprint;
 
-		startIndex += pageSize;
+		if (pageItems.length === 0 && startIndex < totalCount) {
+			throw new Error(
+				`jellyfin_pagination_non_advancing: library ${libraryId} returned an empty nonfinal page at offset ${startIndex}`,
+			);
+		}
+		startIndex += pageItems.length;
 		hasMore = startIndex < totalCount;
 		pageCount += 1;
 	}
@@ -979,22 +998,21 @@ async function collectItemsForLibrary(
 	// stop above. A library that paginated at least once always has it; the
 	// `?? 0` only covers the unreachable no-page case (the loop runs at least
 	// once and throws when the field is missing).
-	return { considered: priorTotal ?? 0, covered };
+	return { considered: priorTotal ?? 0, covered: coveredIds.size };
 }
 
 async function collectItems(
 	conn: JellyfinConn,
+	views: readonly Record<string, unknown>[],
 	ctx: Pick<CollectContext, "emit" | "emitRecord" | "progress" | "state">,
 	now: string,
 ): Promise<void> {
 	const { state, emit, progress } = ctx;
-	await progress("Fetching Jellyfin items", { stream: "items" });
 
 	if (!state.items || typeof state.items !== "object") {
 		state.items = {};
 	}
 
-	const views = await fetchLibraries(conn);
 	let totalItemsCovered = 0;
 	let totalItemsConsidered = 0;
 
@@ -1018,7 +1036,7 @@ async function collectItems(
 	// The denominator is the sum of each library's source-reported
 	// `TotalRecordCount`, measured at the pagination site and independent of what
 	// was emitted. `items` has no unchanged-suppression lane — every paged item is
-	// emitted — so the schema-valid count is the honest covered numerator, and a
+	// emitted — so the distinct schema-valid count is the covered numerator, and a
 	// library that reported more items than it served reads partial rather than
 	// complete.
 	await emit(
@@ -1040,7 +1058,7 @@ async function collectItems(
 	);
 }
 
-/** Map a collect() failure to a SKIP_RESULT reason for both streams. */
+/** Map a collect() failure to a SKIP_RESULT reason. */
 function skipReasonFor(message: string): { reason: string; message: string } {
 	if (message === "jellyfin_auth_failed") {
 		return {
@@ -1063,11 +1081,15 @@ function skipReasonFor(message: string): { reason: string; message: string } {
 		};
 	}
 	if (message.startsWith("jellyfin_http_")) {
-		// HTTP errors during libraries fetch affect both; during items affect only items.
-		// Since we can't easily distinguish, emit for both conservatively.
 		return {
 			reason: "jellyfin_http_error",
 			message: `Jellyfin HTTP error: ${message}`,
+		};
+	}
+	if (message.startsWith("jellyfin_malformed_response:")) {
+		return {
+			reason: "jellyfin_malformed_response",
+			message: "Jellyfin returned an unreadable response. Try again.",
 		};
 	}
 	return { reason: "jellyfin_error", message: `Jellyfin error: ${message}` };
@@ -1075,12 +1097,26 @@ function skipReasonFor(message: string): { reason: string; message: string } {
 
 async function emitErrorSkipResults(
 	emit: CollectContext["emit"],
+	streams: ReadonlySet<string>,
 	error: unknown,
 ): Promise<void> {
 	const message = error instanceof Error ? error.message : String(error);
 	const { reason, message: skipMessage } = skipReasonFor(message);
-	for (const stream of ["libraries", "items"]) {
-		await emit({ type: "SKIP_RESULT", stream, reason, message: skipMessage });
+	for (const stream of streams) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason,
+			message: skipMessage,
+			...(reason === "jellyfin_malformed_response"
+				? {
+						recovery_hint: {
+							action: "retry_by_runtime",
+							retryable: true,
+						} as const,
+					}
+				: {}),
+		});
 	}
 }
 
@@ -1208,6 +1244,9 @@ async function collect(ctx: CollectContext): Promise<void> {
 	// it hands to `resolveConnection` is shared run-wide rather than reset per
 	// stream/library/page.
 	const repairBudget = createRepairBudget();
+	const remaining = new Set(
+		["libraries", "items"].filter((stream) => requested.has(stream)),
+	);
 
 	try {
 		const conn = await resolveConnection(
@@ -1220,14 +1259,23 @@ async function collect(ctx: CollectContext): Promise<void> {
 			repairBudget,
 		);
 
-		if (requested.has("libraries")) {
-			await collectLibraries(conn, ctx, now);
+		if (remaining.size === 0) return;
+		const firstStream = remaining.has("libraries") ? "libraries" : "items";
+		await progress(`Fetching Jellyfin ${firstStream}`, { stream: firstStream });
+		const views = await fetchLibraries(conn);
+		if (remaining.has("libraries")) {
+			await collectLibraries(views, ctx, now);
+			remaining.delete("libraries");
 		}
-		if (requested.has("items")) {
-			await collectItems(conn, ctx, now);
+		if (remaining.has("items")) {
+			if (firstStream !== "items") {
+				await progress("Fetching Jellyfin items", { stream: "items" });
+			}
+			await collectItems(conn, views, ctx, now);
+			remaining.delete("items");
 		}
 	} catch (error) {
-		await emitErrorSkipResults(emit, error);
+		await emitErrorSkipResults(emit, remaining, error);
 		throw error;
 	}
 }

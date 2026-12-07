@@ -432,3 +432,25 @@ test("history video entries outside a dated section are counted, so the walk can
 		["aaaaaaaaaaa"],
 	);
 });
+
+test("history page retains source positions around an unreadable video", async () => {
+	const { value } = await inPage(
+		{
+			ytInitialData: initialData([
+				section("Today", [
+					lockup("aaaaaaaaaaa"),
+					videoRenderer("invalid"),
+					videoRenderer("bbbbbbbbbbb"),
+				]),
+				next("t1"),
+			]),
+		},
+		() => readHistoryApiPage({ mode: "bootstrap" }),
+	);
+	assert.deepEqual(
+		value.rows.map((row) => row.video_id),
+		["aaaaaaaaaaa", "bbbbbbbbbbb"],
+	);
+	assert.equal(value.videoItems, 3);
+	assert.deepEqual(value.rowPositions, [0, 2]);
+});
