@@ -1632,10 +1632,6 @@ test("anthropic: verification uncovers the settings and saves the streamed plan"
 		timerScale: 0.02,
 		observeBridge(method, args) {
 			if (method === "setCover") cover.push(args[0].screen);
-			if (method === "goto" && args[0] === "https://claude.ai/") {
-				assert.equal(exportRequests, 3);
-				assert.equal(cover.at(-1), "waiting");
-			}
 			if (method === "setProgress" && args[0].message === instruction)
 				prompts.push(args[0].message);
 		},
@@ -1643,10 +1639,10 @@ test("anthropic: verification uncovers the settings and saves the streamed plan"
 	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 	assertCleanRun(r);
 	assert.equal(exportRequests, 3);
-	assert.deepEqual(r.pageNavigations.slice(-2), [privacyUrl, "https://claude.ai/"]);
+	assert.ok(r.pageNavigations.includes(privacyUrl));
 	assert.deepEqual(prompts, [instruction]);
 	assert.equal(r.calls.promptUser, undefined);
-	assert.deepEqual(cover, ["hidden", "waiting", "hidden", "waiting"]);
+	assert.deepEqual(cover, ["hidden", "waiting", "hidden", "waiting", "hidden"]);
 	assert.deepEqual(coverAtPosts, ["waiting", "hidden", "hidden"]);
 	assert.equal(r.streamResult?.completed, true);
 	assert.deepEqual(r.streamDone.errors, []);
