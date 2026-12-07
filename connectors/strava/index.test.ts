@@ -382,15 +382,71 @@ test("a second run resumes from the cursor rather than re-reading everything", a
 				| undefined;
 			assert.equal(state?.cursor?.last_start_time, "2024-06-01T06:00:00Z");
 
-			// Same archive, second import: everything is at or before the cursor.
+			// Same archive, second import: everything before the cursor collapses.
+			// An activity at the cursor's own instant is read again by id, since a
+			// later export may add a different activity with the same start time.
 			const second = await run(dir, {
 				activities: { last_start_time: "2024-06-01T06:00:00Z" },
 			});
+			const again = recordsOf(second, "activities");
 			assert.equal(
-				recordsOf(second, "activities").length,
-				0,
-				"an overlapping re-import must collapse, not double-count",
+				again.length,
+				1,
+				"only the boundary-instant activity repeats",
 			);
+			assert.equal(again[0]?.start_time, "2024-06-01T06:00:00Z");
+		},
+	);
+});
+
+test("incremental import keeps offset siblings and newly added same-instant activities", async () => {
+	const boundary = ROW_RIDE.replace("11385479491", "11385479492").replace(
+		"2024-06-01T06:00:00Z",
+		"2024-06-01T03:00:00+0200",
+	);
+	const later = ROW_RIDE.replace("11385479491", "11385479493").replace(
+		"2024-06-01T06:00:00Z",
+		"2024-06-01T02:00:00Z",
+	);
+	await withImportDir(
+		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${boundary}\n${later}\n` },
+		async (dir) => {
+			const result = await run(dir, {
+				activities: { last_start_time: "2024-06-01T06:00:00+05:00" },
+			});
+			const rows = recordsOf(result, "activities");
+			assert.equal(rows.length, 2);
+			assert.ok(rows.some((r) => r.start_time === "2024-06-01T02:00:00Z"));
+			assert.ok(
+				rows.some((r) =>
+					String(r.start_time).startsWith("2024-06-01T03:00:00"),
+				),
+			);
+			const state = messagesOf(result, "STATE").at(-1) as {
+				cursor?: Record<string, unknown>;
+			};
+			assert.equal(state.cursor?.last_start_time, "2024-06-01T02:00:00Z");
+		},
+	);
+});
+
+test("an offset-bearing record produces a canonical checkpoint, preserving its source offset", async () => {
+	const offset = ROW_RIDE.replace(
+		"2024-06-01T06:00:00Z",
+		"2024-06-01T06:00:00+05:00",
+	);
+	await withImportDir(
+		{ "activities.csv": `${HEADER}\n${offset}\n` },
+		async (dir) => {
+			const result = await run(dir);
+			assert.equal(
+				recordsOf(result, "activities")[0]?.start_time,
+				"2024-06-01T06:00:00+05:00",
+			);
+			const state = messagesOf(result, "STATE").at(-1) as {
+				cursor?: Record<string, unknown>;
+			};
+			assert.equal(state.cursor?.last_start_time, "2024-06-01T01:00:00Z");
 		},
 	);
 });
@@ -406,7 +462,7 @@ test("unreadable rows do NOT stall the cursor — they fail identically next run
 			// Holding here would stall for ever: those rows are unreadable on every
 			// future import too, so the connector would re-read the whole archive
 			// each time and "the second run resumes" would never be true.
-			assert.equal(state?.cursor?.last_start_time, "2024-05-20T13:05:32");
+			assert.equal(state?.cursor?.last_start_time, "2024-05-20T13:05:32Z");
 		},
 	);
 });
@@ -434,8 +490,8 @@ test("a full refresh ignores the cursor, so edits at source can propagate", asyn
 		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${ROW_RIDE}\n` },
 		async (dir) => {
 			const state = { activities: { last_start_time: "2024-06-01T06:00:00Z" } };
-			// Incremental: everything is at or before the cursor, so nothing moves.
-			assert.equal(recordsOf(await run(dir, state), "activities").length, 0);
+			// Incremental: only the activity at the cursor's own instant is read again.
+			assert.equal(recordsOf(await run(dir, state), "activities").length, 1);
 			// Full refresh: the owner is asking for the archive re-read whole,
 			// which is the only way a renamed or re-typed activity ever reaches a
 			// reader — an edit does not move the activity in time.

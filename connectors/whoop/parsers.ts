@@ -115,23 +115,31 @@ export function sleepRecords(source: WhoopCycleRecord): RecordData[] {
 }
 
 export function workoutRecords(source: WhoopCycleRecord): RecordData[] {
-	return (source.workouts ?? []).map((workout) => {
+	// A workout without an activity_id cannot be given a stable record id, so it
+	// is left out here and counted by unidentifiedWorkoutCount; the rest of the
+	// cycle's records are still valid.
+	return (source.workouts ?? []).flatMap((workout) => {
 		if (!workout.activity_id) {
-			throw new Error(
-				`whoop_schema_drift: workout in cycle ${String(source.cycle.id)} has no activity_id`,
-			);
+			return [];
 		}
-		return {
-			id: workout.activity_id,
-			cycle_id: source.cycle.id,
-			during: workout.during ?? null,
-			start_at: rangeStart(workout.during),
-			end_at: rangeEnd(workout.during),
-			timezone_offset: workout.timezone_offset ?? null,
-			sport_id: workout.sport_id ?? null,
-			kilojoules: workout.kilojoules ?? null,
-			average_heart_rate: workout.average_heart_rate ?? null,
-			max_heart_rate: workout.max_heart_rate ?? null,
-		};
+		return [
+			{
+				id: workout.activity_id,
+				cycle_id: source.cycle.id,
+				during: workout.during ?? null,
+				start_at: rangeStart(workout.during),
+				end_at: rangeEnd(workout.during),
+				timezone_offset: workout.timezone_offset ?? null,
+				sport_id: workout.sport_id ?? null,
+				kilojoules: workout.kilojoules ?? null,
+				average_heart_rate: workout.average_heart_rate ?? null,
+				max_heart_rate: workout.max_heart_rate ?? null,
+			},
+		];
 	});
+}
+
+export function unidentifiedWorkoutCount(source: WhoopCycleRecord): number {
+	return (source.workouts ?? []).filter((workout) => !workout.activity_id)
+		.length;
 }

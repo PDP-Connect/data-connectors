@@ -192,3 +192,34 @@ test("an OTP page survives a cached-token probe during sign-in", async () => {
     else Reflect.deleteProperty(globalThis, "location");
   }
 });
+
+for (const probeStatus of [0, 429, 503]) {
+  test(`an existing Oura grant waits after an unverifiable probe of ${probeStatus} without asking for sign-in`, async () => {
+    const entry = {
+      accessToken: "fixture-access", refreshToken: "fixture-refresh",
+      clientId: "fixture-app", clientSecret: "fixture-app-secret",
+      expiresAt: Date.now() + 3_600_000, account: ACCOUNT,
+    };
+    const page = {
+      evaluate: async (fn: (...args: never[]) => unknown) => {
+        const call = fn.toString();
+        if (call.includes("/api/auth/get-session")) {
+          return {status: "signed_in", email: "synthetic@example.test", account: ACCOUNT};
+        }
+        if (call.includes("localStorage.getItem")) return entry;
+        if (call.includes("/authn/")) return false;
+        if (call.includes("location.origin")) return new URL(PORTAL).origin;
+        throw new Error("unexpected synthetic browser call");
+      },
+      context: () => ({request: {
+        get: async () => {
+          if (!probeStatus) throw new Error("synthetic transport failure");
+          return {status: () => probeStatus, dispose: async () => {}};
+        },
+      }}),
+    } as unknown as Page;
+    let prompts = 0;
+    await assert.rejects(ensureOuraApiAccess(page, async () => { prompts++; }), /^Error: oura_token_unverifiable:/);
+    assert.equal(prompts, 0);
+  });
+}

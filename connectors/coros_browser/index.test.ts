@@ -714,3 +714,31 @@ test("collect: the request budget stops the run with source_limit_reached", asyn
 		"source_limit_reached",
 	]);
 });
+
+test("collect: retries an empty nonterminal page once without advancing the cursor", async () => {
+	const data = fixtureData();
+	const base = data.activities[1] as Record<string, unknown>;
+	data.activities = Array.from({ length: 111 }, (_, i) => ({
+		...base,
+		labelId: `47600000000000${String(1000 + i)}`,
+		startTime: 1794151800 - i * 60,
+	}));
+	data.emptyActivityPage = 2;
+	const { page, paths } = fakePage(corosApi(data));
+	const saved = { v: 1, floor: "2016-01-01", next_day: "2026-11-09" };
+	const { ctx, messages, records } = context(
+		page,
+		{ activities: undefined },
+		{ activities: saved },
+	);
+	await collectCorosBrowser(ctx, FAST, NOW);
+	assert.equal(paths.filter((p) => p.includes("pageNumber=2")).length, 2);
+	assert.ok(
+		skipsOf(messages).some(
+			([stream, reason]) =>
+				stream === "activities" && reason === "collection_interrupted",
+		),
+	);
+	assert.deepEqual(idsOf(records, "activities"), []);
+	assert.deepEqual(statesOf(messages).activities, saved);
+});
