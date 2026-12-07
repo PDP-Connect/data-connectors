@@ -317,6 +317,29 @@ test("a short nonfinal page does not complete the Strava inventory", async () =>
 	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, true);
 });
 
+test("one duplicate-only page does not hide later Strava activities", async () => {
+	const models = JSON.parse(syntheticActivityPages(5)["1"] as string).models;
+	const h = harness(BOTH);
+	const log: string[] = [];
+	const page = (n: number, rows: unknown[]) =>
+		JSON.stringify({ models: rows, page: n, perPage: 3, total: 5 });
+	await withStrava(
+		listFetcher(
+			{
+				"1": page(1, models.slice(0, 2)),
+				"2": page(2, models.slice(0, 2).reverse()),
+				"3": page(3, models.slice(2)),
+			},
+			log,
+		),
+		() => collectStravaBrowser(h.ctx, FAST),
+	);
+	assert.equal(log.length, 3);
+	assert.equal(h.of("activities").length, 5);
+	assert.equal(h.skips().length, 0);
+	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, true);
+});
+
 test("a reordered page without new Strava IDs retries without checkpointing", async () => {
 	const models = JSON.parse(syntheticActivityPages(2)["1"] as string).models;
 	const h = harness(BOTH);
@@ -328,13 +351,13 @@ test("a reordered page without new Strava IDs retries without checkpointing", as
 			{
 				"1": page(1, models),
 				"2": page(2, [...models].reverse()),
-				"3": page(3, []),
+				"3": page(3, models),
 			},
 			log,
 		),
 		() => collectStravaBrowser(h.ctx, FAST),
 	);
-	assert.equal(log.length, 2);
+	assert.equal(log.length, 3);
 	assert.equal(h.of("activities").length, 2);
 	assert.equal(h.skips()[0]?.reason, "collection_interrupted");
 	const hint = h.skips()[0]?.recovery_hint;

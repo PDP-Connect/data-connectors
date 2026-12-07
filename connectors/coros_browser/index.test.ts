@@ -690,7 +690,7 @@ test("collect: rows none of which parse mean COROS changed shape: source_unreada
 	]);
 });
 
-test("collect: one unreadable row among good ones is counted, not emitted", async () => {
+test("collect: one unreadable row among good ones preserves good records without advancing the failed window", async () => {
 	const data = fixtureData();
 	const base = data.activities[1] as Record<string, unknown>;
 	data.activities.push({ ...base, labelId: "476000000000000299", avgHr: 900 });
@@ -700,7 +700,18 @@ test("collect: one unreadable row among good ones is counted, not emitted", asyn
 	assert.equal(idsOf(records, "activities").length, 3);
 	const progress = messages.find((m) => m.type === "PROGRESS");
 	assert.equal(progress?.type === "PROGRESS" && progress.count, 1);
-	assert.deepEqual(skipsOf(messages), []);
+	assert.deepEqual(skipsOf(messages), [
+		[
+			"activities",
+			"collection_interrupted",
+			{ action: "retry_by_runtime", retryable: true },
+		],
+	]);
+	assert.deepEqual(statesOf(messages).activities, {
+		v: 1,
+		floor: "2016-01-01",
+		next_day: "2026-11-04",
+	});
 });
 
 test("collect: the request budget stops the run with source_limit_reached", async () => {
@@ -786,3 +797,93 @@ test("collect: a shorter total on the retry cannot hide a later activity page", 
 	assert.equal(idsOf(records, "activities").length, 111);
 	assert.deepEqual(skipsOf(messages), []);
 });
+
+for (const totalPage of [2, 1, undefined]) {
+	test(`collect: an advertised empty final page with total ${String(totalPage)} retries and holds progress`, async () => {
+		const data = fixtureData();
+		const base = data.activities[1] as Record<string, unknown>;
+		data.activities = Array.from({ length: 51 }, (_, i) => ({
+			...base,
+			labelId: `47600000000000${String(1000 + i)}`,
+			startTime: 1794151800 - i * 60,
+		}));
+		const api = corosApi(data, (_data, path) => {
+			if (
+				!path.startsWith("/activity/query?") ||
+				!path.includes("pageNumber=2")
+			)
+				return;
+			return {
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({
+					result: "0000",
+					data: { pageNumber: 2, totalPage, dataList: [] },
+				}),
+			};
+		});
+		const { page, paths } = fakePage(api);
+		const saved = { v: 1, floor: "2016-01-01", next_day: "2026-11-09" };
+		const { ctx, messages, records } = context(
+			page,
+			{ activities: undefined },
+			{ activities: saved },
+		);
+		await collectCorosBrowser(ctx, FAST, NOW);
+		assert.equal(
+			paths.filter((path) => path.includes("pageNumber=2")).length,
+			2,
+			String(totalPage),
+		);
+		assert.deepEqual(skipsOf(messages), [
+			[
+				"activities",
+				"collection_interrupted",
+				{ action: "retry_by_runtime", retryable: true },
+			],
+		]);
+		assert.deepEqual(idsOf(records, "activities"), []);
+		assert.deepEqual(statesOf(messages).activities, saved);
+	});
+}
+
+for (const [rowCount, omitTotal] of [
+	[0, false],
+	[0, true],
+	[50, true],
+] as const) {
+	test(`collect: unadvertised empty page with ${rowCount} rows and omitted total=${omitTotal} is terminal`, async () => {
+		const data = fixtureData();
+		const base = data.activities[1] as Record<string, unknown>;
+		data.activities = Array.from({ length: rowCount }, (_, i) => ({
+			...base,
+			labelId: `47600000000000${String(1000 + i)}`,
+			startTime: 1794151800 - i * 60,
+		}));
+		const api = corosApi(data);
+		const { page, paths } = fakePage((path) => {
+			const answer = api(path);
+			if (!omitTotal || !path.startsWith("/activity/query?")) return answer;
+			const body = JSON.parse(answer.body) as { data: Record<string, unknown> };
+			delete body.data.totalPage;
+			return { ...answer, body: JSON.stringify(body) };
+		});
+		const { ctx, messages, records } = context(
+			page,
+			{ activities: undefined },
+			{ activities: { v: 1, floor: "2016-01-01", next_day: "2026-11-09" } },
+		);
+		await collectCorosBrowser(ctx, FAST, NOW);
+		assert.equal(
+			paths.filter((path) => path.startsWith("/activity/query?")).length,
+			rowCount === 0 ? 1 : 2,
+		);
+		assert.deepEqual(skipsOf(messages), []);
+		assert.equal(idsOf(records, "activities").length, rowCount);
+		assert.deepEqual(statesOf(messages).activities, {
+			v: 1,
+			floor: "2016-01-01",
+			next_day: "2026-11-12",
+		});
+	});
+}

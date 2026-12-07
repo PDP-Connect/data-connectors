@@ -748,7 +748,7 @@ export async function collectStravaBrowser(
 	let unplaced = 0;
 	let earliest: string | null = null;
 	let latest: string | null = null;
-	let stalledPage = false;
+	let consecutiveNoProgress = 0;
 	let advertisedTotal = 0;
 	const sourceIds = new Set<string>();
 	const unreadableSourceIds = new Set<string>();
@@ -841,19 +841,26 @@ export async function collectStravaBrowser(
 				newlyListed.push({ model, record });
 			}
 		}
-		// A malformed row with a trusted source ID occupies an inventory
-		// position but still cannot prove coverage. A nonempty page with no
-		// new source ID cannot advance the walk even if its rows are readable.
+		// A malformed row with a trusted ID can occupy a list position but
+		// cannot prove coverage. One overlapping page can add no new IDs.
 		const traversedCount = sourceIds.size + unreadableSourceIds.size;
 		if (traversedCount === previousTraversedCount) {
-			stalledPage = true;
-			failure = {
-				reason: "collection_interrupted",
-				message:
-					"Strava returned an activity page without new usable activity identifiers.",
-			};
-			break;
+			consecutiveNoProgress += 1;
+			if (traversedCount === 0 || consecutiveNoProgress >= 2) {
+				failure = {
+					reason: "collection_interrupted",
+					message:
+						traversedCount === 0
+							? "Strava returned an activity page without new usable activity identifiers."
+							: "Strava returned consecutive activity pages without new usable activity identifiers.",
+				};
+				break;
+			}
+			// A duplicate page is not evidence of reaching an incremental boundary.
+			pageNumber += 1;
+			continue;
 		}
+		consecutiveNoProgress = 0;
 		await ctx.emit({
 			type: "PROGRESS",
 			stream: ACTIVITIES_STREAM,
@@ -1048,8 +1055,9 @@ export async function collectStravaBrowser(
 				? `Finished reading Strava activities: ${emitted} saved, ${pendingIds.length} details still to fetch`
 				: `Finished reading Strava activities: ${emitted} saved`,
 	});
-	// A stalled page may be reordered on retry. Do not commit this inventory.
-	if (!stalledPage) {
+	// If a duplicate page is followed by a failure instead of progress, do
+	// not commit this inventory: the missing pages can be read on retry.
+	if (!failure || consecutiveNoProgress === 0) {
 		await ctx.emit({ type: "STATE", stream: ACTIVITIES_STREAM, cursor });
 	}
 }

@@ -690,6 +690,7 @@ async function readWindow(
 	}
 	const built: Array<RecordData | null> = [];
 	let advertisedTotalPage: number | null = null;
+	let populatedTotalPage = 0;
 	for (let pageNumber = 1; ; pageNumber += 1) {
 		const path = activitiesPath(window, pageNumber);
 		const outcome = await fetchData(ctx.page, path, p, run);
@@ -707,10 +708,10 @@ async function readWindow(
 		if (
 			listed.rows.length === 0 &&
 			advertisedTotalPage !== null &&
-			pageNumber < advertisedTotalPage
+			(pageNumber < advertisedTotalPage || pageNumber <= populatedTotalPage)
 		) {
-			// COROS can briefly return an empty page before its own declared end.
-			// One same-page retry is safe; a second empty page proves no completion.
+			// Retry an expected page, including the last page advertised by a populated answer.
+			// An unadvertised empty page can still end an empty or exact-multiple window.
 			const reread = await fetchData(ctx.page, path, p, run);
 			if (!reread.ok) return reread;
 			listed = activityPage(reread.data);
@@ -723,12 +724,14 @@ async function readWindow(
 					ok: false,
 					reason: "collection_interrupted",
 					message:
-						"COROS returned an empty activity page before the end. Sync again to complete this period.",
+						"COROS returned an empty activity page where records were expected. Sync again to complete this period.",
 				};
 			}
 		}
 		built.push(...listed.rows.map(activityRecord));
 		if (listed.rows.length === 0) return { ok: true, built };
+		if (listed.totalPage !== null)
+			populatedTotalPage = Math.max(populatedTotalPage, listed.totalPage);
 		if (advertisedTotalPage !== null) {
 			if (pageNumber >= advertisedTotalPage) return { ok: true, built };
 		} else if (listed.rows.length < PAGE_SIZE) {
@@ -815,7 +818,7 @@ async function collectDays(
 			failure = SHAPELESS(`Every ${stream} row of a window`);
 			break;
 		}
-		unreadable += read.built.length - records.length;
+		let unreadableInWindow = read.built.length - records.length;
 		for (const record of records) {
 			if (Number.isFinite(untilMs)) {
 				const startMs = Date.parse(String(record.start_at));
@@ -830,8 +833,18 @@ async function collectDays(
 			}
 			const id = String(record.id);
 			if (seen.has(id)) continue;
-			seen.add(id);
-			if (!(await emitClean(ctx, stream, record))) unreadable += 1;
+			if (await emitClean(ctx, stream, record)) seen.add(id);
+			else unreadableInWindow += 1;
+		}
+		unreadable += unreadableInWindow;
+		if (unreadableInWindow > 0) {
+			failure = {
+				ok: false,
+				reason: "collection_interrupted",
+				message:
+					"Some COROS records for this period could not be read. Sync again to complete this period.",
+			};
+			break;
 		}
 		readTo = window.to;
 	}

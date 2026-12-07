@@ -434,8 +434,7 @@ async function collectActivities(
 	//   truncated     the file stopped mid-row, so activities exist beyond what we
 	//                 read. Importing again can recover them.
 	//   unreadable>0  the file was read to the end; some rows carried no usable id
-	//                 or date. Importing the same file again recovers nothing —
-	//                 those rows will be just as bad next time.
+	//                 or date. The owner can import a corrected export to recover them.
 	//   emitted===0   nothing in range. Ordinary, and not a failure at all.
 	let reason: CollectionReason | null = null;
 	if (truncated) {
@@ -449,14 +448,11 @@ async function collectActivities(
 			type: "SKIP_RESULT",
 			stream: ACTIVITIES_STREAM,
 			reason: COLLECTION_SKIP_REASON[reason],
-			// A file that ended mid-row can be imported again in full. Rows with no
-			// usable id or date stay unreadable in every later import of this file.
-			recovery_hint: truncated
-				? { action: "manual_action_required", retryable: false }
-				: { action: "not_retriable", retryable: false },
+			// Retrying the same bytes cannot recover a cut-off file or bad row.
+			recovery_hint: { action: "manual_action_required", retryable: false },
 			message: truncated
 				? `${ACTIVITIES_CSV} ended mid-row, so an unknown number of activities were not read.`
-				: `${String(unreadable)} row(s) in ${ACTIVITIES_CSV} had no usable activity id or date and were not read.`,
+				: `${String(unreadable)} row(s) in ${ACTIVITIES_CSV} had no usable activity id or date. Import a corrected export to recover them.`,
 			diagnostics: { unreadable_rows: unreadable, truncated },
 		});
 	}
@@ -517,19 +513,16 @@ async function collectActivities(
 				: `Finished Strava activities: ${String(emitted)} saved`,
 	});
 
-	// Hold the cursor ONLY when the file was truncated, because only then does
-	// unread history exist beyond it. Holding it for unreadable rows would stall
-	// the cursor permanently: those rows fail identically on every future
-	// import, so the connector would re-read the whole archive for ever and
-	// "the second run resumes" would never be true on a real file.
+	// An unread or unplaced activity may predate the newest good row.
+	// Keep the previous cursor so a corrected export can recover it.
 	await emit({
 		type: "STATE",
 		stream: ACTIVITIES_STREAM,
 		cursor: {
-			// An unplaced row may be older than cursorLatest; keep the cursor so a
-			// later import still reads it.
 			last_start_time:
-				truncated || unplaced > 0 ? (since ?? null) : cursorLatest,
+				truncated || unreadable > 0 || unplaced > 0
+					? (since ?? null)
+					: cursorLatest,
 		},
 	});
 }

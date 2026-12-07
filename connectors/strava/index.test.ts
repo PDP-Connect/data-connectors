@@ -451,18 +451,33 @@ test("an offset-bearing record produces a canonical checkpoint, preserving its s
 	);
 });
 
-test("unreadable rows do NOT stall the cursor — they fail identically next run", async () => {
+test("a repaired older activity is imported after an unreadable row holds the cursor", async () => {
 	const broken = "not-an-id,,,,,,,,,,,,,,,,,,";
+	const previous = { last_start_time: "2024-05-01T00:00:00Z" };
 	await withImportDir(
-		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${broken}\n` },
+		{ "activities.csv": `${HEADER}\n${broken}\n${ROW_RIDE}\n` },
 		async (dir) => {
-			const state = messagesOf(await run(dir), "STATE").at(-1) as
-				| { cursor?: Record<string, unknown> }
+			const first = await run(dir, { activities: previous });
+			assert.equal(recordsOf(first, "activities").length, 1);
+			const skip = messagesOf(first, "SKIP_RESULT")[0];
+			assert.equal(skip?.reason, "records_unreadable");
+			assert.deepEqual(skip?.recovery_hint, {
+				action: "manual_action_required",
+				retryable: false,
+			});
+			const state = messagesOf(first, "STATE").at(-1) as
+				| { cursor?: typeof previous }
 				| undefined;
-			// Holding here would stall for ever: those rows are unreadable on every
-			// future import too, so the connector would re-read the whole archive
-			// each time and "the second run resumes" would never be true.
-			assert.equal(state?.cursor?.last_start_time, "2024-05-20T13:05:32Z");
+			const resume = state?.cursor ?? previous;
+			assert.deepEqual(resume, previous);
+			await withImportDir(
+				{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${ROW_RIDE}\n` },
+				async (repaired) => {
+					const retried = await run(repaired, { activities: resume });
+					assert.equal(recordsOf(retried, "activities").length, 2);
+					assert.equal(messagesOf(retried, "SKIP_RESULT").length, 0);
+				},
+			);
 		},
 	);
 });
