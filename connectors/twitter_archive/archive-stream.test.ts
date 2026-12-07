@@ -371,10 +371,12 @@ test("record delivery rejection is not an archive read error", async () => {
 	assert.equal(delivered, 2);
 	assert.equal(
 		messages.some(
-			(m) => m.type === "SKIP_RESULT" && m.reason === "archive_not_found",
+			(m) =>
+				m.type === "SKIP_RESULT" &&
+				(m.reason === "archive_not_found" || m.reason === "archive_malformed"),
 		),
 		false,
-		"a delivery rejection must not be reported as archive_not_found",
+		"a delivery rejection must not be reported as an archive read error",
 	);
 	assert.equal(
 		messages.some((m) => m.type === "STATE" && m.stream === "tweets"),
@@ -404,7 +406,7 @@ test("record delivery rejection is not an archive read error", async () => {
 			m.type === "SKIP_RESULT",
 	);
 	assert.equal(skips.length, 1);
-	assert.equal(skips[0]?.reason, "archive_not_found");
+	assert.equal(skips[0]?.reason, "archive_malformed");
 	assert.equal(
 		badMessages.some((m) => m.type === "STATE" && m.stream === "tweets"),
 		false,

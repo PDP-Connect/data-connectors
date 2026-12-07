@@ -2,12 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { streamJsArchive } from "./archive-stream.ts";
-import { runDirectMessagesStream, runTweetsStream } from "./index.ts";
 import {
 	DM_ENTRY,
 	DM_ENTRY_WITH_MALFORMED,
@@ -16,6 +14,8 @@ import {
 	TWEET_NO_DATE,
 	TWEET_REPLY,
 } from "./__fixtures__/archive-samples.ts";
+import { streamJsArchive } from "./archive-stream.ts";
+import { runDirectMessagesStream, runTweetsStream } from "./index.ts";
 import {
 	advanceCursor,
 	buildDmRecord,
@@ -179,6 +179,7 @@ test("buildTweetRecord: missing or malformed media arrays count as zero", () => 
 
 test("buildTweetRecord counts URLs only when the archive provides an array", () => {
 	const tweet = unwrapTweetEntry(TWEET_ENTRY_MODERN);
+	assert.ok(tweet, "fixture must contain a tweet");
 	for (const [urls, count] of [
 		["abc", 0],
 		[{ length: 11 }, 0],
