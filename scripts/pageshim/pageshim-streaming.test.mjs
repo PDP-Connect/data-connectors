@@ -1301,7 +1301,7 @@ test("Claude request bookkeeping survives a collection skip without proving cove
 		const run = await runHarness({
 			bundle,
 			fixtures,
-			scopes: [scope],
+			scopes: [scope, "claude.account_plan"],
 			initialState: prior,
 			supportsStateArgument,
 			resultStreaming: true,
@@ -1312,15 +1312,17 @@ test("Claude request bookkeeping survives a collection skip without proving cove
 
 		assertCleanRun(run);
 		assert.deepEqual(run.ret, { ok: true });
-		assert.deepEqual(run.streamDone.covered, []);
-		assert.deepEqual(run.streamDone.wholeStreamEvidence, {});
+		assert.deepEqual(run.streamDone.covered, ["account_plan"]);
+		assert.deepEqual(Object.keys(run.streamScopeFiles), ["claude.account_plan"]);
+		assert.equal(run.streamDone.exportSummary.details.conversations, 0);
+		assert.deepEqual(Object.keys(run.streamDone.wholeStreamEvidence), ["claude.account_plan"]);
 		assert.equal(run.streamDone.errors[0].code, "export_rate_limited");
 		assert.equal(run.states[scope].synced_at, synced_at);
 		if (supportsStateArgument) {
-			assert.equal(run.stateMessages.length, 1);
+			assert.equal(run.stateMessages.filter((message) => message.stream === scope).length, 1);
 			assert.equal(typeof run.states[scope].export_retry_not_before, "string");
 		} else {
-			assert.deepEqual(run.stateMessages, []);
+			assert.ok(run.stateMessages.every((message) => message.stream !== scope));
 		}
 	}
 });
