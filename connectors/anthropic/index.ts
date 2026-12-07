@@ -493,14 +493,6 @@ function readConversationsCursor(
 	return cursor as AnthropicCursorState;
 }
 
-function priorCursorWithoutSyncedAt(
-	cursor: AnthropicCursorState,
-): AnthropicCursorState {
-	const copy = { ...cursor };
-	delete copy.synced_at;
-	return copy;
-}
-
 function cursorWithoutExportRefs(
 	cursor: AnthropicCursorState,
 ): AnthropicCursorState {
@@ -2039,6 +2031,20 @@ export async function collectAnthropic({
 	// The conversations cursor from STATE. The run updates it when it drops a
 	// spent export reference or reads an export, so later STATE builds on it.
 	let priorCursor = readConversationsCursor(state);
+	const persistExportRequest = async ({ synced_at: _syncedAt, ...bookkeeping }: AnthropicCursorState) => {
+		// Request bookkeeping cannot change the collection watermark.
+		const update = {
+			type: "STATE" as const,
+			stream: CONVERSATIONS_STREAM,
+			cursor: {
+				...bookkeeping,
+				...(priorCursor.synced_at === undefined ? {} : { synced_at: priorCursor.synced_at }),
+			},
+			export_request_only: true,
+		};
+		await emit(update);
+		priorCursor = update.cursor;
+	};
 
 	// Actual conversation omissions must also block successful checkpoints,
 	// not merely withhold full-scan coverage. Successfully streamed records
@@ -2297,8 +2303,8 @@ export async function collectAnthropic({
 					"The Claude export manifest is incomplete or inconsistent, so " +
 					importOutcome(stream),
 				recovery_hint: {
-					action: "retry_on_connector_upgrade",
-					retryable: false,
+					action: "retry_by_runtime",
+					retryable: true,
 				},
 			});
 		}
@@ -2321,8 +2327,8 @@ export async function collectAnthropic({
 							: "The Claude export has no complete conversations partition, so ") +
 						importOutcome(stream),
 					recovery_hint: {
-						action: "retry_on_connector_upgrade",
-						retryable: false,
+						action: "retry_by_runtime",
+						retryable: true,
 					},
 				});
 			}
@@ -2341,8 +2347,8 @@ export async function collectAnthropic({
 						"The Claude export has no complete projects category, so " +
 						importOutcome(stream),
 					recovery_hint: {
-						action: "retry_on_connector_upgrade",
-						retryable: false,
+						action: "retry_by_runtime",
+						retryable: true,
 					},
 				});
 			}
@@ -2367,8 +2373,8 @@ export async function collectAnthropic({
 					stream,
 					reason: "export_items_unparseable",
 					recovery_hint: {
-						action: "retry_on_connector_upgrade",
-						retryable: false,
+						action: "retry_by_runtime",
+						retryable: true,
 					},
 					message: `${count} ${parent} item(s) in the export could not be parsed, so ${stream} is incomplete and was not checkpointed.`,
 					diagnostics: { dropped_count: count },
@@ -2441,15 +2447,15 @@ export async function collectAnthropic({
 			);
 		}
 		const syncedAt = nowIso();
-		if (wantsConversations) {
-			// Keep the consumed nonce and request time: the next run needs
-			// last_export_requested_at for the rate limit.
+		if (wantsConversations && !skipped.has(CONVERSATIONS_STREAM)) {
 			await emit({
 				type: "STATE",
 				stream: CONVERSATIONS_STREAM,
-				cursor: skipped.has(CONVERSATIONS_STREAM)
-					? { ...exportBookkeeping }
-					: { ...exportBookkeeping, synced_at: syncedAt },
+				cursor: {
+					...cursorWithoutExportRefs(priorCursor),
+					...exportBookkeeping,
+					synced_at: syncedAt,
+				},
 			});
 		}
 		if (wantsMessages && !skipped.has(MESSAGES_STREAM)) {
@@ -2488,17 +2494,11 @@ export async function collectAnthropic({
 			"consumed_export" | "last_export_requested_at"
 		>,
 		parsedProjects: ParsedExport,
-		persistConsumed: () => Promise<void>,
+		projectsBoundaryMissing: boolean,
 	): Promise<void> {
 		if (!readZipEntryChunk)
 			throw new Error("Anthropic incremental export reader is unavailable");
 		const readChunk = readZipEntryChunk;
-		let consumed = false;
-		const commitLayout = async () => {
-			if (consumed) return;
-			await persistConsumed();
-			consumed = true;
-		};
 		// The conversations entry is not a JSON array. Projects do not depend
 		// on it, so they still import; only an archive with no projects either
 		// is unrecognized.
@@ -2516,7 +2516,6 @@ export async function collectAnthropic({
 			);
 				return;
 			}
-			await commitLayout();
 			conversationsBoundary = false;
 			await emitParsed(
 				parsedProjects,
@@ -2527,7 +2526,7 @@ export async function collectAnthropic({
 				undefined,
 				true,
 				false,
-				parsedProjects.projects.length === 0,
+				projectsBoundaryMissing,
 			);
 		};
 		if (!entriesValidated) {
@@ -2550,7 +2549,6 @@ export async function collectAnthropic({
 				return;
 			}
 		}
-		await commitLayout();
 		conversationsBoundary = true;
 		let droppedConversations = 0;
 		const processConversation = async (raw: unknown) => {
@@ -2739,6 +2737,10 @@ export async function collectAnthropic({
 			userFiles,
 			browserProfileAppliesToExport,
 			exportBookkeeping,
+			undefined,
+			false,
+			false,
+			projectsBoundaryMissing,
 		);
 	}
 
@@ -2844,18 +2846,14 @@ export async function collectAnthropic({
 	if (!req.ok) {
 		const failure = classifyExportRequestFailure(req, Date.now());
 		if (failure.retryNotBefore || failure.exportMayHaveStarted) {
-			await emit({
-				type: "STATE",
-				stream: CONVERSATIONS_STREAM,
-				cursor: {
-					...priorCursor,
-					...(failure.retryNotBefore
-						? { export_retry_not_before: failure.retryNotBefore }
-						: {}),
-					...(failure.exportMayHaveStarted
-						? { last_export_requested_at: nowIso() }
-						: {}),
-				},
+			await persistExportRequest({
+				...priorCursor,
+				...(failure.retryNotBefore
+					? { export_retry_not_before: failure.retryNotBefore }
+					: {}),
+				...(failure.exportMayHaveStarted
+					? { last_export_requested_at: nowIso() }
+					: {}),
 			});
 		}
 		// Claude's organization list still supplies the plan after an export refusal.
@@ -2885,14 +2883,10 @@ export async function collectAnthropic({
 		};
 		// Checkpoint immediately, before polling: a crash mid-poll must not
 		// lose the nonce and force a second export request next run.
-		await emit({
-			type: "STATE",
-			stream: CONVERSATIONS_STREAM,
-			cursor: {
-				...priorCursor,
-				pending_export: newPending,
-				last_export_requested_at: newPending.requested_at,
-			},
+		await persistExportRequest({
+			...cursorWithoutExportRefs(priorCursor),
+			pending_export: newPending,
+			last_export_requested_at: newPending.requested_at,
 		});
 		await pollAndEmitOldFormat(newPending, true);
 		return;
@@ -2904,14 +2898,9 @@ export async function collectAnthropic({
 	// crash between here and full consumption loses this job; the next run
 	// starts over with a fresh POST export_data (after the rate limit).
 	const manifestRequestedAt = nowIso();
-	await emit({
-		type: "STATE",
-		stream: CONVERSATIONS_STREAM,
-		// No synced_at: nothing has been downloaded yet.
-		cursor: {
-			...priorCursorWithoutSyncedAt(priorCursor),
-			last_export_requested_at: manifestRequestedAt,
-		},
+	await persistExportRequest({
+		...cursorWithoutExportRefs(priorCursor),
+		last_export_requested_at: manifestRequestedAt,
 	});
 	if (requested.has(ACCOUNT_PLAN_STREAM)) await emitAccountPlan(organizationId);
 	await downloadAndEmitManifest(
@@ -3034,16 +3023,11 @@ export async function collectAnthropic({
 
 		if (attempt.linkSpent) {
 			// Retrying this nonce can never succeed, so drop it from STATE.
-			priorCursor = cursorWithoutExportRefs(priorCursor);
-			await emit({
-				type: "STATE",
-				stream: CONVERSATIONS_STREAM,
-				cursor: pendingExportWasCreatedThisRun
-					? {
-							...priorCursor,
-							last_export_requested_at: pendingExport.requested_at,
-						}
-					: priorCursor,
+			await persistExportRequest({
+				...cursorWithoutExportRefs(priorCursor),
+				...(pendingExportWasCreatedThisRun
+					? { last_export_requested_at: pendingExport.requested_at }
+					: {}),
 			});
 			// A nonce requested in this run has no older export to fall back
 			// from, so the run fails as before.
@@ -3127,21 +3111,6 @@ export async function collectAnthropic({
 			);
 				return "done";
 			}
-			// A listed member name alone is not proof that the ZIP can be imported.
-			// Keep the pending nonce up to the first trusted layout decision, then
-			// persist consumption before emitting any records from the one-shot export.
-			const persistConsumed = async () => {
-				priorCursor = {
-					...cursorWithoutExportRefs(priorCursor),
-					consumed_export: pendingExport,
-					last_export_requested_at: pendingExport.requested_at,
-				};
-				await emit({
-					type: "STATE",
-					stream: CONVERSATIONS_STREAM,
-					cursor: priorCursor,
-				});
-			};
 			for (const file of projectFiles) accountRawProject(file.json);
 			if (streamedArchive?.conversationsEntry) {
 				// The streaming reader establishes the conversations boundary.
@@ -3160,11 +3129,10 @@ export async function collectAnthropic({
 						last_export_requested_at: pendingExport.requested_at,
 					},
 					parsedProjects,
-					persistConsumed,
+					projectFiles.length === 0,
 				);
 				return "done";
 			}
-			await persistConsumed();
 			if (Array.isArray(conversationsJson)) {
 				conversationsBoundary = true;
 				for (const raw of conversationsJson) {
@@ -3187,7 +3155,7 @@ export async function collectAnthropic({
 				undefined,
 				!Array.isArray(conversationsJson),
 				false,
-				!Array.isArray(conversationsJson) && projectFiles.length === 0,
+				projectFiles.length === 0,
 			);
 			return "done";
 		} catch (error) {

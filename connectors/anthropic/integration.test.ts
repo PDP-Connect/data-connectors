@@ -2475,13 +2475,17 @@ test("collectAnthropic: a huge Retry-After is clamped to 7 days and does not thr
 });
 
 test("collectAnthropic: a 2xx unrecognized export response checkpoints last_export_requested_at, so the next run does not POST", async () => {
-	const first = await runExportRefusal(() =>
-		jsonResponse(200, { status: "queued" }),
+	const syncedAt = "2025-12-01T00:00:00.000Z";
+	const first = await runExportRefusal(
+		() => jsonResponse(200, { status: "queued" }),
+		{ conversations: { synced_at: syncedAt } },
 	);
 	const [state] = first.states;
 	assert.ok(state && first.states.length === 1);
 	const cursor = state.cursor as Record<string, unknown>;
 	assert.equal(typeof cursor.last_export_requested_at, "string");
+	assert.equal(cursor.synced_at, syncedAt);
+	assert.ok("export_request_only" in state && state.export_request_only === true);
 	const second = await runExportRefusal(
 		() => {
 			throw new Error("export_data must not be requested");
@@ -3134,7 +3138,7 @@ function serveDownloadsByNonce(
 	};
 }
 
-test("collectAnthropic: a read export clears the pending nonce before any record is emitted", async () => {
+test("collectAnthropic: a read export clears the pending nonce only after its records", async () => {
 	const counter = { exportRequests: 0 };
 	const { ctx, events, page } = makeContext({
 		streams: ["conversations", "messages"],
@@ -3155,20 +3159,26 @@ test("collectAnthropic: a read export clears the pending nonce before any record
 				? [e.message.cursor as Record<string, unknown>]
 				: [],
 		);
-	assert.equal(statesBefore.length, 2);
-	const [requestedState, readState] = statesBefore;
-	assert.ok(requestedState && readState);
+	assert.equal(statesBefore.length, 1);
+	const [requestedState] = statesBefore;
+	assert.ok(requestedState);
 	assert.equal(
 		(requestedState.pending_export as { nonce: string }).nonce,
 		"nonce-layout",
 		"the request is checkpointed before polling",
 	);
+	const lastRecord = events.findLastIndex((e) => e.kind === "record");
+	const checkpoint = events.slice(lastRecord + 1).find((e) =>
+		e.kind === "message" && e.message.type === "STATE" && e.message.stream === "conversations",
+	);
+	assert.ok(checkpoint?.kind === "message" && checkpoint.message.type === "STATE");
+	const readState = checkpoint.message.cursor as Record<string, unknown>;
 	assert.equal(readState.pending_export, undefined);
 	assert.equal(
 		(readState.consumed_export as { nonce: string }).nonce,
 		"nonce-layout",
 	);
-	assert.equal(readState.synced_at, undefined);
+	assert.equal(typeof readState.synced_at, "string");
 });
 
 test("collectAnthropic: a download failure that is not a spent link keeps the pending nonce", async () => {
@@ -4340,6 +4350,9 @@ test("manifest inventory count mismatch skips every content stream instead of on
 		streams: ALL_PLUS_MESSAGES,
 	});
 	assertStreamsSkipped(run, ARCHIVE_STREAMS);
+	for (const skip of skipsAfterUnverifiedProfile(run.protocolMessages)) {
+		assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
+	}
 });
 
 test("manifest partitions: a lone projects part 1 holding [] does not prove empty projects or documents", async () => {
@@ -7157,7 +7170,7 @@ test("archive identity: only one matching user proves the profile; other cases r
 		const skips = skipsOf(messages);
 		assert.deepEqual(
 			skips.map(({ stream }) => stream),
-			coverage ? [] : ["account_profile"],
+			coverage ? ["projects", "project_documents"] : ["account_profile", "projects", "project_documents"],
 			label,
 		);
 		if (!coverage) {
@@ -7193,6 +7206,40 @@ test("a roster-only archive for another account reports why its profile needs a 
 	);
 });
 
+for (const entriesValidated of [false, true]) {
+	test(`an empty conversations array cannot prove project inventory (streamed=${entriesValidated})`, async () => {
+		const pending = {
+			organization_id: "org-1",
+			nonce: "empty-conversations-nonce",
+			requested_at: "2026-01-01T00:00:00.000Z",
+		};
+		const run = makeContext({
+			streams: ["conversations", "projects", "project_documents"],
+			state: { conversations: { pending_export: pending } },
+			fetchStub: oldFormatFetchStub({ exportRequests: 0 }),
+		});
+		serveDownload(run.page, await buildManifestPartZip([
+			{ name: "conversations.json", content: [] },
+		]));
+		await collectAnthropic({
+			...run.ctx,
+			...(entriesValidated ? {
+				entriesValidated,
+				readZipEntryChunk: (_name: string, offset: number, length: number) =>
+					Promise.resolve("[]".slice(offset, offset + length)),
+			} : {}),
+		});
+
+		assert.deepEqual(statesOf(run.protocolMessages).map(({ stream }) => stream), ["conversations"]);
+		const skips = skipsOf(run.protocolMessages);
+		assert.deepEqual(skips.map(({ stream }) => stream), ["projects", "project_documents"]);
+		for (const skip of skips) {
+			assert.equal(skip.reason, "export_projects_missing");
+			assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
+		}
+	});
+}
+
 test("a temporary phone archive read failure stays retryable and preserves the pending checkpoint", async () => {
 	const pending = {
 		organization_id: "org-1",
@@ -7212,7 +7259,7 @@ test("a temporary phone archive read failure stays retryable and preserves the p
 	);
 	await collectAnthropic({
 		...run.ctx,
-		entriesValidated: false,
+		entriesValidated: true,
 		readZipEntryChunk: () =>
 			Promise.reject(new Error("synthetic transport unavailable")),
 	});
