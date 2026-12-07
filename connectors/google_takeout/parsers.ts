@@ -161,6 +161,11 @@ export function buildSearchRecord(e: SearchHistoryEntry): SearchRecord | null {
 	};
 }
 
+/** JavaScript Date can only represent a finite number of milliseconds from epoch. */
+export function isUsablePhotoTime(ms: number): boolean {
+	return Number.isFinite(ms) && Math.abs(ms) <= 8_640_000_000_000_000;
+}
+
 /**
  * Parse one Takeout sidecar time object. Takeout writes `timestamp` as a
  * string of Unix seconds ("1717600000") beside a human-readable
@@ -170,13 +175,13 @@ export function buildSearchRecord(e: SearchHistoryEntry): SearchRecord | null {
 function sidecarTimeMs(
 	time: PhotoMetadataFile["photoTakenTime"],
 ): number | null {
-	const ts = time?.timestamp?.trim();
+	const ts = typeof time?.timestamp === "string" ? time.timestamp.trim() : "";
 	if (!ts) {
 		return null;
 	}
 	if (/^-?\d+$/.test(ts)) {
 		const ms = Number(ts) * 1000;
-		return Number.isSafeInteger(ms) && ms !== 0 ? ms : null;
+		return isUsablePhotoTime(ms) && ms !== 0 ? ms : null;
 	}
 	const n = Date.parse(ts);
 	return Number.isNaN(n) ? null : n;

@@ -158,7 +158,7 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
 	}
 });
 
-test("photos stream marks hydration failed (not fabricated deletion) when blob upload fails", async () => {
+test("photos stream marks hydration failed (not fabricated deletion) and requests a retry when a blob upload fails transiently", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-hydrate-fail-"));
 	try {
 		await writeFile(join(dir, "IMG_2222.jpg"), TINY_JPEG_A);
@@ -169,7 +169,7 @@ test("photos stream marks hydration failed (not fabricated deletion) when blob u
 				status: 500,
 			}),
 			async (baseUrl) => {
-				const { photos } = await runApplePhotos(dir, {
+				const { messages, photos } = await runApplePhotos(dir, {
 					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
 					PDPP_RS_URL: baseUrl,
 				});
@@ -180,6 +180,22 @@ test("photos stream marks hydration failed (not fabricated deletion) when blob u
 				);
 				assert.equal(photos[0]?.hydration_status, "failed");
 				assert.deepEqual(photos[0]?.blob_ref, null);
+				const retry = messages.find(
+					(message) =>
+						message.type === "SKIP_RESULT" &&
+						message.reason === "photo_blob_upload_incomplete",
+				);
+				assert.ok(retry && retry.type === "SKIP_RESULT");
+				assert.deepEqual(retry.recovery_hint, {
+					action: "retry_by_runtime",
+					retryable: true,
+				});
+				assert.ok(
+					messages.some(
+						(message) =>
+							message.type === "STATE" && message.stream === "photos",
+					),
+				);
 				assert.match(String(photos[0]?.hydration_error), /500/);
 				assert.doesNotMatch(String(photos[0]?.hydration_error), /IMG_2222/);
 			},

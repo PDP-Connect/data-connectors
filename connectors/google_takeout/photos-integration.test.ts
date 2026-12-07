@@ -511,44 +511,121 @@ test("photos stream reports directory-read failures without leaking the local pa
 	}
 });
 
-test("photos do not advance the cursor when a discovered file cannot be stat'd", async () => {
-	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-stat-"));
-	try {
-		const photosDir = join(importRoot, "Photos");
-		const missingName = "private-fixture-photo.jpg";
-		const photoPath = join(photosDir, missingName);
-		const preload = join(importRoot, "stat-fault.mjs");
-		await mkdir(photosDir);
-		await writeFile(photoPath, Buffer.from("synthetic photo"));
-		// The child still sees a genuine Dirent during discovery. Fail only its
-		// subsequent timestamp stat, with the path-bearing error we must not surface.
-		await writeFile(preload, `
+for (const withSidecar of [false, true]) {
+	test(`photos do not advance the cursor when a discovered file cannot be stat'd (sidecar: ${withSidecar})`, async () => {
+		const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-stat-"));
+		try {
+			const photosDir = join(importRoot, "Photos");
+			const missingName = "private-fixture-photo.jpg";
+			const photoPath = join(photosDir, missingName);
+			const preload = join(importRoot, "stat-fault.mjs");
+			await mkdir(photosDir);
+			await writeFile(photoPath, Buffer.from("synthetic photo"));
+			if (withSidecar) {
+				await writeFile(
+					`${photoPath}.json`,
+					JSON.stringify({
+						photoTakenTime: { timestamp: "1735689600" },
+					}),
+				);
+			}
+			// The child still sees a genuine Dirent during discovery. Fail only its
+			// subsequent timestamp stat, with the path-bearing error we must not surface.
+			await writeFile(
+				preload,
+				`
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 const originalStat = fs.stat;
 fs.stat = async (file, ...args) => {
 	if (file === ${JSON.stringify(photoPath)}) {
-		throw Object.assign(new Error(${JSON.stringify("fixture ENOENT " + photoPath)}), { code: "ENOENT" });
+		throw Object.assign(new Error(${JSON.stringify(`fixture ENOENT ${photoPath}`)}), { code: "ENOENT" });
 	}
 	return originalStat(file, ...args);
 };
 syncBuiltinESMExports();
-`);
-		const { messages } = await runTakeoutImport(
-			importRoot,
-			["photos"],
-			{ NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
-			{ photos: { last_timestamp: "2024-01-01T00:00:00.000Z" } },
+`,
+			);
+			const { messages, stderr } = await runTakeoutImport(
+				importRoot,
+				["photos"],
+				{ NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+				{ photos: { last_timestamp: "2024-01-01T00:00:00.000Z" } },
+			);
+			assert.equal(
+				messages.some((m) => m.type === "STATE" && m.stream === "photos"),
+				false,
+			);
+			const skips = skipResults(messages).filter((m) => m.stream === "photos");
+			assert.equal(skips.length, 1);
+			assert.equal(skips[0]?.reason, "directory_read_failed");
+			assert.deepEqual(skips[0]?.recovery_hint, {
+				action: "retry_by_runtime",
+				retryable: true,
+			});
+			assert.doesNotMatch(stderr, /"reason":"collected"/);
+			assert.ok(
+				skips[0]?.message?.includes(
+					withSidecar
+						? "A discovered photo could not be read for its content."
+						: "A discovered photo could not be read for its timestamp.",
+				),
+			);
+			assert.ok(!skips[0]?.message?.includes(importRoot));
+			assert.ok(!skips[0]?.message?.includes(missingName));
+		} finally {
+			await rm(importRoot, { force: true, recursive: true });
+		}
+	});
+}
+
+test("out-of-range mtime skips only the photo without a usable time", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-invalid-time-"));
+	try {
+		const photosDir = join(root, "Photos");
+		await mkdir(photosDir);
+		const invalidPath = join(photosDir, "invalid.jpg");
+		await writeFile(invalidPath, TINY_JPEG_A);
+		await writeFile(join(photosDir, "valid.jpg"), TINY_JPEG_B);
+		const preload = join(root, "invalid-mtime.mjs");
+		await writeFile(
+			preload,
+			`
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+const originalStat = fs.stat;
+fs.stat = async (file, ...args) => {
+	const value = await originalStat(file, ...args);
+	if (file === ${JSON.stringify(invalidPath)}) value.mtimeMs = 8_640_000_000_000_001;
+	return value;
+};
+syncBuiltinESMExports();
+`,
 		);
-		assert.equal(messages.some((m) => m.type === "STATE" && m.stream === "photos"), false);
-		const skips = skipResults(messages).filter((m) => m.stream === "photos");
-		assert.equal(skips.length, 1);
-		assert.equal(skips[0]?.reason, "directory_read_failed");
-		assert.ok(skips[0]?.message?.includes("A discovered photo could not be read for its timestamp."));
-		assert.ok(!skips[0]?.message?.includes(importRoot));
-		assert.ok(!skips[0]?.message?.includes(missingName));
+		const { photos, messages, stderr } = await runPhotosImport(root, {
+			NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+		});
+		assert.match(
+			stderr,
+			/"reason":"photo_event_time_missing","status":"partial"/,
+		);
+		assert.deepEqual(
+			photos.map((photo) => photo.filename),
+			["valid.jpg"],
+		);
+		assert.deepEqual(
+			skipResults(messages)
+				.filter((skip) => skip.reason !== "blob_upload_unavailable")
+				.map((skip) => skip.reason),
+			["photo_event_time_missing"],
+		);
+		assert.ok(
+			messages.some(
+				(message) => message.type === "STATE" && message.stream === "photos",
+			),
+		);
 	} finally {
-		await rm(importRoot, { force: true, recursive: true });
+		await rm(root, { force: true, recursive: true });
 	}
 });
 

@@ -275,6 +275,7 @@ runConnector({
 		const photosState = (state.photos ?? {}) as ApplePhotosState;
 		let latest = photosState.last_modified;
 		let fileCount = 0;
+		let retryableUploads = 0;
 		const unsupported = new Map<string, number>();
 		const maxBytes = resolveMaxMediaBytes(MAX_PHOTO_BYTES_ENV);
 
@@ -303,6 +304,7 @@ runConnector({
 			if (hydration.hydrationStatus === "unavailable") {
 				await reportBlobUploadGap();
 			}
+			if (hydration.retryable) retryableUploads += 1;
 			const record = buildPhotoRecord(file, filename, hydration);
 			latest = advanceCursor(latest, file.mtimeIso);
 			await emitRecord("photos", { ...record });
@@ -323,6 +325,17 @@ runConnector({
 			pass: "emit",
 			phase: "emit",
 		});
+		if (retryableUploads > 0) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "photos",
+				reason: "photo_blob_upload_incomplete",
+				message:
+					"Some Apple Photos files could not be uploaded. Retry to upload their bytes.",
+				diagnostics: { retryable_upload_count: retryableUploads },
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			});
+		}
 		const count = [...unsupported.values()].reduce((sum, n) => sum + n, 0);
 		const partial = count > 0;
 		if (partial) {

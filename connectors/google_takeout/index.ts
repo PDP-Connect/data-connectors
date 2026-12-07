@@ -46,6 +46,7 @@ import {
 	buildPhotoRecord,
 	buildSearchRecord,
 	buildWatchHistoryRecord,
+	isUsablePhotoTime,
 	locationTimestampMs,
 	matchSidecarFilename,
 	photoEventTimeMs,
@@ -91,8 +92,8 @@ async function emitCoverageProgress(
 	emit: CollectContext["emit"],
 	input: {
 		items?: number;
-		reason: "collected" | "records_not_found";
-		status: "collected" | "missing";
+		reason: "collected" | "records_not_found" | "photo_event_time_missing";
+		status: "collected" | "missing" | "partial";
 		stream: string;
 		unsupportedFiles?: number;
 	},
@@ -115,7 +116,7 @@ async function emitCoverageProgress(
 		type: "PROGRESS",
 		stream: input.stream,
 		message:
-			input.status === "collected"
+			input.status !== "missing"
 				? `Found ${items} ${label} in your Takeout export${unsupportedNote}`
 				: `No ${label} found in your Takeout export`,
 	});
@@ -399,13 +400,13 @@ async function resolvePhotoEventTimeMs(
 	metadata: PhotoMetadataFile | null,
 ): Promise<number | null> {
 	const fromMetadata = metadata ? photoEventTimeMs(metadata) : null;
-	if (fromMetadata) {
+	if (fromMetadata !== null) {
 		return fromMetadata;
 	}
 	const stats = await stat(join(file.dir, file.name)).catch(() => {
 		throw new Error("A discovered photo could not be read for its timestamp.");
 	});
-	return Number.isFinite(stats.mtimeMs) ? stats.mtimeMs : null;
+	return isUsablePhotoTime(stats.mtimeMs) ? stats.mtimeMs : null;
 }
 
 /**
@@ -433,6 +434,14 @@ async function buildPhotoRecordForFile(
 		maxBytes,
 		stream: "photos",
 	});
+	// A valid sidecar can bypass a timestamp stat. If the media disappears
+	// before the hydration read, this is still an incomplete scan.
+	if (
+		hydration.hydrationStatus === "failed" &&
+		hydration.contentSha256 === null
+	) {
+		throw new Error("A discovered photo could not be read for its content.");
+	}
 	if (hydration.hydrationStatus === "unavailable") {
 		await reportBlobUploadGap();
 	}
@@ -459,7 +468,11 @@ async function emitPhotos(
 	jsonFilenamesByDir: Map<string, string[]>,
 	savedLatest: string | undefined,
 	maxBytes: number,
-): Promise<{ latest: string | undefined; processedItems: number }> {
+): Promise<{
+	latest: string | undefined;
+	processedItems: number;
+	missingTimeCount: number;
+}> {
 	const { emit, emitRecord } = ctx;
 	const stream = "photos";
 	let latest: string | undefined = savedLatest;
@@ -507,7 +520,7 @@ async function emitPhotos(
 			},
 		});
 	}
-	return { latest, processedItems };
+	return { latest, processedItems, missingTimeCount };
 }
 
 /**
@@ -603,23 +616,22 @@ async function collectPhotos(
 	try {
 		const { jsonFilenamesByDir, mediaEntries, unsupportedCount } =
 			await discoverPhotoFiles(photosDir);
-		await emitCoverageProgress(emit, {
-			items: mediaEntries.length,
-			reason: "collected",
-			status: "collected",
-			stream,
-			unsupportedFiles: unsupportedCount,
-		});
-
 		diagnoseEmitStart(stream, mediaEntries.length, unsupportedCount);
 
-		const { latest } = await emitPhotos(
+		const { latest, missingTimeCount } = await emitPhotos(
 			ctx,
 			mediaEntries,
 			jsonFilenamesByDir,
 			savedLatest,
 			maxBytes,
 		);
+		await emitCoverageProgress(emit, {
+			items: mediaEntries.length - missingTimeCount,
+			reason: missingTimeCount > 0 ? "photo_event_time_missing" : "collected",
+			status: missingTimeCount > 0 ? "partial" : "collected",
+			stream,
+			unsupportedFiles: unsupportedCount,
+		});
 		await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
 	} catch (err) {
 		// fs errors (e.g. readdir ENOENT/EACCES) embed the local path; never
@@ -629,6 +641,7 @@ async function collectPhotos(
 			stream,
 			reason: "directory_read_failed",
 			message: `Google Takeout Photos directory could not be read: ${sanitizeHydrationError(err instanceof Error ? err.message : String(err))}`,
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	}
 }
