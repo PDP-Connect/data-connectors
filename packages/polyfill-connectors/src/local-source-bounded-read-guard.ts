@@ -49,7 +49,7 @@ export const BOUNDED_READ_EXCEPTIONS: readonly BoundedReadException[] = [
 		connector: "ical",
 		file: "index.ts",
 		pattern: "readFile",
-		lineIncludes: 'await readFile(join(dir, f), "utf8")',
+		lineIncludes: 'await readFile(join(dir, file), "utf8")',
 		reason:
 			"Reads each ICS calendar file as a per-artifact input. Keep reviewed until a large-calendar fixture proves risk.",
 	},
