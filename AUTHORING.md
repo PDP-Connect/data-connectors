@@ -49,6 +49,13 @@ The rules behind each step are in the [connector authoring guide](packages/polyf
    5. Set `coverage_strategy` from the table below. It says what a run must report to show that it read the whole stream.
    6. Set `freshness_strategy` from the second table below. It says what sets the time the data is current as of.
 
+   Keep `display.label` as the name for the whole stream. If its usual
+   singular is wrong or awkward, set `singular_label` on the stream beside
+   `display`. Use a nonblank name for one record (for example, `Slack canvas`
+   for `Slack canvases`). Data Connect uses it in headings for untitled
+   records. It is local presentation metadata, not part of a PDPP
+   SourceDeclaration.
+
    | Your stream | `coverage_strategy` |
    |---|---|
    | Continues from a saved cursor | `checkpoint_window` |

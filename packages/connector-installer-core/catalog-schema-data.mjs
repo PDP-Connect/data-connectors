@@ -176,10 +176,30 @@ export default {
 export const connectorManifestSchema = {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/PDP-Connect/data-connectors/schemas/connector-manifest.schema.json",
-  "title": "Collection Profile manifest runtime requirements",
-  "description": "Machine-readable half of docs/spec/collection-profile.md Section 3.3: binding instances, kinds, interface versions, typed constraints, binding features, and filesystem inputs. Other manifest fields are outside this schema's scope, except the coverage_stores declaration rule of Section 7.1.1, which reads only `streams` and `protocol_capabilities`. String patterns for constraint grammars (Section 3.3.4, 3.3.5) are a necessary but not sufficient structural check: they accept the canonical output of schemas/connector-binding-grammar.mjs, but full IDNA canonicalization, IPv4-looking-label rejection, and IPv6 normalization are that module's job, not this schema's. A string this schema accepts can still be non-canonical in a way only that module detects.",
+  "title": "Connector manifest runtime and stream presentation",
+  "description": "Machine-readable half of docs/spec/collection-profile.md Section 3.3: binding instances, kinds, interface versions, typed constraints, binding features, and filesystem inputs. It also checks the Section 7.1.1 coverage_stores declaration rule and the optional manifest-only stream singular label. Other manifest fields are outside this schema's scope. String patterns for constraint grammars (Section 3.3.4, 3.3.5) are a necessary but not sufficient structural check: they accept the canonical output of schemas/connector-binding-grammar.mjs, but full IDNA canonicalization, IPv4-looking-label rejection, and IPv6 normalization are that module's job, not this schema's. A string this schema accepts can still be non-canonical in a way only that module detects.",
   "type": "object",
   "properties": {
+    "streams": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "display": {
+            "$comment": "singular_label sits beside display, never inside it: the PDPP source declaration's display object is closed. Only this one key is refused; other display keys stay open.",
+            "type": "object",
+            "properties": {
+              "singular_label": false
+            }
+          },
+          "singular_label": {
+            "type": "string",
+            "pattern": "\\S",
+            "description": "Optional nonblank name for one record, for titleless record headings. Does not change display.label."
+          }
+        }
+      }
+    },
     "runtime_requirements": {
       "type": "object",
       "properties": {
