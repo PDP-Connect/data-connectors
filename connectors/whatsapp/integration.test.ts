@@ -414,6 +414,106 @@ test("WhatsApp connector reports a rejected export on all requested affected str
 	}
 });
 
+test("WhatsApp keeps prior fingerprints when one of two exports is rejected", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-prune-"));
+	const fixtureA = "[6/5/24, 9:15:22 AM] Fixture A: First ordinary message";
+	const fixtureB = "[6/5/24, 9:15:22 AM] Fixture B: Second ordinary message";
+	const run = (state: Record<string, unknown> = {}) =>
+		runConnectorProtocolSubprocess({
+			cwd: PACKAGE_ROOT,
+			entrypoint: WHATSAPP_ENTRYPOINT,
+			env: {
+				PDPP_OWNER_TOKEN: "",
+				PDPP_RS_URL: "",
+				RS_URL: "",
+				TZ: "America/Chicago",
+				WHATSAPP_EXPORT_DIR: importRoot,
+			},
+			start: {
+				scope: { streams: [{ name: "chats" }, { name: "messages" }] },
+				state,
+				type: "START",
+			},
+		});
+	const saved = (
+		messages: readonly EmittedMessage[],
+		prior: Record<string, unknown> = {},
+	) => {
+		const state = { ...prior };
+		for (const event of messages) {
+			if (event.type === "STATE") state[event.stream] = event.cursor;
+		}
+		return state;
+	};
+	try {
+		const secondExport = join(importRoot, "fixture-b.txt");
+		await writeFile(join(importRoot, "fixture-a.txt"), fixtureA);
+		await writeFile(secondExport, fixtureB);
+		const first = await run();
+		assert.equal(records(first.messages, "chats").length, 2);
+		assert.equal(records(first.messages, "messages").length, 2);
+		const before = saved(first.messages);
+		const beforeMessages = before.messages as {
+			fingerprints: Record<string, string>;
+		};
+		assert.equal(Object.keys(beforeMessages.fingerprints).length, 2);
+
+		await writeFile(secondExport, "not a WhatsApp export");
+		const partial = await run(before);
+		assert.deepEqual(
+			saved(partial.messages, before),
+			before,
+			"both prior exports remain checkpointed",
+		);
+		assert.equal(
+			partial.messages.some((event) => event.type === "STATE"),
+			false,
+		);
+		assert.equal(
+			partial.messages.some(
+				(event) =>
+					event.type === "DETAIL_COVERAGE" && event.stream === "messages",
+			),
+			false,
+		);
+		assert.deepEqual(
+			partial.messages.flatMap((event) => {
+				if (
+					event.type !== "SKIP_RESULT" ||
+					event.reason !== "unsupported_export"
+				) {
+					return [];
+				}
+				const hint = event.recovery_hint;
+				return [
+					[event.stream, typeof hint === "object" ? hint.retryable : undefined],
+				];
+			}),
+			[
+				["chats", true],
+				["messages", true],
+			],
+		);
+
+		await writeFile(secondExport, fixtureB);
+		const recovered = await run(saved(partial.messages, before));
+		assert.equal(records(recovered.messages, "chats").length, 0);
+		assert.equal(records(recovered.messages, "messages").length, 0);
+		assert.equal(
+			recovered.messages.some((event) => event.type === "SKIP_RESULT"),
+			false,
+		);
+		assert.equal(
+			recovered.messages.some(
+				(event) => event.type === "STATE" && event.stream === "messages",
+			),
+			true,
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
 test("WhatsApp connector reports unsupported scoped imports on a declared stream", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-skip-"));
 	try {

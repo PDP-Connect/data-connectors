@@ -1418,7 +1418,13 @@ runConnector({
 				closeSource();
 				for (const skip of exportSkips) {
 					for (const stream of STREAM_PRIORITY) {
-						if (requested.has(stream)) await emit({ ...skip, stream });
+						if (requested.has(stream)) {
+							await emit({
+								...skip,
+								stream,
+								recovery_hint: { action: "retry_by_runtime", retryable: true },
+							});
+						}
 					}
 				}
 				continue;
@@ -1482,6 +1488,7 @@ runConnector({
 			}
 		}
 
+		const inventoryComplete = importedExports === consideredExports;
 		// One chat record per successfully parsed export file: `importedExports`
 		// counts the files that yielded a chat, measured at the discovery walk
 		// above rather than from the emit count, so a steady-state run whose chats
@@ -1505,7 +1512,7 @@ runConnector({
 		// `totalMessages` is the parsed message count summed across exports
 		// (`parsed.messages.length`), not the emitted count — every parsed message
 		// is either emitted or suppressed as unchanged by the fingerprint cursor.
-		if (requested.has("messages")) {
+		if (inventoryComplete && requested.has("messages")) {
 			await emit(
 				buildDetailCoverageMessage({
 					stream: "messages",
@@ -1518,7 +1525,7 @@ runConnector({
 			);
 		}
 
-		if (requested.has("attachments")) {
+		if (inventoryComplete && requested.has("attachments")) {
 			await emit(
 				buildDetailCoverageMessage({
 					stream: "attachments",
@@ -1533,12 +1540,12 @@ runConnector({
 			);
 		}
 
-		// Drop fingerprints for chats/messages that disappeared from the export
-		// directory since the prior run (full-scan streams re-enumerate everything).
-		pruneRequestedCursors(requested, cursors);
-
-		// Emit STATE checkpoints so fingerprint maps survive into the next run.
-		await emitRequestedState(requested, cursors, identityCursor, emit);
+		// A rejected export may contain records in the prior fingerprint map.
+		// Leave the last complete STATE intact until every export was read.
+		if (inventoryComplete) {
+			pruneRequestedCursors(requested, cursors);
+			await emitRequestedState(requested, cursors, identityCursor, emit);
+		}
 		await progress(
 			`Finished WhatsApp import: ${importedExports} export(s), ${totalMessages} messages, ${totalAttachments} media file(s).`,
 			{

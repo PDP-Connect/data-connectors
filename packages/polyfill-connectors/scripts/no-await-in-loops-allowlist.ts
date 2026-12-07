@@ -5131,14 +5131,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/whatsapp/index.ts",
-			line: 1421,
-			column: 34,
+			line: 1422,
+			column: 8,
 			category: "ordered_protocol_emission",
 			note: "Publish each requested stream’s export diagnostic in stable stream order.",
 		},
 		{
 			path: "connectors/whatsapp/index.ts",
-			line: 1426,
+			line: 1432,
 			column: 36,
 			category: "ordered_protocol_emission",
 			note: "Replay diagnostics in the original export order before emitting chat records.",
