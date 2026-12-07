@@ -177,7 +177,9 @@ test("collectOrderNodes: walks 45 unique pages before an observed empty result",
 			// order, so the ceiling — not an empty page — is what stops the walk.
 			return {
 				kind: "body",
-				body: graphqlEnvelope(call <= 45 ? [makeOrderNode(`order-${call}`)] : []),
+				body: graphqlEnvelope(
+					call <= 45 ? [makeOrderNode(`order-${call}`)] : [],
+				),
 			};
 		},
 	});
@@ -289,7 +291,7 @@ function capturePage(
 			const next = bodies[call++] ?? "none";
 			if (next === "none") throw new Error("synthetic timeout");
 			return {
-			ok: () => true,
+				ok: () => true,
 				json: async () => {
 					if (next === "unreadable")
 						throw new SyntaxError("synthetic non-JSON response");
@@ -565,18 +567,40 @@ test("collectAllStreams: order missing orderUuid is a record-level diagnostic, n
 	);
 });
 
-for (const first of [{kind: "none"}, {kind: "unreadable"}] as const) {
-	test("DoorDash keeps the first gap when the " + first.kind + " initial response precedes older orders", async () => {
-		const {result} = await walkResponses([first, responseWith("older-order"), {kind: "body", body: {errors: [{message: "synthetic"}]}}]);
-		assert.deepEqual(result.nodes.map((n) => n.orderUuid), ["older-order"]);
-		assert.equal(result.incompletePage, 0);
-	});
+for (const first of [{ kind: "none" }, { kind: "unreadable" }] as const) {
+	test(
+		"DoorDash keeps the first gap when the " +
+			first.kind +
+			" initial response precedes older orders",
+		async () => {
+			const { result } = await walkResponses([
+				first,
+				responseWith("older-order"),
+				{ kind: "body", body: { errors: [{ message: "synthetic" }] } },
+			]);
+			assert.deepEqual(
+				result.nodes.map((n) => n.orderUuid),
+				["older-order"],
+			);
+			assert.equal(result.incompletePage, 0);
+		},
+	);
 }
 test("DoorDash GraphQL error after valid orders is not an empty terminal page", async () => {
-	const {result} = await walkResponses([responseWith("earlier"), {kind: "body", body: {errors: [{message: "synthetic"}]}}]);
+	const { result } = await walkResponses([
+		responseWith("earlier"),
+		{ kind: "body", body: { errors: [{ message: "synthetic" }] } },
+	]);
 	assert.equal(result.incompletePage, 1);
 });
 test("DoorDash does not read a failed HTTP response as empty JSON", async () => {
-	const page = {waitForResponse: async () => ({ok: () => false, json: async () => graphqlEnvelope([])})} as unknown as Page;
-	assert.deepEqual(await waitForOrdersResponse(page, async () => undefined), {kind: "unreadable"});
+	const page = {
+		waitForResponse: async () => ({
+			ok: () => false,
+			json: async () => graphqlEnvelope([]),
+		}),
+	} as unknown as Page;
+	assert.deepEqual(await waitForOrdersResponse(page, async () => undefined), {
+		kind: "unreadable",
+	});
 });

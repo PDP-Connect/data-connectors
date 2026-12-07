@@ -63,7 +63,8 @@ const WHITESPACE_RE = /\s+/g;
 // (never "Hello, Sign in"); Prime membership is a distinct nav element whose
 // link text names actual membership ("your prime"/"prime benefits"), not the
 // "Try Prime" upsell shown to non-members.
-const NAV_GREETING_RE = /^(?:(?:Hello|Hallo|Bonjour|Ciao|Hola|Olá)(?:\s*[,，:]\s*|\s+)|こんにちは\s*[,，、:]?\s*)(.+)$/iu;
+const NAV_GREETING_RE =
+	/^(?:(?:Hello|Hallo|Bonjour|Ciao|Hola|Olá)(?:\s*[,，:]\s*|\s+)|こんにちは\s*[,，、:]?\s*)(.+)$/iu;
 const ZERO_WIDTH_RE = /[\u200b-\u200f\u2060\ufeff]/g;
 // Match the signed-out greeting exactly; an account label can contain "sign in".
 const NAV_SIGN_IN_RE = /^hello,\s*sign in[.!]?$/i;

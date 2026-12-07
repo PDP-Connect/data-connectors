@@ -41,7 +41,12 @@ test("calendar dates: statement delivery is host-zone independent", () => {
 	try {
 		for (const zone of ["Pacific/Auckland", "America/Los_Angeles"]) {
 			process.env.TZ = zone;
-			for (const raw of ["Apr 13, 2026", "April 13, 2026", "04/13/2026", "2026-04-13"]) {
+			for (const raw of [
+				"Apr 13, 2026",
+				"April 13, 2026",
+				"04/13/2026",
+				"2026-04-13",
+			]) {
 				assert.equal(parseDateDelivered(raw), "2026-04-13", zone + ": " + raw);
 			}
 		}
@@ -69,10 +74,16 @@ test("calendar dates: recent activity resolves yearless dates before the scrape 
 		assert.ok(row);
 		assert.equal(row.activity_date, "2026-12-31");
 		assert.equal(row.posted_date, "2026-12-31");
-		assert.equal(currentActivityId("SYNTHETIC", row), "SYNTHETIC|txn_synthetic_01");
+		assert.equal(
+			currentActivityId("SYNTHETIC", row),
+			"SYNTHETIC|txn_synthetic_01",
+		);
 	}
 	for (const date of ["Jan 1", "1/1", "Jan 2", "1/2"]) {
-		assert.equal(rowsFor(date)[0]?.activity_date, date.includes("2") ? "2027-01-02" : "2027-01-01");
+		assert.equal(
+			rowsFor(date)[0]?.activity_date,
+			date.includes("2") ? "2027-01-02" : "2027-01-01",
+		);
 	}
 	assert.equal(rowsFor("Dec 31, 2025")[0]?.activity_date, "2025-12-31");
 	assert.equal(rowsFor("12/31/25")[0]?.activity_date, "2025-12-31");
@@ -1062,20 +1073,37 @@ test("current activity coverage reports dated rows whose amount is absent", () =
 		<tr class="mds-activity-table__row" data-values="Apr 15, 2026, VALID PURCHASE, 1,234.56, Posted"></tr></table>`;
 	const result = parseCurrentActivityDomWithCoverage(html, "2026-05-15");
 	assert.equal(result.unreadableRows, 2);
-	assert.deepEqual(result.rows.map((row) => row.amount_cents), [-123456]);
+	assert.deepEqual(
+		result.rows.map((row) => row.amount_cents),
+		[-123456],
+	);
 });
-
 
 test("chooseActivity: unparseable explicit dates do not throw", () => {
-	const requested = new Map([["transactions", { time_range: { since: "not-a-date" } }]]);
+	const requested = new Map([
+		["transactions", { time_range: { since: "not-a-date" } }],
+	]);
 	const state = { per_account: { ID: { max_seen_date: "2026-01-01" } } };
-	assert.deepEqual(chooseActivity(requested, state, "transactions", "ID", "2026-08-13T12:00:00Z"), {
-		activity: "date_range", dateRange: { from: "2026-01-01", to: "2026-08-13" },
-	});
+	assert.deepEqual(
+		chooseActivity(
+			requested,
+			state,
+			"transactions",
+			"ID",
+			"2026-08-13T12:00:00Z",
+		),
+		{
+			activity: "date_range",
+			dateRange: { from: "2026-01-01", to: "2026-08-13" },
+		},
+	);
 });
 
-
 test("a price in a Chase description does not hide a final bare amount", () => {
-	const html = '<table><tr class="mds-activity-table__row" data-values="Apr 13, 2026, Synthetic debit offer $3.00, 19.25, Posted"></tr></table>';
-	assert.equal(parseCurrentActivityDom(html, "2026-05-15")[0]?.amount_cents, -1925);
+	const html =
+		'<table><tr class="mds-activity-table__row" data-values="Apr 13, 2026, Synthetic debit offer $3.00, 19.25, Posted"></tr></table>';
+	assert.equal(
+		parseCurrentActivityDom(html, "2026-05-15")[0]?.amount_cents,
+		-1925,
+	);
 });

@@ -371,122 +371,123 @@ export async function fetchAllActivities(
 	let rawItemsSeen = 0;
 	let nextPageToken: string | undefined;
 	const fetchPage = async (): Promise<boolean> => {
-			let reply: Awaited<ReturnType<UberPageFetch>>;
-			try {
-				reply = await fetchPath("Activities", ACTIVITIES_QUERY, {
-					includePast: true,
-					includeUpcoming: false,
-					limit: ACTIVITIES_PAGE_SIZE,
-					orderTypes: ["RIDES", "TRAVEL"],
-					profileType: "PERSONAL",
-					...(nextPageToken ? { nextPageToken } : {}),
-				});
-			} catch (error) {
-				const message = error instanceof Error ? error.message : String(error);
-				if (
-					all.length === 0 ||
-					/^(uber_session_expired|uber_rate_limited)/.test(message)
-				) {
-					throw error;
-				}
-				incomplete = true;
-				return false;
-			}
-			const { status, body } = reply;
+		let reply: Awaited<ReturnType<UberPageFetch>>;
+		try {
+			reply = await fetchPath("Activities", ACTIVITIES_QUERY, {
+				includePast: true,
+				includeUpcoming: false,
+				limit: ACTIVITIES_PAGE_SIZE,
+				orderTypes: ["RIDES", "TRAVEL"],
+				profileType: "PERSONAL",
+				...(nextPageToken ? { nextPageToken } : {}),
+			});
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
 			if (
-				all.length > 0 &&
-				status !== 401 &&
-				status !== 403 &&
-				status !== 429 &&
-				(status < 200 || status >= 300)
+				all.length === 0 ||
+				/^(uber_session_expired|uber_rate_limited)/.test(message)
 			) {
+				throw error;
+			}
+			incomplete = true;
+			return false;
+		}
+		const { status, body } = reply;
+		if (
+			all.length > 0 &&
+			status !== 401 &&
+			status !== 403 &&
+			status !== 429 &&
+			(status < 200 || status >= 300)
+		) {
+			incomplete = true;
+			return false;
+		}
+		assertUberOk(status, body, "Activities");
+		let parsed:
+			| (UberActivitiesResponse & { errors?: { message?: unknown }[] })
+			| null;
+		try {
+			parsed = JSON.parse(body);
+		} catch (error) {
+			if (!(error instanceof SyntaxError)) throw error;
+			// A bad later page does not invalidate the usable prefix.
+			if (all.length > 0) {
 				incomplete = true;
 				return false;
 			}
-			assertUberOk(status, body, "Activities");
-			let parsed:
-				| (UberActivitiesResponse & { errors?: { message?: unknown }[] })
-				| null;
-			try {
-				parsed = JSON.parse(body);
-			} catch (error) {
-				if (!(error instanceof SyntaxError)) throw error;
-				// A bad later page does not invalidate the usable prefix.
-				if (all.length > 0) {
-					incomplete = true;
-					return false;
-				}
-				throw new Error("uber_graphql_error [endpoint Activities]: malformed JSON");
-			}
-			const hasErrors =
-				Array.isArray(parsed?.errors) && parsed.errors.length > 0;
-			if (parsed?.data == null) {
-				// The usable prefix is still evidence; its coverage is incomplete.
-				if (all.length > 0) {
-					incomplete = true;
-					return false;
-				}
-				const message = Array.isArray(parsed?.errors)
-					? parsed.errors[0]?.message
-					: undefined;
-				const detail =
-					typeof message === "string" ? message : "Missing Activities data";
-				throw new Error(
-					`uber_graphql_error [endpoint Activities]: ${redactTransportDetail(detail).slice(0, 200)}`,
-				);
-			}
-			const activities = parsed.data.activities;
-			const past = activities?.past;
-			if (
-				typeof activities !== "object" ||
-				activities === null ||
-				Array.isArray(activities) ||
-				typeof past !== "object" ||
-				past === null ||
-				Array.isArray(past) ||
-				(past.activities !== null && !Array.isArray(past.activities)) ||
-				(hasErrors && !Array.isArray(past.activities))
-			) {
-				if (all.length > 0) {
-					incomplete = true;
-					return false;
-				}
-				throw new Error(
-					"uber_graphql_error [endpoint Activities]: Malformed Activities data",
-				);
-			}
-			const token: unknown = past.nextPageToken;
-			if (token != null && (typeof token !== "string" || token.length === 0)) {
-				if (all.length > 0) {
-					incomplete = true;
-					return false;
-				}
-				throw new Error(
-					"uber_graphql_error [endpoint Activities]: malformed continuation token",
-				);
-			}
-			incomplete ||= hasErrors;
-			const page = past.activities ?? [];
-			for (const activity of page) {
-				rawItemsSeen += 1;
-				const id = activityTripId(activity);
-				if (id && !seenIds.has(id)) {
-					seenIds.add(id);
-					all.push(activity);
-				}
-			}
-			if (token == null) {
-				return false;
-			}
-			// Duplicate records do not prove exhaustion; only cursor progress does.
-			if (seenContinuations.has(token)) {
+			throw new Error(
+				"uber_graphql_error [endpoint Activities]: malformed JSON",
+			);
+		}
+		const hasErrors = Array.isArray(parsed?.errors) && parsed.errors.length > 0;
+		if (parsed?.data == null) {
+			// The usable prefix is still evidence; its coverage is incomplete.
+			if (all.length > 0) {
 				incomplete = true;
 				return false;
 			}
-			seenContinuations.add(token);
-			nextPageToken = token;
-			await delay(PAGE_DELAY_MS);
-			return true;
+			const message = Array.isArray(parsed?.errors)
+				? parsed.errors[0]?.message
+				: undefined;
+			const detail =
+				typeof message === "string" ? message : "Missing Activities data";
+			throw new Error(
+				`uber_graphql_error [endpoint Activities]: ${redactTransportDetail(detail).slice(0, 200)}`,
+			);
+		}
+		const activities = parsed.data.activities;
+		const past = activities?.past;
+		if (
+			typeof activities !== "object" ||
+			activities === null ||
+			Array.isArray(activities) ||
+			typeof past !== "object" ||
+			past === null ||
+			Array.isArray(past) ||
+			(past.activities !== null && !Array.isArray(past.activities)) ||
+			(hasErrors && !Array.isArray(past.activities))
+		) {
+			if (all.length > 0) {
+				incomplete = true;
+				return false;
+			}
+			throw new Error(
+				"uber_graphql_error [endpoint Activities]: Malformed Activities data",
+			);
+		}
+		const token: unknown = past.nextPageToken;
+		if (token != null && (typeof token !== "string" || token.length === 0)) {
+			if (all.length > 0) {
+				incomplete = true;
+				return false;
+			}
+			throw new Error(
+				"uber_graphql_error [endpoint Activities]: malformed continuation token",
+			);
+		}
+		incomplete ||= hasErrors;
+		const page = past.activities ?? [];
+		for (const activity of page) {
+			rawItemsSeen += 1;
+			const id = activityTripId(activity);
+			if (id && !seenIds.has(id)) {
+				seenIds.add(id);
+				all.push(activity);
+			}
+		}
+		if (token == null) {
+			return false;
+		}
+		// Duplicate records do not prove exhaustion; only cursor progress does.
+		if (seenContinuations.has(token)) {
+			incomplete = true;
+			return false;
+		}
+		seenContinuations.add(token);
+		nextPageToken = token;
+		await delay(PAGE_DELAY_MS);
+		return true;
 	};
 	// Each Activities page supplies the provider token for the next request.
 	let hasMore = true;
@@ -549,10 +550,7 @@ export async function collectAllStreams(
 		return;
 	}
 
-	const { activities, incomplete } = await fetchAllActivities(
-		fetchPath,
-		delay,
-	);
+	const { activities, incomplete } = await fetchAllActivities(fetchPath, delay);
 	const tripIds = activities
 		.map((a) => activityTripId(a))
 		.filter((id): id is string => Boolean(id));
@@ -621,8 +619,8 @@ export async function collectAllStreams(
 			stream: "receipts",
 			reason: "receipt_hydration_failed",
 			message: "Some Uber receipts could not be read. Run again to retry them.",
-			recovery_hint: {action: "retry_by_runtime", retryable: true},
-			diagnostics: {failed_count: failedReceipts},
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			diagnostics: { failed_count: failedReceipts },
 		});
 	}
 

@@ -160,7 +160,13 @@ export async function waitForOrdersResponse(
 // ─── Collect ─────────────────────────────────────────────────────────────
 
 function reportsGraphqlErrors(body: unknown): boolean {
-	return typeof body === "object" && body !== null && "errors" in body && Array.isArray(body.errors) && body.errors.length > 0;
+	return (
+		typeof body === "object" &&
+		body !== null &&
+		"errors" in body &&
+		Array.isArray(body.errors) &&
+		body.errors.length > 0
+	);
 }
 
 export interface CollectOrdersResult {
@@ -227,7 +233,8 @@ export async function collectOrderNodes(args: {
 			.goto(ORDERS_URL, { waitUntil: "domcontentloaded", timeout: 30_000 })
 			.catch((): undefined => undefined);
 	});
-	const initialUnseen = initialBody.kind !== "body" || reportsGraphqlErrors(initialBody.body);
+	const initialUnseen =
+		initialBody.kind !== "body" || reportsGraphqlErrors(initialBody.body);
 	if (initialBody.kind === "body" && !initialUnseen) {
 		addNodes(parseOrdersResponse(initialBody.body));
 	}
@@ -243,12 +250,19 @@ export async function collectOrderNodes(args: {
 		const body = await waitForResponseFn(page, async () => {
 			await scrollFn(page);
 		});
-		if (body.kind === "unreadable" || (body.kind === "body" && reportsGraphqlErrors(body.body))) {
+		if (
+			body.kind === "unreadable" ||
+			(body.kind === "body" && reportsGraphqlErrors(body.body))
+		) {
 			incompletePage = initialUnseen ? 0 : pageNumber;
 			break;
 		}
 		if (body.kind === "none") {
-			incompletePage = initialUnseen ? (nodes.length > 0 ? 0 : null) : pageNumber;
+			incompletePage = initialUnseen
+				? nodes.length > 0
+					? 0
+					: null
+				: pageNumber;
 			break;
 		}
 		const added = addNodes(parseOrdersResponse(body.body));
@@ -344,11 +358,12 @@ export async function collectAllStreams(
 				type: "SKIP_RESULT",
 				stream,
 				reason: "doordash_orders_response_unreadable",
-				recovery_hint: {action: "retry_by_runtime", retryable: true},
-				message: incompletePage === 0
-					? "The first DoorDash orders page could not be read. Your newest orders may be missing."
-					: "The next DoorDash orders page could not be read. Older orders may be missing.",
-				diagnostics: {page_index: incompletePage, total_seen: nodes.length},
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				message:
+					incompletePage === 0
+						? "The first DoorDash orders page could not be read. Your newest orders may be missing."
+						: "The next DoorDash orders page could not be read. Older orders may be missing.",
+				diagnostics: { page_index: incompletePage, total_seen: nodes.length },
 			});
 		};
 		if (wantsOrders) await reportIncomplete("orders");
