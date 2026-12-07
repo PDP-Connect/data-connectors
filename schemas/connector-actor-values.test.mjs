@@ -26,6 +26,8 @@ function checkDeclarations(value, location) {
   if (Object.hasOwn(value, "x_pdpp_actor_values")) {
     assert.equal(value.x_pdpp_role, "actor", `${location}: only actor fields may declare classes`);
     const seen = new Set();
+    const declared = Object.values(value.x_pdpp_actor_values).flat().length;
+    assert.ok(declared > 0, `${location}: x_pdpp_actor_values declares no values`);
     for (const [kind, roles] of Object.entries(value.x_pdpp_actor_values)) {
       for (const role of roles) {
         assert.ok(!seen.has(role), `${location}: duplicate actor value '${role}'`);
@@ -66,4 +68,16 @@ test("manifest schema accepts an optional actor declaration and rejects invalid 
     assert.equal(valid({ x_pdpp_role: "actor", x_pdpp_actor_values: value }), false);
   }
   assert.equal(valid({ x_pdpp_role: "primary-title", x_pdpp_actor_values: { self: ["user"] } }), false);
+});
+
+test("a declaration with zero values fails the guard", () => {
+  for (const empty of [{}, { self: [] }, { self: [], service: [] }]) {
+    assert.throws(
+      () => checkDeclarations({ role: { x_pdpp_role: "actor", x_pdpp_actor_values: empty } }, "x"),
+      /declares no values/,
+    );
+  }
+  assert.doesNotThrow(() =>
+    checkDeclarations({ role: { x_pdpp_role: "actor", x_pdpp_actor_values: { self: ["user"] } } }, "x"),
+  );
 });
