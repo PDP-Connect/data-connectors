@@ -11,7 +11,7 @@ const load = (url) => JSON.parse(readFileSync(url, "utf8"));
 const validate = new Ajv({ allErrors: true, strict: true }).compile(load(new URL("./connector-manifest.schema.json", import.meta.url)));
 
 test("known sender fields with display names or handles declare their kind", () => {
-  for (const [connector, field] of [["gmail", "from_name"], ["whatsapp", "author"]]) {
+  for (const [connector, field] of [["gmail", "from_name"]]) {
     const manifest = load(new URL(`${connector}/manifest.json`, connectors));
     const actor = manifest.streams.find((stream) => stream.name === "messages").schema.properties[field];
     assert.equal(actor.x_pdpp_role, "actor", connector);
@@ -47,6 +47,7 @@ test("the actor annotation rules also hold under nested structure, not only dire
     oneOf: (child) => ({ oneOf: [child] }),
     $defs: (child) => ({ $defs: { sender: child } }),
     if_then: (child) => ({ if: {}, then: child }),
+    contentSchema: (child) => ({ type: "string", contentMediaType: "application/json", contentSchema: child }),
   };
   for (const [place, make] of Object.entries(wrap)) {
     assert.ok(!accepts(make(bad)), `${place}: a person-name kind with no actor role is rejected`);

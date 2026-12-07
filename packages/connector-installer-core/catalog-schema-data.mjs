@@ -277,6 +277,9 @@ export const connectorManifestSchema = {
             "propertyNames": {
               "$ref": "#/$defs/actorAnnotatedSchema"
             },
+            "contentSchema": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
             "unevaluatedItems": {
               "$ref": "#/$defs/actorAnnotatedSchema"
             },

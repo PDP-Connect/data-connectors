@@ -9,7 +9,7 @@
 	},
 	"connector_key": "whatsapp",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-	"version": "0.2.36",
+	"version": "0.2.35",
 	"display_name": "WhatsApp (chat export)",
 	"brand": {
 		"icon": "icon.svg",
@@ -151,7 +151,6 @@
 		},
 		{
 			"name": "messages",
-			"required": true,
 			"description": "Messages from WhatsApp chat exports.",
 			"display": {
 				"label": "Your WhatsApp messages",
@@ -169,7 +168,6 @@
 					},
 					"author": {
 						"type": ["string", "null"],
-						"x_pdpp_actor_kind": "person-name",
 						"x_pdpp_role": "actor"
 					},
 					"content": {

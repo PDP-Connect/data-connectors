@@ -56,6 +56,7 @@
             "else": { "$ref": "#/$defs/actorAnnotatedSchema" },
             "contains": { "$ref": "#/$defs/actorAnnotatedSchema" },
             "propertyNames": { "$ref": "#/$defs/actorAnnotatedSchema" },
+            "contentSchema": { "$ref": "#/$defs/actorAnnotatedSchema" },
             "unevaluatedItems": { "$ref": "#/$defs/actorAnnotatedSchema" },
             "unevaluatedProperties": { "$ref": "#/$defs/actorAnnotatedSchema" },
             "prefixItems": { "type": "array", "items": { "$ref": "#/$defs/actorAnnotatedSchema" } },

@@ -23,8 +23,7 @@
  *     16-hex sha256 slice of author+sent_at+content — stable across
  *     reordering or prepended history in a re-export, unlike an array index.
  *   - `title`, `author`, `content` are free-form human text → pdppSafeText.
- *     `author` is a trimmed regex capture and can be empty string, or null for a
- *     system notice (encryption banner, security-code change); `content`
+ *     `author` is a trimmed regex capture and can be empty string; `content`
  *     can be empty (e.g. an attachment-only line) — pdppSafeText permits "".
  *   - `sent_at` is always an ISO string, and always a real parsed export
  *     timestamp — a line whose date won't parse folds into the preceding
@@ -79,7 +78,7 @@ export const chatsSchema = z.object({
 export const messagesSchema = z.object({
 	id: z.string().regex(MESSAGE_ID_RE, "message id must be <chatId>:<index>"),
 	chat_id: chatIdSchema,
-	author: pdppSafeText.max(200).nullable(),
+	author: pdppSafeText.max(200),
 	content: pdppSafeText.max(10_000_000),
 	has_attachment: z.boolean(),
 	sent_at: isoDatetimeSchema,

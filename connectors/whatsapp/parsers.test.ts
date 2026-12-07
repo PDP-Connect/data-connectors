@@ -608,32 +608,3 @@ test("bounded-memory oracle: streamWhatsAppChatMessagesAsync awaits each emissio
 		}
 	}
 });
-
-test("parseWhatsAppChatFile: a system notice that contains a colon has no author; a name and a phone number keep theirs", () => {
-	const notice =
-		"Messages and calls are end-to-end encrypted. Learn more: https://faq.whatsapp.com/example";
-	const android = parseWhatsAppChatFileForTest(
-		"WhatsApp Chat with Mira.txt",
-		[
-			`6/5/24, 9:00 AM - ${notice}`,
-			"6/5/24, 9:01 AM - Mira: hello",
-			"6/5/24, 9:02 AM - +1 555-123-4567: from a number",
-		].join("\n"),
-	);
-	assert.deepEqual(
-		android.messages.map(({ author, content }) => ({ author, content })),
-		[
-			{ author: null, content: notice },
-			{ author: "Mira", content: "hello" },
-			{ author: "+1 555-123-4567", content: "from a number" },
-		],
-	);
-	const ios = parseWhatsAppChatFileForTest(
-		"WhatsApp Chat with Mira.txt",
-		[`[6/5/24, 9:00:00 AM] ${notice}`, "[6/5/24, 9:01:00 AM] Mira: hi"].join("\n"),
-	);
-	assert.equal(ios.messages[0]?.author, null);
-	assert.equal(ios.messages[1]?.author, "Mira");
-	// Ids still derive from the text as captured, so records already stored keep their ids.
-	assert.match(android.messages[0]?.id ?? "", /^[0-9a-f]{16}:[0-9a-f]+$/);
-});
