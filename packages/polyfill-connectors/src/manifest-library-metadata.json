@@ -1029,6 +1029,15 @@
 		}
 	},
 	{
+		"file": "ynab.json",
+		"manifest": {
+			"connector_key": "ynab",
+			"reason_display_messages": {
+				"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets. Try syncing again to finish."
+			}
+		}
+	},
+	{
 		"file": "youtube.json",
 		"manifest": {
 			"connector_key": "youtube",

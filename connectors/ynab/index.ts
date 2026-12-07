@@ -33,7 +33,10 @@
  */
 
 import { isMainModule, resourceSet } from "@pdpp/connector-protocol";
-import { redactTransportDetail } from "@pdpp/connector-protocol/http-retry";
+import {
+	redactTransportDetail,
+	RetryExhaustedError,
+} from "@pdpp/connector-protocol/http-retry";
 import {
 	type ConnectorHttpGovernor,
 	createConnectorHttpGovernor,
@@ -504,13 +507,6 @@ export const ynab = createYnabRequest(httpGovernor);
 const YNAB_RETRYABLE_PATTERN =
 	/rate_limited|ECONN|ETIMEDOUT|fetch failed|retryable status \d+/i;
 
-/**
- * Keep retryable failures from the optional account-type enrichment request
- * visible to the outer run. A transient failure there still consumed a YNAB
- * request and must not be relabeled as a successful transaction collection.
- * Permanent endpoint errors remain non-fatal because the transaction payload
- * itself is still useful without account-type enrichment.
- */
 export function isYnabRetryableError(error: unknown): boolean {
 	return error instanceof Error && YNAB_RETRYABLE_PATTERN.test(error.message);
 }
@@ -1082,7 +1078,22 @@ async function emitAccountsAndStats({
 	return { accountStatsCovered, accountsCovered };
 }
 
-async function collectAccounts(ctx: BudgetCtx): Promise<AccountsBudgetFact> {
+function isAccountListUnavailable(error: unknown): boolean {
+	if (error instanceof SyntaxError) return true;
+	// The governor wraps exhausted HTTP retries; retain only the numeric status.
+	const cause = error instanceof Error ? error.cause : undefined;
+	const response =
+		cause instanceof RetryExhaustedError ? cause.originalCause : error;
+	const status =
+		response && typeof response === "object" && "status" in response
+			? response.status
+			: undefined;
+	return typeof status === "number" && status >= 500 && status < 600;
+}
+
+async function collectAccounts(
+	ctx: BudgetCtx,
+): Promise<AccountsBudgetFact | undefined> {
 	const {
 		budgetId,
 		budgetOrdinal = 0,
@@ -1107,13 +1118,19 @@ async function collectAccounts(ctx: BudgetCtx): Promise<AccountsBudgetFact> {
 		offset_ordinal: budgetOrdinal,
 		cursor_present: false,
 	};
-	const res = await request<YnabAccountsResponse>(
-		`/budgets/${budgetId}/accounts`,
-		token,
-		{},
-		progress,
-		requestExtra,
-	);
+	let res: YnabAccountsResponse;
+	try {
+		res = await request<YnabAccountsResponse>(
+			`/budgets/${budgetId}/accounts`,
+			token,
+			{},
+			progress,
+			requestExtra,
+		);
+	} catch (error) {
+		if (isAccountListUnavailable(error)) return undefined;
+		throw error;
+	}
 	await progress("Fetched YNAB accounts window", {
 		stream: "accounts",
 		phase: "page",
@@ -1621,7 +1638,9 @@ function stopTransactionDetails(error: unknown): boolean {
 	);
 }
 
-async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
+async function collectTransactions(
+	ctx: BudgetCtx,
+): Promise<CoverageFact | undefined> {
 	const {
 		budgetId,
 		budgetOrdinal = 0,
@@ -1693,9 +1712,8 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 			accountTypeById.set(a.id, a.type);
 		}
 	} catch (error) {
-		if (isYnabRetryableError(error)) {
-			throw error;
-		}
+		if (isAccountListUnavailable(error)) return undefined;
+		if (stopTransactionDetails(error)) throw error;
 	}
 
 	const transactionPath = `/budgets/${budgetId}/transactions`;
@@ -2375,8 +2393,10 @@ interface CollectForBudgetFacts {
 
 async function collectForBudget(
 	ctx: BudgetCtx,
+	incomplete: Set<string>,
 ): Promise<CollectForBudgetFacts> {
 	const { requested } = ctx;
+	let accountsUnavailable = false;
 	let accounts: AccountsBudgetFact | undefined;
 	let categories: CoverageFact | undefined;
 	let categoryGroups: CoverageFact | undefined;
@@ -2384,6 +2404,12 @@ async function collectForBudget(
 	let transactions: CoverageFact | undefined;
 	if (requested.has("accounts") || requested.has("account_stats")) {
 		accounts = await collectAccounts(ctx);
+		accountsUnavailable = accounts === undefined;
+		if (accountsUnavailable) {
+			// A stats-only run also updates the accounts checkpoint on success.
+			incomplete.add("accounts");
+			if (requested.has("account_stats")) incomplete.add("account_stats");
+		}
 	}
 	if (requested.has("categories") || requested.has("category_groups")) {
 		({ categories, categoryGroups } = await collectCategoriesAndGroups(ctx));
@@ -2396,7 +2422,8 @@ async function collectForBudget(
 		payeeLocations = await collectPayeeLocations(ctx);
 	}
 	if (requested.has("transactions")) {
-		transactions = await collectTransactions(ctx);
+		if (!accountsUnavailable) transactions = await collectTransactions(ctx);
+		if (transactions === undefined) incomplete.add("transactions");
 	}
 	let scheduledTransactions: ScheduledTransactionsBudgetFact | undefined;
 	if (requested.has("scheduled_transactions")) {
@@ -2687,6 +2714,7 @@ export async function ynabCollect(
 		emitRecord: trackAndEmit,
 		isRecordSelected,
 		progress,
+		reportStreamFailure,
 	}: CollectContext,
 	request: YnabRequest = ynab,
 ): Promise<void> {
@@ -2697,6 +2725,19 @@ export async function ynabCollect(
 
 	const newState: Record<string, unknown> = JSON.parse(JSON.stringify(state));
 	const runProgress: ProgressFn = progress;
+	const incomplete = new Set<string>();
+	// These checkpoints describe the whole stream, not just the current budget.
+	const heldState = new Map<string, Parameters<EmitFn>[0]>();
+	const emitBudgetMessage: EmitFn = (message) => {
+		if (
+			message.type === "STATE" &&
+			["accounts", "account_stats", "transactions"].includes(message.stream)
+		) {
+			heldState.set(message.stream, message);
+			return Promise.resolve();
+		}
+		return emit(message);
+	};
 
 	// 1. Budgets — always fetched; needed to enumerate downstream streams.
 	await runProgress("Fetching budgets", {
@@ -2755,24 +2796,57 @@ export async function ynabCollect(
 		if (!budgetId) {
 			continue;
 		}
-		const facts = await collectForBudget({
-			budgetId,
-			budgetOrdinal,
-			request,
-			token,
-			state,
-			newState,
-			transactionDetails,
-			isRecordSelected,
-			requested,
-			emit,
-			trackAndEmit,
-			progress,
-		});
+		const facts = await collectForBudget(
+			{
+				budgetId,
+				budgetOrdinal,
+				request,
+				token,
+				state,
+				newState,
+				transactionDetails,
+				isRecordSelected,
+				requested,
+				emit: emitBudgetMessage,
+				trackAndEmit,
+				progress,
+			},
+			incomplete,
+		);
 		transactionDetails.budgetsLeft -= 1;
 		appendBudgetFacts(coverageFacts, facts);
 	}
-	await emitYnabCoverage(emit, requested, coverageFacts);
+	const finishAccountDependentStream = async (
+		stream: string,
+	): Promise<void> => {
+		if (incomplete.has(stream)) {
+			if (!requested.has(stream)) return;
+			const message =
+				"YNAB accounts could not be read for one or more budgets.";
+			if (reportStreamFailure) {
+				await reportStreamFailure(stream, message, { retryable: true });
+			} else {
+				await emit({
+					type: "SKIP_RESULT",
+					stream,
+					reason: "stream_collection_failed",
+					message,
+					recovery_hint: { action: "retry_by_runtime", retryable: true },
+				});
+			}
+			return;
+		}
+		const checkpoint = heldState.get(stream);
+		if (checkpoint) await emit(checkpoint);
+	};
+	await finishAccountDependentStream("accounts");
+	await finishAccountDependentStream("account_stats");
+	await finishAccountDependentStream("transactions");
+	await emitYnabCoverage(
+		emit,
+		new Map([...requested].filter(([stream]) => !incomplete.has(stream))),
+		coverageFacts,
+	);
 }
 
 if (isMainModule(import.meta.url)) {

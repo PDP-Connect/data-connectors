@@ -37,14 +37,21 @@ import {
 	evaluateStreamCoherence,
 	type StreamEvidenceEnvelope,
 } from "@pdpp/reference-contract/evidence";
+import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
 	type CollectContext,
 	type EmittedMessage,
 	makeEmitRecord,
 	withholdsBoundedProgress,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { ynabPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
-import { YnabHttpError, type YnabRequest, ynabCollect } from "./index.ts";
+import {
+	createYnabRequest,
+	YnabHttpError,
+	type YnabRequest,
+	ynabCollect,
+} from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
 const BUDGET_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -2144,4 +2151,220 @@ test("round 6: scoped deltas do not keep backfilling; changing scope preserves e
 	);
 	assert.equal(txnCursor(narrowed).history_backfilled, true);
 	assert.equal(txnCursor(narrowed).hidden_match_reconciled, true);
+});
+
+test("ynabCollect: a budget accounts 503 preserves independent streams and reads later budgets", async (t) => {
+	const budgetC = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+	const fixture = fakeRequest([
+		{ id: BUDGET_A, accounts: [account(ACCOUNT_1)] },
+		{
+			id: BUDGET_B,
+			payeeLocations: [payeeLocation(PAYEE_LOC_1, PAYEE_1)],
+			scheduledTransactions: [scheduledTxn(SCHEDULED_1)],
+		},
+		{ id: budgetC, accounts: [account(ACCOUNT_2)] },
+	]);
+	const category = {
+		id: ACCOUNT_1,
+		name: "Groceries",
+		hidden: false,
+		deleted: false,
+		budgeted: 100,
+		activity: -10,
+		balance: 90,
+	};
+	const month = {
+		month: "2026-04-01",
+		income: 100,
+		budgeted: 100,
+		activity: -10,
+		to_be_budgeted: 0,
+		deleted: false,
+		categories: [category],
+	};
+	const failedBudgetResponses = new Map<string, unknown>([
+		[
+			"categories",
+			{
+				data: {
+					server_knowledge: 300,
+					category_groups: [
+						{
+							id: ACCOUNT_2,
+							name: "Everyday",
+							hidden: false,
+							deleted: false,
+							categories: [category],
+						},
+					],
+				},
+			},
+		],
+		[
+			"payees",
+			{
+				data: {
+					server_knowledge: 400,
+					payees: [{ id: PAYEE_1, name: "Grocery store", deleted: false }],
+				},
+			},
+		],
+		["months", { data: { server_knowledge: 600, months: [month] } }],
+		[`months/${month.month}`, { data: { month } }],
+	]);
+	const actualRequest = createYnabRequest(
+		createConnectorHttpGovernor({
+			name: "ynab",
+			maxAttempts: 1,
+			pacingInitialIntervalMs: 0,
+			profile: ynabPacingProfile(),
+		}),
+	);
+	const fetchMock = t.mock.method(
+		globalThis,
+		"fetch",
+		async () => new Response("synthetic accounts 503", { status: 503 }),
+	);
+	const failedBudget = `/budgets/${BUDGET_B}/`;
+	const failedAccounts = `/budgets/${BUDGET_B}/accounts`;
+	const request: YnabRequest = async <T>(
+		path: string,
+		token: string,
+		options = {},
+	): Promise<T> => {
+		if (path === failedAccounts) return actualRequest<T>(path, token, options);
+		if (path.startsWith(failedBudget)) {
+			const response = failedBudgetResponses.get(
+				path.slice(failedBudget.length),
+			);
+			if (response) return response as T;
+		}
+		if (path === `/budgets/${budgetC}/transactions`) {
+			return txnWindow([txn(ORDINARY_TXN, { account_id: ACCOUNT_2 })]) as T;
+		}
+		return fixture.request<T>(path, token, options);
+	};
+	const streams = [
+		"accounts",
+		"account_stats",
+		"category_groups",
+		"categories",
+		"payees",
+		"payee_locations",
+		"transactions",
+		"scheduled_transactions",
+		"months",
+		"month_categories",
+	];
+	const { ctx, messages, emitted } = makeCtx(streams);
+	await ynabCollect(ctx, request);
+
+	assert.equal(
+		fetchMock.mock.callCount(),
+		1,
+		"do not refetch an unavailable dependency for transactions",
+	);
+	for (const stream of ["accounts", "account_stats", "transactions"]) {
+		const skip = messages.find(
+			(m) => m.type === "SKIP_RESULT" && m.stream === stream,
+		);
+		assert.ok(skip?.type === "SKIP_RESULT");
+		assert.deepEqual(skip.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
+		assert.equal(hasCommittedState(messages, stream), false);
+		assert.equal(coverageFor(messages, stream), undefined);
+	}
+	assert.deepEqual(
+		emitted
+			.filter((record) => record.stream === "accounts")
+			.map((record) => record.data.budget_id),
+		[BUDGET_A, budgetC],
+	);
+	assert.deepEqual(
+		emitted
+			.filter((record) => record.stream === "transactions")
+			.map((record) => record.data.budget_id),
+		[budgetC],
+	);
+	for (const stream of [
+		"categories",
+		"category_groups",
+		"payees",
+		"payee_locations",
+		"scheduled_transactions",
+		"months",
+		"month_categories",
+	]) {
+		assert.ok(
+			emitted.some(
+				(record) =>
+					record.stream === stream && record.data.budget_id === BUDGET_B,
+			),
+			`${stream} reads the budget whose accounts failed`,
+		);
+		assert.ok(
+			messages.some(
+				(message) =>
+					message.type === "STATE" &&
+					message.stream === stream &&
+					Object.hasOwn(message.cursor as object, BUDGET_B) &&
+					Object.hasOwn(message.cursor as object, budgetC),
+			),
+			`${stream} checkpoints the failed and later budgets`,
+		);
+	}
+});
+
+test("ynabCollect: unreadable accounts JSON in a transactions-only sync skips transactions", async () => {
+	const { request: fixture } = fakeRequest([{ id: BUDGET_A }]);
+	const request: YnabRequest = (path, token, options) =>
+		path.endsWith("/accounts")
+			? Promise.reject(new SyntaxError("synthetic malformed JSON"))
+			: fixture(path, token, options);
+	const { ctx, messages } = makeCtx(["transactions", "payees"]);
+	await ynabCollect(ctx, request);
+	const skip = messages.find(
+		(m) => m.type === "SKIP_RESULT" && m.stream === "transactions",
+	);
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.deepEqual(skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+	assert.equal(hasCommittedState(messages, "transactions"), false);
+	assert.equal(hasCommittedState(messages, "payees"), true);
+});
+
+test("ynabCollect: an account-wide failure is not treated as a retryable accounts skip", async () => {
+	const failures = [
+		new Error("ynab_auth_failed"),
+		new YnabHttpError(403, "synthetic denial"),
+		new Error("ynab_rate_limited"),
+	];
+	await Promise.all(
+		failures.flatMap((failure) => {
+			const fixture = fakeRequest([{ id: BUDGET_A }]);
+			const request: YnabRequest = (path, token, options) =>
+				path.endsWith("/accounts")
+					? Promise.reject(failure)
+					: fixture.request(path, token, options);
+			return ["accounts", "transactions"].map(async (stream) => {
+				const { ctx, messages } = makeCtx([stream, "scheduled_transactions"]);
+				await assert.rejects(
+					ynabCollect(ctx, request),
+					(error) => error === failure,
+				);
+				assert.equal(
+					messages.some((m) => m.type === "SKIP_RESULT"),
+					false,
+				);
+				assert.equal(
+					hasCommittedState(messages, "scheduled_transactions"),
+					false,
+				);
+			});
+		}),
+	);
 });
