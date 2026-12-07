@@ -20,7 +20,7 @@
  *     accounts:               { [budget_id]: { server_knowledge } },
  *     categories:             { [budget_id]: { server_knowledge } },
  *     payees:                 { [budget_id]: { server_knowledge } },
- *     transactions:           { [budget_id]: { server_knowledge, history_backfilled?, hidden_match_reconciled?, pending_hidden_check? } },
+ *     transactions:           { [budget_id]: { server_knowledge, scope_fingerprint?, history_backfilled?, hidden_match_reconciled?, pending_hidden_check? } },
  *     scheduled_transactions: { [budget_id]: { server_knowledge } },
  *     months:                 { [budget_id]: { server_knowledge } },
  *     month_categories:       { [budget_id]: { last_fetched_month?: string } },
@@ -937,6 +937,7 @@ export interface BudgetCtx {
 	budgetOrdinal?: number;
 	emit: EmitFn;
 	transactionDetails?: { remaining: number; budgetsLeft: number };
+	isRecordSelected?: CollectContext["isRecordSelected"];
 	newState: Record<string, unknown>;
 	progress: ProgressFn;
 	request: YnabRequest;
@@ -1585,6 +1586,7 @@ const TRANSACTION_HISTORY_FLOOR = "1900-01-01";
 
 interface YnabTransactionCursor {
 	server_knowledge?: number;
+	scope_fingerprint?: string;
 	history_backfilled?: true;
 	hidden_match_reconciled?: true;
 	pending_hidden_check?: string[];
@@ -1630,11 +1632,11 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		requested,
 		emit,
 		transactionDetails = { remaining: MATCH_CHECK_LIMIT, budgetsLeft: 1 },
+		isRecordSelected,
 		trackAndEmit,
 		progress,
 	} = ctx;
 	const stream = requested.get("transactions");
-	const knowledge = priorKnowledge(state, "transactions", budgetId);
 	const txnState = state.transactions as
 		| Record<string, YnabTransactionCursor>
 		| undefined;
@@ -1653,8 +1655,18 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		scopeSince && scopeSince > TRANSACTION_HISTORY_FLOOR
 			? scopeSince
 			: TRANSACTION_HISTORY_FLOOR;
-	const unscoped =
-		!resourceSet(stream) && !timeRange?.since && !timeRange?.until;
+	const resources = resourceSet(stream);
+	const unscoped = !resources && !timeRange?.since && !timeRange?.until;
+	const scopeFingerprint = unscoped
+		? undefined
+		: JSON.stringify([
+				resources ? [...resources].sort() : null,
+				timeRange?.since ?? null,
+				timeRange?.until ?? null,
+			]);
+	const scopeChanged =
+		prior !== undefined && prior.scope_fingerprint !== scopeFingerprint;
+	const knowledge = scopeChanged ? undefined : prior?.server_knowledge;
 	const inScope = (row: YnabTransaction) =>
 		withinTimeRange(row.date, timeRange);
 	const fetchContext = {
@@ -1714,15 +1726,21 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 			if (stopTransactionDetails(error)) throw error;
 		}
 	}
+	// Rewind through changes (including deletes), not a live-only inventory.
 	const window = await readWindow(
-		knowledge === undefined ? { sinceDate } : { knowledge },
+		scopeChanged
+			? { knowledge: 1, sinceDate: TRANSACTION_HISTORY_FLOOR }
+			: knowledge === undefined
+				? { sinceDate }
+				: { knowledge },
 	);
 	const cursor = window.server_knowledge;
-	const pending = new Set(
+	const carried = new Set(
 		Array.isArray(prior?.pending_hidden_check)
 			? prior.pending_hidden_check.filter(validTransactionId)
 			: [],
 	);
+	const pending = new Set(carried);
 	const current = new Map<string, YnabTransaction>();
 	let invalidIds = 0;
 	for (const row of window.transactions) {
@@ -1739,7 +1757,9 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 			: transactionRecord(row, budgetId, accountTypeById);
 	const valid = (row: YnabTransaction) =>
 		validateRecord("transactions", recordFor(row)).ok;
-	let reconciled = prior?.hidden_match_reconciled === true;
+	let reconciled = scopeChanged
+		? unscoped
+		: prior?.hidden_match_reconciled === true;
 	const replayNeeded = knowledge !== undefined && unscoped && !reconciled;
 	if (replayNeeded) {
 		try {
@@ -1768,7 +1788,7 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 	for (const [id, row] of current) {
 		if (
 			pending.has(id) &&
-			((knowledge !== undefined && matchedImport(row)) ||
+			(((scopeChanged || knowledge !== undefined) && matchedImport(row)) ||
 				!valid(row) ||
 				(row.deleted !== true && !inScope(row)))
 		) {
@@ -1838,17 +1858,24 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 	const emitTransaction = async (id: string, record: RecordData) => {
 		records.push(record);
 		await trackAndEmit("transactions", record);
-		if (pending.has(id) && validateRecord("transactions", record).ok)
+		if (
+			pending.has(id) &&
+			!(scopeChanged && carried.has(id)) &&
+			validateRecord("transactions", record).ok &&
+			(isRecordSelected?.("transactions", record) ??
+				(!resources || resources.has(id)))
+		)
 			pending.delete(id);
 	};
 	for (const id of deletes) await emitTransaction(id, { id, deleted: true });
 	for (const [id, row] of rows) {
 		const candidate = pending.has(id);
-		if (!(candidate && row.deleted === true) && !inScope(row)) continue;
+		if (candidate && row.deleted !== true && !inScope(row)) continue;
 		await emitTransaction(id, recordFor(row));
 	}
 	const enumeratedFull =
-		unscoped && (knowledge === undefined || backfill !== undefined);
+		unscoped &&
+		((!scopeChanged && knowledge === undefined) || backfill !== undefined);
 	const enumeratedFresh =
 		enumeratedFull && pending.size === 0 && (!replayNeeded || reconciled);
 	const windowLabel =
@@ -1872,6 +1899,9 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 			| undefined) ?? {};
 	txns[budgetId] = {
 		server_knowledge: cursor,
+		...(scopeFingerprint === undefined
+			? {}
+			: { scope_fingerprint: scopeFingerprint }),
 		...(reconciled ? { hidden_match_reconciled: true } : {}),
 		...(pending.size
 			? {
@@ -1880,7 +1910,7 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 					),
 				}
 			: {}),
-		...(prior?.history_backfilled || enumeratedFull
+		...((!scopeChanged && prior?.history_backfilled) || enumeratedFull
 			? { history_backfilled: true }
 			: {}),
 	};
@@ -2628,6 +2658,7 @@ export async function ynabCollect(
 		credentials,
 		emit,
 		emitRecord: trackAndEmit,
+		isRecordSelected,
 		progress,
 	}: CollectContext,
 	request: YnabRequest = ynab,
@@ -2725,6 +2756,7 @@ export async function ynabCollect(
 			state,
 			newState,
 			transactionDetails,
+			isRecordSelected,
 			requested,
 			emit,
 			trackAndEmit,

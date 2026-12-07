@@ -32823,7 +32823,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.35",
+				"version": "0.3.36",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
