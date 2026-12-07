@@ -406,12 +406,14 @@ async function skipUnreadable(
 		| "calendar_list_malformed_page"
 		| "calendar_list_repeated_page_token"
 		| "calendar_events_malformed_page"
+		| "calendar_events_missing_pagination"
 		| "calendar_events_repeated_page_token",
 ): Promise<void> {
 	await ctx.emit({
 		type: "SKIP_RESULT",
 		stream,
 		reason,
+		recovery_hint: { action: "retry_by_runtime", retryable: true },
 		message:
 			"A Google Calendar page could not be read; the previous sync position was kept.",
 	});

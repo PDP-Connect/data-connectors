@@ -25,7 +25,7 @@ import {
 	advanceCursor,
 	buildEventRecord,
 	ICS_EXT_RE,
-	parseIcs,
+	parseIcsWithStatus,
 	RETRYABLE_FETCH_RE,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
@@ -129,18 +129,22 @@ async function emitEventsFromSource(
 	cursor: EventCursor,
 	emitRecord: (stream: string, rec: Record<string, unknown>) => Promise<void>,
 	progress: (message: string, opts?: { stream?: string }) => Promise<void>,
-): Promise<void> {
+): Promise<boolean> {
 	await progress(`Parsing ${src.name}`, { stream: "events" });
-	const events = parseIcs(src.text, src.name);
-	for (const e of events) {
+	const parsed = parseIcsWithStatus(src.text, src.name);
+	let incomplete = parsed.incomplete;
+	for (const e of parsed.events) {
 		const rec = buildEventRecord(e, src.name);
 		if (!rec) {
+			incomplete = true;
 			continue;
 		}
 		cursor.latest = advanceCursor(cursor.latest, rec.start);
-		// Record IDs are stable: re-read the entire input so a newly added older event is not skipped.
+		// Re-read the entire input so a later-added older event is not skipped.
+		// Preserve the existing ID formula; a moved start still has a new ID.
 		await emitRecord("events", { ...rec });
 	}
+	return incomplete;
 }
 
 runConnector({
@@ -173,8 +177,26 @@ runConnector({
 			latest: typedState.events?.latest_start,
 		};
 
+		let malformedEvents = false;
 		for (const src of sources) {
-			await emitEventsFromSource(src, cursor, emitRecord, progress);
+			const sourceIncomplete = await emitEventsFromSource(
+				src,
+				cursor,
+				emitRecord,
+				progress,
+			);
+			if (sourceIncomplete) malformedEvents = true;
+		}
+		if (malformedEvents) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "events",
+				reason: "calendar_events_incomplete",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				message:
+					"A calendar source had unreadable events. Export or download it again, then retry sync.",
+			});
+			return;
 		}
 
 		if (incomplete) return;

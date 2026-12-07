@@ -52,6 +52,7 @@ test("iCal re-reads later-added earlier and same-day events under the existing c
 			event("B", "20240704T120000Z"),
 			event("C", "20240701T120000Z"),
 			event("bad", "20240230T150000Z"),
+			event("bad-extended", "2024-02-30T15:00:00Z"),
 		),
 	);
 	const second = await sync(dir, { events: one.cursor });
@@ -61,9 +62,14 @@ test("iCal re-reads later-added earlier and same-day events under the existing c
 			.sort(),
 		["A", "B", "C"],
 	);
-	const two = second.messages.find((msg) => msg.type === "STATE");
-	assert.ok(two);
-	assert.deepEqual(two.cursor, one.cursor);
+	assert.ok(!second.messages.some((msg) => msg.type === "STATE"));
+	assert.ok(
+		second.messages.some(
+			(msg) =>
+				msg.type === "SKIP_RESULT" &&
+				msg.reason === "calendar_events_incomplete",
+		),
+	);
 	const legacy = await sync(dir, {
 		events: { latest_start: "2024-07-04T12:00:00Z" },
 	});
@@ -99,4 +105,49 @@ test("iCal reports an unreadable file and reads later files without advancing th
 	);
 	const next = run.messages.find((msg) => msg.type === "STATE");
 	assert.equal(next, undefined);
+});
+
+test("iCal keeps complete events but checkpoints only after readable truncated events are corrected", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "ical-truncated-event-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const complete = event("A", "20240704T120000Z");
+	const middle = event("B", "20240702T120000Z");
+	const trailing = event("C", "20240705T120000Z");
+	const withoutEnd = (item: string) => item.replace("\r\nEND:VEVENT", "");
+	const file = join(dir, "sample.ics");
+	const state = { events: { latest_start: "2024-07-01T00:00:00Z" } };
+	await writeFile(
+		file,
+		calendar(withoutEnd(middle), complete, withoutEnd(trailing)),
+	);
+	const partial = await sync(dir, state);
+	assert.deepEqual(
+		partial.messages.flatMap((msg) =>
+			msg.type === "RECORD" ? [msg.data.uid] : [],
+		),
+		["A"],
+	);
+	assert.ok(
+		partial.messages.some(
+			(msg) =>
+				msg.type === "SKIP_RESULT" &&
+				msg.reason === "calendar_events_incomplete",
+		),
+	);
+	assert.ok(!partial.messages.some((msg) => msg.type === "STATE"));
+
+	await writeFile(file, calendar(middle, complete, trailing));
+	const repaired = await sync(dir, state);
+	assert.deepEqual(
+		repaired.messages.flatMap((msg) =>
+			msg.type === "RECORD" ? [msg.data.uid] : [],
+		),
+		["B", "A", "C"],
+	);
+	assert.deepEqual(
+		repaired.messages.find((msg) => msg.type === "STATE")?.cursor,
+		{
+			latest_start: "2024-07-05T12:00:00Z",
+		},
+	);
 });

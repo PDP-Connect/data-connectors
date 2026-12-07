@@ -919,6 +919,46 @@ test("an invalid event continuation emits a skip without publishing state or cov
 	);
 });
 
+test("an expired-token fallback preserves prior fingerprints and gives no coverage when completion is missing", async () => {
+	const client = new GoogleCalendarClient({
+		accessToken: "fixture",
+		fetch: async (url) => {
+			const request = new URL(url);
+			if (request.pathname.endsWith("calendarList")) {
+				return Response.json({
+					items: [{ id: "primary" }, { id: "secondary" }],
+				});
+			}
+			if (request.searchParams.has("syncToken")) {
+				return new Response(null, { status: 410 });
+			}
+			return request.pathname.endsWith("/primary/events")
+				? new Response("", { status: 200 })
+				: Response.json({ nextSyncToken: "confirmed-empty" });
+		},
+	});
+	const primary = { sync_token: "expired", fingerprints: { old: "prior" } };
+	const run = makeContext({ state: { events: { primary } } });
+	await collectGoogleCalendar(run.ctx, {
+		clientFactory: () => client,
+		...FAKE_TOKEN,
+	});
+	assert.ok(
+		run.messages.some(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				message.reason === "calendar_events_missing_pagination",
+		),
+	);
+	assert.deepEqual(lastStateCursor(run.messages, "events"), {
+		primary,
+		secondary: { sync_token: "confirmed-empty", fingerprints: {} },
+	});
+	assert.ok(
+		!run.messages.some((message) => message.type === "DETAIL_COVERAGE"),
+	);
+});
+
 test("a repeated calendar list continuation stops before publishing state", async () => {
 	let requests = 0;
 	const client = new GoogleCalendarClient({

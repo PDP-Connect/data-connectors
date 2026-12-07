@@ -194,6 +194,7 @@ test("listEventsPage keeps all-day dates distinct from timed values", async () =
 					end: { date: "2030-05-02" },
 				},
 			],
+			nextSyncToken: "sync-next",
 		}),
 	]);
 	const client = new GoogleCalendarClient({
@@ -225,6 +226,7 @@ test("listEventsPage keeps a timed event's source offset and time zone", async (
 					},
 				},
 			],
+			nextSyncToken: "sync-next",
 		}),
 	]);
 	const client = new GoogleCalendarClient({
@@ -274,15 +276,46 @@ test("listEventsPage classifies malformed success bodies without echoing them", 
 	assert.equal(transport.calls.length, 1);
 });
 
-test("listEventsPage preserves an empty success body", async () => {
-	const transport = makeFetch([new Response("", { status: 200 })]);
+test("listEventsPage rejects success without trustworthy pagination metadata", async () => {
+	const responses = [
+		new Response("", { status: 200 }),
+		jsonResponse({}),
+		jsonResponse({ items: [] }),
+		jsonResponse({ items: [{ id: "event-without-completion" }] }),
+		jsonResponse({ items: [], nextPageToken: null, nextSyncToken: null }),
+	];
+	await Promise.all(
+		responses.map(async (response) => {
+			const transport = makeFetch([response]);
+			const client = new GoogleCalendarClient({
+				accessToken: "synthetic-calendar-test",
+				fetch: transport.fetch,
+			});
+			await assert.rejects(() => client.listEventsPage("synthetic-calendar"), {
+				name: "CalendarEventsUnreadableError",
+				message: "calendar_events_missing_pagination",
+			});
+		}),
+	);
+});
+
+test("listEventsPage accepts omitted events with a continuation or completion token", async () => {
+	const transport = makeFetch([
+		jsonResponse({ nextPageToken: "page-2" }),
+		jsonResponse({ nextSyncToken: "sync-next" }),
+	]);
 	const client = new GoogleCalendarClient({
 		accessToken: "synthetic-calendar-test",
 		fetch: transport.fetch,
 	});
+	assert.deepEqual(await client.listEventsPage("synthetic-calendar"), {
+		events: [],
+		nextPageToken: "page-2",
+		nextSyncToken: null,
+	});
 	assert.deepEqual(
-		(await client.listEventsPage("synthetic-calendar")).events,
-		[],
+		await client.listEventsPage("synthetic-calendar", { pageToken: "page-2" }),
+		{ events: [], nextPageToken: null, nextSyncToken: "sync-next" },
 	);
 });
 
@@ -345,6 +378,7 @@ test("listEventsPage preserves an all-day date and exclusive end as date-only va
 					end: { date: "2026-07-11" },
 				},
 			],
+			nextSyncToken: "sync-next",
 		}),
 	]);
 	const client = new GoogleCalendarClient({
@@ -374,6 +408,7 @@ test("listEventsPage preserves source order when filtering non-string recurrence
 					recurrence: ["RRULE:FREQ=WEEKLY", 23, "EXDATE:20260717", null],
 				},
 			],
+			nextSyncToken: "sync-next",
 		}),
 	]);
 	const client = new GoogleCalendarClient({

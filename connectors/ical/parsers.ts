@@ -74,6 +74,11 @@ export function parseIcsDate(
 		const normalized = `${date}T${time}${isDateOnly || raw.endsWith("Z") ? "Z" : ""}`;
 		return isValidCalendarTimestamp(normalized) ? normalized : null;
 	}
+	// Legacy extended ISO dates remain accepted, but Date normalizes invalid
+	// calendar days such as February 30 instead of reporting them.
+	const extendedDay = /^(\d{4}-\d{2}-\d{2})(?:[Tt ]|$)/.exec(raw)?.[1];
+	if (extendedDay && !isValidCalendarTimestamp(`${extendedDay}T00:00:00`))
+		return null;
 	const date = new Date(raw);
 	return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
@@ -211,19 +216,30 @@ export function applyIcsProperty(event: IcsEvent, line: IcsLine): void {
  * `applyIcsProperty`.
  */
 export function parseIcs(source: string, calendarName: string): IcsEvent[] {
+	return parseIcsWithStatus(source, calendarName).events;
+}
+
+export function parseIcsWithStatus(
+	source: string,
+	calendarName: string,
+): { events: IcsEvent[]; incomplete: boolean } {
 	const unfolded = unfoldIcal(source);
 	const lines = unfolded.split(ICAL_LINE_SPLIT_RE);
 	const events: IcsEvent[] = [];
 	let cur: IcsEvent | null = null;
+	let incomplete = false;
 	for (const raw of lines) {
 		const trimmed = raw.trim();
 		if (trimmed === "BEGIN:VEVENT") {
+			if (cur) incomplete = true;
 			cur = { calendar_name: calendarName, attendees: [] };
 			continue;
 		}
 		if (trimmed === "END:VEVENT") {
 			if (cur) {
 				events.push(cur);
+			} else {
+				incomplete = true;
 			}
 			cur = null;
 			continue;
@@ -231,20 +247,25 @@ export function parseIcs(source: string, calendarName: string): IcsEvent[] {
 		if (!cur) {
 			continue;
 		}
+		if (trimmed === "END:VCALENDAR" || trimmed === "BEGIN:VCALENDAR") {
+			incomplete = true;
+			cur = null;
+			continue;
+		}
 		const parsed = parseIcsLine(trimmed);
 		if (parsed) {
 			applyIcsProperty(cur, parsed);
 		}
 	}
-	return events;
+	return { events, incomplete: incomplete || cur !== null };
 }
 
 // ─── Event record builder + cursor helpers ─────────────────────────────
 
 /**
  * Build an emittable `events`-stream record from a parsed IcsEvent.
- * Returns null when UID or start is missing — index.ts skips those
- * silently since iCal sources sometimes emit half-formed stubs.
+ * Returns null when UID or start is missing; the collector reports the
+ * incomplete input instead of certifying the rest as a complete scan.
  */
 export function buildEventRecord(
 	event: IcsEvent,

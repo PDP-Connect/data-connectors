@@ -75,6 +75,7 @@ export class CalendarListUnreadableError extends Error {
 export class CalendarEventsUnreadableError extends Error {
 	readonly reason:
 		| "calendar_events_malformed_page"
+		| "calendar_events_missing_pagination"
 		| "calendar_events_repeated_page_token";
 
 	constructor(
@@ -338,6 +339,15 @@ export class GoogleCalendarClient {
 		) {
 			throw new CalendarEventsUnreadableError();
 		}
+		const nextPageToken = asString(body.nextPageToken);
+		const nextSyncToken = asString(body.nextSyncToken);
+		// An empty list is authoritative only with a page token or the final
+		// sync token. In particular, a bodyless success cannot prove absence.
+		if (!nextPageToken && !nextSyncToken) {
+			throw new CalendarEventsUnreadableError(
+				"calendar_events_missing_pagination",
+			);
+		}
 		const events = asArray(body.items).map((item) => {
 			const event = toEvent(item);
 			if (!event) throw new CalendarEventsUnreadableError();
@@ -345,8 +355,8 @@ export class GoogleCalendarClient {
 		});
 		return {
 			events,
-			nextPageToken: asString(body.nextPageToken),
-			nextSyncToken: asString(body.nextSyncToken),
+			nextPageToken,
+			nextSyncToken,
 		};
 	}
 
