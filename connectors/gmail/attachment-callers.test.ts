@@ -1045,3 +1045,131 @@ test("hydration: a NIL part MIME header fails the transfer instead of storing un
 		0,
 	);
 });
+
+const MESSAGE_ID = "1891234567890123456";
+
+for (const stream of ["message_bodies", "messages"] as const) {
+	for (const outcome of [
+		"copied",
+		"gone",
+		"imap failure",
+		"search unavailable",
+		"fetch raced",
+		"rejected",
+	] as const) {
+		test(`served ${stream} gap: ${outcome}`, async () => {
+			const row = {
+				...attachmentMessage(7, MESSAGE_ID),
+				bodyStructure: { type: "text/plain", encoding: "7bit", size: 2 },
+			};
+			const rows = outcome === "gone" ? [] : [row];
+			const m = mailbox(rows, 8);
+			const fetchOne = m.client.fetchOne.bind(m.client);
+			if (outcome === "imap failure") {
+				m.client.fetchOne = async (uid, query, options) => {
+					if (query.bodyParts) throw new Error("SYNTHETIC_RAW_IMAP_ERROR");
+					return fetchOne(uid, query, options);
+				};
+			} else if (outcome === "search unavailable") {
+				m.client.search = (async () => false) as typeof m.client.search;
+			} else if (outcome === "fetch raced") {
+				m.client.fetchOne = async () => false;
+			}
+			const gap: DetailGapStartEntry = {
+				gap_id: "gap-1",
+				lease_id: "lease-1",
+				reference_only: true,
+				status: "pending",
+				stream,
+				record_key: MESSAGE_ID,
+				detail_locator: {
+					kind:
+						stream === "message_bodies"
+							? "gmail.message_body_detail"
+							: "gmail.message_delta_snippet_detail",
+					message_id: MESSAGE_ID,
+					// The old UID must be ignored; fixture has the message at UID 7.
+					...(stream === "message_bodies" ? { uid: 999 } : {}),
+				},
+			};
+			const r = await run(
+				m,
+				ledgerState({ messages: { through: 7, coveredFrom: 1, next: 8 } }, 8),
+				requested([stream]),
+				{
+					detailGaps: [gap],
+					recoveryOnly: outcome !== "copied" || stream === "message_bodies",
+					...(outcome === "rejected"
+						? { wrapEmitRecord: () => async () => false }
+						: {}),
+				},
+			);
+			const life = r.protocol.filter(
+				(event) =>
+					event.type.startsWith("DETAIL_GAP") || event.type === "RECORD",
+			);
+			assert.deepEqual(
+				life.map((event) => event.type),
+				outcome === "copied"
+					? ["DETAIL_GAP_ATTEMPTED", "RECORD", "DETAIL_GAP_RECOVERED"]
+					: ["DETAIL_GAP_ATTEMPTED", "DETAIL_GAP"],
+			);
+			assert.deepEqual(events(r, "DETAIL_GAP_ATTEMPTED"), [
+				{
+					type: "DETAIL_GAP_ATTEMPTED",
+					reference_only: true,
+					stream,
+					gap_id: "gap-1",
+					lease_id: "lease-1",
+				},
+			]);
+			assert.deepEqual(
+				m.lookups,
+				outcome === "search unavailable" ? [] : [MESSAGE_ID],
+			);
+			if (outcome === "copied") {
+				assert.deepEqual(recordKeys(r, stream), [MESSAGE_ID]);
+				const data = events(r, "RECORD")[0]?.data as Record<string, unknown>;
+				assert.equal(
+					data[stream === "messages" ? "snippet" : "body_text"],
+					"hi",
+				);
+				assert.deepEqual(events(r, "DETAIL_GAP_RECOVERED"), [
+					{
+						type: "DETAIL_GAP_RECOVERED",
+						reference_only: true,
+						stream,
+						record_key: MESSAGE_ID,
+						gap_id: "gap-1",
+						lease_id: "lease-1",
+					},
+				]);
+			} else {
+				const failure = events(r, "DETAIL_GAP")[0];
+				assert.equal(failure?.record_key, MESSAGE_ID);
+				assert.equal(failure?.gap_id, "gap-1");
+				assert.equal(failure?.lease_id, "lease-1");
+				assert.equal(
+					failure?.parent_stream,
+					stream === "message_bodies" ? "messages" : undefined,
+				);
+				assert.equal(failure?.retryable, true);
+				const errorClass =
+					outcome === "gone"
+						? "message_not_found"
+						: outcome === "imap failure"
+							? "imap_body_fetch_failed"
+							: outcome === "rejected"
+								? `${stream}_record_rejected`
+								: "message_lookup_unavailable";
+				assert.deepEqual(
+					failure?.last_error,
+					outcome === "gone"
+						? { class: errorClass, http_status: 404 }
+						: { class: errorClass },
+				);
+				assert.ok(!JSON.stringify(life).includes("SYNTHETIC_RAW_IMAP_ERROR"));
+			}
+		});
+	}
+}
