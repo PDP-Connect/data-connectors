@@ -34,14 +34,33 @@ export interface CalendarClientOptions {
 	readonly fetch?: CalendarFetch;
 }
 
+function isQuotaResponse(body: string): boolean {
+	try {
+		const { error } = asObject(JSON.parse(body));
+		return asArray(asObject(error).errors).some((item) => {
+			const { reason } = asObject(item);
+			return (
+				reason === "rateLimitExceeded" || reason === "userRateLimitExceeded"
+			);
+		});
+	} catch {
+		return false;
+	}
+}
+
 export class CalendarApiError extends Error {
 	readonly bodySnippet: string;
 	readonly status: number;
-	constructor(status: number, bodySnippet: string) {
+	readonly quotaExceeded: boolean;
+	readonly retryAfter: string | undefined;
+
+	constructor(status: number, body: string, retryAfter?: string) {
 		super(`google_calendar_api_error: ${status}`);
 		this.name = "CalendarApiError";
 		this.status = status;
-		this.bodySnippet = bodySnippet;
+		this.bodySnippet = body.slice(0, 500);
+		this.quotaExceeded = status === 403 && isQuotaResponse(body);
+		this.retryAfter = retryAfter;
 	}
 }
 
@@ -368,7 +387,11 @@ export class GoogleCalendarClient {
 		});
 		const text = await response.text();
 		if (!response.ok) {
-			throw new CalendarApiError(response.status, text.slice(0, 500));
+			throw new CalendarApiError(
+				response.status,
+				text,
+				response.headers.get("retry-after") ?? undefined,
+			);
 		}
 		if (!text) return blankBody;
 		try {
