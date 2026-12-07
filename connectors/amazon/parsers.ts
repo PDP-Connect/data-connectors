@@ -63,7 +63,8 @@ const WHITESPACE_RE = /\s+/g;
 // (never "Hello, Sign in"); Prime membership is a distinct nav element whose
 // link text names actual membership ("your prime"/"prime benefits"), not the
 // "Try Prime" upsell shown to non-members.
-const NAV_GREETING_RE = /Hello,\s*(.+)/;
+const NAV_GREETING_RE =
+	/^(?:(?:Hello|Hallo|Bonjour|Ciao|Hola|Olá)(?:\s*[,，:]\s*|\s+)|こんにちは\s*[,，、:]?\s*)(.+)$/iu;
 const ZERO_WIDTH_RE = /[\u200b-\u200f\u2060\ufeff]/g;
 // Match the signed-out greeting exactly; an account label can contain "sign in".
 const NAV_SIGN_IN_RE = /^hello,\s*sign in[.!]?$/i;
@@ -405,7 +406,7 @@ const FOPO_CARD_TAIL_PREFIX_RE = /^\*/;
 const HTML_TAG_RE = /<[^>]*>/g;
 const FOPO_QTY_RE = /\bQty:\s*(\d+(?:\.\d+)?)/i;
 const UFPO_ITEM_ROW_ID_RE = /^([A-Z0-9]{10})-item-grid-row$/;
-const UFPO_TOTAL_LABEL_RE = /total/i;
+const UFPO_TOTAL_LABEL_RE = /^(?:order\s+)?total\s*:?$/i;
 
 const PAY_METHOD_MAX_LEN = 200;
 const ADDRESS_MAX_LEN = 240;
@@ -760,16 +761,13 @@ function parseUfpoGrandTotal(summaryEl: Element | null): string | null {
 	if (!summaryEl) {
 		return null;
 	}
-	let total: string | null = null;
 	for (const row of summaryEl.querySelectorAll<HTMLElement>(".a-row")) {
 		const label = normText(row.querySelector("dt"));
-		const value = normText(row.querySelector("dd"));
-		const match = value.match(DOLLAR_RE);
-		if (UFPO_TOTAL_LABEL_RE.test(label) && match?.[1]) {
-			total = match[1].trim();
-		}
+		if (!UFPO_TOTAL_LABEL_RE.test(label)) continue;
+		const match = normText(row.querySelector("dd")).match(DOLLAR_RE);
+		if (match?.[1]) return match[1].trim();
 	}
-	return total;
+	return null;
 }
 
 function parseUfpoOrderDetailDom(
@@ -1250,8 +1248,9 @@ export function isActualReturn(status: string | null | undefined): boolean {
 	}
 	// Affirmative phrases win even when eligibility text is also present.
 	// Window/eligibility wording alone does not match these phrases.
+	const actions = status.replace(/\b(?:can|may)\s+be\s+returned\b/gi, "");
 	return /\breturned\b|\breturn\s+(?:is\s+)?(?:started|complete|received)\b|\brefund\s+(?:has\s+been\s+)?issued\b|\brefunded\b/i.test(
-		status,
+		actions,
 	);
 }
 

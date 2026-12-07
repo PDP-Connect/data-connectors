@@ -59,6 +59,11 @@ const AMOUNT_RE =
 const DATE_NUMERIC_RE = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/;
 const DATE_MONTH_RE =
 	/\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?:,\s*(\d{4}))?\b/i;
+const ACTIVITY_CREDIT_CARD_RE = /\bcredit card\b/gi;
+const ACTIVITY_CREDIT_WORD_RE =
+	/\b(?:refund|return|credit|reversal|deposit|payment received)\b/i;
+const MDS_BARE_AMOUNT_RE =
+	/,\s*([+-]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})\s*(?=,\s*(?:(?:Posted|Completed|Pending)\s*,?)?\s*$|$)/gi;
 const ACTIVITY_DEBIT_WORD_RE = /\bwithdrawal\b|\bpurchase\b|\bdebit\b/i;
 const PENDING_RE = /\bpending\b/i;
 const POSTED_RE = /\bposted\b|\bcompleted\b/i;
@@ -198,10 +203,17 @@ function calendarDate(year: number, month: number, day: number): string | null {
 	const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
 	const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 	if (
-		!Number.isInteger(year) || year < 1 || year > 9999 ||
-		!Number.isInteger(month) || month < 1 || month > 12 ||
-		!Number.isInteger(day) || day < 1 || day > (days[month - 1] ?? 0)
-	) return null;
+		!Number.isInteger(year) ||
+		year < 1 ||
+		year > 9999 ||
+		!Number.isInteger(month) ||
+		month < 1 ||
+		month > 12 ||
+		!Number.isInteger(day) ||
+		day < 1 ||
+		day > (days[month - 1] ?? 0)
+	)
+		return null;
 	return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
@@ -217,10 +229,20 @@ export function parseDateDelivered(
 	const iso = CALENDAR_ISO_RE.exec(value);
 	if (iso) return calendarDate(Number(iso[1]), Number(iso[2]), Number(iso[3]));
 	const numeric = CALENDAR_US_RE.exec(value);
-	if (numeric) return calendarDate(Number(numeric[3]), Number(numeric[1]), Number(numeric[2]));
+	if (numeric)
+		return calendarDate(
+			Number(numeric[3]),
+			Number(numeric[1]),
+			Number(numeric[2]),
+		);
 	const month = DATE_MONTH_RE.exec(value);
-	if (month?.[0] !== value || !month?.[1] || !month[2] || !month[3]) return null;
-	return calendarDate(Number(month[3]), Number(MONTH_INDEX[month[1].toLowerCase()]), Number(month[2]));
+	if (month?.[0] !== value || !month?.[1] || !month[2] || !month[3])
+		return null;
+	return calendarDate(
+		Number(month[3]),
+		Number(MONTH_INDEX[month[1].toLowerCase()]),
+		Number(month[2]),
+	);
 }
 
 export function yearMonthFromIso(iso: string | null): string {
@@ -386,7 +408,11 @@ function amountTokenCents(raw: string, text: string): number | null {
 	const sign =
 		leading === "-" ||
 		leading === "(" ||
-		(leading !== "+" && ACTIVITY_DEBIT_WORD_RE.test(text))
+		(leading !== "+" &&
+			!ACTIVITY_CREDIT_WORD_RE.test(
+				text.replace(ACTIVITY_CREDIT_CARD_RE, ""),
+			) &&
+			ACTIVITY_DEBIT_WORD_RE.test(text))
 			? -1
 			: 1;
 	const normalized = raw.replace(/[$,\s+()\-]/g, "");
@@ -433,15 +459,28 @@ function activityCalendarDate(
 	referenceDateIso: string,
 ): string | null {
 	if (yearRaw) {
-		const year = yearRaw.length === 2 ? Number(`20${yearRaw}`) : Number(yearRaw);
+		const year =
+			yearRaw.length === 2 ? Number(`20${yearRaw}`) : Number(yearRaw);
 		return calendarDate(year, month, day);
 	}
 	const reference = CALENDAR_ISO_RE.exec(referenceDateIso);
-	if (!reference || !calendarDate(Number(reference[1]), Number(reference[2]), Number(reference[3]))) return null;
+	if (
+		!reference ||
+		!calendarDate(
+			Number(reference[1]),
+			Number(reference[2]),
+			Number(reference[3]),
+		)
+	)
+		return null;
 	let year = Number(reference[1]);
 	// The most recent occurrence not after the scrape day (at most one year
 	// back). Do not normalize an impossible day or search older leap years.
-	if (month > Number(reference[2]) || (month === Number(reference[2]) && day > Number(reference[3]))) year -= 1;
+	if (
+		month > Number(reference[2]) ||
+		(month === Number(reference[2]) && day > Number(reference[3]))
+	)
+		year -= 1;
 	return calendarDate(year, month, day);
 }
 
@@ -451,12 +490,24 @@ function parseVisibleDate(
 ): string | null {
 	const month = DATE_MONTH_RE.exec(text);
 	if (month?.[1] && month[2]) {
-		const monthNum = MONTH_INDEX[month[1].toLowerCase().replace(MONTH_DOT_RE, "")];
-		if (monthNum) return activityCalendarDate(Number(monthNum), Number(month[2]), month[3], referenceDateIso);
+		const monthNum =
+			MONTH_INDEX[month[1].toLowerCase().replace(MONTH_DOT_RE, "")];
+		if (monthNum)
+			return activityCalendarDate(
+				Number(monthNum),
+				Number(month[2]),
+				month[3],
+				referenceDateIso,
+			);
 	}
 	const numeric = DATE_NUMERIC_RE.exec(text);
 	if (numeric?.[1] && numeric[2]) {
-		return activityCalendarDate(Number(numeric[1]), Number(numeric[2]), numeric[3], referenceDateIso);
+		return activityCalendarDate(
+			Number(numeric[1]),
+			Number(numeric[2]),
+			numeric[3],
+			referenceDateIso,
+		);
 	}
 	return null;
 }
@@ -498,13 +549,29 @@ function parseMdsActivityDataValues(
 			? firstComma + 1
 			: 0;
 	const afterDate = normalizedRaw.slice(searchStart);
-	const amountMatch = findAmountColumn(afterDate);
-	if (!amountMatch) return null;
-	const amountOffset = searchStart + amountMatch.index;
+	const marked = findAmountColumn(afterDate);
+	const bare = [...afterDate.matchAll(MDS_BARE_AMOUNT_RE)].at(-1);
+	// Preserve a marked whole-column amount; a later bare field may be a balance.
+	// An amount merely quoted in the description must not hide the final bare amount.
+	const markedBefore = marked ? afterDate.slice(0, marked.index).trimEnd() : "";
+	const markedAfter = marked
+		? afterDate.slice(marked.index + marked[0].length).trimStart()
+		: "";
+	const markedColumn =
+		(!markedBefore || markedBefore.endsWith(",")) &&
+		(!markedAfter || markedAfter.startsWith(","));
+	const useBare = Boolean(bare && (!marked || !markedColumn));
+	const amount = useBare ? bare?.[1] : marked?.[0];
+	if (!amount) return null;
+	const amountOffset =
+		searchStart +
+		(useBare && bare
+			? bare.index + bare[0].indexOf(amount)
+			: (marked?.index ?? 0));
 	// Extract before splitting: commas inside a dollar amount are not columns.
 	const beforeAmount = normalizedRaw.slice(0, amountOffset);
 	const withoutAmount =
-		beforeAmount + normalizedRaw.slice(amountOffset + amountMatch[0].length);
+		beforeAmount + normalizedRaw.slice(amountOffset + amount.length);
 	const parts = withoutAmount
 		.split(",")
 		.map((part) => normWhitespace(part))
@@ -543,15 +610,11 @@ function parseMdsActivityDataValues(
 		return null;
 	}
 
-	const amountCents = amountTokenCents(amountMatch[0], afterDate);
-	if (amountCents === null) {
-		return null;
-	}
-
 	const description = normalizeDescription(
 		parts.slice(descriptionStart, amountIndex).join(", "),
 	);
-	if (!description || description.length > 240) {
+	const amountCents = amountTokenCents(amount, description);
+	if (amountCents === null || !description || description.length > 240) {
 		return null;
 	}
 
@@ -698,8 +761,16 @@ export function parseCurrentActivityDom(
 	html: string,
 	referenceDateIso: string,
 ): CurrentActivityRow[] {
+	return parseCurrentActivityDomWithCoverage(html, referenceDateIso).rows;
+}
+
+export function parseCurrentActivityDomWithCoverage(
+	html: string,
+	referenceDateIso: string,
+): { rows: CurrentActivityRow[]; unreadableRows: number } {
 	const { document } = parseHTML(html);
 	const rows: CurrentActivityRow[] = [];
+	let unreadableRows = 0;
 	const seen = new Set<string>();
 	for (const el of document.querySelectorAll<HTMLElement>(
 		CURRENT_ACTIVITY_MDS_ROW_SELECTOR,
@@ -707,6 +778,17 @@ export function parseCurrentActivityDom(
 		const row = parseMdsCurrentActivityRow(el, referenceDateIso);
 		if (row) {
 			addCurrentActivityRow(rows, seen, row);
+		} else {
+			const raw = el.getAttribute("data-values") ?? "";
+			const [date = "", next = "", ...rest] = raw.split(",");
+			const description = /^\s*\d{4}\s*$/.test(next)
+				? rest.join(",")
+				: [next, ...rest].join(",");
+			if (
+				(PENDING_RE.test(date) || parseVisibleDate(date, referenceDateIso)) &&
+				/\p{L}/u.test(normalizeDescription(description))
+			)
+				unreadableRows++;
 		}
 	}
 
@@ -722,9 +804,19 @@ export function parseCurrentActivityDom(
 		const row = parseGenericCurrentActivityRow(el, referenceDateIso);
 		if (row) {
 			addCurrentActivityRow(rows, seen, row);
+		} else if (
+			el.matches("tr") &&
+			!el.querySelector(CURRENT_ACTIVITY_SELECTOR)
+		) {
+			const text = normWhitespace(textOf(el));
+			if (
+				parseVisibleDate(text, referenceDateIso) &&
+				/\p{L}/u.test(normalizeDescription(text))
+			)
+				unreadableRows++;
 		}
 	}
-	return rows;
+	return { rows, unreadableRows };
 }
 
 // ─── Statements DOM parsing ──────────────────────────────────────────────
@@ -939,10 +1031,7 @@ function extractTransactions(
 	};
 }
 
-function extractBalance(
-	stmt: OfxValue,
-	currency: string,
-): QfxBalance | null {
+function extractBalance(stmt: OfxValue, currency: string): QfxBalance | null {
 	const ledgerBal = ofxGet(stmt, "LEDGERBAL");
 	const availBal = ofxGet(stmt, "AVAILBAL");
 	if (!(ledgerBal || availBal)) {
@@ -1088,6 +1177,18 @@ export function cursorAgeInDays(
  * A stale cursor now produces a bounded `date_range` export that starts
  * where collection actually left off.
  */
+export function hasInvalidActivityTimeRange(
+	range: StreamScopeLike["time_range"],
+): boolean {
+	const since = range?.since,
+		until = range?.until;
+	return (
+		(since != null && !Number.isFinite(Date.parse(since))) ||
+		(until != null && !Number.isFinite(Date.parse(until))) ||
+		(since != null && until != null && Date.parse(since) > Date.parse(until))
+	);
+}
+
 export function chooseActivity(
 	requested: Map<string, StreamScopeLike>,
 	state: TransactionsStateShape,
@@ -1097,7 +1198,10 @@ export function chooseActivity(
 ): ActivityChoice {
 	const streamScope = requested.get(stream);
 	const timeRange = streamScope?.time_range;
-	if (timeRange?.since || timeRange?.until) {
+	if (
+		(timeRange?.since || timeRange?.until) &&
+		!hasInvalidActivityTimeRange(timeRange)
+	) {
 		return {
 			activity: "date_range",
 			dateRange: {

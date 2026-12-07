@@ -245,6 +245,7 @@
 		"manifest": {
 			"connector_key": "doordash",
 			"reason_display_messages": {
+				"doordash_orders_response_unreadable": "We couldn't read part of your DoorDash order history, so some orders may be missing. Sync again to retry.",
 				"doordash_orders_response_not_observed": "We couldn't read your DoorDash order history this time. This can mean your account has no orders yet, or that DoorDash changed something on their end — we'll try again on the next scheduled run.",
 				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your DoorDash order history, so older orders haven't been collected yet. Nothing was lost — the next run picks up more history.",
 				"shape_check_failed": "The data didn't look like we expected"
@@ -920,6 +921,7 @@
 		"manifest": {
 			"connector_key": "uber",
 			"reason_display_messages": {
+				"receipt_hydration_failed": "Some Uber receipts could not be read. Run again to retry them.",
 				"trips_deferred_page_budget": "Uber trip history stopped early to stay within a safety limit",
 				"trips_deferred_detail_budget": "Uber trip detail stopped early to stay within a safety limit",
 				"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",

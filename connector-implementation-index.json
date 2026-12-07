@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.39",
+				"version": "0.2.41",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -4102,7 +4102,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.34",
+				"version": "0.2.36",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -9302,7 +9302,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.37",
+				"version": "0.2.39",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -9501,6 +9501,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"doordash_orders_response_unreadable": "We couldn't read part of your DoorDash order history, so some orders may be missing. Sync again to retry.",
 					"doordash_orders_response_not_observed": "We couldn't read your DoorDash order history this time. This can mean your account has no orders yet, or that DoorDash changed something on their end — we'll try again on the next scheduled run.",
 					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your DoorDash order history, so older orders haven't been collected yet. Nothing was lost — the next run picks up more history.",
 					"shape_check_failed": "The data didn't look like we expected"
@@ -23273,7 +23274,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.48",
+				"version": "0.2.50",
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -28756,7 +28757,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.39",
+				"version": "1.0.40",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -28954,6 +28955,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"receipt_hydration_failed": "Some Uber receipts could not be read. Run again to retry them.",
 					"trips_deferred_page_budget": "Uber trip history stopped early to stay within a safety limit",
 					"trips_deferred_detail_budget": "Uber trip detail stopped early to stay within a safety limit",
 					"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",

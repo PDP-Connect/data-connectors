@@ -196,7 +196,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * detail queries) and DoorDash has changed that nesting before (the legacy
  * scraper's own `findOrdersInResponse` walks the whole tree for exactly this
  * reason). This applies the same structural heuristic — the first array of
- * objects whose first element looks like an order (has a `store`,
+ * objects whose first non-null element looks like an order (has a `store`,
  * `orderUuid`, or `createdAt` field) — rather than a single brittle path.
  */
 function looksLikeOrderNode(value: unknown): value is DoorDashOrderNode {
@@ -219,7 +219,7 @@ export function findOrderNodesInResponse(
 		return null;
 	}
 	if (Array.isArray(body)) {
-		if (body.length > 0 && looksLikeOrderNode(body[0])) {
+		if (looksLikeOrderNode(body.find((node) => node !== null))) {
 			return body.filter(looksLikeOrderNode);
 		}
 		for (const entry of body) {
@@ -235,8 +235,7 @@ export function findOrderNodesInResponse(
 			const value = body[key];
 			if (
 				Array.isArray(value) &&
-				value.length > 0 &&
-				looksLikeOrderNode(value[0])
+				looksLikeOrderNode(value.find((node) => node !== null))
 			) {
 				return value.filter(looksLikeOrderNode);
 			}
