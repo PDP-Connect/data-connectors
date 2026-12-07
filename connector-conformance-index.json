@@ -1,0 +1,1110 @@
+{
+	"connectors": [
+		{
+			"dir": "amazon",
+			"gaps": [
+				{
+					"detail": "0 stream fixture(s) present",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "evidence/claim.json was recorded from older source or manifest; it does not describe this code",
+					"name": "evidence",
+					"verdict": "WEAK"
+				}
+			],
+			"id": "amazon",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "supported"
+		},
+		{
+			"dir": "anthropic",
+			"gaps": [
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "anthropic",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "anthropic_live",
+			"gaps": [
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "anthropic-live",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "apple_contacts",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "apple-contacts",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "apple_health",
+			"gaps": [],
+			"id": "apple-health",
+			"isKnownScaffold": false,
+			"staticPassed": true,
+			"tier": "development"
+		},
+		{
+			"dir": "apple_photos",
+			"gaps": [
+				{
+					"detail": "photos listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "apple-photos",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "character_ai",
+			"gaps": [
+				{
+					"detail": "chats, messages listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "character-ai",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "chase",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "accounts, transactions, current_activity, statements, balances listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "chase",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "supported"
+		},
+		{
+			"dir": "chatgpt",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "conversations, messages, memories, custom_gpts, custom_instructions, shared_conversations listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "chatgpt",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "supported"
+		},
+		{
+			"dir": "claude_code",
+			"gaps": [
+				{
+					"detail": "evidence/claim.json was recorded from older source or manifest; it does not describe this code",
+					"name": "evidence",
+					"verdict": "WEAK"
+				}
+			],
+			"id": "claude-code",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "supported"
+		},
+		{
+			"dir": "codex",
+			"gaps": [
+				{
+					"detail": "evidence/claim.json was recorded from older source or manifest; it does not describe this code",
+					"name": "evidence",
+					"verdict": "WEAK"
+				}
+			],
+			"id": "codex",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "supported"
+		},
+		{
+			"dir": "coros_browser",
+			"gaps": [
+				{
+					"detail": "4 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "coros-browser",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "discord_browser",
+			"gaps": [
+				{
+					"detail": "4 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "discord-browser",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "doordash",
+			"gaps": [
+				{
+					"detail": "orders listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "doordash",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "facebook",
+			"gaps": [
+				{
+					"detail": "profile listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "facebook",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "fitbit",
+			"gaps": [],
+			"id": "fitbit",
+			"isKnownScaffold": false,
+			"staticPassed": true,
+			"tier": "development"
+		},
+		{
+			"dir": "garmin_browser",
+			"gaps": [],
+			"id": "garmin-browser",
+			"isKnownScaffold": false,
+			"staticPassed": true,
+			"tier": "development"
+		},
+		{
+			"dir": "github",
+			"gaps": [
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "user, user_stats, repositories, starred, issues, pull_requests, events, contributions, pinned_repositories, organizations listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "github",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "supported"
+		},
+		{
+			"dir": "github_browser",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "profile, repositories, starred, events, contributions, history listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "github-browser",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "gmail",
+			"gaps": [
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "messages, threads, labels, attachments listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "gmail",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "google_calendar",
+			"gaps": [
+				{
+					"detail": "calendars, events listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "google-calendar",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "google_contacts",
+			"gaps": [
+				{
+					"detail": "people, contact_groups listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "google-contacts",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "google_maps",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "google-maps",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "supported"
+		},
+		{
+			"dir": "google_maps_data_portability",
+			"gaps": [],
+			"id": "google-maps-data-portability",
+			"isKnownScaffold": true,
+			"staticPassed": true,
+			"tier": "development"
+		},
+		{
+			"dir": "google_messages",
+			"gaps": [],
+			"id": "google-messages",
+			"isKnownScaffold": false,
+			"staticPassed": true,
+			"tier": "development"
+		},
+		{
+			"dir": "google_takeout",
+			"gaps": [
+				{
+					"detail": "location_history, youtube_watch_history, search_history, photos listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "google-takeout",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "groupme",
+			"gaps": [],
+			"id": "groupme",
+			"isKnownScaffold": false,
+			"staticPassed": true,
+			"tier": "development"
+		},
+		{
+			"dir": "heb",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "orders, order_items listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "heb",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "ical",
+			"gaps": [
+				{
+					"detail": "1 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "ical",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "icloud_notes",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "3 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "icloud-notes",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "imessage",
+			"gaps": [
+				{
+					"detail": "3 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "imessage",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "instinct",
+			"gaps": [
+				{
+					"detail": "profile, agent_contact, chats, chat_events listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "instinct",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "jellyfin",
+			"gaps": [
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "jellyfin",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "linkedin",
+			"gaps": [
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "profile, experience, education, skills, languages, connections listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "linkedin",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "loom",
+			"gaps": [],
+			"id": "loom",
+			"isKnownScaffold": true,
+			"staticPassed": true,
+			"tier": "development"
+		},
+		{
+			"dir": "meta",
+			"gaps": [
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "profile listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "meta",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "mountain_project",
+			"gaps": [
+				{
+					"detail": "ticks listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "mountain-project",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "muse",
+			"gaps": [],
+			"id": "muse",
+			"isKnownScaffold": false,
+			"staticPassed": true,
+			"tier": "development"
+		},
+		{
+			"dir": "netflix_export",
+			"gaps": [
+				{
+					"detail": "1 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "netflix-export",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "notion",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "pages, databases listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "notion",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "oura",
+			"gaps": [
+				{
+					"detail": "3 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "oura",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "oura_browser",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "3 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "oura-browser",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "perplexity",
+			"gaps": [
+				{
+					"detail": "conversations listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "perplexity",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "pocket",
+			"gaps": [],
+			"id": "pocket",
+			"isKnownScaffold": true,
+			"staticPassed": true,
+			"tier": "development"
+		},
+		{
+			"dir": "polar_flow",
+			"gaps": [
+				{
+					"detail": "5 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "polar-flow",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "readwise",
+			"gaps": [],
+			"id": "readwise",
+			"isKnownScaffold": false,
+			"staticPassed": true,
+			"tier": "development"
+		},
+		{
+			"dir": "reddit",
+			"gaps": [
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "11 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "reddit",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "supported"
+		},
+		{
+			"dir": "shopify",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "1 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "shopify",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "signal",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "messages listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "signal",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "slack",
+			"gaps": [
+				{
+					"detail": "workspace, channels, channel_stats, channel_memberships, users, messages, files, canvases listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "slack",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "slack_browser",
+			"gaps": [
+				{
+					"detail": "workspace, channels, users listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "slack-browser",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "spotify",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "playlists, saved_tracks listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "spotify",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "steam",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "steam",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "strava",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "evidence/claim.json was recorded from older source or manifest; it does not describe this code",
+					"name": "evidence",
+					"verdict": "WEAK"
+				},
+				{
+					"detail": "1 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "strava",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "supported"
+		},
+		{
+			"dir": "strava_browser",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "1 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "strava-browser",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "tiktok",
+			"gaps": [],
+			"id": "tiktok",
+			"isKnownScaffold": false,
+			"staticPassed": true,
+			"tier": "development"
+		},
+		{
+			"dir": "twitter_archive",
+			"gaps": [
+				{
+					"detail": "2 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "twitter-archive",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "uber",
+			"gaps": [
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "trips listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "uber",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "supported"
+		},
+		{
+			"dir": "usaa",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "accounts, account_stats, transactions, statements, inbox_messages, credit_card_billing, credit_card_billing_stats listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "usaa",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "venmo",
+			"gaps": [
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "profile, friends, transactions listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "venmo",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "whatsapp",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "chats, messages, attachments listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "whatsapp",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "supported"
+		},
+		{
+			"dir": "whatsapp_web",
+			"gaps": [
+				{
+					"detail": "chats, messages listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "whatsapp-web",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "wholefoods",
+			"gaps": [
+				{
+					"detail": "4 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "wholefoods",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "whoop",
+			"gaps": [
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "6 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "whoop",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "supported"
+		},
+		{
+			"dir": "whoop_browser",
+			"gaps": [
+				{
+					"detail": "4 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "whoop-browser",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "x_browser",
+			"gaps": [
+				{
+					"detail": "4 stream(s) declare a coverage strategy, but the source never reports coverage (no DETAIL_COVERAGE, coverage helper or coverage_diagnostics receipt). Unless a shared runtime reports it for you, a successful run reads as \"coverage not measured\".",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "x-browser",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "development"
+		},
+		{
+			"dir": "ynab",
+			"gaps": [
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "budgets, accounts, category_groups, categories, payees, payee_locations, transactions, scheduled_transactions, months, month_categories listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
+					"name": "coverage",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "ynab",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "supported"
+		},
+		{
+			"dir": "youtube",
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				}
+			],
+			"id": "youtube",
+			"isKnownScaffold": false,
+			"staticPassed": false,
+			"tier": "preview"
+		},
+		{
+			"dir": "youtube_takeout",
+			"gaps": [],
+			"id": "youtube-takeout",
+			"isKnownScaffold": false,
+			"staticPassed": true,
+			"tier": "development"
+		}
+	],
+	"mode": "static",
+	"schema": "pdpp.conformance-index/1"
+}

@@ -4603,3 +4603,43 @@ test("chatgpt: a phone run saves its checkpoints and the next run resumes from t
 		"nothing changed since the saved checkpoint, so nothing is collected again",
 	);
 });
+
+test("Claude pending export keeps its resume reference without proving scope coverage", async () => {
+	const { CollectionOutcome } = await import("./collection-outcome.ts");
+	const { deferPendingClaudeExport } = await import("./anthropic-export-pending.ts");
+	const cursor = {
+		synced_at: "2026-01-01T00:00:00Z",
+		pending_export: {
+			organization_id: "fixture-org",
+			nonce: "fixture-nonce",
+			requested_at: "2026-01-02T00:00:00Z",
+		},
+	};
+	const finish = (transform, reason = "export_pending", retryable = true) => {
+		const staged = new CollectionOutcome("claude.", ["conversations", "messages"]);
+		staged.checkpoint("conversations", cursor);
+		for (const stream of ["conversations", "messages"]) {
+			staged.skip(transform({
+				type: "SKIP_RESULT",
+				stream,
+				reason,
+				message: "Export is still pending.",
+				recovery_hint: { action: "retry_by_runtime", retryable },
+			}));
+		}
+		return staged.finalize(new Set(), new Set());
+	};
+	assert.equal(finish((message) => message).streams[0].checkpoint, undefined);
+	const pending = finish(deferPendingClaudeExport);
+	assert.deepEqual(pending.streams[0].checkpoint, { cursor });
+	assert.equal(pending.streams[1].checkpoint, undefined);
+	assert.ok(pending.streams.every((stream) => !stream.confirmedEmptyInventory));
+	assert.equal(pending.partial, true);
+	for (const error of pending.errors) {
+		assert.equal(error.code, "export_pending_deferred");
+		assert.equal(error.errorClass, "partial");
+		assert.deepEqual(error.recovery_hint, { action: "retry_by_runtime", retryable: true });
+	}
+	assert.equal(finish(deferPendingClaudeExport, "export_manifest_incomplete").streams[0].checkpoint, undefined);
+	assert.equal(finish(deferPendingClaudeExport, "export_pending", false).streams[0].checkpoint, undefined);
+});
