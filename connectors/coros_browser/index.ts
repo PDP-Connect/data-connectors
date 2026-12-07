@@ -689,26 +689,51 @@ async function readWindow(
 		return { ok: true, built };
 	}
 	const built: Array<RecordData | null> = [];
+	let advertisedTotalPage: number | null = null;
+	let populatedTotalPage = 0;
 	for (let pageNumber = 1; ; pageNumber += 1) {
-		const outcome = await fetchData(
-			ctx.page,
-			activitiesPath(window, pageNumber),
-			p,
-			run,
-		);
+		const path = activitiesPath(window, pageNumber);
+		const outcome = await fetchData(ctx.page, path, p, run);
 		if (!outcome.ok) return outcome;
-		const listed = activityPage(outcome.data);
+		let listed = activityPage(outcome.data);
 		if (listed === null) return SHAPELESS("An activity-list answer");
-		built.push(...listed.rows.map(activityRecord));
-		// An empty page is terminal only if it does not contradict the provider's page count.
-		if (listed.rows.length === 0) {
-			if (listed.totalPage !== null && pageNumber < listed.totalPage) {
-				return SHAPELESS("An activity page before the declared end");
-			}
-			return { ok: true, built };
-		}
+		// A reread can report a smaller or missing total. Keep evidence that
+		// a later page exists so the window cannot finish before reading it.
 		if (listed.totalPage !== null) {
-			if (pageNumber >= listed.totalPage) return { ok: true, built };
+			advertisedTotalPage = Math.max(
+				advertisedTotalPage ?? 0,
+				listed.totalPage,
+			);
+		}
+		if (
+			listed.rows.length === 0 &&
+			advertisedTotalPage !== null &&
+			(pageNumber < advertisedTotalPage || pageNumber <= populatedTotalPage)
+		) {
+			// Retry an expected page, including the last page advertised by a populated answer.
+			// An unadvertised empty page can still end an empty or exact-multiple window.
+			const reread = await fetchData(ctx.page, path, p, run);
+			if (!reread.ok) return reread;
+			listed = activityPage(reread.data);
+			if (listed === null) return SHAPELESS("An activity-list answer");
+			if (listed.totalPage !== null) {
+				advertisedTotalPage = Math.max(advertisedTotalPage, listed.totalPage);
+			}
+			if (listed.rows.length === 0) {
+				return {
+					ok: false,
+					reason: "collection_interrupted",
+					message:
+						"COROS returned an empty activity page where records were expected. Sync again to complete this period.",
+				};
+			}
+		}
+		built.push(...listed.rows.map(activityRecord));
+		if (listed.rows.length === 0) return { ok: true, built };
+		if (listed.totalPage !== null)
+			populatedTotalPage = Math.max(populatedTotalPage, listed.totalPage);
+		if (advertisedTotalPage !== null) {
+			if (pageNumber >= advertisedTotalPage) return { ok: true, built };
 		} else if (listed.rows.length < PAGE_SIZE) {
 			return { ok: true, built };
 		}
@@ -793,7 +818,7 @@ async function collectDays(
 			failure = SHAPELESS(`Every ${stream} row of a window`);
 			break;
 		}
-		unreadable += read.built.length - records.length;
+		let unreadableInWindow = read.built.length - records.length;
 		for (const record of records) {
 			if (Number.isFinite(untilMs)) {
 				const startMs = Date.parse(String(record.start_at));
@@ -808,8 +833,18 @@ async function collectDays(
 			}
 			const id = String(record.id);
 			if (seen.has(id)) continue;
-			seen.add(id);
-			if (!(await emitClean(ctx, stream, record))) unreadable += 1;
+			if (await emitClean(ctx, stream, record)) seen.add(id);
+			else unreadableInWindow += 1;
+		}
+		unreadable += unreadableInWindow;
+		if (unreadableInWindow > 0) {
+			failure = {
+				ok: false,
+				reason: "collection_interrupted",
+				message:
+					"Some COROS records for this period could not be read. Sync again to complete this period.",
+			};
+			break;
 		}
 		readTo = window.to;
 	}

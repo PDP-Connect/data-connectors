@@ -21,6 +21,7 @@ import {
 	profileRecord,
 	recoveryRecord,
 	sleepRecords,
+	unidentifiedWorkoutCount,
 	workoutRecords,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
@@ -425,7 +426,7 @@ async function emitAggregateRecord(
 	record: WhoopCycleRecord,
 	requested: ReadonlySet<string>,
 	emitRecord: CollectWhoopArgs["emitRecord"],
-): Promise<void> {
+): Promise<number> {
 	if (requested.has("cycles")) {
 		await emitRecord("cycles", cycleRecord(record));
 	}
@@ -444,7 +445,9 @@ async function emitAggregateRecord(
 		for (const workout of workoutRecords(record)) {
 			await emitRecord("workouts", workout);
 		}
+		return unidentifiedWorkoutCount(record);
 	}
+	return 0;
 }
 
 export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
@@ -478,6 +481,7 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 		earliestAggregateCursor(args.state, args.requested),
 	);
 	let windows = 0;
+	let unidentifiedWorkouts = 0;
 	while (start < args.now) {
 		if (windows >= MAX_WINDOWS) {
 			throw new Error(
@@ -492,13 +496,31 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 			assertSourceResponse(await args.fetchPath(path), "cycles/details"),
 		);
 		for (const record of records) {
-			await emitAggregateRecord(record, args.requested, args.emitRecord);
+			unidentifiedWorkouts += await emitAggregateRecord(
+				record,
+				args.requested,
+				args.emitRecord,
+			);
 		}
 		start = end;
 		windows += 1;
 	}
 
+	if (unidentifiedWorkouts > 0) {
+		await args.emit({
+			type: "SKIP_RESULT",
+			stream: "workouts",
+			reason: "workout_missing_activity_id",
+			message: `WHOOP returned ${unidentifiedWorkouts} ${unidentifiedWorkouts === 1 ? "workout" : "workouts"} without an activity id, so ${unidentifiedWorkouts === 1 ? "it was" : "they were"} not collected. Sync again to retry.`,
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+	}
 	for (const stream of requestedAggregates) {
+		// Leave the workouts cursor where it was so the next run reads the same
+		// window again instead of moving past the workouts that were left out.
+		if (stream === "workouts" && unidentifiedWorkouts > 0) {
+			continue;
+		}
 		await args.emit({
 			type: "STATE",
 			stream,
