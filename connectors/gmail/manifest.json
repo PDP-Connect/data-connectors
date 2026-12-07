@@ -9,7 +9,7 @@
 	},
 	"connector_key": "gmail",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-	"version": "0.2.38",
+	"version": "0.2.39",
 	"display_name": "Gmail",
 	"brand": {
 		"icon": "icon.svg",
@@ -85,7 +85,7 @@
 			"name": "messages",
 			"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID.",
 			"display": {
-				"label": "Your messages",
+				"label": "Your emails",
 				"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references."
 			},
 			"semantics": "mutable_state",
@@ -243,6 +243,12 @@
 				}
 			],
 			"relationships": [
+				{
+					"name": "thread",
+					"stream": "threads",
+					"foreign_key": "thread_id",
+					"cardinality": "has_one"
+				},
 				{
 					"name": "message_bodies",
 					"stream": "message_bodies",
@@ -427,7 +433,7 @@
 			"description": "Full text and/or HTML body of each message, keyed 1:1 with messages. Kept in a separate stream so body content (sensitive, large) is independently grantable from headers/metadata.",
 			"display": {
 				"label": "The text of your emails",
-				"detail": "This is the stream that carries the actual written content of each email — the plain-text body and, when present, the HTML body. It is separate from 'Your messages' (which holds only headers like sender, subject, and date). Granting this stream gives a client access to what your emails say, not just who they're from."
+				"detail": "This is the stream that carries the actual written content of each email — the plain-text body and, when present, the HTML body. It is separate from 'Your emails' (which holds only headers like sender, subject, and date). Granting this stream gives a client access to what your emails say, not just who they're from."
 			},
 			"semantics": "append_only",
 			"schema": {
