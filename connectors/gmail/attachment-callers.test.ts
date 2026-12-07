@@ -1056,6 +1056,9 @@ for (const stream of ["message_bodies", "messages"] as const) {
 		"search unavailable",
 		"fetch raced",
 		"rejected",
+		"body response from another email",
+		"body response with another email id",
+		"body response without a uid",
 	] as const) {
 		test(`served ${stream} gap: ${outcome}`, async () => {
 			const row = {
@@ -1074,6 +1077,17 @@ for (const stream of ["message_bodies", "messages"] as const) {
 				m.client.search = (async () => false) as typeof m.client.search;
 			} else if (outcome === "fetch raced") {
 				m.client.fetchOne = async () => false;
+			} else if (outcome.startsWith("body response")) {
+				// The metadata FETCH matches; the second, body-parts FETCH answers for a different email.
+				m.client.fetchOne = async (uid, query, options) => {
+					const response = await fetchOne(uid, query, options);
+					if (!query.bodyParts || !response) return response;
+					if (outcome === "body response from another email")
+						return { ...response, uid: 999, emailId: "1891234567890999999" };
+					if (outcome === "body response with another email id")
+						return { ...response, emailId: "1891234567890999999" };
+					return { ...response, uid: undefined as unknown as number };
+				};
 			}
 			const gap: DetailGapStartEntry = {
 				gap_id: "gap-1",
@@ -1161,7 +1175,9 @@ for (const stream of ["message_bodies", "messages"] as const) {
 							? "imap_body_fetch_failed"
 							: outcome === "rejected"
 								? `${stream}_record_rejected`
-								: "message_lookup_unavailable";
+								: outcome.startsWith("body response")
+									? "body_response_identity_mismatch"
+									: "message_lookup_unavailable";
 				assert.deepEqual(
 					failure?.last_error,
 					outcome === "gone"

@@ -2535,6 +2535,9 @@ async function fetchBodies(
 	selection: ReturnType<typeof selectBodyParts>,
 	wantBodies: boolean,
 	wantMessages: boolean,
+	// Gap recovery sets this: the response must name the same UID and X-GM-MSGID
+	// the lookup validated, or it is another email's data and nothing is written.
+	verifyIdentity?: { emailId: string },
 ): Promise<FetchedBodies> {
 	const empty: FetchedBodies = {
 		bodyHtmlFull: null,
@@ -2548,10 +2551,13 @@ async function fetchBodies(
 	if (parts.length === 0) {
 		return empty;
 	}
+	const bodyQuery: ExtendedFetchQuery = verifyIdentity
+		? { bodyParts: parts, uid: true, emailId: true }
+		: { bodyParts: parts };
 	try {
 		const bodyResp = await client.fetchOne(
 			String(msg.uid),
-			{ bodyParts: parts },
+			bodyQuery,
 			{ uid: true },
 		);
 		// A part we asked for and did not get back is unavailable, not empty.
@@ -2562,6 +2568,14 @@ async function fetchBodies(
 			failureClass,
 		});
 		if (!bodyResp) return unavailable("body_message_unavailable");
+		if (
+			verifyIdentity &&
+			(!bodyResp.uid ||
+				String(bodyResp.uid) !== String(msg.uid) ||
+				String(bodyResp.emailId ?? "") !== verifyIdentity.emailId)
+		) {
+			return unavailable("body_response_identity_mismatch");
+		}
 		const returned = (key: string): Buffer | undefined => {
 			const value = bodyResp.bodyParts?.get(key);
 			return Buffer.isBuffer(value) ? value : undefined;
@@ -3034,6 +3048,7 @@ async function recoverServedMessageGap(
 		selection,
 		wantBody,
 		!wantBody,
+		{ emailId: messageId },
 	);
 	if (bodies.fetchFailed) {
 		await defer(bodies.failureClass ?? "body_fetch_failed");
