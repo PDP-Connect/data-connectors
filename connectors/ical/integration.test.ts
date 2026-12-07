@@ -149,3 +149,28 @@ test("iCal keeps complete events but checkpoints only after readable truncated e
 		},
 	);
 });
+
+test("iCal reports both a malformed container and unreadable events without STATE", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "ical-mixed-failures-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const exportText = calendar(
+		event("readable", "20240704T120000Z"),
+		event("unreadable", "20240230T150000Z"),
+	).replace("END:VCALENDAR", "");
+	await writeFile(join(dir, "calendar.ics"), exportText);
+
+	const { messages } = await sync(dir);
+	assert.deepEqual(
+		messages.flatMap((message) =>
+			message.type === "RECORD" ? [message.data.uid] : [],
+		),
+		["readable"],
+	);
+	const skips = messages.filter((message) => message.type === "SKIP_RESULT");
+	assert.deepEqual(
+		skips.map(({ reason }) => reason),
+		["calendar_events_incomplete", "invalid_record"],
+	);
+	assert.match(skips[1]?.message ?? "", /1 unreadable calendar event/);
+	assert.ok(messages.every((message) => message.type !== "STATE"));
+});

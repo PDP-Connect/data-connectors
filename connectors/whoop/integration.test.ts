@@ -362,6 +362,27 @@ const syntheticHistoryBootstrap = {
 };
 const historyStreams = ["cycles", "recoveries", "sleeps", "workouts"];
 
+test("collectWhoop rejects a bad cycle ID in a recognized history envelope without STATE", async () => {
+	const harness = makeRecordingEmit(validateRecord);
+	const source = scriptedFetch(syntheticHistoryBootstrap, {
+		records: [{ cycle: { id: "drift" }, sleeps: [] }],
+	});
+	await assert.rejects(
+		collectWhoop({
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			fetchPath: source.fetch,
+			now: NOW,
+			requested: new Set(["cycles"]),
+			state: {},
+		}),
+		{ name: "ZodError" },
+	);
+	assert.ok(
+		harness.protocolMessages.every((message) => message.type !== "STATE"),
+	);
+});
+
 for (const [label, failedWindow, failure] of [
 	["HTTP 503", 1, { status: 503, json: null }],
 	["invalid JSON", 1, { status: 200, json: null, invalidJson: true }],

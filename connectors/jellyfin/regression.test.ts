@@ -78,15 +78,18 @@ function makeContext({
 	};
 }
 
-/** Minimal Jellyfin-shaped fake server: System/Info, Users, one library's Views, and a
+/** Minimal Jellyfin-shaped fake server: System/Info, Users, library Views, and a
  *  paginated Items endpoint driven by an injected page-producing function. */
 function startPagedServer(
-	pageForStartIndex: (startIndex: number) => {
+	pageForStartIndex: (
+		startIndex: number,
+		libraryId: string,
+	) => {
 		items: { Id: string; Name: string }[];
 		total: number;
 		raw?: string;
 	},
-	options: { onViews?: () => void } = {},
+	options: { libraryIds?: readonly string[]; onViews?: () => void } = {},
 ): Promise<{ stop: () => Promise<void>; url: Promise<string> }> {
 	let server: any;
 	let port = 0;
@@ -116,7 +119,13 @@ function startPagedServer(
 			if (path === "/Users/user-123/Views") {
 				options.onViews?.();
 				res.writeHead(200);
-				res.end(JSON.stringify({ Items: [{ Id: "lib1", Name: "Lib1" }] }));
+				res.end(
+					JSON.stringify({
+						Items: options.libraryIds?.map((id) => ({ Id: id, Name: id })) ?? [
+							{ Id: "lib1", Name: "Lib1" },
+						],
+					}),
+				);
 				return;
 			}
 
@@ -126,7 +135,10 @@ function startPagedServer(
 					url.searchParams.get("StartIndex") || "0",
 					10,
 				);
-				const { items, total, raw } = pageForStartIndex(startIndex);
+				const { items, total, raw } = pageForStartIndex(
+					startIndex,
+					url.searchParams.get("ParentId") ?? "",
+				);
 				res.writeHead(200);
 				res.end(
 					raw ?? JSON.stringify({ Items: items, TotalRecordCount: total }),
@@ -327,6 +339,53 @@ test("regression: distinct pages that happen to share a first item ID must still
 				(message) => message.type === "STATE" && message.stream === "items",
 			),
 		);
+	} finally {
+		await server.stop();
+	}
+});
+
+test("a short library keeps items partial even when another returns extra IDs", async () => {
+	const server = await startPagedServer(
+		(_offset, libraryId) => ({
+			items: (libraryId === "A" ? ["a", "a"] : ["b", "c"]).map((id) => ({
+				Id: id,
+				Name: id,
+			})),
+			total: libraryId === "A" ? 2 : 1,
+		}),
+		{ libraryIds: ["A", "B"] },
+	);
+	try {
+		const { ctx, messages, records } = makeContext({
+			credentials: { base_url: await server.url, secret: "synthetic-test-key" },
+			streams: [{ name: "items" }],
+		});
+		await collect(ctx);
+		assert.deepEqual(
+			records.map(({ data }) => data.id),
+			["a", "a", "b", "c"],
+		);
+		assert.ok(
+			messages.every(
+				(message) => message.type !== "STATE" || message.stream !== "items",
+			),
+			"an extra ID in library B cannot earn a checkpoint for library A",
+		);
+		const skip = messages.find(
+			(message) => message.type === "SKIP_RESULT" && message.stream === "items",
+		);
+		assert.ok(skip?.type === "SKIP_RESULT");
+		assert.deepEqual(skip.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
+		const coverage = messages.find(
+			(message) =>
+				message.type === "DETAIL_COVERAGE" && message.stream === "items",
+		);
+		assert.ok(coverage?.type === "DETAIL_COVERAGE");
+		assert.equal(coverage.considered, 3);
+		assert.equal(coverage.covered, 2);
 	} finally {
 		await server.stop();
 	}

@@ -1039,7 +1039,8 @@ async function collectItems(
 
 		await progress("Fetching items from library", { stream: "items" });
 		const library = await collectItemsForLibrary(conn, libraryId, ctx);
-		totalItemsCovered += library.covered;
+		// Extra IDs from this library cannot cover positions in another library.
+		totalItemsCovered += Math.min(library.covered, library.considered);
 		totalItemsConsidered += library.considered;
 		unreadablePlaybackTimes += library.unreadablePlaybackTimes;
 
@@ -1069,9 +1070,8 @@ async function collectItems(
 	// The denominator is the sum of each library's source-reported
 	// `TotalRecordCount`, measured at the pagination site and independent of what
 	// was emitted. `items` has no unchanged-suppression lane — every paged item is
-	// emitted — so the distinct schema-valid count is the covered numerator, and a
-	// library that reported more items than it served reads partial rather than
-	// complete.
+	// emitted. Coverage counts distinct schema-valid IDs up to each library's
+	// reported total. A short library keeps the stream partial.
 	await emit(
 		buildDetailCoverageMessage({
 			stream: "items",
@@ -1083,7 +1083,7 @@ async function collectItems(
 		}),
 	);
 	await progress(
-		`Fetched ${totalItemsCovered} valid items across all libraries`,
+		`Accounted for ${totalItemsCovered} of ${totalItemsConsidered} reported items across all libraries`,
 		{
 			stream: "items",
 			count: totalItemsCovered,

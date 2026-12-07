@@ -198,7 +198,6 @@ runConnector({
 				message:
 					"A calendar source had unreadable events. Export or download it again, then retry sync.",
 			});
-			return;
 		}
 		if (unreadable > 0) {
 			await emit({
@@ -208,10 +207,9 @@ runConnector({
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 				message: `Skipped ${unreadable} unreadable calendar event(s) with no UID or usable start time.`,
 			});
-			return;
 		}
 
-		if (incomplete) return;
+		if (incomplete || malformedEvents || unreadable > 0) return;
 		await emit({
 			type: "STATE",
 			stream: "events",
