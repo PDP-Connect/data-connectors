@@ -337,7 +337,8 @@ test("a reordered page without new Strava IDs retries without checkpointing", as
 	assert.equal(log.length, 2);
 	assert.equal(h.of("activities").length, 2);
 	assert.equal(h.skips()[0]?.reason, "collection_interrupted");
-	assert.equal(h.skips()[0]?.recovery_hint?.retryable, true);
+	const hint = h.skips()[0]?.recovery_hint;
+	assert.equal(typeof hint === "object" && hint.retryable, true);
 	assert.ok(!h.messages.some((message) => message.type === "STATE"));
 });
 
