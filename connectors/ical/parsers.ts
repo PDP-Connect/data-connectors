@@ -17,6 +17,7 @@ const RECORD_ID_HASH_LENGTH = 24;
 // ─── Module-scoped regexes (Biome useTopLevelRegex) ─────────────────────
 
 export const ICAL_LINE_FOLD_RE = /\r?\n[ \t]/g;
+const ICAL_DATE_ONLY_RE = /^\d{8}$/;
 export const ICAL_DATETIME_UTC_RE = /^\d{8}T\d{6}Z$/;
 export const ICAL_DATETIME_LOCAL_RE = /^\d{8}T\d{6}$/;
 export const ICAL_MAILTO_RE = /mailto:([^>]+)/i;
@@ -45,48 +46,41 @@ export function unescapeIcsText(value: string): string {
 	);
 }
 
+/** Validate calendar fields independently of the host time zone. */
+export function isValidCalendarTimestamp(value: string): boolean {
+	const prefix = value.slice(0, 19);
+	const date = new Date(`${prefix}Z`);
+	return (
+		Number.isFinite(date.getTime()) &&
+		date.toISOString().slice(0, 19) === prefix
+	);
+}
+
 export function parseIcsDate(
 	raw: string | undefined,
 	isDateOnly: boolean,
 ): string | null {
-	if (!raw) {
+	if (!raw) return null;
+	if (isDateOnly && !ICAL_DATE_ONLY_RE.test(raw)) return null;
+	if (
+		isDateOnly ||
+		ICAL_DATETIME_UTC_RE.test(raw) ||
+		ICAL_DATETIME_LOCAL_RE.test(raw)
+	) {
+		const date = `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`;
+		const time = isDateOnly
+			? "00:00:00"
+			: `${raw.slice(9, 11)}:${raw.slice(11, 13)}:${raw.slice(13, 15)}`;
+		const normalized = `${date}T${time}${isDateOnly || raw.endsWith("Z") ? "Z" : ""}`;
+		return isValidCalendarTimestamp(normalized) ? normalized : null;
+	}
+	// Legacy extended ISO dates remain accepted, but Date normalizes invalid
+	// calendar days such as February 30 instead of reporting them.
+	const extendedDay = /^(\d{4}-\d{2}-\d{2})(?:[Tt ]|$)/.exec(raw)?.[1];
+	if (extendedDay && !isValidCalendarTimestamp(`${extendedDay}T00:00:00`))
 		return null;
-	}
-	if (isDateOnly) {
-		if (!/^\d{8}$/.test(raw)) return null;
-		const year = Number(raw.slice(0, 4));
-		const month = Number(raw.slice(4, 6));
-		const day = Number(raw.slice(6, 8));
-		const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-		const monthDays = [
-			31,
-			leap ? 29 : 28,
-			31,
-			30,
-			31,
-			30,
-			31,
-			31,
-			30,
-			31,
-			30,
-			31,
-		];
-		if (month < 1 || month > 12 || day < 1 || day > monthDays[month - 1]!)
-			return null;
-		return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}T00:00:00Z`;
-	}
-	if (ICAL_DATETIME_UTC_RE.test(raw)) {
-		return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}T${raw.slice(9, 11)}:${raw.slice(11, 13)}:${raw.slice(13, 15)}Z`;
-	}
-	if (ICAL_DATETIME_LOCAL_RE.test(raw)) {
-		return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}T${raw.slice(9, 11)}:${raw.slice(11, 13)}:${raw.slice(13, 15)}`;
-	}
-	const d = new Date(raw);
-	if (!Number.isNaN(d.getTime())) {
-		return d.toISOString();
-	}
-	return null;
+	const date = new Date(raw);
+	return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
 /**
@@ -222,19 +216,30 @@ export function applyIcsProperty(event: IcsEvent, line: IcsLine): void {
  * `applyIcsProperty`.
  */
 export function parseIcs(source: string, calendarName: string): IcsEvent[] {
+	return parseIcsWithStatus(source, calendarName).events;
+}
+
+export function parseIcsWithStatus(
+	source: string,
+	calendarName: string,
+): { events: IcsEvent[]; incomplete: boolean } {
 	const unfolded = unfoldIcal(source);
 	const lines = unfolded.split(ICAL_LINE_SPLIT_RE);
 	const events: IcsEvent[] = [];
 	let cur: IcsEvent | null = null;
+	let incomplete = false;
 	for (const raw of lines) {
 		const trimmed = raw.trim();
 		if (trimmed === "BEGIN:VEVENT") {
+			if (cur) incomplete = true;
 			cur = { calendar_name: calendarName, attendees: [] };
 			continue;
 		}
 		if (trimmed === "END:VEVENT") {
 			if (cur) {
 				events.push(cur);
+			} else {
+				incomplete = true;
 			}
 			cur = null;
 			continue;
@@ -242,20 +247,25 @@ export function parseIcs(source: string, calendarName: string): IcsEvent[] {
 		if (!cur) {
 			continue;
 		}
+		if (trimmed === "END:VCALENDAR" || trimmed === "BEGIN:VCALENDAR") {
+			incomplete = true;
+			cur = null;
+			continue;
+		}
 		const parsed = parseIcsLine(trimmed);
 		if (parsed) {
 			applyIcsProperty(cur, parsed);
 		}
 	}
-	return events;
+	return { events, incomplete: incomplete || cur !== null };
 }
 
 // ─── Event record builder + cursor helpers ─────────────────────────────
 
 /**
  * Build an emittable `events`-stream record from a parsed IcsEvent.
- * Returns null when UID or start is missing — index.ts skips those
- * silently since iCal sources sometimes emit half-formed stubs.
+ * Returns null when UID or start is missing; the collector reports the
+ * incomplete input instead of certifying the rest as a complete scan.
  */
 export function buildEventRecord(
 	event: IcsEvent,

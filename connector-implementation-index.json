@@ -431,7 +431,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.76",
+				"version": "0.2.77",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -1149,7 +1149,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.3.31",
+				"version": "0.3.32",
 				"display_name": "Claude (Live Session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -1606,7 +1606,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -2016,7 +2016,7 @@
 				},
 				"connector_key": "apple-health",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
-				"version": "0.2.16",
+				"version": "0.2.17",
 				"display_name": "Apple Health",
 				"brand": {
 					"icon": "icon.svg",
@@ -6339,7 +6339,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.38",
+				"version": "0.3.39",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -13455,7 +13455,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.31",
+				"version": "0.1.33",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -13712,6 +13712,11 @@
 					}
 				],
 				"reason_display_messages": {
+					"calendar_events_malformed_page": "A calendar event page could not be read; your previous sync position was kept",
+					"calendar_events_missing_pagination": "Google didn't confirm whether there are more events to read; your previous sync position was kept",
+					"calendar_events_repeated_page_token": "Google repeated a calendar event page; your previous sync position was kept",
+					"calendar_list_malformed_page": "The list of Google calendars could not be read",
+					"calendar_list_repeated_page_token": "Google repeated a page in its list of calendars",
 					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of this calendar, so older events haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
 				}
 			}
@@ -16066,7 +16071,7 @@
 				},
 				"connector_key": "ical",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
-				"version": "0.1.32",
+				"version": "0.1.34",
 				"display_name": "Calendar (iCal)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16166,7 +16171,7 @@
 							"fields": true,
 							"resources": true
 						},
-						"incremental": true,
+						"incremental": false,
 						"query": {
 							"search": {
 								"lexical_fields": ["summary", "description", "location"],
@@ -16186,8 +16191,10 @@
 					}
 				],
 				"reason_display_messages": {
+					"calendar_events_incomplete": "A calendar source had unfinished events; export or download it again, then retry sync",
 					"ics_fetch_failed": "We couldn't download the calendar feed",
-					"no_calendar_sources": "No calendars are configured to import from"
+					"no_calendar_sources": "No calendars are configured to import from",
+					"source_incomplete": "Some calendar files could not be read; check access and sync again"
 				}
 			}
 		},

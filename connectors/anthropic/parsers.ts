@@ -1170,8 +1170,6 @@ export interface RawOrganization {
 	created_at?: unknown;
 }
 
-const PLAN_ISO_DT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
-
 function nonEmptyString(value: unknown): string | null {
 	return typeof value === "string" && value.length > 0 ? value : null;
 }
@@ -1207,19 +1205,13 @@ export function buildAccountPlanRecord(
 ): Record<string, unknown> | null {
 	const organizationId = nonEmptyString(org.uuid);
 	if (organizationId === null) return null;
-	const createdAt = nonEmptyString(org.created_at);
 	return {
 		// Keep the exported/default account at the legacy key.
 		id: isDefault ? "account_plan" : `account_plan:${organizationId}`,
 		is_default: isDefault,
 		account_id: organizationId,
 		account_structure: null,
-		account_created_at:
-			createdAt !== null &&
-			PLAN_ISO_DT_RE.test(createdAt) &&
-			!Number.isNaN(Date.parse(createdAt))
-				? createdAt
-				: null,
+		account_created_at: isoOrNull(org.created_at),
 		plan_type: planTypeOf(org),
 		plan_display_name: null,
 		subscription_plan: null,
@@ -1466,9 +1458,14 @@ export function usablePlanOrganizations(
 /** A full inventory is safe only when every raw entry can be classified. */
 export function hasReadablePlanOrganizationInventory(orgs: unknown[]): boolean {
 	return orgs.every((value) => {
-		if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+		if (!value || typeof value !== "object" || Array.isArray(value))
+			return false;
 		const org = value as RawOrganization;
-		return typeof org.uuid === "string" && org.uuid.length > 0 &&
-			Array.isArray(org.capabilities) && org.capabilities.every((c) => typeof c === "string");
+		return (
+			typeof org.uuid === "string" &&
+			org.uuid.length > 0 &&
+			Array.isArray(org.capabilities) &&
+			org.capabilities.every((c) => typeof c === "string")
+		);
 	});
 }

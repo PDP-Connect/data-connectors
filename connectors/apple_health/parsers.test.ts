@@ -431,6 +431,63 @@ test("buildWorkoutRecord: a blank total is absent, not zero", () => {
 	assert.equal(w.total_distance_km, null);
 });
 
+test("nextTag: a complete record with unsupported attributes stays visible as undecodable", () => {
+	const xml = '<Record com.example:note="x > y"/><Record value="8"/>';
+	const tag = nextTag(xml, 0);
+	assert.equal(tag?.open, "Record");
+	assert.equal(tag?.attrs, null);
+	assert.equal(tag?.selfClosing, true);
+	assert.equal(nextTag(xml, tag?.end ?? 0)?.attrs, ' value="8"');
+});
+
+test("buildWorkoutRecord: nonnumeric legacy totals fall back to measured statistics", () => {
+	const stats = [
+		buildWorkoutStatistics({
+			type: "HKQuantityTypeIdentifierActiveEnergyBurned",
+			unit: "kcal",
+			sum: "12",
+		}),
+		buildWorkoutStatistics({
+			type: "HKQuantityTypeIdentifierDistanceWalkingRunning",
+			unit: "km",
+			sum: "2",
+		}),
+	];
+	const w = buildWorkoutRecord(
+		el(
+			"Workout",
+			{
+				...RUN_WORKOUT,
+				totalEnergyBurned: "N/A",
+				totalDistance: "N/A",
+			},
+			{ workoutStatistics: stats },
+		),
+		newGapCounts(),
+		PROVENANCE,
+	);
+	assert.equal(w?.total_energy_burned_kcal, 12);
+	assert.equal(w?.total_distance_km, 2);
+});
+
+test("buildWorkoutRecord: bare workout and event enum prefixes mean unknown", () => {
+	const event = buildWorkoutEvent(
+		{ type: "HKWorkoutEventType" },
+		newElementGaps(),
+	);
+	const w = buildWorkoutRecord(
+		el(
+			"Workout",
+			{ ...RUN_WORKOUT, workoutActivityType: "HKWorkoutActivityType" },
+			{ workoutEvents: [event] },
+		),
+		newGapCounts(),
+		PROVENANCE,
+	);
+	assert.equal(event.type, null);
+	assert.equal(w?.workout_activity_type, null);
+});
+
 test("buildHealthRecord: missing startDate → null (skip), tallied as a gap not silently dropped", () => {
 	const gaps = newGapCounts();
 	assert.equal(
