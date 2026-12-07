@@ -352,6 +352,50 @@ test("a list not proven whole emits its records but writes no cursor, so nothing
 	);
 });
 
+test("a duplicate-only export does not claim the saved routes complete", async () => {
+	const first = harness(fakePage({}), ["saved_routes"]);
+	await collectMountainProject(first.ctx, { requestDelayMs: 0 });
+	const prior = stateAfter(first);
+	assert.deepEqual(fingerprintIds(prior, "saved_routes"), [
+		"105700101",
+		"105700102",
+	]);
+	const [header, one] = TODO_CSV.trimEnd().split("\n");
+	assert.ok(header && one);
+	const repeated = `${[header, one, one].join("\n")}\n`;
+	const page = fakePage({
+		route: (path) =>
+			path.includes("/todo-export")
+				? csv(repeated, `${ORIGIN}${path}`)
+				: signedInSite(path),
+	});
+	const second = harness(page, ["saved_routes"], prior);
+	await collectMountainProject(second.ctx, { requestDelayMs: 0 });
+
+	const skips = typed(second, "SKIP_RESULT", "saved_routes");
+	assert.equal(skips.length, 1);
+	const skip = skips[0] as
+		| { reason?: string; diagnostics?: { missing?: number } }
+		| undefined;
+	assert.equal(skip?.reason, "export_shorter_than_profile_count");
+	assert.equal(skip?.diagnostics?.missing, 1);
+	assert.equal(typed(second, "DETAIL_COVERAGE", "saved_routes").length, 0);
+	assert.equal(typed(second, "STATE", "saved_routes").length, 0);
+	assert.deepEqual(fingerprintIds(prior, "saved_routes"), [
+		"105700101",
+		"105700102",
+	]);
+
+	const control = harness(fakePage({}), ["saved_routes"], prior);
+	await collectMountainProject(control.ctx, { requestDelayMs: 0 });
+	assert.equal(typed(control, "SKIP_RESULT", "saved_routes").length, 0);
+	assert.equal(typed(control, "DETAIL_COVERAGE", "saved_routes").length, 1);
+	assert.deepEqual(fingerprintIds(stateAfter(control), "saved_routes"), [
+		"105700101",
+		"105700102",
+	]);
+});
+
 test("only the requested exports are fetched; the profile is read but not emitted", async () => {
 	const page = fakePage({});
 	const h = harness(page, ["saved_routes"]);

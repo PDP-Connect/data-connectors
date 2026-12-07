@@ -24,6 +24,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { writeBrowserHarReplayPreload } from "./browser-har-replay.ts";
 import { createReplayFetch } from "./replay.ts";
@@ -521,6 +522,57 @@ test("writeReplayBridgePreload: a replayed Response names the URL the connector 
 		replay.assertAllConsumed();
 	} finally {
 		await bridge.close();
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("the recorded-http bridge keeps a character split across chunks", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "recorded-http-utf8-"));
+	try {
+		const path = writeReplayBridgePreload("http://127.0.0.1:1/", {
+			workspace: { dir },
+		});
+		const generated = readFileSync(path, "utf8");
+		const source = generated.match(
+			/function bridgeOverUds\(payload\) \{[\s\S]*?\n\}/,
+		)?.[0];
+		assert.ok(source, "expected the generated Unix-socket bridge");
+		const roundTrips: Promise<void>[] = [];
+		for (const character of ["€", "😀"]) {
+			const bytes = Buffer.from(character, "utf8");
+			for (let offset = 1; offset < bytes.length; offset += 1) {
+				const realHttpRequest = (
+					_options: unknown,
+					onResponse: (stream: PassThrough) => void,
+				) => ({
+					on() {},
+					end() {
+						const response = new PassThrough();
+						onResponse(response);
+						response.write(bytes.subarray(0, offset));
+						response.end(bytes.subarray(offset));
+					},
+				});
+				const bridge = new Function(
+					"realHttpRequest",
+					"UDS_PATH",
+					`return (${source});`,
+				)(realHttpRequest, "/test-not-opened.sock") as (
+					payload: string,
+				) => Promise<string>;
+				roundTrips.push(
+					bridge("{}").then((text) => {
+						assert.equal(
+							text,
+							character,
+							`UTF-8 split at byte ${String(offset)}`,
+						);
+					}),
+				);
+			}
+		}
+		await Promise.all(roundTrips);
+	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
 });

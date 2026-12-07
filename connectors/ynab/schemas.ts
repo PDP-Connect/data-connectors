@@ -325,6 +325,13 @@ export const monthCategoriesSchema = z
 		},
 	);
 
+/** A provider delete, keyed by the record's own id. */
+const transactionTombstoneSchema = z.strictObject({
+	id: transactionsSchema.shape.id,
+	deleted: z.literal(true),
+	date: transactionsSchema.shape.date.optional(),
+});
+
 export const SCHEMAS: Record<string, z.ZodTypeAny> = {
 	budgets: budgetsSchema,
 	accounts: accountsSchema,
@@ -333,7 +340,7 @@ export const SCHEMAS: Record<string, z.ZodTypeAny> = {
 	categories: categoriesSchema,
 	payees: payeesSchema,
 	payee_locations: payeeLocationsSchema,
-	transactions: transactionsSchema,
+	transactions: z.union([transactionsSchema, transactionTombstoneSchema]),
 	scheduled_transactions: scheduledTransactionsSchema,
 	months: monthsSchema,
 	month_categories: monthCategoriesSchema,

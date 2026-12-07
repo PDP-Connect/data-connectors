@@ -337,7 +337,7 @@ export function chatGptAllowsInteractiveAuthRepair(
 	return triggerKind === "manual";
 }
 
-export async function checkSession(page: Page): Promise<boolean> {
+async function checkSession(page: Page): Promise<boolean> {
 	try {
 		const r = await page.evaluate(async (): Promise<SessionResponse | null> => {
 			try {
@@ -378,7 +378,7 @@ export async function checkSession(page: Page): Promise<boolean> {
  * through the existing `page.waitForTimeout` mock instead of real wall-clock
  * delay.
  */
-async function checkSessionWithRetry(
+export async function checkSessionWithRetry(
 	page: Page,
 	attempts = SESSION_PROBE_RETRY_ATTEMPTS,
 ): Promise<{ active: boolean; attempts: number }> {

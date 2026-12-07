@@ -18,12 +18,14 @@
  */
 
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
 	createServer,
 	type IncomingMessage,
 	type ServerResponse,
 } from "node:http";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import type {
 	CollectContext,
 	EmittedMessage,
@@ -148,6 +150,7 @@ class FakeJellyfinAuthServer {
 	private authResponse:
 		| "success"
 		| "unauthorized"
+		| "unavailable"
 		| "no_access_token"
 		| "no_user_id" = "success";
 
@@ -236,6 +239,11 @@ class FakeJellyfinAuthServer {
 			if (this.authResponse === "unauthorized") {
 				res.writeHead(401);
 				res.end(JSON.stringify({ error: "unauthorized" }));
+				return;
+			}
+			if (this.authResponse === "unavailable") {
+				res.writeHead(503);
+				res.end(JSON.stringify({ error: "temporarily unavailable" }));
 				return;
 			}
 			if (this.authResponse === "no_access_token") {
@@ -433,6 +441,74 @@ test("e2e: failed AuthenticateByName surfaces the real 401, never a fabricated i
 		});
 
 		await assert.rejects(() => collect(ctx), /jellyfin_auth_failed/);
+	} finally {
+		await server.stop();
+	}
+});
+
+test("a rejected sign-in asks for new credentials", async () => {
+	const server = new FakeJellyfinAuthServer();
+	const baseUrl = await server.start();
+	try {
+		for (const mode of ["unauthorized", "unavailable"] as const) {
+			server.setAuthResponse(mode);
+			const child = spawn(
+				process.execPath,
+				[
+					"--import",
+					"tsx",
+					fileURLToPath(new URL("./index.ts", import.meta.url)),
+				],
+				{
+					env: {
+						...process.env,
+						JELLYFIN_BASE_URL: baseUrl,
+						JELLYFIN_USERNAME: "alice",
+						JELLYFIN_PASSWORD: "correct-password",
+					},
+					signal: AbortSignal.timeout(20_000),
+				},
+			);
+			let stdout = "";
+			child.stdout.on("data", (chunk) => {
+				stdout += String(chunk);
+			});
+			child.stderr.resume();
+			const closed = new Promise<void>((resolve, reject) => {
+				child.once("error", reject);
+				child.once("close", () => resolve());
+			});
+			child.stdin.end(
+				`${JSON.stringify({
+					type: "START",
+					scope: { streams: [{ name: "libraries" }] },
+					state: {},
+				})}\n`,
+			);
+			await closed;
+			const messages = stdout
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line));
+			const done = messages.find((m) => m.type === "DONE");
+			assert.equal(done?.status, "failed");
+			const recovery = done?.error?.recovery_hint;
+			if (mode === "unauthorized") {
+				assert.deepEqual(recovery, {
+					action: "refresh_credentials",
+					retryable: false,
+				});
+				assert.ok(
+					messages.some(
+						(m) =>
+							m.type === "SKIP_RESULT" &&
+							m.recovery_hint?.action === "refresh_credentials",
+					),
+				);
+			} else {
+				assert.notEqual(recovery?.action, "refresh_credentials");
+			}
+		}
 	} finally {
 		await server.stop();
 	}

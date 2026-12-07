@@ -2189,8 +2189,8 @@ export const spotifyPageCollector = async (
 							// fields and a spotify:local: URI instead of a catalog track.
 							const isLocalTrack = trackData.__typename === "LocalTrack";
 							if (trackData.__typename !== "Track" && !isLocalTrack) {
-								if (["Episode", "PodcastEpisode"].includes(trackData.__typename))
-									continue;
+								// Unsupported episodes also belong in the source row count.
+								// Never admit full coverage over an episode we cannot emit.
 								// Through 0.1.55 this failed the whole export
 								// (spotify_playlist_row_type_unrecognized). The row is now
 								// skipped and counted as an uncovered playlist_items row, so

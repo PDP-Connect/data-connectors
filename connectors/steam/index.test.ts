@@ -682,6 +682,39 @@ test("steamCollect - binds profile coverage and freshness to the requested accou
 	}
 });
 
+test("an invalid profile record does not write the profile fresh marker", async (t) => {
+	const ownerId = "76561198012345678";
+	const oldSteamId = process.env.STEAM_USER_ID;
+	let personaname: string | number = 123;
+	t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify({
+		response: { players: [{ steamid: ownerId, personaname }] },
+	})));
+	try {
+		process.env.STEAM_USER_ID = ownerId;
+		for (const valid of [false, true]) {
+			personaname = valid ? "Synthetic profile" : 123;
+			const records: unknown[] = [];
+			const messages: Array<{ type: string; stream?: string; considered?: number; covered?: number }> = [];
+			await steamCollect({
+				state: {},
+				requested: new Map([["profile", { name: "profile" }]]),
+				credentials: { STEAM_API_KEY: "synthetic-api-key" },
+				emit: async (message) => { messages.push(message); },
+				emitRecord: async (_stream, record) => { records.push(record); },
+				progress: async () => {},
+			});
+			const coverage = messages.find((m) => m.type === "DETAIL_COVERAGE" && m.stream === "profile");
+			assert.equal(coverage?.considered, 1);
+			assert.equal(coverage?.covered, valid ? 1 : 0);
+			assert.equal(messages.some((m) => m.type === "STATE" && m.stream === "profile"), valid);
+			assert.equal(records.length, valid ? 1 : 0);
+		}
+	} finally {
+		if (oldSteamId === undefined) delete process.env.STEAM_USER_ID;
+		else process.env.STEAM_USER_ID = oldSteamId;
+	}
+});
+
 test("steamCollect - rejects a vanity resolver response that is not a SteamID64", async () => {
 	const originalFetch = globalThis.fetch;
 	const originalSteamUserId = process.env.STEAM_USER_ID;

@@ -756,6 +756,54 @@ test("a new event in the checkpoint's own second is collected, the old ones are 
 	});
 });
 
+test("chat text withheld as unsafe is counted in a skip", async () => {
+	const pages = await loadChatHistoryPages();
+	const id = "00000000-0000-4000-8000-000000000299";
+	const event = (content: string) => ({
+		createdAt: 1_789_999_999,
+		id,
+		message: {
+			attachments: [],
+			content,
+			id: "msg-0299TEST",
+			readAt: null,
+			role: "user",
+		},
+		type: "message",
+	});
+	for (const unsafe of [true, false]) {
+		const whatsapp = structuredClone(pages.whatsapp) as {
+			data: { chatHistory: { events: Array<Record<string, unknown>> } };
+		};
+		whatsapp.data.chatHistory.events.unshift(
+			event(unsafe ? "with\u0000byte" : "clean"),
+		);
+		const { harness } = await runChats({
+			overrides: {
+				InstinctChatHistory: chatHistoryRouter({ ...pages, whatsapp }),
+			},
+		});
+		const seen = harness.emitted.filter(
+			(record) =>
+				record.stream === "chat_events" &&
+				record.data.chat_id === WHATSAPP_CHAT,
+		);
+		assert.equal(seen.length, 2);
+		assert.equal(
+			seen.find((entry) => entry.data.id === id)?.data.content,
+			unsafe ? null : "clean",
+		);
+		const notices = skipResults(harness).filter(
+			(skip) => skip.reason === "text_withheld_unsafe",
+		);
+		assert.equal(notices.length, unsafe ? 1 : 0);
+		if (unsafe) {
+			assert.equal(notices[0]?.stream, "chat_events");
+			assert.match(String(notices[0]?.message), /1 unsafe chat text field/);
+		}
+	}
+});
+
 test("chat events never carry attachment or screenshot links", async () => {
 	const { harness } = await runChats();
 

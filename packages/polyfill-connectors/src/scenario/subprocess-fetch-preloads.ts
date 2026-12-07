@@ -1324,6 +1324,7 @@ function bridgeOverUds(payload) {
   return new Promise((resolve, reject) => {
     const req = realHttpRequest({ socketPath: UDS_PATH, path: "/", method: "POST", headers: { "content-type": "application/json" } }, (res) => {
       let data = "";
+      res.setEncoding("utf8");
       res.on("data", (chunk) => { data += chunk; });
       res.on("end", () => resolve(data));
     });

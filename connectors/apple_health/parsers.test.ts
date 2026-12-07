@@ -163,6 +163,27 @@ function scanTags(xml: string): string[] {
 	return out;
 }
 
+test("nextTag returns a malformed complete Record tag as an unreadable candidate", () => {
+	const xml =
+		'<HealthData><Record type=Broken/><Record type="Good"/></HealthData>';
+	const split = xml.indexOf("Good") + 2;
+	const chunks = [xml, xml.slice(0, split)];
+
+	for (const chunk of chunks) {
+		// The tokenizer tracks the closing root, not its opening wrapper.
+		const bad = nextTag(chunk, 0);
+		assert.equal(bad?.open, "Record");
+		assert.equal(bad?.attrs, null);
+		const buffered = nextTag(chunk, bad!.end);
+		if (chunk.length < xml.length) assert.equal(buffered, null);
+		const good = nextTag(xml, bad!.end);
+		assert.equal(good?.open, "Record");
+		assert.match(good?.attrs ?? "", /type="Good"/);
+		assert.equal(nextTag(xml, good!.end)?.close, "HealthData");
+	}
+	assert.equal(nextTag("<Record type=Broken", 0), null);
+});
+
 test("nextTag: matches a Record whose unit attribute contains a slash (count/min)", () => {
 	const xml =
 		'<Record type="HKQuantityTypeIdentifierHeartRate" sourceName="Apple Watch" unit="count/min" startDate="2024-06-05 13:45:22 -0700" endDate="2024-06-05 13:45:23 -0700" value="72"/>';

@@ -69,10 +69,10 @@ export function detectMimeType(filename: string): string {
  * connector against overlapping exports does not create duplicate photo
  * records or duplicate blob uploads. When content bytes could not be read
  * at all (hydration_status is "failed" with no contentSha256), the id falls
- * back to a filename+size+mtime identity so the file is still represented
- * rather than silently dropped — that fallback path cannot dedupe across
- * copies, which is an acceptable and expected consequence of not having
- * readable bytes to hash.
+ * back to a digest of the discovered path and size. This keeps distinct
+ * files separate and ignores mtime; it cannot dedupe unreadable copies at
+ * different paths. No raw path is written to the record. If path identity is
+ * unavailable, surface the ambiguity with the filename-and-size fallback.
  *
  * No EXIF/XMP parsing is performed — taken_at, latitude, longitude,
  * camera_make, and camera_model are always null in this cut. See the header
@@ -92,7 +92,9 @@ export function buildPhotoRecord(
 	const contentSha256 = hydration.blobRef?.sha256 ?? hydration.contentSha256;
 	const id = contentSha256
 		? hashId(`photo|${contentSha256}`)
-		: hashId(`photo|${filename}|${file.sizeBytes}|${file.mtimeIso}`);
+		: file.path
+			? hashId(JSON.stringify(["photo-path", file.path, file.sizeBytes]))
+			: hashId(`photo|${filename}|${file.sizeBytes}`);
 	return {
 		blob_ref: hydration.blobRef,
 		camera_make: null,
@@ -101,7 +103,10 @@ export function buildPhotoRecord(
 		content_type: detectMimeType(filename),
 		file_modified_at: file.mtimeIso,
 		filename,
-		hydration_error: hydration.hydrationError,
+		hydration_error:
+			!contentSha256 && !file.path
+				? "unreadable_original_identity_unavailable"
+				: hydration.hydrationError,
 		hydration_status: hydration.hydrationStatus,
 		id,
 		latitude: null,

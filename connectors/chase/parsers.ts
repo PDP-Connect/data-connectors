@@ -342,7 +342,9 @@ function classifyAccountType(displayName: string): ChaseAccountType {
  * expects. We pull every supported label/button, extract the id, name, last
  * four, and heuristic type.
  */
-export function parseDashboardAccountsDom(html: string): ChaseAccount[] {
+export function parseDashboardAccountsDom(
+	html: string,
+): ChaseAccount[] & { readonly unreadable: number } {
 	const { document } = parseHTML(html);
 	const labels = [
 		...document.querySelectorAll<HTMLElement>(
@@ -351,10 +353,12 @@ export function parseDashboardAccountsDom(html: string): ChaseAccount[] {
 	];
 	const results: ChaseAccount[] = [];
 	const seen = new Set<string>();
+	const malformed: string[] = [];
 	for (const el of labels) {
 		const id = el.id || el.getAttribute("data-testid") || "";
 		const idMatch = DASHBOARD_ACCOUNT_ID_RE.exec(id);
 		if (!idMatch?.[1]) {
+			malformed.push(id);
 			continue;
 		}
 		if (seen.has(idMatch[1])) {
@@ -370,7 +374,16 @@ export function parseDashboardAccountsDom(html: string): ChaseAccount[] {
 			last_four: lastFourMatch?.[1] ?? null,
 		});
 	}
-	return results;
+	// Deduplicate only when a readable entry proves the same numeric ID.
+	// Count remaining DOM nodes, since distinct tiles can reuse a broken ID.
+	const unreadable = malformed.filter((id) => {
+		const hintedId = /^accounts-name-link-button-(\d+)(?=-|$)/.exec(id)?.[1];
+		return hintedId === undefined || !seen.has(hintedId);
+	}).length;
+	// Keep iteration, serialization and existing array equality unchanged.
+	return Object.defineProperty(results, "unreadable", {
+		value: unreadable,
+	}) as ChaseAccount[] & { readonly unreadable: number };
 }
 
 function parseVisibleAmount(text: string): number | null {
