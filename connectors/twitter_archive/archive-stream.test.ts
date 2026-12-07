@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -232,6 +238,94 @@ test("twitter_archive end-to-end: streams readable rows without checkpointing in
 		false,
 	);
 });
+
+for (const unreadable of [
+	"intact export",
+	"missing id",
+	"numeric timestamp",
+] as const) {
+	test(`twitter_archive end-to-end: ${unreadable} keeps the DM cursor recoverable`, async (t) => {
+		const dir = mkdtempSync(join(tmpdir(), "tw-unreadable-dm-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		mkdirSync(join(dir, "data"));
+		const first = {
+			id: "synthetic-first",
+			createdAt: "2026-05-02T00:00:00.000Z",
+		};
+		const last = {
+			id: "synthetic-last",
+			createdAt: "2026-05-03T00:00:00.000Z",
+		};
+		const broken =
+			unreadable === "missing id"
+				? { createdAt: first.createdAt }
+				: { ...first, createdAt: Date.parse(first.createdAt) };
+		const write = (oldest: typeof first | typeof broken) =>
+			writeFileSync(
+				join(dir, "data", "direct-messages.js"),
+				`window.YTD.direct_messages.part0 = ${JSON.stringify([
+					{
+						dmConversation: {
+							conversationId: "synthetic-conversation",
+							messages: [{ messageCreate: oldest }, { messageCreate: last }],
+						},
+					},
+				])};\n`,
+			);
+		const prior = { last_created_at: "2026-05-01T00:00:00.000Z" };
+		const run = () =>
+			runConnectorProtocolSubprocess({
+				cwd: PACKAGE_ROOT,
+				entrypoint: ENTRYPOINT,
+				env: { TWITTER_ARCHIVE_DIR: dir },
+				start: {
+					type: "START",
+					scope: { streams: [{ name: "direct_messages" }] },
+					state: { direct_messages: prior },
+				},
+			});
+		if (unreadable !== "intact export") {
+			write(broken);
+			const partial = await run();
+			assert.deepEqual(
+				recordsFor(partial.messages, "direct_messages").map((row) => row.id),
+				[last.id],
+			);
+			assert.ok(
+				!partial.messages.some(
+					(m) => m.type === "STATE" && m.stream === "direct_messages",
+				),
+			);
+			const skips = partial.messages.filter(
+				(m) => m.type === "SKIP_RESULT" && m.stream === "direct_messages",
+			);
+			assert.equal(skips.length, 1);
+			const [skip] = skips;
+			assert.ok(skip?.type === "SKIP_RESULT");
+			assert.equal(skip.reason, "archive_unreadable_rows");
+			assert.ok(typeof skip.recovery_hint === "object");
+			assert.equal(skip.recovery_hint.retryable, true);
+		}
+
+		// The owner replaces the export; the stored cursor is still the prior one.
+		write(first);
+		const repaired = await run();
+		assert.deepEqual(
+			recordsFor(repaired.messages, "direct_messages").map((row) => row.id),
+			[first.id, last.id],
+		);
+		assert.ok(!repaired.messages.some((m) => m.type === "SKIP_RESULT"));
+		const checkpoint = repaired.messages.find(
+			(m) => m.type === "STATE" && m.stream === "direct_messages",
+		);
+		assert.ok(checkpoint?.type === "STATE");
+		assert.deepEqual(checkpoint.cursor, { last_created_at: last.createdAt });
+		assert.ok(
+			repaired.messages.indexOf(checkpoint) >
+				repaired.messages.findLastIndex((m) => m.type === "RECORD"),
+		);
+	});
+}
 
 test("twitter_archive end-to-end: incremental cursor skips already-emitted tweets", async () => {
 	const result = await runConnectorProtocolSubprocess({

@@ -4851,14 +4851,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/twitter_archive/index.ts",
-			line: 218,
+			line: 221,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/twitter_archive/index.ts",
-			line: 256,
+			line: 259,
 			column: 12,
 			category: "dependent_file_cursor",
 			note: "streamJsArchive(): advancing the async iterator reads the next conversation in order while preserving backpressure from record delivery.",

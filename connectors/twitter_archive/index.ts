@@ -158,6 +158,9 @@ async function reportUnreadableRows(
 		stream,
 		reason: "archive_unreadable_rows",
 		message: `Skipped ${count} unreadable archive entries. Retry with a complete export.`,
+		...(stream === "direct_messages"
+			? { recovery_hint: { action: "manual_action_required", retryable: true } }
+			: {}),
 		diagnostics: { unreadable_rows: count, retryable: true },
 	});
 }
@@ -199,7 +202,7 @@ async function emitDmConversation(
 		const rec = buildDmRecord(mm, convId);
 		if (!rec) {
 			// Conversations may contain events other than messages. Count a
-			// missing/unusable date only for wrapped or recognizable flat DMs.
+			// missing key or unreadable date only for wrapped or recognizable flat DMs.
 			if (
 				Object.hasOwn(msg, "messageCreate") ||
 				Object.hasOwn(mm, "createdAt") ||

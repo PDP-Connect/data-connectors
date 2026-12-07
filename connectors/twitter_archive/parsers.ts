@@ -99,19 +99,27 @@ export function unwrapDmMessage(raw: unknown): DMShape | null {
 }
 
 /**
- * Build a single `direct_messages`-stream record. Returns null when
- * createdAt is missing or unparseable.
+ * Build a single `direct_messages`-stream record. A missing key or unreadable
+ * timestamp leaves the row unreadable; the caller must not checkpoint past it.
  */
 export function buildDmRecord(
 	dm: DMShape | null,
 	conversationId: string | null,
 ): DMOut | null {
-	const createdAt = toIsoOrNull(dm?.createdAt);
-	if (!dm || !createdAt) {
+	if (
+		!dm ||
+		typeof dm.id !== "string" ||
+		dm.id.length === 0 ||
+		typeof dm.createdAt !== "string"
+	) {
+		return null;
+	}
+	const createdAt = toIsoOrNull(dm.createdAt);
+	if (!createdAt) {
 		return null;
 	}
 	return {
-		id: dm.id ?? null,
+		id: dm.id,
 		conversation_id: conversationId,
 		sender_id: dm.senderId ?? null,
 		recipient_id: dm.recipientId ?? null,
