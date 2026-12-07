@@ -78,6 +78,7 @@ type AnthropicTestOverrides = {
 	inlineTextMaxUnits?: number;
 	initialDelayMs?: number;
 	exportVerificationWaitMs?: number;
+	exportVerificationClock?: import("./export-verification-deadline.ts").ExportVerificationClock;
 };
 
 // ─── Fake page: runs evaluate() callbacks locally against a fetch stub ────
@@ -2605,14 +2606,15 @@ for (const verified of [true, false]) {
 			},
 		});
 		await collectAnthropic(ctx);
-		assert.equal(interactions, 1);
-		assert.equal(exportPosts, verified ? 3 : 1);
+		assert.equal(interactions, verified ? 1 : 0);
+		assert.equal(exportPosts, verified ? 3 : 0);
 		assert.deepEqual(page.timeoutCalls, verified ? [10_000, 10_000] : []);
-		assert.ok(
+		assert.equal(
 			protocolMessages.some(
 				(msg) =>
 					msg.type === "PROGRESS" && msg.message === VERIFICATION_INSTRUCTION,
 			),
+			verified,
 		);
 		assert.deepEqual(
 			emitted.map(({ stream, data }) => [stream, data]),
@@ -2647,6 +2649,237 @@ for (const verified of [true, false]) {
 		}
 	});
 }
+
+function pendingVerificationValue<T>() {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>((done) => {
+		resolve = done;
+	});
+	return { promise, resolve };
+}
+
+function fakeVerificationClock() {
+	let now = 0;
+	const timers = new Set<{ due: number; call: () => void }>();
+	return {
+		now: () => now,
+		schedule(call: () => void, waitMs: number) {
+			const timer = { due: now + waitMs, call };
+			timers.add(timer);
+			return () => {
+				timers.delete(timer);
+			};
+		},
+		advance(ms: number) {
+			now += ms;
+			for (const timer of timers) {
+				if (now >= timer.due) {
+					timers.delete(timer);
+					timer.call();
+				}
+			}
+		},
+	};
+}
+
+function expectVerificationSkip(messages: EmittedMessage[]) {
+	const [skip] = skipsOf(messages);
+	assert.ok(skip);
+	assert.equal(skip.reason, "export_verification_required");
+	assert.equal(skip.message, VERIFICATION_INSTRUCTION);
+	assert.deepEqual(skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+}
+
+const fakeChallengeFetch: FetchStub = async (url) =>
+	url.endsWith("/api/organizations")
+		? jsonResponse(200, ORG_RESPONSE)
+		: jsonResponse(403, {
+				error: { details: { error_code: "action_verification_required" } },
+			});
+
+test("collectAnthropic: the whole budget bounds a stalled initial export evaluation", async () => {
+	const clock = fakeVerificationClock();
+	const { ctx, page, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		testOverrides: {
+			exportVerificationWaitMs: 50,
+			exportVerificationClock: clock,
+		},
+		fetchStub: fakeChallengeFetch,
+	});
+	const entered = pendingVerificationValue<void>();
+	const pending = pendingVerificationValue<unknown>();
+	const evaluate = page.evaluate.bind(page);
+	page.evaluate = function <T, A>(
+		fn: (arg: A) => Promise<T> | T,
+		arg?: A,
+	): Promise<T> {
+		if (arg && typeof arg === "object" && "orgId" in arg && "timeout" in arg) {
+			entered.resolve(undefined);
+			return pending.promise as Promise<T>;
+		}
+		return evaluate(fn, arg);
+	};
+	const run = collectAnthropic(ctx);
+	await entered.promise;
+	clock.advance(50);
+	const completed = await Promise.race([
+		run.then(() => true),
+		new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
+	]);
+	// Drain the inert stand-in even on a failing implementation.
+	pending.resolve({ ok: false, status: 500, format: null });
+	await run;
+	assert.equal(
+		completed,
+		true,
+		"the result cannot wait for the evaluator to settle",
+	);
+	expectVerificationSkip(protocolMessages);
+});
+
+test("collectAnthropic: navigation failure yields confirm-it-is-you retry guidance", async () => {
+	const clock = fakeVerificationClock();
+	const { ctx, page, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		testOverrides: {
+			exportVerificationWaitMs: 50,
+			exportVerificationClock: clock,
+		},
+		fetchStub: fakeChallengeFetch,
+	});
+	const goto = page.goto.bind(page);
+	page.goto = async (url) => {
+		if (url === PRIVACY_SETTINGS)
+			throw new Error("synthetic navigation failed");
+		return goto(url);
+	};
+	await collectAnthropic(ctx);
+	expectVerificationSkip(protocolMessages);
+});
+
+test("collectAnthropic: a stalled poll expires on the original budget", async () => {
+	const clock = fakeVerificationClock();
+	const entered = pendingVerificationValue<void>();
+	const waiting = pendingVerificationValue<void>();
+	let polls = 0;
+	const { ctx, page, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		testOverrides: {
+			exportVerificationWaitMs: 50,
+			exportVerificationClock: clock,
+		},
+		sendInteraction: async (req) => ({
+			type: "INTERACTION_RESPONSE",
+			request_id: req.request_id ?? "fixture",
+			status: "success",
+		}),
+		fetchStub: async (url, init) => {
+			if (url.endsWith("/api/organizations"))
+				return fakeChallengeFetch(url, init);
+			polls += 1;
+			return polls === 1
+				? fakeChallengeFetch(url, init)
+				: new Response("", { status: 500 });
+		},
+	});
+	const goto = page.goto.bind(page);
+	page.goto = async (url) => {
+		if (url === PRIVACY_SETTINGS) clock.advance(25);
+		return goto(url);
+	};
+	page.waitForTimeout = () => {
+		entered.resolve(undefined);
+		return waiting.promise;
+	};
+	const run = collectAnthropic(ctx);
+	await entered.promise;
+	clock.advance(25);
+	const completed = await Promise.race([
+		run.then(() => true),
+		new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
+	]);
+	waiting.resolve(undefined);
+	await run;
+	assert.equal(completed, true);
+	assert.equal(polls, 1, "no export query starts after expiry");
+	expectVerificationSkip(protocolMessages);
+});
+
+test("collectAnthropic: a failed verification poll returns the confirmation instruction", async () => {
+	let attempts = 0;
+	const { ctx, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		sendInteraction: (request) =>
+			Promise.resolve({
+				type: "INTERACTION_RESPONSE",
+				request_id: request.request_id ?? "fixture",
+				status: "success",
+			}),
+		fetchStub: (url) =>
+			url.endsWith("/export_data") && ++attempts === 2
+				? Promise.resolve(new Response("", { status: 500 }))
+				: fakeChallengeFetch(url),
+	});
+	await collectAnthropic(ctx);
+	assert.equal(attempts, 2);
+	expectVerificationSkip(protocolMessages);
+});
+
+test("collectAnthropic: provider success does not bypass pending Desktop acknowledgment", async () => {
+	const clock = fakeVerificationClock();
+	const accepted = pendingVerificationValue<void>();
+	const acknowledged = pendingVerificationValue<void>();
+	let posts = 0;
+	const { ctx, page, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		testOverrides: {
+			exportVerificationWaitMs: 50,
+			exportVerificationClock: clock,
+		},
+		sendInteraction: async (req) => {
+			await acknowledged.promise;
+			return {
+				type: "INTERACTION_RESPONSE",
+				request_id: req.request_id ?? "fixture",
+				status: "success",
+			};
+		},
+		fetchStub: async (url, init) => {
+			if (url.endsWith("/api/organizations"))
+				return fakeChallengeFetch(url, init);
+			posts += 1;
+			if (posts === 1) return fakeChallengeFetch(url, init);
+			accepted.resolve(undefined);
+			return jsonResponse(202, { nonce: "synthetic-accepted" });
+		},
+	});
+	const run = collectAnthropic(ctx);
+	await accepted.promise;
+	// Allow the accepted response to reach the real connector before expiring
+	// the still-pending host acknowledgment.
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	assert.equal(
+		page.gotoCalls.some((url) => url.includes("synthetic-accepted")),
+		false,
+	);
+	clock.advance(50);
+	const completed = await Promise.race([
+		run.then(() => true),
+		new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
+	]);
+	acknowledged.resolve(undefined);
+	await run;
+	assert.equal(completed, true);
+	expectVerificationSkip(protocolMessages);
+	assert.equal(
+		page.gotoCalls.some((url) => url.includes("synthetic-accepted")),
+		false,
+	);
+});
 
 test("collectAnthropic: export_data 2xx without nonce or data_files -> export_response_unrecognized with key names only", async () => {
 	const { skip } = await runExportRefusal(() =>
