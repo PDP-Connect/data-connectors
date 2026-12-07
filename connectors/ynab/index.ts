@@ -1123,6 +1123,12 @@ async function fetchBudgetAccounts(
 	const data = res?.data;
 	if (
 		!Array.isArray(data?.accounts) ||
+		!data.accounts.every(
+			(account) =>
+				account !== null &&
+				typeof account === "object" &&
+				typeof account.id === "string",
+		) ||
 		!Number.isSafeInteger(data.server_knowledge) ||
 		data.server_knowledge < 0
 	) {

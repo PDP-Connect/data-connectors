@@ -2321,6 +2321,12 @@ test("ynabCollect: a budget accounts 503 preserves independent streams and reads
 for (const [shape, data] of [
 	["missing", { server_knowledge: 100 }],
 	["null", { server_knowledge: 100, accounts: null }],
+	[
+		"a null member in",
+		{ server_knowledge: 100, accounts: [account(ACCOUNT_2), null] },
+	],
+	["a scalar member in", { server_knowledge: 100, accounts: ["invalid"] }],
+	["a non-string ID in", { server_knowledge: 100, accounts: [{ id: 1 }] }],
 ] as const) {
 	test(`ynabCollect: a successful response with ${shape} accounts skips dependent streams`, async () => {
 		const run = async (dependent: string[]) => {
@@ -2352,6 +2358,13 @@ for (const [shape, data] of [
 					retryable: true,
 				});
 				assert.equal(hasCommittedState(messages, stream), false);
+				assert.equal(
+					emitted.some(
+						(record) =>
+							record.stream === stream && record.data.budget_id === BUDGET_A,
+					),
+					false,
+				);
 			}
 			assert.deepEqual(
 				fixture.requestsFor(`/budgets/${BUDGET_A}/transactions`),
