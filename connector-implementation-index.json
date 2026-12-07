@@ -1105,6 +1105,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"account_profile_unverified": "The exported user could not be matched to the signed-in Claude account. A later run can retry the profile.",
 					"export_pending": "Claude is still preparing your data export. This will finish automatically on a later run.",
 					"export_pending_deferred": "Claude is still preparing your data export. This will finish automatically on a later run.",
 					"no_chat_organization": "No Claude organization with chat access could be found for this account.",
