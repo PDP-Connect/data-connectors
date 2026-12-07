@@ -37,15 +37,16 @@ import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/conn
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
-	hydrateMediaBytes,
 	resolveMaxMediaBytes,
 	sanitizeHydrationError,
 } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
+import { hydratePhotoMediaBytes } from "../../packages/polyfill-connectors/src/photo-local-media-hydration.ts";
 import {
 	buildLocationRecord,
 	buildPhotoRecord,
 	buildSearchRecord,
 	buildWatchHistoryRecord,
+	isUsablePhotoTime,
 	locationTimestampMs,
 	matchSidecarFilename,
 	photoEventTimeMs,
@@ -91,8 +92,14 @@ async function emitCoverageProgress(
 	emit: CollectContext["emit"],
 	input: {
 		items?: number;
-		reason: "collected" | "records_not_found";
-		status: "collected" | "missing";
+		reason:
+			| "collected"
+			| "records_not_found"
+			| "photo_event_time_missing"
+			| "photo_blob_upload_incomplete"
+			| "photo_blob_upload_needs_attention"
+			| "photo_file_read_incomplete";
+		status: "collected" | "missing" | "partial";
 		stream: string;
 		unsupportedFiles?: number;
 	},
@@ -115,7 +122,7 @@ async function emitCoverageProgress(
 		type: "PROGRESS",
 		stream: input.stream,
 		message:
-			input.status === "collected"
+			input.status !== "missing"
 				? `Found ${items} ${label} in your Takeout export${unsupportedNote}`
 				: `No ${label} found in your Takeout export`,
 	});
@@ -397,15 +404,35 @@ async function resolveSidecarMetadata(
 async function resolvePhotoEventTimeMs(
 	file: DiscoveredPhotoFile,
 	metadata: PhotoMetadataFile | null,
-): Promise<number | null> {
+): Promise<number | "unreadable" | null> {
 	const fromMetadata = metadata ? photoEventTimeMs(metadata) : null;
-	if (fromMetadata) {
+	if (fromMetadata !== null) {
 		return fromMetadata;
 	}
-	const stats = await stat(join(file.dir, file.name)).catch(() => {
-		throw new Error("A discovered photo could not be read for its timestamp.");
-	});
-	return Number.isFinite(stats.mtimeMs) ? stats.mtimeMs : null;
+	// Only a file-level filesystem failure is skippable; an unrelated
+	// exception or process-wide resource failure must stop the scan.
+	try {
+		const stats = await stat(join(file.dir, file.name));
+		return isUsablePhotoTime(stats.mtimeMs) ? stats.mtimeMs : null;
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException | null)?.code;
+		if (
+			code &&
+			[
+				"ENOENT",
+				"EACCES",
+				"EPERM",
+				"EIO",
+				"ENOTDIR",
+				"EISDIR",
+				"ELOOP",
+				"ESTALE",
+			].includes(code)
+		) {
+			return "unreadable";
+		}
+		throw error;
+	}
 }
 
 /**
@@ -419,20 +446,36 @@ async function buildPhotoRecordForFile(
 	jsonFilenamesByDir: Map<string, string[]>,
 	maxBytes: number,
 	reportBlobUploadGap: () => Promise<void>,
-): Promise<PhotoRecord | null> {
+): Promise<
+	| {
+			record: PhotoRecord;
+			retryableUpload: boolean;
+			ownerActionUpload: boolean;
+	  }
+	| "unreadable"
+	| null
+> {
 	const metadata = await resolveSidecarMetadata(file, jsonFilenamesByDir);
 	const tsMs = await resolvePhotoEventTimeMs(file, metadata);
-	if (tsMs === null) {
-		return null;
+	if (tsMs === null || tsMs === "unreadable") {
+		return tsMs;
 	}
 	const ts = new Date(tsMs).toISOString();
-	const hydration = await hydrateMediaBytes({
+	const hydration = await hydratePhotoMediaBytes({
 		connectorId: "https://registry.pdpp.dev/connectors/google-takeout",
 		fileName: file.name,
 		filePath: join(file.dir, file.name),
 		maxBytes,
 		stream: "photos",
 	});
+	// A valid sidecar can bypass a timestamp stat. If the media disappears
+	// before the hydration read, this is still an incomplete scan.
+	if (
+		hydration.hydrationStatus === "failed" &&
+		hydration.contentSha256 === null
+	) {
+		return "unreadable";
+	}
 	if (hydration.hydrationStatus === "unavailable") {
 		await reportBlobUploadGap();
 	}
@@ -444,12 +487,17 @@ async function buildPhotoRecordForFile(
 		metadata,
 	);
 	return {
-		...base,
-		blob_ref: hydration.blobRef,
-		content_sha256: hydration.blobRef?.sha256 ?? hydration.contentSha256,
-		hydration_error: hydration.hydrationError,
-		hydration_status: hydration.hydrationStatus,
-		size_bytes: hydration.blobRef?.size_bytes ?? hydration.sizeBytes,
+		retryableUpload: hydration.retryable === true,
+		ownerActionUpload:
+			hydration.hydrationStatus === "failed" && hydration.retryable !== true,
+		record: {
+			...base,
+			blob_ref: hydration.blobRef,
+			content_sha256: hydration.blobRef?.sha256 ?? hydration.contentSha256,
+			hydration_error: hydration.hydrationError,
+			hydration_status: hydration.hydrationStatus,
+			size_bytes: hydration.blobRef?.size_bytes ?? hydration.sizeBytes,
+		},
 	};
 }
 
@@ -459,12 +507,22 @@ async function emitPhotos(
 	jsonFilenamesByDir: Map<string, string[]>,
 	savedLatest: string | undefined,
 	maxBytes: number,
-): Promise<{ latest: string | undefined; processedItems: number }> {
+): Promise<{
+	latest: string | undefined;
+	processedItems: number;
+	missingTimeCount: number;
+	retryableUploads: number;
+	ownerActionUploads: number;
+	unreadableFiles: number;
+}> {
 	const { emit, emitRecord } = ctx;
 	const stream = "photos";
 	let latest: string | undefined = savedLatest;
 	let processedItems = 0;
 	let missingTimeCount = 0;
+	let retryableUploads = 0;
+	let ownerActionUploads = 0;
+	let unreadableFiles = 0;
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "google_takeout",
 		emit,
@@ -473,17 +531,24 @@ async function emitPhotos(
 
 	for (const file of mediaEntries) {
 		processedItems += 1;
-		const record = await buildPhotoRecordForFile(
+		const result = await buildPhotoRecordForFile(
 			file,
 			jsonFilenamesByDir,
 			maxBytes,
 			reportBlobUploadGap,
 		);
-		if (!record) {
+		if (result === "unreadable") {
+			unreadableFiles += 1;
+			continue;
+		}
+		if (!result) {
 			missingTimeCount += 1;
 			continue;
 		}
 
+		const { record, retryableUpload, ownerActionUpload } = result;
+		if (retryableUpload) retryableUploads += 1;
+		if (ownerActionUpload) ownerActionUploads += 1;
 		await emitRecord(stream, { ...record });
 
 		if (processedItems % 10_000 === 0) {
@@ -507,7 +572,14 @@ async function emitPhotos(
 			},
 		});
 	}
-	return { latest, processedItems };
+	return {
+		latest,
+		processedItems,
+		missingTimeCount,
+		retryableUploads,
+		ownerActionUploads,
+		unreadableFiles,
+	};
 }
 
 /**
@@ -600,36 +672,89 @@ async function collectPhotos(
 	const savedLatest = streamState?.last_timestamp;
 	const maxBytes = maxPhotoBytes();
 
+	let discovered: Awaited<ReturnType<typeof discoverPhotoFiles>>;
 	try {
-		const { jsonFilenamesByDir, mediaEntries, unsupportedCount } =
-			await discoverPhotoFiles(photosDir);
-		await emitCoverageProgress(emit, {
-			items: mediaEntries.length,
-			reason: "collected",
-			status: "collected",
-			stream,
-			unsupportedFiles: unsupportedCount,
-		});
-
-		diagnoseEmitStart(stream, mediaEntries.length, unsupportedCount);
-
-		const { latest } = await emitPhotos(
-			ctx,
-			mediaEntries,
-			jsonFilenamesByDir,
-			savedLatest,
-			maxBytes,
-		);
-		await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
+		discovered = await discoverPhotoFiles(photosDir);
 	} catch (err) {
-		// fs errors (e.g. readdir ENOENT/EACCES) embed the local path; never
-		// forward err.message verbatim into an operator-facing diagnostic.
+		// Directory errors can contain local paths; never forward them verbatim.
 		await emit({
 			type: "SKIP_RESULT",
 			stream,
 			reason: "directory_read_failed",
 			message: `Google Takeout Photos directory could not be read: ${sanitizeHydrationError(err instanceof Error ? err.message : String(err))}`,
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
+		return;
+	}
+	const { jsonFilenamesByDir, mediaEntries, unsupportedCount } = discovered;
+	diagnoseEmitStart(stream, mediaEntries.length, unsupportedCount);
+
+	const {
+		latest,
+		missingTimeCount,
+		retryableUploads,
+		ownerActionUploads,
+		unreadableFiles,
+	} = await emitPhotos(
+		ctx,
+		mediaEntries,
+		jsonFilenamesByDir,
+		savedLatest,
+		maxBytes,
+	);
+	if (retryableUploads > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "photo_blob_upload_incomplete",
+			message:
+				"Some Google Takeout photos or videos could not be uploaded. Retry to upload their bytes.",
+			diagnostics: { retryable_upload_count: retryableUploads },
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+	}
+	if (ownerActionUploads > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "photo_blob_upload_needs_attention",
+			message:
+				"Some Google Takeout photos or videos could not be uploaded. Check the upload setup before trying again.",
+			diagnostics: { owner_action_upload_count: ownerActionUploads },
+			recovery_hint: { action: "manual_action_required", retryable: false },
+		});
+	}
+	if (unreadableFiles > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "photo_file_read_incomplete",
+			message:
+				"Some Google Takeout photos or videos could not be read. Retry to import them.",
+			diagnostics: { unreadable_file_count: unreadableFiles },
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+	}
+	const reason =
+		unreadableFiles > 0
+			? "photo_file_read_incomplete"
+			: retryableUploads > 0
+				? "photo_blob_upload_incomplete"
+				: ownerActionUploads > 0
+					? "photo_blob_upload_needs_attention"
+					: missingTimeCount > 0
+						? "photo_event_time_missing"
+						: "collected";
+	const partial = reason !== "collected";
+	await emitCoverageProgress(emit, {
+		items: mediaEntries.length - missingTimeCount - unreadableFiles,
+		reason,
+		status: partial ? "partial" : "collected",
+		stream,
+		unsupportedFiles: unsupportedCount,
+	});
+	if (!partial) {
+		await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
 	}
 }
 
