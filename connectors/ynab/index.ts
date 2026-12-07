@@ -1608,6 +1608,10 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		requestedSince && requestedSince > TRANSACTION_HISTORY_FLOOR
 			? requestedSince
 			: TRANSACTION_HISTORY_FLOOR;
+	const unscopedHistory =
+		!stream?.time_range?.since &&
+		!stream?.time_range?.until &&
+		sinceDate === TRANSACTION_HISTORY_FLOOR;
 	await progress("Fetching YNAB transactions window", {
 		stream: "transactions",
 		phase: "fetch",
@@ -1669,7 +1673,7 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 	if (knowledge !== undefined && !historyBackfilled) {
 		try {
 			backfill = await readWindow({ sinceDate });
-			historyBackfilled = true;
+			historyBackfilled = unscopedHistory;
 		} catch (error) {
 			if (isYnabRetryableError(error)) throw error;
 			backfillFailed = true;
@@ -1678,7 +1682,7 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 	const window = await readWindow(
 		knowledge === undefined ? { sinceDate } : { knowledge },
 	);
-	if (knowledge === undefined) historyBackfilled = true;
+	if (knowledge === undefined) historyBackfilled = unscopedHistory;
 	const fallback =
 		knowledge !== undefined &&
 		window.transactions.length === 0 &&

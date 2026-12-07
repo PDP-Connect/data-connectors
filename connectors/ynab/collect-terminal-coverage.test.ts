@@ -993,6 +993,26 @@ test("YNAB first transaction run explicitly requests its whole history", async (
 	assertTransactionsBeforeState(run);
 });
 
+test("YNAB scoped first run does not mark the whole history backfilled", async () => {
+	const run = makeCtx(["transactions"]);
+	run.ctx.requested.set("transactions", {
+		name: "transactions",
+		time_range: { since: "2026-01-01T00:00:00Z" },
+	});
+	await ynabCollect(
+		run.ctx,
+		txnRequest((options) => {
+			assert.deepEqual(options, { sinceDate: "2026-01-01" });
+			return {
+				data: { transactions: [txn(ORDINARY_TXN)], server_knowledge: 50 },
+			};
+		}),
+	);
+	assert.equal(run.emitted[0]?.data.id, ORDINARY_TXN);
+	assert.equal(txnCursor(run).history_backfilled, undefined);
+	assertTransactionsBeforeState(run);
+});
+
 test("YNAB existing cursor fills old history once, with delta taking precedence", async () => {
 	const run = makeCtx(["transactions"], {
 		transactions: { [BUDGET_A]: { server_knowledge: 40 } },
