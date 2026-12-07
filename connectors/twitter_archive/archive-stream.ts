@@ -22,7 +22,6 @@ import { JSONParser } from "@streamparser/json";
 // 64 KB read buffer balances memory against syscalls on large archives,
 // matching the apple_health streaming reader.
 const READ_BUFFER_SIZE = 65_536;
-const MAX_ASSIGNMENT_PREFIX_BYTES = 65_536;
 
 // The assignment opener is `window.YTD.<name>.partN = ` followed by the array
 // literal. We strip everything up to (but not including) the first `[`, which
@@ -77,7 +76,6 @@ export async function* streamJsArchive(path: string): AsyncGenerator<unknown> {
 		highWaterMark: READ_BUFFER_SIZE,
 	});
 
-	let prefixBytes = 0;
 	let prefixHasText = false;
 	let started = false;
 
@@ -90,10 +88,7 @@ export async function* streamJsArchive(path: string): AsyncGenerator<unknown> {
 		} else {
 			const opener = text.indexOf(ARRAY_OPEN);
 			const prefix = opener < 0 ? text : text.slice(0, opener);
-			prefixBytes += Buffer.byteLength(prefix, "utf8");
-			if (prefixBytes > MAX_ASSIGNMENT_PREFIX_BYTES) {
-				throw new Error("twitter_archive: assignment prefix exceeds 64 KiB");
-			}
+			// Discard every prefix chunk as it arrives; retain no prefix text.
 			prefixHasText ||= prefix.trim().length > 0;
 			if (opener < 0) continue;
 			toFeed = text.slice(opener);

@@ -334,7 +334,7 @@ test("tweet archive keeps a newly added same-second tweet and reports unreadable
 		await mkdir(join(dir, "data"));
 		await writeFile(
 			file,
-			"window.YTD.tweets.part0 = " + JSON.stringify([tweet("first")]),
+			`window.YTD.tweets.part0 = ${JSON.stringify([tweet("first")])}`,
 		);
 		await run(undefined);
 		assert.deepEqual(records, ["first"]);
@@ -363,7 +363,10 @@ test("tweet archive keeps a newly added same-second tweet and reports unreadable
 					/1 unreadable/.test(msg.message ?? ""),
 			),
 		);
-		assert.ok(messages.some((msg) => msg.type === "STATE"));
+		assert.equal(
+			messages.some((msg) => msg.type === "STATE"),
+			false,
+		);
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
@@ -413,21 +416,89 @@ test("malformed conversation and DM elements do not hide valid same-second messa
 					/2 unreadable/.test(msg.message ?? ""),
 			),
 		);
-		assert.ok(messages.some((msg) => msg.type === "STATE"));
+		assert.equal(
+			messages.some((msg) => msg.type === "STATE"),
+			false,
+		);
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
 });
 
-test("archive rejects a prefix larger than 64 KiB before reading data", async () => {
+test("a repaired DM between the old and proposed cursors is replayed", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "twitter-dm-replay-"));
+	const file = join(dir, "data", "direct-messages.js");
+	const since = "2024-06-05T13:00:00.000Z";
+	const repaired = "2024-06-06T13:00:00.000Z";
+	const latest = "2024-06-07T13:00:00.000Z";
+	const run = async (olderDate: string, lastCreatedAt: string) => {
+		await writeFile(
+			file,
+			`window.YTD.direct_messages.part0 = ${JSON.stringify([
+				{
+					dmConversation: {
+						conversationId: "fixture",
+						messages: [
+							{ messageCreate: { id: "older", createdAt: olderDate } },
+							{ participantsJoin: { createdAt: latest } },
+							{ messageCreate: { id: "newer", createdAt: latest } },
+						],
+					},
+				},
+			])};`,
+		);
+		const ids: unknown[] = [];
+		const messages: Array<
+			Parameters<Parameters<typeof runDirectMessagesStream>[0]["emit"]>[0]
+		> = [];
+		await runDirectMessagesStream({
+			importDir: dir,
+			state: { last_created_at: lastCreatedAt },
+			emit: async (msg) => {
+				messages.push(msg);
+			},
+			emitRecord: async (_stream, row) => {
+				ids.push(row.id);
+			},
+		});
+		return {
+			ids,
+			skips: messages.filter((msg) => msg.type === "SKIP_RESULT"),
+			checkpoint: messages.find((msg) => msg.type === "STATE"),
+		};
+	};
+	try {
+		await mkdir(join(dir, "data"));
+		const first = await run("not a date", since);
+		const firstCursor = first.checkpoint?.cursor as
+			| { last_created_at?: string }
+			| undefined;
+		const second = await run(repaired, firstCursor?.last_created_at ?? since);
+		assert.deepEqual(first.ids, ["newer"]);
+		assert.deepEqual(second.ids, ["older", "newer"]);
+		assert.equal(first.checkpoint, undefined);
+		assert.equal(first.skips.length, 1);
+		assert.equal(first.skips[0]?.reason, "archive_unreadable_rows");
+		assert.match(first.skips[0]?.message ?? "", /1 unreadable/);
+		assert.deepEqual(second.skips, []);
+		assert.deepEqual(second.checkpoint?.cursor, { last_created_at: latest });
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("archive streams a valid assignment with leading whitespace across chunks", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "twitter-prefix-test-"));
 	const path = join(dir, "huge-prefix.js");
 	try {
-		await writeFile(path, "x".repeat(65_537) + "[]");
-		await assert.rejects(
-			streamJsArchive(path).next(),
-			/assignment prefix exceeds 64 KiB/,
+		const row = { tweet: { id_str: "123" } };
+		await writeFile(
+			path,
+			`window.YTD.tweets.part0 =${" ".repeat(65_537)}[${JSON.stringify(row)}];`,
 		);
+		const rows: unknown[] = [];
+		for await (const value of streamJsArchive(path)) rows.push(value);
+		assert.deepEqual(rows, [row]);
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}

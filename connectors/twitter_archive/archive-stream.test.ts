@@ -163,7 +163,7 @@ function recordsFor(
 		.map((m) => m.data as Record<string, unknown>);
 }
 
-test("twitter_archive end-to-end: streams tweet + DM records and STATE cursors", async () => {
+test("twitter_archive end-to-end: streams readable rows without checkpointing incomplete archives", async () => {
 	const result = await runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
 		entrypoint: ENTRYPOINT,
@@ -218,21 +218,18 @@ test("twitter_archive end-to-end: streams tweet + DM records and STATE cursors",
 		/\[twitter_archive-diagnostic\] stream_started \{"phase":"emit","pass":"emit","stream":"direct_messages"\}/,
 	);
 
-	const states = result.messages.filter((m) => m.type === "STATE");
-	assert.ok(
-		states.some(
-			(m) =>
-				(m as Extract<EmittedMessage, { type: "STATE" }>).stream === "tweets",
-		),
-		"expected a STATE cursor for tweets",
+	assert.deepEqual(
+		result.messages
+			.filter((m) => m.type === "SKIP_RESULT")
+			.map((m) => [m.stream, m.reason]),
+		[
+			["tweets", "archive_unreadable_rows"],
+			["direct_messages", "archive_unreadable_rows"],
+		],
 	);
-	assert.ok(
-		states.some(
-			(m) =>
-				(m as Extract<EmittedMessage, { type: "STATE" }>).stream ===
-				"direct_messages",
-		),
-		"expected a STATE cursor for direct_messages",
+	assert.equal(
+		result.messages.some((m) => m.type === "STATE"),
+		false,
 	);
 });
 

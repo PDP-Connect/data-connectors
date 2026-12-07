@@ -135,7 +135,12 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 	} finally {
 		await iterator.return?.(undefined);
 	}
-	if (unreadable > 0) await reportUnreadableRows(emit, "tweets", unreadable);
+	if (unreadable > 0) {
+		// An unreadable entry can be older than the latest readable one.
+		// Deliver the readable rows, but don't move past a possible repair.
+		await reportUnreadableRows(emit, "tweets", unreadable);
+		return;
+	}
 	await emit({
 		type: "STATE",
 		stream: "tweets",
@@ -193,6 +198,17 @@ async function emitDmConversation(
 		}
 		const rec = buildDmRecord(mm, convId);
 		if (!rec) {
+			// Conversations may contain events other than messages. Count a
+			// missing/unusable date only for wrapped or recognizable flat DMs.
+			if (
+				Object.hasOwn(msg, "messageCreate") ||
+				Object.hasOwn(mm, "createdAt") ||
+				Object.hasOwn(mm, "id") ||
+				Object.hasOwn(mm, "senderId") ||
+				Object.hasOwn(mm, "recipientId")
+			) {
+				cursor.unreadable += 1;
+			}
 			continue;
 		}
 		if (isBeforeCursor(rec.created_at, cursor.since)) {
@@ -272,8 +288,10 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 	} finally {
 		await iterator.return?.(undefined);
 	}
-	if (cursor.unreadable > 0)
+	if (cursor.unreadable > 0) {
 		await reportUnreadableRows(emit, "direct_messages", cursor.unreadable);
+		return;
+	}
 	await emit({
 		type: "STATE",
 		stream: "direct_messages",
