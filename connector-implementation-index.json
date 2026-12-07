@@ -4101,7 +4101,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.34",
+				"version": "0.2.35",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -4641,6 +4641,7 @@
 									"description": "QFX DTASOF — when Chase measured the balance."
 								},
 								"ledger_balance_cents": {
+									"x_pdpp_role": "amount",
 									"x_pdpp_type": "currency_minor_units",
 									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"],
@@ -15484,7 +15485,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.40",
+				"version": "0.6.41",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -15744,6 +15745,7 @@
 									"type": ["string", "null"]
 								},
 								"line_total_cents": {
+									"x_pdpp_role": "amount",
 									"x_pdpp_type": "currency_minor_units",
 									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
@@ -29016,7 +29018,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.34",
+				"version": "0.2.35",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -29152,6 +29154,7 @@
 									"format": "date"
 								},
 								"balance_cents": {
+									"x_pdpp_role": "amount",
 									"x_pdpp_type": "currency_minor_units",
 									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
@@ -29571,6 +29574,7 @@
 									"format": "date"
 								},
 								"current_balance_cents": {
+									"x_pdpp_role": "amount",
 									"x_pdpp_type": "currency_minor_units",
 									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]
@@ -30896,7 +30900,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.56",
+				"version": "0.3.57",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",
@@ -31081,6 +31085,7 @@
 									"type": ["string", "null"]
 								},
 								"line_total_cents": {
+									"x_pdpp_role": "amount",
 									"x_pdpp_type": "currency_minor_units",
 									"x_pdpp_currency": "USD",
 									"type": ["integer", "null"]

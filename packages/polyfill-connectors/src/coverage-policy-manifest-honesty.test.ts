@@ -257,7 +257,7 @@ const KNOWN_MISSING_REQUIRED = new Map([
 	// The schema gained an optional currency property; the stream still has the
 	// same implicit required default. Its balances then gained currency units
 	// that name that property, and dropped the amount role, with the same default.
-	["chase.balances", "9da3ca1e90bcc6e6"],
+	["chase.balances", "6613ea390b092d9f"], // re-frozen: amount role declaration only
 	// consent_time_field moved from create_time to update_time; the stream still
 	// has the same implicit required default.
 	// The already-integrated memories.type schema changed this fingerprint before
