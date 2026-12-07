@@ -748,7 +748,7 @@ export async function collectStravaBrowser(
 	let unplaced = 0;
 	let earliest: string | null = null;
 	let latest: string | null = null;
-	let previousFirstId: string | null = null;
+	let stalledPage = false;
 	let advertisedTotal = 0;
 	const sourceIds = new Set<string>();
 	const unreadableSourceIds = new Set<string>();
@@ -807,17 +807,7 @@ export async function collectStravaBrowser(
 			model,
 			record: buildActivityRecord(model),
 		}));
-		const firstId =
-			records.find(({ record }) => record !== null)?.record?.id ?? null;
 		const previousTraversedCount = sourceIds.size + unreadableSourceIds.size;
-		if (firstId !== null && firstId === previousFirstId) {
-			failure = {
-				reason: "source_unreadable",
-				message: `Strava returned the same activities for page ${pageNumber} as for the page before it.`,
-			};
-			break;
-		}
-		previousFirstId = firstId;
 		let pageHasKnown = false;
 		for (const { model, record } of records) {
 			if (!record) {
@@ -853,11 +843,12 @@ export async function collectStravaBrowser(
 		}
 		// A malformed row with a trusted source ID occupies an inventory
 		// position but still cannot prove coverage. A nonempty page with no
-		// readable row or new source ID cannot advance the walk.
+		// new source ID cannot advance the walk even if its rows are readable.
 		const traversedCount = sourceIds.size + unreadableSourceIds.size;
-		if (firstId === null && traversedCount === previousTraversedCount) {
+		if (traversedCount === previousTraversedCount) {
+			stalledPage = true;
 			failure = {
-				reason: "source_unreadable",
+				reason: "collection_interrupted",
 				message:
 					"Strava returned an activity page without new usable activity identifiers.",
 			};
@@ -1057,7 +1048,10 @@ export async function collectStravaBrowser(
 				? `Finished reading Strava activities: ${emitted} saved, ${pendingIds.length} details still to fetch`
 				: `Finished reading Strava activities: ${emitted} saved`,
 	});
-	await ctx.emit({ type: "STATE", stream: ACTIVITIES_STREAM, cursor });
+	// A stalled page may be reordered on retry. Do not commit this inventory.
+	if (!stalledPage) {
+		await ctx.emit({ type: "STATE", stream: ACTIVITIES_STREAM, cursor });
+	}
 }
 
 if (isMainModule(import.meta.url)) {

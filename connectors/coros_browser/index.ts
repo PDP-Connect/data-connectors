@@ -689,16 +689,25 @@ async function readWindow(
 		return { ok: true, built };
 	}
 	const built: Array<RecordData | null> = [];
+	let advertisedTotalPage: number | null = null;
 	for (let pageNumber = 1; ; pageNumber += 1) {
 		const path = activitiesPath(window, pageNumber);
 		const outcome = await fetchData(ctx.page, path, p, run);
 		if (!outcome.ok) return outcome;
 		let listed = activityPage(outcome.data);
 		if (listed === null) return SHAPELESS("An activity-list answer");
+		// A reread can report a smaller or missing total. Keep evidence that
+		// a later page exists so the window cannot finish before reading it.
+		if (listed.totalPage !== null) {
+			advertisedTotalPage = Math.max(
+				advertisedTotalPage ?? 0,
+				listed.totalPage,
+			);
+		}
 		if (
 			listed.rows.length === 0 &&
-			listed.totalPage !== null &&
-			pageNumber < listed.totalPage
+			advertisedTotalPage !== null &&
+			pageNumber < advertisedTotalPage
 		) {
 			// COROS can briefly return an empty page before its own declared end.
 			// One same-page retry is safe; a second empty page proves no completion.
@@ -706,6 +715,9 @@ async function readWindow(
 			if (!reread.ok) return reread;
 			listed = activityPage(reread.data);
 			if (listed === null) return SHAPELESS("An activity-list answer");
+			if (listed.totalPage !== null) {
+				advertisedTotalPage = Math.max(advertisedTotalPage, listed.totalPage);
+			}
 			if (listed.rows.length === 0) {
 				return {
 					ok: false,
@@ -717,8 +729,8 @@ async function readWindow(
 		}
 		built.push(...listed.rows.map(activityRecord));
 		if (listed.rows.length === 0) return { ok: true, built };
-		if (listed.totalPage !== null) {
-			if (pageNumber >= listed.totalPage) return { ok: true, built };
+		if (advertisedTotalPage !== null) {
+			if (pageNumber >= advertisedTotalPage) return { ok: true, built };
 		} else if (listed.rows.length < PAGE_SIZE) {
 			return { ok: true, built };
 		}

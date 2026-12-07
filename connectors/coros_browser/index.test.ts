@@ -742,3 +742,47 @@ test("collect: retries an empty nonterminal page once without advancing the curs
 	assert.deepEqual(idsOf(records, "activities"), []);
 	assert.deepEqual(statesOf(messages).activities, saved);
 });
+
+test("collect: a shorter total on the retry cannot hide a later activity page", async () => {
+	const data = fixtureData();
+	const base = data.activities[1] as Record<string, unknown>;
+	data.activities = Array.from({ length: 111 }, (_, i) => ({
+		...base,
+		labelId: `47600000000000${String(1000 + i)}`,
+		startTime: 1794151800 - i * 60,
+	}));
+	let pageTwoReads = 0;
+	const api = corosApi(data, (_data, path) => {
+		const url = new URL(path, "https://teamapi.coros.com");
+		if (
+			url.pathname !== "/activity/query" ||
+			url.searchParams.get("pageNumber") !== "2"
+		)
+			return;
+		pageTwoReads += 1;
+		return {
+			status: 200,
+			contentType: "application/json",
+			body: JSON.stringify({
+				result: "0000",
+				data: {
+					pageNumber: 2,
+					totalPage: pageTwoReads === 1 ? 3 : 2,
+					dataList: pageTwoReads === 1 ? [] : data.activities.slice(50, 100),
+				},
+			}),
+		};
+	});
+	const { page, paths } = fakePage(api);
+	const saved = { v: 1, floor: "2016-01-01", next_day: "2026-11-09" };
+	const { ctx, records, messages } = context(
+		page,
+		{ activities: undefined },
+		{ activities: saved },
+	);
+	await collectCorosBrowser(ctx, FAST, NOW);
+	assert.equal(pageTwoReads, 2);
+	assert.ok(paths.some((path) => path.includes("pageNumber=3")));
+	assert.equal(idsOf(records, "activities").length, 111);
+	assert.deepEqual(skipsOf(messages), []);
+});

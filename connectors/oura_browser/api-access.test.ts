@@ -10,6 +10,85 @@ import { ensureOuraApiAccess, probeOuraCachedApiAccess, probeOuraSignInInProgres
 const PORTAL = "https://developer.ouraring.com/applications";
 const ACCOUNT = createHash("sha256").update("synthetic@example.test").digest("hex");
 
+test("a signed-out portal with an unavailable cached grant stops mobile login preflight", async () => {
+  const page = syntheticRefreshPage({ probeStatus: 503 });
+  await assert.rejects(probeOuraCachedApiAccess(page), {
+    code: "oura_token_unverifiable",
+    retryable: true,
+  });
+});
+
+
+function syntheticRefreshPage(options: {
+  probeStatus?: number;
+  refreshFailure?: Error | number;
+  saveFailure?: Error;
+}) {
+  const entry = {
+    accessToken: "fixture-access",
+    refreshToken: "fixture-refresh",
+    clientId: "fixture-app",
+    clientSecret: "fixture-app-secret",
+    expiresAt: Date.now() + (options.probeStatus === undefined ? -1_000 : 3_600_000),
+    account: ACCOUNT,
+  };
+  return {
+    evaluate: async (fn: (...args: never[]) => unknown) => {
+      const call = fn.toString();
+      if (call.includes("/api/auth/get-session")) return { status: "signed_out" };
+      if (call.includes("localStorage.getItem")) return entry;
+      if (call.includes("localStorage.setItem")) {
+        if (options.saveFailure) throw options.saveFailure;
+        return undefined;
+      }
+      if (call.includes("/authn/")) return false;
+      if (call.includes("location.origin")) return new URL(PORTAL).origin;
+      throw new Error("unexpected synthetic browser call");
+    },
+    context: () => ({ request: {
+      get: async () => ({ status: () => options.probeStatus ?? 200, dispose: async () => {} }),
+      post: async (_url: string, init: { data: string }) => {
+        assert.equal(new URLSearchParams(init.data).get("grant_type"), "refresh_token");
+        if (options.refreshFailure instanceof Error) throw options.refreshFailure;
+        const status = options.refreshFailure ?? 200;
+        return {
+          status: () => status, ok: () => status === 200,
+          json: async () => status === 200
+            ? { access_token: "fixture-renewed", refresh_token: "fixture-renewed-refresh" }
+            : { error: "invalid_grant" },
+          dispose: async () => {},
+        };
+      },
+    } }),
+  } as unknown as Page;
+}
+
+for (const [name, options] of [
+  ["bridge I/O", { refreshFailure: new Error("Bridge is unavailable") }],
+  ["HTTP 408", { refreshFailure: 408 }],
+  ["HTTP 429", { refreshFailure: 429 }],
+  ["HTTP 503", { refreshFailure: 503 }],
+  ["cache save I/O", { saveFailure: new Error("Storage is unavailable") }],
+] as const) {
+  test(`an Oura refresh that cannot be verified (${name}) does not prompt for credentials`, async () => {
+    let prompts = 0;
+    await assert.rejects(
+      ensureOuraApiAccess(syntheticRefreshPage(options), async () => { prompts++; }),
+      { code: "oura_token_unverifiable", retryable: true },
+    );
+    assert.equal(prompts, 0);
+  });
+}
+
+test("a revoked Oura refresh grant still requires owner authorization", async () => {
+  const page = syntheticRefreshPage({ refreshFailure: 400 });
+  assert.equal(await probeOuraCachedApiAccess(page), null);
+  await assert.rejects(
+    ensureOuraApiAccess(page, async () => { throw new Error("authorization requested"); }),
+    /authorization requested/,
+  );
+});
+
 test("synthetic 3.1.2 flow registers an owner app, checks OAuth state and caches the scoped token", async () => {
   const previousLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
   const previousFetch = globalThis.fetch;
@@ -219,7 +298,10 @@ for (const probeStatus of [0, 429, 503]) {
       }}),
     } as unknown as Page;
     let prompts = 0;
-    await assert.rejects(ensureOuraApiAccess(page, async () => { prompts++; }), /^Error: oura_token_unverifiable:/);
+    await assert.rejects(ensureOuraApiAccess(page, async () => { prompts++; }), {
+      code: "oura_token_unverifiable",
+      retryable: true,
+    });
     assert.equal(prompts, 0);
   });
 }

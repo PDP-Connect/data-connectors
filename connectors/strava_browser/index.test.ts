@@ -307,7 +307,7 @@ test("a short nonfinal page does not complete the Strava inventory", async () =>
 	const log: string[] = [];
 	await withStrava(
 		listFetcher(
-			{ "1": page(1, models.slice(0, 1)), "2": page(2, models.slice(1)) },
+			{ "1": page(1, models.slice(0, 1)), "2": page(2, models) },
 			log,
 		),
 		() => collectStravaBrowser(h.ctx, FAST),
@@ -315,6 +315,30 @@ test("a short nonfinal page does not complete the Strava inventory", async () =>
 	assert.equal(log.length, 2);
 	assert.equal(h.of("activities").length, 3);
 	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, true);
+});
+
+test("a reordered page without new Strava IDs retries without checkpointing", async () => {
+	const models = JSON.parse(syntheticActivityPages(2)["1"] as string).models;
+	const h = harness(BOTH);
+	const log: string[] = [];
+	const page = (n: number, rows: unknown[]) =>
+		JSON.stringify({ models: rows, page: n, perPage: 2, total: 5 });
+	await withStrava(
+		listFetcher(
+			{
+				"1": page(1, models),
+				"2": page(2, [...models].reverse()),
+				"3": page(3, []),
+			},
+			log,
+		),
+		() => collectStravaBrowser(h.ctx, FAST),
+	);
+	assert.equal(log.length, 2);
+	assert.equal(h.of("activities").length, 2);
+	assert.equal(h.skips()[0]?.reason, "collection_interrupted");
+	assert.equal(h.skips()[0]?.recovery_hint?.retryable, true);
+	assert.ok(!h.messages.some((message) => message.type === "STATE"));
 });
 
 test("all unreadable activity rows can reach the provider total without a second page", async () => {
@@ -398,19 +422,19 @@ test("a PageShim list failure after one good page still emits no prefix or state
 });
 
 test("an empty page below the distinct advertised count leaves a retryable partial checkpoint", async () => {
-	const models = JSON.parse(syntheticActivityPages(3)["1"] as string).models;
+	const models = JSON.parse(syntheticActivityPages(4)["1"] as string).models;
 	const page = (n: number, rows: unknown[]) =>
-		JSON.stringify({ models: rows, page: n, perPage: 2, total: 3 });
+		JSON.stringify({ models: rows, page: n, perPage: 2, total: 4 });
 	const h = harness(BOTH);
 	await withStrava(
 		listFetcher({
 			"1": page(1, models.slice(0, 2)),
-			"2": page(2, [models[1]]),
+			"2": page(2, [models[2]]),
 			"3": page(3, []),
 		}),
 		() => collectStravaBrowser(h.ctx, FAST),
 	);
-	assert.equal(h.of("activities").length, 2);
+	assert.equal(h.of("activities").length, 3);
 	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, false);
 	assert.ok(
 		h

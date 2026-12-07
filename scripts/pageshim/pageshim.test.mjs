@@ -3482,6 +3482,28 @@ test("oura_browser: cached API token works after the portal cookie expires", { t
   assert.deepEqual(r.result.exportSummary, c.exportSummary);
 });
 
+test("oura_browser: a signed-out cached grant outage does not open mobile login", { timeout: 180_000 }, async () => {
+  const { pageshimCase: c, cachedTokenWithoutCookieFixtures } = await import("./fixtures/oura_browser.mjs");
+  const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-cached-outage.js") });
+  const base = cachedTokenWithoutCookieFixtures;
+  const fixtures = {
+    ...base,
+    resolve(raw) {
+      if (new URL(raw).origin === "https://api.ouraring.com")
+        return { status: 503, contentType: "application/json", body: JSON.stringify({ error: "unavailable" }) };
+      return base.resolve(raw);
+    },
+  };
+  const r = await runHarness({ bundle: built.outfile, fixtures, scopes: c.scopes,
+    loginAfterMs: Number.POSITIVE_INFINITY, loginWaitMs: 100 });
+  assert.equal(r.calls.showBrowser, undefined, "an outage must not open interactive login");
+  assert.equal(r.calls.promptUser, undefined, "an outage must not prompt for credentials");
+  assert.match(r.data.error ?? "", /oura_token_unverifiable/);
+  assert.equal(r.result?.errors[0]?.code, "oura_token_unverifiable");
+  assert.deepEqual(r.result?.errors[0]?.recovery_hint, { action: "retry_by_runtime", retryable: true });
+  assert.deepEqual(r.states, {});
+});
+
 test("oura_browser: an unproven API v2 page upserts read rows without STATE on both hosts", { timeout: 180_000 }, async () => {
   const { pageshimCase: c, resolveFixture } = await import("./fixtures/oura_browser.mjs");
   const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-partial.js") });
