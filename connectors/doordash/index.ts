@@ -242,7 +242,7 @@ export async function collectOrderNodes(args: {
 	if (initialBody.kind === "body") {
 		addNodes(
 			parseOrdersResponse(
-				initialPartial ? initialPayload.data : initialPayload,
+				initialPartial ? initialPayload.data : initialPayload, initialPartial,
 			),
 		);
 	}
@@ -273,7 +273,7 @@ export async function collectOrderNodes(args: {
 		const payload = body.body;
 		const partial = reportsGraphqlErrors(payload);
 		const added = addNodes(
-			parseOrdersResponse(partial ? payload.data : payload),
+			parseOrdersResponse(partial ? payload.data : payload, partial),
 		);
 		await progress?.("Fetched DoorDash orders page", {
 			phase: "page",

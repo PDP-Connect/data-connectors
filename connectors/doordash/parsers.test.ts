@@ -346,3 +346,11 @@ test("parseOrdersResponse: retains orders after a null GraphQL list entry", () =
 		[order],
 	);
 });
+
+test("parseOrdersResponse: salvages a valid sibling from an already incomplete page", () => {
+	const order = { ...SYNTHETIC_NODE, orderUuid: "synthetic-later-order" };
+	const data = { consumer: { ordersWithDetails: { orders: [{ broken: true }, order] } } };
+	assert.deepEqual(parseOrdersResponse(data, true), [order]);
+	assert.deepEqual(parseOrdersResponse(data), []);
+	assert.deepEqual(parseOrdersResponse({ orders: [order] }), [order]);
+});

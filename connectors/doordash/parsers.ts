@@ -198,6 +198,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * reason). This applies the same structural heuristic — the first array of
  * objects whose first non-null element looks like an order (has a `store`,
  * `orderUuid`, or `createdAt` field) — rather than a single brittle path.
+ * A known partial response may have an unreadable entry before a valid sibling.
  */
 function looksLikeOrderNode(value: unknown): value is DoorDashOrderNode {
 	if (!isRecord(value)) {
@@ -211,19 +212,26 @@ function looksLikeOrderNode(value: unknown): value is DoorDashOrderNode {
 	);
 }
 
+function looksLikeOrderList(values: unknown[], recoverLaterSibling: boolean): boolean {
+	return recoverLaterSibling
+		? values.some(looksLikeOrderNode)
+		: looksLikeOrderNode(values.find((node) => node !== null));
+}
+
 export function findOrderNodesInResponse(
 	body: unknown,
 	depth = 0,
+	recoverLaterSibling = false,
 ): DoorDashOrderNode[] | null {
 	if (body === null || body === undefined || depth > 6) {
 		return null;
 	}
 	if (Array.isArray(body)) {
-		if (looksLikeOrderNode(body.find((node) => node !== null))) {
+		if (looksLikeOrderList(body, recoverLaterSibling)) {
 			return body.filter(looksLikeOrderNode);
 		}
 		for (const entry of body) {
-			const found = findOrderNodesInResponse(entry, depth + 1);
+			const found = findOrderNodesInResponse(entry, depth + 1, recoverLaterSibling);
 			if (found) {
 				return found;
 			}
@@ -235,13 +243,13 @@ export function findOrderNodesInResponse(
 			const value = body[key];
 			if (
 				Array.isArray(value) &&
-				looksLikeOrderNode(value.find((node) => node !== null))
+				looksLikeOrderList(value, recoverLaterSibling)
 			) {
 				return value.filter(looksLikeOrderNode);
 			}
 		}
 		for (const key of Object.keys(body)) {
-			const found = findOrderNodesInResponse(body[key], depth + 1);
+			const found = findOrderNodesInResponse(body[key], depth + 1, recoverLaterSibling);
 			if (found) {
 				return found;
 			}
@@ -254,7 +262,10 @@ export function findOrderNodesInResponse(
  *  into order nodes. Returns `[]` (not null) when nothing matches, so
  *  callers can distinguish "fetched, zero orders" from "response shape
  *  didn't parse" only via the raw body they still hold. */
-export function parseOrdersResponse(body: unknown): DoorDashOrderNode[] {
+export function parseOrdersResponse(
+	body: unknown,
+	recoverLaterSibling = false,
+): DoorDashOrderNode[] {
 	const data = isRecord(body) && "data" in body ? body.data : body;
-	return findOrderNodesInResponse(data) ?? [];
+	return findOrderNodesInResponse(data, 0, recoverLaterSibling) ?? [];
 }
