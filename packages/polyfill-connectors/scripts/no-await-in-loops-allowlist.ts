@@ -532,7 +532,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/anthropic/integration.test.ts",
-			line: 5344,
+			line: 5348,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "Archive boundary regression: collect one malformed fixture at a time through the shared test page.",
@@ -546,24 +546,31 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/anthropic/integration.test.ts",
-			line: 6053,
+			line: 6057,
 			column: 23,
 			category: "test_assertion_sequencing",
 			note: "Chunk-size contract test: collect the unvalidated case, then the validated case, through the shared test page.",
 		},
 		{
 			path: "connectors/anthropic/integration.test.ts",
-			line: 6364,
+			line: 6368,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "Ambiguous parent test: run the clean control fixture before its malformed counterpart and compare stream proofs.",
 		},
 		{
 			path: "connectors/anthropic/integration.test.ts",
-			line: 6415,
+			line: 6419,
 			column: 41,
 			category: "test_assertion_sequencing",
 			note: "Duplicate JSON key test: run each later-value shape and assert the resulting records and proofs.",
+		},
+		{
+			path: "connectors/anthropic/integration.test.ts",
+			line: 7397,
+			column: 51,
+			category: "test_assertion_sequencing",
+			note: "Run each roster against FakePage's process-global fetch and document shims before starting the next fixture.",
 		},
 		{
 			path: "connectors/anthropic/oversize-conversation.test.ts",
