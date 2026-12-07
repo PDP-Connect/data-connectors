@@ -9,7 +9,7 @@
 	},
 	"connector_key": "anthropic",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-	"version": "0.2.77",
+	"version": "0.2.78",
 	"protocol_capabilities": ["BLOB"],
 	"display_name": "Claude (Anthropic)",
 	"brand": {
@@ -82,7 +82,7 @@
 					},
 					"name_source": {
 						"type": "string",
-						"enum": ["browser_menu", "users_json", "none"]
+					"enum": ["account_api", "browser_menu", "users_json", "none"]
 					},
 					"metadata_status": {
 						"type": "string",
@@ -605,6 +605,8 @@
 		"export_request_failed": "Claude couldn't start preparing your data export. This will retry automatically.",
 		"export_rate_limited": "Claude is limiting export requests for this account. No new export is requested before the time Claude gave, or for 24 hours if Claude gave no time.",
 		"export_auth_rejected": "Claude rejected the export request. Sign in to Claude again, then retry.",
+		"export_verification_required": "Claude asks you to confirm exports in a browser.",
+		"claude_api_incomplete": "Claude could not finish syncing this data. Your next sync can try again.",
 		"export_response_unrecognized": "Claude answered the export request in a format this connector does not recognize. Your existing data was not changed.",
 		"export_part_download_failed": "Part of your Claude data export could not be downloaded (the link may have already been used or expired). A later run downloads the same export again when it can, or requests a new one after 24 hours.",
 		"export_layout_unrecognized": "Your Claude data export arrived in a format this connector does not recognize, so nothing was imported. Your existing data was not changed.",

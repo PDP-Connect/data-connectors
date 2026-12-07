@@ -107,6 +107,14 @@ class FakePage extends EventEmitter {
 			globalThis,
 			"document",
 		);
+		const priorLocation = Object.getOwnPropertyDescriptor(
+			globalThis,
+			"location",
+		);
+		Object.defineProperty(globalThis, "location", {
+			configurable: true,
+			value: { origin: "https://claude.ai" },
+		});
 		const spans = this.menuSpans.map((textContent) => ({ textContent }));
 		Object.defineProperty(globalThis, "document", {
 			configurable: true,
@@ -129,6 +137,9 @@ class FakePage extends EventEmitter {
 			if (priorDocument)
 				Object.defineProperty(globalThis, "document", priorDocument);
 			else Reflect.deleteProperty(globalThis, "document");
+			if (priorLocation)
+				Object.defineProperty(globalThis, "location", priorLocation);
+			else Reflect.deleteProperty(globalThis, "location");
 		}
 	}
 }
@@ -783,7 +794,7 @@ for (const scenario of [
 			return Promise.reject(new Error(`unexpected fetch: ${url}`));
 		};
 		const { ctx, emitted, protocolMessages, page } = makeContext({
-			streams: ["account_profile"],
+			streams: ["account_profile", "messages"],
 			fetchStub,
 		});
 		page.menuSpans = scenario.menu;
@@ -1189,7 +1200,7 @@ for (const scenario of [
 			return Promise.reject(new Error(`unexpected fetch: ${url}`));
 		};
 		const { ctx, page, protocolMessages } = makeContext({
-			streams: ["account_profile"],
+			streams: ["account_profile", "messages"],
 			state: {
 				conversations: {
 					pending_export: {
@@ -1233,7 +1244,6 @@ for (const scenario of [
 			(message): message is Extract<EmittedMessage, { type: "RECORD" }> =>
 				message.type === "RECORD" && message.stream === "account_profile",
 		);
-		assert.equal(runtimeEmitter.counters.totalEmitted, 1);
 		assert.equal(records[0]?.key, "old-org");
 		assert.deepEqual(records[0]?.data, {
 			id: "old-org",
@@ -2489,6 +2499,10 @@ test("collectAnthropic: a 2xx unrecognized export response checkpoints last_expo
 for (const scenario of [
 	{ label: "429", response: () => new Response("", { status: 429 }) },
 	{ label: "401", response: () => new Response("", { status: 401 }) },
+	{
+		label: "403 without export verification",
+		response: () => jsonResponse(403, { error: { type: "permission_error" } }),
+	},
 	{ label: "2xx unrecognized", response: () => jsonResponse(200, { a: 1 }) },
 	{ label: "no chat organization", response: null },
 ]) {
@@ -2525,6 +2539,102 @@ test("collectAnthropic: a stored export_retry_not_before in the future blocks PO
 	assert.equal(exportPosts, 0);
 	assert.equal(skip.reason, "export_rate_limited");
 	assert.deepEqual(skip.diagnostics, { retry_not_before: notBefore });
+});
+
+test("account records sync even when Claude rejects the export without a verification challenge", async () => {
+	const { ctx, emitted, protocolMessages } = makeContext({
+		streams: ["account_profile", "account_plan", "messages"],
+		fetchStub: async (url) => {
+			if (url === "/api/account")
+				return jsonResponse(200, { full_name: "API Owner" });
+			if (url.endsWith("/api/organizations"))
+				return jsonResponse(200, ORG_RESPONSE);
+			if (url.endsWith("/export_data"))
+				return jsonResponse(403, { error: { type: "permission_error" } });
+			assert.fail(`Unexpected request: ${url}`);
+		},
+	});
+	await collectAnthropic(ctx);
+	assert.equal(
+		emitted.find((r) => r.stream === "account_profile")?.data.full_name,
+		"API Owner",
+	);
+	assert.deepEqual(
+		emitted.find((r) => r.stream === "account_plan")?.data,
+		ACCOUNT_PLAN_RECORD,
+	);
+	assert.deepEqual(
+		skipsOf(protocolMessages).map((s) => [s.stream, s.reason]),
+		[["messages", "export_auth_rejected"]],
+	);
+});
+
+test("a profile-only run uses the signed-in account API without requesting an export", async () => {
+	const calls: string[] = [];
+	const { ctx, emitted, protocolMessages } = makeContext({
+		streams: ["account_profile"],
+		fetchStub: async (url) => {
+			calls.push(url);
+			return url === "/api/account"
+				? jsonResponse(200, { full_name: "API Owner" })
+				: jsonResponse(200, ORG_RESPONSE);
+		},
+	});
+	await collectAnthropic(ctx);
+	assert.deepEqual(calls, [
+		"https://claude.ai/api/organizations",
+		"/api/account",
+	]);
+	assert.equal(emitted[0]?.data.full_name, "API Owner");
+	assert.deepEqual(skipsOf(protocolMessages), []);
+});
+
+test("export verification fallback keeps records before a retryable read failure without checkpointing", async () => {
+	const [conversation] = CONVERSATIONS_JSON;
+	assert.ok(conversation);
+	const { chat_messages, ...summary } = conversation;
+	const updated = { ...summary, updated_at: summary.created_at };
+	const offsets: string[] = [];
+	const { ctx, emitted, protocolMessages } = makeContext({
+		streams: ["conversations", "messages"],
+		fetchStub: async (raw) => {
+			const url = new URL(raw, "https://claude.ai");
+			if (url.pathname === "/api/organizations")
+				return jsonResponse(200, ORG_RESPONSE);
+			if (url.pathname.endsWith("/export_data")) {
+				return jsonResponse(403, {
+					error: { details: { error_code: "action_verification_required" } },
+				});
+			}
+			if (url.pathname.endsWith(`/chat_conversations/${summary.uuid}`)) {
+				return jsonResponse(200, { ...updated, chat_messages });
+			}
+			assert.ok(url.pathname.endsWith("/chat_conversations"));
+			const offset = url.searchParams.get("offset");
+			assert.ok(offset);
+			offsets.push(offset);
+			return offset === "0"
+				? jsonResponse(200, [updated])
+				: jsonResponse(503, {});
+		},
+	});
+	await collectAnthropic(ctx);
+	assert.deepEqual(offsets, ["0", "1"]);
+	assert.deepEqual(
+		emitted.map((r) => [r.stream, r.data.id]),
+		[
+			["conversations", "conv-1"],
+			["messages", "msg-1"],
+		],
+	);
+	assert.deepEqual(statesOf(protocolMessages), []);
+	assert.deepEqual(
+		skipsOf(protocolMessages).map((s) => [s.stream, s.recovery_hint]),
+		[
+			["conversations", { action: "retry_by_runtime", retryable: true }],
+			["messages", { action: "retry_by_runtime", retryable: true }],
+		],
+	);
 });
 
 test("collectAnthropic: an expired export_retry_not_before does not block POST export_data", async () => {
@@ -2731,8 +2841,6 @@ test("collectAnthropic: split-export manifest returned by POST export_data impor
 	});
 	assert.deepEqual(skipsOf(protocolMessages), []);
 });
-
-
 
 /** The split-export fixture without its projects part, as Claude delivers it
  * for an account with no projects (verified on a test account 2026-11-04). */
@@ -4832,21 +4940,27 @@ async function runOldFormat(
 test("collectAnthropic: an unvalidated streaming empty ZIP completes and retires its nonce", async () => {
 	let result: Awaited<ReturnType<typeof runOldFormat>> | undefined;
 	await assert.doesNotReject(async () => {
-		result = await runOldFormat(
-			[{ name: "conversations.json", content: [] }],
-			{ streams: ["conversations", "messages"], streaming: true, entriesValidated: false },
-		);
+		result = await runOldFormat([{ name: "conversations.json", content: [] }], {
+			streams: ["conversations", "messages"],
+			streaming: true,
+			entriesValidated: false,
+		});
 	});
 	assert.ok(result);
 	assert.equal(result.emitted.length, 0);
 	assert.equal(skipsOf(result.protocolMessages).length, 0);
 	for (const stream of ["conversations", "messages"]) {
-		const state = statesOf(result.protocolMessages).findLast((m) => m.stream === stream);
+		const state = statesOf(result.protocolMessages).findLast(
+			(m) => m.stream === stream,
+		);
 		const cursor = state?.cursor as Record<string, unknown> | undefined;
 		assert.equal(typeof cursor?.synced_at, "string");
 		assert.ok(cursor && !("pending_export" in cursor));
 		if (stream === "conversations") {
-			assert.equal((cursor.consumed_export as { nonce: string }).nonce, "nonce-layout");
+			assert.equal(
+				(cursor.consumed_export as { nonce: string }).nonce,
+				"nonce-layout",
+			);
 		}
 	}
 });
@@ -6646,7 +6760,9 @@ test("conversation omission reasons have vetted display messages", () => {
 async function collectPendingUnvalidatedExport(conversations: unknown) {
 	const name = "conversations.json";
 	const text = entryText(conversations);
-	const zipBytes = await buildManifestPartZip([{ name, content: conversations }]);
+	const zipBytes = await buildManifestPartZip([
+		{ name, content: conversations },
+	]);
 	const pending = {
 		organization_id: "org-1",
 		nonce: "kept-streamed-nonce",
@@ -6662,7 +6778,9 @@ async function collectPendingUnvalidatedExport(conversations: unknown) {
 	await collectAnthropic({
 		...run.ctx,
 		readZipEntryChunk: (entry, offset, length) =>
-			Promise.resolve(entry === name ? text.slice(offset, offset + length) : ""),
+			Promise.resolve(
+				entry === name ? text.slice(offset, offset + length) : "",
+			),
 		entriesValidated: false,
 	});
 	assert.equal(counter.exportRequests, 0);
@@ -6670,17 +6788,30 @@ async function collectPendingUnvalidatedExport(conversations: unknown) {
 }
 
 test("malformed streamed conversations keep the original pending export retryable", async () => {
-	const { messages } = await collectPendingUnvalidatedExport({ not: "an array" });
+	const { messages } = await collectPendingUnvalidatedExport({
+		not: "an array",
+	});
 	assert.equal(skipsOf(messages)[0]?.reason, "export_layout_unrecognized");
-	assert.equal(statesOf(messages).length, 0, "no STATE can replace the pending export");
+	assert.equal(
+		statesOf(messages).length,
+		0,
+		"no STATE can replace the pending export",
+	);
 });
 
 test("a valid empty streamed export consumes the original nonce and checkpoints", async () => {
 	const { messages, pending } = await collectPendingUnvalidatedExport([]);
-	assert.ok(skipsOf(messages).every((skip) => skip.reason !== "export_layout_unrecognized"));
+	assert.ok(
+		skipsOf(messages).every(
+			(skip) => skip.reason !== "export_layout_unrecognized",
+		),
+	);
 	const cursors = statesOf(messages).map(
 		(message) => message.cursor as Record<string, unknown>,
 	);
-	assert.deepEqual(cursors.find((cursor) => cursor.consumed_export)?.consumed_export, pending);
+	assert.deepEqual(
+		cursors.find((cursor) => cursor.consumed_export)?.consumed_export,
+		pending,
+	);
 	assert.ok(cursors.some((cursor) => typeof cursor.synced_at === "string"));
 });

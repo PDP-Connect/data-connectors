@@ -1610,6 +1610,7 @@ test("anthropic: export paths on the PageShim host", {
 	};
 
 	const streams = c.scopes.map((scope) => scope.replace(/^claude\./, ""));
+	const archiveScopes = c.scopes.filter((scope) => scope !== "claude.account_plan");
 	const pageshimRecords = (r) =>
 		Object.fromEntries(
 			c.scopes.map((scope) => [
@@ -1736,9 +1737,8 @@ test("anthropic: export paths on the PageShim host", {
 				resultSpoolDirectory: spool,
 			});
 			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-			// A thin host gets the skipped scope as a placeholder that carries its
-			// error; it is never a checkpointed empty scope.
-			assert.ok(r.streamScopeFiles?.["claude.conversations"], "claude.conversations");
+			assert.ok(r.streamScopeFiles?.["claude.account_plan"], "the plan still syncs");
+			assert.ok(r.streamDone.errors.some(({ scope }) => scope === "claude.conversations"));
 			for (const scope of ["claude.conversations", "claude.messages"]) {
 				const file = r.streamScopeFiles?.[scope];
 				if (file !== undefined) assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { records: [] }, scope);
@@ -1774,7 +1774,7 @@ test("anthropic: export paths on the PageShim host", {
 			assertFatalReason(await run({ zip }), /./);
 		});
 
-	await t.test("layout not recognized: fail closed, no records", async () => {
+	await t.test("layout not recognized: keep the plan, skip the archive streams", async () => {
 		const r = await run({
 			zip: fx.zipOf({
 				"memories.json": [{ id: "m1" }],
@@ -1784,14 +1784,18 @@ test("anthropic: export paths on the PageShim host", {
 		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 		assertCleanRun(r);
 		assert.equal(r.data.error, undefined);
-		for (const scope of c.scopes) assert.equal(r.result[scope], undefined);
+		assert.equal(r.result["claude.account_plan"].records.length, 1);
+		for (const scope of archiveScopes) assert.equal(r.result[scope], undefined);
 		assert.deepEqual(
 			r.result.errors.map((e) => [e.scope, e.disposition]),
-			c.scopes.map((s) => [s, "omitted"]),
+			archiveScopes.map((s) => [s, "omitted"]),
 		);
 		for (const e of r.result.errors)
 			assert.match(e.reason, /does not claim the account is empty/);
-		assert.deepEqual(r.result.exportSummary, c.emptyExportSummary);
+		assert.deepEqual(r.result.exportSummary, {
+			...c.emptyExportSummary,
+			details: { ...c.emptyExportSummary.details, account_plan: 1 },
+		});
 	});
 
 	for (const [label, value] of [
@@ -1804,17 +1808,17 @@ test("anthropic: export paths on the PageShim host", {
 			async () => {
 				const zip = fx.zipOf({ "conversations.json": value });
 				const desktop = await desktopRecords(zip, streams);
-				assert.ok(
-					Object.values(desktop).every((records) => records.length === 0),
-				);
+				for (const scope of archiveScopes) assert.deepEqual(desktop[scope], []);
+				assert.equal(desktop["claude.account_plan"].length, 1);
 				const r = await run({ zip });
 				assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 				assertCleanRun(r);
 				assert.deepEqual(
 					r.result.errors.map((e) => e.disposition),
-					c.scopes.map(() => "omitted"),
+					archiveScopes.map(() => "omitted"),
 				);
-				for (const scope of c.scopes) assert.equal(r.result[scope], undefined);
+				for (const scope of archiveScopes) assert.equal(r.result[scope], undefined);
+				assert.deepEqual(r.result["claude.account_plan"].records, desktop["claude.account_plan"]);
 			},
 		);
 	}
@@ -2093,6 +2097,124 @@ test(`anthropic: five-part metadata-only shell contract reads part entries throu
 		run.result["claude.project_documents"]?.records?.map((record) => record.id),
 		["doc-multipart"],
 	);
+});
+
+test("anthropic: PageShim reads all six streams when Claude requires export verification", {
+	timeout: 60_000,
+}, async () => {
+	const fx = await import("./fixtures/anthropic.mjs");
+	const { scopes, fixtures } = fx.pageshimCase;
+	const path = `/api/organizations/${fx.ORG}`;
+	const fixtureRoot = new URL("../../connectors/anthropic/__fixtures__/split-export/", import.meta.url);
+	const [conversation] = JSON.parse(
+		readFileSync(new URL("conversations-000/conversations.json", fixtureRoot), "utf8"),
+	);
+	const { chat_messages, ...summary } = conversation;
+	const project = {
+		uuid: "project-web",
+		name: "Sample project",
+		prompt_template: "Use these notes.",
+	};
+	const doc = {
+		uuid: "doc-web",
+		file_name: "notes.md",
+		content: "A sample document.",
+		created_at: "2026-01-02T03:04:05.000000Z",
+	};
+	const json = (value, status = 200) => ({
+		status,
+		contentType: "application/json",
+		body: JSON.stringify(value),
+	});
+	const replies = new Map([
+		["/api/account", json({ full_name: "Sample User" })],
+		[`${path}/export_data`, json({
+			type: "error",
+			error: {
+				type: "permission_error",
+				message: "To confirm it's you, do this in a web browser at claude.ai or the Claude Console. If you're already there, reload the page and try again, or contact Support if this keeps happening.",
+				details: {
+					challenge_id: "synthetic",
+					surface: "start_data_export",
+					error_visibility: "user_facing",
+					error_code: "action_verification_required",
+				},
+			},
+			request_id: "synthetic",
+		}, 403)],
+		[`${path}/chat_conversations?limit=50&offset=0`, json([summary])],
+		[`${path}/chat_conversations?limit=50&offset=1`, json([])],
+		[`${path}/chat_conversations/${conversation.uuid}?tree=True&rendering_mode=messages&render_all_tools=true`, json({
+			...summary,
+			chat_messages: chat_messages.map((message) => ({ ...message, text: "" })),
+		})],
+		[`${path}/projects?include_harmony_projects=true&limit=30&offset=0`, json([{ uuid: project.uuid }])],
+		[`${path}/projects?include_harmony_projects=true&limit=30&offset=1`, json([])],
+		[`${path}/projects/${project.uuid}`, json(project)],
+		[`${path}/projects/${project.uuid}/docs`, json([doc])],
+	]);
+	const built = await buildPageshim({ connector: "anthropic", outfile: join(out, "anthropic-verification.js") });
+	const historyFixtures = {
+		...fixtures,
+		resolve(raw) {
+			const { pathname, search } = new URL(raw);
+			return replies.get(pathname + search) ?? fixtures.resolve(raw);
+		},
+	};
+	const run = await runHarness({
+		bundle: built.outfile,
+		scopes,
+		fixtures: historyFixtures,
+		resultStreaming: true,
+		resultSpoolDirectory: join(out, "anthropic-verification-result"),
+	});
+	assert.deepEqual(run.ret, { ok: true }, run.log.slice(-20).join("\n"));
+	assertCleanRun(run);
+	assert.equal(run.streamResult?.completed, true);
+	assert.deepEqual(run.streamDone.errors, []);
+	assert.equal(run.calls.captureDownload ?? 0, 0);
+	const records = Object.fromEntries(
+		Object.entries(run.streamScopeFiles).map(([scope, file]) => [
+			scope, JSON.parse(readFileSync(file, "utf8")).records,
+		]),
+	);
+	assert.deepEqual(
+		Object.fromEntries(Object.entries(records).map(([scope, rows]) => [scope, rows.map((r) => r.id)])),
+		{
+			"claude.account_profile": [fx.ORG],
+			"claude.account_plan": ["account_plan"],
+			"claude.conversations": [conversation.uuid],
+			"claude.messages": chat_messages.map((message) => message.uuid),
+			"claude.projects": [project.uuid],
+			"claude.project_documents": [doc.uuid],
+		},
+	);
+	assert.equal(records["claude.project_documents"][0].filename, doc.file_name);
+	assert.equal(records["claude.project_documents"][0].content, doc.content);
+
+	// A spent download must not write STATE if the replacement read fails.
+	const pending = {
+		organization_id: fx.ORG,
+		nonce: "spent",
+		requested_at: "2026-01-01T00:00:00Z",
+	};
+	replies.set(`${path}/export_signed_url/spent`, json({ error: "nonce consumed" }, 404));
+	replies.set(`${path}/chat_conversations?limit=50&offset=1`, json({}, 503));
+	const partial = await runHarness({
+		bundle: built.outfile,
+		scopes: ["claude.conversations", "claude.messages"],
+		initialState: { "claude.conversations": { pending_export: pending } },
+		fixtures: historyFixtures,
+	});
+	assertCleanRun(partial);
+	assert.equal(partial.calls.captureDownload, 1);
+	assert.deepEqual(partial.stateMessages, []);
+	assert.deepEqual(partial.states["claude.conversations"], { pending_export: pending });
+	assert.deepEqual(partial.result["claude.messages"].records.map((record) => record.id), chat_messages.map((message) => message.uuid));
+	assert.deepEqual(partial.result.errors.map(({ scope, recovery_hint }) => [scope, recovery_hint]), [
+		["claude.conversations", { action: "retry_by_runtime", retryable: true }],
+		["claude.messages", { action: "retry_by_runtime", retryable: true }],
+	]);
 });
 
 test("anthropic: conversation range filters conversations and messages but retains streamed project inventory", {

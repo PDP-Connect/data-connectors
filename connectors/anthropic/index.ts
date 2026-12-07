@@ -16,7 +16,11 @@
  * archive.ts) instead of the legacy runner's bespoke
  * `page.captureDownload`/`page.extractZipEntries` methods.
  *
- * Streams: account_profile, conversations, messages (claude.conversations
+ * A verification-required export refusal switches to the signed-in web
+ * API for history. The same parsers define record identity on both paths.
+ * Account details come from the session even when the export cannot run.
+ *
+ * Streams: account_profile, account_plan, conversations, messages (claude.conversations
  * split per D3), projects, project_documents (claude.projects split per D3). See
  * parsers.ts for the pure JSON -> record mapping and schemas.ts for the
  * capability-map field-mapping documentation.
@@ -173,10 +177,18 @@ import {
 	nowIso,
 	type ProbeSessionArgs,
 	politeDelay,
+	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { attachDownloadQueue } from "../../packages/polyfill-connectors/src/download-queue.ts";
 import { savePlaywrightDownload } from "../../packages/polyfill-connectors/src/playwright-download.ts";
+import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { apiGet } from "../anthropic_live/api.ts";
+import {
+	IncompleteClaudeHistory,
+	readConversationHistory,
+	readProjectHistory,
+} from "./api-history.ts";
 import {
 	BufferMeter,
 	InvalidConversationObjectError,
@@ -184,10 +196,9 @@ import {
 } from "./oversize-conversation.ts";
 import {
 	buildAccountPlanRecord,
-	hasReadablePlanOrganizationInventory,
-	usablePlanOrganizations,
 	classifyManifestPartEntries,
 	createPipelinedJsonEntryReader,
+	hasReadablePlanOrganizationInventory,
 	JSON_ENTRY_READ_CHUNK_UNITS,
 	type ManifestPartFile,
 	messageOmissionTimestamp,
@@ -205,6 +216,7 @@ import {
 	type RawOrganization,
 	resolveExportedProfile,
 	type SourceRecordEnvelope,
+	usablePlanOrganizations,
 } from "./parsers.ts";
 import { encodePdppSafeText } from "./safe-escape.ts";
 import { validateRecord } from "./schemas.ts";
@@ -400,9 +412,8 @@ async function* entryRangeChunks(
 	}
 }
 
-const ALL_STREAMS = [
+const EXPORT_STREAMS = [
 	ACCOUNT_PROFILE_STREAM,
-	ACCOUNT_PLAN_STREAM,
 	CONVERSATIONS_STREAM,
 	MESSAGES_STREAM,
 	PROJECTS_STREAM,
@@ -530,6 +541,7 @@ function readExportReference(
 interface ClaudeOrganization extends RawOrganization {
 	uuid: string;
 	capabilities?: string[];
+	plan_display_name?: unknown;
 }
 
 async function fetchOrganizations(
@@ -583,7 +595,9 @@ async function fetchProjectCount(
 			return null;
 		}
 	}, organizationId);
-	return typeof result === "number" && Number.isSafeInteger(result) && result >= 0
+	return typeof result === "number" &&
+		Number.isSafeInteger(result) &&
+		result >= 0
 		? result
 		: null;
 }
@@ -629,6 +643,7 @@ type RequestExportResult =
 			/** HTTP status; 0 when fetch threw (network error). */
 			status: number;
 			format: null;
+			verificationRequired?: boolean;
 			/** Raw Retry-After header, when the response had one. */
 			retryAfter?: string;
 			/** Top-level key names (never values) of a 2xx JSON body that
@@ -675,10 +690,20 @@ async function requestExport(
 			);
 			if (!res.ok) {
 				const retryAfter = res.headers.get("retry-after");
+				// Preserve the status even if the service sends a non-JSON error.
+				const error =
+					res.status === 403
+						? ((await res.json().catch(() => null)) as {
+								error?: { details?: { error_code?: unknown } };
+							} | null)
+						: null;
 				return {
 					ok: false as const,
 					status: res.status,
 					format: null,
+					verificationRequired:
+						error?.error?.details?.error_code ===
+						"action_verification_required",
 					...(retryAfter === null ? {} : { retryAfter }),
 				};
 			}
@@ -752,6 +777,7 @@ interface ExportRequestFailure {
 	reason:
 		| "export_rate_limited"
 		| "export_auth_rejected"
+		| "export_verification_required"
 		| "export_response_unrecognized"
 		| "export_request_failed";
 	message: string;
@@ -772,6 +798,15 @@ export function classifyExportRequestFailure(
 	nowMs: number,
 ): ExportRequestFailure {
 	const status = req.status;
+	if (status === 403 && req.verificationRequired) {
+		return {
+			reason: "export_verification_required",
+			message:
+				"Claude asks you to confirm exports in a browser. Reading your Claude data directly.",
+			recoveryHint: { action: "retry_by_runtime", retryable: true },
+			diagnostics: { http_status: status },
+		};
+	}
 	if (status === 429) {
 		const retryAfter = parseRetryAfterSeconds(req.retryAfter, nowMs);
 		if (retryAfter === null) {
@@ -1208,7 +1243,7 @@ async function emitPendingSkip(
 	requested: Map<string, unknown>,
 	message: string,
 ): Promise<void> {
-	for (const stream of ALL_STREAMS) {
+	for (const stream of EXPORT_STREAMS) {
 		if (!requested.has(stream)) {
 			continue;
 		}
@@ -1253,7 +1288,7 @@ async function emitLayoutUnrecognizedSkip(
 			stream: CONVERSATIONS_STREAM,
 		},
 	);
-	for (const stream of ALL_STREAMS) {
+	for (const stream of EXPORT_STREAMS) {
 		if (!requested.has(stream)) {
 			continue;
 		}
@@ -1290,7 +1325,7 @@ async function emitManifestPartFailureSkip(
 			"the same export again without requesting a new one."
 		: "A fresh export must be requested on the next run — this " +
 			"manifest's other part URLs cannot be reused.";
-	for (const stream of ALL_STREAMS) {
+	for (const stream of EXPORT_STREAMS) {
 		if (!requested.has(stream)) {
 			continue;
 		}
@@ -1317,7 +1352,7 @@ async function emitManifestPartFailureSkip(
  */
 export async function collectAnthropic({
 	page,
-	requested,
+	requested: requestedScopes,
 	state,
 	emit,
 	emitRecord,
@@ -1344,6 +1379,8 @@ export async function collectAnthropic({
 		initialDelayMs?: number;
 	};
 }): Promise<void> {
+	// Account records can finish before any export work starts.
+	const requested = new Map(requestedScopes);
 	if (requested.size === 0) {
 		return;
 	}
@@ -1356,24 +1393,49 @@ export async function collectAnthropic({
 		.catch((): undefined => undefined);
 	const initialDelayMs = testOverrides?.initialDelayMs ?? 1500;
 	if (initialDelayMs > 0) await politeDelay(initialDelayMs);
-	const browserProfile = await readBrowserProfile(page);
+	const wantsProfile = requested.has(ACCOUNT_PROFILE_STREAM);
+	const wantsPlan = requested.has(ACCOUNT_PLAN_STREAM);
+	const browserProfile = wantsProfile
+		? await readBrowserProfile(page)
+		: { name: null, plan: null };
 	// One read of the signed-in account's organizations, shared by the
 	// account_plan stream (plan family, creation time) and the export request
 	// (which organization to export). It runs here, on the claude.ai page and
-	// before any download navigation, and only when the plan stream was asked for.
+	// before any download navigation when account data was requested.
 	let organizationsRead: Promise<ClaudeOrganization[]> | undefined;
 	const readOrganizations = (): Promise<ClaudeOrganization[]> => {
 		organizationsRead ??= fetchOrganizations(page);
 		return organizationsRead;
 	};
-	const organizations = requested.has(ACCOUNT_PLAN_STREAM)
-		? await readOrganizations()
-		: [];
+	const organizations =
+		wantsPlan || wantsProfile ? await readOrganizations() : [];
+	const sessionOrg = selectChatOrganization(organizations);
+	const hasExportScopes = EXPORT_STREAMS.some(
+		(stream) => stream !== ACCOUNT_PROFILE_STREAM && requested.has(stream),
+	);
+	const pending = readPendingExport(state);
+	// Dropping a spent reference or reading an archive can update this cursor.
+	let priorCursor = readConversationsCursor(state);
+	const lastRequestedAt = priorCursor.last_export_requested_at;
+	const elapsedMs = lastRequestedAt
+		? Date.now() - Date.parse(lastRequestedAt)
+		: Number.NaN;
+	const minIntervalMs = exportRequestMinIntervalMs();
+	const recentExport = elapsedMs >= 0 && elapsedMs < minIntervalMs;
+	const reusableExport = recentExport
+		? readExportReference(priorCursor.consumed_export)
+		: null;
 	// The legacy key stays bound to the actual export org (or unchanged selector
 	// in a plan-only run). Enumerating plans must never request another export.
 	const emitAccountPlan = async (organizationId: string): Promise<void> => {
 		if (!hasReadablePlanOrganizationInventory(organizations)) {
-			await emit({ type: "SKIP_RESULT", stream: ACCOUNT_PLAN_STREAM, reason: "parse_error", message: "The organization list contains an unreadable entry.", recovery_hint: { action: "retry_by_runtime", retryable: true } });
+			await emit({
+				type: "SKIP_RESULT",
+				stream: ACCOUNT_PLAN_STREAM,
+				reason: "parse_error",
+				message: "The organization list contains an unreadable entry.",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			});
 			return;
 		}
 		const usable = usablePlanOrganizations(organizations);
@@ -1417,12 +1479,13 @@ export async function collectAnthropic({
 		}
 		await emit(buildFullScanCoverageMessage(ACCOUNT_PLAN_STREAM, plans.length));
 	};
-	// The plan needs no export. A run that asks for nothing else must not request
-	// one: each request emails the account owner.
-	if (![...requested.keys()].some((stream) => stream !== ACCOUNT_PLAN_STREAM)) {
-		const planOrganization = selectChatOrganization(organizations);
-		if (planOrganization) {
-			await emitAccountPlan(planOrganization.uuid);
+	if (wantsPlan) {
+		const exportOrgId = hasExportScopes
+			? (pending ?? reusableExport)?.organization_id
+			: undefined;
+		const planOrgId = exportOrgId ?? sessionOrg?.uuid;
+		if (planOrgId) {
+			await emitAccountPlan(planOrgId);
 		} else {
 			await emit({
 				type: "SKIP_RESULT",
@@ -1432,6 +1495,36 @@ export async function collectAnthropic({
 					"No chat-capable Claude organization could be resolved from the session.",
 				recovery_hint: { action: "refresh_credentials", retryable: false },
 			});
+		}
+	}
+	if (wantsProfile && sessionOrg) {
+		// /api/account holds the account name. /api/account_profile carries
+		// settings such as preferences and locale.
+		const account = await apiGet(page, "/api/account");
+		const name =
+			isPlainObject(account.json) && typeof account.json.full_name === "string"
+				? account.json.full_name.trim()
+				: null;
+		if (account.status === 200 && name) {
+			const plan = browserProfile.plan ?? sessionOrg.plan_display_name;
+			await emitRecord(ACCOUNT_PROFILE_STREAM, {
+				id: sessionOrg.uuid,
+				organization_id: sessionOrg.uuid,
+				full_name: encodePdppSafeText(name),
+				plan:
+					typeof plan === "string" && plan ? encodePdppSafeText(plan) : null,
+				name_source: "account_api",
+				metadata_status: "absent",
+			});
+			requested.delete(ACCOUNT_PROFILE_STREAM);
+		}
+	}
+	if (!hasExportScopes) {
+		if (requested.has(ACCOUNT_PROFILE_STREAM)) {
+			await emitApiSkip(
+				ACCOUNT_PROFILE_STREAM,
+				"Claude did not send a readable account profile.",
+			);
 		}
 		return;
 	}
@@ -1870,10 +1963,6 @@ export async function collectAnthropic({
 		omittedFields.project_documents = 0;
 	};
 
-	// The conversations cursor from STATE. The run updates it when it drops a
-	// spent export reference or reads an export, so later STATE builds on it.
-	let priorCursor = readConversationsCursor(state);
-
 	// Actual conversation omissions must also block successful checkpoints,
 	// not merely withhold full-scan coverage. Successfully streamed records
 	// (including envelopes too large for a raw blob) are unaffected.
@@ -2027,10 +2116,6 @@ export async function collectAnthropic({
 				name_source: profile.nameSource,
 				metadata_status: profile.metadataStatus,
 			});
-		}
-		if (requested.has(ACCOUNT_PLAN_STREAM)) {
-			// The exported organization's plan; see emitAccountPlan.
-			await emitAccountPlan(organizationId);
 		}
 		if (wantsConversations) {
 			for (const { record: conversation, source } of selectedConversations) {
@@ -2544,7 +2629,6 @@ export async function collectAnthropic({
 	// and the run requests a fresh export below. The 24 h request interval
 	// does not apply then: without a fresh export the run has nothing to
 	// import. Claude's own 429 back-off still applies.
-	const pending = readPendingExport(state);
 	let resumedLinkSpent = false;
 
 	if (pending) {
@@ -2554,7 +2638,14 @@ export async function collectAnthropic({
 
 	const retryNotBefore = priorCursor.export_retry_not_before;
 	if (retryNotBefore && Date.now() < Date.parse(retryNotBefore)) {
-		for (const stream of ALL_STREAMS) {
+		if (resumedLinkSpent) {
+			await emit({
+				type: "STATE",
+				stream: CONVERSATIONS_STREAM,
+				cursor: priorCursor,
+			});
+		}
+		for (const stream of EXPORT_STREAMS) {
 			if (!requested.has(stream)) {
 				continue;
 			}
@@ -2572,47 +2663,50 @@ export async function collectAnthropic({
 		return;
 	}
 
-	const lastRequestedAt = priorCursor.last_export_requested_at;
-	if (lastRequestedAt && !resumedLinkSpent) {
-		const elapsedMs = Date.now() - Date.parse(lastRequestedAt);
-		const minIntervalMs = exportRequestMinIntervalMs();
-		if (elapsedMs >= 0 && elapsedMs < minIntervalMs) {
-			// The last export is still inside the request window. Download it
-			// again instead of skipping: this costs no new email, and a run
-			// that skipped a stream last time can finish it.
-			const consumed = readExportReference(priorCursor.consumed_export);
-			if (consumed) {
-				if ((await pollAndEmitOldFormat(consumed, false)) === "done") return;
-			} else {
-				const nextAt = new Date(
-					Date.parse(lastRequestedAt) + minIntervalMs,
-				).toISOString();
-				for (const stream of ALL_STREAMS) {
-					if (!requested.has(stream)) {
-						continue;
-					}
-					await emit({
-						type: "SKIP_RESULT",
-						stream,
-						reason: "export_recently_requested",
-						message:
-							`A Claude export was already requested at ${lastRequestedAt}. ` +
-							"Each request sends you an email, so a new one is not sent " +
-							`before ${nextAt}.`,
-						recovery_hint: { action: "retry_by_runtime", retryable: true },
-					});
+	if (lastRequestedAt && recentExport && !resumedLinkSpent) {
+		// The last export is still inside the request window. Download it
+		// again instead of skipping: this costs no new email, and a run
+		// that skipped a stream last time can finish it.
+		const consumed = reusableExport;
+		if (consumed) {
+			if ((await pollAndEmitOldFormat(consumed, false)) === "done") return;
+			resumedLinkSpent = true;
+		} else {
+			const nextAt = new Date(
+				Date.parse(lastRequestedAt) + minIntervalMs,
+			).toISOString();
+			for (const stream of EXPORT_STREAMS) {
+				if (!requested.has(stream)) {
+					continue;
 				}
-				return;
+				await emit({
+					type: "SKIP_RESULT",
+					stream,
+					reason: "export_recently_requested",
+					message:
+						`A Claude export was already requested at ${lastRequestedAt}. ` +
+						"Each request sends you an email, so a new one is not sent " +
+						`before ${nextAt}.`,
+					recovery_hint: { action: "retry_by_runtime", retryable: true },
+				});
 			}
+			return;
 		}
 	}
 
 	const orgs = await readOrganizations();
 	const org = selectChatOrganization(orgs);
 	if (!org) {
+		if (resumedLinkSpent) {
+			await emit({
+				type: "STATE",
+				stream: CONVERSATIONS_STREAM,
+				cursor: priorCursor,
+			});
+		}
 		// Every export-derived stream is skipped: a stream with no record and
 		// no skip counts as complete and empty.
-		for (const stream of ALL_STREAMS) {
+		for (const stream of EXPORT_STREAMS) {
 			if (!requested.has(stream)) {
 				continue;
 			}
@@ -2635,7 +2729,25 @@ export async function collectAnthropic({
 	const req = await requestExport(page, org.uuid);
 	if (!req.ok) {
 		const failure = classifyExportRequestFailure(req, Date.now());
-		if (failure.retryNotBefore || failure.exportMayHaveStarted) {
+		if (failure.reason === "export_verification_required") {
+			connectorDiagnostic("anthropic", failure.reason, {
+				http_status: req.status,
+			});
+			await progress(failure.message, { stream: CONVERSATIONS_STREAM });
+			if (requested.has(ACCOUNT_PROFILE_STREAM)) {
+				await emitApiSkip(
+					ACCOUNT_PROFILE_STREAM,
+					"Claude did not send a readable account profile.",
+				);
+			}
+			await emitApiHistory(organizationId);
+			return;
+		}
+		if (
+			failure.retryNotBefore ||
+			failure.exportMayHaveStarted ||
+			resumedLinkSpent
+		) {
 			await emit({
 				type: "STATE",
 				stream: CONVERSATIONS_STREAM,
@@ -2651,7 +2763,7 @@ export async function collectAnthropic({
 			});
 		}
 		// Skip every export-derived stream, as the guard paths above do.
-		for (const stream of ALL_STREAMS) {
+		for (const stream of EXPORT_STREAMS) {
 			if (!requested.has(stream)) {
 				continue;
 			}
@@ -2711,6 +2823,100 @@ export async function collectAnthropic({
 		false,
 	);
 
+	async function emitApiSkip(stream: string, message: string): Promise<void> {
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "claude_api_incomplete",
+			message,
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+	}
+
+	async function emitApiHistory(organizationId: string): Promise<void> {
+		const orgPath = `/api/organizations/${encodeURIComponent(organizationId)}`;
+		// Leave time to finish the current read and report partial results before
+		// the service's 30-minute deadline closes the run.
+		const budget = new RunBudget({ maxWallClockMs: 25 * 60 * 1000 });
+		const checkBudget = () => {
+			if (budget.shouldStop()) {
+				throw new IncompleteClaudeHistory(
+					"Claude history could not finish within this sync.",
+				);
+			}
+		};
+		const checkedRecord = (stream: string, record: RecordData) => {
+			if (!validateRecord(stream, record).ok) {
+				throw new IncompleteClaudeHistory("Claude sent an unreadable record.");
+			}
+		};
+		async function collectGroup<T>(
+			streams: string[],
+			read: AsyncIterable<T>,
+			write: (item: T) => Promise<void>,
+		): Promise<void> {
+			const selected = streams.filter((stream) => requested.has(stream));
+			if (selected.length === 0) return;
+			try {
+				for await (const item of read) await write(item);
+			} catch (error) {
+				if (!(error instanceof IncompleteClaudeHistory)) throw error;
+				for (const stream of selected) await emitApiSkip(stream, error.message);
+				return;
+			}
+			// An inventory from the web app cannot prove a deletion.
+			const syncedAt = nowIso();
+			for (const stream of selected) {
+				await emit({
+					type: "STATE",
+					stream,
+					cursor: {
+						...(stream === CONVERSATIONS_STREAM ? priorCursor : {}),
+						synced_at: syncedAt,
+					},
+				});
+			}
+		}
+		await collectGroup(
+			[CONVERSATIONS_STREAM, MESSAGES_STREAM],
+			readConversationHistory(page, orgPath, checkBudget),
+			async ({ conversation, messages }) => {
+				if (wantsConversations) {
+					checkedRecord(CONVERSATIONS_STREAM, conversation);
+					await emitSourceRecord(
+						CONVERSATIONS_STREAM,
+						conversation,
+						null,
+						() => {},
+					);
+				}
+				if (wantsMessages) {
+					for (const message of messages) {
+						checkedRecord(MESSAGES_STREAM, message);
+						await emitMessage(message);
+					}
+				}
+			},
+		);
+		await collectGroup(
+			[PROJECTS_STREAM, PROJECT_DOCUMENTS_STREAM],
+			readProjectHistory(page, orgPath, checkBudget),
+			async ({ project, documents }) => {
+				if (wantsProjects) {
+					checkedRecord(PROJECTS_STREAM, project);
+					await emitSourceRecord(PROJECTS_STREAM, project, null, () => {});
+				}
+				if (wantsDocuments) {
+					for (const document of documents) {
+						checkedRecord(PROJECT_DOCUMENTS_STREAM, document);
+						await emitTextRecord(PROJECT_DOCUMENTS_STREAM, document, () => {});
+					}
+				}
+			},
+		);
+		await reportOmissions();
+	}
+
 	/** Returns "link_spent" when a resumed export can no longer be
 	 * downloaded and the caller should request a fresh one. */
 	async function pollAndEmitOldFormat(
@@ -2742,21 +2948,22 @@ export async function collectAnthropic({
 		}
 
 		if (attempt.linkSpent) {
-			// Retrying this nonce can never succeed, so drop it from STATE.
+			// The replacement export or completed history read will persist this
+			// change. An incomplete history read must emit no STATE.
 			priorCursor = cursorWithoutExportRefs(priorCursor);
-			await emit({
-				type: "STATE",
-				stream: CONVERSATIONS_STREAM,
-				cursor: pendingExportWasCreatedThisRun
-					? {
-							...priorCursor,
-							last_export_requested_at: pendingExport.requested_at,
-						}
-					: priorCursor,
-			});
 			// A nonce requested in this run has no older export to fall back
 			// from, so the run fails as before.
-			if (pendingExportWasCreatedThisRun) throw attempt.linkSpent;
+			if (pendingExportWasCreatedThisRun) {
+				await emit({
+					type: "STATE",
+					stream: CONVERSATIONS_STREAM,
+					cursor: {
+						...priorCursor,
+						last_export_requested_at: pendingExport.requested_at,
+					},
+				});
+				throw attempt.linkSpent;
+			}
 			await progress(
 				"Claude already gave out the download link for the saved export. " +
 					"Requesting a new export...",
@@ -3016,7 +3223,8 @@ export async function collectAnthropic({
 		if (
 			archiveManifestComplete &&
 			!dataFiles.some((part) => part.category === "projects") &&
-			(requested.has(PROJECTS_STREAM) || requested.has(PROJECT_DOCUMENTS_STREAM)) &&
+			(requested.has(PROJECTS_STREAM) ||
+				requested.has(PROJECT_DOCUMENTS_STREAM)) &&
 			(await fetchProjectCount(page, exportOrganizationId)) === 0
 		) {
 			projectsManifestBoundary = true;
