@@ -1014,16 +1014,15 @@ async function runOnPageShim(
 				const stream = String(msg.stream);
 				const scope = scopeByStream.get(stream);
 				if (!scope) throw new Error(`unsupported STATE stream: ${stream}`);
+				state[stream] = msg.cursor;
 				if (msg.export_request_only === true) {
 					// These writes preserve the watermark, so a collection skip
 					// does not veto them and they cannot prove an empty scope.
 					exportRequestUpdates.set(stream, { cursor: msg.cursor });
-					state[stream] = msg.cursor;
 					return;
 				}
 				// Retain candidates until every late coverage veto has settled.
 				outcome.checkpoint(stream, msg.cursor);
-				state[stream] = msg.cursor;
 				return;
 			}
 			case "SKIP_RESULT":
