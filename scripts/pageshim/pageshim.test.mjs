@@ -1991,6 +1991,196 @@ test("anthropic: export paths on the PageShim host", {
 	});
 });
 
+test("anthropic: host-merged eight-part export", {
+	timeout: 120_000,
+}, async (t) => {
+	const fx = await import("./fixtures/anthropic.mjs");
+	const c = fx.pageshimCase;
+	const built = await buildPageshim({
+		connector: "anthropic",
+		outfile: join(out, "anthropic-host-merged.js"),
+	});
+	const time = "2026-01-20T00:00:00.000Z";
+	const accountId = "merged-account";
+	const parts = {
+		light_metadata: {
+			"users.json": [{ uuid: accountId, full_name: "Sample User" }],
+			"login_history.json": [],
+			"future_metadata.json": {},
+		},
+		conversations: {
+			"conversations.json": [
+				{
+					uuid: "merged-conversation",
+					name: "Synthetic conversation",
+					created_at: time,
+					updated_at: time,
+					chat_messages: [
+						{
+							uuid: "merged-message",
+							sender: "human",
+							created_at: time,
+							content: [{ type: "text", text: "Synthetic message" }],
+						},
+					],
+				},
+			],
+		},
+		projects: Object.fromEntries(
+			Array.from({ length: 6 }, (_, i) => [
+				`projects/project-${i}.json`,
+				{
+					uuid: `merged-project-${i}`,
+					name: "Synthetic project",
+					updated_at: time,
+					docs: [
+						{
+							uuid: `merged-document-${i}`,
+							filename: "synthetic.md",
+							content: "Synthetic document",
+							updated_at: time,
+						},
+					],
+				},
+			]),
+		),
+		...Object.fromEntries(
+			[
+				"memories",
+				"design_chats",
+				"frames",
+				"artifact_data",
+				"claude_code_cloud",
+			].map((category, index) => [
+				category,
+				Object.fromEntries(
+					Array.from({ length: index === 0 ? 2 : 3 }, (_, i) => [
+						`${category}/entry-${i}.json`,
+						{},
+					]),
+				),
+			]),
+		),
+	};
+	const manifest = JSON.parse(
+		readFileSync(
+			new URL(
+				"../../connectors/anthropic/__fixtures__/split-export/manifest-live-shape.json",
+				import.meta.url,
+			),
+			"utf8",
+		),
+	);
+	for (const part of manifest.data_files) {
+		part.export_url = `https://claude.ai/export/${fx.ORG}/download/${part.category}`;
+	}
+	const json = (value) => ({
+		status: 200,
+		contentType: "application/json",
+		body: JSON.stringify(value),
+	});
+	const spool = mkdtempSync(join(out, "anthropic-host-merged-"));
+	t.after(() => rmSync(spool, { recursive: true, force: true }));
+	const expectedCounts = c.scopes.map((scope) =>
+		scope.startsWith("claude.project") ? 6 : 1,
+	);
+	for (const merged of [true, false]) {
+		for (const resultStreaming of [true, false]) {
+			const modeName = `${merged ? "merged ZIP" : "manifest parts"}, ${resultStreaming ? "streamed" : "one message"}`;
+			await t.test(modeName, async (mode) => {
+				fx.reset({ zip: fx.zipOf(Object.assign({}, ...Object.values(parts))) });
+				const run = await runHarness({
+					bundle: built.outfile,
+					scopes: c.scopes,
+					fixtures: {
+						...c.fixtures,
+						resolve(raw) {
+							const { pathname, hostname } = new URL(raw);
+							if (pathname === "/api/account") return json({ uuid: accountId });
+							if (!merged) {
+								if (pathname === `/api/organizations/${fx.ORG}/export_data`)
+									return json(manifest);
+								const token = pathname.match(
+									/\/export_signed_url\/(\w+)$/,
+								)?.[1];
+								if (token)
+									return json({
+										signed_url: `https://storage.claude-export.test/${token}.zip`,
+									});
+								if (hostname === "storage.claude-export.test") {
+									const category = pathname.slice(1, -".zip".length);
+									return {
+										status: 200,
+										contentType: "application/zip",
+										body: fx.zipOf(parts[category]),
+									};
+								}
+							}
+							return c.fixtures.resolve(raw);
+						},
+					},
+					resultStreaming,
+					resultSpoolDirectory: spool,
+				});
+				assert.deepEqual(run.ret, { ok: true }, run.log.slice(-20).join("\n"));
+				assertCleanRun(run);
+				assert.equal(run.calls.captureDownload, merged ? 1 : 3);
+				assert.equal(run.calls.extractZipEntries, merged ? 1 : 3);
+				if (merged) {
+					assert.equal(run.archiveStats.entries, 24);
+					assert.equal(run.archiveStats.selected, 24);
+				}
+				assert.ok(run.calls.readZipEntryChunk > 0);
+				const errors = resultStreaming
+					? run.streamDone.errors
+					: run.result.errors;
+				const counts = c.scopes.map(
+					(scope) =>
+						(resultStreaming
+							? JSON.parse(readFileSync(run.streamScopeFiles[scope], "utf8"))
+							: run.result[scope]
+						).records.length,
+				);
+				assert.deepEqual(counts, expectedCounts);
+				if (resultStreaming) {
+					for (const [i, scope] of c.scopes.entries()) {
+						const stream = scope.slice("claude.".length);
+						const outcome = run.streamDone.covered.includes(stream)
+							? "finished"
+							: "uncovered";
+						const code =
+							errors.find((error) => error.scope === scope)?.code ?? "none";
+						mode.diagnostic(
+							`stream=${stream} outcome=${outcome} code=${code} records=${counts[i]}`,
+						);
+					}
+					assert.deepEqual(
+						run.streamDone.covered.toSorted(),
+						c.scopes.map((scope) => scope.slice("claude.".length)).toSorted(),
+					);
+					assert.deepEqual(
+						run.streamDone.wholeStreamEvidence,
+						Object.fromEntries(
+							c.scopes.map((scope, i) => [
+								scope,
+								{
+									state_stream: scope.slice("claude.".length),
+									considered: counts[i],
+									covered: counts[i],
+									required_keys: [],
+									hydrated_keys: [],
+								},
+							]),
+						),
+					);
+				}
+				assert.deepEqual(errors, []);
+				assert.match(run.data.status, /^Complete!/);
+			});
+		}
+	}
+});
+
 // resultStreaming models the thin host, which offers page.input.
 for (const resultStreaming of [false, true])
 test(`anthropic: eight-part split export reads only supported parts through bounded chunks (${resultStreaming ? "streamed" : "one message"})`, {

@@ -753,6 +753,12 @@ export async function parseJsonArrayChunks(
 	if (!rootStarted || !rootFinished || valueLength !== 0) invalid();
 }
 
+export class InvalidJsonEntryReadError extends Error {
+	constructor() {
+		super("invalid bounded JSON entry read");
+	}
+}
+
 /** Start a bounded window of contiguous reads. Chunks are consumed in offset
  * order, while later bridge reads overlap the current parse. A host may return
  * fewer units at a surrogate boundary; stale speculative reads are drained and
@@ -813,7 +819,7 @@ export function createPipelinedJsonEntryReader(
 		if (result.error !== undefined) throw result.error;
 		const text = result.text;
 		if (!text || text.length > read.requestedLength)
-			throw new Error("invalid bounded JSON entry read");
+			throw new InvalidJsonEntryReadError();
 		if (text.length < read.requestedLength) {
 			await Promise.all([...pending.values()].map((item) => item.result));
 			pending.clear();

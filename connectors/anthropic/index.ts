@@ -191,6 +191,7 @@ import {
 	usablePlanOrganizations,
 	classifyManifestPartEntries,
 	createPipelinedJsonEntryReader,
+	InvalidJsonEntryReadError,
 	JSON_ENTRY_READ_CHUNK_UNITS,
 	type ManifestPartFile,
 	messageOmissionTimestamp,
@@ -571,6 +572,28 @@ async function fetchOrganizations(
 		return [];
 	}
 	return result.json as ClaudeOrganization[];
+}
+
+async function fetchAccountId(
+	page: BrowserCollectContext["page"],
+): Promise<string | null> {
+	return page
+		.evaluate(async () => {
+			try {
+				const response = await fetch("https://claude.ai/api/account", {
+					credentials: "include",
+					headers: { accept: "application/json" },
+				});
+				if (!response.ok) return null;
+				const account = (await response.json()) as { uuid?: unknown } | null;
+				return typeof account?.uuid === "string" && account.uuid
+					? account.uuid
+					: null;
+			} catch {
+				return null;
+			}
+		})
+		.catch(() => null);
 }
 
 /**
@@ -974,6 +997,58 @@ interface ProjectZipFile {
 	json: unknown;
 }
 
+/** Which source could contain records this connector reads? Content parts
+ * are classified by JSON shape. A flat archive has fixed entry names. */
+function exportEntrySource(name: string, category?: string) {
+	if (category === "light_metadata" || category === undefined) {
+		if (name === "users.json") return "light_metadata";
+		if (category !== undefined) return undefined;
+		if (name === "conversations.json") return "conversations";
+		if (name.startsWith("projects/") && name.endsWith(".json"))
+			return "projects";
+	}
+	if (category === "conversations" || category === "projects") return category;
+	return undefined;
+}
+
+const completeZipDirectory = { requireCompleteCentralDirectory: true };
+
+type ExportZipEntry = ReturnType<typeof readZipEntriesFromFile>[number] & {
+	size?: number;
+};
+
+function zipEntryJson(entry: ExportZipEntry): unknown {
+	return safeJsonParse(entry.data().toString("utf8"));
+}
+
+function zipEntryDescriptor(entry: ExportZipEntry) {
+	return { name: entry.name, size: entry.size ?? entry.uncompressedSize };
+}
+
+async function chunkedZipEntryJson(
+	entry: ExportZipEntry,
+	readChunk: AnthropicZipEntryChunkReader,
+): Promise<unknown> {
+	const descriptor = zipEntryDescriptor(entry);
+	const reader = createPipelinedJsonEntryReader(readChunk, descriptor);
+	const parts: string[] = [];
+	try {
+		for (let offset = 0; offset < descriptor.size; ) {
+			const length = Math.min(
+				JSON_ENTRY_READ_CHUNK_UNITS,
+				descriptor.size - offset,
+			);
+			const part = await reader(entry.name, offset, length);
+			parts.push(part);
+			offset += part.length;
+		}
+	} catch (error) {
+		if (!(error instanceof InvalidJsonEntryReadError)) throw error;
+		return null;
+	}
+	return safeJsonParse(parts.join(""));
+}
+
 /** Exported for the offline real-export driver (see report) and tests only
  * — never called from a network/network-adjacent code path outside index.ts
  * itself. Reads local ZIP bytes; no I/O beyond the given file descriptor. */
@@ -990,33 +1065,31 @@ export function readExportZip(zipPath: string): {
 	const fd = openSync(zipPath, "r");
 	try {
 		const fileSize = statSync(zipPath).size;
-		const entries = readZipEntriesFromFile(fd, fileSize, EXPORT_ZIP_POLICY);
-		const entryJson = (entry: (typeof entries)[number]): unknown => {
-			const data = entry.data() as Buffer & {
-				hasJsonValue?: boolean;
-				jsonValue?: unknown;
-			};
-			return data.hasJsonValue
-				? data.jsonValue
-				: safeJsonParse(data.toString("utf8"));
-		};
+		const entries = readZipEntriesFromFile(
+			fd,
+			fileSize,
+			EXPORT_ZIP_POLICY,
+			completeZipDirectory,
+		);
 		const conversationsEntry = entries.find(
-			(e) => e.name === "conversations.json",
+			(e) => exportEntrySource(e.name) === "conversations",
 		);
 		const conversationsJson = conversationsEntry
-			? entryJson(conversationsEntry)
+			? zipEntryJson(conversationsEntry)
 			: null;
 		const projectFiles = entries
-			.filter((e) => e.name.startsWith("projects/") && e.name.endsWith(".json"))
+			.filter((e) => exportEntrySource(e.name) === "projects")
 			.map((e) => ({
 				name: e.name,
-				json: entryJson(e),
+				json: zipEntryJson(e),
 			}));
-		const usersEntry = entries.find((e) => e.name === "users.json");
+		const usersEntry = entries.find(
+			(e) => exportEntrySource(e.name) === "light_metadata",
+		);
 		return {
 			conversationsJson,
 			projectFiles,
-			userFiles: usersEntry ? [entryJson(usersEntry)] : [],
+			userFiles: usersEntry ? [zipEntryJson(usersEntry)] : [],
 			recognized: Array.isArray(conversationsJson),
 			entryNames: entries.map((e) => e.name),
 		};
@@ -1043,50 +1116,31 @@ async function readExportZipMetadata(
 			fd,
 			statSync(zipPath).size,
 			EXPORT_ZIP_POLICY,
+			completeZipDirectory,
 		);
-		const jsonEntries = entries as typeof entries & Array<{ size?: number }>;
-		const byName = new Map(jsonEntries.map((entry) => [entry.name, entry]));
-		const sizeOf = (entry: (typeof jsonEntries)[number]) =>
-			typeof entry.size === "number" ? entry.size : entry.uncompressedSize;
-		const readJsonEntry = async (entry: (typeof jsonEntries)[number]) => {
-			const size = sizeOf(entry);
-			const jsonEntry = { name: entry.name, size };
-			const reader = createPipelinedJsonEntryReader(readChunk, jsonEntry);
-			const parts: string[] = [];
-			let offset = 0;
-			while (offset < size) {
-				const requestedLength = Math.min(
-					JSON_ENTRY_READ_CHUNK_UNITS,
-					size - offset,
-				);
-				const chunk = await reader(entry.name, offset, requestedLength);
-				if (!chunk || chunk.length > requestedLength)
-					throw new Error(`invalid bounded read for JSON entry ${entry.name}`);
-				parts.push(chunk);
-				offset += chunk.length;
-			}
-			return safeJsonParse(parts.join(""));
-		};
-		const conversationCandidate = byName.get("conversations.json");
-		const conversationsEntry = conversationCandidate
-			? { ...conversationCandidate, size: sizeOf(conversationCandidate) }
-			: undefined;
+		const conversationsEntry = entries.find(
+			(entry) => exportEntrySource(entry.name) === "conversations",
+		);
 		const projectFiles: ProjectZipFile[] = [];
-		for (const entry of jsonEntries) {
-			if (entry.name.startsWith("projects/") && entry.name.endsWith(".json")) {
+		for (const entry of entries) {
+			if (exportEntrySource(entry.name) === "projects") {
 				projectFiles.push({
 					name: entry.name,
-					json: await readJsonEntry(entry),
+					json: await chunkedZipEntryJson(entry, readChunk),
 				});
 			}
 		}
-		const usersEntry = byName.get("users.json");
+		const usersEntry = entries.find(
+			(entry) => exportEntrySource(entry.name) === "light_metadata",
+		);
 		return {
 			conversationsEntry: conversationsEntry
-				? { name: conversationsEntry.name, size: sizeOf(conversationsEntry) }
+				? zipEntryDescriptor(conversationsEntry)
 				: null,
 			projectFiles,
-			userFiles: usersEntry ? [await readJsonEntry(usersEntry)] : [],
+			userFiles: usersEntry
+				? [await chunkedZipEntryJson(usersEntry, readChunk)]
+				: [],
 			entryNames: entries.map((entry) => entry.name),
 		};
 	} finally {
@@ -1097,7 +1151,7 @@ async function readExportZipMetadata(
 /**
  * Read every `.json` entry out of one downloaded multi-part manifest ZIP.
  * Unlike `readExportZip` (old format), this does not assume a single fixed
- * entry name — a category ZIP holds one or more `.json` entries (verified
+ * entry name — a content category ZIP holds one or more `.json` entries (verified
  * layout per category in parsers.ts's module comment). Every `.json` entry
  * is returned for `classifyManifestPartEntries` to sort by category and
  * content shape.
@@ -1105,16 +1159,28 @@ async function readExportZipMetadata(
  * Exported for the offline real-export driver (see report) and tests only
  * — see readExportZip's note above.
  */
-export function readManifestPartZip(zipPath: string): ManifestPartFile[] {
+export function readManifestPartZip(
+	zipPath: string,
+	category?: string,
+): ManifestPartFile[] {
 	const fd = openSync(zipPath, "r");
 	try {
 		const fileSize = statSync(zipPath).size;
-		const entries = readZipEntriesFromFile(fd, fileSize, EXPORT_ZIP_POLICY);
+		const entries = readZipEntriesFromFile(
+			fd,
+			fileSize,
+			EXPORT_ZIP_POLICY,
+			completeZipDirectory,
+		);
 		return entries
-			.filter((e) => e.name.endsWith(".json"))
-			.map((e) => ({
-				name: e.name,
-				json: safeJsonParse(e.data().toString("utf8")),
+			.filter((entry) =>
+				category === undefined
+					? entry.name.endsWith(".json")
+					: exportEntrySource(entry.name, category),
+			)
+			.map((entry) => ({
+				name: entry.name,
+				json: entry.name.endsWith(".json") ? zipEntryJson(entry) : null,
 			}));
 	} finally {
 		closeSync(fd);
@@ -1126,6 +1192,7 @@ export function readManifestPartZip(zipPath: string): ManifestPartFile[] {
 async function readManifestPartZipChunks(
 	zipPath: string,
 	readChunk: AnthropicZipEntryChunkReader,
+	category: string,
 ): Promise<ManifestPartFile[]> {
 	const fd = openSync(zipPath, "r");
 	try {
@@ -1133,29 +1200,17 @@ async function readManifestPartZipChunks(
 			fd,
 			statSync(zipPath).size,
 			EXPORT_ZIP_POLICY,
-		);
-		const sizedEntries = entries as Array<
-			(typeof entries)[number] & { size?: number }
-		>;
-		const jsonEntries = sizedEntries.filter((entry) =>
-			entry.name.endsWith(".json"),
+			completeZipDirectory,
 		);
 		const result: ManifestPartFile[] = [];
-		for (const entry of jsonEntries) {
-			const size =
-				typeof entry.size === "number" ? entry.size : entry.uncompressedSize;
-			const descriptor = { name: entry.name, size };
-			const reader = createPipelinedJsonEntryReader(readChunk, descriptor);
-			const chunks: string[] = [];
-			for (let offset = 0; offset < size; ) {
-				const length = Math.min(JSON_ENTRY_READ_CHUNK_UNITS, size - offset);
-				const chunk = await reader(entry.name, offset, length);
-				if (!chunk || chunk.length > length)
-					throw new Error(`invalid bounded read for JSON entry ${entry.name}`);
-				chunks.push(chunk);
-				offset += chunk.length;
-			}
-			result.push({ name: entry.name, json: safeJsonParse(chunks.join("")) });
+		for (const entry of entries) {
+			if (!exportEntrySource(entry.name, category)) continue;
+			result.push({
+				name: entry.name,
+				json: entry.name.endsWith(".json")
+					? await chunkedZipEntryJson(entry, readChunk)
+					: null,
+			});
 		}
 		return result;
 	} finally {
@@ -1204,7 +1259,6 @@ interface ManifestPartDownloadResult {
 	filename: string;
 	outcome: "downloaded" | "download_failed";
 	entries: ManifestPartFile[];
-	completeJsonBoundary?: boolean;
 }
 
 /**
@@ -1230,40 +1284,20 @@ async function downloadManifestPart(
 	}
 	try {
 		const entries = readChunk
-			? await readManifestPartZipChunks(attempt.zipPath, readChunk)
-			: readManifestPartZip(attempt.zipPath);
+			? await readManifestPartZipChunks(
+					attempt.zipPath,
+					readChunk,
+					dataFile.category,
+				)
+			: readManifestPartZip(attempt.zipPath, dataFile.category);
 		return {
 			category: dataFile.category,
 			filename: dataFile.filename,
 			outcome: "downloaded",
 			entries,
-			completeJsonBoundary: archiveEntriesMatch(attempt.zipPath, (name) =>
-				name.endsWith(".json"),
-			),
 		};
 	} finally {
 		await attempt.cleanup?.();
-	}
-}
-
-/** Unknown archive entries cannot establish a complete source boundary. */
-function archiveEntriesMatch(
-	zipPath: string,
-	known: (name: string) => boolean,
-): boolean {
-	const fd = openSync(zipPath, "r");
-	try {
-		const entries = readZipEntriesFromFile(
-			fd,
-			statSync(zipPath).size,
-			EXPORT_ZIP_POLICY,
-			{
-				requireCompleteCentralDirectory: true,
-			},
-		);
-		return entries.length > 0 && entries.every((entry) => known(entry.name));
-	} finally {
-		closeSync(fd);
 	}
 }
 
@@ -1392,7 +1426,7 @@ export async function collectAnthropic({
 	progress,
 	sendInteraction,
 	setExportCover,
-	readZipEntryChunk,
+	readZipEntryChunk: readHostChunk,
 	entriesValidated,
 	storeSourceRecords = true,
 	bufferMeter = new BufferMeter(),
@@ -1418,6 +1452,17 @@ export async function collectAnthropic({
 		return;
 	}
 
+	const readZipEntryChunk: AnthropicZipEntryChunkReader | undefined =
+		readHostChunk
+			? async (name, offset, length) => {
+					try {
+						return await readHostChunk(name, offset, length);
+					} catch {
+						throw new InvalidJsonEntryReadError();
+					}
+				}
+			: undefined;
+
 	await page
 		.goto(CLAUDE_HOME_URL, {
 			waitUntil: "domcontentloaded",
@@ -1436,9 +1481,20 @@ export async function collectAnthropic({
 		organizationsRead ??= fetchOrganizations(page);
 		return organizationsRead;
 	};
-	const organizations = requested.has(ACCOUNT_PLAN_STREAM)
-		? await readOrganizations()
-		: [];
+	const [organizations, accountId] = await Promise.all([
+		requested.has(ACCOUNT_PLAN_STREAM) ? readOrganizations() : [],
+		requested.has(ACCOUNT_PROFILE_STREAM) ? fetchAccountId(page) : null,
+	]);
+	const matchesExportRoster = (userFiles: readonly unknown[]): boolean => {
+		if (accountId === null || userFiles.length !== 1) return false;
+		const roster = userFiles[0];
+		const users = isPlainObject(roster) ? roster.users : roster;
+		if (!Array.isArray(users) || users.length !== 1) return false;
+		const user: unknown = users[0];
+		// The export request is scoped to the organization. The roster's UUID
+		// also has to match the authenticated account before proving its profile.
+		return isPlainObject(user) && user.uuid === accountId;
+	};
 	// The legacy key stays bound to the actual export org (or unchanged selector
 	// in a plan-only run). Enumerating plans must never request another export.
 	const emitAccountPlan = async (organizationId: string): Promise<void> => {
@@ -1574,9 +1630,6 @@ export async function collectAnthropic({
 	const rawConversationIds = new Set<string>();
 	const deliveredMessageIds = new Set<string>();
 	let completeMessages = true;
-	// Archive-wide and per-stream source accounting for the other native
-	// streams. Each flag only ever moves from true to false.
-	let archiveComplete = true;
 	let conversationsBoundary = false;
 	let conversationsExact = true;
 	let projectsExact = true;
@@ -2045,27 +2098,30 @@ export async function collectAnthropic({
 			}
 		}
 		if (requested.has(ACCOUNT_PROFILE_STREAM)) {
+			const identityVerified = matchesExportRoster(userFiles);
+			const profileAppliesToExport =
+				browserProfileAppliesToExport || identityVerified;
 			const profile = resolveExportedProfile(
 				userFiles,
 				browserProfile.name,
-				browserProfileAppliesToExport,
+				profileAppliesToExport,
 			);
 			if (
 				profile.metadataStatus !== "valid" ||
-				!browserProfileAppliesToExport ||
+				!profileAppliesToExport ||
 				profile.fullName === null
 			) {
 				connectorDiagnostic("anthropic", "account_profile_unverified", {
 					metadata_status: profile.metadataStatus,
 					name_source: profile.nameSource,
-					outcome: !browserProfileAppliesToExport
+					outcome: !profileAppliesToExport
 						? "resumed_export_owner_not_verified_browser_name_and_plan_omitted"
 						: profile.fullName === null
 							? "export_owner_not_verified_name_and_plan_omitted"
 							: "browser_profile_belongs_to_new_export",
 				});
 				await progress(
-					!browserProfileAppliesToExport
+					!profileAppliesToExport
 						? "The signed-in Claude profile may not belong to this export, so its name and plan were not used"
 						: profile.fullName === null
 							? "Could not confirm which Claude account this export belongs to; profile name and plan were left out"
@@ -2075,27 +2131,43 @@ export async function collectAnthropic({
 					},
 				);
 			}
-			// Delivered with the old mapping, but never proven complete: users.json
-			// carries no raw field that ties its roster entry to the requested
-			// organization, so a name match cannot establish identity or ownership.
-			await emitRecord(ACCOUNT_PROFILE_STREAM, {
-				id: organizationId,
-				organization_id: organizationId,
-				full_name:
-					profile.fullName === null
-						? null
-						: encodePdppSafeText(profile.fullName),
-				plan:
-					browserProfileAppliesToExport &&
-					profile.metadataStatus !== "mismatch" &&
-					profile.metadataStatus !== "ambiguous" &&
-					profile.fullName !== null &&
-					browserProfile.plan !== null
-						? encodePdppSafeText(browserProfile.plan)
-						: null,
-				name_source: profile.nameSource,
-				metadata_status: profile.metadataStatus,
-			});
+			let delivered = false;
+			await emitRecord(
+				ACCOUNT_PROFILE_STREAM,
+				{
+					id: organizationId,
+					organization_id: organizationId,
+					full_name:
+						profile.fullName === null
+							? null
+							: encodePdppSafeText(profile.fullName),
+					plan:
+						profileAppliesToExport &&
+						profile.metadataStatus !== "mismatch" &&
+						profile.metadataStatus !== "ambiguous" &&
+						profile.fullName !== null &&
+						browserProfile.plan !== null
+							? encodePdppSafeText(browserProfile.plan)
+							: null,
+					name_source: profile.nameSource,
+					metadata_status: profile.metadataStatus,
+				},
+				{
+					beforeEmit: () => {
+						delivered = true;
+						return Promise.resolve();
+					},
+				},
+			);
+			if (
+				identityVerified &&
+				profile.metadataStatus === "valid" &&
+				delivered &&
+				unrestrictedStream(ACCOUNT_PROFILE_STREAM) &&
+				!manifestIncompleteStreams.includes(ACCOUNT_PROFILE_STREAM)
+			) {
+				await emit(buildFullScanCoverageMessage(ACCOUNT_PROFILE_STREAM, 1));
+			}
 		}
 		if (wantsConversations) {
 			for (const { record: conversation, source } of selectedConversations) {
@@ -2244,6 +2316,7 @@ export async function collectAnthropic({
 		}
 		if (
 			unrestrictedMessages() &&
+			conversationsBoundary &&
 			completeMessages &&
 			!ambiguousClassification &&
 			!skipped.has(MESSAGES_STREAM) &&
@@ -2259,14 +2332,13 @@ export async function collectAnthropic({
 			delivered: ReadonlySet<string>,
 		) =>
 			raw.size === delivered.size && [...raw].every((id) => delivered.has(id));
-		const archiveProven = archiveComplete && !ambiguousClassification;
 		// Coverage is self-measured from raw source items and the records the
 		// runtime actually accepted; it is emitted once, after the stream's
 		// last record.
 		const conversationsProven =
 			wantsConversations &&
 			unrestrictedStream(CONVERSATIONS_STREAM) &&
-			archiveProven &&
+			!ambiguousClassification &&
 			conversationsBoundary &&
 			conversationsExact &&
 			!skipped.has(CONVERSATIONS_STREAM) &&
@@ -2274,7 +2346,7 @@ export async function collectAnthropic({
 		const projectsProven =
 			wantsProjects &&
 			unrestrictedStream(PROJECTS_STREAM) &&
-			archiveProven &&
+			!ambiguousClassification &&
 			projectsExact &&
 			!skipped.has(PROJECTS_STREAM) &&
 			(rawProjectIds.size > 0 || projectsExplicitEmpty) &&
@@ -2370,13 +2442,15 @@ export async function collectAnthropic({
 		// on it, so they still import; only an archive with no projects either
 		// is unrecognized.
 		const emitProjectsWithoutConversations = async () => {
-			if (parsedProjects.projects.length === 0) {
+			if (
+				parsedProjects.projects.length === 0 &&
+				!matchesExportRoster(userFiles)
+			) {
 				await emitLayoutUnrecognizedSkip(emit, progress, requested, entryNames);
 				return;
 			}
 			await commitLayout();
-			completeMessages = false;
-			archiveComplete = false;
+			conversationsBoundary = false;
 			await emitParsed(
 				parsedProjects,
 				organizationId,
@@ -2397,7 +2471,10 @@ export async function collectAnthropic({
 					() => {},
 				);
 			} catch (error) {
-				if ((error as { code?: string })?.code !== "INVALID_JSON_ARRAY")
+				if (
+					!(error instanceof InvalidJsonEntryReadError) &&
+					(error as { code?: string })?.code !== "INVALID_JSON_ARRAY"
+				)
 					throw error;
 				await emitProjectsWithoutConversations();
 				return;
@@ -2577,7 +2654,10 @@ export async function collectAnthropic({
 				},
 			);
 		} catch (error) {
-			if ((error as { code?: string })?.code !== "INVALID_JSON_ARRAY")
+			if (
+				!(error instanceof InvalidJsonEntryReadError) &&
+				(error as { code?: string })?.code !== "INVALID_JSON_ARRAY"
+			)
 				throw error;
 			await emitProjectsWithoutConversations();
 			return;
@@ -2962,7 +3042,11 @@ export async function collectAnthropic({
 				: readExportZip(attempt.zipPath);
 			// Projects are read from their own entries, so a missing or
 			// unreadable conversations entry does not hide them.
-			if (!recognized && projectFiles.length === 0) {
+			if (
+				!recognized &&
+				projectFiles.length === 0 &&
+				!matchesExportRoster(userFiles)
+			) {
 				// No STATE: pending_export stays so the same export is reused.
 				await emitLayoutUnrecognizedSkip(emit, progress, requested, entryNames);
 				return "done";
@@ -2982,14 +3066,6 @@ export async function collectAnthropic({
 					cursor: priorCursor,
 				});
 			};
-			completeMessages = archiveEntriesMatch(
-				attempt.zipPath,
-				(name) =>
-					name === "conversations.json" ||
-					name === "users.json" ||
-					(name.startsWith("projects/") && name.endsWith(".json")),
-			);
-			archiveComplete = completeMessages;
 			for (const file of projectFiles) accountRawProject(file.json);
 			if (streamedArchive?.conversationsEntry) {
 				// The streaming reader establishes the conversations boundary.
@@ -3018,9 +3094,6 @@ export async function collectAnthropic({
 				for (const raw of conversationsJson) {
 					await accountRawConversation(raw);
 				}
-			} else {
-				completeMessages = false;
-				archiveComplete = false;
 			}
 			const parsed = parseExport(
 				conversationsJson,
@@ -3114,26 +3187,13 @@ export async function collectAnthropic({
 				results.every(
 					(result) =>
 						result.category !== category ||
-						result.completeJsonBoundary === true,
+						(result.outcome === "downloaded" && result.entries.length > 0),
 				)
 			);
 		};
 		const conversationsManifestBoundary = categoryBoundary("conversations");
 		let projectsManifestBoundary = categoryBoundary("projects");
-		// parsers.ts and the split-export fixture document this exact name;
-		// other files inside light_metadata still have unknown semantics.
-		const knownUnconsumedMetadataFiles = new Set(["login_history.json"]);
-		const metadataManifestBoundary =
-			categoryBoundary("light_metadata") &&
-			results.every(
-				(result) =>
-					result.category !== "light_metadata" ||
-					result.entries.every(
-						({ name, json }) =>
-							name === "users.json" ||
-							(knownUnconsumedMetadataFiles.has(name) && json !== null),
-					),
-			);
+		const metadataManifestBoundary = categoryBoundary("light_metadata");
 		const manifestInventoryComplete =
 			manifest.version === "1.0" &&
 			Number.isSafeInteger(manifest.total_files) &&
@@ -3146,7 +3206,6 @@ export async function collectAnthropic({
 			new Set(dataFiles.map((part) => part.export_url)).size ===
 				dataFiles.length &&
 			new Set(dataFiles.map((part) => part.filename)).size === dataFiles.length;
-		archiveComplete = completeMessages = manifestInventoryComplete;
 		if (
 			manifestInventoryComplete &&
 			!dataFiles.some((part) => part.category === "projects") &&
@@ -3157,8 +3216,6 @@ export async function collectAnthropic({
 			projectsManifestBoundary = true;
 			projectsExplicitEmpty = true;
 		}
-		completeMessages &&= conversationsManifestBoundary;
-		conversationsExact &&= conversationsManifestBoundary;
 		projectsExact &&= projectsManifestBoundary;
 		const rawConversations: unknown[] = [];
 		const rawProjects: unknown[] = [];
@@ -3296,7 +3353,6 @@ export async function collectAnthropic({
 			return;
 		}
 
-		completeMessages &&= conversationsSourceFound;
 		conversationsBoundary =
 			conversationsManifestBoundary && conversationsSourceFound;
 		const parsed = parseClassifiedExport(rawConversations, rawProjects);

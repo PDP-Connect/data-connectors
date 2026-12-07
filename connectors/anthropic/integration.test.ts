@@ -3492,11 +3492,11 @@ test("collectAnthropic: completion evidence manifest ignores an unknown category
 	assert.equal(proofs.length, 1);
 });
 for (const mode of ["buffered", "streaming"] as const) {
-	test(`collectAnthropic: completion evidence ${mode} refuses unknown archive entry`, async () => {
+	test(`collectAnthropic: completion evidence ${mode} ignores an unread archive entry`, async () => {
 		const { proofs } = await runCompletionExport(mode, CONVERSATIONS_JSON, {
 			unknownEntry: true,
 		});
-		assert.equal(proofs.length, 0);
+		assert.equal(proofs.length, 1);
 	});
 	test(`collectAnthropic: completion evidence ${mode} still proves messages beside an oversized parent`, async () => {
 		const { proofs, records } = await runCompletionExport(mode, [
@@ -3696,10 +3696,8 @@ for (const mode of ["buffered", "streaming", "manifest"] as const) {
 			(m): m is CoverageEvent =>
 				m.type === "DETAIL_COVERAGE" && m.stream === "messages",
 		);
-		assert.equal(proofs.length, mode === "manifest" ? 1 : 0);
-		if (mode === "manifest") {
-			assert.equal(proofs[0]?.considered, 1);
-		}
+		assert.equal(proofs.length, 1);
+		assert.equal(proofs[0]?.considered, mode === "manifest" ? 1 : 0);
 	});
 }
 
@@ -4059,9 +4057,11 @@ for (const mode of ["buffered", "streaming", "manifest"] as const) {
 }
 
 for (const mode of ["buffered", "streaming"] as const) {
-	test(`full completion ${mode}: an unknown archive entry withholds every proof`, async () => {
+	test(`full completion ${mode}: an unread archive entry leaves coverage intact`, async () => {
 		const run = await runFullCompletion(mode, { unknownEntry: true });
-		assert.equal(run.proofs.length, 0);
+		assertSelfMapped(run, "conversations", 1);
+		assertSelfMapped(run, "projects", 1);
+		assertSelfMapped(run, "project_documents", 2);
 	});
 	test(`full completion ${mode}: projects absent without an explicit boundary is not a proven empty`, async () => {
 		const run = await runFullCompletion(mode, { projects: [] });
@@ -4861,7 +4861,7 @@ test("manifest known metadata: absent login history keeps archive proof", async 
 });
 
 for (const name of ["future_metadata.json", "nested/login_history.json"]) {
-	test(`manifest known metadata: unknown ${name} skips only the profile`, async () => {
+	test(`manifest metadata: unread ${name} does not affect the profile`, async () => {
 		const run = await runPartitions(
 			FULL_FIXTURE_EMPTY_PROJECT_PARTS.map((part) => ({
 				...part,
@@ -4871,14 +4871,14 @@ for (const name of ["future_metadata.json", "nested/login_history.json"]) {
 						: part.entries,
 			})),
 		);
-		assertStreamsSkipped(run, ["account_profile"]);
+		assert.deepEqual(skipsOf(run.protocolMessages), []);
 		assertSelfMapped(run, "conversations", 2);
 		assertSelfMapped(run, "projects", 0);
 	});
 }
 
 for (const mode of ["buffered", "chunks"] as const) {
-	test(`manifest known metadata: unreadable login history ${mode} skips only the profile`, async () => {
+	test(`manifest metadata: unreadable login history ${mode} does not affect the profile`, async () => {
 		const { deflateRawSync } = await import("node:zlib");
 		const parts = FULL_FIXTURE_EMPTY_PROJECT_PARTS.map((part) => ({
 			...part,
@@ -4958,7 +4958,7 @@ for (const mode of ["buffered", "chunks"] as const) {
 		);
 		assert.deepEqual(
 			skipsOf(context.protocolMessages).map(({ stream }) => stream),
-			["account_profile"],
+			[],
 		);
 	});
 }
@@ -5032,6 +5032,94 @@ async function runOldFormat(
 	);
 	return context;
 }
+
+test("merged export proves the streams it reads alongside five unread categories", async () => {
+	const run = await runOldFormat(
+		[
+			...CONV_ENTRY,
+			...projectEntry(0),
+			...OWNER_USERS,
+			{ name: "login_history.json", content: new RawJson("[") },
+			...[
+				"memories",
+				"design_chats",
+				"frames",
+				"artifact_data",
+				"claude_code_cloud",
+			].map((category) => ({
+				name: `${category}/synthetic.json`,
+				content: [],
+			})),
+		],
+		{ streams: ALL_PLUS_MESSAGES, streaming: true },
+	);
+	for (const [stream, count] of Object.entries(FINAL_RECORD_COUNTS)) {
+		assert.equal(
+			coverageOf(run.protocolMessages, stream)[0]?.covered,
+			count,
+			stream,
+		);
+	}
+});
+
+test("missing or truncated conversation entries leave project and document coverage intact", async () => {
+	for (const entries of [
+		[],
+		[{ name: "conversations.json", content: new RawJson("[") }],
+	]) {
+		const merged = await runOldFormat([...entries, ...projectEntry(0)], {
+			streams: ALL_PLUS_MESSAGES,
+			streaming: true,
+		});
+		const manifest = await runPartitions([
+			{ category: "conversations", part: 0, entries },
+			COMPLETE_PROJECTS_PART,
+			COMPLETE_METADATA_PART,
+		]);
+		for (const run of [merged, manifest]) {
+			for (const stream of ["conversations", "messages"]) {
+				assert.equal(
+					coverageOf(run.protocolMessages, stream).length,
+					0,
+					stream,
+				);
+			}
+			assert.equal(coverageOf(run.protocolMessages, "projects")[0]?.covered, 1);
+			assert.equal(
+				coverageOf(run.protocolMessages, "project_documents")[0]?.covered,
+				2,
+			);
+		}
+	}
+});
+
+test("missing or truncated project entries leave conversation and message coverage intact", async () => {
+	for (const entries of [[], projectEntry(0, new RawJson("{"))]) {
+		const merged = await runOldFormat([...CONV_ENTRY, ...entries], {
+			streams: ALL_PLUS_MESSAGES,
+			streaming: true,
+		});
+		const manifest = await runPartitions([
+			conversationsPart(),
+			{ category: "projects", part: 0, entries },
+			COMPLETE_METADATA_PART,
+		]);
+		for (const run of [merged, manifest]) {
+			for (const stream of ["projects", "project_documents"]) {
+				assert.equal(
+					coverageOf(run.protocolMessages, stream).length,
+					0,
+					stream,
+				);
+			}
+			assert.equal(
+				coverageOf(run.protocolMessages, "conversations")[0]?.covered,
+				1,
+			);
+			assert.equal(coverageOf(run.protocolMessages, "messages")[0]?.covered, 1);
+		}
+	}
+});
 
 test("collectAnthropic: an unvalidated streaming empty ZIP completes and retires its nonce", async () => {
 	let result: Awaited<ReturnType<typeof runOldFormat>> | undefined;
