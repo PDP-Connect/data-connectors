@@ -251,14 +251,16 @@ export const orderSchema = z.object({
 
 A failed request must not cost the user the streams that never needed it. Write down, for each stream, the requests it depends on. When a request fails, skip only the streams that depend on it, and let the other streams finish.
 
-1. Report a failure confined to some streams with a SKIP_RESULT for each of those streams, or with `ctx.reportStreamFailure`. Do not loop over every requested stream unless every stream depends on the failed step.
-2. Throw, or let an error end the run, only when nothing can be saved. A failed sign-in or a dead session is one such case. A 4xx or 5xx on one endpoint, a parse error on one page, or an endpoint the account does not have is not.
+1. Report a failure confined to some streams with a SKIP_RESULT for each of those streams, or with `ctx.reportStreamFailure`. Mark it retryable when a later run can help. Do not loop over every requested stream unless every stream depends on the failed step.
+2. Throw, or let an error end the run, only when no remaining stream can be read. A failed sign-in, a dead session and a rate limit on the whole account are such cases; a transient one ends the run as retryable through `retryablePattern`. A 4xx or 5xx on one endpoint, a parse error on one page, or an endpoint the account does not have is not.
 3. Read the independent streams first, or read them in a separate block that catches its own errors. A later failure then cannot take them down.
-4. Add a fixture test that fails the step and asserts that each independent stream still saves its records.
+4. Add a fixture test that fails the step. It asserts that each independent stream emits its records and its STATE, and that each dependent stream emits a SKIP_RESULT and no STATE past unread work.
+
+This rule is about what the connector reads and reports. The run can still end with a `failed` DONE when one stream failed (`reportStreamFailure` does that), and what the app keeps from such a run is the host's decision.
 
 Two examples of the defect:
 
-- Claude: when Claude refuses the data export request, the connector skips every stream, including the account plan, which comes from a separate organizations request.
+- Claude: in a run that asks for the account plan and the export streams, a refused data export request makes the connector skip every stream, the account plan included, though the plan comes from a separate organizations request.
 - Oura: a failed sleep request throws before the readiness and activity streams run, though those streams use their own endpoints.
 
 Automated checks do not find this defect well, so reviewers check it ([CONNECTOR-REVIEW.md](../../../CONNECTOR-REVIEW.md), question 1).
