@@ -224,10 +224,19 @@ test("collectMonthCategories: date-only month overlaps a partial timestamp bound
 });
 
 test("collectMonthCategories: applies range/cutoff gates, emits records, and stores rewound cursor", async () => {
+	const budgetId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+	const categoryId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+	const time_range = { since: "2026-02-01", until: "2026-05-01" };
+	const scope_fingerprint = JSON.stringify([
+		null,
+		Date.parse(time_range.since),
+		Date.parse(time_range.until),
+	]);
 	const { ctx, emitted, messages } = makeCtx({
+		budgetId,
 		state: {
 			month_categories: {
-				"budget-main": { last_fetched_month: "2026-02-01" },
+				[budgetId]: { last_fetched_month: "2026-02-01", scope_fingerprint },
 			},
 		},
 	});
@@ -269,7 +278,7 @@ test("collectMonthCategories: applies range/cutoff gates, emits records, and sto
 				to_be_budgeted: 0,
 			},
 		],
-		{ time_range: { since: "2026-02-01", until: "2026-05-01" } },
+		{ time_range },
 		(_budgetId, month) => {
 			fetchedMonths.push(month);
 			return Promise.resolve({
@@ -277,7 +286,8 @@ test("collectMonthCategories: applies range/cutoff gates, emits records, and sto
 				budgeted: 0,
 				categories: [
 					monthCategoryFixture({
-						id: `cat-${month}`,
+						id: categoryId,
+						category_group_id: null,
 						name: `Category ${month}`,
 					}),
 				],
@@ -293,12 +303,12 @@ test("collectMonthCategories: applies range/cutoff gates, emits records, and sto
 	assert.deepEqual(
 		emitted.map((record) => record.data.id),
 		[
-			"budget-main:2026-02-01:cat-2026-02-01",
-			"budget-main:2026-04-01:cat-2026-04-01",
+			`${budgetId}:2026-02-01:${categoryId}`,
+			`${budgetId}:2026-04-01:${categoryId}`,
 		],
 	);
 	assert.deepEqual(ctx.newState.month_categories, {
-		"budget-main": { last_fetched_month: "2026-03-01" },
+		[budgetId]: { last_fetched_month: "2026-03-01", scope_fingerprint },
 	});
 
 	const stateMessage = messages.find(
@@ -313,7 +323,10 @@ test("collectMonthCategories: empty-delta reconciliation keeps a 24-month detail
 	const { ctx } = makeCtx({
 		state: {
 			month_categories: {
-				"budget-main": { last_fetched_month: "2026-12-01" },
+				"budget-main": {
+					last_fetched_month: "2026-12-01",
+					scope_fingerprint: "[null,null,null]",
+				},
 			},
 		},
 	});

@@ -575,7 +575,7 @@ test("small records share result chunks instead of one bridge message each", {
 	}
 });
 
-test("a shell that never acknowledges a result call fails with a timeout", {
+test("a shell that never acknowledges a result chunk fails with a timeout", {
 	timeout: 180_000,
 }, async () => {
 	const bundle = await buildSyntheticBundle(
@@ -592,6 +592,36 @@ test("a shell that never acknowledges a result call fails with a timeout", {
 	assert.equal(run.data.error, "PageShim bridge call setData timed out after 50ms");
 	assert.ok(run.elapsedMs < 5_000, `run took ${run.elapsedMs}ms`);
 	assertCleanRun(run);
+});
+
+test("a stream-sync shell that saves each scope before acknowledging it still completes", {
+	timeout: 180_000,
+}, async () => {
+	// The stream-sync host answers result:scope-done only after the scope is
+	// saved, which can take longer than any one bridge call may. That wait is
+	// paced by the host, so a slow save must not fail the run.
+	const bridgeCallTimeoutMs = 50;
+	const bundle = await buildSyntheticBundle(
+		3, false, false, false, false, false, 0, 1_000, bridgeCallTimeoutMs,
+	);
+	const spoolDirectory = join(root, "spool-slow-scope-done");
+	try {
+		const run = await runHarness({
+			bundle,
+			fixtures,
+			scopes: ["chatgpt.conversations", "chatgpt.messages"],
+			resultStreaming: true,
+			scopeDoneAckDelayMs: bridgeCallTimeoutMs * 6,
+			resultSpoolDirectory: spoolDirectory,
+		});
+		assert.equal(run.ret.ok, true, run.log.slice(-20).join("\n"));
+		assert.equal(run.data.error, undefined);
+		assert.equal(run.streamResult.completed, true);
+		assert.equal(run.streamResult.scopeCount, 2);
+		assertCleanRun(run);
+	} finally {
+		await rm(spoolDirectory, { recursive: true, force: true });
+	}
 });
 
 test("goto allows 2.5x the base bridge timeout for slow proxies while still bounding hung navigations", async () => {
