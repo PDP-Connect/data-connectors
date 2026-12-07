@@ -519,6 +519,8 @@ function untilAborted(promise, signal) {
  * @param {boolean} [o.fixtureReady] await fixture load instead of the host navigation delay
  * @param {number} [o.timerScale] scale browser timers for bounded synthetic fixtures
  * @param {number} [o.stateAckDelayMs] delay STATE bridge acknowledgements
+ * @param {boolean} [o.resultStreamNeverAck] never acknowledge result:chunk messages
+ * @param {number} [o.scopeDoneAckDelayMs] delay result:scope-done acknowledgements, as a stream-sync host does while it saves the scope
  * @param {boolean} [o.failResultWrite] fail the first successful result write
  * @param {number} [o.failStateWriteAt] reject this one-based STATE attempt before acknowledgement or commit
  * @param {boolean} [o.failFinalStatusWrite] reject Complete/Partial status before storing it
@@ -556,6 +558,7 @@ export async function runHarness({
 	failStateWriteAt = 0,
 	failFinalStatusWrite = false,
 	resultStreamNeverAck = false,
+	scopeDoneAckDelayMs = 0,
 	readBridgeLatencyMs = 0,
 	clockNowMs,
 	legacyScopeBridge = false,
@@ -677,7 +680,12 @@ export async function runHarness({
 					return null;
 				case "setData":
 					if (String(a[0]).startsWith("result:")) {
-						if (resultStreamNeverAck) return new Promise(() => {});
+						if (resultStreamNeverAck && a[0] === "result:chunk")
+							return new Promise(() => {});
+						if (scopeDoneAckDelayMs > 0 && a[0] === "result:scope-done")
+							await new Promise((resolve) =>
+								setTimeout(resolve, scopeDoneAckDelayMs),
+							);
 						if (a[0] === "result:done") resultDoneAttemptOrder = ++eventOrder;
 						const ack = await streamHost.setData(a[0], a[1]);
 						if (a[0] === "result:done") {
