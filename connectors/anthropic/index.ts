@@ -2784,6 +2784,7 @@ export async function collectAnthropic({
 		orgId: string,
 	): Promise<RequestExportResult> {
 		await setExportCover?.("waiting");
+		let verificationAccepted = false;
 		try {
 			const first = await requestExport(page, orgId);
 			if (first.ok || !first.verificationRequired) return first;
@@ -2829,34 +2830,48 @@ export async function collectAnthropic({
 				return result;
 			};
 
+			let result: RequestExportResult;
 			if (setExportCover) {
 				try {
-					return await poll();
+					result = await poll();
 				} finally {
 					await setExportCover("waiting");
 				}
+			} else {
+				// Desktop permits requests on the Claude page during the interaction.
+				// Protocol output resumes after the host acknowledges or times out.
+				const interaction = manualAction(
+					{
+						page,
+						message: EXPORT_VERIFICATION_INSTRUCTION,
+						timeoutSeconds: EXPORT_VERIFICATION_WAIT_MS / 1000,
+					},
+					sendInteraction,
+				).then((response) => {
+					cancelled = response.status === "cancelled";
+				});
+				const [polled, acknowledgment] = await Promise.allSettled([
+					poll(),
+					interaction,
+				]);
+				if (acknowledgment.status === "rejected") throw acknowledgment.reason;
+				if (polled.status === "rejected") throw polled.reason;
+				result = polled.value;
 			}
-			// Desktop permits requests on the Claude page during the interaction.
-			// Protocol output resumes after the host acknowledges or times out.
-			const interaction = manualAction(
-				{
-					page,
-					message: EXPORT_VERIFICATION_INSTRUCTION,
-					timeoutSeconds: EXPORT_VERIFICATION_WAIT_MS / 1000,
-				},
-				sendInteraction,
-			).then((response) => {
-				cancelled = response.status === "cancelled";
-			});
-			const [result, acknowledgment] = await Promise.allSettled([
-				poll(),
-				interaction,
-			]);
-			if (acknowledgment.status === "rejected") throw acknowledgment.reason;
-			if (result.status === "rejected") throw result.reason;
-			return result.value;
+			if (result.ok && !cancelled) {
+				verificationAccepted = true;
+				// Dismiss Claude's confirmation dialog while keeping the WebView
+				// on the origin used to capture the export download.
+				await page
+					.goto(`${CLAUDE_ORIGIN}/`, {
+						waitUntil: "domcontentloaded",
+						timeout: 10_000,
+					})
+					.catch(() => undefined);
+			}
+			return result;
 		} finally {
-			await setExportCover?.("hidden");
+			if (!verificationAccepted) await setExportCover?.("hidden");
 		}
 	}
 

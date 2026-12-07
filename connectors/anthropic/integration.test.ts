@@ -2636,11 +2636,11 @@ for (const verified of [true, false]) {
 			ALL_EXPORT_STREAMS,
 		);
 		if (verified) {
-			assert.ok(
-				page.gotoCalls.includes(
-					"https://claude.ai/export/org-1/download/verified-export",
-				),
-			);
+			assert.deepEqual(page.gotoCalls.slice(-3), [
+				PRIVACY_SETTINGS,
+				"https://claude.ai/",
+				"https://claude.ai/export/org-1/download/verified-export",
+			]);
 			assert.ok(skips.every((msg) => msg.reason === "export_pending"));
 			assert.equal(statesOf(protocolMessages).length, 1);
 			assert.match(
@@ -2648,6 +2648,7 @@ for (const verified of [true, false]) {
 				/"nonce":"verified-export"/,
 			);
 		} else {
+			assert.ok(!page.gotoCalls.includes("https://claude.ai/"));
 			assert.deepEqual(statesOf(protocolMessages), []);
 			for (const skip of skips) {
 				assert.equal(skip.reason, "export_verification_required");
