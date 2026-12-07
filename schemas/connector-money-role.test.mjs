@@ -49,6 +49,9 @@ function isMoney(schema) {
   );
 }
 
+const isArraySchema = (schema) =>
+  schema.type === "array" || (Array.isArray(schema.type) && schema.type.includes("array"));
+
 // Each array `items` schema is its own record (for example a split inside a
 // transaction), so it is a separate scope for the one-amount rule.
 function moneyScopes(schema, path = [], scope = [], scopes = [scope]) {
@@ -57,7 +60,7 @@ function moneyScopes(schema, path = [], scope = [], scopes = [scope]) {
   for (const [key, value] of Object.entries(schema)) {
     const segment = key.replaceAll("~", "~0").replaceAll("/", "~1");
     let next = scope;
-    if (key === "items" && value && typeof value === "object" && !Array.isArray(value)) {
+    if (key === "items" && isArraySchema(schema) && value && typeof value === "object" && !Array.isArray(value)) {
       next = [];
       scopes.push(next);
     }
@@ -157,4 +160,19 @@ test("a primary amount stripped of every money annotation is caught", () => {
     "x/s/properties/amount: expected unit type currency_minor_units",
     'x/s/properties/amount: expected x_pdpp_role "amount"',
   ]);
+});
+
+test("a property that happens to be named items is not an array scope", () => {
+  const { problems } = audit({
+    amount: money({ x_pdpp_role: "amount" }),
+    properties_holder: { type: "object", properties: { items: money({ x_pdpp_role: "amount" }) } },
+  });
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /^Multiple row amounts: /);
+  // An object whose own property is named "items" under "properties" is still one record.
+  const named = audit({
+    amount: money({ x_pdpp_role: "amount" }),
+    items: { type: "object", properties: { amount: money({ x_pdpp_role: "amount" }) } },
+  });
+  assert.equal(named.problems.length, 1);
 });
