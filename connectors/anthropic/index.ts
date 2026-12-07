@@ -709,7 +709,7 @@ async function requestExport(
 		expiresAt: number | undefined;
 	}): Promise<RequestExportResult> => {
 		const remaining =
-			expiresAt === undefined ? undefined : expiresAt - Date.now();
+			expiresAt === undefined ? undefined : expiresAt - (performance.timeOrigin + performance.now());
 		if (remaining !== undefined && remaining <= 0)
 			return { ok: false, status: 0, format: null };
 		const controller = new AbortController();
@@ -818,7 +818,7 @@ async function requestExport(
 	};
 	return page.evaluate(performRequest, {
 		orgId: organizationId,
-		expiresAt: timeoutMs === undefined ? undefined : Date.now() + timeoutMs,
+		expiresAt: timeoutMs === undefined ? undefined : performance.timeOrigin + performance.now() + timeoutMs,
 	});
 }
 
