@@ -599,6 +599,34 @@ export const BUDGET_FINGERPRINT_EXCLUDE = [
 	"last_modified_on",
 ] as const;
 
+function budgetCurrencyCode(budget: YnabBudget): string | undefined {
+	const value = budget.currency_format?.iso_code;
+	if (typeof value !== "string") return undefined;
+	const code = value.trim().toUpperCase();
+	return /^[A-Z]{3}$/.test(code) ? code : undefined;
+}
+
+function currencyFields(currencyIsoCode: string | undefined): {
+	currency_iso_code?: string;
+} {
+	return currencyIsoCode === undefined
+		? {}
+		: { currency_iso_code: currencyIsoCode };
+}
+
+function subtransactionRecords(
+	items: YnabSubtransaction[] | undefined,
+	currencyIsoCode: string | undefined,
+): YnabSubtransaction[] {
+	return (items ?? []).map((item) => {
+		if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+		// The budget's currency is the only source: drop any currency the provider put on the split.
+		const { currency_iso_code: _providerCurrency, ...rest } =
+			item as YnabSubtransaction & { currency_iso_code?: unknown };
+		return { ...rest, ...currencyFields(currencyIsoCode) };
+	});
+}
+
 export function budgetRecord(b: YnabBudget): RecordData {
 	return {
 		id: b.id,
@@ -643,10 +671,15 @@ export function openBudgetCursor(
 // stream so a balance move does not version this entity record. See
 // `accountStatsRecord` and the `split-ynab-account-balance-observation-stream`
 // OpenSpec change.
-export function accountRecord(a: YnabAccount, budgetId: string): RecordData {
+export function accountRecord(
+	a: YnabAccount,
+	budgetId: string,
+	currencyIsoCode?: string,
+): RecordData {
 	return {
 		id: a.id,
 		budget_id: budgetId,
+		...currencyFields(currencyIsoCode),
 		name: a.name,
 		type: a.type,
 		on_budget: a.on_budget,
@@ -672,11 +705,13 @@ export function accountStatsRecord(
 	a: YnabAccount,
 	budgetId: string,
 	observedOn: string,
+	currencyIsoCode?: string,
 ): RecordData {
 	return {
 		id: `${a.id}:${observedOn}`,
 		account_id: a.id,
 		budget_id: budgetId,
+		...currencyFields(currencyIsoCode),
 		observed_on: observedOn,
 		balance: a.balance,
 		cleared_balance: a.cleared_balance,
@@ -702,10 +737,12 @@ function categoryRecord(
 	c: YnabCategory,
 	group: YnabCategoryGroup,
 	budgetId: string,
+	currencyIsoCode?: string,
 ): RecordData {
 	return {
 		id: c.id,
 		budget_id: budgetId,
+		...currencyFields(currencyIsoCode),
 		category_group_id: group.id,
 		category_group_name: group.name,
 		name: c.name,
@@ -760,10 +797,12 @@ function transactionRecord(
 	t: YnabTransaction,
 	budgetId: string,
 	accountTypeById: Map<string, string>,
+	currencyIsoCode?: string,
 ): RecordData {
 	return {
 		id: t.id,
 		budget_id: budgetId,
+		...currencyFields(currencyIsoCode),
 		account_id: t.account_id,
 		account_name: t.account_name ?? null,
 		account_type: accountTypeById.get(t.account_id) ?? null,
@@ -786,7 +825,7 @@ function transactionRecord(
 		import_payee_name_original: t.import_payee_name_original ?? null,
 		debt_transaction_type: t.debt_transaction_type ?? null,
 		is_split: Array.isArray(t.subtransactions) && t.subtransactions.length > 0,
-		subtransactions: t.subtransactions ?? [],
+		subtransactions: subtransactionRecords(t.subtransactions, currencyIsoCode),
 		deleted: t.deleted,
 	};
 }
@@ -794,10 +833,12 @@ function transactionRecord(
 function scheduledTransactionRecord(
 	s: YnabScheduledTransaction,
 	budgetId: string,
+	currencyIsoCode?: string,
 ): RecordData {
 	return {
 		id: s.id,
 		budget_id: budgetId,
+		...currencyFields(currencyIsoCode),
 		date_first: s.date_first,
 		date_next: s.date_next,
 		frequency: s.frequency,
@@ -812,7 +853,7 @@ function scheduledTransactionRecord(
 		transfer_account_id: s.transfer_account_id ?? null,
 		flag_color: s.flag_color ?? null,
 		flag_name: s.flag_name ?? null,
-		subtransactions: s.subtransactions ?? [],
+		subtransactions: subtransactionRecords(s.subtransactions, currencyIsoCode),
 		deleted: s.deleted,
 	};
 }
@@ -836,10 +877,12 @@ export function monthCategoryRecord(
 	c: YnabCategory,
 	month: string,
 	budgetId: string,
+	currencyIsoCode?: string,
 ): RecordData {
 	return {
 		id: `${budgetId}:${month}:${c.id}`,
 		budget_id: budgetId,
+		...currencyFields(currencyIsoCode),
 		month,
 		category_id: c.id,
 		category_name: c.name,
@@ -922,6 +965,7 @@ type ProgressFn = (
 
 export interface BudgetCtx {
 	budgetId: string;
+	currencyIsoCode?: string | undefined;
 	budgetOrdinal?: number;
 	emit: EmitFn;
 	newState: Record<string, unknown>;
@@ -1003,6 +1047,7 @@ export interface AccountsBudgetFact {
 interface EmitAccountsAndStatsArgs {
 	accounts: readonly YnabAccount[];
 	budgetId: string;
+	currencyIsoCode?: string | undefined;
 	entityCursor: FingerprintCursor;
 	observedOn: string;
 	trackAndEmit: TrackedEmitRecord;
@@ -1028,6 +1073,7 @@ interface EmitAccountsAndStatsArgs {
 async function emitAccountsAndStats({
 	accounts,
 	budgetId,
+	currencyIsoCode,
 	entityCursor,
 	observedOn,
 	trackAndEmit,
@@ -1041,7 +1087,7 @@ async function emitAccountsAndStats({
 	let accountStatsCovered = 0;
 	for (const a of accounts) {
 		if (wantsEntity) {
-			const entityRec = accountRecord(a, budgetId);
+			const entityRec = accountRecord(a, budgetId, currencyIsoCode);
 			if (entityCursor.shouldEmit(entityRec)) {
 				if (validateRecord("accounts", entityRec).ok) {
 					accountsCovered += 1;
@@ -1055,7 +1101,12 @@ async function emitAccountsAndStats({
 		// unconditionally for returned accounts; the date-scoped key + runtime
 		// byte-equivalence make same-day same-balance re-emits idempotent.
 		if (wantsStats) {
-			const statsRec = accountStatsRecord(a, budgetId, observedOn);
+			const statsRec = accountStatsRecord(
+				a,
+				budgetId,
+				observedOn,
+				currencyIsoCode,
+			);
 			if (validateRecord("account_stats", statsRec).ok) {
 				accountStatsCovered += 1;
 			}
@@ -1068,6 +1119,7 @@ async function emitAccountsAndStats({
 async function collectAccounts(ctx: BudgetCtx): Promise<AccountsBudgetFact> {
 	const {
 		budgetId,
+		currencyIsoCode,
 		budgetOrdinal = 0,
 		request,
 		token,
@@ -1122,6 +1174,7 @@ async function collectAccounts(ctx: BudgetCtx): Promise<AccountsBudgetFact> {
 	const { accountsCovered, accountStatsCovered } = await emitAccountsAndStats({
 		accounts: res.data.accounts,
 		budgetId,
+		currencyIsoCode,
 		entityCursor,
 		observedOn,
 		trackAndEmit,
@@ -1229,6 +1282,7 @@ export async function collectCategoriesAndGroups(ctx: BudgetCtx): Promise<{
 }> {
 	const {
 		budgetId,
+		currencyIsoCode,
 		budgetOrdinal = 0,
 		request,
 		token,
@@ -1299,7 +1353,7 @@ export async function collectCategoriesAndGroups(ctx: BudgetCtx): Promise<{
 		}
 		if (requested.has("categories")) {
 			for (const c of group.categories) {
-				const record = categoryRecord(c, group, budgetId);
+				const record = categoryRecord(c, group, budgetId, currencyIsoCode);
 				categoryRecords.push(record);
 				await trackAndEmit("categories", record);
 			}
@@ -1568,6 +1622,7 @@ export function aggregatePayeeLocationsCoverage(
 async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 	const {
 		budgetId,
+		currencyIsoCode,
 		budgetOrdinal = 0,
 		request,
 		token,
@@ -1660,7 +1715,12 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 		if (!withinTimeRange(t.date, stream?.time_range)) {
 			continue;
 		}
-		const record = transactionRecord(t, budgetId, accountTypeById);
+		const record = transactionRecord(
+			t,
+			budgetId,
+			accountTypeById,
+			currencyIsoCode,
+		);
 		records.push(record);
 		await trackAndEmit("transactions", record);
 		emittedTransactions += 1;
@@ -1719,6 +1779,7 @@ export async function collectScheduledTransactions(
 ): Promise<ScheduledTransactionsBudgetFact> {
 	const {
 		budgetId,
+		currencyIsoCode,
 		budgetOrdinal = 0,
 		request,
 		token,
@@ -1783,7 +1844,7 @@ export async function collectScheduledTransactions(
 	// emitRecord gate, no separate null-id check is needed here.
 	let covered = 0;
 	for (const s of res.data.scheduled_transactions) {
-		const record = scheduledTransactionRecord(s, budgetId);
+		const record = scheduledTransactionRecord(s, budgetId, currencyIsoCode);
 		if (validateRecord("scheduled_transactions", record).ok) {
 			covered += 1;
 		}
@@ -1992,6 +2053,7 @@ export async function collectMonthCategories(
 ): Promise<CoverageFact> {
 	const {
 		budgetId,
+		currencyIsoCode,
 		budgetOrdinal = 0,
 		request,
 		token,
@@ -2060,7 +2122,7 @@ export async function collectMonthCategories(
 			"data.month.categories",
 		);
 		for (const c of monthCategories) {
-			const record = monthCategoryRecord(c, m.month, budgetId);
+			const record = monthCategoryRecord(c, m.month, budgetId, currencyIsoCode);
 			records.push(record);
 			await trackAndEmit("month_categories", record);
 		}
@@ -2471,7 +2533,6 @@ export async function ynabCollect(
 		},
 	);
 	const { budgets } = budgetsRes.data;
-	const budgetIds = budgets.map((b) => b.id);
 	await progressWithCounters("Fetched budgets", {
 		stream: "budgets",
 		phase: "page",
@@ -2499,16 +2560,17 @@ export async function ynabCollect(
 	};
 	for (
 		let budgetOrdinal = 0;
-		budgetOrdinal < budgetIds.length;
+		budgetOrdinal < budgets.length;
 		budgetOrdinal += 1
 	) {
-		const budgetId = budgetIds[budgetOrdinal];
-		if (!budgetId) {
+		const budget = budgets[budgetOrdinal];
+		if (!budget?.id) {
 			continue;
 		}
 		const facts = await collectForBudget({
-			budgetId,
+			budgetId: budget.id,
 			budgetOrdinal,
+			currencyIsoCode: budgetCurrencyCode(budget),
 			request,
 			token,
 			state,
