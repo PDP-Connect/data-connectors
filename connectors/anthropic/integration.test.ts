@@ -2919,10 +2919,11 @@ for (const { status, reason, action, retryable } of [
 		assert.deepEqual(skip?.recovery_hint, { action, retryable });
 		const states = statesOf(protocolMessages);
 		if (status === 429) {
-			assert.equal(skip?.diagnostics?.retry_after, 75);
+			const diagnostics = skip?.diagnostics as Record<string, unknown> | undefined;
+			assert.equal(diagnostics?.retry_after, 75);
 			assert.equal(
 				(states[0]?.cursor as Record<string, unknown>)?.export_retry_not_before,
-				skip?.diagnostics?.retry_not_before,
+				diagnostics?.retry_not_before,
 			);
 		} else {
 			assert.deepEqual(states, []);
