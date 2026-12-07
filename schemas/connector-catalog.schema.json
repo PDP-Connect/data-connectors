@@ -6,12 +6,18 @@
   "additionalProperties": false,
   "required": ["catalog_version", "generated_at", "source_commit", "connectors"],
   "properties": {
-    "catalog_version": { "const": "1.0" },
+    "catalog_version": { "enum": ["1.0", "1.1"] },
     "generated_at": { "type": "string", "format": "date-time" },
     "source_commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "connectors": {
       "type": "array",
       "items": { "$ref": "#/$defs/connector" }
+    }
+  },
+  "if": { "properties": { "catalog_version": { "const": "1.0" } } },
+  "then": {
+    "properties": {
+      "connectors": { "type": "array", "items": { "type": "object", "properties": { "source": false } } }
     }
   },
   "$defs": {
@@ -76,6 +82,20 @@
         "connector_key": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
         "connector_id": { "type": "string", "format": "uri" },
         "display_name": { "type": "string", "minLength": 1 },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id"],
+          "properties": {
+            "id": { "type": "string", "format": "uri" },
+            "display": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name"],
+              "properties": { "name": { "type": "string", "minLength": 1 } }
+            }
+          }
+        },
         "tier": { "enum": ["development", "preview", "supported"] },
         "runtime_requirements": {
           "type": "object",
