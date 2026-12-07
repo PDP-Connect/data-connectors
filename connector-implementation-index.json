@@ -12875,6 +12875,7 @@
 								"from_name": {
 									"type": ["string", "null"],
 									"x_pdpp_type": "person",
+									"x_pdpp_actor_kind": "person-name",
 									"x_pdpp_role": "actor"
 								},
 								"from_email": {
