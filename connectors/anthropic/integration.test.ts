@@ -58,6 +58,7 @@ after(() => {
 
 const { collectAnthropic } = await import("./index.ts");
 const { BufferMeter } = await import("./oversize-conversation.ts");
+const { JSON_ENTRY_READ_CHUNK_UNITS } = await import("./parsers.ts");
 const { validateRecord } = await import("./schemas.ts");
 const { decodeEscapedText } = await import("./safe-escape.ts");
 const { consentTimeFieldResolver, makeEmitRecord } = await import(
@@ -5786,6 +5787,43 @@ test("collectAnthropic: the streamed path builds no string larger than one messa
 		Math.abs(large.meter - small.meter) <= 64,
 		`reader peak ${small.meter} (18M-unit parent) vs ${large.meter} (54M-unit parent)`,
 	);
+});
+
+test("collectAnthropic: every host read asks for at most one shared chunk, on the validation pass and the record pass", async () => {
+	// The phone host refuses longer reads, so the requested length is the
+	// contract, not the length of the text that came back.
+	for (const entriesValidated of [false, true]) {
+		const requested: number[] = [];
+		const offsetZeroReads = { count: 0 };
+		const { emitted } = await runOldFormat(
+			[
+				{
+					name: "conversations.json",
+					content: [
+						messagesFirstParent("p-chunk", "2026-02-01T00:00:00.000Z", 3),
+					],
+				},
+			],
+			{
+				streams: ["conversations", "messages"],
+				streaming: true,
+				entriesValidated,
+				onRead: (name, offset, length) => {
+					if (name !== "conversations.json") return;
+					requested.push(length);
+					if (offset === 0) offsetZeroReads.count += 1;
+				},
+			},
+		);
+		assert.equal(emitted.filter((r) => r.stream === "messages").length, 3);
+		// One pass when the host already validated the entry, two when not.
+		assert.equal(offsetZeroReads.count, entriesValidated ? 1 : 2);
+		assert.ok(requested.length > offsetZeroReads.count, "entry spans chunks");
+		assert.ok(
+			Math.max(...requested) <= JSON_ENTRY_READ_CHUNK_UNITS,
+			`largest request ${Math.max(...requested)} (validated=${entriesValidated})`,
+		);
+	}
 });
 
 for (const streaming of [false, true]) {

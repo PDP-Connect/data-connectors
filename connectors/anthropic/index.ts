@@ -2469,6 +2469,7 @@ export async function collectAnthropic({
 					createPipelinedJsonEntryReader(readChunk, entry),
 					entry,
 					() => {},
+					JSON_ENTRY_READ_CHUNK_UNITS,
 				);
 			} catch (error) {
 				if (
