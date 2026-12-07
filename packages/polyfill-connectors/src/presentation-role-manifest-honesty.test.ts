@@ -59,14 +59,12 @@ const US_ONLY_FIXED_CURRENCY_CONNECTORS = new Map([
 
 // These snapshots have no field that belongs in a presentation slot.
 const ROLELESS_STREAMS = new Set([
-	"chase.balances",
 	"reddit.submitted_stats",
 	"reddit.comments_stats",
 	"reddit.upvoted_stats",
 	"reddit.downvoted_stats",
 	"reddit.hidden_stats",
 	"slack.dm_read_states",
-	"usaa.account_stats",
 	"claude-code.usage",
 ]);
 
