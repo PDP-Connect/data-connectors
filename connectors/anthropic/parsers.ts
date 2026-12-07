@@ -476,7 +476,7 @@ export async function parseJsonArrayChunks(
 	readChunk: ReadJsonArrayChunk,
 	entry: JsonArrayChunkEntry,
 	onValue: (value: unknown) => Promise<void> | void,
-	chunkUnits = 256 * 1024,
+	chunkUnits = JSON_ENTRY_READ_CHUNK_UNITS,
 	options: ParseJsonArrayChunkOptions = {},
 ): Promise<void> {
 	if (!Number.isSafeInteger(entry.size) || entry.size < 0)
