@@ -244,6 +244,7 @@ export const connectorManifestSchema = {
           "type": "boolean"
         },
         {
+          "$comment": "The actor annotation rules hold at any depth: every schema-valued keyword is checked, so x_pdpp_actor_kind cannot be placed under items, additionalProperties, a combinator or a definition to avoid them.",
           "type": "object",
           "properties": {
             "x_pdpp_role": {},
@@ -252,7 +253,85 @@ export const connectorManifestSchema = {
                 "person-name"
               ]
             },
+            "items": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "not": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "if": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "then": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "else": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "contains": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "propertyNames": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "unevaluatedItems": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "unevaluatedProperties": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "prefixItems": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
+            "allOf": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
+            "anyOf": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
+            "oneOf": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
             "properties": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
+            "patternProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
+            "$defs": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
+            "definitions": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
+            "dependentSchemas": {
               "type": "object",
               "additionalProperties": {
                 "$ref": "#/$defs/actorAnnotatedSchema"

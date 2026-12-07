@@ -94,7 +94,8 @@ export class WhatsAppMessageLimitExceededError extends Error {
 }
 
 export interface ParsedWhatsAppMessage {
-	author: string;
+	/** The sender's name or phone number, or null for a system notice (encryption banner, security-code change, group event). */
+	author: string | null;
 	content: string;
 	has_attachment?: boolean;
 	id: string;
@@ -158,6 +159,14 @@ export interface WhatsAppChatSummary {
 //   Android: DD/MM/YYYY, HH:MM - Author: Message
 const LINE_RE =
 	/^\s*(?:\[)?(\d{1,4}[/\-.]\d{1,2}[/\-.]\d{1,4}),?\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\s?[APap][Mm])?)(?:\])?\s*[-–]?\s*([^:]+?):\s?(.*)$/;
+// A system notice that happens to contain a colon ("... Learn more: https://...")
+// matches LINE_RE's "<author>: <text>" shape, but its "author" is a sentence, not
+// a person. These are the notice phrasings WhatsApp writes into exports.
+const WHATSAPP_SYSTEM_NOTICE_RE =
+	/^(?:Messages and calls are end-to-end encrypted|Messages to this (?:chat|group) and calls are now secured|Your security code with .+ changed|Disappearing messages\b|.+ (?:turned (?:on|off) disappearing messages|changed (?:the subject|this group's icon|the group description|their phone number)))/i;
+export function isWhatsAppSystemNotice(text: string): boolean {
+	return WHATSAPP_SYSTEM_NOTICE_RE.test(text);
+}
 export const WHATSAPP_ATTACHMENT_RE =
 	/<attached: |<Media omitted>|image omitted|video omitted|audio omitted|document omitted/i;
 const TXT_EXT_RE = /\.txt$/i;
@@ -614,6 +623,8 @@ export function extractWhatsAppChatArtifact(
  */
 interface RawWhatsAppMessage {
 	author: string;
+	/** The text before the colon is a system notice, not a person; it is still hashed as captured so message ids stay stable. */
+	system: boolean;
 	content: string;
 	has_attachment: boolean;
 	sent_at: string;
@@ -656,6 +667,7 @@ class RawWhatsAppLineReader {
 			this.participants.add(author);
 			this.current = {
 				author,
+				system: isWhatsAppSystemNotice(author),
 				content: match[4] || "",
 				has_attachment: false,
 				sent_at: sentAt,
@@ -900,8 +912,8 @@ export function streamWhatsAppChatMessages(
 		const occurrenceIndex = occurrenceSeen.get(dedupeKey) ?? 0;
 		occurrenceSeen.set(dedupeKey, occurrenceIndex + 1);
 		onMessage({
-			author: raw.author,
-			content: raw.content,
+			author: raw.system ? null : raw.author,
+			content: raw.system ? `${raw.author}: ${raw.content}` : raw.content,
 			has_attachment: hasAttachment,
 			id: deriveMessageId(chatId, raw, occurrenceIndex),
 			sent_at: raw.sent_at,
@@ -951,8 +963,8 @@ export async function streamWhatsAppChatMessagesAsync(
 		const occurrenceIndex = occurrenceSeen.get(dedupeKey) ?? 0;
 		occurrenceSeen.set(dedupeKey, occurrenceIndex + 1);
 		pending = onMessage({
-			author: raw.author,
-			content: raw.content,
+			author: raw.system ? null : raw.author,
+			content: raw.system ? `${raw.author}: ${raw.content}` : raw.content,
 			has_attachment: hasAttachment,
 			id: deriveMessageId(chatId, raw, occurrenceIndex),
 			sent_at: raw.sent_at,
