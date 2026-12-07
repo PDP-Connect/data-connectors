@@ -992,3 +992,42 @@ test("a repeated calendar list continuation stops before publishing state", asyn
 		),
 	);
 });
+
+test("a refusal in the middle of calendar event reads keeps independent records and omits events STATE", async () => {
+	const { CalendarApiError } = await import("./api.ts");
+	const ids = ["fixture-first", "fixture-refused", "fixture-last"];
+	const fake = new FakeCalendarClient({
+		calendars: ids.map((id) => ({
+			id, summary: null, primary: false, accessRole: "reader", timeZone: null,
+		})),
+		onListEvents(calendarId) {
+			if (calendarId === "fixture-refused") throw new CalendarApiError(403, "synthetic");
+			return {
+				events: [makeEvent({ id: calendarId })],
+				nextPageToken: null,
+				nextSyncToken: "synthetic-next",
+			};
+		},
+	});
+	const run = makeContext();
+	await collectGoogleCalendar(run.ctx, { clientFactory: () => fake, ...FAKE_TOKEN });
+	assert.deepEqual(
+		fake.calls.filter((call) => call.method === "listEventsPage")
+			.map((call) => (call.args as { calendarId: string }).calendarId),
+		ids,
+	);
+	assert.equal(run.records.filter((r) => r.stream === "calendars").length, 3);
+	assert.deepEqual(
+		run.records.filter((r) => r.stream === "events").map((r) => r.data.id),
+		["fixture-first", "fixture-last"],
+	);
+	assert.ok(lastStateCursor(run.messages, "calendars"));
+	assert.equal(lastStateCursor(run.messages, "events"), undefined);
+	assert.ok(!run.messages.some((m) => m.type === "DETAIL_COVERAGE"));
+	assert.deepEqual(
+		run.messages.flatMap((m) =>
+			m.type === "SKIP_RESULT" ? [[m.stream, m.reason, m.recovery_hint]] : [],
+		),
+		[["events", "calendar_events_access_denied", { action: "retry_by_runtime", retryable: true }]],
+	);
+});

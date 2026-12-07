@@ -506,6 +506,8 @@ export async function collectGoogleCalendar(
 	const requiredCalendarIds = calendars.value.map((c) => c.id);
 	const coveredCalendarIds: string[] = [];
 	let malformedEvents = false;
+	let refusedEvents = false;
+	let hasEventsCheckpoint = false;
 
 	for (const entry of calendars.value) {
 		const priorCalendarState = state.events?.[entry.id];
@@ -537,6 +539,11 @@ export async function collectGoogleCalendar(
 				);
 				return null;
 			}
+			// A calendar-specific denial must not stop the remaining calendars.
+			if (cause instanceof CalendarApiError && cause.status === 403) {
+				refusedEvents = true;
+				return null;
+			}
 			if (
 				!(cause instanceof CalendarApiError) ||
 				!(
@@ -566,13 +573,28 @@ export async function collectGoogleCalendar(
 		) {
 			coveredCalendarIds.push(entry.id);
 		}
+		hasEventsCheckpoint = true;
+	}
+
+	// Hold publication until a later calendar can no longer refuse this run.
+	if (refusedEvents) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "events",
+			reason: "calendar_events_access_denied",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			message:
+				"Google Calendar denied access to some events. Other readable events were saved; the previous sync position was kept.",
+		});
+		return;
+	}
+	if (hasEventsCheckpoint) {
 		await ctx.emit({
 			type: "STATE",
 			stream: "events",
 			cursor: nextEventsState,
 		});
 	}
-
 	if (malformedEvents) return;
 	await emitDetailCoverage(ctx, {
 		stream: "events",
