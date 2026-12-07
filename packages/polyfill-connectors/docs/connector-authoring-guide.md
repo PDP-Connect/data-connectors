@@ -252,9 +252,9 @@ export const orderSchema = z.object({
 A failed request must not cost the user the streams that never needed it. Write down, for each stream, the requests it depends on. When a request fails, skip only the streams that depend on it, and let the other streams finish.
 
 1. Report a failure confined to some streams with a SKIP_RESULT for each of those streams, or with `ctx.reportStreamFailure`. Mark it retryable when a later run can help. Do not loop over every requested stream unless every stream depends on the failed step.
-2. Throw, or let an error end the run, only when no remaining stream can be read. A failed sign-in, a dead session and a rate limit on the whole account are such cases; a transient one ends the run as retryable through `retryablePattern`. A 4xx or 5xx on one endpoint, a parse error on one page, or an endpoint the account does not have is not.
+2. Throw, or let an error end the run, only when no remaining stream can be read. A failed sign-in, a dead session and a rate limit on the whole account are such cases; a transient one ends the run as retryable through `retryablePattern`. Decide from what the failure means, not from its status code alone: a 401 on any request can mean the session is gone, while a 5xx on one endpoint, a parse error on one page, or an endpoint the account does not have usually blocks only the streams that use it.
 3. Read the independent streams first, or read them in a separate block that catches its own errors. A later failure then cannot take them down.
-4. Add a fixture test that fails the step. It asserts that each independent stream emits its records and its STATE, and that each dependent stream emits a SKIP_RESULT and no STATE past unread work.
+4. Add a fixture test that fails the step. It asserts that each independent stream emits its records, and its STATE where the stream saves one, and that each dependent stream emits a SKIP_RESULT and no STATE past unread work.
 
 This rule is about what the connector reads and reports. The run can still end with a `failed` DONE when one stream failed (`reportStreamFailure` does that), and what the app keeps from such a run is the host's decision.
 
