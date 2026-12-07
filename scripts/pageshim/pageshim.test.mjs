@@ -1993,7 +1993,7 @@ test("anthropic: export paths on the PageShim host", {
 
 // resultStreaming models the thin host, which offers page.input.
 for (const resultStreaming of [false, true])
-test(`anthropic: five-part metadata-only shell contract reads part entries through bounded chunks (${resultStreaming ? "streamed" : "one message"})`, {
+test(`anthropic: eight-part split export reads only supported parts through bounded chunks (${resultStreaming ? "streamed" : "one message"})`, {
 	timeout: 300_000,
 }, async () => {
 	const fx = await import("./fixtures/anthropic.mjs");
@@ -2015,7 +2015,6 @@ test(`anthropic: five-part metadata-only shell contract reads part entries throu
 	const partData = [
 		{
 			category: "conversations",
-			filename: "conversations-1.zip",
 			entry: [
 				"conversations.json",
 				[
@@ -2037,7 +2036,6 @@ test(`anthropic: five-part metadata-only shell contract reads part entries throu
 		},
 		{
 			category: "projects",
-			filename: "projects-1.zip",
 			entry: [
 				"projects/project-multipart.json",
 				{
@@ -2057,37 +2055,22 @@ test(`anthropic: five-part metadata-only shell contract reads part entries throu
 		},
 		{
 			category: "light_metadata",
-			filename: "light-metadata-1.zip",
 			entry: ["users.json", [{ full_name: "Sample User" }]],
 		},
-		{
-			category: "memories",
-			filename: "memories-1.zip",
-			entry: ["memories.json", [{ uuid: "out-of-scope-memory" }]],
-		},
-		{
-			category: "design_chats",
-			filename: "design-chats-1.zip",
-			entry: ["design_chats.json", [{ uuid: "out-of-scope-chat" }]],
-		},
 	];
+	const manifest = JSON.parse(readFileSync(
+		new URL("../../connectors/anthropic/__fixtures__/split-export/manifest-live-shape.json", import.meta.url),
+		"utf8",
+	));
+	// The replay's fake host mints part-specific signed URLs by numeric token.
+	const entries = new Map(partData.map(({ category, entry }) => [category, entry]));
 	const archives = new Map(
-		partData.map((part, index) => [
-			`part-${index + 1}`,
-			fx.zipOf([part.entry]),
-		]),
+		manifest.data_files.map((part, index) => {
+			const token = `part-${index + 1}`;
+			part.export_url = `https://claude.ai/export/${fx.ORG}/download/${token}`;
+			return [token, fx.zipOf([entries.get(part.category) ?? ["unconsumed.json", []]])];
+		}),
 	);
-	const manifest = {
-		version: "1",
-		total_files: partData.length,
-		data_files: partData.map((part, index) => ({
-			batch_index: 0,
-			category: part.category,
-			part: index + 1,
-			filename: part.filename,
-			export_url: `https://claude.ai/export/org-syn-0000-0000-0000-000000000001/download/part-${index + 1}`,
-		})),
-	};
 	const shellFixtures = {
 		...c.fixtures,
 		resolve(raw) {
@@ -2130,6 +2113,7 @@ test(`anthropic: five-part metadata-only shell contract reads part entries throu
 	});
 	assert.deepEqual(run.ret, { ok: true }, run.log.slice(-20).join("\n"));
 	assertCleanRun(run);
+	assert.deepEqual(resultStreaming ? run.streamDone.errors : run.result.errors, []);
 	if (resultStreaming) {
 		assert.equal(run.streamResult?.completed, true, run.data.error);
 		run.result = Object.fromEntries(
@@ -2140,8 +2124,10 @@ test(`anthropic: five-part metadata-only shell contract reads part entries throu
 		);
 	}
 	rmSync(spool, { recursive: true, force: true });
-	assert.equal(run.calls.captureDownload, 5);
-	assert.equal(run.calls.extractZipEntries, 5);
+	assert.equal(run.calls.captureDownload, 3);
+	assert.equal(run.calls.extractZipEntries, 3);
+	assert.equal(run.result["claude.account_profile"]?.records?.length, 1);
+	assert.equal(run.result["claude.account_plan"]?.records?.length, 1);
 	assert.ok(
 		run.calls.readZipEntryChunk > 0,
 		"part JSON must be read through the shell chunk API",

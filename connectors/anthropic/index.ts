@@ -3187,6 +3187,7 @@ export async function collectAnthropic({
 					}
 				}
 				if (
+					result.category !== "light_metadata" &&
 					items.some(
 						(item) =>
 							isPlainObject(item) &&

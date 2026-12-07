@@ -518,7 +518,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/anthropic/index.ts",
-			line: 3216,
+			line: 3217,
 			column: 7,
 			category: "ordered_protocol_emission",
 			note: "downloadAndEmitManifest(): finish each classified conversation's accounting and omission SKIP_RESULT in source order before parsed-record emission and checkpoints.",
@@ -532,14 +532,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/anthropic/integration.test.ts",
-			line: 5965,
+			line: 5983,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "Ambiguous parent test: run the clean control fixture before its malformed counterpart and compare stream proofs.",
 		},
 		{
 			path: "connectors/anthropic/integration.test.ts",
-			line: 6016,
+			line: 6034,
 			column: 41,
 			category: "test_assertion_sequencing",
 			note: "Duplicate JSON key test: run each later-value shape and assert the resulting records and proofs.",

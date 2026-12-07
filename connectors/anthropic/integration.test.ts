@@ -4537,6 +4537,24 @@ test("manifest category boundary: absent light_metadata skips only the profile",
 	assertSelfMapped(run, "project_documents", 2);
 });
 
+test("manifest category boundary: profile fields do not affect conversation and message coverage", async () => {
+	const run = await runPartitions([
+		conversationsPart(),
+		COMPLETE_PROJECTS_PART,
+		{
+			...COMPLETE_METADATA_PART,
+			entries: [
+				{
+					name: "users.json",
+					content: [{ full_name: "Browser Owner", chat_messages: null }],
+				},
+			],
+		},
+	]);
+	assertSelfMapped(run, "conversations", 1);
+	assertSelfMapped(run, "messages", 1);
+});
+
 test("manifest category boundary: projects found in conversations do not count toward a present projects category", async () => {
 	const run = await runPartitions([
 		{
