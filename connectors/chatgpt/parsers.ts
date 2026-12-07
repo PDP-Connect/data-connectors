@@ -715,11 +715,6 @@ export function extractMessage(
 
 // ─── Memories ───────────────────────────────────────────────────────────
 
-function memoryUpdatedAt(value: unknown): string | null {
-	if (typeof value === "number") return tsToIso(value);
-	return typeof value === "string" && value ? value : null;
-}
-
 export function buildMemoryRecord(m: RawMemoryEntry): RecordData | null {
 	if (m.id === undefined) {
 		return null;
@@ -731,8 +726,7 @@ export function buildMemoryRecord(m: RawMemoryEntry): RecordData | null {
 			tsToIso(m.created_at) ??
 			tsToIso(m.createdAt) ??
 			tsToIso(m.created_timestamp),
-		// Strings pass through unchanged; an epoch number becomes ISO like created_at.
-		updated_at: memoryUpdatedAt(m.updated_at || m.updatedAt),
+		updated_at: tsToIso(m.updated_at) ?? tsToIso(m.updatedAt),
 		type: m.type || null,
 	};
 }

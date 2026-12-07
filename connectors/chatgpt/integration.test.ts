@@ -10358,12 +10358,7 @@ test("runCustomGptsStream: paginates gizmos/mine and emits STATE when complete",
 	);
 });
 
-test("runCustomGptsStream: hitting the GIZMO_MAX_PAGES safety cap with a cursor still present is truncation — no coverage, no STATE", async () => {
-	// An account with more gizmos than 50 full pages can list. Every page
-	// returns a fresh cursor (the source genuinely has more), so the cap fires
-	// WHILE there is still more to walk — the exact scenario the review's
-	// Finding 1 named as previously invisible to this fix's own
-	// coverage/cursor machinery.
+test("custom GPTs reach the provider end beyond the former cap", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	let calls = 0;
 	const api: ChatGptApi = {
@@ -10375,7 +10370,7 @@ test("runCustomGptsStream: hitting the GIZMO_MAX_PAGES safety cap with a cursor 
 			return {
 				status: 200,
 				json: {
-					cursor: `page-${calls + 1}`,
+					cursor: calls < 52 ? `page-${calls + 1}` : null,
 					items: [{ id: `g-${calls}`, display_name: `GPT ${calls}` }],
 				},
 			};
@@ -10391,34 +10386,11 @@ test("runCustomGptsStream: hitting the GIZMO_MAX_PAGES safety cap with a cursor 
 
 	await runCustomGptsStream(deps);
 
-	assert.ok(
-		calls > 50,
-		"sanity: the walk actually reached past the 50-page cap",
-	);
-	assert.equal(
-		harness.emitted.filter((r) => r.stream === "custom_gpts").length > 0,
-		true,
-		"gizmos genuinely listed before the cap still emit — only the coverage CLAIM is withheld",
-	);
+	assert.equal(calls, 52);
 	const coverage = customGptsCoverage(harness.protocolMessages);
-	assert.equal(
-		coverage,
-		undefined,
-		"a cap-truncated scan must not claim coverage over its partial prefix",
-	);
-	assert.equal(
-		harness.protocolMessages.filter(
-			(m) => m.type === "STATE" && m.stream === "custom_gpts",
-		).length,
-		0,
-		"a cap-truncated scan must not commit STATE",
-	);
-	const skip = harness.protocolMessages.find(
-		(m): m is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
-			m.type === "SKIP_RESULT",
-	);
-	assert.ok(skip);
-	assert.equal(skip.reason, "pagination_cap_truncated");
+	assert.equal(coverage?.covered, 52);
+	assert.ok(harness.protocolMessages.some((message) => message.type === "STATE"));
+
 });
 
 test("runCustomGptsStream: hitting the GIZMO_MAX_PAGES cap exactly when the source also runs out (no next cursor) is honest completion", async () => {
@@ -11073,12 +11045,7 @@ test("runSharedConversationsStream: a short last page that overlaps the previous
 	assert.equal(coverage.covered, 101);
 });
 
-test("runSharedConversationsStream: hitting the PAGINATION_SAFETY_LIMIT with more full pages remaining is truncation — no coverage, no STATE, no fingerprint pruning", async () => {
-	// 51 full (100-item) pages so offset crosses the 5000-item safety cap while
-	// every page is still full — unambiguous proof there was more to list.
-	// Finding 1's concrete scenario: this must not (a) prune fingerprint
-	// carry-forward entries the walk never observed, or (b) emit a false
-	// considered===covered proof of completeness.
+test("shared links reach the provider end beyond the former cap", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	let calls = 0;
 	const api: ChatGptApi = {
@@ -11093,7 +11060,7 @@ test("runSharedConversationsStream: hitting the PAGINATION_SAFETY_LIMIT with mor
 				title: `Share ${calls}-${idx}`,
 				create_time: 1_700_000_000,
 			}));
-			return { status: 200, json: { items } };
+			return { status: 200, json: { items: calls <= 52 ? items : [] } };
 		},
 	};
 	const deps: StreamDeps = {
@@ -11108,36 +11075,11 @@ test("runSharedConversationsStream: hitting the PAGINATION_SAFETY_LIMIT with mor
 
 	await runSharedConversationsStream(deps);
 
-	assert.ok(
-		calls > 50,
-		"sanity: the walk actually paged past the 5000-item cap",
-	);
-	assert.equal(
-		harness.emitted.filter((r) => r.stream === "shared_conversations").length >
-			0,
-		true,
-		"shares genuinely listed before the cap still emit — only the coverage CLAIM is withheld",
-	);
+	assert.equal(calls, 53);
 	const coverage = sharedConversationsCoverage(harness.protocolMessages);
-	assert.equal(
-		coverage,
-		undefined,
-		"a cap-truncated scan must not claim coverage over its partial prefix",
-	);
-	const states = harness.protocolMessages.filter(
-		(m) => m.type === "STATE" && m.stream === "shared_conversations",
-	);
-	assert.equal(
-		states.length,
-		0,
-		"a cap-truncated scan must not commit STATE (and therefore never prunes fingerprints)",
-	);
-	const skip = harness.protocolMessages.find(
-		(m): m is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
-			m.type === "SKIP_RESULT",
-	);
-	assert.ok(skip);
-	assert.equal(skip.reason, "pagination_cap_truncated");
+	assert.equal(coverage?.covered, 5200);
+	assert.ok(harness.protocolMessages.some((message) => message.type === "STATE"));
+
 });
 
 test("runSharedConversationsStream: 404 → SKIP_RESULT('not_available'), no record", async () => {

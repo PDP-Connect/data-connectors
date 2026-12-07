@@ -3250,7 +3250,6 @@ export async function processConversationDetail(
 }
 
 const PAGINATION_SAFETY_LIMIT = 5000;
-const GIZMO_MAX_PAGES = 50;
 // Bound each search walk for scheduling; a saved boundary resumes the older history next run.
 const CONVERSATION_SEARCH_SLICE = 5000;
 
@@ -3472,6 +3471,16 @@ function buildChatGptRejectAwareFullScanCoverageMessage(
 	});
 }
 
+function reportOwnedListStalled(deps: StreamDeps, stream: "custom_gpts" | "shared_conversations"): void {
+	deps.emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason: "owned_list_stalled",
+		message: "The source did not advance, so this run could not verify the full list.",
+		recovery_hint: { action: "retry_by_runtime", retryable: true },
+	});
+}
+
 export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 	deps.emit({
 		type: "PROGRESS",
@@ -3481,17 +3490,9 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 	let cursor: string | null = null;
 	let pages = 0;
 	let anyError = false;
-	// The enumerated boundary: every gizmo `/gizmos/mine` listed across all pages,
-	// counted here at the enumeration site. Deliberately NOT the emitted count —
-	// a raw item `buildGizmoRecord` drops is still an item the source listed, and
-	// aliasing the two would let a run that dropped everything read as complete
-	// (`DetailCoverageParams.considered`).
-	let considered = 0;
-	// Items actually emitted. A rejected item (no usable id) is neither emitted
-	// nor suppressed-as-unchanged (no fingerprint gate on this stream), so it
-	// does NOT count toward `covered` — leaving `considered > covered` on any
-	// run with a reject, per `DetailCoverageParams.covered`'s contract.
-	let covered = 0;
+	const ids = new Set<string>();
+	const cursors = new Set<string>();
+	let rejected = 0;
 	do {
 		const qs = cursor
 			? `?cursor=${encodeURIComponent(cursor)}&limit=100`
@@ -3515,46 +3516,29 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 			anyError = true;
 			break;
 		}
-		considered += page.items.length;
+		const before = ids.size;
+		const rejectedBefore = rejected;
 		for (const raw of page.items) {
 			const rec = buildGizmoRecord(raw);
-			if (rec) {
-				await deps.emitRecord("custom_gpts", rec);
-				covered += 1;
-			} else {
+			if (typeof rec?.id !== "string" || !rec.id.trim()) {
+				rejected += 1;
 				emitChatGptShapeCheckFailed("custom_gpts", raw, "missing id");
+				continue;
 			}
+			if (ids.has(rec.id)) continue;
+			ids.add(rec.id);
+			await deps.emitRecord("custom_gpts", rec);
 		}
-		// Cursor pagination is gizmo-specific (the other list endpoints in this
-		// file use offset/limit), so it is read directly off the parsed body
-		// here rather than folded into the shared classifier's generic item shape.
-		cursor = (res.json?.cursor as string | null | undefined) ?? null;
+		const next = res.json?.cursor;
+		cursor = typeof next === "string" && next ? next : null;
 		pages += 1;
-		if (pages > GIZMO_MAX_PAGES) {
-			if (cursor !== null) {
-				// The source handed back another cursor — there is genuinely more to
-				// list — and the cap stopped the walk before following it. Treated
-				// identically to a fetch/parse failure: the enumerated boundary is a
-				// truncated prefix, not the whole account, so it must not prove
-				// coverage or commit STATE below.
-				deps.emit({
-					type: "SKIP_RESULT",
-					stream: "custom_gpts",
-					reason: "pagination_cap_truncated",
-					message: `gizmos/mine pagination stopped at the ${GIZMO_MAX_PAGES}-page safety cap with more pages remaining`,
-					recovery_hint: {
-						action: "retry_on_connector_upgrade",
-						retryable: false,
-					},
-					diagnostics: { pages, considered },
-				});
-				anyError = true;
-			}
-			// cursor === null here means the last page ALSO happened to be the
-			// final one (no more cursor to follow) — the cap and natural
-			// completion coincided, so this is honest completion, not truncation.
+		if ((cursor !== null && cursors.has(cursor)) ||
+			(page.items.length > 0 && ids.size === before && (cursor !== null || rejected === rejectedBefore))) {
+			reportOwnedListStalled(deps, "custom_gpts");
+			anyError = true;
 			break;
 		}
+		if (cursor !== null) cursors.add(cursor);
 	} while (cursor);
 	if (!anyError) {
 		deps.emit({
@@ -3562,19 +3546,12 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 			stream: "custom_gpts",
 			cursor: { fetched_at: stateFetchedAt(deps) },
 		});
-		// `custom_gpts` is a full scan with no detail-hydration phase, so the
-		// enumerated boundary is its own coverage. Emitting this only on a clean
-		// pass is the point: an account that owns zero gizmos then proves
-		// considered === covered === 0 instead of leaving a committed checkpoint
-		// with no positive evidence behind it, while every failure path above
-		// breaks out before reaching here and proves nothing. `covered` may be
-		// strictly less than `considered` when a listed gizmo was rejected for a
-		// missing id — see the reject-tracking comment above.
+		// A clean walk counts each owned ID once; rejected rows are not covered.
 		deps.emit(
 			buildChatGptRejectAwareFullScanCoverageMessage(
 				"custom_gpts",
-				considered,
-				covered,
+				ids.size + rejected,
+				ids.size,
 			),
 		);
 	}
@@ -3602,6 +3579,7 @@ export async function runSharedConversationsStream(
 	const limit = 100;
 	let sawError = false;
 	let sawRejected = false;
+	let crossedEmptyPage = false;
 	let page = 0;
 	// The enumerated boundary: every share `/shared_conversations` listed across
 	// all pages, counted here at the enumeration site. Deliberately NOT the
@@ -3617,10 +3595,11 @@ export async function runSharedConversationsStream(
 	let covered = 0;
 	const seenShareIds = new Set<string>();
 	for (;;) {
+		const reply = await deps.api.fetch(
+			`/shared_conversations?offset=${offset}&limit=${limit}&order=created`,
+		);
 		const classified = classifyChatGptListPage<RawSharedConversation>(
-			await deps.api.fetch(
-				`/shared_conversations?offset=${offset}&limit=${limit}&order=created`,
-			),
+			reply,
 			{
 				stream: "shared_conversations",
 				endpointLabel: "shared_conversations",
@@ -3636,7 +3615,19 @@ export async function runSharedConversationsStream(
 			break;
 		}
 		const { items } = classified;
+		const total = reply.json?.total;
+		const more =
+			typeof total === "number" &&
+			Number.isSafeInteger(total) &&
+			offset + items.length < total;
 		if (!items.length) {
+			if (more) {
+				// Shared links use offset/limit and report the inventory total.
+				// An empty page below that total is not the end of the inventory.
+				crossedEmptyPage = true;
+				offset += limit;
+				continue;
+			}
 			break;
 		}
 		// A share listed again on a later page (the list shifted under the
@@ -3645,7 +3636,7 @@ export async function runSharedConversationsStream(
 		let fresh = 0;
 		let repeated = 0;
 		for (const s of items) {
-			const rec = buildSharedConversationRecord(s);
+			const rec = s && typeof s === "object" ? buildSharedConversationRecord(s) : null;
 			if (!rec) {
 				considered += 1;
 				sawRejected = true;
@@ -3669,7 +3660,7 @@ export async function runSharedConversationsStream(
 				await deps.emitRecord("shared_conversations", rec);
 			}
 		}
-		if (fresh === 0 && repeated > 0) {
+		if (fresh === 0 && (repeated > 0 || items.length >= limit || more)) {
 			deps.emit({
 				type: "SKIP_RESULT",
 				stream: "shared_conversations",
@@ -3682,31 +3673,14 @@ export async function runSharedConversationsStream(
 			sawError = true;
 			break;
 		}
-		if (items.length < limit) {
-			break;
-		}
+		if (!more && items.length < limit) break;
 		offset += items.length;
-		if (offset > PAGINATION_SAFETY_LIMIT) {
-			// Reaching this line means the just-fetched page was a FULL page
-			// (`items.length === limit`, or the `items.length < limit` check above
-			// would already have broken the loop) — the source has more to give
-			// and the cap stopped the walk short of it. Treated identically to a
-			// fetch/parse failure: the enumerated boundary is a truncated prefix,
-			// not the whole account.
-			deps.emit({
-				type: "SKIP_RESULT",
-				stream: "shared_conversations",
-				reason: "pagination_cap_truncated",
-				message: `shared_conversations pagination stopped at the ${PAGINATION_SAFETY_LIMIT}-item safety cap with more items remaining`,
-				recovery_hint: {
-					action: "retry_on_connector_upgrade",
-					retryable: false,
-				},
-				diagnostics: { offset, considered },
-			});
-			sawError = true;
-			break;
-		}
+	}
+	// Salvage later shares, but an empty slot in a nonempty inventory does
+	// not prove an exhaustive scan and must not prune existing fingerprints.
+	if (!sawError && crossedEmptyPage) {
+		reportOwnedListStalled(deps, "shared_conversations");
+		sawError = true;
 	}
 	if (!sawError) {
 		// Only prune after a clean full pass — an aborted/errored scan or a

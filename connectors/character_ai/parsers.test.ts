@@ -21,6 +21,7 @@ import {
 	collectCharacterAi,
 	ensureCharacterAiSession,
 	hasCharacterAiSession,
+	neoFetch,
 	normalizeCharacterAiTerminalError,
 	probeCharacterAiSession,
 } from "./index.ts";
@@ -105,6 +106,7 @@ interface FakePageOptions {
 	/** The next N page.evaluate calls reject as if the page navigated under them. */
 	interruptions?: { count: number };
 	title?: string;
+	cookie?: string;
 }
 
 function fakePage(
@@ -157,7 +159,7 @@ function fakePage(
 			Object.defineProperty(globalThis, "document", {
 				configurable: true,
 				value: {
-					cookie: "",
+					cookie: opts.cookie ?? "",
 					title: opts.title ?? "character.ai",
 					getElementById: (id: string) =>
 						id === "__NEXT_DATA__" ? { textContent: nextData } : null,
@@ -373,17 +375,23 @@ test("chat list fixture parses; an empty next_token ends the list", () => {
 	assert.equal(record.character_name, "Synthetic character_name 4 lorem");
 });
 
-test("turns fixture parses with a next token, and turns from another chat are refused", () => {
+test("turns fixture parses with a next token, and turns from another chat are counted without dropping own turns", () => {
 	const page = parseTurnsPage(
 		fixture("get-neo-turns-uuid.json"),
 		FIXTURE_CHAT_ID,
 	);
 	assert.equal(page.items.length, 3);
 	assert.ok(page.nextToken);
-	assert.throws(
-		() => parseTurnsPage(fixture("get-neo-turns-uuid.json"), CHAT_IDS[1] ?? ""),
-		CharacterAiPayloadError,
+	const foreign = turnsFor(CHAT_IDS[1] ?? "");
+	const own = fixture("get-neo-turns-uuid.json");
+	assert.ok(Array.isArray(own.turns) && Array.isArray(foreign.turns));
+	const mixed = parseTurnsPage(
+		{ ...own, turns: [...own.turns, foreign.turns[0]] },
+		FIXTURE_CHAT_ID,
 	);
+	assert.deepEqual(mixed.items, page.items);
+	assert.equal(mixed.unkeyed, 1);
+	assert.equal(mixed.foreignOnly, false);
 	assert.throws(
 		() => parseTurnsPage({ turns: "nope" }, FIXTURE_CHAT_ID),
 		/character_ai_invalid_payload/,
@@ -1703,6 +1711,33 @@ function sessionArgs(
 }
 
 const noDelay = async (): Promise<void> => {};
+
+test("malformed cookie is unreadable, not signed out or a sign-in handoff", async () => {
+	const page = fakePage(defaultRoute(), [], {
+		token: null,
+		cookie: "HTTP_AUTHORIZATION=%",
+	});
+	const session = sessionArgs(page);
+	const response = await neoFetch(page, { path: "/user/", query: {}, timeoutMs: 1000 });
+	assert.equal(response.malformedToken, true);
+	assert.equal(await checkCharacterAiSession(page), "unknown");
+	await assert.rejects(ensureCharacterAiSession(session.args, noDelay), /character_ai_interrupted/);
+	assert.deepEqual(session.handoffs, []);
+});
+
+test("foreign-only turn pages advance to the next token; unbounded walk reaches the last page", async () => {
+	const other = CHAT_IDS[1] ?? "";
+	const result = await walkTokenPages({
+		keyOf: (turn) => turn.turn_key.turn_id,
+		fetchPage: async (token) => parseTurnsPage(
+			token === null ? turnsFor(other, "next") : turnsFor(FIXTURE_CHAT_ID, null),
+			FIXTURE_CHAT_ID,
+		),
+	});
+	assert.equal(result.complete, true);
+	assert.equal(result.unkeyed, 3);
+	assert.equal(result.items.length, 3);
+});
 
 test("a signed-in page is verified in place and never moved", async () => {
 	const visits: string[] = [];

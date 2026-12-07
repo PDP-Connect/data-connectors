@@ -119,8 +119,6 @@ import {
 const HOME = "https://character.ai/";
 const ORIGIN = "https://character.ai";
 const REQUEST_TIMEOUT_MS = 30_000;
-const MAX_CHAT_LIST_PAGES = 200;
-const MAX_TURN_PAGES = 2000;
 const PAGE_DELAY_MS = 150;
 
 type PageHandle = BrowserCollectContext["page"];
@@ -139,6 +137,7 @@ export interface NeoResponse {
 	/** The body was not JSON (an HTML or plain-text page from a JSON endpoint). */
 	nonJson: boolean;
 	noToken: boolean;
+	malformedToken?: boolean;
 	status: number;
 	wrongOrigin: boolean;
 }
@@ -182,9 +181,14 @@ export function neoFetch(
 			const match = (document.cookie || "").match(
 				/(?:^|;\s*)HTTP_AUTHORIZATION=([^;]+)/,
 			);
-			token = match?.[1]
-				? decodeURIComponent(match[1]).replace(/^"|"$/g, "")
-				: null;
+			try {
+				token = match?.[1]
+					? decodeURIComponent(match[1]).replace(/^"|"$/g, "")
+					: null;
+			} catch {
+				// An unreadable local cookie does not prove the owner signed out.
+				return { ...empty, malformedToken: true };
+			}
 		}
 		if (typeof token !== "string" || token.length === 0) {
 			return { ...empty, noToken: true };
@@ -276,6 +280,13 @@ function classifyFailure(
 			"auth",
 			0,
 			"character_ai_auth_failed: the browser tab is not on character.ai",
+		);
+	}
+	if (response.malformedToken) {
+		return new NeoRequestError(
+			"unavailable",
+			0,
+			"character_ai_interrupted: the browser session cookie could not be read",
 		);
 	}
 	if (response.noToken) {
@@ -754,7 +765,6 @@ function fetchChats(page: PageHandle): Promise<WalkResult<ChatRow>> {
 			return parseChatsPage(await neoGetJson(page, "/chats/recent/", query));
 		},
 		keyOf: (row) => row.chatId,
-		maxPages: MAX_CHAT_LIST_PAGES,
 	});
 }
 
@@ -768,7 +778,9 @@ interface GapOutcome {
 	message: string;
 }
 
-type TurnsOutcome = { ok: true; turns: ApiTurn[] } | GapOutcome;
+type TurnsOutcome =
+	| { ok: true; turns: ApiTurn[]; foreignTurns: number }
+	| GapOutcome;
 
 function gapOutcome(
 	reason: GapReason,
@@ -809,7 +821,6 @@ async function fetchTurns(
 				);
 			},
 			keyOf: (turn) => turn.turn_key.turn_id,
-			maxPages: MAX_TURN_PAGES,
 		});
 	} catch (error) {
 		if (error instanceof NeoRequestError && error.kind === "not_found") {
@@ -836,7 +847,7 @@ async function fetchTurns(
 			`turn list ${walk.reason}`,
 		);
 	}
-	return { ok: true, turns: walk.items };
+	return { ok: true, turns: walk.items, foreignTurns: walk.unkeyed };
 }
 
 interface TurnSort {
@@ -1164,21 +1175,26 @@ async function processChat(
 		}
 		return { status: "withheld", recordInScope, recordEmitted: false };
 	}
-	const { turns } = outcome;
+	const { turns, foreignTurns } = outcome;
 	// A chat outside the chats scope is read only for its messages: its
 	// record is not emitted (the runtime would drop it, and a dropped record
 	// holds back the run's bounded progress).
-	const recordEmitted = recordInScope && wholeInWindow(scope, turns);
+	const recordEmitted =
+		recordInScope && wholeInWindow(scope, turns) && foreignTurns === 0;
 	if (recordEmitted) {
 		const parent = chat.character_name
 			? chat
 			: { ...chat, character_name: characterNameFromTurns(chat, turns) };
 		await ctx.emitRecord("chats", buildChatRecord(parent, hydrationOf(turns)));
-	} else if (recordInScope) {
+	} else if (recordInScope && foreignTurns === 0) {
 		connectorDiagnostic("character_ai", "chat_record_past_window", {});
 	}
 	if (!scope.wantMessages) {
-		return { status: "emitted", recordInScope, recordEmitted };
+		return {
+			status: foreignTurns > 0 ? "withheld" : "emitted",
+			recordInScope,
+			recordEmitted,
+		};
 	}
 	deps.tally.turnsRead += turns.length;
 	const sorted = sortTurns(scopedTurns(scope, turns));
@@ -1190,6 +1206,13 @@ async function processChat(
 	// stored as it is keeps the chat as a gap (it is not covered), but no
 	// longer holds back the rest of the chat.
 	await emitTurns(ctx, sorted.storable);
+	if (foreignTurns > 0) {
+		await recordGap(ctx, chat.chat_id, gapOutcome(
+			"retry_exhausted", "chat_turns_unreadable",
+			`${foreignTurns} turn(s) belonged to a different chat and were skipped`,
+		), deps);
+		return { status: "withheld", recordInScope, recordEmitted: false };
+	}
 	const [unstorable] = sorted.unstorable;
 	if (unstorable) {
 		await recordGap(

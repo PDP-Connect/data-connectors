@@ -3823,7 +3823,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -4714,7 +4714,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.30",
+				"version": "0.3.31",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
