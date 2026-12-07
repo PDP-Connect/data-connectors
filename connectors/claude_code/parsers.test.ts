@@ -492,3 +492,20 @@ test("buildUsageRecord: malformed daily entries are dropped, not crashed on", ()
 		},
 	]);
 });
+
+test("buildUsageRecord: a date that never happened is dropped, a leap day is kept", () => {
+	const rec = buildUsageRecord({
+		dailyActivity: [
+			{ date: "2026-02-30" },
+			{ date: "2026-13-01" },
+			{ date: "2026-02-29" },
+			{ date: "2028-02-29" },
+		],
+		dailyModelTokens: [{ date: "2026-04-31", tokensByModel: { m: 1 } }],
+	});
+	assert.deepEqual(
+		(rec.daily_activity as Array<{ date: string }>).map((row) => row.date),
+		["2028-02-29"],
+	);
+	assert.deepEqual(rec.daily_model_tokens, []);
+});

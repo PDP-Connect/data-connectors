@@ -436,7 +436,20 @@ function buildModelUsageRecords(
 	);
 }
 
-const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
+const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** A real Gregorian calendar date in YYYY-MM-DD form, not just its shape:
+ * 2026-02-30 is unreadable, not a day activity happened on. */
+function isCalendarDate(value: string): boolean {
+	const match = YMD_RE.exec(value);
+	if (match === null) return false;
+	const year = Number(match[1]);
+	const month = Number(match[2]);
+	const day = Number(match[3]);
+	const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+	const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+	return month >= 1 && month <= 12 && day >= 1 && day <= (days[month - 1] ?? 0);
+}
 
 interface RawDailyActivity {
 	date?: unknown;
@@ -455,7 +468,7 @@ function buildDailyActivityRecords(
 	for (const raw of dailyActivity) {
 		const d = (raw ?? {}) as RawDailyActivity;
 		const date = readStr(d.date);
-		if (!(date && YMD_RE.test(date))) {
+		if (!(date && isCalendarDate(date))) {
 			continue;
 		}
 		out.push({
@@ -483,7 +496,7 @@ function buildDailyModelTokensRecords(
 	for (const raw of dailyModelTokens) {
 		const d = (raw ?? {}) as RawDailyModelTokens;
 		const date = readStr(d.date);
-		if (!(date && YMD_RE.test(date))) {
+		if (!(date && isCalendarDate(date))) {
 			continue;
 		}
 		const tokensByModel: Record<string, number> = {};
