@@ -123,7 +123,7 @@ test("listCalendars rejects a wrong-shaped second page instead of returning the 
 	assert.equal(transport.calls.length, 2);
 });
 
-test("listCalendars still resolves empty for an omitted items field and drops entries without an id", async () => {
+test("listCalendars still resolves empty for an omitted items field but rejects entries without an id", async () => {
 	for (const body of [{}, { nextPageToken: null }]) {
 		const transport = makeFetch([jsonResponse(body)]);
 		const client = new GoogleCalendarClient({
@@ -140,10 +140,9 @@ test("listCalendars still resolves empty for an omitted items field and drops en
 		accessToken: "synthetic-token",
 		fetch: transport.fetch,
 	});
-	const calendars = await client.listCalendars();
-	assert.deepEqual(
-		calendars.map((calendar) => calendar.id),
-		["cal2"],
+	await assert.rejects(
+		() => client.listCalendars(),
+		CalendarListUnreadableError,
 	);
 });
 
@@ -281,7 +280,10 @@ test("listEventsPage preserves an empty success body", async () => {
 		accessToken: "synthetic-calendar-test",
 		fetch: transport.fetch,
 	});
-	assert.deepEqual((await client.listEventsPage("synthetic-calendar")).events, []);
+	assert.deepEqual(
+		(await client.listEventsPage("synthetic-calendar")).events,
+		[],
+	);
 });
 
 test("listEventsPage propagates a rejected transport without retrying", async () => {

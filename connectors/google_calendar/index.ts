@@ -52,7 +52,9 @@ import { google_calendarPacingProfile } from "../../packages/polyfill-connectors
 import {
 	CalendarApiError,
 	type CalendarEvent,
+	CalendarEventsUnreadableError,
 	type CalendarListEntry,
+	CalendarListUnreadableError,
 	CalendarSyncTokenExpiredError,
 	GoogleCalendarClient,
 } from "./api.ts";
@@ -194,6 +196,7 @@ async function pageThroughEvents(args: {
 }): Promise<Omit<EventsSyncResult, "fullResync">> {
 	const { calendarId, client, ctx, cursor, maxPages, syncToken } = args;
 	let pageToken = args.startPageToken;
+	const seenTokens = new Set(pageToken ? [pageToken] : []);
 	let nextSyncToken: string | null = null;
 	const walk = await walkPagesWithCeiling({
 		maxPages,
@@ -223,6 +226,14 @@ async function pageThroughEvents(args: {
 						}),
 				(value) => ({ status: 200, value }),
 			);
+			const nextPageToken = page.value.nextPageToken ?? undefined;
+			if (nextPageToken) {
+				if (seenTokens.has(nextPageToken))
+					throw new CalendarEventsUnreadableError(
+						"calendar_events_repeated_page_token",
+					);
+				seenTokens.add(nextPageToken);
+			}
 			await ctx.progress(
 				`Fetched Google Calendar events page ${String(pageNumber)}`,
 				{
@@ -236,8 +247,8 @@ async function pageThroughEvents(args: {
 					await ctx.emitRecord("events", record);
 				}
 			}
-			pageToken = page.value.nextPageToken ?? undefined;
-			nextSyncToken = page.value.nextSyncToken ?? nextSyncToken;
+			pageToken = nextPageToken;
+			if (!pageToken) nextSyncToken = page.value.nextSyncToken;
 			return Boolean(pageToken);
 		},
 	});
@@ -374,6 +385,34 @@ interface CalendarCollectOptions {
 	readonly maxPagesPerCalendar?: number;
 }
 
+function originalError(error: unknown): unknown {
+	return error instanceof Error && "originalCause" in error
+		? error.originalCause
+		: error;
+}
+
+function unreadableSuccess(error: unknown): boolean {
+	return (
+		error instanceof CalendarApiError &&
+		error.status >= 200 &&
+		error.status < 300
+	);
+}
+
+async function skipUnreadable(
+	ctx: CollectContext,
+	stream: "calendars" | "events",
+	reason: string,
+): Promise<void> {
+	await ctx.emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason,
+		message:
+			"A Google Calendar page could not be read; the previous sync position was kept.",
+	});
+}
+
 export async function collectGoogleCalendar(
 	ctx: CollectContext,
 	options: CalendarCollectOptions = {},
@@ -413,10 +452,27 @@ export async function collectGoogleCalendar(
 		: new GoogleCalendarClient({ accessToken });
 
 	const state = (ctx.state as GoogleCalendarState) ?? {};
-	const calendars = await httpGovernor.request(
-		() => client.listCalendars(),
-		(value) => ({ status: 200, value }),
-	);
+	const calendars = await httpGovernor
+		.request(
+			() => client.listCalendars(),
+			(value) => ({ status: 200, value }),
+		)
+		.catch(async (error: unknown) => {
+			const cause = originalError(error);
+			if (
+				!(cause instanceof CalendarListUnreadableError) &&
+				!unreadableSuccess(cause)
+			)
+				throw error;
+			const reason =
+				cause instanceof CalendarListUnreadableError
+					? cause.reason
+					: "calendar_list_malformed_page";
+			if (wantsCalendars) await skipUnreadable(ctx, "calendars", reason);
+			if (wantsEvents) await skipUnreadable(ctx, "events", reason);
+			return null;
+		});
+	if (calendars === null) return;
 
 	const calendarsCursor = openFingerprintCursor(state.calendars);
 	if (wantsCalendars) {
@@ -443,6 +499,7 @@ export async function collectGoogleCalendar(
 	};
 	const requiredCalendarIds = calendars.value.map((c) => c.id);
 	const coveredCalendarIds: string[] = [];
+	let malformedEvents = false;
 
 	for (const entry of calendars.value) {
 		const priorCalendarState = state.events?.[entry.id];
@@ -458,11 +515,22 @@ export async function collectGoogleCalendar(
 			maxPages: maxPagesPerCalendar,
 			priorSyncToken: priorCalendarState?.sync_token,
 			priorPageToken: priorCalendarState?.next_page_token,
-		}).catch((error: unknown) => {
-			const cause =
-				error instanceof Error && "originalCause" in error
-					? error.originalCause
-					: error;
+		}).catch(async (error: unknown) => {
+			const cause = originalError(error);
+			if (
+				cause instanceof CalendarEventsUnreadableError ||
+				unreadableSuccess(cause)
+			) {
+				malformedEvents = true;
+				await skipUnreadable(
+					ctx,
+					"events",
+					cause instanceof CalendarEventsUnreadableError
+						? cause.reason
+						: "calendar_events_malformed_page",
+				);
+				return null;
+			}
 			if (
 				!(cause instanceof CalendarApiError) ||
 				!(
@@ -499,6 +567,7 @@ export async function collectGoogleCalendar(
 		});
 	}
 
+	if (malformedEvents) return;
 	await emitDetailCoverage(ctx, {
 		stream: "events",
 		stateStream: "events",

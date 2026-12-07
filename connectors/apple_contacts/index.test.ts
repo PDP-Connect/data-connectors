@@ -6,7 +6,9 @@ import { test } from "node:test";
 import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import type { DiscoveryFetch, DiscoveryFetchResponse } from "./discovery.ts";
-import { collectAddressBook } from "./index.ts";
+import { collectAddressBook, deriveGroups } from "./index.ts";
+import { buildVCard } from "./test-carddav-server.ts";
+import { parseVCards } from "./vcard.ts";
 
 const BOOK_URL = "https://contacts.example/addressbooks/owner/card/";
 const BOOK_KEY = "https://contacts.example/addressbooks/owner/card";
@@ -133,4 +135,74 @@ test("collectAddressBook: legacy token without an initialization boundary re-enu
 		["", "next-token"],
 		"the initialized follow-up must resume its quiet token",
 	);
+});
+
+for (const prior of [undefined, "stale-token"]) {
+	test(`collectAddressBook: terminal REPORT 507 uses the full snapshot (${prior ?? "initial"})`, async () => {
+		const syncTokens: string[] = [];
+		let snapshots = 0;
+		const fetchImpl: DiscoveryFetch = (_url, init) => {
+			if (init.body?.includes("sync-collection")) {
+				syncTokens.push(
+					/<D:sync-token>(.*?)<\/D:sync-token>/.exec(init.body)?.[1] ?? "",
+				);
+				return Promise.resolve({ ...response(""), status: 507 });
+			}
+			assert.match(init.body ?? "", /addressbook-query/);
+			snapshots++;
+			return Promise.resolve(response(multigetResponse));
+		};
+		const state = prior
+			? {
+					contacts: {
+						[BOOK_KEY]: {
+							fingerprints: {},
+							sync_token: prior,
+							initial_sync_completed: true,
+						},
+					},
+				}
+			: {};
+		const records: RecordData[] = [];
+		const result = await collectAddressBook({
+			authHeader: "Basic fixture",
+			book: { url: BOOK_URL },
+			bookCursor: openFingerprintCursor({ fingerprints: {} }),
+			collectionMode: undefined,
+			emit: () => Promise.resolve(),
+			emitRecord: (_stream, data) => {
+				records.push(data);
+				return Promise.resolve();
+			},
+			fetchImpl,
+			newState: structuredClone(state),
+			progress: () => Promise.resolve(),
+			requested: new Map([["contacts", {}]]),
+			state,
+			trustedOrigins: ["https://contacts.example"],
+		});
+		assert.deepEqual(syncTokens, prior ? [prior, ""] : [""]);
+		assert.equal(snapshots, 1);
+		assert.equal(result.contactsBoundaryEstablished, true);
+		assert.equal(result.contactsConsidered, 3);
+		assert.equal(result.contactsCovered, 3);
+		assert.equal(records.length, 3);
+	});
+}
+
+test("derived categories expose the same provider UID as contacts", () => {
+	const [card] = parseVCards(
+		buildVCard({ uid: "provider-uid", fn: "Example", categories: ["Family"] }),
+	);
+	assert.ok(card);
+	assert.deepEqual(
+		deriveGroups(BOOK_URL, [{ card, uid: "record-id" }])[0]?.member_uids,
+		["provider-uid"],
+	);
+});
+
+test("fixture vCards round trip a display name with backslash and newline", () => {
+	const name = "Back\\slash\nNext";
+	const [card] = parseVCards(buildVCard({ uid: "fixture", fn: name }));
+	assert.equal(card?.fn, name);
 });

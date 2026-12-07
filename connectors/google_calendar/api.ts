@@ -59,10 +59,27 @@ export class CalendarSyncTokenExpiredError extends Error {
  *  be told apart from a genuinely empty list. The message never echoes
  *  the response body. */
 export class CalendarListUnreadableError extends Error {
-	constructor() {
+	readonly reason: string;
+
+	constructor(reason = "calendar_list_malformed_page") {
 		super("google_calendar_unreadable_calendar_list");
+		this.reason = reason;
 		this.name = "CalendarListUnreadableError";
 	}
+}
+
+export class CalendarEventsUnreadableError extends Error {
+	readonly reason: string;
+
+	constructor(reason = "calendar_events_malformed_page") {
+		super(reason);
+		this.reason = reason;
+		this.name = "CalendarEventsUnreadableError";
+	}
+}
+
+function isMalformedToken(value: unknown): boolean {
+	return value != null && (typeof value !== "string" || value.trim() === "");
 }
 
 export interface CalendarListEntry {
@@ -226,6 +243,7 @@ export class GoogleCalendarClient {
 	 *  connector fingerprint-gates emit, not this client). */
 	async listCalendars(): Promise<CalendarListEntry[]> {
 		const out: CalendarListEntry[] = [];
+		const seenTokens = new Set<string>();
 		let pageToken: string | undefined;
 		do {
 			const url = new URL(`${this.baseUrl}/users/me/calendarList`);
@@ -238,16 +256,25 @@ export class GoogleCalendarClient {
 				throw new CalendarListUnreadableError();
 			}
 			const body = raw as Record<string, unknown>;
-			if ("items" in body && !Array.isArray(body.items)) {
+			if (
+				("items" in body && !Array.isArray(body.items)) ||
+				isMalformedToken(body.nextPageToken)
+			) {
 				throw new CalendarListUnreadableError();
 			}
 			for (const item of asArray(body.items)) {
 				const entry = toCalendarListEntry(item);
-				if (entry) {
-					out.push(entry);
-				}
+				if (!entry) throw new CalendarListUnreadableError();
+				out.push(entry);
 			}
 			pageToken = asString(body.nextPageToken) ?? undefined;
+			if (pageToken) {
+				if (seenTokens.has(pageToken))
+					throw new CalendarListUnreadableError(
+						"calendar_list_repeated_page_token",
+					);
+				seenTokens.add(pageToken);
+			}
 		} while (pageToken);
 		return out;
 	}
@@ -286,16 +313,28 @@ export class GoogleCalendarClient {
 		}
 		let body: Record<string, unknown>;
 		try {
-			body = asObject(await this.request(url));
+			const raw = await this.request(url);
+			if (!raw || typeof raw !== "object" || Array.isArray(raw))
+				throw new CalendarEventsUnreadableError();
+			body = asObject(raw);
 		} catch (error) {
 			if (error instanceof CalendarApiError && error.status === 410) {
 				throw new CalendarSyncTokenExpiredError();
 			}
 			throw error;
 		}
-		const events = asArray(body.items)
-			.map(toEvent)
-			.filter((event): event is CalendarEvent => event !== null);
+		if (
+			("items" in body && !Array.isArray(body.items)) ||
+			isMalformedToken(body.nextPageToken) ||
+			isMalformedToken(body.nextSyncToken)
+		) {
+			throw new CalendarEventsUnreadableError();
+		}
+		const events = asArray(body.items).map((item) => {
+			const event = toEvent(item);
+			if (!event) throw new CalendarEventsUnreadableError();
+			return event;
+		});
 		return {
 			events,
 			nextPageToken: asString(body.nextPageToken),

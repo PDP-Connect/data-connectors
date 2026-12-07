@@ -11,7 +11,11 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type { CalendarEvent, CalendarListEntry, EventsPage } from "./api.ts";
-import { CalendarApiError, CalendarSyncTokenExpiredError } from "./api.ts";
+import {
+	CalendarApiError,
+	CalendarSyncTokenExpiredError,
+	GoogleCalendarClient,
+} from "./api.ts";
 import { collectGoogleCalendar } from "./index.ts";
 import { calendarsSchema } from "./schemas.ts";
 
@@ -884,4 +888,67 @@ test("default getAccessToken path surfaces google_calendar_auth_failed on invali
 	} finally {
 		globalThis.fetch = originalFetch;
 	}
+});
+
+test("an invalid event continuation emits a skip without publishing state or coverage", async () => {
+	const client = new GoogleCalendarClient({
+		accessToken: "fixture",
+		fetch: async (url) =>
+			Response.json(
+				new URL(url).pathname.endsWith("calendarList")
+					? { items: [{ id: "primary" }] }
+					: { items: [], nextPageToken: 123 },
+			),
+	});
+	const state = { events: { primary: { sync_token: "keep-me" } } };
+	const run = makeContext({ state });
+	await collectGoogleCalendar(run.ctx, {
+		clientFactory: () => client,
+		...FAKE_TOKEN,
+	});
+	assert.ok(
+		run.messages.some(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				message.reason === "calendar_events_malformed_page",
+		),
+	);
+	assert.equal(lastStateCursor(run.messages, "events"), undefined);
+	assert.ok(
+		!run.messages.some((message) => message.type === "DETAIL_COVERAGE"),
+	);
+});
+
+test("a repeated calendar list continuation stops before publishing state", async () => {
+	let requests = 0;
+	const client = new GoogleCalendarClient({
+		accessToken: "fixture",
+		fetch: async () => {
+			assert.ok(++requests <= 2, "pagination did not stop");
+			return Response.json({
+				items: [{ id: "primary" }],
+				nextPageToken: "repeat",
+			});
+		},
+	});
+	const run = makeContext();
+	await collectGoogleCalendar(run.ctx, {
+		clientFactory: () => client,
+		...FAKE_TOKEN,
+	});
+	assert.equal(requests, 2);
+	assert.ok(
+		run.messages.some(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				message.reason === "calendar_list_repeated_page_token",
+		),
+	);
+	assert.deepEqual(run.records, []);
+	assert.ok(
+		!run.messages.some(
+			(message) =>
+				message.type === "STATE" || message.type === "DETAIL_COVERAGE",
+		),
+	);
 });
