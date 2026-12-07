@@ -237,6 +237,9 @@ async function hostMain({
 			await call("phase", ["login-timed-out"]);
 			throw new Error("login wait timed out");
 		},
+		...(methods.includes("setCover")
+			? { setCover: (state) => call("setCover", [state]) }
+			: {}),
 	};
 	if (Object.keys(impl).join() !== methods.join())
 		throw new Error("harness shim drifted from SHIM_METHODS");
@@ -510,6 +513,7 @@ function untilAborted(promise, signal) {
  * @param {Record<string, unknown>} [o.initialState] state committed by an earlier run
  * @param {boolean} [o.supportsStateArgument] model an older shell with a two-argument runner
  * @param {boolean} [o.resultStreaming] model the thin host: offer page.input and accept only streamed results
+ * @param {boolean} [o.coverSupport] offer the native provider cover bridge
  * @param {boolean} [o.acceptLegacyResult] also accept a one-message result (default: only without resultStreaming)
  * @param {boolean} [o.fixtureReady] await fixture load instead of the host navigation delay
  * @param {number} [o.timerScale] scale browser timers for bounded synthetic fixtures
@@ -537,6 +541,7 @@ export async function runHarness({
 	loginWaitMs = 120_000,
 	env = {},
 	resultStreaming = false,
+	coverSupport = false,
 	resultSpoolDirectory = join(
 		process.cwd(),
 		".scratch",
@@ -738,6 +743,8 @@ export async function runHarness({
 				case "goHeadless":
 				case "closeBrowser":
 					return null;
+				case "setCover":
+					return a[0]?.screen === "hidden" ? "hidden" : "shown";
 				case "showBrowser":
 					return { headed: true };
 				case "url":
@@ -883,7 +890,10 @@ export async function runHarness({
 			scopes,
 			initialState,
 			supportsStateArgument,
-			methods: resultStreaming ? THIN_HOST_SHIM_METHODS : SHIM_METHODS,
+			methods: [
+				...(resultStreaming ? THIN_HOST_SHIM_METHODS : SHIM_METHODS),
+				...(coverSupport ? ["setCover"] : []),
+			],
 			loginWaitMs,
 			env,
 			timerScale,

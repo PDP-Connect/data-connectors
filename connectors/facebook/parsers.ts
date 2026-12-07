@@ -46,13 +46,16 @@ export function facebookError(cls: ErrorClass, detail: string): Error {
 }
 
 /** Errors that end the whole run: retrying other streams would only make it worse. */
-export function isRunEndingError(error: unknown): boolean {
+export function isRunEndingError(
+	error: unknown,
+	boundary: "run" | "stream" = "run",
+): boolean {
 	const message = error instanceof Error ? error.message : String(error);
 	return (
 		message.startsWith(ERROR_CLASSES.auth) ||
 		message.startsWith(ERROR_CLASSES.challenge) ||
 		message.startsWith(ERROR_CLASSES.rateLimited) ||
-		message.startsWith(ERROR_CLASSES.server)
+		(boundary === "run" && message.startsWith(ERROR_CLASSES.server))
 	);
 }
 
@@ -1748,11 +1751,18 @@ export function assertHttpOk(response: {
 			ERROR_CLASSES.challenge,
 			`Facebook answered ${response.status} with a page instead of data`,
 		);
-	if (response.status >= 500)
+	if (response.status >= 500) {
+		// A JSON 5xx can still carry an explicit account-wide failure.
+		try {
+			assertNoEnvelopeFailure(parseGraphqlText(response.text), "Facebook");
+		} catch (error) {
+			if (isRunEndingError(error, "stream")) throw error;
+		}
 		throw facebookError(
 			ERROR_CLASSES.server,
 			`Facebook answered ${response.status}`,
 		);
+	}
 	if (response.status !== 200)
 		throw facebookError(
 			ERROR_CLASSES.http,

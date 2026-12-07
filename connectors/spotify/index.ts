@@ -35,7 +35,7 @@ const SPOTIFY_WEB_HOME = "https://open.spotify.com/";
 // Only 429 and 5xx are worth a retry. A 4xx (the recently-played 404 Spotify
 // began returning on 6 Nov 2026) fails the same way on every attempt.
 export const spotifyRetryablePattern =
-	/rate_limited|ECONN|fetch failed|retryable status (?:429|5\d\d)\b|spotify_retryable_status_(?:429|5\d\d|unknown)\b|spotify_retryable_network\b|spotify_session_check_inconclusive\b/i;
+	/rate_limited|ECONN|fetch failed|retryable status (?:429|5\d\d)\b|spotify_retryable_status_(?:429|5\d\d|unknown)\b|spotify_retryable_network\b|spotify_profile_attributes_unavailable\b|spotify_session_check_inconclusive\b/i;
 
 /**
  * Streams that read one source surface each. A failure on that surface fails
@@ -45,6 +45,7 @@ export const spotifyRetryablePattern =
  * When the failing streams are all that was asked for, the run fails as before.
  */
 export const SPOTIFY_ISOLATED_STREAMS = [
+	"profile",
 	"playlists",
 	"playlist_items",
 	"saved_tracks",
@@ -54,7 +55,7 @@ export const SPOTIFY_ISOLATED_STREAMS = [
 ] as const;
 export type SpotifyIsolatedStream = (typeof SPOTIFY_ISOLATED_STREAMS)[number];
 /** The streams the manifest declares; every one of them, once requested, ends produced or skipped. */
-const SPOTIFY_STREAMS: readonly string[] = ["profile", ...SPOTIFY_ISOLATED_STREAMS];
+const SPOTIFY_STREAMS: readonly string[] = SPOTIFY_ISOLATED_STREAMS;
 
 /**
  * Bounded, non-identifying facts about one failed stream. `endpoint` is a
@@ -1681,10 +1682,22 @@ export const spotifyPageCollector = async (
 			throw new Error("spotify_retryable_status_unknown");
 		}
 
+		// Only this lookup is shared; profile enrichment is not needed for recent playback.
+		let profileAttributesFailure: { error: unknown } | undefined;
+		const profileAttributesRunWide = (error: unknown) =>
+			error instanceof Error &&
+			/^(?:spotify_graphql_profileAttributes_(?:401|403)|spotify_retryable_status_429)$/.test(error.message);
+		const profileAttributesFailureReason = (error: unknown) =>
+			error instanceof Error &&
+			(error.name === "SyntaxError" || error.message === "spotify_graphql_profileAttributes_errors")
+				? new Error("spotify_profile_attributes_unavailable")
+				: error;
 		if (wanted.has("profile")) {
 			result.sourceCounts.profile = { considered: 1, covered: 0 };
+			let profileAttributesLoaded = false;
 			try {
 				const attrs = await gql("profileAttributes", {});
+				profileAttributesLoaded = true;
 				const pa = sourceContainer(
 					attrs?.data?.me?.profile,
 					"profile",
@@ -1798,7 +1811,11 @@ export const spotifyPageCollector = async (
 				};
 				result.sourceCounts.profile = { considered: 1, covered: 1 };
 			} catch (error) {
-				if (!isFieldUnavailable(error, "spotify_profile")) throw error;
+				if (!isFieldUnavailable(error, "spotify_profile")) {
+					if (profileAttributesLoaded || profileAttributesRunWide(error)) throw error;
+					profileAttributesFailure = { error: profileAttributesFailureReason(error) };
+					failStream("profile", profileAttributesFailure.error);
+				}
 				result.profile = null;
 			}
 		}
@@ -2700,8 +2717,11 @@ export const spotifyPageCollector = async (
 			let failureDetail: Omit<SpotifyStreamFailure, "code"> = {};
 			let recentUsername: string | null = null;
 			const pagesBefore = result.recent_context_pages.length;
+			let profileAttributesPending = true;
 			try {
+			if (profileAttributesFailure) throw profileAttributesFailure.error;
 			const attrs = await gql("profileAttributes", {});
+			profileAttributesPending = false;
 			const profile = attrs?.data?.me?.profile;
 			if (typeof profile?.username !== "string" || profile.username.length === 0) {
 				throw new Error("spotify_recently_played_owner_unavailable");
@@ -2808,6 +2828,7 @@ export const spotifyPageCollector = async (
 				result.sourceCounts.recently_played_contexts.covered = 0;
 			}
 			} catch (error) {
+				if (profileAttributesPending && profileAttributesRunWide(error)) throw error;
 				// The stream fails alone; its pages so far are dropped so no partial
 				// list is exported as if it were the whole one.
 				diagnostics.recentlyPlayed = {
@@ -2816,7 +2837,11 @@ export const spotifyPageCollector = async (
 				};
 				result.recent_context_pages.splice(pagesBefore);
 				delete result.sourceCounts.recently_played_contexts;
-				failStream("recently_played_contexts", error, failureDetail);
+				failStream(
+					"recently_played_contexts",
+					profileAttributesPending ? profileAttributesFailureReason(error) : error,
+					failureDetail,
+				);
 			}
 		}
 
@@ -3214,6 +3239,7 @@ async function reportIsolatedStreamFailure(
 ): Promise<void> {
 	const retryable = spotifyRetryablePattern.test(failure.code);
 	const what: Record<SpotifyIsolatedStream, string> = {
+		profile: "your profile",
 		playlists: "your playlists",
 		playlist_items: "your playlist tracks",
 		saved_tracks: "your saved tracks",
@@ -3472,18 +3498,22 @@ export async function spotifyCollect({
 		unproven("saved_tracks", ["saved_tracks"], "spotify_saved_tracks_completion_unproven");
 	}
 	if (requested.has("profile")) {
-		if (data.profile) await emitRecord("profile", data.profile);
-		await emitDetailCoverage(
-			{ emit },
-			{
-				stream: "profile",
-				stateStream: "profile",
-				requiredKeys: [],
-				hydratedKeys: [],
-				considered: data.sourceCounts.profile?.considered ?? 1,
-				covered: data.profile ? (data.sourceCounts.profile?.covered ?? 0) : 0,
-			},
-		);
+		if (failures.profile) {
+			await reportIsolatedStreamFailure("profile", failures.profile, emit, reportStreamFailure);
+		} else {
+			if (data.profile) await emitRecord("profile", data.profile);
+			await emitDetailCoverage(
+				{ emit },
+				{
+					stream: "profile",
+					stateStream: "profile",
+					requiredKeys: [],
+					hydratedKeys: [],
+					considered: data.sourceCounts.profile?.considered ?? 1,
+					covered: data.profile ? (data.sourceCounts.profile?.covered ?? 0) : 0,
+				},
+			);
+		}
 	}
 	// A proven, gap-free full read of the library saves a full-scan checkpoint,
 	// as saved_tracks does. On hosts that export a scope only when it has rows

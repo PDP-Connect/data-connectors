@@ -331,7 +331,7 @@ const RUN_STOPS: ReadonlySet<StopClass> = new Set([
 	"challenge",
 	"unsigned",
 	"rate_limited",
-	"server_error",
+	// A non-challenge server error belongs to the failed endpoint, not the account.
 	"interrupted",
 	"request_limit",
 ]);
@@ -1992,13 +1992,20 @@ export async function collectTikTok(
 		}
 		let childFailure: TikTokStop | null = null;
 		if (childRequested) {
-			childFailure = await hydrateAll(
-				childTargets(list),
-				list,
-				short
-					? null
-					: new Set(list.map((collection) => collection.collectionId)),
-			);
+			try {
+				childFailure = await hydrateAll(
+					childTargets(list),
+					list,
+					short
+						? null
+						: new Set(list.map((collection) => collection.collectionId)),
+				);
+			} catch (error) {
+				if (!(error instanceof TikTokStop) || error.stop !== "server_error") {
+					throw error;
+				}
+				childFailure = error;
+			}
 		}
 		await ctx.emit({
 			type: "STATE",
@@ -2273,8 +2280,12 @@ export async function collectTikTok(
 			if (ctx.requested.has(COLLECTION_ITEMS)) await recoverCollections();
 		} catch (error) {
 			if (!(error instanceof TikTokStop)) throw error;
-			await stopRun(error);
-			if (error.stop === "auth") throw error;
+			if (error.stop === "server_error") {
+				await fail(COLLECTION_ITEMS, error);
+			} else {
+				await stopRun(error);
+				if (error.stop === "auth") throw error;
+			}
 		}
 		return;
 	}

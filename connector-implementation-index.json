@@ -431,7 +431,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.77",
+				"version": "0.2.80",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -1111,9 +1111,10 @@
 					"export_request_failed": "Claude couldn't start preparing your data export. This will retry automatically.",
 					"export_rate_limited": "Claude is limiting export requests for this account. No new export is requested before the time Claude gave, or for 24 hours if Claude gave no time.",
 					"export_auth_rejected": "Claude rejected the export request. Sign in to Claude again, then retry.",
+					"export_verification_required": "Claude needs to confirm it's you. Try again, tap Export data, and enter the code Claude emails you.",
 					"export_response_unrecognized": "Claude answered the export request in a format this connector does not recognize. Your existing data was not changed.",
 					"export_part_download_failed": "Part of your Claude data export could not be downloaded (the link may have already been used or expired). A later run downloads the same export again when it can, or requests a new one after 24 hours.",
-					"export_layout_unrecognized": "Your Claude data export arrived in a format this connector does not recognize, so nothing was imported. Your existing data was not changed.",
+					"export_layout_unrecognized": "Your Claude data export arrived in an unfamiliar format. We couldn't import the archive.",
 					"export_recently_requested": "A Claude data export was requested less than 24 hours ago. To avoid sending you another email, a new export will be requested later.",
 					"export_items_unparseable": "Some items in your Claude data export could not be read and were not imported.",
 					"export_conversation_incomplete": "Some conversations or messages in your Claude data export could not be fully read. Affected data has not been marked as fully imported.",
@@ -4715,7 +4716,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.30",
+				"version": "0.3.31",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -8840,7 +8841,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.29",
+				"version": "0.1.30",
 				"display_name": "Discord (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9262,7 +9263,7 @@
 					"discord_client_request_not_seen": "The Discord app didn't make a request of its own in time, so nothing could be read safely. Nothing was collected. Discord may have changed its site; please report this if it keeps happening.",
 					"discord_run_limit_reached": "This run reached its safety limit of about 1,000 messages and 25 servers. Everything collected is saved; the next run reads the range again from your newest message and the host skips what it already has.",
 					"discord_servers_skipped": "Some of your servers couldn't be searched this time, usually because search is switched off there or Discord's search index wasn't ready. Everything else was collected normally.",
-					"discord_source_unreadable": "Discord answered in a form this connector doesn't recognise, so nothing more was read. Discord may have changed its site; please report this rather than retrying.",
+					"discord_source_unreadable": "Some Discord data could not be read. If the problem persists, please report it.",
 					"discord_records_unreadable": "Some entries in Discord's answer couldn't be read and were skipped. Everything else was collected normally.",
 					"discord_collection_interrupted": "Discord stopped answering partway through, so some data is missing. What was collected is saved, and the next run reads the range again from your newest message."
 				},
@@ -9519,7 +9520,7 @@
 				},
 				"connector_key": "facebook",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "Facebook",
 				"brand": {
 					"icon": "icon.svg",
@@ -10942,7 +10943,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.11",
+				"version": "0.7.12",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -12060,7 +12061,8 @@
 					"github_pinned_item_missing_identity": "We skipped a pinned repository whose identity was unavailable",
 					"pr_detail_fetch_failed": "We saved these pull requests but couldn't load every detail",
 					"pr_search_cap_truncated": "There were more results than the service will return, so the oldest couldn't be collected",
-					"starred_entry_missing_repo": "We skipped a starred entry whose repository was unavailable"
+					"starred_entry_missing_repo": "We skipped a starred entry whose repository was unavailable",
+					"stream_collection_failed": "We couldn’t read all of this GitHub data. Other available data was saved, and we’ll retry this part."
 				}
 			}
 		},
@@ -13732,7 +13734,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.30",
+				"version": "0.1.31",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -13955,6 +13957,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"contact_groups_fetch_incomplete": "We couldn’t read your contact groups. Your contacts can still be collected, and we’ll retry the groups.",
 					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your contacts, so some contacts haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
 				}
 			}
@@ -19267,7 +19270,7 @@
 				},
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "Muse (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -20278,7 +20281,7 @@
 				},
 				"connector_key": "oura",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-				"version": "0.1.35",
+				"version": "0.1.36",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -20596,7 +20599,8 @@
 					}
 				],
 				"reason_display_messages": {
-					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
+					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped",
+					"stream_collection_failed": "We couldn’t read all of this Oura data. Other available data was saved, and we’ll retry this part."
 				}
 			}
 		},
@@ -20950,7 +20954,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "Perplexity (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -26515,7 +26519,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.67",
+				"version": "0.1.68",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
@@ -27823,7 +27827,7 @@
 				},
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-				"version": "0.3.23",
+				"version": "0.3.24",
 				"display_name": "TikTok (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -28754,7 +28758,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.40",
+				"version": "1.0.41",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -30371,7 +30375,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.19",
+				"version": "0.1.20",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
@@ -31214,7 +31218,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -31248,6 +31252,9 @@
 						"tier": "supported",
 						"rationale": "Live owner testing proved all six streams and checkpointed session reuse; first connection still requires the owner to sign in through the isolated WHOOP browser profile. Promoted to supported by the repository owner for stable parity with the WHOOP connector already shipped in the production desktop app."
 					}
+				},
+				"reason_display_messages": {
+					"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
 				},
 				"streams": [
 					{
@@ -32128,7 +32135,7 @@
 				},
 				"connector_key": "x-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "X (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -32828,7 +32835,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.38",
+				"version": "0.3.39",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
@@ -32887,6 +32894,9 @@
 					"public_listing": {
 						"tier": "supported"
 					}
+				},
+				"reason_display_messages": {
+					"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets. Try syncing again to finish."
 				},
 				"streams": [
 					{
@@ -34241,7 +34251,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.64",
+				"version": "0.2.65",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",

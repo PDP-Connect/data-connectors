@@ -35,8 +35,9 @@ type Facade = {
 	goto: (url: string) => Promise<unknown>;
 	evaluate: (code: string) => Promise<unknown>;
 };
-type ScopeEntriesPage = ShimPage & {
+type AnthropicHostPage = ShimPage & {
 	requestedScopeEntries?: () => unknown;
+	setCover?: (state: { screen: "waiting" | "hidden"; title?: string }) => Promise<unknown>;
 };
 
 /** Desktop reads the HttpOnly session cookie from the browser context. The
@@ -59,6 +60,18 @@ const count = (scope: unknown): number => {
 
 definePageShimEntry((page) => {
 	bindExportHost(page as ExportHostPage);
+	const host = page as AnthropicHostPage;
+	const setExportCover = async (screen: "waiting" | "hidden") => {
+		try {
+			await host.setCover?.(
+				screen === "waiting"
+					? { screen, title: "Preparing your Claude export…" }
+					: { screen },
+			);
+		} catch {
+			// Older phone shells have no cover bridge and already show the page.
+		}
+	};
 	return {
 		platform: "claude",
 		scopes: STREAMS.map((s) => `claude.${s}`),
@@ -66,6 +79,7 @@ definePageShimEntry((page) => {
 		loginUrl: `${CLAUDE_ORIGIN}/login`,
 		loginMessage: "Sign in to Claude, then return here.",
 		validateRecord,
+		prepareProbe: () => setExportCover("hidden"),
 		probe: (facade) => probe(facade as never),
 		collect: (ctx) => {
 			const { requested } = ctx as unknown as {
@@ -73,7 +87,7 @@ definePageShimEntry((page) => {
 			};
 			applyRequestedTimeRanges(
 				requested,
-				(page as ScopeEntriesPage).requestedScopeEntries?.(),
+				host.requestedScopeEntries?.(),
 				"claude",
 			);
 			return collectAnthropic({
@@ -83,6 +97,7 @@ definePageShimEntry((page) => {
 				page: withExportDownloads(ctx.page as object),
 				readZipEntryChunk: readSavedZipEntryChunk,
 				entriesValidated: true,
+				setExportCover,
 				storeSourceRecords: false,
 			} as never);
 		},

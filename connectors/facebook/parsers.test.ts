@@ -769,6 +769,19 @@ describe("guards", () => {
 			() => assertHttpOk({ ...base, status: 500, text: "{}" }),
 			/^Error: facebook_http_5xx/,
 		);
+		assert.throws(
+			() => assertHttpOk({ ...base, status: 500, text: '{"error":1357004}' }),
+			/^Error: facebook_auth_failed/,
+		);
+		assert.throws(
+			() =>
+				assertHttpOk({
+					...base,
+					status: 503,
+					text: '{"errors":[{"message":"rate limit"}]}',
+				}),
+			/^Error: facebook_rate_limited/,
+		);
 		assert.doesNotThrow(() =>
 			assertHttpOk({ ...base, text: 'for (;;);{"data":{}}' }),
 		);

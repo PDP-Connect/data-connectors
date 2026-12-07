@@ -36,9 +36,10 @@
 				"export_request_failed": "Claude couldn't start preparing your data export. This will retry automatically.",
 				"export_rate_limited": "Claude is limiting export requests for this account. No new export is requested before the time Claude gave, or for 24 hours if Claude gave no time.",
 				"export_auth_rejected": "Claude rejected the export request. Sign in to Claude again, then retry.",
+				"export_verification_required": "Claude needs to confirm it's you. Try again, tap Export data, and enter the code Claude emails you.",
 				"export_response_unrecognized": "Claude answered the export request in a format this connector does not recognize. Your existing data was not changed.",
 				"export_part_download_failed": "Part of your Claude data export could not be downloaded (the link may have already been used or expired). A later run downloads the same export again when it can, or requests a new one after 24 hours.",
-				"export_layout_unrecognized": "Your Claude data export arrived in a format this connector does not recognize, so nothing was imported. Your existing data was not changed.",
+				"export_layout_unrecognized": "Your Claude data export arrived in an unfamiliar format. We couldn't import the archive.",
 				"export_recently_requested": "A Claude data export was requested less than 24 hours ago. To avoid sending you another email, a new export will be requested later.",
 				"export_items_unparseable": "Some items in your Claude data export could not be read and were not imported.",
 				"export_conversation_incomplete": "Some conversations or messages in your Claude data export could not be fully read. Affected data has not been marked as fully imported.",
@@ -231,7 +232,7 @@
 				"discord_client_request_not_seen": "The Discord app didn't make a request of its own in time, so nothing could be read safely. Nothing was collected. Discord may have changed its site; please report this if it keeps happening.",
 				"discord_run_limit_reached": "This run reached its safety limit of about 1,000 messages and 25 servers. Everything collected is saved; the next run reads the range again from your newest message and the host skips what it already has.",
 				"discord_servers_skipped": "Some of your servers couldn't be searched this time, usually because search is switched off there or Discord's search index wasn't ready. Everything else was collected normally.",
-				"discord_source_unreadable": "Discord answered in a form this connector doesn't recognise, so nothing more was read. Discord may have changed its site; please report this rather than retrying.",
+				"discord_source_unreadable": "Some Discord data could not be read. If the problem persists, please report it.",
 				"discord_records_unreadable": "Some entries in Discord's answer couldn't be read and were skipped. Everything else was collected normally.",
 				"discord_collection_interrupted": "Discord stopped answering partway through, so some data is missing. What was collected is saved, and the next run reads the range again from your newest message."
 			}
@@ -299,7 +300,8 @@
 				"github_pinned_item_missing_identity": "We skipped a pinned repository whose identity was unavailable",
 				"pr_detail_fetch_failed": "We saved these pull requests but couldn't load every detail",
 				"pr_search_cap_truncated": "There were more results than the service will return, so the oldest couldn't be collected",
-				"starred_entry_missing_repo": "We skipped a starred entry whose repository was unavailable"
+				"starred_entry_missing_repo": "We skipped a starred entry whose repository was unavailable",
+				"stream_collection_failed": "We couldn’t read all of this GitHub data. Other available data was saved, and we’ll retry this part."
 			}
 		}
 	},
@@ -338,6 +340,7 @@
 		"manifest": {
 			"connector_key": "google-contacts",
 			"reason_display_messages": {
+				"contact_groups_fetch_incomplete": "We couldn’t read your contact groups. Your contacts can still be collected, and we’ll retry the groups.",
 				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your contacts, so some contacts haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
 			}
 		}
@@ -670,7 +673,8 @@
 		"manifest": {
 			"connector_key": "oura",
 			"reason_display_messages": {
-				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
+				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped",
+				"stream_collection_failed": "We couldn’t read all of this Oura data. Other available data was saved, and we’ll retry this part."
 			}
 		}
 	},
@@ -1005,6 +1009,15 @@
 		}
 	},
 	{
+		"file": "whoop.json",
+		"manifest": {
+			"connector_key": "whoop",
+			"reason_display_messages": {
+				"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
+			}
+		}
+	},
+	{
 		"file": "whoop_browser.json",
 		"manifest": {
 			"connector_key": "whoop-browser",
@@ -1029,6 +1042,15 @@
 				"sign_in_required": "X needs you to sign in again before this can continue.",
 				"source_rate_limited": "X asked this connector to slow down, so the run stopped straight away. What was already read is saved. Wait a day before running it again.",
 				"source_unreadable": "X showed a page this connector doesn't recognise, so this part wasn't read. X may have changed its site. Please report this rather than retrying."
+			}
+		}
+	},
+	{
+		"file": "ynab.json",
+		"manifest": {
+			"connector_key": "ynab",
+			"reason_display_messages": {
+				"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets. Try syncing again to finish."
 			}
 		}
 	},

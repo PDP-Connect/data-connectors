@@ -1380,9 +1380,10 @@ export async function runChatStreams(
 			}))
 			.sort((a, b) => (a.updatedMs ?? 0) - (b.updatedMs ?? 0));
 		const counts = { unsafe: 0 };
+		let revisionProbe: string | null = null;
 		try {
-			const changed: string[] = [];
 			for (const c of chats) {
+				revisionProbe = c.id;
 				if (
 					!(await chatUnchanged(
 						gateway,
@@ -1392,16 +1393,16 @@ export async function runChatStreams(
 						messagesWindow,
 					))
 				)
-					changed.push(c.id);
+					changedIds.add(c.id);
 			}
-			for (const id of changed) changedIds.add(id);
+			revisionProbe = null;
 			// Retry earlier gaps first, then every chat that changed. A gapped
 			// chat the inventory did not list gets its parent from sessions.get
 			// (it may have moved between the two views during the walk); it is
 			// re-gapped (never resolved) when that also does not find it.
 			const required = [
 				...[...pending.keys()].filter((id) => !changedIds.has(id)),
-				...changed,
+				...changedIds,
 			];
 			revisions = await hydrateChats(
 				ctx,
@@ -1415,12 +1416,25 @@ export async function runChatStreams(
 						: parentFromSessionsGet(ctx, gateway, tally, id, counts),
 			);
 		} catch (error) {
-			await failStreams(
-				ctx,
-				[CONVERSATIONS, MESSAGES].filter((s) => ctx.requested.has(s)),
-				error,
-			);
-			return;
+			if (
+				revisionProbe !== null &&
+				inventory.proven &&
+				unsafeTextCount(tally, CONVERSATIONS) === 0 &&
+				error instanceof MuseRpcError &&
+				(error.code === "server_error" || error.code === "bad_answer")
+			) {
+				// The list is still complete. Invalidate the unread chat's
+				// transcript mark, but finish the conversations stream.
+				changedIds.add(revisionProbe);
+				await failStreams(ctx, [MESSAGES], error);
+			} else {
+				await failStreams(
+					ctx,
+					[CONVERSATIONS, MESSAGES].filter((s) => ctx.requested.has(s)),
+					error,
+				);
+				return;
+			}
 		}
 	}
 

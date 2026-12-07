@@ -15,7 +15,7 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
-import { PeopleSyncTokenExpiredError } from "./api.ts";
+import { PeopleApiError, PeopleSyncTokenExpiredError } from "./api.ts";
 import type { GoogleContactsState } from "./index.ts";
 import { collectGoogleContacts } from "./index.ts";
 
@@ -200,6 +200,84 @@ test("emits people and contact_groups, advancing the syncToken cursor", async ()
 	assert.equal(records.filter((r) => r.stream === "people").length, 1);
 	assert.equal(records.filter((r) => r.stream === "contact_groups").length, 1);
 });
+
+for (const failure of [
+	new PeopleApiError(503, "synthetic endpoint failure"),
+	new SyntaxError("synthetic group parse failure"),
+]) {
+	test(`groups endpoint failure leaves groups incomplete and saves people (${failure.message})`, async () => {
+		const { ctx, messages, records } = makeContext();
+		const fakeClient = new FakePeopleClient({
+			connectionPages: [
+				{
+					people: [makePerson({ resourceName: "people/fixture" })],
+					nextPageToken: null,
+					nextSyncToken: "fixture-sync",
+				},
+			],
+		});
+		await collectGoogleContacts(ctx, {
+			clientFactory: () => ({
+				listContactGroups: () => Promise.reject(failure),
+				listConnectionsPage: (options) =>
+					fakeClient.listConnectionsPage(options),
+			}),
+			now: () => FIXED_NOW,
+			...FAKE_TOKEN,
+		});
+		assert.deepEqual(
+			records.map(({ stream, data }) => [stream, data.id]),
+			[["people", "people/fixture"]],
+		);
+		assert.ok(
+			messages.some(
+				(message) =>
+					message.type === "SKIP_RESULT" &&
+					message.stream === "contact_groups" &&
+					message.reason === "contact_groups_fetch_incomplete" &&
+					typeof message.recovery_hint === "object" &&
+					message.recovery_hint.retryable === true,
+			),
+		);
+		assert.equal(lastStateCursor(messages, "contact_groups"), undefined);
+		assert.equal(
+			(lastStateCursor(messages, "people") as GoogleContactsState["people"])
+				?.sync_token,
+			"fixture-sync",
+		);
+	});
+}
+
+for (const [status, both] of [
+	[503, false],
+	[401, true],
+	[403, true],
+	[429, true],
+] as const) {
+	test(`groups HTTP ${status} stops the run with ${both ? "both streams" : "only groups"} requested`, async () => {
+		const { ctx, messages, records } = makeContext({
+			streams: both
+				? [{ name: "people" }, { name: "contact_groups" }]
+				: [{ name: "contact_groups" }],
+		});
+		await assert.rejects(
+			collectGoogleContacts(ctx, {
+				clientFactory: () => ({
+					listContactGroups: () =>
+						Promise.reject(new PeopleApiError(status, "synthetic failure")),
+					listConnectionsPage: () =>
+						assert.fail(
+							"account-wide errors must not advance the other stream",
+						),
+				}),
+				...FAKE_TOKEN,
+			}),
+		);
+		assert.deepEqual(records, []);
+		assert.equal(lastStateCursor(messages, "contact_groups"), undefined);
+		assert.equal(lastStateCursor(messages, "people"), undefined);
+	});
+}
 
 test("pages through multiple connection pages before advancing the cursor", async () => {
 	const fakeClient = new FakePeopleClient({
