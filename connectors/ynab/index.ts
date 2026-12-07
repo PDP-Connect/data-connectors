@@ -231,8 +231,9 @@ interface YnabBudgetsResponse {
 	data: { budgets: YnabBudget[] };
 }
 
-interface YnabAccountsResponse {
-	data: { accounts: YnabAccount[]; server_knowledge: number };
+interface YnabAccountList {
+	accounts: YnabAccount[];
+	server_knowledge: number;
 }
 
 interface YnabCategoriesResponse {
@@ -978,18 +979,10 @@ export function openAccountCursor(
  * `accounts` and/or `account_stats` (both fetched from the same
  * `/budgets/{id}/accounts` call).
  *
- * Unlike `categories`/`payees`/`transactions`/`months`, `collectAccounts`
- * never passes a `server_knowledge` cursor — it always walks the full
- * account list, same as `payee_locations`/`scheduled_transactions` (and
- * matching `collectTransactions`'s own unconditional `/accounts` refetch for
- * its type map). `/accounts` returns no separate total-boundary count
- * alongside a delta payload, so a `knowledge`-scoped call could never measure
- * `considered` at all — only a full walk can. This costs nothing extra:
- * `/accounts` is one request per budget either way (see
- * `collectScheduledTransactions`'s "One request per budget" comment for the
- * same reasoning applied to that endpoint), so always requesting the full
- * list keeps `accounts`/`account_stats` provable on every run, not just a
- * connection's first ever run.
+ * The account list is fetched once per budget and also supplies the account
+ * type on transactions. The request never passes a `server_knowledge` cursor
+ * because a delta has no total count. The full list is what lets every run
+ * measure `considered`.
  *
  * `accountsCovered`/`accountStatsCovered` follow the `budgets`/usaa/
  * `scheduled_transactions` precedent: emitted-and-valid plus
@@ -1091,36 +1084,32 @@ function isAccountListUnavailable(error: unknown): boolean {
 	return typeof status === "number" && status >= 500 && status < 600;
 }
 
-async function collectAccounts(
+async function fetchBudgetAccounts(
 	ctx: BudgetCtx,
-): Promise<AccountsBudgetFact | undefined> {
+): Promise<YnabAccountList | undefined> {
 	const {
 		budgetId,
 		budgetOrdinal = 0,
 		request,
 		token,
-		state,
-		newState,
-		requested,
-		emit,
-		trackAndEmit,
 		progress,
+		requested,
 	} = ctx;
-	await progress("Fetching YNAB accounts window", {
-		stream: "accounts",
-		phase: "fetch",
-		offset_ordinal: budgetOrdinal,
-		cursor_present: false,
-	});
+	const stream = requested.has("accounts")
+		? "accounts"
+		: requested.has("account_stats")
+			? "account_stats"
+			: "transactions";
 	const requestExtra = {
-		stream: "accounts",
+		stream,
 		phase: "fetch",
 		offset_ordinal: budgetOrdinal,
 		cursor_present: false,
 	};
-	let res: YnabAccountsResponse;
+	await progress("Fetching YNAB accounts window", requestExtra);
+	let res: { data: YnabAccountList };
 	try {
-		res = await request<YnabAccountsResponse>(
+		res = await request<{ data: YnabAccountList }>(
 			`/budgets/${budgetId}/accounts`,
 			token,
 			{},
@@ -1131,16 +1120,32 @@ async function collectAccounts(
 		if (isAccountListUnavailable(error)) return undefined;
 		throw error;
 	}
+	const data = res?.data;
+	if (
+		!Array.isArray(data?.accounts) ||
+		!Number.isSafeInteger(data.server_knowledge) ||
+		data.server_knowledge < 0
+	) {
+		return undefined;
+	}
 	await progress("Fetched YNAB accounts window", {
-		stream: "accounts",
+		stream,
 		phase: "page",
 		offset_ordinal: budgetOrdinal,
-		item_count: res.data.accounts.length,
-		total_seen: res.data.accounts.length,
+		item_count: data.accounts.length,
+		total_seen: data.accounts.length,
 		cursor_present: true,
-		count: res.data.accounts.length,
-		total: res.data.accounts.length,
+		count: data.accounts.length,
+		total: data.accounts.length,
 	});
+	return data;
+}
+
+async function collectAccounts(
+	ctx: BudgetCtx,
+	data: YnabAccountList,
+): Promise<AccountsBudgetFact> {
+	const { budgetId, state, newState, requested, emit, trackAndEmit } = ctx;
 
 	// Entity stream: gate on a per-record fingerprint so an unchanged account
 	// is not re-emitted. `/accounts` is now always a full-collection call (see
@@ -1154,7 +1159,7 @@ async function collectAccounts(
 	const wantsStats = requested.has("account_stats");
 	const observedOn = nowIso().slice(0, 10);
 	const { accountsCovered, accountStatsCovered } = await emitAccountsAndStats({
-		accounts: res.data.accounts,
+		accounts: data.accounts,
 		budgetId,
 		entityCursor,
 		observedOn,
@@ -1173,7 +1178,7 @@ async function collectAccounts(
 				  >
 				| undefined) ?? {};
 		accounts[budgetId] = {
-			server_knowledge: res.data.server_knowledge,
+			server_knowledge: data.server_knowledge,
 			fingerprints: entityCursor.toState(),
 		};
 		newState.accounts = accounts;
@@ -1189,7 +1194,7 @@ async function collectAccounts(
 				| undefined) ?? {};
 		accounts[budgetId] = {
 			...accounts[budgetId],
-			server_knowledge: res.data.server_knowledge,
+			server_knowledge: data.server_knowledge,
 		};
 		newState.accounts = accounts;
 		await emit({
@@ -1209,7 +1214,7 @@ async function collectAccounts(
 
 	return {
 		budgetId,
-		considered: res.data.accounts.length,
+		considered: data.accounts.length,
 		...(wantsEntity ? { accountsCovered } : {}),
 		...(wantsStats ? { accountStatsCovered } : {}),
 	};
@@ -1640,7 +1645,8 @@ function stopTransactionDetails(error: unknown): boolean {
 
 async function collectTransactions(
 	ctx: BudgetCtx,
-): Promise<CoverageFact | undefined> {
+	accounts: readonly YnabAccount[],
+): Promise<CoverageFact> {
 	const {
 		budgetId,
 		budgetOrdinal = 0,
@@ -1697,24 +1703,9 @@ async function collectTransactions(
 		offset_ordinal: budgetOrdinal,
 	};
 	await progress("Fetching YNAB transactions window", fetchContext);
-	// Build account_id → account_type map for convenience enrichment.
-	const accountTypeById = new Map<string, string>();
-	// Always re-fetch accounts summary for the type map. Small payload, negligible cost.
-	try {
-		const aRes = await request<YnabAccountsResponse>(
-			`/budgets/${budgetId}/accounts`,
-			token,
-			{},
-			progress,
-			fetchContext,
-		);
-		for (const a of aRes.data.accounts) {
-			accountTypeById.set(a.id, a.type);
-		}
-	} catch (error) {
-		if (isAccountListUnavailable(error)) return undefined;
-		if (stopTransactionDetails(error)) throw error;
-	}
+	const accountTypeById = new Map(
+		accounts.map((account) => [account.id, account.type]),
+	);
 
 	const transactionPath = `/budgets/${budgetId}/transactions`;
 	const readWindow = async (
@@ -2396,16 +2387,22 @@ async function collectForBudget(
 	incomplete: Set<string>,
 ): Promise<CollectForBudgetFacts> {
 	const { requested } = ctx;
-	let accountsUnavailable = false;
+	const wantsAccountRecords =
+		requested.has("accounts") || requested.has("account_stats");
+	const wantsTransactions = requested.has("transactions");
 	let accounts: AccountsBudgetFact | undefined;
 	let categories: CoverageFact | undefined;
 	let categoryGroups: CoverageFact | undefined;
 	let payees: CoverageFact | undefined;
 	let transactions: CoverageFact | undefined;
-	if (requested.has("accounts") || requested.has("account_stats")) {
-		accounts = await collectAccounts(ctx);
-		accountsUnavailable = accounts === undefined;
-		if (accountsUnavailable) {
+	const accountList =
+		wantsAccountRecords || wantsTransactions
+			? await fetchBudgetAccounts(ctx)
+			: undefined;
+	if (wantsAccountRecords) {
+		if (accountList) {
+			accounts = await collectAccounts(ctx, accountList);
+		} else {
 			// A stats-only run also updates the accounts checkpoint on success.
 			incomplete.add("accounts");
 			if (requested.has("account_stats")) incomplete.add("account_stats");
@@ -2421,9 +2418,10 @@ async function collectForBudget(
 	if (requested.has("payee_locations")) {
 		payeeLocations = await collectPayeeLocations(ctx);
 	}
-	if (requested.has("transactions")) {
-		if (!accountsUnavailable) transactions = await collectTransactions(ctx);
-		if (transactions === undefined) incomplete.add("transactions");
+	if (wantsTransactions) {
+		if (accountList)
+			transactions = await collectTransactions(ctx, accountList.accounts);
+		else incomplete.add("transactions");
 	}
 	let scheduledTransactions: ScheduledTransactionsBudgetFact | undefined;
 	if (requested.has("scheduled_transactions")) {

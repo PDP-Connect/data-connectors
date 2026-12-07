@@ -695,14 +695,10 @@ test("ynabCollect: a malformed account/payee_location row leaves covered < consi
 //
 // `/accounts` never returns a total-boundary count on its own — a
 // `server_knowledge`-scoped call only returns changed rows — so
-// `collectAccounts` never sends `knowledge` at all (mirroring
-// `payee_locations`/`scheduled_transactions`, and `collectTransactions`'s own
-// unconditional `/accounts` refetch): every call walks the full account list,
-// which the API returns just as reliably as a delta payload for this
-// small, per-budget-single-request endpoint (see `collectScheduledTransactions`'s
-// "One request per budget" comment for the same reasoning applied to that
-// endpoint — accounts is one request per budget regardless of whether it
-// requests a delta). This is what makes `accounts`/`account_stats` provable
+// `fetchBudgetAccounts` never sends `knowledge` at all: every call walks the
+// full account list, which also supplies account types on transactions.
+// A full list and a delta each cost one request. The full list makes
+// `accounts`/`account_stats` provable
 // on EVERY run, not just the first — matching manifest.json's declared
 // `full_inventory` strategy, which the shared coherence oracle
 // (coherence.ts) evaluates fresh per run with no "proven once, stays proven"
@@ -2264,6 +2260,11 @@ test("ynabCollect: a budget accounts 503 preserves independent streams and reads
 		1,
 		"do not refetch an unavailable dependency for transactions",
 	);
+	for (const budgetId of [BUDGET_A, budgetC]) {
+		assert.deepEqual(fixture.requestsFor(`/budgets/${budgetId}/accounts`), [
+			undefined,
+		]);
+	}
 	for (const stream of ["accounts", "account_stats", "transactions"]) {
 		const skip = messages.find(
 			(m) => m.type === "SKIP_RESULT" && m.stream === stream,
@@ -2285,8 +2286,8 @@ test("ynabCollect: a budget accounts 503 preserves independent streams and reads
 	assert.deepEqual(
 		emitted
 			.filter((record) => record.stream === "transactions")
-			.map((record) => record.data.budget_id),
-		[budgetC],
+			.map((record) => [record.data.budget_id, record.data.account_type]),
+		[[budgetC, "checking"]],
 	);
 	for (const stream of [
 		"categories",
@@ -2315,6 +2316,77 @@ test("ynabCollect: a budget accounts 503 preserves independent streams and reads
 			`${stream} checkpoints the failed and later budgets`,
 		);
 	}
+});
+
+for (const [shape, data] of [
+	["missing", { server_knowledge: 100 }],
+	["null", { server_knowledge: 100, accounts: null }],
+] as const) {
+	test(`ynabCollect: a successful response with ${shape} accounts skips dependent streams`, async () => {
+		const run = async (dependent: string[]) => {
+			const fixture = fakeRequest([
+				{ id: BUDGET_A, payeeLocations: [payeeLocation(PAYEE_LOC_1, PAYEE_1)] },
+				{ id: BUDGET_B, accounts: [account(ACCOUNT_1)] },
+			]);
+			const request: YnabRequest = <T>(
+				path: string,
+				token: string,
+				options = {},
+			) =>
+				path === `/budgets/${BUDGET_A}/accounts`
+					? Promise.resolve({ data } as T)
+					: fixture.request<T>(path, token, options);
+			const { ctx, messages, emitted } = makeCtx([
+				...dependent,
+				"payee_locations",
+			]);
+			await ynabCollect(ctx, request);
+			for (const stream of dependent) {
+				const skip = messages.find(
+					(message) =>
+						message.type === "SKIP_RESULT" && message.stream === stream,
+				);
+				assert.ok(skip?.type === "SKIP_RESULT", `${stream} must report a skip`);
+				assert.deepEqual(skip.recovery_hint, {
+					action: "retry_by_runtime",
+					retryable: true,
+				});
+				assert.equal(hasCommittedState(messages, stream), false);
+			}
+			assert.deepEqual(
+				fixture.requestsFor(`/budgets/${BUDGET_A}/transactions`),
+				[],
+			);
+			assert.deepEqual(fixture.requestsFor(`/budgets/${BUDGET_B}/accounts`), [
+				undefined,
+			]);
+			assert.ok(
+				emitted.some(
+					(record) =>
+						record.stream === "payee_locations" &&
+						record.data.budget_id === BUDGET_A,
+				),
+			);
+			assert.ok(hasCommittedState(messages, "payee_locations"));
+		};
+		await Promise.all([
+			run(["transactions"]),
+			run(["accounts", "account_stats", "transactions"]),
+		]);
+	});
+}
+
+test("ynabCollect: an empty accounts list completes normally", async () => {
+	const fixture = fakeRequest([{ id: BUDGET_A, accounts: [] }]);
+	const streams = ["accounts", "account_stats", "transactions"];
+	const { ctx, messages } = makeCtx(streams);
+	await ynabCollect(ctx, fixture.request);
+	for (const stream of streams) assert.ok(hasCommittedState(messages, stream));
+	assert.equal(
+		messages.some((message) => message.type === "SKIP_RESULT"),
+		false,
+	);
+	assert.equal(coverageFor(messages, "accounts")?.considered, 0);
 });
 
 test("ynabCollect: unreadable accounts JSON in a transactions-only sync skips transactions", async () => {
