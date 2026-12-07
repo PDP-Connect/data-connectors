@@ -24,7 +24,8 @@ export function createExportVerificationDeadline(
 ) {
 	const deadline = clock.now() + budgetMs;
 	const remaining = () => deadline - clock.now();
-	const expired = () => new Error("Claude export verification deadline expired");
+	const expired = () =>
+		new Error("Claude export verification deadline expired");
 	return {
 		async settleRequest<T>(request: Promise<T>): Promise<T | undefined> {
 			let clear: (() => void) | undefined;
