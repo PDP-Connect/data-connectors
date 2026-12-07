@@ -3662,7 +3662,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.35",
+				"version": "0.1.38",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -3804,6 +3804,9 @@
 					}
 				],
 				"reason_display_messages": {
+					"photo_blob_upload_incomplete": "Some photos could not be uploaded. Retry to upload their bytes.",
+					"photo_blob_upload_needs_attention": "Some photos were rejected during upload and need attention before you retry.",
+					"photo_file_read_incomplete": "Some photo files could not be read. Retry to import them.",
 					"export_not_found": "We couldn't find an export to import",
 					"source_incomplete": "Some files weren't imported because their file type isn't supported"
 				}
@@ -14665,7 +14668,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.35",
+				"version": "0.1.38",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -14979,6 +14982,9 @@
 					"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
 					"history_not_found": "We couldn't find any history to import",
 					"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
+					"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
+					"photo_blob_upload_needs_attention": "Some photos or videos could not be uploaded. Check the upload setup before trying again.",
+					"photo_file_read_incomplete": "Some photos or videos could not be read. Retry to import them.",
 					"photo_event_time_missing": "We skipped some photos or videos that have no usable date or time",
 					"photos_not_found": "We couldn't find your Google Photos export",
 					"records_not_found": "We didn't find any records to import",
