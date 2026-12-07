@@ -258,6 +258,157 @@ function makeCtx(
 	};
 }
 
+const SCOPED_STREAMS = [
+	["categories", "categories", ACCOUNT_1, ACCOUNT_2],
+	["category_groups", "categories", ACCOUNT_1, ACCOUNT_2],
+	["payees", "payees", ACCOUNT_1, ACCOUNT_2],
+	["scheduled_transactions", "scheduled_transactions", ACCOUNT_1, ACCOUNT_2],
+	["months", "months", `${BUDGET_A}|2026-04-01`, `${BUDGET_A}|2026-03-01`],
+	[
+		"month_categories",
+		"months",
+		`${BUDGET_A}:2026-04-01:${ACCOUNT_1}`,
+		`${BUDGET_A}:2026-03-01:${ACCOUNT_1}`,
+	],
+] as const;
+
+function scopedRowsRequest(
+	endpoint: string,
+	initialNarrow: boolean,
+	calls: (number | undefined)[],
+): YnabRequest {
+	const category = (id: string) => ({
+		id,
+		name: "Fixture category",
+		hidden: false,
+		deleted: false,
+		budgeted: 0,
+		activity: 0,
+		balance: 0,
+	});
+	const month = (date: string) => ({
+		month: date,
+		income: 0,
+		budgeted: 0,
+		activity: 0,
+		to_be_budgeted: 0,
+		deleted: false,
+		categories: [category(ACCOUNT_1)],
+	});
+	return async <T>(
+		path: string,
+		_fixture: string,
+		options?: { knowledge?: number },
+	): Promise<T> => {
+		if (path === "/budgets")
+			return { data: { budgets: [budgetSummary(BUDGET_A)] } } as T;
+		const prefix = `/budgets/${BUDGET_A}/`;
+		assert.ok(path.startsWith(prefix));
+		const resource = path.slice(prefix.length);
+		if (resource.startsWith("months/")) {
+			return { data: { month: month(resource.slice("months/".length)) } } as T;
+		}
+		assert.equal(resource, endpoint);
+		calls.push(options?.knowledge);
+		const firstOnly = initialNarrow || (options?.knowledge ?? 1) > 1;
+		const ids = firstOnly ? [ACCOUNT_1] : [ACCOUNT_1, ACCOUNT_2];
+		const dates = firstOnly ? ["2026-04-01"] : ["2026-04-01", "2026-03-01"];
+		const rows =
+			endpoint === "categories"
+				? {
+						category_groups: ids.map((id) => ({
+							id,
+							name: "Fixture group",
+							hidden: false,
+							deleted: false,
+							categories: [category(id)],
+						})),
+					}
+				: endpoint === "payees"
+					? {
+							payees: ids.map((id) => ({
+								id,
+								name: "Fixture payee",
+								deleted: false,
+							})),
+						}
+					: endpoint === "scheduled_transactions"
+						? { scheduled_transactions: ids.map((id) => scheduledTxn(id)) }
+						: { months: dates.map(month) };
+		return { data: { ...rows, server_knowledge: 40 } } as T;
+	};
+}
+
+for (const [stream, endpoint, firstId, otherId] of SCOPED_STREAMS) {
+	test(`ynabCollect: widening ${stream} replays the older rows after a narrow receipt`, async () => {
+		const streams =
+			stream === "category_groups"
+				? [stream, "categories"]
+				: stream === "month_categories"
+					? [stream, "months"]
+					: [stream];
+		const narrow = makeCtx(streams);
+		const selection =
+			stream === "months" || stream === "month_categories"
+				? { name: stream, time_range: { since: "2026-04-01T00:00:00Z" } }
+				: { name: stream, resources: [firstId] };
+		narrow.ctx.requested.set(stream, selection);
+		await ynabCollect(narrow.ctx, scopedRowsRequest(endpoint, true, []));
+		assert.deepEqual(
+			narrow.emitted
+				.filter((row) => row.stream === stream)
+				.map(({ data }) => data.id),
+			[firstId],
+		);
+		const state: Record<string, unknown> = {};
+		for (const message of narrow.messages) {
+			if (message.type === "STATE") state[message.stream] = message.cursor;
+		}
+		assert.ok(state[stream], "the narrow sync must leave a checkpoint");
+		const wide = makeCtx(streams, state);
+		const calls: (number | undefined)[] = [];
+		await ynabCollect(wide.ctx, scopedRowsRequest(endpoint, false, calls));
+		assert.deepEqual(
+			wide.emitted
+				.filter((row) => row.stream === stream)
+				.map(({ data }) => data.id)
+				.sort(),
+			[firstId, otherId].sort(),
+		);
+		assert.deepEqual(calls, [1]);
+	});
+}
+
+test("ynabCollect: an account held by selection can still be emitted when widened", async () => {
+	const { request } = fakeRequest([
+		{ id: BUDGET_A, accounts: [account(ACCOUNT_1), account(ACCOUNT_2)] },
+	]);
+	const narrow = makeCtx(["accounts"]);
+	const originalEmit = narrow.ctx.emitRecord;
+	narrow.ctx.isRecordSelected = (_stream, record) => record.id === ACCOUNT_1;
+	narrow.ctx.emitRecord = (stream, record, options) =>
+		record.id === ACCOUNT_1
+			? originalEmit(stream, record, options)
+			: Promise.resolve();
+	await ynabCollect(narrow.ctx, request);
+	assert.deepEqual(
+		narrow.emitted.map(({ data }) => data.id),
+		[ACCOUNT_1],
+	);
+	const checkpoint = narrow.messages.find(
+		(message): message is Extract<EmittedMessage, { type: "STATE" }> =>
+			message.type === "STATE" && message.stream === "accounts",
+	);
+	const wide = makeCtx(["accounts"], { accounts: checkpoint?.cursor });
+	await ynabCollect(wide.ctx, request);
+	assert.ok(wide.emitted.some(({ data }) => data.id === ACCOUNT_2));
+	assert.equal(
+		checkpoint,
+		undefined,
+		"the held account must not be checkpointed",
+	);
+});
+
 function coverageFor(
 	messages: EmittedMessage[],
 	stream: string,
@@ -519,8 +670,24 @@ test("ynabCollect: established zero streams prove empty only after a fresh provi
 	const fixtures: BudgetFixture[] = [{ id: BUDGET_A }];
 	const { request, knowledgeSeenFor, requestsFor } = fakeRequest(fixtures);
 	const priorState = {
-		categories: { [BUDGET_A]: { server_knowledge: 10 } },
-		payees: { [BUDGET_A]: { server_knowledge: 20 } },
+		category_groups: {
+			[BUDGET_A]: {
+				server_knowledge: 10,
+				scope_fingerprint: "[null,null,null]",
+			},
+		},
+		categories: {
+			[BUDGET_A]: {
+				server_knowledge: 10,
+				scope_fingerprint: "[null,null,null]",
+			},
+		},
+		payees: {
+			[BUDGET_A]: {
+				server_knowledge: 20,
+				scope_fingerprint: "[null,null,null]",
+			},
+		},
 		transactions: {
 			[BUDGET_A]: {
 				server_knowledge: 30,
@@ -528,9 +695,25 @@ test("ynabCollect: established zero streams prove empty only after a fresh provi
 				since_date: "2026-01-01",
 			},
 		},
-		months: { [BUDGET_A]: { server_knowledge: 40 } },
-		month_categories: { [BUDGET_A]: { last_fetched_month: "2026-07-01" } },
-		scheduled_transactions: { [BUDGET_A]: { server_knowledge: 50 } },
+		months: {
+			[BUDGET_A]: {
+				server_knowledge: 40,
+				scope_fingerprint: "[null,null,null]",
+			},
+		},
+		month_categories: {
+			[BUDGET_A]: {
+				last_fetched_month: "2026-07-01",
+				server_knowledge: 40,
+				scope_fingerprint: "[null,null,null]",
+			},
+		},
+		scheduled_transactions: {
+			[BUDGET_A]: {
+				server_knowledge: 50,
+				scope_fingerprint: "[null,null,null]",
+			},
+		},
 	};
 	const streams = [
 		"category_groups",
@@ -598,7 +781,12 @@ test("ynabCollect: a nonempty prior-cursor delta stays incremental", async () =>
 	];
 	const { request, requestsFor } = fakeRequest(fixtures);
 	const { ctx, messages } = makeCtx(["scheduled_transactions"], {
-		scheduled_transactions: { [BUDGET_A]: { server_knowledge: 50 } },
+		scheduled_transactions: {
+			[BUDGET_A]: {
+				server_knowledge: 50,
+				scope_fingerprint: "[null,null,null]",
+			},
+		},
 	});
 
 	await ynabCollect(ctx, request);
@@ -672,7 +860,7 @@ test("ynabCollect: a malformed account/payee_location row leaves covered < consi
 		false,
 		"an explicit covered shortfall is a real gap, not proven by a closed window",
 	);
-	assert.equal(accountsVerdict.reason, "boundary_shortfall");
+	assert.equal(hasCommittedState(messages, "accounts"), false);
 
 	const payeeLocVerdict = coherenceFor(
 		messages,

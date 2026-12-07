@@ -555,15 +555,93 @@ function utcDateForTimestamp(value: string): string | undefined {
 		: new Date(timestamp).toISOString().slice(0, 10);
 }
 
-function priorKnowledge(
-	state: Record<string, unknown>,
-	streamName: string,
-	budgetId: string,
-): number | undefined {
-	const streamState = state[streamName] as
-		| Record<string, { server_knowledge?: number } | undefined>
-		| undefined;
-	return streamState?.[budgetId]?.server_knowledge;
+interface ScopedKnowledge {
+	server_knowledge?: number;
+	scope_fingerprint?: string;
+}
+
+type YnabStreamScope = {
+	time_range?: TimeRange;
+	resources?: readonly unknown[];
+};
+
+function scopeFingerprint(
+	scope: YnabStreamScope | undefined,
+	includeUntil = true,
+): string {
+	const resources = resourceSet(scope);
+	const timeRange = scope?.time_range;
+	return JSON.stringify([
+		resources ? [...resources].sort() : null,
+		timeRange?.since ? Date.parse(timeRange.since) : null,
+		...(includeUntil
+			? [timeRange?.until ? Date.parse(timeRange.until) : null]
+			: []),
+	]);
+}
+
+function scopedKnowledgeWindow(ctx: BudgetCtx, streams: readonly string[]) {
+	let knowledge: number | undefined;
+	let fresh = false;
+	let replay = false;
+	for (const stream of streams) {
+		if (!ctx.requested.has(stream)) continue;
+		const cursors = ctx.state[stream] as
+			| Record<string, ScopedKnowledge>
+			| undefined;
+		const cursor = cursors?.[ctx.budgetId];
+		if (cursor?.server_knowledge === undefined) {
+			fresh = true;
+		} else if (
+			cursor.scope_fingerprint !== scopeFingerprint(ctx.requested.get(stream))
+		) {
+			replay = true;
+		} else {
+			knowledge = Math.min(
+				knowledge ?? cursor.server_knowledge,
+				cursor.server_knowledge,
+			);
+		}
+	}
+	return {
+		knowledge: replay ? 1 : fresh ? undefined : knowledge,
+		fresh: replay || fresh || knowledge === undefined,
+	};
+}
+
+function checkpointAdmitsRecord(
+	ctx: BudgetCtx,
+	stream: string,
+	record: RecordData,
+): boolean {
+	const resources = resourceSet(ctx.requested.get(stream));
+	return (
+		validateRecord(stream, record).ok &&
+		(ctx.isRecordSelected?.(stream, record) ??
+			(!resources ||
+				(typeof record.id === "string" && resources.has(record.id))))
+	);
+}
+
+async function checkpointScopedRows(
+	ctx: BudgetCtx,
+	stream: string,
+	serverKnowledge: number,
+	records: readonly RecordData[],
+): Promise<void> {
+	if (
+		!ctx.requested.has(stream) ||
+		!records.every((record) => checkpointAdmitsRecord(ctx, stream, record))
+	)
+		return;
+	const cursors =
+		(ctx.newState[stream] as Record<string, ScopedKnowledge> | undefined) ?? {};
+	cursors[ctx.budgetId] = {
+		server_knowledge: serverKnowledge,
+		scope_fingerprint: scopeFingerprint(ctx.requested.get(stream)),
+	};
+	ctx.newState[stream] = cursors;
+	await ctx.emit({ type: "STATE", stream, cursor: cursors });
 }
 
 // Rewind an ISO month (YYYY-MM-DD, day is always 01 from YNAB) by one month.
@@ -1018,6 +1096,7 @@ export interface AccountsBudgetFact {
 }
 
 interface EmitAccountsAndStatsArgs {
+	ctx: BudgetCtx;
 	accounts: readonly YnabAccount[];
 	budgetId: string;
 	entityCursor: FingerprintCursor;
@@ -1043,6 +1122,7 @@ interface EmitAccountsAndStatsArgs {
  * bad shape is never claimed as covered.
  */
 async function emitAccountsAndStats({
+	ctx,
 	accounts,
 	budgetId,
 	entityCursor,
@@ -1052,6 +1132,7 @@ async function emitAccountsAndStats({
 	wantsStats,
 }: EmitAccountsAndStatsArgs): Promise<{
 	accountStatsCovered: number;
+	accountsComplete: boolean;
 	accountsCovered: number;
 }> {
 	let accountsCovered = 0;
@@ -1059,14 +1140,12 @@ async function emitAccountsAndStats({
 	for (const a of accounts) {
 		if (wantsEntity) {
 			const entityRec = accountRecord(a, budgetId);
-			if (entityCursor.shouldEmit(entityRec)) {
-				if (validateRecord("accounts", entityRec).ok) {
-					accountsCovered += 1;
-				}
+			const admitted = checkpointAdmitsRecord(ctx, "accounts", entityRec);
+			// Let the runtime report invalid rows without fingerprinting them.
+			if (!admitted || entityCursor.shouldEmit(entityRec)) {
 				await trackAndEmit("accounts", entityRec);
-			} else {
-				accountsCovered += 1;
 			}
+			if (admitted) accountsCovered += 1;
 		}
 		// Observation stream: append-keyed daily balance snapshot. Emitted
 		// unconditionally for returned accounts; the date-scoped key + runtime
@@ -1079,7 +1158,11 @@ async function emitAccountsAndStats({
 			await trackAndEmit("account_stats", statsRec);
 		}
 	}
-	return { accountStatsCovered, accountsCovered };
+	return {
+		accountStatsCovered,
+		accountsComplete: accountsCovered === accounts.length,
+		accountsCovered,
+	};
 }
 
 async function collectAccounts(ctx: BudgetCtx): Promise<AccountsBudgetFact> {
@@ -1132,32 +1215,46 @@ async function collectAccounts(ctx: BudgetCtx): Promise<AccountsBudgetFact> {
 	// emit instead of silently no-opping against a stale fingerprint. A real
 	// deletion also arrives as a returned record with `deleted: true`, which
 	// the fingerprint treats as a normal field change.
-	const entityCursor = openAccountCursor(state, budgetId);
+	const priorAccounts = state.accounts as
+		| Record<string, { selected_fingerprints?: true }>
+		| undefined;
+	// Old fingerprints might have been recorded before runtime selection.
+	const entityCursor = openAccountCursor(
+		priorAccounts?.[budgetId]?.selected_fingerprints === true ? state : {},
+		budgetId,
+	);
 	const wantsEntity = requested.has("accounts");
 	const wantsStats = requested.has("account_stats");
 	const observedOn = nowIso().slice(0, 10);
-	const { accountsCovered, accountStatsCovered } = await emitAccountsAndStats({
-		accounts: res.data.accounts,
-		budgetId,
-		entityCursor,
-		observedOn,
-		trackAndEmit,
-		wantsEntity,
-		wantsStats,
-	});
+	const { accountsCovered, accountsComplete, accountStatsCovered } =
+		await emitAccountsAndStats({
+			accounts: res.data.accounts,
+			budgetId,
+			ctx,
+			entityCursor,
+			observedOn,
+			trackAndEmit,
+			wantsEntity,
+			wantsStats,
+		});
 
-	if (wantsEntity) {
+	if (wantsEntity && accountsComplete) {
 		entityCursor.dropUnseenIds();
 		const accounts =
 			(newState.accounts as
 				| Record<
 						string,
-						{ server_knowledge: number; fingerprints?: Record<string, string> }
+						{
+							server_knowledge: number;
+							fingerprints?: Record<string, string>;
+							selected_fingerprints?: true;
+						}
 				  >
 				| undefined) ?? {};
 		accounts[budgetId] = {
 			server_knowledge: res.data.server_knowledge,
 			fingerprints: entityCursor.toState(),
+			selected_fingerprints: true,
 		};
 		newState.accounts = accounts;
 		await emit({
@@ -1165,7 +1262,7 @@ async function collectAccounts(ctx: BudgetCtx): Promise<AccountsBudgetFact> {
 			stream: "accounts",
 			cursor: newState.accounts,
 		});
-	} else {
+	} else if (!wantsEntity) {
 		const accounts =
 			(newState.accounts as
 				| Record<string, { server_knowledge: number }>
@@ -1249,14 +1346,12 @@ export async function collectCategoriesAndGroups(ctx: BudgetCtx): Promise<{
 		budgetOrdinal = 0,
 		request,
 		token,
-		state,
-		newState,
 		requested,
-		emit,
 		trackAndEmit,
 		progress,
 	} = ctx;
-	const knowledge = priorKnowledge(state, "categories", budgetId);
+	const window = scopedKnowledgeWindow(ctx, ["categories", "category_groups"]);
+	const { knowledge } = window;
 	await progress("Fetching YNAB categories window", {
 		stream: "categories",
 		phase: "fetch",
@@ -1277,7 +1372,7 @@ export async function collectCategoriesAndGroups(ctx: BudgetCtx): Promise<{
 		requestExtra,
 	);
 	let parsed = parseCategoriesResponse(res);
-	let enumeratedFresh = knowledge === undefined;
+	let enumeratedFresh = window.fresh;
 	if (
 		!enumeratedFresh &&
 		(parsed.categoryGroups.length === 0 || parsed.categoryCount === 0)
@@ -1322,33 +1417,18 @@ export async function collectCategoriesAndGroups(ctx: BudgetCtx): Promise<{
 			}
 		}
 	}
-	const cats =
-		(newState.categories as
-			| Record<string, { server_knowledge: number }>
-			| undefined) ?? {};
-	cats[budgetId] = { server_knowledge: res.data.server_knowledge };
-	newState.categories = cats;
-	await emit({
-		type: "STATE",
-		stream: "categories",
-		cursor: newState.categories,
-	});
-	// `category_groups` is co-fetched from the same `/categories` response and
-	// advances on the identical durable receipt. Stage its own STATE checkpoint
-	// so the runtime records a committed checkpoint for the stream.
-	if (requested.has("category_groups")) {
-		const groups =
-			(newState.category_groups as
-				| Record<string, { server_knowledge: number }>
-				| undefined) ?? {};
-		groups[budgetId] = { server_knowledge: res.data.server_knowledge };
-		newState.category_groups = groups;
-		await emit({
-			type: "STATE",
-			stream: "category_groups",
-			cursor: newState.category_groups,
-		});
-	}
+	await checkpointScopedRows(
+		ctx,
+		"categories",
+		res.data.server_knowledge,
+		categoryRecords,
+	);
+	await checkpointScopedRows(
+		ctx,
+		"category_groups",
+		res.data.server_knowledge,
+		categoryGroupRecords,
+	);
 	return {
 		categoryGroups: coverageForRecords(
 			"category_groups",
@@ -1369,13 +1449,11 @@ async function collectPayees(ctx: BudgetCtx): Promise<CoverageFact> {
 		budgetOrdinal = 0,
 		request,
 		token,
-		state,
-		newState,
-		emit,
 		trackAndEmit,
 		progress,
 	} = ctx;
-	const knowledge = priorKnowledge(state, "payees", budgetId);
+	const window = scopedKnowledgeWindow(ctx, ["payees"]);
+	const { knowledge } = window;
 	await progress("Fetching YNAB payees window", {
 		stream: "payees",
 		phase: "fetch",
@@ -1395,7 +1473,7 @@ async function collectPayees(ctx: BudgetCtx): Promise<CoverageFact> {
 		progress,
 		requestExtra,
 	);
-	let enumeratedFresh = knowledge === undefined;
+	let enumeratedFresh = window.fresh;
 	if (!enumeratedFresh && res.data.payees.length === 0) {
 		res = await request<YnabPayeesResponse>(
 			`/budgets/${budgetId}/payees`,
@@ -1423,13 +1501,7 @@ async function collectPayees(ctx: BudgetCtx): Promise<CoverageFact> {
 	for (const record of records) {
 		await trackAndEmit("payees", record);
 	}
-	const payees =
-		(newState.payees as
-			| Record<string, { server_knowledge: number }>
-			| undefined) ?? {};
-	payees[budgetId] = { server_knowledge: res.data.server_knowledge };
-	newState.payees = payees;
-	await emit({ type: "STATE", stream: "payees", cursor: newState.payees });
+	await checkpointScopedRows(ctx, "payees", res.data.server_knowledge, records);
 	return coverageForRecords("payees", records, enumeratedFresh);
 }
 
@@ -1661,14 +1733,10 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 	// `until` stays out of the fingerprint: the runtime refuses to save STATE
 	// after withholding a row at or after `until`, so such a cursor never
 	// passes a row a wider sync would need.
-	const scopeFingerprint = JSON.stringify([
-		resources ? [...resources].sort() : null,
-		timeRange?.since ? Date.parse(timeRange.since) : null,
-	]);
+	const fingerprint = scopeFingerprint(stream, false);
 	const priorKnowledge = prior?.server_knowledge;
 	const scopeChanged =
-		priorKnowledge !== undefined &&
-		prior?.scope_fingerprint !== scopeFingerprint;
+		priorKnowledge !== undefined && prior?.scope_fingerprint !== fingerprint;
 	const knowledge = scopeChanged ? undefined : priorKnowledge;
 	const inScope = (row: YnabTransaction) =>
 		withinTimeRange(row.date, timeRange);
@@ -1932,7 +2000,7 @@ async function collectTransactions(ctx: BudgetCtx): Promise<CoverageFact> {
 			| undefined) ?? {};
 	txns[budgetId] = {
 		server_knowledge: cursor,
-		scope_fingerprint: scopeFingerprint,
+		scope_fingerprint: fingerprint,
 		...(reconciled ? { hidden_match_reconciled: true } : {}),
 		...(pending.size
 			? {
@@ -1984,13 +2052,11 @@ export async function collectScheduledTransactions(
 		budgetOrdinal = 0,
 		request,
 		token,
-		state,
-		newState,
-		emit,
 		trackAndEmit,
 		progress,
 	} = ctx;
-	const knowledge = priorKnowledge(state, "scheduled_transactions", budgetId);
+	const window = scopedKnowledgeWindow(ctx, ["scheduled_transactions"]);
+	const { knowledge } = window;
 	await progress("Fetching YNAB scheduled transactions window", {
 		stream: "scheduled_transactions",
 		phase: "fetch",
@@ -2009,7 +2075,7 @@ export async function collectScheduledTransactions(
 			cursor_present: knowledge !== undefined,
 		},
 	);
-	let enumeratedFresh = knowledge === undefined;
+	let enumeratedFresh = window.fresh;
 	if (!enumeratedFresh && res.data.scheduled_transactions.length === 0) {
 		res = await request<YnabScheduledTransactionsResponse>(
 			`/budgets/${budgetId}/scheduled_transactions`,
@@ -2044,25 +2110,21 @@ export async function collectScheduledTransactions(
 	// string on `YnabScheduledTransaction`, so unlike the runtime's generic
 	// emitRecord gate, no separate null-id check is needed here.
 	let covered = 0;
+	const records: RecordData[] = [];
 	for (const s of res.data.scheduled_transactions) {
 		const record = scheduledTransactionRecord(s, budgetId);
-		if (validateRecord("scheduled_transactions", record).ok) {
+		records.push(record);
+		if (checkpointAdmitsRecord(ctx, "scheduled_transactions", record)) {
 			covered += 1;
 		}
 		await trackAndEmit("scheduled_transactions", record);
 	}
-	// Emit STATE with server_knowledge as durable receipt (not a future delta cursor).
-	const scheduled =
-		(newState.scheduled_transactions as
-			| Record<string, { server_knowledge: number }>
-			| undefined) ?? {};
-	scheduled[budgetId] = { server_knowledge: res.data.server_knowledge };
-	newState.scheduled_transactions = scheduled;
-	await emit({
-		type: "STATE",
-		stream: "scheduled_transactions",
-		cursor: newState.scheduled_transactions,
-	});
+	await checkpointScopedRows(
+		ctx,
+		"scheduled_transactions",
+		res.data.server_knowledge,
+		records,
+	);
 	return {
 		budgetId,
 		considered: res.data.scheduled_transactions.length,
@@ -2101,6 +2163,7 @@ async function fetchMonthsIfNeeded(
 	enumeratedFresh: boolean;
 	fullScanForDetails: boolean;
 	monthList: YnabMonth[];
+	serverKnowledge: number;
 } | null> {
 	if (!shouldFetch) {
 		return null;
@@ -2110,15 +2173,13 @@ async function fetchMonthsIfNeeded(
 		budgetOrdinal = 0,
 		request,
 		token,
-		state,
-		newState,
 		requested,
-		emit,
 		trackAndEmit,
 		progress,
 	} = ctx;
-	const knowledge = priorKnowledge(state, "months", budgetId);
-	const fullScanForDetails = knowledge === undefined;
+	const window = scopedKnowledgeWindow(ctx, ["months", "month_categories"]);
+	const { knowledge } = window;
+	const fullScanForDetails = window.fresh;
 	await progress("Fetching YNAB months window", {
 		stream: "months",
 		phase: "fetch",
@@ -2137,7 +2198,7 @@ async function fetchMonthsIfNeeded(
 			cursor_present: knowledge !== undefined,
 		},
 	);
-	let enumeratedFresh = knowledge === undefined;
+	let enumeratedFresh = window.fresh;
 	if (!enumeratedFresh && res.data.months.length === 0) {
 		res = await request<YnabMonthsResponse>(
 			`/budgets/${budgetId}/months`,
@@ -2165,18 +2226,23 @@ async function fetchMonthsIfNeeded(
 		total: monthList.length,
 	});
 	if (requested.has("months")) {
-		for (const m of monthList) {
-			await trackAndEmit("months", monthRecord(m, budgetId));
+		const records = monthList.map((month) => monthRecord(month, budgetId));
+		for (const record of records) {
+			await trackAndEmit("months", record);
 		}
-		const months =
-			(newState.months as
-				| Record<string, { server_knowledge: number }>
-				| undefined) ?? {};
-		months[budgetId] = { server_knowledge: res.data.server_knowledge };
-		newState.months = months;
-		await emit({ type: "STATE", stream: "months", cursor: newState.months });
+		await checkpointScopedRows(
+			ctx,
+			"months",
+			res.data.server_knowledge,
+			records,
+		);
 	}
-	return { monthList, enumeratedFresh, fullScanForDetails };
+	return {
+		monthList,
+		enumeratedFresh,
+		fullScanForDetails,
+		serverKnowledge: res.data.server_knowledge,
+	};
 }
 
 interface MonthStreamFacts {
@@ -2194,7 +2260,8 @@ async function collectMonthStreams(ctx: BudgetCtx): Promise<MonthStreamFacts> {
 	if (!monthFetch) {
 		return {};
 	}
-	const { enumeratedFresh, fullScanForDetails, monthList } = monthFetch;
+	const { enumeratedFresh, fullScanForDetails, monthList, serverKnowledge } =
+		monthFetch;
 
 	const facts: MonthStreamFacts = {};
 	if (monthsStream) {
@@ -2212,6 +2279,7 @@ async function collectMonthStreams(ctx: BudgetCtx): Promise<MonthStreamFacts> {
 			fetchMonthDetail,
 			enumeratedFresh,
 			fullScanForDetails,
+			serverKnowledge,
 		);
 	}
 	return facts;
@@ -2247,10 +2315,11 @@ async function fetchMonthDetail(
 export async function collectMonthCategories(
 	ctx: BudgetCtx,
 	monthList: YnabMonth[],
-	monthCategoriesStream: { time_range?: TimeRange },
+	monthCategoriesStream: YnabStreamScope,
 	fetchMonth: MonthDetailFetcher = fetchMonthDetail,
 	enumeratedFresh = false,
 	fullScanForDetails = enumeratedFresh,
+	serverKnowledge?: number,
 ): Promise<CoverageFact> {
 	const {
 		budgetId,
@@ -2263,10 +2332,18 @@ export async function collectMonthCategories(
 		trackAndEmit,
 		progress,
 	} = ctx;
+	type MonthCategoriesCursor = ScopedKnowledge & {
+		last_fetched_month?: string;
+	};
 	const priorCutoff = state.month_categories as
-		| Record<string, { last_fetched_month?: string }>
+		| Record<string, MonthCategoriesCursor>
 		| undefined;
-	const lastFetchedMonth = priorCutoff?.[ctx.budgetId]?.last_fetched_month;
+	const prior = priorCutoff?.[budgetId];
+	const fingerprint = scopeFingerprint(monthCategoriesStream);
+	const lastFetchedMonth =
+		prior?.scope_fingerprint === fingerprint
+			? prior?.last_fetched_month
+			: undefined;
 	const scopeSince = monthCategoriesStream.time_range?.since
 		? utcDateForTimestamp(monthCategoriesStream.time_range.since)
 		: undefined;
@@ -2340,14 +2417,25 @@ export async function collectMonthCategories(
 		count: activeMonths.length,
 		total: activeMonths.length,
 	});
+	if (
+		!records.every((record) =>
+			checkpointAdmitsRecord(ctx, "month_categories", record),
+		)
+	) {
+		return coverageForRecords("month_categories", records, enumeratedFresh);
+	}
 	const mcNew =
 		(newState.month_categories as
-			| Record<string, { last_fetched_month?: string }>
+			| Record<string, MonthCategoriesCursor>
 			| undefined) ?? {};
 	// Rewind cutoff by one month so the most recently closed month gets
 	// one more pass next run (guards against late-arriving edits).
 	const cutoffToStore = highestMonth ? rewindOneMonth(highestMonth) : undefined;
 	mcNew[budgetId] = {
+		scope_fingerprint: fingerprint,
+		...(serverKnowledge === undefined
+			? {}
+			: { server_knowledge: serverKnowledge }),
 		...(cutoffToStore === undefined
 			? {}
 			: { last_fetched_month: cutoffToStore }),
