@@ -1430,12 +1430,14 @@ export async function collectAnthropic({
 	sendInteraction,
 	setExportCover,
 	readZipEntryChunk: readHostChunk,
+	hasPartialArchive,
 	entriesValidated,
 	storeSourceRecords = true,
 	bufferMeter = new BufferMeter(),
 	testOverrides,
 }: BrowserCollectContext & {
 	readZipEntryChunk?: AnthropicZipEntryChunkReader;
+	hasPartialArchive?: (path: string) => boolean;
 	entriesValidated?: boolean;
 	storeSourceRecords?: boolean;
 	/** Phone's native cover while the export request is in progress. */
@@ -2080,10 +2082,6 @@ export async function collectAnthropic({
 				resumableByNonce,
 			);
 		}
-		const failedPartFor = (stream: string) =>
-			failedParts.some(({ category }) =>
-				manifestPartFeedsStream(category, stream),
-			);
 		const selectedConversations: Array<{
 			record: (typeof parsed.conversations)[number];
 			source: SourceRecordEnvelope;
@@ -2118,7 +2116,7 @@ export async function collectAnthropic({
 		}
 		if (
 			requested.has(ACCOUNT_PROFILE_STREAM) &&
-			!failedPartFor(ACCOUNT_PROFILE_STREAM)
+			!skipped.has(ACCOUNT_PROFILE_STREAM)
 		) {
 			const identityVerified = matchesExportRoster(userFiles);
 			const profileAppliesToExport =
@@ -2402,15 +2400,13 @@ export async function collectAnthropic({
 			);
 		}
 		const syncedAt = nowIso();
-		if (wantsConversations && !failedPartFor(CONVERSATIONS_STREAM)) {
+		if (wantsConversations && !skipped.has(CONVERSATIONS_STREAM)) {
 			// Keep the consumed nonce and request time: the next run needs
 			// last_export_requested_at for the rate limit.
 			await emit({
 				type: "STATE",
 				stream: CONVERSATIONS_STREAM,
-				cursor: skipped.has(CONVERSATIONS_STREAM)
-					? { ...exportBookkeeping }
-					: { ...exportBookkeeping, synced_at: syncedAt },
+				cursor: { ...exportBookkeeping, synced_at: syncedAt },
 			});
 		}
 		if (wantsMessages && !skipped.has(MESSAGES_STREAM)) {
@@ -2449,6 +2445,7 @@ export async function collectAnthropic({
 			"consumed_export" | "last_export_requested_at"
 		>,
 		parsedProjects: ParsedExport,
+		archiveIncomplete: boolean,
 		persistConsumed: () => Promise<void>,
 	): Promise<void> {
 		if (!readZipEntryChunk)
@@ -2457,7 +2454,7 @@ export async function collectAnthropic({
 		let consumed = false;
 		const commitLayout = async () => {
 			if (consumed) return;
-			await persistConsumed();
+			if (!archiveIncomplete) await persistConsumed();
 			consumed = true;
 		};
 		// The conversations entry is not a JSON array. Projects do not depend
@@ -2465,6 +2462,7 @@ export async function collectAnthropic({
 		// is unrecognized.
 		const emitProjectsWithoutConversations = async () => {
 			if (
+				!archiveIncomplete &&
 				parsedProjects.projects.length === 0 &&
 				!matchesExportRoster(userFiles)
 			) {
@@ -2481,6 +2479,9 @@ export async function collectAnthropic({
 				exportBookkeeping,
 				undefined,
 				true,
+				false,
+				false,
+				archiveIncomplete ? EXPORT_STREAMS : [],
 			);
 		};
 		if (!entriesValidated) {
@@ -2692,6 +2693,11 @@ export async function collectAnthropic({
 			userFiles,
 			browserProfileAppliesToExport,
 			exportBookkeeping,
+			undefined,
+			false,
+			false,
+			false,
+			archiveIncomplete ? EXPORT_STREAMS : [],
 		);
 	}
 
@@ -3045,6 +3051,7 @@ export async function collectAnthropic({
 				);
 				return "done";
 			}
+			const archiveIncomplete = hasPartialArchive?.(attempt.zipPath) === true;
 			const streamedArchive = readZipEntryChunk
 				? await readExportZipMetadata(attempt.zipPath, readZipEntryChunk)
 				: null;
@@ -3107,11 +3114,12 @@ export async function collectAnthropic({
 						last_export_requested_at: pendingExport.requested_at,
 					},
 					parsedProjects,
+					archiveIncomplete,
 					persistConsumed,
 				);
 				return "done";
 			}
-			await persistConsumed();
+			if (!archiveIncomplete) await persistConsumed();
 			if (Array.isArray(conversationsJson)) {
 				conversationsBoundary = true;
 				for (const raw of conversationsJson) {
@@ -3133,6 +3141,9 @@ export async function collectAnthropic({
 				},
 				undefined,
 				!Array.isArray(conversationsJson),
+				false,
+				false,
+				archiveIncomplete ? EXPORT_STREAMS : [],
 			);
 			return "done";
 		} finally {
@@ -3329,13 +3340,13 @@ export async function collectAnthropic({
 			) {
 				conversationsSourceFound = true;
 			}
-			if (
-				result.category === "conversations" ||
-				result.category === "projects"
-			) {
-				unclassifiedEntries[result.category] +=
-					classified.unclassifiedEntryNames.length;
-			}
+			// A member we could not classify can contain records for either
+			// content group, just like an unreadable part.
+			const unread = classified.unclassifiedEntryNames.length;
+			if (manifestPartFeedsStream(result.category, CONVERSATIONS_STREAM))
+				unclassifiedEntries.conversations += unread;
+			if (manifestPartFeedsStream(result.category, PROJECTS_STREAM))
+				unclassifiedEntries.projects += unread;
 		}
 
 		if (outOfScopeCategories.size > 0) {

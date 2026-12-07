@@ -3002,6 +3002,32 @@ test("collectAnthropic: a failed part of a nonce manifest keeps the pending nonc
 	}
 });
 
+test("split export: a metadata download failure cannot hide incomplete manifest inventory", async () => {
+	const downloads = await splitExportDownloads();
+	const manifest = JSON.parse(downloads.manifestBytes.toString("utf8"));
+	manifest.total_files += 1;
+	downloads.manifestBytes = Buffer.from(JSON.stringify(manifest));
+	const pending = {
+		organization_id: "org-1",
+		nonce: "inventory-and-download-failure",
+		requested_at: "2026-01-01T00:00:00.000Z",
+	};
+	const run = makeContext({
+		streams: ["account_profile", "conversations"],
+		state: { conversations: { pending_export: pending, synced_at: pending.requested_at } },
+		fetchStub: oldFormatFetchStub({ exportRequests: 0 }),
+	});
+	serveSplitExport(run.page, pending.nonce, downloads, "synthetic-part-light_metadata");
+	await collectAnthropic(run.ctx);
+
+	assert.deepEqual(skipsOf(run.protocolMessages).map(({ stream, reason }) => [stream, reason]), [
+		["account_profile", "export_part_download_failed"],
+		["conversations", "export_manifest_incomplete"],
+	]);
+	assert.deepEqual(statesOf(run.protocolMessages), []);
+	assert.ok(run.emitted.some(({ stream }) => stream === "conversations"));
+});
+
 for (const [mode, failedCategory] of [
 	["download", "light_metadata"],
 	["download", "conversations"],
@@ -4421,6 +4447,22 @@ test("manifest partitions: a conversations gap skips conversations and messages 
 	assertStreamsSkipped(run, ["conversations", "messages"]);
 	assertSelfMapped(run, "projects", 1);
 	assertSelfMapped(run, "project_documents", 2);
+});
+
+test("an unreadable project member makes both content groups incomplete", async () => {
+	const run = await runPartitions([
+		conversationsPart(),
+		{
+			...COMPLETE_PROJECTS_PART,
+			entries: [
+				...COMPLETE_PROJECTS_PART.entries,
+				{ name: "projects/corrupt.json", content: new RawJson("{") },
+			],
+		},
+		COMPLETE_METADATA_PART,
+	]);
+	assertStreamsSkipped(run, ["conversations", "messages", "projects", "project_documents"]);
+	assert.ok(run.recordsOf("conversations").length > 0);
 });
 
 test("manifest inventory count mismatch skips every content stream instead of only withholding coverage", async () => {

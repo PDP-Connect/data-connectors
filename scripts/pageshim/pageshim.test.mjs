@@ -1978,24 +1978,9 @@ test("anthropic: export paths on the PageShim host", {
 		},
 	);
 
-	await t.test("an unavailable split part preserves the plan and leaves content retryable", async () => {
+	await t.test("multi-part export format: fatal, named", async () => {
 		const r = await run({ exportFormat: "new" });
-		assert.deepEqual(r.ret, { ok: true });
-		assertCleanRun(r);
-		assert.equal(r.result[planScope].records.length, 1);
-		assert.deepEqual(r.stateMessages, []);
-		const profileScope = "claude.account_profile";
-		assert.equal(r.result.errors.length, exportScopes.length);
-		const errorsByScope = new Map(
-			r.result.errors.map((error) => [error.scope, error]),
-		);
-		assert.equal(errorsByScope.get(profileScope)?.code, "export_manifest_incomplete");
-		for (const scope of exportScopes.filter((scope) => scope !== profileScope)) {
-			const error = errorsByScope.get(scope);
-			assert.equal(error?.code, "export_part_download_failed");
-			assert.deepEqual(error.recovery_hint, { action: "retry_by_runtime", retryable: true });
-			assert.equal(r.result[scope], undefined);
-		}
+		assertFatalReason(r, /multi-part export format/);
 		assert.equal(r.calls.captureDownload, undefined);
 		// The storage URL is never loaded in the WebView.
 		assert.ok(
@@ -2194,6 +2179,43 @@ test("anthropic: host-merged eight-part export", {
 			});
 		}
 	}
+
+	await t.test("a part timeout keeps readable records and leaves the merged export incomplete", async () => {
+		const { projects: _missingPart, ...readableParts } = parts;
+		fx.reset({ zip: fx.zipOf(Object.assign({}, ...Object.values(readableParts))) });
+		const synced_at = "2026-01-01T00:00:00.000Z";
+		const pending_export = {
+			organization_id: fx.ORG,
+			nonce: fx.NONCE,
+			requested_at: time,
+		};
+		const prior = { synced_at, pending_export };
+		const run = await runHarness({
+			bundle: built.outfile,
+			scopes: c.scopes,
+			fixtures: c.fixtures,
+			initialState: { "claude.conversations": prior },
+			archivePartialErrors: [{ part: "3", reason: "timeout" }],
+			resultStreaming: true,
+			resultSpoolDirectory: spool,
+		});
+
+		assertCleanRun(run);
+		assert.deepEqual(run.ret, { ok: true });
+		assert.equal(run.calls.captureDownload, 1);
+		assert.equal(run.calls.extractZipEntries, 1);
+		assert.ok(run.calls.readZipEntryChunk > 0);
+		assert.deepEqual(run.states["claude.conversations"], prior);
+		assert.deepEqual(run.stateMessages, []);
+		assert.ok(run.streamScopeFiles["claude.conversations"]);
+		assert.ok(run.streamScopeFiles["claude.messages"]);
+		assert.equal(run.streamScopeFiles["claude.projects"], undefined);
+		assert.equal(run.streamScopeFiles["claude.project_documents"], undefined);
+		assert.deepEqual(run.streamDone.covered, ["account_plan"]);
+		assert.deepEqual(run.streamDone.errors.map(({ scope }) => scope).sort(),
+			c.scopes.filter((scope) => scope !== "claude.account_plan").sort());
+		assert.ok(run.streamDone.errors.every(({ recovery_hint }) => recovery_hint?.retryable === true));
+	});
 });
 
 // resultStreaming models the thin host, which offers page.input.
