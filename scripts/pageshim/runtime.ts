@@ -678,7 +678,6 @@ async function runOnPageShim(
 		if (Object.hasOwn(initialState, scope)) state[stream] = initialState[scope];
 	const coverage = new StreamCoverageObserver(requested, false, hostBounded);
 	const outcome = new CollectionOutcome(prefix, requested.keys());
-	const exportRequestUpdates = new Map<string, { cursor: unknown }>();
 	const streamedStreams = new Set<string>();
 	// A thin host accepts streamed results only (mobile-host-v1 amendment A6).
 	const streamingHost = hostAcceptsStreamedResults(pageShim);
@@ -1014,15 +1013,9 @@ async function runOnPageShim(
 				const stream = String(msg.stream);
 				const scope = scopeByStream.get(stream);
 				if (!scope) throw new Error(`unsupported STATE stream: ${stream}`);
-				state[stream] = msg.cursor;
-				if (msg.export_request_only === true) {
-					// These writes preserve the watermark, so a collection skip
-					// does not veto them and they cannot prove an empty scope.
-					exportRequestUpdates.set(stream, { cursor: msg.cursor });
-					return;
-				}
 				// Retain candidates until every late coverage veto has settled.
 				outcome.checkpoint(stream, msg.cursor);
+				state[stream] = msg.cursor;
 				return;
 			}
 			case "SKIP_RESULT":
@@ -1213,12 +1206,11 @@ async function runOnPageShim(
 		const flushCheckpoints = async (): Promise<void> => {
 			if (!supportsState) return;
 			for (const stream of finalized.streams) {
-				const update = stream.checkpoint ?? exportRequestUpdates.get(stream.stream);
-				if (update !== undefined)
+				if (stream.checkpoint !== undefined)
 					await shim.setData("STATE", {
 						type: "STATE",
 						stream: stream.scope,
-						cursor: update.cursor,
+						cursor: stream.checkpoint.cursor,
 					});
 			}
 		};
