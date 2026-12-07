@@ -247,6 +247,22 @@ export const orderSchema = z.object({
 
 `packages/polyfill-connectors/src/connector-schema-validation-honesty.test.ts` enforces this in `npm test` and in CI. A connector with manifest streams, no `validateRecord` and no allowlist entry fails the build by name. The allowlist can only shrink, so when you add `schemas.ts` to a listed connector the test requires you to delete its entry. A new allowlist entry is a reviewed exception, and a new connector validates.
 
+### When one step fails, give up only what depends on it
+
+A failed request must not cost the user the streams that never needed it. Write down, for each stream, the requests it depends on. When a request fails, skip only the streams that depend on it, and let the other streams finish.
+
+1. Report a failure confined to some streams with a SKIP_RESULT for each of those streams, or with `ctx.reportStreamFailure`. Do not loop over every requested stream unless every stream depends on the failed step.
+2. Throw, or let an error end the run, only when nothing can be saved. A failed sign-in or a dead session is one such case. A 4xx or 5xx on one endpoint, a parse error on one page, or an endpoint the account does not have is not.
+3. Read the independent streams first, or read them in a separate block that catches its own errors. A later failure then cannot take them down.
+4. Add a fixture test that fails the step and asserts that each independent stream still saves its records.
+
+Two examples of the defect:
+
+- Claude: when Claude refuses the data export request, the connector skips every stream, including the account plan, which comes from a separate organizations request.
+- Oura: a failed sleep request throws before the readiness and activity streams run, though those streams use their own endpoints.
+
+Automated checks do not find this defect well, so reviewers check it ([CONNECTOR-REVIEW.md](../../../CONNECTOR-REVIEW.md), question 1).
+
 ---
 
 ## 4. Naming and schema discipline
