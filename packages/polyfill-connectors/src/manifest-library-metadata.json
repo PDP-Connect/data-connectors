@@ -944,8 +944,7 @@
 			"connector_key": "uber",
 			"reason_display_messages": {
 				"receipt_hydration_failed": "Some Uber receipts could not be read. Run again to retry them.",
-				"trips_deferred_page_budget": "Uber trip history stopped early to stay within a safety limit",
-				"trips_deferred_detail_budget": "Uber trip detail stopped early to stay within a safety limit",
+				"trips_run_budget_reached": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
 				"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",
 				"trips_detail_interrupted": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
 			}
