@@ -16430,7 +16430,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "iMessage (macOS)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16657,6 +16657,7 @@
 				"reason_display_messages": {
 					"attachment_tables_missing": "Your Messages database is missing attachment data we need",
 					"chat_handle_join_table_missing": "Your Messages database is missing chat-participant data we need",
+					"chat_message_join_table_missing": "Your Messages database is missing conversation links we need",
 					"message_date_unusable": "We skipped a message with a date we couldn't read"
 				}
 			}
@@ -28568,7 +28569,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.32",
+				"version": "0.1.34",
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",
@@ -28730,6 +28731,8 @@
 					}
 				],
 				"reason_display_messages": {
+					"archive_malformed": "The export archive could not be read",
+					"archive_unreadable_rows": "Some export entries could not be read",
 					"archive_not_found": "We couldn't find an export archive to read"
 				}
 			}
@@ -30040,7 +30043,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.35",
+				"version": "0.2.36",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",

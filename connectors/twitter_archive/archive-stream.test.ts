@@ -163,7 +163,7 @@ function recordsFor(
 		.map((m) => m.data as Record<string, unknown>);
 }
 
-test("twitter_archive end-to-end: streams tweet + DM records and STATE cursors", async () => {
+test("twitter_archive end-to-end: streams readable rows without checkpointing incomplete archives", async () => {
 	const result = await runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
 		entrypoint: ENTRYPOINT,
@@ -218,21 +218,18 @@ test("twitter_archive end-to-end: streams tweet + DM records and STATE cursors",
 		/\[twitter_archive-diagnostic\] stream_started \{"phase":"emit","pass":"emit","stream":"direct_messages"\}/,
 	);
 
-	const states = result.messages.filter((m) => m.type === "STATE");
-	assert.ok(
-		states.some(
-			(m) =>
-				(m as Extract<EmittedMessage, { type: "STATE" }>).stream === "tweets",
-		),
-		"expected a STATE cursor for tweets",
+	assert.deepEqual(
+		result.messages
+			.filter((m) => m.type === "SKIP_RESULT")
+			.map((m) => [m.stream, m.reason]),
+		[
+			["tweets", "archive_unreadable_rows"],
+			["direct_messages", "archive_unreadable_rows"],
+		],
 	);
-	assert.ok(
-		states.some(
-			(m) =>
-				(m as Extract<EmittedMessage, { type: "STATE" }>).stream ===
-				"direct_messages",
-		),
-		"expected a STATE cursor for direct_messages",
+	assert.equal(
+		result.messages.some((m) => m.type === "STATE"),
+		false,
 	);
 });
 
@@ -244,7 +241,9 @@ test("twitter_archive end-to-end: incremental cursor skips already-emitted tweet
 		start: {
 			type: "START",
 			scope: { streams: [{ name: "tweets" }] },
-			// cursor at the first tweet's created_at → only later tweets emit.
+			// cursor at the first tweet's created_at → that tweet is re-emitted
+			// (timestamps have one-second resolution, so a tie may be a new
+			// entry) and later tweets emit.
 			state: { tweets: { last_created_at: "2024-06-05T13:45:22.000Z" } },
 		},
 	});
@@ -252,7 +251,7 @@ test("twitter_archive end-to-end: incremental cursor skips already-emitted tweet
 	const tweets = recordsFor(result.messages, "tweets");
 	assert.deepEqual(
 		tweets.map((t) => t.id),
-		["1002", "1003"],
+		["1001", "1002", "1003"],
 	);
 });
 
@@ -369,10 +368,12 @@ test("record delivery rejection is not an archive read error", async () => {
 	assert.equal(delivered, 2);
 	assert.equal(
 		messages.some(
-			(m) => m.type === "SKIP_RESULT" && m.reason === "archive_not_found",
+			(m) =>
+				m.type === "SKIP_RESULT" &&
+				(m.reason === "archive_not_found" || m.reason === "archive_malformed"),
 		),
 		false,
-		"a delivery rejection must not be reported as archive_not_found",
+		"a delivery rejection must not be reported as an archive read error",
 	);
 	assert.equal(
 		messages.some((m) => m.type === "STATE" && m.stream === "tweets"),
@@ -402,7 +403,7 @@ test("record delivery rejection is not an archive read error", async () => {
 			m.type === "SKIP_RESULT",
 	);
 	assert.equal(skips.length, 1);
-	assert.equal(skips[0]?.reason, "archive_not_found");
+	assert.equal(skips[0]?.reason, "archive_malformed");
 	assert.equal(
 		badMessages.some((m) => m.type === "STATE" && m.stream === "tweets"),
 		false,

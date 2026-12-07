@@ -90,8 +90,8 @@ import { validateRecord } from "./schemas.ts";
 interface MessageRow {
 	cache_has_attachments: number | null;
 	chat_id: number | null;
-	date: number | null;
-	date_read: number | null;
+	date: string | null;
+	date_read: string | null;
 	guid: string | null;
 	handle: string | null;
 	id: number;
@@ -119,9 +119,11 @@ interface AttachmentRow {
 
 // Apple cocoa epoch offset: seconds from 1970 to 2001-01-01 UTC.
 const APPLE_EPOCH_SEC = 978_307_200;
-const APPLE_NANOS_THRESHOLD = 1e10;
-const APPLE_NANOS_DIVISOR = 1e9;
-const MS_PER_SEC = 1000;
+const APPLE_NANOS_THRESHOLD = 10_000_000_000n;
+const NANOS_PER_MS = 1_000_000n;
+const NANOS_PER_SEC = 1_000_000_000n;
+const MS_PER_SEC = 1000n;
+const MAX_SQLITE_INTEGER = 9_223_372_036_854_775_807n;
 // Messages are a lightweight row scan (no I/O beyond the SQLite read), so a
 // wide interval keeps PROGRESS noise low on large histories. Attachments
 // each do a stat + read + network blob upload — much more expensive per
@@ -220,18 +222,50 @@ function resolveSafeAttachmentPath(
 	return { ok: true, path: realCandidate };
 }
 
-export function appleDateToIso(raw: number | null | undefined): string | null {
-	if (!raw) {
+function parseAppleInteger(raw: unknown): bigint | null {
+	if (typeof raw === "number" && !Number.isSafeInteger(raw)) return null;
+	if (
+		typeof raw !== "number" &&
+		typeof raw !== "bigint" &&
+		(typeof raw !== "string" || !/^-?\d{1,19}$/.test(raw))
+	)
 		return null;
+	const value = BigInt(raw);
+	return value >= -MAX_SQLITE_INTEGER - 1n && value <= MAX_SQLITE_INTEGER
+		? value
+		: null;
+}
+
+function appleDateInNanos(value: bigint): bigint {
+	const nanos = value > APPLE_NANOS_THRESHOLD ? value : value * NANOS_PER_SEC;
+	return nanos > MAX_SQLITE_INTEGER
+		? MAX_SQLITE_INTEGER
+		: nanos < -MAX_SQLITE_INTEGER - 1n
+			? -MAX_SQLITE_INTEGER - 1n
+			: nanos;
+}
+
+export function appleDateToIso(
+	raw: number | bigint | string | null | undefined,
+): string | null {
+	// Preserve the historical display-only conversion for numeric callers.
+	// Database rows and exact cursor values go through the integer path.
+	if (
+		typeof raw === "number" &&
+		Number.isFinite(raw) &&
+		!Number.isSafeInteger(raw)
+	) {
+		const seconds =
+			raw > Number(APPLE_NANOS_THRESHOLD) ? raw / Number(NANOS_PER_SEC) : raw;
+		const date = new Date((APPLE_EPOCH_SEC + seconds) * Number(MS_PER_SEC));
+		return Number.isFinite(date.valueOf()) ? date.toISOString() : null;
 	}
-	// Newer macOS: nanoseconds; older: seconds. Heuristic: > 1e10 → nanos.
-	const n = Number(raw);
-	if (!Number.isFinite(n)) {
-		return null;
-	}
-	const sec = n > APPLE_NANOS_THRESHOLD ? n / APPLE_NANOS_DIVISOR : n;
-	const date = new Date((APPLE_EPOCH_SEC + sec) * MS_PER_SEC);
-	return Number.isNaN(date.getTime()) ? null : date.toISOString();
+	const value = parseAppleInteger(raw);
+	if (value === null || value === 0n) return null;
+	const ms =
+		value > APPLE_NANOS_THRESHOLD ? value / NANOS_PER_MS : value * MS_PER_SEC;
+	const date = new Date(Number(BigInt(APPLE_EPOCH_SEC) * MS_PER_SEC + ms));
+	return Number.isFinite(date.valueOf()) ? date.toISOString() : null;
 }
 
 // Returns true when `table` exists in the opened database. chat.db's schema
@@ -264,24 +298,25 @@ function tableExists(db: DatabaseSync, table: string): boolean {
 // that's still strictly better than never surfacing it at all.
 function queryMessageRows(
 	db: DatabaseSync,
-	since: number,
+	since: bigint,
+	hasChatJoin: boolean,
 ): IterableIterator<MessageRow> {
-	const hasChatJoin = tableExists(db, "chat_message_join");
+	const time = `CASE WHEN m.date > ${APPLE_NANOS_THRESHOLD} THEN m.date ELSE m.date * ${NANOS_PER_SEC} END`;
 	return db
 		.prepare(
 			`
         SELECT m.ROWID as id, m.guid, m.handle_id, m.service, m.is_from_me,
-               m.text, m.date, m.date_read, m.cache_has_attachments,
+               m.text, CAST(m.date AS TEXT) AS date, CAST(m.date_read AS TEXT) AS date_read, m.cache_has_attachments,
                h.id as handle,
                ${hasChatJoin ? "cmj.chat_id" : "NULL"} as chat_id
         FROM message m
         LEFT JOIN handle h ON m.handle_id = h.ROWID
         ${hasChatJoin ? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID" : ""}
-        WHERE m.date > ? OR m.date IS NULL
-        ORDER BY m.date ASC
+        WHERE (${time}) >= ? OR m.date IS NULL
+        ORDER BY (${time}) ASC, m.ROWID ASC
       `,
 		)
-		.iterate(since) as IterableIterator<MessageRow>;
+		.iterate(appleDateInNanos(since)) as IterableIterator<MessageRow>;
 }
 
 // One row per (chat, handle) membership pair — NOT one row per message, so
@@ -352,8 +387,8 @@ async function emitMessageRows({
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	progress: (message: string, extra?: Record<string, unknown>) => Promise<void>;
 	rows: Iterable<MessageRow>;
-	since: number;
-}): Promise<number> {
+	since: bigint;
+}): Promise<bigint> {
 	let latestApple = since;
 	let itemOrdinal = 0;
 	let skippedNullDate = 0;
@@ -361,7 +396,8 @@ async function emitMessageRows({
 	let lastProgress = -1;
 	for (const r of rows) {
 		itemOrdinal += 1;
-		const isoDate = appleDateToIso(r.date);
+		const appleDate = parseAppleInteger(r.date);
+		const isoDate = appleDateToIso(appleDate);
 		if (isoDate === null) {
 			// A message row with an unusable date (NULL, zero, or a non-finite
 			// value) has no honest cursor position. Substituting the run's wall
@@ -385,8 +421,11 @@ async function emitMessageRows({
 			has_attachments: Boolean(r.cache_has_attachments),
 		});
 		emitted += 1;
-		if (r.date && Number(r.date) > latestApple) {
-			latestApple = Number(r.date);
+		if (
+			appleDate !== null &&
+			appleDateInNanos(appleDate) > appleDateInNanos(latestApple)
+		) {
+			latestApple = appleDate;
 		}
 		if (itemOrdinal % PROGRESS_INTERVAL_ROWS === 0) {
 			connectorDiagnostic("imessage", "stage_progress", {
@@ -777,12 +816,16 @@ if (isMainModule(import.meta.url)) {
 			}
 
 			const db = new DatabaseSync(dbPath, { readOnly: true });
+			let hasChatJoin: boolean | undefined;
+			const canReadConversationLinks = () =>
+				(hasChatJoin ??= tableExists(db, "chat_message_join"));
 
 			if (requested.has("messages")) {
 				const messagesState = (state.messages ?? {}) as {
-					last_apple_date?: number;
+					last_apple_date?: string | number;
 				};
-				const since = messagesState.last_apple_date ?? 0;
+				// Unsafe legacy numeric cursors cannot identify an exact checkpoint; replay by stable ID.
+				const since = parseAppleInteger(messagesState.last_apple_date) ?? 0n;
 				connectorDiagnostic("imessage", "stage_progress", {
 					phase: "index",
 					pass: "index",
@@ -796,9 +839,9 @@ if (isMainModule(import.meta.url)) {
 				// Row iteration is lazy: query errors surface while stepping the iterator,
 				// so the emit loop runs inside the failure boundary that maps any query
 				// failure to `imessage_db_query_failed` (and leaves STATE unemitted).
-				let latestApple: number;
+				let latestApple: bigint;
 				try {
-					const rows = queryMessageRows(db, since);
+					const rows = queryMessageRows(db, since, canReadConversationLinks());
 					connectorDiagnostic("imessage", "stage_progress", {
 						phase: "emit",
 						pass: "emit",
@@ -820,14 +863,38 @@ if (isMainModule(import.meta.url)) {
 					throw new Error(`imessage_db_query_failed: ${msg}`, { cause: err });
 				}
 
-				await emit({
-					type: "STATE",
-					stream: "messages",
-					cursor: { last_apple_date: latestApple },
-				});
+				// Rows read without their conversation link carry a null chat_id. The
+				// cursor stays put so a later run, with the table back, re-reads them.
+				if (canReadConversationLinks()) {
+					await emit({
+						type: "STATE",
+						stream: "messages",
+						cursor: { last_apple_date: latestApple.toString() },
+					});
+				}
 			}
 
-			if (requested.has("participants")) {
+			if (!canReadConversationLinks()) {
+				for (const stream of [
+					"messages",
+					"participants",
+					"attachments",
+				] as const) {
+					if (!requested.has(stream)) continue;
+					await emit({
+						type: "SKIP_RESULT",
+						stream,
+						reason: "chat_message_join_table_missing",
+						message:
+							stream === "participants"
+								? "Conversation links could not be read from this message archive."
+								: "Records were read without their conversation links and will be read again on the next run.",
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					});
+				}
+			}
+
+			if (requested.has("participants") && canReadConversationLinks()) {
 				connectorDiagnostic("imessage", "stage_progress", {
 					phase: "index",
 					pass: "index",
@@ -886,11 +953,13 @@ if (isMainModule(import.meta.url)) {
 							"This chat.db does not expose attachment/message_attachment_join tables; attachment hydration is unavailable on this schema version.",
 					});
 				}
-				await emit({
-					type: "STATE",
-					stream: "attachments",
-					cursor: { synced_at: new Date().toISOString() },
-				});
+				if (canReadConversationLinks()) {
+					await emit({
+						type: "STATE",
+						stream: "attachments",
+						cursor: { synced_at: new Date().toISOString() },
+					});
+				}
 			}
 		},
 	});
