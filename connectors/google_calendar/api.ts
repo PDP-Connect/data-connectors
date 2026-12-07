@@ -59,9 +59,13 @@ export class CalendarSyncTokenExpiredError extends Error {
  *  be told apart from a genuinely empty list. The message never echoes
  *  the response body. */
 export class CalendarListUnreadableError extends Error {
-	readonly reason: string;
+	readonly reason:
+		| "calendar_list_malformed_page"
+		| "calendar_list_repeated_page_token";
 
-	constructor(reason = "calendar_list_malformed_page") {
+	constructor(
+		reason: CalendarListUnreadableError["reason"] = "calendar_list_malformed_page",
+	) {
 		super("google_calendar_unreadable_calendar_list");
 		this.reason = reason;
 		this.name = "CalendarListUnreadableError";
@@ -69,9 +73,13 @@ export class CalendarListUnreadableError extends Error {
 }
 
 export class CalendarEventsUnreadableError extends Error {
-	readonly reason: string;
+	readonly reason:
+		| "calendar_events_malformed_page"
+		| "calendar_events_repeated_page_token";
 
-	constructor(reason = "calendar_events_malformed_page") {
+	constructor(
+		reason: CalendarEventsUnreadableError["reason"] = "calendar_events_malformed_page",
+	) {
 		super(reason);
 		this.reason = reason;
 		this.name = "CalendarEventsUnreadableError";

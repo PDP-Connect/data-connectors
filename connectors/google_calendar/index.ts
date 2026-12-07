@@ -402,7 +402,11 @@ function unreadableSuccess(error: unknown): boolean {
 async function skipUnreadable(
 	ctx: CollectContext,
 	stream: "calendars" | "events",
-	reason: string,
+	reason:
+		| "calendar_list_malformed_page"
+		| "calendar_list_repeated_page_token"
+		| "calendar_events_malformed_page"
+		| "calendar_events_repeated_page_token",
 ): Promise<void> {
 	await ctx.emit({
 		type: "SKIP_RESULT",
