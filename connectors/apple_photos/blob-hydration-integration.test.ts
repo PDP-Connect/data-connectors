@@ -12,7 +12,15 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+	chmod,
+	mkdir,
+	mkdtemp,
+	readFile,
+	rm,
+	stat,
+	writeFile,
+} from "node:fs/promises";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -299,6 +307,154 @@ test("photos stream skips oversized files without dropping the record", async ()
 		await rm(dir, { force: true, recursive: true });
 	}
 });
+
+for (const status of [403, 415]) {
+	test(`photos stream preserves a permanently rejected upload (${status}) without acknowledging STATE`, async () => {
+		const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-rejected-"));
+		try {
+			await writeFile(join(dir, "IMG_rejected.jpg"), TINY_JPEG_A);
+			await withBlobServer(
+				async () => ({ body: { error: "fixture rejection" }, status }),
+				async (baseUrl) => {
+					const { messages, photos } = await runApplePhotos(dir, {
+						PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
+						PDPP_RS_URL: baseUrl,
+					});
+					const digest = createHash("sha256").update(TINY_JPEG_A).digest("hex");
+					assert.equal(photos.length, 1);
+					assert.equal(photos[0]?.content_sha256, digest);
+					assert.equal(
+						photos[0]?.id,
+						createHash("sha256")
+							.update(`photo|${digest}`)
+							.digest("hex")
+							.slice(0, 24),
+					);
+					assert.equal(photos[0]?.hydration_status, "failed");
+					assert.equal(photos[0]?.blob_ref, null);
+					assert.match(
+						String(photos[0]?.hydration_error),
+						new RegExp(String(status)),
+					);
+					assertPhotoGap(messages, "photo_blob_upload_needs_attention", {
+						action: "manual_action_required",
+						retryable: false,
+					});
+					assertPhotoCoverage(
+						messages,
+						"1 photo needs attention before upload",
+					);
+				},
+			);
+		} finally {
+			await rm(dir, { force: true, recursive: true });
+		}
+	});
+}
+
+test("photos stream retries an unreadable file without losing a readable sibling or acknowledging STATE", async (t) => {
+	if (process.platform === "win32" || process.getuid?.() === 0) {
+		t.skip("requires POSIX file mode enforcement on the fixture");
+		return;
+	}
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-unreadable-"));
+	try {
+		const unreadableName = "IMG_unreadable.jpg";
+		const unreadable = join(dir, unreadableName);
+		await writeFile(unreadable, TINY_JPEG_A, { mode: 0o600 });
+		await writeFile(join(dir, "IMG_readable.jpg"), TINY_JPEG_A);
+		await chmod(unreadable, 0);
+		const info = await stat(unreadable);
+		await assert.rejects(readFile(unreadable), { code: "EACCES" });
+		await withBlobServer(
+			async (req) => {
+				const body = await readRequestBody(req);
+				const sha256 = createHash("sha256").update(body).digest("hex");
+				return {
+					body: {
+						blob_id: `blob_sha256_${sha256}`,
+						mime_type: "image/jpeg",
+						object: "blob",
+						sha256,
+						size_bytes: body.byteLength,
+					},
+					status: 200,
+				};
+			},
+			async (baseUrl) => {
+				const { messages, photos } = await runApplePhotos(dir, {
+					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
+					PDPP_RS_URL: baseUrl,
+				});
+				assert.equal(photos.length, 2);
+				const failed = photos.find(
+					(photo) => photo.filename === unreadableName,
+				);
+				const sibling = photos.find(
+					(photo) => photo.filename === "IMG_readable.jpg",
+				);
+				assert.equal(failed?.hydration_status, "failed");
+				assert.equal(failed?.content_sha256, null);
+				assert.equal(failed?.blob_ref, null);
+				assert.equal(
+					failed?.id,
+					createHash("sha256")
+						.update(
+							`photo|${unreadableName}|${info.size}|${info.mtime.toISOString()}`,
+						)
+						.digest("hex")
+						.slice(0, 24),
+				);
+				assert.equal(sibling?.hydration_status, "hydrated");
+				assert.equal(
+					sibling?.content_sha256,
+					createHash("sha256").update(TINY_JPEG_A).digest("hex"),
+				);
+				assertPhotoGap(messages, "photo_file_read_incomplete", {
+					action: "retry_by_runtime",
+					retryable: true,
+				});
+				assertPhotoCoverage(messages, "1 photo couldn't be read");
+			},
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+function assertPhotoGap(
+	messages: readonly EmittedMessage[],
+	reason: string,
+	hint: { action: string; retryable: boolean },
+): void {
+	const gaps = messages.filter(
+		(message) => message.type === "SKIP_RESULT" && message.stream === "photos",
+	);
+	assert.equal(gaps.length, 1);
+	const gap = gaps[0];
+	assert.ok(gap?.type === "SKIP_RESULT");
+	assert.equal(gap.reason, reason);
+	assert.deepEqual(gap.recovery_hint, hint);
+	assert.ok(
+		!messages.some(
+			(message) => message.type === "STATE" && message.stream === "photos",
+		),
+	);
+}
+
+function assertPhotoCoverage(
+	messages: readonly EmittedMessage[],
+	text: string,
+): void {
+	assert.ok(
+		messages.some(
+			(message) =>
+				message.type === "PROGRESS" &&
+				message.stream === "photos" &&
+				message.message.includes(text),
+		),
+	);
+}
 
 test("photos stream dedupes identical-content files discovered under different names/subdirectories to one record", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-dedup-"));

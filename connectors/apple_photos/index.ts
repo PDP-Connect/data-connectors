@@ -129,18 +129,24 @@ function hasSupportedExtension(filename: string): boolean {
 	return false;
 }
 
+type CoverageReason =
+	| "collected"
+	| "export_dir_empty"
+	| "export_dir_missing"
+	| "blob_upload_incomplete"
+	| "blob_upload_needs_attention"
+	| "file_read_incomplete"
+	| "unsupported_extensions";
+
 async function emitCoverageProgress(
 	emit: CollectContext["emit"],
 	input: {
 		photosFound?: number;
 		filesSkipped?: number;
 		retryableUploads?: number;
-		reason:
-			| "collected"
-			| "export_dir_empty"
-			| "export_dir_missing"
-			| "blob_upload_incomplete"
-			| "unsupported_extensions";
+		rejectedUploads?: number;
+		unreadableFiles?: number;
+		reason: CoverageReason;
 		status: "collected" | "missing" | "partial";
 	},
 ): Promise<void> {
@@ -160,20 +166,19 @@ async function emitCoverageProgress(
 			photosFound,
 			filesSkipped,
 			input.retryableUploads ?? 0,
+			input.rejectedUploads ?? 0,
+			input.unreadableFiles ?? 0,
 		),
 	});
 }
 
 function coverageMessage(
-	reason:
-		| "collected"
-		| "export_dir_empty"
-		| "export_dir_missing"
-		| "blob_upload_incomplete"
-		| "unsupported_extensions",
+	reason: CoverageReason,
 	photosFound: number,
 	filesSkipped: number,
 	retryableUploads: number,
+	rejectedUploads: number,
+	unreadableFiles: number,
 ): string {
 	if (reason === "export_dir_missing") {
 		return "No photo export folder found";
@@ -190,7 +195,15 @@ function coverageMessage(
 		retryableUploads > 0
 			? `; ${retryableUploads} ${retryableUploads === 1 ? "photo still needs" : "photos still need"} upload`
 			: "";
-	return found + skips + uploads;
+	const rejections =
+		rejectedUploads > 0
+			? `; ${rejectedUploads} ${rejectedUploads === 1 ? "photo needs" : "photos need"} attention before upload`
+			: "";
+	const reads =
+		unreadableFiles > 0
+			? `; ${unreadableFiles} ${unreadableFiles === 1 ? "photo" : "photos"} couldn't be read`
+			: "";
+	return found + skips + uploads + rejections + reads;
 }
 
 /**
@@ -289,6 +302,8 @@ runConnector({
 		let latest = photosState.last_modified;
 		let fileCount = 0;
 		let retryableUploads = 0;
+		let rejectedUploads = 0;
+		let unreadableFiles = 0;
 		const unsupported = new Map<string, number>();
 		const maxBytes = resolveMaxMediaBytes(MAX_PHOTO_BYTES_ENV);
 
@@ -317,7 +332,11 @@ runConnector({
 			if (hydration.hydrationStatus === "unavailable") {
 				await reportBlobUploadGap();
 			}
-			if (hydration.retryable) retryableUploads += 1;
+			if (hydration.hydrationStatus === "failed") {
+				if (hydration.contentSha256 === null) unreadableFiles += 1;
+				else if (hydration.retryable) retryableUploads += 1;
+				else rejectedUploads += 1;
+			}
 			const record = buildPhotoRecord(file, filename, hydration);
 			latest = advanceCursor(latest, file.mtimeIso);
 			await emitRecord("photos", { ...record });
@@ -349,6 +368,30 @@ runConnector({
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 			});
 		}
+		if (rejectedUploads > 0) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "photos",
+				reason: "photo_blob_upload_needs_attention",
+				message:
+					"Some Apple Photos files were rejected during upload and need attention before you retry.",
+				diagnostics: { rejected_upload_count: rejectedUploads },
+				recovery_hint: { action: "manual_action_required", retryable: false },
+			});
+		}
+		if (unreadableFiles > 0) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "photos",
+				reason: "photo_file_read_incomplete",
+				message:
+					"Some Apple Photos files could not be read. Retry to import them.",
+				diagnostics: { unreadable_file_count: unreadableFiles },
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			});
+		}
+		const hasHydrationGaps =
+			retryableUploads + rejectedUploads + unreadableFiles > 0;
 		const count = [...unsupported.values()].reduce((sum, n) => sum + n, 0);
 		if (count > 0) {
 			const details = [...unsupported.keys()]
@@ -365,16 +408,22 @@ runConnector({
 			photosFound: fileCount,
 			filesSkipped: count,
 			retryableUploads,
+			rejectedUploads,
+			unreadableFiles,
 			reason:
-				retryableUploads > 0
-					? "blob_upload_incomplete"
-					: count > 0
-						? "unsupported_extensions"
-						: "collected",
-			status: retryableUploads > 0 || count > 0 ? "partial" : "collected",
+				rejectedUploads > 0
+					? "blob_upload_needs_attention"
+					: unreadableFiles > 0
+						? "file_read_incomplete"
+						: retryableUploads > 0
+							? "blob_upload_incomplete"
+							: count > 0
+								? "unsupported_extensions"
+								: "collected",
+			status: hasHydrationGaps || count > 0 ? "partial" : "collected",
 		});
 
-		if (retryableUploads > 0) return;
+		if (hasHydrationGaps) return;
 
 		await emit({
 			type: "STATE",
