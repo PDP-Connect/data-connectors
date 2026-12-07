@@ -554,7 +554,7 @@ test("paginate: progress reports cursor presence without raw cursor values", asy
 
 // ─── Invariant 5: empty page terminates pagination gracefully ───────────
 
-test("paginate: empty listing children → returns empty, no further fetches", async () => {
+test("paginate: empty page with no after token terminates", async () => {
 	const { fetch, calls } = makeScriptedFetch({
 		[`${USER_PATH}/hidden.json`]: [okResult(listing([], null))],
 	});
@@ -2025,4 +2025,67 @@ test("redditFetch does not re-navigate when the page is already on the JSON orig
 		0,
 		"an already-correct origin must not be re-navigated on every listing page",
 	);
+});
+
+// ─── Empty page that still carries a continuation cursor ────────────────
+
+test("paginate follows the after cursor past an empty page instead of ending the listing", async () => {
+	const harness = makeRecordingEmit(validateRecord);
+	const { fetch, calls } = makeScriptedFetch({
+		[`${USER_PATH}/submitted.json`]: [
+			okResult(listing([], "t3_x")),
+			okResult(listing([makePost("t3_afterempty", 100)], null)),
+		],
+	});
+	const stream = buildStreamTable(USER_PATH, EMITTED_AT).find(
+		(s) => s.name === "submitted",
+	);
+	assert.ok(stream, "submitted stream must exist");
+
+	await collectStream({
+		stream,
+		fetchPath: fetch,
+		state: {},
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		progress: async () => undefined,
+		capture: null,
+		delay: NO_DELAY,
+	});
+
+	assert.deepEqual(
+		harness.emitted.map((e) => e.data.id),
+		["t3_afterempty"],
+		"the child after the empty page must be emitted",
+	);
+	assert.equal(calls.length, 2, "the empty page must not end the listing");
+	assert.ok(
+		calls[1]?.includes("after=t3_x"),
+		"page 2 must carry the empty page's after cursor",
+	);
+});
+
+test("paginate ends the listing on an empty page with no after cursor (control)", async () => {
+	const harness = makeRecordingEmit(validateRecord);
+	const { fetch, calls } = makeScriptedFetch({
+		[`${USER_PATH}/submitted.json`]: [okResult(listing([], null))],
+	});
+	const stream = buildStreamTable(USER_PATH, EMITTED_AT).find(
+		(s) => s.name === "submitted",
+	);
+	assert.ok(stream, "submitted stream must exist");
+
+	await collectStream({
+		stream,
+		fetchPath: fetch,
+		state: {},
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		progress: async () => undefined,
+		capture: null,
+		delay: NO_DELAY,
+	});
+
+	assert.deepEqual(harness.emitted, []);
+	assert.equal(calls.length, 1, "no continuation means no further fetches");
 });

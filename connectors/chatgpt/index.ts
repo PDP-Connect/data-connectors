@@ -1110,6 +1110,7 @@ export interface ChatGptNetworkPressureDiagnostic {
 export class ChatGptRecoverableRetryExhaustedError extends Error {
 	readonly class: ChatGptRetryExhaustedClass;
 	readonly httpStatus: number | null;
+	readonly hasStructuredResponse: boolean;
 	readonly networkPressure: ChatGptNetworkPressureDiagnostic | undefined;
 
 	constructor(
@@ -1117,6 +1118,7 @@ export class ChatGptRecoverableRetryExhaustedError extends Error {
 		details: {
 			class: ChatGptRetryExhaustedClass;
 			httpStatus?: number | null;
+			hasStructuredResponse?: boolean;
 			networkPressure?: ChatGptNetworkPressureDiagnostic;
 		},
 	) {
@@ -1124,6 +1126,7 @@ export class ChatGptRecoverableRetryExhaustedError extends Error {
 		this.name = "ChatGptRecoverableRetryExhaustedError";
 		this.class = details.class;
 		this.httpStatus = details.httpStatus ?? null;
+		this.hasStructuredResponse = details.hasStructuredResponse === true;
 		this.networkPressure = details.networkPressure;
 	}
 }
@@ -2024,6 +2027,11 @@ export function createChatGptApi({
 					{
 						class: classifyRetryExhaustedStatus(status),
 						httpStatus: status,
+						hasStructuredResponse:
+							typeof cause === "object" &&
+							cause !== null &&
+							"json" in cause &&
+							isChatGptJsonObject(cause.json),
 						networkPressure: makeChatGptNetworkPressureDiagnostic({
 							attempts: err.attempts,
 							cause,
@@ -2562,15 +2570,30 @@ export async function runMemoriesStream(deps: StreamDeps): Promise<void> {
 		stream: "memories",
 		message: "Fetching memories",
 	});
-	const classified = classifyChatGptListPage<RawMemoryEntry>(
-		await deps.api.fetch(MEMORIES_PATH),
-		{
-			stream: "memories",
-			endpointLabel: "memories fetch",
-			page: 0,
-			listKeys: ["memories", "items"],
-		},
-	);
+	let response: ChatGptFetchResult;
+	try {
+		response = await deps.api.fetch(MEMORIES_PATH);
+	} catch (error) {
+		// A structured server error for this read is local to memories.
+		// Keep ambiguous replies, rate limits and session errors run-wide.
+		if (
+			!(error instanceof ChatGptRecoverableRetryExhaustedError) ||
+			error.httpStatus === null ||
+			error.httpStatus < 500 ||
+			error.httpStatus >= 600 ||
+			!error.hasStructuredResponse ||
+			error.networkPressure?.retry_after_ms !== undefined
+		) {
+			throw error;
+		}
+		response = { status: error.httpStatus, json: null };
+	}
+	const classified = classifyChatGptListPage<RawMemoryEntry>(response, {
+		stream: "memories",
+		endpointLabel: "memories fetch",
+		page: 0,
+		listKeys: ["memories", "items"],
+	});
 	if (!classified.ok) {
 		deps.emit(classified.skip);
 		return;

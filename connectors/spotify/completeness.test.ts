@@ -196,6 +196,7 @@ async function collectSavedTracks(
 				body.operationName,
 				body.variables,
 			);
+			if (authored instanceof Response) return authored;
 			const response =
 				options.completeFixtures === false
 					? authored
@@ -1992,6 +1993,71 @@ test("Spotify datetime schema rejects impossible calendar values and trailing ga
 	);
 });
 
+test("a profile request failure skips both dependents and keeps independent Spotify records and checkpoints", async () => {
+	const independent = ["playlists", "playlist_items", "saved_tracks", "top_artists", "top_tracks"];
+	const requested = ["profile", "recently_played_contexts", ...independent];
+	const bundle = () => `${bundleFor()};new a.b("userTopContent","query","${"e".repeat(64)}")`;
+	const collect = (failure: () => Response | object, streams = requested) => collectSavedTracks(
+		(offset, _request, operation, variables) => {
+			switch (operation) {
+				case "profileAttributes": return failure();
+				case "libraryV3": return playlistLibraryResponse();
+				case "fetchPlaylist":
+					return playlistDetailResponse("spotify:playlist:pl1", offset, [completePlaylistTrackItem()]);
+				case "fetchLibraryTracks": return savedResponse([complete("saved")], 1, offset);
+				case "userTopContent": {
+					const artists = variables?.includeTopArtists === true;
+					const page = artists ? "topArtists" : "topTracks";
+					const type = artists ? "artist" : "track";
+					return { data: { me: { profile: { [page]: { totalCount: 1, items: [{
+						id: `top${type}`,
+						uri: `spotify:${type}:top${type}`,
+						name: "Fixture ranking",
+						artists: { items: [] },
+						albumOfTrack: { name: "Fixture album" },
+					}] } } } } };
+				}
+				default: throw new Error(`unexpected fixture operation: ${operation}`);
+			}
+		},
+		{ requested: streams, bundle }
+	);
+	const healthy = await collect(() => { throw new Error("unrequested profile operation"); }, independent);
+	const assertRecovered = async (failure: () => Response | object, attempts: number) => {
+		const result = await collect(failure);
+		assert.equal(result.operations.filter(({name}) => name === "profileAttributes").length, attempts);
+		for (const stream of ["profile", "recently_played_contexts"]) {
+			const skipped = result.messages.filter(message => message.type === "SKIP_RESULT" && message.stream === stream);
+			assert.equal(skipped.length, 1, stream);
+			const receipt = skipped[0];
+			assert.ok(receipt?.type === "SKIP_RESULT");
+			assert.equal(receipt.reason, "stream_collection_failed");
+			assert.deepEqual(receipt.recovery_hint, { action: "retry_by_runtime", retryable: true });
+			assert.ok(!result.messages.some(message => message.type === "STATE" && message.stream === stream));
+			assert.ok(!result.emittedRecords.some(record => record.stream === stream));
+		}
+		for (const stream of independent) {
+			assert.ok(result.emittedRecords.some(record => record.stream === stream), `no ${stream} record`);
+			assert.ok(result.messages.some(message => message.type === "STATE" && message.stream === stream), `no ${stream} STATE`);
+		}
+		assert.deepEqual(result.emittedRecords, healthy.emittedRecords);
+		const completions = (messages: EmittedMessage[]) =>
+			messages.filter((message) => message.type === "STATE").map(({ stream, cursor }) => {
+				assert.ok(cursor && typeof cursor === "object" && "completion" in cursor);
+				return [stream, cursor.completion];
+			});
+		assert.deepEqual(completions(result.messages), completions(healthy.messages));
+	};
+	await assertRecovered(() => new Response("", { status: 503, headers: { "retry-after": "0" } }), 3);
+	await assertRecovered(() => new Response("{", { status: 200 }), 1);
+	await assertRecovered(() => ({ errors: [{ message: "fixture operation unavailable" }] }), 1);
+	await assert.rejects(() => collect(() => new Response("", { status: 401 })), /profileAttributes_401/);
+	await assert.rejects(() => collect(() => new Response("", { status: 403 })), /profileAttributes_403/);
+	await assert.rejects(() => collect(() => new Response("", {
+		status: 429, headers: { "retry-after": "0" },
+	})), /retryable_status_429/);
+});
+
 test("profile collection preserves an explicitly empty source image URL", async () => {
 	const result = await collectSavedTracks(
 		(_offset, _index, operationName) => {
@@ -3049,6 +3115,84 @@ test("a terminal boundary rejects an impossible discarded count", () => {
 			hasSpotifyTerminalBoundary({ ...evidence, discardedCount }, emptyFixture),
 			false,
 			label,
+		);
+	}
+});
+
+test("counts an Episode playlist row as uncovered and withholds the full-scan STATE", async () => {
+	for (const kind of ["Episode", "PodcastEpisode", "Track"]) {
+		const result = await collectSavedTracks(
+			(_offset, _index, operationName, variables) => {
+				if (operationName === "libraryV3") {
+					return {
+						data: {
+							me: {
+								libraryV3: {
+									offset: 0,
+									totalCount: 1,
+									items: [
+										{
+											item: {
+												data: {
+													__typename: "Playlist",
+													uri: "spotify:playlist:pl1",
+												},
+											},
+										},
+									],
+								},
+							},
+						},
+					};
+				}
+				return {
+					data: {
+						playlistV2: {
+							uri: String(variables?.uri),
+							name: "List",
+							content: {
+								totalCount: 1,
+								offset: variables?.offset,
+								items: [
+									{
+										itemV2: {
+											data: {
+												__typename: kind,
+												uri: "spotify:track:t1",
+												name: "Title",
+												artists: { items: [] },
+											},
+										},
+									},
+								],
+							},
+						},
+					},
+				};
+			},
+			{ requested: ["playlist_items"] },
+		);
+		const coverage = result.messages.find(
+			(m) => m.type === "DETAIL_COVERAGE" && m.stream === "playlist_items",
+		) as { considered?: number; covered?: number } | undefined;
+		assert.deepEqual(
+			[coverage?.considered, coverage?.covered],
+			[1, kind === "Track" ? 1 : 0],
+		);
+		assert.equal(
+			result.messages.some(
+				(m) => m.type === "STATE" && m.stream === "playlist_items",
+			),
+			kind === "Track",
+		);
+		assert.equal(
+			result.messages.some(
+				(m) =>
+					m.type === "SKIP_RESULT" &&
+					m.stream === "playlist_items" &&
+					m.reason === "spotify_playlist_rows_unsupported",
+			),
+			kind !== "Track",
 		);
 	}
 });

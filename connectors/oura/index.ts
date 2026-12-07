@@ -24,6 +24,7 @@
  */
 
 import { isMainModule } from "@pdpp/connector-protocol";
+import { RetryExhaustedError } from "@pdpp/connector-protocol/http-retry";
 import {
 	type ConnectorHttpGovernor,
 	createConnectorHttpGovernor,
@@ -308,6 +309,7 @@ interface RunStreamArgs<T extends OuraRow> {
 	 *  reach the capped exit with a two-page fixture instead of 100 real pages. */
 	maxPages: number;
 	progress: (message: string, extra?: { stream?: string }) => Promise<void>;
+	reportStreamFailure: CollectContext["reportStreamFailure"];
 	requested: Map<string, { time_range?: { since?: string } }>;
 	state: Record<string, unknown>;
 	token: string;
@@ -328,6 +330,43 @@ function sinceFor(
 	return priorDay || scopeSince || null;
 }
 
+function accountWide(error: unknown): boolean {
+	return (
+		error instanceof Error &&
+		(error.message === "oura_auth_failed" ||
+			error.message === "oura_rate_limited")
+	);
+}
+
+async function reportUnreadStream(
+	{
+		emit,
+		reportStreamFailure,
+	}: Pick<RunStreamArgs<OuraRow>, "emit" | "reportStreamFailure">,
+	stream: string,
+	message: string,
+	error: unknown,
+): Promise<void> {
+	if (accountWide(error)) throw error;
+	const detail = error instanceof Error ? error.message : String(error);
+	const retryable =
+		error instanceof RetryExhaustedError ||
+		error instanceof SyntaxError ||
+		/^(?:oura_http_5[0-9]{2}:|oura_invalid_page:)/.test(detail) ||
+		RETRYABLE_ERROR_PATTERN.test(detail);
+	if (reportStreamFailure) {
+		await reportStreamFailure(stream, message, { retryable });
+		return;
+	}
+	await emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason: "stream_collection_failed",
+		message,
+		recovery_hint: { action: "retry_by_runtime", retryable },
+	});
+}
+
 async function runStream<T extends OuraRow>(
 	args: RunStreamArgs<T>,
 ): Promise<void> {
@@ -345,13 +384,19 @@ async function runStream<T extends OuraRow>(
 	const { streamName, endpoint, toRecord } = config;
 	await progress(`Fetching ${streamName}`, { stream: streamName });
 	const startDate = sinceFor(state, requested, streamName);
-	const { rows, truncated } = await fetchAll<T>(
-		governor,
-		endpoint,
-		token,
-		startDate,
-		maxPages,
-	);
+	let fetched: Awaited<ReturnType<typeof fetchAll<T>>>;
+	try {
+		fetched = await fetchAll<T>(governor, endpoint, token, startDate, maxPages);
+	} catch (error) {
+		await reportUnreadStream(
+			args,
+			streamName,
+			`Could not read Oura ${streamName}`,
+			error,
+		);
+		return;
+	}
+	const { rows, truncated } = fetched;
 	const streamState = state[streamName] as { last_day?: string } | undefined;
 	const priorDay: string | null = streamState?.last_day || null;
 	let lastDay: string | null = priorDay;
@@ -402,9 +447,7 @@ async function runStream<T extends OuraRow>(
  * fetch, not an independently-requestable stream.
  */
 async function collectSleep(
-	args: Omit<RunStreamArgs<OuraSleepSession>, "config"> & {
-		reportStreamFailure: CollectContext["reportStreamFailure"];
-	},
+	args: Omit<RunStreamArgs<OuraSleepSession>, "config">,
 ): Promise<void> {
 	const {
 		token,
@@ -413,7 +456,6 @@ async function collectSleep(
 		emit,
 		emitRecord,
 		progress,
-		reportStreamFailure,
 		maxPages,
 		governor,
 	} = args;
@@ -421,7 +463,7 @@ async function collectSleep(
 	await progress(`Fetching ${streamName}`, { stream: streamName });
 	const startDate = sinceFor(state, requested, streamName);
 
-	const [sessions, dailySleep] = await Promise.all([
+	const [sessionWalk, dailyWalk] = await Promise.allSettled([
 		fetchAll<OuraSleepSession>(governor, "sleep", token, startDate, maxPages),
 		fetchAll<OuraDailySleep>(
 			governor,
@@ -429,28 +471,34 @@ async function collectSleep(
 			token,
 			startDate,
 			maxPages,
-		).catch((error: unknown) => {
-			const message = error instanceof Error ? error.message : String(error);
-			// Keep account-wide authentication and throttling failures fatal.
-			if (message === "oura_auth_failed" || message === "oura_rate_limited") {
-				throw error;
-			}
-			return { error, message };
-		}),
+		),
 	]);
-	if ("error" in dailySleep) {
-		if (!reportStreamFailure) {
-			throw dailySleep.error;
-		}
-		// An unread helper is not an empty helper: emit neither sleep records
-		// nor its checkpoint, but allow independent streams to make progress.
-		await reportStreamFailure(
+	// Both requests are already in flight. Do not let one stream-local
+	// failure hide an account-wide result from the other sleep resource.
+	for (const walk of [sessionWalk, dailyWalk]) {
+		if (walk.status === "rejected" && accountWide(walk.reason))
+			throw walk.reason;
+	}
+	if (sessionWalk.status === "rejected") {
+		await reportUnreadStream(
+			args,
 			streamName,
-			"Could not read Oura daily sleep scores",
-			{ retryable: RETRYABLE_ERROR_PATTERN.test(dailySleep.message) },
+			"Could not read Oura sleep sessions",
+			sessionWalk.reason,
 		);
 		return;
 	}
+	if (dailyWalk.status === "rejected") {
+		await reportUnreadStream(
+			args,
+			streamName,
+			"Could not read Oura daily sleep scores",
+			dailyWalk.reason,
+		);
+		return;
+	}
+	const sessions = sessionWalk.value;
+	const dailySleep = dailyWalk.value;
 	const truncated = sessions.truncated || dailySleep.truncated;
 	const streamState = state[streamName] as { last_day?: string } | undefined;
 	const priorDay: string | null = streamState?.last_day || null;
@@ -545,6 +593,7 @@ export async function collectOura(
 			emit,
 			emitRecord,
 			progress,
+			reportStreamFailure: ctx.reportStreamFailure,
 			maxPages,
 			governor,
 		});
@@ -563,6 +612,7 @@ export async function collectOura(
 			emit,
 			emitRecord,
 			progress,
+			reportStreamFailure: ctx.reportStreamFailure,
 			maxPages,
 			governor,
 		});

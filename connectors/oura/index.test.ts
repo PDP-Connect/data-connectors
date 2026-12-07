@@ -79,7 +79,7 @@ function withOuraPages<T>(
 function withOuraEndpointPages<T>(
 	pagesByEndpoint: Record<string, OuraPageFixture[]>,
 	run: (requested: URL[]) => Promise<T>,
-	failureByEndpoint: Record<string, Error> = {},
+	failureByEndpoint: Record<string, Error | Response> = {},
 ): Promise<T> {
 	const original = globalThis.fetch;
 	const requested: URL[] = [];
@@ -90,7 +90,9 @@ function withOuraEndpointPages<T>(
 		const endpoint = url.pathname.split("/").at(-1) ?? "";
 		const failure = failureByEndpoint[endpoint];
 		if (failure) {
-			return Promise.reject(failure);
+			return failure instanceof Response
+				? Promise.resolve(failure)
+				: Promise.reject(failure);
 		}
 		const queue = pagesByEndpoint[endpoint] ?? [];
 		const i = indexByEndpoint[endpoint] ?? 0;
@@ -174,20 +176,20 @@ test("a malformed final page cannot advance the activity checkpoint", async () =
 	const { ctx, messages, records } = makeContext({
 		state: { activity: { last_day: "2030-01-01" } },
 	});
-	await assert.rejects(
-		withOuraPages(
-			[
-				{
-					data: [{ id: "synthetic-page-row", day: "2030-01-02" }],
-					next_token: "synthetic-next",
-				},
-				{ next_token: null },
-			],
-			() => collectOura(ctx, { httpGovernor: unpacedGovernor() }),
-		),
-		/oura_invalid_page: daily_activity response must contain a data array/,
+	await withOuraPages(
+		[
+			{
+				data: [{ id: "synthetic-page-row", day: "2030-01-02" }],
+				next_token: "synthetic-next",
+			},
+			{ next_token: null },
+		],
+		() => collectOura(ctx, { httpGovernor: unpacedGovernor() }),
 	);
 	assert.equal(records.length, 0);
+	const hint = truncationSkip(messages, "activity")?.recovery_hint;
+	assert.ok(hint && typeof hint === "object");
+	assert.equal(hint.retryable, true);
 	assert.equal(lastStateCursor(messages, "activity"), undefined);
 });
 
@@ -618,4 +620,76 @@ test("a rejected daily_sleep walk holds sleep and lets readiness and activity fi
 	assert.deepEqual(lastStateCursor(messages, "activity"), {
 		last_day: "2026-08-07",
 	});
+});
+
+for (const failed of ["sleep", "readiness"] as const) {
+	test(`an unread ${failed} stream does not block the independent Oura streams`, async () => {
+		const { ctx, messages, records } = makeContext({
+			state: { [failed]: { last_day: "2026-08-01" } },
+			streams: [{ name: "sleep" }, { name: "readiness" }, { name: "activity" }],
+		});
+		await withOuraEndpointPages(
+			{
+				sleep: [{ data: [{ day: "2026-08-05", id: "s1" }] }],
+				daily_sleep: [{ data: [] }],
+				daily_readiness: [{ data: [{ day: "2026-08-06", id: "r1" }] }],
+				daily_activity: [{ data: [{ day: "2026-08-07", id: "a1" }] }],
+			},
+			() => collectOura(ctx, { httpGovernor: unpacedGovernor() }),
+			failed === "sleep"
+				? { sleep: new Response("fixture payload", { status: 503 }) }
+				: { daily_readiness: new Response("{", { status: 200 }) },
+		);
+		assert.deepEqual(
+			records.map(({ data, stream }) => [stream, data.id]),
+			failed === "sleep"
+				? [
+						["readiness", "r1"],
+						["activity", "a1"],
+					]
+				: [
+						["sleep", "s1"],
+						["activity", "a1"],
+					],
+		);
+		assert.equal(lastStateCursor(messages, failed), undefined);
+		const skip = truncationSkip(messages, failed);
+		assert.equal(skip?.reason, "stream_collection_failed");
+		const hint = skip?.recovery_hint;
+		assert.ok(hint && typeof hint === "object");
+		assert.equal(hint.retryable, true);
+		assert.doesNotMatch(skip?.message ?? "", /fixture payload/);
+		assert.deepEqual(lastStateCursor(messages, "activity"), {
+			last_day: "2026-08-07",
+		});
+		const other = failed === "sleep" ? "readiness" : "sleep";
+		assert.deepEqual(lastStateCursor(messages, other), {
+			last_day: failed === "sleep" ? "2026-08-06" : "2026-08-05",
+		});
+	});
+}
+
+test("a local sleep failure cannot cover up a run-wide response from its companion request", async () => {
+	const { ctx, messages, records } = makeContext({
+		streams: [{ name: "sleep" }, { name: "activity" }],
+	});
+	await assert.rejects(
+		withOuraEndpointPages(
+			{},
+			(requested) =>
+				collectOura(ctx, { httpGovernor: unpacedGovernor() }).finally(() => {
+					assert.equal(
+						requested.some((url) => url.pathname.endsWith("/daily_activity")),
+						false,
+					);
+				}),
+			{
+				sleep: new Response("fixture payload", { status: 503 }),
+				daily_sleep: new Response("", { status: 401 }),
+			},
+		),
+		/oura_auth_failed/,
+	);
+	assert.deepEqual(records, []);
+	assert.deepEqual(messages, []);
 });

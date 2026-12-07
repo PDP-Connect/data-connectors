@@ -934,8 +934,8 @@ export async function collectStravaBrowser(
 		await ctx.reportStreamFailure?.(ACTIVITIES_STREAM, message);
 	}
 
-	const listComplete = wasInventoryComplete || (listFinished && !failure);
 	const coveragePartial = Boolean(failure) || unreadable > 0 || unplaced > 0;
+	const listComplete = wasInventoryComplete || (listFinished && !coveragePartial);
 	// An incomplete widening has not earned the new coverage boundary.
 	const requestedSince =
 		rangeExpanded && (!listFinished || coveragePartial)

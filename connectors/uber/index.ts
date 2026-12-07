@@ -305,7 +305,7 @@ function assertUberOk(
 	body: string,
 	operationName: string,
 ): void {
-	if (status === 401 || status === 403) {
+	if (status === 401 || (status === 403 && operationName === "Activities")) {
 		throw new Error(`uber_session_expired [endpoint ${operationName}]`);
 	}
 	if (status === 429) {
@@ -340,14 +340,12 @@ async function retryTripDetail<T>(
 }
 
 /**
- * A rate limit that outlasts its retries, a dropped request, or a 401/403
- * on one trip's detail stops the detail loop: the trips already emitted
- * stay, and the rest are a retryable gap instead of a failed run. Only a
- * 401/403 on the Activities list itself means the session expired.
+ * Exhausted rate limits, transport errors and endpoint refusals stop only
+ * the affected detail stream. A 401 explicitly ends the session instead.
  */
-function stopsDetailLoop(error: unknown): boolean {
+function stopsDetailStream(error: unknown): boolean {
 	const message = error instanceof Error ? error.message : String(error);
-	return /^(uber_rate_limited|uber_transport_error|uber_session_expired)/.test(
+	return /^(uber_rate_limited|uber_transport_error|uber_http_403) /.test(
 		message,
 	);
 }
@@ -366,12 +364,14 @@ export async function fetchAllActivities(
 	activities: UberActivity[];
 	truncated: boolean;
 	incomplete: boolean;
+	identityless?: number;
 }> {
 	const seenContinuations = new Set<string>();
 	let incomplete = false;
 	const all: UberActivity[] = [];
 	const seenIds = new Set<string>();
 	let rawItemsSeen = 0;
+	let identityless = 0;
 	let nextPageToken: string | undefined;
 	const walk = await walkPagesWithCeiling({
 		maxPages: MAX_ACTIVITY_PAGES,
@@ -475,7 +475,10 @@ export async function fetchAllActivities(
 			for (const activity of page) {
 				rawItemsSeen += 1;
 				const id = activityTripId(activity);
-				if (id && !seenIds.has(id)) {
+				if (!id) {
+					identityless += 1;
+					incomplete = true;
+				} else if (!seenIds.has(id)) {
 					seenIds.add(id);
 					all.push(activity);
 				}
@@ -501,7 +504,12 @@ export async function fetchAllActivities(
 			"uber_graphql_error [endpoint Activities]: no activity carried a trip id",
 		);
 	}
-	return { activities: all, truncated: walk.truncated, incomplete };
+	return {
+		activities: all,
+		truncated: walk.truncated,
+		incomplete,
+		...(identityless > 0 ? { identityless } : {}),
+	};
 }
 
 /** One trip's raw GetTrip result, kept as-is so the caller decides how to turn it into a trips RECORD. */
@@ -552,36 +560,44 @@ export async function collectAllStreams(
 		return;
 	}
 
-	const { activities, truncated, incomplete } = await fetchAllActivities(
-		fetchPath,
-		delay,
-	);
+	const {
+		activities,
+		truncated,
+		incomplete,
+		identityless = 0,
+	} = await fetchAllActivities(fetchPath, delay);
 	const tripIds = activities
 		.map((a) => activityTripId(a))
 		.filter((id): id is string => Boolean(id))
 		.slice(0, MAX_DETAIL_FETCHES);
 	const detailTruncated = activities.length > MAX_DETAIL_FETCHES;
 
-	const tripsRequired: string[] = [];
+	const tripsRequired = wantTrips ? tripIds : [];
 	const tripsHydrated: string[] = [];
-	let detailStopped = false;
+	let tripsGap = false;
+	let receiptsGap = false;
+	let tripsPaused = false;
+	let receiptsPaused = false;
+	let saved = false;
 	for (const [index, tripId] of tripIds.entries()) {
-		if (wantTrips) {
-			tripsRequired.push(tripId);
-		}
-
 		let getTrip: UberGetTripResult | undefined;
-		if (wantTrips) {
+		if (wantTrips && !tripsPaused) {
 			try {
 				getTrip = await retryTripDetail(
 					() => fetchGetTrip(fetchPath, tripId),
 					delay,
 				);
 			} catch (error) {
-				if (stopsDetailLoop(error)) {
-					detailStopped = true;
+				tripsGap = true;
+				if (
+					error instanceof Error &&
+					error.message.startsWith("uber_session_expired ")
+				) {
+					if (!saved) throw error;
+					receiptsGap ||= wantReceipts;
 					break;
 				}
+				tripsPaused = stopsDetailStream(error);
 				getTrip = undefined;
 			}
 			const record = getTrip
@@ -590,10 +606,11 @@ export async function collectAllStreams(
 			if (record) {
 				await emitRecord("trips", record);
 				tripsHydrated.push(tripId);
+				saved = true;
 			}
 		}
 
-		if (wantReceipts) {
+		if (wantReceipts && !receiptsPaused) {
 			let fareBreakdown: ReturnType<typeof parseFareBreakdown> = [];
 			try {
 				fareBreakdown = await retryTripDetail(
@@ -601,35 +618,34 @@ export async function collectAllStreams(
 					delay,
 				);
 			} catch (error) {
-				if (stopsDetailLoop(error)) {
-					detailStopped = true;
+				receiptsGap = true;
+				if (
+					error instanceof Error &&
+					error.message.startsWith("uber_session_expired ")
+				) {
+					if (!saved) throw error;
+					tripsGap ||= wantTrips && index < tripIds.length - 1;
 					break;
 				}
+				receiptsPaused = stopsDetailStream(error);
 				fareBreakdown = [];
 			}
 			const receipt = receiptRecord(tripId, fareBreakdown);
 			if (receipt) {
 				await emitRecord("receipts", receipt);
+				saved = true;
 			}
 		}
 
 		const isLast = index === tripIds.length - 1;
-		if (!isLast && (wantTrips || wantReceipts)) {
+		if (!(wantTrips && !tripsPaused) && !(wantReceipts && !receiptsPaused))
+			break;
+		if (!isLast) {
 			await delay(DETAIL_DELAY_MS);
 		}
 	}
 
-	if (detailStopped && wantTrips) {
-		// Trips the loop never reached still count as considered, not covered.
-		for (const tripId of tripIds) {
-			if (!tripsRequired.includes(tripId)) {
-				tripsRequired.push(tripId);
-			}
-		}
-	}
-
-	// Trips and receipts both come from the one Activities walk and the one
-	// detail loop, so each requested stream reports where either stopped short.
+	// Both streams depend on the Activities list; detail gaps are independent.
 	const emitStoppedShortSkips = async (
 		stream: "trips" | "receipts",
 	): Promise<void> => {
@@ -653,17 +669,22 @@ export async function collectAllStreams(
 				reason: "trips_source_incomplete",
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 				message:
-					"Uber answered part of the trip history with errors or repeated a page; the next run reads it again",
+					identityless > 0
+						? `Uber returned ${identityless} activity rows without trip IDs; trip history is incomplete`
+						: "Uber answered part of the trip history with errors or repeated a page; the next run reads it again",
+				...(identityless > 0
+					? { diagnostics: { identityless_rows: identityless } }
+					: {}),
 			});
 		}
-		if (detailStopped) {
+		if (stream === "trips" ? tripsGap : receiptsGap) {
 			await emit({
 				type: "SKIP_RESULT",
 				stream,
 				reason: "trips_detail_interrupted",
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 				message:
-					"Uber rate-limited, refused, or dropped a trip detail request, so the remaining trips were not read; the next run tries again",
+					"Uber did not return all detail records for this stream; the next run tries again",
 			});
 		}
 		if (detailTruncated) {
@@ -702,7 +723,7 @@ export async function collectAllStreams(
 				stateStream: "trips",
 				requiredKeys: tripsRequired,
 				hydratedKeys: tripsHydrated,
-				considered: tripsRequired.length,
+				considered: tripsRequired.length + identityless,
 				covered: tripsHydrated.length,
 			}),
 		);

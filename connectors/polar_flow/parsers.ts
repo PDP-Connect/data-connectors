@@ -130,7 +130,11 @@ const OFFSET = /^[+-]\d{2}:\d{2}$/;
 export function utcOffset(json: unknown): string | null {
 	const parsed = currentUserResponse.safeParse(json);
 	const zone = parsed.success ? parsed.data.localizationInfo?.timeZone : null;
-	return typeof zone === "string" && OFFSET.test(zone) ? zone : null;
+	if (typeof zone !== "string" || !OFFSET.test(zone)) return null;
+	const hours = Number(zone.slice(1, 3));
+	const minutes = Number(zone.slice(4, 6));
+	const limitMinutes = zone.startsWith("-") ? 12 * 60 : 14 * 60;
+	return minutes < 60 && hours * 60 + minutes <= limitMinutes ? zone : null;
 }
 
 function birthday(parts: number[] | null | undefined): string | null {

@@ -51,17 +51,19 @@ interface CursorFixtureConfig {
 	collect: (input: CursorFixtureInput) => Promise<void>;
 }
 
-async function collectCursorFixture(item: CursorFixtureItem) {
+async function collectResponse(
+	response: unknown,
+	events: CursorFixtureEvent[] = [],
+	records: { id: string }[] = [],
+) {
 	const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 	const collector = source.slice(source.indexOf("interface PocketAuthor"));
 	const capture: { config?: CursorFixtureConfig } = {};
-	const events: CursorFixtureEvent[] = [];
-	const records: { id: string }[] = [];
 	runInNewContext(stripTypeScriptTypes(collector), {
 		fetch: async () => ({
 			ok: true,
 			status: 200,
-			json: async () => ({ list: { [item.item_id]: item } }),
+			json: async () => response,
 		}),
 		runConnector: (config: CursorFixtureConfig) => {
 			capture.config = config;
@@ -84,6 +86,13 @@ async function collectCursorFixture(item: CursorFixtureItem) {
 		progress: async () => {},
 		requested: new Set(["items"]),
 		state: {},
+	});
+	return { events, records };
+}
+
+async function collectCursorFixture(item: CursorFixtureItem) {
+	const { events, records } = await collectResponse({
+		list: { [item.item_id]: item },
 	});
 	assert.equal(records.length, 1);
 	assert.equal(records[0]?.id, item.item_id);
@@ -123,4 +132,59 @@ test("Pocket cursor prefers a valid update time over the added time", async () =
 		}),
 		1710000000,
 	);
+});
+
+test("does not silently drop items when Pocket returns list as an array", async () => {
+	const raw = { item_id: "1", status: "0", time_updated: "1700000000" };
+	const result = await collectResponse({ list: [raw] });
+	assert.equal(result.records.length, 1);
+	assert.equal(result.records[0]?.id, "1");
+	assert.equal(result.events[0]?.cursor.last_time_updated_unix, 1700000000);
+	const object = await collectResponse({ list: { [raw.item_id]: raw } });
+	assert.equal(object.records.length, 1);
+	assert.equal(object.records[0]?.id, "1");
+});
+
+test("only a usable empty list finishes without items", async () => {
+	const emptyResults = await Promise.all(
+		[[], {}].map((list) => collectResponse({ list })),
+	);
+	for (const result of emptyResults) {
+		assert.equal(result.records.length, 0);
+		assert.equal(result.events.length, 1);
+	}
+	const malformed = [
+		{},
+		{ list: "bad" },
+		{ list: [null] },
+		{ list: [{ item_id: 1 }] },
+	];
+	await Promise.all(
+		malformed.map(async (json) => {
+			const events: CursorFixtureEvent[] = [];
+			await assert.rejects(
+				collectResponse(json, events),
+				/pocket_malformed_response/u,
+			);
+			assert.equal(events.length, 0);
+		}),
+	);
+});
+
+test("a keyed item without an id is rejected before any event", async () => {
+	const valid = { item_id: "good", status: "0", time_updated: "1700000000" };
+	const bad = { status: "0", time_updated: "1900000000" };
+	for (const list of [{ bad }, { good: valid, bad }]) {
+		const events: CursorFixtureEvent[] = [];
+		const records: { id: string }[] = [];
+		await assert.rejects(
+			collectResponse({ list }, events, records),
+			/pocket_malformed_response/u,
+		);
+		assert.equal(events.length, 0);
+		assert.equal(records.length, 0);
+	}
+	const control = await collectResponse({ list: { good: valid } });
+	assert.equal(control.records[0]?.id, "good");
+	assert.equal(control.events[0]?.cursor.last_time_updated_unix, 1700000000);
 });

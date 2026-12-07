@@ -106,17 +106,19 @@ interface EventCursor {
 	since: string | undefined;
 }
 
-async function emitEventsFromSource(
+export async function emitEventsFromSource(
 	src: IcsSource,
 	cursor: EventCursor,
 	emitRecord: (stream: string, rec: Record<string, unknown>) => Promise<void>,
 	progress: (message: string, opts?: { stream?: string }) => Promise<void>,
-): Promise<void> {
+): Promise<number> {
 	await progress(`Parsing ${src.name}`, { stream: "events" });
 	const events = parseIcs(src.text, src.name);
+	let unreadable = 0;
 	for (const e of events) {
 		const rec = buildEventRecord(e, src.name);
 		if (!rec) {
+			unreadable += 1;
 			continue;
 		}
 		if (isBeforeCursor(rec.start, cursor.since)) {
@@ -125,6 +127,7 @@ async function emitEventsFromSource(
 		cursor.latest = advanceCursor(cursor.latest, rec.start);
 		await emitRecord("events", { ...rec });
 	}
+	return unreadable;
 }
 
 runConnector({
@@ -156,8 +159,17 @@ runConnector({
 			latest: typedState.events?.latest_start,
 		};
 
+		let unreadable = 0;
 		for (const src of sources) {
-			await emitEventsFromSource(src, cursor, emitRecord, progress);
+			unreadable += await emitEventsFromSource(src, cursor, emitRecord, progress);
+		}
+		if (unreadable > 0) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "events",
+				reason: "invalid_record",
+				message: `Skipped ${unreadable} unreadable calendar event(s) with no UID or usable start time.`,
+			});
 		}
 
 		await emit({

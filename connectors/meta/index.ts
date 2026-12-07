@@ -1768,7 +1768,12 @@ export function classifyAdsDialogInPage(args: {
 		for (const row of visibleRows) {
 			if (hasHiddenRealText(row)) return loading;
 			const fullText = visibleText(row);
-			if (!fullText) continue;
+			if (!fullText) {
+				// A visible semantic row without a readable label is not
+				// evidence that the list was fully read.
+				sawUnknownList = true;
+				continue;
+			}
 			const hasControl = Array.from(row.querySelectorAll(controlSelector)).some(
 				visible,
 			);

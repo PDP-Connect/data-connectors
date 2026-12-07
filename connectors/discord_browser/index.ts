@@ -131,7 +131,7 @@ export const HEADER_CAPTURE_TIMEOUT_MS = 30_000;
 /** How long one in-page request may take. Under the PageShim bridge timeout. */
 const REQUEST_TIMEOUT_MS = 20_000;
 /** Results per search page. Discord fixes it; the walk only relies on it. */
-const SEARCH_PAGE_SIZE = 25;
+// Advance search by the raw positions explained by each response, not a fixed page size.
 /** Discord refuses a search offset past this. */
 const MAX_SEARCH_OFFSET = 9975;
 /** How long the app may take to show its signed-in or signed-out view. */
@@ -371,7 +371,7 @@ function apiVersionNumber(version: string | null | undefined): number | null {
 }
 
 type ApiOutcome =
-	| { kind: "stop"; stop: RunStop }
+	| { kind: "stop"; stop: RunStop; endpointLocal?: true }
 	| { kind: "response"; status: number; json: unknown; waitMs: number | null };
 
 /**
@@ -439,7 +439,11 @@ function createApi(page: DiscordPage, options: DiscordCollectOptions) {
 				continue;
 			}
 			if (status >= 500) {
-				return { kind: "stop", stop: "collection_interrupted" };
+				return {
+					kind: "stop",
+					stop: "collection_interrupted",
+					endpointLocal: true,
+				};
 			}
 			return { kind: "response", status, json, waitMs };
 		}
@@ -457,17 +461,26 @@ function createApi(page: DiscordPage, options: DiscordCollectOptions) {
 
 type Api = ReturnType<typeof createApi>;
 
-/** A session endpoint answers 200 or the run stops: a refusal is not routine. */
+/** Preserve account-wide stops while distinguishing an unreadable endpoint. */
 async function getSessionResource(
 	api: Api,
 	path: string,
-): Promise<{ ok: true; json: unknown } | { ok: false; stop: RunStop }> {
+): Promise<
+	| { ok: true; json: unknown }
+	| { ok: false; stop: RunStop; endpointLocal?: true }
+> {
 	const outcome = await api.get(path);
-	if (outcome.kind === "stop") return { ok: false, stop: outcome.stop };
+	if (outcome.kind === "stop")
+		return {
+			ok: false,
+			stop: outcome.stop,
+			...(outcome.endpointLocal ? { endpointLocal: true } : {}),
+		};
 	if (outcome.status === 403) {
 		return { ok: false, stop: "verification_required" };
 	}
-	if (outcome.status !== 200) return { ok: false, stop: "source_unreadable" };
+	if (outcome.status !== 200)
+		return { ok: false, stop: "source_unreadable", endpointLocal: true };
 	return { ok: true, json: outcome.json };
 }
 
@@ -675,10 +688,10 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			budget.messagesLeft -= 1;
 			newestEmitted ??= hit.id;
 		}
-		if (page.groups < SEARCH_PAGE_SIZE || offset + page.groups >= page.total) {
-			return finish();
-		}
-		offset += SEARCH_PAGE_SIZE;
+		if (offset + page.groups >= page.total) return finish();
+		// A short page can still have an unread tail; a zero-length one cannot advance.
+		if (page.groups === 0) return { kind: "skipped", refused: false };
+		offset += page.groups;
 	}
 }
 
@@ -728,6 +741,7 @@ async function emitStop(
 	ctx: DiscordCollectContext,
 	stream: Stream,
 	stop: RunStop,
+	endpointLocal = false,
 ): Promise<void> {
 	switch (stop) {
 		case "sign_in_required":
@@ -784,11 +798,14 @@ async function emitStop(
 				stream,
 				reason: "discord_source_unreadable",
 				recovery_hint: {
-					action: "retry_on_connector_upgrade",
-					retryable: false,
+					action: endpointLocal
+						? "retry_by_runtime"
+						: "retry_on_connector_upgrade",
+					retryable: endpointLocal,
 				},
-				message:
-					"Discord answered in a form this connector does not recognise, so nothing more was read.",
+				message: endpointLocal
+					? "Discord returned unreadable data for this stream. A later run can retry it."
+					: "Discord answered in a form this connector does not recognise, so nothing more was read.",
 			});
 			return;
 		default:
@@ -797,8 +814,9 @@ async function emitStop(
 				stream,
 				reason: "discord_collection_interrupted",
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
-				message:
-					"Discord stopped answering or the page changed part way through.",
+				message: endpointLocal
+					? "This stream could not be read from Discord. A later run can retry it."
+					: "Discord stopped answering or the page changed part way through.",
 			});
 	}
 }
@@ -870,11 +888,17 @@ export async function collectDiscordBrowser(
 			cursor: { fetched_at: fetchedAt },
 		});
 	};
-	/** End the run: every requested stream not finished reports why. */
-	const stopRun = async (stop: RunStop): Promise<void> => {
-		connectorDiagnostic("discord_browser", "run_stopped", { stop });
-		for (const stream of requested) {
-			if (!finished.has(stream)) await emitStop(ctx, stream, stop);
+	/** Report an interruption for all unfinished streams, or just its dependencies. */
+	const stopRun = async (
+		stop: RunStop,
+		dependents?: Stream[],
+	): Promise<void> => {
+		if (!dependents)
+			connectorDiagnostic("discord_browser", "run_stopped", { stop });
+		for (const stream of dependents ?? requested) {
+			if (!ctx.requested.has(stream) || finished.has(stream)) continue;
+			if (dependents) finished.add(stream);
+			await emitStop(ctx, stream, stop, dependents !== undefined);
 		}
 	};
 
@@ -930,31 +954,34 @@ export async function collectDiscordBrowser(
 			message: "Reading your Discord servers",
 		});
 		const guilds = await getSessionResource(api, "/users/@me/guilds");
-		if (!guilds.ok) {
+		if (!guilds.ok && !guilds.endpointLocal) {
 			await stopRun(guilds.stop);
 			return;
 		}
-		const servers = buildServerRecords(guilds.json);
-		if (!servers.ok) {
-			await stopRun("source_unreadable");
-			return;
-		}
-		serverIds = servers.records.map((record) => String(record.id));
-		for (const record of servers.records) {
-			serverNames.set(
-				String(record.id),
-				typeof record.name === "string" ? record.name : null,
-			);
-		}
-		if (ctx.requested.has(SERVERS)) {
+		const servers = guilds.ok ? buildServerRecords(guilds.json) : null;
+		if (!servers?.ok) {
+			await stopRun(guilds.ok ? "source_unreadable" : guilds.stop, [
+				SERVERS,
+				MESSAGES,
+			]);
+		} else {
+			serverIds = servers.records.map((record) => String(record.id));
 			for (const record of servers.records) {
-				await ctx.emitRecord(SERVERS, record);
+				serverNames.set(
+					String(record.id),
+					typeof record.name === "string" ? record.name : null,
+				);
 			}
-			if (servers.unreadable > 0) {
-				finished.add(SERVERS);
-				await emitUnreadable(ctx, SERVERS, servers.unreadable);
-			} else {
-				await checkpoint(SERVERS);
+			if (ctx.requested.has(SERVERS)) {
+				for (const record of servers.records) {
+					await ctx.emitRecord(SERVERS, record);
+				}
+				if (servers.unreadable > 0) {
+					finished.add(SERVERS);
+					await emitUnreadable(ctx, SERVERS, servers.unreadable);
+				} else {
+					await checkpoint(SERVERS);
+				}
 			}
 		}
 	}
@@ -966,27 +993,29 @@ export async function collectDiscordBrowser(
 			message: "Reading your linked accounts",
 		});
 		const linked = await getSessionResource(api, "/users/@me/connections");
-		if (!linked.ok) {
+		if (!linked.ok && !linked.endpointLocal) {
 			await stopRun(linked.stop);
 			return;
 		}
-		const connections = buildConnectionRecords(linked.json);
-		if (!connections.ok) {
-			await stopRun("source_unreadable");
-			return;
-		}
-		for (const record of connections.records) {
-			await ctx.emitRecord(CONNECTIONS, record);
-		}
-		if (connections.unreadable > 0) {
-			finished.add(CONNECTIONS);
-			await emitUnreadable(ctx, CONNECTIONS, connections.unreadable);
+		const connections = linked.ok ? buildConnectionRecords(linked.json) : null;
+		if (!connections?.ok) {
+			await stopRun(linked.ok ? "source_unreadable" : linked.stop, [
+				CONNECTIONS,
+			]);
 		} else {
-			await checkpoint(CONNECTIONS);
+			for (const record of connections.records) {
+				await ctx.emitRecord(CONNECTIONS, record);
+			}
+			if (connections.unreadable > 0) {
+				finished.add(CONNECTIONS);
+				await emitUnreadable(ctx, CONNECTIONS, connections.unreadable);
+			} else {
+				await checkpoint(CONNECTIONS);
+			}
 		}
 	}
 
-	if (!ctx.requested.has(MESSAGES)) {
+	if (!ctx.requested.has(MESSAGES) || finished.has(MESSAGES)) {
 		return;
 	}
 

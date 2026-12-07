@@ -265,6 +265,22 @@ const advertisersArgs = {
 	uiOnlyPatternSource: "\\bRemove\\b",
 } satisfies ClassifierArgs;
 
+test("a visible unlabeled row in an exhausted list is not complete", () => {
+	const dialog = (extra: string) =>
+		`<section role="dialog"><div role="list"><div role="listitem">Acme</div>${extra}</div></section>`;
+	const args = { emptyMessage: "No advertisers", expansionExhausted: "list" } as const;
+	assert.deepEqual(classify(dialog('<div role="listitem"><svg aria-hidden="true"></svg></div>'), args), {
+		kind: "data",
+		items: ["Acme"],
+		complete: false,
+	});
+	assert.deepEqual(classify(dialog(""), args), {
+		kind: "data",
+		items: ["Acme"],
+		complete: true,
+	});
+});
+
 test("classifyAdsDialogInPage: a style-hidden spinner does not override visible empty evidence", () => {
 	const result = classify(
 		'<section role="dialog"><div style="display:none"><div role="progressbar"></div></div><div role="list"></div><p>No advertisers</p></section>',

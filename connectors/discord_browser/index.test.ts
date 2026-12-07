@@ -942,41 +942,65 @@ test("a server that refuses the search is skipped; three in a row end the run", 
 	);
 });
 
-test("a server error or a lost page interrupts the run", async () => {
-	const fake = fakeDiscord({
-		respond: discordApi({ [SERVER_A]: [] }, (path) =>
-			path === "/users/@me/guilds"
-				? { status: 503, body: "upstream" }
-				: undefined,
-		),
+for (const [label, answer, reason] of [
+	[
+		"HTTP failure",
+		{ status: 503, body: "upstream" },
+		"discord_collection_interrupted",
+	],
+	["unreadable payload", ok({ unexpected: [] }), "discord_source_unreadable"],
+] as const) {
+	test(`guild inventory ${label} does not stop linked accounts`, async () => {
+		const fake = fakeDiscord({
+			respond: discordApi({ [SERVER_A]: [] }, (path) =>
+				path === "/users/@me/guilds" ? answer : undefined,
+			),
+		});
+		const h = harness(fake);
+		await collectDiscordBrowser(h.ctx, fast());
+		assert.equal(h.of("connections").length, 2);
+		assert.ok(h.cursor("connections"));
+		assert.equal(searches(fake).length, 0);
+		assert.deepEqual(
+			h.skips().map((skip) => [skip.stream, skip.reason]),
+			[
+				["servers", reason],
+				["messages", reason],
+			],
+		);
+		for (const stream of ["servers", "messages"])
+			assert.equal(h.cursor(stream), undefined);
+		assert.ok(
+			h
+				.skips()
+				.every(
+					(skip) => (skip.recovery_hint as { retryable?: boolean })?.retryable,
+				),
+		);
 	});
-	const h = harness(fake);
-	await collectDiscordBrowser(h.ctx, fast());
-	assert.equal(fake.calls.length, 2);
-	assert.deepEqual(
-		h.skips().map((skip) => skip.reason),
-		["servers", "connections", "messages"].map(
-			() => "discord_collection_interrupted",
-		),
-	);
-});
 
-test("an answer of another shape stops the run as unreadable", async () => {
-	const fake = fakeDiscord({
-		respond: discordApi({ [SERVER_A]: [] }, (path) =>
-			path === "/users/@me/guilds" ? ok({ guilds: [] }) : undefined,
-		),
+	test(`linked accounts ${label} does not stop messages`, async () => {
+		const fake = fakeDiscord({
+			respond: discordApi({ [SERVER_A]: messagesBy(OWNER, 1) }, (path) =>
+				path === "/users/@me/connections" ? answer : undefined,
+			),
+		});
+		const h = harness(fake);
+		await collectDiscordBrowser(h.ctx, fast());
+		assert.equal(h.of("messages").length, 1);
+		assert.ok(h.cursor("messages"));
+		assert.ok(h.cursor("profile"));
+		assert.ok(h.cursor("servers"));
+		assert.equal(h.cursor("connections"), undefined);
+		assert.deepEqual(
+			h.skips().map((skip) => [skip.stream, skip.reason]),
+			[["connections", reason]],
+		);
+		assert.ok(
+			(h.skips()[0]?.recovery_hint as { retryable?: boolean })?.retryable,
+		);
 	});
-	const h = harness(fake);
-	await collectDiscordBrowser(h.ctx, fast());
-	assert.equal(fake.calls.length, 2);
-	assert.deepEqual(
-		h.skips().map((skip) => skip.reason),
-		["servers", "connections", "messages"].map(
-			() => "discord_source_unreadable",
-		),
-	);
-});
+}
 
 test("messages older than the window are not read", async () => {
 	const edge = NOW - MESSAGE_WINDOW_DAYS * DAY_MS;
@@ -1819,4 +1843,40 @@ test("the manifest states the manual, non-background posture", () => {
 		ALL,
 	);
 	assert.equal(manifest.mobile.pageshim.login_url, LOGIN_URL);
+});
+test("a short search page with a larger total_results is not the end", async () => {
+	const all = messagesBy(OWNER, 3);
+	await Promise.all(
+		[3, 2].map(async (total) => {
+			const fake = fakeDiscord({
+				respond: discordApi({ [SERVER_A]: all }, (path) => {
+					const url = new URL(path, ORIGIN);
+					if (
+						!url.pathname.endsWith("/messages/search") ||
+						!url.pathname.includes(`/guilds/${SERVER_A}/`)
+					)
+						return undefined;
+					const offset = Number(url.searchParams.get("offset"));
+					return {
+						status: 200,
+						body: {
+							total_results: total,
+							messages: all
+								.slice(offset, Math.min(offset + 2, total))
+								.map((row) => [row]),
+						},
+					};
+				}),
+			});
+			const h = harness(fake, ["messages"]);
+			await collectDiscordBrowser(h.ctx, fast());
+			assert.equal(h.of("messages").length, total);
+			assert.deepEqual(
+				searches(fake)
+					.filter((call) => call.path.includes(`/guilds/${SERVER_A}/`))
+					.map((call) => call.path.split("offset=")[1]),
+				total === 3 ? ["0", "2"] : ["0"],
+			);
+		}),
+	);
 });

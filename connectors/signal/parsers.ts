@@ -224,12 +224,9 @@ export function buildReactionRecord(row: SignalReactionInput): RecordData {
 export function extractReactionsFromMessageJson(
 	messageId: string,
 	json: SignalMessageJson,
-): SignalReactionInput[] {
-	if (!Array.isArray(json.reactions)) {
-		return [];
-	}
+): SignalReactionInput[] & { readonly droppedCount: number } {
 	const out: SignalReactionInput[] = [];
-	for (const r of json.reactions) {
+	for (const r of Array.isArray(json.reactions) ? json.reactions : []) {
 		if (
 			r &&
 			typeof r.emoji === "string" &&
@@ -240,5 +237,8 @@ export function extractReactionsFromMessageJson(
 			out.push({ emoji: r.emoji, fromId: r.fromId, messageId });
 		}
 	}
-	return out;
+	const considered = Array.isArray(json.reactions) ? json.reactions.length : 0;
+	return Object.defineProperty(out, "droppedCount", {
+		value: considered - out.length,
+	}) as SignalReactionInput[] & { readonly droppedCount: number };
 }

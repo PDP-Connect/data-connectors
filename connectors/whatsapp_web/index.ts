@@ -1420,18 +1420,13 @@ async function settleGroups(
 	stores: WhatsAppWebStores,
 	groupChatIds: readonly string[],
 	timings: CollectionTimings,
-): Promise<{ groups: WaGroup[]; missing: string[] }> {
+): Promise<{ groups: WaGroup[]; missing: string[] } | null> {
 	let groups: WaGroup[] = [];
 	let missing: string[] = [];
 	for (let i = 0; i <= timings.settleAttempts; i++) {
 		if (i > 0) await wait(timings.settleMs);
 		const parsed = parseGroupsPage(await stores.listGroups());
-		if (parsed === null) {
-			throw upgradeFailure(
-				"whatsapp_web_unexpected_shape",
-				"WhatsApp Web's group metadata collection came back in a shape the connector cannot read; nothing was checkpointed.",
-			);
-		}
+		if (parsed === null) return null;
 		const seen = new Set<string>();
 		groups = [];
 		for (const group of parsed) {
@@ -1889,6 +1884,7 @@ export async function collectWith(
 	// contact set. Under `resources`, only the requested groups are proven
 	// and emitted, unless contacts need every group's participants.
 	let groupsMissing: string[] = [];
+	let groupsFailed = false;
 	const contactIds = new Set<string>();
 	for (const chat of chats) {
 		if (chatKind(chat.id, chat.server) === "user") contactIds.add(chat.id);
@@ -1904,10 +1900,11 @@ export async function collectWith(
 					groupBounds.resources.has(id),
 			);
 		const settled = await settleGroups(stores, groupChatIds, timings);
-		groupsMissing = settled.missing;
+		groupsFailed = settled === null;
+		groupsMissing = settled?.missing ?? [];
 		const groupRecords: RecordData[] = [];
 		let unsafeGroups = 0;
-		for (const group of settled.groups) {
+		for (const group of settled?.groups ?? []) {
 			for (const p of group.participants ?? []) contactIds.add(p.id);
 			if (
 				groupBounds.resources !== null &&
@@ -1921,14 +1918,19 @@ export async function collectWith(
 			}
 			const checked = validateRecord(GROUPS, built.record);
 			if (!checked.ok) {
-				throw upgradeFailure(
-					"whatsapp_web_invalid_record",
-					`groups record failed schema validation: ${issuesText(checked.issues)}`,
-				);
+				groupsFailed = true;
+				break;
 			}
 			groupRecords.push(built.record);
 		}
-		if (want.has(GROUPS)) {
+		if (groupsFailed && want.has(GROUPS)) {
+			await failStream(
+				ctx,
+				GROUPS,
+				"WhatsApp Web's group metadata could not be read this run; groups are not checkpointed as complete.",
+				true,
+			);
+		} else if (want.has(GROUPS)) {
 			const groupsMissingSelected = groupsMissing.filter(
 				(id) => groupBounds.resources === null || groupBounds.resources.has(id),
 			);
@@ -1966,7 +1968,14 @@ export async function collectWith(
 	// collection holds no contact for is still a contact that appears in the
 	// owner's chats: it gets a record with its id and no names, never a
 	// silent omission.
-	if (want.has(CONTACTS)) {
+	if (want.has(CONTACTS) && groupsFailed) {
+		await failStream(
+			ctx,
+			CONTACTS,
+			"WhatsApp group participants could not be read this run; contacts are not checkpointed as complete.",
+			true,
+		);
+	} else if (want.has(CONTACTS)) {
 		const selectedContactIds = [...contactIds].filter(
 			(id) =>
 				contactBounds.resources === null || contactBounds.resources.has(id),
@@ -1974,21 +1983,16 @@ export async function collectWith(
 		const contacts = parseContactsPage(
 			await stores.listContacts(selectedContactIds),
 		);
-		if (contacts === null) {
-			throw upgradeFailure(
-				"whatsapp_web_unexpected_shape",
-				"WhatsApp Web's contact collection came back in a shape the connector cannot read; nothing was checkpointed.",
-			);
-		}
 		const wantedContacts = new Set(selectedContactIds);
 		const byId = new Map<string, WaContact>();
-		for (const contact of contacts) {
+		for (const contact of contacts ?? []) {
 			if (wantedContacts.has(contact.id) && !byId.has(contact.id))
 				byId.set(contact.id, contact);
 		}
 		const contactRecords: RecordData[] = [];
 		let unsafeContacts = 0;
-		for (const id of selectedContactIds) {
+		let contactsFailed = contacts === null;
+		for (const id of contacts === null ? [] : selectedContactIds) {
 			const built = buildContact(byId.get(id) ?? { id }, tally);
 			if (built.replaced > 0) {
 				unsafeContacts += 1;
@@ -1996,15 +2000,23 @@ export async function collectWith(
 			}
 			const checked = validateRecord(CONTACTS, built.record);
 			if (!checked.ok) {
-				throw upgradeFailure(
-					"whatsapp_web_invalid_record",
-					`contacts record failed schema validation: ${issuesText(checked.issues)}`,
-				);
+				contactsFailed = true;
+				break;
 			}
 			contactRecords.push(built.record);
 		}
-		for (const record of contactRecords) await ctx.emitRecord(CONTACTS, record);
-		if (groupsMissing.length > 0) {
+		if (!contactsFailed) {
+			for (const record of contactRecords)
+				await ctx.emitRecord(CONTACTS, record);
+		}
+		if (contactsFailed) {
+			await failStream(
+				ctx,
+				CONTACTS,
+				"WhatsApp Web's contact collection could not be read this run; contacts are not checkpointed as complete.",
+				true,
+			);
+		} else if (groupsMissing.length > 0) {
 			await failStream(
 				ctx,
 				CONTACTS,

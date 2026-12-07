@@ -557,7 +557,7 @@ async function collectProfile(
 	if (player) {
 		const record = profileRecord(player);
 		const covered = validateRecord("profile", record).ok ? 1 : 0;
-		await deps.emitRecord("profile", record);
+		if (covered === 1) await deps.emitRecord("profile", record);
 		await emitDetailCoverage(
 			{ emit: deps.emit },
 			{
@@ -569,6 +569,7 @@ async function collectProfile(
 				covered,
 			},
 		);
+		if (covered === 0) return;
 	}
 	newState.profile = { fetched_at: nowIso() };
 	await deps.emit({

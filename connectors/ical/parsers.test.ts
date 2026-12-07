@@ -2,6 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import {
 	ALL_DAY_ICS,
@@ -23,6 +28,45 @@ import {
 } from "./parsers.ts";
 import { eventsSchema } from "./schemas.ts";
 import type { IcsEvent } from "./types.ts";
+
+test("an event with no start date is counted as unreadable", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "ical-unreadable-"));
+	try {
+		const valid = "BEGIN:VEVENT\nUID:valid\nDTSTART:20260102T100000Z\nEND:VEVENT";
+		const malformed = "BEGIN:VEVENT\nUID:missing-start\nEND:VEVENT";
+		const calendar = join(dir, "test.ics");
+		for (const mixed of [true, false]) {
+			await writeFile(
+				calendar,
+				["BEGIN:VCALENDAR", valid, ...(mixed ? [malformed] : []), "END:VCALENDAR"].join("\n"),
+			);
+			const child = spawnSync(
+				process.execPath,
+				["--import", "tsx", fileURLToPath(new URL("./index.ts", import.meta.url))],
+				{
+					encoding: "utf8",
+					env: { ...process.env, ICAL_IMPORT_DIR: dir, ICAL_SUBSCRIPTION_URL: "" },
+					input: JSON.stringify({ type: "START", scope: { streams: [{ name: "events" }] }, state: {} }) + "\n",
+					timeout: 10_000,
+				},
+			);
+			assert.ifError(child.error);
+			assert.equal(child.status, 0, child.stderr);
+			const messages = child.stdout.trim().split("\n").map((line) => JSON.parse(line));
+			assert.equal(messages.filter((m) => m.type === "RECORD" && m.stream === "events").length, 1);
+			const skip = messages.findIndex((m) => m.type === "SKIP_RESULT" && m.stream === "events");
+			if (mixed) {
+				assert.ok(skip >= 0 && skip < messages.findIndex((m) => m.type === "STATE"));
+				assert.equal(messages[skip].reason, "invalid_record");
+				assert.match(messages[skip].message, /1 unreadable calendar event/);
+			} else {
+				assert.equal(skip, -1);
+			}
+		}
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
 
 // ─── parseIcsDate ───────────────────────────────────────────────────────
 

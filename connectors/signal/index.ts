@@ -826,15 +826,16 @@ async function emitReactionRowsFromMessages(
 	reactionSourceRows: ReadonlyArray<{ id: string; json: string | null }>,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
 ): Promise<number> {
-	let emitted = 0;
+	let dropped = 0;
 	for (const row of reactionSourceRows) {
 		const json = parseMessageJson(row.json);
-		for (const reaction of extractReactionsFromMessageJson(row.id, json)) {
+		const reactions = extractReactionsFromMessageJson(row.id, json);
+		dropped += reactions.droppedCount;
+		for (const reaction of reactions) {
 			await emitRecord("reactions", buildReactionRecord(reaction));
-			emitted += 1;
 		}
 	}
-	return emitted;
+	return dropped;
 }
 
 async function emitConversationRows(
@@ -1439,7 +1440,18 @@ async function collectMessagesAndReactions({
 			detail: "deriving from message json",
 		});
 		await progress("Importing reactions", { stream: "reactions" });
-		await emitReactionRowsFromMessages(result.reactionSourceRows, emitRecord);
+		const droppedReactions = await emitReactionRowsFromMessages(
+			result.reactionSourceRows,
+			emitRecord,
+		);
+		if (droppedReactions > 0) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "reactions",
+				reason: "invalid_record",
+				message: `Skipped ${droppedReactions} Signal reaction(s) with a missing emoji or sender.`,
+			});
+		}
 		await emit({
 			type: "STATE",
 			stream: "reactions",
