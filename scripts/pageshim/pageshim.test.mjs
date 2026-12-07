@@ -1581,6 +1581,79 @@ test("anthropic shim copies the desktop ZIP entry-name regexes exactly", () => {
 	}
 });
 
+test("anthropic: verification uncovers the settings and saves the streamed plan", {
+	timeout: 60_000,
+}, async () => {
+	const fx = await import("./fixtures/anthropic.mjs");
+	const { fixtures, scopes } = fx.pageshimCase;
+	const planScope = "claude.account_plan";
+	const privacyUrl = "https://claude.ai/settings/data-privacy-controls";
+	const instruction =
+		"Claude needs to confirm it's you. Tap Export data, then enter the code Claude emails you.";
+	const built = await buildPageshim({
+		connector: "anthropic",
+		outfile: join(out, "anthropic-verification.js"),
+	});
+	const cover = [];
+	const coverAtPosts = [];
+	const prompts = [];
+	let exportRequests = 0;
+	fx.reset();
+	const r = await runHarness({
+		bundle: built.outfile,
+		fixtures: {
+			...fixtures,
+			resolve(url, request) {
+				if (
+					new URL(url).pathname === `/api/organizations/${fx.ORG}/export_data`
+				) {
+					assert.equal(request.method, "POST");
+					coverAtPosts.push(cover.at(-1));
+					exportRequests += 1;
+					if (exportRequests <= 2)
+						return {
+							status: 403,
+							contentType: "application/json",
+							body: JSON.stringify({
+								error: {
+									details: { error_code: "action_verification_required" },
+								},
+							}),
+						};
+				}
+				return fixtures.resolve(url);
+			},
+		},
+		scopes,
+		resultStreaming: true,
+		coverSupport: true,
+		resultSpoolDirectory: join(out, "anthropic-verification"),
+		fixtureReady: true,
+		timerScale: 0.02,
+		observeBridge(method, args) {
+			if (method === "setCover") cover.push(args[0].screen);
+			if (method === "setProgress" && args[0].message === instruction)
+				prompts.push(args[0].message);
+		},
+	});
+	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+	assertCleanRun(r);
+	assert.equal(exportRequests, 3);
+	assert.ok(r.pageNavigations.includes(privacyUrl));
+	assert.deepEqual(prompts, [instruction]);
+	assert.equal(r.calls.promptUser, undefined);
+	assert.deepEqual(cover, ["hidden", "waiting", "hidden", "waiting", "hidden"]);
+	assert.deepEqual(coverAtPosts, ["waiting", "hidden", "hidden"]);
+	assert.equal(r.streamResult?.completed, true);
+	assert.deepEqual(r.streamDone.errors, []);
+	const { records } = JSON.parse(
+		await readFile(r.streamScopeFiles[planScope], "utf8"),
+	);
+	assert.equal(records.length, 1);
+	assert.equal(records[0].account_id, fx.ORG);
+	assert.equal(records[0].plan_type, "pro");
+});
+
 test("anthropic: export paths on the PageShim host", {
 	timeout: 300_000,
 }, async (t) => {
@@ -1610,6 +1683,8 @@ test("anthropic: export paths on the PageShim host", {
 	};
 
 	const streams = c.scopes.map((scope) => scope.replace(/^claude\./, ""));
+	const planScope = "claude.account_plan";
+	const exportScopes = c.scopes.filter((scope) => scope !== planScope);
 	const pageshimRecords = (r) =>
 		Object.fromEntries(
 			c.scopes.map((scope) => [
@@ -1736,14 +1811,12 @@ test("anthropic: export paths on the PageShim host", {
 				resultSpoolDirectory: spool,
 			});
 			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-			// A thin host gets the skipped scope as a placeholder that carries its
-			// error; it is never a checkpointed empty scope.
-			assert.ok(r.streamScopeFiles?.["claude.conversations"], "claude.conversations");
-			for (const scope of ["claude.conversations", "claude.messages"]) {
-				const file = r.streamScopeFiles?.[scope];
-				if (file !== undefined) assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { records: [] }, scope);
-				assert.equal(r.states?.[scope], undefined, scope);
-			}
+			assert.deepEqual(Object.keys(r.streamScopeFiles), [planScope]);
+			assert.deepEqual(
+				r.streamDone.errors.map(({ scope, code }) => [scope, code]),
+				exportScopes.map((scope) => [scope, "export_layout_unrecognized"]),
+			);
+			assert.equal(r.states?.["claude.conversations"]?.synced_at, undefined);
 		} finally {
 			rmSync(spool, { recursive: true, force: true });
 		}
@@ -1774,7 +1847,7 @@ test("anthropic: export paths on the PageShim host", {
 			assertFatalReason(await run({ zip }), /./);
 		});
 
-	await t.test("layout not recognized: fail closed, no records", async () => {
+	await t.test("layout not recognized: save only the account plan", async () => {
 		const r = await run({
 			zip: fx.zipOf({
 				"memories.json": [{ id: "m1" }],
@@ -1784,14 +1857,16 @@ test("anthropic: export paths on the PageShim host", {
 		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 		assertCleanRun(r);
 		assert.equal(r.data.error, undefined);
-		for (const scope of c.scopes) assert.equal(r.result[scope], undefined);
+		for (const scope of exportScopes) assert.equal(r.result[scope], undefined);
+		assert.equal(r.result[planScope].records.length, 1);
 		assert.deepEqual(
-			r.result.errors.map((e) => [e.scope, e.disposition]),
-			c.scopes.map((s) => [s, "omitted"]),
+			r.result.errors.map((e) => [e.scope, e.code, e.disposition]),
+			exportScopes.map((s) => [s, "export_layout_unrecognized", "omitted"]),
 		);
-		for (const e of r.result.errors)
-			assert.match(e.reason, /does not claim the account is empty/);
-		assert.deepEqual(r.result.exportSummary, c.emptyExportSummary);
+		assert.deepEqual(r.result.exportSummary, {
+			...c.emptyExportSummary,
+			details: { ...c.emptyExportSummary.details, account_plan: 1 },
+		});
 	});
 
 	for (const [label, value] of [
@@ -1804,17 +1879,16 @@ test("anthropic: export paths on the PageShim host", {
 			async () => {
 				const zip = fx.zipOf({ "conversations.json": value });
 				const desktop = await desktopRecords(zip, streams);
-				assert.ok(
-					Object.values(desktop).every((records) => records.length === 0),
-				);
+				assert.ok(exportScopes.every((scope) => desktop[scope].length === 0));
+				assert.equal(desktop[planScope].length, 1);
 				const r = await run({ zip });
 				assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 				assertCleanRun(r);
 				assert.deepEqual(
-					r.result.errors.map((e) => e.disposition),
-					c.scopes.map(() => "omitted"),
+					r.result.errors.map((e) => [e.scope, e.disposition]),
+					exportScopes.map((scope) => [scope, "omitted"]),
 				);
-				for (const scope of c.scopes) assert.equal(r.result[scope], undefined);
+				assert.deepEqual(pageshimRecords(r), desktop);
 			},
 		);
 	}

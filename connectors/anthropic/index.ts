@@ -163,7 +163,10 @@ import {
 	readZipEntriesFromFile,
 	type ZipReadPolicy,
 } from "../../packages/polyfill-connectors/src/bounded-zip-archive.ts";
-import { manualBrowserLogin } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
+import {
+	manualAction,
+	manualBrowserLogin,
+} from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	type BrowserCollectContext,
@@ -218,6 +221,13 @@ import {
 const SESSION_COOKIE = /sessionKey|__Secure-next-auth.session-token/;
 const CLAUDE_ORIGIN = "https://claude.ai";
 const CLAUDE_HOME_URL = `${CLAUDE_ORIGIN}/new`;
+const CLAUDE_PRIVACY_URL = `${CLAUDE_ORIGIN}/settings/data-privacy-controls`;
+const EXPORT_VERIFICATION_INSTRUCTION =
+	"Claude needs to confirm it's you. Tap Export data, then enter the code Claude emails you.";
+// The owner needs time to retrieve and enter the code, and the run must end
+// even if nobody acts.
+const EXPORT_VERIFICATION_WAIT_MS = 10 * 60_000;
+const EXPORT_VERIFICATION_POLL_MS = 10_000;
 export const ANTHROPIC_BROWSER_LOGIN_ASSISTANCE_MESSAGE =
 	"Sign in to Claude in the secure browser. The import continues automatically once Claude confirms you're signed in.";
 
@@ -408,6 +418,9 @@ const ALL_STREAMS = [
 	PROJECTS_STREAM,
 	PROJECT_DOCUMENTS_STREAM,
 ];
+const EXPORT_STREAMS = ALL_STREAMS.filter(
+	(stream) => stream !== ACCOUNT_PLAN_STREAM,
+);
 
 const EXPORT_ZIP_POLICY: ZipReadPolicy = {
 	// The official export can legitimately hold many project files plus one
@@ -631,6 +644,7 @@ type RequestExportResult =
 			format: null;
 			/** Raw Retry-After header, when the response had one. */
 			retryAfter?: string;
+			verificationRequired?: true;
 			/** Top-level key names (never values) of a 2xx JSON body that
 			 * had neither `nonce` nor `data_files`. */
 			bodyKeys?: string[];
@@ -661,8 +675,20 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 async function requestExport(
 	page: BrowserCollectContext["page"],
 	organizationId: string,
+	timeoutMs?: number,
 ): Promise<RequestExportResult> {
-	return await page.evaluate(async (orgId) => {
+	const performRequest = async ({
+		orgId,
+		timeout,
+	}: {
+		orgId: string;
+		timeout: number | undefined;
+	}): Promise<RequestExportResult> => {
+		const controller = new AbortController();
+		const timer =
+			timeout === undefined
+				? undefined
+				: setTimeout(() => controller.abort(), timeout);
 		try {
 			const res = await fetch(
 				`https://claude.ai/api/organizations/${orgId}/export_data`,
@@ -671,9 +697,34 @@ async function requestExport(
 					credentials: "include",
 					headers: { "content-type": "application/json", accept: "*/*" },
 					body: "{}",
+					signal: controller.signal,
 				},
 			);
 			if (!res.ok) {
+				if (res.status === 403) {
+					const body: unknown = await res.json().catch(() => null);
+					const error =
+						typeof body === "object" && body && "error" in body
+							? body.error
+							: null;
+					const details =
+						typeof error === "object" && error && "details" in error
+							? error.details
+							: null;
+					if (
+						typeof details === "object" &&
+						details &&
+						"error_code" in details &&
+						details.error_code === "action_verification_required"
+					) {
+						return {
+							ok: false,
+							status: 403,
+							format: null,
+							verificationRequired: true,
+						};
+					}
+				}
 				const retryAfter = res.headers.get("retry-after");
 				return {
 					ok: false as const,
@@ -723,8 +774,14 @@ async function requestExport(
 			};
 		} catch {
 			return { ok: false as const, status: 0, format: null };
+		} finally {
+			clearTimeout(timer);
 		}
-	}, organizationId);
+	};
+	return page.evaluate(performRequest, {
+		orgId: organizationId,
+		timeout: timeoutMs,
+	});
 }
 
 /** Retry-After is delta-seconds or an HTTP-date (RFC 9110 §10.2.3). */
@@ -752,6 +809,7 @@ interface ExportRequestFailure {
 	reason:
 		| "export_rate_limited"
 		| "export_auth_rejected"
+		| "export_verification_required"
 		| "export_response_unrecognized"
 		| "export_request_failed";
 	message: string;
@@ -772,6 +830,14 @@ export function classifyExportRequestFailure(
 	nowMs: number,
 ): ExportRequestFailure {
 	const status = req.status;
+	if (req.verificationRequired) {
+		return {
+			reason: "export_verification_required",
+			message: EXPORT_VERIFICATION_INSTRUCTION,
+			recoveryHint: { action: "retry_by_runtime", retryable: true },
+			diagnostics: { http_status: status },
+		};
+	}
 	if (status === 429) {
 		const retryAfter = parseRetryAfterSeconds(req.retryAfter, nowMs);
 		if (retryAfter === null) {
@@ -1208,7 +1274,7 @@ async function emitPendingSkip(
 	requested: Map<string, unknown>,
 	message: string,
 ): Promise<void> {
-	for (const stream of ALL_STREAMS) {
+	for (const stream of EXPORT_STREAMS) {
 		if (!requested.has(stream)) {
 			continue;
 		}
@@ -1229,9 +1295,8 @@ const MAX_REPORTED_ENTRY_NAMES = 50;
 
 /**
  * The downloaded archive has no entry this connector recognizes. A missing
- * `conversations.json` is not an empty account, so fail closed: skip every
- * selected stream (account_profile too; with no record and no skip the host
- * treats it as a verified empty) and emit no `synced_at`. Only entry NAMES
+ * `conversations.json` is not an empty account, so skip every selected
+ * export stream, including account_profile, and emit no `synced_at`. Only entry NAMES
  * are reported, never content.
  */
 async function emitLayoutUnrecognizedSkip(
@@ -1253,7 +1318,7 @@ async function emitLayoutUnrecognizedSkip(
 			stream: CONVERSATIONS_STREAM,
 		},
 	);
-	for (const stream of ALL_STREAMS) {
+	for (const stream of EXPORT_STREAMS) {
 		if (!requested.has(stream)) {
 			continue;
 		}
@@ -1263,7 +1328,7 @@ async function emitLayoutUnrecognizedSkip(
 			reason: "export_layout_unrecognized",
 			message:
 				"The Claude export archive has no recognized conversations or projects content. " +
-				"No data was imported, and this run does not claim the account is empty.",
+				"No data from the archive was imported.",
 			recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
 		});
 	}
@@ -1290,7 +1355,7 @@ async function emitManifestPartFailureSkip(
 			"the same export again without requesting a new one."
 		: "A fresh export must be requested on the next run — this " +
 			"manifest's other part URLs cannot be reused.";
-	for (const stream of ALL_STREAMS) {
+	for (const stream of EXPORT_STREAMS) {
 		if (!requested.has(stream)) {
 			continue;
 		}
@@ -1325,6 +1390,8 @@ export async function collectAnthropic({
 	recoveryOnly,
 	detailGaps,
 	progress,
+	sendInteraction,
+	setExportCover,
 	readZipEntryChunk,
 	entriesValidated,
 	storeSourceRecords = true,
@@ -1334,6 +1401,8 @@ export async function collectAnthropic({
 	readZipEntryChunk?: AnthropicZipEntryChunkReader;
 	entriesValidated?: boolean;
 	storeSourceRecords?: boolean;
+	/** Phone's native cover while the export request is in progress. */
+	setExportCover?: (screen: "waiting" | "hidden") => Promise<void>;
 	/** Records the largest text the oversize-parent reader held at once. */
 	bufferMeter?: BufferMeter;
 	/** Per-collection test seam. Production calls use the real limits and delay. */
@@ -1342,6 +1411,7 @@ export async function collectAnthropic({
 		maxBlobBytes?: number;
 		inlineTextMaxUnits?: number;
 		initialDelayMs?: number;
+		exportVerificationWaitMs?: number;
 	};
 }): Promise<void> {
 	if (requested.size === 0) {
@@ -2028,10 +2098,6 @@ export async function collectAnthropic({
 				metadata_status: profile.metadataStatus,
 			});
 		}
-		if (requested.has(ACCOUNT_PLAN_STREAM)) {
-			// The exported organization's plan; see emitAccountPlan.
-			await emitAccountPlan(organizationId);
-		}
 		if (wantsConversations) {
 			for (const { record: conversation, source } of selectedConversations) {
 				const blob = await spoolEnvelope(CONVERSATIONS_STREAM, () =>
@@ -2632,7 +2698,7 @@ export async function collectAnthropic({
 	await progress("Requesting Claude data export...", {
 		stream: CONVERSATIONS_STREAM,
 	});
-	const req = await requestExport(page, org.uuid);
+	const req = await requestExportWithVerification(organizationId);
 	if (!req.ok) {
 		const failure = classifyExportRequestFailure(req, Date.now());
 		if (failure.retryNotBefore || failure.exportMayHaveStarted) {
@@ -2650,8 +2716,10 @@ export async function collectAnthropic({
 				},
 			});
 		}
-		// Skip every export-derived stream, as the guard paths above do.
-		for (const stream of ALL_STREAMS) {
+		// Claude's organization list still supplies the plan after an export refusal.
+		if (requested.has(ACCOUNT_PLAN_STREAM))
+			await emitAccountPlan(organizationId);
+		for (const stream of EXPORT_STREAMS) {
 			if (!requested.has(stream)) {
 				continue;
 			}
@@ -2703,6 +2771,7 @@ export async function collectAnthropic({
 			last_export_requested_at: manifestRequestedAt,
 		},
 	});
+	if (requested.has(ACCOUNT_PLAN_STREAM)) await emitAccountPlan(organizationId);
 	await downloadAndEmitManifest(
 		req.manifest,
 		organizationId,
@@ -2710,6 +2779,86 @@ export async function collectAnthropic({
 		true,
 		false,
 	);
+
+	async function requestExportWithVerification(
+		orgId: string,
+	): Promise<RequestExportResult> {
+		await setExportCover?.("waiting");
+		try {
+			const first = await requestExport(page, orgId);
+			if (first.ok || !first.verificationRequired) return first;
+
+			await page.goto(CLAUDE_PRIVACY_URL, {
+				waitUntil: "domcontentloaded",
+				timeout: 30_000,
+			});
+			await progress(EXPORT_VERIFICATION_INSTRUCTION, {
+				stream: CONVERSATIONS_STREAM,
+			});
+			await setExportCover?.("hidden");
+			const deadline =
+				performance.now() +
+				(testOverrides?.exportVerificationWaitMs ??
+					EXPORT_VERIFICATION_WAIT_MS);
+			let cancelled = false;
+			const retry = async () => {
+				await page.waitForTimeout(
+					Math.min(EXPORT_VERIFICATION_POLL_MS, deadline - performance.now()),
+				);
+				const remaining = deadline - performance.now();
+				if (cancelled || remaining <= 0) return first;
+				// The provider page can navigate during verification. Keep waiting
+				// if that interrupts the fetch or leaves the browser briefly offline.
+				const result = await requestExport(
+					page,
+					orgId,
+					Math.ceil(remaining),
+				).catch(() => first);
+				return !result.ok && result.status === 0 ? first : result;
+			};
+			const poll = async (): Promise<RequestExportResult> => {
+				let result: RequestExportResult = first;
+				while (
+					!result.ok &&
+					result.verificationRequired &&
+					!cancelled &&
+					performance.now() < deadline
+				) {
+					result = await retry();
+				}
+				return result;
+			};
+
+			if (setExportCover) {
+				try {
+					return await poll();
+				} finally {
+					await setExportCover("waiting");
+				}
+			}
+			// Desktop permits requests on the Claude page during the interaction.
+			// Protocol output resumes after the host acknowledges or times out.
+			const interaction = manualAction(
+				{
+					page,
+					message: EXPORT_VERIFICATION_INSTRUCTION,
+					timeoutSeconds: EXPORT_VERIFICATION_WAIT_MS / 1000,
+				},
+				sendInteraction,
+			).then((response) => {
+				cancelled = response.status === "cancelled";
+			});
+			const [result, acknowledgment] = await Promise.allSettled([
+				poll(),
+				interaction,
+			]);
+			if (acknowledgment.status === "rejected") throw acknowledgment.reason;
+			if (result.status === "rejected") throw result.reason;
+			return result.value;
+		} finally {
+			await setExportCover?.("hidden");
+		}
+	}
 
 	/** Returns "link_spent" when a resumed export can no longer be
 	 * downloaded and the caller should request a fresh one. */
@@ -2763,6 +2912,9 @@ export async function collectAnthropic({
 				{ stream: CONVERSATIONS_STREAM },
 			);
 			return "link_spent";
+		}
+		if (requested.has(ACCOUNT_PLAN_STREAM)) {
+			await emitAccountPlan(pendingExport.organization_id);
 		}
 
 		if (!attempt.ready || !attempt.zipPath) {

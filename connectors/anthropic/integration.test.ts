@@ -76,6 +76,7 @@ type AnthropicTestOverrides = {
 	maxBlobBytes?: number;
 	inlineTextMaxUnits?: number;
 	initialDelayMs?: number;
+	exportVerificationWaitMs?: number;
 };
 
 // ─── Fake page: runs evaluate() callbacks locally against a fetch stub ────
@@ -86,6 +87,7 @@ class FakePage extends EventEmitter {
 	private fetchStub: FetchStub;
 	menuSpans: string[] = [];
 	gotoCalls: string[] = [];
+	timeoutCalls: number[] = [];
 
 	constructor(fetchStub: FetchStub) {
 		super();
@@ -95,6 +97,10 @@ class FakePage extends EventEmitter {
 	async goto(url: string): Promise<null> {
 		this.gotoCalls.push(url);
 		return null;
+	}
+
+	async waitForTimeout(ms: number): Promise<void> {
+		this.timeoutCalls.push(ms);
 	}
 
 	// Mirrors Playwright's page.evaluate(fn, arg) signature closely enough
@@ -170,6 +176,7 @@ function makeContext(overrides: {
 	timeRangeStreams?: string[];
 	state?: Record<string, unknown>;
 	testOverrides?: AnthropicTestOverrides;
+	sendInteraction?: BrowserCollectContext["sendInteraction"];
 	fetchStub: FetchStub;
 }): {
 	page: FakePage;
@@ -227,9 +234,11 @@ function makeContext(overrides: {
 		requestDetailGapPage: () => Promise.resolve([]),
 		requested,
 		scope: { streams: scopeStreams },
-		sendInteraction: () => {
-			throw new Error("sendInteraction not expected in this test");
-		},
+		sendInteraction:
+			overrides.sendInteraction ??
+			(() => {
+				throw new Error("sendInteraction not expected in this test");
+			}),
 		state: overrides.state ?? {},
 		context: {} as BrowserCollectContext["context"],
 		page: page as unknown as Page,
@@ -2548,6 +2557,106 @@ for (const status of [401, 403]) {
 			retryable: false,
 		});
 		assert.deepEqual(skip.diagnostics, { http_status: status });
+	});
+}
+
+const VERIFICATION_INSTRUCTION =
+	"Claude needs to confirm it's you. Tap Export data, then enter the code Claude emails you.";
+const PRIVACY_SETTINGS = "https://claude.ai/settings/data-privacy-controls";
+
+for (const verified of [true, false]) {
+	test(`collectAnthropic: export verification ${verified ? "continues with the nonce" : "times out and saves the plan"}`, async () => {
+		let exportPosts = 0;
+		let interactions = 0;
+		let acknowledge: (() => void) | undefined;
+		const { ctx, page, emitted, protocolMessages } = makeContext({
+			streams: ["account_plan", ...ALL_EXPORT_STREAMS],
+			testOverrides: { exportVerificationWaitMs: verified ? 60_000 : 0 },
+			sendInteraction: async (req) => {
+				interactions += 1;
+				assert.equal(req.kind, "manual_action");
+				assert.equal(req.message, VERIFICATION_INSTRUCTION);
+				assert.ok(page.gotoCalls.includes(PRIVACY_SETTINGS));
+				if (verified)
+					await new Promise<void>((resolve) => {
+						acknowledge = resolve;
+					});
+				return {
+					type: "INTERACTION_RESPONSE",
+					request_id: req.request_id ?? "fixture",
+					status: verified ? "success" : "error",
+				};
+			},
+			fetchStub: async (url, init) => {
+				if (url.endsWith("/api/organizations"))
+					return jsonResponse(200, ORG_RESPONSE);
+				assert.equal(
+					url,
+					"https://claude.ai/api/organizations/org-1/export_data",
+				);
+				assert.equal(init?.method, "POST");
+				exportPosts += 1;
+				if (verified && exportPosts === 3) {
+					assert.equal(
+						protocolMessages.some((msg) => msg.type === "STATE"),
+						false,
+					);
+					acknowledge?.();
+					return jsonResponse(202, {
+						accepted: true,
+						nonce: "verified-export",
+					});
+				}
+				return jsonResponse(403, {
+					type: "error",
+					error: {
+						type: "permission_error",
+						details: { error_code: "action_verification_required" },
+					},
+				});
+			},
+		});
+		await collectAnthropic(ctx);
+		assert.equal(interactions, 1);
+		assert.equal(exportPosts, verified ? 3 : 1);
+		assert.deepEqual(page.timeoutCalls, verified ? [10_000, 10_000] : []);
+		assert.ok(
+			protocolMessages.some(
+				(msg) =>
+					msg.type === "PROGRESS" && msg.message === VERIFICATION_INSTRUCTION,
+			),
+		);
+		assert.deepEqual(
+			emitted.map(({ stream, data }) => [stream, data]),
+			[["account_plan", ACCOUNT_PLAN_RECORD]],
+		);
+		const skips = skipsOf(protocolMessages);
+		assert.deepEqual(
+			skips.map((msg) => msg.stream),
+			ALL_EXPORT_STREAMS,
+		);
+		if (verified) {
+			assert.ok(
+				page.gotoCalls.includes(
+					"https://claude.ai/export/org-1/download/verified-export",
+				),
+			);
+			assert.ok(skips.every((msg) => msg.reason === "export_pending"));
+			assert.equal(statesOf(protocolMessages).length, 1);
+			assert.match(
+				JSON.stringify(statesOf(protocolMessages)[0]),
+				/"nonce":"verified-export"/,
+			);
+		} else {
+			assert.deepEqual(statesOf(protocolMessages), []);
+			for (const skip of skips) {
+				assert.equal(skip.reason, "export_verification_required");
+				assert.deepEqual(skip.recovery_hint, {
+					action: "retry_by_runtime",
+					retryable: true,
+				});
+			}
+		}
 	});
 }
 
