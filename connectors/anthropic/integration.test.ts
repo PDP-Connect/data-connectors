@@ -2117,7 +2117,7 @@ test("collectAnthropic: manifest without a projects category skips projects and 
 	);
 });
 
-test("collectAnthropic: manifest projects part with unknown content skips projects and project_documents only", async () => {
+test("collectAnthropic: manifest projects part with unknown content keeps readable conversations and marks both content groups incomplete", async () => {
 	const convZip = await buildManifestPartZip([
 		{ name: "conversations.json", content: CONVERSATIONS_JSON },
 	]);
@@ -2148,15 +2148,12 @@ test("collectAnthropic: manifest projects part with unknown content skips projec
 
 	assert.equal(emitted.filter((r) => r.stream === "conversations").length, 1);
 	const skips = skipsOf(protocolMessages);
-	assert.deepEqual(skips.map((s) => s.stream).sort(), [
-		"project_documents",
-		"projects",
-	]);
-	assert.ok(skips.every((s) => s.reason === "export_items_unparseable"));
-	const projectStates = statesOf(protocolMessages).filter(
-		(m) => m.stream === "projects",
+	assert.deepEqual(
+		skips.map((s) => s.stream).sort(),
+		[...CONTENT_STREAMS].sort(),
 	);
-	assert.equal(projectStates.length, 0);
+	assert.ok(skips.every((s) => s.reason === "export_items_unparseable"));
+	assertNoSyncedAt(protocolMessages, CONTENT_STREAMS);
 });
 
 test("collectAnthropic: layout_unrecognized PROGRESS caps the entry names", async () => {
@@ -3165,7 +3162,10 @@ for (const [mode, failedCategory] of [
 			failedCategory === "light_metadata"
 				? ["account_profile"]
 				: CONTENT_STREAMS;
-		const skips = skipsOf(protocolMessages);
+		const skips =
+			failedCategory === "light_metadata"
+				? skipsOf(protocolMessages)
+				: skipsAfterUnverifiedProfile(protocolMessages);
 		assert.deepEqual(
 			skips.map(({ stream }) => stream).sort(),
 			[...affected].sort(),
@@ -5308,7 +5308,7 @@ test("merged export proves the streams it reads alongside five unread categories
 	}
 });
 
-test("missing or truncated conversation entries leave project and document coverage intact", async () => {
+test("a flat conversations file is isolated, but an unreadable split member blocks project coverage", async () => {
 	for (const entries of [
 		[],
 		[{ name: "conversations.json", content: new RawJson("[") }],
@@ -5323,6 +5323,7 @@ test("missing or truncated conversation entries leave project and document cover
 			COMPLETE_METADATA_PART,
 		]);
 		for (const run of [merged, manifest]) {
+			const projectsCovered = run === merged || entries.length === 0;
 			for (const stream of ["conversations", "messages"]) {
 				assert.equal(
 					coverageOf(run.protocolMessages, stream).length,
@@ -5330,10 +5331,13 @@ test("missing or truncated conversation entries leave project and document cover
 					stream,
 				);
 			}
-			assert.equal(coverageOf(run.protocolMessages, "projects")[0]?.covered, 1);
+			assert.equal(
+				coverageOf(run.protocolMessages, "projects")[0]?.covered,
+				projectsCovered ? 1 : undefined,
+			);
 			assert.equal(
 				coverageOf(run.protocolMessages, "project_documents")[0]?.covered,
-				2,
+				projectsCovered ? 2 : undefined,
 			);
 		}
 	}
