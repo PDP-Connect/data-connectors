@@ -399,3 +399,7 @@ test("readStoreCookies: a context that cannot list cookies gives no signal, neve
 		[],
 	);
 });
+
+test("Amazon prefers the postal code after a street number", () => {
+	assert.equal(matchPostalCode("12345 Main St, Seattle, WA 98101", store("com")), "98101");
+});

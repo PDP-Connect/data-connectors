@@ -100,7 +100,8 @@ import {
 	hasVerifiedOrdersEnd,
 	isShopOrderHistoryPageUrl,
 	isShopOrigin,
-	parseDomOrderCards,
+	parseDomOrderCardsWithCoverage,
+	type DomOrderCoverage,
 	resolveOrderId,
 } from "./parsers.ts";
 import {
@@ -113,8 +114,6 @@ import type { ApolloCache, ParsedOrder } from "./types.ts";
 const ORDER_HISTORY_URL = "https://shop.app/account/order-history";
 const BOOTSTRAP_SCROLL_DELAY_MS = 800;
 const CONTINUATION_SCROLL_DELAY_MS = 1_500;
-const MAX_BOOTSTRAP_SCROLLS = 25;
-const MAX_CONTINUATION_SCROLLS = 20;
 const MAX_UNCHANGED_BOOTSTRAP_ROUNDS = 3;
 const APOLLO_READINESS_TIMEOUT_MS = 8_000;
 const APOLLO_POLL_INTERVAL_MS = 200;
@@ -658,7 +657,8 @@ export interface CacheWalkArgs {
 	initialPageIdentity?: Readonly<OrderHistoryPageIdentity> | null;
 	initialCache?: ApolloCache | null;
 	initialOrders?: ParsedOrder[];
-	readDomOrders?: () => Promise<ParsedOrder[]>;
+	initialUnkeyedCardCount?: number;
+	readDomOrders?: () => Promise<ParsedOrder[] | DomOrderCoverage>;
 	readPageEvidence?: () => Promise<ShopOrderPageEvidence>;
 	readVerifiedEmptyState?: () => Promise<boolean>;
 	maxBootstrapScrolls?: number;
@@ -701,8 +701,8 @@ export async function walkOrdersCache(
 	): Promise<CacheWalkResult> {
 	const {
 		readCache, readDomOrders, readPageEvidence, scroll,
-		maxBootstrapScrolls = MAX_BOOTSTRAP_SCROLLS,
-		maxContinuationScrolls = MAX_CONTINUATION_SCROLLS,
+		maxBootstrapScrolls = Number.POSITIVE_INFINITY,
+		maxContinuationScrolls = Number.POSITIVE_INFINITY,
 		wait = async () => undefined,
 	} = args;
 	const deadlineAt = args.runDeadlineAt ?? Date.now() + DEFAULT_RUN_BUDGET_MS;
@@ -761,7 +761,7 @@ export async function walkOrdersCache(
 			withheldRows,
 		};
 	};
-	let domDiscardedRows = 0;
+	let domDiscardedRows = args.initialUnkeyedCardCount ?? 0;
 	const merge = (found: readonly ParsedOrder[], replace = false) => {
 		for (const order of found) {
 			const id = resolveOrderIdentity(order);
@@ -827,12 +827,14 @@ export async function walkOrdersCache(
 			if (hasOrdersConnection(refreshed)) mergeCoverage(refreshed);
 		}
 		if (readDomOrders) {
-			const domOrders = await withBrowserOperationBudget("dom_order_read", readDomOrders, deadlineAt, operationTimeoutMs).catch((cause: unknown) => {
+			const read = await withBrowserOperationBudget("dom_order_read", readDomOrders, deadlineAt, operationTimeoutMs).catch((cause: unknown) => {
 				if (isBrowserOperationTimeout(cause)) throw cause;
 				return [];
 			});
+			const { orders: domOrders, unkeyedCardCount } = normalizeDomOrderRead(read);
 			domDiscardedRows = Math.max(
 				domDiscardedRows,
+				unkeyedCardCount,
 				Math.max(0, (pageEvidence?.domCardCount ?? domOrders.length) - domOrders.length),
 			);
 			for (const order of domOrders) mergeDomOrder(order);
@@ -963,7 +965,7 @@ export interface CollectShopifyArgs {
 	emitRecord: BrowserCollectContext["emitRecord"];
 	progress: BrowserCollectContext["progress"];
 	readCache: () => Promise<ApolloCache | null>;
-	readDomOrders?: () => Promise<ParsedOrder[]>;
+	readDomOrders?: () => Promise<ParsedOrder[] | DomOrderCoverage>;
 	readSkipDiagnostics?: () => Promise<ShopSkipDiagnostics>;
 	readPageEvidence?: () => Promise<ShopOrderPageEvidence>;
 	wait?: (ms: number) => Promise<void>;
@@ -983,8 +985,12 @@ export interface CollectShopifyArgs {
 	runDeadlineAt?: number;
 }
 
+function normalizeDomOrderRead(read: ParsedOrder[] | DomOrderCoverage): DomOrderCoverage {
+	return Array.isArray(read) ? { orders: read, unkeyedCardCount: 0 } : read;
+}
+
 type OrderHistoryEvidence =
-	| { kind: "orders"; cache: ApolloCache | null; orders: ParsedOrder[] }
+	| { kind: "orders"; cache: ApolloCache | null; orders: ParsedOrder[]; unkeyedCardCount?: number }
 	| { kind: "verified_empty"; cache: ApolloCache; orders: ParsedOrder[] }
 	| { kind: "deadline_expired"; cache: ApolloCache | null; orders: ParsedOrder[] };
 
@@ -1054,10 +1060,10 @@ async function waitForOrderHistoryEvidence({
 		if (cacheOrders.length > 0) return { kind: "orders", cache, orders: cacheOrders };
 		const coverage = cache ? extractOrdersWithCoverage(cache) : null;
 		if (coverage && coverage.discoveredRows > 0) return { kind: "orders", cache, orders: coverage.orders };
-		const domOrders = readDomOrders
+		const dom = normalizeDomOrderRead(readDomOrders
 			? await readWithinDeadline(readDomOrders, [] as ParsedOrder[])
-			: [];
-		if (domOrders.length > 0) return { kind: "orders", cache, orders: domOrders };
+			: []);
+		if (dom.orders.length > 0 || dom.unkeyedCardCount > 0) return { kind: "orders", cache, ...dom };
 		const empty = refreshed && readVerifiedEmptyState
 			? await readWithinDeadline(readVerifiedEmptyState, false)
 			: false;
@@ -1181,6 +1187,7 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 		initialCache: evidence.cache,
 		initialPageIdentity,
 		initialOrders: evidence.orders,
+		initialUnkeyedCardCount: evidence.kind === "orders" ? (evidence.unkeyedCardCount ?? 0) : 0,
 		browserOperationTimeoutMs: operationTimeoutMs,
 		runDeadlineAt,
 		readCache: async () => {
@@ -1493,7 +1500,7 @@ export async function collect(
 		// Apollo cache; shop.app still has one, so it remains the fallback.
 		readCache: async () =>
 			(await orderHistoryApi.read()) ?? evaluateShopReaderInMainWorld(page, readLiveApolloCacheInPage),
-		readDomOrders: async () => parseDomOrderCards(await page.content()),
+		readDomOrders: async () => parseDomOrderCardsWithCoverage(await page.content()),
 		readPageEvidence: () => evaluateShopReaderInMainWorld(page, readShopOrderPageEvidenceInPage),
 		readSkipDiagnostics: async () => {
 			try {

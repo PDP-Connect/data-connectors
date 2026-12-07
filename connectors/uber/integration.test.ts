@@ -415,10 +415,10 @@ for (const continuations of [
 	});
 }
 
-test("fetchAllActivities: fresh duplicate-only continuations still honor the page ceiling", async () => {
+test("fetchAllActivities: fresh duplicate-only continuations follow the provider token past 200 pages", async () => {
 	const { fetchPath, calls } = makeScriptedFetch({
-		activitiesPages: Array.from({ length: 200 }, (_, i) => ({
-			body: activitiesBody([{ uuid: "trip-a" }], `fresh-${i}`),
+		activitiesPages: Array.from({ length: 205 }, (_, i) => ({
+			body: activitiesBody([{ uuid: "trip-a" }], i < 204 ? `fresh-${i}` : undefined),
 		})),
 	});
 	const delays: number[] = [];
@@ -427,11 +427,11 @@ test("fetchAllActivities: fresh duplicate-only continuations still honor the pag
 	});
 	assert.deepEqual(result, {
 		activities: [{ uuid: "trip-a" }],
-		truncated: true,
+		truncated: false,
 		incomplete: false,
 	});
-	assert.equal(calls.length, 200);
-	assert.equal(delays.length, 199);
+	assert.equal(calls.length, 205);
+	assert.equal(delays.length, 204);
 });
 
 // ─── Records-before-DETAIL_COVERAGE ordering ────────────────────────────────
@@ -826,16 +826,16 @@ test("collectAllStreams: truncated JSON on the first page refuses before emittin
 		fetched: ["trip-1"],
 	},
 	{
-		name: "the page ceiling",
+		name: "an incomplete provider response after 200 pages",
 		pages: Array.from({ length: 200 }, (_, i) => ({
 			body: activitiesBody([{ uuid: "trip-1" }], `fresh-${i}`),
 		})),
-		reason: "trips_deferred_page_budget",
+		reason: "trips_source_incomplete",
 		tripIds: ["trip-1"],
 		fetched: ["trip-1"],
 	},
 	{
-		name: "the detail-fetch ceiling",
+		name: "over 200 receipts without a local detail ceiling",
 		pages: [
 			{
 				body: activitiesBody(
@@ -843,9 +843,9 @@ test("collectAllStreams: truncated JSON on the first page refuses before emittin
 				),
 			},
 		],
-		reason: "trips_deferred_detail_budget",
+		reason: null,
 		tripIds: Array.from({ length: 201 }, (_, i) => `trip-${i}`),
-		fetched: Array.from({ length: 200 }, (_, i) => `trip-${i}`),
+		fetched: Array.from({ length: 201 }, (_, i) => `trip-${i}`),
 	},
 ].forEach(({ name, pages, reason, tripIds, fetched }) => {
 	test(`collectAllStreams: a receipts-only run reports ${name} on receipts`, async () => {
@@ -869,7 +869,7 @@ test("collectAllStreams: truncated JSON on the first page refuses before emittin
 			messages
 				.filter((message) => message.type === "SKIP_RESULT")
 				.map((skip) => [skip.stream, skip.reason]),
-			[["receipts", reason]],
+			reason === null ? [] : [["receipts", reason]],
 		);
 		assert.equal(
 			messages.some(
@@ -1038,4 +1038,22 @@ test("collectAllStreams: GetTrip HTTP 404 remains a per-trip coverage gap", asyn
 	assert.equal(coverage.considered, 2);
 	assert.equal(coverage.covered, 1);
 	assert.deepEqual(coverage.hydrated_keys, ["trip-2"]);
+});
+
+
+test("an HTTP 500 and malformed JSON on GetReceipt are counted and reported as retryable", async () => {
+	const { fetchPath } = makeScriptedFetch({
+		activitiesPages: [{ body: activitiesBody([{ uuid: "trip-1" }, { uuid: "trip-2" }]) }],
+		getReceipt: {
+			"trip-1": { status: 500, body: "boom" },
+			"trip-2": { body: "{not json" },
+		},
+	});
+	const { ctx, messages } = makeCtx(["receipts"]);
+	await collectAllStreams(ctx, fetchPath, NO_DELAY);
+	const skip = messages.find((m) => m.type === "SKIP_RESULT" && m.stream === "receipts");
+	assert.ok(skip && skip.type === "SKIP_RESULT");
+	assert.equal(skip.reason, "receipt_hydration_failed");
+	assert.deepEqual(skip.diagnostics, { failed_count: 2 });
+	assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
 });

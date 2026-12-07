@@ -21,6 +21,7 @@ import {
 	ofxNumber,
 	ofxString,
 	parseCurrentActivityDom,
+	parseCurrentActivityDomWithCoverage,
 	parseDashboardAccountsDom,
 	parseDateDelivered,
 	parseStatementsListDom,
@@ -694,6 +695,8 @@ test("parseCurrentActivityDom: extracts Chase MDS dashboard rows from data-value
 test("parseCurrentActivityDom: MDS grouped amounts retain their complete cents and clean description", () => {
 	for (const [amount, expected] of [
 		["$1,234.56", 123456],
+		["1,234.56", 123456],
+		["1234.56", 123456],
 		["-$1,234.56", -123456],
 		["−$1,234.56", -123456],
 		["($12.00)", -1200],
@@ -748,6 +751,9 @@ test("parseCurrentActivityDom: explicit signs beat debit wording in both row lay
 		["Synthetic refund", "($12.34)", -1234],
 		["Synthetic debit", "$12.34", -1234],
 		["Synthetic refund", "$12.34", 1234],
+		["WAL-MART Purchase Return", "$42.50", 4250],
+		["Debit card refund", "$12.34", 1234],
+		["SYNTHETIC PURCHASE REVERSAL", "−$12.34", -1234],
 	] as const) {
 		for (const html of [
 			`<table><tr><td>Apr 13, 2026</td> <td>${description}</td> <td>${amount}</td> <td>Posted</td></tr></table>`,
@@ -1048,4 +1054,28 @@ test("parseStatementsListDom: local real capture parses ≥1 statement row", {
 		);
 		assert.ok(r.date_delivered_raw.length > 0);
 	}
+});
+
+test("current activity coverage reports dated rows whose amount is absent", () => {
+	const html = `<table><tr class="mds-activity-table__row" data-values="Apr 13, 2026, NO AMOUNT, Posted"></tr>
+		<tr><td>Apr 14, 2026</td> <td>UNPRICEABLE PURCHASE</td> <td>Posted</td></tr>
+		<tr class="mds-activity-table__row" data-values="Apr 15, 2026, VALID PURCHASE, 1,234.56, Posted"></tr></table>`;
+	const result = parseCurrentActivityDomWithCoverage(html, "2026-05-15");
+	assert.equal(result.unreadableRows, 2);
+	assert.deepEqual(result.rows.map((row) => row.amount_cents), [-123456]);
+});
+
+
+test("chooseActivity: unparseable explicit dates do not throw", () => {
+	const requested = new Map([["transactions", { time_range: { since: "not-a-date" } }]]);
+	const state = { per_account: { ID: { max_seen_date: "2026-01-01" } } };
+	assert.deepEqual(chooseActivity(requested, state, "transactions", "ID", "2026-08-13T12:00:00Z"), {
+		activity: "date_range", dateRange: { from: "2026-01-01", to: "2026-08-13" },
+	});
+});
+
+
+test("a price in a Chase description does not hide a final bare amount", () => {
+	const html = '<table><tr class="mds-activity-table__row" data-values="Apr 13, 2026, Synthetic debit offer $3.00, 19.25, Posted"></tr></table>';
+	assert.equal(parseCurrentActivityDom(html, "2026-05-15")[0]?.amount_cents, -1925);
 });

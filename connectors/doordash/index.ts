@@ -105,7 +105,6 @@ import {
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import {
 	orderItemRecords,
 	orderRecord,
@@ -118,12 +117,6 @@ const SESSION_COOKIE = /^(session_id|dd_login|_cfuvid)$/;
 const ORDERS_GRAPHQL_URL_RE = /getConsumerOrdersWithDetails/i;
 const ORDERS_URL = "https://www.doordash.com/orders";
 
-/** Scroll-triggered pagination safety ceiling. Mirrors Reddit's MAX_PAGES —
- *  a generous bound for one run, not a claim about how many pages DoorDash
- *  actually has. See the full-refresh note in the header comment: there is
- *  no evidenced cursor to resume from, so this only bounds a single run's
- *  work, not cross-run continuation. */
-export const MAX_SCROLL_PAGES = 20;
 const SCROLL_SETTLE_MS = 3000;
 const RESPONSE_WAIT_TIMEOUT_MS = 12_000;
 
@@ -134,7 +127,7 @@ export const DOORDASH_RETRYABLE_PATTERN =
 
 /**
  * Wait for the next `getConsumerOrdersWithDetails` response after triggering
- * `action` (a navigation or scroll). Absence on timeout can end the list;
+ * `action` (a navigation or scroll). Absence on timeout cannot prove the end of history;
  * an observed response whose JSON is unreadable must not certify exhaustion.
  */
 export type OrdersResponse =
@@ -156,6 +149,7 @@ export async function waitForOrdersResponse(
 	if (!response) {
 		return { kind: "none" };
 	}
+	if (!response.ok()) return { kind: "unreadable" };
 	try {
 		return { kind: "body", body: await response.json() };
 	} catch {
@@ -165,9 +159,14 @@ export async function waitForOrdersResponse(
 
 // ─── Collect ─────────────────────────────────────────────────────────────
 
+function reportsGraphqlErrors(body: unknown): boolean {
+	return typeof body === "object" && body !== null && "errors" in body && Array.isArray(body.errors) && body.errors.length > 0;
+}
+
 export interface CollectOrdersResult {
 	nodes: DoorDashOrderNode[];
 	truncated: boolean;
+	incompletePage: number | null;
 }
 
 /**
@@ -180,8 +179,7 @@ export interface CollectOrdersResult {
 export async function collectOrderNodes(args: {
 	page: Page;
 	/** Pacing delay between scroll pages. Defaults to politeDelay(3000ms).
-	 *  Tests inject a no-op so they don't sleep through MAX_SCROLL_PAGES
-	 *  iterations. */
+	 *  Tests inject a no-op. */
 	delay?: (ms: number) => Promise<void>;
 	progress?: (
 		message: string,
@@ -217,7 +215,8 @@ export async function collectOrderNodes(args: {
 				seen.add(id);
 			}
 			nodes.push(node);
-			added += 1;
+			// Malformed rows do not prove cursor progress on repeated scrolls.
+			if (id) added += 1;
 		}
 		return added;
 	};
@@ -228,7 +227,8 @@ export async function collectOrderNodes(args: {
 			.goto(ORDERS_URL, { waitUntil: "domcontentloaded", timeout: 30_000 })
 			.catch((): undefined => undefined);
 	});
-	if (initialBody.kind === "body") {
+	const initialUnseen = initialBody.kind !== "body" || reportsGraphqlErrors(initialBody.body);
+	if (initialBody.kind === "body" && !initialUnseen) {
 		addNodes(parseOrdersResponse(initialBody.body));
 	}
 	await progress?.("Fetched DoorDash orders page", {
@@ -237,34 +237,36 @@ export async function collectOrderNodes(args: {
 		item_count: nodes.length,
 	});
 
-	let unreadable = false;
 	let zeroAddResponses = 0;
-	const walk = await walkPagesWithCeiling({
-		maxPages: MAX_SCROLL_PAGES,
-		fetchPage: async (pageNumber) => {
-			const body = await waitForResponseFn(page, async () => {
-				await scrollFn(page);
-			});
-			if (body.kind === "none") return false;
-			if (body.kind === "unreadable") {
-				unreadable = true;
-				return false;
-			}
-			const added = addNodes(parseOrdersResponse(body.body));
-			await progress?.("Fetched DoorDash orders page", {
-				phase: "page",
-				page_index: pageNumber,
-				item_count: nodes.length,
-			});
-			zeroAddResponses = added === 0 ? zeroAddResponses + 1 : 0;
-			// One refetch may overlap before new rows render; require a repeat.
-			if (zeroAddResponses >= 2) return false;
-			await delay(SCROLL_SETTLE_MS);
-			return true;
-		},
-	});
-
-	return { nodes, truncated: unreadable || walk.truncated };
+	let incompletePage: number | null = null;
+	for (let pageNumber = 1; ; pageNumber += 1) {
+		const body = await waitForResponseFn(page, async () => {
+			await scrollFn(page);
+		});
+		if (body.kind === "unreadable" || (body.kind === "body" && reportsGraphqlErrors(body.body))) {
+			incompletePage = initialUnseen ? 0 : pageNumber;
+			break;
+		}
+		if (body.kind === "none") {
+			incompletePage = initialUnseen ? (nodes.length > 0 ? 0 : null) : pageNumber;
+			break;
+		}
+		const added = addNodes(parseOrdersResponse(body.body));
+		await progress?.("Fetched DoorDash orders page", {
+			phase: "page",
+			page_index: pageNumber,
+			item_count: nodes.length,
+		});
+		zeroAddResponses = added === 0 ? zeroAddResponses + 1 : 0;
+		// DoorDash can repeat the current page while the next scroll renders.
+		// Two observed zero-add responses are the terminal signal, not silence.
+		if (zeroAddResponses >= 2) {
+			incompletePage = initialUnseen && nodes.length > 0 ? 0 : null;
+			break;
+		}
+		await delay(SCROLL_SETTLE_MS);
+	}
+	return { nodes, truncated: incompletePage !== null, incompletePage };
 }
 
 export async function collectAllStreams(
@@ -281,7 +283,7 @@ export async function collectAllStreams(
 		return;
 	}
 
-	const { nodes, truncated } = await collectOrderNodes({
+	const { nodes, incompletePage } = await collectOrderNodes({
 		page,
 		progress,
 		...(delay ? { delay } : {}),
@@ -336,34 +338,21 @@ export async function collectAllStreams(
 		}
 	}
 
-	if (truncated) {
-		const message = `DoorDash orders stopped before all history could be read (an unreadable response or the ${MAX_SCROLL_PAGES}-scroll limit)`;
-		if (wantsOrders) {
+	if (incompletePage !== null) {
+		const reportIncomplete = async (stream: string): Promise<void> => {
 			await emit({
 				type: "SKIP_RESULT",
-				stream: "orders",
-				reason: "older_pages_deferred_page_budget",
-				recovery_hint: {
-					action: "retry_on_connector_upgrade",
-					retryable: false,
-				},
-				message,
-				diagnostics: { page_limit: MAX_SCROLL_PAGES, total_seen: nodes.length },
+				stream,
+				reason: "doordash_orders_response_unreadable",
+				recovery_hint: {action: "retry_by_runtime", retryable: true},
+				message: incompletePage === 0
+					? "The first DoorDash orders page could not be read. Your newest orders may be missing."
+					: "The next DoorDash orders page could not be read. Older orders may be missing.",
+				diagnostics: {page_index: incompletePage, total_seen: nodes.length},
 			});
-		}
-		if (wantsItems) {
-			await emit({
-				type: "SKIP_RESULT",
-				stream: "order_items",
-				reason: "older_pages_deferred_page_budget",
-				recovery_hint: {
-					action: "retry_on_connector_upgrade",
-					retryable: false,
-				},
-				message,
-				diagnostics: { page_limit: MAX_SCROLL_PAGES, total_seen: nodes.length },
-			});
-		}
+		};
+		if (wantsOrders) await reportIncomplete("orders");
+		if (wantsItems) await reportIncomplete("order_items");
 	}
 
 	if (nodes.length === 0) {

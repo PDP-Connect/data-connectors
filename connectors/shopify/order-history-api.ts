@@ -20,7 +20,6 @@
 import type { ApolloCache } from "./types.ts";
 
 export const ORDER_HISTORY_API_PAGE_SIZE = 10;
-const MAX_ORDER_HISTORY_API_PAGES = 100;
 const MAX_CONSECUTIVE_PAGE_FAILURES = 3;
 const DEFAULT_READ_BUDGET_MS = 1_500;
 
@@ -242,6 +241,10 @@ export function orderHistoryPagesToCache(pages: readonly OrderHistoryApiPage[]):
 	return cache;
 }
 
+function isTransientOrderHistoryStatus(status: number): boolean {
+	return status === 0 || status === 429 || status >= 500;
+}
+
 export interface OrderHistoryApiReader {
 	/** Fetches further pages within a small time box and returns the cache read so far. */
 	read(): Promise<ApolloCache | null>;
@@ -259,7 +262,7 @@ export interface OrderHistoryApiReader {
 export function createOrderHistoryApiReader({
 	fetchPage,
 	readPageIdentity,
-	maxPages = MAX_ORDER_HISTORY_API_PAGES,
+	maxPages = Number.POSITIVE_INFINITY,
 	readBudgetMs = DEFAULT_READ_BUDGET_MS,
 	now = Date.now,
 }: {
@@ -301,7 +304,8 @@ export function createOrderHistoryApiReader({
 				if (!(await ownsPage())) return null;
 				const connection = readOrderHistoryConnection(reply);
 				if (!connection) {
-					consecutiveFailures += 1;
+					// Temporary failures leave the cursor and give-up counter unchanged.
+					if (!isTransientOrderHistoryStatus(reply.status)) consecutiveFailures += 1;
 					break;
 				}
 				const pageOrderIds = connection.nodes.flatMap((node) => {

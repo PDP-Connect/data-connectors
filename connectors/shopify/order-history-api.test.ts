@@ -467,3 +467,65 @@ test("numeric and string order IDs normalize to the same cache entity", () => {
 	assert.equal((cache["Order:42"] as Record<string, unknown>).createdAt, "2026-01-15T10:00:00Z");
 	assert.equal((cache["Order:42"] as Record<string, unknown>).displayStatus, "paid");
 });
+
+test("Shop HTTP 0 that outlasts three reads does not stop the reader from recovering", async () => {
+	let calls = 0;
+	const reader = createOrderHistoryApiReader({
+		fetchPage: async ({ after }) => {
+			calls += 1;
+			if (calls <= 3) return { status: 0, body: null };
+			return after === null
+				? reply([orderNode(ORDER_A)], { hasNextPage: false })
+				: { status: 500, body: null };
+		},
+	});
+	assert.equal(await reader.read(), null);
+	assert.equal(await reader.read(), null);
+	assert.equal(await reader.read(), null);
+	const cache = await reader.read();
+	assert.ok(cache);
+	assert.equal(extractOrdersWithCoverage(cache).orders.length, 1);
+	assert.equal(hasVerifiedOrdersEnd(cache), true);
+});
+
+
+test("Shop HTTP 429 that outlasts three reads does not stop the reader from recovering", async () => {
+	let calls = 0;
+	const reader = createOrderHistoryApiReader({
+		fetchPage: async ({ after }) => {
+			calls += 1;
+			if (calls <= 3) return { status: 429, body: null };
+			return after === null
+				? reply([orderNode(ORDER_A)], { hasNextPage: false })
+				: { status: 500, body: null };
+		},
+	});
+	assert.equal(await reader.read(), null);
+	assert.equal(await reader.read(), null);
+	assert.equal(await reader.read(), null);
+	const cache = await reader.read();
+	assert.ok(cache);
+	assert.equal(extractOrdersWithCoverage(cache).orders.length, 1);
+	assert.equal(hasVerifiedOrdersEnd(cache), true);
+});
+
+
+test("Shop HTTP 503 that outlasts three reads does not stop the reader from recovering", async () => {
+	let calls = 0;
+	const reader = createOrderHistoryApiReader({
+		fetchPage: async ({ after }) => {
+			calls += 1;
+			if (calls <= 3) return { status: 503, body: null };
+			return after === null
+				? reply([orderNode(ORDER_A)], { hasNextPage: false })
+				: { status: 500, body: null };
+		},
+	});
+	assert.equal(await reader.read(), null);
+	assert.equal(await reader.read(), null);
+	assert.equal(await reader.read(), null);
+	const cache = await reader.read();
+	assert.ok(cache);
+	assert.equal(extractOrdersWithCoverage(cache).orders.length, 1);
+	assert.equal(hasVerifiedOrdersEnd(cache), true);
+});

@@ -25,6 +25,7 @@ import {
 	hasOrderCountMismatch,
 	hasVerifiedOrdersEnd,
 	parseDomOrderCards,
+	parseDomOrderCardsWithCoverage,
 	parseOrderRef,
 } from "./parsers.ts";
 import type { ApolloCache } from "./types.ts";
@@ -681,4 +682,10 @@ test("Shop DOM conflicting full status phrases remain unknown", () => {
 	</div>`);
 	assert.ok(order);
 	assert.equal(order.status, null);
+});
+
+test("Shop DOM cards without their own order link are counted once and never emitted", () => {
+	const html = '<main><div class="order-card"><a href="/account/order-history">Acme Goods</a><div>2 items · $12.50</div></div><div class="order-card"><div>2 items · $12.50</div></div></main>';
+	assert.deepEqual(parseDomOrderCardsWithCoverage(html), { orders: [], unkeyedCardCount: 2 });
+	assert.deepEqual(parseDomOrderCards(html), []);
 });
