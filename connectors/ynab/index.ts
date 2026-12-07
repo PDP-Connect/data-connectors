@@ -618,14 +618,13 @@ function subtransactionRecords(
 	items: YnabSubtransaction[] | undefined,
 	currencyIsoCode: string | undefined,
 ): YnabSubtransaction[] {
-	return (items ?? []).map((item) =>
-		item &&
-		typeof item === "object" &&
-		!Array.isArray(item) &&
-		currencyIsoCode !== undefined
-			? { ...item, ...currencyFields(currencyIsoCode) }
-			: item,
-	);
+	return (items ?? []).map((item) => {
+		if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+		// The budget's currency is the only source: drop any currency the provider put on the split.
+		const { currency_iso_code: _providerCurrency, ...rest } =
+			item as YnabSubtransaction & { currency_iso_code?: unknown };
+		return { ...rest, ...currencyFields(currencyIsoCode) };
+	});
 }
 
 export function budgetRecord(b: YnabBudget): RecordData {

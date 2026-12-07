@@ -955,7 +955,15 @@ test("money rows keep their milliunits and receive only their own budget's ISO c
 		const [, budgetId, resource] =
 			path.match(/^\/budgets\/([^/]+)\/(.+)$/) ?? [];
 		assert.ok(budgetId && budgetCurrencies.has(budgetId), path);
-		const split = [{ id: PAYEE_LOC_1, amount: -1_000, memo: "split" }];
+		// The provider's own currency on a split must never survive: the budget decides.
+		const split = [
+			{
+				id: PAYEE_LOC_1,
+				amount: -1_000,
+				memo: "split",
+				currency_iso_code: "GBP",
+			},
+		];
 		const byResource: Record<string, unknown> = {
 			accounts: [exportedAccount],
 			category_groups: [
