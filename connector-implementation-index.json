@@ -23717,7 +23717,7 @@
 				},
 				"connector_key": "slack",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
-				"version": "0.7.5",
+				"version": "0.7.6",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
@@ -24306,6 +24306,7 @@
 					},
 					{
 						"name": "messages",
+						"required": true,
 						"description": "All messages across visible channels. Thread structure preserved via thread_ts. Slack marks deletions with subtype='tombstone' so messages stream is effectively mutable despite the append-only semantic class.",
 						"display": {
 							"label": "Your Slack messages",
@@ -24371,6 +24372,12 @@
 								"text": {
 									"type": ["string", "null"],
 									"x_pdpp_role": "primary-title"
+								},
+								"display_text": {
+									"type": ["string", "null"],
+									"maxLength": 4000,
+									"description": "Readable text in message blocks or attachments that the top-level text does not include. Null when there is none.",
+									"x_pdpp_role": "secondary"
 								},
 								"edited_ts": {
 									"type": ["string", "null"]
@@ -24447,8 +24454,13 @@
 						],
 						"query": {
 							"search": {
-								"lexical_fields": ["text", "subtype", "metadata_event_type"],
-								"semantic_fields": ["text"]
+								"lexical_fields": [
+									"text",
+									"display_text",
+									"subtype",
+									"metadata_event_type"
+								],
+								"semantic_fields": ["text", "display_text"]
 							},
 							"range_filters": {
 								"sent_at": ["gte", "gt", "lte", "lt"],

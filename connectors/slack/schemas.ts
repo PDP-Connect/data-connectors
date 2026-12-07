@@ -17,6 +17,7 @@
 import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
 import { z } from "zod";
 import { makeValidateRecord } from "../../packages/polyfill-connectors/src/schema-registry.ts";
+import { SLACK_DISPLAY_TEXT_LIMIT } from "./message-display-text.ts";
 
 // Text-field classification (docs/reference/binary-content-invariant-design-brief.md §4.4):
 //   - Free-form text (message text, names, titles, body content) → pdppSafeText
@@ -141,6 +142,7 @@ export const messagesSchema = z.object({
 	subtype: z.string().nullable(), // "bot_message", "channel_join", etc. or null
 	is_tombstone: z.boolean(),
 	text: pdppSafeText.max(10_000_000).nullable(), // Very large messages allowed
+	display_text: pdppSafeText.max(SLACK_DISPLAY_TEXT_LIMIT).nullable().optional(),
 	edited_ts: slackTsSchema,
 	edited_by: slackIdSchema,
 	has_files: z.boolean(),

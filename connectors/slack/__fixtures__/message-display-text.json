@@ -1,0 +1,112 @@
+{
+	"bot": {
+		"subtype": "bot_message",
+		"text": "",
+		"blocks": [
+			{
+				"type": "header",
+				"text": { "type": "plain_text", "text": "Deploy ready" }
+			},
+			{
+				"type": "rich_text",
+				"elements": [
+					{
+						"type": "rich_text_section",
+						"elements": [
+							{ "type": "text", "text": "Ask " },
+							{ "type": "user", "user_id": "U123" },
+							{ "type": "text", "text": " in " },
+							{ "type": "channel", "channel_id": "C123" },
+							{ "type": "text", "text": " and open " },
+							{
+								"type": "link",
+								"text": "the checklist",
+								"url": "https://example.invalid/list"
+							},
+							{ "type": "text", "text": " " },
+							{ "type": "emoji", "name": "rocket" }
+						]
+					},
+					{
+						"type": "rich_text_list",
+						"elements": [
+							{
+								"type": "rich_text_section",
+								"elements": [{ "type": "text", "text": "Run tests" }]
+							},
+							{
+								"type": "rich_text_section",
+								"elements": [{ "type": "text", "text": "Publish report" }]
+							}
+						]
+					}
+				]
+			},
+			{
+				"type": "section",
+				"text": { "type": "mrkdwn", "text": "Quality checked" },
+				"fields": [{ "type": "plain_text", "text": "Review open" }]
+			},
+			{
+				"type": "context",
+				"elements": [
+					{
+						"type": "image",
+						"alt_text": "Do not show alt text",
+						"image_url": "https://example.invalid/avatar"
+					},
+					{ "type": "plain_text", "text": "Updated at noon" }
+				]
+			},
+			{ "type": "divider" },
+			{ "type": "image", "alt_text": "Do not show image copy" }
+		]
+	},
+	"unfurl": {
+		"text": "",
+		"attachments": [
+			{
+				"pretext": "Shared article",
+				"title": "A useful guide",
+				"text": "It explains deployments.",
+				"fallback": "Unused fallback"
+			},
+			{
+				"title": "A useful guide",
+				"text": "https://example.invalid/noise",
+				"fallback": "Do not repeat the title"
+			},
+			{
+				"title": "https://example.invalid/p",
+				"text": "<https://example.invalid/q>",
+				"fallback": "Only readable fallback"
+			},
+			{
+				"fallback": "https://example.invalid/x https://example.invalid/y",
+				"from_url": "https://example.invalid/x"
+			}
+		]
+	},
+	"duplicate": {
+		"text": "Read <https://example.invalid/list|the checklist>",
+		"blocks": [
+			{
+				"type": "rich_text",
+				"elements": [
+					{
+						"type": "rich_text_section",
+						"elements": [
+							{ "type": "text", "text": "Read " },
+							{
+								"type": "link",
+								"text": "the checklist",
+								"url": "https://example.invalid/list"
+							}
+						]
+					}
+				]
+			}
+		],
+		"attachments": [{ "fallback": "Read the checklist" }]
+	}
+}
