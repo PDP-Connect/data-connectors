@@ -1000,6 +1000,15 @@
 		}
 	},
 	{
+		"file": "whoop.json",
+		"manifest": {
+			"connector_key": "whoop",
+			"reason_display_messages": {
+				"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry."
+			}
+		}
+	},
+	{
 		"file": "whoop_browser.json",
 		"manifest": {
 			"connector_key": "whoop-browser",

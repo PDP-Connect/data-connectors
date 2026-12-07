@@ -40,6 +40,9 @@
 			"rationale": "Live owner testing proved all six streams and checkpointed session reuse; first connection still requires the owner to sign in through the isolated WHOOP browser profile. Promoted to supported by the repository owner for stable parity with the WHOOP connector already shipped in the production desktop app."
 		}
 	},
+	"reason_display_messages": {
+		"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry."
+	},
 	"streams": [
 		{
 			"name": "profile",

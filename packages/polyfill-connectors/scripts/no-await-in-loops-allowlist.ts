@@ -1764,13 +1764,6 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/coros_browser/index.ts",
-			line: 705,
-			column: 19,
-			category: "dependent_pagination",
-			note: "Retry the same COROS page only after an empty reply contradicts its advertised last page.",
-		},
-		{
-			path: "connectors/coros_browser/index.ts",
 			line: 795,
 			column: 16,
 			category: "provider_pacing_backpressure",
