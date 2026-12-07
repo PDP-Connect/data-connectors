@@ -102,6 +102,20 @@ declare const PAGESHIM_BRIDGE_CALL_TIMEOUT_MS: number;
 // its own login wait, so the per-call bridge timeout does not apply.
 const USER_WAIT_CALLS = new Set<PropertyKey>(["promptUser"]);
 
+// Result messages the host answers only after it has saved the finished scope.
+// A stream-sync host saves the previous scope before it acknowledges
+// result:scope-done, and a large scope can take longer than one bridge call is
+// allowed. The host bounds each save with its own write timeout and answers
+// even when the save fails, so the per-call bridge timeout does not apply.
+const HOST_PACED_RESULT_KEYS = new Set<unknown>(["result:scope-done"]);
+
+function waitsOnHostPacing(property: PropertyKey, args: unknown[]): boolean {
+	return (
+		USER_WAIT_CALLS.has(property) ||
+		(property === "setData" && HOST_PACED_RESULT_KEYS.has(args[0]))
+	);
+}
+
 export function bridgeCallTimeoutFor(
 	property: PropertyKey,
 	baseTimeoutMs: number,
@@ -138,7 +152,7 @@ export function withBridgeCallTimeout(
 				let timer: ReturnType<typeof setTimeout> | undefined;
 				let result: unknown;
 				try {
-					if (USER_WAIT_CALLS.has(property)) {
+					if (waitsOnHostPacing(property, args)) {
 						result = await value.apply(target, args);
 						return result;
 					}
