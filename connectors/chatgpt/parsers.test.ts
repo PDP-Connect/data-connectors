@@ -525,7 +525,7 @@ test("extractContent: tether_browsing_display joins summary + result with blank 
 		summary: "quick summary",
 		result: "full text",
 	});
-	assert.equal(out, "quick summary\n\nfull text");
+	assert.equal(out, "quick summary\n\n```\nfull text\n```");
 });
 
 test("extractContent: tether_quote stacks title + url + text newline-joined", () => {
@@ -535,7 +535,7 @@ test("extractContent: tether_quote stacks title + url + text newline-joined", ()
 		url: "https://example/q",
 		text: "quoted",
 	});
-	assert.equal(out, "T\nhttps://example/q\nquoted");
+	assert.equal(out, "T\nhttps://example/q\n```\nquoted\n```");
 });
 
 test("extractContent: execution_output returns text or null", () => {
@@ -2284,4 +2284,36 @@ test("code fence info string: only a single safe token survives, the body always
 		const out = extractContent({ content_type: "code", language, text: body });
 		assert.equal(out, `\`\`\`\n${body}\n\`\`\``, JSON.stringify(language));
 	}
+});
+
+test("record content: unrecognized shapes are capped then fenced; quote excerpts stay literal", () => {
+	// JSON with markdown-looking strings and backticks stays inside one fence.
+	const odd = { content_type: "brand_new", note: "# head\n- item", code: "```x```" };
+	const json = JSON.stringify(odd);
+	const out = messageContent("assistant", odd) as string;
+	const longest = Math.max(...(json.match(/`+/g) ?? []).map((r) => r.length));
+	const fence = "`".repeat(longest + 1);
+	assert.equal(out, `${fence}\n${json}\n${fence}`);
+
+	// Truncation happens before fencing, so the closing fence survives.
+	const big = messageContent("assistant", {
+		content_type: "brand_new",
+		blob: "`".repeat(6000),
+	}) as string;
+	const lines = big.split("\n");
+	assert.equal(lines.length, 3);
+	assert.match(lines[0], /^`{3,}$/);
+	assert.equal(lines[2], lines[0]);
+	assert.ok(lines[1].endsWith("…"));
+
+	// Title and link stay prose; the excerpt is fenced.
+	assert.equal(
+		messageContent("tool", {
+			content_type: "tether_quote",
+			title: "A title",
+			url: "https://example/q",
+			text: "# not a heading\n- not a list",
+		}),
+		"A title\nhttps://example/q\n```\n# not a heading\n- not a list\n```",
+	);
 });

@@ -205,8 +205,9 @@ function extractTetherBrowsingDisplay(content: ChatGptContent): string | null {
 	if (typeof content.summary === "string" && content.summary) {
 		pieces.push(content.summary);
 	}
+	// The result is verbatim page or tool text; the summary stays prose.
 	if (typeof content.result === "string" && content.result) {
-		pieces.push(content.result);
+		pieces.push(fenceCode(content.result));
 	}
 	const s = pieces.join("\n\n");
 	return s || null;
@@ -221,8 +222,9 @@ function extractTetherQuote(content: ChatGptContent): string | null {
 	if (content.url) {
 		pieces.push(String(content.url));
 	}
+	// The title and link stay prose; the excerpt is verbatim source text.
 	if (typeof content.text === "string" && content.text) {
-		pieces.push(content.text);
+		pieces.push(fenceCode(content.text));
 	}
 	const s = pieces.join("\n");
 	return s || null;
@@ -451,6 +453,15 @@ export function extractContentParts(
 	const type = content.content_type;
 	const handler = type ? CONTENT_EXTRACTORS[type] : undefined;
 	let raw = handler ? handler(content) : extractFallback(content);
+	const sourceUnrepresentable =
+		!handler && raw !== null && raw.length > FALLBACK_MAX_CHARS;
+	if (!handler && raw !== null) {
+		// Cap first, then fence: truncation must never cut the closing fence.
+		if (sourceUnrepresentable) {
+			raw = `${raw.slice(0, FALLBACK_MAX_CHARS)}…`;
+		}
+		raw = fenceCode(raw);
+	}
 	// Text a tool wrote is literal output, not the user's or assistant's prose.
 	if (
 		raw !== null &&
@@ -458,11 +469,6 @@ export function extractContentParts(
 		(type === "text" || type === "multimodal_text")
 	) {
 		raw = fenceCode(raw);
-	}
-	const sourceUnrepresentable =
-		!handler && raw !== null && raw.length > FALLBACK_MAX_CHARS;
-	if (sourceUnrepresentable && raw !== null) {
-		raw = `${raw.slice(0, FALLBACK_MAX_CHARS)}…`;
 	}
 	return { raw, sourceUnrepresentable };
 }
