@@ -44,6 +44,7 @@ import {
 	parseHeartRateStream,
 } from "./details.ts";
 import {
+	activityModelId,
 	buildActivityRecord,
 	parseTrainingActivitiesPage,
 	startInstant,
@@ -750,6 +751,7 @@ export async function collectStravaBrowser(
 	let previousFirstId: string | null = null;
 	let advertisedTotal = 0;
 	const sourceIds = new Set<string>();
+	const unreadableSourceIds = new Set<string>();
 	let failure: { reason: CoverageReason; message: string } | null = null;
 	let listFinished = false;
 	let gearLookupPromise: Promise<GearLookup> | null = null;
@@ -790,7 +792,7 @@ export async function collectStravaBrowser(
 		pagesRead += 1;
 		advertisedTotal = Math.max(advertisedTotal, parsed.total);
 		if (parsed.models.length === 0) {
-			if (sourceIds.size < advertisedTotal) {
+			if (sourceIds.size + unreadableSourceIds.size < advertisedTotal) {
 				failure = {
 					reason: "collection_interrupted",
 					message:
@@ -807,6 +809,7 @@ export async function collectStravaBrowser(
 		}));
 		const firstId =
 			records.find(({ record }) => record !== null)?.record?.id ?? null;
+		const previousTraversedCount = sourceIds.size + unreadableSourceIds.size;
 		if (firstId !== null && firstId === previousFirstId) {
 			failure = {
 				reason: "source_unreadable",
@@ -819,11 +822,14 @@ export async function collectStravaBrowser(
 		for (const { model, record } of records) {
 			if (!record) {
 				unreadable += 1;
+				const id = activityModelId(model);
+				if (id !== null && !sourceIds.has(id)) unreadableSourceIds.add(id);
 				continue;
 			}
 			// Count source IDs before consent filtering; never use an excluded row as the known boundary.
 			if (sourceIds.has(record.id)) continue;
 			sourceIds.add(record.id);
+			unreadableSourceIds.delete(record.id);
 			// The runtime's rule for the consent field start_date_local, applied
 			// here too so the coverage record describes the records the run keeps.
 			// An activity with no local day cannot be placed in the range.
@@ -845,6 +851,18 @@ export async function collectStravaBrowser(
 				newlyListed.push({ model, record });
 			}
 		}
+		// A malformed row with a trusted source ID occupies an inventory
+		// position but still cannot prove coverage. A nonempty page with no
+		// readable row or new source ID cannot advance the walk.
+		const traversedCount = sourceIds.size + unreadableSourceIds.size;
+		if (firstId === null && traversedCount === previousTraversedCount) {
+			failure = {
+				reason: "source_unreadable",
+				message:
+					"Strava returned an activity page without new usable activity identifiers.",
+			};
+			break;
+		}
 		await ctx.emit({
 			type: "PROGRESS",
 			stream: ACTIVITIES_STREAM,
@@ -863,7 +881,7 @@ export async function collectStravaBrowser(
 		const detailTargetsFound = detailTargets.every((id) => modelsById.has(id));
 		if (
 			(!fullListWalk && pageHasKnown && detailTargetsFound) ||
-			sourceIds.size >= advertisedTotal
+			traversedCount >= advertisedTotal
 		) {
 			listFinished = true;
 			break;

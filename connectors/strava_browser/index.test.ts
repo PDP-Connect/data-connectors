@@ -317,6 +317,86 @@ test("a short nonfinal page does not complete the Strava inventory", async () =>
 	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, true);
 });
 
+test("all unreadable activity rows can reach the provider total without a second page", async () => {
+	const h = harness(BOTH);
+	const listPages: string[] = [];
+	await withStrava(
+		(url) => {
+			const page = url.searchParams.get("page") ?? "";
+			listPages.push(page);
+			// Bound the negative control, rather than letting the old loop hang.
+			if (page !== "1") return json("{}", 503);
+			return json(
+				JSON.stringify({
+					models: [{ id: 1 }, { id: 2, start_time: "yesterday" }],
+					page: 1,
+					perPage: 20,
+					total: 2,
+				}),
+			);
+		},
+		() =>
+			collectStravaBrowser(h.ctx, { ...FAST, failRunOnIncompleteList: true }),
+	);
+	assert.deepEqual(listPages, ["1"]);
+	assert.deepEqual(h.of("activities"), []);
+	assert.equal(h.skips()[0]?.reason, "records_unreadable");
+	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, false);
+});
+
+test("an all-unidentifiable activity page cannot loop or replace the saved list", async () => {
+	const h = harness(BOTH);
+	const listPages: string[] = [];
+	await assert.rejects(
+		() =>
+			withStrava(
+				(url) => {
+					const page = url.searchParams.get("page") ?? "";
+					listPages.push(page);
+					if (page !== "1") return json("{}", 503);
+					return json(
+						JSON.stringify({
+							models: [{}, {}],
+							page: 1,
+							perPage: 20,
+							total: 3,
+						}),
+					);
+				},
+				() =>
+					collectStravaBrowser(h.ctx, {
+						...FAST,
+						failRunOnIncompleteList: true,
+					}),
+			),
+		/without new usable activity identifiers/,
+	);
+	assert.deepEqual(listPages, ["1"]);
+	assert.deepEqual(h.of("activities"), []);
+	assert.ok(!h.messages.some((message) => message.type === "STATE"));
+});
+
+test("a PageShim list failure after one good page still emits no prefix or state", async () => {
+	const h = harness(BOTH);
+	let listReads = 0;
+	await assert.rejects(
+		() =>
+			withStrava(
+				() =>
+					++listReads === 1 ? json(PAGES["1"] as string) : json("{}", 503),
+				() =>
+					collectStravaBrowser(h.ctx, {
+						...FAST,
+						failRunOnIncompleteList: true,
+					}),
+			),
+		/HTTP 503/,
+	);
+	assert.equal(listReads, 2);
+	assert.deepEqual(h.of("activities"), []);
+	assert.ok(!h.messages.some((message) => message.type === "STATE"));
+});
+
 test("an empty page below the distinct advertised count leaves a retryable partial checkpoint", async () => {
 	const models = JSON.parse(syntheticActivityPages(3)["1"] as string).models;
 	const page = (n: number, rows: unknown[]) =>
