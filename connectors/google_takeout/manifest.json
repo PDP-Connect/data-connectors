@@ -9,7 +9,7 @@
 	},
 	"connector_key": "google-takeout",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-	"version": "0.1.35",
+	"version": "0.1.36",
 	"display_name": "Google Takeout",
 	"brand": {
 		"icon": "icon.svg",
@@ -219,6 +219,7 @@
 		{
 			"name": "photos",
 			"description": "Photos and videos from Google Takeout.",
+			"singular_label": "Your Google photo or video",
 			"display": {
 				"label": "Your Google photos and videos",
 				"detail": "Photos/videos with metadata: timestamps, title, description, geolocation when available. Full-resolution media. Parsed from the Google Takeout Google Photos/ directory (Photos/ in older exports)."

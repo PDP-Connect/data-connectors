@@ -48,8 +48,9 @@
 			"name": "profile",
 			"required": false,
 			"description": "The Amazon account used to place Whole Foods orders.",
+			"singular_label": "Your Amazon account for Whole Foods",
 			"display": {
-				"label": "Your Amazon account",
+				"label": "Your Amazon account for Whole Foods",
 				"detail": "Name and email of the Amazon account whose order history was scraped."
 			},
 			"semantics": "mutable_state",
