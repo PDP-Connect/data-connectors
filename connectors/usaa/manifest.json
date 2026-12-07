@@ -9,7 +9,7 @@
 	},
 	"connector_key": "usaa",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-	"version": "0.2.35",
+	"version": "0.2.36",
 	"display_name": "USAA",
 	"brand": {
 		"icon": "icon.svg",
@@ -123,7 +123,9 @@
 		},
 		{
 			"name": "account_stats",
+			"required": true,
 			"description": "Daily balance snapshot for each USAA account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
+			"singular_label": "Your daily USAA account balance",
 			"display": {
 				"label": "Your USAA account balances (daily)",
 				"detail": "Daily snapshot of balance and available balance (cents). Each record covers one calendar day for one account."
@@ -143,6 +145,7 @@
 						"format": "date"
 					},
 					"balance_cents": {
+						"x_pdpp_role": "amount",
 						"x_pdpp_type": "currency_minor_units",
 						"x_pdpp_currency": "USD",
 						"type": ["integer", "null"]
@@ -537,7 +540,9 @@
 		},
 		{
 			"name": "credit_card_billing_stats",
+			"required": true,
 			"description": "Daily per-cycle billing snapshot for each credit card, keyed by {card_id}:{YYYY-MM-DD} (UTC). One record per card per calendar day; re-running on the same day with the same values is idempotent. Preserves a balance/rewards/billing-status time series without creating false entity-version churn on the credit_card_billing stream.",
+			"singular_label": "Your daily credit card balance",
 			"display": {
 				"label": "Your credit card balances (daily)",
 				"detail": "Daily snapshot of current balance, available credit, cash rewards (cents), and the cycle billing status / minimum-payment-met flag. Each record covers one calendar day for one card."
@@ -560,6 +565,7 @@
 						"format": "date"
 					},
 					"current_balance_cents": {
+						"x_pdpp_role": "amount",
 						"x_pdpp_type": "currency_minor_units",
 						"x_pdpp_currency": "USD",
 						"type": ["integer", "null"]

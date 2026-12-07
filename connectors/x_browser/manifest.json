@@ -9,7 +9,7 @@
 	},
 	"connector_key": "x-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-	"version": "0.1.32",
+	"version": "0.1.33",
 	"display_name": "X (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",
@@ -327,6 +327,7 @@
 			"name": "likes",
 			"required": false,
 			"description": "Posts the signed-in owner liked on X, with who wrote each and its text. X does not say when a post was liked, so this stream cannot be limited to a date range. The first run reads at most about 100 of the newest; later runs add what is newer than the last run. Older history is not read: use the X archive for that.",
+			"singular_label": "Post you liked on X",
 			"display": {
 				"label": "Posts you liked on X",
 				"detail": "The posts you liked: who wrote each, its text, when it was posted, links, hashtags, mentions, media addresses and its counts."
@@ -498,6 +499,7 @@
 			"name": "bookmarks",
 			"required": false,
 			"description": "Posts the signed-in owner bookmarked on X, with who wrote each and its text. X does not say when a post was bookmarked, so this stream cannot be limited to a date range. The first run reads at most about 100 of the newest; later runs add what is newer than the last run. Older history is not read: use the X archive for that.",
+			"singular_label": "Post you bookmarked on X",
 			"display": {
 				"label": "Posts you bookmarked on X",
 				"detail": "The posts you bookmarked: who wrote each, its text, when it was posted, links, hashtags, mentions, media addresses and its counts."

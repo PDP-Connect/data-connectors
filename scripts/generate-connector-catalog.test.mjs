@@ -23,6 +23,8 @@ import {
   projectCatalogBindings,
 } from "./generate-connector-catalog.mjs";
 
+import { PUBLISHABLE_CONNECTORS } from "./connector-publish-allowlist.mjs";
+
 const SOURCE_COMMIT = "a".repeat(40);
 const GENERATED_AT = "2026-09-15T16:34:18Z";
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -74,6 +76,7 @@ async function startRegistry({
   publishedVersions = ["1.1.0", "1.1.0-beta.1", "1.0.0"],
   tier = "supported",
   runtimeBindings = undefined,
+  serviceSource = undefined,
 } = {}) {
   const registry = new FixtureRegistry({ challenge: true });
   registry.digests = new Map();
@@ -82,6 +85,8 @@ async function startRegistry({
       version,
       connectorKey: publishedRepository.split("/").at(-1),
       tier,
+      serviceSource,
+      ...(serviceSource !== undefined && !serviceSource?.display?.name ? { sourceDeclarationOverride: {} } : {}),
       ...(runtimeBindings === undefined ? {} : { runtimeBindings }),
     });
     registry.digests.set(version, artifact.digest);
@@ -153,6 +158,98 @@ async function generate(_sourceRoot, registry, overrides = {}) {
     ...overrides,
   });
 }
+
+test("v1.1 adds digest-bound service identity without changing legacy connectors or release digests", async () => {
+  for (const source of [
+    { id: "https://registry.pdpp.dev/sources/shared-service", display: { name: "Shared Service" } },
+    { id: "https://registry.pdpp.dev/sources/id-only" },
+    null,
+  ]) {
+    const registry = await startRegistry({ publishedVersions: ["1.0.0"], serviceSource: source });
+    try {
+      const legacy = await generate(undefined, registry.registry);
+      assert.equal(legacy.catalog_version, "1.0");
+      assert.equal(Object.hasOwn(legacy.connectors[0], "source"), false);
+      const upgraded = await generate(undefined, registry.registry, {
+        catalogVersion: "1.1",
+        previousCatalog: legacy,
+        lookupImpl: () => assert.fail("known tags must not be re-resolved to discover source identity"),
+      });
+      assert.equal(upgraded.catalog_version, "1.1");
+      const { source: enrichedSource, ...remaining } = upgraded.connectors[0];
+      assert.deepEqual(enrichedSource, source ?? undefined);
+      assert.deepEqual(remaining, legacy.connectors[0], "no change to any version, digest or other metadata");
+      assert.ok(Date.parse(upgraded.generated_at) > Date.parse(legacy.generated_at));
+      assertCatalog(upgraded);
+      const cached = await generate(undefined, registry.registry, {
+        catalogVersion: "1.1",
+        previousCatalog: upgraded,
+        fetchImpl: () => assert.fail("unchanged v1.1 metadata must be cached, even without a source"),
+      });
+      assert.equal(serializeConnectorCatalog(cached), serializeConnectorCatalog(upgraded));
+      if (source !== null) {
+        assert.throws(() => assertCatalog({ ...upgraded, catalog_version: "1.0" }), /schema/);
+      }
+    } finally {
+      await registry.stop();
+    }
+  }
+});
+
+test("catalog projects every fixture release's declared service from its published profile", async () => {
+  const fixture = new FixtureRegistry({ challenge: true });
+  const connectors = [];
+  const expected = new Map();
+  for (const row of PUBLISHABLE_CONNECTORS) {
+    const path = join(repoRoot, "connectors", row.manifest, "manifest.json");
+    if (!existsSync(path)) continue;
+    const manifest = JSON.parse(readFileSync(path, "utf8"));
+    if (!manifest.source?.id) continue;
+    connectors.push(row);
+    const { id, display } = manifest.source;
+    const tier = manifest.capabilities?.public_listing?.tier ?? "supported";
+    // FixtureRegistry keeps one digest per version tag, so each fixture gets its own.
+    const version = `1.0.${connectors.length}`;
+    const published = publishArtifact(fixture, {
+      serviceSource: { id, ...(display?.name === undefined ? {} : { display: { name: display.name } }) },
+      ...(display?.name === undefined ? { sourceDeclarationOverride: {} } : {}),
+      connectorKey: row.connectorKey,
+      displayName: manifest.display_name,
+      tier,
+      version,
+    });
+    fixture.tagLists.set(`acme/connector/${row.connectorKey}`, { tags: [version] });
+    expected.set(row.connectorKey, { id, name: display?.name, digest: published.digest });
+  }
+  assert.ok(connectors.length > 1, "must cover the publish inventory");
+  const registry = await fixture.start();
+  try {
+    const actual = await generate(undefined, registry.registry, { catalogVersion: "1.1", connectors });
+    assert.equal(actual.connectors.length, expected.size);
+    for (const row of actual.connectors) {
+      assert.deepEqual({ id: row.source?.id, name: row.source?.display?.name, digest: row.latest.digest }, expected.get(row.connector_key));
+    }
+  } finally {
+    await registry.stop();
+  }
+});
+
+test("v1.1 schema refuses malformed source identity, while a legacy entry stays valid", async () => {
+  const registry = await startRegistry({ publishedVersions: ["1.0.0"] });
+  try {
+    const legacy = await generate(undefined, registry.registry);
+    assertCatalog(legacy);
+    for (const source of [{}, { id: "not a URI" }, { id: "urn:example:service", display: { name: "" } }]) {
+      assert.throws(() => assertCatalog({
+        ...legacy,
+        catalog_version: "1.1",
+        connectors: [{ ...legacy.connectors[0], source }],
+      }), /schema/);
+    }
+  } finally {
+    await registry.stop();
+  }
+});
 
 test("catalog generation is deterministic, follows anonymous auth, and sorts semver tags", async () => {
   const root = fixtureDirectory();

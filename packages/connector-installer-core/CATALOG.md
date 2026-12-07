@@ -2,6 +2,8 @@
 
 The discovery artifact is `ghcr.io/pdp-connect/connector-catalog:latest`. It has one JSON layer with media type `application/vnd.pdpp.connector-catalog.v1+json`. Its schema is [`schemas/connector-catalog.schema.json`](../../schemas/connector-catalog.schema.json), using JSON Schema draft 2020-12.
 
+The default `latest` feed is catalog v1.0. To generate an opt-in v1.1 catalog for updated readers, pass `--catalog-version 1.1`. Version 1.1 adds optional `source: { id, display?: { name } }` taken from the digest-bound latest Collection Profile. It never infers a service from a connector name or changes release digests. Existing v1.0-only readers enforce closed connector entries and must continue receiving v1.0; publish/distribute v1.1 separately until those readers are upgraded. When upgrading with a verified v1.0 catalog, the generator reloads source metadata by the same digest, without re-resolving known version tags.
+
 The catalog lists published versions of connectors in `PUBLISHABLE_CONNECTORS`. Each version names an OCI manifest digest. A connector with no published versions is omitted. Legacy connectors and the allowlist's excluded external-tool connectors are not catalog entries. Source manifests without `setup.modality` produce `setup: { modality: null }`; the generator does not infer a setup flow.
 
 ## Generate

@@ -9,7 +9,7 @@
 	},
 	"connector_key": "perplexity",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-	"version": "0.1.19",
+	"version": "0.1.20",
 	"display_name": "Perplexity (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",
@@ -163,6 +163,7 @@
 					},
 					"role": {
 						"type": "string",
+						"x_pdpp_actor_values": {"self": ["user"], "service": ["assistant"]},
 						"x_pdpp_role": "actor",
 						"enum": ["user", "assistant"]
 					},

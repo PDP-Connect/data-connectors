@@ -9,7 +9,7 @@
 	},
 	"connector_key": "chase",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-	"version": "0.2.35",
+	"version": "0.2.36",
 	"display_name": "Chase",
 	"brand": {
 		"icon": "icon.svg",
@@ -542,6 +542,7 @@
 						"description": "QFX DTASOF — when Chase measured the balance."
 					},
 					"ledger_balance_cents": {
+						"x_pdpp_role": "amount",
 						"x_pdpp_type": "currency_minor_units",
 						"x_pdpp_currency_field": "currency",
 						"type": ["integer", "null"],

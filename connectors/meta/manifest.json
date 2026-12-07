@@ -9,7 +9,7 @@
 	},
 	"connector_key": "meta",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-	"version": "0.4.51",
+	"version": "0.4.52",
 	"display_name": "Instagram (Meta)",
 	"brand": {
 		"icon": "icon.svg",
@@ -185,6 +185,7 @@
 			"name": "post_likes",
 			"required": false,
 			"description": "Likers of the user's own posts (bounded top-likers sample per post; Instagram exposes no full-likers listing endpoint from a logged-in web session).",
+			"singular_label": "Like on one of your posts",
 			"display": {
 				"label": "Likes on your posts",
 				"detail": "Post id, liker id, username and profile picture. Sample, not a full likers list."
@@ -245,6 +246,7 @@
 			"name": "following",
 			"required": false,
 			"description": "Accounts the user follows.",
+			"singular_label": "Account you follow",
 			"display": {
 				"label": "Accounts you follow",
 				"detail": "Username, name, private/verified status."

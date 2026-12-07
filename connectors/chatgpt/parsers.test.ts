@@ -465,9 +465,30 @@ test("extractContent: code with language → fenced block", () => {
 	assert.equal(out, "```python\nprint(1)\n```");
 });
 
-test("extractContent: code without language → raw body", () => {
+test("extractContent: code without language → fenced block", () => {
 	const out = extractContent({ content_type: "code", text: "echo hi" });
-	assert.equal(out, "echo hi");
+	assert.equal(out, "```\necho hi\n```");
+});
+
+test("extractContent: code and execution output are fenced so markdown keeps them literal", () => {
+	const body = "# comment\n\n- option";
+	assert.equal(
+		extractContent({ content_type: "code", text: body }),
+		`\`\`\`\n${body}\n\`\`\``,
+	);
+	// A body that itself holds a ``` fence needs a longer outer fence.
+	const nested = "print('a')\n```\n# not a heading\n````\nend";
+	for (const content of [
+		{ content_type: "code", language: "markdown", text: nested },
+		{ content_type: "execution_output", text: nested },
+	]) {
+		const out = extractContent(content) as string;
+		const lines = out.split("\n");
+		const open = lines[0]?.match(/^(`+)/)?.[1] ?? "";
+		assert.ok(open.length >= 5, "fence is longer than the longest inner run (4)");
+		assert.equal(lines[lines.length - 1], open, "closing fence matches");
+		assert.equal(lines.slice(1, -1).join("\n"), nested, "body is verbatim");
+	}
 });
 
 test("extractContent: code empty body + empty language → null", () => {
@@ -504,7 +525,7 @@ test("extractContent: tether_browsing_display joins summary + result with blank 
 		summary: "quick summary",
 		result: "full text",
 	});
-	assert.equal(out, "quick summary\n\nfull text");
+	assert.equal(out, "quick summary\n\n```\nfull text\n```");
 });
 
 test("extractContent: tether_quote stacks title + url + text newline-joined", () => {
@@ -514,13 +535,13 @@ test("extractContent: tether_quote stacks title + url + text newline-joined", ()
 		url: "https://example/q",
 		text: "quoted",
 	});
-	assert.equal(out, "T\nhttps://example/q\nquoted");
+	assert.equal(out, "T\nhttps://example/q\n```\nquoted\n```");
 });
 
 test("extractContent: execution_output returns text or null", () => {
 	assert.equal(
 		extractContent({ content_type: "execution_output", text: "stdout" }),
-		"stdout",
+		"```\nstdout\n```",
 	);
 	assert.equal(extractContent({ content_type: "execution_output" }), null);
 });
@@ -2214,4 +2235,87 @@ test("extractMessage: a non-list attachments value keeps the message with no att
 		assert.equal(rec?.content, "hi");
 		assert.deepEqual(rec?.attachment_ids, []);
 	}
+});
+
+function messageContent(role: string, content: Record<string, unknown>) {
+	return extractMessage(
+		"n1",
+		{
+			parent: null,
+			children: [],
+			message: { author: { role }, content },
+		} as ChatGptNode,
+		"c1",
+		true,
+	)?.content;
+}
+
+test("record content: tool-authored text and multiline system errors are fenced; user and assistant prose is not", () => {
+	const body = "# not a heading\n\n- not a list\n```\nstill literal";
+	for (const contentType of ["text", "multimodal_text"]) {
+		assert.equal(
+			messageContent("tool", { content_type: contentType, parts: [body] }),
+			`\`\`\`\`\n${body}\n\`\`\`\``,
+		);
+		for (const role of ["user", "assistant"]) {
+			assert.equal(
+				messageContent(role, { content_type: contentType, parts: [body] }),
+				body,
+			);
+		}
+	}
+	assert.equal(
+		messageContent("system", {
+			content_type: "system_error",
+			name: "ToolError",
+			text: "# line one\n- line two",
+		}),
+		"```\nToolError: # line one\n- line two\n```",
+	);
+});
+
+test("code fence info string: only a single safe token survives, the body always does", () => {
+	const body = "x = 1\n# keep me";
+	assert.equal(
+		extractContent({ content_type: "code", language: "c++", text: body }),
+		`\`\`\`c++\n${body}\n\`\`\``,
+	);
+	for (const language of ["py\nthon", "py`thon", "a b", "x".repeat(33)]) {
+		const out = extractContent({ content_type: "code", language, text: body });
+		assert.equal(out, `\`\`\`\n${body}\n\`\`\``, JSON.stringify(language));
+	}
+});
+
+test("record content: unrecognized shapes are capped then fenced; quote excerpts stay literal", () => {
+	// JSON with markdown-looking strings and backticks stays inside one fence.
+	const odd = { content_type: "brand_new", note: "# head\n- item", code: "```x```" };
+	const json = JSON.stringify(odd);
+	const out = messageContent("assistant", odd) as string;
+	const longest = Math.max(...(json.match(/`+/g) ?? []).map((r) => r.length));
+	const fence = "`".repeat(longest + 1);
+	assert.equal(out, `${fence}\n${json}\n${fence}`);
+
+	// Truncation happens before fencing, so the closing fence survives.
+	const big = messageContent("assistant", {
+		content_type: "brand_new",
+		blob: "`".repeat(6000),
+	}) as string;
+	const lines = big.split("\n");
+	assert.equal(lines.length, 3);
+	const [opening, content, closing] = lines;
+	assert.ok(opening && content);
+	assert.match(opening, /^`{3,}$/);
+	assert.equal(closing, opening);
+	assert.ok(content.endsWith("…"));
+
+	// Title and link stay prose; the excerpt is fenced.
+	assert.equal(
+		messageContent("tool", {
+			content_type: "tether_quote",
+			title: "A title",
+			url: "https://example/q",
+			text: "# not a heading\n- not a list",
+		}),
+		"A title\nhttps://example/q\n```\n# not a heading\n- not a list\n```",
+	);
 });

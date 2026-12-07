@@ -136,6 +136,25 @@ function extractMultimodalContent(content: ChatGptContent): string | null {
 	return joinStringParts(content);
 }
 
+const SAFE_FENCE_LANGUAGE = /^[A-Za-z0-9_+.#-]{1,32}$/;
+
+/**
+ * Wrap literal text in a fenced code block. The fence is longer than any
+ * backtick run in the body, so the content field stays valid markdown that
+ * shows the text literally.
+ */
+function fenceCode(body: string, language = ""): string {
+	// The info string comes from source metadata: keep it only when it is one
+	// safe token, so it cannot end the fence line or open markup.
+	const lang = SAFE_FENCE_LANGUAGE.test(language) ? language : "";
+	let longest = 0;
+	for (const run of body.match(/`+/g) ?? []) {
+		longest = Math.max(longest, run.length);
+	}
+	const fence = "`".repeat(Math.max(3, longest + 1));
+	return `${fence}${lang}\n${body}\n${fence}`;
+}
+
 /** Assistant-authored tool call bodies: `{ content_type: "code", language, text }`. */
 function extractCodeContent(content: ChatGptContent): string | null {
 	const body = typeof content.text === "string" ? content.text : "";
@@ -143,7 +162,7 @@ function extractCodeContent(content: ChatGptContent): string | null {
 	if (!(body || lang)) {
 		return null;
 	}
-	return lang ? `\`\`\`${lang}\n${body}\n\`\`\`` : body;
+	return fenceCode(body, lang);
 }
 
 /**
@@ -186,8 +205,9 @@ function extractTetherBrowsingDisplay(content: ChatGptContent): string | null {
 	if (typeof content.summary === "string" && content.summary) {
 		pieces.push(content.summary);
 	}
+	// The result is verbatim page or tool text; the summary stays prose.
 	if (typeof content.result === "string" && content.result) {
-		pieces.push(content.result);
+		pieces.push(fenceCode(content.result));
 	}
 	const s = pieces.join("\n\n");
 	return s || null;
@@ -202,8 +222,9 @@ function extractTetherQuote(content: ChatGptContent): string | null {
 	if (content.url) {
 		pieces.push(String(content.url));
 	}
+	// The title and link stay prose; the excerpt is verbatim source text.
 	if (typeof content.text === "string" && content.text) {
-		pieces.push(content.text);
+		pieces.push(fenceCode(content.text));
 	}
 	const s = pieces.join("\n");
 	return s || null;
@@ -212,7 +233,7 @@ function extractTetherQuote(content: ChatGptContent): string | null {
 /** Python / code-interpreter stdout: `{ content_type: "execution_output", text }`. */
 function extractExecutionOutput(content: ChatGptContent): string | null {
 	if (typeof content.text === "string") {
-		return content.text || null;
+		return content.text ? fenceCode(content.text) : null;
 	}
 	return null;
 }
@@ -248,7 +269,9 @@ function extractSystemError(content: ChatGptContent): string | null {
 	if (typeof content.text === "string" && content.text) {
 		pieces.push(content.text);
 	}
-	return pieces.join(": ") || null;
+	const text = pieces.join(": ");
+	// A diagnostic is literal output, not prose.
+	return text ? fenceCode(text) : null;
 }
 
 /** User custom-instructions shape (observed on imported conversations). */
@@ -422,6 +445,7 @@ export interface ExtractedContent {
  */
 export function extractContentParts(
 	content: ChatGptContent | undefined,
+	authorRole?: string | null,
 ): ExtractedContent {
 	if (!content || typeof content !== "object") {
 		return { raw: null, sourceUnrepresentable: false };
@@ -431,8 +455,20 @@ export function extractContentParts(
 	let raw = handler ? handler(content) : extractFallback(content);
 	const sourceUnrepresentable =
 		!handler && raw !== null && raw.length > FALLBACK_MAX_CHARS;
-	if (sourceUnrepresentable && raw !== null) {
-		raw = `${raw.slice(0, FALLBACK_MAX_CHARS)}…`;
+	if (!handler && raw !== null) {
+		// Cap first, then fence: truncation must never cut the closing fence.
+		if (sourceUnrepresentable) {
+			raw = `${raw.slice(0, FALLBACK_MAX_CHARS)}…`;
+		}
+		raw = fenceCode(raw);
+	}
+	// Text a tool wrote is literal output, not the user's or assistant's prose.
+	if (
+		raw !== null &&
+		authorRole === "tool" &&
+		(type === "text" || type === "multimodal_text")
+	) {
+		raw = fenceCode(raw);
 	}
 	return { raw, sourceUnrepresentable };
 }
@@ -617,7 +653,8 @@ export function extractNonStringParts(
 
 /** The source text of a message node, before escaping. */
 export function extractRawMessageText(node: ChatGptNode): string | null {
-	return extractContentParts(node.message?.content).raw;
+	return extractContentParts(node.message?.content, node.message?.author?.role)
+		.raw;
 }
 
 export function extractMessageWithBlob(
@@ -630,7 +667,10 @@ export function extractMessageWithBlob(
 	if (!m) {
 		return { oversize: false, record: null, sourceUnrepresentable: false };
 	}
-	const { raw, sourceUnrepresentable } = extractContentParts(m.content);
+	const { raw, sourceUnrepresentable } = extractContentParts(
+		m.content,
+		m.author?.role,
+	);
 	const oversize = raw !== null && escapedLengthExceeds(raw).exceeds;
 	return {
 		oversize,

@@ -16,7 +16,10 @@ export default {
   ],
   "properties": {
     "catalog_version": {
-      "const": "1.0"
+      "enum": [
+        "1.0",
+        "1.1"
+      ]
     },
     "generated_at": {
       "type": "string",
@@ -30,6 +33,26 @@ export default {
       "type": "array",
       "items": {
         "$ref": "#/$defs/connector"
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "catalog_version": {
+        "const": "1.0"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "connectors": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "source": false
+          }
+        }
       }
     }
   },
@@ -123,6 +146,32 @@ export default {
           "type": "string",
           "minLength": 1
         },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uri"
+            },
+            "display": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
         "tier": {
           "enum": [
             "development",
@@ -176,10 +225,33 @@ export default {
 export const connectorManifestSchema = {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/PDP-Connect/data-connectors/schemas/connector-manifest.schema.json",
-  "title": "Collection Profile manifest runtime requirements",
-  "description": "Machine-readable half of docs/spec/collection-profile.md Section 3.3: binding instances, kinds, interface versions, typed constraints, binding features, and filesystem inputs. Other manifest fields are outside this schema's scope, except the coverage_stores declaration rule of Section 7.1.1, which reads only `streams` and `protocol_capabilities`. String patterns for constraint grammars (Section 3.3.4, 3.3.5) are a necessary but not sufficient structural check: they accept the canonical output of schemas/connector-binding-grammar.mjs, but full IDNA canonicalization, IPv4-looking-label rejection, and IPv6 normalization are that module's job, not this schema's. A string this schema accepts can still be non-canonical in a way only that module detects.",
+  "title": "Connector manifest runtime and stream presentation",
+  "description": "Machine-readable half of docs/spec/collection-profile.md Section 3.3: binding instances, kinds, interface versions, typed constraints, binding features, and filesystem inputs. It also checks the Section 7.1.1 coverage_stores declaration rule and the optional manifest-only stream singular label. Other manifest fields are outside this schema's scope. String patterns for constraint grammars (Section 3.3.4, 3.3.5) are a necessary but not sufficient structural check: they accept the canonical output of schemas/connector-binding-grammar.mjs, but full IDNA canonicalization, IPv4-looking-label rejection, and IPv6 normalization are that module's job, not this schema's. A string this schema accepts can still be non-canonical in a way only that module detects.",
   "type": "object",
   "properties": {
+    "streams": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "$ref": "#/$defs/actorAnnotatedSchema"
+          },
+          "display": {
+            "$comment": "singular_label sits beside display, never inside it: the PDPP source declaration's display object is closed. Only this one key is refused; other display keys stay open.",
+            "type": "object",
+            "properties": {
+              "singular_label": false
+            }
+          },
+          "singular_label": {
+            "type": "string",
+            "pattern": "\\S",
+            "description": "Optional nonblank name for one record, for titleless record headings. Does not change display.label."
+          }
+        }
+      }
+    },
     "runtime_requirements": {
       "type": "object",
       "properties": {
@@ -227,6 +299,181 @@ export const connectorManifestSchema = {
     }
   ],
   "$defs": {
+    "actorValues": {
+      "description": "Literal actor-role values for rendering roles in a conversation. Values must not overlap classes.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "self": {
+          "$ref": "#/$defs/actorValueList"
+        },
+        "service": {
+          "$ref": "#/$defs/actorValueList"
+        },
+        "other": {
+          "$ref": "#/$defs/actorValueList"
+        },
+        "step": {
+          "$ref": "#/$defs/actorValueList"
+        }
+      }
+    },
+    "actorValueList": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "uniqueItems": true
+    },
+    "actorAnnotatedSchema": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "$comment": "The actor annotation rules hold at any depth: every schema-valued keyword is checked, so actor annotations cannot be placed under items, additionalProperties, a combinator or a definition to avoid them.",
+          "type": "object",
+          "properties": {
+            "x_pdpp_role": {},
+            "x_pdpp_actor_kind": {
+              "enum": [
+                "person-name"
+              ]
+            },
+            "x_pdpp_actor_values": {
+              "$ref": "#/$defs/actorValues"
+            },
+            "items": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "additionalProperties": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "not": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "if": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "then": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "else": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "contains": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "propertyNames": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "contentSchema": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "unevaluatedItems": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "unevaluatedProperties": {
+              "$ref": "#/$defs/actorAnnotatedSchema"
+            },
+            "prefixItems": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
+            "allOf": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
+            "anyOf": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
+            "oneOf": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
+            "properties": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
+            "patternProperties": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
+            "$defs": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
+            "definitions": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            },
+            "dependentSchemas": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/actorAnnotatedSchema"
+              }
+            }
+          },
+          "if": {
+            "required": [
+              "x_pdpp_actor_kind"
+            ],
+            "properties": {
+              "x_pdpp_actor_kind": {}
+            }
+          },
+          "then": {
+            "required": [
+              "x_pdpp_role"
+            ],
+            "properties": {
+              "x_pdpp_role": {
+                "const": "actor"
+              },
+              "x_pdpp_actor_values": false
+            }
+          },
+          "else": {
+            "if": {
+              "required": [
+                "x_pdpp_actor_values"
+              ],
+              "properties": {
+                "x_pdpp_actor_values": {}
+              }
+            },
+            "then": {
+              "required": [
+                "x_pdpp_role"
+              ],
+              "properties": {
+                "x_pdpp_role": {
+                  "const": "actor"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
     "bindings": {
       "type": "object",
       "propertyNames": {

@@ -47,7 +47,6 @@ const CURRENCY_UNITS = new Set([
 ]);
 const UNDENOMINATED_AMOUNTS = new Set([
 	"amazon.orders.order_total_cents", // Orders carry formatted text, with no ISO field.
-	"ynab.transactions.amount", // The currency is on the related budget.
 ]);
 // Services that serve only US accounts may state a fixed currency on records
 // that carry no currency field. Multi-currency services name a field instead.
@@ -59,14 +58,12 @@ const US_ONLY_FIXED_CURRENCY_CONNECTORS = new Map([
 
 // These snapshots have no field that belongs in a presentation slot.
 const ROLELESS_STREAMS = new Set([
-	"chase.balances",
 	"reddit.submitted_stats",
 	"reddit.comments_stats",
 	"reddit.upvoted_stats",
 	"reddit.downvoted_stats",
 	"reddit.hidden_stats",
 	"slack.dm_read_states",
-	"usaa.account_stats",
 	"claude-code.usage",
 ]);
 

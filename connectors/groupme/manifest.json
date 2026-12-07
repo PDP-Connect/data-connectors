@@ -9,7 +9,7 @@
 	},
 	"connector_key": "groupme",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-	"version": "0.1.33",
+	"version": "0.1.34",
 	"display_name": "GroupMe",
 	"brand": {
 		"icon": "icon.svg",
@@ -136,6 +136,7 @@
 		{
 			"name": "group_messages",
 			"description": "Messages in GroupMe groups.",
+			"singular_label": "Message from a GroupMe group",
 			"display": {
 				"label": "Messages from your GroupMe groups",
 				"detail": "Message ID, sender, text, creation timestamp, attachments (images/files/emojis), and like count. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."

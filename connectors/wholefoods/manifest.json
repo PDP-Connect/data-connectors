@@ -9,7 +9,7 @@
 	},
 	"connector_key": "wholefoods",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-	"version": "0.3.56",
+	"version": "0.3.57",
 	"display_name": "Whole Foods",
 	"brand": {
 		"icon": "icon.svg",
@@ -48,8 +48,9 @@
 			"name": "profile",
 			"required": false,
 			"description": "The Amazon account used to place Whole Foods orders.",
+			"singular_label": "Your Amazon account for Whole Foods",
 			"display": {
-				"label": "Your Amazon account",
+				"label": "Your Amazon account for Whole Foods",
 				"detail": "Name and email of the Amazon account whose order history was scraped."
 			},
 			"semantics": "mutable_state",
@@ -253,6 +254,7 @@
 						]
 					},
 					"line_total_cents": {
+						"x_pdpp_role": "amount",
 						"x_pdpp_type": "currency_minor_units",
 						"x_pdpp_currency": "USD",
 						"type": [
