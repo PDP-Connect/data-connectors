@@ -197,7 +197,7 @@ test("collectEvents: emits one record per well-formed event and a STATE cursor",
 	assert.deepEqual(state?.cursor, { last_created_at: "2026-06-02T00:00:00Z" });
 });
 
-test("collectEvents: stops at the stored cursor without an upstream since param (emit-side incrementality)", async (t: TestContext) => {
+test("collectEvents: keeps a late event at the saved second without an upstream since param (emit-side incrementality)", async (t: TestContext) => {
 	installEventsFetch(t, [
 		[
 			eventItem("3", "WatchEvent", "2026-06-03T00:00:00Z"),
@@ -212,7 +212,7 @@ test("collectEvents: stops at the stored cursor without an upstream since param 
 
 	assert.deepEqual(
 		records.map((r) => r.data.id),
-		["3"],
+		["3", "2"],
 	);
 });
 

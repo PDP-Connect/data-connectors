@@ -10941,7 +10941,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.11",
+				"version": "0.7.12",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -17589,7 +17589,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.27",
+				"version": "0.2.28",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -17830,6 +17830,7 @@
 					"jellyfin_auth_failed": "Your Jellyfin API key or token was rejected",
 					"jellyfin_error": "We hit a problem talking to your Jellyfin server",
 					"jellyfin_http_error": "We hit a network problem talking to your Jellyfin server",
+					"jellyfin_malformed_response": "Jellyfin returned an unreadable response. Try again.",
 					"jellyfin_missing_credentials": "Jellyfin needs a server URL and API key to connect"
 				}
 			}
@@ -34236,7 +34237,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.64",
+				"version": "0.2.66",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",

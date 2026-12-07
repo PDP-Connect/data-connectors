@@ -37,6 +37,90 @@ test("mobile history navigation failure does not claim it read a prefix", async 
 	]);
 });
 
+test("mobile history keeps later pages and original positions after an unreadable row", async () => {
+	const output: Record<string, unknown>[] = [];
+	const records: Record<string, unknown>[] = [];
+	const tokens: string[] = [];
+	const record = (id: string) => ({
+		video_id: id,
+		video_url: `https://www.youtube.com/watch?v=${id}`,
+		watched_date_label: "Today",
+	});
+	const ctx = {
+		requested: new Map([["watch_history", {}]]),
+		page: {
+			goto: async () => undefined,
+			waitForFunction: async () => ({
+				jsonValue: async () => "content",
+				dispose: async () => undefined,
+			}),
+			evaluate: async (
+				fn: { name: string },
+				arg?: { mode?: string; token?: string },
+			) => {
+				if (fn.name === "hasYoutubeSessionOnCurrentPage") return true;
+				if (fn.name === "readListEnd")
+					return { pageBlocked: false, verifiedEmpty: false };
+				if (fn.name !== "readHistoryApiPage") return [2026, 11, 7];
+				const continuation = arg?.mode === "continue";
+				if (continuation && arg?.token) tokens.push(arg.token);
+				return continuation
+					? {
+							ok: true,
+							signedIn: true,
+							evidence: { recognized: true, hasContinuation: false },
+							rows: [record("ccccccccccc")],
+							rowPositions: [0],
+							videoItems: 1,
+							skippedItems: 0,
+						}
+					: {
+							ok: true,
+							signedIn: true,
+							evidence: {
+								recognized: true,
+								hasContinuation: true,
+								nextContinuation: "next-page",
+							},
+							rows: [record("aaaaaaaaaaa"), record("bbbbbbbbbbb")],
+							rowPositions: [0, 2],
+							videoItems: 3,
+							skippedItems: 0,
+						};
+			},
+		},
+		emit: async (message: Record<string, unknown>) => {
+			output.push(message);
+		},
+		emitRecord: async (_stream: string, data: Record<string, unknown>) => {
+			records.push(data);
+		},
+		progress: async () => undefined,
+	} as unknown as Parameters<typeof collectYoutubeHistoryPageShim>[0];
+	await collectYoutubeHistoryPageShim(ctx);
+	assert.deepEqual(tokens, ["next-page"]);
+	assert.deepEqual(
+		records.map((row) => [row.video_id, row.position]),
+		[
+			["aaaaaaaaaaa", 0],
+			["bbbbbbbbbbb", 2],
+			["ccccccccccc", 3],
+		],
+	);
+	assert.equal(
+		output.some((message) => message.type === "STATE"),
+		false,
+	);
+	assert.equal(
+		output.some(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				String(message.message).includes("rows_unparsed"),
+		),
+		true,
+	);
+});
+
 const card =
 	'<yt-lockup-view-model class="content-id-abc123XYZ0"><a href="/watch?v=abc123XYZ0"></a><h3 title="Real title"></h3><span aria-label="Go to channel Creator"></span><span class="ytBadgeShapeText">4:30</span></yt-lockup-view-model>';
 const pages: Record<string, string> = {
