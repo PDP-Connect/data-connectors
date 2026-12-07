@@ -134,10 +134,12 @@ async function emitCoverageProgress(
 	input: {
 		photosFound?: number;
 		filesSkipped?: number;
+		retryableUploads?: number;
 		reason:
 			| "collected"
 			| "export_dir_empty"
 			| "export_dir_missing"
+			| "blob_upload_incomplete"
 			| "unsupported_extensions";
 		status: "collected" | "missing" | "partial";
 	},
@@ -153,7 +155,12 @@ async function emitCoverageProgress(
 	await emit({
 		type: "PROGRESS",
 		stream: "photos",
-		message: coverageMessage(input.reason, photosFound, filesSkipped),
+		message: coverageMessage(
+			input.reason,
+			photosFound,
+			filesSkipped,
+			input.retryableUploads ?? 0,
+		),
 	});
 }
 
@@ -162,9 +169,11 @@ function coverageMessage(
 		| "collected"
 		| "export_dir_empty"
 		| "export_dir_missing"
+		| "blob_upload_incomplete"
 		| "unsupported_extensions",
 	photosFound: number,
 	filesSkipped: number,
+	retryableUploads: number,
 ): string {
 	if (reason === "export_dir_missing") {
 		return "No photo export folder found";
@@ -173,9 +182,15 @@ function coverageMessage(
 		return "Photo export folder is empty";
 	}
 	const found = `Found ${photosFound} ${photosFound === 1 ? "photo" : "photos"} in your export`;
-	return reason === "unsupported_extensions"
-		? `${found}, ${filesSkipped} skipped (unsupported extensions)`
-		: found;
+	const skips =
+		filesSkipped > 0
+			? `, ${filesSkipped} skipped (unsupported extensions)`
+			: "";
+	const uploads =
+		retryableUploads > 0
+			? `; ${retryableUploads} ${retryableUploads === 1 ? "photo still needs" : "photos still need"} upload`
+			: "";
+	return found + skips + uploads;
 }
 
 /**
@@ -335,8 +350,7 @@ runConnector({
 			});
 		}
 		const count = [...unsupported.values()].reduce((sum, n) => sum + n, 0);
-		const partial = count > 0;
-		if (partial) {
+		if (count > 0) {
 			const details = [...unsupported.keys()]
 				.sort()
 				.map((extension) => `${extension} ${unsupported.get(extension)}`);
@@ -350,9 +364,17 @@ runConnector({
 		await emitCoverageProgress(emit, {
 			photosFound: fileCount,
 			filesSkipped: count,
-			reason: partial ? "unsupported_extensions" : "collected",
-			status: partial ? "partial" : "collected",
+			retryableUploads,
+			reason:
+				retryableUploads > 0
+					? "blob_upload_incomplete"
+					: count > 0
+						? "unsupported_extensions"
+						: "collected",
+			status: retryableUploads > 0 || count > 0 ? "partial" : "collected",
 		});
+
+		if (retryableUploads > 0) return;
 
 		await emit({
 			type: "STATE",

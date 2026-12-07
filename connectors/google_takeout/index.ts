@@ -92,7 +92,11 @@ async function emitCoverageProgress(
 	emit: CollectContext["emit"],
 	input: {
 		items?: number;
-		reason: "collected" | "records_not_found" | "photo_event_time_missing";
+		reason:
+			| "collected"
+			| "records_not_found"
+			| "photo_event_time_missing"
+			| "photo_blob_upload_incomplete";
 		status: "collected" | "missing" | "partial";
 		stream: string;
 		unsupportedFiles?: number;
@@ -420,7 +424,7 @@ async function buildPhotoRecordForFile(
 	jsonFilenamesByDir: Map<string, string[]>,
 	maxBytes: number,
 	reportBlobUploadGap: () => Promise<void>,
-): Promise<PhotoRecord | null> {
+): Promise<{ record: PhotoRecord; retryableUpload: boolean } | null> {
 	const metadata = await resolveSidecarMetadata(file, jsonFilenamesByDir);
 	const tsMs = await resolvePhotoEventTimeMs(file, metadata);
 	if (tsMs === null) {
@@ -453,12 +457,15 @@ async function buildPhotoRecordForFile(
 		metadata,
 	);
 	return {
-		...base,
-		blob_ref: hydration.blobRef,
-		content_sha256: hydration.blobRef?.sha256 ?? hydration.contentSha256,
-		hydration_error: hydration.hydrationError,
-		hydration_status: hydration.hydrationStatus,
-		size_bytes: hydration.blobRef?.size_bytes ?? hydration.sizeBytes,
+		retryableUpload: hydration.retryable === true,
+		record: {
+			...base,
+			blob_ref: hydration.blobRef,
+			content_sha256: hydration.blobRef?.sha256 ?? hydration.contentSha256,
+			hydration_error: hydration.hydrationError,
+			hydration_status: hydration.hydrationStatus,
+			size_bytes: hydration.blobRef?.size_bytes ?? hydration.sizeBytes,
+		},
 	};
 }
 
@@ -472,12 +479,14 @@ async function emitPhotos(
 	latest: string | undefined;
 	processedItems: number;
 	missingTimeCount: number;
+	retryableUploads: number;
 }> {
 	const { emit, emitRecord } = ctx;
 	const stream = "photos";
 	let latest: string | undefined = savedLatest;
 	let processedItems = 0;
 	let missingTimeCount = 0;
+	let retryableUploads = 0;
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "google_takeout",
 		emit,
@@ -486,17 +495,19 @@ async function emitPhotos(
 
 	for (const file of mediaEntries) {
 		processedItems += 1;
-		const record = await buildPhotoRecordForFile(
+		const result = await buildPhotoRecordForFile(
 			file,
 			jsonFilenamesByDir,
 			maxBytes,
 			reportBlobUploadGap,
 		);
-		if (!record) {
+		if (!result) {
 			missingTimeCount += 1;
 			continue;
 		}
 
+		const { record, retryableUpload } = result;
+		if (retryableUpload) retryableUploads += 1;
 		await emitRecord(stream, { ...record });
 
 		if (processedItems % 10_000 === 0) {
@@ -520,7 +531,7 @@ async function emitPhotos(
 			},
 		});
 	}
-	return { latest, processedItems, missingTimeCount };
+	return { latest, processedItems, missingTimeCount, retryableUploads };
 }
 
 /**
@@ -618,21 +629,40 @@ async function collectPhotos(
 			await discoverPhotoFiles(photosDir);
 		diagnoseEmitStart(stream, mediaEntries.length, unsupportedCount);
 
-		const { latest, missingTimeCount } = await emitPhotos(
+		const { latest, missingTimeCount, retryableUploads } = await emitPhotos(
 			ctx,
 			mediaEntries,
 			jsonFilenamesByDir,
 			savedLatest,
 			maxBytes,
 		);
+		if (retryableUploads > 0) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream,
+				reason: "photo_blob_upload_incomplete",
+				message:
+					"Some Google Takeout photos or videos could not be uploaded. Retry to upload their bytes.",
+				diagnostics: { retryable_upload_count: retryableUploads },
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			});
+		}
+		const partial = retryableUploads > 0 || missingTimeCount > 0;
 		await emitCoverageProgress(emit, {
 			items: mediaEntries.length - missingTimeCount,
-			reason: missingTimeCount > 0 ? "photo_event_time_missing" : "collected",
-			status: missingTimeCount > 0 ? "partial" : "collected",
+			reason:
+				retryableUploads > 0
+					? "photo_blob_upload_incomplete"
+					: missingTimeCount > 0
+						? "photo_event_time_missing"
+						: "collected",
+			status: partial ? "partial" : "collected",
 			stream,
 			unsupportedFiles: unsupportedCount,
 		});
-		await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
+		if (!partial) {
+			await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
+		}
 	} catch (err) {
 		// fs errors (e.g. readdir ENOENT/EACCES) embed the local path; never
 		// forward err.message verbatim into an operator-facing diagnostic.

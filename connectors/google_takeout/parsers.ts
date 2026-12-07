@@ -161,9 +161,11 @@ export function buildSearchRecord(e: SearchHistoryEntry): SearchRecord | null {
 	};
 }
 
-/** JavaScript Date can only represent a finite number of milliseconds from epoch. */
+/** Keep event times inside the four-digit RFC 3339 year range. */
 export function isUsablePhotoTime(ms: number): boolean {
-	return Number.isFinite(ms) && Math.abs(ms) <= 8_640_000_000_000_000;
+	return (
+		Number.isFinite(ms) && ms >= -62_167_219_200_000 && ms < 253_402_300_800_000
+	);
 }
 
 /**
@@ -184,7 +186,7 @@ function sidecarTimeMs(
 		return isUsablePhotoTime(ms) && ms !== 0 ? ms : null;
 	}
 	const n = Date.parse(ts);
-	return Number.isNaN(n) ? null : n;
+	return isUsablePhotoTime(n) ? n : null;
 }
 
 /**

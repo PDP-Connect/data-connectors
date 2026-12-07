@@ -579,7 +579,7 @@ syncBuiltinESMExports();
 	});
 }
 
-test("out-of-range mtime skips only the photo without a usable time", async () => {
+test("out-of-range mtime and sidecar times hold the checkpoint, not valid records", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-invalid-time-"));
 	try {
 		const photosDir = join(root, "Photos");
@@ -587,6 +587,12 @@ test("out-of-range mtime skips only the photo without a usable time", async () =
 		const invalidPath = join(photosDir, "invalid.jpg");
 		await writeFile(invalidPath, TINY_JPEG_A);
 		await writeFile(join(photosDir, "valid.jpg"), TINY_JPEG_B);
+		const sidecarPath = join(photosDir, "expanded-sidecar.jpg");
+		await writeFile(sidecarPath, TINY_JPEG_A);
+		await writeFile(
+			`${sidecarPath}.json`,
+			JSON.stringify({ photoTakenTime: { timestamp: "253402300800" } }),
+		);
 		const preload = join(root, "invalid-mtime.mjs");
 		await writeFile(
 			preload,
@@ -596,7 +602,7 @@ import { syncBuiltinESMExports } from "node:module";
 const originalStat = fs.stat;
 fs.stat = async (file, ...args) => {
 	const value = await originalStat(file, ...args);
-	if (file === ${JSON.stringify(invalidPath)}) value.mtimeMs = 8_640_000_000_000_001;
+	if (file === ${JSON.stringify(invalidPath)} || file === ${JSON.stringify(sidecarPath)}) value.mtimeMs = 253_402_300_800_000;
 	return value;
 };
 syncBuiltinESMExports();
@@ -619,8 +625,14 @@ syncBuiltinESMExports();
 				.map((skip) => skip.reason),
 			["photo_event_time_missing"],
 		);
+		assert.deepEqual(
+			skipResults(messages).find(
+				(skip) => skip.reason === "photo_event_time_missing",
+			)?.diagnostics,
+			{ missing_time_count: 2 },
+		);
 		assert.ok(
-			messages.some(
+			!messages.some(
 				(message) => message.type === "STATE" && message.stream === "photos",
 			),
 		);
@@ -685,30 +697,45 @@ test("photos stream marks hydration failed (not fabricated deletion) when blob u
 		await mkdir(photosDir, { recursive: true });
 		await writeFile(join(photosDir, "IMG_2222.jpg"), TINY_JPEG_A);
 
-		await withBlobServer(
-			async () => ({
-				body: { error: "synthetic upload failure" },
-				status: 500,
-			}),
-			async (baseUrl) => {
-				const { photos } = await runPhotosImport(importRoot, {
-					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
-					PDPP_RS_URL: baseUrl,
-				});
-				assert.equal(
-					photos.length,
-					1,
-					"the record is still emitted even though hydration failed",
-				);
-				assert.equal(photos[0]?.hydration_status, "failed");
-				assert.deepEqual(photos[0]?.blob_ref, null);
-				assert.match(String(photos[0]?.hydration_error), /500/);
-				assert.doesNotMatch(
-					String(photos[0]?.hydration_error),
-					/IMG_2222|Photos from 2024/,
-				);
-			},
+		const preload = join(importRoot, "mock-fetch.mjs");
+		await writeFile(
+			preload,
+			`globalThis.fetch = async () => new Response("synthetic error", { status: 500 });`,
 		);
+		const { messages, photos, stderr } = await runPhotosImport(importRoot, {
+			NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+			PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
+			PDPP_RS_URL: "http://fixture.invalid",
+		});
+		assert.equal(photos.length, 1);
+		const contentHash = createHash("sha256").update(TINY_JPEG_A).digest("hex");
+		assert.equal(photos[0]?.content_sha256, contentHash);
+		assert.equal(
+			photos[0]?.id,
+			createHash("sha256")
+				.update(`photo|${contentHash}`)
+				.digest("hex")
+				.slice(0, 24),
+		);
+		assert.equal(photos[0]?.hydration_status, "failed");
+		assert.equal(photos[0]?.blob_ref, null);
+		assert.match(String(photos[0]?.hydration_error), /500/);
+		const skip = skipResults(messages).find(
+			(message) => message.reason === "photo_blob_upload_incomplete",
+		);
+		assert.deepEqual(skip?.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
+		assert.deepEqual(skip?.diagnostics, { retryable_upload_count: 1 });
+		assert.ok(
+			!messages.some((m) => m.type === "STATE" && m.stream === "photos"),
+		);
+		assert.match(
+			stderr,
+			/"reason":"photo_blob_upload_incomplete","status":"partial"/,
+		);
+		assert.doesNotMatch(stderr, /"reason":"collected"/);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}

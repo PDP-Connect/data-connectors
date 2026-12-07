@@ -178,6 +178,17 @@ test("photos stream marks hydration failed (not fabricated deletion) and request
 					1,
 					"the record is still emitted even though hydration failed",
 				);
+				const contentSha256 = createHash("sha256")
+					.update(TINY_JPEG_A)
+					.digest("hex");
+				assert.equal(photos[0]?.content_sha256, contentSha256);
+				assert.equal(
+					photos[0]?.id,
+					createHash("sha256")
+						.update(`photo|${contentSha256}`)
+						.digest("hex")
+						.slice(0, 24),
+				);
 				assert.equal(photos[0]?.hydration_status, "failed");
 				assert.deepEqual(photos[0]?.blob_ref, null);
 				const retry = messages.find(
@@ -190,10 +201,20 @@ test("photos stream marks hydration failed (not fabricated deletion) and request
 					action: "retry_by_runtime",
 					retryable: true,
 				});
-				assert.ok(
+				assert.equal(
 					messages.some(
 						(message) =>
 							message.type === "STATE" && message.stream === "photos",
+					),
+					false,
+					"retryable hydration must not acknowledge the photos checkpoint",
+				);
+				assert.ok(
+					messages.some(
+						(message) =>
+							message.type === "PROGRESS" &&
+							message.stream === "photos" &&
+							message.message.includes("1 photo still needs upload"),
 					),
 				);
 				assert.match(String(photos[0]?.hydration_error), /500/);
