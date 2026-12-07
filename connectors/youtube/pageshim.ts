@@ -11,7 +11,11 @@ import {
 	videoIdentity,
 	youtubeRecordId,
 } from "./index.ts";
-import { type BrowserVideo, type HistoryVideoPage, readVideos } from "./browser-dom.ts";
+import {
+	type BrowserVideo,
+	type HistoryVideoPage,
+	readVideos,
+} from "./browser-dom.ts";
 import { type HistoryApiPage, readHistoryApiPage } from "./history-api.ts";
 import { enumerationEnded, readListEnd } from "./page-evidence.ts";
 
@@ -38,18 +42,29 @@ type HistoryStop =
  * deleted and rewatched video can share. Anything else saves the rows read and
  * reports inventory_not_proven_complete with no STATE.
  */
-export async function collectYoutubeHistoryPageShim(ctx: Parameters<typeof collectYoutubeBrowser>[0]): Promise<void> {
+export async function collectYoutubeHistoryPageShim(
+	ctx: Parameters<typeof collectYoutubeBrowser>[0],
+): Promise<void> {
 	const stream = "watch_history";
 	if (ctx.requested.get(stream)?.time_range) {
-		await ctx.emit({ type: "SKIP_RESULT", stream, reason: "scope_not_supported",
-			message: "Watch history provides dates without watch times, so a time_range cannot be applied.",
-			recovery_hint: { action: "not_retriable", retryable: false } });
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "scope_not_supported",
+			message:
+				"Watch history provides dates without watch times, so a time_range cannot be applied.",
+			recovery_hint: { action: "not_retriable", retryable: false },
+		});
 		return;
 	}
-	const incomplete = (code: string) => ctx.emit({ type: "SKIP_RESULT", stream,
-		reason: "inventory_not_proven_complete",
-		message: `inventory_not_proven_complete: YouTube did not show the end of watch history (${code}); the rows read so far were saved.`,
-		recovery_hint: { action: "retry_by_runtime", retryable: true } });
+	const incomplete = (code: string) =>
+		ctx.emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "inventory_not_proven_complete",
+			message: `inventory_not_proven_complete: YouTube did not show the end of watch history (${code}); the rows read so far were saved.`,
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
 	try {
 		await ctx.page.goto("https://www.youtube.com/feed/history");
 	} catch {
@@ -57,51 +72,109 @@ export async function collectYoutubeHistoryPageShim(ctx: Parameters<typeof colle
 			type: "SKIP_RESULT",
 			stream,
 			reason: "inventory_not_proven_complete",
-			message: "YouTube mobile history could not be opened. No history was read. Reopen YouTube and retry.",
+			message:
+				"YouTube mobile history could not be opened. No history was read. Reopen YouTube and retry.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 		return;
 	}
 	try {
-		if (!(await hasYoutubeSession(ctx.page))) { await incomplete("session_missing"); return; }
-		const end = await ctx.page.evaluate(readListEnd as never, { kind: "history", sessionPresent: true }) as unknown as ReturnType<typeof readListEnd>;
-		if (end.pageBlocked) { await incomplete("page_blocked"); return; }
-		const emptyCandidate = end.verifiedEmpty && enumerationEnded(end, 0)
-			&& (await ctx.page.evaluate(readVideos as never, { mode: "history", offset: 0, limit: 50 }) as unknown as HistoryVideoPage).totalRows === 0;
-		if (emptyCandidate) {
-			const finalEnd = await ctx.page.evaluate(readListEnd as never, {
-				kind: "history", sessionPresent: await hasYoutubeSession(ctx.page),
-			}) as unknown as ReturnType<typeof readListEnd>;
-			if (!finalEnd.verifiedEmpty || !enumerationEnded(finalEnd, 0)) { await incomplete("empty_not_proven"); return; }
-			await ctx.emit({ type: "STATE", stream, cursor: { verified_empty_at: new Date().toISOString(), evidence: "youtube_page_data_empty" } });
+		if (!(await hasYoutubeSession(ctx.page))) {
+			await incomplete("session_missing");
 			return;
 		}
-		const browserDate = await ctx.page.evaluate(() => { const d = new Date(); return [d.getFullYear(), d.getMonth(), d.getDate()]; });
-		const date = new Date(browserDate[0]!, browserDate[1]!, browserDate[2]!, 12);
+		const end = (await ctx.page.evaluate(readListEnd as never, {
+			kind: "history",
+			sessionPresent: true,
+		})) as unknown as ReturnType<typeof readListEnd>;
+		if (end.pageBlocked) {
+			await incomplete("page_blocked");
+			return;
+		}
+		const emptyCandidate =
+			end.verifiedEmpty &&
+			enumerationEnded(end, 0) &&
+			(
+				(await ctx.page.evaluate(readVideos as never, {
+					mode: "history",
+					offset: 0,
+					limit: 50,
+				})) as unknown as HistoryVideoPage
+			).totalRows === 0;
+		if (emptyCandidate) {
+			const finalEnd = (await ctx.page.evaluate(readListEnd as never, {
+				kind: "history",
+				sessionPresent: await hasYoutubeSession(ctx.page),
+			})) as unknown as ReturnType<typeof readListEnd>;
+			if (!finalEnd.verifiedEmpty || !enumerationEnded(finalEnd, 0)) {
+				await incomplete("empty_not_proven");
+				return;
+			}
+			await ctx.emit({
+				type: "STATE",
+				stream,
+				cursor: {
+					verified_empty_at: new Date().toISOString(),
+					evidence: "youtube_page_data_empty",
+				},
+			});
+			return;
+		}
+		const browserDate = await ctx.page.evaluate(() => {
+			const d = new Date();
+			return [d.getFullYear(), d.getMonth(), d.getDate()];
+		});
+		const date = new Date(
+			browserDate[0]!,
+			browserDate[1]!,
+			browserDate[2]!,
+			12,
+		);
 		const walk = await walkHistory(ctx, date);
 		connectorDiagnostic("youtube", "history_walk", {
-			stop: walk.stop, pages: walk.pages, rows: walk.rows, skipped: walk.skipped,
-			failure: walk.failure ?? undefined, status: walk.status ?? undefined,
+			stop: walk.stop,
+			pages: walk.pages,
+			rows: walk.rows,
+			skipped: walk.skipped,
+			failure: walk.failure ?? undefined,
+			status: walk.status ?? undefined,
 		});
-		if (walk.stop !== "source_end") { await incomplete(walk.failure ?? walk.stop); return; }
-		await ctx.emit({ type: "STATE", stream, cursor: {
-			version: 2, scope: stream, phase: "head_reconciliation",
-			head_anchor_ids: walk.headAnchors,
-			// Desktop's rule: a row whose date could not be resolved keeps the
-			// next run a full walk.
-			complete: walk.unresolvedDates === 0,
-			stop_reason: "source-end",
-			evidence: "youtube_history_browse_end",
-		} });
-	} catch { await incomplete("read_threw"); }
+		if (walk.stop !== "source_end") {
+			await incomplete(walk.failure ?? walk.stop);
+			return;
+		}
+		await ctx.emit({
+			type: "STATE",
+			stream,
+			cursor: {
+				version: 2,
+				scope: stream,
+				phase: "head_reconciliation",
+				head_anchor_ids: walk.headAnchors,
+				// Desktop's rule: a row whose date could not be resolved keeps the
+				// next run a full walk.
+				complete: walk.unresolvedDates === 0,
+				stop_reason: "source-end",
+				evidence: "youtube_history_browse_end",
+			},
+		});
+	} catch {
+		await incomplete("read_threw");
+	}
 }
 
 async function walkHistory(
 	ctx: Parameters<typeof collectYoutubeBrowser>[0],
 	date: Date,
 ): Promise<{
-	stop: HistoryStop; failure: string | null; status: number | null; pages: number; rows: number;
-	skipped: number; unresolvedDates: number; headAnchors: string[];
+	stop: HistoryStop;
+	failure: string | null;
+	status: number | null;
+	pages: number;
+	rows: number;
+	skipped: number;
+	unresolvedDates: number;
+	headAnchors: string[];
 }> {
 	const stream = "watch_history";
 	const emitted = new Set<string>();
@@ -109,35 +182,65 @@ async function walkHistory(
 	const headAnchors: string[] = [];
 	let pages = 0;
 	let rows = 0;
+	let sourcePosition = 0;
+	let hasUnparsedRows = false;
 	let skipped = 0;
 	let unresolvedDates = 0;
-	let page = await ctx.page.evaluate(readHistoryApiPage as never, { mode: "bootstrap" }) as unknown as HistoryApiPage;
+	let page = (await ctx.page.evaluate(readHistoryApiPage as never, {
+		mode: "bootstrap",
+	})) as unknown as HistoryApiPage;
 	const result = (stop: HistoryStop, from: HistoryApiPage | null = null) => ({
-		stop, failure: from?.failure ?? null, status: from?.status ?? null, pages, rows, skipped, unresolvedDates, headAnchors,
+		stop,
+		failure: from?.failure ?? null,
+		status: from?.status ?? null,
+		pages,
+		rows,
+		skipped,
+		unresolvedDates,
+		headAnchors,
 	});
 	for (;;) {
 		pages += 1;
 		if (!page.ok) return result("page_unreadable", page);
 		if (!page.signedIn) return result("signed_out_response", page);
-		if (!page.evidence?.recognized) return result("unrecognized_response", page);
+		if (!page.evidence?.recognized)
+			return result("unrecognized_response", page);
 		skipped += page.skippedItems;
-		for (const video of page.rows) {
+		for (const [index, video] of page.rows.entries()) {
 			const identity = historyIdentity(video, date);
 			if (headAnchors.length < HISTORY_HEAD_ANCHORS) headAnchors.push(identity);
-			await emitHistoryRow(ctx, stream, video, rows, date, emitted, () => { unresolvedDates += 1; });
+			await emitHistoryRow(
+				ctx,
+				stream,
+				video,
+				sourcePosition + (page.rowPositions?.[index] ?? index),
+				date,
+				emitted,
+				() => {
+					unresolvedDates += 1;
+				},
+			);
 			rows += 1;
 		}
-		// Every video entry on the page must have parsed, or rows are missing.
-		if (page.rows.length !== page.videoItems) return result("rows_unparsed", page);
-		if (!page.evidence.hasContinuation) return result("source_end");
+		// Keep following recognized continuations even when this page has a
+		// damaged row. It is never evidence of a complete, checkpointable walk.
+		sourcePosition += page.videoItems;
+		hasUnparsedRows ||= page.rows.length !== page.videoItems;
+		if (!page.evidence.hasContinuation)
+			return result(hasUnparsedRows ? "rows_unparsed" : "source_end", page);
 		const token = page.evidence.nextContinuation;
 		if (!token) return result("continuation_without_token");
 		if (requested.has(token)) return result("repeated_continuation");
 		requested.add(token);
-		await ctx.progress(`YouTube: ${rows} watch history items read`, { stream, count: rows });
-		page = await ctx.page.evaluate(readHistoryApiPage as never, {
-			mode: "continue", token, timeoutMs: HISTORY_FETCH_TIMEOUT_MS,
-		}) as unknown as HistoryApiPage;
+		await ctx.progress(`YouTube: ${rows} watch history items read`, {
+			stream,
+			count: rows,
+		});
+		page = (await ctx.page.evaluate(readHistoryApiPage as never, {
+			mode: "continue",
+			token,
+			timeoutMs: HISTORY_FETCH_TIMEOUT_MS,
+		})) as unknown as HistoryApiPage;
 	}
 }
 
@@ -154,15 +257,23 @@ async function emitHistoryRow(
 	const identity = videoIdentity(video);
 	if (emitted.has(identity)) return;
 	emitted.add(identity);
-	const watchedDate = resolveWatchedDate(video.watched_date_label ?? null, date);
+	const watchedDate = resolveWatchedDate(
+		video.watched_date_label ?? null,
+		date,
+	);
 	if (!watchedDate) unresolved();
 	await ctx.emitRecord(stream, {
-		id: await youtubeRecordId("history|" + identity), position,
+		id: await youtubeRecordId("history|" + identity),
+		position,
 		watched_date: watchedDate,
 		watched_date_label: video.watched_date_label ?? null,
-		video_id: video.video_id, video_url: video.video_url, video_title: video.video_title,
-		channel_title: video.channel_title, channel_url: video.channel_url,
-		view_count: parseCount(video.views_text), views_text: video.views_text ?? null,
+		video_id: video.video_id,
+		video_url: video.video_url,
+		video_title: video.video_title,
+		channel_title: video.channel_title,
+		channel_url: video.channel_url,
+		view_count: parseCount(video.views_text),
+		views_text: video.views_text ?? null,
 		description: video.description,
 	});
 }

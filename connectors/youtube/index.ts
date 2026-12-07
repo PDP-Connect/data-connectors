@@ -36,7 +36,8 @@ import {
 	type ListKind,
 	type ListEndRequest,
 	type HistoryResponseEvidence,
-	readListEnd, requirePlaylistListId,
+	readListEnd,
+	requirePlaylistListId,
 	readPageReadiness,
 } from "./page-evidence.ts";
 import { validateRecord } from "./schemas.ts";
@@ -80,8 +81,15 @@ type CoverageFact = {
 };
 
 export async function youtubeRecordId(value: string): Promise<string> {
-	const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 24);
+	const digest = await globalThis.crypto.subtle.digest(
+		"SHA-256",
+		new TextEncoder().encode(value),
+	);
+	return Array.from(new Uint8Array(digest), (byte) =>
+		byte.toString(16).padStart(2, "0"),
+	)
+		.join("")
+		.slice(0, 24);
 }
 
 export function videoIdentity(video: BrowserVideo): string {
@@ -97,10 +105,7 @@ export function historyIdentity(
 	dateReference: Date,
 ): string {
 	const label = video.watched_date_label ?? null;
-	const watchedDate = resolveWatchedDate(
-		label,
-		dateReference,
-	);
+	const watchedDate = resolveWatchedDate(label, dateReference);
 	if (watchedDate) return `${videoIdentity(video)}|${watchedDate}`;
 	const sectionLabel = label
 		?.normalize("NFKC")
@@ -223,16 +228,15 @@ class HistoryResponseTracker {
 	}
 
 	private enqueue(response: Response, version: number): void {
-		this.pending = this.pending
-			.then(async () => {
-				try {
-					await this.inspect(response);
-				} catch {
-					// Keep the response chain alive when one body cannot be inspected.
-				} finally {
-					this.processedVersion = Math.max(this.processedVersion, version);
-				}
-			});
+		this.pending = this.pending.then(async () => {
+			try {
+				await this.inspect(response);
+			} catch {
+				// Keep the response chain alive when one body cannot be inspected.
+			} finally {
+				this.processedVersion = Math.max(this.processedVersion, version);
+			}
+		});
 	}
 
 	private async inspect(response: Response): Promise<void> {
@@ -1081,6 +1085,7 @@ async function readHistoryVideoList(
 	let parsedCount = 0;
 	let dedupedCount = 0;
 	let lastAccounted: BrowserVideo | null = null;
+	let lastAccountedPosition = 0;
 	let stopReason = "unproven-end";
 	let sourceEnded = false;
 	let verifiedEmpty = false;
@@ -1248,12 +1253,15 @@ async function readHistoryVideoList(
 			if (!video) {
 				parseGap = true;
 				stopReason = "parse-gap";
-				break;
+				scannedCount += 1;
+				offset += 1;
+				continue;
 			}
 			const position = offset;
 			const key = identityForVideo(video);
 			const matchesResumeAnchor =
-				key === resumeAnchor || videoIdentity(video) === resumeAnchor;
+				!parseGap &&
+				(key === resumeAnchor || videoIdentity(video) === resumeAnchor);
 			if (resumeAnchor && !resumeAnchorFound && !matchesResumeAnchor) {
 				if (rowsSeen.has(key)) {
 					dedupedCount += 1;
@@ -1280,7 +1288,11 @@ async function readHistoryVideoList(
 			// Before a movable saved identity is found, every observed row belongs
 			// to head reconciliation. Upsert the full prefix; never infer delivery
 			// from its position above that identity.
-			lastAccounted = video;
+			// Preserve the resume checkpoint at the last row before the gap.
+			if (!parseGap) {
+				lastAccounted = video;
+				lastAccountedPosition = position;
+			}
 			parsedCount += 1;
 			scannedCount += 1;
 			offset += 1;
@@ -1358,7 +1370,7 @@ async function readHistoryVideoList(
 				? identityForVideo(lastAccounted)
 				: null,
 		phase,
-		...(lastAccounted ? { checkpointPosition: Math.max(0, offset - 1) } : {}),
+		...(lastAccounted ? { checkpointPosition: lastAccountedPosition } : {}),
 		headAnchorIds,
 		historyDiagnostics: {
 			...responseTracker.diagnostics,
@@ -1975,12 +1987,17 @@ export async function collectYoutubeBrowser(
 						playlist.url,
 						"playlist_items",
 					);
-					playlistItemsEmptyProven = playlistItemsEmptyProven &&
-						result !== null && result.exhausted && result.items.length === 0;
+					playlistItemsEmptyProven =
+						playlistItemsEmptyProven &&
+						result !== null &&
+						result.exhausted &&
+						result.items.length === 0;
 					if (result) {
 						for (const video of result.items) {
 							await emit("playlist_items", {
-								id: await youtubeRecordId(`playlist_item|${playlist.id}|${videoIdentity(video)}`),
+								id: await youtubeRecordId(
+									`playlist_item|${playlist.id}|${videoIdentity(video)}`,
+								),
 								playlist_id: playlist.id,
 								...videoFields(video),
 							});
@@ -2001,8 +2018,12 @@ export async function collectYoutubeBrowser(
 			if (requested.has(stream))
 				await emitVerifiedEmptyState(ctx, stream, capturedAt);
 	}
-	if (!playlistIndexVerifiedEmpty && playlistIndexReadable &&
-		playlistItemsEmptyProven && requested.has("playlist_items"))
+	if (
+		!playlistIndexVerifiedEmpty &&
+		playlistIndexReadable &&
+		playlistItemsEmptyProven &&
+		requested.has("playlist_items")
+	)
 		await emitVerifiedEmptyState(ctx, "playlist_items", capturedAt);
 	for (const [stream, list] of [
 		["likes", "LL"],

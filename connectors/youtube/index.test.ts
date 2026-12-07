@@ -862,7 +862,7 @@ test("a parsed suffix cannot checkpoint across a malformed history card", async 
 	const sourceItems = Array.from({ length: 10 }, (_, index) => ({
 		lockupViewModel: { contentId: `v${index}` },
 	}));
-	const { messages } = await collectFromDocuments(
+	const { messages, records } = await collectFromDocuments(
 		() =>
 			`<ytd-item-section-renderer>${rows}</ytd-item-section-renderer>${pageData(tabbedData({ sectionListRenderer: { contents: sourceItems } }))}`,
 		["watch_history"],
@@ -875,6 +875,11 @@ test("a parsed suffix cannot checkpoint across a malformed history card", async 
 	const state = messages.find((message) => message.type === "STATE")
 		?.cursor as Record<string, unknown>;
 	assert.equal(state?.complete, false);
+	assert.equal(state?.position, 4);
+	assert.equal(
+		records.get("watch_history")?.find((record) => record.video_id === "v9")?.position,
+		9,
+	);
 	assert.equal(
 		state?.backfill_anchor_id,
 		`v4|unresolved:${collectionDate}:unknown-section`,
