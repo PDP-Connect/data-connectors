@@ -3002,6 +3002,114 @@ test("collectAnthropic: a failed part of a nonce manifest keeps the pending nonc
 	}
 });
 
+for (const [mode, failedCategory] of [
+	["download", "light_metadata"],
+	["download", "conversations"],
+	["reader", "light_metadata"],
+	["archive", "light_metadata"],
+] as const) {
+	test(`split export: ${mode} failure in ${failedCategory} skips only its consumers`, async () => {
+		const downloads = await splitExportDownloads();
+		if (mode === "archive") {
+			const name = "users.json";
+			const archive = await buildManifestPartZip([{ name, content: [] }]);
+			// Keep the directory intact and make the entry fail to decompress.
+			archive[30 + Buffer.byteLength(name)] = 0xff;
+			downloads.zipsByToken.set("synthetic-part-light_metadata", archive);
+		}
+		const counter = { exportRequests: 0 };
+		const pending = {
+			organization_id: "org-1",
+			nonce: "partition-retry",
+			requested_at: "2026-01-01T00:00:00.000Z",
+		};
+		const { ctx, emitted, page, protocolMessages } = makeContext({
+			streams: ["account_profile", "account_plan", ...CONTENT_STREAMS],
+			state: { conversations: { pending_export: pending } },
+			fetchStub: oldFormatFetchStub(counter),
+		});
+		serveSplitExport(
+			page,
+			pending.nonce,
+			downloads,
+			mode === "download" ? `synthetic-part-${failedCategory}` : undefined,
+		);
+		let readerFailed = false;
+		await collectAnthropic({
+			...ctx,
+			...(mode === "reader"
+				? {
+						readZipEntryChunk: (
+							name: string,
+							offset: number,
+							length: number,
+						) => {
+							if (name === "users.json") {
+								readerFailed = true;
+								return Promise.reject(
+									new Error("synthetic reader unavailable"),
+								);
+							}
+							const dir =
+								name === "conversations.json"
+									? "conversations-000"
+									: "projects-000";
+							const text = JSON.stringify(
+								JSON.parse(
+									readFileSync(join(SPLIT_EXPORT_DIR, dir, name), "utf8"),
+								),
+							);
+							return Promise.resolve(text.slice(offset, offset + length));
+						},
+					}
+				: {}),
+		});
+		assert.equal(readerFailed, mode === "reader");
+		assert.equal(counter.exportRequests, 0);
+		const affected =
+			failedCategory === "light_metadata"
+				? ["account_profile"]
+				: CONTENT_STREAMS;
+		const skips = skipsOf(protocolMessages);
+		assert.deepEqual(
+			skips.map(({ stream }) => stream).sort(),
+			[...affected].sort(),
+		);
+		for (const skip of skips) {
+			assert.equal(skip.reason, "export_part_download_failed");
+			assert.deepEqual(skip.recovery_hint, {
+				action: "retry_by_runtime",
+				retryable: true,
+			});
+			assert.doesNotMatch(skip.message ?? "", /synthetic reader unavailable/);
+		}
+		const counts = recordCounts(emitted);
+		assert.equal(counts.account_plan, 1);
+		if (failedCategory === "light_metadata") {
+			assert.deepEqual(counts, {
+				account_plan: 1,
+				conversations: 2,
+				messages: 3,
+				projects: 2,
+				project_documents: 1,
+			});
+			const states = statesOf(protocolMessages);
+			assert.deepEqual(
+				states.map(({ stream }) => stream).sort(),
+				[...CONTENT_STREAMS].sort(),
+			);
+			const cursor = states.find(({ stream }) => stream === "conversations")
+				?.cursor as Record<string, unknown> | undefined;
+			assert.ok(cursor?.synced_at);
+			assert.deepEqual(cursor.pending_export, pending);
+			assert.equal(cursor.consumed_export, undefined);
+		} else {
+			assert.deepEqual(counts, { account_plan: 1, account_profile: 1 });
+			assert.deepEqual(statesOf(protocolMessages), []);
+		}
+	});
+}
+
 test("collectAnthropic: within 24 h of a consumed export, downloads that export again instead of skipping", async () => {
 	const downloads = await splitExportDownloads();
 	const counter = { exportRequests: 0 };

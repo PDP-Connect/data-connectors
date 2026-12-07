@@ -1978,9 +1978,24 @@ test("anthropic: export paths on the PageShim host", {
 		},
 	);
 
-	await t.test("multi-part export format: fatal, named", async () => {
+	await t.test("an unavailable split part preserves the plan and leaves content retryable", async () => {
 		const r = await run({ exportFormat: "new" });
-		assertFatalReason(r, /multi-part export format/);
+		assert.deepEqual(r.ret, { ok: true });
+		assertCleanRun(r);
+		assert.equal(r.result[planScope].records.length, 1);
+		assert.deepEqual(r.stateMessages, []);
+		const profileScope = "claude.account_profile";
+		assert.equal(r.result.errors.length, exportScopes.length);
+		const errorsByScope = new Map(
+			r.result.errors.map((error) => [error.scope, error]),
+		);
+		assert.equal(errorsByScope.get(profileScope)?.code, "export_manifest_incomplete");
+		for (const scope of exportScopes.filter((scope) => scope !== profileScope)) {
+			const error = errorsByScope.get(scope);
+			assert.equal(error?.code, "export_part_download_failed");
+			assert.deepEqual(error.recovery_hint, { action: "retry_by_runtime", retryable: true });
+			assert.equal(r.result[scope], undefined);
+		}
 		assert.equal(r.calls.captureDownload, undefined);
 		// The storage URL is never loaded in the WebView.
 		assert.ok(
