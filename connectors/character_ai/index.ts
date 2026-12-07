@@ -778,9 +778,7 @@ interface GapOutcome {
 	message: string;
 }
 
-type TurnsOutcome =
-	| { ok: true; turns: ApiTurn[]; foreignTurns: number }
-	| GapOutcome;
+type TurnsOutcome = { ok: true; turns: ApiTurn[] } | GapOutcome;
 
 function gapOutcome(
 	reason: GapReason,
@@ -847,7 +845,17 @@ async function fetchTurns(
 			`turn list ${walk.reason}`,
 		);
 	}
-	return { ok: true, turns: walk.items, foreignTurns: walk.unkeyed };
+	if (walk.unkeyed > 0) {
+		// Mixed ownership cannot prove the parent's full turn inventory. Keep
+		// both the parent and children behind the gap so a first sync never
+		// emits messages under a chat it did not emit.
+		return gapOutcome(
+			"retry_exhausted",
+			"chat_turns_unreadable",
+			`${walk.unkeyed} turn(s) belonged to a different chat and were skipped`,
+		);
+	}
+	return { ok: true, turns: walk.items };
 }
 
 interface TurnSort {
@@ -1175,23 +1183,22 @@ async function processChat(
 		}
 		return { status: "withheld", recordInScope, recordEmitted: false };
 	}
-	const { turns, foreignTurns } = outcome;
+	const { turns } = outcome;
 	// A chat outside the chats scope is read only for its messages: its
 	// record is not emitted (the runtime would drop it, and a dropped record
 	// holds back the run's bounded progress).
-	const recordEmitted =
-		recordInScope && wholeInWindow(scope, turns) && foreignTurns === 0;
+	const recordEmitted = recordInScope && wholeInWindow(scope, turns);
 	if (recordEmitted) {
 		const parent = chat.character_name
 			? chat
 			: { ...chat, character_name: characterNameFromTurns(chat, turns) };
 		await ctx.emitRecord("chats", buildChatRecord(parent, hydrationOf(turns)));
-	} else if (recordInScope && foreignTurns === 0) {
+	} else if (recordInScope) {
 		connectorDiagnostic("character_ai", "chat_record_past_window", {});
 	}
 	if (!scope.wantMessages) {
 		return {
-			status: foreignTurns > 0 ? "withheld" : "emitted",
+			status: "emitted",
 			recordInScope,
 			recordEmitted,
 		};
@@ -1206,19 +1213,6 @@ async function processChat(
 	// stored as it is keeps the chat as a gap (it is not covered), but no
 	// longer holds back the rest of the chat.
 	await emitTurns(ctx, sorted.storable);
-	if (foreignTurns > 0) {
-		await recordGap(
-			ctx,
-			chat.chat_id,
-			gapOutcome(
-				"retry_exhausted",
-				"chat_turns_unreadable",
-				`${foreignTurns} turn(s) belonged to a different chat and were skipped`,
-			),
-			deps,
-		);
-		return { status: "withheld", recordInScope, recordEmitted: false };
-	}
 	const [unstorable] = sorted.unstorable;
 	if (unstorable) {
 		await recordGap(

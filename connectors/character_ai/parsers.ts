@@ -399,6 +399,8 @@ export function buildMessageRecord(
 
 // ─── Pagination ──────────────────────────────────────────────────────────
 
+const MAX_CONSECUTIVE_FOREIGN_ONLY_PAGES = 4;
+
 export type WalkResult<T> =
 	| { complete: true; items: T[]; unkeyed: number }
 	| { complete: false; items: T[]; unkeyed: number; reason: string };
@@ -408,9 +410,9 @@ export type WalkResult<T> =
  * no next token. An empty page ends the list only when it carries no next
  * token either. A repeated token, an empty page that still claims a
  * continuation, or a page that adds nothing new stops the walk as INCOMPLETE.
- * A page whose rows are positively identified as belonging to other chats
- * can still advance. Production ends at the provider's terminal token, not
- * at a fixed chat or turn count.
+ * A page whose rows belong to other chats can advance briefly; fresh tokens
+ * alone do not prove progress. Each new requested-chat turn resets the
+ * consecutive no-progress bound. There is no total page cap in production.
  */
 export async function walkTokenPages<T>(args: {
 	fetchPage: (token: string | null) => Promise<Page<T>>;
@@ -422,6 +424,7 @@ export async function walkTokenPages<T>(args: {
 	const seenTokens = new Set<string>();
 	let token: string | null = null;
 	let unkeyed = 0;
+	let foreignOnlyStreak = 0;
 	for (
 		let pageIndex = 0;
 		args.maxPages === undefined || pageIndex < args.maxPages;
@@ -463,6 +466,16 @@ export async function walkTokenPages<T>(args: {
 				items,
 				unkeyed,
 				reason: "the next-page token repeated",
+			};
+		}
+		foreignOnlyStreak =
+			added === 0 && page.foreignOnly ? foreignOnlyStreak + 1 : 0;
+		if (foreignOnlyStreak >= MAX_CONSECUTIVE_FOREIGN_ONLY_PAGES) {
+			return {
+				complete: false,
+				items,
+				unkeyed,
+				reason: "consecutive pages had no turns for the requested chat",
 			};
 		}
 		seenTokens.add(page.nextToken);

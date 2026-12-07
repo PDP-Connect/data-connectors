@@ -305,3 +305,137 @@ test("a custom GPT page that repeats IDs is retryable and never checkpoints", as
 		),
 	);
 });
+
+function ownedListHarness(fetch: ChatGptApi["fetch"]) {
+	const harness = makeRecordingEmit(validateRecord);
+	const api: ChatGptApi = {
+		auth: async () => {
+			throw new Error("unexpected auth");
+		},
+		fetch,
+	};
+	return {
+		harness,
+		deps: {
+			api,
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			progress: async () => {},
+			requested: new Map(),
+		},
+	};
+}
+
+function assertOwnedListRetry(messages: EmittedMessage[]) {
+	const skip = messages.find((message) => message.type === "SKIP_RESULT");
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.equal(skip.reason, "owned_list_stalled");
+	assert.deepEqual(skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+	assert.equal(
+		messages.some(
+			(message) =>
+				message.type === "STATE" || message.type === "DETAIL_COVERAGE",
+		),
+		false,
+	);
+}
+
+const gptForOwnedList = (id: string) => ({ id, display_name: id });
+const shareForOwnedList = (id: string) => ({
+	share_id: id,
+	conversation_id: `c-${id}`,
+	title: id,
+	create_time: 1_700_000_000,
+});
+
+test("owned-list malformed GPT continuation retains the valid prefix and retries", async () => {
+	const { harness, deps } = ownedListHarness(async () => ({
+		status: 200,
+		json: { items: [gptForOwnedList("g-a")], cursor: { next: "b" } },
+	}));
+	await runCustomGptsStream(deps);
+	assert.deepEqual(
+		harness.emitted.map(({ data }) => data.id),
+		["g-a"],
+	);
+	assertOwnedListRetry(harness.protocolMessages);
+});
+
+test("owned-list fresh GPT tokens do not excuse consecutive empty pages", async () => {
+	let calls = 0;
+	const { harness, deps } = ownedListHarness(async () => {
+		calls += 1;
+		return {
+			status: 200,
+			json: {
+				items: calls === 1 ? [gptForOwnedList("g-a")] : [],
+				cursor: calls < 5 ? `next-${calls}` : null,
+			},
+		};
+	});
+	await runCustomGptsStream(deps);
+	assert.equal(calls, 3);
+	assert.deepEqual(
+		harness.emitted.map(({ data }) => data.id),
+		["g-a"],
+	);
+	assertOwnedListRetry(harness.protocolMessages);
+});
+
+test("owned-list shared offset reaching total does not replace proof of distinct shares", async () => {
+	const a = shareForOwnedList("a"),
+		b = shareForOwnedList("b"),
+		c = shareForOwnedList("c");
+	const first = ownedListHarness(async () => ({
+		status: 200,
+		json: { items: [a, b, c], total: 3 },
+	}));
+	await runSharedConversationsStream(first.deps);
+	const prior = first.harness.protocolMessages.find(
+		(message) => message.type === "STATE",
+	);
+	assert.ok(prior?.type === "STATE");
+	const offsets: string[] = [];
+	const { harness, deps } = ownedListHarness(async (path = "") => {
+		const offset =
+			new URL(path, "https://example.test").searchParams.get("offset") ?? "";
+		offsets.push(offset);
+		return {
+			status: 200,
+			json: { items: offset === "0" ? [a] : [a, b], total: 3 },
+		};
+	});
+	await runSharedConversationsStream(deps, {
+		shared_conversations: prior.cursor,
+	});
+	assert.deepEqual(offsets, ["0", "1"]);
+	assertOwnedListRetry(harness.protocolMessages); // No published state may prune c.
+});
+
+test("owned-list shared empty setbacks keep the largest total and stop on consecutive nonprogress", async () => {
+	const offsets: string[] = [];
+	const { harness, deps } = ownedListHarness(async (path = "") => {
+		const offset =
+			new URL(path, "https://example.test").searchParams.get("offset") ?? "";
+		offsets.push(offset);
+		if (offset === "0")
+			return {
+				status: 200,
+				json: { items: [shareForOwnedList("a")], total: 1_001 },
+			};
+		if (offset === "1") return { status: 200, json: { items: [], total: 0 } };
+		if (offset === "101")
+			return { status: 200, json: { items: [], total: 1_001 } };
+		return { status: 200, json: { items: [], total: 0 } };
+	});
+	await runSharedConversationsStream(deps);
+	assert.deepEqual(offsets, ["0", "1", "101"]);
+	assert.deepEqual(
+		harness.emitted.map(({ data }) => data.id),
+		["a"],
+	);
+	assertOwnedListRetry(harness.protocolMessages);
+});

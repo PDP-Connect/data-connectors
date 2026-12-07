@@ -1750,6 +1750,102 @@ test("foreign-only turn pages advance to the next token; unbounded walk reaches 
 	assert.equal(result.items.length, 3);
 });
 
+test("fresh tokens do not keep a foreign-only replay alive", async () => {
+	const other = CHAT_IDS[1] ?? "";
+	let calls = 0;
+	const result = await walkTokenPages({
+		keyOf: (turn) => turn.turn_key.turn_id,
+		fetchPage: async () => {
+			calls += 1;
+			// Finite backstop so the broken walker fails promptly, not by timeout.
+			return parseTurnsPage(
+				turnsFor(other, calls === 12 ? null : `foreign-${calls}`),
+				FIXTURE_CHAT_ID,
+			);
+		},
+	});
+	assert.equal(result.complete, false);
+	assert.ok(calls > 1 && calls < 12, `expected bounded retries, got ${calls}`);
+	assert.deepEqual(result.items, []);
+});
+
+test("new requested-chat turns reset the foreign-only no-progress count", async () => {
+	const other = CHAT_IDS[1] ?? "";
+	let calls = 0;
+	const result = await walkTokenPages({
+		keyOf: (turn) => turn.turn_key.turn_id,
+		fetchPage: async () => {
+			calls += 1;
+			const progress = calls % 2 === 0;
+			const page = turnsFor(
+				progress ? FIXTURE_CHAT_ID : other,
+				calls === 12 ? null : `token-${calls}`,
+			) as {
+				turns: Array<{ turn_key: { turn_id: string } }>;
+			};
+			if (progress) {
+				for (const turn of page.turns) {
+					turn.turn_key.turn_id = `00000000-0000-4000-8${String(calls).padStart(3, "0")}-${turn.turn_key.turn_id.slice(-12)}`;
+				}
+			}
+			return parseTurnsPage(page, FIXTURE_CHAT_ID);
+		},
+	});
+	assert.equal(result.complete, true);
+	assert.equal(calls, 12);
+	assert.equal(result.items.length, 18);
+});
+
+test("a mixed terminal turn page leaves a gap without orphaning messages on first sync", async () => {
+	const [first, second] = CHAT_IDS;
+	assert.ok(first && second);
+	const listed = CHATS.chats as Array<{ chat_id: string }>;
+	const own = turnsFor(first, null) as { turns: unknown[] };
+	const foreign = turnsFor(second, null) as { turns: unknown[] };
+	const seen: Seen[] = [];
+	const h = harness(
+		fakePage(
+			defaultRoute({
+				chats: () => json({ ...CHATS, chats: listed.slice(0, 2) }),
+				[first]: () =>
+					json({ ...own, turns: [...own.turns, foreign.turns[0]] }),
+				[second]: () => json(foreign),
+			}),
+			seen,
+		),
+		{ scope: {} },
+	);
+	await collectCharacterAi(h.ctx);
+	assert.deepEqual(
+		h.records.map(({ stream, data }) => [stream, data.chat_id ?? data.id]),
+		[
+			["chats", second],
+			["messages", second],
+			["messages", second],
+			["messages", second],
+		],
+	);
+	assert.deepEqual(
+		ofType(h.messages, "DETAIL_GAP").map((entry) => entry.record_key),
+		[first],
+	);
+	const coverage = coverageOf(h.messages, "messages");
+	assert.deepEqual(coverage?.gap_keys, [first]);
+	assert.deepEqual(coverage?.hydrated_keys, [second]);
+	assert.deepEqual(
+		seen
+			.filter((request) => request.pathname.startsWith("/turns/"))
+			.map((request) => [request.pathname, request.search.get("next_token")]),
+		[
+			[`/turns/${first}/`, null],
+			[`/turns/${second}/`, null],
+		],
+	);
+	assert.ok(
+		ofType(h.messages, "STATE").every((state) => state.stream === "chats"),
+	);
+});
+
 test("a signed-in page is verified in place and never moved", async () => {
 	const visits: string[] = [];
 	const session = sessionArgs(fakePage(defaultRoute(), [], { visits }));

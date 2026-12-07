@@ -3501,6 +3501,7 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 	const ids = new Set<string>();
 	const cursors = new Set<string>();
 	let rejected = 0;
+	let consecutiveEmptyPages = 0;
 	do {
 		const qs = cursor
 			? `?cursor=${encodeURIComponent(cursor)}&limit=100`
@@ -3537,11 +3538,24 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 			ids.add(rec.id);
 			await deps.emitRecord("custom_gpts", rec);
 		}
-		const next = res.json?.cursor;
+		const next = page.json.cursor;
+		if (
+			next != null &&
+			next !== "" &&
+			(typeof next !== "string" || !next.trim())
+		) {
+			reportOwnedListStalled(deps, "custom_gpts");
+			anyError = true;
+			break;
+		}
 		cursor = typeof next === "string" && next ? next : null;
+		// Let one empty page recover, but fresh tokens alone do not prove progress.
+		consecutiveEmptyPages =
+			page.items.length === 0 ? consecutiveEmptyPages + 1 : 0;
 		pages += 1;
 		if (
 			(cursor !== null && cursors.has(cursor)) ||
+			(cursor !== null && consecutiveEmptyPages >= 2) ||
 			(page.items.length > 0 &&
 				ids.size === before &&
 				(cursor !== null || rejected === rejectedBefore))
@@ -3592,6 +3606,8 @@ export async function runSharedConversationsStream(
 	let sawError = false;
 	let sawRejected = false;
 	let crossedEmptyPage = false;
+	let consecutiveEmptyPages = 0;
+	let maxTotal: number | null = null;
 	let page = 0;
 	// The enumerated boundary: every share `/shared_conversations` listed across
 	// all pages, counted here at the enumeration site. Deliberately NOT the
@@ -3624,21 +3640,29 @@ export async function runSharedConversationsStream(
 			break;
 		}
 		const { items } = classified;
-		const total = reply.json?.total;
-		const more =
+		const total = classified.json.total;
+		// A weaker later total cannot erase evidence of a remaining inventory.
+		if (
 			typeof total === "number" &&
 			Number.isSafeInteger(total) &&
-			offset + items.length < total;
+			total >= 0
+		) {
+			maxTotal = Math.max(maxTotal ?? 0, total);
+		}
+		const more = maxTotal !== null && offset + items.length < maxTotal;
 		if (!items.length) {
 			if (more) {
 				// Shared links use offset/limit and report the inventory total.
 				// An empty page below that total is not the end of the inventory.
 				crossedEmptyPage = true;
+				consecutiveEmptyPages += 1;
+				if (consecutiveEmptyPages >= 2) break;
 				offset += limit;
 				continue;
 			}
 			break;
 		}
+		consecutiveEmptyPages = 0;
 		// A share listed again on a later page (the list shifted under the
 		// walk) is counted once. A page with no new share means the offset
 		// did not advance, so the walk cannot prove it reached the end.
@@ -3686,9 +3710,12 @@ export async function runSharedConversationsStream(
 		if (!more && items.length < limit) break;
 		offset += items.length;
 	}
-	// Salvage later shares, but an empty slot in a nonempty inventory does
-	// not prove an exhaustive scan and must not prune existing fingerprints.
-	if (!sawError && crossedEmptyPage) {
+	// Salvage prefix rows, but a hole or an offset that counted duplicates
+	// cannot prove exhaustive coverage of the reported distinct inventory.
+	if (
+		!sawError &&
+		(crossedEmptyPage || (maxTotal !== null && seenShareIds.size < maxTotal))
+	) {
 		reportOwnedListStalled(deps, "shared_conversations");
 		sawError = true;
 	}
