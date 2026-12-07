@@ -259,7 +259,7 @@ test("an exhausted retryable 5xx classifies retryable, not permanently failed", 
 
 // (c) COUNTERWEIGHT — a successful run still completes and emits its records
 //     unchanged. The error-path work must not have altered the happy path.
-test("COUNTERWEIGHT: a successful run still emits its records and advances its cursor unchanged", async () => {
+test("COUNTERWEIGHT: a successful run still emits its records and advances its cursor", async () => {
 	const restore = stubFetch(() =>
 		Promise.resolve(
 			new Response(JSON.stringify(CATEGORIES_RESPONSE), { status: 200 }),
@@ -282,10 +282,16 @@ test("COUNTERWEIGHT: a successful run still emits its records and advances its c
 			"categories records emit unchanged",
 		);
 		assert.deepEqual(ctx.newState.categories, {
-			[BUDGET_ID]: { server_knowledge: 4242 },
+			[BUDGET_ID]: {
+				server_knowledge: 4242,
+				scope_fingerprint: "[null,null,null]",
+			},
 		});
 		assert.deepEqual(ctx.newState.category_groups, {
-			[BUDGET_ID]: { server_knowledge: 4242 },
+			[BUDGET_ID]: {
+				server_knowledge: 4242,
+				scope_fingerprint: "[null,null,null]",
+			},
 		});
 	} finally {
 		restore();

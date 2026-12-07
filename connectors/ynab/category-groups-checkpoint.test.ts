@@ -145,7 +145,10 @@ test("collectCategoriesAndGroups: succeeded run stages a category_groups checkpo
 			"expected exactly one category_groups STATE checkpoint",
 		);
 		assert.deepEqual(ctx.newState.category_groups, {
-			[BUDGET_ID]: { server_knowledge: 4242 },
+			[BUDGET_ID]: {
+				server_knowledge: 4242,
+				scope_fingerprint: "[null,null,null]",
+			},
 		});
 		assert.deepEqual(groupState[0]?.cursor, ctx.newState.category_groups);
 
@@ -160,6 +163,7 @@ test("collectCategoriesAndGroups: succeeded run stages a category_groups checkpo
 			],
 			{
 				server_knowledge: 4242,
+				scope_fingerprint: "[null,null,null]",
 			},
 		);
 

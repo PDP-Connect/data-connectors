@@ -278,7 +278,12 @@ test("collectScheduledTransactions: delta-only zero triggers a fresh reconciliat
 	});
 	try {
 		const priorState = {
-			scheduled_transactions: { [BUDGET_A]: { server_knowledge: 200 } },
+			scheduled_transactions: {
+				[BUDGET_A]: {
+					server_knowledge: 200,
+					scope_fingerprint: "[null,null,null]",
+				},
+			},
 		};
 		const { ctx, messages } = makeCtx(BUDGET_A, priorState);
 		const fact = await collectScheduledTransactions(ctx);
@@ -295,7 +300,10 @@ test("collectScheduledTransactions: delta-only zero triggers a fresh reconciliat
 		const stateMsgs = stateMessagesFor(messages, "scheduled_transactions");
 		assert.equal(stateMsgs.length, 1);
 		assert.deepEqual(stateMsgs[0]?.cursor, {
-			[BUDGET_A]: { server_knowledge: 201 },
+			[BUDGET_A]: {
+				server_knowledge: 201,
+				scope_fingerprint: "[null,null,null]",
+			},
 		});
 	} finally {
 		restore();
@@ -364,7 +372,12 @@ test("aggregate: always succeeds when facts present (all budgets perform fresh e
 
 test("collectScheduledTransactions: a nonempty prior-cursor run stays incremental", async () => {
 	const priorState = {
-		scheduled_transactions: { [BUDGET_A]: { server_knowledge: 100 } },
+		scheduled_transactions: {
+			[BUDGET_A]: {
+				server_knowledge: 100,
+				scope_fingerprint: "[null,null,null]",
+			},
+		},
 	};
 	const restore = stubFetch({
 		data: {
@@ -396,7 +409,12 @@ test("collectScheduledTransactions: second-run with shape-rejected item yields c
 	// Even on second run (with prior state), a shape-rejected row must not
 	// be counted as covered, proving partial collection.
 	const priorState = {
-		scheduled_transactions: { [BUDGET_A]: { server_knowledge: 100 } },
+		scheduled_transactions: {
+			[BUDGET_A]: {
+				server_knowledge: 100,
+				scope_fingerprint: "[null,null,null]",
+			},
+		},
 	};
 	const restore = stubFetch({
 		data: {
