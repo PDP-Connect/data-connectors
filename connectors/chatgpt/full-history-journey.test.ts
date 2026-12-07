@@ -354,7 +354,11 @@ const shareForOwnedList = (id: string) => ({
 test("owned-list malformed GPT continuation retains the valid prefix and retries", async () => {
 	const { harness, deps } = ownedListHarness(async () => ({
 		status: 200,
-		json: { items: [gptForOwnedList("g-a")], cursor: { next: "b" } },
+		json: {
+			items: [gptForOwnedList("g-a")],
+			// The mock intentionally violates the provider's typed response.
+			cursor: { next: "b" } as unknown as string,
+		},
 	}));
 	await runCustomGptsStream(deps);
 	assert.deepEqual(
