@@ -2195,7 +2195,10 @@ test("anthropic: host-merged eight-part export", {
 			scopes: c.scopes,
 			fixtures: c.fixtures,
 			initialState: { "claude.conversations": prior },
-			archivePartialErrors: [{ part: "3", reason: "timeout" }],
+			archivePartialErrors: [{
+				part: String(manifest.data_files.findIndex(({ category }) => category === "projects") + 1),
+				reason: "timeout",
+			}],
 			resultStreaming: true,
 			resultSpoolDirectory: spool,
 		});

@@ -611,7 +611,9 @@ async function fetchProjectCount(
 			return null;
 		}
 	}, organizationId);
-	return typeof result === "number" && Number.isSafeInteger(result) && result >= 0
+	return typeof result === "number" &&
+		Number.isSafeInteger(result) &&
+		result >= 0
 		? result
 		: null;
 }
@@ -1386,7 +1388,7 @@ async function emitLayoutUnrecognizedSkip(
 						message:
 							"The Claude export archive has no recognized conversations or projects content. " +
 							"No data from the archive was imported.",
-						recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
 					},
 		);
 	}
@@ -1413,7 +1415,11 @@ async function emitManifestPartFailureSkip(
 		const relevant = failedParts.filter(({ category }) =>
 			manifestPartFeedsStream(category, stream),
 		);
-		if (!requested.has(stream) || skipped.has(stream) || relevant.length === 0) {
+		if (
+			!requested.has(stream) ||
+			skipped.has(stream) ||
+			relevant.length === 0
+		) {
 			continue;
 		}
 		skipped.add(stream);
@@ -1421,8 +1427,7 @@ async function emitManifestPartFailureSkip(
 			type: "SKIP_RESULT",
 			stream,
 			reason: "export_part_download_failed",
-			message:
-				`${relevant.length} ${relevant.length === 1 ? "part" : "parts"} needed by ${stream} could not be downloaded or read. ${next}`,
+			message: `${relevant.length} ${relevant.length === 1 ? "part" : "parts"} needed by ${stream} could not be downloaded or read. ${next}`,
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	}
@@ -1532,7 +1537,13 @@ export async function collectAnthropic({
 	// in a plan-only run). Enumerating plans must never request another export.
 	const emitAccountPlan = async (organizationId: string): Promise<void> => {
 		if (!hasReadablePlanOrganizationInventory(organizations)) {
-			await emit({ type: "SKIP_RESULT", stream: ACCOUNT_PLAN_STREAM, reason: "parse_error", message: "The organization list contains an unreadable entry.", recovery_hint: { action: "retry_by_runtime", retryable: true } });
+			await emit({
+				type: "SKIP_RESULT",
+				stream: ACCOUNT_PLAN_STREAM,
+				reason: "parse_error",
+				message: "The organization list contains an unreadable entry.",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			});
 			return;
 		}
 		const usable = usablePlanOrganizations(organizations);
@@ -2029,18 +2040,24 @@ export async function collectAnthropic({
 	// The conversations cursor from STATE. The run updates it when it drops a
 	// spent export reference or reads an export, so later STATE builds on it.
 	let priorCursor = readConversationsCursor(state);
-	const persistExportRequest = async ({ synced_at: _syncedAt, ...bookkeeping }: AnthropicCursorState) => {
+	const persistExportRequest = async ({
+		synced_at: _syncedAt,
+		...bookkeeping
+	}: AnthropicCursorState) => {
 		// Request bookkeeping cannot change the collection watermark.
 		const update = {
 			type: "STATE" as const,
 			stream: CONVERSATIONS_STREAM,
 			cursor: {
 				...bookkeeping,
-				...(priorCursor.synced_at === undefined ? {} : { synced_at: priorCursor.synced_at }),
+				...(priorCursor.synced_at === undefined
+					? {}
+					: { synced_at: priorCursor.synced_at }),
 			},
 			export_request_only: true,
 		};
-		await emit(update);
+		// Both hosts reject STATE outside the selected streams.
+		if (wantsConversations) await emit(update);
 		priorCursor = update.cursor;
 	};
 
@@ -2069,8 +2086,8 @@ export async function collectAnthropic({
 					`Conversation ${conversationId ?? "(identity unavailable)"} could not be fully read, ` +
 					`so ${stream} is incomplete and was not checkpointed.`,
 				recovery_hint: {
-					action: "retry_on_connector_upgrade",
-					retryable: false,
+					action: "retry_by_runtime",
+					retryable: true,
 				},
 				diagnostics: {
 					...(conversationId === null
@@ -2522,12 +2539,14 @@ export async function collectAnthropic({
 				!matchesExportRoster(userFiles)
 			) {
 				await emitLayoutUnrecognizedSkip(
-				emit,
-				progress,
-				requested,
-				entryNames,
-				hasReadableProfileMetadata(resolveExportedProfile(userFiles, null, false).metadataStatus),
-			);
+					emit,
+					progress,
+					requested,
+					entryNames,
+					hasReadableProfileMetadata(
+						resolveExportedProfile(userFiles, null, false).metadataStatus,
+					),
+				);
 				return;
 			}
 			conversationsBoundary = false;
@@ -2541,7 +2560,7 @@ export async function collectAnthropic({
 				true,
 				false,
 				projectsBoundaryMissing,
-			archiveIncomplete ? EXPORT_STREAMS : [],
+				archiveIncomplete ? EXPORT_STREAMS : [],
 			);
 		};
 		if (!entriesValidated) {
@@ -2897,8 +2916,8 @@ export async function collectAnthropic({
 			nonce: req.nonce,
 			requested_at: nowIso(),
 		};
-		// Checkpoint immediately, before polling: a crash mid-poll must not
-		// lose the nonce and force a second export request next run.
+		// Save the nonce so a poll that ends before the export is ready can
+		// resume the same request on the next run.
 		await persistExportRequest({
 			...cursorWithoutExportRefs(priorCursor),
 			pending_export: newPending,
@@ -3121,14 +3140,17 @@ export async function collectAnthropic({
 			) {
 				// No STATE: pending_export stays so the same export is reused.
 				await emitLayoutUnrecognizedSkip(
-				emit,
-				progress,
-				requested,
-				entryNames,
-				hasReadableProfileMetadata(resolveExportedProfile(userFiles, null, false).metadataStatus),
-			);
+					emit,
+					progress,
+					requested,
+					entryNames,
+					hasReadableProfileMetadata(
+						resolveExportedProfile(userFiles, null, false).metadataStatus,
+					),
+				);
 				return "done";
 			}
+			const projectsBoundaryMissing = projectFiles.length === 0;
 			for (const file of projectFiles) accountRawProject(file.json);
 			if (streamedArchive?.conversationsEntry) {
 				// The streaming reader establishes the conversations boundary.
@@ -3147,7 +3169,7 @@ export async function collectAnthropic({
 						last_export_requested_at: pendingExport.requested_at,
 					},
 					parsedProjects,
-					projectFiles.length === 0,
+					projectsBoundaryMissing,
 					archiveIncomplete,
 				);
 				return "done";
@@ -3174,7 +3196,7 @@ export async function collectAnthropic({
 				undefined,
 				!Array.isArray(conversationsJson),
 				false,
-				projectFiles.length === 0,
+				projectsBoundaryMissing,
 				archiveIncomplete ? EXPORT_STREAMS : [],
 			);
 			return "done";
@@ -3207,7 +3229,9 @@ export async function collectAnthropic({
 		const outOfScopeCategories = new Set<string>();
 		const partsToDownload = dataFiles.filter(({ category }) => {
 			if (
-				!EXPORT_STREAMS.some((stream) => manifestPartFeedsStream(category, stream))
+				!EXPORT_STREAMS.some((stream) =>
+					manifestPartFeedsStream(category, stream),
+				)
 			) {
 				outOfScopeCategories.add(category);
 				return false;
@@ -3231,7 +3255,7 @@ export async function collectAnthropic({
 			const result = await downloadManifestPart(
 				page,
 				dataFile,
-				readHostChunk,
+				readZipEntryChunk,
 			);
 			results.push(result);
 			await politeDelay(500);
