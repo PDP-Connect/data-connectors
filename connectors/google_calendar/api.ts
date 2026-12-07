@@ -322,7 +322,8 @@ export class GoogleCalendarClient {
 		}
 		let body: Record<string, unknown>;
 		try {
-			const raw = await this.request(url);
+			// Preserve the existing events-specific missing-pagination diagnosis.
+			const raw = await this.request(url, {});
 			if (!raw || typeof raw !== "object" || Array.isArray(raw))
 				throw new CalendarEventsUnreadableError();
 			body = asObject(raw);
@@ -360,7 +361,7 @@ export class GoogleCalendarClient {
 		};
 	}
 
-	private async request(url: URL): Promise<unknown> {
+	private async request(url: URL, blankBody?: unknown): Promise<unknown> {
 		const response = await this.fetchImpl(url.toString(), {
 			method: "GET",
 			headers: { Authorization: `Bearer ${this.accessToken}` },
@@ -369,7 +370,7 @@ export class GoogleCalendarClient {
 		if (!response.ok) {
 			throw new CalendarApiError(response.status, text.slice(0, 500));
 		}
-		if (!text) return {};
+		if (!text) return blankBody;
 		try {
 			return JSON.parse(text);
 		} catch {

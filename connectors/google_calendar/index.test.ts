@@ -890,6 +890,40 @@ test("default getAccessToken path surfaces google_calendar_auth_failed on invali
 	}
 });
 
+for (const blank of [true, false]) {
+	test(`Google Calendar list distinguishes ${blank ? "a blank body" : "valid empty JSON"}`, async () => {
+		const client = new GoogleCalendarClient({
+			accessToken: "fixture",
+			fetch: async () =>
+				blank ? new Response("", { status: 200 }) : Response.json({}),
+		});
+		const run = makeContext({
+			state: { calendars: { fingerprints: { prior: "fixture" } } },
+		});
+		await collectGoogleCalendar(run.ctx, {
+			clientFactory: () => client,
+			...FAKE_TOKEN,
+		});
+		if (blank) {
+			assert.deepEqual(
+				run.messages.flatMap((m) =>
+					m.type === "SKIP_RESULT" ? [[m.stream, m.reason, m.recovery_hint]] : [],
+				),
+				["calendars", "events"].map((stream) => [
+					stream, "calendar_list_malformed_page",
+					{ action: "retry_by_runtime", retryable: true },
+				]),
+			);
+			assert.ok(!run.messages.some((m) => m.type === "STATE" || m.type === "DETAIL_COVERAGE"));
+		} else {
+			assert.ok(lastStateCursor(run.messages, "calendars"));
+			assert.ok(run.messages.some((m) => m.type === "DETAIL_COVERAGE"));
+			assert.ok(!run.messages.some((m) => m.type === "SKIP_RESULT"));
+		}
+		assert.deepEqual(run.records, []);
+	});
+}
+
 test("an invalid event continuation emits a skip without publishing state or coverage", async () => {
 	const client = new GoogleCalendarClient({
 		accessToken: "fixture",
