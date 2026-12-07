@@ -9,6 +9,7 @@ import test from "node:test";
 interface JsonSchema {
 	type?: string | string[];
 	x_pdpp_role?: string;
+	x_pdpp_actor_values?: unknown;
 	x_pdpp_type?: string;
 	x_pdpp_currency?: string;
 	x_pdpp_currency_field?: string;
@@ -38,6 +39,7 @@ const FIELD_ROLES = new Set([
 	"actor",
 	"amount",
 	"media",
+	"reading-path",
 ]);
 const STRING_ROLES = new Set(["primary-title", "secondary", "actor", "media"]);
 const CURRENCY_UNITS = new Set([
@@ -69,6 +71,71 @@ const ROLELESS_STREAMS = new Set([
 	"usaa.account_stats",
 	"claude-code.usage",
 ]);
+
+const ACTOR_VALUE_KEYS = new Set(["self", "service", "other", "step"]);
+
+/**
+ * Problems with one property's `x_pdpp_actor_values` declaration, as short
+ * messages. Empty when the declaration is valid.
+ */
+export function actorValuesProblems(schema: JsonSchema): string[] {
+	if (schema.x_pdpp_actor_values === undefined) {
+		return [];
+	}
+	const problems: string[] = [];
+	if (schema.x_pdpp_role !== "actor") {
+		problems.push(
+			`x_pdpp_actor_values is only allowed on x_pdpp_role="actor" (found ${JSON.stringify(schema.x_pdpp_role ?? null)})`,
+		);
+	}
+	const declared = schema.x_pdpp_actor_values;
+	if (
+		typeof declared !== "object" ||
+		declared === null ||
+		Array.isArray(declared)
+	) {
+		problems.push("x_pdpp_actor_values must be an object");
+		return problems;
+	}
+	const entries = Object.entries(declared);
+	if (entries.length === 0) {
+		problems.push("x_pdpp_actor_values needs at least one key");
+	}
+	const owner = new Map<string, string>();
+	for (const [key, list] of entries) {
+		if (!ACTOR_VALUE_KEYS.has(key)) {
+			problems.push(
+				`x_pdpp_actor_values.${key}: unknown key (allowed: self, service, other, step)`,
+			);
+		}
+		if (!Array.isArray(list) || list.length === 0) {
+			problems.push(`x_pdpp_actor_values.${key}: must be a non-empty array`);
+			continue;
+		}
+		const seen = new Set<string>();
+		for (const value of list) {
+			if (typeof value !== "string" || value.length === 0) {
+				problems.push(
+					`x_pdpp_actor_values.${key}: values must be non-empty strings`,
+				);
+				continue;
+			}
+			if (seen.has(value)) {
+				problems.push(`x_pdpp_actor_values.${key}: duplicate value "${value}"`);
+			}
+			seen.add(value);
+			const other = owner.get(value);
+			if (other !== undefined && other !== key) {
+				problems.push(
+					`x_pdpp_actor_values: value "${value}" is in both ${other} and ${key}`,
+				);
+			} else {
+				owner.set(value, key);
+			}
+		}
+	}
+	return problems;
+}
 
 function schemaTypes(schema: JsonSchema): string[] {
 	const { type } = schema;
@@ -135,6 +202,14 @@ test("connector manifest streams declare presentation roles for model and UI sur
 				if (STRING_ROLES.has(role) && !stringCompatible) {
 					violations.push(
 						`${connectorKey}.${streamName}.${field}: x_pdpp_role="${role}" requires a string field`,
+					);
+				}
+				if (
+					role === "reading-path" &&
+					!(types.length === 1 && types[0] === "boolean")
+				) {
+					violations.push(
+						`${connectorKey}.${streamName}.${field}: x_pdpp_role="reading-path" requires a boolean field`,
 					);
 				}
 			}
@@ -252,4 +327,41 @@ test("a fixed currency is declared only for a US-only service whose record has n
 		violations.push(`${key}: remove the stale US-only fixed-currency entry`);
 	}
 	assert.equal(violations.length, 0, violations.join("\n"));
+});
+
+test("x_pdpp_actor_values declarations are well formed", () => {
+	const violations: string[] = [];
+	for (const file of manifestFiles()) {
+		const manifest = readManifest(file);
+		const connectorKey = manifest.connector_key ?? file.replace(/\.json$/, "");
+		for (const stream of manifest.streams ?? []) {
+			for (const [field, schema] of Object.entries(
+				stream.schema?.properties ?? {},
+			)) {
+				for (const problem of actorValuesProblems(schema)) {
+					violations.push(
+						`${connectorKey}.${stream.name ?? "<unnamed>"}.${field}: ${problem}`,
+					);
+				}
+			}
+		}
+	}
+	assert.deepEqual(violations, []);
+});
+
+test("actorValuesProblems rejects malformed declarations", () => {
+	assert.deepEqual(
+		actorValuesProblems({
+			x_pdpp_role: "actor",
+			x_pdpp_actor_values: { self: ["user"], step: ["user"] },
+		}),
+		['x_pdpp_actor_values: value "user" is in both self and step'],
+	);
+	assert.equal(
+		actorValuesProblems({
+			x_pdpp_role: "secondary",
+			x_pdpp_actor_values: { self: ["user"] },
+		}).length,
+		1,
+	);
 });

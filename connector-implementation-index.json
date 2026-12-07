@@ -770,7 +770,11 @@
 								},
 								"role": {
 									"type": ["string", "null"],
-									"x_pdpp_role": "actor"
+									"x_pdpp_role": "actor",
+									"x_pdpp_actor_values": {
+										"self": ["human"],
+										"service": ["assistant"]
+									}
 								},
 								"parent_id": {
 									"type": ["string", "null"]
@@ -1150,7 +1154,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.3.31",
+				"version": "0.3.32",
 				"display_name": "Claude (Live Session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -1318,7 +1322,11 @@
 								},
 								"role": {
 									"type": ["string", "null"],
-									"x_pdpp_role": "actor"
+									"x_pdpp_role": "actor",
+									"x_pdpp_actor_values": {
+										"self": ["human"],
+										"service": ["assistant"]
+									}
 								},
 								"parent_id": {
 									"type": ["string", "null"]
@@ -4715,7 +4723,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.30",
+				"version": "0.3.31",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -4850,10 +4858,10 @@
 					{
 						"name": "messages",
 						"required": true,
-						"description": "Messages within conversations, flattened from ChatGPT's tree structure to the current-branch path. When filtering removes intermediate nodes, parent_id links to the nearest retained ancestor. The filtered message count is reported through PROGRESS.",
+						"description": "Messages on every branch of the conversation tree. on_current_branch is true for the path ending at the conversation's current_node. When filtering removes intermediate nodes, parent_id links to the nearest retained ancestor. The filtered message count is reported through PROGRESS.",
 						"display": {
 							"label": "Your messages",
-							"detail": "Each message on the current branch of every conversation: role, content, model, create time, tool calls, citations, attachment IDs. Alt branches are not exported. When filtering removes intermediate nodes, parent_id links to the nearest retained ancestor; the filtered count is reported through PROGRESS."
+							"detail": "Each message on every branch of every conversation: role, content, model, create time, tool calls, citations, attachment IDs. on_current_branch is true for the path ending at the conversation's current_node. When filtering removes intermediate nodes, parent_id links to the nearest retained ancestor; the filtered count is reported through PROGRESS."
 						},
 						"semantics": "append_only",
 						"schema": {
@@ -4880,7 +4888,12 @@
 								},
 								"role": {
 									"type": ["string", "null"],
-									"x_pdpp_role": "actor"
+									"x_pdpp_role": "actor",
+									"x_pdpp_actor_values": {
+										"self": ["user"],
+										"service": ["assistant"],
+										"step": ["system", "tool"]
+									}
 								},
 								"content": {
 									"type": ["string", "null"],
@@ -4919,7 +4932,8 @@
 									"type": "array"
 								},
 								"on_current_branch": {
-									"type": "boolean"
+									"type": "boolean",
+									"x_pdpp_role": "reading-path"
 								},
 								"blob_ref": {
 									"type": "object",
@@ -6340,7 +6354,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.38",
+				"version": "0.3.39",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -6522,7 +6536,11 @@
 								},
 								"role": {
 									"type": ["string", "null"],
-									"x_pdpp_role": "actor"
+									"x_pdpp_role": "actor",
+									"x_pdpp_actor_values": {
+										"self": ["user"],
+										"service": ["assistant"]
+									}
 								},
 								"type": {
 									"type": ["string", "null"]
@@ -7441,7 +7459,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.23",
+				"version": "0.3.24",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -7639,7 +7657,12 @@
 								},
 								"role": {
 									"type": ["string", "null"],
-									"x_pdpp_role": "actor"
+									"x_pdpp_role": "actor",
+									"x_pdpp_actor_values": {
+										"self": ["user"],
+										"service": ["assistant"],
+										"step": ["developer"]
+									}
 								},
 								"type": {
 									"type": ["string", "null"]
@@ -12778,7 +12801,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.38",
+				"version": "0.2.39",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -13023,6 +13046,12 @@
 								"stream": "attachments",
 								"foreign_key": "message_id",
 								"cardinality": "has_many"
+							},
+							{
+								"name": "thread",
+								"stream": "threads",
+								"foreign_key": "thread_id",
+								"cardinality": "has_one"
 							}
 						],
 						"query": {

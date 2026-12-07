@@ -9,7 +9,7 @@
 	},
 	"connector_key": "gmail",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-	"version": "0.2.38",
+	"version": "0.2.39",
 	"display_name": "Gmail",
 	"brand": {
 		"icon": "icon.svg",
@@ -254,6 +254,12 @@
 					"stream": "attachments",
 					"foreign_key": "message_id",
 					"cardinality": "has_many"
+				},
+				{
+					"name": "thread",
+					"stream": "threads",
+					"foreign_key": "thread_id",
+					"cardinality": "has_one"
 				}
 			],
 			"query": {

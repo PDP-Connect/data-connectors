@@ -9,7 +9,7 @@
 	},
 	"connector_key": "claude-code",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-	"version": "0.3.38",
+	"version": "0.3.39",
 	"display_name": "Claude Code",
 	"brand": {
 		"icon": "icon.svg",
@@ -191,7 +191,8 @@
 					},
 					"role": {
 						"type": ["string", "null"],
-						"x_pdpp_role": "actor"
+						"x_pdpp_role": "actor",
+						"x_pdpp_actor_values": { "self": ["user"], "service": ["assistant"] }
 					},
 					"type": {
 						"type": ["string", "null"]
