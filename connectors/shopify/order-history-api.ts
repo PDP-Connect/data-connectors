@@ -21,6 +21,7 @@ import type { ApolloCache } from "./types.ts";
 
 export const ORDER_HISTORY_API_PAGE_SIZE = 10;
 const MAX_CONSECUTIVE_PAGE_FAILURES = 3;
+const MAX_CONSECUTIVE_OVERLAP_PAGES = 3;
 const DEFAULT_READ_BUDGET_MS = 1_500;
 
 export interface OrderHistoryPageIdentity {
@@ -356,6 +357,7 @@ export function createOrderHistoryApiReader({
 	let nextAfter: string | null = null;
 	let ended = false;
 	let consecutiveFailures = 0;
+	let consecutiveOverlapPages = 0;
 	let identity: Readonly<OrderHistoryPageIdentity> | null = null;
 	let invalidated = false;
 	const ownsPage = async (): Promise<boolean> => {
@@ -403,12 +405,31 @@ export function createOrderHistoryApiReader({
 					const id = orderId(orderOf(node)?.id);
 					return id === null ? [] : [id];
 				});
+				const cursor = connection.pageInfo.endCursor;
+				const canAdvance =
+					connection.pageInfo.hasNextPage &&
+					typeof cursor === "string" &&
+					cursor.length > 0 &&
+					!cursors.has(cursor);
+				const hasNewOrders = pageOrderIds.some((id) => !seenOrderIds.has(id));
 				if (
 					(connection.nodes.length > 0 || connection.pageInfo.hasNextPage) &&
-					!pageOrderIds.some((id) => !seenOrderIds.has(id))
+					!hasNewOrders
 				) {
-					consecutiveFailures += 1;
-					break;
+					// Repeated orders alone do not prove exhaustion. Link a usable
+					// overlap page into the chain only if its cursor advances, and
+					// bound consecutive pages that do not add orders.
+					if (
+						!canAdvance ||
+						pageOrderIds.length !== connection.nodes.length ||
+						pageOrderIds.length === 0
+					) {
+						consecutiveFailures += 1;
+						break;
+					}
+					consecutiveOverlapPages += 1;
+				} else {
+					consecutiveOverlapPages = 0;
 				}
 				for (const id of pageOrderIds) seenOrderIds.add(id);
 				consecutiveFailures = 0;
@@ -417,15 +438,12 @@ export function createOrderHistoryApiReader({
 					connection,
 					...(identity === null ? {} : { identity }),
 				});
-				const cursor = connection.pageInfo.endCursor;
 				if (
-					!connection.pageInfo.hasNextPage ||
-					typeof cursor !== "string" ||
-					cursor.length === 0 ||
-					cursors.has(cursor)
+					!canAdvance ||
+					consecutiveOverlapPages >= MAX_CONSECUTIVE_OVERLAP_PAGES
 				) {
-					// A page that says more exist but gives no new cursor ends the walk
-					// unproven: the chain check in the parser will not connect it.
+					// Without a fresh continuation, or after too much overlap, stop
+					// unproven. An advertised next page is absent from the cache.
 					ended = true;
 				} else {
 					cursors.add(cursor);

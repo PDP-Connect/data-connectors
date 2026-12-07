@@ -335,3 +335,14 @@ test("orderItemRecords: dropping whitespace names preserves the next item's sour
 		},
 	]);
 });
+
+test("parseOrdersResponse: retains orders after a null GraphQL list entry", () => {
+	const order = { orderUuid: "synthetic-after-null" };
+	assert.deepEqual(
+		parseOrdersResponse({
+			data: { consumer: { ordersWithDetails: { orders: [null, order] } } },
+			errors: [{ message: "synthetic partial failure" }],
+		}),
+		[order],
+	);
+});

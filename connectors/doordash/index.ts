@@ -159,7 +159,9 @@ export async function waitForOrdersResponse(
 
 // ─── Collect ─────────────────────────────────────────────────────────────
 
-function reportsGraphqlErrors(body: unknown): boolean {
+function reportsGraphqlErrors(
+	body: unknown,
+): body is { errors: unknown[]; data?: unknown } {
 	return (
 		typeof body === "object" &&
 		body !== null &&
@@ -233,10 +235,16 @@ export async function collectOrderNodes(args: {
 			.goto(ORDERS_URL, { waitUntil: "domcontentloaded", timeout: 30_000 })
 			.catch((): undefined => undefined);
 	});
-	const initialUnseen =
-		initialBody.kind !== "body" || reportsGraphqlErrors(initialBody.body);
-	if (initialBody.kind === "body" && !initialUnseen) {
-		addNodes(parseOrdersResponse(initialBody.body));
+	const initialPayload =
+		initialBody.kind === "body" ? initialBody.body : undefined;
+	const initialPartial = reportsGraphqlErrors(initialPayload);
+	const initialUnseen = initialBody.kind !== "body" || initialPartial;
+	if (initialBody.kind === "body") {
+		addNodes(
+			parseOrdersResponse(
+				initialPartial ? initialPayload.data : initialPayload,
+			),
+		);
 	}
 	await progress?.("Fetched DoorDash orders page", {
 		phase: "page",
@@ -250,32 +258,40 @@ export async function collectOrderNodes(args: {
 		const body = await waitForResponseFn(page, async () => {
 			await scrollFn(page);
 		});
-		if (
-			body.kind === "unreadable" ||
-			(body.kind === "body" && reportsGraphqlErrors(body.body))
-		) {
+		if (body.kind === "unreadable") {
 			incompletePage = initialUnseen ? 0 : pageNumber;
 			break;
 		}
 		if (body.kind === "none") {
 			incompletePage = initialUnseen
-				? nodes.length > 0
+				? initialPartial || nodes.length > 0
 					? 0
 					: null
 				: pageNumber;
 			break;
 		}
-		const added = addNodes(parseOrdersResponse(body.body));
+		const payload = body.body;
+		const partial = reportsGraphqlErrors(payload);
+		const added = addNodes(
+			parseOrdersResponse(partial ? payload.data : payload),
+		);
 		await progress?.("Fetched DoorDash orders page", {
 			phase: "page",
 			page_index: pageNumber,
 			item_count: nodes.length,
 		});
+		// A partial response can still contain orders, but cannot prove that
+		// this page (or the overall history) was completely read.
+		if (partial) {
+			incompletePage = initialUnseen ? 0 : pageNumber;
+			break;
+		}
 		zeroAddResponses = added === 0 ? zeroAddResponses + 1 : 0;
 		// DoorDash can repeat the current page while the next scroll renders.
 		// Two observed zero-add responses are the terminal signal, not silence.
 		if (zeroAddResponses >= 2) {
-			incompletePage = initialUnseen && nodes.length > 0 ? 0 : null;
+			incompletePage =
+				initialUnseen && (initialPartial || nodes.length > 0) ? 0 : null;
 			break;
 		}
 		await delay(SCROLL_SETTLE_MS);
@@ -361,8 +377,8 @@ export async function collectAllStreams(
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 				message:
 					incompletePage === 0
-						? "The first DoorDash orders page could not be read. Your newest orders may be missing."
-						: "The next DoorDash orders page could not be read. Older orders may be missing.",
+						? "The first DoorDash orders page could not be read completely. Your newest orders may be missing."
+						: "The next DoorDash orders page could not be read completely. Older orders may be missing.",
 				diagnostics: { page_index: incompletePage, total_seen: nodes.length },
 			});
 		};
@@ -370,7 +386,7 @@ export async function collectAllStreams(
 		if (wantsItems) await reportIncomplete("order_items");
 	}
 
-	if (nodes.length === 0) {
+	if (nodes.length === 0 && incompletePage === null) {
 		// Zero orders observed across the whole walk is a drift signal, not
 		// necessarily "no data" — the GraphQL response for the order list never
 		// arrived (or arrived empty). Report it so a selector/endpoint break is

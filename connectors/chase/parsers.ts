@@ -59,6 +59,7 @@ const AMOUNT_RE =
 const DATE_NUMERIC_RE = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/;
 const DATE_MONTH_RE =
 	/\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?:,\s*(\d{4}))?\b/i;
+const ACTIVITY_CREDIT_CARD_RE = /\bcredit card\b/gi;
 const ACTIVITY_CREDIT_WORD_RE =
 	/\b(?:refund|return|credit|reversal|deposit|payment received)\b/i;
 const MDS_BARE_AMOUNT_RE =
@@ -408,7 +409,9 @@ function amountTokenCents(raw: string, text: string): number | null {
 		leading === "-" ||
 		leading === "(" ||
 		(leading !== "+" &&
-			!ACTIVITY_CREDIT_WORD_RE.test(text) &&
+			!ACTIVITY_CREDIT_WORD_RE.test(
+				text.replace(ACTIVITY_CREDIT_CARD_RE, ""),
+			) &&
 			ACTIVITY_DEBIT_WORD_RE.test(text))
 			? -1
 			: 1;

@@ -62,7 +62,7 @@ function makeOrderNode(
 	};
 }
 
-function graphqlEnvelope(nodes: DoorDashOrderNode[]): unknown {
+function graphqlEnvelope(nodes: (DoorDashOrderNode | null)[]) {
 	return { data: { consumer: { ordersWithDetails: { orders: nodes } } } };
 }
 
@@ -593,6 +593,52 @@ test("DoorDash GraphQL error after valid orders is not an empty terminal page", 
 	]);
 	assert.equal(result.incompletePage, 1);
 });
+for (const errorPage of [0, 1]) {
+	test(`DoorDash preserves usable GraphQL rows at gap ${errorPage} without a checkpoint`, async () => {
+		const harness = makeRecordingEmit(validateRecord);
+		const pages = ["newer", "older"].map((id, index) => ({
+			body: {
+				...graphqlEnvelope(
+					index === errorPage ? [null, makeOrderNode(id)] : [makeOrderNode(id)],
+				),
+				...(index === errorPage
+					? { errors: [{ message: "synthetic partial failure" }] }
+					: {}),
+			},
+		}));
+		await collectAllStreams(
+			makeCtx(harness, ["orders", "order_items"], capturePage(pages)),
+			async () => undefined,
+		);
+		assert.deepEqual(
+			harness.emitted
+				.filter((record) => record.stream === "orders")
+				.map(({ data }) => data.id),
+			["newer", "older"],
+		);
+		assert.deepEqual(
+			harness.protocolMessages
+				.filter((message) => message.type === "SKIP_RESULT")
+				.map(({ stream, reason, recovery_hint, diagnostics }) => ({
+					stream,
+					reason,
+					recovery_hint,
+					diagnostics,
+				})),
+			["orders", "order_items"].map((stream) => ({
+				stream,
+				reason: "doordash_orders_response_unreadable",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				diagnostics: { page_index: errorPage, total_seen: 2 },
+			})),
+		);
+		assert.equal(
+			harness.protocolMessages.some((message) => message.type === "STATE"),
+			false,
+		);
+	});
+}
+
 test("DoorDash does not read a failed HTTP response as empty JSON", async () => {
 	const page = {
 		waitForResponse: async () => ({

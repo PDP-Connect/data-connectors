@@ -404,6 +404,53 @@ test("a page that says more exist but repeats its cursor ends the walk unproven"
 	assert.equal(hasVerifiedOrdersEnd(cache), false);
 });
 
+test("a duplicate-only intermediate page with a fresh cursor links to new orders", async () => {
+	const calls: Array<string | null> = [];
+	const responses = [
+		reply([orderNode(ORDER_A)], { hasNextPage: true, endCursor: "cursor-1" }),
+		reply([orderNode(ORDER_A)], { hasNextPage: true, endCursor: "cursor-2" }),
+		reply([orderNode(ORDER_B)], { hasNextPage: false }),
+	];
+	const reader = createOrderHistoryApiReader({
+		now: () => 0,
+		fetchPage: async ({ after }) => {
+			calls.push(after);
+			const response = responses.shift();
+			assert.ok(response);
+			return response;
+		},
+	});
+	const cache = await reader.read();
+	assert.ok(cache);
+	assert.deepEqual(calls, [null, "cursor-1", "cursor-2"]);
+	assert.deepEqual(
+		extractOrdersWithCoverage(cache).orders.map(({ id }) => id),
+		[ORDER_A, ORDER_B],
+	);
+	assert.equal(hasVerifiedOrdersEnd(cache), true);
+});
+
+test("repeated overlap cannot keep following fresh cursors indefinitely", async () => {
+	const calls: Array<string | null> = [];
+	const reader = createOrderHistoryApiReader({
+		now: () => 0,
+		fetchPage: async ({ after }) => {
+			calls.push(after);
+			assert.ok(calls.length <= 4, "overlap must be bounded");
+			return reply([orderNode(ORDER_A)], {
+				hasNextPage: true,
+				endCursor: `cursor-${calls.length}`,
+			});
+		},
+	});
+	const cache = await reader.read();
+	assert.ok(cache);
+	assert.deepEqual(calls, [null, "cursor-1", "cursor-2", "cursor-3"]);
+	assert.equal(hasVerifiedOrdersEnd(cache), false);
+	await reader.read();
+	assert.equal(calls.length, 4);
+});
+
 test("the reader resets its failure counter after a usable continuation", async () => {
 	const calls: Array<string | null> = [];
 	const responses: OrderHistoryApiReply[] = [

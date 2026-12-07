@@ -4098,7 +4098,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.35",
+				"version": "0.2.36",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -9298,7 +9298,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.38",
+				"version": "0.2.39",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -23267,7 +23267,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.49",
+				"version": "0.2.50",
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
