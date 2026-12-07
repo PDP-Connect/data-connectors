@@ -365,7 +365,6 @@ const KNOWN_MISSING_REQUIRED = new Map([
 	["ynab.categories", "e97af498f620ac5e"],
 	["ynab.payees", "adbaeb2df184bbf7"],
 	["ynab.payee_locations", "2a7c30e0d389d609"],
-	["ynab.transactions", "6049d64c0b2fe783"],
 	["ynab.scheduled_transactions", "5f8dfe081f555d8d"],
 	["ynab.months", "365a162a9071baf5"],
 	["ynab.month_categories", "9a04c2a4f7c6d957"],

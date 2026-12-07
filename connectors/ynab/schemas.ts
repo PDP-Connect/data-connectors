@@ -48,6 +48,15 @@ function isIsoTransactionDate(value: string): boolean {
 	return hasCalendarDay(ISO_TRANSACTION_DATE_RE.exec(value));
 }
 
+const currencyIsoCodeSchema = z
+	.string()
+	.regex(/^[A-Z]{3}$/)
+	.optional();
+const subtransactionSchema = z.looseObject({
+	amount: z.number().int().optional(),
+	currency_iso_code: currencyIsoCodeSchema,
+});
+
 export const budgetsSchema = z.object({
 	id: z.string().regex(UUID_RE, "id must be UUID v4"),
 	name: z.string(),
@@ -79,6 +88,7 @@ export const budgetsSchema = z.object({
 export const accountsSchema = z.object({
 	id: z.string().regex(UUID_RE, "id must be UUID v4"),
 	budget_id: z.string().regex(UUID_RE, "budget_id must be UUID v4"),
+	currency_iso_code: currencyIsoCodeSchema,
 	name: z.string(),
 	type: z.string(),
 	on_budget: z.boolean(),
@@ -108,6 +118,7 @@ export const accountStatsSchema = z
 		id: z.string(),
 		account_id: z.string().regex(UUID_RE, "account_id must be UUID v4"),
 		budget_id: z.string().regex(UUID_RE, "budget_id must be UUID v4"),
+		currency_iso_code: currencyIsoCodeSchema,
 		observed_on: z
 			.string()
 			.regex(ISO_DATE_RE, "observed_on must be ISO-8601 date"),
@@ -132,6 +143,7 @@ export const categoryGroupsSchema = z.object({
 export const categoriesSchema = z.object({
 	id: z.string().regex(UUID_RE, "id must be UUID v4"),
 	budget_id: z.string().regex(UUID_RE, "budget_id must be UUID v4"),
+	currency_iso_code: currencyIsoCodeSchema,
 	category_group_id: z
 		.string()
 		.regex(UUID_RE, "category_group_id must be UUID v4"),
@@ -196,6 +208,7 @@ export const transactionsSchema = z.object({
 			"id must be UUID, optionally with _t and/or _<date> suffix",
 		),
 	budget_id: z.string().regex(UUID_RE, "budget_id must be UUID v4"),
+	currency_iso_code: currencyIsoCodeSchema,
 	account_id: z.string().regex(UUID_RE, "account_id must be UUID v4"),
 	account_name: z.string().nullable(),
 	account_type: z.string().nullable(),
@@ -238,13 +251,14 @@ export const transactionsSchema = z.object({
 	import_payee_name_original: z.string().nullable(),
 	debt_transaction_type: z.string().nullable(),
 	is_split: z.boolean(),
-	subtransactions: z.array(z.unknown()),
+	subtransactions: z.array(subtransactionSchema),
 	deleted: z.boolean(),
 });
 
 export const scheduledTransactionsSchema = z.object({
 	id: z.string().regex(UUID_RE, "id must be UUID v4"),
 	budget_id: z.string().regex(UUID_RE, "budget_id must be UUID v4"),
+	currency_iso_code: currencyIsoCodeSchema,
 	date_first: z.string().regex(ISO_DATE_RE, "date_first must be ISO-8601 date"),
 	date_next: z.string().regex(ISO_DATE_RE, "date_next must be ISO-8601 date"),
 	frequency: z.string(),
@@ -265,7 +279,7 @@ export const scheduledTransactionsSchema = z.object({
 		.nullable(),
 	flag_color: z.string().nullable(),
 	flag_name: z.string().nullable(),
-	subtransactions: z.array(z.unknown()),
+	subtransactions: z.array(subtransactionSchema),
 	deleted: z.boolean(),
 });
 
@@ -291,6 +305,7 @@ export const monthCategoriesSchema = z
 	.object({
 		id: z.string(),
 		budget_id: z.string().regex(UUID_RE, "budget_id must be UUID v4"),
+		currency_iso_code: currencyIsoCodeSchema,
 		month: z.string().regex(ISO_DATE_RE, "month must be ISO-8601 date"),
 		category_id: z.string().regex(UUID_RE, "category_id must be UUID v4"),
 		category_name: z.string(),

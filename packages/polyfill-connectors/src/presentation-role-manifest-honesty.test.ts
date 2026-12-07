@@ -47,7 +47,6 @@ const CURRENCY_UNITS = new Set([
 ]);
 const UNDENOMINATED_AMOUNTS = new Set([
 	"amazon.orders.order_total_cents", // Orders carry formatted text, with no ISO field.
-	"ynab.transactions.amount", // The currency is on the related budget.
 ]);
 // Services that serve only US accounts may state a fixed currency on records
 // that carry no currency field. Multi-currency services name a field instead.

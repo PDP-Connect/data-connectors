@@ -9,7 +9,7 @@
 	},
 	"connector_key": "ynab",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-	"version": "0.3.37",
+	"version": "0.3.38",
 	"display_name": "YNAB",
 	"brand": {
 		"icon": "icon.svg",
@@ -243,6 +243,11 @@
 					},
 					"deleted": {
 						"type": "boolean"
+					},
+					"currency_iso_code": {
+						"type": "string",
+						"pattern": "^[A-Z]{3}$",
+						"description": "ISO currency code reported by the owning budget."
 					}
 				},
 				"required": ["id", "budget_id", "name", "type"]
@@ -335,13 +340,25 @@
 						"x_pdpp_role": "event-time"
 					},
 					"balance": {
-						"type": "integer"
+						"type": "integer",
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code",
+						"x_pdpp_role": "amount"
 					},
 					"cleared_balance": {
-						"type": "integer"
+						"type": "integer",
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code"
 					},
 					"uncleared_balance": {
-						"type": "integer"
+						"type": "integer",
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code"
+					},
+					"currency_iso_code": {
+						"type": "string",
+						"pattern": "^[A-Z]{3}$",
+						"description": "ISO currency code reported by the owning budget."
 					}
 				},
 				"required": ["id", "account_id", "budget_id", "observed_on"]
@@ -466,13 +483,20 @@
 						"type": "boolean"
 					},
 					"budgeted": {
-						"type": "integer"
+						"type": "integer",
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code"
 					},
 					"activity": {
-						"type": "integer"
+						"type": "integer",
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code"
 					},
 					"balance": {
-						"type": "integer"
+						"type": "integer",
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code",
+						"x_pdpp_role": "amount"
 					},
 					"note": {
 						"type": ["string", "null"],
@@ -497,7 +521,9 @@
 						"type": ["string", "null"]
 					},
 					"goal_target": {
-						"type": ["integer", "null"]
+						"type": ["integer", "null"],
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code"
 					},
 					"goal_target_date": {
 						"type": ["string", "null"],
@@ -510,13 +536,19 @@
 						"type": ["integer", "null"]
 					},
 					"goal_under_funded": {
-						"type": ["integer", "null"]
+						"type": ["integer", "null"],
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code"
 					},
 					"goal_overall_funded": {
-						"type": ["integer", "null"]
+						"type": ["integer", "null"],
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code"
 					},
 					"goal_overall_left": {
-						"type": ["integer", "null"]
+						"type": ["integer", "null"],
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code"
 					},
 					"goal_snoozed_at": {
 						"type": ["string", "null"],
@@ -524,6 +556,11 @@
 					},
 					"deleted": {
 						"type": "boolean"
+					},
+					"currency_iso_code": {
+						"type": "string",
+						"pattern": "^[A-Z]{3}$",
+						"description": "ISO currency code reported by the owning budget."
 					}
 				},
 				"required": ["id", "budget_id", "name"]
@@ -671,6 +708,7 @@
 		},
 		{
 			"name": "transactions",
+			"required": true,
 			"description": "Transactions across all selected budgets and accounts. Amounts in YNAB milliunits (1000 milliunits = 1 currency unit).",
 			"display": {
 				"label": "Your transactions",
@@ -704,7 +742,8 @@
 					"amount": {
 						"x_pdpp_role": "amount",
 						"x_pdpp_type": "currency_milliunits",
-						"type": "integer"
+						"type": "integer",
+						"x_pdpp_currency_field": "currency_iso_code"
 					},
 					"payee_id": {
 						"type": ["string", "null"]
@@ -759,10 +798,31 @@
 						"type": "boolean"
 					},
 					"subtransactions": {
-						"type": "array"
+						"type": "array",
+						"items": {
+							"type": "object",
+							"properties": {
+								"amount": {
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code",
+									"x_pdpp_role": "amount"
+								},
+								"currency_iso_code": {
+									"type": "string",
+									"pattern": "^[A-Z]{3}$",
+									"description": "ISO currency code reported by the owning budget."
+								}
+							}
+						}
 					},
 					"deleted": {
 						"type": "boolean"
+					},
+					"currency_iso_code": {
+						"type": "string",
+						"pattern": "^[A-Z]{3}$",
+						"description": "ISO currency code reported by the owning budget."
 					}
 				},
 				"required": ["id", "budget_id", "account_id", "date", "amount"]
@@ -944,7 +1004,10 @@
 						"type": "string"
 					},
 					"amount": {
-						"type": "integer"
+						"type": "integer",
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code",
+						"x_pdpp_role": "amount"
 					},
 					"account_id": {
 						"type": "string"
@@ -979,10 +1042,31 @@
 						"type": ["string", "null"]
 					},
 					"subtransactions": {
-						"type": "array"
+						"type": "array",
+						"items": {
+							"type": "object",
+							"properties": {
+								"amount": {
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code",
+									"x_pdpp_role": "amount"
+								},
+								"currency_iso_code": {
+									"type": "string",
+									"pattern": "^[A-Z]{3}$",
+									"description": "ISO currency code reported by the owning budget."
+								}
+							}
+						}
 					},
 					"deleted": {
 						"type": "boolean"
+					},
+					"currency_iso_code": {
+						"type": "string",
+						"pattern": "^[A-Z]{3}$",
+						"description": "ISO currency code reported by the owning budget."
 					}
 				},
 				"required": [
@@ -1151,20 +1235,29 @@
 						"type": ["string", "null"]
 					},
 					"budgeted": {
-						"type": "integer"
+						"type": "integer",
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code"
 					},
 					"activity": {
-						"type": "integer"
+						"type": "integer",
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code"
 					},
 					"balance": {
-						"type": "integer"
+						"type": "integer",
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code",
+						"x_pdpp_role": "amount"
 					},
 					"goal_type": {
 						"type": ["string", "null"],
 						"enum": ["TB", "TBD", "MF", "NEED", "DEBT", null]
 					},
 					"goal_target": {
-						"type": ["integer", "null"]
+						"type": ["integer", "null"],
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code"
 					},
 					"goal_percentage_complete": {
 						"type": ["integer", "null"]
@@ -1176,13 +1269,19 @@
 						"type": ["string", "null"]
 					},
 					"goal_under_funded": {
-						"type": ["integer", "null"]
+						"type": ["integer", "null"],
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code"
 					},
 					"goal_overall_funded": {
-						"type": ["integer", "null"]
+						"type": ["integer", "null"],
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code"
 					},
 					"goal_overall_left": {
-						"type": ["integer", "null"]
+						"type": ["integer", "null"],
+						"x_pdpp_type": "currency_milliunits",
+						"x_pdpp_currency_field": "currency_iso_code"
 					},
 					"hidden": {
 						"type": "boolean"
@@ -1193,6 +1292,11 @@
 					},
 					"deleted": {
 						"type": "boolean"
+					},
+					"currency_iso_code": {
+						"type": "string",
+						"pattern": "^[A-Z]{3}$",
+						"description": "ISO currency code reported by the owning budget."
 					}
 				},
 				"required": ["id", "budget_id", "month", "category_id", "category_name"]
