@@ -675,7 +675,7 @@ test("collect: an outage partway keeps what was read and moves the cursor only o
 	});
 });
 
-test("collect: rows none of which parse mean COROS changed shape: source_unreadable, nothing emitted", async () => {
+test("collect: a readable response containing only bad rows still advances the cursor", async () => {
 	const data = fixtureData();
 	data.days = [{ happenDay: "20261108.5" }, { happenDay: "20261109.5" }];
 	const { page } = fakePage(corosApi(data));
@@ -684,13 +684,16 @@ test("collect: rows none of which parse mean COROS changed shape: source_unreada
 	});
 	await collectCorosBrowser(ctx, FAST, NOW);
 	assert.equal(records.length, 0);
-	assert.deepEqual(skipsOf(messages)[0]?.slice(0, 2), [
-		"daily_metrics",
-		"source_unreadable",
-	]);
+	assert.deepEqual(skipsOf(messages), []);
+	assert.ok(messages.some((m) => m.type === "PROGRESS" && (m.count ?? 0) > 0));
+	assert.deepEqual(statesOf(messages).daily_metrics, {
+		v: 1,
+		floor: "2026-05-14",
+		next_day: "2026-11-12",
+	});
 });
 
-test("collect: one unreadable row among good ones preserves good records without advancing the failed window", async () => {
+test("collect: one unreadable row among good ones reports the bad row and advances through the good windows", async () => {
 	const data = fixtureData();
 	const base = data.activities[1] as Record<string, unknown>;
 	data.activities.push({ ...base, labelId: "476000000000000299", avgHr: 900 });
@@ -700,17 +703,11 @@ test("collect: one unreadable row among good ones preserves good records without
 	assert.equal(idsOf(records, "activities").length, 3);
 	const progress = messages.find((m) => m.type === "PROGRESS");
 	assert.equal(progress?.type === "PROGRESS" && progress.count, 1);
-	assert.deepEqual(skipsOf(messages), [
-		[
-			"activities",
-			"collection_interrupted",
-			{ action: "retry_by_runtime", retryable: true },
-		],
-	]);
+	assert.deepEqual(skipsOf(messages), []);
 	assert.deepEqual(statesOf(messages).activities, {
 		v: 1,
 		floor: "2016-01-01",
-		next_day: "2026-11-04",
+		next_day: "2026-11-12",
 	});
 });
 

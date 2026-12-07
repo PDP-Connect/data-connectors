@@ -812,14 +812,11 @@ async function collectDays(
 			failure = read;
 			break;
 		}
-		const records = read.built.filter((r): r is RecordData => r !== null);
-		// Rows, and not one of them readable: COROS changed their shape.
-		if (records.length === 0 && read.built.length > 0) {
-			failure = SHAPELESS(`Every ${stream} row of a window`);
-			break;
-		}
-		let unreadableInWindow = read.built.length - records.length;
-		for (const record of records) {
+		for (const record of read.built) {
+			if (record === null) {
+				unreadable += 1;
+				continue;
+			}
 			if (Number.isFinite(untilMs)) {
 				const startMs = Date.parse(String(record.start_at));
 				if (Number.isFinite(startMs) && startMs >= untilMs) {
@@ -834,17 +831,7 @@ async function collectDays(
 			const id = String(record.id);
 			if (seen.has(id)) continue;
 			if (await emitClean(ctx, stream, record)) seen.add(id);
-			else unreadableInWindow += 1;
-		}
-		unreadable += unreadableInWindow;
-		if (unreadableInWindow > 0) {
-			failure = {
-				ok: false,
-				reason: "collection_interrupted",
-				message:
-					"Some COROS records for this period could not be read. Sync again to complete this period.",
-			};
-			break;
+			else unreadable += 1;
 		}
 		readTo = window.to;
 	}
