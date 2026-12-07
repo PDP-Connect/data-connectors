@@ -245,7 +245,6 @@ export class CollectionOutcome {
 				deferred ||
 				uncovered ||
 				skip.reason === "stream_collection_failed" ||
-					skip.reason === "export_pending" ||
 				/(^|_)(partial|bounded|incomplete|truncated|deferred|unconfirmed)(_|$)/.test(
 					String(skip.reason),
 				) ||

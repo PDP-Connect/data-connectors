@@ -1277,34 +1277,50 @@ for (const [label, scopes] of [
 }
 
 test("Claude request bookkeeping survives a collection skip without proving coverage", { timeout: 60_000 }, async () => {
-	const scope = "chatgpt.conversations";
+	const fx = await import("./fixtures/anthropic.mjs");
+	fx.reset();
+	await mkdir(root, { recursive: true });
+	const bundle = join(root, "claude-export-request.js");
+	await buildPageshim({ connector: "anthropic", outfile: bundle });
+	const scope = "claude.conversations";
 	const synced_at = "2026-01-01T00:00:00Z";
-	const pending_export = {
-		organization_id: "fixture-org",
-		nonce: "fixture-nonce",
-		requested_at: "2026-01-02T00:00:00Z",
+	const prior = { [scope]: { synced_at } };
+	const fixtures = {
+		...fx.pageshimCase.fixtures,
+		resolve(url, request) {
+			if (new URL(url).pathname.endsWith("/export_data"))
+				return {
+					status: 429,
+					contentType: "application/json",
+					body: "{}",
+				};
+			return fx.pageshimCase.fixtures.resolve(url, request);
+		},
 	};
-	const run = await runCoverageOutcome([
-		{
-			type: "STATE",
-			stream: "conversations",
-			export_request_only: true,
-			cursor: { synced_at, pending_export },
-		},
-		{
-			type: "SKIP_RESULT",
-			stream: "conversations",
-			reason: "export_pending",
-			message: "Export is still pending.",
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		},
-	], { initialState: { [scope]: { synced_at } } });
+	for (const supportsStateArgument of [true, false]) {
+		const run = await runHarness({
+			bundle,
+			fixtures,
+			scopes: [scope],
+			initialState: prior,
+			supportsStateArgument,
+			resultStreaming: true,
+			resultSpoolDirectory: join(root, `claude-export-request-${supportsStateArgument}`),
+			fixtureReady: true,
+			timerScale: 0.02,
+		});
 
-	assertCleanRun(run);
-	assert.deepEqual(run.ret, { ok: true });
-	assert.deepEqual(run.states[scope], { synced_at, pending_export });
-	assert.deepEqual(run.streamDone.covered, []);
-	assert.deepEqual(run.streamDone.wholeStreamEvidence, {});
-	assert.equal(run.streamDone.errors[0].code, "export_pending");
-	assert.equal(run.streamDone.errors[0].errorClass, "partial");
+		assertCleanRun(run);
+		assert.deepEqual(run.ret, { ok: true });
+		assert.deepEqual(run.streamDone.covered, []);
+		assert.deepEqual(run.streamDone.wholeStreamEvidence, {});
+		assert.equal(run.streamDone.errors[0].code, "export_rate_limited");
+		assert.equal(run.states[scope].synced_at, synced_at);
+		if (supportsStateArgument) {
+			assert.equal(run.stateMessages.length, 1);
+			assert.equal(typeof run.states[scope].export_retry_not_before, "string");
+		} else {
+			assert.deepEqual(run.stateMessages, []);
+		}
+	}
 });

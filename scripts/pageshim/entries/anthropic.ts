@@ -11,6 +11,7 @@
 // pending exports, but not one-shot URLs from newer multi-part exports.
 import { collectAnthropic } from "../../../connectors/anthropic/index.ts";
 import { validateRecord } from "../../../connectors/anthropic/schemas.ts";
+import type { BrowserCollectContext } from "../../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { definePageShimEntry, type ShimPage } from "../runtime.ts";
 import {
 	bindExportHost,
@@ -24,6 +25,8 @@ import { applyRequestedTimeRanges } from "../requested-time-range.ts";
 // Defined by build.mjs from connectors/anthropic/manifest.json.
 declare const PAGESHIM_CONNECTOR_VERSION: string;
 declare const PAGESHIM_CONNECTOR_STREAMS: string[];
+// The PageShim runner argument is absent on hosts that cannot save STATE.
+declare const initialState: unknown;
 
 const CLAUDE_ORIGIN = "https://claude.ai";
 const STREAMS = PAGESHIM_CONNECTOR_STREAMS;
@@ -90,15 +93,38 @@ definePageShimEntry((page) => {
 				host.requestedScopeEntries?.(),
 				"claude",
 			);
+			const collect = ctx as unknown as BrowserCollectContext;
 			return collectAnthropic({
-				...ctx,
-				page: withExportDownloads(ctx.page as object),
+				...collect,
+				emit: async (message) => {
+					if (message.type === "STATE" &&
+						"export_request_only" in message &&
+						message.export_request_only === true
+					) {
+						// Save the request through the host's private state channel
+						// without offering it as collection evidence to the runtime.
+						if (typeof initialState !== "undefined") {
+							await host.setData("STATE", {
+								type: "STATE",
+								stream: `claude.${message.stream}`,
+								cursor: message.cursor,
+							});
+						}
+						return;
+					}
+					await collect.emit(
+						message.type === "SKIP_RESULT" && message.reason === "export_pending"
+							? { ...message, reason: "export_pending_deferred" }
+							: message,
+					);
+				},
+				page: withExportDownloads(collect.page),
 				readZipEntryChunk: readSavedZipEntryChunk,
 				hasPartialArchive,
 				entriesValidated: true,
 				setExportCover,
 				storeSourceRecords: false,
-			} as never);
+			});
 		},
 		// blob_ref names a host blob that this host does not store; drop it
 		// rather than hand the app a reference it cannot resolve.
