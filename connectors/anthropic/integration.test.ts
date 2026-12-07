@@ -1919,7 +1919,11 @@ test("collectAnthropic: multi-part manifest with no recognized category part -> 
 		.filter((m) => m.type === "PROGRESS")
 		.map((m) => (m as { message: string }).message)
 		.join("\n");
-	assert.match(diagnostics.join("\n"), /memories\/memories\.json/);
+	assert.match(
+		diagnostics.join("\n"),
+		/export_categories_without_stream.*memories/,
+	);
+	assert.ok(!page.gotoCalls.some((url) => url.endsWith("/part-token-mem")));
 	assert.doesNotMatch(progressText, /not emitted|memories\.json/);
 });
 
@@ -2239,28 +2243,11 @@ for (const scenario of [
 
 		const skips = skipsOf(protocolMessages);
 		assert.deepEqual(
-			skips.map((s) => s.stream).sort(),
-			[
-				...(scenario.label === "conversations under a renamed category"
-					? ARCHIVE_STREAMS
-					: ["conversations", "messages"]),
-			].sort(),
+			skips.map((s) => s.stream),
+			["conversations", "messages"],
 		);
-		assert.ok(
-			skips.every(
-				(s) =>
-					s.reason ===
-					(scenario.label === "conversations under a renamed category"
-						? "export_manifest_incomplete"
-						: "export_conversations_missing"),
-			),
-		);
-		assertNoSyncedAt(
-			protocolMessages,
-			scenario.label === "conversations under a renamed category"
-				? ARCHIVE_STREAMS
-				: ["conversations", "messages"],
-		);
+		assert.ok(skips.every((s) => s.reason === "export_conversations_missing"));
+		assertNoSyncedAt(protocolMessages, ["conversations", "messages"]);
 		assert.equal(emitted.filter((r) => r.stream === "conversations").length, 0);
 		assert.equal(emitted.filter((r) => r.stream === "projects").length, 1);
 		const conversationsState = statesOf(protocolMessages).findLast(
@@ -2805,12 +2792,11 @@ test("collectAnthropic: nonce download that is a split-export manifest imports e
 	const categoryLine = diagnostics.find((line) =>
 		line.startsWith("[anthropic-diagnostic] export_categories_without_stream "),
 	);
-	assert.match(categoryLine ?? "", /memories \(1 entry\)/);
-	assert.match(categoryLine ?? "", /design_chats \(1 entry\)/);
+	assert.match(categoryLine ?? "", /memories, design_chats/);
 	assertUserFacingProgress(protocolMessages);
 });
 
-test("collectAnthropic: split-export manifest returned by POST export_data imports every category part", async () => {
+test("collectAnthropic: split-export manifest returned by POST export_data imports the consumed category parts", async () => {
 	const downloads = await splitExportDownloads();
 	const { ctx, emitted, page, protocolMessages } = makeContext({
 		streams: ["account_profile", ...CONTENT_STREAMS],
@@ -2841,7 +2827,80 @@ test("collectAnthropic: split-export manifest returned by POST export_data impor
 	assert.deepEqual(skipsOf(protocolMessages), []);
 });
 
+for (const [label, metadataPart, version, incompleteStreams] of [
+	["extra categories leave all six streams complete", 0, "1.0", []],
+	[
+		"a metadata numbering gap skips only the profile",
+		1,
+		"1.0",
+		["account_profile"],
+	],
+	[
+		"an unknown manifest version skips all export streams",
+		0,
+		"2.0",
+		ALL_EXPORT_STREAMS,
+	],
+] as const) {
+	test(`live split-export shape: ${label}`, async () => {
+		const downloads = await splitExportDownloads();
+		const manifest = JSON.parse(
+			readFileSync(join(SPLIT_EXPORT_DIR, "manifest-live-shape.json"), "utf8"),
+		) as {
+			version: string;
+			data_files: Array<{ category: string; part: number; export_url: string }>;
+		};
+		const metadata = manifest.data_files.find(
+			(file) => file.category === "light_metadata",
+		);
+		assert.ok(metadata);
+		metadata.part = metadataPart;
+		manifest.version = version;
+		const unconsumedZip = await buildManifestPartZip([
+			{ name: "unconsumed.json", content: [] },
+		]);
+		for (const category of ["frames", "artifact_data", "claude_code_cloud"]) {
+			downloads.zipsByToken.set(`synthetic-part-${category}`, unconsumedZip);
+		}
+		const { ctx, page, emitted, protocolMessages } = makeContext({
+			streams: ["account_plan", ...ALL_EXPORT_STREAMS],
+			fetchStub: async (url) =>
+				url.endsWith("/export_data")
+					? jsonResponse(202, manifest)
+					: jsonResponse(200, ORG_RESPONSE),
+		});
+		serveSplitExport(page, "no-nonce", downloads);
 
+		await collectAnthropic(ctx);
+
+		assert.deepEqual(recordCounts(emitted), {
+			account_plan: 1,
+			account_profile: 1,
+			conversations: 2,
+			messages: 3,
+			projects: 2,
+			project_documents: 1,
+		});
+		assert.deepEqual(
+			skipsOf(protocolMessages).map(({ stream, reason }) => [stream, reason]),
+			incompleteStreams.map((stream) => [stream, "export_manifest_incomplete"]),
+		);
+		assert.deepEqual(
+			statesOf(protocolMessages)
+				.filter(({ cursor }) => (cursor as Record<string, unknown>).synced_at)
+				.map(({ stream }) => stream),
+			version === "1.0" ? CONTENT_STREAMS : [],
+		);
+		assert.deepEqual(
+			page.gotoCalls.filter((url) => url.includes("/download/")),
+			manifest.data_files
+				.filter(({ category }) =>
+					["light_metadata", "projects", "conversations"].includes(category),
+				)
+				.map(({ export_url }) => export_url),
+		);
+	});
+}
 
 /** The split-export fixture without its projects part, as Claude delivers it
  * for an account with no projects (verified on a test account 2026-11-04). */
@@ -3412,7 +3471,6 @@ for (const mode of ["buffered", "streaming", "manifest"] as const) {
 }
 
 for (const [label, options] of [
-	["unknown category", { unknownPart: true }],
 	["missing manifest download", { missingPart: true }],
 	["wrong total files", { wrongTotal: true }],
 	["missing declared part index", { partGap: true }],
@@ -3427,6 +3485,12 @@ for (const [label, options] of [
 		assert.equal(proofs.length, 0);
 	});
 }
+test("collectAnthropic: completion evidence manifest ignores an unknown category", async () => {
+	const { proofs } = await runCompletionExport("manifest", CONVERSATIONS_JSON, {
+		unknownPart: true,
+	});
+	assert.equal(proofs.length, 1);
+});
 for (const mode of ["buffered", "streaming"] as const) {
 	test(`collectAnthropic: completion evidence ${mode} refuses unknown archive entry`, async () => {
 		const { proofs } = await runCompletionExport(mode, CONVERSATIONS_JSON, {
@@ -4206,13 +4270,6 @@ async function runPartitions(
 	});
 }
 
-function assertNoProofs(run: Awaited<ReturnType<typeof runPartitions>>) {
-	assert.deepEqual(
-		run.proofs.map((proof) => proof.stream),
-		[],
-	);
-}
-
 function assertStreamsSkipped(
 	run: Awaited<ReturnType<typeof runPartitions>>,
 	streams: string[],
@@ -4328,15 +4385,17 @@ test("manifest partitions: a projects gap (0 and 2) withholds proofs", async () 
 	assertSelfMapped(run, "conversations", 1);
 	assertSelfMapped(run, "messages", 1);
 });
-test("manifest partitions: light_metadata part 1 without part 0 gives no profile or other proof", async () => {
+test("manifest partitions: light_metadata part 1 without part 0 skips only the profile", async () => {
 	const run = await runPartitions([
 		conversationsPart(),
 		{ category: "projects", part: 0, entries: projectEntry(0) },
 		{ category: "light_metadata", part: 1, entries: OWNER_USERS },
 	]);
-	assertStreamsSkipped(run, ARCHIVE_STREAMS);
+	assertStreamsSkipped(run, ["account_profile"]);
+	assertSelfMapped(run, "conversations", 1);
+	assertSelfMapped(run, "projects", 1);
 });
-test("manifest partitions: duplicate light_metadata part 0 withholds proofs", async () => {
+test("manifest partitions: duplicate light_metadata part 0 skips only the profile", async () => {
 	const run = await runPartitions([
 		conversationsPart(),
 		{ category: "projects", part: 0, entries: projectEntry(0) },
@@ -4349,7 +4408,9 @@ test("manifest partitions: duplicate light_metadata part 0 withholds proofs", as
 			],
 		},
 	]);
-	assertStreamsSkipped(run, ARCHIVE_STREAMS);
+	assertStreamsSkipped(run, ["account_profile"]);
+	assertSelfMapped(run, "conversations", 1);
+	assertSelfMapped(run, "projects", 1);
 });
 test("manifest partitions: duplicate or missing conversations parts still withhold proofs", async () => {
 	for (const conversations of [
@@ -4460,7 +4521,7 @@ test("manifest category boundary: absent conversations with a cross-classified c
 	assertSelfMapped(run, "project_documents", 2);
 });
 
-test("manifest category boundary: absent light_metadata withholds every proof while records are delivered", async () => {
+test("manifest category boundary: absent light_metadata skips only the profile", async () => {
 	const run = await runPartitions([
 		conversationsPart(),
 		{ category: "projects", part: 0, entries: projectEntry(0) },
@@ -4469,7 +4530,11 @@ test("manifest category boundary: absent light_metadata withholds every proof wh
 	assert.equal(run.recordsOf("messages").length, 1);
 	assert.equal(run.recordsOf("projects").length, 1);
 	assert.equal(run.recordsOf("project_documents").length, 2);
-	assertNoProofs(run);
+	assertStreamsSkipped(run, ["account_profile"]);
+	assertSelfMapped(run, "conversations", 1);
+	assertSelfMapped(run, "messages", 1);
+	assertSelfMapped(run, "projects", 1);
+	assertSelfMapped(run, "project_documents", 2);
 });
 
 test("manifest category boundary: projects found in conversations do not count toward a present projects category", async () => {
@@ -4546,14 +4611,19 @@ test("manifest category boundary: conversations found in projects do not count t
 	assertSelfMapped(run, "project_documents", 2);
 });
 
-test("manifest category boundary: global part numbering fails closed without an authoritative numbering contract", async () => {
-	assertNoProofs(
-		await runPartitions([
-			conversationsPart(0),
-			{ category: "projects", part: 1, entries: projectEntry(0) },
-			{ category: "light_metadata", part: 2, entries: OWNER_USERS },
-		]),
-	);
+test("manifest category boundary: global numbering skips categories that lack part zero", async () => {
+	const run = await runPartitions([
+		conversationsPart(0),
+		{ category: "projects", part: 1, entries: projectEntry(0) },
+		{ category: "light_metadata", part: 2, entries: OWNER_USERS },
+	]);
+	assertStreamsSkipped(run, [
+		"account_profile",
+		"projects",
+		"project_documents",
+	]);
+	assertSelfMapped(run, "conversations", 1);
+	assertSelfMapped(run, "messages", 1);
 });
 
 // Known unconsumed categories use the observed, sanitized split-export shapes.
@@ -4593,7 +4663,7 @@ test("manifest known extras: memories and design_chats coexist with proven empty
 	assert.equal(run.recordsOf("account_profile").length, 1);
 });
 
-test("manifest known extras: an unknown category still withholds every proof", async () => {
+test("manifest extras: an unknown category leaves existing streams complete", async () => {
 	const run = await runPartitions([
 		...COMPLETION_BASE_PARTS,
 		...KNOWN_EXTRA_PARTS,
@@ -4603,8 +4673,9 @@ test("manifest known extras: an unknown category still withholds every proof", a
 			entries: [{ name: "future.json", content: [] }],
 		},
 	]);
-	assert.equal(run.recordsOf("conversations").length, 1);
-	assertNoProofs(run);
+	assert.deepEqual(skipsOf(run.protocolMessages), []);
+	assertSelfMapped(run, "conversations", 1);
+	assertSelfMapped(run, "projects", 0);
 });
 
 for (const extra of KNOWN_EXTRA_PARTS) {
@@ -4629,16 +4700,17 @@ for (const extra of KNOWN_EXTRA_PARTS) {
 		["gap", [0, 2]],
 		["duplicate", [0, 0]],
 	] as const) {
-		test(`manifest known extras: ${extra.category} ${label} withholds every proof`, async () => {
+		test(`manifest known extras: ${extra.category} ${label} leaves existing streams complete`, async () => {
 			const run = await runPartitions([
 				...COMPLETION_BASE_PARTS,
 				...parts.map((part) => ({ ...extra, part })),
 			]);
-			assert.equal(run.recordsOf("conversations").length, 1);
-			assertNoProofs(run);
+			assert.deepEqual(skipsOf(run.protocolMessages), []);
+			assertSelfMapped(run, "conversations", 1);
+			assertSelfMapped(run, "projects", 0);
 		});
 	}
-	test(`manifest known extras: unreadable ${extra.category} JSON withholds every proof`, async () => {
+	test(`manifest known extras: unreadable ${extra.category} JSON is never downloaded`, async () => {
 		const { deflateRawSync } = await import("node:zlib");
 		const name = `${extra.category}/invalid.json`;
 		const invalidZip = await buildManifestPartZip([{ name, content: null }]);
@@ -4685,6 +4757,12 @@ for (const extra of KNOWN_EXTRA_PARTS) {
 			]),
 		);
 		await collectAnthropic(context.ctx);
+		assert.ok(
+			!context.page.gotoCalls.some((url) =>
+				url.endsWith(`/invalid-json-${zips.length}`),
+			),
+		);
+		assert.deepEqual(skipsOf(context.protocolMessages), []);
 		assert.equal(
 			context.protocolMessages.filter(
 				(message) =>
@@ -4696,7 +4774,7 @@ for (const extra of KNOWN_EXTRA_PARTS) {
 			context.protocolMessages.filter(
 				(message) => message.type === "DETAIL_COVERAGE",
 			).length,
-			0,
+			4,
 		);
 	});
 }
@@ -4765,7 +4843,7 @@ test("manifest known metadata: absent login history keeps archive proof", async 
 });
 
 for (const name of ["future_metadata.json", "nested/login_history.json"]) {
-	test(`manifest known metadata: unknown ${name} withholds every proof`, async () => {
+	test(`manifest known metadata: unknown ${name} skips only the profile`, async () => {
 		const run = await runPartitions(
 			FULL_FIXTURE_EMPTY_PROJECT_PARTS.map((part) => ({
 				...part,
@@ -4775,13 +4853,14 @@ for (const name of ["future_metadata.json", "nested/login_history.json"]) {
 						: part.entries,
 			})),
 		);
-		assert.equal(run.recordsOf("conversations").length, 2);
-		assertNoProofs(run);
+		assertStreamsSkipped(run, ["account_profile"]);
+		assertSelfMapped(run, "conversations", 2);
+		assertSelfMapped(run, "projects", 0);
 	});
 }
 
 for (const mode of ["buffered", "chunks"] as const) {
-	test(`manifest known metadata: unreadable login history ${mode} withholds every proof`, async () => {
+	test(`manifest known metadata: unreadable login history ${mode} skips only the profile`, async () => {
 		const { deflateRawSync } = await import("node:zlib");
 		const parts = FULL_FIXTURE_EMPTY_PROJECT_PARTS.map((part) => ({
 			...part,
@@ -4859,11 +4938,9 @@ for (const mode of ["buffered", "chunks"] as const) {
 			).length,
 			2,
 		);
-		assert.equal(
-			context.protocolMessages.filter(
-				(message) => message.type === "DETAIL_COVERAGE",
-			).length,
-			0,
+		assert.deepEqual(
+			skipsOf(context.protocolMessages).map(({ stream }) => stream),
+			["account_profile"],
 		);
 	});
 }

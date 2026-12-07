@@ -59,8 +59,8 @@
  * the verified real keys), and treats any other category (`memories`,
  * `design_chats`) as out-of-scope by category before
  * content inspection — those categories have no capability-map stream (see
- * report's CONTRACT-CHANGE-REQUEST) and are downloaded-but-not-parsed,
- * reported via PROGRESS rather than silently dropped. `light_metadata` only
+ * report's CONTRACT-CHANGE-REQUEST). Their parts are skipped and reported
+ * via PROGRESS. `light_metadata` only
  * contributes `users.json` to account_profile; login history is ignored.
  *
  * ── RESUMABILITY: OLD vs NEW FORMAT DIFFERS ─────────────────────────────
@@ -2010,8 +2010,7 @@ export async function collectAnthropic({
 		/** The manifest has no complete projects partition. That is not proof
 		 * of an empty account, so projects and project_documents are skipped. */
 		projectsBoundaryMissing = false,
-		/** An archive-wide manifest defect makes all export-derived streams uncertain. */
-		manifestArchiveIncomplete = false,
+		manifestIncompleteStreams: readonly string[] = [],
 	): Promise<void> {
 		const selectedConversations: Array<{
 			record: (typeof parsed.conversations)[number];
@@ -2152,32 +2151,25 @@ export async function collectAnthropic({
 			],
 		];
 		const skipped = new Set(conversationSkipped);
-		if (manifestArchiveIncomplete) {
-			for (const stream of [
-				ACCOUNT_PROFILE_STREAM,
-				CONVERSATIONS_STREAM,
-				MESSAGES_STREAM,
-				PROJECTS_STREAM,
-				PROJECT_DOCUMENTS_STREAM,
-			]) {
-				if (!requested.has(stream) || skipped.has(stream)) {
-					continue;
-				}
-				skipped.add(stream);
-				await emit({
-					type: "SKIP_RESULT",
-					stream,
-					reason: "export_manifest_incomplete",
-					message:
-						"The Claude export manifest is incomplete or inconsistent, so " +
-						`${stream} was not imported and was not checkpointed.`,
-					recovery_hint: {
-						action: "retry_on_connector_upgrade",
-						retryable: false,
-					},
-				});
+		for (const stream of manifestIncompleteStreams) {
+			if (!requested.has(stream) || skipped.has(stream)) {
+				continue;
 			}
-		} else if (conversationsSourceMissing || conversationsBoundaryMissing) {
+			skipped.add(stream);
+			await emit({
+				type: "SKIP_RESULT",
+				stream,
+				reason: "export_manifest_incomplete",
+				message:
+					"The Claude export manifest is incomplete or inconsistent, so " +
+					`${stream} was not imported and was not checkpointed.`,
+				recovery_hint: {
+					action: "retry_on_connector_upgrade",
+					retryable: false,
+				},
+			});
+		}
+		if (conversationsSourceMissing || conversationsBoundaryMissing) {
 			for (const stream of [CONVERSATIONS_STREAM, MESSAGES_STREAM]) {
 				if (!requested.has(stream) || skipped.has(stream)) {
 					continue;
@@ -2202,7 +2194,7 @@ export async function collectAnthropic({
 				});
 			}
 		}
-		if (!manifestArchiveIncomplete && projectsBoundaryMissing) {
+		if (projectsBoundaryMissing) {
 			for (const stream of [PROJECTS_STREAM, PROJECT_DOCUMENTS_STREAM]) {
 				if (!requested.has(stream) || skipped.has(stream)) {
 					continue;
@@ -3065,7 +3057,19 @@ export async function collectAnthropic({
 		resumableByNonce: boolean,
 	): Promise<void> {
 		const dataFiles = manifest.data_files.filter(isManifestDataFile);
-		await progress(`Downloading ${dataFiles.length} export part(s)...`, {
+		const wantsProfile = requested.has(ACCOUNT_PROFILE_STREAM);
+		const wantsContent =
+			wantsConversations || wantsMessages || wantsProjects || wantsDocuments;
+		const outOfScopeCategories = new Set<string>();
+		const partsToDownload = dataFiles.filter(({ category }) => {
+			// Both content categories can carry cross-classified records.
+			if (category === "conversations" || category === "projects")
+				return wantsContent;
+			if (category === "light_metadata") return wantsProfile;
+			outOfScopeCategories.add(category);
+			return false;
+		});
+		await progress(`Downloading ${partsToDownload.length} export part(s)...`, {
 			stream: CONVERSATIONS_STREAM,
 		});
 
@@ -3075,7 +3079,7 @@ export async function collectAnthropic({
 		// attemptDownload's single-page navigate+wait pattern (no-await-in-
 		// loops allowlisted below, same as the old poll loop's sequential
 		// awaits — see scripts/no-await-in-loops-allowlist.ts).
-		for (const dataFile of dataFiles) {
+		for (const dataFile of partsToDownload) {
 			const result = await downloadManifestPart(
 				page,
 				dataFile,
@@ -3104,32 +3108,32 @@ export async function collectAnthropic({
 				.filter((part) => part.category === category)
 				.map((part) => part.part)
 				.sort((a, b) => a - b);
-			return parts.length > 0 && parts.every((part, index) => part === index);
+			return (
+				parts.length > 0 &&
+				parts.every((part, index) => part === index) &&
+				results.every(
+					(result) =>
+						result.category !== category ||
+						result.completeJsonBoundary === true,
+				)
+			);
 		};
 		const conversationsManifestBoundary = categoryBoundary("conversations");
 		let projectsManifestBoundary = categoryBoundary("projects");
-		// Observed in parsers.ts and __fixtures__/split-export/manifest.json:
-		// these categories have no declared stream, but their parts still
-		// require the same archive accounting as consumed categories.
-		const knownUnconsumedCategories = new Set(["memories", "design_chats"]);
 		// parsers.ts and the split-export fixture document this exact name;
 		// other files inside light_metadata still have unknown semantics.
 		const knownUnconsumedMetadataFiles = new Set(["login_history.json"]);
-		const accountedCategories = [
-			"conversations",
-			"projects",
-			"light_metadata",
-			...knownUnconsumedCategories,
-		];
-		const archiveWidePartitionCategories = [
-			"light_metadata",
-			...knownUnconsumedCategories,
-		];
-		const partitionsContiguous = archiveWidePartitionCategories.every(
-			(category) =>
-				!dataFiles.some((part) => part.category === category) ||
-				categoryBoundary(category),
-		);
+		const metadataManifestBoundary =
+			categoryBoundary("light_metadata") &&
+			results.every(
+				(result) =>
+					result.category !== "light_metadata" ||
+					result.entries.every(
+						({ name, json }) =>
+							name === "users.json" ||
+							(knownUnconsumedMetadataFiles.has(name) && json !== null),
+					),
+			);
 		const manifestInventoryComplete =
 			manifest.version === "1.0" &&
 			Number.isSafeInteger(manifest.total_files) &&
@@ -3137,38 +3141,17 @@ export async function collectAnthropic({
 			dataFiles.length === manifest.data_files.length &&
 			dataFiles.every(
 				(part) =>
-					Number.isSafeInteger(part.batch_index) &&
-					part.batch_index >= 0 &&
-					Number.isSafeInteger(part.part) &&
-					part.part >= 0,
+					Number.isSafeInteger(part.batch_index) && part.batch_index >= 0,
 			) &&
 			new Set(dataFiles.map((part) => part.export_url)).size ===
 				dataFiles.length &&
 			new Set(dataFiles.map((part) => part.filename)).size === dataFiles.length;
-		const archiveManifestComplete =
-			manifestInventoryComplete &&
-			partitionsContiguous &&
-			// Missing metadata is as incomplete as a partial metadata partition.
-			categoryBoundary("light_metadata") &&
-			results.every(
-				(result) =>
-					result.completeJsonBoundary === true &&
-					accountedCategories.includes(result.category) &&
-					// safeJsonParse returns null when an extra entry is unreadable.
-					(!knownUnconsumedCategories.has(result.category) ||
-						result.entries.every((entry) => entry.json !== null)) &&
-					(result.category !== "light_metadata" ||
-						result.entries.every(
-							(entry) =>
-								!knownUnconsumedMetadataFiles.has(entry.name) ||
-								entry.json !== null,
-						)),
-			);
-		archiveComplete = completeMessages = archiveManifestComplete;
+		archiveComplete = completeMessages = manifestInventoryComplete;
 		if (
-			archiveManifestComplete &&
+			manifestInventoryComplete &&
 			!dataFiles.some((part) => part.category === "projects") &&
-			(requested.has(PROJECTS_STREAM) || requested.has(PROJECT_DOCUMENTS_STREAM)) &&
+			(requested.has(PROJECTS_STREAM) ||
+				requested.has(PROJECT_DOCUMENTS_STREAM)) &&
 			(await fetchProjectCount(page, exportOrganizationId)) === 0
 		) {
 			projectsManifestBoundary = true;
@@ -3187,8 +3170,6 @@ export async function collectAnthropic({
 		// conversations stream: a conversation item, or a literal `[]` entry
 		// in a conversations part.
 		let conversationsSourceFound = false;
-		const outOfScopeByCategory = new Map<string, number>();
-		let unaccountedEntries = false;
 		for (const result of results) {
 			const accountedMalformedConversations = new Set<unknown>();
 			// In a conversations part, a project discriminator or unmatched shape
@@ -3220,14 +3201,6 @@ export async function collectAnthropic({
 			const classified = classifyManifestPartEntries(
 				result.category,
 				result.entries,
-			);
-			unaccountedEntries ||= classified.outOfScopeEntryNames.some(
-				(name) =>
-					result.category !== "conversations" &&
-					result.category !== "projects" &&
-					!knownUnconsumedCategories.has(result.category) &&
-					(result.category !== "light_metadata" ||
-						!knownUnconsumedMetadataFiles.has(name)),
 			);
 			if (
 				result.category === "projects" &&
@@ -3281,34 +3254,11 @@ export async function collectAnthropic({
 				unclassifiedEntries[result.category] +=
 					classified.unclassifiedEntryNames.length;
 			}
-			if (classified.outOfScopeEntryNames.length > 0) {
-				outOfScopeByCategory.set(
-					result.category,
-					(outOfScopeByCategory.get(result.category) ?? 0) +
-						classified.outOfScopeEntryNames.length,
-				);
-			}
 		}
 
-		// Categories this connector declares no stream for (memories,
-		// design_chats, or any other future category) are
-		// downloaded (the manifest offers no selective fetch) but never
-		// classified for content — reported here so the run's PROGRESS log
-		// names exactly which categories were out of scope, rather than
-		// silently discarding them with no trace. Per CONTRACTS.md's
-		// ownership boundary, this connector does not invent a stream for an
-		// out-of-scope category on its own; see the report's
-		// CONTRACT-CHANGE-REQUEST for the proposed `memories`/`design_chats`
-		// field maps.
-		if (outOfScopeByCategory.size > 0) {
-			const summary = [...outOfScopeByCategory.entries()]
-				.map(
-					([category, count]) =>
-						`${category} (${count} entr${count === 1 ? "y" : "ies"})`,
-				)
-				.join(", ");
+		if (outOfScopeCategories.size > 0) {
 			connectorDiagnostic("anthropic", "export_categories_without_stream", {
-				categories: summary,
+				categories: [...outOfScopeCategories].join(", "),
 			});
 			await progress(
 				"Part of the Claude export is not supported yet and was skipped",
@@ -3331,7 +3281,11 @@ export async function collectAnthropic({
 			);
 		}
 
-		if (!recognizedPart) {
+		if (
+			!recognizedPart &&
+			rawUserProfiles.length === 0 &&
+			manifestInventoryComplete
+		) {
 			await emitLayoutUnrecognizedSkip(
 				emit,
 				progress,
@@ -3341,16 +3295,7 @@ export async function collectAnthropic({
 			return;
 		}
 
-		if (
-			!conversationsSourceFound ||
-			unclassified.length > 0 ||
-			unaccountedEntries
-		) {
-			completeMessages = false;
-		}
-		if (unclassified.length > 0 || unaccountedEntries) {
-			archiveComplete = false;
-		}
+		completeMessages &&= conversationsSourceFound;
 		conversationsBoundary =
 			conversationsManifestBoundary && conversationsSourceFound;
 		const parsed = parseClassifiedExport(rawConversations, rawProjects);
@@ -3364,7 +3309,11 @@ export async function collectAnthropic({
 			!conversationsSourceFound,
 			!conversationsManifestBoundary,
 			!projectsManifestBoundary,
-			!archiveManifestComplete || unaccountedEntries,
+			!manifestInventoryComplete
+				? EXPORT_STREAMS
+				: metadataManifestBoundary
+					? []
+					: [ACCOUNT_PROFILE_STREAM],
 		);
 	}
 }
