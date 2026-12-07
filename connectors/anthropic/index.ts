@@ -3081,8 +3081,10 @@ export async function collectAnthropic({
 		} catch {
 			verificationAbort.abort();
 			if (!dispatched) return verificationFailure;
-			const acknowledged = await budget.settleRequest(dispatched);
-			if (acknowledged?.ok) {
+			// The dispatched POST already has a browser fetch deadline or host
+			// transport timeout. Drain that receipt before returning from this run.
+			const acknowledged = await dispatched;
+			if (acknowledged.ok) {
 				return {
 					...verificationFailure,
 					exportMayHaveStarted: true,
@@ -3091,7 +3093,7 @@ export async function collectAnthropic({
 						: {}),
 				};
 			}
-			if (!acknowledged || acknowledged.requestTimedOut)
+			if (acknowledged.requestTimedOut)
 				return { ...verificationFailure, exportMayHaveStarted: true };
 			if (acknowledged.status !== 0 && !acknowledged.verificationRequired)
 				return acknowledged;

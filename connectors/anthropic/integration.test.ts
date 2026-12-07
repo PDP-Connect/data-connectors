@@ -2748,7 +2748,7 @@ const fakeChallengeFetch: FetchStub = async (url) =>
 				error: { details: { error_code: "action_verification_required" } },
 			});
 
-test("collectAnthropic: the verification deadline and acknowledgment window bound a stalled initial export evaluation", async () => {
+test("collectAnthropic: a transport timeout after the verification deadline saves request cooldown", async () => {
 	const clock = fakeVerificationClock();
 	const { ctx, page, protocolMessages } = makeContext({
 		streams: ["conversations"],
@@ -2775,19 +2775,9 @@ test("collectAnthropic: the verification deadline and acknowledgment window boun
 	await entered.promise;
 	clock.advance(50);
 	await new Promise<void>((resolve) => setImmediate(resolve));
-	clock.advance(1_000);
-	const completed = await Promise.race([
-		run.then(() => true),
-		new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
-	]);
-	// Drain the inert stand-in even on a failing implementation.
-	pending.resolve({ ok: false, status: 500, format: null });
+	// The transport owns cancellation after dispatch.
+	pending.resolve({ ok: false, status: 0, format: null, requestTimedOut: true });
 	await run;
-	assert.equal(
-		completed,
-		true,
-		"the result cannot wait for the evaluator to settle",
-	);
 	expectVerificationSkip(protocolMessages);
 	const [bookkeeping] = statesOf(protocolMessages);
 	assert.equal(
@@ -2945,12 +2935,14 @@ test("collectAnthropic: a late export acknowledgment saves the nonce for the nex
 		},
 		fetchStub: fakeChallengeFetch,
 	});
+	let posts = 0;
 	const evaluate = page.evaluate.bind(page);
 	page.evaluate = function <T, A>(
 		fn: (arg: A) => Promise<T> | T,
 		arg?: A,
 	): Promise<T> {
 		if (arg && typeof arg === "object" && "orgId" in arg) {
+			posts += 1;
 			entered.resolve(undefined);
 			return response.promise as Promise<T>;
 		}
@@ -2960,6 +2952,9 @@ test("collectAnthropic: a late export acknowledgment saves the nonce for the nex
 	await entered.promise;
 	clock.advance(50);
 	await new Promise<void>((resolve) => setImmediate(resolve));
+	// Let the old one-second receipt cutoff pass before the bridge responds.
+	clock.advance(1_001);
+	await new Promise<void>((resolve) => setImmediate(resolve));
 	response.resolve({
 		ok: true,
 		status: 202,
@@ -2967,6 +2962,7 @@ test("collectAnthropic: a late export acknowledgment saves the nonce for the nex
 		nonce: "late-fixture-nonce",
 	});
 	await run;
+	assert.equal(posts, 1);
 
 	assert.equal(
 		page.gotoCalls.some((url) => url.includes("late-fixture-nonce")),

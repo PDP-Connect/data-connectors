@@ -6,10 +6,6 @@ export interface ExportVerificationClock {
 	schedule: (alarm: () => void, waitMs: number) => () => void;
 }
 
-// Allow an already-dispatched request acknowledgement to cross the host
-// bridge after the provider deadline. No new request starts in this window.
-const REQUEST_ACK_GRACE_MS = 1_000;
-
 const monotonicClock: ExportVerificationClock = {
 	now: () => performance.now(),
 	schedule(alarm, waitMs) {
@@ -27,17 +23,6 @@ export function createExportVerificationDeadline(
 	const expired = () =>
 		new Error("Claude export verification deadline expired");
 	return {
-		async settleRequest<T>(request: Promise<T>): Promise<T | undefined> {
-			let clear: (() => void) | undefined;
-			const timeout = new Promise<undefined>((resolve) => {
-				clear = clock.schedule(() => resolve(undefined), REQUEST_ACK_GRACE_MS);
-			});
-			try {
-				return await Promise.race([request, timeout]);
-			} finally {
-				clear?.();
-			}
-		},
 		async wait<T>(
 			start: (remainingMs: number) => Promise<T>,
 			signal?: AbortSignal,
