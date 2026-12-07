@@ -25,6 +25,8 @@ const ICAL_TEXT_ESCAPE_RE = /\\([nN,;\\])/g;
 export const ICS_EXT_RE = /\.ics$/i;
 export const RETRYABLE_FETCH_RE = /ECONN|fetch failed/i;
 export const ICAL_LINE_SPLIT_RE = /\r?\n/;
+const ICAL_BEGIN_CALENDAR_RE = /^BEGIN:VCALENDAR$/i;
+const ICAL_END_CALENDAR_RE = /^END:VCALENDAR$/i;
 
 // ─── Low-level helpers ─────────────────────────────────────────────────
 
@@ -228,10 +230,25 @@ export function parseIcsWithStatus(
 	const events: IcsEvent[] = [];
 	let cur: IcsEvent | null = null;
 	let incomplete = false;
+	let sawCalendar = false;
+	let calendarOpen = false;
 	for (const raw of lines) {
 		const trimmed = raw.trim();
+		if (ICAL_BEGIN_CALENDAR_RE.test(trimmed)) {
+			if (calendarOpen || cur) incomplete = true;
+			sawCalendar = true;
+			calendarOpen = true;
+			cur = null;
+			continue;
+		}
+		if (ICAL_END_CALENDAR_RE.test(trimmed)) {
+			if (!calendarOpen || cur) incomplete = true;
+			calendarOpen = false;
+			cur = null;
+			continue;
+		}
 		if (trimmed === "BEGIN:VEVENT") {
-			if (cur) incomplete = true;
+			if (!calendarOpen || cur) incomplete = true;
 			cur = { calendar_name: calendarName, attendees: [] };
 			continue;
 		}
@@ -247,17 +264,15 @@ export function parseIcsWithStatus(
 		if (!cur) {
 			continue;
 		}
-		if (trimmed === "END:VCALENDAR" || trimmed === "BEGIN:VCALENDAR") {
-			incomplete = true;
-			cur = null;
-			continue;
-		}
 		const parsed = parseIcsLine(trimmed);
 		if (parsed) {
 			applyIcsProperty(cur, parsed);
 		}
 	}
-	return { events, incomplete: incomplete || cur !== null };
+	return {
+		events,
+		incomplete: incomplete || !sawCalendar || calendarOpen || cur !== null,
+	};
 }
 
 // ─── Event record builder + cursor helpers ─────────────────────────────
