@@ -1225,6 +1225,9 @@ export async function chatGptBackendFetchInBrowser({
 		return {
 			...(providerFetchMs === undefined ? {} : { providerFetchMs }),
 			status,
+			...(status === 403
+				? { hasAuthChallenge: res.headers.has("www-authenticate") }
+				: {}),
 			json: json as ChatGptFetchResult["json"],
 			...(retryAfter ||
 			(status === 403 && retryAfter !== null) ||
@@ -2566,6 +2569,7 @@ const MEMORIES_PATH = "/memories?include_memory_entries=true";
 
 function isOrdinaryMemoriesRefusal(result: ChatGptFetchResult): boolean {
 	if (
+		result.hasAuthChallenge ||
 		result.headers?.["retry-after"] !== undefined ||
 		result.headers?.["cf-mitigated"] !== undefined ||
 		!isChatGptJsonObject(result.json)
@@ -2583,15 +2587,26 @@ function isOrdinaryMemoriesRefusal(result: ChatGptFetchResult): boolean {
 	}
 
 	const { error } = result.json;
-	const fields = isChatGptJsonObject(error)
-		? [error.code, error.message]
-		: [error];
-	return fields.some(
-		(field) =>
-			typeof field === "string" &&
-			/\b(?:not available|unavailable|not enabled|disabled|(?:memor(?:y|ies)|feature) (?:is |are )?blocked|blocked by (?:workspace|account) (?:security )?policy)\b/iu.test(
-				field.replace(/[_-]+/gu, " "),
-			),
+	const details = isChatGptJsonObject(error) ? error : null;
+	const isPolicyCode = (code: unknown) =>
+		typeof code === "string" &&
+		/^(?:memory|memories)_(?:disabled|not_enabled|blocked_by_policy)$/u.test(
+			code,
+		);
+	const codes = [
+		result.json.code,
+		result.json.error_code,
+		details?.code,
+		details?.error_code,
+	].filter((code) => code !== undefined);
+	if (codes.length > 0) return codes.every(isPolicyCode);
+
+	const message = details ? details.message : error;
+	return (
+		typeof message === "string" &&
+		/\b(?:(?:memor(?:y|ies)) (?:is |are )?(?:disabled|not enabled|blocked)|blocked by (?:workspace|account) (?:security )?policy)\b/iu.test(
+			message,
+		)
 	);
 }
 
@@ -2641,9 +2656,9 @@ export async function runMemoriesStream(deps: StreamDeps): Promise<void> {
 		response = { status: error.httpStatus, json: null };
 	}
 	if (response.status === 403) {
-		const stillSignedIn = await deps
-			.checkMemoriesSession?.()
-			.catch(() => false);
+		const stillSignedIn =
+			isOrdinaryMemoriesRefusal(response) &&
+			(await deps.checkMemoriesSession?.().catch(() => false));
 		if (stillSignedIn !== true) {
 			throw new Error(
 				`apiFetch got 403 on GET ${MEMORIES_PATH} (auth - not retryable)`,

@@ -14233,7 +14233,7 @@ test("collectChatGpt: a verified memories refusal preserves conversations and me
 		userNode("a0", [], "ordinary fixture", "assistant"),
 		{
 			response: Response.json(
-				{ error: { message: "Data is not available" } },
+				{ error: { message: "Blocked by workspace policy" } },
 				{ status: 403 },
 			),
 			sessionResponses: [false, true],
@@ -14298,10 +14298,13 @@ for (const message of [
 for (const [reason, response, sessionResponses] of [
 	[
 		"the session has expired",
-		Response.json({ error: "Data is not available" }, { status: 403 }),
+		Response.json({ error: "Blocked by workspace policy" }, { status: 403 }),
 		[],
 	],
 	...[
+		{ error: { message: "Data is not available" } },
+		{ error: { code: "insufficient_scope", message: "Data is unavailable" } },
+		{ error: { code: "unknown_code", message: "Blocked by workspace policy" } },
 		{ error: { code: "cf_challenge" } },
 		{ error: { code: "challenge_required" } },
 		{ error: { code: "token_expired" } },
@@ -14321,9 +14324,20 @@ for (const [reason, response, sessionResponses] of [
 			] as const,
 	),
 	[
+		"the response carries a Bearer challenge",
+		Response.json(
+			{ error: { message: "Blocked by workspace policy" } },
+			{
+				status: 403,
+				headers: { "www-authenticate": 'Bearer error="insufficient_scope"' },
+			},
+		),
+		[true],
+	],
+	[
 		"the response carries cf-mitigated",
 		Response.json(
-			{ error: "Data is not available" },
+			{ error: "Blocked by workspace policy" },
 			{ status: 403, headers: { "cf-mitigated": "challenge" } },
 		),
 		[true],
@@ -14331,7 +14345,7 @@ for (const [reason, response, sessionResponses] of [
 	[
 		"the response carries retry-after",
 		Response.json(
-			{ error: "Data is not available" },
+			{ error: "Blocked by workspace policy" },
 			{ status: 403, headers: { "retry-after": "5" } },
 		),
 		[true],
