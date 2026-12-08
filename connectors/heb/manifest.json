@@ -9,7 +9,7 @@
 	},
 	"connector_key": "heb",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-	"version": "0.6.40",
+	"version": "0.6.41",
 	"display_name": "H-E-B",
 	"brand": {
 		"icon": "icon.svg",
@@ -265,6 +265,7 @@
 						"type": ["string", "null"]
 					},
 					"line_total_cents": {
+						"x_pdpp_role": "amount",
 						"x_pdpp_type": "currency_minor_units",
 						"x_pdpp_currency": "USD",
 						"type": ["integer", "null"]

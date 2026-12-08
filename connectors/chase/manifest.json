@@ -542,6 +542,7 @@
 						"description": "QFX DTASOF — when Chase measured the balance."
 					},
 					"ledger_balance_cents": {
+						"x_pdpp_role": "amount",
 						"x_pdpp_type": "currency_minor_units",
 						"x_pdpp_currency_field": "currency",
 						"type": ["integer", "null"],

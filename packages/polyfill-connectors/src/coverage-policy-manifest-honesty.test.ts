@@ -257,7 +257,7 @@ const KNOWN_MISSING_REQUIRED = new Map([
 	// The schema gained an optional currency property; the stream still has the
 	// same implicit required default. Its balances then gained currency units
 	// that name that property, and dropped the amount role, with the same default.
-	["chase.balances", "9da3ca1e90bcc6e6"],
+	["chase.balances", "6613ea390b092d9f"], // re-frozen: amount role declaration only
 	// consent_time_field moved from create_time to update_time; the stream still
 	// has the same implicit required default.
 	// The already-integrated memories.type schema changed this fingerprint before
@@ -354,12 +354,12 @@ const KNOWN_MISSING_REQUIRED = new Map([
 	["twitter_archive.direct_messages", "2b3c295be264d6ac"],
 	["uber.trips", "e5a6e4ab2ce5e2f6"],
 	["usaa.accounts", "e84b330b3528e79a"],
-	["usaa.account_stats", "0d666fc52e4d1396"], // re-frozen: currency declarations and event-time role edit only
+	["usaa.account_stats", "caf8df841e0c36fd"], // re-frozen: amount role declaration only
 	["usaa.transactions", "10acd92563f820bd"],
 	["usaa.statements", "88963a59e76fe12e"],
 	["usaa.inbox_messages", "87b8505cb1e29936"],
 	["usaa.credit_card_billing", "cbbb29355db0e09c"],
-	["usaa.credit_card_billing_stats", "995822529931b96b"], // re-frozen: currency declarations and event-time role edit only
+	["usaa.credit_card_billing_stats", "eb0ba50b4dd23923"], // re-frozen: amount role declaration only
 	["whatsapp.chats", "f3d331ce4bad905c"], // re-frozen: event-time role edit only
 	["whatsapp.messages", "0ca393093fdd3ee7"],
 	["whatsapp.attachments", "b34fceb4e643d2b0"],
