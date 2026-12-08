@@ -78,6 +78,7 @@ type AnthropicTestOverrides = {
 	inlineTextMaxUnits?: number;
 	initialDelayMs?: number;
 	exportVerificationWaitMs?: number;
+	exportVerificationClock?: import("./export-verification-deadline.ts").ExportVerificationClock;
 };
 
 // ─── Fake page: runs evaluate() callbacks locally against a fetch stub ────
@@ -2650,14 +2651,15 @@ for (const verified of [true, false]) {
 			},
 		});
 		await collectAnthropic(ctx);
-		assert.equal(interactions, 1);
-		assert.equal(exportPosts, verified ? 3 : 1);
+		assert.equal(interactions, verified ? 1 : 0);
+		assert.equal(exportPosts, verified ? 3 : 0);
 		assert.deepEqual(page.timeoutCalls, verified ? [10_000, 10_000] : []);
-		assert.ok(
+		assert.equal(
 			protocolMessages.some(
 				(msg) =>
 					msg.type === "PROGRESS" && msg.message === VERIFICATION_INSTRUCTION,
 			),
+			verified,
 		);
 		assert.deepEqual(
 			emitted.map(({ stream, data }) => [stream, data]),
@@ -2693,6 +2695,432 @@ for (const verified of [true, false]) {
 	});
 }
 
+function pendingVerificationValue<T>() {
+	let resolve!: (value: T) => void;
+	const promise = new Promise<T>((done) => {
+		resolve = done;
+	});
+	return { promise, resolve };
+}
+
+function fakeVerificationClock() {
+	let now = 0;
+	const timers = new Set<{ due: number; call: () => void }>();
+	return {
+		now: () => now,
+		schedule(call: () => void, waitMs: number) {
+			const timer = { due: now + waitMs, call };
+			timers.add(timer);
+			return () => {
+				timers.delete(timer);
+			};
+		},
+		advance(ms: number) {
+			now += ms;
+			for (const timer of timers) {
+				if (now >= timer.due) {
+					timers.delete(timer);
+					timer.call();
+				}
+			}
+		},
+	};
+}
+
+function expectVerificationSkip(messages: EmittedMessage[]) {
+	const [skip] = skipsOf(messages);
+	assert.ok(skip);
+	assert.equal(skip.reason, "export_verification_required");
+	assert.equal(skip.message, VERIFICATION_INSTRUCTION);
+	assert.deepEqual(skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+}
+
+const fakeChallengeFetch: FetchStub = async (url) =>
+	url.endsWith("/api/organizations")
+		? jsonResponse(200, ORG_RESPONSE)
+		: jsonResponse(403, {
+				error: { details: { error_code: "action_verification_required" } },
+			});
+
+test("collectAnthropic: a stalled Desktop POST keeps the cooldown and cursor", { timeout: 1_000 }, async (t) => {
+	const clock = fakeVerificationClock();
+	const entered = pendingVerificationValue<void>();
+	const syncedAt = "2026-01-01T00:00:00.000Z";
+	const { ctx, page, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		state: { conversations: { synced_at: syncedAt } },
+		testOverrides: {
+			exportVerificationWaitMs: 50,
+			exportVerificationClock: clock,
+		},
+		fetchStub: fakeChallengeFetch,
+	});
+	let posts = 0;
+	const evaluate = page.evaluate.bind(page);
+	page.evaluate = function <T, A>(fn: (arg: A) => Promise<T> | T, arg?: A): Promise<T> {
+		if (arg && typeof arg === "object" && "orgId" in arg) {
+			posts += 1;
+			entered.resolve(undefined);
+			return new Promise<T>(() => {});
+		}
+		return evaluate(fn, arg);
+	};
+	// Keep the event loop alive so the test timeout can report a stuck run.
+	const keepAlive = setTimeout(() => {}, 1_500);
+	try {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const run = collectAnthropic(ctx);
+		await entered.promise;
+		clock.advance(50);
+		t.mock.timers.tick(30_050);
+		await run;
+	} finally {
+		t.mock.timers.reset();
+		clearTimeout(keepAlive);
+	}
+	assert.equal(posts, 1);
+	expectVerificationSkip(protocolMessages);
+	const [bookkeeping] = statesOf(protocolMessages);
+	assert.equal(statesOf(protocolMessages).length, 1);
+	const cursor = bookkeeping?.cursor as Record<string, unknown>;
+	assert.equal(cursor.synced_at, syncedAt);
+	assert.equal(typeof cursor.last_export_requested_at, "string");
+	assert.equal(cursor.pending_export, undefined);
+});
+
+test("collectAnthropic: a transport timeout after the verification deadline saves request cooldown", async () => {
+	const clock = fakeVerificationClock();
+	const { ctx, page, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		testOverrides: {
+			exportVerificationWaitMs: 50,
+			exportVerificationClock: clock,
+		},
+		fetchStub: fakeChallengeFetch,
+	});
+	const entered = pendingVerificationValue<void>();
+	const pending = pendingVerificationValue<unknown>();
+	const evaluate = page.evaluate.bind(page);
+	page.evaluate = function <T, A>(
+		fn: (arg: A) => Promise<T> | T,
+		arg?: A,
+	): Promise<T> {
+		if (arg && typeof arg === "object" && "orgId" in arg) {
+			entered.resolve(undefined);
+			return pending.promise as Promise<T>;
+		}
+		return evaluate(fn, arg);
+	};
+	const run = collectAnthropic(ctx);
+	await entered.promise;
+	clock.advance(50);
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	// The transport owns cancellation after dispatch.
+	pending.resolve({ ok: false, status: 0, format: null, requestTimedOut: true });
+	await run;
+	expectVerificationSkip(protocolMessages);
+	const [bookkeeping] = statesOf(protocolMessages);
+	assert.equal(
+		typeof (bookkeeping?.cursor as Record<string, unknown>)
+			?.last_export_requested_at,
+		"string",
+	);
+});
+
+test("collectAnthropic: navigation failure yields confirm-it-is-you retry guidance", async () => {
+	const clock = fakeVerificationClock();
+	const { ctx, page, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		testOverrides: {
+			exportVerificationWaitMs: 50,
+			exportVerificationClock: clock,
+		},
+		fetchStub: fakeChallengeFetch,
+	});
+	const goto = page.goto.bind(page);
+	page.goto = async (url) => {
+		if (url === PRIVACY_SETTINGS)
+			throw new Error("synthetic navigation failed");
+		return goto(url);
+	};
+	await collectAnthropic(ctx);
+	expectVerificationSkip(protocolMessages);
+});
+
+test("collectAnthropic: a stalled poll expires on the original budget", async () => {
+	const clock = fakeVerificationClock();
+	const entered = pendingVerificationValue<void>();
+	const waiting = pendingVerificationValue<void>();
+	let polls = 0;
+	const { ctx, page, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		testOverrides: {
+			exportVerificationWaitMs: 50,
+			exportVerificationClock: clock,
+		},
+		sendInteraction: async (req) => ({
+			type: "INTERACTION_RESPONSE",
+			request_id: req.request_id ?? "fixture",
+			status: "success",
+		}),
+		fetchStub: async (url, init) => {
+			if (url.endsWith("/api/organizations"))
+				return fakeChallengeFetch(url, init);
+			polls += 1;
+			return polls === 1
+				? fakeChallengeFetch(url, init)
+				: new Response("", { status: 500 });
+		},
+	});
+	const goto = page.goto.bind(page);
+	page.goto = async (url) => {
+		if (url === PRIVACY_SETTINGS) clock.advance(25);
+		return goto(url);
+	};
+	page.waitForTimeout = () => {
+		entered.resolve(undefined);
+		return waiting.promise;
+	};
+	const run = collectAnthropic(ctx);
+	await entered.promise;
+	clock.advance(25);
+	const completed = await Promise.race([
+		run.then(() => true),
+		new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
+	]);
+	waiting.resolve(undefined);
+	await run;
+	assert.equal(completed, true);
+	assert.equal(polls, 1, "no export query starts after expiry");
+	expectVerificationSkip(protocolMessages);
+});
+
+for (const { status, reason, action, retryable } of [
+	{
+		status: 429,
+		reason: "export_rate_limited",
+		action: "retry_by_runtime",
+		retryable: true,
+	},
+	{
+		status: 403,
+		reason: "export_auth_rejected",
+		action: "refresh_credentials",
+		retryable: false,
+	},
+	{
+		status: 500,
+		reason: "export_request_failed",
+		action: "retry_by_runtime",
+		retryable: true,
+	},
+]) {
+	test(`collectAnthropic: verification preserves HTTP ${status} after the challenge`, async () => {
+		let attempts = 0;
+		const { ctx, protocolMessages } = makeContext({
+			streams: ["conversations"],
+			sendInteraction: (request) =>
+				Promise.resolve({
+					type: "INTERACTION_RESPONSE",
+					request_id: request.request_id ?? "fixture",
+					status: "success",
+				}),
+			fetchStub: (url) =>
+				url.endsWith("/export_data") && ++attempts === 2
+					? Promise.resolve(
+							status === 403
+								? jsonResponse(status, {
+										error: {
+											type: "permission_error",
+											details: { error_code: "export_denied" },
+										},
+									})
+								: new Response("", {
+										status,
+										headers: { "Retry-After": "75" },
+									}),
+						)
+					: fakeChallengeFetch(url),
+		});
+		await collectAnthropic(ctx);
+		assert.equal(attempts, 2);
+		const [skip] = skipsOf(protocolMessages);
+		assert.equal(skip?.reason, reason);
+		assert.deepEqual(skip?.recovery_hint, { action, retryable });
+		const states = statesOf(protocolMessages);
+		if (status === 429) {
+			const diagnostics = skip?.diagnostics as Record<string, unknown> | undefined;
+			assert.equal(diagnostics?.retry_after, 75);
+			assert.equal(
+				(states[0]?.cursor as Record<string, unknown>)?.export_retry_not_before,
+				diagnostics?.retry_not_before,
+			);
+		} else {
+			assert.deepEqual(states, []);
+		}
+	});
+}
+
+test("collectAnthropic: a late export acknowledgment saves the nonce for the next run", async () => {
+	const clock = fakeVerificationClock();
+	const entered = pendingVerificationValue<void>();
+	const response = pendingVerificationValue<unknown>();
+	const syncedAt = "2026-01-01T00:00:00.000Z";
+	const { ctx, page, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		state: { conversations: { synced_at: syncedAt } },
+		testOverrides: {
+			exportVerificationWaitMs: 50,
+			exportVerificationClock: clock,
+		},
+		fetchStub: fakeChallengeFetch,
+	});
+	let posts = 0;
+	const evaluate = page.evaluate.bind(page);
+	page.evaluate = function <T, A>(
+		fn: (arg: A) => Promise<T> | T,
+		arg?: A,
+	): Promise<T> {
+		if (arg && typeof arg === "object" && "orgId" in arg) {
+			posts += 1;
+			entered.resolve(undefined);
+			return response.promise as Promise<T>;
+		}
+		return evaluate(fn, arg);
+	};
+	const run = collectAnthropic(ctx);
+	await entered.promise;
+	clock.advance(50);
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	// Let the old one-second receipt cutoff pass before the bridge responds.
+	clock.advance(1_001);
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	response.resolve({
+		ok: true,
+		status: 202,
+		format: "old",
+		nonce: "late-fixture-nonce",
+	});
+	await run;
+	assert.equal(posts, 1);
+
+	assert.equal(
+		page.gotoCalls.some((url) => url.includes("late-fixture-nonce")),
+		false,
+	);
+	expectVerificationSkip(protocolMessages);
+	const [update] = statesOf(protocolMessages);
+	assert.equal(statesOf(protocolMessages).length, 1);
+	assert.ok(
+		update &&
+			"export_request_only" in update &&
+			update.export_request_only === true,
+	);
+	const cursor = update.cursor as Record<string, unknown>;
+	assert.equal(cursor.synced_at, syncedAt);
+	assert.equal(
+		(cursor.pending_export as { nonce: string })?.nonce,
+		"late-fixture-nonce",
+	);
+});
+
+test("collectAnthropic: a 2xx response with an unreadable body still saves the request cooldown", async () => {
+	const { skip, states } = await runExportRefusal(
+		() => new Response("invalid JSON", { status: 202 }),
+	);
+	assert.equal(skip.reason, "export_response_unrecognized");
+	assert.deepEqual(skip.diagnostics, { http_status: 202, body_keys: [] });
+	const [update] = states;
+	assert.ok(
+		update &&
+			"export_request_only" in update &&
+			update.export_request_only === true,
+	);
+	assert.equal(
+		typeof (update.cursor as Record<string, unknown>).last_export_requested_at,
+		"string",
+	);
+});
+
+test("collectAnthropic: failed cover cleanup cannot erase a successful export response", async () => {
+	const cover: string[] = [];
+	let posts = 0;
+	const { ctx, page, emitted, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		fetchStub: (url) =>
+			url.endsWith("/export_data") && ++posts === 2
+				? Promise.resolve(jsonResponse(202, { nonce: "fixture-cover-nonce" }))
+				: fakeChallengeFetch(url),
+	});
+	serveDownload(page, await buildZipBytes());
+	await collectAnthropic({
+		...ctx,
+		setExportCover: async (screen) => {
+			cover.push(screen);
+			if (cover.length === 4) throw new Error("fixture cleanup failure");
+		},
+	});
+	assert.deepEqual(cover, ["waiting", "hidden", "waiting", "hidden"]);
+	assert.equal(posts, 2);
+	assert.ok(emitted.some(({ stream }) => stream === "conversations"));
+	assert.deepEqual(skipsOf(protocolMessages), []);
+});
+
+test("collectAnthropic: provider success does not bypass pending Desktop acknowledgment", async () => {
+	const clock = fakeVerificationClock();
+	const accepted = pendingVerificationValue<void>();
+	const acknowledged = pendingVerificationValue<void>();
+	let posts = 0;
+	const { ctx, page, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		testOverrides: {
+			exportVerificationWaitMs: 50,
+			exportVerificationClock: clock,
+		},
+		sendInteraction: async (req) => {
+			await acknowledged.promise;
+			return {
+				type: "INTERACTION_RESPONSE",
+				request_id: req.request_id ?? "fixture",
+				status: "success",
+			};
+		},
+		fetchStub: async (url, init) => {
+			if (url.endsWith("/api/organizations"))
+				return fakeChallengeFetch(url, init);
+			posts += 1;
+			if (posts === 1) return fakeChallengeFetch(url, init);
+			accepted.resolve(undefined);
+			return jsonResponse(202, { nonce: "synthetic-accepted" });
+		},
+	});
+	const run = collectAnthropic(ctx);
+	await accepted.promise;
+	// Allow the accepted response to reach the real connector before expiring
+	// the still-pending host acknowledgment.
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	assert.equal(
+		page.gotoCalls.some((url) => url.includes("synthetic-accepted")),
+		false,
+	);
+	clock.advance(50);
+	const completed = await Promise.race([
+		run.then(() => true),
+		new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
+	]);
+	acknowledged.resolve(undefined);
+	await run;
+	assert.equal(completed, true);
+	expectVerificationSkip(protocolMessages);
+	assert.equal(
+		page.gotoCalls.some((url) => url.includes("synthetic-accepted")),
+		false,
+	);
+});
+
 test("collectAnthropic: export_data 2xx without nonce or data_files -> export_response_unrecognized with key names only", async () => {
 	const { skip } = await runExportRefusal(() =>
 		jsonResponse(200, { status: "queued", job: { id: "secret-value" } }),
@@ -2724,6 +3152,12 @@ test("collectAnthropic: export_data 500 and network error keep export_request_fa
 	});
 	assert.equal(network.skip.reason, "export_request_failed");
 	assert.deepEqual(network.skip.diagnostics, { http_status: 0 });
+	assert.equal(network.exportPosts, 1);
+	assert.equal(
+		typeof (network.states[0]?.cursor as Record<string, unknown> | undefined)
+			?.last_export_requested_at,
+		"string",
+	);
 });
 
 // ─── Split export: nonce download is a manifest (2026-09-22 layout) ──────
