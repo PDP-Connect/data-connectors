@@ -5026,7 +5026,6 @@ export async function runAllMailPasses(
 		// default `fingerprints` key, so the prior map is decoded by the
 		// gmail-local reader and handed in via `priorFingerprints`.
 		const threadCursor = openFingerprintCursor(state, {
-			isSelected: selectedByResources(deps.requested, "threads"),
 			priorFingerprints: readPriorThreadFingerprints(state),
 		});
 		const threadMetas = metas.filter((m) =>

@@ -2828,7 +2828,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/gmail/index.ts",
-			line: 5129,
+			line: 5128,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "settleMessage(): Collection Profile protocol emission requiring in-order delivery",
