@@ -10623,12 +10623,12 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/garmin_browser",
 					"display": {
-						"name": "Garmin (Browser Sign-In)"
+						"name": "Garmin"
 					}
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.17",
+				"version": "0.1.18",
 				"display_name": "Garmin (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
