@@ -336,9 +336,9 @@ test("the canary anchor occurs exactly once in the real production source", () =
 		),
 		"utf8",
 	);
-	assert.deepEqual(locateCanary(source), { line: 1502, column: 23 });
+	assert.deepEqual(locateCanary(source), { line: 1505, column: 23 });
 	assert.throws(
-		() => locateCanary(source + "\n" + source.split("\n")[1501]),
+		() => locateCanary(source + "\n" + source.split("\n")[1504]),
 		/exactly once/,
 	);
 });
