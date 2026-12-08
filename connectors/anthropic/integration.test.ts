@@ -1328,6 +1328,18 @@ test("collectAnthropic: export never becomes ready within the poll budget -> ret
 	}
 });
 
+test("collectAnthropic: a projects-only poll timeout does not promise to resume", async () => {
+	const { ctx, protocolMessages } = makeContext({
+		streams: ["projects"],
+		fetchStub: oldFormatFetchStub({ exportRequests: 0 }),
+	});
+	await collectAnthropic(ctx);
+	const [skip] = skipsOf(protocolMessages);
+	assert.equal(skip?.reason, "export_pending");
+	assert.doesNotMatch(skip?.message ?? "", /checkpoint|resume/iu);
+	assert.deepEqual(statesOf(protocolMessages), []);
+});
+
 // ─── NEW multi-part manifest format (2026-09-22 observation) ─────────────
 //
 // See index.ts module header: `POST export_data` can also return a
@@ -2685,7 +2697,8 @@ for (const verified of [true, false]) {
 		} else {
 			assert.deepEqual(statesOf(protocolMessages), []);
 			for (const skip of skips) {
-				assert.equal(skip.reason, "export_verification_required");
+				assert.equal(skip.reason, "export_request_failed");
+				assert.match(skip.message ?? "", /did not answer/u);
 				assert.deepEqual(skip.recovery_hint, {
 					action: "retry_by_runtime",
 					retryable: true,
@@ -2745,7 +2758,9 @@ const fakeChallengeFetch: FetchStub = async (url) =>
 				error: { details: { error_code: "action_verification_required" } },
 			});
 
-test("collectAnthropic: a stalled Desktop POST keeps the cooldown and cursor", { timeout: 1_000 }, async (t) => {
+test("collectAnthropic: a stalled Desktop POST keeps the cooldown and cursor", {
+	timeout: 1_000,
+}, async (t) => {
 	const clock = fakeVerificationClock();
 	const entered = pendingVerificationValue<void>();
 	const syncedAt = "2026-01-01T00:00:00.000Z";
@@ -2760,7 +2775,10 @@ test("collectAnthropic: a stalled Desktop POST keeps the cooldown and cursor", {
 	});
 	let posts = 0;
 	const evaluate = page.evaluate.bind(page);
-	page.evaluate = function <T, A>(fn: (arg: A) => Promise<T> | T, arg?: A): Promise<T> {
+	page.evaluate = <T, A>(
+		fn: (arg: A) => Promise<T> | T,
+		arg?: A,
+	): Promise<T> => {
 		if (arg && typeof arg === "object" && "orgId" in arg) {
 			posts += 1;
 			entered.resolve(undefined);
@@ -2782,7 +2800,10 @@ test("collectAnthropic: a stalled Desktop POST keeps the cooldown and cursor", {
 		clearTimeout(keepAlive);
 	}
 	assert.equal(posts, 1);
-	expectVerificationSkip(protocolMessages);
+	const [skip] = skipsOf(protocolMessages);
+	assert.equal(skip?.reason, "export_request_failed");
+	assert.match(skip?.message ?? "", /did not answer/u);
+	assert.doesNotMatch(skip?.message ?? "", /confirm|resume/iu);
 	const [bookkeeping] = statesOf(protocolMessages);
 	assert.equal(statesOf(protocolMessages).length, 1);
 	const cursor = bookkeeping?.cursor as Record<string, unknown>;
@@ -2804,10 +2825,10 @@ test("collectAnthropic: a transport timeout after the verification deadline save
 	const entered = pendingVerificationValue<void>();
 	const pending = pendingVerificationValue<unknown>();
 	const evaluate = page.evaluate.bind(page);
-	page.evaluate = function <T, A>(
+	page.evaluate = <T, A>(
 		fn: (arg: A) => Promise<T> | T,
 		arg?: A,
-	): Promise<T> {
+	): Promise<T> => {
 		if (arg && typeof arg === "object" && "orgId" in arg) {
 			entered.resolve(undefined);
 			return pending.promise as Promise<T>;
@@ -2819,9 +2840,17 @@ test("collectAnthropic: a transport timeout after the verification deadline save
 	clock.advance(50);
 	await new Promise<void>((resolve) => setImmediate(resolve));
 	// The transport owns cancellation after dispatch.
-	pending.resolve({ ok: false, status: 0, format: null, requestTimedOut: true });
+	pending.resolve({
+		ok: false,
+		status: 0,
+		format: null,
+		requestTimedOut: true,
+	});
 	await run;
-	expectVerificationSkip(protocolMessages);
+	const [skip] = skipsOf(protocolMessages);
+	assert.equal(skip?.reason, "export_request_failed");
+	assert.match(skip?.message ?? "", /did not answer/u);
+	assert.doesNotMatch(skip?.message ?? "", /confirm|resume/iu);
 	const [bookkeeping] = statesOf(protocolMessages);
 	assert.equal(
 		typeof (bookkeeping?.cursor as Record<string, unknown>)
@@ -3011,7 +3040,9 @@ test("collectAnthropic: a late export acknowledgment saves the nonce for the nex
 		page.gotoCalls.some((url) => url.includes("late-fixture-nonce")),
 		false,
 	);
-	expectVerificationSkip(protocolMessages);
+	const [skip] = skipsOf(protocolMessages);
+	assert.equal(skip?.reason, "export_request_failed");
+	assert.match(skip?.message ?? "", /did not answer/u);
 	const [update] = statesOf(protocolMessages);
 	assert.equal(statesOf(protocolMessages).length, 1);
 	assert.ok(
@@ -3232,6 +3263,52 @@ function recordCounts(
 		counts[record.stream] = (counts[record.stream] ?? 0) + 1;
 	return counts;
 }
+
+test("split export: a partially extracted sibling withholds conversations STATE", async () => {
+	const downloads = await splitExportDownloads();
+	const manifest = JSON.parse(downloads.manifestBytes.toString("utf8"));
+	const first = manifest.data_files.find(
+		({ category }: { category: string }) => category === "conversations",
+	);
+	const token = "synthetic-part-conversations-sibling";
+	manifest.data_files.push({
+		...first,
+		part: 1,
+		filename: "conversations-001.zip",
+		export_url: `https://claude.ai/export/${token}`,
+	});
+	manifest.total_files += 1;
+	downloads.manifestBytes = Buffer.from(JSON.stringify(manifest));
+	downloads.zipsByToken.set(
+		token,
+		await buildManifestPartZip([{ name: "conversations.json", content: [] }]),
+	);
+	const pending = {
+		organization_id: "org-1",
+		nonce: "partial-sibling",
+		requested_at: "2026-01-01T00:00:00.000Z",
+	};
+	const { ctx, page, emitted, protocolMessages } = makeContext({
+		streams: ["account_plan", "conversations"],
+		state: { conversations: { pending_export: pending } },
+		fetchStub: oldFormatFetchStub({ exportRequests: 0 }),
+	});
+	serveSplitExport(page, pending.nonce, downloads);
+	await collectAnthropic({
+		...ctx,
+		hasPartialArchive: () => page.gotoCalls.at(-1)?.endsWith(token) === true,
+	});
+	const skip = skipsOf(protocolMessages).find(
+		({ stream }) => stream === "conversations",
+	);
+	assert.equal(skip?.reason, "export_part_download_failed");
+	assert.deepEqual(skip?.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+	assert.deepEqual(statesOf(protocolMessages), []);
+	assert.equal(recordCounts(emitted).account_plan, 1);
+});
 
 test("collectAnthropic: nonce download that is a split-export manifest imports every category part", async () => {
 	const downloads = await splitExportDownloads();

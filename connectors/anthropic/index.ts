@@ -936,7 +936,9 @@ export function classifyExportRequestFailure(
 	}
 	return {
 		reason: "export_request_failed",
-		message: `Could not start the Claude export (HTTP ${status}).`,
+		message: req.requestTimedOut
+			? "Claude did not answer the export request in time. A later sync can try again."
+			: `Could not start the Claude export (HTTP ${status}).`,
 		recoveryHint: { action: "retry_by_runtime", retryable: true },
 		diagnostics: { http_status: status },
 	};
@@ -1308,13 +1310,19 @@ async function downloadManifestPart(
 	page: BrowserCollectContext["page"],
 	dataFile: ManifestDataFile,
 	readChunk?: AnthropicZipEntryChunkReader,
+	hasPartialArchive?: (path: string) => boolean,
 ): Promise<ManifestPartDownloadResult> {
 	const { category } = dataFile;
 	const failed = { category, outcome: "download_failed", entries: [] } as const;
 	try {
 		const attempt = await attemptDownload(page, dataFile.export_url);
 		try {
-			if (!attempt.ready || !attempt.zipPath) return failed;
+			if (
+				!attempt.ready ||
+				!attempt.zipPath ||
+				hasPartialArchive?.(attempt.zipPath)
+			)
+				return failed;
 			const entries = readChunk
 				? await readManifestPartZipChunks(attempt.zipPath, readChunk, category)
 				: readManifestPartZip(attempt.zipPath, category);
@@ -2996,11 +3004,11 @@ export async function collectAnthropic({
 			testOverrides?.exportVerificationWaitMs ?? EXPORT_VERIFICATION_WAIT_MS,
 			testOverrides?.exportVerificationClock,
 		);
-		let verificationFailure: Extract<RequestExportResult, { ok: false }> = {
+		let deadlineFailure: Extract<RequestExportResult, { ok: false }> = {
 			ok: false,
 			status: 0,
 			format: null,
-			verificationRequired: true,
+			requestTimedOut: true,
 		};
 		// On the phone, ConnectRun owns the cover controller and passes it to
 		// that run's PageShim. The sheet listens to run.cover, so delayed
@@ -3040,7 +3048,7 @@ export async function collectAnthropic({
 			showCover("waiting");
 			const first = await post();
 			if (first.ok || !first.verificationRequired) return first;
-			verificationFailure = first;
+			deadlineFailure = first;
 
 			await budget.wait((timeout) =>
 				page.goto(CLAUDE_PRIVACY_URL, {
@@ -3116,12 +3124,12 @@ export async function collectAnthropic({
 			return await run();
 		} catch {
 			verificationAbort.abort();
-			if (!dispatched) return verificationFailure;
+			if (!dispatched) return deadlineFailure;
 			// Wait for the bounded receipt of the POST already sent.
 			const acknowledged = await dispatched;
 			if (acknowledged.ok) {
 				return {
-					...verificationFailure,
+					...deadlineFailure,
 					exportMayHaveStarted: true,
 					...(acknowledged.format === "old"
 						? { pendingNonce: acknowledged.nonce }
@@ -3129,10 +3137,9 @@ export async function collectAnthropic({
 				};
 			}
 			if (acknowledged.requestTimedOut || acknowledged.exportMayHaveStarted)
-				return { ...verificationFailure, exportMayHaveStarted: true };
-			if (acknowledged.status !== 0 && !acknowledged.verificationRequired)
-				return acknowledged;
-			return verificationFailure;
+				return { ...deadlineFailure, exportMayHaveStarted: true };
+			if (acknowledged.status !== 0) return acknowledged;
+			return deadlineFailure;
 		} finally {
 			verificationAbort.abort();
 			// Cover commands stay ordered without holding the provider result.
@@ -3193,14 +3200,14 @@ export async function collectAnthropic({
 		}
 
 		if (!attempt.ready || !attempt.zipPath) {
-			// Leave the pending-export STATE in place (do not overwrite it) so
-			// the next run resumes polling the SAME nonce.
+			// A saved nonce stays pending so the next run can check it again.
 			await emitPendingSkip(
 				emit,
 				requested,
 				"Claude's export was not ready within this run's poll budget. " +
-					"The request is checkpointed — the next run will resume polling " +
-					"the same export instead of requesting a new one.",
+					(!pendingExportWasCreatedThisRun || wantsConversations
+						? "The next sync will check the same export again."
+						: "A later sync can try again."),
 			);
 			return "done";
 		}
@@ -3370,6 +3377,7 @@ export async function collectAnthropic({
 				page,
 				dataFile,
 				readZipEntryChunk,
+				hasPartialArchive,
 			);
 			results.push(result);
 			await politeDelay(500);
