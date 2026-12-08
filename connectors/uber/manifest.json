@@ -15,10 +15,6 @@
 		"icon": "icon.svg",
 		"background_color": "#000000"
 	},
-	"collection_budget": {
-		"max_wall_clock_ms": 1080000,
-		"reason": "The RSS hard timeout defaults to 25 minutes and no host deadline is exposed to this connector. Stop starting work at 18 minutes to leave time for an in-flight trip and for saving the sync position."
-	},
 	"runtime_requirements": {
 		"bindings": {
 			"network": {

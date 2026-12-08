@@ -37,6 +37,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { RUN_WALL_CLOCK_BUDGET_MS } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	activityGearId,
@@ -44,7 +45,6 @@ import {
 	parseGearNames,
 	parseHeartRateStream,
 } from "./details.ts";
-import manifest from "./manifest.json" with { type: "json" };
 import {
 	activityModelId,
 	buildActivityRecord,
@@ -698,7 +698,7 @@ const later = (a: string | null, b: string | null): string | null =>
 
 function startStravaBudget(): RunBudget {
 	return new RunBudget({
-		maxWallClockMs: manifest.collection_budget.max_wall_clock_ms,
+		maxWallClockMs: RUN_WALL_CLOCK_BUDGET_MS,
 	});
 }
 

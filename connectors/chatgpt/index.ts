@@ -70,6 +70,7 @@ import {
 } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { createRepairBudget } from "../../packages/polyfill-connectors/src/repair-budget.ts";
 import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { RUN_WALL_CLOCK_BUDGET_MS } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	advanceDetailProgress,
@@ -86,7 +87,6 @@ import {
 	DetailNotFoundTracker,
 	type NotFoundTable,
 } from "./detail-not-found.ts";
-import manifest from "./manifest.json" with { type: "json" };
 import {
 	blobSpoolDir,
 	type MessageBlobRef,
@@ -2436,7 +2436,7 @@ export interface StreamDeps {
 	sleep?: (milliseconds: number) => Promise<void>;
 	/**
 	 * Host run-timeout budget for the owned-list walks (custom GPTs, shared
-	 * links). The manifest's `collection_budget` declares it and its reason.
+	 * links). Its limit is `RUN_WALL_CLOCK_BUDGET_MS`.
 	 */
 	listWalkBudget?: RunBudget;
 	detailGaps?: CollectContext["detailGaps"];
@@ -8735,7 +8735,7 @@ export async function collectChatGpt(
 		sleep: (milliseconds) =>
 			new Promise((resolve) => setTimeout(resolve, milliseconds)),
 		listWalkBudget: new RunBudget({
-			maxWallClockMs: manifest.collection_budget.max_wall_clock_ms,
+			maxWallClockMs: RUN_WALL_CLOCK_BUDGET_MS,
 		}),
 		detailGaps: ctx.detailGaps,
 		emit,

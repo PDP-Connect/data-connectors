@@ -92,8 +92,8 @@ import {
 	type StreamFailureOptions,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { RUN_WALL_CLOCK_BUDGET_MS } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
-import manifest from "./manifest.json" with { type: "json" };
 import {
 	buildChatRecord,
 	buildMessageRecord,
@@ -1568,7 +1568,7 @@ export async function collectCharacterAi(
 		unread: [],
 		absent: [],
 		budget: new RunBudget({
-			maxWallClockMs: manifest.collection_budget.max_wall_clock_ms,
+			maxWallClockMs: RUN_WALL_CLOCK_BUDGET_MS,
 		}),
 	};
 	if (ctx.recoveryOnly === true) {

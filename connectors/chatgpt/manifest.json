@@ -10,10 +10,6 @@
 	"connector_key": "chatgpt",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
 	"version": "0.3.33",
-	"collection_budget": {
-		"max_wall_clock_ms": 1080000,
-		"reason": "The RSS hard timeout defaults to 25 minutes and no host deadline is exposed to this connector. Stop starting list pages at 18 minutes to leave time for an in-flight request and for saving the sync position."
-	},
 	"protocol_capabilities": ["BLOB"],
 	"display_name": "ChatGPT",
 	"brand": {

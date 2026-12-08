@@ -76,7 +76,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
-import manifest from "./manifest.json" with { type: "json" };
+import { RUN_WALL_CLOCK_BUDGET_MS } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	activityTripId,
 	parseFareBreakdown,
@@ -572,7 +572,7 @@ async function fetchFareBreakdown(
 
 function startUberBudget(): RunBudget {
 	const budget = new RunBudget({
-		maxWallClockMs: manifest.collection_budget.max_wall_clock_ms,
+		maxWallClockMs: RUN_WALL_CLOCK_BUDGET_MS,
 	});
 	budget.tripReason();
 	return budget;
