@@ -76,3 +76,36 @@ export interface RawUsage {
 	five_hour?: unknown;
 	seven_day?: unknown;
 }
+
+/**
+ * `GET /api/account`. Only `full_name` and the membership organization ids
+ * are read; email, phone and settings are never read.
+ */
+export interface RawAccount {
+	full_name?: unknown;
+	memberships?: unknown;
+}
+
+/** One element of `GET …/projects`, or `GET …/projects/{id}`. */
+export interface RawProject {
+	uuid?: unknown;
+	name?: unknown;
+	description?: unknown;
+	prompt_template?: unknown;
+	created_at?: unknown;
+	updated_at?: unknown;
+	archived_at?: unknown;
+	creator?: unknown;
+	is_private?: unknown;
+	is_starter_project?: unknown;
+}
+
+/** One element of `GET …/projects/{id}/docs`. */
+export interface RawProjectDoc {
+	uuid?: unknown;
+	file_name?: unknown;
+	filename?: unknown;
+	content?: unknown;
+	created_at?: unknown;
+	updated_at?: unknown;
+}

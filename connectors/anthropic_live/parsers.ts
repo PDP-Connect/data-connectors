@@ -7,14 +7,19 @@
 // conversations and messages use the field names of connectors/anthropic
 // (the export connector) so the two can be compared record for record.
 // account_plan uses the field names of the chatgpt connector's account_plan.
+// account_profile, projects and project_documents use the field names and
+// record ids of connectors/anthropic too.
 
 import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
 import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { encodePdppSafeText, escapedLengthExceeds } from "./safe-escape.ts";
 import type {
+	RawAccount,
 	RawConversation,
 	RawMessage,
 	RawOrganization,
+	RawProject,
+	RawProjectDoc,
 	RawSubscriptionDetails,
 	RawUsage,
 	RawUsageLimit,
@@ -429,4 +434,172 @@ export function hasReadablePlanOrganizationInventory(orgs: unknown[]): boolean {
 			org.capabilities.every((c) => typeof c === "string")
 		);
 	});
+}
+
+/** The organization ids `GET /api/account` lists the account as a member of,
+ * or null when the list is missing or has an unreadable entry. */
+function membershipOrganizationIds(account: RawAccount): string[] | null {
+	if (!Array.isArray(account.memberships)) return null;
+	const ids: string[] = [];
+	for (const membership of account.memberships) {
+		const org = isRecord(membership) ? membership.organization : null;
+		const id = isRecord(org) ? str(org.uuid) : null;
+		if (id === null) return null;
+		ids.push(id);
+	}
+	return ids;
+}
+
+/**
+ * The `account_profile` record, field for field the export's, from
+ * `GET /api/account` and the run's organization entry. `id` and
+ * `organization_id` are the organization id, as in the export.
+ *
+ * `metadata_status` says what the account response gave for the name:
+ * "valid" (a name), "absent" (no name), "malformed" (a name that is not
+ * readable text), or "mismatch" (the account lists its memberships and the
+ * run's organization is not one of them, so neither name nor plan is
+ * attributed to it). `name_source` is "account_api" only when the name came
+ * from that response. `plan` is the organization's `plan_display_name`, kept
+ * only with a valid name, the same rule as the export. Returns null when the
+ * organization has no id or the body is not an object.
+ */
+export function buildAccountProfileRecord(
+	raw: unknown,
+	org: RawOrganization,
+): RecordData | null {
+	const organizationId = str(org.uuid);
+	if (organizationId === null || !isRecord(raw)) return null;
+	const account = raw as RawAccount;
+	const members = membershipOrganizationIds(account);
+	let fullName: string | null = null;
+	let status: "valid" | "absent" | "malformed" | "mismatch";
+	if (members !== null && !members.includes(organizationId)) {
+		status = "mismatch";
+	} else if (account.full_name === undefined || account.full_name === null) {
+		status = "absent";
+	} else if (
+		typeof account.full_name !== "string" ||
+		!account.full_name.trim()
+	) {
+		status = "malformed";
+	} else {
+		const encoded = encodedText(account.full_name.trim());
+		if (typeof encoded === "string") {
+			fullName = encoded;
+			status = "valid";
+		} else {
+			status = "malformed";
+		}
+	}
+	const plan = fullName === null ? null : encodedText(org.plan_display_name);
+	return {
+		id: organizationId,
+		organization_id: organizationId,
+		full_name: fullName,
+		plan: typeof plan === "string" ? plan : null,
+		name_source: fullName === null ? "none" : "account_api",
+		metadata_status: status,
+	};
+}
+
+/** A project document's file name: `file_name` in the API, `filename` in the
+ * export. */
+function docFilename(raw: RawProjectDoc): unknown {
+	return str(raw.file_name) ?? str(raw.filename);
+}
+
+/**
+ * One `project_documents` record, field for field the export's. Text over
+ * the inline cap is left absent, never cut: a long `content` would be a blob,
+ * and this connector has no blob store (counted as noBlobStore).
+ */
+export function buildProjectDocumentRecord(
+	raw: unknown,
+	projectId: string,
+): RecordData | null {
+	if (!isRecord(raw)) return null;
+	const doc = raw as RawProjectDoc;
+	const id = str(doc.uuid);
+	if (id === null) return null;
+	const filename = encodedText(docFilename(doc));
+	const content = encodedText(doc.content);
+	return withOmissions(
+		compact({
+			id,
+			project_id: projectId,
+			filename,
+			content,
+			create_time: isoOrNull(doc.created_at),
+			update_time: isoOrNull(doc.updated_at),
+		}) as RecordData,
+		{
+			exceedsInlineCap: filename === undefined ? 1 : 0,
+			noBlobStore: content === undefined ? 1 : 0,
+		},
+	);
+}
+
+/**
+ * One `projects` record, field for field the export's parseProject:
+ * a project with no name carries the placeholder "Untitled project",
+ * `is_archived` is whether `archived_at` is set, and `raw_docs` copies each
+ * document's own fields (a copy over the inline cap is left out, since the
+ * document's record holds it). `docs` is the project's document list.
+ */
+export function buildProjectRecord(
+	raw: unknown,
+	docs: readonly unknown[],
+): RecordData | null {
+	if (!isRecord(raw)) return null;
+	const project = raw as RawProject;
+	const id = str(project.uuid);
+	if (id === null) return null;
+	let exceeds = 0;
+	const text = (value: unknown) => {
+		const encoded = encodedText(value);
+		if (encoded === undefined) exceeds += 1;
+		return encoded;
+	};
+	const creator = isRecord(project.creator) ? project.creator : null;
+	const creatorUuid = creator === null ? null : str(creator.uuid);
+	const creatorName = creator === null ? undefined : text(creator.full_name);
+	const copy = (value: unknown) => {
+		const encoded = encodedText(value);
+		return typeof encoded === "string" ? encoded : undefined;
+	};
+	return withOmissions(
+		compact({
+			id,
+			name: text(str(project.name) ?? "Untitled project"),
+			description: text(project.description),
+			create_time: isoOrNull(project.created_at),
+			update_time: isoOrNull(project.updated_at),
+			is_archived: Boolean(project.archived_at),
+			prompt_template: text(project.prompt_template),
+			creator:
+				creator === null
+					? null
+					: {
+							...(creatorUuid !== null ? { uuid: creatorUuid } : {}),
+							...(typeof creatorName === "string"
+								? { full_name: creatorName }
+								: {}),
+						},
+			is_private: bool(project.is_private),
+			is_starter_project: bool(project.is_starter_project),
+			archived_at: text(project.archived_at),
+			raw_docs: docs.filter(isRecord).map((value) => {
+				const doc = value as RawProjectDoc;
+				return compact({
+					uuid: copy(doc.uuid),
+					filename: copy(docFilename(doc)),
+					content: copy(doc.content),
+					created_at: copy(doc.created_at),
+					updated_at: copy(doc.updated_at),
+				});
+			}),
+		}) as RecordData,
+		{ exceedsInlineCap: exceeds, noBlobStore: 0 },
+	);
 }

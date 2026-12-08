@@ -14,6 +14,7 @@ const NO_ACTIVITY_TIME = {
   "anthropic/account_profile": "Snapshot of account identity, with no date for a user action.",
   "anthropic/account_plan": "Account and subscription lifecycle dates do not date an activity on a conversation or project.",
   "anthropic_live/account_plan": "Snapshot of subscription lifecycle and billing dates, not a recorded user action.",
+  "anthropic_live/account_profile": "Snapshot of account identity, with no date for a user action.",
   "anthropic_live/usage_limits": "Reset times are future provider policy boundaries, not when the person did something."
 };
 
