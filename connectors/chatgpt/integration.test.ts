@@ -14273,6 +14273,12 @@ for (const error of [
 	{ message: "Blocked by workspace policy" },
 	{ message: "Memory is disabled by workspace security policy" },
 	{ code: "memories_disabled" },
+	{
+		code: "memories_disabled",
+		message: "Memory is disabled by workspace policy. Ask an admin for permission.",
+	},
+	{ message: "Memory is blocked for this account. You can still open chats." },
+	{ type: "invalid_request_error", message: "Blocked by workspace policy" },
 ]) {
 	test(`collectChatGpt: a memories policy refusal is retryable (${error.message ?? error.code})`, async () => {
 		const { protocol } = await collectWithOversizeMessage(
@@ -14333,6 +14339,9 @@ for (const [reason, response, sessionResponses] of [
 		{
 			details: { error_code: "unknown_nested_code" },
 			error: { code: "memories_disabled" },
+		},
+		{
+			error: { type: "invalid_token", code: "memories_disabled" },
 		},
 		{ error: { code: "cf_challenge" } },
 		{ error: { code: "challenge_required" } },

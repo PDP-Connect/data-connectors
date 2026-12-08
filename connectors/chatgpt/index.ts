@@ -2576,41 +2576,47 @@ function isOrdinaryMemoriesRefusal(result: ChatGptFetchResult): boolean {
 	) {
 		return false;
 	}
-	const description = JSON.stringify(result.json).replace(/[_-]+/gu, " ");
-	if (
-		CHATGPT_MANUAL_ACTION_RE.test(description) ||
-		/\b(?:two factor|manual action|verification|authentication|auth required|insufficient scope|permissions?|credentials?|signed out|security check|unauthori[sz]ed|(?:sign|log) ?in required|(?:invalid|expired|missing) token|token (?:is )?(?:expired|invalid|missing|required)|session (?:has |is )?(?:expired|invalid|required)|throttl\w*|rate limit\w*|too many requests)\b/iu.test(
-			description,
-		)
-	) {
-		return false;
-	}
-
 	const { error } = result.json;
 	const errorEnvelope = isChatGptJsonObject(error) ? error : null;
 	const nestedDetails = [result.json.details, errorEnvelope?.details].filter(
 		isChatGptJsonObject,
 	);
 	const codes = [result.json, errorEnvelope, ...nestedDetails]
-		.flatMap((envelope) => [
-			envelope?.code,
-			envelope?.error_code,
-			envelope?.type,
-		])
-		.filter((code) => code !== undefined);
+		.flatMap((envelope) => {
+			const type = envelope?.type;
+			const neutralType =
+				type === "error" ||
+				type === "api_error" ||
+				type === "invalid_request_error";
+			return [
+				envelope?.code,
+				envelope?.error_code,
+				neutralType ? undefined : type,
+			];
+		})
+		.filter((code) => code !== undefined && code !== null);
 	const isPolicyCode = (code: unknown) =>
 		typeof code === "string" &&
 		/^(?:memory|memories)_(?:disabled|not_enabled|blocked_by_policy)$/u.test(
 			code,
 		);
+	// A competing concrete code keeps the refusal on the connection failure path.
 	if (codes.length > 0) return codes.every(isPolicyCode);
 
 	const message = errorEnvelope ? errorEnvelope.message : error;
-	return (
-		typeof message === "string" &&
-		/\b(?:(?:memor(?:y|ies)) (?:is |are )?(?:disabled|not enabled)|blocked by (?:workspace|account) (?:security )?policy)\b|^memor(?:y|ies) (?:is |are )?blocked for this account\.?$/iu.test(
-			message,
+	if (typeof message !== "string") return false;
+	const description = message.replace(/[_-]+/gu, " ");
+	if (
+		CHATGPT_MANUAL_ACTION_RE.test(description) ||
+		/\b(?:two factor|manual action|verification|authentication|auth required|insufficient scope|credentials?|signed out|security check|unauthori[sz]ed|(?:sign|log) ?in required|(?:invalid|expired|missing) token|token (?:is )?(?:expired|invalid|missing|required)|session (?:has |is )?(?:expired|invalid|required)|throttl\w*|rate limit\w*|too many requests)\b/iu.test(
+			description,
 		)
+	) {
+		return false;
+	}
+
+	return /\b(?:(?:memor(?:y|ies)) (?:is |are )?(?:disabled|not enabled)|blocked by (?:workspace|account) (?:security )?policy|memor(?:y|ies) (?:is |are )?blocked for this account)\b/iu.test(
+		message,
 	);
 }
 
