@@ -685,11 +685,15 @@ test("whoop_browser: a manual, development-tier browser profile with no PageShim
 	}
 });
 
-test("whoop_browser: its own source, told apart from the upstream profile by its id", () => {
+test("whoop_browser: its own source, named apart from WHOOP and from the upstream profile", () => {
 	assert.equal(
 		manifest.source.id,
 		"https://registry.pdpp.dev/sources/whoop_browser",
 	);
-	assert.equal(manifest.source.display.name, "WHOOP");
+	assert.notEqual(manifest.source.display.name.trim(), "WHOOP");
 	assert.notEqual(manifest.source.id, upstreamWhoop.source.id);
+	assert.notEqual(
+		manifest.source.display.name,
+		upstreamWhoop.source.display.name,
+	);
 });

@@ -3,11 +3,11 @@
 	"connector_id": "https://registry.pdpp.dev/connectors/whoop-browser",
 	"source": {
 		"id": "https://registry.pdpp.dev/sources/whoop_browser",
-		"display": { "name": "WHOOP" }
+		"display": { "name": "WHOOP (Browser Sign-In)" }
 	},
 	"connector_key": "whoop-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-	"version": "0.1.15",
+	"version": "0.1.14",
 	"display_name": "WHOOP (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",
