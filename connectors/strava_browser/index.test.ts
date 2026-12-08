@@ -521,7 +521,13 @@ test("a list that adds a row per page and raises its total with it ends at the r
 					skip.recovery_hint.retryable === true,
 			),
 	);
-	assert.ok(!h.messages.some((message) => message.type === "STATE"));
+	// The checkpoint names the page to go on from and claims no inventory.
+	const state = h.cursor() as {
+		list_complete: boolean;
+		list_resume?: { page: number };
+	};
+	assert.equal(state.list_complete, false);
+	assert.equal(state.list_resume?.page, 40);
 });
 
 for (const phase of ["detail evaluate", "gear navigation"] as const) {
@@ -1321,4 +1327,108 @@ test("detail backfill updates the keyed inventory in batches of 100", async () =
 	assert.ok(
 		[...stored.values()].every((record) => record.average_heartrate === 81.2),
 	);
+});
+
+test("two runs: the run budget ends run 1 after two pages, run 2 continues from the last page read and finishes the list", async () => {
+	const pages = syntheticActivityPages(100);
+	let tick = 0;
+	const log1: string[] = [];
+	const run1 = harness(BOTH);
+	await withStrava(listFetcher(pages, log1), () => {
+		tick = 0;
+		return collectStravaBrowser(run1.ctx, {
+			...FAST,
+			budget: {
+				shouldStop: () => {
+					tick += 1;
+					return tick > 2;
+				},
+			},
+		});
+	});
+	// The budget is asked before each page request: it allows two.
+	assert.equal(log1.length, 2, "run 1 read two pages");
+	assert.equal(run1.of("activities").length, 40);
+	assert.ok(
+		run1.skips().some((skip) => skip.reason === "collection_interrupted"),
+	);
+	const state1 = run1.cursor() as {
+		known_ids: string[];
+		list_complete: boolean;
+		list_resume?: { page: number; traversed_before: number };
+	};
+	assert.equal(state1.list_complete, false, "no inventory is claimed");
+	assert.equal(state1.known_ids.length, 40);
+	assert.equal(state1.list_resume?.page, 2);
+	assert.equal(state1.list_resume?.traversed_before, 20);
+
+	const log2: string[] = [];
+	const run2 = harness(BOTH, { activities: state1 });
+	await withStrava(listFetcher(pages, log2), () =>
+		collectStravaBrowser(run2.ctx, FAST),
+	);
+	const pagesRead2 = log2.map((search) =>
+		new URLSearchParams(search).get("page"),
+	);
+	assert.deepEqual(
+		pagesRead2,
+		["2", "3", "4", "5"],
+		"run 2 starts at run 1's last page",
+	);
+	// Page 2 was read again, but its 20 activities are not saved twice.
+	assert.equal(run2.of("activities").length, 60);
+	const ids = [...run1.of("activities"), ...run2.of("activities")].map(
+		(record) => record.id,
+	);
+	assert.equal(new Set(ids).size, 100);
+	assert.deepEqual(run2.skips(), []);
+	const state2 = run2.cursor() as {
+		list_complete: boolean;
+		known_ids: string[];
+		list_resume?: unknown;
+	};
+	assert.equal(state2.list_complete, true);
+	assert.equal(state2.known_ids.length, 100);
+	assert.equal(state2.list_resume, undefined);
+});
+
+test("a saved walk is not continued when the list shrank, or for another range or mode", async () => {
+	const pages = syntheticActivityPages(100);
+	const saved = {
+		known_ids: [],
+		pending_detail_ids: [],
+		list_complete: false,
+		requested_since: null,
+		list_resume: {
+			page: 3,
+			traversed_before: 40,
+			unreadable_before: 0,
+			unplaced_before: 0,
+			total: 120,
+			full_refresh: false,
+			range_since: null,
+			range_until: null,
+		},
+	};
+	// The list now reports 100 where the walk saw 120: read it from the top.
+	const shrunk: string[] = [];
+	const h1 = harness(BOTH, { activities: saved });
+	await withStrava(listFetcher(pages, shrunk), () =>
+		collectStravaBrowser(h1.ctx, FAST),
+	);
+	assert.equal(new URLSearchParams(shrunk[0]).get("page"), "3");
+	assert.equal(new URLSearchParams(shrunk[1]).get("page"), "1");
+	assert.equal(h1.of("activities").length, 100);
+
+	for (const [timeRange, mode] of [
+		[{ since: "2026-09-01" }, "incremental"],
+		[undefined, "full_refresh"],
+	] as const) {
+		const log: string[] = [];
+		const h = harness(BOTH, { activities: saved }, timeRange, mode);
+		await withStrava(listFetcher(pages, log), () =>
+			collectStravaBrowser(h.ctx, FAST),
+		);
+		assert.equal(new URLSearchParams(log[0]).get("page"), "1");
+	}
 });

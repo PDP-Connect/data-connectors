@@ -36,8 +36,7 @@ import {
 	createConnectorFailure,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
-import { RUN_WALL_CLOCK_BUDGET_MS } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	activityGearId,
@@ -154,6 +153,54 @@ interface ActivitiesState {
 	list_complete?: boolean;
 	/** Earliest requested full-date represented by known_ids, when range-limited. */
 	requested_since?: string | null;
+	/** Set when the run budget ended a list walk; the next run continues it. */
+	list_resume?: ListResume;
+}
+
+/**
+ * Where a list walk that the run budget ended left off. `page` is the last
+ * page read in full. The next run reads it again and goes on from there, so
+ * rows that moved between runs are not skipped. The counts are of the rows on
+ * the pages before it, so the walk can still prove it reached the list's end.
+ * The walk is the same walk only for the same mode and requested range.
+ */
+interface ListResume {
+	page: number;
+	traversed_before: number;
+	unreadable_before: number;
+	unplaced_before: number;
+	/** The list's advertised total when the walk stopped. */
+	total: number;
+	full_refresh: boolean;
+	range_since: string | null;
+	range_until: string | null;
+}
+
+const isCount = (value: unknown): value is number =>
+	typeof value === "number" && Number.isInteger(value) && value >= 0;
+
+/** The saved walk, when it is a walk this run can continue; otherwise null. */
+function continuableWalk(
+	saved: unknown,
+	run: { fullRefresh: boolean; since: string | null; until: string | null },
+): ListResume | null {
+	const walk = saved as Partial<ListResume> | null | undefined;
+	if (
+		typeof walk !== "object" ||
+		walk === null ||
+		!isCount(walk.page) ||
+		walk.page < 1 ||
+		!isCount(walk.traversed_before) ||
+		!isCount(walk.unreadable_before) ||
+		!isCount(walk.unplaced_before) ||
+		!isCount(walk.total) ||
+		walk.full_refresh !== run.fullRefresh ||
+		walk.range_since !== run.since ||
+		walk.range_until !== run.until
+	) {
+		return null;
+	}
+	return walk as ListResume;
 }
 
 /**
@@ -696,12 +743,6 @@ const earlier = (a: string | null, b: string): string =>
 const later = (a: string | null, b: string | null): string | null =>
 	!a ? b : !b ? a : a > b ? a : b;
 
-function startStravaBudget(): RunBudget {
-	return new RunBudget({
-		maxWallClockMs: RUN_WALL_CLOCK_BUDGET_MS,
-	});
-}
-
 export async function collectStravaBrowser(
 	ctx: StravaCollectContext,
 	options: StravaCollectOptions = {},
@@ -742,8 +783,16 @@ export async function collectStravaBrowser(
 				rangeSince,
 				"date",
 			));
+	const resume = continuableWalk(stored.list_resume, {
+		fullRefresh,
+		since: rangeSince,
+		until: timeRange?.until ?? null,
+	});
 	const fullListWalk =
-		fullRefresh || stored.list_complete !== true || rangeExpanded;
+		fullRefresh ||
+		stored.list_complete !== true ||
+		rangeExpanded ||
+		resume !== null;
 	const wasInventoryComplete = stored.list_complete === true;
 
 	try {
@@ -752,14 +801,16 @@ export async function collectStravaBrowser(
 		// The first list read reports where the page is, and retries.
 	}
 
-	let pageNumber = 1;
+	let pageNumber = resume?.page ?? 1;
+	// Rows on the pages an earlier run of this walk read before `pageNumber`.
+	let traversedBase = resume?.traversed_before ?? 0;
 	let pagesRead = 0;
 	let emitted = 0;
 	let detailAttempts = 0;
 	let detailsUpdated = 0;
 	let detailsDeferred = 0;
-	let unreadable = 0;
-	let unplaced = 0;
+	let unreadable = resume?.unreadable_before ?? 0;
+	let unplaced = resume?.unplaced_before ?? 0;
 	let earliest: string | null = null;
 	let latest: string | null = null;
 	let consecutiveNoProgress = 0;
@@ -784,19 +835,35 @@ export async function collectStravaBrowser(
 		return name ? { name } : { name: null, reason: "gear_id_unmatched" };
 	};
 
-	const budget = options.budget ?? startStravaBudget();
+	const budget = options.budget ?? startRunWallClockBudget();
+	// The page being read, as it began: where a walk the budget ends resumes.
+	let pageStart: ListResume | null = null;
+	let budgetEnded = false;
+	let resumeActive = resume !== null;
 	while (true) {
 		if (budget.shouldStop()) {
+			budgetEnded = true;
 			failure = {
 				reason: "collection_interrupted",
 				message:
-					"This sync reached its time limit before the whole Strava activity list was read. The next sync reads it again.",
+					"This sync reached its time limit before the whole Strava activity list was read. The next sync continues from the last page read.",
 			};
 			break;
 		}
 		if (pagesRead > 0) {
 			await delay(pageDelayMs);
 		}
+		pageStart = {
+			page: pageNumber,
+			traversed_before:
+				traversedBase + sourceIds.size + unreadableSourceIds.size,
+			unreadable_before: unreadable,
+			unplaced_before: unplaced,
+			total: advertisedTotal,
+			full_refresh: fullRefresh,
+			range_since: rangeSince,
+			range_until: timeRange?.until ?? null,
+		};
 		const outcome = await fetchPageWithRetry(
 			ctx,
 			pageNumber,
@@ -812,10 +879,29 @@ export async function collectStravaBrowser(
 			failure = { reason: "source_unreadable", message: parsed.message };
 			break;
 		}
+		if (
+			resume !== null &&
+			resumeActive &&
+			pageNumber === resume.page &&
+			pagesRead === 0 &&
+			parsed.total < resume.total
+		) {
+			// Fewer activities than when the walk stopped: rows moved up, so
+			// the saved page may now skip some. Read the list from its top.
+			pageNumber = 1;
+			traversedBase = 0;
+			unreadable = 0;
+			unplaced = 0;
+			resumeActive = false;
+			continue;
+		}
 		pagesRead += 1;
 		advertisedTotal = Math.max(advertisedTotal, parsed.total);
 		if (parsed.models.length === 0) {
-			if (sourceIds.size + unreadableSourceIds.size < advertisedTotal) {
+			if (
+				traversedBase + sourceIds.size + unreadableSourceIds.size <
+				advertisedTotal
+			) {
 				failure = {
 					reason: "collection_interrupted",
 					message:
@@ -830,7 +916,8 @@ export async function collectStravaBrowser(
 			model,
 			record: buildActivityRecord(model),
 		}));
-		const previousTraversedCount = sourceIds.size + unreadableSourceIds.size;
+		const previousTraversedCount =
+			traversedBase + sourceIds.size + unreadableSourceIds.size;
 		let pageHasKnown = false;
 		for (const { model, record } of records) {
 			if (!record) {
@@ -866,7 +953,8 @@ export async function collectStravaBrowser(
 		}
 		// A malformed row with a trusted ID can occupy a list position but
 		// cannot prove coverage. One overlapping page can add no new IDs.
-		const traversedCount = sourceIds.size + unreadableSourceIds.size;
+		const traversedCount =
+			traversedBase + sourceIds.size + unreadableSourceIds.size;
 		if (traversedCount === previousTraversedCount) {
 			consecutiveNoProgress += 1;
 			if (traversedCount === 0 || consecutiveNoProgress >= 2) {
@@ -1078,10 +1166,26 @@ export async function collectStravaBrowser(
 				? `Finished reading Strava activities: ${emitted} saved, ${pendingIds.length} details still to fetch`
 				: `Finished reading Strava activities: ${emitted} saved`,
 	});
-	// An incomplete list keeps the prior cursor. After a complete list,
+	// An incomplete list keeps the prior cursor, except one the run budget
+	// ended after whole pages: its records are stored, so its checkpoint
+	// names them and the page to go on from, next to the retryable skip, and
+	// claims no inventory the walk did not finish. After a complete list,
 	// detail interruptions can still checkpoint the retry queue.
 	if (listComplete) {
 		await ctx.emit({ type: "STATE", stream: ACTIVITIES_STREAM, cursor });
+	} else if (budgetEnded && pageStart !== null && pagesRead > 0) {
+		const walk: ListResume = { ...pageStart, total: advertisedTotal };
+		await ctx.emit({
+			type: "STATE",
+			stream: ACTIVITIES_STREAM,
+			cursor: {
+				known_ids: [...knownIds],
+				pending_detail_ids: pendingIds,
+				list_complete: wasInventoryComplete,
+				requested_since: stored.requested_since ?? null,
+				list_resume: walk,
+			} satisfies ActivitiesState,
+		});
 	}
 }
 
