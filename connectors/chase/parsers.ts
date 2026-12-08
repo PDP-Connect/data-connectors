@@ -62,6 +62,9 @@ const DATE_MONTH_RE =
 const ACTIVITY_CREDIT_CARD_RE = /\bcredit card\b/gi;
 const ACTIVITY_CREDIT_WORD_RE =
 	/\b(?:refund|return|credit|reversal|deposit|payment received)\b/i;
+// A whole column that is only a bare number, as an amount or balance column is.
+const MDS_BARE_AMOUNT_COLUMN_END_RE =
+	/(?:^|,)\s*[+-]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}\s*$/;
 const MDS_BARE_AMOUNT_RE =
 	/,\s*([+-]?\s*(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2})\s*(?=,\s*(?:(?:Posted|Completed|Pending)\s*,?)?\s*$|$)/gi;
 const ACTIVITY_DEBIT_WORD_RE = /\bwithdrawal\b|\bpurchase\b|\bdebit\b/i;
@@ -428,7 +431,7 @@ function amountTokenCents(raw: string, text: string): number | null {
 			ACTIVITY_DEBIT_WORD_RE.test(text))
 			? -1
 			: 1;
-	const normalized = raw.replace(/[$,\s+()\-]/g, "");
+	const normalized = raw.replace(/[$,\s+()-]/g, "");
 	const n = Number(normalized);
 	return Number.isFinite(n) ? Math.round(n * CENTS_MULTIPLIER) * sign : null;
 }
@@ -574,6 +577,16 @@ function parseMdsActivityDataValues(
 		(!markedBefore || markedBefore.endsWith(",")) &&
 		(!markedAfter || markedAfter.startsWith(","));
 	const useBare = Boolean(bare && (!marked || !markedColumn));
+	// Two bare numeric columns in a row cannot be told apart (amount, then
+	// running balance). Never guess which is the amount; the row is reported
+	// as unreadable.
+	if (
+		useBare &&
+		bare &&
+		MDS_BARE_AMOUNT_COLUMN_END_RE.test(afterDate.slice(0, bare.index))
+	) {
+		return null;
+	}
 	const amount = useBare ? bare?.[1] : marked?.[0];
 	if (!amount) return null;
 	const amountOffset =

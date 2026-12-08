@@ -1135,6 +1135,30 @@ test("a price in a Chase description does not hide a final bare amount", () => {
 	);
 });
 
+test("a row with two bare numeric columns is reported unreadable, never guessed", () => {
+	const ambiguous =
+		'<table><tr class="mds-activity-table__row" data-values="03/04/2026, CHECK 123, -12.34, 995.12"></tr></table>';
+	const result = parseCurrentActivityDomWithCoverage(ambiguous, "2026-05-15");
+	assert.deepEqual(result.rows, []);
+	assert.equal(result.unreadableRows, 1);
+	// The same shape with a status column after the balance is still ambiguous.
+	const withStatus =
+		'<table><tr class="mds-activity-table__row" data-values="Apr 13, 2026, CHECK 123, 1,234.56, 995.12, Posted"></tr></table>';
+	assert.equal(
+		parseCurrentActivityDomWithCoverage(withStatus, "2026-05-15").unreadableRows,
+		1,
+	);
+	// A single bare amount column is still read.
+	const valid =
+		'<table><tr class="mds-activity-table__row" data-values="03/04/2026, CHECK 124, -12.34"></tr></table>';
+	const ok = parseCurrentActivityDomWithCoverage(valid, "2026-05-15");
+	assert.equal(ok.unreadableRows, 0);
+	assert.deepEqual(
+		ok.rows.map((row) => row.amount_cents),
+		[-1234],
+	);
+});
+
 test("an unmatched account button is counted as unreadable", () => {
 	const valid =
 		'<button id="accounts-name-link-button-123">Checking (...1234)</button>';
