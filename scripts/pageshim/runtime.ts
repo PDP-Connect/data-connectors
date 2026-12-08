@@ -43,7 +43,12 @@ declare const PAGESHIM_CONNECTOR_MANIFEST: string | undefined;
 type ResultFlowReceipt = {
 	v: 1;
 	boundary: number;
-	/** The host's remaining budget for saving the scope, in milliseconds. */
+	/**
+	 * The host's remaining save budget in milliseconds. The runtime counts
+	 * from its monotonic send time. The host computes the budget at or after
+	 * receiving the request, so the runtime's deadline is at or before the
+	 * host's cutoff.
+	 */
 	deadlineMs: number;
 };
 
@@ -899,17 +904,14 @@ async function runOnPageShim(
 		}
 		const boundary = ++flowBoundary;
 		try {
-			const receipt = await sendStreamMessage("result:scope-done", {
-				scope, chunkCount, flow: { v: 1, boundary },
-			}) as Partial<ResultFlowReceipt> | null;
-			const receivedAt = performance.now();
+			const payload = { scope, chunkCount, flow: { v: 1, boundary } };
+			const sentAt = performance.now();
+			const receipt = await sendStreamMessage("result:scope-done", payload) as Partial<ResultFlowReceipt> | null;
 			if (!receipt || receipt.v !== 1 || receipt.boundary !== boundary ||
 				typeof receipt.deadlineMs !== "number" || !Number.isSafeInteger(receipt.deadlineMs) ||
 				receipt.deadlineMs <= 0)
 				throw new Error("PageShim result flow protocol error");
-			// The host sends a remaining budget. Convert it with the runtime's
-			// monotonic clock at receipt so host and runtime clock skew is irrelevant.
-			resultSaveDeadline = receivedAt + receipt.deadlineMs;
+			resultSaveDeadline = sentAt + receipt.deadlineMs;
 			let afterSeq = 0;
 			for (;;) {
 				const raw = await shim.resultFlowNext!(scope, boundary, afterSeq);

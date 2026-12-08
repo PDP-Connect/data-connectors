@@ -730,6 +730,64 @@ for (const mode of ["ready", "silent", "duplicate", "wrong-boundary", "failed", 
 	});
 }
 
+for (const readyAfterSendMs of [90, 120]) {
+	test(`v1 scope save with an 80ms receipt delay and ready at ${readyAfterSendMs}ms after send`, async (t) => {
+		const { definePageShimEntry } = await import("./runtime.ts");
+		const scopeNames = ["conversations", "messages"];
+		const events = [];
+		let now = 1_000;
+		let sentAt;
+		t.mock.method(performance, "now", () => now);
+		t.after(() => { delete globalThis.__pageshimMain; });
+
+		definePageShimEntry(() => ({
+			platform: "chatgpt",
+			scopes: scopeNames.map((name) => `chatgpt.${name}`),
+			version: "1.0.0",
+			probe: async () => true,
+			async collect({ emit }) {
+				for (const stream of scopeNames)
+					await emit({ type: "RECORD", stream, data: { id: stream } });
+				await emit({ type: "STATE", stream: "conversations", cursor: { checkpoint: "next" } });
+			},
+			toScope: (_stream, records) => ({ records }),
+			summarize: () => ({ count: 2, label: "records", details: {} }),
+		}));
+
+		await globalThis.__pageshimMain({
+			input: () => null,
+			requestedScopes: () => scopeNames.map((name) => `chatgpt.${name}`),
+			async setData(key, value) {
+				events.push([key, value]);
+				if (key !== "result:scope-done") return;
+				sentAt = now;
+				now = sentAt + 80;
+				return { v: 1, boundary: value.flow.boundary, deadlineMs: 100 };
+			},
+			async resultFlowNext(scope, boundary, afterSeq) {
+				now = sentAt + readyAfterSendMs;
+				return { v: 1, scope, boundary, seq: afterSeq + 1, kind: "ready" };
+			},
+		}, {}, true);
+
+		const keys = events.map(([key]) => key);
+		const starts = keys.filter((key) => key === "result:begin");
+		const errors = events.filter(([key]) => key === "error").map(([, reason]) => reason);
+		const statuses = events.filter(([key]) => key === "status").map(([, status]) => status);
+		if (readyAfterSendMs === 120) {
+			assert.deepEqual(errors, ["PageShim result flow host save deadline passed"]);
+			assert.equal(starts.length, 1);
+			assert.ok(!keys.includes("STATE") && !keys.includes("result:done"));
+			assert.ok(statuses.every((status) => !/^(Complete!|Partial:)/.test(status)));
+		} else {
+			assert.deepEqual(errors, []);
+			assert.equal(starts.length, 2);
+			assert.ok(keys.includes("STATE") && keys.includes("result:done"));
+			assert.equal(statuses.at(-1), "Complete! 2 records");
+		}
+	});
+}
+
 test("v1 serialized scope waits for save before publishing its checkpoint", { timeout: 60_000 }, async () => {
 	const events = [];
 	const scope = "chatgpt.conversations";
