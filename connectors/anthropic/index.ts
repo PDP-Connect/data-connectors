@@ -164,8 +164,10 @@ import {
 	type ZipReadPolicy,
 } from "../../packages/polyfill-connectors/src/bounded-zip-archive.ts";
 import {
+	DEADLINE_TIMEOUT,
 	manualAction,
 	manualBrowserLogin,
+	withDeadline,
 } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
@@ -180,6 +182,10 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { attachDownloadQueue } from "../../packages/polyfill-connectors/src/download-queue.ts";
 import { savePlaywrightDownload } from "../../packages/polyfill-connectors/src/playwright-download.ts";
+import {
+	createExportVerificationDeadline,
+	type ExportVerificationClock,
+} from "./export-verification-deadline.ts";
 import {
 	BufferMeter,
 	InvalidConversationObjectError,
@@ -229,6 +235,10 @@ const EXPORT_VERIFICATION_INSTRUCTION =
 // even if nobody acts.
 const EXPORT_VERIFICATION_WAIT_MS = 10 * 60_000;
 const EXPORT_VERIFICATION_POLL_MS = 10_000;
+// Allow the browser's fetch deadline to elapse, then give the evaluation
+// result one PageShim bridge-call budget to reach the connector. Desktop
+// evaluate has no transport deadline of its own.
+const EXPORT_POST_RECEIPT_TRANSPORT_MS = 30_000;
 export const ANTHROPIC_BROWSER_LOGIN_ASSISTANCE_MESSAGE =
 	"Sign in to Claude in the secure browser. The import continues automatically once Claude confirms you're signed in.";
 
@@ -662,6 +672,9 @@ type RequestExportResult =
 			/** Raw Retry-After header, when the response had one. */
 			retryAfter?: string;
 			verificationRequired?: true;
+			requestTimedOut?: true;
+			exportMayHaveStarted?: true;
+			pendingNonce?: string;
 			/** Top-level key names (never values) of a 2xx JSON body that
 			 * had neither `nonce` nor `data_files`. */
 			bodyKeys?: string[];
@@ -696,16 +709,20 @@ async function requestExport(
 ): Promise<RequestExportResult> {
 	const performRequest = async ({
 		orgId,
-		timeout,
+		expiresAt,
 	}: {
 		orgId: string;
-		timeout: number | undefined;
+		expiresAt: number | undefined;
 	}): Promise<RequestExportResult> => {
+		const remaining =
+			expiresAt === undefined ? undefined : expiresAt - (performance.timeOrigin + performance.now());
+		if (remaining !== undefined && remaining <= 0)
+			return { ok: false, status: 0, format: null };
 		const controller = new AbortController();
 		const timer =
-			timeout === undefined
+			remaining === undefined
 				? undefined
-				: setTimeout(() => controller.abort(), timeout);
+				: setTimeout(() => controller.abort(), remaining);
 		try {
 			const res = await fetch(
 				`https://claude.ai/api/organizations/${orgId}/export_data`,
@@ -754,7 +771,12 @@ async function requestExport(
 			try {
 				json = await res.json();
 			} catch {
-				return { ok: false as const, status: res.status, format: null };
+				return {
+					ok: false as const,
+					status: res.status,
+					format: null,
+					bodyKeys: [],
+				};
 			}
 			if (
 				typeof json === "object" &&
@@ -790,14 +812,20 @@ async function requestExport(
 						: [],
 			};
 		} catch {
-			return { ok: false as const, status: 0, format: null };
+			return {
+				ok: false,
+				status: 0,
+				format: null,
+				exportMayHaveStarted: true,
+				...(controller.signal.aborted ? { requestTimedOut: true } : {}),
+			};
 		} finally {
 			clearTimeout(timer);
 		}
 	};
 	return page.evaluate(performRequest, {
 		orgId: organizationId,
-		timeout: timeoutMs,
+		expiresAt: timeoutMs === undefined ? undefined : performance.timeOrigin + performance.now() + timeoutMs,
 	});
 }
 
@@ -1483,6 +1511,7 @@ export async function collectAnthropic({
 		inlineTextMaxUnits?: number;
 		initialDelayMs?: number;
 		exportVerificationWaitMs?: number;
+		exportVerificationClock?: ExportVerificationClock;
 	};
 }): Promise<void> {
 	if (requested.size === 0) {
@@ -2880,15 +2909,29 @@ export async function collectAnthropic({
 	const req = await requestExportWithVerification(organizationId);
 	if (!req.ok) {
 		const failure = classifyExportRequestFailure(req, Date.now());
-		if (failure.retryNotBefore || failure.exportMayHaveStarted) {
+		const exportMayHaveStarted =
+			failure.exportMayHaveStarted || req.exportMayHaveStarted;
+		if (failure.retryNotBefore || exportMayHaveStarted) {
+			const requestedAt = nowIso();
 			await persistExportRequest({
-				...priorCursor,
+				...(req.pendingNonce === undefined
+					? priorCursor
+					: cursorWithoutExportRefs(priorCursor)),
 				...(failure.retryNotBefore
 					? { export_retry_not_before: failure.retryNotBefore }
 					: {}),
-				...(failure.exportMayHaveStarted
-					? { last_export_requested_at: nowIso() }
+				...(exportMayHaveStarted
+					? { last_export_requested_at: requestedAt }
 					: {}),
+				...(req.pendingNonce === undefined
+					? {}
+					: {
+							pending_export: {
+								organization_id: organizationId,
+								nonce: req.pendingNonce,
+								requested_at: requestedAt,
+							},
+						}),
 			});
 		}
 		// Claude's organization list still supplies the plan after an export refusal.
@@ -2949,80 +2992,151 @@ export async function collectAnthropic({
 	async function requestExportWithVerification(
 		orgId: string,
 	): Promise<RequestExportResult> {
-		await setExportCover?.("waiting");
-		try {
-			const first = await requestExport(page, orgId);
-			if (first.ok || !first.verificationRequired) return first;
-
-			await page.goto(CLAUDE_PRIVACY_URL, {
-				waitUntil: "domcontentloaded",
-				timeout: 30_000,
-			});
-			await progress(EXPORT_VERIFICATION_INSTRUCTION, {
-				stream: CONVERSATIONS_STREAM,
-			});
-			await setExportCover?.("hidden");
-			const deadline =
-				performance.now() +
-				(testOverrides?.exportVerificationWaitMs ??
-					EXPORT_VERIFICATION_WAIT_MS);
-			let cancelled = false;
-			const retry = async () => {
-				await page.waitForTimeout(
-					Math.min(EXPORT_VERIFICATION_POLL_MS, deadline - performance.now()),
+		const budget = createExportVerificationDeadline(
+			testOverrides?.exportVerificationWaitMs ?? EXPORT_VERIFICATION_WAIT_MS,
+			testOverrides?.exportVerificationClock,
+		);
+		let verificationFailure: Extract<RequestExportResult, { ok: false }> = {
+			ok: false,
+			status: 0,
+			format: null,
+			verificationRequired: true,
+		};
+		// On the phone, ConnectRun owns the cover controller and passes it to
+		// that run's PageShim. The sheet listens to run.cover, so delayed
+		// commands on this run's bridge can only change this run's cover.
+		const cover = setExportCover;
+		let coverUpdates = Promise.resolve();
+		const showCover = (screen: "waiting" | "hidden") => {
+			if (cover)
+				coverUpdates = coverUpdates.then(() => cover(screen)).catch(() => {});
+		};
+		const verificationAbort = new AbortController();
+		const signal = verificationAbort.signal;
+		let dispatched: Promise<RequestExportResult> | undefined;
+		const post = async () => {
+			const result = await budget.wait((timeout) => {
+				const uncertain: RequestExportResult = {
+					ok: false,
+					status: 0,
+					format: null,
+					requestTimedOut: true,
+				};
+				dispatched = withDeadline(
+					requestExport(page, orgId, timeout),
+					timeout + EXPORT_POST_RECEIPT_TRANSPORT_MS,
+				).then(
+					(receipt) => (receipt === DEADLINE_TIMEOUT ? uncertain : receipt),
+					() => uncertain,
 				);
-				const remaining = deadline - performance.now();
-				if (cancelled || remaining <= 0) return first;
-				// The provider page can navigate during verification. Keep waiting
-				// if that interrupts the fetch or leaves the browser briefly offline.
-				const result = await requestExport(
-					page,
-					orgId,
-					Math.ceil(remaining),
-				).catch(() => first);
-				return !result.ok && result.status === 0 ? first : result;
+				return dispatched;
+			}, signal);
+			if (!result.ok && result.requestTimedOut)
+				throw new Error("Claude export request outcome is uncertain");
+			return result;
+		};
+
+		async function run(): Promise<RequestExportResult> {
+			showCover("waiting");
+			const first = await post();
+			if (first.ok || !first.verificationRequired) return first;
+			verificationFailure = first;
+
+			await budget.wait((timeout) =>
+				page.goto(CLAUDE_PRIVACY_URL, {
+					waitUntil: "domcontentloaded",
+					timeout: Math.min(30_000, timeout),
+				}),
+			);
+			await budget.wait(() =>
+				progress(EXPORT_VERIFICATION_INSTRUCTION, {
+					stream: CONVERSATIONS_STREAM,
+				}),
+			);
+			showCover("hidden");
+
+			const retry = async () => {
+				await budget.wait(
+					(timeout) =>
+						page.waitForTimeout(Math.min(EXPORT_VERIFICATION_POLL_MS, timeout)),
+					signal,
+				);
+				const result = await post();
+				return !result.ok && result.status === 0 && !result.exportMayHaveStarted
+					? first
+					: result;
 			};
 			const poll = async (): Promise<RequestExportResult> => {
 				let result: RequestExportResult = first;
-				while (
-					!result.ok &&
-					result.verificationRequired &&
-					!cancelled &&
-					performance.now() < deadline
-				) {
+				while (!result.ok && result.verificationRequired && !signal.aborted) {
 					result = await retry();
 				}
 				return result;
 			};
 
-			if (setExportCover) {
-				try {
-					return await poll();
-				} finally {
-					await setExportCover("waiting");
-				}
+			if (cover) {
+				const result = await poll();
+				if (result.ok) showCover("waiting");
+				return result;
 			}
-			// Desktop permits requests on the Claude page during the interaction.
-			// Protocol output resumes after the host acknowledges or times out.
-			const interaction = manualAction(
-				{
-					page,
-					message: EXPORT_VERIFICATION_INSTRUCTION,
-					timeoutSeconds: EXPORT_VERIFICATION_WAIT_MS / 1000,
-				},
-				sendInteraction,
-			).then((response) => {
-				cancelled = response.status === "cancelled";
-			});
-			const [result, acknowledgment] = await Promise.allSettled([
-				poll(),
-				interaction,
+			// The Desktop prompt can finish independently of the provider poll.
+			// Only a successful provider response needs the host acknowledgment.
+			const interaction = budget
+				.wait(
+					() =>
+						manualAction(
+							{ page, message: EXPORT_VERIFICATION_INSTRUCTION },
+							(request) =>
+								budget.wait((timeout) => {
+									return sendInteraction({
+										...request,
+										timeout_seconds: Math.ceil(timeout / 1000),
+									});
+								}, signal),
+						),
+					signal,
+				)
+				.then((response) => {
+					if (response.status !== "success")
+						throw new Error(
+							"Claude export verification interaction did not complete",
+						);
+				});
+			const result = poll();
+			return Promise.race([
+				result.then(async (value) => {
+					if (value.ok) await interaction;
+					return value;
+				}),
+				interaction.then(() => result),
 			]);
-			if (acknowledgment.status === "rejected") throw acknowledgment.reason;
-			if (result.status === "rejected") throw result.reason;
-			return result.value;
+		}
+
+		try {
+			return await run();
+		} catch {
+			verificationAbort.abort();
+			if (!dispatched) return verificationFailure;
+			// Wait for the bounded receipt of the POST already sent.
+			const acknowledged = await dispatched;
+			if (acknowledged.ok) {
+				return {
+					...verificationFailure,
+					exportMayHaveStarted: true,
+					...(acknowledged.format === "old"
+						? { pendingNonce: acknowledged.nonce }
+						: {}),
+				};
+			}
+			if (acknowledged.requestTimedOut || acknowledged.exportMayHaveStarted)
+				return { ...verificationFailure, exportMayHaveStarted: true };
+			if (acknowledged.status !== 0 && !acknowledged.verificationRequired)
+				return acknowledged;
+			return verificationFailure;
 		} finally {
-			await setExportCover?.("hidden");
+			verificationAbort.abort();
+			// Cover commands stay ordered without holding the provider result.
+			showCover("hidden");
 		}
 	}
 
