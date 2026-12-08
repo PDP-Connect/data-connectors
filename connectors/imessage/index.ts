@@ -87,7 +87,7 @@ import {
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import { validateRecord } from "./schemas.ts";
 
-interface MessageRow {
+export interface MessageRow {
 	cache_has_attachments: number | null;
 	chat_id: number | null;
 	date: string | null;
@@ -281,30 +281,59 @@ function tableExists(db: DatabaseSync, table: string): boolean {
 	return row !== undefined;
 }
 
-// Returns a lazy row iterator instead of materializing the whole result set.
-// `.iterate(since)` streams one row at a time so process memory is bounded by a
-// single row plus emitted-record bounds, never by the size of `chat.db`. The
-// SQL/query error surfaces on the first `.next()` (statement preparation is
-// eager but row stepping is lazy); the caller wraps stepping to preserve the
-// `imessage_db_query_failed` failure contract.
-//
-// `OR m.date IS NULL` is deliberate: SQLite's `NULL > ?` is NULL (falsy), so
-// a plain `WHERE m.date > ?` silently excludes null-date rows from every
-// run — the caller would never even see them to report a diagnostic. Making
-// them visible here lets emitMessageRows() surface a SKIP_RESULT instead of
-// the row vanishing from the connector's output with no trace. The
-// tradeoff: a null-date row is re-selected (and re-skipped) on every run,
-// since there's no date value to gate it out of a future `since` window —
-// that's still strictly better than never surfacing it at all.
-function queryMessageRows(
-	db: DatabaseSync,
-	since: bigint,
+export interface MessageRangeQuery {
+	order: string;
+	params: bigint[];
+	where: string;
+}
+
+/**
+ * The three message groups, each filtered and ordered on the raw `m.date`
+ * column so SQLite can use the date index. A normalizing CASE in WHERE or
+ * ORDER BY hides the column from the index and makes every resume scan the
+ * whole table. Seconds and nanoseconds live in the same column, so each unit
+ * gets its own raw range; the caller merges them by normalized time.
+ */
+export function messageRangeQueries(since: bigint): {
+	nanoseconds: MessageRangeQuery;
+	seconds: MessageRangeQuery;
+	unusable: MessageRangeQuery;
+} {
+	const sinceNanos = appleDateInNanos(since);
+	// A seconds row is read when date * 1e9 >= since, that is date >= ceil(since / 1e9).
+	const secondsSince =
+		sinceNanos / NANOS_PER_SEC + (sinceNanos % NANOS_PER_SEC > 0n ? 1n : 0n);
+	const nanosFloor =
+		sinceNanos > APPLE_NANOS_THRESHOLD
+			? sinceNanos
+			: APPLE_NANOS_THRESHOLD + 1n;
+	const order = "m.date ASC, m.ROWID ASC";
+	return {
+		// Missing and non-positive dates have no cursor position; they are read
+		// only so they can be reported.
+		unusable: {
+			where: "m.date IS NULL OR m.date <= 0",
+			order: "m.ROWID ASC",
+			params: [],
+		},
+		seconds: {
+			where: `m.date > 0 AND m.date <= ${APPLE_NANOS_THRESHOLD} AND m.date >= ?`,
+			order,
+			params: [secondsSince],
+		},
+		nanoseconds: {
+			where: `m.date > ${APPLE_NANOS_THRESHOLD} AND m.date >= ?`,
+			order,
+			params: [nanosFloor],
+		},
+	};
+}
+
+export function messageRowsSql(
 	hasChatJoin: boolean,
-): IterableIterator<MessageRow> {
-	const time = `CASE WHEN m.date > ${APPLE_NANOS_THRESHOLD} THEN m.date ELSE m.date * ${NANOS_PER_SEC} END`;
-	return db
-		.prepare(
-			`
+	query: MessageRangeQuery,
+): string {
+	return `
         SELECT m.ROWID as id, m.guid, m.handle_id, m.service, m.is_from_me,
                m.text, CAST(CASE WHEN m.date > 0 THEN m.date END AS TEXT) AS date, CAST(m.date_read AS TEXT) AS date_read, m.cache_has_attachments,
                h.id as handle,
@@ -312,11 +341,67 @@ function queryMessageRows(
         FROM message m
         LEFT JOIN handle h ON m.handle_id = h.ROWID
         ${hasChatJoin ? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID" : ""}
-        WHERE (${time}) >= ? OR m.date IS NULL OR m.date <= 0
-        ORDER BY (${time}) ASC, m.ROWID ASC
-      `,
-		)
-		.iterate(appleDateInNanos(since)) as IterableIterator<MessageRow>;
+        WHERE ${query.where}
+        ORDER BY ${query.order}
+      `;
+}
+
+function messageSortKey(row: MessageRow): [bigint, number] {
+	const date = parseAppleInteger(row.date);
+	return [date === null ? 0n : appleDateInNanos(date), row.id];
+}
+
+/** Merge two streams that are each in (time, row id) order, without buffering them. */
+function* mergeByTimeAndId(
+	first: IterableIterator<MessageRow>,
+	second: IterableIterator<MessageRow>,
+): IterableIterator<MessageRow> {
+	let a = first.next();
+	let b = second.next();
+	while (!(a.done || b.done)) {
+		const [aTime, aId] = messageSortKey(a.value);
+		const [bTime, bId] = messageSortKey(b.value);
+		if (aTime < bTime || (aTime === bTime && aId <= bId)) {
+			yield a.value;
+			a = first.next();
+		} else {
+			yield b.value;
+			b = second.next();
+		}
+	}
+	for (; !a.done; a = first.next()) yield a.value;
+	for (; !b.done; b = second.next()) yield b.value;
+}
+
+// Returns a lazy row iterator instead of materializing the whole result set.
+// `.iterate(since)` streams one row at a time so process memory is bounded by a
+// single row plus emitted-record bounds, never by the size of `chat.db`. The
+// SQL/query error surfaces on the first `.next()` (statement preparation is
+// eager but row stepping is lazy); the caller wraps stepping to preserve the
+// `imessage_db_query_failed` failure contract.
+//
+// The `unusable` group is deliberate: SQLite's `NULL > ?` is NULL (falsy), so
+// a plain `WHERE m.date > ?` silently excludes null-date rows from every
+// run — the caller would never even see them to report a diagnostic. Making
+// them visible here lets emitMessageRows() surface a SKIP_RESULT instead of
+// the row vanishing from the connector's output with no trace. The
+// tradeoff: a null-date row is re-selected (and re-skipped) on every run,
+// since there's no date value to gate it out of a future `since` window —
+// that's still strictly better than never surfacing it at all.
+export function queryMessageRows(
+	db: DatabaseSync,
+	since: bigint,
+	hasChatJoin: boolean,
+): IterableIterator<MessageRow> {
+	const queries = messageRangeQueries(since);
+	const read = (query: MessageRangeQuery) =>
+		db
+			.prepare(messageRowsSql(hasChatJoin, query))
+			.iterate(...query.params) as IterableIterator<MessageRow>;
+	return (function* () {
+		yield* read(queries.unusable);
+		yield* mergeByTimeAndId(read(queries.seconds), read(queries.nanoseconds));
+	})();
 }
 
 // One row per (chat, handle) membership pair — NOT one row per message, so
