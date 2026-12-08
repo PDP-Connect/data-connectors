@@ -10,6 +10,10 @@
 	"connector_key": "chatgpt",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
 	"version": "0.3.33",
+	"collection_budget": {
+		"max_wall_clock_ms": 1080000,
+		"reason": "The RSS hard timeout defaults to 25 minutes and no host deadline is exposed to this connector. Stop starting list pages at 18 minutes to leave time for an in-flight request and for saving the sync position."
+	},
 	"protocol_capabilities": ["BLOB"],
 	"display_name": "ChatGPT",
 	"brand": {
@@ -1602,6 +1606,7 @@
 		"pagination_cap_truncated": "There were more ChatGPT results than we could safely page through in one run, so we stopped early",
 		"parse_error": "ChatGPT sent back a response we couldn't read",
 		"shape_check_failed": "The data didn't look like we expected",
+		"owned_list_run_budget_reached": "This sync reached its time limit before your saved GPTs or shared links were fully listed. The next sync reads them again.",
 		"owned_list_stalled": "ChatGPT did not finish listing your saved GPTs or shared links. We will try again.",
 		"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again"
 	}

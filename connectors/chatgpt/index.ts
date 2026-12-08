@@ -86,6 +86,7 @@ import {
 	DetailNotFoundTracker,
 	type NotFoundTable,
 } from "./detail-not-found.ts";
+import manifest from "./manifest.json" with { type: "json" };
 import {
 	blobSpoolDir,
 	type MessageBlobRef,
@@ -2433,6 +2434,11 @@ export interface StreamDeps {
 	emittedAt?: string;
 	/** Optional clock seam for deterministic list retry tests. */
 	sleep?: (milliseconds: number) => Promise<void>;
+	/**
+	 * Host run-timeout budget for the owned-list walks (custom GPTs, shared
+	 * links). The manifest's `collection_budget` declares it and its reason.
+	 */
+	listWalkBudget?: RunBudget;
 	detailGaps?: CollectContext["detailGaps"];
 	emit: CollectContext["emit"];
 	emitRecord: (
@@ -3512,6 +3518,25 @@ function reportOwnedListStalled(
 	});
 }
 
+/**
+ * The owned lists are full scans with no resumable position, so a walk cut
+ * short by the run budget is incomplete: no STATE, no coverage claim. The
+ * records already emitted stay valid and the next sync reads the lists again.
+ */
+function reportOwnedListRunBudgetReached(
+	deps: StreamDeps,
+	stream: "custom_gpts" | "shared_conversations",
+): void {
+	deps.emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason: "owned_list_run_budget_reached",
+		message:
+			"This sync reached its time limit before the full list was read. The next sync reads it again.",
+		recovery_hint: { action: "retry_by_runtime", retryable: true },
+	});
+}
+
 export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 	deps.emit({
 		type: "PROGRESS",
@@ -3526,6 +3551,11 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 	let rejected = 0;
 	let consecutiveEmptyPages = 0;
 	do {
+		if (deps.listWalkBudget?.shouldStop()) {
+			reportOwnedListRunBudgetReached(deps, "custom_gpts");
+			anyError = true;
+			break;
+		}
 		const qs = cursor
 			? `?cursor=${encodeURIComponent(cursor)}&limit=100`
 			: "?limit=100";
@@ -3638,6 +3668,11 @@ export async function runSharedConversationsStream(
 	let page = 0;
 	const seenShareIds = new Set<string>();
 	for (;;) {
+		if (deps.listWalkBudget?.shouldStop()) {
+			reportOwnedListRunBudgetReached(deps, "shared_conversations");
+			sawError = true;
+			break;
+		}
 		const reply = await deps.api.fetch(
 			`/shared_conversations?offset=${offset}&limit=${limit}&order=created`,
 		);
@@ -8699,6 +8734,9 @@ export async function collectChatGpt(
 		emittedAt: ctx.emittedAt,
 		sleep: (milliseconds) =>
 			new Promise((resolve) => setTimeout(resolve, milliseconds)),
+		listWalkBudget: new RunBudget({
+			maxWallClockMs: manifest.collection_budget.max_wall_clock_ms,
+		}),
 		detailGaps: ctx.detailGaps,
 		emit,
 		emitRecord,

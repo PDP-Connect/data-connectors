@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { NO_DETAIL_WAITS } from "./__fixtures__/empty-conversation-details.ts";
 import { makePagingApi } from "./__fixtures__/paging-conversation-api.ts";
@@ -525,4 +526,66 @@ test("owned-list shared empty setbacks keep the largest total and stop on consec
 		["a"],
 	);
 	assertOwnedListRetry(harness.protocolMessages);
+});
+
+// A source that returns a fresh row and a fresh continuation on every page
+// never ends. The run budget must end the walk as retryable and incomplete.
+test("an endless owned-list walk stops at the run budget as retryable, with no state or coverage claim", async () => {
+	for (const stream of ["custom_gpts", "shared_conversations"] as const) {
+		let tick = 0;
+		let calls = 0;
+		const harness = makeRecordingEmit(validateRecord);
+		const api: ChatGptApi = {
+			auth: async () => {
+				throw new Error("unexpected auth");
+			},
+			fetch: async (path = "") => {
+				calls += 1;
+				tick += 1;
+				return {
+					status: 200,
+					json: path.includes("gizmos")
+						? {
+								items: [{ id: `g-${calls}`, display_name: `GPT ${calls}` }],
+								cursor: `next-${calls}`,
+							}
+						: {
+								items: [
+									{
+										share_id: `s-${calls}`,
+										conversation_id: `c-${calls}`,
+										title: `Share ${calls}`,
+										create_time: 1700000000 + calls,
+									},
+								],
+								total: 1_000_000,
+							},
+				};
+			},
+		};
+		const deps = {
+			api,
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			progress: async () => {},
+			requested: new Map(),
+			listWalkBudget: new RunBudget({ maxWallClockMs: 25, now: () => tick }),
+		};
+		if (stream === "custom_gpts") await runCustomGptsStream(deps);
+		else await runSharedConversationsStream(deps);
+		assert.equal(calls, 25, `${stream}: stops when the budget trips`);
+		assert.equal(harness.emitted.length, 25);
+		const messages = harness.protocolMessages;
+		const skip = messages.find((m) => m.type === "SKIP_RESULT");
+		assert.ok(skip?.type === "SKIP_RESULT");
+		assert.equal(skip.reason, "owned_list_run_budget_reached");
+		assert.deepEqual(skip.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
+		assert.ok(
+			messages.every((m) => m.type !== "STATE" && m.type !== "DETAIL_COVERAGE"),
+			`${stream}: no state or coverage past unread work`,
+		);
+	}
 });
