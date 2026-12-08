@@ -75,10 +75,7 @@ import {
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import {
-	RunBudget,
-	type RunBudgetOptions,
-} from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import manifest from "./manifest.json" with { type: "json" };
 import {
 	activityTripId,
@@ -102,7 +99,7 @@ const GRAPHQL_PATH = "/graphql";
 const ACTIVITIES_PAGE_SIZE = 5;
 const PAGE_DELAY_MS = 500;
 const DETAIL_DELAY_MS = 500;
-// Bound each request so finishing the current page fits in the budget reserve.
+// Bound each fetch, including the response body, within the budget reserve.
 const FETCH_TIMEOUT_MS = 10_000;
 
 const ACTIVITIES_QUERY = `query Activities($cityID: Int, $endTimeMs: Float, $includePast: Boolean = true, $includeUpcoming: Boolean = true, $limit: Int = 5, $nextPageToken: String, $orderTypes: [RVWebCommonActivityOrderType!] = [RIDES, TRAVEL], $profileType: RVWebCommonActivityProfileType = PERSONAL, $startTimeMs: Float) {
@@ -358,7 +355,7 @@ export async function fetchAllActivities(
 		visitPage?: (
 			activities: UberActivity[],
 			hasMorePages: boolean,
-		) => Promise<boolean>;
+		) => Promise<"continue" | "budget" | "stop">;
 		budget?: RunBudget;
 	} = {},
 ): Promise<{
@@ -371,13 +368,20 @@ export async function fetchAllActivities(
 	const { startToken, visitPage, budget } = options;
 	const seenContinuations = new Set(startToken ? [startToken] : []);
 	let resumeToken: string | undefined;
+	let truncated = false;
 	let incomplete = false;
 	const all: UberActivity[] = [];
 	const seenIds = new Set<string>();
 	let rawItemsSeen = 0;
 	let identityless = 0;
 	let nextPageToken = startToken;
+	const stopForBudget = (): false => {
+		truncated = true;
+		resumeToken = nextPageToken;
+		return false;
+	};
 	const fetchPage = async (): Promise<boolean> => {
+		if (budget?.shouldStop()) return stopForBudget();
 		let reply: Awaited<ReturnType<UberPageFetch>>;
 		try {
 			reply = await fetchPath("Activities", ACTIVITIES_QUERY, {
@@ -487,8 +491,10 @@ export async function fetchAllActivities(
 				all.push(activity);
 			}
 		}
-		if (visitPage && !(await visitPage(all.slice(pageStart), token != null)))
-			return false;
+		const outcome = await visitPage?.(all.slice(pageStart), token != null);
+		// Replay this page if its details were only partly hydrated.
+		if (outcome === "budget") return stopForBudget();
+		if (outcome === "stop") return false;
 		if (token == null) {
 			return false;
 		}
@@ -500,10 +506,6 @@ export async function fetchAllActivities(
 		seenContinuations.add(token);
 		nextPageToken = token;
 		await delay(PAGE_DELAY_MS);
-		if (budget?.shouldStop()) {
-			resumeToken = token;
-			return false;
-		}
 		return true;
 	};
 	// Each Activities page supplies the provider token for the next request.
@@ -518,7 +520,7 @@ export async function fetchAllActivities(
 	}
 	return {
 		activities: all,
-		truncated: resumeToken !== undefined,
+		truncated,
 		incomplete,
 		...(resumeToken ? { resumeToken } : {}),
 		...(identityless > 0 ? { identityless } : {}),
@@ -552,6 +554,14 @@ async function fetchFareBreakdown(
 	return parseFareBreakdown(parsed.data?.getReceipt?.receiptData);
 }
 
+function startUberBudget(): RunBudget {
+	const budget = new RunBudget({
+		maxWallClockMs: manifest.collection_budget.max_wall_clock_ms,
+	});
+	budget.tripReason();
+	return budget;
+}
+
 /**
  * Exported for integration tests — the full collect() body against an
  * injected page fetch. Hydrates each Activities page before advancing:
@@ -564,7 +574,7 @@ export async function collectAllStreams(
 	ctx: BrowserCollectContext,
 	fetchPath: UberPageFetch,
 	delay: (ms: number) => Promise<void> = politeDelay,
-	budgetOptions: RunBudgetOptions = {},
+	budget: RunBudget = startUberBudget(),
 ): Promise<void> {
 	const { emit, emitRecord, requested } = ctx;
 	const wantTrips = requested.has("trips");
@@ -590,11 +600,6 @@ export async function collectAllStreams(
 		typeof cursor.next_page_token === "string"
 			? cursor.next_page_token
 			: undefined;
-	const budget = new RunBudget({
-		maxWallClockMs: manifest.collection_budget.max_wall_clock_ms,
-		...budgetOptions,
-	});
-	budget.tripReason();
 	const tripsRequired: string[] = [];
 	const tripsHydrated: string[] = [];
 	let tripsGap = false;
@@ -604,15 +609,20 @@ export async function collectAllStreams(
 	let saved = false;
 	let sessionExpired = false;
 	let failedReceipts = 0;
+	let tripsUnattemptedForBudget = 0;
 	const hydratePage = async (
 		activities: UberActivity[],
 		hasMorePages: boolean,
-	): Promise<boolean> => {
+	): Promise<"continue" | "budget" | "stop"> => {
 		const tripIds = activities
 			.map(activityTripId)
 			.filter((id): id is string => Boolean(id));
 		if (wantTrips) tripsRequired.push(...tripIds);
 		for (const [index, tripId] of tripIds.entries()) {
+			if (budget.shouldStop()) {
+				if (wantTrips) tripsUnattemptedForBudget = tripIds.length - index;
+				return "budget";
+			}
 			let getTrip: UberGetTripResult | undefined;
 			if (wantTrips && !tripsPaused) {
 				try {
@@ -681,12 +691,13 @@ export async function collectAllStreams(
 				await delay(DETAIL_DELAY_MS);
 			}
 		}
-		return !sessionExpired;
+		return sessionExpired ? "stop" : "continue";
 	};
 	const {
 		incomplete,
 		identityless = 0,
 		resumeToken,
+		truncated,
 	} = await fetchAllActivities(fetchPath, delay, {
 		...(startToken ? { startToken } : {}),
 		visitPage: hydratePage,
@@ -751,7 +762,7 @@ export async function collectAllStreams(
 	if (wantReceipts) {
 		await emitStoppedShortSkips("receipts");
 	}
-	if (resumeToken) {
+	if (truncated) {
 		const emitBudgetSkip = (stream: string) =>
 			emit({
 				type: "SKIP_RESULT",
@@ -771,8 +782,8 @@ export async function collectAllStreams(
 		!tripsGap &&
 		!receiptsGap &&
 		failedReceipts === 0 &&
-		tripsHydrated.length === tripsRequired.length &&
-		(resumeToken || cursor?.next_page_token)
+		tripsHydrated.length === tripsRequired.length - tripsUnattemptedForBudget &&
+		(resumeToken || (!truncated && cursor?.next_page_token))
 	) {
 		await emit({
 			type: "STATE",
@@ -783,6 +794,7 @@ export async function collectAllStreams(
 }
 
 if (isMainModule(import.meta.url)) {
+	const budget = startUberBudget();
 	runConnector({
 		name: "uber",
 		validateRecord,
@@ -794,7 +806,7 @@ if (isMainModule(import.meta.url)) {
 		async collect(ctx: BrowserCollectContext): Promise<void> {
 			await establishUberCollectOrigin(ctx.page);
 			const fetchPath = makePageFetch(ctx.page);
-			await collectAllStreams(ctx, fetchPath);
+			await collectAllStreams(ctx, fetchPath, politeDelay, budget);
 		},
 	});
 }

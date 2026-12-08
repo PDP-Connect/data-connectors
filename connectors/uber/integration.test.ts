@@ -14,6 +14,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	collectAllStreams,
@@ -1251,8 +1252,9 @@ test("a budgeted Uber sync resumes at the next unread page, then clears the posi
 		return { status: 200, body: getTripBody({ status: "COMPLETED" }) };
 	};
 	const first = makeCtx(["trips"]);
-	const budget = { maxWallClockMs: 10, now: () => elapsed };
-	await collectAllStreams(first.ctx, fetchPath, NO_DELAY, budget);
+	const budget = (): RunBudget =>
+		new RunBudget({ maxWallClockMs: 10, now: () => elapsed });
+	await collectAllStreams(first.ctx, fetchPath, NO_DELAY, budget());
 	assert.deepEqual(
 		first.emitted.map(({ data }) => data.id),
 		["newer"],
@@ -1263,14 +1265,19 @@ test("a budgeted Uber sync resumes at the next unread page, then clears the posi
 		first.messages.flatMap((m) =>
 			m.type === "SKIP_RESULT" ? [[m.reason, m.recovery_hint]] : [],
 		),
-		[["trips_run_budget_reached", { action: "retry_by_runtime", retryable: true }]],
+		[
+			[
+				"trips_run_budget_reached",
+				{ action: "retry_by_runtime", retryable: true },
+			],
+		],
 	);
 	const second = makeCtx(["trips"]);
 	await collectAllStreams(
 		{ ...second.ctx, state: { trips: checkpoint.cursor } },
 		fetchPath,
 		NO_DELAY,
-		budget,
+		budget(),
 	);
 	assert.deepEqual(
 		second.emitted.map(({ data }) => data.id),
@@ -1286,7 +1293,7 @@ test("a budgeted Uber sync resumes at the next unread page, then clears the posi
 		{ ...third.ctx, state: { trips: reset.cursor } },
 		fetchPath,
 		NO_DELAY,
-		budget,
+		budget(),
 	);
 	assert.deepEqual(
 		third.emitted.map(({ data }) => data.id),
@@ -1310,8 +1317,9 @@ test("an Uber receipts-only budget stop saves an in-scope continuation", async (
 		return { status: 200, body: getReceiptBody(RECEIPT_HTML("$10.00")) };
 	};
 	const first = makeCtx(["receipts"]);
-	const budget = { maxWallClockMs: 10, now: () => elapsed };
-	await collectAllStreams(first.ctx, fetchPath, NO_DELAY, budget);
+	const budget = (): RunBudget =>
+		new RunBudget({ maxWallClockMs: 10, now: () => elapsed });
+	await collectAllStreams(first.ctx, fetchPath, NO_DELAY, budget());
 	const position = first.messages.find((m) => m.type === "STATE");
 	assert.ok(position && position.type === "STATE");
 	assert.equal(position.stream, "receipts");
@@ -1320,7 +1328,7 @@ test("an Uber receipts-only budget stop saves an in-scope continuation", async (
 		{ ...second.ctx, state: { receipts: position.cursor } },
 		fetchPath,
 		NO_DELAY,
-		budget,
+		budget(),
 	);
 	assert.deepEqual(
 		second.emitted.map(({ data }) => data.id),

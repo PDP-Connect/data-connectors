@@ -17,7 +17,7 @@
 	},
 	"collection_budget": {
 		"max_wall_clock_ms": 1080000,
-		"reason": "RSS run timeout is 25 minutes. Stop before starting another page at 18 minutes, leaving time to finish a page and save the sync position."
+		"reason": "The RSS hard timeout defaults to 25 minutes and no host deadline is exposed to this connector. Stop starting work at 18 minutes to leave time for an in-flight trip and for saving the sync position."
 	},
 	"runtime_requirements": {
 		"bindings": {
