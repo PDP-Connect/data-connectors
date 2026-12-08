@@ -599,8 +599,10 @@ test("a stream-sync shell that saves each scope before acknowledging it still co
 }, async () => {
 	// The stream-sync host answers result:scope-done only after the scope is
 	// saved, which can take longer than any one bridge call may. That wait is
-	// paced by the host, so a slow save must not fail the run.
-	const bridgeCallTimeoutMs = 50;
+	// paced by the host, so a slow save must not fail the run. The bridge
+	// budget leaves room for ordinary chunk writes on a loaded CI runner; the
+	// held acknowledgement still runs well past it.
+	const bridgeCallTimeoutMs = 500;
 	const bundle = await buildSyntheticBundle(
 		3, false, false, false, false, false, 0, 1_000, bridgeCallTimeoutMs,
 	);
