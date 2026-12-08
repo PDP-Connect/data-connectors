@@ -18,12 +18,17 @@
  *   GET /api/organizations/{org}/chat_conversations/{id}    messages
  *   GET /api/organizations/{org}/subscription_details       plan dates
  *   GET /api/organizations/{org}/usage                      usage limits
+ *   GET /api/account                                        profile name
+ *   GET /api/organizations/{org}/projects                   project list
+ *   GET /api/organizations/{org}/projects/{id}              project detail
+ *   GET /api/organizations/{org}/projects/{id}/docs         project documents
  *
  * These are private endpoints with no stability promise. Their shapes (keys
  * and types, no values) were observed against a real signed-in session on
  * 2026-10-08. The connector was run that day against a real free-plan account
- * with one conversation. Attachments, projects, list paging and the per-run
- * cap have not been exercised live.
+ * with one conversation. Attachments, list paging and the per-run cap have
+ * not been exercised live. /api/account and the project endpoints (0.4.0)
+ * have not yet been read by this connector in a live run; see VALIDATION.md.
  *
  * Streams:
  *   - conversations, messages: same field names as connectors/anthropic.
@@ -32,6 +37,9 @@
  *     requested, widened or added later without skipping its history.
  *   - account_plan: same fields as the chatgpt connector's account_plan.
  *   - usage_limits: the share of each usage limit used and its reset time.
+ *   - account_profile, projects, project_documents: same fields and record
+ *     ids as connectors/anthropic. Each run reads them whole (full
+ *     inventory); a project's documents are read with it.
  *
  * Known limits:
  *   - claude.ai records the model on the conversation, not on a message.
@@ -83,6 +91,9 @@ import {
 	buildAccountPlanRecord,
 	buildConversationRecord,
 	buildMessageRecord,
+	buildProjectDocumentRecord,
+	buildProjectRecord,
+	buildAccountProfileRecord,
 	buildUsageLimitRecords,
 	hasReadablePlanOrganizationInventory,
 	omissionsOf,
@@ -107,6 +118,9 @@ const CONVERSATIONS_STREAM = "conversations";
 const MESSAGES_STREAM = "messages";
 const ACCOUNT_PLAN_STREAM = "account_plan";
 const USAGE_LIMITS_STREAM = "usage_limits";
+const ACCOUNT_PROFILE_STREAM = "account_profile";
+const PROJECTS_STREAM = "projects";
+const PROJECT_DOCUMENTS_STREAM = "project_documents";
 
 const LIST_PAGE_SIZE = 50;
 const MAX_LIST_PAGES = 400;
@@ -747,6 +761,314 @@ export async function runUsageLimitsStream(
 	await ctx.emit(
 		buildFullScanCoverageMessage(USAGE_LIMITS_STREAM, records.length),
 	);
+}
+
+/**
+ * Whether a stream's scope asks for everything, so a full read of it may say
+ * it covered the whole stream.
+ */
+function unrestricted(ctx: Ctx, stream: string): boolean {
+	const scope = ctx.requested.get(stream);
+	return (
+		scope !== undefined &&
+		scope.time_range === undefined &&
+		scope.resources === undefined &&
+		scope.fields === undefined
+	);
+}
+
+/** Whether a record's create time is inside the stream's own window. */
+function inStreamWindow(ctx: Ctx, stream: string, record: RecordData): boolean {
+	const range = ctx.requested.get(stream)?.time_range;
+	return range === undefined || !isOutsideTimeRange(range, record.create_time);
+}
+
+/**
+ * Emit the account_profile record: the account's name from /api/account and
+ * the run's organization, with the export's fields and id (see
+ * buildAccountProfileRecord). Email and phone in that response are never read.
+ */
+export async function runAccountProfileStream(
+	ctx: Ctx,
+	org: RawOrganization,
+): Promise<void> {
+	await ctx.progress("Fetching account profile", {
+		stream: ACCOUNT_PROFILE_STREAM,
+	});
+	const res = await apiGet(ctx.page, "/api/account");
+	if (res.status === 401) throw new AuthError(res.status);
+	if (res.status === 403 || res.status === 404) {
+		await skip(
+			ctx,
+			ACCOUNT_PROFILE_STREAM,
+			"not_available",
+			`account http ${res.status}`,
+			false,
+		);
+		return;
+	}
+	if (res.status !== 200) {
+		await skip(
+			ctx,
+			ACCOUNT_PROFILE_STREAM,
+			"http_error",
+			`account http ${res.status}`,
+			isRetryableStatus(res.status),
+		);
+		return;
+	}
+	const record = buildAccountProfileRecord(res.json, org);
+	if (!record || !validateRecord(ACCOUNT_PROFILE_STREAM, record).ok) {
+		await skip(
+			ctx,
+			ACCOUNT_PROFILE_STREAM,
+			"parse_error",
+			"account http 200 with no readable profile",
+			true,
+		);
+		return;
+	}
+	if (record.metadata_status !== "valid") {
+		connectorDiagnostic("anthropic_live", "account_profile_unverified", {
+			metadata_status: String(record.metadata_status),
+		});
+	}
+	await ctx.emitRecord(ACCOUNT_PROFILE_STREAM, record);
+	await ctx.emit({
+		type: "STATE",
+		stream: ACCOUNT_PROFILE_STREAM,
+		cursor: { fetched_at: nowIso() },
+	});
+	if (unrestricted(ctx, ACCOUNT_PROFILE_STREAM)) {
+		await ctx.emit(buildFullScanCoverageMessage(ACCOUNT_PROFILE_STREAM, 1));
+	}
+}
+
+type ProjectFailureReason = "not_available" | "http_error" | "parse_error";
+
+/** A project read that did not succeed: the streams are skipped, not cut. */
+class ProjectReadFailure extends Error {
+	readonly reason: ProjectFailureReason;
+	readonly retryable: boolean;
+	constructor(
+		reason: ProjectFailureReason,
+		message: string,
+		retryable: boolean,
+	) {
+		super(message);
+		this.reason = reason;
+		this.retryable = retryable;
+	}
+}
+
+/** GET one project path; 401 ends the run, anything but 200 fails the read. */
+async function projectGet(
+	ctx: Ctx,
+	path: string,
+	what: string,
+	unavailable: "not_available" | "http_error",
+): Promise<unknown> {
+	const res = await apiGet(ctx.page, path);
+	if (res.status === 401) throw new AuthError(res.status);
+	if (res.status === 403 || res.status === 404) {
+		throw new ProjectReadFailure(
+			unavailable,
+			`${what} http ${res.status}`,
+			unavailable !== "not_available",
+		);
+	}
+	if (res.status !== 200) {
+		throw new ProjectReadFailure(
+			"http_error",
+			`${what} http ${res.status}`,
+			isRetryableStatus(res.status),
+		);
+	}
+	return res.json;
+}
+
+interface ProjectRead {
+	project: RecordData;
+	documents: RecordData[];
+}
+
+/**
+ * projects and project_documents, read whole every run (as in the export,
+ * neither has a cursor). The list, each project's detail and its document
+ * list must all be read before anything is emitted, so a failed read never
+ * replaces the last full inventory with part of one. A 403 or 404 on the
+ * list means projects are not available to this account; on one project's
+ * detail or documents (a project deleted while the run read it, say) it is a
+ * retryable failure. Documents are read for `projects` too: its `raw_docs`
+ * copies them, as in the export.
+ */
+export async function runProjectStreams(
+	ctx: Ctx,
+	orgPath: string,
+): Promise<void> {
+	const streams = [PROJECTS_STREAM, PROJECT_DOCUMENTS_STREAM].filter((stream) =>
+		ctx.requested.has(stream),
+	);
+	const fail = async (
+		reason: ProjectFailureReason,
+		message: string,
+		retryable: boolean,
+	) => {
+		for (const stream of streams)
+			await skip(
+				ctx,
+				stream,
+				reason === "not_available"
+					? "not_available"
+					: reason === "parse_error"
+						? "parse_error"
+						: "http_error",
+				message,
+				retryable,
+			);
+	};
+	const progressStream = streams[0] ?? PROJECTS_STREAM;
+	await ctx.progress("Listing projects", { stream: progressStream });
+	const reads: ProjectRead[] = [];
+	try {
+		const list = await projectGet(
+			ctx,
+			`${orgPath}/projects`,
+			"projects",
+			"not_available",
+		);
+		if (!Array.isArray(list)) {
+			throw new ProjectReadFailure(
+				"parse_error",
+				"projects http 200 with no readable list",
+				true,
+			);
+		}
+		const ids = new Set<string>();
+		for (const [index, item] of list.entries()) {
+			const id = isRecord(item) ? item.uuid : null;
+			if (typeof id !== "string" || !id || ids.has(id)) {
+				throw new ProjectReadFailure(
+					"parse_error",
+					`project ${index + 1} of ${list.length} has no readable id`,
+					true,
+				);
+			}
+			ids.add(id);
+			if (index > 0) await politeDelay(detailDelayMs());
+			await ctx.progress(`Reading project ${index + 1} of ${list.length}`, {
+				stream: progressStream,
+			});
+			const projectPath = `${orgPath}/projects/${encodeURIComponent(id)}`;
+			const detail = await projectGet(
+				ctx,
+				projectPath,
+				"project",
+				"http_error",
+			);
+			const docs = await projectGet(
+				ctx,
+				`${projectPath}/docs`,
+				"project docs",
+				"http_error",
+			);
+			if (!(isRecord(detail) && Array.isArray(docs))) {
+				throw new ProjectReadFailure(
+					"parse_error",
+					`project ${index + 1} of ${list.length} came back unreadable`,
+					true,
+				);
+			}
+			const project = buildProjectRecord({ ...item, ...detail }, docs);
+			const documents = docs.map((doc) => buildProjectDocumentRecord(doc, id));
+			if (
+				project === null ||
+				!validateRecord(PROJECTS_STREAM, project).ok ||
+				documents.some(
+					(doc) =>
+						doc === null || !validateRecord(PROJECT_DOCUMENTS_STREAM, doc).ok,
+				)
+			) {
+				throw new ProjectReadFailure(
+					"parse_error",
+					`project ${index + 1} of ${list.length} or one of its documents is unreadable`,
+					true,
+				);
+			}
+			reads.push({ project, documents: documents as RecordData[] });
+		}
+	} catch (error) {
+		if (!(error instanceof ProjectReadFailure)) throw error;
+		await fail(error.reason, error.message, error.retryable);
+		return;
+	}
+
+	const omitted = { projectFields: 0, documentFields: 0, documentText: 0 };
+	let documentCount = 0;
+	for (const { project, documents } of reads) {
+		documentCount += documents.length;
+		if (
+			ctx.requested.has(PROJECTS_STREAM) &&
+			inStreamWindow(ctx, PROJECTS_STREAM, project)
+		) {
+			omitted.projectFields += omissionsOf(project).exceedsInlineCap;
+			await ctx.emitRecord(PROJECTS_STREAM, project);
+		}
+		if (!ctx.requested.has(PROJECT_DOCUMENTS_STREAM)) continue;
+		for (const doc of documents) {
+			if (!inStreamWindow(ctx, PROJECT_DOCUMENTS_STREAM, doc)) continue;
+			omitted.documentFields += omissionsOf(doc).exceedsInlineCap;
+			omitted.documentText += omissionsOf(doc).noBlobStore;
+			await ctx.emitRecord(PROJECT_DOCUMENTS_STREAM, doc);
+		}
+	}
+	for (const [stream, count, reason, what] of [
+		[
+			PROJECTS_STREAM,
+			omitted.projectFields,
+			"exceeds_inline_cap",
+			"had a value too large to store; the record was imported without that value",
+		],
+		[
+			PROJECT_DOCUMENTS_STREAM,
+			omitted.documentFields,
+			"exceeds_inline_cap",
+			"had a value too large to store; the record was imported without that value",
+		],
+		[
+			PROJECT_DOCUMENTS_STREAM,
+			omitted.documentText,
+			"host_blob_store_unavailable",
+			"had text too large for this connector to store; the record was imported without the text",
+		],
+	] as const) {
+		if (count === 0) continue;
+		connectorDiagnostic("anthropic_live", "items_too_large", {
+			stream,
+			count,
+			reason,
+			max_units: INLINE_TEXT_MAX_UNITS,
+		});
+		await ctx.progress(
+			`${count} ${count === 1 ? "item" : "items"} of ${stream} ${what}`,
+			{ stream, count },
+		);
+	}
+	const fetchedAt = nowIso();
+	for (const [stream, considered] of [
+		[PROJECTS_STREAM, reads.length],
+		[PROJECT_DOCUMENTS_STREAM, documentCount],
+	] as const) {
+		if (!ctx.requested.has(stream)) continue;
+		await ctx.emit({
+			type: "STATE",
+			stream,
+			cursor: { fetched_at: fetchedAt },
+		});
+		if (unrestricted(ctx, stream)) {
+			await ctx.emit(buildFullScanCoverageMessage(stream, considered));
+		}
+	}
 }
 
 /**
@@ -1463,6 +1785,17 @@ export async function collectAnthropicLive(ctx: Ctx): Promise<void> {
 	}
 	if (requested.has(USAGE_LIMITS_STREAM)) {
 		await runUsageLimitsStream(meter, orgPath);
+	}
+	if (requested.has(ACCOUNT_PROFILE_STREAM)) {
+		await runAccountProfileStream(meter, org);
+	}
+	// Before conversations: their reading stops at the run's byte budget,
+	// which then counts what the projects emitted.
+	if (
+		requested.has(PROJECTS_STREAM) ||
+		requested.has(PROJECT_DOCUMENTS_STREAM)
+	) {
+		await runProjectStreams(meter, orgPath);
 	}
 	if (requested.has(CONVERSATIONS_STREAM) || requested.has(MESSAGES_STREAM)) {
 		await runConversationStreams(meter, String(org.uuid), orgPath);

@@ -1,0 +1,11 @@
+{
+	"uuid": "00000000-0000-4000-8000-0000000000a1",
+	"email_address": "person@example.invalid",
+	"full_name": "Fictional Person",
+	"display_name": "Fictional",
+	"created_at": "2025-03-01T12:00:00.000000Z",
+	"updated_at": "2025-03-01T12:00:00.000000Z",
+	"memberships": [
+		{ "organization": { "uuid": "00000000-0000-4000-8000-0000000000f1" } }
+	]
+}

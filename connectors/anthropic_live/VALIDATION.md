@@ -6,6 +6,10 @@ On 2026-10-14, an operator completed four terminal runs against a paid Claude ac
 
 The evidence supports Preview for the tested paid account and host. Cross-run ID deduplication was not instrumented. No owner-UI content/date comparison or independent network tracing was performed. Live mobile, Team/Enterprise accounts, and concurrent edits were not verified; deterministic tests cover paging and edits synthetically. The run does not establish support for every account or device.
 
+## account_profile, projects and project_documents (0.4.0)
+
+These three streams were added so the live profile covers every stream the export offers. They use the export's fields and record ids; `account_profile.name_source` gains `account_api` in both profiles. They have not yet completed a live run: on 2026-12-08 the Claude canary (`claude.canary-1`, two seeded projects with one document each) was stopped by a captcha after the magic link on both boat and Browser Use, before the connector ran. The endpoints and the keys the parsers depend on are corroborated only by connector-factory's canary seeder, which listed projects and read and wrote documents through the same endpoints on 2026-11-04 (see `fixtures/api-shapes/README.md`). Deterministic tests cover success, empty, 401, 403/404, server errors, unreadable bodies, partial-read failure, the inline cap and time windows. Treat these streams as unverified until a live run reports their counts. Paging of the project list is unconfirmed: an account with more projects than one response holds would be read short.
+
 The redacted operator summary is retained outside the repository. Do not add raw records, account identifiers, chat content, billing details, profile data, cookies, or saved state to the repository or PR.
 
 ## Reproduce local checks
@@ -27,7 +31,7 @@ The chat tests carry emitted per-stream STATE into later runs. They cover capped
 
 Obtain the account owner's permission before a live run. Use a dedicated browser profile and the real connector entry point. Collect read-only data: do not request an export, send messages, modify conversations, revoke a session, or change subscription settings.
 
-The commands below collect all four streams and save emitted STATE for each later run. Clear scenario HAR and storage-state capture variables first. Run from `packages/polyfill-connectors/` in a terminal. The first command opens the connector browser profile for owner sign-in. `--no-capture` disables automatic DOM, screenshot, and record capture. The runner prints counts and progress, not chat bodies.
+The commands below collect all seven streams and save emitted STATE for each later run. Clear scenario HAR and storage-state capture variables first. Run from `packages/polyfill-connectors/` in a terminal. The first command opens the connector browser profile for owner sign-in. `--no-capture` disables automatic DOM, screenshot, and record capture. The runner prints counts and progress, not chat bodies.
 
 ```sh
 umask 077

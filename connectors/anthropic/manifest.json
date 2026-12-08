@@ -82,7 +82,7 @@
 					},
 					"name_source": {
 						"type": "string",
-						"enum": ["browser_menu", "users_json", "none"]
+						"enum": ["browser_menu", "users_json", "account_api", "none"]
 					},
 					"metadata_status": {
 						"type": "string",

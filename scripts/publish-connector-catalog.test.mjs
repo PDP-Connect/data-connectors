@@ -698,7 +698,7 @@ test("the prepare job pins Node 24 and runs the inventory guard before selection
     assert.notEqual(index, -1, `prepare job must contain ${text}`);
     return index;
   };
-  const nodeSetup = position("uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0");
+  const nodeSetup = position("uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0");
   const guard = position(`- name: ${PREPARE_GUARD_STEP}`);
   assert.match(prepare.slice(nodeSetup, guard), /node-version: "24"/);
   assert.ok(guard > nodeSetup, "Node 24 must be set up before the guard runs");

@@ -8,7 +8,9 @@
  * conversations and messages follow connectors/anthropic/schemas.ts, without
  * `blob_ref` (there is no export envelope) and with `model_source` on
  * messages. account_plan follows connectors/chatgpt/schemas.ts field for
- * field.
+ * field. account_profile, projects and project_documents follow
+ * connectors/anthropic/schemas.ts, without `blob_ref`: this connector has no
+ * blob store, so text over the inline cap is left absent.
  */
 
 import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
@@ -103,12 +105,71 @@ export const usageLimitsSchema = z.object({
 	resets_at: isoDateTimeNullable,
 });
 
+export const accountProfileSchema = z.object({
+	id: idSchema,
+	organization_id: idSchema,
+	full_name: encodedText.nullable(),
+	plan: encodedText.nullable(),
+	name_source: z.enum(["browser_menu", "users_json", "account_api", "none"]),
+	metadata_status: z.enum([
+		"valid",
+		"absent",
+		"malformed",
+		"ambiguous",
+		"mismatch",
+	]),
+});
+
+export const projectsSchema = z.object({
+	id: idSchema,
+	// Absent only when the name's escaped text is over the inline cap; a
+	// project with no name carries the placeholder.
+	name: encodedText.optional(),
+	description: encodedText.nullable().optional(),
+	create_time: isoDateTimeNullable,
+	update_time: isoDateTimeNullable,
+	is_archived: z.boolean().nullable(),
+	prompt_template: encodedText.nullable().optional(),
+	creator: z
+		.object({ uuid: z.string().optional(), full_name: z.string().optional() })
+		.strict()
+		.nullable(),
+	is_private: z.boolean().nullable(),
+	is_starter_project: z.boolean().nullable(),
+	archived_at: z.string().nullable().optional(),
+	raw_docs: z.array(
+		z
+			.object({
+				uuid: z.string().optional(),
+				filename: z.string().optional(),
+				content: z.string().optional(),
+				created_at: z.string().optional(),
+				updated_at: z.string().optional(),
+			})
+			.strict(),
+	),
+});
+
+export const projectDocumentsSchema = z.object({
+	id: idSchema,
+	project_id: idSchema,
+	filename: encodedText.nullable().optional(),
+	// Over the inline cap the text would be a blob; with no blob store here the
+	// field is absent, never cut.
+	content: encodedText.nullable().optional(),
+	create_time: isoDateTimeNullable,
+	update_time: isoDateTimeNullable,
+});
+
 /** Stream → schema registry. Single source of truth for emitted streams. */
 export const SCHEMAS: Record<string, z.ZodTypeAny> = {
 	conversations: conversationsSchema,
 	messages: messagesSchema,
 	account_plan: accountPlanSchema,
 	usage_limits: usageLimitsSchema,
+	account_profile: accountProfileSchema,
+	projects: projectsSchema,
+	project_documents: projectDocumentsSchema,
 };
 
 export const validateRecord = makeValidateRecord(SCHEMAS);

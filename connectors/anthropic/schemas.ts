@@ -173,7 +173,9 @@ export const accountProfileSchema = z.object({
 	organization_id: idSchema,
 	full_name: encodedText.nullable(),
 	plan: encodedText.nullable(),
-	name_source: z.enum(["browser_menu", "users_json", "none"]),
+	// "account_api": the anthropic_live connector read it from /api/account.
+	// The export never emits it; declared so both share one contract.
+	name_source: z.enum(["browser_menu", "users_json", "account_api", "none"]),
 	metadata_status: z.enum([
 		"valid",
 		"absent",
