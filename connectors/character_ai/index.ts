@@ -74,6 +74,7 @@
  * lists (the list's paging parameter name is inferred, see fetchChats).
  */
 
+import { createHash } from "node:crypto";
 import { isMainModule, resourceSet } from "@pdpp/connector-protocol";
 import { manualBrowserLogin } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
@@ -91,8 +92,8 @@ import {
 	runConnector,
 	type StreamFailureOptions,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
-import { RUN_WALL_CLOCK_BUDGET_MS } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
+import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	buildChatRecord,
@@ -1036,7 +1037,7 @@ function gapsInScope(
 interface MessagesTally {
 	gapKeys: string[];
 	hydratedKeys: string[];
-	/** Turns read from Character.AI for chats read completely, in scope or not. */
+	/** Turns read from Character.AI for chats read completely, in scope or not; a chat carried over from an earlier run of the pass counts as one. */
 	turnsRead: number;
 }
 
@@ -1144,6 +1145,64 @@ interface RunDeps {
 	absent: string[];
 	/** Host run-timeout budget; a list walk it cuts short is incomplete. */
 	budget: RunBudget;
+	/** Chats a pass this run continues already read in full; they are not read again. */
+	resume: ReadonlySet<string>;
+	/** Chats read in full in this pass: those carried over plus those read this run. */
+	passDone: Set<string>;
+	/** Chats the run budget ended the run before reading in full. */
+	cutByBudget: string[];
+}
+
+/**
+ * The `chats` checkpoint cursor. A pass over the chat list that the run
+ * budget ended before the last chat is unfinished: `unfinished_pass` names
+ * the chats it read in full, so the next run reads only the others and the
+ * pass can end. A pass that read every chat leaves no such field. The key
+ * pins the run's scope: chats read under another scope are read again.
+ */
+interface PassCursor {
+	chat_count: number;
+	unfinished_pass?: { scope_key: string; read_chat_ids: string[] };
+}
+
+function passScopeKey(scope: RunScope): string {
+	return createHash("sha256")
+		.update(
+			JSON.stringify([
+				scope.chatsRange,
+				scope.messagesRange,
+				scope.messageIds === null ? null : [...scope.messageIds].sort(),
+				scope.wantMessages,
+			]),
+		)
+		.digest("hex");
+}
+
+/**
+ * The chats a previous run of this same pass read in full. A checkpoint
+ * written by an older version (no `unfinished_pass`), one that cannot be
+ * read, one for another scope, and a `full_refresh` run all give no chat.
+ */
+function resumedChats(
+	ctx: BrowserCollectContext,
+	scope: RunScope,
+): ReadonlySet<string> {
+	const cursor = ctx.state.chats;
+	if (ctx.collectionMode === "full_refresh" || typeof cursor !== "object") {
+		return new Set();
+	}
+	const pass = (cursor as Partial<PassCursor> | null)?.unfinished_pass;
+	if (
+		pass === undefined ||
+		pass === null ||
+		pass.scope_key !== passScopeKey(scope) ||
+		!Array.isArray(pass.read_chat_ids)
+	) {
+		return new Set();
+	}
+	return new Set(
+		pass.read_chat_ids.filter((id): id is string => typeof id === "string"),
+	);
 }
 
 /**
@@ -1188,6 +1247,12 @@ async function processChat(
 		connectorDiagnostic("character_ai", "chat_withheld", {
 			class: outcome.errorClass,
 		});
+		if (
+			outcome.errorClass === "chat_turns_unproven_end" &&
+			deps.budget.shouldStop()
+		) {
+			deps.cutByBudget.push(chat.chat_id);
+		}
 		if (scope.wantMessages) {
 			await recordGap(ctx, chat.chat_id, outcome, deps);
 		}
@@ -1207,6 +1272,7 @@ async function processChat(
 		connectorDiagnostic("character_ai", "chat_record_past_window", {});
 	}
 	if (!scope.wantMessages) {
+		markReadInFull(deps, chat.chat_id, { recordInScope, recordEmitted });
 		return {
 			status: "emitted",
 			recordInScope,
@@ -1243,7 +1309,38 @@ async function processChat(
 		await recoverGaps(ctx, chat.chat_id, deps.pending.get(chat.chat_id) ?? []);
 	}
 	deps.tally.hydratedKeys.push(chat.chat_id);
+	markReadInFull(deps, chat.chat_id, { recordInScope, recordEmitted });
 	return { status: "emitted", recordInScope, recordEmitted };
+}
+
+/**
+ * A chat read in full, with its record emitted when the chats scope holds it,
+ * is settled for the pass. A chat whose record was withheld for turns past
+ * the window is not: its outcome would be counted as covered when it is not.
+ */
+function markReadInFull(
+	deps: RunDeps,
+	chatId: string,
+	outcome: Pick<ChatOutcome, "recordInScope" | "recordEmitted">,
+): void {
+	if (outcome.recordEmitted === outcome.recordInScope) {
+		deps.passDone.add(chatId);
+	}
+}
+
+/**
+ * A chat an earlier run of this pass read in full. It is counted as read, as
+ * it was, without a request; its records are already stored.
+ */
+function skipResumedChat(deps: RunDeps, chat: ApiChat): ChatOutcome {
+	const recordInScope = inRange(deps.scope.chatsRange, chat.create_time);
+	deps.passDone.add(chat.chat_id);
+	if (deps.scope.wantMessages) {
+		deps.tally.hydratedKeys.push(chat.chat_id);
+		// It was read in full, with its turns, by the run that carried it over.
+		deps.tally.turnsRead += 1;
+	}
+	return { status: "emitted", recordInScope, recordEmitted: recordInScope };
 }
 
 /**
@@ -1504,13 +1601,22 @@ async function finishRun(
 			inventory.considered,
 		);
 	}
-	// Not read back by any run (the streams are not incremental): every run
-	// reads every chat in scope again. It marks the inventory as whole.
-	await ctx.emit({
-		type: "STATE",
-		stream: "chats",
-		cursor: { chat_count: inventory.considered },
-	});
+	// The streams are not incremental: every pass reads every chat in scope
+	// again. The cursor marks the inventory as whole. When the run budget
+	// ended the pass before its last chat, it also names the chats read in
+	// full, so the next run does not read them again; it never says a pass
+	// is whole while a chat is left.
+	const cursor: PassCursor =
+		deps.cutByBudget.length === 0
+			? { chat_count: inventory.considered }
+			: {
+					chat_count: inventory.considered,
+					unfinished_pass: {
+						scope_key: passScopeKey(deps.scope),
+						read_chat_ids: [...deps.passDone],
+					},
+				};
+	await ctx.emit({ type: "STATE", stream: "chats", cursor });
 }
 
 /**
@@ -1539,8 +1645,14 @@ async function collectNamedChats(
 	await finishRun(ctx, deps, { ...tally, keys: [...chatIds, ...extra] });
 }
 
+export interface CharacterAiCollectOptions {
+	/** Injected by tests; a run uses the shared run budget. */
+	budget?: RunBudget;
+}
+
 export async function collectCharacterAi(
 	ctx: BrowserCollectContext,
+	options: CharacterAiCollectOptions = {},
 ): Promise<void> {
 	const scope = runScopeOf(ctx);
 	if (!ctx.requested.has("chats")) {
@@ -1567,9 +1679,10 @@ export async function collectCharacterAi(
 		tally: { gapKeys: [], hydratedKeys: [], turnsRead: 0 },
 		unread: [],
 		absent: [],
-		budget: new RunBudget({
-			maxWallClockMs: RUN_WALL_CLOCK_BUDGET_MS,
-		}),
+		budget: options.budget ?? startRunWallClockBudget(),
+		resume: resumedChats(ctx, scope),
+		passDone: new Set(),
+		cutByBudget: [],
 	};
 	if (ctx.recoveryOnly === true) {
 		if (scope.wantMessages) {
@@ -1621,6 +1734,10 @@ export async function collectCharacterAi(
 	let index = 0;
 	for (const row of rows) {
 		index += 1;
+		if (row.chat !== null && deps.resume.has(row.chatId)) {
+			countChat(tally, skipResumedChat(deps, row.chat));
+			continue;
+		}
 		await ctx.progress(`Reading Character.AI chat ${index} of ${rows.length}`, {
 			stream: "messages",
 		});
