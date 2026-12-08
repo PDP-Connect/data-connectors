@@ -1,0 +1,74 @@
+diff --git a/packages/polyfill-connectors/scripts/install-patchright-browser.mjs b/packages/polyfill-connectors/scripts/install-patchright-browser.mjs
+index 91c7f4b7..0fb79d60 100644
+--- a/packages/polyfill-connectors/scripts/install-patchright-browser.mjs
++++ b/packages/polyfill-connectors/scripts/install-patchright-browser.mjs
+@@ -57,12 +57,20 @@ const main = () => {
+ 		stdio: "inherit",
+ 	});
+ 
+-	if (result.error) {
+-		console.error(result.error.message);
+-		process.exit(1);
+-	}
++	if (!result.error && result.status === 0) return;
+ 
+-	process.exit(result.status ?? 1);
++	const reason =
++		result.error?.message ??
++		(result.signal
++			? `installer interrupted by ${result.signal}`
++			: `installer exited with status ${result.status ?? "unknown"}`);
++	if (isTruthyEnv(process.env.PDPP_REQUIRE_PATCHRIGHT_BROWSER_DOWNLOAD)) {
++		console.error(`Patchright browser download failed: ${reason}`);
++		process.exit(result.status || 1);
++	}
++	console.warn(
++		`Patchright browser download skipped after a failure: ${reason}. Run patchright install chromium later. Set PDPP_REQUIRE_PATCHRIGHT_BROWSER_DOWNLOAD=1 to require it during installation.`,
++	);
+ };
+ 
+ // Run only when invoked directly (`node scripts/install-patchright-browser.mjs`),
+diff --git a/packages/polyfill-connectors/scripts/install-patchright-browser.test.mjs b/packages/polyfill-connectors/scripts/install-patchright-browser.test.mjs
+index c170d554..34698ca8 100644
+--- a/packages/polyfill-connectors/scripts/install-patchright-browser.test.mjs
++++ b/packages/polyfill-connectors/scripts/install-patchright-browser.test.mjs
+@@ -115,3 +115,39 @@ test("macOS dependency installation skips bundled Chromium without needing a ski
+ 	// copy-assertion-ok: skipped bundled download must explain the required macOS system-Chrome installation.
+ 	assert.match(result.stdout, /Chrome.*Applications/);
+ });
++
++for (const failure of ["missing executable", "nonzero exit"]) {
++	for (const required of [false, true]) {
++		test(`optional Chromium download: ${failure}, required=${required}`, () => {
++			const url = new URL("./install-patchright-browser.mjs", import.meta.url);
++			const script = fileURLToPath(url);
++			const program = `
++				import cp from "node:child_process";
++				import { syncBuiltinESMExports } from "node:module";
++				Object.defineProperty(process, "platform", { value: "linux" });
++				cp.spawnSync = () => (${
++					failure === "missing executable"
++						? "{ error: new Error('spawn patchright ENOENT') }"
++						: "{ status: 1 }"
++				});
++				syncBuiltinESMExports();
++				delete process.env.PATCHRIGHT_SKIP_BROWSER_DOWNLOAD;
++				delete process.env.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD;
++				delete process.env.PDPP_REQUIRE_PATCHRIGHT_BROWSER_DOWNLOAD;
++				if (${required}) process.env.PDPP_REQUIRE_PATCHRIGHT_BROWSER_DOWNLOAD = "1";
++				process.argv[1] = ${JSON.stringify(script)};
++				await import(${JSON.stringify(url.href)});
++			`;
++			const result = spawnSync(
++				process.execPath,
++				["--input-type=module", "--eval", program],
++				{ encoding: "utf8" },
++			);
++			assert.equal(result.status, required ? 1 : 0, result.stderr);
++			if (!required) {
++				assert.match(result.stderr, /patchright install chromium/);
++				assert.match(result.stderr, /PDPP_REQUIRE_PATCHRIGHT_BROWSER_DOWNLOAD/);
++			}
++		});
++	}
++}

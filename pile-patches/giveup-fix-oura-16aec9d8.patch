@@ -1,0 +1,380 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Patch Author <patch-author@example.invalid>
+Date: Mon, 7 Dec 2026 11:01:03 -0600
+Subject: [PATCH] Keep collecting Oura data when one stream fails
+
+If Oura cannot return one kind of data, keep saving the other kinds. Tell the user which activity was incomplete so a temporary failure can be retried without skipping data.
+
+Keep sign-in and account-wide rate failures run-wide. Keep the failed stream cursor unchanged by emitting no checkpoint. Reuse the existing stream failure reason and its recovery contract.
+---
+ connector-implementation-index.json           |   2 +-
+ connectors/oura/index.test.ts                 | 101 ++++++++++++++---
+ connectors/oura/index.ts                      | 106 +++++++++++++-----
+ connectors/oura/manifest.json                 |   2 +-
+ .../scripts/no-await-in-loops-allowlist.ts    |   4 +-
+ 5 files changed, 169 insertions(+), 46 deletions(-)
+
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -20276,7 +20276,7 @@
+ 				},
+ 				"connector_key": "oura",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
+-				"version": "0.1.35",
++				"version": "0.1.36",
+ 				"display_name": "Oura",
+ 				"brand": {
+ 					"icon": "icon.svg",
+diff --git a/connectors/oura/index.test.ts b/connectors/oura/index.test.ts
+index 7e7683f..9a624ca 100644
+--- a/connectors/oura/index.test.ts
++++ b/connectors/oura/index.test.ts
+@@ -79,7 +79,7 @@ function withOuraPages<T>(
+ function withOuraEndpointPages<T>(
+ 	pagesByEndpoint: Record<string, OuraPageFixture[]>,
+ 	run: (requested: URL[]) => Promise<T>,
+-	failureByEndpoint: Record<string, Error> = {},
++	failureByEndpoint: Record<string, Error | Response> = {},
+ ): Promise<T> {
+ 	const original = globalThis.fetch;
+ 	const requested: URL[] = [];
+@@ -90,7 +90,9 @@ function withOuraEndpointPages<T>(
+ 		const endpoint = url.pathname.split("/").at(-1) ?? "";
+ 		const failure = failureByEndpoint[endpoint];
+ 		if (failure) {
+-			return Promise.reject(failure);
++			return failure instanceof Response
++				? Promise.resolve(failure)
++				: Promise.reject(failure);
+ 		}
+ 		const queue = pagesByEndpoint[endpoint] ?? [];
+ 		const i = indexByEndpoint[endpoint] ?? 0;
+@@ -174,20 +176,21 @@ test("a malformed final page cannot advance the activity checkpoint", async () =
+ 	const { ctx, messages, records } = makeContext({
+ 		state: { activity: { last_day: "2030-01-01" } },
+ 	});
+-	await assert.rejects(
+-		withOuraPages(
+-			[
+-				{
+-					data: [{ id: "synthetic-page-row", day: "2030-01-02" }],
+-					next_token: "synthetic-next",
+-				},
+-				{ next_token: null },
+-			],
+-			() => collectOura(ctx, { httpGovernor: unpacedGovernor() }),
+-		),
+-		/oura_invalid_page: daily_activity response must contain a data array/,
++	await withOuraPages(
++		[
++			{
++				data: [{ id: "synthetic-page-row", day: "2030-01-02" }],
++				next_token: "synthetic-next",
++			},
++			{ next_token: null },
++		],
++		() => collectOura(ctx, { httpGovernor: unpacedGovernor() }),
+ 	);
+ 	assert.equal(records.length, 0);
++	assert.equal(
++		truncationSkip(messages, "activity")?.recovery_hint?.retryable,
++		true,
++	);
+ 	assert.equal(lastStateCursor(messages, "activity"), undefined);
+ });
+ 
+@@ -619,3 +622,73 @@ test("a rejected daily_sleep walk holds sleep and lets readiness and activity fi
+ 		last_day: "2026-08-07",
+ 	});
+ });
++
++for (const failed of ["sleep", "readiness"] as const) {
++	test(`an unread ${failed} stream does not block the independent Oura streams`, async () => {
++		const { ctx, messages, records } = makeContext({
++			state: { [failed]: { last_day: "2026-08-01" } },
++			streams: [{ name: "sleep" }, { name: "readiness" }, { name: "activity" }],
++		});
++		await withOuraEndpointPages(
++			{
++				sleep: [{ data: [{ day: "2026-08-05", id: "s1" }] }],
++				daily_sleep: [{ data: [] }],
++				daily_readiness: [{ data: [{ day: "2026-08-06", id: "r1" }] }],
++				daily_activity: [{ data: [{ day: "2026-08-07", id: "a1" }] }],
++			},
++			() => collectOura(ctx, { httpGovernor: unpacedGovernor() }),
++			failed === "sleep"
++				? { sleep: new Response("fixture payload", { status: 503 }) }
++				: { daily_readiness: new Response("{", { status: 200 }) },
++		);
++		assert.deepEqual(
++			records.map(({ data, stream }) => [stream, data.id]),
++			failed === "sleep"
++				? [
++						["readiness", "r1"],
++						["activity", "a1"],
++					]
++				: [
++						["sleep", "s1"],
++						["activity", "a1"],
++					],
++		);
++		assert.equal(lastStateCursor(messages, failed), undefined);
++		const skip = truncationSkip(messages, failed);
++		assert.equal(skip?.reason, "stream_collection_failed");
++		assert.equal(skip?.recovery_hint?.retryable, true);
++		assert.doesNotMatch(skip?.message ?? "", /fixture payload/);
++		assert.deepEqual(lastStateCursor(messages, "activity"), {
++			last_day: "2026-08-07",
++		});
++		const other = failed === "sleep" ? "readiness" : "sleep";
++		assert.deepEqual(lastStateCursor(messages, other), {
++			last_day: failed === "sleep" ? "2026-08-06" : "2026-08-05",
++		});
++	});
++}
++
++test("a local sleep failure cannot cover up a run-wide response from its companion request", async () => {
++	const { ctx, messages, records } = makeContext({
++		streams: [{ name: "sleep" }, { name: "activity" }],
++	});
++	await assert.rejects(
++		withOuraEndpointPages(
++			{},
++			(requested) =>
++				collectOura(ctx, { httpGovernor: unpacedGovernor() }).finally(() => {
++					assert.equal(
++						requested.some((url) => url.pathname.endsWith("/daily_activity")),
++						false,
++					);
++				}),
++			{
++				sleep: new Response("fixture payload", { status: 503 }),
++				daily_sleep: new Response("", { status: 401 }),
++			},
++		),
++		/oura_auth_failed/,
++	);
++	assert.deepEqual(records, []);
++	assert.deepEqual(messages, []);
++});
+diff --git a/connectors/oura/index.ts b/connectors/oura/index.ts
+index e75e8ae..426dbc5 100755
+--- a/connectors/oura/index.ts
++++ b/connectors/oura/index.ts
+@@ -24,6 +24,7 @@
+  */
+ 
+ import { isMainModule } from "@pdpp/connector-protocol";
++import { RetryExhaustedError } from "@pdpp/connector-protocol/http-retry";
+ import {
+ 	type ConnectorHttpGovernor,
+ 	createConnectorHttpGovernor,
+@@ -308,6 +309,7 @@ interface RunStreamArgs<T extends OuraRow> {
+ 	 *  reach the capped exit with a two-page fixture instead of 100 real pages. */
+ 	maxPages: number;
+ 	progress: (message: string, extra?: { stream?: string }) => Promise<void>;
++	reportStreamFailure: CollectContext["reportStreamFailure"];
+ 	requested: Map<string, { time_range?: { since?: string } }>;
+ 	state: Record<string, unknown>;
+ 	token: string;
+@@ -328,6 +330,43 @@ function sinceFor(
+ 	return priorDay || scopeSince || null;
+ }
+ 
++function accountWide(error: unknown): boolean {
++	return (
++		error instanceof Error &&
++		(error.message === "oura_auth_failed" ||
++			error.message === "oura_rate_limited")
++	);
++}
++
++async function reportUnreadStream(
++	{
++		emit,
++		reportStreamFailure,
++	}: Pick<RunStreamArgs<OuraRow>, "emit" | "reportStreamFailure">,
++	stream: string,
++	message: string,
++	error: unknown,
++): Promise<void> {
++	if (accountWide(error)) throw error;
++	const detail = error instanceof Error ? error.message : String(error);
++	const retryable =
++		error instanceof RetryExhaustedError ||
++		error instanceof SyntaxError ||
++		/^(?:oura_http_5[0-9]{2}:|oura_invalid_page:)/.test(detail) ||
++		RETRYABLE_ERROR_PATTERN.test(detail);
++	if (reportStreamFailure) {
++		await reportStreamFailure(stream, message, { retryable });
++		return;
++	}
++	await emit({
++		type: "SKIP_RESULT",
++		stream,
++		reason: "stream_collection_failed",
++		message,
++		recovery_hint: { action: "retry_by_runtime", retryable },
++	});
++}
++
+ async function runStream<T extends OuraRow>(
+ 	args: RunStreamArgs<T>,
+ ): Promise<void> {
+@@ -345,13 +384,19 @@ async function runStream<T extends OuraRow>(
+ 	const { streamName, endpoint, toRecord } = config;
+ 	await progress(`Fetching ${streamName}`, { stream: streamName });
+ 	const startDate = sinceFor(state, requested, streamName);
+-	const { rows, truncated } = await fetchAll<T>(
+-		governor,
+-		endpoint,
+-		token,
+-		startDate,
+-		maxPages,
+-	);
++	let fetched: Awaited<ReturnType<typeof fetchAll<T>>>;
++	try {
++		fetched = await fetchAll<T>(governor, endpoint, token, startDate, maxPages);
++	} catch (error) {
++		await reportUnreadStream(
++			args,
++			streamName,
++			`Could not read Oura ${streamName}`,
++			error,
++		);
++		return;
++	}
++	const { rows, truncated } = fetched;
+ 	const streamState = state[streamName] as { last_day?: string } | undefined;
+ 	const priorDay: string | null = streamState?.last_day || null;
+ 	let lastDay: string | null = priorDay;
+@@ -402,9 +447,7 @@ async function runStream<T extends OuraRow>(
+  * fetch, not an independently-requestable stream.
+  */
+ async function collectSleep(
+-	args: Omit<RunStreamArgs<OuraSleepSession>, "config"> & {
+-		reportStreamFailure: CollectContext["reportStreamFailure"];
+-	},
++	args: Omit<RunStreamArgs<OuraSleepSession>, "config">,
+ ): Promise<void> {
+ 	const {
+ 		token,
+@@ -413,7 +456,6 @@ async function collectSleep(
+ 		emit,
+ 		emitRecord,
+ 		progress,
+-		reportStreamFailure,
+ 		maxPages,
+ 		governor,
+ 	} = args;
+@@ -421,7 +463,7 @@ async function collectSleep(
+ 	await progress(`Fetching ${streamName}`, { stream: streamName });
+ 	const startDate = sinceFor(state, requested, streamName);
+ 
+-	const [sessions, dailySleep] = await Promise.all([
++	const [sessionWalk, dailyWalk] = await Promise.allSettled([
+ 		fetchAll<OuraSleepSession>(governor, "sleep", token, startDate, maxPages),
+ 		fetchAll<OuraDailySleep>(
+ 			governor,
+@@ -429,28 +471,34 @@ async function collectSleep(
+ 			token,
+ 			startDate,
+ 			maxPages,
+-		).catch((error: unknown) => {
+-			const message = error instanceof Error ? error.message : String(error);
+-			// Keep account-wide authentication and throttling failures fatal.
+-			if (message === "oura_auth_failed" || message === "oura_rate_limited") {
+-				throw error;
+-			}
+-			return { error, message };
+-		}),
++		),
+ 	]);
+-	if ("error" in dailySleep) {
+-		if (!reportStreamFailure) {
+-			throw dailySleep.error;
+-		}
+-		// An unread helper is not an empty helper: emit neither sleep records
+-		// nor its checkpoint, but allow independent streams to make progress.
+-		await reportStreamFailure(
++	// Both requests are already in flight. Do not let one stream-local
++	// failure hide an account-wide result from the other sleep resource.
++	for (const walk of [sessionWalk, dailyWalk]) {
++		if (walk.status === "rejected" && accountWide(walk.reason))
++			throw walk.reason;
++	}
++	if (sessionWalk.status === "rejected") {
++		await reportUnreadStream(
++			args,
++			streamName,
++			"Could not read Oura sleep sessions",
++			sessionWalk.reason,
++		);
++		return;
++	}
++	if (dailyWalk.status === "rejected") {
++		await reportUnreadStream(
++			args,
+ 			streamName,
+ 			"Could not read Oura daily sleep scores",
+-			{ retryable: RETRYABLE_ERROR_PATTERN.test(dailySleep.message) },
++			dailyWalk.reason,
+ 		);
+ 		return;
+ 	}
++	const sessions = sessionWalk.value;
++	const dailySleep = dailyWalk.value;
+ 	const truncated = sessions.truncated || dailySleep.truncated;
+ 	const streamState = state[streamName] as { last_day?: string } | undefined;
+ 	const priorDay: string | null = streamState?.last_day || null;
+@@ -545,6 +593,7 @@ export async function collectOura(
+ 			emit,
+ 			emitRecord,
+ 			progress,
++			reportStreamFailure: ctx.reportStreamFailure,
+ 			maxPages,
+ 			governor,
+ 		});
+@@ -563,6 +612,7 @@ export async function collectOura(
+ 			emit,
+ 			emitRecord,
+ 			progress,
++			reportStreamFailure: ctx.reportStreamFailure,
+ 			maxPages,
+ 			governor,
+ 		});
+diff --git a/connectors/oura/manifest.json b/connectors/oura/manifest.json
+index 43716e9..6d39c80 100644
+--- a/connectors/oura/manifest.json
++++ b/connectors/oura/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "oura",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
+-	"version": "0.1.35",
++	"version": "0.1.36",
+ 	"display_name": "Oura",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+index e6011b4..1bb90f6 100644
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -3927,14 +3927,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/oura/index.ts",
+-			line: 359,
++			line: 404,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "runStream(): emitRecord(): Collection Profile protocol emission requiring in-order delivery",
+ 		},
+ 		{
+ 			path: "connectors/oura/index.ts",
+-			line: 485,
++			line: 533,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectSleep(): emitRecord(): Collection Profile protocol emission requiring in-order delivery",

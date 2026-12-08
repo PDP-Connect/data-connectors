@@ -1,0 +1,361 @@
+From a841f60efd79520d0d92511776dcab5ed9872f67 Mon Sep 17 00:00:00 2001
+From: Patch author <patch@example.invalid>
+Date: Mon, 7 Dec 2026 11:01:07 -0600
+Subject: [PATCH] Keep Uber trip and receipt collection independent
+
+When Uber cannot return one kind of detail, trips or receipts that still answer are saved. The affected stream reports a retryable gap rather than making the other stream stop early.
+
+Keep bounded endpoint retries and stop on a rejected shared session. Preserve record IDs and the existing full-inventory checkpoint behavior.
+---
+ connector-implementation-index.json           |   2 +-
+ connectors/uber/index.ts                      |  70 ++++++-----
+ connectors/uber/integration.test.ts           | 116 +++++++++++++++---
+ connectors/uber/manifest.json                 |   2 +-
+ .../scripts/no-await-in-loops-allowlist.ts    |   2 +-
+ 5 files changed, 141 insertions(+), 51 deletions(-)
+
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+index 10d2d11..bcd1ca5 100644
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -28750,7 +28750,7 @@
+ 				},
+ 				"connector_key": "uber",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
+-				"version": "1.0.39",
++				"version": "1.0.40",
+ 				"display_name": "Uber",
+ 				"brand": {
+ 					"icon": "icon.svg",
+diff --git a/connectors/uber/index.ts b/connectors/uber/index.ts
+index 163c36c..78cb8b1 100644
+--- a/connectors/uber/index.ts
++++ b/connectors/uber/index.ts
+@@ -305,7 +305,7 @@ function assertUberOk(
+ 	body: string,
+ 	operationName: string,
+ ): void {
+-	if (status === 401 || status === 403) {
++	if (status === 401 || (status === 403 && operationName === "Activities")) {
+ 		throw new Error(`uber_session_expired [endpoint ${operationName}]`);
+ 	}
+ 	if (status === 429) {
+@@ -340,14 +340,12 @@ async function retryTripDetail<T>(
+ }
+ 
+ /**
+- * A rate limit that outlasts its retries, a dropped request, or a 401/403
+- * on one trip's detail stops the detail loop: the trips already emitted
+- * stay, and the rest are a retryable gap instead of a failed run. Only a
+- * 401/403 on the Activities list itself means the session expired.
++ * Exhausted rate limits, transport errors and endpoint refusals stop only
++ * the affected detail stream. A 401 explicitly ends the session instead.
+  */
+-function stopsDetailLoop(error: unknown): boolean {
++function stopsDetailStream(error: unknown): boolean {
+ 	const message = error instanceof Error ? error.message : String(error);
+-	return /^(uber_rate_limited|uber_transport_error|uber_session_expired)/.test(
++	return /^(uber_rate_limited|uber_transport_error|uber_http_403) /.test(
+ 		message,
+ 	);
+ }
+@@ -562,26 +560,32 @@ export async function collectAllStreams(
+ 		.slice(0, MAX_DETAIL_FETCHES);
+ 	const detailTruncated = activities.length > MAX_DETAIL_FETCHES;
+ 
+-	const tripsRequired: string[] = [];
++	const tripsRequired = wantTrips ? tripIds : [];
+ 	const tripsHydrated: string[] = [];
+-	let detailStopped = false;
++	let tripsGap = false;
++	let receiptsGap = false;
++	let tripsPaused = false;
++	let receiptsPaused = false;
++	let saved = false;
+ 	for (const [index, tripId] of tripIds.entries()) {
+-		if (wantTrips) {
+-			tripsRequired.push(tripId);
+-		}
+-
+ 		let getTrip: UberGetTripResult | undefined;
+-		if (wantTrips) {
++		if (wantTrips && !tripsPaused) {
+ 			try {
+ 				getTrip = await retryTripDetail(
+ 					() => fetchGetTrip(fetchPath, tripId),
+ 					delay,
+ 				);
+ 			} catch (error) {
+-				if (stopsDetailLoop(error)) {
+-					detailStopped = true;
++				tripsGap = true;
++				if (
++					error instanceof Error &&
++					error.message.startsWith("uber_session_expired ")
++				) {
++					if (!saved) throw error;
++					receiptsGap ||= wantReceipts;
+ 					break;
+ 				}
++				tripsPaused = stopsDetailStream(error);
+ 				getTrip = undefined;
+ 			}
+ 			const record = getTrip
+@@ -590,10 +594,11 @@ export async function collectAllStreams(
+ 			if (record) {
+ 				await emitRecord("trips", record);
+ 				tripsHydrated.push(tripId);
++				saved = true;
+ 			}
+ 		}
+ 
+-		if (wantReceipts) {
++		if (wantReceipts && !receiptsPaused) {
+ 			let fareBreakdown: ReturnType<typeof parseFareBreakdown> = [];
+ 			try {
+ 				fareBreakdown = await retryTripDetail(
+@@ -601,35 +606,34 @@ export async function collectAllStreams(
+ 					delay,
+ 				);
+ 			} catch (error) {
+-				if (stopsDetailLoop(error)) {
+-					detailStopped = true;
++				receiptsGap = true;
++				if (
++					error instanceof Error &&
++					error.message.startsWith("uber_session_expired ")
++				) {
++					if (!saved) throw error;
++					tripsGap ||= wantTrips && index < tripIds.length - 1;
+ 					break;
+ 				}
++				receiptsPaused = stopsDetailStream(error);
+ 				fareBreakdown = [];
+ 			}
+ 			const receipt = receiptRecord(tripId, fareBreakdown);
+ 			if (receipt) {
+ 				await emitRecord("receipts", receipt);
++				saved = true;
+ 			}
+ 		}
+ 
+ 		const isLast = index === tripIds.length - 1;
+-		if (!isLast && (wantTrips || wantReceipts)) {
++		if (!(wantTrips && !tripsPaused) && !(wantReceipts && !receiptsPaused))
++			break;
++		if (!isLast) {
+ 			await delay(DETAIL_DELAY_MS);
+ 		}
+ 	}
+ 
+-	if (detailStopped && wantTrips) {
+-		// Trips the loop never reached still count as considered, not covered.
+-		for (const tripId of tripIds) {
+-			if (!tripsRequired.includes(tripId)) {
+-				tripsRequired.push(tripId);
+-			}
+-		}
+-	}
+-
+-	// Trips and receipts both come from the one Activities walk and the one
+-	// detail loop, so each requested stream reports where either stopped short.
++	// Both streams depend on the Activities list; detail gaps are independent.
+ 	const emitStoppedShortSkips = async (
+ 		stream: "trips" | "receipts",
+ 	): Promise<void> => {
+@@ -656,14 +660,14 @@ export async function collectAllStreams(
+ 					"Uber answered part of the trip history with errors or repeated a page; the next run reads it again",
+ 			});
+ 		}
+-		if (detailStopped) {
++		if (stream === "trips" ? tripsGap : receiptsGap) {
+ 			await emit({
+ 				type: "SKIP_RESULT",
+ 				stream,
+ 				reason: "trips_detail_interrupted",
+ 				recovery_hint: { action: "retry_by_runtime", retryable: true },
+ 				message:
+-					"Uber rate-limited, refused, or dropped a trip detail request, so the remaining trips were not read; the next run tries again",
++					"Uber did not return all detail records for this stream; the next run tries again",
+ 			});
+ 		}
+ 		if (detailTruncated) {
+diff --git a/connectors/uber/integration.test.ts b/connectors/uber/integration.test.ts
+index 5e5d166..34ded8d 100644
+--- a/connectors/uber/integration.test.ts
++++ b/connectors/uber/integration.test.ts
+@@ -930,7 +930,7 @@ const detailFailureFetch = (operation: string, status: number, transport: boolea
+ 	{ operation: "GetReceipt", status: 429, transport: false, attempts: 3 },
+ 	{ operation: "GetTrip", status: 200, transport: true, attempts: 1 },
+ 	{ operation: "GetReceipt", status: 200, transport: true, attempts: 1 },
+-	{ operation: "GetTrip", status: 401, transport: false, attempts: 1 },
++	{ operation: "GetTrip", status: 403, transport: false, attempts: 1 },
+ 	{ operation: "GetReceipt", status: 403, transport: false, attempts: 1 },
+ ].forEach(({ operation, status, transport, attempts }) => {
+ 	const failure = transport
+@@ -938,39 +938,125 @@ const detailFailureFetch = (operation: string, status: number, transport: boolea
+ 		: status === 429
+ 			? "a rate limit past its retries"
+ 			: `a trip-level HTTP ${status}`;
+-	test(`collectAllStreams: ${operation} with ${failure} keeps emitted trips and reports a retryable gap`, async () => {
+-		const { calls, scripted } = detailFailureFetch(operation, status, transport);
++	test(`collectAllStreams: ${operation} with ${failure} stops only its detail stream`, async () => {
++		const { calls, scripted } = detailFailureFetch(
++			operation,
++			status,
++			transport,
++		);
+ 		const { ctx, emitted, messages } = makeCtx(["trips", "receipts"]);
+ 		await collectAllStreams(ctx, scripted, NO_DELAY);
+ 		const failedCalls = Array(attempts).fill(`${operation}:trip-1`);
+ 		assert.deepEqual(
+ 			calls,
+ 			operation === "GetTrip"
+-				? ["Activities", ...failedCalls]
+-				: ["Activities", "GetTrip:trip-1", ...failedCalls],
+-			"no request for the next trip",
++				? [
++						"Activities",
++						...failedCalls,
++						"GetReceipt:trip-1",
++						"GetReceipt:trip-2",
++					]
++				: ["Activities", "GetTrip:trip-1", ...failedCalls, "GetTrip:trip-2"],
++			"only the healthy stream continues",
+ 		);
+ 		assert.deepEqual(
+-			emitted.map((record) => record.stream),
+-			operation === "GetTrip" ? [] : ["trips"],
++			emitted.map(({ stream, data }) => [stream, data.id]),
++			["trip-1", "trip-2"].map((id) => [
++				operation === "GetTrip" ? "receipts" : "trips",
++				id,
++			]),
+ 		);
+ 		assert.deepEqual(
+ 			messages
+ 				.filter((message) => message.type === "SKIP_RESULT")
+ 				.map((skip) => [skip.stream, skip.reason, skip.recovery_hint]),
+-			["trips", "receipts"].map((stream) => [
+-				stream,
+-				"trips_detail_interrupted",
+-				{ action: "retry_by_runtime", retryable: true },
+-			]),
++			[
++				[
++					operation === "GetTrip" ? "trips" : "receipts",
++					"trips_detail_interrupted",
++					{ action: "retry_by_runtime", retryable: true },
++				],
++			],
++		);
++		const coverage = messages.find(
++			(message) => message.type === "DETAIL_COVERAGE",
+ 		);
+-		const coverage = messages.find((message) => message.type === "DETAIL_COVERAGE");
+ 		assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
+ 		assert.equal(coverage.considered, 2);
+-		assert.equal(coverage.covered, operation === "GetTrip" ? 0 : 1);
++		assert.equal(coverage.covered, operation === "GetTrip" ? 0 : 2);
++		assert.ok(messages.every((m) => m.type !== "STATE"));
+ 	});
+ });
+ 
++test("collectAllStreams: a 401 before any record stops both streams and rethrows", async () => {
++	const { calls, scripted } = detailFailureFetch("GetTrip", 401, false);
++	const { ctx, emitted } = makeCtx(["trips", "receipts"]);
++	await assert.rejects(
++		collectAllStreams(ctx, scripted, NO_DELAY),
++		/uber_session_expired/,
++	);
++	assert.deepEqual(calls, ["Activities", "GetTrip:trip-1"]);
++	assert.deepEqual(emitted, []);
++});
++
++test("collectAllStreams: a 401 after a record preserves it and reports remaining work", async () => {
++	const { calls, scripted } = detailFailureFetch("GetReceipt", 401, false);
++	const { ctx, emitted, messages } = makeCtx(["trips", "receipts"]);
++	await collectAllStreams(ctx, scripted, NO_DELAY);
++	assert.deepEqual(calls, [
++		"Activities",
++		"GetTrip:trip-1",
++		"GetReceipt:trip-1",
++	]);
++	assert.deepEqual(
++		emitted.map(({ stream, data }) => [stream, data.id]),
++		[["trips", "trip-1"]],
++	);
++	assert.deepEqual(
++		messages.filter((m) => m.type === "SKIP_RESULT").map((m) => m.stream),
++		["trips", "receipts"],
++	);
++	assert.ok(messages.every((m) => m.type !== "STATE"));
++});
++
++for (const [failed, status, body] of [
++	["GetTrip", 500, "synthetic failure"],
++	["GetReceipt", 200, "not JSON"],
++] as const) {
++	test(`collectAllStreams: ${failed} response failure reports only its stream gap`, async () => {
++		const { scripted, calls } = detailFailureFetch(failed, 200, false);
++		const { ctx, emitted, messages } = makeCtx(["trips", "receipts"]);
++		await collectAllStreams(
++			ctx,
++			async (operation, query, vars) => {
++				const good = await scripted(operation, query, vars);
++				return operation === failed && vars.tripUUID === "trip-1"
++					? { status, body }
++					: good;
++			},
++			NO_DELAY,
++		);
++		const healthy = failed === "GetTrip" ? "receipts" : "trips";
++		const affected = failed === "GetTrip" ? "trips" : "receipts";
++		assert.deepEqual(
++			emitted.map(({ stream, data }) => [stream, data.id]),
++			[
++				[healthy, "trip-1"],
++				["trips", "trip-2"],
++				["receipts", "trip-2"],
++			],
++		);
++		assert.equal(calls.length, 5);
++		assert.deepEqual(
++			messages
++				.filter((m) => m.type === "SKIP_RESULT")
++				.map((m) => [m.stream, m.reason, m.recovery_hint?.retryable]),
++			[[affected, "trips_detail_interrupted", true]],
++		);
++		assert.ok(messages.every((m) => m.type !== "STATE"));
++	});
++}
++
+ test("collectAllStreams: a rate-limited GetTrip is retried and hydrates the trip", async () => {
+ 	const { fetchPath } = makeScriptedFetch({
+ 		activitiesPages: [{ body: activitiesBody([{ uuid: "trip-1" }]) }],
+diff --git a/connectors/uber/manifest.json b/connectors/uber/manifest.json
+index c6141ca..2ecf0c2 100644
+--- a/connectors/uber/manifest.json
++++ b/connectors/uber/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "uber",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
+-	"version": "1.0.39",
++	"version": "1.0.40",
+ 	"display_name": "Uber",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+index e6011b4..a1c1e96 100644
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -4851,7 +4851,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/uber/index.ts",
+-			line: 576,
++			line: 574,
+ 			column: 15,
+ 			category: "provider_pacing_backpressure",
+ 			note: "collectAllStreams(): trip and receipt detail requests share one politely paced loop, and records are emitted in trip order.",

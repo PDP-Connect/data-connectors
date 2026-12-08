@@ -1,0 +1,48 @@
+diff --git a/AUTHORING.md b/AUTHORING.md
+--- a/AUTHORING.md
++++ b/AUTHORING.md
+@@ -8,7 +8,9 @@
+ 
+ ## Before you start
+ 
+-1. Install Node.js 24.15 or a later 24.x release, and npm. Then install the dependencies from the repository root. Run every command on this page from the root.
++1. Fork `PDP-Connect/data-connectors` on GitHub. Clone your fork locally and create a working branch for the connector before editing.
++
++2. Install Node.js 24.15 or a later 24.x release, and npm. Then install the dependencies from the repository root. Run every command on this page from the root.
+ 
+    ```bash
+    npm ci
+@@ -17,7 +19,7 @@
+ 
+    npm can warn that it blocked install scripts for some packages. The steps on this page do not need them.
+ 
+-2. Choose the existing connector closest to yours, and read it before you write code.
++3. Choose the existing connector closest to yours, and read it before you write code.
+ 
+    | Your source | Start from |
+    |---|---|
+@@ -26,7 +28,7 @@
+    | A website that needs a signed-in browser | `connectors/chatgpt/` |
+    | A file the user exports and imports | `connectors/apple_health/` |
+ 
+-3. List what the platform holds, from its API reference or its data export. A connector emits records in streams, one stream per kind of record, such as `orders` or `messages`. Your streams cover what a user expects to find. Add `account_profile`, `account_plan` or `usage_summary` streams where the platform has that data, and keep the fields the API returns unless you have a reason to drop them.
++4. List what the platform holds, from its API reference or its data export. A connector emits records in streams, one stream per kind of record, such as `orders` or `messages`. Your streams cover what a user expects to find. Add `account_profile`, `account_plan` or `usage_summary` streams where the platform has that data, and keep the fields the API returns unless you have a reason to drop them.
+ 
+ ## Steps
+ 
+diff --git a/scripts/contributor-docs.test.mjs b/scripts/contributor-docs.test.mjs
+--- a/scripts/contributor-docs.test.mjs
++++ b/scripts/contributor-docs.test.mjs
+@@ -135,3 +135,12 @@
+ 	assert.deepEqual(linkTargets(sample), ["AUTHORING.md"]);
+ 	assert.deepEqual(npmScripts(sample), ["conformance"]);
+ });
++
++test("authoring starts with a fork, checkout and working branch", () => {
++	const text = readFileSync(join(root, "AUTHORING.md"), "utf8");
++	const before = text.split("## Before you start\n")[1].split("## Steps\n")[0];
++	const steps = [...before.matchAll(/^(\d+)\. (.+)/gm)].map((match) => [Number(match[1]), match[2]]);
++	assert.deepEqual(steps.map(([number]) => number), [1, 2, 3, 4]);
++	assert.match(steps[0][1], /Fork .*Clone your fork.*create a working branch/);
++	assert.match(steps[1][1], /^Install Node\.js/);
++});

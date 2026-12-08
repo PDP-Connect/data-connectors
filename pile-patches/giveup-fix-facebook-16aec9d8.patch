@@ -1,0 +1,178 @@
+diff --git a/connectors/facebook/collect.ts b/connectors/facebook/collect.ts
+--- a/connectors/facebook/collect.ts
++++ b/connectors/facebook/collect.ts
+@@ -1098,7 +1098,7 @@
+ 			try {
+ 				await runStream(ctx, services, viewer, me, stream);
+ 			} catch (error) {
+-				if (isRunEndingError(error)) throw error;
++				if (isRunEndingError(error, "stream")) throw error;
+ 				await failStream(ctx, stream, error);
+ 			}
+ 		}
+diff --git a/connectors/facebook/parsers.ts b/connectors/facebook/parsers.ts
+--- a/connectors/facebook/parsers.ts
++++ b/connectors/facebook/parsers.ts
+@@ -46,13 +46,16 @@
+ }
+ 
+ /** Errors that end the whole run: retrying other streams would only make it worse. */
+-export function isRunEndingError(error: unknown): boolean {
++export function isRunEndingError(
++	error: unknown,
++	boundary: "run" | "stream" = "run",
++): boolean {
+ 	const message = error instanceof Error ? error.message : String(error);
+ 	return (
+ 		message.startsWith(ERROR_CLASSES.auth) ||
+ 		message.startsWith(ERROR_CLASSES.challenge) ||
+ 		message.startsWith(ERROR_CLASSES.rateLimited) ||
+-		message.startsWith(ERROR_CLASSES.server)
++		(boundary === "run" && message.startsWith(ERROR_CLASSES.server))
+ 	);
+ }
+ 
+@@ -1745,11 +1748,18 @@
+ 			ERROR_CLASSES.challenge,
+ 			`Facebook answered ${response.status} with a page instead of data`,
+ 		);
+-	if (response.status >= 500)
++	if (response.status >= 500) {
++		// A JSON 5xx can still carry an explicit account-wide failure.
++		try {
++			assertNoEnvelopeFailure(parseGraphqlText(response.text), "Facebook");
++		} catch (error) {
++			if (isRunEndingError(error, "stream")) throw error;
++		}
+ 		throw facebookError(
+ 			ERROR_CLASSES.server,
+ 			`Facebook answered ${response.status}`,
+ 		);
++	}
+ 	if (response.status !== 200)
+ 		throw facebookError(
+ 			ERROR_CLASSES.http,
+diff --git a/connectors/facebook/collect.test.ts b/connectors/facebook/collect.test.ts
+--- a/connectors/facebook/collect.test.ts
++++ b/connectors/facebook/collect.test.ts
+@@ -1031,25 +1031,54 @@
+ 		assert.equal(h.records.length, 1);
+ 	});
+ 
+-	it("ends the whole run on a real 5xx instead of opening the next pages (finding 11)", async () => {
+-		const h = harness({
+-			streams: ["friends", "groups"],
+-			pages: {
+-				[ME]: meSnapshot,
+-				[FRIENDS_URL]: { landedUrl: FRIENDS_URL, scripts: [] },
+-			},
+-			captured: [FRIENDS_OP],
+-			replies: [response({ error: "internal" }, 500)],
+-		});
+-		await assert.rejects(
+-			collectFacebook(h.ctx, h.services),
+-			/^Error: facebook_http_5xx/,
+-		);
+-		assert.equal(
+-			h.opened.includes("https://www.facebook.com/groups/joins/"),
+-			false,
+-		);
+-	});
++	for (const observesRequests of [true, false]) {
++		it(`keeps independent groups after a posts JSON 5xx (observesRequests=${observesRequests})`, async () => {
++			const url = "https://www.facebook.com/groups/joins/";
++			const h = harness({
++				streams: ["posts", "groups"],
++				pages: {
++					[ME]: meSnapshot,
++					[url]: {
++						landedUrl: url,
++						scripts: [
++							groupsPage([joinedGroup(1)], {
++								end_cursor: null,
++								has_next_page: false,
++							}),
++						],
++					},
++				},
++				moduleDocIds: { ProfileCometTimelineFeedRefetchQuery: "9876543210123" },
++				replies: [response({ error: "synthetic failure" }, 500)],
++			});
++			h.services.observesRequests = observesRequests;
++			const hints: unknown[] = [];
++			const report = h.ctx.reportStreamFailure;
++			h.ctx.reportStreamFailure = async (stream, message, options) => {
++				hints.push(options?.recoveryHint);
++				await report?.(stream, message, options);
++			};
++
++			await collectFacebook(h.ctx, h.services);
++
++			assert.equal(h.failures.length, 1);
++			assert.equal(h.failures[0]?.stream, "posts");
++			assert.match(h.failures[0]?.message ?? "", /^facebook_http_5xx/);
++			assert.deepEqual(hints, [
++				{ action: "retry_by_runtime", retryable: true },
++			]);
++			assert.equal(stateFor(h, "posts"), undefined);
++			assert.deepEqual(
++				h.records.map(({ stream, data }) => [stream, data.id]),
++				[["groups", "1"]],
++			);
++			assert.deepEqual(stateFor(h, "groups"), {
++				type: "STATE",
++				stream: "groups",
++				cursor: {},
++			});
++		});
++	}
+ 
+ 	it("on the mobile host, fails visibly as an outdated query when the page has not loaded the groups query module (finding 12)", async () => {
+ 		const scripts = [
+diff --git a/connectors/facebook/parsers.test.ts b/connectors/facebook/parsers.test.ts
+--- a/connectors/facebook/parsers.test.ts
++++ b/connectors/facebook/parsers.test.ts
+@@ -736,6 +736,19 @@
+ 			() => assertHttpOk({ ...base, status: 500, text: "{}" }),
+ 			/^Error: facebook_http_5xx/,
+ 		);
++		assert.throws(
++			() => assertHttpOk({ ...base, status: 500, text: '{"error":1357004}' }),
++			/^Error: facebook_auth_failed/,
++		);
++		assert.throws(
++			() =>
++				assertHttpOk({
++					...base,
++					status: 503,
++					text: '{"errors":[{"message":"rate limit"}]}',
++				}),
++			/^Error: facebook_rate_limited/,
++		);
+ 		assert.doesNotThrow(() =>
+ 			assertHttpOk({ ...base, text: 'for (;;);{"data":{}}' }),
+ 		);
+diff --git a/connectors/facebook/manifest.json b/connectors/facebook/manifest.json
+--- a/connectors/facebook/manifest.json
++++ b/connectors/facebook/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "facebook",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
+-	"version": "0.1.20",
++	"version": "0.1.21",
+ 	"display_name": "Facebook",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -9519,7 +9519,7 @@
+ 				},
+ 				"connector_key": "facebook",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
+-				"version": "0.1.20",
++				"version": "0.1.21",
+ 				"display_name": "Facebook",
+ 				"brand": {
+ 					"icon": "icon.svg",

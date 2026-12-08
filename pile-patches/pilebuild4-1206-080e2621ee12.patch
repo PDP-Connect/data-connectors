@@ -1,0 +1,216 @@
+diff --git a/connectors/jellyfin/index.ts b/connectors/jellyfin/index.ts
+--- a/connectors/jellyfin/index.ts
++++ b/connectors/jellyfin/index.ts
+@@ -589,6 +589,37 @@
+ 	return `${yearStr}-${monthStr}-${dayStr}`;
+ }
+ 
++// Offset-free Jellyfin ISO timestamps use UTC rather than the runner timezone.
++function normalizeLastPlayedDate(raw: unknown): string | null {
++	if (typeof raw !== "string") return null;
++	const parts =
++		/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::(\d{2})(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/u.exec(
++			raw.trim(),
++		);
++	if (!parts) return null;
++	const [, minutes, seconds = "00", fraction = "", zone = "Z"] = parts;
++	const clock = `${minutes}:${seconds}`;
++	// Reject calendar normalization independently of the offset: Feb 30
++	// and 24:00 must not silently turn into a different day.
++	const wall = Date.parse(`${clock}Z`);
++	if (
++		!Number.isFinite(wall) ||
++		new Date(wall).toISOString().slice(0, 19) !== clock
++	)
++		return null;
++	const time = Date.parse(`${clock}${fraction}${zone}`);
++	return Number.isFinite(time) ? new Date(time).toISOString() : null;
++}
++
++function itemUserData(
++	item: Record<string, unknown>,
++): Record<string, unknown> | undefined {
++	const data = item.UserData;
++	return data !== null && typeof data === "object" && !Array.isArray(data)
++		? (data as Record<string, unknown>)
++		: undefined;
++}
++
+ interface JellyfinPlaybackState {
+ 	playCount: number | null;
+ 	played: boolean | null;
+@@ -625,16 +656,9 @@
+ 	item: Record<string, unknown>,
+ 	libraryId: string,
+ ): RecordData {
+-	const rawUserData = item.UserData;
+-	const userData =
+-		rawUserData !== null &&
+-		typeof rawUserData === "object" &&
+-		!Array.isArray(rawUserData)
+-			? (rawUserData as Record<string, unknown>)
+-			: undefined;
++	const userData = itemUserData(item);
+ 	const playback = normalizePlaybackState(userData);
+-	const lastPlayedDate =
+-		(userData?.LastPlayedDate as string | null | undefined) ?? null;
++	const lastPlayedDate = normalizeLastPlayedDate(userData?.LastPlayedDate);
+ 
+ 	// Build image URL if PrimaryImage tag exists
+ 	let imageUrl: string | null = null;
+@@ -903,7 +927,11 @@
+ 	conn: JellyfinConn,
+ 	libraryId: string,
+ 	ctx: Pick<CollectContext, "emitRecord">,
+-): Promise<{ considered: number; covered: number }> {
++): Promise<{
++	considered: number;
++	covered: number;
++	unreadablePlaybackDates: number;
++}> {
+ 	const { emitRecord } = ctx;
+ 	let startIndex = 0;
+ 	const pageSize = 500;
+@@ -912,6 +940,7 @@
+ 	let priorTotal: number | undefined;
+ 	let lastPageFingerprint: string | undefined; // Full ordered-ID fingerprint of the previous page
+ 	let covered = 0;
++	let unreadablePlaybackDates = 0;
+ 
+ 	while (hasMore) {
+ 		// Guard against infinite pagination (max pages configurable for testing)
+@@ -960,7 +989,16 @@
+ 		}
+ 
+ 		for (const item of pageItems) {
+-			const rec = itemRecord(item as Record<string, unknown>, libraryId);
++			const rawItem = item as Record<string, unknown>;
++			const rec = itemRecord(rawItem, libraryId);
++			const rawPlaybackDate = itemUserData(rawItem)?.LastPlayedDate;
++			if (
++				rec.last_played_date === null &&
++				rawPlaybackDate !== undefined &&
++				rawPlaybackDate !== null
++			) {
++				unreadablePlaybackDates += 1;
++			}
+ 			if (validateRecord("items", rec).ok) {
+ 				covered += 1;
+ 			}
+@@ -979,7 +1017,7 @@
+ 	// stop above. A library that paginated at least once always has it; the
+ 	// `?? 0` only covers the unreachable no-page case (the loop runs at least
+ 	// once and throws when the field is missing).
+-	return { considered: priorTotal ?? 0, covered };
++	return { considered: priorTotal ?? 0, covered, unreadablePlaybackDates };
+ }
+ 
+ async function collectItems(
+@@ -997,6 +1035,7 @@
+ 	const views = await fetchLibraries(conn);
+ 	let totalItemsCovered = 0;
+ 	let totalItemsConsidered = 0;
++	let unreadablePlaybackDates = 0;
+ 
+ 	for (const view of views) {
+ 		const libraryId = (view as Record<string, string>)?.Id;
+@@ -1008,6 +1047,7 @@
+ 		const library = await collectItemsForLibrary(conn, libraryId, ctx);
+ 		totalItemsCovered += library.covered;
+ 		totalItemsConsidered += library.considered;
++		unreadablePlaybackDates += library.unreadablePlaybackDates;
+ 
+ 		(state.items as Record<string, Record<string, unknown>>)[libraryId] = {
+ 			last_fetched_at: now,
+@@ -1031,6 +1071,12 @@
+ 			covered: totalItemsCovered,
+ 		}),
+ 	);
++	if (unreadablePlaybackDates > 0) {
++		await progress(
++			`${unreadablePlaybackDates} unreadable playback dates were omitted`,
++			{ stream: "items", count: unreadablePlaybackDates },
++		);
++	}
+ 	await progress(
+ 		`Fetched ${totalItemsCovered} valid items across all libraries`,
+ 		{
+diff --git a/connectors/jellyfin/integration.test.ts b/connectors/jellyfin/integration.test.ts
+--- a/connectors/jellyfin/integration.test.ts
++++ b/connectors/jellyfin/integration.test.ts
+@@ -84,6 +84,7 @@
+ 		| "decreasing_total"
+ 		| "oversized"
+ 		| "no_content_length"
++		| "playback_dates"
+ 		| "repeated_page" = "normal";
+ 
+ 	start(): Promise<string> {
+@@ -268,6 +269,26 @@
+ 							res.end(
+ 								JSON.stringify({ Items: items, TotalRecordCount: 999_999_999 }),
+ 							); // Claims 1 billion
++							return;
++						}
++
++						if (this.responseMode === "playback_dates") {
++							const dates = [
++								"2026-02-28T12:00",
++								"2026-02-30T12:00:00Z",
++								"2026-02-28T24:00:00+01:00",
++								"2024-02-29T12:30:45.1234567+01:00",
++							];
++							const items = dates.map((date, i) => ({
++								Id: `playback-${i}`,
++								Name: `Playback item ${i}`,
++								Type: "Movie",
++								UserData: { LastPlayedDate: date, PlayCount: 1, Played: true },
++							}));
++							res.writeHead(200, { "Content-Type": "application/json" });
++							res.end(
++								JSON.stringify({ Items: items, TotalRecordCount: items.length }),
++							);
+ 							return;
+ 						}
+ 
+@@ -398,6 +419,40 @@
+ 	}
+ });
+ 
++test("e2e: unreadable playback dates become null without dropping items", async () => {
++	const server = new FakeJellyfinServer();
++	const baseUrl = await server.start();
++	try {
++		server.setResponseMode("playback_dates");
++		const { ctx, messages, records } = makeContext({
++			credentials: { base_url: baseUrl, secret: "fixture-key" },
++			streams: [{ name: "items" }],
++		});
++		await collect(ctx);
++		const items = records.filter((record) => record.stream === "items");
++		assert.deepEqual(
++			items.map(({ data }) => [data.id, data.last_played_date]),
++			[
++				["playback-0", "2026-02-28T12:00:00.000Z"],
++				["playback-1", null],
++				["playback-2", null],
++				["playback-3", "2024-02-29T11:30:45.123Z"],
++			],
++		);
++		assert.ok(
++			messages.some(
++				(message) =>
++					message.type === "PROGRESS" &&
++					message.stream === "items" &&
++					message.count === 2 &&
++					message.message.includes("unreadable playback"),
++			),
++		);
++	} finally {
++		await server.stop();
++	}
++});
++
+ test("e2e: items coverage declares the server-reported TotalRecordCount as the denominator", async () => {
+ 	const server = new FakeJellyfinServer();
+ 	const baseUrl = await server.start();

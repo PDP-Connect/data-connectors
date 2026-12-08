@@ -1,0 +1,223 @@
+diff --git a/connectors/google_contacts/index.ts b/connectors/google_contacts/index.ts
+--- a/connectors/google_contacts/index.ts
++++ b/connectors/google_contacts/index.ts
+@@ -57,7 +57,11 @@
+ import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
+ import { google_contactsPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
+ import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
+-import { GooglePeopleClient, PeopleSyncTokenExpiredError } from "./api.ts";
++import {
++	GooglePeopleClient,
++	PeopleApiError,
++	PeopleSyncTokenExpiredError,
++} from "./api.ts";
+ import { validateRecord } from "./schemas.ts";
+ 
+ const REFRESH_TOKEN_ENV_VAR = "GOOGLE_CONTACTS_REFRESH_TOKEN";
+@@ -364,13 +368,42 @@
+ 		: new GooglePeopleClient({ accessToken });
+ 	const state = (ctx.state as GoogleContactsState) ?? {};
+ 
++	let groups: ContactGroup[] | undefined;
+ 	if (wantsGroups) {
+-		const groups = await httpGovernor.request(
+-			() => client.listContactGroups(),
+-			(value) => ({ status: 200, value }),
+-		);
++		try {
++			groups = (
++				await httpGovernor.request(
++					() => client.listContactGroups(),
++					(value) => ({ status: 200, value }),
++				)
++			).value;
++		} catch (error) {
++			const cause =
++				error instanceof Error && "originalCause" in error
++					? error.originalCause
++					: error;
++			// Do not hide account-wide auth or quota failures, or an unknown error.
++			const endpointFailed =
++				cause instanceof SyntaxError ||
++				(cause instanceof PeopleApiError &&
++					cause.status >= 500 &&
++					cause.status < 600);
++			if (!wantsPeople || !endpointFailed) {
++				throw error;
++			}
++			await ctx.emit({
++				type: "SKIP_RESULT",
++				stream: "contact_groups",
++				reason: "contact_groups_fetch_incomplete",
++				message:
++					"Google Contacts groups could not be read. Your contacts can still be collected.",
++				recovery_hint: { action: "retry_by_runtime", retryable: true },
++			});
++		}
++	}
++	if (groups !== undefined) {
+ 		const groupsCursor = openFingerprintCursor(state.contact_groups);
+-		for (const group of groups.value) {
++		for (const group of groups) {
+ 			const record = contactGroupRecord(group);
+ 			if (groupsCursor.shouldEmit(record)) {
+ 				await ctx.emitRecord("contact_groups", record);
+diff --git a/connectors/google_contacts/index.test.ts b/connectors/google_contacts/index.test.ts
+--- a/connectors/google_contacts/index.test.ts
++++ b/connectors/google_contacts/index.test.ts
+@@ -15,7 +15,7 @@
+ 	StreamScope,
+ } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+ import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
+-import { PeopleSyncTokenExpiredError } from "./api.ts";
++import { PeopleApiError, PeopleSyncTokenExpiredError } from "./api.ts";
+ import type { GoogleContactsState } from "./index.ts";
+ import { collectGoogleContacts } from "./index.ts";
+ 
+@@ -199,6 +199,83 @@
+ 
+ 	assert.equal(records.filter((r) => r.stream === "people").length, 1);
+ 	assert.equal(records.filter((r) => r.stream === "contact_groups").length, 1);
++});
++
++test("groups endpoint failures leave groups incomplete and save independent people", async () => {
++	for (const failure of [
++		new PeopleApiError(503, "synthetic endpoint failure"),
++		new SyntaxError("synthetic group parse failure"),
++	]) {
++		const { ctx, messages, records } = makeContext();
++		const fakeClient = new FakePeopleClient({
++			connectionPages: [
++				{
++					people: [makePerson({ resourceName: "people/fixture" })],
++					nextPageToken: null,
++					nextSyncToken: "fixture-sync",
++				},
++			],
++		});
++		await collectGoogleContacts(ctx, {
++			clientFactory: () => ({
++				listContactGroups: () => Promise.reject(failure),
++				listConnectionsPage: (options) =>
++					fakeClient.listConnectionsPage(options),
++			}),
++			now: () => FIXED_NOW,
++			...FAKE_TOKEN,
++		});
++		assert.deepEqual(
++			records.map(({ stream, data }) => [stream, data.id]),
++			[["people", "people/fixture"]],
++		);
++		assert.ok(
++			messages.some(
++				(message) =>
++					message.type === "SKIP_RESULT" &&
++					message.stream === "contact_groups" &&
++					message.reason === "contact_groups_fetch_incomplete" &&
++					message.recovery_hint?.retryable === true,
++			),
++		);
++		assert.equal(lastStateCursor(messages, "contact_groups"), undefined);
++		assert.equal(
++			(lastStateCursor(messages, "people") as GoogleContactsState["people"])
++				?.sync_token,
++			"fixture-sync",
++		);
++	}
++});
++
++test("groups-only and auth or quota failures still stop the run", async () => {
++	for (const [status, both] of [
++		[503, false],
++		[401, true],
++		[403, true],
++		[429, true],
++	] as const) {
++		const { ctx, messages, records } = makeContext({
++			streams: both
++				? [{ name: "people" }, { name: "contact_groups" }]
++				: [{ name: "contact_groups" }],
++		});
++		await assert.rejects(
++			collectGoogleContacts(ctx, {
++				clientFactory: () => ({
++					listContactGroups: () =>
++						Promise.reject(new PeopleApiError(status, "synthetic failure")),
++					listConnectionsPage: () =>
++						assert.fail(
++							"account-wide errors must not advance the other stream",
++						),
++				}),
++				...FAKE_TOKEN,
++			}),
++		);
++		assert.deepEqual(records, []);
++		assert.equal(lastStateCursor(messages, "contact_groups"), undefined);
++		assert.equal(lastStateCursor(messages, "people"), undefined);
++	}
+ });
+ 
+ test("pages through multiple connection pages before advancing the cursor", async () => {
+diff --git a/connectors/google_contacts/manifest.json b/connectors/google_contacts/manifest.json
+--- a/connectors/google_contacts/manifest.json
++++ b/connectors/google_contacts/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "google-contacts",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
+-	"version": "0.1.30",
++	"version": "0.1.31",
+ 	"display_name": "Google Contacts",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -232,6 +232,7 @@
+ 		}
+ 	],
+ 	"reason_display_messages": {
++		"contact_groups_fetch_incomplete": "We couldn’t read your contact groups. Your contacts can still be collected, and we’ll retry the groups.",
+ 		"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your contacts, so some contacts haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
+ 	}
+ }
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -2947,7 +2947,7 @@
+ 		},
+ 		{
+ 			path: "connectors/google_contacts/index.ts",
+-			line: 376,
++			line: 409,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -13732,7 +13732,7 @@
+ 				},
+ 				"connector_key": "google-contacts",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
+-				"version": "0.1.30",
++				"version": "0.1.31",
+ 				"display_name": "Google Contacts",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -13955,6 +13955,7 @@
+ 					}
+ 				],
+ 				"reason_display_messages": {
++					"contact_groups_fetch_incomplete": "We couldn’t read your contact groups. Your contacts can still be collected, and we’ll retry the groups.",
+ 					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your contacts, so some contacts haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
+ 				}
+ 			}
+diff --git a/packages/polyfill-connectors/src/manifest-library-metadata.json b/packages/polyfill-connectors/src/manifest-library-metadata.json
+--- a/packages/polyfill-connectors/src/manifest-library-metadata.json
++++ b/packages/polyfill-connectors/src/manifest-library-metadata.json
+@@ -338,6 +338,7 @@
+ 		"manifest": {
+ 			"connector_key": "google-contacts",
+ 			"reason_display_messages": {
++				"contact_groups_fetch_incomplete": "We couldn’t read your contact groups. Your contacts can still be collected, and we’ll retry the groups.",
+ 				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your contacts, so some contacts haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
+ 			}
+ 		}

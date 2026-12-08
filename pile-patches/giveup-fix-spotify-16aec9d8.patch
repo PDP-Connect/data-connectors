@@ -1,0 +1,503 @@
+diff --git a/connectors/spotify/index.ts b/connectors/spotify/index.ts
+index 58c7401..d376a22 100644
+--- a/connectors/spotify/index.ts
++++ b/connectors/spotify/index.ts
+@@ -35,7 +35,7 @@ const SPOTIFY_WEB_HOME = "https://open.spotify.com/";
+ // Only 429 and 5xx are worth a retry. A 4xx (the recently-played 404 Spotify
+ // began returning on 6 Nov 2026) fails the same way on every attempt.
+ export const spotifyRetryablePattern =
+-	/rate_limited|ECONN|fetch failed|retryable status (?:429|5\d\d)\b|spotify_retryable_status_(?:429|5\d\d|unknown)\b|spotify_retryable_network\b|spotify_session_check_inconclusive\b/i;
++	/rate_limited|ECONN|fetch failed|retryable status (?:429|5\d\d)\b|spotify_retryable_status_(?:429|5\d\d|unknown)\b|spotify_retryable_network\b|spotify_profile_attributes_unavailable\b|spotify_session_check_inconclusive\b/i;
+ 
+ /**
+  * Streams that read one source surface each. A failure on that surface fails
+@@ -45,6 +45,7 @@ export const spotifyRetryablePattern =
+  * When the failing streams are all that was asked for, the run fails as before.
+  */
+ export const SPOTIFY_ISOLATED_STREAMS = [
++	"profile",
+ 	"playlists",
+ 	"playlist_items",
+ 	"saved_tracks",
+@@ -54,7 +55,7 @@ export const SPOTIFY_ISOLATED_STREAMS = [
+ ] as const;
+ export type SpotifyIsolatedStream = (typeof SPOTIFY_ISOLATED_STREAMS)[number];
+ /** The streams the manifest declares; every one of them, once requested, ends produced or skipped. */
+-const SPOTIFY_STREAMS: readonly string[] = ["profile", ...SPOTIFY_ISOLATED_STREAMS];
++const SPOTIFY_STREAMS: readonly string[] = SPOTIFY_ISOLATED_STREAMS;
+ 
+ /**
+  * Bounded, non-identifying facts about one failed stream. `endpoint` is a
+@@ -1681,10 +1682,22 @@ export const spotifyPageCollector = async (
+ 			throw new Error("spotify_retryable_status_unknown");
+ 		}
+ 
++		// Only this lookup is shared; profile enrichment is not needed for recent playback.
++		let profileAttributesFailure: { error: unknown } | undefined;
++		const profileAttributesRunWide = (error: unknown) =>
++			error instanceof Error &&
++			/^(?:spotify_graphql_profileAttributes_(?:401|403)|spotify_retryable_status_429)$/.test(error.message);
++		const profileAttributesFailureReason = (error: unknown) =>
++			error instanceof Error &&
++			(error.name === "SyntaxError" || error.message === "spotify_graphql_profileAttributes_errors")
++				? new Error("spotify_profile_attributes_unavailable")
++				: error;
+ 		if (wanted.has("profile")) {
+ 			result.sourceCounts.profile = { considered: 1, covered: 0 };
++			let profileAttributesLoaded = false;
+ 			try {
+ 				const attrs = await gql("profileAttributes", {});
++				profileAttributesLoaded = true;
+ 				const pa = sourceContainer(
+ 					attrs?.data?.me?.profile,
+ 					"profile",
+@@ -1798,7 +1811,11 @@ export const spotifyPageCollector = async (
+ 				};
+ 				result.sourceCounts.profile = { considered: 1, covered: 1 };
+ 			} catch (error) {
+-				if (!isFieldUnavailable(error, "spotify_profile")) throw error;
++				if (!isFieldUnavailable(error, "spotify_profile")) {
++					if (profileAttributesLoaded || profileAttributesRunWide(error)) throw error;
++					profileAttributesFailure = { error: profileAttributesFailureReason(error) };
++					failStream("profile", profileAttributesFailure.error);
++				}
+ 				result.profile = null;
+ 			}
+ 		}
+@@ -2700,8 +2717,11 @@ export const spotifyPageCollector = async (
+ 			let failureDetail: Omit<SpotifyStreamFailure, "code"> = {};
+ 			let recentUsername: string | null = null;
+ 			const pagesBefore = result.recent_context_pages.length;
++			let profileAttributesPending = true;
+ 			try {
++			if (profileAttributesFailure) throw profileAttributesFailure.error;
+ 			const attrs = await gql("profileAttributes", {});
++			profileAttributesPending = false;
+ 			const profile = attrs?.data?.me?.profile;
+ 			if (typeof profile?.username !== "string" || profile.username.length === 0) {
+ 				throw new Error("spotify_recently_played_owner_unavailable");
+@@ -2808,6 +2828,7 @@ export const spotifyPageCollector = async (
+ 				result.sourceCounts.recently_played_contexts.covered = 0;
+ 			}
+ 			} catch (error) {
++				if (profileAttributesPending && profileAttributesRunWide(error)) throw error;
+ 				// The stream fails alone; its pages so far are dropped so no partial
+ 				// list is exported as if it were the whole one.
+ 				diagnostics.recentlyPlayed = {
+@@ -2816,7 +2837,11 @@ export const spotifyPageCollector = async (
+ 				};
+ 				result.recent_context_pages.splice(pagesBefore);
+ 				delete result.sourceCounts.recently_played_contexts;
+-				failStream("recently_played_contexts", error, failureDetail);
++				failStream(
++					"recently_played_contexts",
++					profileAttributesPending ? profileAttributesFailureReason(error) : error,
++					failureDetail,
++				);
+ 			}
+ 		}
+ 
+@@ -3214,6 +3239,7 @@ async function reportIsolatedStreamFailure(
+ ): Promise<void> {
+ 	const retryable = spotifyRetryablePattern.test(failure.code);
+ 	const what: Record<SpotifyIsolatedStream, string> = {
++		profile: "your profile",
+ 		playlists: "your playlists",
+ 		playlist_items: "your playlist tracks",
+ 		saved_tracks: "your saved tracks",
+@@ -3472,18 +3498,22 @@ export async function spotifyCollect({
+ 		unproven("saved_tracks", ["saved_tracks"], "spotify_saved_tracks_completion_unproven");
+ 	}
+ 	if (requested.has("profile")) {
+-		if (data.profile) await emitRecord("profile", data.profile);
+-		await emitDetailCoverage(
+-			{ emit },
+-			{
+-				stream: "profile",
+-				stateStream: "profile",
+-				requiredKeys: [],
+-				hydratedKeys: [],
+-				considered: data.sourceCounts.profile?.considered ?? 1,
+-				covered: data.profile ? (data.sourceCounts.profile?.covered ?? 0) : 0,
+-			},
+-		);
++		if (failures.profile) {
++			await reportIsolatedStreamFailure("profile", failures.profile, emit, reportStreamFailure);
++		} else {
++			if (data.profile) await emitRecord("profile", data.profile);
++			await emitDetailCoverage(
++				{ emit },
++				{
++					stream: "profile",
++					stateStream: "profile",
++					requiredKeys: [],
++					hydratedKeys: [],
++					considered: data.sourceCounts.profile?.considered ?? 1,
++					covered: data.profile ? (data.sourceCounts.profile?.covered ?? 0) : 0,
++				},
++			);
++		}
+ 	}
+ 	// A proven, gap-free full read of the library saves a full-scan checkpoint,
+ 	// as saved_tracks does. On hosts that export a scope only when it has rows
+diff --git a/connectors/spotify/completeness.test.ts b/connectors/spotify/completeness.test.ts
+index d99c5ec..10f1fcd 100644
+--- a/connectors/spotify/completeness.test.ts
++++ b/connectors/spotify/completeness.test.ts
+@@ -196,6 +196,7 @@ async function collectSavedTracks(
+ 				body.operationName,
+ 				body.variables,
+ 			);
++			if (authored instanceof Response) return authored;
+ 			const response =
+ 				options.completeFixtures === false
+ 					? authored
+@@ -1992,6 +1993,69 @@ test("Spotify datetime schema rejects impossible calendar values and trailing ga
+ 	);
+ });
+ 
++test("a profile request failure skips both dependents and keeps independent Spotify records and checkpoints", async () => {
++	const independent = ["playlists", "playlist_items", "saved_tracks", "top_artists", "top_tracks"];
++	const requested = ["profile", "recently_played_contexts", ...independent];
++	const bundle = () => `${bundleFor()};new a.b("userTopContent","query","${"e".repeat(64)}")`;
++	const collect = (failure: () => Response | object, streams = requested) => collectSavedTracks(
++		(offset, _request, operation, variables) => {
++			switch (operation) {
++				case "profileAttributes": return failure();
++				case "libraryV3": return playlistLibraryResponse();
++				case "fetchPlaylist":
++					return playlistDetailResponse("spotify:playlist:pl1", offset, [completePlaylistTrackItem()]);
++				case "fetchLibraryTracks": return savedResponse([complete("saved")], 1, offset);
++				case "userTopContent": {
++					const artists = variables?.includeTopArtists === true;
++					const page = artists ? "topArtists" : "topTracks";
++					const type = artists ? "artist" : "track";
++					return { data: { me: { profile: { [page]: { totalCount: 1, items: [{
++						id: `top${type}`,
++						uri: `spotify:${type}:top${type}`,
++						name: "Fixture ranking",
++						artists: { items: [] },
++						albumOfTrack: { name: "Fixture album" },
++					}] } } } } };
++				}
++				default: throw new Error(`unexpected fixture operation: ${operation}`);
++			}
++		},
++		{ requested: streams, bundle }
++	);
++	const healthy = await collect(() => { throw new Error("unrequested profile operation"); }, independent);
++	const assertRecovered = async (failure: () => Response | object, attempts: number) => {
++		const result = await collect(failure);
++		assert.equal(result.operations.filter(({name}) => name === "profileAttributes").length, attempts);
++		for (const stream of ["profile", "recently_played_contexts"]) {
++			const skipped = result.messages.filter(message => message.type === "SKIP_RESULT" && message.stream === stream);
++			assert.equal(skipped.length, 1, stream);
++			const receipt = skipped[0];
++			assert.ok(receipt?.type === "SKIP_RESULT");
++			assert.equal(receipt.reason, "stream_collection_failed");
++			assert.deepEqual(receipt.recovery_hint, { action: "retry_by_runtime", retryable: true });
++			assert.ok(!result.messages.some(message => message.type === "STATE" && message.stream === stream));
++			assert.ok(!result.emittedRecords.some(record => record.stream === stream));
++		}
++		for (const stream of independent) {
++			assert.ok(result.emittedRecords.some(record => record.stream === stream), `no ${stream} record`);
++			assert.ok(result.messages.some(message => message.type === "STATE" && message.stream === stream), `no ${stream} STATE`);
++		}
++		assert.deepEqual(result.emittedRecords, healthy.emittedRecords);
++		const completions = (messages: EmittedMessage[]) => messages.flatMap((message) =>
++			message.type === "STATE" ? [[message.stream, message.cursor.completion]] : [],
++		);
++		assert.deepEqual(completions(result.messages), completions(healthy.messages));
++	};
++	await assertRecovered(() => new Response("", { status: 503, headers: { "retry-after": "0" } }), 3);
++	await assertRecovered(() => new Response("{", { status: 200 }), 1);
++	await assertRecovered(() => ({ errors: [{ message: "fixture operation unavailable" }] }), 1);
++	await assert.rejects(() => collect(() => new Response("", { status: 401 })), /profileAttributes_401/);
++	await assert.rejects(() => collect(() => new Response("", { status: 403 })), /profileAttributes_403/);
++	await assert.rejects(() => collect(() => new Response("", {
++		status: 429, headers: { "retry-after": "0" },
++	})), /retryable_status_429/);
++});
++
+ test("profile collection preserves an explicitly empty source image URL", async () => {
+ 	const result = await collectSavedTracks(
+ 		(_offset, _index, operationName) => {
+diff --git a/connectors/spotify/manifest.json b/connectors/spotify/manifest.json
+index 0d3415e..77b27d7 100644
+--- a/connectors/spotify/manifest.json
++++ b/connectors/spotify/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "spotify",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
+-	"version": "0.1.66",
++	"version": "0.1.67",
+ 	"display_name": "Spotify",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+index e6011b4..77a44ca 100644
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -4508,91 +4508,91 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/spotify/completeness.test.ts",
+-			line: 1014,
++			line: 1015,
+ 			column: 3,
+ 			category: "test_assertion_sequencing",
+ 			note: "assertRejectedWithoutAuthority(): each saved-track page boundary case must be checked before continuing",
+ 		},
+ 		{
+ 			path: "connectors/spotify/completeness.test.ts",
+-			line: 1544,
++			line: 1545,
+ 			column: 18,
+ 			category: "test_assertion_sequencing",
+ 			note: "collectSavedTracks(): each malformed local playlist track case is checked before continuing",
+ 		},
+ 		{
+ 			path: "connectors/spotify/completeness.test.ts",
+-			line: 2945,
++			line: 3009,
+ 			column: 3,
+ 			category: "test_assertion_sequencing",
+ 			note: "assertRejectedWithoutAuthority(): each known library row with a wrong resource identity is checked before continuing",
+ 		},
+ 		{
+ 			path: "connectors/spotify/completeness.test.ts",
+-			line: 1578,
++			line: 1579,
+ 			column: 18,
+ 			category: "test_assertion_sequencing",
+ 			note: "collectSavedTracks(): each malformed playlist item case is checked before continuing",
+ 		},
+ 		{
+ 			path: "connectors/spotify/completeness.test.ts",
+-			line: 1695,
++			line: 1696,
+ 			column: 18,
+ 			category: "test_assertion_sequencing",
+ 			note: "collectSavedTracks(): each malformed saved-track field case is checked before continuing",
+ 		},
+ 		{
+ 			path: "connectors/spotify/completeness.test.ts",
+-			line: 2257,
++			line: 2321,
+ 			column: 18,
+ 			category: "test_assertion_sequencing",
+ 			note: "collectSavedTracks(): each malformed playlist detail case is checked before continuing",
+ 		},
+ 		{
+ 			path: "connectors/spotify/completeness.test.ts",
+-			line: 2321,
++			line: 2385,
+ 			column: 18,
+ 			category: "test_assertion_sequencing",
+ 			note: "collectSavedTracks(): each locale player root is checked before continuing",
+ 		},
+ 		{
+ 			path: "connectors/spotify/completeness.test.ts",
+-			line: 2331,
++			line: 2395,
+ 			column: 3,
+ 			category: "test_assertion_sequencing",
+ 			note: "assertRejectedWithoutAuthority(): each non-player locale path is checked before continuing",
+ 		},
+ 		{
+ 			path: "connectors/spotify/completeness.test.ts",
+-			line: 2532,
++			line: 2596,
+ 			column: 18,
+ 			category: "test_assertion_sequencing",
+ 			note: "collectSavedTracks(): each non-object playlist detail container case is checked before continuing",
+ 		},
+ 		{
+ 			path: "connectors/spotify/completeness.test.ts",
+-			line: 2579,
++			line: 2643,
+ 			column: 18,
+ 			category: "test_assertion_sequencing",
+ 			note: "collectSavedTracks(): each non-object playlist item container case is checked before continuing",
+ 		},
+ 		{
+ 			path: "connectors/spotify/completeness.test.ts",
+-			line: 2611,
++			line: 2675,
+ 			column: 18,
+ 			category: "test_assertion_sequencing",
+ 			note: "collectSavedTracks(): each absent playlist detail field case is checked before continuing",
+ 		},
+ 		{
+ 			path: "connectors/spotify/completeness.test.ts",
+-			line: 2672,
++			line: 2736,
+ 			column: 18,
+ 			category: "test_assertion_sequencing",
+ 			note: "collectSavedTracks(): each absent playlist item field case is checked before continuing",
+ 		},
+ 		{
+ 			path: "connectors/spotify/completeness.test.ts",
+-			line: 2735,
++			line: 2799,
+ 			column: 18,
+ 			category: "test_assertion_sequencing",
+ 			note: "collectSavedTracks(): each absent saved-track field case is checked before continuing",
+@@ -4620,126 +4620,126 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 1382,
++			line: 1383,
+ 			column: 20,
+ 			category: "dependent_file_cursor",
+ 			note: "read(): consumes each bounded response chunk in byte order before decoding the bundle",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 1405,
++			line: 1406,
+ 			column: 21,
+ 			category: "shared_mutable_accumulator",
+ 			note: "scan(): opens each Workbox cache before inspecting its entries for missing operation hashes",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 1427,
++			line: 1428,
+ 			column: 8,
+ 			category: "shared_mutable_accumulator",
+ 			note: "scan(): reads sized bundles in order and stops once the shared required-hash map is complete",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 1454,
++			line: 1455,
+ 			column: 24,
+ 			category: "shared_mutable_accumulator",
+ 			note: "scan(): fetches script bundles sequentially until the required operation hashes are found",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 1506,
++			line: 1507,
+ 			column: 24,
+ 			category: "shared_mutable_accumulator",
+ 			note: "scan(): fetches service-worker precache chunks sequentially, hinted first, until the required operation hashes are found",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 1523,
++			line: 1524,
+ 			column: 13,
+ 			category: "bounded_retry_polling",
+ 			note: "queryHashes(): each bounded scan retry checks whether the prior pass found every requested operation hash",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 1647,
++			line: 1648,
+ 			column: 18,
+ 			category: "bounded_retry_polling",
+ 			note: "gql(): each request retry depends on the preceding HTTP status and retry delay",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 1829,
++			line: 1846,
+ 			column: 21,
+ 			category: "dependent_pagination",
+ 			note: "collectSpotifyWebData(): libraryV3 offset advances from the prior page item count and total",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 2043,
++			line: 2060,
+ 			column: 22,
+ 			category: "dependent_pagination",
+ 			note: "collectSpotifyWebData(): playlist detail offset advances from each returned page and advertised total",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 2474,
++			line: 2491,
+ 			column: 18,
+ 			category: "dependent_pagination",
+ 			note: "collectSpotifyWebData(): saved-track offset advances from each returned page and advertised total",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 2528,
++			line: 2545,
+ 			column: 10,
+ 			category: "shared_mutable_accumulator",
+ 			note: "collectSpotifyWebData(): hashes each local URI before checking and recording its identity in source order",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 2724,
++			line: 2744,
+ 			column: 22,
+ 			category: "dependent_pagination",
+ 			note: "collectSpotifyWebData(): recently-played offset advances by the prior response length until Spotify ends the list or the page cap",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 2838,
++			line: 2863,
+ 			column: 20,
+ 			category: "dependent_pagination",
+ 			note: "collectSpotifyWebData(): top-ranking offset advances by the prior page length up to the declared request cap",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 3189,
++			line: 3214,
+ 			column: 32,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitRecordsWithCoverage(): emits source records in order before the stream coverage boundary",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 3305,
++			line: 3331,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "spotifyCollect(): emits a retryable skip for each requested playlist stream when a playlist revision could not be proven",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 3517,
++			line: 3547,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "spotifyCollect(): playlist streams emit their failure, records, coverage, checkpoint and skip receipts in requested stream order",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 3600,
++			line: 3630,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "spotifyCollect(): isolated stream failures, records and typed coverage gaps are emitted in requested stream order",
+ 		},
+ 		{
+ 			path: "connectors/spotify/index.ts",
+-			line: 3706,
++			line: 3736,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "spotifyCollect(): closes each requested stream left without a record, checkpoint or receipt with a skip, after every other emission",
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -26512,7 +26512,7 @@
+ 				},
+ 				"connector_key": "spotify",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
+-				"version": "0.1.66",
++				"version": "0.1.67",
+ 				"display_name": "Spotify",
+ 				"brand": {
+ 					"icon": "icon.svg",

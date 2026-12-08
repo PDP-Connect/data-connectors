@@ -1,0 +1,30 @@
+diff --git a/connectors/amazon/parsers.ts b/connectors/amazon/parsers.ts
+--- a/connectors/amazon/parsers.ts
++++ b/connectors/amazon/parsers.ts
+@@ -401,7 +401,7 @@
+ const INT_RE = /^\d+$/;
+ const FOPO_BR_RE = /<br\s*\/?>/i;
+ const FOPO_AT_PRICE_RE = /@\s*(\$[\d,]+\.\d{2})/;
+-const FOPO_CARD_TAIL_PREFIX_RE = /^\*/;
++const FOPO_CARD_TAIL_PREFIX_RE = /^\*+/;
+ const HTML_TAG_RE = /<[^>]*>/g;
+ const FOPO_QTY_RE = /\bQty:\s*(\d+(?:\.\d+)?)/i;
+ const UFPO_ITEM_ROW_ID_RE = /^([A-Z0-9]{10})-item-grid-row$/;
+diff --git a/connectors/amazon/parsers.test.ts b/connectors/amazon/parsers.test.ts
+--- a/connectors/amazon/parsers.test.ts
++++ b/connectors/amazon/parsers.test.ts
+@@ -544,6 +544,14 @@
+ 	});
+ });
+ 
++test("parseOrderDetailDom: Whole Foods card tail strips repeated mask characters", () => {
++	const detail = parseOrderDetailDom(`<div id="f3_food_WfmInStoreOrderSummary">
++		<span id="wfm-payment-card-brand">Visa</span>
++		<span id="wfm-payment-card-tail">****5900</span></div>`);
++	assert.ok(detail);
++	assert.equal(detail.payment_method_summary, "Visa ending in 5900");
++});
++
+ test("parseOrderDetailDom: ufpo grocery detail fixture parses current alternate detail shape", () => {
+ 	const html = readFixture("order-detail-ufpo-minimal.html");
+ 	const d = parseOrderDetailDom(html);

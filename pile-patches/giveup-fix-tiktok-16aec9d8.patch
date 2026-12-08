@@ -1,0 +1,313 @@
+From adf1e384c9b21c5481fd586f9ff3513cacbcf756 Mon Sep 17 00:00:00 2001
+From: Connector contributor <connector-contributor@example.invalid>
+Date: Mon, 7 Dec 2026 11:05:48 -0600
+Subject: [PATCH] Keep saving TikTok streams when one list fails
+
+If TikTok cannot return one list, the other lists can still save. The failed list stays incomplete and can be retried without marking missing records as read.
+
+Keep account, rate-limit and challenge stops intact. Based on 16aec9d8043d9c5a9ea2d9fa0c6bee478088e8b6.
+
+diff --git a/connectors/tiktok/index.ts b/connectors/tiktok/index.ts
+index 710586a..e875385 100644
+--- a/connectors/tiktok/index.ts
++++ b/connectors/tiktok/index.ts
+@@ -331,7 +331,7 @@ const RUN_STOPS: ReadonlySet<StopClass> = new Set([
+ 	"challenge",
+ 	"unsigned",
+ 	"rate_limited",
+-	"server_error",
++	// A non-challenge server error belongs to the failed endpoint, not the account.
+ 	"interrupted",
+ 	"request_limit",
+ ]);
+@@ -1992,13 +1992,20 @@ export async function collectTikTok(
+ 		}
+ 		let childFailure: TikTokStop | null = null;
+ 		if (childRequested) {
+-			childFailure = await hydrateAll(
+-				childTargets(list),
+-				list,
+-				short
+-					? null
+-					: new Set(list.map((collection) => collection.collectionId)),
+-			);
++			try {
++				childFailure = await hydrateAll(
++					childTargets(list),
++					list,
++					short
++						? null
++						: new Set(list.map((collection) => collection.collectionId)),
++				);
++			} catch (error) {
++				if (!(error instanceof TikTokStop) || error.stop !== "server_error") {
++					throw error;
++				}
++				childFailure = error;
++			}
+ 		}
+ 		await ctx.emit({
+ 			type: "STATE",
+@@ -2273,8 +2280,12 @@ export async function collectTikTok(
+ 			if (ctx.requested.has(COLLECTION_ITEMS)) await recoverCollections();
+ 		} catch (error) {
+ 			if (!(error instanceof TikTokStop)) throw error;
+-			await stopRun(error);
+-			if (error.stop === "auth") throw error;
++			if (error.stop === "server_error") {
++				await fail(COLLECTION_ITEMS, error);
++			} else {
++				await stopRun(error);
++				if (error.stop === "auth") throw error;
++			}
+ 		}
+ 		return;
+ 	}
+diff --git a/connectors/tiktok/manifest.json b/connectors/tiktok/manifest.json
+index fe9fafe..b1f40b6 100644
+--- a/connectors/tiktok/manifest.json
++++ b/connectors/tiktok/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "tiktok",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
+-	"version": "0.3.23",
++	"version": "0.3.24",
+ 	"display_name": "TikTok (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/tiktok/stream-failure.test.ts b/connectors/tiktok/stream-failure.test.ts
+new file mode 100644
+index 0000000..9254c1f
+--- /dev/null
++++ b/connectors/tiktok/stream-failure.test.ts
+@@ -0,0 +1,173 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import type {
++	EmittedMessage,
++	RecordData,
++} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
++import { collectTikTok, type TikTokPage } from "./index.ts";
++
++const ACCOUNT = "/passport/account/info/v2/";
++const LIKES = "/api/favorite/item_list/";
++const FAVORITES = "/api/user/collect/item_list/";
++const COLLECTIONS = "/api/user/collection_list/";
++const ITEMS = "/api/collection/item_list/";
++const REQUEST = /session\.get\(("[^"]+"), (\{.*?\}), \d+\)/s;
++const STREAMS = [
++	"videos",
++	"profile",
++	"favorite_collections",
++	"collection_items",
++	"following",
++	"followers",
++	"likes",
++	"favorites",
++];
++const video = {
++	id: "123",
++	createTime: 1_700_000_000,
++	author: { id: "101" },
++	authorStats: {
++		followerCount: 0,
++		followingCount: 0,
++		heartCount: 0,
++		videoCount: 1,
++	},
++};
++
++function response(path: string): unknown {
++	switch (path) {
++		case ACCOUNT:
++			return { data: { user_id_str: "101", sec_user_id: "synthetic-owner" } };
++		case "/api/user/settings/":
++			return { settings: {} };
++		case COLLECTIONS:
++			return {
++				hasMore: false,
++				collectionList: [{ collectionId: "301", name: "Sample", total: "1" }],
++			};
++		case "/api/user/list/":
++			return { hasMore: false, userList: [{ user: { id: "401" } }] };
++		default:
++			return { hasMore: false, itemList: [video] };
++	}
++}
++
++async function collectWithFailure(
++	failingPath: string,
++	status: number,
++	html = false,
++) {
++	const calls: string[] = [];
++	const messages: EmittedMessage[] = [];
++	const records: { stream: string; data: RecordData }[] = [];
++	const page: TikTokPage = {
++		evaluate: async (expression) => {
++			const pathText = REQUEST.exec(expression)?.[1];
++			if (!pathText) return { client: true, copied: { [ITEMS]: true } };
++			const path = JSON.parse(pathText) as string;
++			calls.push(path);
++			const fails = path === failingPath;
++			return {
++				kind: "response",
++				status: fails ? status : 200,
++				html: fails && html,
++				empty: false,
++				json: fails ? { message: "synthetic failure" } : response(path),
++				signed: true,
++				transport: "fetch",
++				retryAfterSeconds: null,
++			};
++		},
++		goto: async () => assert.fail("fixture must not navigate"),
++	};
++	await collectTikTok(
++		{
++			collectionMode: "incremental",
++			emit: async (m) => {
++				messages.push(m);
++			},
++			emitRecord: async (stream, data) => {
++				records.push({ stream, data });
++			},
++			page,
++			requested: new Map(STREAMS.map((name) => [name, { name }])),
++			state: {},
++		},
++		{ delay: async () => {}, random: () => 0 },
++	);
++	return {
++		calls,
++		recordStreams: records.map(({ stream }) => stream),
++		stateStreams: messages.flatMap((m) =>
++			m.type === "STATE" ? [m.stream] : [],
++		),
++		skips: messages.filter((m) => m.type === "SKIP_RESULT"),
++	};
++}
++
++test("TikTok JSON 5xx skips likes but still saves favorites and unrelated streams", async () => {
++	const h = await collectWithFailure(LIKES, 503);
++	assert.ok(h.calls.includes(FAVORITES));
++	assert.deepEqual(
++		h.skips.map((m) => [m.stream, m.recovery_hint]),
++		[["likes", { action: "retry_by_runtime", retryable: true }]],
++	);
++	const expected = STREAMS.filter((stream) => stream !== "likes").sort();
++	assert.deepEqual(h.recordStreams.sort(), expected);
++	assert.deepEqual(h.stateStreams.sort(), expected);
++});
++
++test("TikTok collection items JSON 5xx preserves the completed parent stream", async () => {
++	const h = await collectWithFailure(ITEMS, 503);
++	assert.deepEqual(
++		h.skips.map((m) => m.stream),
++		["collection_items"],
++	);
++	assert.ok(h.recordStreams.includes("favorite_collections"));
++	assert.ok(h.stateStreams.includes("favorite_collections"));
++	assert.ok(h.recordStreams.includes("favorites"));
++	assert.ok(!h.stateStreams.includes("collection_items"));
++});
++
++test("TikTok collection inventory JSON 5xx fails both dependent streams only", async () => {
++	const h = await collectWithFailure(COLLECTIONS, 503);
++	assert.deepEqual(
++		h.skips.map((m) => m.stream),
++		["favorite_collections", "collection_items"],
++	);
++	assert.ok(!h.calls.includes(ITEMS));
++	assert.ok(h.recordStreams.includes("favorites"));
++	assert.ok(!h.stateStreams.includes("favorite_collections"));
++	assert.ok(!h.stateStreams.includes("collection_items"));
++});
++
++for (const [label, status, html] of [
++	["rate limit", 429, false],
++	["challenge", 503, true],
++] as const) {
++	test(`TikTok ${label} still stops the run before favorites`, async () => {
++		const h = await collectWithFailure(LIKES, status, html);
++		assert.ok(!h.calls.includes(FAVORITES));
++		assert.deepEqual(
++			h.skips.map((m) => m.stream),
++			["likes", "favorites"],
++		);
++		assert.ok(h.stateStreams.includes("profile"));
++		assert.ok(!h.stateStreams.includes("likes"));
++		assert.ok(!h.stateStreams.includes("favorites"));
++	});
++}
++
++test("TikTok shared account JSON 5xx still stops all streams", async () => {
++	const h = await collectWithFailure(ACCOUNT, 503);
++	assert.deepEqual(h.calls, [ACCOUNT]);
++	assert.deepEqual(h.recordStreams, []);
++	assert.deepEqual(h.stateStreams, []);
++	assert.deepEqual(
++		h.skips.map((m) => m.stream),
++		STREAMS,
++	);
++});
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -27820,7 +27820,7 @@
+ 				},
+ 				"connector_key": "tiktok",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
+-				"version": "0.3.23",
++				"version": "0.3.24",
+ 				"display_name": "TikTok (Browser Sign-In)",
+ 				"brand": {
+ 					"icon": "icon.svg",
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -1946,35 +1946,35 @@
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 2027,
++			line: 2034,
+ 			column: 11,
+ 			category: "dependent_pagination",
+ 			note: "recoverCollections(): with no gap in START, asks the runtime for gap pages one at a time until one names a collection or holds no unseen gap.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 2053,
++			line: 2060,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "recoverCollections(): each recovered collection's parent record is emitted before its videos.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 2078,
++			line: 2085,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "recoverCollections(): a collection a later gap page names gets its parent record emitted before its videos.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 2233,
++			line: 2240,
+ 			column: 18,
+ 			category: "bounded_retry_polling",
+ 			note: "walkSaved(): a likes or favorites list that TikTok counts above what it listed is read again until two consecutive reads agree, at most MAX_STABLE_READS times.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 2283,
++			line: 2294,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectTikTok(): streams run one at a time so requests stay paced and each STATE follows its records.",

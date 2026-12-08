@@ -1,0 +1,216 @@
+From e3998ad2de754fef06fa9202017907056e00cb7a Mon Sep 17 00:00:00 2001
+From: PDP-Connect <connectors@pdpp.dev>
+Date: Mon, 7 Dec 2026 11:27:16 -0600
+Subject: [PATCH] Keep plan and usage when the conversation list cannot load
+
+If the conversation list is temporarily unavailable or unreadable, the information already collected about your plan and usage can still be saved. The connector marks conversations and messages for retry without advancing their saved progress.
+
+Use the existing conversation stream failure boundary for list server failures and unreadable successful responses. Preserve sign-in, shared organization, and rate-limit behavior.
+---
+ connector-implementation-index.json           |  2 +-
+ connectors/anthropic_live/index.test.ts       | 55 +++++++++++++++++++
+ connectors/anthropic_live/index.ts            | 15 ++++-
+ connectors/anthropic_live/manifest.json       |  2 +-
+ .../scripts/no-await-in-loops-allowlist.ts    | 18 +++---
+ 5 files changed, 80 insertions(+), 12 deletions(-)
+
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+index 10d2d11f189a6e23d5afca118a56de82a68038ff..63976720b3e9f1e03f55fdd4be02c84ac4166bed 100644
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -1150,7 +1150,7 @@
+ 				},
+ 				"connector_key": "anthropic-live",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
+-				"version": "0.3.31",
++				"version": "0.3.32",
+ 				"display_name": "Claude (Live Session)",
+ 				"brand": {
+ 					"icon": "icon.svg",
+diff --git a/connectors/anthropic_live/index.test.ts b/connectors/anthropic_live/index.test.ts
+index 79e5ec173a57c545a7be4843ded20ac2c2ebec04..f07eaf265fb9e0139c27be4d89051518dc8e08b6 100644
+--- a/connectors/anthropic_live/index.test.ts
++++ b/connectors/anthropic_live/index.test.ts
+@@ -236,6 +236,61 @@ test("a rate-limited detail read stops the run with the cursor before it", async
+ 	]);
+ });
+ 
++for (const [description, response] of [
++	["HTTP 500", { status: 500 }],
++	["malformed HTTP 200", { status: 200, body: { unreadable: true } }],
++] as const) {
++	test(`conversation list ${description} keeps independent plan and usage records`, async () => {
++		const h = harness([conv(1, 10)], {
++			streams: ["account_plan", "usage_limits", "conversations", "messages"],
++			route: (url) =>
++				url.pathname.endsWith("/chat_conversations") ? response : undefined,
++		});
++		await collectAnthropicLive(h.ctx);
++		assert.ok(h.of("account_plan").length > 0);
++		assert.ok(h.of("usage_limits").length > 0);
++		for (const stream of ["conversations", "messages"]) {
++			assert.deepEqual(h.of(stream), []);
++			assert.deepEqual(h.states(stream), []);
++		}
++		assert.deepEqual(h.failures, [
++			{ stream: "conversations", retryable: true },
++			{ stream: "messages", retryable: true },
++		]);
++	});
++}
++
++test("a shared organization failure still stops before records or stream skips", async () => {
++	const h = harness([], {
++		streams: ["account_plan", "usage_limits", "conversations", "messages"],
++		route: (url) =>
++			url.pathname === "/api/organizations" ? { status: 500 } : undefined,
++	});
++	await assert.rejects(
++		collectAnthropicLive(h.ctx),
++		/anthropic_live_organizations_failed: http 500/,
++	);
++	assert.deepEqual(h.emitted, []);
++	assert.deepEqual(h.failures, []);
++});
++
++test("a conversation list rate limit is still a run-wide failure", async () => {
++	const h = harness([], {
++		streams: ["account_plan", "usage_limits", "conversations", "messages"],
++		route: (url) =>
++			url.pathname.endsWith("/chat_conversations")
++				? { status: 429 }
++				: undefined,
++	});
++	await assert.rejects(
++		collectAnthropicLive(h.ctx),
++		/anthropic_live_list_failed: http 429/,
++	);
++	assert.deepEqual(h.states("conversations"), []);
++	assert.deepEqual(h.states("messages"), []);
++	assert.deepEqual(h.failures, []);
++});
++
+ test("a signed-out session fails the run instead of reporting empty streams", async () => {
+ 	const h = harness([conv(1, 10)], {
+ 		route: (url) =>
+diff --git a/connectors/anthropic_live/index.ts b/connectors/anthropic_live/index.ts
+index 5fa7177043891300d4e38ffc9b98537c63725b0b..a85a57bef0d7539e2eb039a1c1060c3f868f3ce1 100644
+--- a/connectors/anthropic_live/index.ts
++++ b/connectors/anthropic_live/index.ts
+@@ -1047,9 +1047,22 @@ async function listPage(
+ 	if (res.status === 401 || res.status === 403) {
+ 		throw new AuthError(res.status);
+ 	}
+-	if (res.status !== 200 || !Array.isArray(res.json)) {
++	if (res.status >= 500) {
++		throw new ChatCollectionFailure(
++			`Claude's conversation list could not be read (HTTP ${res.status}); nothing was checkpointed.`,
++			true,
++		);
++	}
++	// Keep existing run-wide treatment of rate limits and an unavailable page.
++	if (res.status !== 200) {
+ 		throw new Error(`anthropic_live_list_failed: http ${res.status}`);
+ 	}
++	if (!Array.isArray(res.json)) {
++		throw new ChatCollectionFailure(
++			"Claude's conversation list was not readable; nothing was checkpointed.",
++			true,
++		);
++	}
+ 	const items = res.json.map(listed);
+ 	if (items.some((item) => item === null)) {
+ 		throw new ChatCollectionFailure(
+diff --git a/connectors/anthropic_live/manifest.json b/connectors/anthropic_live/manifest.json
+index 828278366cc39e71dba82c2de6e726dcf6b24bb7..0f5a9becd9c5dc13995260979cb00d63960ca93a 100644
+--- a/connectors/anthropic_live/manifest.json
++++ b/connectors/anthropic_live/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "anthropic-live",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
+-	"version": "0.3.31",
++	"version": "0.3.32",
+ 	"display_name": "Claude (Live Session)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+index e6011b4911c70ed9d84db32195469bafe41fbb73..783b413d160dc9b18b3686ccb68491080406b4dd 100644
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -588,63 +588,63 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/anthropic_live/index.ts",
+-			line: 1080,
++			line: 1093,
+ 			column: 16,
+ 			category: "dependent_pagination",
+ 			note: "listPass(): request each page at its offset and stop when the prior page proves the list is complete.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic_live/index.ts",
+-			line: 1161,
++			line: 1174,
+ 			column: 16,
+ 			category: "bounded_retry_polling",
+ 			note: "listConversations(): repeat a changing paged inventory a bounded number of times before failing without a checkpoint.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic_live/index.ts",
+-			line: 1248,
++			line: 1261,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "runConversationStreams(): emit state for each requested stream in request order.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic_live/index.ts",
+-			line: 1292,
++			line: 1305,
+ 			column: 20,
+ 			category: "provider_pacing_backpressure",
+ 			note: "runConversationStreams(): pace each conversation detail request before using the shared page again.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic_live/index.ts",
+-			line: 1400,
++			line: 1413,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "runConversationStreams(): emit the aggregate omitted-text PROGRESS for conversations before messages, in a fixed order, after the records they count.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic_live/index.ts",
+-			line: 1354,
++			line: 1367,
+ 			column: 7,
+ 			category: "ordered_protocol_emission",
+ 			note: "runConversationStreams(): emit each message in creation order before advancing its checkpoint.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic_live/index.ts",
+-			line: 1373,
++			line: 1386,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "runConversationStreams(): report a failure for each requested stream in request order.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic_live/index.ts",
+-			line: 1409,
++			line: 1422,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "runConversationStreams(): emit a deferred-backlog result for each requested stream in request order.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic_live/index.ts",
+-			line: 1446,
++			line: 1459,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectAnthropicLive(): emit the no-organization result for each requested stream in request order.",
+-- 
+2.56.1
+

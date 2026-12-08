@@ -1,0 +1,92 @@
+diff --git a/connectors/facebook/parsers.test.ts b/connectors/facebook/parsers.test.ts
+--- a/connectors/facebook/parsers.test.ts
++++ b/connectors/facebook/parsers.test.ts
+@@ -346,6 +346,58 @@
+ });
+ 
+ describe("friends", () => {
++	it("keeps a confirmed friend and an unresolved edge in an explicit FRIENDS list", () => {
++		const confirmed = {
++			node: {
++				actions_renderer: {
++					action: { profile_owner: { friendship_status: "ARE_FRIENDS" } },
++				},
++				node: { id: "100001" },
++				title: { text: "Fixture Friend" },
++			},
++		};
++		const suggestion = {
++			node: {
++				actions_renderer: {
++					action: { profile_owner: { friendship_status: "CAN_REQUEST" } },
++				},
++				node: { id: "100002" },
++				title: { text: "Fixture Suggestion" },
++			},
++		};
++		const mixed = pickConnection(
++			{
++				section_type: "FRIENDS",
++				pageItems: { edges: [confirmed, { node: null }, suggestion] },
++			},
++			matchFriendsConnection,
++		);
++		assert.ok(mixed);
++		const nodes = mixed.edges.map(nodeOf);
++		assert.equal(nodes.filter((node) => node === null).length, 1);
++		assert.equal(
++			nodes
++				.flatMap((node) =>
++					node ? [parseFriendNode(node, newTextCounter())] : [],
++				)
++				.filter(Boolean).length,
++			1,
++		);
++		assert.equal(
++			pickConnection(
++				{ pageItems: { edges: [suggestion] } },
++				matchFriendsConnection,
++			),
++			null,
++		);
++		assert.equal(
++			pickConnection(
++				{ pageItems: { edges: [confirmed, { node: null }] } },
++				matchFriendsConnection,
++			),
++			null,
++		);
++	});
+ 	it("matches the friends list and reads each friend", () => {
+ 		const payload = loadFixture(FRIENDS);
+ 		const connection = pickConnection(payload.data, matchFriendsConnection);
+diff --git a/connectors/facebook/parsers.ts b/connectors/facebook/parsers.ts
+--- a/connectors/facebook/parsers.ts
++++ b/connectors/facebook/parsers.ts
+@@ -565,9 +565,10 @@
+ }
+ 
+ /**
+- * The friends list: a `pageItems` collection whose every item is a confirmed
+- * friend. An empty one counts only inside the profile's FRIENDS section, so
+- * an empty unrelated collection is never taken for "no friends".
++ * The friends list: a `pageItems` collection. In the explicit FRIENDS
++ * section, a confirmed friend anchors a mixed page so its unreadable edges
++ * remain visible to the reader. Outside that section require every edge to
++ * be a confirmed friend, and never treat an unrelated empty list as friends.
+  */
+ export const matchFriendsConnection: ConnectionMatcher = (
+ 	key,
+@@ -576,8 +577,10 @@
+ ) => {
+ 	if (key !== "pageItems") return false;
+ 	const edges = asArray(connection.edges) ?? [];
+-	if (edges.length === 0) return insideFriendsSection(context);
+-	return edges.every(isFriendItem);
++	if (insideFriendsSection(context)) {
++		return edges.length === 0 || edges.some(isFriendItem);
++	}
++	return edges.length > 0 && edges.every(isFriendItem);
+ };
+ 
+ /** The joined-groups list key path observed live on `/groups/joins/`: `viewer.all_joined_groups.tab_groups_list`. */

@@ -1,0 +1,72 @@
+diff --git a/connectors/chase/parsers.test.ts b/connectors/chase/parsers.test.ts
+index b7928496a0e91bab6878ad72778e048089b969fe..487ddefc1602a4719dae179aae151695105a3e85 100644
+--- a/connectors/chase/parsers.test.ts
++++ b/connectors/chase/parsers.test.ts
+@@ -497,6 +497,26 @@ test("parseDashboardAccountsDom: label without numeric id is skipped", () => {
+ 	assert.deepEqual(parseDashboardAccountsDom(html), []);
+ });
+ 
++test("parseDashboardAccountsDom: counts distinct unreadable tiles without changing the array", () => {
++	const valid =
++		'<button id="accounts-name-link-button-123">Checking (...1111)</button>';
++	const clean = parseDashboardAccountsDom(valid);
++	const mixed = parseDashboardAccountsDom(
++		valid +
++			'<span id="accounts-name-link-button-fake-id-label">Unknown</span>' +
++			'<button id="accounts-name-link-button-fake-id">Unknown</button>' +
++			'<button data-testid="accounts-name-link-button-other-id">Unknown</button>',
++	);
++	assert.deepEqual(
++		mixed.map((account) => account.internal_id),
++		["123"],
++	);
++	assert.equal(mixed.unreadable, 2);
++	assert.equal(clean.unreadable, 0);
++	assert.deepEqual(mixed, clean);
++	assert.equal(JSON.stringify(mixed), JSON.stringify(clean));
++});
++
+ // ─── parseCurrentActivityDom ────────────────────────────────────────────
+ 
+ test("parseCurrentActivityDom: extracts pending and posted UI-visible rows", () => {
+diff --git a/connectors/chase/parsers.ts b/connectors/chase/parsers.ts
+index b99954347088d07944deadd643b442fcf4d772ec..10d1935a8560d3940c77626eaae2a806a9c844ab 100644
+--- a/connectors/chase/parsers.ts
++++ b/connectors/chase/parsers.ts
+@@ -342,7 +342,9 @@ function classifyAccountType(displayName: string): ChaseAccountType {
+  * expects. We pull every supported label/button, extract the id, name, last
+  * four, and heuristic type.
+  */
+-export function parseDashboardAccountsDom(html: string): ChaseAccount[] {
++export function parseDashboardAccountsDom(
++	html: string,
++): ChaseAccount[] & { readonly unreadable: number } {
+ 	const { document } = parseHTML(html);
+ 	const labels = [
+ 		...document.querySelectorAll<HTMLElement>(
+@@ -351,10 +353,13 @@ export function parseDashboardAccountsDom(html: string): ChaseAccount[] {
+ 	];
+ 	const results: ChaseAccount[] = [];
+ 	const seen = new Set<string>();
++	const unreadable = new Set<string>();
+ 	for (const el of labels) {
+ 		const id = el.id || el.getAttribute("data-testid") || "";
+ 		const idMatch = DASHBOARD_ACCOUNT_ID_RE.exec(id);
+ 		if (!idMatch?.[1]) {
++			// A matching button and label represent one unreadable candidate.
++			unreadable.add(id.replace(/-label$/, ""));
+ 			continue;
+ 		}
+ 		if (seen.has(idMatch[1])) {
+@@ -370,7 +375,10 @@ export function parseDashboardAccountsDom(html: string): ChaseAccount[] {
+ 			last_four: lastFourMatch?.[1] ?? null,
+ 		});
+ 	}
+-	return results;
++	// Preserve array enumeration, equality, and JSON behavior for callers.
++	return Object.defineProperty(results, "unreadable", {
++		value: unreadable.size,
++	}) as ChaseAccount[] & { readonly unreadable: number };
+ }
+ 
+ function parseVisibleAmount(text: string): number | null {

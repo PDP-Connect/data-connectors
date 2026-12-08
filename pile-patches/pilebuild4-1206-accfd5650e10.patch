@@ -1,0 +1,106 @@
+diff --git a/connectors/doordash/parsers.test.ts b/connectors/doordash/parsers.test.ts
+index a3544c3614ff5cbc18021b7f82fe7f741f127c18..098ae8e39753b419c15f9dec4145d3d5322fdfdd 100644
+--- a/connectors/doordash/parsers.test.ts
++++ b/connectors/doordash/parsers.test.ts
+@@ -335,3 +335,32 @@
+ 		},
+ 	]);
+ });
++
++test("malformed member of a recognized order list is counted", () => {
++	for (const rows of [
++		[SYNTHETIC_NODE, {}],
++		[{}, SYNTHETIC_NODE],
++	]) {
++		const orders = parseOrdersResponse({ data: { orders: rows } });
++		const counts = orders as typeof orders & {
++			readonly invalidMembers?: number;
++			readonly rawLength?: number;
++		};
++		assert.deepEqual([...orders], [SYNTHETIC_NODE]);
++		assert.equal(counts.invalidMembers, 1);
++		assert.equal(counts.rawLength, 2);
++	}
++
++	const valid = parseOrdersResponse({
++		data: {
++			orders: [SYNTHETIC_NODE, { ...SYNTHETIC_NODE, orderUuid: "order-2" }],
++		},
++	});
++	const counts = valid as typeof valid & {
++		readonly invalidMembers?: number;
++		readonly rawLength?: number;
++	};
++	assert.equal(valid.length, 2);
++	assert.equal(counts.invalidMembers, 0);
++	assert.equal(counts.rawLength, 2);
++});
+diff --git a/connectors/doordash/parsers.ts b/connectors/doordash/parsers.ts
+index 423a8f3bd16676537d524f7d78b9cb6e4adc97ca..9298bd0e95e68d6bdf08e413c0f7a98b56be4fe5 100644
+--- a/connectors/doordash/parsers.ts
++++ b/connectors/doordash/parsers.ts
+@@ -196,8 +196,8 @@
+  * detail queries) and DoorDash has changed that nesting before (the legacy
+  * scraper's own `findOrdersInResponse` walks the whole tree for exactly this
+  * reason). This applies the same structural heuristic — the first array of
+- * objects whose first element looks like an order (has a `store`,
+- * `orderUuid`, or `createdAt` field) — rather than a single brittle path.
++ * objects that contains an order-shaped member — rather than a single brittle
++ * path. Preserve the old direct-sibling priority for a first-member match.
+  */
+ function looksLikeOrderNode(value: unknown): value is DoorDashOrderNode {
+ 	if (!isRecord(value)) {
+@@ -211,16 +211,30 @@
+ 	);
+ }
+ 
++/** Counts are non-enumerable so existing array consumers see only valid orders. */
++export type ParsedDoorDashOrders = DoorDashOrderNode[] & {
++	readonly rawLength: number;
++	readonly invalidMembers: number;
++};
++
++function withOrderCounts(rows: readonly unknown[]): ParsedDoorDashOrders {
++	const orders = rows.filter(looksLikeOrderNode);
++	return Object.defineProperties(orders, {
++		rawLength: { value: rows.length },
++		invalidMembers: { value: rows.length - orders.length },
++	}) as ParsedDoorDashOrders;
++}
++
+ export function findOrderNodesInResponse(
+ 	body: unknown,
+ 	depth = 0,
+-): DoorDashOrderNode[] | null {
++): ParsedDoorDashOrders | null {
+ 	if (body === null || body === undefined || depth > 6) {
+ 		return null;
+ 	}
+ 	if (Array.isArray(body)) {
+-		if (body.length > 0 && looksLikeOrderNode(body[0])) {
+-			return body.filter(looksLikeOrderNode);
++		if (body.some(looksLikeOrderNode)) {
++			return withOrderCounts(body);
+ 		}
+ 		for (const entry of body) {
+ 			const found = findOrderNodesInResponse(entry, depth + 1);
+@@ -238,7 +252,7 @@
+ 				value.length > 0 &&
+ 				looksLikeOrderNode(value[0])
+ 			) {
+-				return value.filter(looksLikeOrderNode);
++				return withOrderCounts(value);
+ 			}
+ 		}
+ 		for (const key of Object.keys(body)) {
+@@ -255,7 +269,7 @@
+  *  into order nodes. Returns `[]` (not null) when nothing matches, so
+  *  callers can distinguish "fetched, zero orders" from "response shape
+  *  didn't parse" only via the raw body they still hold. */
+-export function parseOrdersResponse(body: unknown): DoorDashOrderNode[] {
++export function parseOrdersResponse(body: unknown): ParsedDoorDashOrders {
+ 	const data = isRecord(body) && "data" in body ? body.data : body;
+-	return findOrderNodesInResponse(data) ?? [];
+-}
++	return findOrderNodesInResponse(data) ?? withOrderCounts([]);
++}

@@ -1,0 +1,330 @@
+From e4cf67cf1c4d08fc14aa7b70c022f141ac00b020 Mon Sep 17 00:00:00 2001
+From: PDP-Connect <connectors@pdpp.dev>
+Date: Mon, 7 Dec 2026 11:10:57 -0600
+Subject: [PATCH] Save other Perplexity threads when one cannot open
+
+If a single Perplexity thread temporarily fails to open, the connector still saves your conversation list and the messages it can read from other threads. It marks the unread messages for retry instead of treating the run as complete.
+
+Keep the account-wide and shared list failure behavior, carry an existing detail gap for the unread thread, and do not write a messages checkpoint on this partial run.
+---
+ connector-implementation-index.json           |  2 +-
+ connectors/perplexity/index.test.ts           | 98 +++++++++++++++----
+ connectors/perplexity/index.ts                | 29 +++++-
+ connectors/perplexity/manifest.json           |  2 +-
+ .../scripts/no-await-in-loops-allowlist.ts    | 24 ++---
+ 5 files changed, 119 insertions(+), 36 deletions(-)
+
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+index 10d2d11f189a6e23d5afca118a56de82a68038ff..8635872a80b38b99a37056bd553f56e0aed5e436 100644
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -20948,7 +20948,7 @@
+ 				},
+ 				"connector_key": "perplexity",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
+-				"version": "0.1.18",
++				"version": "0.1.19",
+ 				"display_name": "Perplexity (Browser Sign-In)",
+ 				"brand": {
+ 					"icon": "icon.svg",
+diff --git a/connectors/perplexity/index.test.ts b/connectors/perplexity/index.test.ts
+index b63fa26ed686eab72d6ab676edf251af10fba0f7..5f4b342d0023b900356517f00c39f5ad69c6bdb4 100644
+--- a/connectors/perplexity/index.test.ts
++++ b/connectors/perplexity/index.test.ts
+@@ -1099,25 +1099,85 @@ test("each conversation is emitted before its messages and before its gap", asyn
+ 	});
+ });
+ 
+-test("a rate limit or server error stops the run instead of gapping every thread", async () => {
+-	for (const status of [429, 500]) {
+-		const library = perplexityLibrary({
+-			total: 3,
+-			failingSlugs: [threadSlug(1)],
+-			failStatus: status,
+-		});
+-		await withBrowser(library.serve, async () => {
+-			const h = harness(ALL_STREAMS, page());
+-			await assert.rejects(
+-				collectPerplexity(h.ctx, { threadDelayMs: 0 }),
+-				new RegExp(`perplexity_internal_api_${String(status)}`),
+-			);
+-			assert.equal(
+-				h.messages.some((m) => m.type === "STATE"),
+-				false,
+-			);
+-		});
+-	}
++test("a single thread's server error leaves a retryable gap and later records", async () => {
++	const library = perplexityLibrary({
++		total: 3,
++		failingSlugs: [threadSlug(2)],
++	});
++	await withBrowser(library.serve, async () => {
++		const h = harness(ALL_STREAMS, page());
++		await collectPerplexity(h.ctx, { threadDelayMs: 0 });
++		const conversations = h.records.filter(
++			(record) => record.stream === "conversations",
++		);
++		const messages = h.records.filter((record) => record.stream === "messages");
++		assert.deepEqual(
++			conversations.map(({ data }) => data.id),
++			[1, 2, 3].map(threadId),
++		);
++		assert.deepEqual(
++			messages.map(({ data }) => data.conversation_id),
++			[1, 1, 3, 3].map(threadId),
++		);
++		assert.deepEqual(
++			h.messages
++				.filter((message) => message.type === "DETAIL_GAP")
++				.map((message) => message.record_key),
++			[threadId(2)],
++		);
++		assert.deepEqual(h.failures, [{ stream: "messages", retryable: true }]);
++		assert.equal(
++			h.messages.some((m) => m.type === "STATE" && m.stream === "messages"),
++			false,
++		);
++		assert.equal(
++			library.requests.filter(({ method }) => method === "GET").length,
++			3,
++		);
++	});
++});
++
++test("a rate limit stops the run instead of gapping every thread", async () => {
++	const library = perplexityLibrary({
++		total: 3,
++		failingSlugs: [threadSlug(1)],
++		failStatus: 429,
++	});
++	await withBrowser(library.serve, async () => {
++		const h = harness(ALL_STREAMS, page());
++		await assert.rejects(
++			collectPerplexity(h.ctx, { threadDelayMs: 0 }),
++			/perplexity_internal_api_429/,
++		);
++		assert.equal(
++			h.messages.some((m) => m.type === "STATE" || m.type === "DETAIL_GAP"),
++			false,
++		);
++		assert.equal(
++			library.requests.filter(({ method }) => method === "GET").length,
++			1,
++		);
++	});
++});
++
++test("a server error on the shared library list still stops both streams", async () => {
++	const library = perplexityLibrary({ total: 3, listStatus: 500 });
++	await withBrowser(library.serve, async () => {
++		const h = harness(ALL_STREAMS, page());
++		await assert.rejects(
++			collectPerplexity(h.ctx, { threadDelayMs: 0 }),
++			/perplexity_internal_api_500/,
++		);
++		assert.deepEqual(h.records, []);
++		assert.equal(
++			h.messages.some((m) => m.type === "STATE" || m.type === "DETAIL_GAP"),
++			false,
++		);
++		assert.equal(
++			library.requests.filter(({ method }) => method === "GET").length,
++			0,
++		);
++	});
+ });
+ 
+ test("a Cloudflare page instead of JSON is a challenge, not a schema failure", async () => {
+diff --git a/connectors/perplexity/index.ts b/connectors/perplexity/index.ts
+index 7851b3a1bcc2417bf41913593b1b4ef21bc531d9..6747e4ceca1c5667f9dbf9d54686e8433b47738d 100644
+--- a/connectors/perplexity/index.ts
++++ b/connectors/perplexity/index.ts
+@@ -457,7 +457,7 @@ async function pageJson(
+ function stopsTheRun(message: string): boolean {
+ 	// A closed page or a destroyed execution context is the browser going
+ 	// away, not one thread failing: every later read would fail the same way.
+-	return /perplexity_(?:auth_failed|challenge|internal_api_)|has been closed|Execution context was destroyed/.test(
++	return /perplexity_(?:auth_failed|challenge|internal_api_429)|has been closed|Execution context was destroyed/.test(
+ 		message,
+ 	);
+ }
+@@ -1242,7 +1242,11 @@ type ThreadRead =
+ 			readonly incomplete: number;
+ 			readonly unreadable: number;
+ 	  }
+-	| { readonly kind: "failed"; readonly message: string };
++	| {
++			readonly kind: "failed";
++			readonly message: string;
++			readonly serviceError: boolean;
++	  };
+ 
+ async function readThread(
+ 	page: BrowserCollectContext["page"],
+@@ -1258,7 +1262,13 @@ async function readThread(
+ 		if (stopsTheRun(message)) {
+ 			throw error;
+ 		}
+-		return { kind: "failed", message };
++		return {
++			kind: "failed",
++			message,
++			// The exact status marker comes from pageJson, after it has ruled out
++			// auth and challenge responses. Only this thread's detail is unread.
++			serviceError: /\bperplexity_internal_api_5\d{2}\b/.test(message),
++		};
+ 	}
+ 	const messages: MessageRecord[] = [];
+ 	let createTime: string | null = null;
+@@ -1607,6 +1617,7 @@ export async function collectPerplexity(
+ 	const unreadableKeys: string[] = [];
+ 	const slugless: string[] = [];
+ 	const gapKeys: string[] = [];
++	let hasThreadServiceError = false;
+ 	let incompleteEntries = 0;
+ 	let unreadableEntries = 0;
+ 	let threadsWithoutSlug = 0;
+@@ -1735,6 +1746,9 @@ export async function collectPerplexity(
+ 			unreadableEntries += read.unreadable;
+ 		}
+ 		gapKeys.push(thread.id);
++		if (read.kind === "failed" && read.serviceError) {
++			hasThreadServiceError = true;
++		}
+ 		const why =
+ 			read.kind === "failed"
+ 				? { class: "thread_detail_failed", message: bounded(read.message) }
+@@ -1835,6 +1849,15 @@ export async function collectPerplexity(
+ 			considered: listed.length,
+ 			covered: hydrated.length + skippedUnchanged.length + outsideRange.length,
+ 		});
++		if (hasThreadServiceError) {
++			await failStream(
++				ctx,
++				"messages",
++				"Some Perplexity threads could not be opened. The available messages were saved; retry to read the remaining threads.",
++				RETRY_BY_RUNTIME,
++			);
++			return;
++		}
+ 		// A walk stopped at the cutoff never saw the older threads. What was
+ 		// remembered about them still holds (a full refresh skips nothing on
+ 		// it, but does not forget it), so it is carried forward; a walk that
+diff --git a/connectors/perplexity/manifest.json b/connectors/perplexity/manifest.json
+index 83cf934a38eedee0e178341fcf08ce5fdf85ef85..a58262aed88a1af8bc627a225557268510ca2bd7 100644
+--- a/connectors/perplexity/manifest.json
++++ b/connectors/perplexity/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "perplexity",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
+-	"version": "0.1.18",
++	"version": "0.1.19",
+ 	"display_name": "Perplexity (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+index e6011b4911c70ed9d84db32195469bafe41fbb73..325e7d19033f24f88c34d506e05ad86e249f1f72 100644
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -4088,84 +4088,84 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/perplexity/index.ts",
+-			line: 1356,
++			line: 1366,
+ 			column: 4,
+ 			category: "dependent_pagination",
+ 			note: "forEachPendingGapPage(): each gap page is handled before the next is requested; the runtime answers with the gaps still pending after the previous page.",
+ 		},
+ 		{
+ 			path: "connectors/perplexity/index.ts",
+-			line: 1400,
++			line: 1410,
+ 			column: 17,
+ 			category: "provider_pacing_backpressure",
+ 			note: "recoverDetailGapsOnly(): pending thread gaps are re-read one at a time with a politeness delay, so recovery does not burst the provider.",
+ 		},
+ 		{
+ 			path: "connectors/perplexity/index.ts",
+-			line: 1414,
++			line: 1424,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "recoverDetailGapsOnly(): a recovered thread's messages are emitted in thread order before its DETAIL_GAP_RECOVERED.",
+ 		},
+ 		{
+ 			path: "connectors/perplexity/index.ts",
+-			line: 1418,
++			line: 1428,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "recoverDetailGapsOnly(): each pending gap of a recovered thread is resolved after its messages.",
+ 		},
+ 		{
+ 			path: "connectors/perplexity/index.ts",
+-			line: 1567,
++			line: 1577,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectPerplexity(): an unproven list's conversation records are emitted in list order before its stream failures.",
+ 		},
+ 		{
+ 			path: "connectors/perplexity/index.ts",
+-			line: 1576,
++			line: 1586,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectPerplexity(): each requested stream's failure for an unproven list is reported in a fixed order before the run ends.",
+ 		},
+ 		{
+ 			path: "connectors/perplexity/index.ts",
+-			line: 1589,
++			line: 1599,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectPerplexity(): each requested stream's failure for a list row that cannot be keyed is reported in a fixed order before any thread is read.",
+ 		},
+ 		{
+ 			path: "connectors/perplexity/index.ts",
+-			line: 1619,
++			line: 1630,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectPerplexity(): threads are handled one at a time in list order; each thread's conversation record (and, when messages are requested, its detail read with a politeness delay) finishes before the next thread.",
+ 		},
+ 		{
+ 			path: "connectors/perplexity/index.ts",
+-			line: 1694,
++			line: 1705,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectPerplexity(): a thread's messages are emitted in thread order after its conversation record and before the next thread.",
+ 		},
+ 		{
+ 			path: "connectors/perplexity/index.ts",
+-			line: 1724,
++			line: 1735,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectPerplexity(): each pending gap of a thread read completely is resolved after its messages, before the next thread.",
+ 		},
+ 		{
+ 			path: "connectors/perplexity/index.ts",
+-			line: 1731,
++			line: 1742,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectPerplexity(): the readable messages of a thread that is gapped again are emitted after its conversation record and before its DETAIL_GAP.",
+ 		},
+ 		{
+ 			path: "connectors/perplexity/index.ts",
+-			line: 1797,
++			line: 1811,
+ 			column: 7,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectPerplexity(): pending gaps from later gap pages are acknowledged in page order after the walk, before coverage.",
+-- 
+2.56.1
+

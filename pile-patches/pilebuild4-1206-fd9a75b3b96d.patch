@@ -1,0 +1,57 @@
+diff --git a/connectors/apple_photos/index.ts b/connectors/apple_photos/index.ts
+index d624fc80ae3186984c47c92d44e63173fc175195..f1c4a1faacb3a0c01046a77d4d596d27ff97496e 100644
+--- a/connectors/apple_photos/index.ts
++++ b/connectors/apple_photos/index.ts
+@@ -66,7 +66,7 @@
+  * being duplicated.
+  */
+ 
+-import { existsSync } from "node:fs";
++import { statSync } from "node:fs";
+ import { opendir, readdir, stat } from "node:fs/promises";
+ import { homedir } from "node:os";
+ import { basename, extname, join } from "node:path";
+@@ -112,7 +112,13 @@ function configuredExportDir(): string {
+ 
+ function resolveExportDir(): string | null {
+ 	const dir = configuredExportDir();
+-	return existsSync(dir) ? dir : null;
++	try {
++		return statSync(dir).isDirectory() ? dir : null;
++	} catch (error) {
++		const code = (error as { code?: string })?.code;
++		if (code === "ENOENT" || code === "ENOTDIR") return null;
++		throw error;
++	}
+ }
+ 
+ /** True if `dir` contains no entries at all (empty top-level listing). */
+diff --git a/connectors/apple_photos/integration.test.ts b/connectors/apple_photos/integration.test.ts
+index e23cf0043189bf1f3bdf45cbbf2070a34008dccd..8cc67deb75a805a9e2837abc2737a21a8e54f96a 100644
+--- a/connectors/apple_photos/integration.test.ts
++++ b/connectors/apple_photos/integration.test.ts
+@@ -203,6 +203,24 @@ test("apple_photos SKIP_RESULTs export_not_found when the export dir exists but
+ 	}
+ });
+ 
++test("apple_photos reports a regular file configured as the export folder", async () => {
++	const dir = buildExportDirFixture([
++		{ relPath: "not-a-directory.txt", contents: Buffer.from("fixture") },
++	]);
++	try {
++		const result = await runApplePhotos(join(dir, "not-a-directory.txt"), [
++			"photos",
++		]);
++		assert.deepEqual(skips(result.messages).map((skip) => skip.reason), [
++			"export_not_found",
++		]);
++		assert.equal(records(result.messages, "photos").length, 0);
++		assert.equal(states(result.messages).length, 0);
++	} finally {
++		await rm(dir, { force: true, recursive: true });
++	}
++});
++
+ test("apple_photos extracts filename/size/hash/mtime/content_type for fixture files", async () => {
+ 	const mtime = new Date("2024-06-05T13:45:22.000Z");
+ 	const dir = buildExportDirFixture([

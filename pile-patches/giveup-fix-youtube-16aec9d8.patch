@@ -1,0 +1,538 @@
+From 0798251edebfdb5c9053fe2aed95390620031598 Mon Sep 17 00:00:00 2001
+From: PDP-Connect <connectors@pdpp.dev>
+Date: Mon, 7 Dec 2026 11:05:28 -0600
+Subject: [PATCH] Save YouTube lists and history when the profile cannot load
+
+A temporary problem reading your YouTube profile no longer stops the connector from saving subscriptions, playlists, likes, Watch Later, or watch history. The run marks the profile incomplete so it can be retried.
+
+Keep profile records and skips outside the page-read catch, retain the closed-browser failure and mobile history dispatch, and cover the retryable partial run with an inert phone-order fixture.
+---
+ connector-implementation-index.json           |   2 +-
+ connectors/youtube/index.ts                   | 234 ++++++++++--------
+ connectors/youtube/manifest.json              |   2 +-
+ .../youtube/profile-continuation.test.ts      | 163 ++++++++++++
+ .../scripts/no-await-in-loops-allowlist.ts    |  14 +-
+ 5 files changed, 302 insertions(+), 113 deletions(-)
+ create mode 100644 connectors/youtube/profile-continuation.test.ts
+
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+index 10d2d11f189a6e23d5afca118a56de82a68038ff..d328250d776009e12c1f262fdfbf2e3bb1b847fc 100644
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -34237,7 +34237,7 @@
+ 				},
+ 				"connector_key": "youtube",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
+-				"version": "0.2.64",
++				"version": "0.2.65",
+ 				"mobile": {
+ 					"pageshim": {
+ 						"entry": "youtube.ts",
+diff --git a/connectors/youtube/index.ts b/connectors/youtube/index.ts
+index 4a9d2c02e42595a53214bd94defa32a521ef6121..7258ef63a7ac3c680d0da88aefa75d992a88a3b4 100644
+--- a/connectors/youtube/index.ts
++++ b/connectors/youtube/index.ts
+@@ -1694,127 +1694,153 @@ export async function collectYoutubeBrowser(
+ 		await ctx.emitRecord(stream, record);
+ 	};
+ 	if (requested.has("profile")) {
+-		await page.goto(HOME, { waitUntil: "domcontentloaded" });
+-		const homeState = await waitForContent(
+-			page,
+-			"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
+-		);
+-		if (homeState !== "content") {
+-			await skipUnreadable(ctx, "profile", "youtube_profile_home_not_ready");
+-		} else {
+-			await page
+-				.locator(
+-					"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
+-				)
+-				.first()
+-				.click();
+-			const headerState = await waitForContent(
++		let record: Record<string, unknown> | undefined;
++		let output: (() => Promise<void>) | undefined;
++		try {
++			await page.goto(HOME, { waitUntil: "domcontentloaded" });
++			const homeState = await waitForContent(
+ 				page,
+-				"ytd-active-account-header-renderer",
++				"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
+ 			);
+-			if (headerState !== "content") {
+-				await skipUnreadable(
+-					ctx,
+-					"profile",
+-					"youtube_profile_account_header_unreadable",
+-				);
++			if (homeState !== "content") {
++				output = () =>
++					skipUnreadable(ctx, "profile", "youtube_profile_home_not_ready");
+ 			} else {
+-				const account = await page.evaluate(
+-					readOwnAccount as () => ReturnType<typeof readOwnAccount>,
++				await page
++					.locator(
++						"button#avatar-btn, ytd-topbar-menu-button-renderer #avatar-btn",
++					)
++					.first()
++					.click();
++				const headerState = await waitForContent(
++					page,
++					"ytd-active-account-header-renderer",
+ 				);
+-				// The avatar menu itself does not show the email on current YouTube;
+-				// the Switch account view does, in the signed-in account's header.
+-				const own = {
+-					...account,
+-					email: account.email ?? (await readSwitchAccountEmail(page)),
+-				};
+-				if (!own.channel_url) {
+-					if (own.email) {
+-						await emit("profile", {
+-							id: own.email,
+-							channel_id: null,
+-							channel_url: null,
+-							title: null,
+-							handle: null,
+-							...(own.email ? { email: own.email } : {}),
+-							joined_at: null,
+-							avatar_url: null,
+-							description: null,
+-							country: null,
+-							subscriber_count: null,
+-							view_count: null,
+-							video_count: null,
+-						});
+-					} else {
+-						await ctx.emit({
+-							type: "SKIP_RESULT",
+-							stream: "profile",
+-							reason: "youtube_profile_channel_link_unavailable",
+-							recovery_hint: { action: "retry_by_runtime", retryable: true },
+-							message:
+-								"The signed-in account header did not expose an own-channel link.",
+-						});
+-					}
+-				} else {
+-					await page.goto(own.channel_url, { waitUntil: "domcontentloaded" });
+-					const channelState = await waitForChannelIdentity(page);
+-					if (channelState !== "content") {
+-						await skipUnreadable(
++				if (headerState !== "content") {
++					output = () =>
++						skipUnreadable(
+ 							ctx,
+ 							"profile",
+-							"youtube_profile_channel_page_unreadable",
++							"youtube_profile_account_header_unreadable",
+ 						);
++				} else {
++					const account = await page.evaluate(
++						readOwnAccount as () => ReturnType<typeof readOwnAccount>,
++					);
++					// The avatar menu itself does not show the email on current YouTube;
++					// the Switch account view does, in the signed-in account's header.
++					const own = {
++						...account,
++						email: account.email ?? (await readSwitchAccountEmail(page)),
++					};
++					if (!own.channel_url) {
++						if (own.email) {
++							record = {
++								id: own.email,
++								channel_id: null,
++								channel_url: null,
++								title: null,
++								handle: null,
++								...(own.email ? { email: own.email } : {}),
++								joined_at: null,
++								avatar_url: null,
++								description: null,
++								country: null,
++								subscriber_count: null,
++								view_count: null,
++								video_count: null,
++							};
++						} else {
++							output = () =>
++								ctx.emit({
++									type: "SKIP_RESULT",
++									stream: "profile",
++									reason: "youtube_profile_channel_link_unavailable",
++									recovery_hint: {
++										action: "retry_by_runtime",
++										retryable: true,
++									},
++									message:
++										"The signed-in account header did not expose an own-channel link.",
++								});
++						}
+ 					} else {
+-						const channel = await page.evaluate(
+-							readChannelPage as () => ReturnType<typeof readChannelPage>,
+-						);
+-						let about: ReturnType<typeof readChannelAbout> | null = null;
+-						let aboutUnreadable = false;
+-						try {
+-							await page.goto(`${own.channel_url.replace(/\/$/, "")}/about`, {
+-								waitUntil: "domcontentloaded",
+-							});
+-							const aboutState = await waitForChannelAbout(page);
+-							if (aboutState === "unreadable") {
+-								await skipUnreadable(
++						await page.goto(own.channel_url, { waitUntil: "domcontentloaded" });
++						const channelState = await waitForChannelIdentity(page);
++						if (channelState !== "content") {
++							output = () =>
++								skipUnreadable(
+ 									ctx,
+ 									"profile",
+-									"youtube_profile_about_page_unreadable",
+-								);
+-								aboutUnreadable = true;
+-							} else if (aboutState === "content")
+-								about = await page.evaluate(
+-									readChannelAbout as () => ReturnType<typeof readChannelAbout>,
++									"youtube_profile_channel_page_unreadable",
+ 								);
+-						} catch {
+-							await skipUnreadable(
+-								ctx,
+-								"profile",
+-								"youtube_profile_about_page_unreadable",
++						} else {
++							const channel = await page.evaluate(
++								readChannelPage as () => ReturnType<typeof readChannelPage>,
+ 							);
+-							aboutUnreadable = true;
+-						}
+-						if (!aboutUnreadable) {
+-							await emit("profile", {
+-								id: channel.channel_id ?? own.channel_url,
+-								channel_id: channel.channel_id,
+-								channel_url: own.channel_url,
+-								title: channel.title,
+-								handle: channel.handle,
+-								...(own.email ? { email: own.email } : {}),
+-								joined_at: about?.joined_at ?? null,
+-								avatar_url: channel.avatar_url,
+-								description: about?.description ?? null,
+-								country: about?.country ?? null,
+-								subscriber_count: parseCount(about?.subscriber_count_text),
+-								view_count: parseCount(about?.view_count_text),
+-								video_count: parseCount(about?.video_count_text),
+-							});
++							let about: ReturnType<typeof readChannelAbout> | null = null;
++							let aboutUnreadable = false;
++							try {
++								await page.goto(`${own.channel_url.replace(/\/$/, "")}/about`, {
++									waitUntil: "domcontentloaded",
++								});
++								const aboutState = await waitForChannelAbout(page);
++								if (aboutState === "unreadable") {
++									output = () =>
++										skipUnreadable(
++											ctx,
++											"profile",
++											"youtube_profile_about_page_unreadable",
++										);
++									aboutUnreadable = true;
++								} else if (aboutState === "content")
++									about = await page.evaluate(
++										readChannelAbout as () => ReturnType<
++											typeof readChannelAbout
++										>,
++									);
++							} catch {
++								output = () =>
++									skipUnreadable(
++										ctx,
++										"profile",
++										"youtube_profile_about_page_unreadable",
++									);
++								aboutUnreadable = true;
++							}
++							if (!aboutUnreadable) {
++								record = {
++									id: channel.channel_id ?? own.channel_url,
++									channel_id: channel.channel_id,
++									channel_url: own.channel_url,
++									title: channel.title,
++									handle: channel.handle,
++									...(own.email ? { email: own.email } : {}),
++									joined_at: about?.joined_at ?? null,
++									avatar_url: channel.avatar_url,
++									description: about?.description ?? null,
++									country: about?.country ?? null,
++									subscriber_count: parseCount(about?.subscriber_count_text),
++									view_count: parseCount(about?.view_count_text),
++									video_count: parseCount(about?.video_count_text),
++								};
++							}
+ 						}
+ 					}
+ 				}
+ 			}
++		} catch (error) {
++			// A closed browser cannot serve any of the remaining streams.
++			if ("isClosed" in page && page.isClosed()) throw error;
++			output = () =>
++				streams.fail(
++					"profile",
++					"YouTube profile navigation or parsing failed.",
++				);
+ 		}
++		// Do not turn a failed output write into a recoverable page read.
++		if (record) await emit("profile", record);
++		else await output?.();
+ 	}
+ 	if (requested.has("subscriptions")) {
+ 		try {
+diff --git a/connectors/youtube/manifest.json b/connectors/youtube/manifest.json
+index 75b332a07f1caf64100a57ae2ad8a977036efe98..e142bace54f4df249b83a81de49f3b7b474a194c 100644
+--- a/connectors/youtube/manifest.json
++++ b/connectors/youtube/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "youtube",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
+-	"version": "0.2.64",
++	"version": "0.2.65",
+ 	"mobile": { "pageshim": { "entry": "youtube.ts", "scope_prefix": "youtube", "login_url": "https://www.youtube.com/" } },
+ 	"display_name": "YouTube",
+ 	"brand": {
+diff --git a/connectors/youtube/profile-continuation.test.ts b/connectors/youtube/profile-continuation.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..08bc91f8ecc1fc6de76d8b725f0eebce42f2f714
+--- /dev/null
++++ b/connectors/youtube/profile-continuation.test.ts
+@@ -0,0 +1,163 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { collectYoutubeBrowser } from "./index.ts";
++import { collectYoutubeHistoryPageShim } from "./pageshim.ts";
++
++test("a profile parse failure still saves all independent streams on the phone path", async () => {
++	const otherStreams = [
++		"subscriptions",
++		"playlists",
++		"playlist_items",
++		"likes",
++		"watch_later",
++		"watch_history",
++	];
++	const requested = new Map(
++		["profile", ...otherStreams].map((name) => [name, { name }]),
++	);
++	const messages: Array<{
++		type: string;
++		stream?: string;
++		recovery_hint?: { retryable?: boolean };
++	}> = [];
++	const records = new Map<string, Record<string, unknown>[]>();
++	const end = {
++		dataReadable: true,
++		dataItemCount: 1,
++		dataHasContinuation: false,
++		pageBlocked: false,
++		declaredTotal: 1,
++		domItemCount: 1,
++	};
++	const video = {
++		video_id: "fixture1234",
++		video_title: "Fixture video",
++		video_url: "https://www.youtube.com/watch?v=fixture1234",
++		watched_date_label: "Yesterday",
++	};
++	let current = "/";
++	const visits: string[] = [];
++	const page = {
++		goto: async (url: string) => {
++			const parsed = new URL(url);
++			current = parsed.pathname + parsed.search;
++			visits.push(current);
++		},
++		locator: () => ({
++			count: async () => 1,
++			first: () => ({ click: async () => undefined }),
++		}),
++		waitForFunction: async () => ({
++			jsonValue: async () => "content",
++			dispose: async () => undefined,
++		}),
++		waitForTimeout: async () => undefined,
++		evaluate: async (fn: { name: string; toString(): string }) => {
++			switch (fn.name) {
++				case "readOwnAccount":
++					assert.equal(current, "/");
++					throw new SyntaxError("invented profile parse failure");
++				case "hasYoutubeSessionOnCurrentPage":
++					return true;
++				case "readSubscriptions":
++					return [{ channel_url: "https://www.youtube.com/@fixture" }];
++				case "readPlaylistLinks":
++					return [
++						{
++							id: "PLfixture",
++							url: "https://www.youtube.com/playlist?list=PLfixture",
++						},
++					];
++				case "readPlaylistHeader":
++					return { title: "Fixture playlist" };
++				case "readVideos":
++					return [video];
++				case "readListEnd":
++					return end;
++				case "readHistoryApiPage":
++					assert.equal(current, "/feed/history");
++					return {
++						ok: true,
++						signedIn: true,
++						evidence: { recognized: true, hasContinuation: false },
++						rows: [video],
++						skippedItems: 0,
++						videoItems: 1,
++					};
++				default:
++					if (fn.toString().includes("getFullYear")) return [2026, 11, 7];
++					if (fn.toString().includes("scrollBy")) return undefined;
++					throw new Error("Unexpected fixture evaluation: " + fn.name);
++			}
++		},
++	};
++	const ctx = {
++		page,
++		requested,
++		emit: async (message: (typeof messages)[number]) => {
++			messages.push(message);
++		},
++		emitRecord: async (stream: string, record: Record<string, unknown>) => {
++			records.set(stream, [...(records.get(stream) ?? []), record]);
++		},
++		reportStreamFailure: async (
++			stream: string,
++			_message: string,
++			options: { retryable: boolean },
++		) => {
++			messages.push({ type: "SKIP_RESULT", stream, recovery_hint: options });
++		},
++		progress: async () => undefined,
++	} as unknown as Parameters<typeof collectYoutubeBrowser>[0];
++	// This is the dispatch order of scripts/pageshim/entries/youtube.ts:
++	// use the shared collector for non-history streams, then the phone history walk.
++	const nonHistory = new Map(ctx.requested);
++	nonHistory.delete("watch_history");
++	await collectYoutubeBrowser({ ...ctx, requested: nonHistory });
++	await collectYoutubeHistoryPageShim(ctx);
++
++	for (const stream of otherStreams)
++		assert.equal(records.get(stream)?.length, 1, stream);
++	assert.equal(records.has("profile"), false);
++	assert.deepEqual(
++		messages.filter(({ stream }) => stream === "profile"),
++		[
++			{
++				type: "SKIP_RESULT",
++				stream: "profile",
++				recovery_hint: { retryable: true },
++			},
++		],
++	);
++	assert.equal(visits.at(-1), "/feed/history");
++	assert.ok(
++		messages.some(
++			({ type, stream }) => type === "STATE" && stream === "watch_history",
++		),
++	);
++});
++
++test("a confirmed closed page still aborts profile collection", async () => {
++	const browserClosed = new Error("invented closed browser");
++	const visited: string[] = [];
++	const ctx = {
++		page: {
++			goto: async (url: string) => {
++				visited.push(new URL(url).pathname);
++				throw browserClosed;
++			},
++			isClosed: () => true,
++		},
++		requested: new Map([
++			["profile", {}],
++			["subscriptions", {}],
++		]),
++	} as unknown as Parameters<typeof collectYoutubeBrowser>[0];
++	await assert.rejects(
++		collectYoutubeBrowser(ctx),
++		(error) => error === browserClosed,
++	);
++	assert.deepEqual(visited, ["/"]);
++});
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+index e6011b4911c70ed9d84db32195469bafe41fbb73..d398c2a0b1a0f754fadb90b9382f5ae6c0df809b 100644
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -5859,49 +5859,49 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/youtube/index.ts",
+-			line: 1852,
++			line: 1878,
+ 			column: 6,
+ 			category: "ordered_protocol_emission",
+ 			note: "subscription records preserve browser page order",
+ 		},
+ 		{
+ 			path: "connectors/youtube/index.ts",
+-			line: 1909,
++			line: 1935,
+ 			column: 7,
+ 			category: "ordered_protocol_emission",
+ 			note: "playlist index failures preserve requested stream order",
+ 		},
+ 		{
+ 			path: "connectors/youtube/index.ts",
+-			line: 1935,
++			line: 1961,
+ 			column: 6,
+ 			category: "ordered_browser_interaction",
+ 			note: "playlist navigation shares the page with its subsequent read",
+ 		},
+ 		{
+ 			path: "connectors/youtube/index.ts",
+-			line: 1982,
++			line: 2008,
+ 			column: 8,
+ 			category: "ordered_protocol_emission",
+ 			note: "playlist item records preserve browser order within each parent",
+ 		},
+ 		{
+ 			path: "connectors/youtube/index.ts",
+-			line: 2002,
++			line: 2028,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "verified-empty playlist states preserve requested stream order",
+ 		},
+ 		{
+ 			path: "connectors/youtube/index.ts",
+-			line: 2012,
++			line: 2038,
+ 			column: 18,
+ 			category: "ordered_browser_interaction",
+ 			note: "likes and Watch Later use the shared browser page sequentially",
+ 		},
+ 		{
+ 			path: "connectors/youtube/index.ts",
+-			line: 2020,
++			line: 2046,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "saved video records preserve browser page order",
+-- 
+2.56.1
+

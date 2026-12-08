@@ -1,0 +1,116 @@
+diff --git a/connectors/gmail/parsers.ts b/connectors/gmail/parsers.ts
+--- a/connectors/gmail/parsers.ts
++++ b/connectors/gmail/parsers.ts
+@@ -400,14 +400,26 @@
+ 
+ /** Decode MIME charset labels without discarding transfer-decoded bytes. */
+ export function decodeCharset(bytes: Buffer, charset: string | null): string {
++	return decodeCharsetWithStatus(bytes, charset).text;
++}
++
++type BodyDecodeResult = {
++	text: string;
++	status: "decoded" | "unsupported_charset" | "transfer_decode_failed";
++};
++
++function decodeCharsetWithStatus(
++	bytes: Buffer,
++	charset: string | null,
++): BodyDecodeResult {
+ 	const label = charset || "utf8";
+ 	if (Buffer.isEncoding(label)) {
+-		return bytes.toString(label);
++		return { text: bytes.toString(label), status: "decoded" };
+ 	}
+ 	try {
+-		return new TextDecoder(label).decode(bytes);
++		return { text: new TextDecoder(label).decode(bytes), status: "decoded" };
+ 	} catch {
+-		return bytes.toString("utf8");
++		return { text: bytes.toString("utf8"), status: "unsupported_charset" };
+ 	}
+ }
+ 
+@@ -420,17 +432,30 @@
+ 	encoding: string | null,
+ 	charset: string | null,
+ ): string {
++	return decodeBodyPartWithStatus(buffer, encoding, charset).text;
++}
++
++/** Reports a fixed status without embedding the source body in the status. */
++export function decodeBodyPartWithStatus(
++	buffer: Buffer | null | undefined,
++	encoding: string | null,
++	charset: string | null,
++): BodyDecodeResult {
+ 	if (!buffer?.length) {
+-		return "";
++		return { text: "", status: "decoded" };
+ 	}
+ 	const enc = (encoding || "").toLowerCase();
+ 	let bytes = buffer;
+-	if (enc === "base64") {
+-		bytes = Buffer.from(buffer.toString("ascii"), "base64");
+-	} else if (enc === "quoted-printable") {
+-		bytes = decodeQuotedPrintableBytes(buffer);
+-	}
+-	return decodeCharset(bytes, charset);
++	try {
++		if (enc === "base64") {
++			bytes = Buffer.from(buffer.toString("ascii"), "base64");
++		} else if (enc === "quoted-printable") {
++			bytes = decodeQuotedPrintableBytes(buffer);
++		}
++	} catch {
++		return { text: buffer.toString("utf8"), status: "transfer_decode_failed" };
++	}
++	return decodeCharsetWithStatus(bytes, charset);
+ }
+ 
+ /**
+diff --git a/connectors/gmail/parsers.test.ts b/connectors/gmail/parsers.test.ts
+--- a/connectors/gmail/parsers.test.ts
++++ b/connectors/gmail/parsers.test.ts
+@@ -19,6 +19,7 @@
+ 	canonicalLabelName,
+ 	classifyBodySource,
+ 	decodeBodyPart,
++	decodeBodyPartWithStatus,
+ 	decodeBodystructureForAttachments,
+ 	envelopeParticipants,
+ 	findFirstPartByType,
+@@ -433,7 +434,14 @@
+ 	] as const) {
+ 		const input = Buffer.from(encoded, "ascii");
+ 		assert.equal(decodeBodyPart(input, encoding, "x-fixture-unknown"), "café");
+-		assert.equal(decodeBodyPart(input, encoding, "utf8"), "café");
++		assert.deepEqual(decodeBodyPartWithStatus(input, encoding, "x-fixture-unknown"), {
++			text: "café",
++			status: "unsupported_charset",
++		});
++		assert.deepEqual(decodeBodyPartWithStatus(input, encoding, "utf8"), {
++			text: "café",
++			status: "decoded",
++		});
+ 	}
+ });
+ 
+@@ -444,6 +452,17 @@
+ 			"ascii",
+ 		);
+ 		assert.equal(decodeBodyPart(body, "base64", charset), "Hello world");
++	});
++});
++
++test("decodeBodyPartWithStatus preserves MIME charset aliases and empty bodies", () => {
++	assert.deepEqual(
++		decodeBodyPartWithStatus(Buffer.from("=93Q=94"), "quoted-printable", "windows-1252"),
++		{ text: "\u201cQ\u201d", status: "decoded" },
++	);
++	assert.deepEqual(decodeBodyPartWithStatus(null, "base64", "x-fixture-unknown"), {
++		text: "",
++		status: "decoded",
+ 	});
+ });
+ 

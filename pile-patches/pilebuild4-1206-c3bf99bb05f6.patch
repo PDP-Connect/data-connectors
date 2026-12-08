@@ -1,0 +1,166 @@
+diff --git a/scripts/connector-uat-evidence.mjs b/scripts/connector-uat-evidence.mjs
+new file mode 100644
+index 0000000..58423bb
+--- /dev/null
++++ b/scripts/connector-uat-evidence.mjs
+@@ -0,0 +1,82 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++import { createHash } from "node:crypto";
++
++const PROFILE = "application/vnd.pdpp.connector.profile.v1+json";
++const VERDICTS = new Set(["PASS", "FAIL", "UNKNOWN", "WEAK", "ADVISORY", "SKIP"]);
++const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
++
++/** The caller verifies the registry publisher signature before preparing the evidence. */
++export function prepareEvidence({ report, profile, artifact, digest, runDate }) {
++  if (digest !== `sha256:${hash(artifact)}`) throw new Error("Connector manifest digest mismatch.");
++  const manifest = JSON.parse(artifact);
++  const validDay = typeof runDate === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(runDate)
++    ? new Date(`${runDate}T00:00:00.000Z`) : null;
++  if (!validDay || !Number.isFinite(validDay.getTime()) || validDay.toISOString().slice(0, 10) !== runDate) {
++    throw new Error("Evidence run date must be a valid UTC calendar date.");
++  }
++  if (!Array.isArray(manifest?.layers) || manifest.layers.some((layer) =>
++    !layer || typeof layer !== "object" || Array.isArray(layer) ||
++    typeof layer.mediaType !== "string" || typeof layer.digest !== "string"
++  )) {
++    throw new Error("The artifact contains invalid layer evidence.");
++  }
++  if (!Array.isArray(report?.steps) || report.steps.some((step) =>
++    !step || typeof step !== "object" || Array.isArray(step)
++  )) {
++    throw new Error("The report contains invalid checks.");
++  }
++  const connectorKey = manifest.annotations?.["dev.pdpp.connector.key"];
++  const revision = manifest.annotations?.["org.opencontainers.image.revision"];
++  const version = manifest.annotations?.["org.opencontainers.image.version"];
++  if (!/^[a-z0-9-]+$/u.test(connectorKey ?? "") || !/^[a-f0-9]{40}$/u.test(revision ?? "")) {
++    throw new Error("The artifact must identify its connector and source revision.");
++  }
++  const profileLayers = manifest.layers.filter((layer) => layer.mediaType === PROFILE);
++  const profileDigest = hash(profile);
++  if (profileLayers.length !== 1 || profileLayers[0].digest !== `sha256:${profileDigest}`) {
++    throw new Error("The Collection Profile does not match the artifact layer.");
++  }
++  const declaration = JSON.parse(profile);
++  if (!version || version !== declaration.version || !declaration.protocol_version) {
++    throw new Error("The artifact and Collection Profile versions must agree.");
++  }
++  if (
++    report.schema !== "pdpp.conformance-report/1" ||
++    report.mode !== "full" ||
++    report.connector?.replaceAll("_", "-") !== connectorKey ||
++    report.subject?.revision !== revision ||
++    report.subject?.clean !== true ||
++    report.subject?.declaration_digest !== profileDigest ||
++    !/^[a-f0-9]{64}$/u.test(report.subject?.source_digest ?? "")
++  ) {
++    throw new Error("The report must cover the artifact’s exact clean source and Collection Profile.");
++  }
++  const checks = report.steps.map(({ name, verdict, required_for_review: required }) => {
++    if (typeof name !== "string" || !name || !VERDICTS.has(verdict) || typeof required !== "boolean") {
++      throw new Error("The report contains an invalid check.");
++    }
++    return { name, verdict, required };
++  });
++  const required = checks.filter((check) => check.required);
++  if (required.length === 0) throw new Error("The report must include required checks.");
++  const index = {
++    artifact_digest: digest,
++    collection_profile_version: declaration.protocol_version,
++    connector_key: connectorKey,
++    environment: "fixture",
++    run_date: runDate,
++  };
++  const evidence = `${JSON.stringify({
++    schema: "pdpp.connector-test-evidence/1",
++    ...index,
++    version,
++    revision,
++    sourceSha256: report.subject.source_digest,
++    profileSha256: profileDigest,
++    scope: "Offline checks on the exact connector source revision and Collection Profile published in the artifact",
++    reviewReady: report.review_ready === true && required.every((check) => check.verdict === "PASS"),
++    checks,
++  }, null, 2)}\n`;
++  return { index: { ...index, report_sha256: hash(evidence) }, evidence };
++}
+diff --git a/scripts/connector-uat-evidence.test.mjs b/scripts/connector-uat-evidence.test.mjs
+new file mode 100644
+index 0000000..08e84d9
+--- /dev/null
++++ b/scripts/connector-uat-evidence.test.mjs
+@@ -0,0 +1,72 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++import assert from "node:assert/strict";
++import { createHash } from "node:crypto";
++import { test } from "node:test";
++import { prepareEvidence } from "./connector-uat-evidence.mjs";
++
++const hash = (text) => createHash("sha256").update(text).digest("hex");
++const revision = "1".repeat(40);
++const profile = JSON.stringify({ protocol_version: "0.1.0", version: "1.2.3" });
++const annotation = {
++  "dev.pdpp.connector.key": "test-app",
++  "org.opencontainers.image.revision": revision,
++  "org.opencontainers.image.version": "1.2.3",
++};
++const artifact = JSON.stringify({
++  annotations: annotation,
++  layers: [{ mediaType: "application/vnd.pdpp.connector.profile.v1+json", digest: `sha256:${hash(profile)}` }],
++});
++const report = {
++  connector: "test_app",
++  mode: "full",
++  review_ready: false,
++  schema: "pdpp.conformance-report/1",
++  subject: { revision, clean: true, declaration_digest: hash(profile), source_digest: "a".repeat(64) },
++  steps: [{ name: "coverage", verdict: "UNKNOWN", required_for_review: true, detail: "local diagnostic" }],
++};
++const input = { report, profile, artifact, digest: `sha256:${hash(artifact)}`, runDate: "2026-12-03" };
++
++test("names only the exact released subject and preserves the pending required check", () => {
++  const { index, evidence } = prepareEvidence(input);
++  assert.equal(index.artifact_digest, input.digest);
++  assert.equal(index.collection_profile_version, "0.1.0");
++  assert.equal(index.report_sha256, hash(evidence));
++  const result = JSON.parse(evidence);
++  assert.equal(result.reviewReady, false);
++  assert.doesNotMatch(evidence, /local diagnostic/u);
++  const claimedReady = prepareEvidence({ ...input, report: { ...report, review_ready: true } });
++  assert.equal(JSON.parse(claimedReady.evidence).reviewReady, false);
++  assert.deepEqual(result.checks, [{ name: "coverage", verdict: "UNKNOWN", required: true }]);
++});
++
++test("refuses different profile bytes, artifact bytes, or source revision", () => {
++  for (const change of [
++    { profile: `${profile}\n` },
++    { artifact: `${artifact}\n` },
++    { report: { ...report, subject: { ...report.subject, revision: "2".repeat(40) } } },
++    { report: { ...report, subject: { ...report.subject, clean: false } } },
++  ]) {
++    assert.throws(() => prepareEvidence({ ...input, ...change }));
++  }
++});
++
++test("evidence refuses invalid calendar dates and malformed collection shapes", async (t) => {
++  await t.test("UTC calendar", () => {
++    assert.throws(() => prepareEvidence({ ...input, runDate: "2026-02-30" }), /valid UTC calendar date/);
++    assert.equal(prepareEvidence({ ...input, runDate: "2024-02-29" }).index.run_date, "2024-02-29");
++  });
++  await t.test("layers", () => {
++    for (const layers of [{}, [null]]) {
++      const malformed = JSON.stringify({ annotations: annotation, layers });
++      assert.throws(() => prepareEvidence({
++        ...input, artifact: malformed, digest: `sha256:${hash(malformed)}`,
++      }), /invalid layer evidence/);
++    }
++  });
++  await t.test("steps", () => {
++    for (const steps of [{}, [null]]) {
++      assert.throws(() => prepareEvidence({ ...input, report: { ...report, steps } }), /invalid checks/);
++    }
++  });
++});

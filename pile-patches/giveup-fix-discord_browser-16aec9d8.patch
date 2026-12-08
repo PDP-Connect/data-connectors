@@ -1,0 +1,434 @@
+diff --git a/connectors/discord_browser/index.ts b/connectors/discord_browser/index.ts
+--- a/connectors/discord_browser/index.ts
++++ b/connectors/discord_browser/index.ts
+@@ -371,7 +371,7 @@
+ }
+ 
+ type ApiOutcome =
+-	| { kind: "stop"; stop: RunStop }
++	| { kind: "stop"; stop: RunStop; endpointLocal?: true }
+ 	| { kind: "response"; status: number; json: unknown; waitMs: number | null };
+ 
+ /**
+@@ -439,7 +439,11 @@
+ 				continue;
+ 			}
+ 			if (status >= 500) {
+-				return { kind: "stop", stop: "collection_interrupted" };
++				return {
++					kind: "stop",
++					stop: "collection_interrupted",
++					endpointLocal: true,
++				};
+ 			}
+ 			return { kind: "response", status, json, waitMs };
+ 		}
+@@ -457,17 +461,26 @@
+ 
+ type Api = ReturnType<typeof createApi>;
+ 
+-/** A session endpoint answers 200 or the run stops: a refusal is not routine. */
++/** Preserve account-wide stops while distinguishing an unreadable endpoint. */
+ async function getSessionResource(
+ 	api: Api,
+ 	path: string,
+-): Promise<{ ok: true; json: unknown } | { ok: false; stop: RunStop }> {
++): Promise<
++	| { ok: true; json: unknown }
++	| { ok: false; stop: RunStop; endpointLocal?: true }
++> {
+ 	const outcome = await api.get(path);
+-	if (outcome.kind === "stop") return { ok: false, stop: outcome.stop };
++	if (outcome.kind === "stop")
++		return {
++			ok: false,
++			stop: outcome.stop,
++			...(outcome.endpointLocal ? { endpointLocal: true } : {}),
++		};
+ 	if (outcome.status === 403) {
+ 		return { ok: false, stop: "verification_required" };
+ 	}
+-	if (outcome.status !== 200) return { ok: false, stop: "source_unreadable" };
++	if (outcome.status !== 200)
++		return { ok: false, stop: "source_unreadable", endpointLocal: true };
+ 	return { ok: true, json: outcome.json };
+ }
+ 
+@@ -728,6 +741,7 @@
+ 	ctx: DiscordCollectContext,
+ 	stream: Stream,
+ 	stop: RunStop,
++	endpointLocal = false,
+ ): Promise<void> {
+ 	switch (stop) {
+ 		case "sign_in_required":
+@@ -784,11 +798,14 @@
+ 				stream,
+ 				reason: "discord_source_unreadable",
+ 				recovery_hint: {
+-					action: "retry_on_connector_upgrade",
+-					retryable: false,
++					action: endpointLocal
++						? "retry_by_runtime"
++						: "retry_on_connector_upgrade",
++					retryable: endpointLocal,
+ 				},
+-				message:
+-					"Discord answered in a form this connector does not recognise, so nothing more was read.",
++				message: endpointLocal
++					? "Discord returned unreadable data for this stream. A later run can retry it."
++					: "Discord answered in a form this connector does not recognise, so nothing more was read.",
+ 			});
+ 			return;
+ 		default:
+@@ -797,8 +814,9 @@
+ 				stream,
+ 				reason: "discord_collection_interrupted",
+ 				recovery_hint: { action: "retry_by_runtime", retryable: true },
+-				message:
+-					"Discord stopped answering or the page changed part way through.",
++				message: endpointLocal
++					? "This stream could not be read from Discord. A later run can retry it."
++					: "Discord stopped answering or the page changed part way through.",
+ 			});
+ 	}
+ }
+@@ -870,11 +888,17 @@
+ 			cursor: { fetched_at: fetchedAt },
+ 		});
+ 	};
+-	/** End the run: every requested stream not finished reports why. */
+-	const stopRun = async (stop: RunStop): Promise<void> => {
+-		connectorDiagnostic("discord_browser", "run_stopped", { stop });
+-		for (const stream of requested) {
+-			if (!finished.has(stream)) await emitStop(ctx, stream, stop);
++	/** Report an interruption for all unfinished streams, or just its dependencies. */
++	const stopRun = async (
++		stop: RunStop,
++		dependents?: Stream[],
++	): Promise<void> => {
++		if (!dependents)
++			connectorDiagnostic("discord_browser", "run_stopped", { stop });
++		for (const stream of dependents ?? requested) {
++			if (!ctx.requested.has(stream) || finished.has(stream)) continue;
++			if (dependents) finished.add(stream);
++			await emitStop(ctx, stream, stop, dependents !== undefined);
+ 		}
+ 	};
+ 
+@@ -930,31 +954,34 @@
+ 			message: "Reading your Discord servers",
+ 		});
+ 		const guilds = await getSessionResource(api, "/users/@me/guilds");
+-		if (!guilds.ok) {
++		if (!guilds.ok && !guilds.endpointLocal) {
+ 			await stopRun(guilds.stop);
+ 			return;
+ 		}
+-		const servers = buildServerRecords(guilds.json);
+-		if (!servers.ok) {
+-			await stopRun("source_unreadable");
+-			return;
+-		}
+-		serverIds = servers.records.map((record) => String(record.id));
+-		for (const record of servers.records) {
+-			serverNames.set(
+-				String(record.id),
+-				typeof record.name === "string" ? record.name : null,
+-			);
+-		}
+-		if (ctx.requested.has(SERVERS)) {
++		const servers = guilds.ok ? buildServerRecords(guilds.json) : null;
++		if (!servers?.ok) {
++			await stopRun(guilds.ok ? "source_unreadable" : guilds.stop, [
++				SERVERS,
++				MESSAGES,
++			]);
++		} else {
++			serverIds = servers.records.map((record) => String(record.id));
+ 			for (const record of servers.records) {
+-				await ctx.emitRecord(SERVERS, record);
+-			}
+-			if (servers.unreadable > 0) {
+-				finished.add(SERVERS);
+-				await emitUnreadable(ctx, SERVERS, servers.unreadable);
+-			} else {
+-				await checkpoint(SERVERS);
++				serverNames.set(
++					String(record.id),
++					typeof record.name === "string" ? record.name : null,
++				);
++			}
++			if (ctx.requested.has(SERVERS)) {
++				for (const record of servers.records) {
++					await ctx.emitRecord(SERVERS, record);
++				}
++				if (servers.unreadable > 0) {
++					finished.add(SERVERS);
++					await emitUnreadable(ctx, SERVERS, servers.unreadable);
++				} else {
++					await checkpoint(SERVERS);
++				}
+ 			}
+ 		}
+ 	}
+@@ -966,27 +993,29 @@
+ 			message: "Reading your linked accounts",
+ 		});
+ 		const linked = await getSessionResource(api, "/users/@me/connections");
+-		if (!linked.ok) {
++		if (!linked.ok && !linked.endpointLocal) {
+ 			await stopRun(linked.stop);
+ 			return;
+ 		}
+-		const connections = buildConnectionRecords(linked.json);
+-		if (!connections.ok) {
+-			await stopRun("source_unreadable");
+-			return;
+-		}
+-		for (const record of connections.records) {
+-			await ctx.emitRecord(CONNECTIONS, record);
+-		}
+-		if (connections.unreadable > 0) {
+-			finished.add(CONNECTIONS);
+-			await emitUnreadable(ctx, CONNECTIONS, connections.unreadable);
++		const connections = linked.ok ? buildConnectionRecords(linked.json) : null;
++		if (!connections?.ok) {
++			await stopRun(linked.ok ? "source_unreadable" : linked.stop, [
++				CONNECTIONS,
++			]);
+ 		} else {
+-			await checkpoint(CONNECTIONS);
+-		}
+-	}
+-
+-	if (!ctx.requested.has(MESSAGES)) {
++			for (const record of connections.records) {
++				await ctx.emitRecord(CONNECTIONS, record);
++			}
++			if (connections.unreadable > 0) {
++				finished.add(CONNECTIONS);
++				await emitUnreadable(ctx, CONNECTIONS, connections.unreadable);
++			} else {
++				await checkpoint(CONNECTIONS);
++			}
++		}
++	}
++
++	if (!ctx.requested.has(MESSAGES) || finished.has(MESSAGES)) {
+ 		return;
+ 	}
+ 
+diff --git a/connectors/discord_browser/index.test.ts b/connectors/discord_browser/index.test.ts
+--- a/connectors/discord_browser/index.test.ts
++++ b/connectors/discord_browser/index.test.ts
+@@ -942,41 +942,65 @@
+ 	);
+ });
+ 
+-test("a server error or a lost page interrupts the run", async () => {
+-	const fake = fakeDiscord({
+-		respond: discordApi({ [SERVER_A]: [] }, (path) =>
+-			path === "/users/@me/guilds"
+-				? { status: 503, body: "upstream" }
+-				: undefined,
+-		),
+-	});
+-	const h = harness(fake);
+-	await collectDiscordBrowser(h.ctx, fast());
+-	assert.equal(fake.calls.length, 2);
+-	assert.deepEqual(
+-		h.skips().map((skip) => skip.reason),
+-		["servers", "connections", "messages"].map(
+-			() => "discord_collection_interrupted",
+-		),
+-	);
+-});
+-
+-test("an answer of another shape stops the run as unreadable", async () => {
+-	const fake = fakeDiscord({
+-		respond: discordApi({ [SERVER_A]: [] }, (path) =>
+-			path === "/users/@me/guilds" ? ok({ guilds: [] }) : undefined,
+-		),
+-	});
+-	const h = harness(fake);
+-	await collectDiscordBrowser(h.ctx, fast());
+-	assert.equal(fake.calls.length, 2);
+-	assert.deepEqual(
+-		h.skips().map((skip) => skip.reason),
+-		["servers", "connections", "messages"].map(
+-			() => "discord_source_unreadable",
+-		),
+-	);
+-});
++for (const [label, answer, reason] of [
++	[
++		"HTTP failure",
++		{ status: 503, body: "upstream" },
++		"discord_collection_interrupted",
++	],
++	["unreadable payload", ok({ unexpected: [] }), "discord_source_unreadable"],
++] as const) {
++	test(`guild inventory ${label} does not stop linked accounts`, async () => {
++		const fake = fakeDiscord({
++			respond: discordApi({ [SERVER_A]: [] }, (path) =>
++				path === "/users/@me/guilds" ? answer : undefined,
++			),
++		});
++		const h = harness(fake);
++		await collectDiscordBrowser(h.ctx, fast());
++		assert.equal(h.of("connections").length, 2);
++		assert.ok(h.cursor("connections"));
++		assert.equal(searches(fake).length, 0);
++		assert.deepEqual(
++			h.skips().map((skip) => [skip.stream, skip.reason]),
++			[
++				["servers", reason],
++				["messages", reason],
++			],
++		);
++		for (const stream of ["servers", "messages"])
++			assert.equal(h.cursor(stream), undefined);
++		assert.ok(
++			h
++				.skips()
++				.every(
++					(skip) => (skip.recovery_hint as { retryable?: boolean })?.retryable,
++				),
++		);
++	});
++
++	test(`linked accounts ${label} does not stop messages`, async () => {
++		const fake = fakeDiscord({
++			respond: discordApi({ [SERVER_A]: messagesBy(OWNER, 1) }, (path) =>
++				path === "/users/@me/connections" ? answer : undefined,
++			),
++		});
++		const h = harness(fake);
++		await collectDiscordBrowser(h.ctx, fast());
++		assert.equal(h.of("messages").length, 1);
++		assert.ok(h.cursor("messages"));
++		assert.ok(h.cursor("profile"));
++		assert.ok(h.cursor("servers"));
++		assert.equal(h.cursor("connections"), undefined);
++		assert.deepEqual(
++			h.skips().map((skip) => [skip.stream, skip.reason]),
++			[["connections", reason]],
++		);
++		assert.ok(
++			(h.skips()[0]?.recovery_hint as { retryable?: boolean })?.retryable,
++		);
++	});
++}
+ 
+ test("messages older than the window are not read", async () => {
+ 	const edge = NOW - MESSAGE_WINDOW_DAYS * DAY_MS;
+diff --git a/connectors/discord_browser/manifest.json b/connectors/discord_browser/manifest.json
+--- a/connectors/discord_browser/manifest.json
++++ b/connectors/discord_browser/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "discord-browser",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
+-	"version": "0.1.28",
++	"version": "0.1.29",
+ 	"display_name": "Discord (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -431,7 +431,7 @@
+ 		"discord_client_request_not_seen": "The Discord app didn't make a request of its own in time, so nothing could be read safely. Nothing was collected. Discord may have changed its site; please report this if it keeps happening.",
+ 		"discord_run_limit_reached": "This run reached its safety limit of about 1,000 messages and 25 servers. Everything collected is saved; the next run reads the range again from your newest message and the host skips what it already has.",
+ 		"discord_servers_skipped": "Some of your servers couldn't be searched this time, usually because search is switched off there or Discord's search index wasn't ready. Everything else was collected normally.",
+-		"discord_source_unreadable": "Discord answered in a form this connector doesn't recognise, so nothing more was read. Discord may have changed its site; please report this rather than retrying.",
++		"discord_source_unreadable": "Some Discord data could not be read. If the problem persists, please report it.",
+ 		"discord_records_unreadable": "Some entries in Discord's answer couldn't be read and were skipped. Everything else was collected normally.",
+ 		"discord_collection_interrupted": "Discord stopped answering partway through, so some data is missing. What was collected is saved, and the next run reads the range again from your newest message."
+ 	},
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -8840,7 +8840,7 @@
+ 				},
+ 				"connector_key": "discord-browser",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
+-				"version": "0.1.28",
++				"version": "0.1.29",
+ 				"display_name": "Discord (Browser Sign-In)",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -9262,7 +9262,7 @@
+ 					"discord_client_request_not_seen": "The Discord app didn't make a request of its own in time, so nothing could be read safely. Nothing was collected. Discord may have changed its site; please report this if it keeps happening.",
+ 					"discord_run_limit_reached": "This run reached its safety limit of about 1,000 messages and 25 servers. Everything collected is saved; the next run reads the range again from your newest message and the host skips what it already has.",
+ 					"discord_servers_skipped": "Some of your servers couldn't be searched this time, usually because search is switched off there or Discord's search index wasn't ready. Everything else was collected normally.",
+-					"discord_source_unreadable": "Discord answered in a form this connector doesn't recognise, so nothing more was read. Discord may have changed its site; please report this rather than retrying.",
++					"discord_source_unreadable": "Some Discord data could not be read. If the problem persists, please report it.",
+ 					"discord_records_unreadable": "Some entries in Discord's answer couldn't be read and were skipped. Everything else was collected normally.",
+ 					"discord_collection_interrupted": "Discord stopped answering partway through, so some data is missing. What was collected is saved, and the next run reads the range again from your newest message."
+ 				},
+diff --git a/packages/polyfill-connectors/src/manifest-library-metadata.json b/packages/polyfill-connectors/src/manifest-library-metadata.json
+--- a/packages/polyfill-connectors/src/manifest-library-metadata.json
++++ b/packages/polyfill-connectors/src/manifest-library-metadata.json
+@@ -231,7 +231,7 @@
+ 				"discord_client_request_not_seen": "The Discord app didn't make a request of its own in time, so nothing could be read safely. Nothing was collected. Discord may have changed its site; please report this if it keeps happening.",
+ 				"discord_run_limit_reached": "This run reached its safety limit of about 1,000 messages and 25 servers. Everything collected is saved; the next run reads the range again from your newest message and the host skips what it already has.",
+ 				"discord_servers_skipped": "Some of your servers couldn't be searched this time, usually because search is switched off there or Discord's search index wasn't ready. Everything else was collected normally.",
+-				"discord_source_unreadable": "Discord answered in a form this connector doesn't recognise, so nothing more was read. Discord may have changed its site; please report this rather than retrying.",
++				"discord_source_unreadable": "Some Discord data could not be read. If the problem persists, please report it.",
+ 				"discord_records_unreadable": "Some entries in Discord's answer couldn't be read and were skipped. Everything else was collected normally.",
+ 				"discord_collection_interrupted": "Discord stopped answering partway through, so some data is missing. What was collected is saved, and the next run reads the range again from your newest message."
+ 			}
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -2037,42 +2037,42 @@
+ 		},
+ 		{
+ 			path: "connectors/discord_browser/index.ts",
+-			line: 640,
++			line: 653,
+ 			column: 17,
+ 			category: "dependent_pagination",
+ 			note: "searchServer(): each search page's offset depends on the previous page and on the collected-message boundary.",
+ 		},
+ 		{
+ 			path: "connectors/discord_browser/index.ts",
+-			line: 674,
++			line: 687,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "searchServer(): message RECORDs are emitted newest first, and the run's message limit is checked before each.",
+ 		},
+ 		{
+ 			path: "connectors/discord_browser/index.ts",
+-			line: 877,
+-			column: 31,
++			line: 901,
++			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "stopRun(): one SKIP_RESULT per unfinished stream, in stream order.",
+ 		},
+ 		{
+ 			path: "connectors/discord_browser/index.ts",
+-			line: 951,
+-			column: 5,
++			line: 977,
++			column: 6,
+ 			category: "ordered_protocol_emission",
+ 			note: "Server RECORDs are emitted in list order before the stream's checkpoint.",
+ 		},
+ 		{
+ 			path: "connectors/discord_browser/index.ts",
+-			line: 979,
+-			column: 4,
++			line: 1007,
++			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "Connection RECORDs are emitted in list order before the stream's checkpoint.",
+ 		},
+ 		{
+ 			path: "connectors/discord_browser/index.ts",
+-			line: 1029,
++			line: 1058,
+ 			column: 3,
+ 			category: "provider_pacing_backpressure",
+ 			note: "Servers are searched one at a time from the queue, within the run's server, message and request limits.",

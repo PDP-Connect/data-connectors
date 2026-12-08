@@ -1,0 +1,377 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Patch Author <patch-author@example.invalid>
+Date: Mon, 7 Dec 2026 11:08:16 -0600
+Subject: [PATCH] Keep saving X History when the profile or posts cannot load
+
+If X cannot show your profile link or temporarily fails to load one view, still save the other views that are available. Show what could not be read so you know what to retry.
+
+Keep sign-in, challenge, refusal and account-wide rate or reading limits as run-wide stops. Keep failed views incomplete and do not write a checkpoint over unread data.
+---
+ connector-implementation-index.json           |  2 +-
+ connectors/x_browser/index.test.ts            | 81 ++++++++++++++++---
+ connectors/x_browser/index.ts                 | 50 ++++++++----
+ connectors/x_browser/manifest.json            |  2 +-
+ .../scripts/no-await-in-loops-allowlist.ts    | 18 ++---
+ 5 files changed, 115 insertions(+), 38 deletions(-)
+
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -32124,7 +32124,7 @@
+ 				},
+ 				"connector_key": "x-browser",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
+-				"version": "0.1.31",
++				"version": "0.1.32",
+ 				"display_name": "X (Browser Sign-In)",
+ 				"brand": {
+ 					"icon": "icon.svg",
+diff --git a/connectors/x_browser/index.test.ts b/connectors/x_browser/index.test.ts
+index e005f2a..4506657 100644
+--- a/connectors/x_browser/index.test.ts
++++ b/connectors/x_browser/index.test.ts
+@@ -1287,6 +1287,54 @@ test("a full refresh reads to the end whatever is already collected", async () =
+ 	assert.deepEqual(h.ids("likes"), LIKE_IDS);
+ });
+ 
++test("HTTP 500 in the posts view keeps the profile and independent History streams", async () => {
++	const app = new FakeWebApp({
++		respond: ({ operation, cursor }) =>
++			operation === "UserOriginalsTimeline" && cursor === ""
++				? { status: 500, body: "synthetic upstream failure" }
++				: undefined,
++	});
++	const h = harness(app);
++	await collectXBrowser(h.ctx, FAST);
++	assert.deepEqual(h.ids("profile"), [OWNER_ID]);
++	assert.deepEqual(h.ids("bookmarks"), BOOKMARK_IDS);
++	assert.deepEqual(h.ids("likes"), LIKE_IDS);
++	assert.deepEqual(h.skips(), { posts: "collection_interrupted" });
++	assert.deepEqual(Object.keys(h.states()).sort(), ["bookmarks", "likes"]);
++	const skip = h.messages.find(
++		(m) => m.type === "SKIP_RESULT" && m.stream === "posts",
++	);
++	assert.equal(
++		skip?.type === "SKIP_RESULT" && skip.recovery_hint?.retryable,
++		true,
++	);
++	assert.equal(
++		skip?.type === "SKIP_RESULT" && skip.recovery_hint?.action,
++		"manual_action_required",
++	);
++});
++
++test("HTTP 500 reading profile does not fail the separate posts timeline", async () => {
++	const app = new FakeWebApp({
++		respond: ({ operation }) =>
++			operation === "UserByScreenName"
++				? { status: 500, body: "synthetic upstream failure" }
++				: undefined,
++	});
++	const h = harness(app);
++	await collectXBrowser(h.ctx, FAST);
++	assert.deepEqual(h.ids("profile"), []);
++	assert.equal(h.ids("posts").length, POST_IDS.length);
++	assert.deepEqual(h.ids("bookmarks"), BOOKMARK_IDS);
++	assert.deepEqual(h.ids("likes"), LIKE_IDS);
++	assert.deepEqual(h.skips(), { profile: "collection_interrupted" });
++	assert.deepEqual(Object.keys(h.states()).sort(), [
++		"bookmarks",
++		"likes",
++		"posts",
++	]);
++});
++
+ test("HTTP 429 stops the whole run at once and keeps what was read", async () => {
+ 	const app = new FakeWebApp({
+ 		respond: ({ operation, cursor }) =>
+@@ -1339,13 +1387,17 @@ test("a rate limit part way down a list keeps the pages before it", async () =>
+ 	assert.equal(requestLog(app).at(-1), "Likes@synthetic-likes-bottom-1");
+ });
+ 
+-test("any other non-200 GraphQL response stops the run, even for an operation it does not read", async () => {
++test("an unexpected operation returning HTTP 503 still stops the run", async () => {
+ 	const blocked = new FakeWebApp({
+ 		respond: ({ operation }) =>
+-			operation === "UserByScreenName"
++			operation === "HomeTimeline"
+ 				? { status: 503, body: "Service Unavailable" }
+ 				: undefined,
+ 	});
++	blocked.onRequest = ({ operation }) => {
++		if (operation === "UserByScreenName")
++			blocked.request("HomeTimeline", { count: 20 });
++	};
+ 	const h = harness(blocked);
+ 	await collectXBrowser(h.ctx, FAST);
+ 	assert.equal(h.skips()["profile"], "collection_interrupted");
+@@ -1694,24 +1746,31 @@ test("wide layout with no Profile entry: the account switcher's avatar gives the
+ 	assert.ok(!lines.some((line) => /sample_owner|19\d{17}/.test(line)));
+ });
+ 
+-test("no profile link and no drawer control: the run stops and reports the layout once", async () => {
++test("no profile link: history still completes and the layout is reported once", async () => {
+ 	const app = new FakeWebApp({ sidebar: false });
+ 	const h = harness(app);
+ 	const lines = await captureDiagnostics(() => collectXBrowser(h.ctx, FAST));
+-	assert.deepEqual(h.records, []);
++	assert.deepEqual(h.ids("profile"), []);
++	assert.deepEqual(h.ids("posts"), []);
++	assert.deepEqual(h.ids("bookmarks"), BOOKMARK_IDS);
++	assert.deepEqual(h.ids("likes"), LIKE_IDS);
+ 	assert.deepEqual(h.skips(), {
+ 		profile: "source_unreadable",
+ 		posts: "source_unreadable",
+-		bookmarks: "source_unreadable",
+-		likes: "source_unreadable",
+ 	});
+ 	const skip = h.messages.find((m) => m.type === "SKIP_RESULT") as {
+ 		message?: string;
+ 	};
+ 	assert.match(skip.message ?? "", /did not show a link to your profile/);
+-	assert.deepEqual(app.clicks, []);
+-	assert.deepEqual(app.historyPushes, []);
+-	assert.deepEqual(h.states(), {});
++	assert.equal(
++		app.clicks.some((path) => path.includes(HANDLE)),
++		false,
++	);
++	assert.equal(
++		app.historyPushes.some((path) => path.includes(HANDLE)),
++		false,
++	);
++	assert.deepEqual(Object.keys(h.states()).sort(), ["bookmarks", "likes"]);
+ 
+ 	// One report names the viewport, the route and the controls across a
+ 	// `layout` line and its `lc` lines, with the account handle and the
+@@ -1800,14 +1859,12 @@ test("a drawer click that opens nothing is recorded in the layout line", async (
+ 		drawerOpens: false,
+ 		sidebar: false,
+ 	});
+-	const h = harness(app);
++	const h = harness(app, ["profile", "posts"]);
+ 	const lines = await captureDiagnostics(() => collectXBrowser(h.ctx, FAST));
+ 	assert.deepEqual(h.records, []);
+ 	assert.deepEqual(h.skips(), {
+ 		profile: "source_unreadable",
+ 		posts: "source_unreadable",
+-		bookmarks: "source_unreadable",
+-		likes: "source_unreadable",
+ 	});
+ 	const line = lines.find((entry) =>
+ 		entry.startsWith("[x_browser-diagnostic] layout "),
+diff --git a/connectors/x_browser/index.ts b/connectors/x_browser/index.ts
+index 9b9e60d..4633447 100755
+--- a/connectors/x_browser/index.ts
++++ b/connectors/x_browser/index.ts
+@@ -437,6 +437,7 @@ type FailureReason =
+ interface Failure {
+ 	readonly message: string;
+ 	readonly reason: FailureReason;
++	readonly retryable?: boolean;
+ }
+ 
+ /** The SKIP_RESULT reason for each way a stream can fall short. */
+@@ -452,9 +453,8 @@ const SKIP_REASON: Record<FailureReason, string> = {
+ };
+ 
+ /**
+- * Nothing here is retried by the runtime: a retry is another read of the
+- * owner's allowance, and after a rate limit it would make things worse. The
+- * owner runs the connector again.
++ * A retry is another read of the owner's allowance. Even when a temporary
++ * endpoint failure can be retried, it requires the owner to start another run.
+  */
+ const RECOVERY_ACTION: Record<FailureReason, string> = {
+ 	collection_interrupted: "manual_action_required",
+@@ -836,6 +836,7 @@ interface Run {
+ 	/** The stream whose view is being read, or null between views. */
+ 	activeStream: PostStream | null;
+ 	aborted: number;
++	readonly timelineFailures: Map<TimelineOperation, Failure>;
+ 	readonly ctx: XCollectContext;
+ 	readonly delayRange: readonly [number, number];
+ 	drawer: DrawerState;
+@@ -915,7 +916,7 @@ function checkSession(run: Run, reading: PageReading): void {
+ 	}
+ }
+ 
+-/** Stop the run on any observed response X did not answer with HTTP 200. */
++/** Keep session, challenge and rate-limit stops separate from a view's temporary upstream failure. */
+ function checkStatus(run: Run, entry: Observed): boolean {
+ 	if (entry.status === 200) {
+ 		return true;
+@@ -938,6 +939,26 @@ function checkStatus(run: Run, entry: Observed): boolean {
+ 			"sign_in_required",
+ 			`X answered ${operation} with HTTP 401, so the run stopped.`,
+ 		);
++	} else if (
++		entry.wanted &&
++		!entry.refused &&
++		entry.status >= 500 &&
++		entry.status < 600 &&
++		(entry.operation === PROFILE_OPERATION ||
++			isTimelineOperation(entry.operation))
++	) {
++		// Failed responses are not saved, but any posts they carried still spend budget.
++		run.postsSeen += entry.postCount;
++		const failure: Failure = {
++			reason: "collection_interrupted",
++			message: `X could not finish reading this view (HTTP ${entry.status}). You can run the connector again to retry it.`,
++			retryable: true,
++		};
++		if (entry.operation === PROFILE_OPERATION) {
++			run.profileFailure ??= failure;
++		} else if (isTimelineOperation(entry.operation)) {
++			run.timelineFailures.set(entry.operation, failure);
++		}
+ 	} else {
+ 		stopRun(
+ 			run,
+@@ -1669,6 +1690,9 @@ async function readView(
+ 				await takeTimelinePage(run, view, plan, outcome, seen, entry, parsed);
+ 			}
+ 		}
++		if (plan !== null && run.stop === null) {
++			outcome.failure ??= run.timelineFailures.get(view.operation) ?? null;
++		}
+ 		const done =
+ 			plan === null
+ 				? run.profile !== null || run.profileFailure !== null
+@@ -1831,7 +1855,7 @@ async function emitSkip(
+ 		reason: SKIP_REASON[failure.reason],
+ 		recovery_hint: {
+ 			action: RECOVERY_ACTION[failure.reason],
+-			retryable: false,
++			retryable: failure.retryable ?? false,
+ 		},
+ 		message: failure.message,
+ 		diagnostics,
+@@ -1991,7 +2015,7 @@ async function readOwnerHandle(
+  * The owner's handle, or null when the layout does not show it. When no
+  * profile link is present, the narrow layout is given one drawer click and
+  * the link is looked for again; a layout with no drawer control still
+- * reports null and the caller stops.
++ * reports null; the profile-dependent views cannot open.
+  */
+ async function findOwnerHandle(
+ 	run: Run,
+@@ -2079,6 +2103,7 @@ export async function collectXBrowser(
+ 		profile: null,
+ 		profileFailure: null,
+ 		stop: null,
++		timelineFailures: new Map(),
+ 		uncleanStreams: new Set(),
+ 		viewCaps: { ...VIEW_POST_CAPS, ...options.viewPostCaps },
+ 	};
+@@ -2106,16 +2131,11 @@ export async function collectXBrowser(
+ 					options.ownerHandleRetryMs ?? OWNER_HANDLE_RETRY_MS,
+ 				)
+ 			: null;
+-	if (needsProfileView && handle === null) {
+-		// The handle is only ever read from the app's own profile link. Without
+-		// one this layout is not the one the connector knows; name the controls
+-		// it does offer, then stop and open nothing.
++	if (needsProfileView && handle === null && run.stop === null) {
++		// Only the profile and posts views require the app's own profile link.
++		// Their existing missing-view outcome reports the failure. History is
++		// reached through its own control and does not need a handle.
+ 		await reportLayout(run);
+-		stopRun(
+-			run,
+-			"source_unreadable",
+-			"X did not show a link to your profile in this layout, so the connector stopped without opening anything.",
+-		);
+ 	}
+ 
+ 	const outcomes = new Map<PostStream, ViewOutcome[]>();
+diff --git a/connectors/x_browser/manifest.json b/connectors/x_browser/manifest.json
+index 07c8fe7..0f4b186 100644
+--- a/connectors/x_browser/manifest.json
++++ b/connectors/x_browser/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "x-browser",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
+-	"version": "0.1.31",
++	"version": "0.1.32",
+ 	"display_name": "X (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+index e6011b4..a796650 100644
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -5621,63 +5621,63 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/x_browser/index.ts",
+-			line: 982,
++			line: 1003,
+ 			column: 19,
+ 			category: "ordered_browser_interaction",
+ 			note: "The observer buffer is read from the one shared page until it is empty; each read removes what the next would see.",
+ 		},
+ 		{
+ 			path: "connectors/x_browser/index.ts",
+-			line: 1243,
++			line: 1264,
+ 			column: 12,
+ 			category: "ordered_protocol_emission",
+ 			note: "Conversation-module members are read in list order; the owner's posts are emitted before the page's PROGRESS and the stream's STATE.",
+ 		},
+ 		{
+ 			path: "connectors/x_browser/index.ts",
+-			line: 1576,
++			line: 1597,
+ 			column: 13,
+ 			category: "ordered_browser_interaction",
+ 			note: "The app's links to a view are followed one at a time on the shared page; the second link exists only after the first is followed.",
+ 		},
+ 		{
+ 			path: "connectors/x_browser/index.ts",
+-			line: 1651,
++			line: 1672,
+ 			column: 19,
+ 			category: "dependent_pagination",
+ 			note: "A view is scrolled one step at a time; whether to scroll again depends on the response the previous step produced, and one action at a time is the connector's safety budget.",
+ 		},
+ 		{
+ 			path: "connectors/x_browser/index.ts",
+-			line: 1669,
++			line: 1690,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "Buffered responses are read in arrival order, so records are emitted in list order and a later page cannot be read before an earlier one.",
+ 		},
+ 		{
+ 			path: "connectors/x_browser/index.ts",
+-			line: 1975,
++			line: 1999,
+ 			column: 4,
+ 			category: "bounded_retry_polling",
+ 			note: "The owner's handle is looked up at most five times while the app renders its navigation after a page load.",
+ 		},
+ 		{
+ 			path: "connectors/x_browser/index.ts",
+-			line: 2016,
++			line: 2040,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "One SKIP_RESULT per requested stream, in stream order, when the session is signed out.",
+ 		},
+ 		{
+ 			path: "connectors/x_browser/index.ts",
+-			line: 2133,
++			line: 2153,
+ 			column: 3,
+ 			category: "ordered_browser_interaction",
+ 			note: "Views are opened and read one at a time on the shared page, each announced before it is opened; parallel views would multiply the requests X sees.",
+ 		},
+ 		{
+ 			path: "connectors/x_browser/index.ts",
+-			line: 2168,
++			line: 2188,
+ 			column: 19,
+ 			category: "ordered_protocol_emission",
+ 			note: "Each stream's SKIP_RESULT and STATE are emitted in stream order after collection ends.",

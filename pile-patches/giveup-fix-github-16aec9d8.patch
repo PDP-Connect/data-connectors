@@ -1,0 +1,808 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Patch Author <patch-author@example.invalid>
+Date: Mon, 7 Dec 2026 11:03:58 -0600
+Subject: [PATCH] Keep importing GitHub data when one stream fails
+
+If GitHub cannot return one kind of data, still save the other kinds that are available. Show which kind was incomplete so it can be retried without skipping records.
+
+Recover only marked provider 5xx and malformed-response failures. Preserve authentication, shared rate limits, writer failures, stable records, and the last saved cursor for each unread stream.
+---
+ connector-implementation-index.json           |   2 +-
+ connectors/github/index.ts                    | 264 +++++++++++-------
+ connectors/github/manifest.json               |   2 +-
+ connectors/github/stream-failure.test.ts      | 246 ++++++++++++++++
+ .../scripts/no-await-in-loops-allowlist.ts    |  34 +--
+ 5 files changed, 430 insertions(+), 118 deletions(-)
+ create mode 100644 connectors/github/stream-failure.test.ts
+
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -10942,7 +10942,7 @@
+ 				},
+ 				"connector_key": "github",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
+-				"version": "0.7.11",
++				"version": "0.7.12",
+ 				"display_name": "GitHub",
+ 				"brand": {
+ 					"icon": "icon.svg",
+diff --git a/connectors/github/index.ts b/connectors/github/index.ts
+index 52cb836..0542296 100755
+--- a/connectors/github/index.ts
++++ b/connectors/github/index.ts
+@@ -52,6 +52,7 @@
+  */
+ 
+ import { isMainModule } from "@pdpp/connector-protocol";
++import { RetryExhaustedError } from "@pdpp/connector-protocol/http-retry";
+ import {
+ 	buildCollectionRateProgress,
+ 	buildPacingStateFields,
+@@ -61,6 +62,7 @@ import {
+ } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
+ import {
+ 	buildDetailCoverageMessage,
++	type CollectContext,
+ 	createConnectorFailure,
+ 	type EmittedMessage,
+ 	nowIso,
+@@ -262,6 +264,32 @@ function githubRetryAfter(
+ 	return String(Math.max(0, Math.ceil(resetSeconds - Date.now() / 1000)));
+ }
+ 
++// Mark failures at the provider boundary. A collector's writer or progress error
++// must not be mistaken for an unread provider response.
++const unreadGithubResponses = new WeakSet<Error>();
++
++function unreadGithubResponse(error: Error): Error {
++	unreadGithubResponses.add(error);
++	return error;
++}
++
++function parseGithubJson<T>(body: string): T {
++	try {
++		return JSON.parse(body) as T;
++	} catch (error) {
++		if (error instanceof SyntaxError) unreadGithubResponse(error);
++		throw error;
++	}
++}
++
++function malformedGithubResponse(message: string): Error {
++	return unreadGithubResponse(
++		createConnectorFailure("github_malformed_response", message, {
++			retryable: true,
++		}),
++	);
++}
++
+ async function gh<T>(
+ 	ctx: StreamCtx,
+ 	path: string,
+@@ -338,17 +366,35 @@ async function gh<T>(
+ 				{ cause: error },
+ 			);
+ 		}
++		// Only a verified 5xx retry exhaustion is stream-local. Account-wide
++		// rate limits above, auth, and other governor or writer errors still throw.
++		if (error instanceof RetryExhaustedError) {
++			const cause = error.originalCause;
++			if (
++				cause &&
++				typeof cause === "object" &&
++				"status" in cause &&
++				typeof cause.status === "number" &&
++				cause.status >= 500 &&
++				cause.status < 600
++			) {
++				unreadGithubResponse(error);
++			}
++		}
+ 		throw error;
+ 	}
+ 	if (isGithubBadCredentials(raw)) {
+ 		throw new Error("github_auth_failed");
+ 	}
+ 	if (raw.status < 200 || raw.status >= 300) {
+-		throw new Error(
++		const error = new Error(
+ 			`github_http_${String(raw.status)}: ${raw.body.slice(0, 200)}`,
+ 		);
++		throw raw.status >= 500 && raw.status < 600
++			? unreadGithubResponse(error)
++			: error;
+ 	}
+-	const data = JSON.parse(raw.body) as T;
++	const data = parseGithubJson<T>(raw.body);
+ 	const nextUrl = parseNextLink(raw.link);
+ 	return { data, nextUrl };
+ }
+@@ -467,22 +513,38 @@ async function ghGraphQl<T>(
+ 				{ cause: error },
+ 			);
+ 		}
++		// Only a verified 5xx retry exhaustion is stream-local. Account-wide
++		// rate limits above, auth, and other governor or writer errors still throw.
++		if (error instanceof RetryExhaustedError) {
++			const cause = error.originalCause;
++			if (
++				cause &&
++				typeof cause === "object" &&
++				"status" in cause &&
++				typeof cause.status === "number" &&
++				cause.status >= 500 &&
++				cause.status < 600
++			) {
++				unreadGithubResponse(error);
++			}
++		}
+ 		throw error;
+ 	}
+ 	if (isGithubBadCredentials(raw)) {
+ 		throw new Error("github_auth_failed");
+ 	}
+ 	if (raw.status < 200 || raw.status >= 300) {
+-		throw new Error(
++		const error = new Error(
+ 			`github_http_${String(raw.status)}: ${raw.body.slice(0, 200)}`,
+ 		);
++		throw raw.status >= 500 && raw.status < 600
++			? unreadGithubResponse(error)
++			: error;
+ 	}
+-	const parsed = JSON.parse(raw.body) as GitHubGraphQlResponse;
++	const parsed = parseGithubJson<GitHubGraphQlResponse>(raw.body);
+ 	if (parsed.errors && parsed.errors.length > 0) {
+-		throw createConnectorFailure(
+-			"github_malformed_response",
++		throw malformedGithubResponse(
+ 			`GitHub GraphQL request failed: ${parsed.errors.map((e) => e.message ?? e.type ?? "unknown error").join("; ")}`,
+-			{ retryable: true },
+ 		);
+ 	}
+ 	return parsed as T;
+@@ -490,10 +552,8 @@ async function ghGraphQl<T>(
+ 
+ function parseGithubListResponse<T>(data: unknown, stream: string): T[] {
+ 	if (!Array.isArray(data)) {
+-		throw createConnectorFailure(
+-			"github_malformed_response",
++		throw malformedGithubResponse(
+ 			`GitHub ${stream} list returned a malformed 200 response; collection is incomplete`,
+-			{ retryable: true },
+ 		);
+ 	}
+ 	return data as T[];
+@@ -1126,10 +1186,8 @@ function parsePrSearchResponse(data: unknown): {
+ 	total_count: number;
+ } {
+ 	if (!data || typeof data !== "object") {
+-		throw createConnectorFailure(
+-			"github_malformed_response",
++		throw malformedGithubResponse(
+ 			"GitHub pull-request search returned a malformed 200 response; collection is incomplete",
+-			{ retryable: true },
+ 		);
+ 	}
+ 	const { items, total_count: totalCount } = data as {
+@@ -1137,18 +1195,14 @@ function parsePrSearchResponse(data: unknown): {
+ 		total_count?: unknown;
+ 	};
+ 	if (!(Array.isArray(items) && Number.isInteger(totalCount))) {
+-		throw createConnectorFailure(
+-			"github_malformed_response",
++		throw malformedGithubResponse(
+ 			"GitHub pull-request search returned a malformed 200 response; collection is incomplete",
+-			{ retryable: true },
+ 		);
+ 	}
+ 	const count = totalCount as number;
+ 	if (count < 0 || count < items.length || (count > 0 && items.length === 0)) {
+-		throw createConnectorFailure(
+-			"github_malformed_response",
++		throw malformedGithubResponse(
+ 			"GitHub pull-request search returned a malformed 200 response; collection is incomplete",
+-			{ retryable: true },
+ 		);
+ 	}
+ 	return { items: items as GitHubIssue[], total_count: count };
+@@ -1381,10 +1435,8 @@ async function drainPrSearchWindow(
+ 			page = await gh<GitHubSearchResponse>(ctx, path, {}, pageExtra);
+ 		} catch (error) {
+ 			if (error instanceof SyntaxError) {
+-				throw createConnectorFailure(
+-					"github_malformed_response",
++				throw malformedGithubResponse(
+ 					"GitHub pull-request search returned invalid JSON in a 200 response; collection is incomplete",
+-					{ retryable: true },
+ 				);
+ 			}
+ 			throw error;
+@@ -2011,6 +2063,96 @@ export async function collectGists(ctx: StreamCtx): Promise<void> {
+ 	});
+ }
+ 
++export async function collectGithub(
++	{
++		state,
++		requested,
++		credentials,
++		emit,
++		emitRecord,
++		progress,
++		reportStreamFailure,
++	}: CollectContext,
++	governor?: ConnectorHttpGovernor,
++): Promise<void> {
++	const token =
++		credentials.GITHUB_PERSONAL_ACCESS_TOKEN || credentials.GITHUB_TOKEN;
++	if (!token) {
++		throw new Error("github_auth_failed");
++	}
++	// Warm-start the adaptive rate controller from the prior run's learned
++	// interval (line 1 of the seam: restore).
++	const httpGovernor = governor ?? restoreGithubPacing(state);
++	const ctx: StreamCtx = {
++		token,
++		state,
++		requested,
++		emit,
++		emitRecord,
++		httpGovernor,
++		progress,
++	};
++
++	const collectors = [
++		[["user", "user_stats"], collectUser],
++		[["repositories"], collectRepositories],
++		[["starred"], collectStarred],
++		[["issues"], collectIssues],
++		[["pull_requests"], collectPullRequests],
++		[["gists"], collectGists],
++		[["events"], collectEvents],
++		[["contributions"], collectContributions],
++		[["pinned_repositories"], collectPinnedRepositories],
++		[["organizations"], collectOrganizations],
++	] as const;
++	await collectors.reduce(async (preceding, [streams, collect]) => {
++		await preceding;
++		const affected = streams.filter((stream) => requested.has(stream));
++		if (!affected.length) return;
++		try {
++			await collect(ctx);
++		} catch (error) {
++			if (!(error instanceof Error && unreadGithubResponses.has(error)))
++				throw error;
++			await affected.reduce(async (reported, stream) => {
++				await reported;
++				const message = `Could not finish reading GitHub ${stream}`;
++				if (reportStreamFailure) {
++					await reportStreamFailure(stream, message, { retryable: true });
++				} else {
++					await emit({
++						type: "SKIP_RESULT",
++						stream,
++						reason: "stream_collection_failed",
++						message,
++						recovery_hint: { action: "retry_by_runtime", retryable: true },
++					});
++				}
++			}, Promise.resolve());
++		}
++	}, Promise.resolve());
++
++	// Surface the controller's live rate to the operator (legibility) using the
++	// shared helper — a connector author never hand-rolls rate observability.
++	const collectionRate = buildCollectionRateProgress(httpGovernor);
++	if (collectionRate) {
++		console.error("[github-debug] collection rate", collectionRate);
++	}
++	// Persist the FINAL learned interval so the next run warm-starts from it.
++	// It rides the already-declared `user` stream cursor (re-emitted here,
++	// last-write-wins, merged with the fingerprint cursor collectUser built).
++	// Skipped when `user` was not collected — warm-start simply does not
++	// persist this run rather than emitting a STATE for an undeclared stream.
++	const pacingFields = buildPacingStateFields(httpGovernor);
++	if (ctx.userCursor && Object.keys(pacingFields).length > 0) {
++		await emit({
++			type: "STATE",
++			stream: "user",
++			cursor: { ...ctx.userCursor, ...pacingFields },
++		});
++	}
++}
++
+ if (isMainModule(import.meta.url)) {
+ 	runConnector({
+ 		name: "github",
+@@ -2021,82 +2163,6 @@ if (isMainModule(import.meta.url)) {
+ 			kind: "env",
+ 			required: [["GITHUB_PERSONAL_ACCESS_TOKEN", "GITHUB_TOKEN"]],
+ 		},
+-		async collect({
+-			state,
+-			requested,
+-			credentials,
+-			emit,
+-			emitRecord,
+-			progress,
+-		}) {
+-			const token =
+-				credentials.GITHUB_PERSONAL_ACCESS_TOKEN || credentials.GITHUB_TOKEN;
+-			if (!token) {
+-				throw new Error("github_auth_failed");
+-			}
+-			// Warm-start the adaptive rate controller from the prior run's learned
+-			// interval (line 1 of the seam: restore).
+-			const httpGovernor = restoreGithubPacing(state);
+-			const ctx: StreamCtx = {
+-				token,
+-				state,
+-				requested,
+-				emit,
+-				emitRecord,
+-				httpGovernor,
+-				progress,
+-			};
+-
+-			if (requested.has("user") || requested.has("user_stats")) {
+-				await collectUser(ctx);
+-			}
+-			if (requested.has("repositories")) {
+-				await collectRepositories(ctx);
+-			}
+-			if (requested.has("starred")) {
+-				await collectStarred(ctx);
+-			}
+-			if (requested.has("issues")) {
+-				await collectIssues(ctx);
+-			}
+-			if (requested.has("pull_requests")) {
+-				await collectPullRequests(ctx);
+-			}
+-			if (requested.has("gists")) {
+-				await collectGists(ctx);
+-			}
+-			if (requested.has("events")) {
+-				await collectEvents(ctx);
+-			}
+-			if (requested.has("contributions")) {
+-				await collectContributions(ctx);
+-			}
+-			if (requested.has("pinned_repositories")) {
+-				await collectPinnedRepositories(ctx);
+-			}
+-			if (requested.has("organizations")) {
+-				await collectOrganizations(ctx);
+-			}
+-
+-			// Surface the controller's live rate to the operator (legibility) using the
+-			// shared helper — a connector author never hand-rolls rate observability.
+-			const collectionRate = buildCollectionRateProgress(httpGovernor);
+-			if (collectionRate) {
+-				console.error("[github-debug] collection rate", collectionRate);
+-			}
+-			// Persist the FINAL learned interval so the next run warm-starts from it.
+-			// It rides the already-declared `user` stream cursor (re-emitted here,
+-			// last-write-wins, merged with the fingerprint cursor collectUser built).
+-			// Skipped when `user` was not collected — warm-start simply does not
+-			// persist this run rather than emitting a STATE for an undeclared stream.
+-			const pacingFields = buildPacingStateFields(httpGovernor);
+-			if (ctx.userCursor && Object.keys(pacingFields).length > 0) {
+-				await emit({
+-					type: "STATE",
+-					stream: "user",
+-					cursor: { ...ctx.userCursor, ...pacingFields },
+-				});
+-			}
+-		},
++		collect: (ctx) => collectGithub(ctx),
+ 	});
+ }
+diff --git a/connectors/github/manifest.json b/connectors/github/manifest.json
+index cd87913..fb4cfc7 100644
+--- a/connectors/github/manifest.json
++++ b/connectors/github/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "github",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/github",
+-	"version": "0.7.11",
++	"version": "0.7.12",
+ 	"display_name": "GitHub",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/github/stream-failure.test.ts b/connectors/github/stream-failure.test.ts
+new file mode 100644
+index 0000000..02c2226
+--- /dev/null
++++ b/connectors/github/stream-failure.test.ts
+@@ -0,0 +1,246 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++
++import assert from "node:assert/strict";
++import test from "node:test";
++import type {
++	CollectContext,
++	EmittedMessage,
++} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
++import { collectGithub, createGithubHttpGovernor } from "./index.ts";
++
++const day = "2026-05-01T00:00:00Z";
++
++async function fixture(
++	streams: string[],
++	reply: (path: string) => Response,
++	check: (
++		run: (emitError?: Error) => Promise<void>,
++		seen: string[],
++		messages: EmittedMessage[],
++		records: string[],
++	) => Promise<void>,
++): Promise<void> {
++	const original = globalThis.fetch;
++	const seen: string[] = [];
++	const messages: EmittedMessage[] = [];
++	const records: string[] = [];
++	globalThis.fetch = async (url) => {
++		const path = new URL(String(url)).pathname;
++		seen.push(path);
++		return reply(path);
++	};
++	let time = 0;
++	const advance = (ms: number): void => {
++		time += ms;
++	};
++	const governor = createGithubHttpGovernor({
++		now: () => time,
++		sleep: advance,
++		retrySleep: advance,
++	});
++	const run = (emitError?: Error): Promise<void> =>
++		collectGithub(
++			{
++				credentials: { GITHUB_TOKEN: "fixture-only" },
++				state: {},
++				requested: new Map(streams.map((name) => [name, { name }])),
++				emit: async (message: EmittedMessage) => {
++					messages.push(message);
++				},
++				emitRecord: async (stream: string, row: Record<string, unknown>) => {
++					if (emitError) throw emitError;
++					records.push(`${stream}:${String(row.id)}`);
++				},
++				progress: async () => {},
++			} as CollectContext,
++			governor,
++		);
++	try {
++		await check(run, seen, messages, records);
++	} finally {
++		globalThis.fetch = original;
++	}
++}
++
++function healthy(path: string): Response {
++	switch (path) {
++		case "/user/repos":
++			return Response.json([
++				{
++					id: 11,
++					full_name: "fixture/repository",
++					updated_at: day,
++					pushed_at: day,
++				},
++			]);
++		case "/user/starred":
++			return Response.json([
++				{ starred_at: day, repo: { id: 12, full_name: "fixture/star" } },
++			]);
++		case "/issues":
++			return Response.json([{ id: 13, updated_at: day }]);
++		case "/gists":
++			return Response.json([{ id: "fixture-gist", updated_at: day }]);
++		default:
++			throw new Error(`unexpected fixture endpoint: ${path}`);
++	}
++}
++
++test("exhausted repository 5xx leaves independent starred, issues and gists complete", async () => {
++	await fixture(
++		["repositories", "starred", "issues", "gists"],
++		(path) =>
++			path === "/user/repos"
++				? new Response("fixture payload", { status: 503 })
++				: healthy(path),
++		async (run, seen, messages, records) => {
++			await run();
++			assert.deepEqual(seen, [
++				"/user/repos",
++				"/user/repos",
++				"/user/repos",
++				"/user/repos",
++				"/user/starred",
++				"/issues",
++				"/gists",
++			]);
++			assert.deepEqual(records, [
++				"starred:12",
++				"issues:13",
++				"gists:fixture-gist",
++			]);
++			assert.deepEqual(
++				messages
++					.filter(({ type }) => type === "STATE")
++					.map(({ stream }) => stream),
++				["starred", "issues", "gists"],
++			);
++			const skips = messages.filter(({ type }) => type === "SKIP_RESULT");
++			assert.deepEqual(skips, [
++				{
++					type: "SKIP_RESULT",
++					stream: "repositories",
++					reason: "stream_collection_failed",
++					message: "Could not finish reading GitHub repositories",
++					recovery_hint: { action: "retry_by_runtime", retryable: true },
++				},
++			]);
++		},
++	);
++});
++
++test("invalid JSON in the shared profile reports only both requested profile streams", async () => {
++	await fixture(
++		["user", "user_stats", "starred"],
++		(path) => (path === "/user" ? new Response("{") : healthy(path)),
++		async (run, seen, messages, records) => {
++			await run();
++			assert.deepEqual(seen, ["/user", "/user/starred"]);
++			assert.deepEqual(records, ["starred:12"]);
++			assert.deepEqual(
++				messages
++					.filter(({ type }) => type === "STATE")
++					.map(({ stream }) => stream),
++				["starred"],
++			);
++			assert.deepEqual(
++				messages
++					.filter(({ type }) => type === "SKIP_RESULT")
++					.map(({ stream, reason, recovery_hint }) => [
++						stream,
++						reason,
++						recovery_hint?.retryable,
++					]),
++				[
++					["user", "stream_collection_failed", true],
++					["user_stats", "stream_collection_failed", true],
++				],
++			);
++		},
++	);
++});
++
++test("an account-wide failure stops the run instead of reporting a stream skip", async () => {
++	for (const status of [401, 429]) {
++		await fixture(
++			["repositories", "starred"],
++			() => new Response("", { status }),
++			async (run, seen, messages, records) => {
++				await assert.rejects(
++					run(),
++					(error) =>
++						error instanceof Error &&
++						(status === 401
++							? error.message === "github_auth_failed"
++							: error.message ===
++									"github_http_429: GitHub rate limit exhausted after bounded retries" &&
++								error.cause instanceof Error &&
++								error.cause.message === "github_rate_limited"),
++				);
++
++				assert.ok(
++					seen.length > 0 && seen.every((path) => path === "/user/repos"),
++				);
++				assert.deepEqual(messages, []);
++				assert.deepEqual(records, []);
++			},
++		);
++	}
++});
++
++test("a record writer SyntaxError is never mistaken for provider JSON failure", async () => {
++	await fixture(
++		["repositories", "starred"],
++		healthy,
++		async (run, seen, messages) => {
++			const failure = new SyntaxError("fixture writer failure");
++			await assert.rejects(run(failure), (error) => error === failure);
++			assert.deepEqual(seen, ["/user/repos"]);
++			assert.deepEqual(messages, []);
++		},
++	);
++});
++
++test("a later malformed repository page keeps the saved prefix without a repository checkpoint", async () => {
++	let pages = 0;
++	await fixture(
++		["repositories", "gists"],
++		(path) => {
++			if (path !== "/user/repos") return healthy(path);
++			if (++pages === 2) return Response.json({ unexpected: [] });
++			return Response.json(
++				[
++					{
++						id: 11,
++						full_name: "fixture/repository",
++						updated_at: day,
++						pushed_at: day,
++					},
++				],
++				{
++					headers: {
++						link: '<https://api.github.com/user/repos?page=2>; rel="next"',
++					},
++				},
++			);
++		},
++		async (run, seen, messages, records) => {
++			await run();
++			assert.deepEqual(seen, ["/user/repos", "/user/repos", "/gists"]);
++			assert.deepEqual(records, ["repositories:11", "gists:fixture-gist"]);
++			assert.deepEqual(
++				messages
++					.filter(({ type }) => type === "STATE")
++					.map(({ stream }) => stream),
++				["gists"],
++			);
++			assert.deepEqual(
++				messages
++					.filter(({ type }) => type === "SKIP_RESULT")
++					.map(({ stream, reason }) => [stream, reason]),
++				[["repositories", "stream_collection_failed"]],
++			);
++		},
++	);
++});
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+index e6011b4..3d3a7a8 100644
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -2401,119 +2401,119 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 737,
++			line: 797,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 771,
++			line: 831,
+ 			column: 3,
+ 			category: "dependent_pagination",
+ 			note: "guardGithubPagination(): next request depends on the prior page's cursor/offset/response",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 865,
++			line: 925,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 897,
++			line: 957,
+ 			column: 3,
+ 			category: "dependent_pagination",
+ 			note: "guardGithubPagination(): next request depends on the prior page's cursor/offset/response",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 1010,
++			line: 1070,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 1052,
++			line: 1112,
+ 			column: 3,
+ 			category: "dependent_pagination",
+ 			note: "guardGithubPagination(): next request depends on the prior page's cursor/offset/response",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 1321,
++			line: 1375,
+ 			column: 16,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitPullRequestItem(): Collection Profile protocol emission requiring in-order delivery",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 1361,
++			line: 1415,
+ 			column: 3,
+ 			category: "dependent_pagination",
+ 			note: "guardGithubPagination(): next request depends on the prior page's cursor/offset/response",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 1464,
++			line: 1516,
+ 			column: 18,
+ 			category: "dependent_pagination",
+ 			note: "drainPrSearchWindow(): next request depends on the prior page's cursor/offset/response",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 1586,
++			line: 1638,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 1662,
++			line: 1714,
+ 			column: 3,
+ 			category: "dependent_pagination",
+ 			note: "gh(): events page fetch; the emit-side cursor stop (no upstream since param) means each page's stop decision depends on the prior page's items",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 1793,
++			line: 1845,
+ 			column: 3,
+ 			category: "provider_pacing_backpressure",
+ 			note: "ghGraphQl(): per-calendar-year contribution window request, sharing the run's rate governor with every REST call",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 1815,
++			line: 1867,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 1888,
++			line: 1940,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery (pinned_repositories)",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 1928,
++			line: 1980,
+ 			column: 3,
+ 			category: "dependent_pagination",
+ 			note: "guardGithubPagination(): next request depends on the prior page's cursor/offset/response",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 1948,
++			line: 2000,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery (organizations)",
+ 		},
+ 		{
+ 			path: "connectors/github/index.ts",
+-			line: 1978,
++			line: 2030,
+ 			column: 3,
+ 			category: "dependent_pagination",
+ 			note: "guardGithubPagination(): next request depends on the prior page's cursor/offset/response",

@@ -1,0 +1,319 @@
+From d53e5240f12aec07aa7d6aa22d222d0f855bac9f Mon Sep 17 00:00:00 2001
+From: Connector contributor <connector-contributor@example.invalid>
+Date: Mon, 7 Dec 2026 10:59:51 -0600
+Subject: [PATCH] Keep your WHOOP profile when history is unavailable
+
+If WHOOP cannot return your activity history, your profile and body record still save. The history streams say what could not be read and retry without marking the missing window complete.
+
+Leave account-wide authorization and rate-limit errors fatal and preserve already emitted records. This change is based on 16aec9d8043d9c5a9ea2d9fa0c6bee478088e8b6.
+
+diff --git a/connectors/whoop/index.ts b/connectors/whoop/index.ts
+index 698f944..9e1a483 100644
+--- a/connectors/whoop/index.ts
++++ b/connectors/whoop/index.ts
+@@ -478,6 +478,7 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
+ 		earliestAggregateCursor(args.state, args.requested),
+ 	);
+ 	let windows = 0;
++	let historyIncomplete = false;
+ 	while (start < args.now) {
+ 		if (windows >= MAX_WINDOWS) {
+ 			throw new Error(
+@@ -488,9 +489,26 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
+ 			Math.min(addDays(start, WINDOW_DAYS).getTime(), args.now.getTime()),
+ 		);
+ 		const path = cyclesPath(bootstrap.user.id, start, end);
+-		const records = parseCyclesResponse(
+-			assertSourceResponse(await args.fetchPath(path), "cycles/details"),
+-		);
++		let response: WhoopFetchResult | undefined;
++		let records: WhoopCycleRecord[];
++		try {
++			response = await args.fetchPath(path);
++			records = parseCyclesResponse(
++				assertSourceResponse(response, "cycles/details"),
++			);
++		} catch (error) {
++			// Auth and account-wide throttling still stop the run.
++			if (
++				response?.status === 401 ||
++				response?.status === 403 ||
++				response?.status === 429 ||
++				(error instanceof Error && error.name === "AbortError")
++			) {
++				throw error;
++			}
++			historyIncomplete = true;
++			break;
++		}
+ 		for (const record of records) {
+ 			await emitAggregateRecord(record, args.requested, args.emitRecord);
+ 		}
+@@ -499,11 +517,22 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
+ 	}
+ 
+ 	for (const stream of requestedAggregates) {
+-		await args.emit({
+-			type: "STATE",
+-			stream,
+-			cursor: { through: args.now.toISOString() },
+-		});
++		await args.emit(
++			historyIncomplete
++				? {
++						type: "SKIP_RESULT",
++						stream,
++						reason: "whoop_history_unreadable",
++						message:
++							"WHOOP history could not be read completely. The next run will try again.",
++						recovery_hint: { action: "retry_by_runtime", retryable: true },
++					}
++				: {
++						type: "STATE",
++						stream,
++						cursor: { through: args.now.toISOString() },
++					},
++		);
+ 	}
+ }
+ 
+diff --git a/connectors/whoop/integration.test.ts b/connectors/whoop/integration.test.ts
+index dd946bc..5c6cb4d 100644
+--- a/connectors/whoop/integration.test.ts
++++ b/connectors/whoop/integration.test.ts
+@@ -251,7 +251,7 @@ test("WHOOP workout projection keeps both bounds of a half-open source interval"
+ 	);
+ });
+ 
+-test("collectWhoop rejects bootstrap and aggregate schema drift", async () => {
++test("collectWhoop rejects bootstrap schema drift", async () => {
+ 	const harness = makeRecordingEmit(validateRecord);
+ 	await assert.rejects(
+ 		collectWhoop({
+@@ -263,19 +263,100 @@ test("collectWhoop rejects bootstrap and aggregate schema drift", async () => {
+ 			state: {},
+ 		}),
+ 	);
+-	await assert.rejects(
+-		collectWhoop({
++});
++
++const syntheticHistoryBootstrap = {
++	account: {
++		id: 1,
++		username: "synthetic",
++		email: "synthetic@example.com",
++		type: "synthetic",
++		user_id: 1,
++		created_at: "2025-01-01T00:00:00.000Z",
++	},
++	user: { id: 1, first_name: "Synthetic", last_name: "Example" },
++	membership: { status: "synthetic", in_effect: true },
++};
++const historyStreams = ["cycles", "recoveries", "sleeps", "workouts"];
++
++for (const [label, failedWindow, failure] of [
++	["HTTP 503", 1, { status: 503, json: null }],
++	["invalid JSON", 1, { status: 200, json: null, invalidJson: true }],
++	["schema drift", 1, { status: 200, json: { unexpected: true } }],
++	["network response", 1, { status: 0, json: null }],
++	["transport failure after a usable window", 2, new Error("synthetic transport failure")],
++] as const) {
++	test(`WHOOP history ${label} leaves profile and body complete`, async () => {
++		const harness = makeRecordingEmit(validateRecord);
++		let windows = 0;
++		await collectWhoop({
+ 			emit: harness.emit,
+ 			emitRecord: harness.emitRecord,
+-			fetchPath: scriptedFetch(await fixture("bootstrap.json"), [
+-				{ cycle: { id: "drift" } },
+-			]).fetch,
++			fetchPath: async (path) => {
++				if (path.startsWith("/users-service")) {
++					return { status: 200, json: syntheticHistoryBootstrap };
++				}
++				windows += 1;
++				if (windows === failedWindow) {
++					if (failure instanceof Error) throw failure;
++					return failure;
++				}
++				return { status: 200, json: [{ cycle: { id: 42 }, sleeps: [] }] };
++			},
+ 			now: NOW,
+-			requested: new Set(["cycles"]),
++			requested: new Set(["profile", "body", ...historyStreams]),
+ 			state: {},
+-		}),
+-	);
+-});
++		});
++		assert.equal(windows, failedWindow);
++		assert.deepEqual(
++			harness.emitted.map(({ stream }) => stream),
++			failedWindow === 1 ? ["profile", "body"] : ["profile", "body", "cycles"],
++		);
++		assert.deepEqual(
++			harness.protocolMessages.flatMap((message) =>
++				message.type === "STATE" ? [message.stream] : [],
++			),
++			["profile", "body"],
++		);
++		assert.deepEqual(
++			harness.protocolMessages.flatMap((message) =>
++				message.type === "SKIP_RESULT"
++					? [[message.stream, message.reason, message.recovery_hint]]
++					: [],
++			),
++			historyStreams.map((stream) => [
++				stream,
++				"whoop_history_unreadable",
++				{ action: "retry_by_runtime", retryable: true },
++			]),
++		);
++	});
++}
++
++for (const [status, pattern] of [
++	[401, /owner_repair_required/u],
++	[403, /owner_repair_required/u],
++	[429, /rate_limited/u],
++] as const) {
++	test(`WHOOP history ${status} still fails account-wide`, async () => {
++		const harness = makeRecordingEmit(validateRecord);
++		await assert.rejects(
++			collectWhoop({
++				emit: harness.emit,
++				emitRecord: harness.emitRecord,
++				fetchPath: async (path) =>
++					path.startsWith("/users-service")
++						? { status: 200, json: syntheticHistoryBootstrap }
++						: { status, json: null },
++				now: NOW,
++				requested: new Set(["cycles"]),
++				state: {},
++			}),
++			pattern,
++		);
++		assert.deepEqual(harness.protocolMessages, []);
++	});
++}
+ 
+ test("collectWhoop names a page transport failure as a network error", async () => {
+ 	const harness = makeRecordingEmit(validateRecord);
+diff --git a/connectors/whoop/manifest.json b/connectors/whoop/manifest.json
+index a04ff72..7e1877c 100644
+--- a/connectors/whoop/manifest.json
++++ b/connectors/whoop/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "whoop",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
+-	"version": "0.1.37",
++	"version": "0.1.38",
+ 	"display_name": "WHOOP",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -40,6 +40,9 @@
+ 			"rationale": "Live owner testing proved all six streams and checkpointed session reuse; first connection still requires the owner to sign in through the isolated WHOOP browser profile. Promoted to supported by the repository owner for stable parity with the WHOOP connector already shipped in the production desktop app."
+ 		}
+ 	},
++	"reason_display_messages": {
++		"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
++	},
+ 	"streams": [
+ 		{
+ 			"name": "profile",
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -31210,7 +31210,7 @@
+ 				},
+ 				"connector_key": "whoop",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
+-				"version": "0.1.37",
++				"version": "0.1.38",
+ 				"display_name": "WHOOP",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -31245,6 +31245,9 @@
+ 						"rationale": "Live owner testing proved all six streams and checkpointed session reuse; first connection still requires the owner to sign in through the isolated WHOOP browser profile. Promoted to supported by the repository owner for stable parity with the WHOOP connector already shipped in the production desktop app."
+ 					}
+ 				},
++				"reason_display_messages": {
++					"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
++				},
+ 				"streams": [
+ 					{
+ 						"name": "profile",
+diff --git a/packages/polyfill-connectors/src/manifest-library-metadata.json b/packages/polyfill-connectors/src/manifest-library-metadata.json
+--- a/packages/polyfill-connectors/src/manifest-library-metadata.json
++++ b/packages/polyfill-connectors/src/manifest-library-metadata.json
+@@ -1000,6 +1000,15 @@
+ 			}
+ 		}
+ 	},
++	{
++		"file": "whoop.json",
++		"manifest": {
++			"connector_key": "whoop",
++			"reason_display_messages": {
++				"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
++			}
++		}
++	},
+ 	{
+ 		"file": "whoop_browser.json",
+ 		"manifest": {
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -5453,42 +5453,42 @@
+ 		},
+ 		{
+ 			path: "connectors/whoop/index.ts",
+-			line: 492,
+-			column: 25,
++			line: 495,
++			column: 15,
+ 			category: "provider_pacing_backpressure",
+ 			note: "fetchPath(): bounded WHOOP history windows stay sequential to avoid provider pressure",
+ 		},
+ 		{
+ 			path: "connectors/whoop/index.ts",
+-			line: 495,
++			line: 513,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitAggregateRecord(): records preserve WHOOP window order before cursor state",
+ 		},
+ 		{
+ 			path: "connectors/whoop/index.ts",
+-			line: 502,
++			line: 520,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "emit(): stream cursor state follows all covered WHOOP records",
+ 		},
+ 		{
+ 			path: "connectors/whoop/integration.test.ts",
+-			line: 659,
++			line: 740,
+ 			column: 37,
+ 			category: "test_assertion_sequencing",
+ 			note: "authorizationFor(): each case swaps the page globals (document, localStorage, fetch) in and out, so cookie cases run one at a time",
+ 		},
+ 		{
+ 			path: "connectors/whoop/integration.test.ts",
+-			line: 676,
++			line: 757,
+ 			column: 29,
+ 			category: "test_assertion_sequencing",
+ 			note: "authorizationFor(): each case swaps the page globals (document, localStorage, fetch) in and out, so stored-token cases run one at a time",
+ 		},
+ 		{
+ 			path: "connectors/whoop/integration.test.ts",
+-			line: 721,
++			line: 802,
+ 			column: 37,
+ 			category: "test_assertion_sequencing",
+ 			note: "authorizationFor(): each case swaps the page globals (document, localStorage, fetch) in and out, so empty-token cases run one at a time",
