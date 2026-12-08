@@ -2579,7 +2579,7 @@ function isOrdinaryMemoriesRefusal(result: ChatGptFetchResult): boolean {
 	const description = JSON.stringify(result.json).replace(/[_-]+/gu, " ");
 	if (
 		CHATGPT_MANUAL_ACTION_RE.test(description) ||
-		/\b(?:two factor|manual action|verification|authentication|auth required|signed out|security check|unauthori[sz]ed|(?:sign|log) ?in required|(?:invalid|expired|missing) token|token (?:is )?(?:expired|invalid|missing|required)|session (?:has |is )?(?:expired|invalid|required)|throttl\w*|rate limit\w*|too many requests)\b/iu.test(
+		/\b(?:two factor|manual action|verification|authentication|auth required|insufficient scope|permissions?|credentials?|signed out|security check|unauthori[sz]ed|(?:sign|log) ?in required|(?:invalid|expired|missing) token|token (?:is )?(?:expired|invalid|missing|required)|session (?:has |is )?(?:expired|invalid|required)|throttl\w*|rate limit\w*|too many requests)\b/iu.test(
 			description,
 		)
 	) {
@@ -2587,24 +2587,28 @@ function isOrdinaryMemoriesRefusal(result: ChatGptFetchResult): boolean {
 	}
 
 	const { error } = result.json;
-	const details = isChatGptJsonObject(error) ? error : null;
+	const errorEnvelope = isChatGptJsonObject(error) ? error : null;
+	const nestedDetails = [result.json.details, errorEnvelope?.details].filter(
+		isChatGptJsonObject,
+	);
+	const codes = [result.json, errorEnvelope, ...nestedDetails]
+		.flatMap((envelope) => [
+			envelope?.code,
+			envelope?.error_code,
+			envelope?.type,
+		])
+		.filter((code) => code !== undefined);
 	const isPolicyCode = (code: unknown) =>
 		typeof code === "string" &&
 		/^(?:memory|memories)_(?:disabled|not_enabled|blocked_by_policy)$/u.test(
 			code,
 		);
-	const codes = [
-		result.json.code,
-		result.json.error_code,
-		details?.code,
-		details?.error_code,
-	].filter((code) => code !== undefined);
 	if (codes.length > 0) return codes.every(isPolicyCode);
 
-	const message = details ? details.message : error;
+	const message = errorEnvelope ? errorEnvelope.message : error;
 	return (
 		typeof message === "string" &&
-		/\b(?:(?:memor(?:y|ies)) (?:is |are )?(?:disabled|not enabled|blocked)|blocked by (?:workspace|account) (?:security )?policy)\b/iu.test(
+		/\b(?:(?:memor(?:y|ies)) (?:is |are )?(?:disabled|not enabled)|blocked by (?:workspace|account) (?:security )?policy)\b|^memor(?:y|ies) (?:is |are )?blocked for this account\.?$/iu.test(
 			message,
 		)
 	);

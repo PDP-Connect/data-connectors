@@ -14268,17 +14268,18 @@ test("collectChatGpt: a verified memories refusal preserves conversations and me
 	);
 });
 
-for (const message of [
-	"Memory is blocked for this account",
-	"Blocked by workspace policy",
-	"Memory is disabled by workspace security policy",
+for (const error of [
+	{ message: "Memory is blocked for this account" },
+	{ message: "Blocked by workspace policy" },
+	{ message: "Memory is disabled by workspace security policy" },
+	{ code: "memories_disabled" },
 ]) {
-	test(`collectChatGpt: a memories policy refusal is retryable (${message})`, async () => {
+	test(`collectChatGpt: a memories policy refusal is retryable (${error.message ?? error.code})`, async () => {
 		const { protocol } = await collectWithOversizeMessage(
 			{ name: "messages" },
 			userNode("a0", [], "ordinary fixture", "assistant"),
 			{
-				response: Response.json({ error: { message } }, { status: 403 }),
+				response: Response.json({ error }, { status: 403 }),
 				sessionResponses: [true],
 			},
 		);
@@ -14305,6 +14306,34 @@ for (const [reason, response, sessionResponses] of [
 		{ error: { message: "Data is not available" } },
 		{ error: { code: "insufficient_scope", message: "Data is unavailable" } },
 		{ error: { code: "unknown_code", message: "Blocked by workspace policy" } },
+		{
+			error: {
+				type: "insufficient_scope",
+				message: "Blocked by workspace policy",
+			},
+		},
+		{
+			error: {
+				details: { error_code: "insufficient_scope" },
+				message: "Blocked by workspace policy",
+			},
+		},
+		{
+			error: {
+				message:
+					"Memories are blocked because this credential does not have permission",
+			},
+		},
+		{
+			error: {
+				type: "unknown_refusal_type",
+				message: "Blocked by workspace policy",
+			},
+		},
+		{
+			details: { error_code: "unknown_nested_code" },
+			error: { code: "memories_disabled" },
+		},
 		{ error: { code: "cf_challenge" } },
 		{ error: { code: "challenge_required" } },
 		{ error: { code: "token_expired" } },
