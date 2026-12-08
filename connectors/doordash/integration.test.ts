@@ -28,6 +28,7 @@ import {
 	setConnectorDiagnosticSink,
 } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	collectAllStreams,
@@ -788,4 +789,68 @@ test("a scroll that sends an orders request without a response leaves history in
 	assert.equal(result.nodes.length, 2);
 	assert.equal(result.incompletePage, 2);
 	assert.equal(observeRequest, undefined);
+});
+
+test("collectOrderNodes: a history that keeps returning fresh orders stops at the run budget as truncated", async () => {
+	let tick = 0;
+	let calls = 0;
+	const result = await collectOrderNodes({
+		page: fakePage(),
+		delay: async () => undefined,
+		scrollFn: async () => undefined,
+		budget: new RunBudget({ maxWallClockMs: 30, now: () => tick }),
+		waitForResponseFn: async (_page, action) => {
+			await action();
+			tick += 1;
+			calls += 1;
+			return responseWith(`synthetic-${calls}`);
+		},
+	});
+	assert.equal(result.truncated, true);
+	assert.equal(result.incompletePage, null);
+	assert.equal(result.budgetStoppedPage, 31);
+	assert.equal(result.nodes.length, 31);
+});
+
+test("collectAllStreams: a spent run budget ends the order walk with a retryable skip and no state", async () => {
+	let tick = 0;
+	let call = 0;
+	const harness = makeRecordingEmit(validateRecord);
+	const page = {
+		...fakePage(),
+		waitForResponse: async () => {
+			call += 1;
+			return {
+				ok: () => true,
+				json: async () => graphqlEnvelope([makeOrderNode(`synthetic-${call}`)]),
+			};
+		},
+	} as unknown as Page;
+	await collectAllStreams(
+		makeCtx(harness, ["orders", "order_items"], page),
+		async () => {
+			tick += 1;
+		},
+		new RunBudget({ maxWallClockMs: 5, now: () => tick }),
+	);
+	const skips = harness.protocolMessages.filter(
+		(message) => message.type === "SKIP_RESULT",
+	);
+	assert.deepEqual(
+		skips.map((message) => [message.stream, message.reason]),
+		[
+			["orders", "doordash_orders_run_budget_reached"],
+			["order_items", "doordash_orders_run_budget_reached"],
+		],
+	);
+	for (const skip of skips) {
+		assert.deepEqual(skip.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
+	}
+	assert.equal(
+		harness.protocolMessages.some((message) => message.type === "STATE"),
+		false,
+	);
 });

@@ -10,6 +10,10 @@
 	"connector_key": "doordash",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
 	"version": "0.2.40",
+	"collection_budget": {
+		"max_wall_clock_ms": 1080000,
+		"reason": "The RSS hard timeout defaults to 25 minutes and no host deadline is exposed to this connector. Stop starting order-page scrolls at 18 minutes to leave time for an in-flight page and for reporting what was left unread."
+	},
 	"display_name": "DoorDash",
 	"brand": {
 		"icon": "icon.svg",
@@ -208,6 +212,7 @@
 		}
 	],
 	"reason_display_messages": {
+		"doordash_orders_run_budget_reached": "This sync reached its time limit before your whole DoorDash order history was read. Sync again to retry.",
 		"doordash_orders_response_unreadable": "We couldn't read part of your DoorDash order history, so some orders may be missing. Sync again to retry.",
 		"doordash_orders_response_not_observed": "We couldn't read your DoorDash order history this time. This can mean your account has no orders yet, or that DoorDash changed something on their end — we'll try again on the next scheduled run.",
 		"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your DoorDash order history, so older orders haven't been collected yet. Nothing was lost — the next run picks up more history.",
