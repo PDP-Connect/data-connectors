@@ -34,8 +34,11 @@ export const CONSENT_TIME_FIELDS: Readonly<
 	},
 	anthropic_live: {
 		account_plan: null,
+		account_profile: null,
 		conversations: { field: "create_time", format: "date-time" },
 		messages: { field: "create_time", format: "date-time" },
+		project_documents: { field: "create_time", format: "date-time" },
+		projects: { field: "create_time", format: "date-time" },
 		usage_limits: null,
 	},
 	apple_contacts: {

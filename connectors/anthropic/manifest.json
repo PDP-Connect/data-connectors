@@ -9,7 +9,7 @@
 	},
 	"connector_key": "anthropic",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-	"version": "0.2.82",
+	"version": "0.2.83",
 	"protocol_capabilities": ["BLOB"],
 	"display_name": "Claude (Anthropic)",
 	"brand": {
@@ -82,7 +82,7 @@
 					},
 					"name_source": {
 						"type": "string",
-						"enum": ["browser_menu", "users_json", "none"]
+						"enum": ["browser_menu", "users_json", "account_api", "none"]
 					},
 					"metadata_status": {
 						"type": "string",
