@@ -70,7 +70,7 @@ import {
 } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { createRepairBudget } from "../../packages/polyfill-connectors/src/repair-budget.ts";
 import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
-import { RUN_WALL_CLOCK_BUDGET_MS } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	advanceDetailProgress,
@@ -2436,7 +2436,8 @@ export interface StreamDeps {
 	sleep?: (milliseconds: number) => Promise<void>;
 	/**
 	 * Host run-timeout budget for the owned-list walks (custom GPTs, shared
-	 * links). Its limit is `RUN_WALL_CLOCK_BUDGET_MS`.
+	 * links), counted from the start of the run. Its limit is
+	 * `RUN_WALL_CLOCK_BUDGET_MS`.
 	 */
 	listWalkBudget?: RunBudget;
 	detailGaps?: CollectContext["detailGaps"];
@@ -3519,9 +3520,10 @@ function reportOwnedListStalled(
 }
 
 /**
- * The owned lists are full scans with no resumable position, so a walk cut
- * short by the run budget is incomplete: no STATE, no coverage claim. The
- * records already emitted stay valid and the next sync reads the lists again.
+ * A walk the run budget cut short is incomplete: no coverage claim. Its
+ * records stay valid, and its STATE (written by the walk) names the position
+ * the next sync continues from, so a long list does not stop at the same
+ * place on every sync.
  */
 function reportOwnedListRunBudgetReached(
 	deps: StreamDeps,
@@ -3532,28 +3534,70 @@ function reportOwnedListRunBudgetReached(
 		stream,
 		reason: "owned_list_run_budget_reached",
 		message:
-			"This sync reached its time limit before the full list was read. The next sync reads it again.",
+			"This sync reached its time limit before the full list was read. The next sync continues where this one stopped.",
 		recovery_hint: { action: "retry_by_runtime", retryable: true },
 	});
 }
 
-export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
+/**
+ * Where a custom-GPT walk the run budget ended left off. `cursor` is the
+ * list's own token for the first page not read, so the next sync asks for it
+ * as the list's next page. The counts are of the owned GPTs the walk read
+ * before it, so the walk that finishes can still report the whole list.
+ */
+interface CustomGptsResume {
+	cursor: string;
+	ids_read: number;
+	rejected: number;
+}
+
+function readCustomGptsResume(state: unknown): CustomGptsResume | null {
+	const saved = (state as { list_resume?: Partial<CustomGptsResume> } | null)
+		?.list_resume;
+	if (
+		typeof saved?.cursor !== "string" ||
+		saved.cursor === "" ||
+		!isStateCount(saved.ids_read) ||
+		!isStateCount(saved.rejected)
+	) {
+		return null;
+	}
+	return {
+		cursor: saved.cursor,
+		ids_read: saved.ids_read,
+		rejected: saved.rejected,
+	};
+}
+
+function isStateCount(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+export async function runCustomGptsStream(
+	deps: StreamDeps,
+	state: CollectContext["state"] = {},
+): Promise<void> {
 	deps.emit({
 		type: "PROGRESS",
 		stream: "custom_gpts",
 		message: "Fetching custom GPTs",
 	});
-	let cursor: string | null = null;
+	// A walk the run budget ended on an earlier sync goes on from its token.
+	let resume = readCustomGptsResume(state.custom_gpts);
+	let cursor: string | null = resume?.cursor ?? null;
+	let idsBefore = resume?.ids_read ?? 0;
 	let pages = 0;
 	let anyError = false;
+	let budgetEnded = false;
 	const ids = new Set<string>();
 	const cursors = new Set<string>();
-	let rejected = 0;
+	let rejected = resume?.rejected ?? 0;
 	let consecutiveEmptyPages = 0;
-	do {
+	for (;;) {
 		if (deps.listWalkBudget?.shouldStop()) {
 			reportOwnedListRunBudgetReached(deps, "custom_gpts");
 			anyError = true;
+			budgetEnded = true;
 			break;
 		}
 		const qs = cursor
@@ -3573,6 +3617,14 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 			// they carry no per-gizmo data and are intentionally not read.
 			listKeys: ["items", "gizmos", "cuts"],
 		});
+		if (!page.ok && resume !== null && pages === 0) {
+			// The saved token no longer works: read the list from its top.
+			resume = null;
+			cursor = null;
+			idsBefore = 0;
+			rejected = 0;
+			continue;
+		}
 		if (!page.ok) {
 			deps.emit(page.skip);
 			anyError = true;
@@ -3617,8 +3669,9 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 			anyError = true;
 			break;
 		}
-		if (cursor !== null) cursors.add(cursor);
-	} while (cursor);
+		if (cursor === null) break;
+		cursors.add(cursor);
+	}
 	if (!anyError && rejected > 0) {
 		reportOwnedListStalled(deps, "custom_gpts");
 		anyError = true;
@@ -3633,11 +3686,56 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
 		deps.emit(
 			buildChatGptRejectAwareFullScanCoverageMessage(
 				"custom_gpts",
-				ids.size,
-				ids.size,
+				idsBefore + ids.size,
+				idsBefore + ids.size,
 			),
 		);
+	} else if (budgetEnded && cursor !== null && pages > 0) {
+		// Every page before the token is read and emitted: the checkpoint says
+		// where to go on, and claims no list the walk did not finish.
+		deps.emit({
+			type: "STATE",
+			stream: "custom_gpts",
+			cursor: {
+				fetched_at: stateFetchedAt(deps),
+				list_resume: {
+					cursor,
+					ids_read: idsBefore + ids.size,
+					rejected,
+				} satisfies CustomGptsResume,
+			},
+		});
 	}
+}
+
+/**
+ * Where a shared-link walk the run budget ended left off. `offset` is the
+ * start of the last page read in full; the next sync reads that page again
+ * and goes on from there. `seen_before` counts the shares before it, so the
+ * walk that finishes can still prove it read the list's reported total.
+ */
+interface SharedResume {
+	offset: number;
+	seen_before: number;
+	/** The list's reported total when the walk stopped. */
+	total: number;
+}
+
+function readSharedResume(state: unknown): SharedResume | null {
+	const saved = (state as { list_resume?: Partial<SharedResume> } | null)
+		?.list_resume;
+	if (
+		!isStateCount(saved?.offset) ||
+		!isStateCount(saved.seen_before) ||
+		!isStateCount(saved.total)
+	) {
+		return null;
+	}
+	return {
+		offset: saved.offset,
+		seen_before: saved.seen_before,
+		total: saved.total,
+	};
 }
 
 export async function runSharedConversationsStream(
@@ -3658,7 +3756,13 @@ export async function runSharedConversationsStream(
 	// the user deleted on the source) are pruned from the carry-forward map
 	// after a clean pass.
 	const fingerprintCursor = openFingerprintCursor(state.shared_conversations);
-	let offset = 0;
+	// A walk the run budget ended on an earlier sync goes on from its offset.
+	let resume = readSharedResume(state.shared_conversations);
+	let offset = resume?.offset ?? 0;
+	let seenBefore = resume?.seen_before ?? 0;
+	// The page being read, as it began: where a walk the budget ends resumes.
+	let pageStart: SharedResume | null = null;
+	let budgetEnded = false;
 	const limit = 100;
 	let sawError = false;
 	let sawRejected = false;
@@ -3671,8 +3775,14 @@ export async function runSharedConversationsStream(
 		if (deps.listWalkBudget?.shouldStop()) {
 			reportOwnedListRunBudgetReached(deps, "shared_conversations");
 			sawError = true;
+			budgetEnded = true;
 			break;
 		}
+		pageStart = {
+			offset,
+			seen_before: seenBefore + seenShareIds.size,
+			total: maxTotal ?? 0,
+		};
 		const reply = await deps.api.fetch(
 			`/shared_conversations?offset=${offset}&limit=${limit}&order=created`,
 		);
@@ -3684,6 +3794,16 @@ export async function runSharedConversationsStream(
 			listKeys: ["items"],
 		});
 		page += 1;
+		if (!classified.ok && resume !== null && page === 1) {
+			// The saved offset no longer works: read the list from its top.
+			({ offset, seenBefore, page, resume } = {
+				offset: 0,
+				seenBefore: 0,
+				page: 0,
+				resume: null,
+			});
+			continue;
+		}
 		if (!classified.ok) {
 			deps.emit(classified.skip);
 			sawError = true;
@@ -3693,6 +3813,17 @@ export async function runSharedConversationsStream(
 		const total = classified.json.total;
 		const usableTotal =
 			typeof total === "number" && Number.isSafeInteger(total) && total >= 0;
+		if (resume !== null && page === 1 && usableTotal && total < resume.total) {
+			// Fewer shares than when the walk stopped: rows moved up, so the
+			// saved offset may now skip some. Read the list from its top.
+			({ offset, seenBefore, page, resume } = {
+				offset: 0,
+				seenBefore: 0,
+				page: 0,
+				resume: null,
+			});
+			continue;
+		}
 		// Absent total is a legacy response shape. A present but malformed
 		// total cannot turn a short page into evidence that the list ended.
 		const malformedTotal =
@@ -3770,14 +3901,18 @@ export async function runSharedConversationsStream(
 		!sawError &&
 		(sawRejected ||
 			crossedEmptyPage ||
-			(maxTotal !== null && seenShareIds.size < maxTotal))
+			(maxTotal !== null && seenBefore + seenShareIds.size < maxTotal))
 	) {
 		reportOwnedListStalled(deps, "shared_conversations");
 		sawError = true;
 	}
 	if (!sawError) {
-		// Prune stale IDs only after an exhaustive, readable scan.
-		fingerprintCursor.dropUnseenIds();
+		// Prune stale IDs only after an exhaustive, readable scan that began at
+		// the list's top: a walk that went on from a saved offset did not look
+		// at the shares before it.
+		if (seenBefore === 0) {
+			fingerprintCursor.dropUnseenIds();
+		}
 		deps.emit({
 			type: "STATE",
 			stream: "shared_conversations",
@@ -3790,10 +3925,25 @@ export async function runSharedConversationsStream(
 		deps.emit(
 			buildChatGptRejectAwareFullScanCoverageMessage(
 				"shared_conversations",
-				seenShareIds.size,
-				seenShareIds.size,
+				seenBefore + seenShareIds.size,
+				seenBefore + seenShareIds.size,
 			),
 		);
+	} else if (budgetEnded && pageStart !== null && page > 0) {
+		// Every share before the saved offset is read and emitted. The page at
+		// the offset is read again, in case shares moved between syncs.
+		deps.emit({
+			type: "STATE",
+			stream: "shared_conversations",
+			cursor: {
+				fetched_at: stateFetchedAt(deps),
+				fingerprints: fingerprintCursor.toState(),
+				list_resume: {
+					...pageStart,
+					total: maxTotal ?? pageStart.total,
+				} satisfies SharedResume,
+			},
+		});
 	}
 }
 
@@ -8734,9 +8884,7 @@ export async function collectChatGpt(
 		emittedAt: ctx.emittedAt,
 		sleep: (milliseconds) =>
 			new Promise((resolve) => setTimeout(resolve, milliseconds)),
-		listWalkBudget: new RunBudget({
-			maxWallClockMs: RUN_WALL_CLOCK_BUDGET_MS,
-		}),
+		listWalkBudget: startRunWallClockBudget(),
 		detailGaps: ctx.detailGaps,
 		emit,
 		emitRecord,
@@ -8764,7 +8912,7 @@ export async function collectChatGpt(
 		await runMemoriesStream(deps);
 	}
 	if (requested.has("custom_gpts")) {
-		await runCustomGptsStream(deps);
+		await runCustomGptsStream(deps, state);
 	}
 	if (requested.has("custom_instructions")) {
 		await runCustomInstructionsStream(deps, state);

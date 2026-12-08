@@ -584,8 +584,174 @@ test("an endless owned-list walk stops at the run budget as retryable, with no s
 			retryable: true,
 		});
 		assert.ok(
-			messages.every((m) => m.type !== "STATE" && m.type !== "DETAIL_COVERAGE"),
-			`${stream}: no state or coverage past unread work`,
+			messages.every((m) => m.type !== "DETAIL_COVERAGE"),
+			`${stream}: no coverage claim past unread work`,
+		);
+		// The checkpoint names where the next sync goes on, and nothing more.
+		const states = messages.filter((m) => m.type === "STATE");
+		assert.equal(states.length, 1, `${stream}: one partial checkpoint`);
+		assert.ok(
+			(states[0] as { cursor: { list_resume?: unknown } }).cursor.list_resume,
+			`${stream}: the checkpoint carries the resume position`,
 		);
 	}
+});
+
+// A long owned list must not stop at the same place on every sync: the sync
+// after a budget stop goes on from the saved position and finishes the list.
+function stateOf(messages: EmittedMessage[], stream: string) {
+	const states = messages.filter(
+		(m) => m.type === "STATE" && m.stream === stream,
+	);
+	return (states.at(-1) as { cursor: Record<string, unknown> } | undefined)
+		?.cursor;
+}
+
+test("two runs: the run budget ends the custom-GPT walk, the next run goes on from its token and finishes", async () => {
+	const PAGES = 5;
+	const gptPage = (n: number) => ({
+		items: [{ id: `g-${n}`, display_name: `GPT ${n}` }],
+		cursor: n < PAGES ? `token-${n + 1}` : null,
+	});
+	const requests: string[] = [];
+	const fetchGpts: ChatGptApi["fetch"] = async (path = "") => {
+		requests.push(path);
+		const token = new URL(path, "https://example.test").searchParams.get(
+			"cursor",
+		);
+		return { status: 200, json: gptPage(token ? Number(token.slice(6)) : 1) };
+	};
+
+	let tick = 0;
+	const first = ownedListHarness(async (path) => {
+		tick += 1;
+		return fetchGpts(path);
+	});
+	await runCustomGptsStream({
+		...first.deps,
+		listWalkBudget: new RunBudget({ maxWallClockMs: 2, now: () => tick }),
+	});
+	assert.deepEqual(
+		first.harness.emitted.map(({ data }) => data.id),
+		["g-1", "g-2"],
+	);
+	const skip = first.harness.protocolMessages.find(
+		(m) => m.type === "SKIP_RESULT",
+	);
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.equal(skip.reason, "owned_list_run_budget_reached");
+	assert.ok(
+		first.harness.protocolMessages.every((m) => m.type !== "DETAIL_COVERAGE"),
+	);
+	const saved = stateOf(first.harness.protocolMessages, "custom_gpts");
+	assert.deepEqual(saved?.list_resume, {
+		cursor: "token-3",
+		ids_read: 2,
+		rejected: 0,
+	});
+
+	requests.length = 0;
+	const second = ownedListHarness(fetchGpts);
+	await runCustomGptsStream(second.deps, { custom_gpts: saved });
+	assert.ok(
+		requests[0]?.includes("cursor=token-3"),
+		"run 2 asks for the page run 1 stopped before",
+	);
+	assert.deepEqual(
+		second.harness.emitted.map(({ data }) => data.id),
+		["g-3", "g-4", "g-5"],
+	);
+	const coverage = second.harness.protocolMessages.find(
+		(m) => m.type === "DETAIL_COVERAGE",
+	);
+	assert.ok(coverage?.type === "DETAIL_COVERAGE");
+	assert.equal(
+		coverage.considered,
+		PAGES,
+		"the whole list, not only this run's part",
+	);
+	assert.equal(
+		second.harness.protocolMessages.some((m) => m.type === "SKIP_RESULT"),
+		false,
+	);
+	assert.equal(
+		stateOf(second.harness.protocolMessages, "custom_gpts")?.list_resume,
+		undefined,
+	);
+});
+
+test("two runs: the run budget ends the shared-link walk, the next run goes on from its offset and finishes", async () => {
+	const TOTAL = 250;
+	const limit = 100;
+	const offsets: number[] = [];
+	const fetchShares: ChatGptApi["fetch"] = async (path = "") => {
+		const offset = Number(
+			new URL(path, "https://example.test").searchParams.get("offset"),
+		);
+		offsets.push(offset);
+		const items = [];
+		for (let i = offset; i < Math.min(offset + limit, TOTAL); i += 1) {
+			items.push({
+				share_id: `s-${i}`,
+				conversation_id: `c-${i}`,
+				title: `Share ${i}`,
+				create_time: 1700000000 + i,
+			});
+		}
+		return { status: 200, json: { items, total: TOTAL } };
+	};
+
+	let tick = 0;
+	const first = ownedListHarness(async (path) => {
+		tick += 1;
+		return fetchShares(path);
+	});
+	await runSharedConversationsStream({
+		...first.deps,
+		listWalkBudget: new RunBudget({ maxWallClockMs: 2, now: () => tick }),
+	});
+	assert.deepEqual(offsets, [0, 100]);
+	assert.equal(first.harness.emitted.length, 200);
+	const skip = first.harness.protocolMessages.find(
+		(m) => m.type === "SKIP_RESULT",
+	);
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.equal(skip.reason, "owned_list_run_budget_reached");
+	assert.ok(
+		first.harness.protocolMessages.every((m) => m.type !== "DETAIL_COVERAGE"),
+	);
+	const saved = stateOf(first.harness.protocolMessages, "shared_conversations");
+	assert.deepEqual(saved?.list_resume, {
+		offset: 100,
+		seen_before: 100,
+		total: TOTAL,
+	});
+
+	offsets.length = 0;
+	const second = ownedListHarness(fetchShares);
+	await runSharedConversationsStream(second.deps, {
+		shared_conversations: saved,
+	});
+	assert.deepEqual(offsets, [100, 200], "run 2 starts at run 1's last page");
+	// The page read again emits only what is new: its shares are unchanged.
+	assert.deepEqual(
+		second.harness.emitted.map(({ data }) => data.id),
+		Array.from({ length: 50 }, (_, i) => `s-${200 + i}`),
+	);
+	const coverage = second.harness.protocolMessages.find(
+		(m) => m.type === "DETAIL_COVERAGE",
+	);
+	assert.ok(coverage?.type === "DETAIL_COVERAGE");
+	assert.equal(coverage.considered, TOTAL);
+	assert.equal(
+		second.harness.protocolMessages.some((m) => m.type === "SKIP_RESULT"),
+		false,
+	);
+	const done = stateOf(second.harness.protocolMessages, "shared_conversations");
+	assert.equal(done?.list_resume, undefined);
+	assert.equal(
+		Object.keys(done?.fingerprints as object).length,
+		TOTAL,
+		"no share is pruned from a walk that went on from a saved offset",
+	);
 });
