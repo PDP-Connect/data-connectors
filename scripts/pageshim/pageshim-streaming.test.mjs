@@ -7,6 +7,7 @@ import { createReadStream } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { buildPageshim } from "./build.mjs";
 import { fixtureCorsHeaders, runHarness } from "./harness.mjs";
 import { ResultStreamHarness } from "./result-stream-harness.mjs";
@@ -629,7 +630,8 @@ test("a stream-sync shell that saves each scope before acknowledging it still co
 	}
 });
 
-for (const mode of ["ready", "silent", "duplicate", "wrong-boundary", "failed", "late-ack"]) {
+for (const mode of ["ready", "silent", "duplicate", "wrong-boundary", "failed", "late-ack",
+	"keepalives-only", "late-ready", "late-ready-after-silence", "invalid-deadline"]) {
 	test(`v1 scope save gates next begin and checkpoint: ${mode}`, { timeout: 180_000 }, async () => {
 		const timeout = 250;
 		const bundle = await buildSyntheticBundle(
@@ -638,6 +640,15 @@ for (const mode of ["ready", "silent", "duplicate", "wrong-boundary", "failed", 
 		const ops = [];
 		const polls = [];
 		const settled = [];
+		const readyAfterError = mode === "late-ready" || mode === "late-ready-after-silence";
+		const deadlineMs = {
+			"keepalives-only": 450,
+			"late-ready": 150,
+			"late-ready-after-silence": timeout + 50,
+			"invalid-deadline": 0,
+		}[mode];
+		const failed = Promise.withResolvers();
+		const lateReady = Promise.withResolvers();
 		const run = await runHarness({
 			bundle,
 			fixtures,
@@ -645,19 +656,39 @@ for (const mode of ["ready", "silent", "duplicate", "wrong-boundary", "failed", 
 			resultStreaming: true,
 			resultSpoolDirectory: join(root, `result-flow-${mode}`),
 			scopeDoneAckDelayMs: mode === "late-ack" ? timeout * 3 : 0,
-			observeBridge(method, args, reply) {
+			resultFlowDeadlineMs: deadlineMs,
+			clockNowMs: 0,
+			async observeBridge(method, args, reply) {
 				if (method === "setData") ops.push(args);
-				if (method === "resultFlowNext" && reply?.kind === "ready") ops.push(["ready", reply.boundary]);
+				if (readyAfterError && method === "setData" && args[0] === "error") {
+					failed.resolve();
+					// Let the late ready reply reach the runner before acknowledging the error.
+					await lateReady.promise;
+					await setImmediate();
+				}
+				if (method === "resultFlowNext" && reply?.kind === "ready") {
+					ops.push(["ready", reply.boundary]);
+					lateReady.resolve();
+				}
 			},
 			async resultFlowNext(scope, boundary, afterSeq) {
 				polls.push([scope, boundary, afterSeq]);
 				if (mode === "silent") return new Promise(() => {});
 				const frame = { v: 1, scope, boundary, seq: afterSeq + 1, kind: "keepalive" };
-				if (mode === "failed") return { ...frame, kind: "failed" };
+				if (readyAfterError) {
+					await failed.promise;
+					// For host silence the poll expires first. Wait past the
+					// remaining save budget before the host produces ready.
+					if (mode === "late-ready-after-silence")
+						await new Promise((resolve) => setTimeout(resolve, deadlineMs - timeout + 25));
+					return { ...frame, kind: "ready" };
+				}
+				assert.ok(mode !== "keepalives-only" || afterSeq < 10, "polls continued past the save budget");
+				if (mode === "failed" || mode === "invalid-deadline") return { ...frame, kind: "failed" };
 				if (mode === "wrong-boundary") return { ...frame, boundary: boundary + 1 };
 				if (mode === "duplicate" && afterSeq) return { ...frame, seq: afterSeq };
 				await new Promise((resolve) => setTimeout(resolve, 100));
-				if (afterSeq === 3) {
+				if (mode === "ready" && afterSeq === 3) {
 					settled.push(Date.now());
 					return { ...frame, kind: "ready" };
 				}
@@ -679,13 +710,21 @@ for (const mode of ["ready", "silent", "duplicate", "wrong-boundary", "failed", 
 			assert.ok(eventNames.lastIndexOf("ready") < eventNames.indexOf("result:done"));
 		} else {
 			const expected = mode === "late-ack" ? "PageShim bridge call setData timed out after 250ms" :
-				mode === "silent" ? "PageShim result flow host silence" :
+				mode === "silent" || mode === "late-ready-after-silence" ? "PageShim result flow host silence" :
+				mode === "keepalives-only" || mode === "late-ready" ? "PageShim result flow host save deadline passed" :
 				mode === "failed" ? "PageShim result flow host failure" : "PageShim result flow protocol error";
 			assert.equal(run.data.error, expected);
 			assert.equal(eventNames.filter((name) => name === "result:begin").length, 1);
 			assert.ok(!eventNames.includes("STATE") && !eventNames.includes("result:done"));
 			assert.doesNotMatch(run.data.status ?? "", /^(Complete!|Partial:)/);
-			if (mode === "late-ack") assert.deepEqual(polls, []);
+			assert.equal(run.streamResult.completed, false);
+			if (mode === "late-ack" || mode === "invalid-deadline") assert.deepEqual(polls, []);
+			if (mode === "keepalives-only") assert.ok(polls.length >= 2 && polls.length <= 10);
+			if (readyAfterError) {
+				assert.equal(polls.length, 1);
+				assert.ok(eventNames.indexOf("error") < eventNames.indexOf("ready"));
+				assert.equal(eventNames.filter((name) => name === "ready").length, 1);
+			}
 		}
 		assertCleanRun(run);
 	});
