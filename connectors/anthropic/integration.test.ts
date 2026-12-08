@@ -2745,6 +2745,52 @@ const fakeChallengeFetch: FetchStub = async (url) =>
 				error: { details: { error_code: "action_verification_required" } },
 			});
 
+test("collectAnthropic: a stalled Desktop POST keeps the cooldown and cursor", { timeout: 1_000 }, async (t) => {
+	const clock = fakeVerificationClock();
+	const entered = pendingVerificationValue<void>();
+	const syncedAt = "2026-01-01T00:00:00.000Z";
+	const { ctx, page, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		state: { conversations: { synced_at: syncedAt } },
+		testOverrides: {
+			exportVerificationWaitMs: 50,
+			exportVerificationClock: clock,
+		},
+		fetchStub: fakeChallengeFetch,
+	});
+	let posts = 0;
+	const evaluate = page.evaluate.bind(page);
+	page.evaluate = function <T, A>(fn: (arg: A) => Promise<T> | T, arg?: A): Promise<T> {
+		if (arg && typeof arg === "object" && "orgId" in arg) {
+			posts += 1;
+			entered.resolve(undefined);
+			return new Promise<T>(() => {});
+		}
+		return evaluate(fn, arg);
+	};
+	// Keep the event loop alive so the test timeout can report a stuck run.
+	const keepAlive = setTimeout(() => {}, 1_500);
+	try {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		const run = collectAnthropic(ctx);
+		await entered.promise;
+		clock.advance(50);
+		t.mock.timers.tick(30_050);
+		await run;
+	} finally {
+		t.mock.timers.reset();
+		clearTimeout(keepAlive);
+	}
+	assert.equal(posts, 1);
+	expectVerificationSkip(protocolMessages);
+	const [bookkeeping] = statesOf(protocolMessages);
+	assert.equal(statesOf(protocolMessages).length, 1);
+	const cursor = bookkeeping?.cursor as Record<string, unknown>;
+	assert.equal(cursor.synced_at, syncedAt);
+	assert.equal(typeof cursor.last_export_requested_at, "string");
+	assert.equal(cursor.pending_export, undefined);
+});
+
 test("collectAnthropic: a transport timeout after the verification deadline saves request cooldown", async () => {
 	const clock = fakeVerificationClock();
 	const { ctx, page, protocolMessages } = makeContext({

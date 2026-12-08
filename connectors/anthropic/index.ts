@@ -164,8 +164,10 @@ import {
 	type ZipReadPolicy,
 } from "../../packages/polyfill-connectors/src/bounded-zip-archive.ts";
 import {
+	DEADLINE_TIMEOUT,
 	manualAction,
 	manualBrowserLogin,
+	withDeadline,
 } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
@@ -233,6 +235,10 @@ const EXPORT_VERIFICATION_INSTRUCTION =
 // even if nobody acts.
 const EXPORT_VERIFICATION_WAIT_MS = 10 * 60_000;
 const EXPORT_VERIFICATION_POLL_MS = 10_000;
+// Allow the browser's fetch deadline to elapse, then give the evaluation
+// result one PageShim bridge-call budget to reach the connector. Desktop
+// evaluate has no transport deadline of its own.
+const EXPORT_POST_RECEIPT_TRANSPORT_MS = 30_000;
 export const ANTHROPIC_BROWSER_LOGIN_ASSISTANCE_MESSAGE =
 	"Sign in to Claude in the secure browser. The import continues automatically once Claude confirms you're signed in.";
 
@@ -2996,6 +3002,9 @@ export async function collectAnthropic({
 			format: null,
 			verificationRequired: true,
 		};
+		// On the phone, ConnectRun owns the cover controller and passes it to
+		// that run's PageShim. The sheet listens to run.cover, so delayed
+		// commands on this run's bridge can only change this run's cover.
 		const cover = setExportCover;
 		let coverUpdates = Promise.resolve();
 		const showCover = (screen: "waiting" | "hidden") => {
@@ -3007,13 +3016,18 @@ export async function collectAnthropic({
 		let dispatched: Promise<RequestExportResult> | undefined;
 		const post = async () => {
 			const result = await budget.wait((timeout) => {
-				dispatched = requestExport(page, orgId, timeout).catch(
-					(): RequestExportResult => ({
-						ok: false,
-						status: 0,
-						format: null,
-						requestTimedOut: true,
-					}),
+				const uncertain: RequestExportResult = {
+					ok: false,
+					status: 0,
+					format: null,
+					requestTimedOut: true,
+				};
+				dispatched = withDeadline(
+					requestExport(page, orgId, timeout),
+					timeout + EXPORT_POST_RECEIPT_TRANSPORT_MS,
+				).then(
+					(receipt) => (receipt === DEADLINE_TIMEOUT ? uncertain : receipt),
+					() => uncertain,
 				);
 				return dispatched;
 			}, signal);
@@ -3103,8 +3117,7 @@ export async function collectAnthropic({
 		} catch {
 			verificationAbort.abort();
 			if (!dispatched) return verificationFailure;
-			// The dispatched POST already has a browser fetch deadline or host
-			// transport timeout. Drain that receipt before returning from this run.
+			// Wait for the bounded receipt of the POST already sent.
 			const acknowledged = await dispatched;
 			if (acknowledged.ok) {
 				return {
