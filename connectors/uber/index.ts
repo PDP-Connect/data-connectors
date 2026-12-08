@@ -375,6 +375,7 @@ export async function fetchAllActivities(
 	let rawItemsSeen = 0;
 	let identityless = 0;
 	let nextPageToken = startToken;
+	let savedTokenRestarted = false;
 	const stopForBudget = (): false => {
 		truncated = true;
 		resumeToken = nextPageToken;
@@ -404,6 +405,21 @@ export async function fetchAllActivities(
 			return false;
 		}
 		const { status, body } = reply;
+		// A saved resume token that Uber explicitly rejects (HTTP 400, not an
+		// auth or throttling answer) can never work again. Read from the first
+		// page in this run so the sync position is replaced by one this run
+		// verifies, instead of reusing the dead token forever.
+		if (
+			status === 400 &&
+			startToken !== undefined &&
+			nextPageToken === startToken &&
+			!savedTokenRestarted
+		) {
+			savedTokenRestarted = true;
+			nextPageToken = undefined;
+			seenContinuations.clear();
+			return true;
+		}
 		if (
 			all.length > 0 &&
 			status !== 401 &&

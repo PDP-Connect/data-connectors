@@ -1335,3 +1335,80 @@ test("an Uber receipts-only budget stop saves an in-scope continuation", async (
 		["older"],
 	);
 });
+
+test("an Uber sync restarts once when its saved resume token is rejected, then saves a fresh verified position", async () => {
+	let elapsed = 0;
+	let rejectSaved = false;
+	const pageTokens: unknown[] = [];
+	const fetchPath: UberPageFetch = async (name, _query, vars) => {
+		if (name === "Activities") {
+			pageTokens.push(vars.nextPageToken);
+			if (vars.nextPageToken === "token-a" && rejectSaved) {
+				return { status: 400, body: "unknown page token" };
+			}
+			if (vars.nextPageToken === "token-fresh") {
+				return { status: 200, body: activitiesBody([{ uuid: "older" }]) };
+			}
+			return {
+				status: 200,
+				body: activitiesBody(
+					[{ uuid: rejectSaved ? "newest" : "newer" }],
+					rejectSaved ? "token-fresh" : "token-a",
+				),
+			};
+		}
+		elapsed += 10;
+		return { status: 200, body: getTripBody({ status: "COMPLETED" }) };
+	};
+	const budget = (): RunBudget =>
+		new RunBudget({ maxWallClockMs: 10, now: () => elapsed });
+
+	const first = makeCtx(["trips"]);
+	await collectAllStreams(first.ctx, fetchPath, NO_DELAY, budget());
+	const saved = first.messages.find((m) => m.type === "STATE");
+	assert.ok(saved && saved.type === "STATE");
+	assert.deepEqual(saved.cursor, {
+		next_page_token: "token-a",
+		streams: "trips",
+	});
+
+	rejectSaved = true;
+	pageTokens.length = 0;
+	elapsed = 0;
+	const second = makeCtx(["trips"]);
+	await collectAllStreams(
+		{ ...second.ctx, state: { trips: saved.cursor } },
+		fetchPath,
+		NO_DELAY,
+		budget(),
+	);
+	assert.deepEqual(pageTokens, ["token-a", undefined]);
+	assert.deepEqual(
+		second.emitted.map(({ data }) => data.id),
+		["newest"],
+	);
+	const replaced = second.messages.find((m) => m.type === "STATE");
+	assert.ok(replaced && replaced.type === "STATE");
+	assert.deepEqual(replaced.cursor, {
+		next_page_token: "token-fresh",
+		streams: "trips",
+	});
+});
+
+test("an Uber sync does not restart when the saved token meets an auth or throttling answer", async () => {
+	for (const status of [401, 403, 429]) {
+		const fetchPath: UberPageFetch = async () => ({ status, body: "no" });
+		const run = makeCtx(["trips"]);
+		await assert.rejects(
+			collectAllStreams(
+				{
+					...run.ctx,
+					state: { trips: { next_page_token: "token-a", streams: "trips" } },
+				},
+				fetchPath,
+				NO_DELAY,
+			),
+			/uber_(session_expired|rate_limited)/,
+		);
+	}
+});
