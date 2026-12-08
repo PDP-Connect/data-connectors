@@ -675,7 +675,12 @@ test("collect: an outage partway keeps what was read and moves the cursor only o
 	});
 });
 
-test("collect: a readable response containing only bad rows still advances the cursor", async () => {
+const SHAPE_CHANGED = [
+	"source_unreadable",
+	{ action: "retry_on_connector_upgrade", retryable: false },
+];
+
+test("collect: a window whose every row is bad skips and keeps the cursor before it", async () => {
 	const data = fixtureData();
 	data.days = [{ happenDay: "20261108.5" }, { happenDay: "20261109.5" }];
 	const { page } = fakePage(corosApi(data));
@@ -684,13 +689,29 @@ test("collect: a readable response containing only bad rows still advances the c
 	});
 	await collectCorosBrowser(ctx, FAST, NOW);
 	assert.equal(records.length, 0);
-	assert.deepEqual(skipsOf(messages), []);
-	assert.ok(messages.some((m) => m.type === "PROGRESS" && (m.count ?? 0) > 0));
+	assert.deepEqual(skipsOf(messages), [["daily_metrics", ...SHAPE_CHANGED]]);
+	assert.ok(messages.some((m) => m.type === "PROGRESS" && m.count === 2));
+	// The empty windows before it advance; the one holding the bad rows does not.
 	assert.deepEqual(statesOf(messages).daily_metrics, {
 		v: 1,
 		floor: "2026-05-14",
-		next_day: "2026-11-12",
+		next_day: "2026-10-29",
 	});
+});
+
+test("collect: a renamed activity id field skips activities and keeps that history to reread", async () => {
+	const data = fixtureData();
+	data.activities = data.activities.map((row) => {
+		const { labelId, ...rest } = row as Record<string, unknown>;
+		return { ...rest, labelID: labelId };
+	});
+	const { page } = fakePage(corosApi(data));
+	const { ctx, messages, records } = context(page, { activities: undefined });
+	await collectCorosBrowser(ctx, FAST, NOW);
+	assert.deepEqual(idsOf(records, "activities"), []);
+	assert.deepEqual(skipsOf(messages), [["activities", ...SHAPE_CHANGED]]);
+	const cursor = statesOf(messages).activities as { next_day: string };
+	assert.ok(cursor.next_day < "2026-11-01", cursor.next_day);
 });
 
 test("collect: one unreadable row among good ones reports the bad row and advances through the good windows", async () => {

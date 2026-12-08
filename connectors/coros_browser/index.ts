@@ -812,14 +812,16 @@ async function collectDays(
 			failure = read;
 			break;
 		}
-		// A readable envelope establishes the window was scanned. Count bad rows
-		// as gaps in that response and advance so one row cannot pin the cursor.
-		// HTTP and envelope failures stop above. The overlap rereads recent rows.
+		// Bad rows among readable ones are counted and passed, so one row cannot pin the cursor;
+		// the overlap rereads recent rows. A window whose every row is bad looks like a changed
+		// shape rather than a bad row, so it stops here and keeps the cursor before it.
+		let readable = 0;
 		for (const record of read.built) {
 			if (record === null) {
 				unreadable += 1;
 				continue;
 			}
+			readable += 1;
 			if (Number.isFinite(untilMs)) {
 				const startMs = Date.parse(String(record.start_at));
 				if (Number.isFinite(startMs) && startMs >= untilMs) {
@@ -834,7 +836,14 @@ async function collectDays(
 			const id = String(record.id);
 			if (seen.has(id)) continue;
 			if (await emitClean(ctx, stream, record)) seen.add(id);
-			else unreadable += 1;
+			else {
+				unreadable += 1;
+				readable -= 1;
+			}
+		}
+		if (read.built.length > 0 && readable === 0) {
+			failure = SHAPELESS(`Every ${stream} row of one window`);
+			break;
 		}
 		readTo = window.to;
 	}
