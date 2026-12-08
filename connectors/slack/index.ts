@@ -2809,6 +2809,31 @@ export const FINGERPRINT_EXCLUDE: Record<
 };
 
 /**
+ * One fingerprint cursor per fingerprinted stream, seeded from the prior STATE.
+ * `isRecordSelected` is the runtime's resource and time gate: a record it
+ * rejects is never sent, so no fingerprint is saved for it and a later, wider
+ * selection still delivers it.
+ */
+export function openStreamFingerprintCursors(
+	state: Record<string, unknown>,
+	isRecordSelected: CollectContext["isRecordSelected"],
+): Map<string, FingerprintCursor> {
+	const cursors = new Map<string, FingerprintCursor>();
+	for (const stream of FINGERPRINTED_STREAMS) {
+		cursors.set(
+			stream,
+			openFingerprintCursor(state[stream], {
+				excludeFromFingerprint: FINGERPRINT_EXCLUDE[stream],
+				...(isRecordSelected
+					? { isSelected: (data) => isRecordSelected(stream, data) }
+					: {}),
+			}),
+		);
+	}
+	return cursors;
+}
+
+/**
  * Per-stream fingerprint gate. Computes the record's fingerprint against
  * the prior cursor (with `FINGERPRINT_EXCLUDE[stream]` removed from the
  * input) and emits only when the fingerprint moved or there is no prior.
@@ -4093,15 +4118,10 @@ if (isMainModule(import.meta.url)) {
 			// this run carries its fingerprint forward into the next STATE
 			// write — without that, a single skipped record would drop from
 			// STATE on the next write and re-emit on the run after.
-			const fingerprintCursors = new Map<string, FingerprintCursor>();
-			for (const stream of FINGERPRINTED_STREAMS) {
-				fingerprintCursors.set(
-					stream,
-					openFingerprintCursor(state[stream], {
-						excludeFromFingerprint: FINGERPRINT_EXCLUDE[stream],
-					}),
-				);
-			}
+			const fingerprintCursors = openStreamFingerprintCursors(
+				state,
+				ctx.isRecordSelected,
+			);
 			const deps: StreamDeps = {
 				db,
 				// Narrow the ctx.emit union to the single message kind StreamDeps.emit

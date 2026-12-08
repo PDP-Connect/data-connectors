@@ -7752,7 +7752,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.23",
+				"version": "0.3.24",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -11253,7 +11253,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.12",
+				"version": "0.7.13",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -13090,7 +13090,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.38",
+				"version": "0.2.39",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -24035,7 +24035,7 @@
 				},
 				"connector_key": "slack",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
-				"version": "0.7.5",
+				"version": "0.7.6",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",

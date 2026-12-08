@@ -1430,11 +1430,15 @@ interface EmitSessionsFromRowsArgs {
 	emitRecord: (stream: string, data: RecordData) => void;
 	/** Sessions whose body reference changed without any count moving. */
 	forceReemit: ReadonlySet<string>;
+	/** The run's resource gate for `sessions`. A session it rejects is never
+	 *  sent, so its fingerprint is not updated: a wider selection later must
+	 *  still deliver it. Omit when every session is selected. */
+	isSelected?: (id: string) => boolean;
 	rolloutAggregates: Map<string, RolloutAggregate>;
 	threadsRows: Iterable<ThreadRow>;
 }
 
-function emitSessionsFromRows({
+export function emitSessionsFromRows({
 	coverage,
 	threadsRows,
 	rolloutAggregates,
@@ -1442,6 +1446,7 @@ function emitSessionsFromRows({
 	cursor,
 	durableCapture,
 	forceReemit,
+	isSelected,
 }: EmitSessionsFromRowsArgs): void {
 	for (const t of threadsRows) {
 		const agg = rolloutAggregates.get(t.id);
@@ -1459,7 +1464,11 @@ function emitSessionsFromRows({
 				buildThreadSessionRecord(t.id, t, agg, prior, durable),
 			);
 		}
-		cursor.note(t.id, makeThreadFingerprint(t, agg, prior, durable));
+		if (isSelected && !isSelected(t.id)) {
+			cursor.keep(t.id);
+		} else {
+			cursor.note(t.id, makeThreadFingerprint(t, agg, prior, durable));
+		}
 	}
 
 	for (const [id, agg] of rolloutAggregates) {
@@ -2455,6 +2464,7 @@ interface EmitSessionsArgs {
 	durableCapture: (id: string) => SessionCaptureState | undefined;
 	emitRecord: (stream: string, data: RecordData) => void;
 	forceReemit: ReadonlySet<string>;
+	isSelected?: (id: string) => boolean;
 	rolloutAggregates: Map<string, RolloutAggregate>;
 	stateDbPath: string;
 }
@@ -2467,6 +2477,7 @@ function emitSessions({
 	cursor,
 	durableCapture,
 	forceReemit,
+	isSelected,
 }: EmitSessionsArgs): void {
 	// Sessions: prefer state_5.sqlite#threads; fall back to rollout-derived
 	// fields only when state_5 doesn't have the session. Session PK stays the
@@ -2492,6 +2503,7 @@ function emitSessions({
 			cursor,
 			durableCapture,
 			forceReemit,
+			...(isSelected ? { isSelected } : {}),
 		});
 	} finally {
 		db.close();
@@ -3273,6 +3285,10 @@ async function collect({
 					threadFingerprints.prior(id)?.retained_sha256 ?? undefined,
 			}),
 			forceReemit: backfilledSessions,
+			isSelected: (id) => {
+				const resources = resFilters.get("sessions");
+				return !resources || resources.has(id);
+			},
 		});
 		await waitForEmitDrain();
 	}
@@ -3368,7 +3384,9 @@ function releaseArtifactStore(
 
 type RolloutBodyCapture = (
 	input: Parameters<typeof captureFileArtifact>[0],
-) => Promise<Pick<Awaited<ReturnType<typeof captureFileArtifact>>, "status" | "sha256">>;
+) => Promise<
+	Pick<Awaited<ReturnType<typeof captureFileArtifact>>, "status" | "sha256">
+>;
 
 async function captureProof(
 	path: string,

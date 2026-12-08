@@ -334,3 +334,34 @@ test("openCarryForwardCursor: empty prior → first run notes seed the map", () 
 	assert.equal(cursor.size(), 1);
 	assert.deepEqual(cursor.toState().a, { updated_at: 1, count: 5 });
 });
+
+test("isSelected: a rejected record is not fingerprinted and keeps its prior value", () => {
+	const keep = new Set(["a"]);
+	const first = openFingerprintCursor(undefined, {
+		isSelected: (d) => keep.has(String(d.id)),
+	});
+	assert.equal(first.shouldEmit({ id: "a", v: 1 }), true);
+	assert.equal(first.shouldEmit({ id: "b", v: 1 }), false);
+	assert.deepEqual(Object.keys(first.toState()), ["a"]);
+
+	// Widened selection: "b" was never recorded, so it is emitted now.
+	keep.add("b");
+	const second = openFingerprintCursor(
+		{ fingerprints: first.toState() },
+		{ isSelected: (d) => keep.has(String(d.id)) },
+	);
+	assert.equal(second.shouldEmit({ id: "a", v: 1 }), false);
+	assert.equal(second.shouldEmit({ id: "b", v: 1 }), true);
+});
+
+test("isSelected: a rejected id survives dropUnseenIds", () => {
+	const prior = openFingerprintCursor(undefined);
+	prior.shouldEmit({ id: "b", v: 1 });
+	const narrowed = openFingerprintCursor(
+		{ fingerprints: prior.toState() },
+		{ isSelected: () => false },
+	);
+	narrowed.shouldEmit({ id: "b", v: 2 });
+	narrowed.dropUnseenIds();
+	assert.deepEqual(narrowed.toState(), prior.toState());
+});

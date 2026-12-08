@@ -570,6 +570,9 @@ export interface StreamCtx {
 	) => Promise<void>;
 	emitRecord: (stream: string, data: Record<string, unknown>) => Promise<void>;
 	httpGovernor: ConnectorHttpGovernor;
+	/** The runtime's resource and time gate. A record it rejects is never sent,
+	 *  so its fingerprint must not be saved. */
+	isRecordSelected?: CollectContext["isRecordSelected"];
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>;
 	requested: Map<
 		string,
@@ -729,6 +732,9 @@ export async function collectUser(ctx: StreamCtx): Promise<void> {
 		const entityRec = { ...userRecord(u), achievements };
 		const userFpCursor = openFingerprintCursor(ctx.state.user, {
 			excludeFromFingerprint: [],
+			...(ctx.isRecordSelected
+				? { isSelected: (d) => ctx.isRecordSelected?.("user", d) !== false }
+				: {}),
 		});
 		if (userFpCursor.shouldEmit(entityRec)) {
 			await ctx.emitRecord("user", entityRec);
@@ -2070,6 +2076,7 @@ export async function collectGithub(
 		credentials,
 		emit,
 		emitRecord,
+		isRecordSelected,
 		progress,
 		reportStreamFailure,
 	}: CollectContext,
@@ -2090,6 +2097,7 @@ export async function collectGithub(
 		emit,
 		emitRecord,
 		httpGovernor,
+		...(isRecordSelected ? { isRecordSelected } : {}),
 		progress,
 	};
 
