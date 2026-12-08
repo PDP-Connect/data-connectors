@@ -30715,13 +30715,13 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/whatsapp_web",
 					"display": {
-						"name": "WhatsApp (web)",
+						"name": "WhatsApp",
 						"description": "WhatsApp chats, messages, contacts and groups, read from the signed-in WhatsApp Web page's own local stores."
 					}
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
