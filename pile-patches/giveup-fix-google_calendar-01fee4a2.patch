@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Connector Contributor <connector-contributor@example.invalid>
+Date: Mon, 7 Dec 2026 17:29:00 +0000
+Subject: [PATCH] Keep saving your calendars when some event reads are refused
+
+If Google Calendar denies access to one calendar’s events, other calendar events still save. The missed events are reported and can be retried from the last sync position.
+
+Based on 01fee4a2da0982482fdc6cbbd3b7a2fd51830d0d.
+---
+diff --git a/connectors/google_calendar/index.ts b/connectors/google_calendar/index.ts
+--- a/connectors/google_calendar/index.ts
++++ b/connectors/google_calendar/index.ts
+@@ -506,6 +506,8 @@
+ 	const requiredCalendarIds = calendars.value.map((c) => c.id);
+ 	const coveredCalendarIds: string[] = [];
+ 	let malformedEvents = false;
++	let refusedEvents = false;
++	let hasEventsCheckpoint = false;
+ 
+ 	for (const entry of calendars.value) {
+ 		const priorCalendarState = state.events?.[entry.id];
+@@ -537,6 +539,11 @@
+ 				);
+ 				return null;
+ 			}
++			// A calendar-specific denial must not stop the remaining calendars.
++			if (cause instanceof CalendarApiError && cause.status === 403) {
++				refusedEvents = true;
++				return null;
++			}
+ 			if (
+ 				!(cause instanceof CalendarApiError) ||
+ 				!(
+@@ -566,13 +573,28 @@
+ 		) {
+ 			coveredCalendarIds.push(entry.id);
+ 		}
++		hasEventsCheckpoint = true;
++	}
++
++	// Hold publication until a later calendar can no longer refuse this run.
++	if (refusedEvents) {
++		await ctx.emit({
++			type: "SKIP_RESULT",
++			stream: "events",
++			reason: "calendar_events_access_denied",
++			recovery_hint: { action: "retry_by_runtime", retryable: true },
++			message:
++				"Google Calendar denied access to some events. Other readable events were saved; the previous sync position was kept.",
++		});
++		return;
++	}
++	if (hasEventsCheckpoint) {
+ 		await ctx.emit({
+ 			type: "STATE",
+ 			stream: "events",
+ 			cursor: nextEventsState,
+ 		});
+ 	}
+-
+ 	if (malformedEvents) return;
+ 	await emitDetailCoverage(ctx, {
+ 		stream: "events",
+diff --git a/connectors/google_calendar/index.test.ts b/connectors/google_calendar/index.test.ts
+--- a/connectors/google_calendar/index.test.ts
++++ b/connectors/google_calendar/index.test.ts
+@@ -992,3 +992,42 @@
+ 		),
+ 	);
+ });
++
++test("a refusal in the middle of calendar event reads keeps independent records and omits events STATE", async () => {
++	const { CalendarApiError } = await import("./api.ts");
++	const ids = ["fixture-first", "fixture-refused", "fixture-last"];
++	const fake = new FakeCalendarClient({
++		calendars: ids.map((id) => ({
++			id, summary: null, primary: false, accessRole: "reader", timeZone: null,
++		})),
++		onListEvents(calendarId) {
++			if (calendarId === "fixture-refused") throw new CalendarApiError(403, "synthetic");
++			return {
++				events: [makeEvent({ id: calendarId })],
++				nextPageToken: null,
++				nextSyncToken: "synthetic-next",
++			};
++		},
++	});
++	const run = makeContext();
++	await collectGoogleCalendar(run.ctx, { clientFactory: () => fake, ...FAKE_TOKEN });
++	assert.deepEqual(
++		fake.calls.filter((call) => call.method === "listEventsPage")
++			.map((call) => (call.args as { calendarId: string }).calendarId),
++		ids,
++	);
++	assert.equal(run.records.filter((r) => r.stream === "calendars").length, 3);
++	assert.deepEqual(
++		run.records.filter((r) => r.stream === "events").map((r) => r.data.id),
++		["fixture-first", "fixture-last"],
++	);
++	assert.ok(lastStateCursor(run.messages, "calendars"));
++	assert.equal(lastStateCursor(run.messages, "events"), undefined);
++	assert.ok(!run.messages.some((m) => m.type === "DETAIL_COVERAGE"));
++	assert.deepEqual(
++		run.messages.flatMap((m) =>
++			m.type === "SKIP_RESULT" ? [[m.stream, m.reason, m.recovery_hint]] : [],
++		),
++		[["events", "calendar_events_access_denied", { action: "retry_by_runtime", retryable: true }]],
++	);
++});
+diff --git a/connectors/google_calendar/manifest.json b/connectors/google_calendar/manifest.json
+--- a/connectors/google_calendar/manifest.json
++++ b/connectors/google_calendar/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "google-calendar",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
+-	"version": "0.1.33",
++	"version": "0.1.34",
+ 	"display_name": "Google Calendar",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -266,6 +266,7 @@
+ 		}
+ 	],
+ 	"reason_display_messages": {
++		"calendar_events_access_denied": "Google Calendar denied access to some events. Other readable events were saved; the previous sync position was kept.",
+ 		"calendar_events_malformed_page": "A calendar event page could not be read; your previous sync position was kept",
+ 		"calendar_events_missing_pagination": "Google didn't confirm whether there are more events to read; your previous sync position was kept",
+ 		"calendar_events_repeated_page_token": "Google repeated a calendar event page; your previous sync position was kept",
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -13461,7 +13461,7 @@
+ 				},
+ 				"connector_key": "google-calendar",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
+-				"version": "0.1.33",
++				"version": "0.1.34",
+ 				"display_name": "Google Calendar",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -13718,6 +13718,7 @@
+ 					}
+ 				],
+ 				"reason_display_messages": {
++					"calendar_events_access_denied": "Google Calendar denied access to some events. Other readable events were saved; the previous sync position was kept.",
+ 					"calendar_events_malformed_page": "A calendar event page could not be read; your previous sync position was kept",
+ 					"calendar_events_missing_pagination": "Google didn't confirm whether there are more events to read; your previous sync position was kept",
+ 					"calendar_events_repeated_page_token": "Google repeated a calendar event page; your previous sync position was kept",
+diff --git a/packages/polyfill-connectors/src/manifest-library-metadata.json b/packages/polyfill-connectors/src/manifest-library-metadata.json
+--- a/packages/polyfill-connectors/src/manifest-library-metadata.json
++++ b/packages/polyfill-connectors/src/manifest-library-metadata.json
+@@ -334,6 +334,7 @@
+ 		"manifest": {
+ 			"connector_key": "google-calendar",
+ 			"reason_display_messages": {
++				"calendar_events_access_denied": "Google Calendar denied access to some events. Other readable events were saved; the previous sync position was kept.",
+ 				"calendar_events_malformed_page": "A calendar event page could not be read; your previous sync position was kept",
+ 				"calendar_events_missing_pagination": "Google didn't confirm whether there are more events to read; your previous sync position was kept",
+ 				"calendar_events_repeated_page_token": "Google repeated a calendar event page; your previous sync position was kept",
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -2940,7 +2940,7 @@
+ 		},
+ 		{
+ 			path: "connectors/google_calendar/index.ts",
+-			line: 515,
++			line: 517,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "ctx.progress(): Collection Profile protocol emission requiring in-order delivery",

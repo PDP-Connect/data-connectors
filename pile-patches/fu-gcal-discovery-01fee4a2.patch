@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Connector Contributor <connector-contributor@example.invalid>
+Date: Mon, 7 Dec 2026 17:29:00 +0000
+Subject: [PATCH] Do not treat a blank calendar response as an empty account
+
+If Google Calendar sends no list at all, the sync keeps its previous position and tries again instead of treating the account as empty.
+
+Based on 01fee4a2da0982482fdc6cbbd3b7a2fd51830d0d.
+---
+diff --git a/connectors/google_calendar/api.ts b/connectors/google_calendar/api.ts
+--- a/connectors/google_calendar/api.ts
++++ b/connectors/google_calendar/api.ts
+@@ -322,7 +322,8 @@
+ 		}
+ 		let body: Record<string, unknown>;
+ 		try {
+-			const raw = await this.request(url);
++			// Preserve the existing events-specific missing-pagination diagnosis.
++			const raw = await this.request(url, {});
+ 			if (!raw || typeof raw !== "object" || Array.isArray(raw))
+ 				throw new CalendarEventsUnreadableError();
+ 			body = asObject(raw);
+@@ -360,7 +361,7 @@
+ 		};
+ 	}
+ 
+-	private async request(url: URL): Promise<unknown> {
++	private async request(url: URL, blankBody?: unknown): Promise<unknown> {
+ 		const response = await this.fetchImpl(url.toString(), {
+ 			method: "GET",
+ 			headers: { Authorization: `Bearer ${this.accessToken}` },
+@@ -369,7 +370,7 @@
+ 		if (!response.ok) {
+ 			throw new CalendarApiError(response.status, text.slice(0, 500));
+ 		}
+-		if (!text) return {};
++		if (!text) return blankBody;
+ 		try {
+ 			return JSON.parse(text);
+ 		} catch {
+diff --git a/connectors/google_calendar/index.test.ts b/connectors/google_calendar/index.test.ts
+--- a/connectors/google_calendar/index.test.ts
++++ b/connectors/google_calendar/index.test.ts
+@@ -890,6 +890,40 @@
+ 	}
+ });
+ 
++for (const blank of [true, false]) {
++	test(`Google Calendar list distinguishes ${blank ? "a blank body" : "valid empty JSON"}`, async () => {
++		const client = new GoogleCalendarClient({
++			accessToken: "fixture",
++			fetch: async () =>
++				blank ? new Response("", { status: 200 }) : Response.json({}),
++		});
++		const run = makeContext({
++			state: { calendars: { fingerprints: { prior: "fixture" } } },
++		});
++		await collectGoogleCalendar(run.ctx, {
++			clientFactory: () => client,
++			...FAKE_TOKEN,
++		});
++		if (blank) {
++			assert.deepEqual(
++				run.messages.flatMap((m) =>
++					m.type === "SKIP_RESULT" ? [[m.stream, m.reason, m.recovery_hint]] : [],
++				),
++				["calendars", "events"].map((stream) => [
++					stream, "calendar_list_malformed_page",
++					{ action: "retry_by_runtime", retryable: true },
++				]),
++			);
++			assert.ok(!run.messages.some((m) => m.type === "STATE" || m.type === "DETAIL_COVERAGE"));
++		} else {
++			assert.ok(lastStateCursor(run.messages, "calendars"));
++			assert.ok(run.messages.some((m) => m.type === "DETAIL_COVERAGE"));
++			assert.ok(!run.messages.some((m) => m.type === "SKIP_RESULT"));
++		}
++		assert.deepEqual(run.records, []);
++	});
++}
++
+ test("an invalid event continuation emits a skip without publishing state or coverage", async () => {
+ 	const client = new GoogleCalendarClient({
+ 		accessToken: "fixture",
+diff --git a/connectors/google_calendar/manifest.json b/connectors/google_calendar/manifest.json
+--- a/connectors/google_calendar/manifest.json
++++ b/connectors/google_calendar/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "google-calendar",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
+-	"version": "0.1.33",
++	"version": "0.1.34",
+ 	"display_name": "Google Calendar",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -13461,7 +13461,7 @@
+ 				},
+ 				"connector_key": "google-calendar",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
+-				"version": "0.1.33",
++				"version": "0.1.34",
+ 				"display_name": "Google Calendar",
+ 				"brand": {
+ 					"icon": "icon.svg",

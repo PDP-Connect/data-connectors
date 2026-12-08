@@ -1,0 +1,230 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Patch Author <patch-author@example.invalid>
+Date: Mon, 7 Dec 2026 17:26:00 +0000
+Subject: [PATCH] Keep unreadable X archive messages recoverable
+
+When a message in your X export has no ID or usable timestamp, keep the
+messages that were readable and leave the checkpoint in place. A corrected
+export can then recover the message rather than skipping it.
+
+Only direct-message validation and retry guidance change. Existing message
+IDs and the checkpoint format stay the same.
+---
+diff --git a/connectors/twitter_archive/archive-stream.test.ts b/connectors/twitter_archive/archive-stream.test.ts
+index 619210ef..0f49f54b 100644
+--- a/connectors/twitter_archive/archive-stream.test.ts
++++ b/connectors/twitter_archive/archive-stream.test.ts
+@@ -2,7 +2,13 @@
+ // SPDX-License-Identifier: Apache-2.0
+ 
+ import assert from "node:assert/strict";
+-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
++import {
++	mkdirSync,
++	mkdtempSync,
++	readFileSync,
++	rmSync,
++	writeFileSync,
++} from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { test } from "node:test";
+@@ -232,6 +238,91 @@
+ 		false,
+ 	);
+ });
++
++for (const unreadable of [
++	"intact export",
++	"missing id",
++	"numeric timestamp",
++] as const) {
++	test(`twitter_archive end-to-end: ${unreadable} keeps the DM cursor recoverable`, async (t) => {
++		const dir = mkdtempSync(join(tmpdir(), "tw-unreadable-dm-"));
++		t.after(() => rmSync(dir, { recursive: true, force: true }));
++		mkdirSync(join(dir, "data"));
++		const first = {
++			id: "synthetic-first",
++			createdAt: "2026-05-02T00:00:00.000Z",
++		};
++		const last = {
++			id: "synthetic-last",
++			createdAt: "2026-05-03T00:00:00.000Z",
++		};
++		const broken =
++			unreadable === "missing id"
++				? { createdAt: first.createdAt }
++				: { ...first, createdAt: Date.parse(first.createdAt) };
++		const write = (oldest: typeof first | typeof broken) =>
++			writeFileSync(
++				join(dir, "data", "direct-messages.js"),
++				`window.YTD.direct_messages.part0 = ${JSON.stringify([
++					{
++						dmConversation: {
++							conversationId: "synthetic-conversation",
++							messages: [{ messageCreate: oldest }, { messageCreate: last }],
++						},
++					},
++				])};\n`,
++			);
++		const prior = { last_created_at: "2026-05-01T00:00:00.000Z" };
++		const run = () =>
++			runConnectorProtocolSubprocess({
++				cwd: PACKAGE_ROOT,
++				entrypoint: ENTRYPOINT,
++				env: { TWITTER_ARCHIVE_DIR: dir },
++				start: {
++					type: "START",
++					scope: { streams: [{ name: "direct_messages" }] },
++					state: { direct_messages: prior },
++				},
++			});
++		if (unreadable !== "intact export") {
++			write(broken);
++			const partial = await run();
++			assert.deepEqual(
++				recordsFor(partial.messages, "direct_messages").map((row) => row.id),
++				[last.id],
++			);
++			assert.ok(
++				!partial.messages.some(
++					(m) => m.type === "STATE" && m.stream === "direct_messages",
++				),
++			);
++			const skips = partial.messages.filter(
++				(m) => m.type === "SKIP_RESULT" && m.stream === "direct_messages",
++			);
++			assert.equal(skips.length, 1);
++			assert.equal(skips[0]?.reason, "archive_unreadable_rows");
++			assert.equal(skips[0]?.recovery_hint?.retryable, true);
++		}
++
++		// The owner replaces the export; the stored cursor is still the prior one.
++		write(first);
++		const repaired = await run();
++		assert.deepEqual(
++			recordsFor(repaired.messages, "direct_messages").map((row) => row.id),
++			[first.id, last.id],
++		);
++		assert.ok(!repaired.messages.some((m) => m.type === "SKIP_RESULT"));
++		const checkpoint = repaired.messages.find(
++			(m) => m.type === "STATE" && m.stream === "direct_messages",
++		);
++		assert.ok(checkpoint?.type === "STATE");
++		assert.deepEqual(checkpoint.cursor, { last_created_at: last.createdAt });
++		assert.ok(
++			repaired.messages.indexOf(checkpoint) >
++				repaired.messages.findLastIndex((m) => m.type === "RECORD"),
++		);
++	});
++}
+ 
+ test("twitter_archive end-to-end: incremental cursor skips already-emitted tweets", async () => {
+ 	const result = await runConnectorProtocolSubprocess({
+diff --git a/connectors/twitter_archive/index.ts b/connectors/twitter_archive/index.ts
+index 13570deb..c0108c23 100644
+--- a/connectors/twitter_archive/index.ts
++++ b/connectors/twitter_archive/index.ts
+@@ -158,6 +158,9 @@
+ 		stream,
+ 		reason: "archive_unreadable_rows",
+ 		message: `Skipped ${count} unreadable archive entries. Retry with a complete export.`,
++		...(stream === "direct_messages"
++			? { recovery_hint: { action: "manual_action_required", retryable: true } }
++			: {}),
+ 		diagnostics: { unreadable_rows: count, retryable: true },
+ 	});
+ }
+@@ -199,7 +202,7 @@
+ 		const rec = buildDmRecord(mm, convId);
+ 		if (!rec) {
+ 			// Conversations may contain events other than messages. Count a
+-			// missing/unusable date only for wrapped or recognizable flat DMs.
++			// missing key or unreadable date only for wrapped or recognizable flat DMs.
+ 			if (
+ 				Object.hasOwn(msg, "messageCreate") ||
+ 				Object.hasOwn(mm, "createdAt") ||
+diff --git a/connectors/twitter_archive/manifest.json b/connectors/twitter_archive/manifest.json
+index 391016a1..f8485589 100644
+--- a/connectors/twitter_archive/manifest.json
++++ b/connectors/twitter_archive/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "twitter-archive",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
+-	"version": "0.1.34",
++	"version": "0.1.35",
+ 	"display_name": "Twitter/X Archive",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/twitter_archive/parsers.ts b/connectors/twitter_archive/parsers.ts
+index e06745b3..30db0b12 100644
+--- a/connectors/twitter_archive/parsers.ts
++++ b/connectors/twitter_archive/parsers.ts
+@@ -99,19 +99,27 @@
+ }
+ 
+ /**
+- * Build a single `direct_messages`-stream record. Returns null when
+- * createdAt is missing or unparseable.
++ * Build a single `direct_messages`-stream record. A missing key or unreadable
++ * timestamp leaves the row unreadable; the caller must not checkpoint past it.
+  */
+ export function buildDmRecord(
+ 	dm: DMShape | null,
+ 	conversationId: string | null,
+ ): DMOut | null {
+-	const createdAt = toIsoOrNull(dm?.createdAt);
+-	if (!dm || !createdAt) {
++	if (
++		!dm ||
++		typeof dm.id !== "string" ||
++		dm.id.length === 0 ||
++		typeof dm.createdAt !== "string"
++	) {
++		return null;
++	}
++	const createdAt = toIsoOrNull(dm.createdAt);
++	if (!createdAt) {
+ 		return null;
+ 	}
+ 	return {
+-		id: dm.id ?? null,
++		id: dm.id,
+ 		conversation_id: conversationId,
+ 		sender_id: dm.senderId ?? null,
+ 		recipient_id: dm.recipientId ?? null,
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -4851,14 +4851,14 @@
+ 		},
+ 		{
+ 			path: "connectors/twitter_archive/index.ts",
+-			line: 218,
++			line: 221,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
+ 		},
+ 		{
+ 			path: "connectors/twitter_archive/index.ts",
+-			line: 256,
++			line: 259,
+ 			column: 12,
+ 			category: "dependent_file_cursor",
+ 			note: "streamJsArchive(): advancing the async iterator reads the next conversation in order while preserving backpressure from record delivery.",
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -28586,7 +28586,7 @@
+ 				},
+ 				"connector_key": "twitter-archive",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
+-				"version": "0.1.34",
++				"version": "0.1.35",
+ 				"display_name": "Twitter/X Archive",
+ 				"brand": {
+ 					"icon": "icon.svg",
+
+base-commit: 01fee4a2da0982482fdc6cbbd3b7a2fd51830d0d

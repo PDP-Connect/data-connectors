@@ -1,0 +1,291 @@
+diff --git a/packages/polyfill-connectors/src/auto-login/chatgpt.ts b/packages/polyfill-connectors/src/auto-login/chatgpt.ts
+--- a/packages/polyfill-connectors/src/auto-login/chatgpt.ts
++++ b/packages/polyfill-connectors/src/auto-login/chatgpt.ts
+@@ -340,1 +340,1 @@
+-async function checkSession(page: Page): Promise<boolean> {
++export async function checkSession(page: Page): Promise<boolean> {
+diff --git a/connectors/chatgpt/index.ts b/connectors/chatgpt/index.ts
+--- a/connectors/chatgpt/index.ts
++++ b/connectors/chatgpt/index.ts
+@@ -42,2 +42,3 @@
+ 	CHATGPT_STORED_CREDENTIAL_REJECTED_MESSAGE,
++	checkSession,
+ 	ensureChatGptSession,
+@@ -1211,2 +1212,3 @@
+ 		const retryAfter = res.headers.get("retry-after") ?? undefined;
++		const mitigated = res.headers.get("cf-mitigated") ?? undefined;
+ 		let json: unknown = null;
+@@ -1227,1 +1229,3 @@
+-			...(retryAfter ? { headers: { "retry-after": retryAfter } } : {}),
++			...(retryAfter || mitigated
++				? { headers: { "retry-after": retryAfter, "cf-mitigated": mitigated } }
++				: {}),
+@@ -1895,2 +1899,3 @@
+ 		let pacingThrottleRecordedForThisRequest = false;
++		let deferredMemoriesForbidden = false;
+ 		return retryHttp({
+@@ -2004,3 +2009,12 @@
+-			shouldAbort: (result) => result.status === 401 || result.status === 403,
+-		}).catch((err: unknown) => {
+-			if (err instanceof TerminalHttpStatusError) {
++			shouldAbort: (result) => {
++				if (method === "GET" && path === MEMORIES_PATH && result.status === 403) {
++					deferredMemoriesForbidden = isOrdinaryMemoriesRefusal(result);
++				}
++				return result.status === 401 || result.status === 403;
++			},
++		}).catch((err: unknown) => {
++			if (err instanceof TerminalHttpStatusError) {
++				if (err.status === 403 && deferredMemoriesForbidden) {
++					// Do not retry the denied request or expose its response body.
++					return { status: 403, json: null };
++				}
+@@ -2426,1 +2440,2 @@
+ 	api: ChatGptApi;
++	checkMemoriesSession?: () => Promise<boolean>;
+@@ -2544,1 +2559,16 @@
+ const MEMORIES_PATH = "/memories?include_memory_entries=true";
++
++function isOrdinaryMemoriesRefusal(result: ChatGptFetchResult): boolean {
++	if (
++		result.headers?.["retry-after"] !== undefined ||
++		result.headers?.["cf-mitigated"] !== undefined ||
++		!isChatGptJsonObject(result.json)
++	) {
++		return false;
++	}
++	const description = JSON.stringify(result.json).replace(/[_-]+/gu, " ");
++	return (
++		!CHATGPT_MANUAL_ACTION_RE.test(description) &&
++		!/\b(?:throttl\w*|rate limit\w*|too many requests|security|blocked|authentication required|unauthorized|session expired)\b/iu.test(description)
++	);
++}
+@@ -2590,2 +2620,18 @@
+ 	}
++	if (response.status === 403) {
++		const stillSignedIn = await deps.checkMemoriesSession?.().catch(() => false);
++		if (stillSignedIn !== true) {
++			throw new Error(
++				`apiFetch got 403 on GET ${MEMORIES_PATH} (auth - not retryable)`,
++			);
++		}
++		deps.emit({
++			type: "SKIP_RESULT",
++			stream: "memories",
++			reason: "not_available",
++			message: "Memories are unavailable through the current connection",
++			recovery_hint: { action: "not_retriable", retryable: false },
++		});
++		return;
++	}
+ 	const classified = classifyChatGptListPage<RawMemoryEntry>(response, {
+@@ -8700,2 +8746,5 @@
+ 		api,
++		checkMemoriesSession: async () =>
++			new URL(page.url()).origin === "https://chatgpt.com" &&
++			(await checkSession(page)),
+ 		emittedAt: ctx.emittedAt,
+diff --git a/connectors/chatgpt/integration.test.ts b/connectors/chatgpt/integration.test.ts
+--- a/connectors/chatgpt/integration.test.ts
++++ b/connectors/chatgpt/integration.test.ts
+@@ -14116,7 +14116,10 @@
+ 	),
+-): Promise<{
+-	events: Array<{ kind: "BLOB" | "RECORD"; key: string }>;
+-	records: Array<Record<string, unknown>>;
+-}> {
+-	const events: Array<{ kind: "BLOB" | "RECORD"; key: string }> = [];
+-	const records: Array<Record<string, unknown>> = [];
++	memoryRefusal?: { signedIn: boolean; securityResponse?: boolean },
++): Promise<{
++	events: Array<{ kind: "BLOB" | "RECORD"; key: string }>;
++	records: Array<Record<string, unknown>>;
++	protocol: EmittedMessage[];
++}> {
++	const events: Array<{ kind: "BLOB" | "RECORD"; key: string }> = [];
++	const records: Array<Record<string, unknown>> = [];
++	const protocol: EmittedMessage[] = [];
+@@ -14133,10 +14136,22 @@
+ 	const fakePage = {
+-		evaluate: ((fn: unknown, arg?: unknown): Promise<unknown> => {
+-			if (typeof fn === "function" && arg === undefined) {
+-				return Promise.resolve("https://chatgpt.com/");
+-			}
+-			if (arg === undefined) {
+-				return Promise.resolve({ accessToken: "tok", deviceId: "dev" });
+-			}
+-			const { path } = arg as { path: string };
++		url: () => "https://chatgpt.com/",
++		evaluate: ((fn: unknown, arg?: unknown): Promise<unknown> => {
++			if (typeof fn === "function" && arg === undefined) {
++				if (memoryRefusal && String(fn).includes("/api/auth/session")) {
++					return Promise.resolve(memoryRefusal.signedIn ? { user: {} } : {});
++				}
++				return Promise.resolve("https://chatgpt.com/");
++			}
++			if (arg === undefined) {
++				return Promise.resolve({ accessToken: "tok", deviceId: "dev" });
++			}
++			const { path } = arg as { path: string };
++			if (memoryRefusal && path.startsWith("/memories?")) {
++				return Promise.resolve({
++					status: 403,
++					json: memoryRefusal.securityResponse
++						? { error: { message: "Security challenge" } }
++						: { error: { message: "Data is not available" } },
++				});
++			}
+ 			if (path.startsWith("/conversations/search?")) {
+@@ -14174,3 +14189,5 @@
+ 	]);
+-	const emit = (msg: EmittedMessage): Promise<void> => {
++	if (memoryRefusal) requested.set("memories", { name: "memories" });
++	const emit = (msg: EmittedMessage): Promise<void> => {
++		protocol.push(msg);
+ 		if (msg.type === "BLOB")
+@@ -14207,3 +14224,35 @@
+-	return { events, records };
+-}
++	return { events, records, protocol };
++}
++
++test("collectChatGpt: a verified memories refusal preserves conversations and messages", async () => {
++	const { protocol } = await collectWithOversizeMessage(
++		{ name: "messages" },
++		userNode("a0", [], "ordinary fixture", "assistant"),
++		{ signedIn: true },
++	);
++	for (const stream of ["conversations", "messages"]) {
++		assert.ok(protocol.some((event) => event.type === "RECORD" && event.stream === stream));
++		assert.ok(protocol.some((event) => event.type === "STATE" && event.stream === stream));
++	}
++	const skip = protocol.find((event) => event.type === "SKIP_RESULT" && event.stream === "memories");
++	assert.ok(skip?.type === "SKIP_RESULT");
++	assert.equal(skip.reason, "not_available");
++	assert.ok(!protocol.some((event) => event.type === "STATE" && event.stream === "memories"));
++});
++
++test("collectChatGpt: unverified session and recognized security refusal still stop the run", async () => {
++	for (const memoryRefusal of [
++		{ signedIn: false },
++		{ signedIn: true, securityResponse: true },
++	]) {
++		await assert.rejects(
++			() => collectWithOversizeMessage(
++				{ name: "messages" },
++				userNode("a0", [], "ordinary fixture", "assistant"),
++				memoryRefusal,
++			),
++			/got 403 .*auth - not retryable/u,
++		);
++	}
++});
+ 
+diff --git a/connectors/chatgpt/manifest.json b/connectors/chatgpt/manifest.json
+--- a/connectors/chatgpt/manifest.json
++++ b/connectors/chatgpt/manifest.json
+@@ -12,1 +12,1 @@
+-	"version": "0.3.31",
++	"version": "0.3.32",
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -4717,2 +4717,2 @@
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
+-				"version": "0.3.31",
++				"version": "0.3.32",
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -884,2 +884,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 1516,
++			line: 1520,
+@@ -891,2 +891,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 2606,
++			line: 2652,
+@@ -940,2 +940,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 2808,
++			line: 2854,
+@@ -947,2 +947,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 2817,
++			line: 2863,
+@@ -954,2 +954,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 3208,
++			line: 3254,
+@@ -961,2 +961,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 3522,
++			line: 3568,
+@@ -968,2 +968,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 3545,
++			line: 3591,
+@@ -975,2 +975,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 3644,
++			line: 3690,
+@@ -982,2 +982,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 3692,
++			line: 3738,
+@@ -989,2 +989,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 3866,
++			line: 3912,
+@@ -996,2 +996,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 4332,
++			line: 4378,
+@@ -1003,2 +1003,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 4755,
++			line: 4801,
+@@ -1010,2 +1010,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 5099,
++			line: 5145,
+@@ -1017,2 +1017,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 5151,
++			line: 5197,
+@@ -1024,2 +1024,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 5608,
++			line: 5654,
+@@ -1031,2 +1031,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 6731,
++			line: 6777,
+@@ -1038,2 +1038,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 6769,
++			line: 6815,
+@@ -1045,2 +1045,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 6798,
++			line: 6844,
+@@ -1052,2 +1052,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 7044,
++			line: 7090,
+@@ -1059,2 +1059,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 7135,
++			line: 7181,
+@@ -1066,2 +1066,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 7483,
++			line: 7529,
+@@ -1073,2 +1073,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 7657,
++			line: 7703,
+@@ -6905,2 +6905,2 @@
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 8467,
++			line: 8513,

@@ -1,0 +1,408 @@
+diff --git a/connectors/anthropic/index.ts b/connectors/anthropic/index.ts
+--- a/connectors/anthropic/index.ts
++++ b/connectors/anthropic/index.ts
+@@ -1260,7 +1260,19 @@
+ 	outcome: "downloaded" | "download_failed";
+ 	entries: ManifestPartFile[];
+ }
+-
++
++/** Both content categories feed all four content streams by shape. */
++function manifestPartFeedsStream(category: string, stream: string): boolean {
++	if (category === "light_metadata") return stream === ACCOUNT_PROFILE_STREAM;
++	return (
++		(category === "conversations" || category === "projects") &&
++		(stream === CONVERSATIONS_STREAM ||
++			stream === MESSAGES_STREAM ||
++			stream === PROJECTS_STREAM ||
++			stream === PROJECT_DOCUMENTS_STREAM)
++	);
++}
++
+ /**
+  * Download and read one manifest part. Each `export_url` is one-shot
+  * (navigating to an already-used or expired one is expected to 403 or
+@@ -1273,32 +1285,31 @@
+ 	dataFile: ManifestDataFile,
+ 	readChunk?: AnthropicZipEntryChunkReader,
+ ): Promise<ManifestPartDownloadResult> {
+-	const attempt = await attemptDownload(page, dataFile.export_url);
+-	if (!attempt.ready || !attempt.zipPath) {
+-		return {
+-			category: dataFile.category,
+-			filename: dataFile.filename,
+-			outcome: "download_failed",
+-			entries: [],
+-		};
+-	}
+-	try {
+-		const entries = readChunk
+-			? await readManifestPartZipChunks(
+-					attempt.zipPath,
+-					readChunk,
+-					dataFile.category,
+-				)
+-			: readManifestPartZip(attempt.zipPath, dataFile.category);
+-		return {
+-			category: dataFile.category,
+-			filename: dataFile.filename,
+-			outcome: "downloaded",
+-			entries,
+-		};
+-	} finally {
+-		await attempt.cleanup?.();
+-	}
++	const failed: ManifestPartDownloadResult = {
++		category: dataFile.category,
++		filename: dataFile.filename,
++		outcome: "download_failed",
++		entries: [],
++	};
++	let attempt: ExportAttemptResult | undefined;
++	try {
++		attempt = await attemptDownload(page, dataFile.export_url);
++		if (!attempt.ready || !attempt.zipPath) return failed;
++		const entries = readChunk
++			? await readManifestPartZipChunks(
++					attempt.zipPath,
++					readChunk,
++					dataFile.category,
++				)
++			: readManifestPartZip(attempt.zipPath, dataFile.category);
++		return { ...failed, outcome: "downloaded", entries };
++	} catch {
++		// An unreadable selected part proves no boundary. Do not log its URL,
++		// local path, contents, or the underlying exception.
++		return failed;
++	} finally {
++		await attempt?.cleanup?.();
++	}
+ }
+ 
+ // ─── Retryable SKIP_RESULT helpers ───────────────────────────────────────
+@@ -1377,30 +1388,28 @@
+  */
+ async function emitManifestPartFailureSkip(
+ 	emit: (msg: EmittedMessage) => Promise<void>,
+-	requested: Map<string, unknown>,
++	requested: Map<string, unknown>,
++	skipped: Set<string>,
+ 	failedParts: readonly ManifestPartDownloadResult[],
+ 	resumableByNonce: boolean,
+ ): Promise<void> {
+-	const failedList = failedParts
+-		.map((p) => `${p.category} (${p.filename})`)
+-		.join(", ");
+-	const next = resumableByNonce
+-		? "The export request is checkpointed, so the next run downloads " +
+-			"the same export again without requesting a new one."
+-		: "A fresh export must be requested on the next run — this " +
+-			"manifest's other part URLs cannot be reused.";
+-	for (const stream of EXPORT_STREAMS) {
+-		if (!requested.has(stream)) {
+-			continue;
+-		}
++	const next = resumableByNonce
++		? "The export request is checkpointed, so the next run downloads the same export again if Claude still serves it."
++		: "A fresh export must be requested on a later run — these part URLs cannot be reused.";
++	for (const stream of EXPORT_STREAMS) {
++		const relevant = failedParts.filter(({ category }) =>
++			manifestPartFeedsStream(category, stream),
++		);
++		if (!requested.has(stream) || skipped.has(stream) || relevant.length === 0) {
++			continue;
++		}
++		skipped.add(stream);
+ 		await emit({
+ 			type: "SKIP_RESULT",
+ 			stream,
+ 			reason: "export_part_download_failed",
+ 			message:
+-				`${failedParts.length} of this export's parts could not be ` +
+-				`downloaded (one-shot URL already used, expired, or never ` +
+-				`became ready): ${failedList}. ${next}`,
++				`${relevant.length} part(s) needed by ${stream} could not be downloaded or read. ${next}`,
+ 			recovery_hint: { action: "retry_by_runtime", retryable: true },
+ 		});
+ 	}
+@@ -2047,7 +2056,7 @@
+ 		browserProfileAppliesToExport: boolean,
+ 		exportBookkeeping: Pick<
+ 			AnthropicCursorState,
+-			"consumed_export" | "last_export_requested_at"
++			"consumed_export" | "last_export_requested_at" | "pending_export"
+ 		>,
+ 		/** In-scope manifest entries whose content matched no known shape,
+ 		 * counted by the parent stream they would have fed. */
+@@ -2063,9 +2072,19 @@
+ 		/** The manifest has no complete projects partition. That is not proof
+ 		 * of an empty account, so projects and project_documents are skipped. */
+ 		projectsBoundaryMissing = false,
+-		manifestIncompleteStreams: readonly string[] = [],
++		manifestIncompleteStreams: readonly string[] = [],
++		failedParts: readonly ManifestPartDownloadResult[] = [],
++		resumableByNonce = false,
+ 	): Promise<void> {
+-		const selectedConversations: Array<{
++		const skipped = new Set(conversationSkipped);
++		if (failedParts.length > 0) {
++			await emitManifestPartFailureSkip(
++				emit, requested, skipped, failedParts, resumableByNonce,
++			);
++		}
++		const failedPartFor = (stream: string) =>
++			failedParts.some(({ category }) => manifestPartFeedsStream(category, stream));
++		const selectedConversations: Array<{
+ 			record: (typeof parsed.conversations)[number];
+ 			source: SourceRecordEnvelope;
+ 		}> = [];
+@@ -2077,7 +2096,7 @@
+ 		for (const [index, record] of parsed.conversations.entries()) {
+ 			if (isWithinTimeWindow(record.update_time))
+ 				inWindowConversationIds.add(record.id);
+-			if (wantsConversations) {
++			if (wantsConversations && !failedPartFor(CONVERSATIONS_STREAM)) {
+ 				const source = parsed.conversationSources[index];
+ 				if (!source || source.record_key !== record.id)
+ 					throw new Error("Anthropic conversation source alignment failed");
+@@ -2088,7 +2107,7 @@
+ 					selectedConversations.push({ record, source });
+ 			}
+ 		}
+-		if (wantsProjects) {
++		if (wantsProjects && !failedPartFor(PROJECTS_STREAM)) {
+ 			for (const [index, record] of parsed.projects.entries()) {
+ 				const source = parsed.projectSources[index];
+ 				if (!source || source.record_key !== record.id)
+@@ -2097,7 +2116,7 @@
+ 					selectedProjects.push({ record, source });
+ 			}
+ 		}
+-		if (requested.has(ACCOUNT_PROFILE_STREAM)) {
++		if (requested.has(ACCOUNT_PROFILE_STREAM) && !failedPartFor(ACCOUNT_PROFILE_STREAM)) {
+ 			const identityVerified = matchesExportRoster(userFiles);
+ 			const profileAppliesToExport =
+ 				browserProfileAppliesToExport || identityVerified;
+@@ -2169,7 +2188,7 @@
+ 				await emit(buildFullScanCoverageMessage(ACCOUNT_PROFILE_STREAM, 1));
+ 			}
+ 		}
+-		if (wantsConversations) {
++		if (wantsConversations && !failedPartFor(CONVERSATIONS_STREAM)) {
+ 			for (const { record: conversation, source } of selectedConversations) {
+ 				const blob = await spoolEnvelope(CONVERSATIONS_STREAM, () =>
+ 					spoolSourceRecord(source, testOverrides?.maxBlobBytes),
+@@ -2179,7 +2198,7 @@
+ 				);
+ 			}
+ 		}
+-		if (wantsMessages) {
++		if (wantsMessages && !failedPartFor(MESSAGES_STREAM)) {
+ 			for (const message of parsed.messages) {
+ 				if (
+ 					Number.isFinite(windowSinceMs) &&
+@@ -2189,7 +2208,7 @@
+ 				await emitMessage(message);
+ 			}
+ 		}
+-		if (wantsProjects) {
++		if (wantsProjects && !failedPartFor(PROJECTS_STREAM)) {
+ 			for (const { record: project, source } of selectedProjects) {
+ 				const blob = await spoolEnvelope(PROJECTS_STREAM, () =>
+ 					spoolSourceRecord(source, testOverrides?.maxBlobBytes),
+@@ -2199,7 +2218,7 @@
+ 				);
+ 			}
+ 		}
+-		if (wantsDocuments) {
++		if (wantsDocuments && !failedPartFor(PROJECT_DOCUMENTS_STREAM)) {
+ 			for (const doc of parsed.projectDocuments) {
+ 				await emitTextRecord(PROJECT_DOCUMENTS_STREAM, doc, () =>
+ 					markDelivered(deliveredDocumentIds, doc.id, "d"),
+@@ -2222,7 +2241,7 @@
+ 				parsed.droppedProjects + unclassifiedEntries.projects,
+ 			],
+ 		];
+-		const skipped = new Set(conversationSkipped);
++
+ 		for (const stream of manifestIncompleteStreams) {
+ 			if (!requested.has(stream) || skipped.has(stream)) {
+ 				continue;
+@@ -2380,7 +2399,7 @@
+ 			);
+ 		}
+ 		const syncedAt = nowIso();
+-		if (wantsConversations) {
++		if (wantsConversations && !failedPartFor(CONVERSATIONS_STREAM)) {
+ 			// Keep the consumed nonce and request time: the next run needs
+ 			// last_export_requested_at for the rate limit.
+ 			await emit({
+@@ -3130,18 +3149,16 @@
+ 		resumableByNonce: boolean,
+ 	): Promise<void> {
+ 		const dataFiles = manifest.data_files.filter(isManifestDataFile);
+-		const wantsProfile = requested.has(ACCOUNT_PROFILE_STREAM);
+-		const wantsContent =
+-			wantsConversations || wantsMessages || wantsProjects || wantsDocuments;
+-		const outOfScopeCategories = new Set<string>();
+-		const partsToDownload = dataFiles.filter(({ category }) => {
+-			// Both content categories can carry cross-classified records.
+-			if (category === "conversations" || category === "projects")
+-				return wantsContent;
+-			if (category === "light_metadata") return wantsProfile;
+-			outOfScopeCategories.add(category);
+-			return false;
+-		});
++		const outOfScopeCategories = new Set<string>();
++		const partsToDownload = dataFiles.filter(({ category }) => {
++			if (!EXPORT_STREAMS.some((stream) => manifestPartFeedsStream(category, stream))) {
++				outOfScopeCategories.add(category);
++				return false;
++			}
++			return EXPORT_STREAMS.some(
++				(stream) => requested.has(stream) && manifestPartFeedsStream(category, stream),
++			);
++		});
+ 		await progress(`Downloading ${partsToDownload.length} export part(s)...`, {
+ 			stream: CONVERSATIONS_STREAM,
+ 		});
+@@ -3163,15 +3180,7 @@
+ 		}
+ 
+ 		const failed = results.filter((r) => r.outcome === "download_failed");
+-		if (failed.length > 0) {
+-			await emitManifestPartFailureSkip(
+-				emit,
+-				requested,
+-				failed,
+-				resumableByNonce,
+-			);
+-			return;
+-		}
++
+ 
+ 		// Only accept present, contiguous category-local parts starting at 0.
+ 		// The real part-numbering contract is not captured in our fixtures;
+@@ -3207,7 +3216,8 @@
+ 				dataFiles.length &&
+ 			new Set(dataFiles.map((part) => part.filename)).size === dataFiles.length;
+ 		if (
+-			manifestInventoryComplete &&
++			!failed.some(({ category }) => manifestPartFeedsStream(category, PROJECTS_STREAM)) &&
++			manifestInventoryComplete &&
+ 			!dataFiles.some((part) => part.category === "projects") &&
+ 			(requested.has(PROJECTS_STREAM) ||
+ 				requested.has(PROJECT_DOCUMENTS_STREAM)) &&
+@@ -3340,7 +3350,8 @@
+ 		}
+ 
+ 		if (
+-			!recognizedPart &&
++			failed.length === 0 &&
++			!recognizedPart &&
+ 			rawUserProfiles.length === 0 &&
+ 			manifestInventoryComplete
+ 		) {
+@@ -3361,7 +3372,14 @@
+ 			exportOrganizationId,
+ 			rawUserProfiles,
+ 			browserProfileAppliesToExport,
+-			exportBookkeeping,
++			failed.length === 0 || !resumableByNonce
++				? exportBookkeeping
++				: {
++						last_export_requested_at: exportBookkeeping.last_export_requested_at,
++						// A healthy conversations checkpoint must not retire the
++						// nonce while a sibling stream still needs the export.
++						pending_export: exportBookkeeping.consumed_export,
++					},
+ 			unclassifiedEntries,
+ 			!conversationsSourceFound,
+ 			!conversationsManifestBoundary,
+@@ -3370,7 +3388,9 @@
+ 				? EXPORT_STREAMS
+ 				: metadataManifestBoundary
+ 					? []
+-					: [ACCOUNT_PROFILE_STREAM],
++					: [ACCOUNT_PROFILE_STREAM],
++			failed,
++			resumableByNonce,
+ 		);
+ 	}
+ }
+diff --git a/connectors/anthropic/integration.test.ts b/connectors/anthropic/integration.test.ts
+--- a/connectors/anthropic/integration.test.ts
++++ b/connectors/anthropic/integration.test.ts
+@@ -2999,7 +2999,71 @@
+ 		assert.equal(skip.reason, "export_part_download_failed");
+ 		assert.match(skip.message as string, /downloads the same export again/);
+ 	}
+-});
++});
++
++for (const [mode, failedCategory] of [
++	["download", "light_metadata"],
++	["download", "conversations"],
++	["reader", "light_metadata"],
++] as const) {
++	test(`split export: ${mode} failure in ${failedCategory} skips only its consumers`, async () => {
++		const downloads = await splitExportDownloads();
++		const counter = { exportRequests: 0 };
++		const pending = {
++			organization_id: "org-1",
++			nonce: "partition-retry",
++			requested_at: "2026-01-01T00:00:00.000Z",
++		};
++		const { ctx, emitted, page, protocolMessages } = makeContext({
++			streams: ["account_profile", "account_plan", ...CONTENT_STREAMS],
++			state: { conversations: { pending_export: pending } },
++			fetchStub: oldFormatFetchStub(counter),
++		});
++		serveSplitExport(
++			page, pending.nonce, downloads,
++			mode === "download" ? `synthetic-part-${failedCategory}` : undefined,
++		);
++		let readerFailed = false;
++		await collectAnthropic({
++			...ctx,
++			...(mode === "reader" ? {
++				readZipEntryChunk: (name: string, offset: number, length: number) => {
++					if (name === "users.json") {
++						readerFailed = true;
++						return Promise.reject(new Error("synthetic reader unavailable"));
++					}
++					const dir = name === "conversations.json" ? "conversations-000" : "projects-000";
++					const text = JSON.stringify(JSON.parse(readFileSync(join(SPLIT_EXPORT_DIR, dir, name), "utf8")));
++					return Promise.resolve(text.slice(offset, offset + length));
++				},
++			} : {}),
++		});
++		assert.equal(readerFailed, mode === "reader");
++		assert.equal(counter.exportRequests, 0);
++		const affected = failedCategory === "light_metadata" ? ["account_profile"] : CONTENT_STREAMS;
++		const skips = skipsOf(protocolMessages);
++		assert.deepEqual(skips.map(({ stream }) => stream).sort(), [...affected].sort());
++		for (const skip of skips) {
++			assert.equal(skip.reason, "export_part_download_failed");
++			assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
++			assert.doesNotMatch(skip.message ?? "", /synthetic reader unavailable/);
++		}
++		const counts = recordCounts(emitted);
++		assert.equal(counts.account_plan, 1);
++		if (failedCategory === "light_metadata") {
++			assert.deepEqual(counts, { account_plan: 1, conversations: 2, messages: 3, projects: 2, project_documents: 1 });
++			const states = statesOf(protocolMessages);
++			assert.deepEqual(states.map(({ stream }) => stream).sort(), [...CONTENT_STREAMS].sort());
++			const cursor = states.find(({ stream }) => stream === "conversations")?.cursor as Record<string, unknown> | undefined;
++			assert.ok(cursor?.synced_at);
++			assert.deepEqual(cursor.pending_export, pending);
++			assert.equal(cursor.consumed_export, undefined);
++		} else {
++			assert.deepEqual(counts, { account_plan: 1, account_profile: 1 });
++			assert.deepEqual(statesOf(protocolMessages), []);
++		}
++	});
++}
+ 
+ test("collectAnthropic: within 24 h of a consumed export, downloads that export again instead of skipping", async () => {
+ 	const downloads = await splitExportDownloads();

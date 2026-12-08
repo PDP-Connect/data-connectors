@@ -1,0 +1,167 @@
+diff --git a/connectors/anthropic/index.ts b/connectors/anthropic/index.ts
+--- a/connectors/anthropic/index.ts
++++ b/connectors/anthropic/index.ts
+@@ -1407,7 +1407,15 @@
+ }
+ 
+ // ─── Connector ────────────────────────────────────────────────────────────
+-
++
++// Keep the boundary between unavailable host bytes and available but invalid JSON.
++class HostArchiveReadError extends Error {
++	constructor() {
++		super("The phone could not read the downloaded Claude archive.");
++		this.name = "HostArchiveReadError";
++	}
++}
++
+ /**
+  * The connector's full collect() logic, exported (not inlined in
+  * runConnector()) so integration tests can drive it directly against a
+@@ -1457,9 +1465,10 @@
+ 			? async (name, offset, length) => {
+ 					try {
+ 						return await readHostChunk(name, offset, length);
+-					} catch {
+-						throw new InvalidJsonEntryReadError();
+-					}
++					} catch (error) {
++						if (error instanceof InvalidJsonEntryReadError) throw error;
++						throw new HostArchiveReadError();
++					}
+ 				}
+ 			: undefined;
+ 
+@@ -2458,7 +2467,9 @@
+ 				browserProfileAppliesToExport,
+ 				exportBookkeeping,
+ 				undefined,
+-				true,
++				true,
++				false,
++				parsedProjects.projects.length === 0,
+ 			);
+ 		};
+ 		if (!entriesValidated) {
+@@ -3109,10 +3120,20 @@
+ 					last_export_requested_at: pendingExport.requested_at,
+ 				},
+ 				undefined,
+-				!Array.isArray(conversationsJson),
+-			);
+-			return "done";
+-		} finally {
++				!Array.isArray(conversationsJson),
++				false,
++				!Array.isArray(conversationsJson) && projectFiles.length === 0,
++			);
++			return "done";
++		} catch (error) {
++			if (!(error instanceof HostArchiveReadError)) throw error;
++			await emitPendingSkip(
++				emit,
++				requested,
++				"The phone could not read the downloaded Claude archive. A later run can retry.",
++			);
++			return "done";
++		} finally {
+ 			await attempt.cleanup?.();
+ 		}
+ 	}
+diff --git a/connectors/anthropic/integration.test.ts b/connectors/anthropic/integration.test.ts
+--- a/connectors/anthropic/integration.test.ts
++++ b/connectors/anthropic/integration.test.ts
+@@ -6975,4 +6975,92 @@
+ 	);
+ 	assert.deepEqual(cursors.find((cursor) => cursor.consumed_export)?.consumed_export, pending);
+ 	assert.ok(cursors.some((cursor) => typeof cursor.synced_at === "string"));
+-});
++});
++
++const FIXTURE_CLAUDE_ACCOUNT = "fixture-claude-account";
++const fixtureRoster = [{ uuid: FIXTURE_CLAUDE_ACCOUNT, full_name: "Browser Owner" }];
++
++async function collectFixtureRoster(users: unknown, account: string | null, streaming: boolean, rosterOnly: boolean) {
++	const fetchExport = oldFormatFetchStub({ exportRequests: 0 });
++	const run = makeContext({
++		streams: ALL_PLUS_MESSAGES,
++		state: { conversations: { pending_export: {
++			organization_id: "org-1", nonce: "fixture-roster-nonce",
++			requested_at: "2026-01-01T00:00:00.000Z",
++		} } },
++		fetchStub: (url) => url.endsWith("/api/account")
++			? Promise.resolve(jsonResponse(200, account === null ? {} : { uuid: account }))
++			: fetchExport(url),
++	});
++	run.page.menuSpans = OWNER_MENU;
++	const entries = [
++		{ name: "users.json", content: users },
++		...(rosterOnly && !streaming ? [] : [
++			{ name: "conversations.json", content: rosterOnly ? null : CONVERSATIONS_JSON },
++		]),
++	];
++	serveDownload(run.page, await buildManifestPartZip(entries));
++	const texts = new Map(entries.map(({ name, content }) => [name, entryText(content)]));
++	await collectAnthropic({
++		...run.ctx,
++		...(streaming ? {
++			readZipEntryChunk: (name: string, offset: number, length: number) =>
++				Promise.resolve(texts.get(name)?.slice(offset, offset + length) ?? ""),
++			entriesValidated: false,
++		} : {}),
++	});
++	return run.protocolMessages;
++}
++
++for (const streaming of [false, true]) {
++	test(`roster-only ${streaming ? "streamed" : "buffered"} archive does not checkpoint projects`, async () => {
++		const messages = await collectFixtureRoster(fixtureRoster, FIXTURE_CLAUDE_ACCOUNT, streaming, true);
++		assert.ok(messages.some((m) => m.type === "RECORD" && m.stream === "account_profile"));
++		for (const stream of ["projects", "project_documents"]) {
++			assert.equal(statesOf(messages).filter((m) => m.stream === stream).length, 0);
++			assert.equal(skipsOf(messages).find((m) => m.stream === stream)?.reason, "export_projects_missing");
++		}
++	});
++}
++
++for (const [label, users, account, coverage] of [
++	["matching account and one user", fixtureRoster, FIXTURE_CLAUDE_ACCOUNT, true],
++	["account mismatch", fixtureRoster, "another-fixture-account", false],
++	["two users", [...fixtureRoster, { uuid: "another-fixture-account", full_name: "Other Fixture" }], FIXTURE_CLAUDE_ACCOUNT, false],
++	["no signed-in account id", fixtureRoster, null, false],
++] as const) {
++	test(`archive identity: ${label}`, async () => {
++		const messages = await collectFixtureRoster(users, account, false, false);
++		const profileCovered = messages.some((m) => m.type === "DETAIL_COVERAGE" && m.stream === "account_profile");
++		assert.equal(profileCovered, coverage);
++		assert.ok(messages.some((m) => m.type === "RECORD" && m.stream === "conversations"));
++	});
++}
++
++test("a temporary phone archive read failure stays retryable and preserves the pending checkpoint", async () => {
++	const pending = {
++		organization_id: "org-1", nonce: "fixture-phone-nonce",
++		requested_at: "2026-01-01T00:00:00.000Z",
++	};
++	const run = makeContext({
++		streams: ["conversations", "messages"],
++		state: { conversations: { pending_export: pending } },
++		fetchStub: oldFormatFetchStub({ exportRequests: 0 }),
++	});
++	serveDownload(run.page, await buildManifestPartZip([
++		{ name: "conversations.json", content: CONVERSATIONS_JSON },
++	]));
++	await collectAnthropic({
++		...run.ctx,
++		entriesValidated: false,
++		readZipEntryChunk: () => Promise.reject(new Error("synthetic transport unavailable")),
++	});
++	assert.deepEqual(statesOf(run.protocolMessages), []);
++	const skips = skipsOf(run.protocolMessages);
++	assert.deepEqual(skips.map((m) => m.stream), ["conversations", "messages"]);
++	for (const skip of skips) {
++		assert.equal(skip.reason, "export_pending");
++		assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
++		assert.doesNotMatch(skip.message ?? "", /synthetic transport unavailable/);
++	}
++});

@@ -1,0 +1,507 @@
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+index 5a397223..be08ecbb 100644
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -431,7 +431,7 @@
+ 				},
+ 				"connector_key": "anthropic",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
+-				"version": "0.2.80",
++				"version": "0.2.81",
+ 				"protocol_capabilities": ["BLOB"],
+ 				"display_name": "Claude (Anthropic)",
+ 				"brand": {
+diff --git a/connectors/anthropic/index.ts b/connectors/anthropic/index.ts
+index 674b8ad5..439f3963 100755
+--- a/connectors/anthropic/index.ts
++++ b/connectors/anthropic/index.ts
+@@ -180,6 +180,7 @@ import {
+ } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+ import { attachDownloadQueue } from "../../packages/polyfill-connectors/src/download-queue.ts";
+ import { savePlaywrightDownload } from "../../packages/polyfill-connectors/src/playwright-download.ts";
++import { createExportVerificationDeadline, type ExportVerificationClock } from "./export-verification-deadline.ts";
+ import {
+ 	BufferMeter,
+ 	InvalidConversationObjectError,
+@@ -668,6 +669,8 @@ type RequestExportResult =
+ 			/** Raw Retry-After header, when the response had one. */
+ 			retryAfter?: string;
+ 			verificationRequired?: true;
++			requestTimedOut?: true;
++			exportMayHaveStarted?: true;
+ 			/** Top-level key names (never values) of a 2xx JSON body that
+ 			 * had neither `nonce` nor `data_files`. */
+ 			bodyKeys?: string[];
+@@ -796,7 +799,12 @@ async function requestExport(
+ 						: [],
+ 			};
+ 		} catch {
+-			return { ok: false as const, status: 0, format: null };
++			return {
++				ok: false,
++				status: 0,
++				format: null,
++				...(controller.signal.aborted ? { requestTimedOut: true } : {}),
++			};
+ 		} finally {
+ 			clearTimeout(timer);
+ 		}
+@@ -858,6 +866,7 @@ export function classifyExportRequestFailure(
+ 			reason: "export_verification_required",
+ 			message: EXPORT_VERIFICATION_INSTRUCTION,
+ 			recoveryHint: { action: "retry_by_runtime", retryable: true },
++			...(req.exportMayHaveStarted ? { exportMayHaveStarted: true } : {}),
+ 			diagnostics: { http_status: status },
+ 		};
+ 	}
+@@ -1446,6 +1455,7 @@ export async function collectAnthropic({
+ 		inlineTextMaxUnits?: number;
+ 		initialDelayMs?: number;
+ 		exportVerificationWaitMs?: number;
++		exportVerificationClock?: ExportVerificationClock;
+ 	};
+ }): Promise<void> {
+ 	if (requested.size === 0) {
+@@ -2855,81 +2865,112 @@ export async function collectAnthropic({
+ 	async function requestExportWithVerification(
+ 		orgId: string,
+ 	): Promise<RequestExportResult> {
+-		await setExportCover?.("waiting");
+-		try {
+-			const first = await requestExport(page, orgId);
+-			if (first.ok || !first.verificationRequired) return first;
++		const budget = createExportVerificationDeadline(
++			testOverrides?.exportVerificationWaitMs ?? EXPORT_VERIFICATION_WAIT_MS,
++			testOverrides?.exportVerificationClock,
++		);
++		let failure: Extract<RequestExportResult, { ok: false }> = {
++			ok: false,
++			status: 0,
++			format: null,
++			verificationRequired: true,
++		};
++		const cover = setExportCover;
++		let cancelled = false;
++		let definitiveFailure: RequestExportResult | undefined;
++
++		async function run(): Promise<RequestExportResult> {
++			if (cover) await budget.wait(() => cover("waiting"));
++			const first = await budget.wait((timeout) => requestExport(page, orgId, timeout));
++			if (!first.ok && first.requestTimedOut) return failure;
++			if (first.ok) {
++				failure = { ...failure, exportMayHaveStarted: true };
++				return first;
++			}
++			if (!first.verificationRequired) return first;
++			failure = first;
++
++			await budget.wait((timeout) =>
++				page.goto(CLAUDE_PRIVACY_URL, {
++					waitUntil: "domcontentloaded",
++					timeout: Math.min(30_000, timeout),
++				}),
++			);
++			await budget.wait(() =>
++				progress(EXPORT_VERIFICATION_INSTRUCTION, { stream: CONVERSATIONS_STREAM }),
++			);
++			if (cover) await budget.wait(() => cover("hidden"));
+ 
+-			await page.goto(CLAUDE_PRIVACY_URL, {
+-				waitUntil: "domcontentloaded",
+-				timeout: 30_000,
+-			});
+-			await progress(EXPORT_VERIFICATION_INSTRUCTION, {
+-				stream: CONVERSATIONS_STREAM,
+-			});
+-			await setExportCover?.("hidden");
+-			const deadline =
+-				performance.now() +
+-				(testOverrides?.exportVerificationWaitMs ??
+-					EXPORT_VERIFICATION_WAIT_MS);
+-			let cancelled = false;
+ 			const retry = async () => {
+-				await page.waitForTimeout(
+-					Math.min(EXPORT_VERIFICATION_POLL_MS, deadline - performance.now()),
++				await budget.wait((timeout) =>
++					page.waitForTimeout(Math.min(EXPORT_VERIFICATION_POLL_MS, timeout)),
++				);
++				if (cancelled) return first;
++				const result = await budget.wait((timeout) =>
++					requestExport(page, orgId, timeout).catch(() => first),
+ 				);
+-				const remaining = deadline - performance.now();
+-				if (cancelled || remaining <= 0) return first;
+-				// The provider page can navigate during verification. Keep waiting
+-				// if that interrupts the fetch or leaves the browser briefly offline.
+-				const result = await requestExport(
+-					page,
+-					orgId,
+-					Math.ceil(remaining),
+-				).catch(() => first);
++				if (result.ok) failure = { ...failure, exportMayHaveStarted: true };
++				else if (!result.verificationRequired && result.status !== 0) definitiveFailure = result;
+ 				return !result.ok && result.status === 0 ? first : result;
+ 			};
+ 			const poll = async (): Promise<RequestExportResult> => {
+ 				let result: RequestExportResult = first;
+-				while (
+-					!result.ok &&
+-					result.verificationRequired &&
+-					!cancelled &&
+-					performance.now() < deadline
+-				) {
++				while (!result.ok && result.verificationRequired && !cancelled) {
+ 					result = await retry();
+ 				}
+ 				return result;
+ 			};
+ 
+-			if (setExportCover) {
+-				try {
+-					return await poll();
+-				} finally {
+-					await setExportCover("waiting");
+-				}
++			if (cover) {
++				const result = await poll();
++				await budget.wait(() => cover("waiting"));
++				return result;
+ 			}
+-			// Desktop permits requests on the Claude page during the interaction.
+-			// Protocol output resumes after the host acknowledges or times out.
+-			const interaction = manualAction(
+-				{
+-					page,
+-					message: EXPORT_VERIFICATION_INSTRUCTION,
+-					timeoutSeconds: EXPORT_VERIFICATION_WAIT_MS / 1000,
+-				},
+-				sendInteraction,
++			// A provider success is not a host acknowledgment. Keep both gates,
++			// and don't dispatch a late prompt if its host preparation stalls.
++			const interaction = budget.wait(() =>
++				manualAction(
++					{ page, message: EXPORT_VERIFICATION_INSTRUCTION },
++					(request) => budget.wait((timeout) =>
++						sendInteraction({
++							...request,
++							timeout_seconds: Math.ceil(timeout / 1000),
++						}),
++					),
++				),
+ 			).then((response) => {
+-				cancelled = response.status === "cancelled";
++				if (response.status !== "success") {
++					cancelled = true;
++					throw new Error("Claude export verification interaction did not complete");
++				}
+ 			});
+-			const [result, acknowledgment] = await Promise.allSettled([
+-				poll(),
+-				interaction,
+-			]);
+-			if (acknowledgment.status === "rejected") throw acknowledgment.reason;
+-			if (result.status === "rejected") throw result.reason;
+-			return result.value;
++			const [result] = await Promise.all([poll(), interaction]);
++			return result;
++		}
++
++		let result: RequestExportResult;
++		try {
++			result = await run();
++		} catch {
++			result = definitiveFailure ?? failure;
+ 		} finally {
+-			await setExportCover?.("hidden");
++			cancelled = true;
++		}
++		if (cover) {
++			let hideStarted = false;
++			try {
++				await budget.wait(() => {
++					hideStarted = true;
++					return cover("hidden");
++				});
++			} catch {
++				// Initiate best-effort display cleanup if the deadline prevented
++				// the bounded cleanup from starting. Never wait a second time.
++				if (!hideStarted) void Promise.resolve().then(() => cover("hidden")).catch(() => {});
++				if (result.ok || result.verificationRequired || result.status === 0) result = failure;
++			}
+ 		}
++		return result;
+ 	}
+ 
+ 	/** Returns "link_spent" when a resumed export can no longer be
+diff --git a/connectors/anthropic/integration.test.ts b/connectors/anthropic/integration.test.ts
+index 6650f314..5e3695da 100644
+--- a/connectors/anthropic/integration.test.ts
++++ b/connectors/anthropic/integration.test.ts
+@@ -77,6 +77,7 @@ type AnthropicTestOverrides = {
+ 	inlineTextMaxUnits?: number;
+ 	initialDelayMs?: number;
+ 	exportVerificationWaitMs?: number;
++	exportVerificationClock?: import("./export-verification-deadline.ts").ExportVerificationClock;
+ };
+ 
+ // ─── Fake page: runs evaluate() callbacks locally against a fetch stub ────
+@@ -2604,14 +2605,16 @@ for (const verified of [true, false]) {
+ 			},
+ 		});
+ 		await collectAnthropic(ctx);
+-		assert.equal(interactions, 1);
+-		assert.equal(exportPosts, verified ? 3 : 1);
++		assert.equal(interactions, verified ? 1 : 0);
++		assert.equal(exportPosts, verified ? 3 : 0);
+ 		assert.deepEqual(page.timeoutCalls, verified ? [10_000, 10_000] : []);
+ 		assert.ok(
++		assert.equal(
+ 			protocolMessages.some(
+ 				(msg) =>
+ 					msg.type === "PROGRESS" && msg.message === VERIFICATION_INSTRUCTION,
+ 			),
++			verified,
+ 		);
+ 		assert.deepEqual(
+ 			emitted.map(({ stream, data }) => [stream, data]),
+@@ -2647,6 +2650,172 @@ for (const verified of [true, false]) {
+ 	});
+ }
+ 
++function pendingVerificationValue<T>() {
++	let resolve!: (value: T) => void;
++	const promise = new Promise<T>((done) => { resolve = done; });
++	return { promise, resolve };
++}
++
++function fakeVerificationClock() {
++	let now = 0;
++	const timers = new Set<{ due: number; call: () => void }>();
++	return {
++		now: () => now,
++		schedule(call: () => void, waitMs: number) {
++			const timer = { due: now + waitMs, call };
++			timers.add(timer);
++			return () => { timers.delete(timer); };
++		},
++		advance(ms: number) {
++			now += ms;
++			for (const timer of timers) {
++				if (now >= timer.due) {
++					timers.delete(timer);
++					timer.call();
++				}
++			}
++		},
++	};
++}
++
++function expectVerificationSkip(messages: EmittedMessage[]) {
++	const [skip] = skipsOf(messages);
++	assert.ok(skip);
++	assert.equal(skip.reason, "export_verification_required");
++	assert.equal(skip.message, VERIFICATION_INSTRUCTION);
++	assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
++}
++
++const fakeChallengeFetch: FetchStub = async (url) =>
++	url.endsWith("/api/organizations")
++		? jsonResponse(200, ORG_RESPONSE)
++		: jsonResponse(403, { error: { details: { error_code: "action_verification_required" } } });
++
++test("collectAnthropic: the whole budget bounds a stalled initial export evaluation", async () => {
++	const clock = fakeVerificationClock();
++	const { ctx, page, protocolMessages } = makeContext({
++		streams: ["conversations"],
++		testOverrides: { exportVerificationWaitMs: 50, exportVerificationClock: clock },
++		fetchStub: fakeChallengeFetch,
++	});
++	const entered = pendingVerificationValue<void>();
++	const pending = pendingVerificationValue<unknown>();
++	const evaluate = page.evaluate.bind(page);
++	page.evaluate = function <T, A>(fn: (arg: A) => Promise<T> | T, arg?: A): Promise<T> {
++		if (arg && typeof arg === "object" && "orgId" in arg && "timeout" in arg) {
++			entered.resolve(undefined);
++			return pending.promise as Promise<T>;
++		}
++		return evaluate(fn, arg);
++	};
++	const run = collectAnthropic(ctx);
++	await entered.promise;
++	clock.advance(50);
++	const completed = await Promise.race([
++		run.then(() => true),
++		new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
++	]);
++	// Drain the inert stand-in even on a failing implementation.
++	pending.resolve({ ok: false, status: 500, format: null });
++	await run;
++	assert.equal(completed, true, "the result cannot wait for the evaluator to settle");
++	expectVerificationSkip(protocolMessages);
++});
++
++test("collectAnthropic: navigation failure yields confirm-it-is-you retry guidance", async () => {
++	const clock = fakeVerificationClock();
++	const { ctx, page, protocolMessages } = makeContext({
++		streams: ["conversations"],
++		testOverrides: { exportVerificationWaitMs: 50, exportVerificationClock: clock },
++		fetchStub: fakeChallengeFetch,
++	});
++	const goto = page.goto.bind(page);
++	page.goto = async (url) => {
++		if (url === PRIVACY_SETTINGS) throw new Error("synthetic navigation failed");
++		return goto(url);
++	};
++	await collectAnthropic(ctx);
++	expectVerificationSkip(protocolMessages);
++});
++
++test("collectAnthropic: a stalled poll expires on the original budget", async () => {
++	const clock = fakeVerificationClock();
++	const entered = pendingVerificationValue<void>();
++	const waiting = pendingVerificationValue<void>();
++	let polls = 0;
++	const { ctx, page, protocolMessages } = makeContext({
++		streams: ["conversations"],
++		testOverrides: { exportVerificationWaitMs: 50, exportVerificationClock: clock },
++		sendInteraction: async (req) => ({
++			type: "INTERACTION_RESPONSE", request_id: req.request_id ?? "fixture", status: "success",
++		}),
++		fetchStub: async (url, init) => {
++			if (url.endsWith("/api/organizations")) return fakeChallengeFetch(url, init);
++			polls += 1;
++			return polls === 1 ? fakeChallengeFetch(url, init) : new Response("", { status: 500 });
++		},
++	});
++	const goto = page.goto.bind(page);
++	page.goto = async (url) => {
++		if (url === PRIVACY_SETTINGS) clock.advance(25);
++		return goto(url);
++	};
++	page.waitForTimeout = () => {
++		entered.resolve(undefined);
++		return waiting.promise;
++	};
++	const run = collectAnthropic(ctx);
++	await entered.promise;
++	clock.advance(25);
++	const completed = await Promise.race([
++		run.then(() => true),
++		new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
++	]);
++	waiting.resolve(undefined);
++	await run;
++	assert.equal(completed, true);
++	assert.equal(polls, 1, "no export query starts after expiry");
++	expectVerificationSkip(protocolMessages);
++});
++
++test("collectAnthropic: provider success does not bypass pending Desktop acknowledgment", async () => {
++	const clock = fakeVerificationClock();
++	const accepted = pendingVerificationValue<void>();
++	const acknowledged = pendingVerificationValue<void>();
++	let posts = 0;
++	const { ctx, page, protocolMessages } = makeContext({
++		streams: ["conversations"],
++		testOverrides: { exportVerificationWaitMs: 50, exportVerificationClock: clock },
++		sendInteraction: async (req) => {
++			await acknowledged.promise;
++			return { type: "INTERACTION_RESPONSE", request_id: req.request_id ?? "fixture", status: "success" };
++		},
++		fetchStub: async (url, init) => {
++			if (url.endsWith("/api/organizations")) return fakeChallengeFetch(url, init);
++			posts += 1;
++			if (posts === 1) return fakeChallengeFetch(url, init);
++			accepted.resolve(undefined);
++			return jsonResponse(202, { nonce: "synthetic-accepted" });
++		},
++	});
++	const run = collectAnthropic(ctx);
++	await accepted.promise;
++	// Allow the accepted response to reach the real connector before expiring
++	// the still-pending host acknowledgment.
++	await new Promise<void>((resolve) => setImmediate(resolve));
++	assert.equal(page.gotoCalls.some((url) => url.includes("synthetic-accepted")), false);
++	clock.advance(50);
++	const completed = await Promise.race([
++		run.then(() => true),
++		new Promise<boolean>((resolve) => setImmediate(() => resolve(false))),
++	]);
++	acknowledged.resolve(undefined);
++	await run;
++	assert.equal(completed, true);
++	expectVerificationSkip(protocolMessages);
++	assert.equal(page.gotoCalls.some((url) => url.includes("synthetic-accepted")), false);
++});
++
+ test("collectAnthropic: export_data 2xx without nonce or data_files -> export_response_unrecognized with key names only", async () => {
+ 	const { skip } = await runExportRefusal(() =>
+ 		jsonResponse(200, { status: "queued", job: { id: "secret-value" } }),
+diff --git a/connectors/anthropic/manifest.json b/connectors/anthropic/manifest.json
+index 36a379c4..69b0c9a5 100644
+--- a/connectors/anthropic/manifest.json
++++ b/connectors/anthropic/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "anthropic",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
+-	"version": "0.2.80",
++	"version": "0.2.81",
+ 	"protocol_capabilities": ["BLOB"],
+ 	"display_name": "Claude (Anthropic)",
+ 	"brand": {
+diff --git a/connectors/anthropic/export-verification-deadline.ts b/connectors/anthropic/export-verification-deadline.ts
+new file mode 100644
+index 00000000..4db92b43
+--- /dev/null
++++ b/connectors/anthropic/export-verification-deadline.ts
+@@ -0,0 +1,49 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++
++export interface ExportVerificationClock {
++	now: () => number;
++	schedule: (alarm: () => void, waitMs: number) => () => void;
++}
++
++const monotonicClock: ExportVerificationClock = {
++	now: () => performance.now(),
++	schedule(alarm, waitMs) {
++		const timer = setTimeout(alarm, waitMs);
++		return () => clearTimeout(timer);
++	},
++};
++
++export function createExportVerificationDeadline(
++	budgetMs: number,
++	clock: ExportVerificationClock = monotonicClock,
++) {
++	const deadline = clock.now() + budgetMs;
++	const remaining = () => deadline - clock.now();
++	const expired = () => new Error("Claude export verification deadline expired");
++	return {
++		remaining,
++		async wait<T>(start: (remainingMs: number) => Promise<T>): Promise<T> {
++			const left = remaining();
++			if (left <= 0) throw expired();
++			let clear: (() => void) | undefined;
++			const timeout = new Promise<never>((_, reject) => {
++				clear = clock.schedule(() => reject(expired()), Math.ceil(left));
++			});
++			try {
++				const value = await Promise.race([
++					timeout,
++					Promise.resolve().then(() => {
++						const available = remaining();
++						if (available <= 0) throw expired();
++						return start(Math.ceil(available));
++					}),
++				]);
++				if (remaining() <= 0) throw expired();
++				return value;
++			} finally {
++				clear?.();
++			}
++		},
++	};
++}

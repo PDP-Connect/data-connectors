@@ -1,0 +1,166 @@
+diff --git a/connectors/whatsapp/index.ts b/connectors/whatsapp/index.ts
+--- a/connectors/whatsapp/index.ts
++++ b/connectors/whatsapp/index.ts
+@@ -1418,7 +1418,13 @@
+ 				closeSource();
+ 				for (const skip of exportSkips) {
+ 					for (const stream of STREAM_PRIORITY) {
+-						if (requested.has(stream)) await emit({ ...skip, stream });
++						if (requested.has(stream)) {
++							await emit({
++								...skip,
++								stream,
++								recovery_hint: { action: "retry_by_runtime", retryable: true },
++							});
++						}
+ 					}
+ 				}
+ 				continue;
+@@ -1482,6 +1488,7 @@
+ 			}
+ 		}
+ 
++		const inventoryComplete = importedExports === consideredExports;
+ 		// One chat record per successfully parsed export file: `importedExports`
+ 		// counts the files that yielded a chat, measured at the discovery walk
+ 		// above rather than from the emit count, so a steady-state run whose chats
+@@ -1505,7 +1512,7 @@
+ 		// `totalMessages` is the parsed message count summed across exports
+ 		// (`parsed.messages.length`), not the emitted count — every parsed message
+ 		// is either emitted or suppressed as unchanged by the fingerprint cursor.
+-		if (requested.has("messages")) {
++		if (inventoryComplete && requested.has("messages")) {
+ 			await emit(
+ 				buildDetailCoverageMessage({
+ 					stream: "messages",
+@@ -1518,7 +1525,7 @@
+ 			);
+ 		}
+ 
+-		if (requested.has("attachments")) {
++		if (inventoryComplete && requested.has("attachments")) {
+ 			await emit(
+ 				buildDetailCoverageMessage({
+ 					stream: "attachments",
+@@ -1533,12 +1540,12 @@
+ 			);
+ 		}
+ 
+-		// Drop fingerprints for chats/messages that disappeared from the export
+-		// directory since the prior run (full-scan streams re-enumerate everything).
+-		pruneRequestedCursors(requested, cursors);
+-
+-		// Emit STATE checkpoints so fingerprint maps survive into the next run.
+-		await emitRequestedState(requested, cursors, identityCursor, emit);
++		// A rejected export may contain records in the prior fingerprint map.
++		// Leave the last complete STATE intact until every export was read.
++		if (inventoryComplete) {
++			pruneRequestedCursors(requested, cursors);
++			await emitRequestedState(requested, cursors, identityCursor, emit);
++		}
+ 		await progress(
+ 			`Finished WhatsApp import: ${importedExports} export(s), ${totalMessages} messages, ${totalAttachments} media file(s).`,
+ 			{
+diff --git a/connectors/whatsapp/integration.test.ts b/connectors/whatsapp/integration.test.ts
+--- a/connectors/whatsapp/integration.test.ts
++++ b/connectors/whatsapp/integration.test.ts
+@@ -409,6 +409,99 @@
+ 		]);
+ 		assert.equal(skips[0]?.reason, "unsupported_export");
+ 		assert.doesNotMatch(skips[0]?.message ?? "", /not-a-chat/);
++	} finally {
++		await rm(importRoot, { force: true, recursive: true });
++	}
++});
++
++test("WhatsApp keeps prior fingerprints when one of two exports is rejected", async () => {
++	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-prune-"));
++	const fixtureA = "[6/5/24, 9:15:22 AM] Fixture A: First ordinary message";
++	const fixtureB = "[6/5/24, 9:15:22 AM] Fixture B: Second ordinary message";
++	const run = (state: Record<string, unknown> = {}) =>
++		runConnectorProtocolSubprocess({
++			cwd: PACKAGE_ROOT,
++			entrypoint: WHATSAPP_ENTRYPOINT,
++			env: {
++				PDPP_OWNER_TOKEN: "",
++				PDPP_RS_URL: "",
++				RS_URL: "",
++				TZ: "America/Chicago",
++				WHATSAPP_EXPORT_DIR: importRoot,
++			},
++			start: {
++				scope: { streams: [{ name: "chats" }, { name: "messages" }] },
++				state,
++				type: "START",
++			},
++		});
++	const saved = (
++		messages: readonly EmittedMessage[],
++		prior: Record<string, unknown> = {},
++	) => {
++		const state = { ...prior };
++		for (const event of messages) {
++			if (event.type === "STATE") state[event.stream] = event.cursor;
++		}
++		return state;
++	};
++	try {
++		const secondExport = join(importRoot, "fixture-b.txt");
++		await writeFile(join(importRoot, "fixture-a.txt"), fixtureA);
++		await writeFile(secondExport, fixtureB);
++		const first = await run();
++		assert.equal(records(first.messages, "chats").length, 2);
++		assert.equal(records(first.messages, "messages").length, 2);
++		const before = saved(first.messages);
++		const beforeMessages = before.messages as {
++			fingerprints: Record<string, string>;
++		};
++		assert.equal(Object.keys(beforeMessages.fingerprints).length, 2);
++
++		await writeFile(secondExport, "not a WhatsApp export");
++		const partial = await run(before);
++		assert.deepEqual(
++			saved(partial.messages, before),
++			before,
++			"both prior exports remain checkpointed",
++		);
++		assert.equal(
++			partial.messages.some((event) => event.type === "STATE"),
++			false,
++		);
++		assert.equal(
++			partial.messages.some(
++				(event) =>
++					event.type === "DETAIL_COVERAGE" && event.stream === "messages",
++			),
++			false,
++		);
++		assert.deepEqual(
++			partial.messages.flatMap((event) =>
++				event.type === "SKIP_RESULT" && event.reason === "unsupported_export"
++					? [[event.stream, event.recovery_hint?.retryable]]
++					: [],
++			),
++			[
++				["chats", true],
++				["messages", true],
++			],
++		);
++
++		await writeFile(secondExport, fixtureB);
++		const recovered = await run(saved(partial.messages, before));
++		assert.equal(records(recovered.messages, "chats").length, 0);
++		assert.equal(records(recovered.messages, "messages").length, 0);
++		assert.equal(
++			recovered.messages.some((event) => event.type === "SKIP_RESULT"),
++			false,
++		);
++		assert.equal(
++			recovered.messages.some(
++				(event) => event.type === "STATE" && event.stream === "messages",
++			),
++			true,
++		);
+ 	} finally {
+ 		await rm(importRoot, { force: true, recursive: true });
+ 	}
