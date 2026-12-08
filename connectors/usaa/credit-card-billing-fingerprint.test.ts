@@ -20,7 +20,7 @@
  * `runCreditCardBillingStream` interleaves per-card Playwright navigation
  * with emit, so it is not unit-testable without a live browser. These
  * tests exercise the exact gate the loop runs — `buildCreditCardBillingRecord`
- * fed through `openFingerprintCursor({excludeFromFingerprint:["fetched_at"]})`
+ * fed through `openFingerprintCursor({excludeFromFingerprint:["fetched_at"]}, { isSelected: neverDroppedBySelection })`
  * with `shouldEmit` — plus the STATE-decode and compaction-parity contracts.
  *
  * These tests pin:
@@ -40,6 +40,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
 	type FingerprintCursor,
+	neverDroppedBySelection,
 	openFingerprintCursor,
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
@@ -105,6 +106,7 @@ test("credit_card_billing: a no-op refresh (only fetched_at differs) is suppress
 	const billing = makeBilling();
 
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	assert.equal(
@@ -122,6 +124,7 @@ test("credit_card_billing: a no-op refresh (only fetched_at differs) is suppress
 
 	// Second run: identical billing, only fetched_at differs.
 	const cursor2 = openFingerprintCursor(state1.credit_card_billing, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorCreditCardBillingFingerprints(state1),
 	});
@@ -142,6 +145,7 @@ test("credit_card_billing: a balance / rewards / cycle-status move does NOT re-e
 	]) {
 		const a = makeCardAccount();
 		const cursor1 = openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 		});
 		wouldEmit(cursor1, a, makeBilling(), RUN1_AT);
@@ -149,6 +153,7 @@ test("credit_card_billing: a balance / rewards / cycle-status move does NOT re-e
 		const state1 = { credit_card_billing: { fingerprints: cursor1.toState() } };
 
 		const cursor2 = openFingerprintCursor(state1.credit_card_billing, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 			priorFingerprints: readPriorCreditCardBillingFingerprints(state1),
 		});
@@ -168,6 +173,7 @@ test("credit_card_billing: a credit-limit / APR / nickname move each re-emit the
 	]) {
 		const a = makeCardAccount();
 		const cursor1 = openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 		});
 		wouldEmit(cursor1, a, makeBilling(), RUN1_AT);
@@ -175,6 +181,7 @@ test("credit_card_billing: a credit-limit / APR / nickname move each re-emit the
 		const state1 = { credit_card_billing: { fingerprints: cursor1.toState() } };
 
 		const cursor2 = openFingerprintCursor(state1.credit_card_billing, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 			priorFingerprints: readPriorCreditCardBillingFingerprints(state1),
 		});
@@ -189,6 +196,7 @@ test("credit_card_billing: a credit-limit / APR / nickname move each re-emit the
 test("credit_card_billing: STATE round-trips a fingerprints map keyed by card id", () => {
 	const a = makeCardAccount({ account_id_raw: "CC-0001" });
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	wouldEmit(cursor, a, makeBilling(), RUN1_AT);

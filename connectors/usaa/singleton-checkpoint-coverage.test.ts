@@ -46,7 +46,10 @@ import type {
 	DetailCoverageMessage,
 	EmittedMessage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	computeInboxCoverage,
@@ -170,6 +173,7 @@ test("account_stats: zero accounts still proves verified-empty (considered === c
 test("account_stats: entity-only requests (emitStats false) declare no account_stats coverage", async () => {
 	const run = makeHarness();
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(

@@ -60,7 +60,7 @@ import {
 	type TerminalErrorDetails,
 	type ValidateRecord,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { openFingerprintCursor, runtimeSelection } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import type { CaptureSession } from "../../packages/polyfill-connectors/src/fixture-capture.ts";
 import {
 	type ProviderBudgetCircuitTransition,
@@ -2689,7 +2689,9 @@ export async function runCustomInstructionsStream(
 	// move?" gate. Without it, this single record re-versions on every run even
 	// when the user never edits their instructions (the dashboard's
 	// custom_instructions churn was 100% byte-identical no-op re-emit).
-	const fingerprintCursor = openFingerprintCursor(state.custom_instructions);
+	const fingerprintCursor = openFingerprintCursor(state.custom_instructions, {
+		isSelected: runtimeSelection(deps.isRecordSelected, "custom_instructions"),
+	});
 	const record = buildCustomInstructionsRecord(
 		res.json as RawCustomInstructionsBody,
 	);
@@ -2811,7 +2813,9 @@ export async function runAccountPlanStream(
 	}
 	// Same gate as custom_instructions: a stable synthetic id and no run-clock
 	// field, so the fingerprint suppresses a byte-identical re-emit.
-	const fingerprintCursor = openFingerprintCursor(state.account_plan);
+	const fingerprintCursor = openFingerprintCursor(state.account_plan, {
+		isSelected: runtimeSelection(deps.isRecordSelected, "account_plan"),
+	});
 	for (const record of records) {
 		if (fingerprintCursor.shouldEmit(record))
 			await deps.emitRecord("account_plan", record);
@@ -3620,7 +3624,9 @@ export async function runSharedConversationsStream(
 	// byte-identical no-op re-emit). This is a full scan, so stale ids (shares
 	// the user deleted on the source) are pruned from the carry-forward map
 	// after a clean pass.
-	const fingerprintCursor = openFingerprintCursor(state.shared_conversations);
+	const fingerprintCursor = openFingerprintCursor(state.shared_conversations, {
+		isSelected: runtimeSelection(deps.isRecordSelected, "shared_conversations"),
+	});
 	let offset = 0;
 	const limit = 100;
 	let sawError = false;

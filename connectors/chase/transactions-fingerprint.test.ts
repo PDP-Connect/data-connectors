@@ -41,6 +41,7 @@ import type {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	type FingerprintCursor,
+	neverDroppedBySelection,
 	openFingerprintCursor,
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
@@ -126,6 +127,7 @@ function nextStateFrom(messages: EmittedMessage[]): Record<string, unknown> {
 
 function openCursorFrom(state: Record<string, unknown>): FingerprintCursor {
 	return openFingerprintCursor(state.transactions, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: TRANSACTION_FINGERPRINT_EXCLUDE_KEYS,
 		priorFingerprints: readPriorTransactionFingerprints(state),
 	});
@@ -138,6 +140,7 @@ test("transactions: re-downloading the same transactions (only fetched_at differ
 	];
 
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: TRANSACTION_FINGERPRINT_EXCLUDE_KEYS,
 	});
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1, cursor1);
@@ -177,6 +180,7 @@ test("transactions: QFX acquisition-mode source changes do not re-emit the same 
 	const txns = [makeTxn({ fitid: "F1", date: "2026-04-10" })];
 
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: TRANSACTION_FINGERPRINT_EXCLUDE_KEYS,
 	});
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1, cursor1);
@@ -207,6 +211,7 @@ test("transactions: QFX acquisition-mode source changes do not re-emit the same 
 
 test("transactions: a genuinely-new transaction (new fitid) still emits", async () => {
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: TRANSACTION_FINGERPRINT_EXCLUDE_KEYS,
 	});
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1, cursor1);
@@ -247,6 +252,7 @@ test("transactions: a genuinely-new transaction (new fitid) still emits", async 
 
 test("transactions: a real field move (amount correction) on an existing id re-emits", async () => {
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: TRANSACTION_FINGERPRINT_EXCLUDE_KEYS,
 	});
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1, cursor1);
@@ -281,6 +287,7 @@ test("transactions: a real field move (amount correction) on an existing id re-e
 test("transactions: NO prune — a transaction omitted from a narrower window keeps its fingerprint", async () => {
 	// Run 1: window returns F1 + F2.
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: TRANSACTION_FINGERPRINT_EXCLUDE_KEYS,
 	});
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1, cursor1);
@@ -334,6 +341,7 @@ test("transactions: NO prune — a transaction omitted from a narrower window ke
 
 test("transactions: STATE carries BOTH per_account and a transaction-field fingerprints map", async () => {
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: TRANSACTION_FINGERPRINT_EXCLUDE_KEYS,
 	});
 	const run = makeDeps(FROZEN_EMITTED_AT_1, cursor);

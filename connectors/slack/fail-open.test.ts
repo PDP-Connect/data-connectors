@@ -17,6 +17,7 @@ import type {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	type FingerprintCursor,
+	neverDroppedBySelection,
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
@@ -43,6 +44,7 @@ function seededCursor(stream: string): FingerprintCursor {
 	return openFingerprintCursor(
 		{ fingerprints: { stale_id: "prior-fingerprint" } },
 		{
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint:
 				FINGERPRINT_EXCLUDE[stream as keyof typeof FINGERPRINT_EXCLUDE],
 		},

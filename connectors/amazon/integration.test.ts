@@ -40,10 +40,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import { manifestPath } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import {
-	openFingerprintCursor,
-	recordFingerprint,
-} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { openFingerprintCursor, recordFingerprint, neverDroppedBySelection } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type EmittedRecord,
 	makeRecordingEmit,
@@ -2066,7 +2063,7 @@ test("emitOrderAndItems: a fingerprint-suppressed re-scrape still counts as cove
 		{
 			fingerprints: { "ord-1": recordFingerprint(orderRecord, ["fetched_at"]) },
 		},
-		{ excludeFromFingerprint: ["fetched_at"] },
+		{ isSelected: neverDroppedBySelection, excludeFromFingerprint: ["fetched_at"] },
 	);
 	const { deps, emitted } = makeRecordingDeps({
 		ordersCoverage: coverage,

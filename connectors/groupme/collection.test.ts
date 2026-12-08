@@ -16,7 +16,10 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	__resetHttpGovernorForTests,
 	__setZeroDelayHttpGovernorForTests,
@@ -188,7 +191,9 @@ describe("GroupMe collection behavior", () => {
 			try {
 				await collectGroups(
 					token,
-					openFingerprintCursor(undefined),
+					openFingerprintCursor(undefined, {
+						isSelected: neverDroppedBySelection,
+					}),
 					async () => {},
 					async () => {},
 				);

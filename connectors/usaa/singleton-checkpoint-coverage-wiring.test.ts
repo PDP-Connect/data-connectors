@@ -43,7 +43,10 @@ import type {
 	DetailGapStartEntry,
 	EmittedMessage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	buildServedCreditCardGapLookups,
@@ -437,6 +440,7 @@ test("wiring: runCreditCardBillingStream emits DETAIL_COVERAGE for both streams 
 
 		const run = makeHarness();
 		const fingerprintCursor = openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 		});
 		await runCreditCardBillingStream(
@@ -520,6 +524,7 @@ test("wiring: runCreditCardBillingStream emits DETAIL_GAP_RECOVERED for a card t
 		const run = makeHarness();
 		run.deps.servedCreditCardGaps = buildServedCreditCardGapLookups(detailGaps);
 		const fingerprintCursor = openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 		});
 		await runCreditCardBillingStream(
@@ -575,6 +580,7 @@ test("wiring: runCreditCardBillingStream does NOT recover a gap for a card the r
 		const run = makeHarness();
 		run.deps.servedCreditCardGaps = buildServedCreditCardGapLookups([]);
 		const fingerprintCursor = openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 		});
 		await runCreditCardBillingStream(
@@ -615,6 +621,7 @@ test("wiring: runCreditCardBillingStream emits SKIP_RESULT and NO coverage when 
 
 		const run = makeHarness();
 		const fingerprintCursor = openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 		});
 		await runCreditCardBillingStream(
@@ -669,6 +676,7 @@ test("wiring: a card whose navigation fails does NOT scrape/attribute the wrong 
 
 		const run = makeHarness();
 		const fingerprintCursor = openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 		});
 		await runCreditCardBillingStream(
@@ -794,6 +802,7 @@ test("wiring: a card's navigation lands on the USAA logon page (session died mid
 			reauthCalls += 1;
 		};
 		const fingerprintCursor = openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 		});
 		await runCreditCardBillingStream(
@@ -868,6 +877,7 @@ test("wiring: a card's navigation lands on the logon page and repair fails → g
 			throw new Error("usaa_login_failed");
 		};
 		const fingerprintCursor = openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 		});
 		await runCreditCardBillingStream(
@@ -937,6 +947,7 @@ test("wiring: 8 cards, session dead from card 1 onward → exactly ONE reauth at
 			// card if the budget is not run-scoped.
 		};
 		const fingerprintCursor = openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 		});
 		const streamState = freshRunState();
@@ -1009,6 +1020,7 @@ test("wiring: card 3 of 5 has a plain nav failure (not a logon bounce) → gappe
 
 		const run = makeHarness();
 		const fingerprintCursor = openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 		});
 		const streamState = freshRunState();

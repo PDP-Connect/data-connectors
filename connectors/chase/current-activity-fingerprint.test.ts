@@ -43,6 +43,7 @@ import type {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	type FingerprintCursor,
+	neverDroppedBySelection,
 	openFingerprintCursor,
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
@@ -148,6 +149,7 @@ function nextStateFrom(messages: EmittedMessage[]): Record<string, unknown> {
 
 function openCursorFrom(state: Record<string, unknown>): FingerprintCursor {
 	return openFingerprintCursor(state.current_activity, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorCurrentActivityFingerprints(state),
 	});
@@ -155,6 +157,7 @@ function openCursorFrom(state: Record<string, unknown>): FingerprintCursor {
 
 test("current_activity: re-rendering the same rows (only fetched_at differs) is fully suppressed", async () => {
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1, cursor1);
@@ -178,6 +181,7 @@ test("current_activity: re-rendering the same rows (only fetched_at differs) is 
 
 test("current_activity: a pending → posted transition on a stable ui_transaction_id re-emits", async () => {
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1, cursor1);
@@ -208,6 +212,7 @@ test("current_activity: a pending → posted transition on a stable ui_transacti
 test("current_activity: NO prune — a row dropped from a narrower overview keeps its fingerprint", async () => {
 	// Run 1: overview shows both rows.
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1, cursor1);
@@ -254,6 +259,7 @@ test("current_activity: NO prune — a row dropped from a narrower overview keep
 
 test("current_activity: STATE carries a fetched_at-excluding fingerprints map", async () => {
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run = makeDeps(FROZEN_EMITTED_AT_1, cursor);
@@ -269,6 +275,7 @@ test("current_activity: STATE carries a fetched_at-excluding fingerprints map", 
 
 test("current_activity: a zero-row run carries prior fingerprints forward unchanged (no prune)", async () => {
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1, cursor1);

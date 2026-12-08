@@ -43,6 +43,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	neverDroppedBySelection,
 	openFingerprintCursor,
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
@@ -85,6 +86,7 @@ function emitThrough(
 
 function openTxnCursor(priorState: Record<string, unknown>) {
 	return openFingerprintCursor(priorState.transactions, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorTransactionFingerprints(priorState),
 	});
@@ -97,6 +99,7 @@ const SAMPLE: readonly [string, string, string][] = [
 
 test("transactions: re-downloading the same transactions (only fetched_at differs) is fully suppressed", () => {
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run1 = emitThrough(cursor1, csvTxns(RUN1_AT, SAMPLE));
@@ -115,6 +118,7 @@ test("transactions: re-downloading the same transactions (only fetched_at differ
 
 test("transactions: a genuinely-new transaction still emits", () => {
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	emitThrough(cursor1, csvTxns(RUN1_AT, SAMPLE));
@@ -133,6 +137,7 @@ test("transactions: a genuinely-new transaction still emits", () => {
 
 test("transactions: a corrected amount (new tuple → new id) emits", () => {
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	emitThrough(
@@ -159,6 +164,7 @@ test("transactions: a balance_after move on a stable id re-emits (real field, no
 	// Same date/amount/description (stable id) but the running balance_after
 	// moved — a real field change that is NOT fetched_at, so it re-emits.
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const header = ["Date", "Description", "Amount", "Balance"];
@@ -195,6 +201,7 @@ test("transactions: a balance_after move on a stable id re-emits (real field, no
 test("transactions: NO prune — a transaction omitted from a narrower window keeps its fingerprint", () => {
 	// Run 1: window returns both rows.
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	emitThrough(cursor1, csvTxns(RUN1_AT, SAMPLE));
@@ -236,6 +243,7 @@ test("transactions: a transaction seen last run (from either path) is suppressed
 	// bounded 2-version case the storage byte-equivalence backstop covers, not
 	// the unbounded run-clock churn this gate removes.)
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const fromCsv = emitThrough(
@@ -291,6 +299,7 @@ test("readPriorTransactionFingerprints: tolerates missing / legacy / malformed s
 
 test("transactions: STATE round-trips the fingerprints map alongside per-account watermarks", () => {
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const txns = csvTxns(RUN1_AT, SAMPLE);

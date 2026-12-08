@@ -35,11 +35,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeEmitRecord } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import {
-	type FingerprintCursor,
-	openFingerprintCursor,
-	recordFingerprint,
-} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { type FingerprintCursor, openFingerprintCursor, recordFingerprint, neverDroppedBySelection } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type EmittedRecord,
 	makeRecordingEmit,
@@ -122,7 +118,7 @@ function ordersOf(emitted: EmittedRecord[]): EmittedRecord[] {
 }
 
 test("orders: re-scraping the same order (only fetched_at differs) is fully suppressed", async () => {
-	const cursor1 = openFingerprintCursor(undefined, {
+	const cursor1 = openFingerprintCursor(undefined, { isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run1 = makeDeps(RUN1_AT, cursor1);
@@ -141,7 +137,7 @@ test("orders: re-scraping the same order (only fetched_at differs) is fully supp
 	// Carry the cursor forward (as the orders STATE would) and re-scrape.
 	const cursor2 = openFingerprintCursor(
 		{ fingerprints: cursor1.toState() },
-		{ excludeFromFingerprint: ["fetched_at"] },
+		{ isSelected: neverDroppedBySelection, excludeFromFingerprint: ["fetched_at"] },
 	);
 	const run2 = makeDeps(RUN2_AT, cursor2);
 	await emitOrderAndItems(
@@ -158,7 +154,7 @@ test("orders: re-scraping the same order (only fetched_at differs) is fully supp
 });
 
 test("orders: a genuinely-new order still emits", async () => {
-	const cursor1 = openFingerprintCursor(undefined, {
+	const cursor1 = openFingerprintCursor(undefined, { isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run1 = makeDeps(RUN1_AT, cursor1);
@@ -171,7 +167,7 @@ test("orders: a genuinely-new order still emits", async () => {
 
 	const cursor2 = openFingerprintCursor(
 		{ fingerprints: cursor1.toState() },
-		{ excludeFromFingerprint: ["fetched_at"] },
+		{ isSelected: neverDroppedBySelection, excludeFromFingerprint: ["fetched_at"] },
 	);
 	const run2 = makeDeps(RUN2_AT, cursor2);
 	// Re-scrape the known order (suppressed) + a new order (emits).
@@ -193,7 +189,7 @@ test("orders: a genuinely-new order still emits", async () => {
 });
 
 test("orders: a delivery_status transition (Shipping → Delivered) re-emits", async () => {
-	const cursor1 = openFingerprintCursor(undefined, {
+	const cursor1 = openFingerprintCursor(undefined, { isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run1 = makeDeps(RUN1_AT, cursor1);
@@ -206,7 +202,7 @@ test("orders: a delivery_status transition (Shipping → Delivered) re-emits", a
 
 	const cursor2 = openFingerprintCursor(
 		{ fingerprints: cursor1.toState() },
-		{ excludeFromFingerprint: ["fetched_at"] },
+		{ isSelected: neverDroppedBySelection, excludeFromFingerprint: ["fetched_at"] },
 	);
 	const run2 = makeDeps(RUN2_AT, cursor2);
 	// The order shipped: delivery_status moved. A real field move re-emits.
@@ -231,7 +227,7 @@ test("orders: a delivery_status transition (Shipping → Delivered) re-emits", a
 
 test("orders: NO prune — an order in a year not scraped this run keeps its fingerprint", async () => {
 	// Run 1: two orders observed (e.g. across two years).
-	const cursor1 = openFingerprintCursor(undefined, {
+	const cursor1 = openFingerprintCursor(undefined, { isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run1 = makeDeps(RUN1_AT, cursor1);
@@ -253,7 +249,7 @@ test("orders: NO prune — an order in a year not scraped this run keeps its fin
 	// must survive even though it was not observed this run.
 	const cursor2 = openFingerprintCursor(
 		{ fingerprints: cursor1.toState() },
-		{ excludeFromFingerprint: ["fetched_at"] },
+		{ isSelected: neverDroppedBySelection, excludeFromFingerprint: ["fetched_at"] },
 	);
 	const run2 = makeDeps(RUN2_AT, cursor2);
 	await emitOrderAndItems(
@@ -291,7 +287,7 @@ test("orders: legacy callers without a cursor emit unconditionally", async () =>
 });
 
 test("orders: order_items is unaffected by the orders gate (no fetched_at, never suppressed here)", async () => {
-	const cursor1 = openFingerprintCursor(undefined, {
+	const cursor1 = openFingerprintCursor(undefined, { isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run1 = makeDeps(RUN1_AT, cursor1);
@@ -309,7 +305,7 @@ test("orders: order_items is unaffected by the orders gate (no fetched_at, never
 	// backstop dedupes them downstream because they carry no fetched_at).
 	const cursor2 = openFingerprintCursor(
 		{ fingerprints: cursor1.toState() },
-		{ excludeFromFingerprint: ["fetched_at"] },
+		{ isSelected: neverDroppedBySelection, excludeFromFingerprint: ["fetched_at"] },
 	);
 	const run2 = makeDeps(RUN2_AT, cursor2);
 	await emitOrderAndItems(
@@ -358,7 +354,7 @@ test("orders: connector fingerprint (excludes fetched_at) == compaction fingerpr
 
 for (const rejection of ["selection", "schema", "throw", "item"] as const) {
 	test(`actual emitter ${rejection}: rejected order bundle cannot seed a retry baseline`, async () => {
-		const cursor = openFingerprintCursor(undefined, {
+		const cursor = openFingerprintCursor(undefined, { isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 		});
 		const hydratedOrders = new Map<string, string>();
@@ -426,7 +422,7 @@ for (const rejection of ["selection", "schema", "throw", "item"] as const) {
 
 		const retryCursor = openFingerprintCursor(
 			{ fingerprints: cursor.toState() },
-			{ excludeFromFingerprint: ["fetched_at"] },
+			{ isSelected: neverDroppedBySelection, excludeFromFingerprint: ["fetched_at"] },
 		);
 		const retry = makeDeps(RUN2_AT, retryCursor);
 		retry.deps.hydratedOrders = hydratedOrders;
@@ -468,7 +464,7 @@ for (const scenario of ["parent-resource", "parent-time", "child-resource", "chi
  test(`actual production child coverage: ${scenario}`, async () => {
   const { processResolvedListOrder } = await import("./index.ts");
   const harness = makeRecordingEmit();
-  const cursor = openFingerprintCursor(undefined, { excludeFromFingerprint: ["fetched_at"] });
+  const cursor = openFingerprintCursor(undefined, { isSelected: neverDroppedBySelection, excludeFromFingerprint: ["fetched_at"] });
   const deps = {
    ...makeDeps(RUN1_AT, cursor).deps,
    emit: harness.emit,
@@ -599,7 +595,7 @@ test(`processListOrder: narrow child resources hydrate selected child with ${pri
  assert.equal(typeof selected, "string");
  assert.notEqual(selected, list.orderId, "fixture must distinguish child and parent resource IDs");
  const harness = makeRecordingEmit();
- const cursor = openFingerprintCursor(undefined, { excludeFromFingerprint: ["fetched_at"] });
+ const cursor = openFingerprintCursor(undefined, { isSelected: neverDroppedBySelection, excludeFromFingerprint: ["fetched_at"] });
  const runtime = makeEmitRecord({
   requested: new Map([["orders", {name:"orders"}], ["order_items", {name:"order_items", resources:[String(selected)]}]]),
   emittedAt: RUN1_AT, emit:harness.emit, validateRecord, isTombstone:undefined,
@@ -646,7 +642,7 @@ for (const invalid of [false,true]) {
   const detail = makeDetail();
   if (invalid) detail.items[0]!.quantity = Number.NaN;
   const harness = makeRecordingEmit();
-  const cursor = openFingerprintCursor(undefined,{excludeFromFingerprint:["fetched_at"]});
+  const cursor = openFingerprintCursor(undefined,{ isSelected: neverDroppedBySelection,excludeFromFingerprint:["fetched_at"]});
   const probe = makeDeps(RUN1_AT);
   let checkedChild = false;
   probe.deps.emitRecord = async (stream, data) => {

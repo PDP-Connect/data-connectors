@@ -29,6 +29,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
+	neverDroppedBySelection,
 	openFingerprintCursor,
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
@@ -133,6 +134,7 @@ test("statements: re-emitting with only a new fetched_at is fully suppressed", a
 
 	const run1 = makeHarness();
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitStatementRecords(
@@ -149,6 +151,7 @@ test("statements: re-emitting with only a new fetched_at is fully suppressed", a
 	const priorState = nextStateFrom(run1.messages);
 	const run2 = makeHarness();
 	const cursor2 = openFingerprintCursor(priorState.statements, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorStatementFingerprints(priorState),
 	});
@@ -175,6 +178,7 @@ test("statements: a newly-hydrated statement re-emits (index-only → hydrated i
 	]);
 	const run1 = makeHarness();
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitStatementRecords(
@@ -191,6 +195,7 @@ test("statements: a newly-hydrated statement re-emits (index-only → hydrated i
 	const priorState = nextStateFrom(run1.messages);
 	const run2 = makeHarness();
 	const cursor2 = openFingerprintCursor(priorState.statements, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorStatementFingerprints(priorState),
 	});
@@ -207,6 +212,7 @@ test("statements: STATE carries a fingerprints map that excludes fetched_at", as
 	const hydration = new Map<number, HydrationResult>([[0, makeHydrationOk()]]);
 	const run = makeHarness();
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitStatementRecords(
@@ -301,6 +307,7 @@ function openCursors(priorState: Record<string, unknown>): {
 } {
 	return {
 		fingerprint: openFingerprintCursor(priorState.statements, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 			priorFingerprints: readPriorStatementFingerprints(priorState),
 		}),

@@ -27,7 +27,10 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 
 // ─── WhatsApp fixture shapes (authoritative from schemas.test.ts) ──────────
 
@@ -70,7 +73,9 @@ const MSG_A2 = {
 // ─── Scenario 1: Fresh run — all records emitted ──────────────────────────
 
 test("fresh run: all chats and messages emit (no prior cursor)", () => {
-	const chatsCursor = openFingerprintCursor(undefined);
+	const chatsCursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
 	assert.equal(
 		chatsCursor.shouldEmit(CHAT_A),
 		true,
@@ -82,7 +87,9 @@ test("fresh run: all chats and messages emit (no prior cursor)", () => {
 		"CHAT_B emits on fresh run",
 	);
 
-	const msgsCursor = openFingerprintCursor(undefined);
+	const msgsCursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
 	assert.equal(
 		msgsCursor.shouldEmit(MSG_A1),
 		true,
@@ -103,18 +110,24 @@ test("fresh run: all chats and messages emit (no prior cursor)", () => {
 
 test("identical second run: all records suppressed (fingerprint match)", () => {
 	// Run 1: seed cursors.
-	const chatsCursor1 = openFingerprintCursor(undefined);
+	const chatsCursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
 	chatsCursor1.shouldEmit(CHAT_A);
 	chatsCursor1.shouldEmit(CHAT_B);
 	const chatsState1 = { fingerprints: chatsCursor1.toState() };
 
-	const msgsCursor1 = openFingerprintCursor(undefined);
+	const msgsCursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
 	msgsCursor1.shouldEmit(MSG_A1);
 	msgsCursor1.shouldEmit(MSG_A2);
 	const msgsState1 = { fingerprints: msgsCursor1.toState() };
 
 	// Run 2: identical source state.
-	const chatsCursor2 = openFingerprintCursor(chatsState1);
+	const chatsCursor2 = openFingerprintCursor(chatsState1, {
+		isSelected: neverDroppedBySelection,
+	});
 	assert.equal(
 		chatsCursor2.shouldEmit(CHAT_A),
 		false,
@@ -126,7 +139,9 @@ test("identical second run: all records suppressed (fingerprint match)", () => {
 		"CHAT_B not re-emitted — unchanged",
 	);
 
-	const msgsCursor2 = openFingerprintCursor(msgsState1);
+	const msgsCursor2 = openFingerprintCursor(msgsState1, {
+		isSelected: neverDroppedBySelection,
+	});
 	assert.equal(
 		msgsCursor2.shouldEmit(MSG_A1),
 		false,
@@ -147,7 +162,9 @@ test("identical second run: all records suppressed (fingerprint match)", () => {
 
 test("changed record re-emits; unchanged records are still suppressed", () => {
 	// Run 1: seed both chats.
-	const chatsCursor1 = openFingerprintCursor(undefined);
+	const chatsCursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
 	chatsCursor1.shouldEmit(CHAT_A);
 	chatsCursor1.shouldEmit(CHAT_B);
 	const chatsState1 = { fingerprints: chatsCursor1.toState() };
@@ -158,7 +175,9 @@ test("changed record re-emits; unchanged records are still suppressed", () => {
 		message_count: 4,
 		last_message_date: "2024-06-06T15:00:00.000Z",
 	};
-	const chatsCursor2 = openFingerprintCursor(chatsState1);
+	const chatsCursor2 = openFingerprintCursor(chatsState1, {
+		isSelected: neverDroppedBySelection,
+	});
 	assert.equal(
 		chatsCursor2.shouldEmit(CHAT_A_UPDATED),
 		true,
@@ -175,7 +194,9 @@ test("changed record re-emits; unchanged records are still suppressed", () => {
 
 test("dropUnseenIds: chat absent from this run is dropped from next STATE", () => {
 	// Run 1: seed two chats.
-	const chatsCursor1 = openFingerprintCursor(undefined);
+	const chatsCursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
 	chatsCursor1.shouldEmit(CHAT_A);
 	chatsCursor1.shouldEmit(CHAT_B);
 	chatsCursor1.dropUnseenIds();
@@ -187,7 +208,9 @@ test("dropUnseenIds: chat absent from this run is dropped from next STATE", () =
 	);
 
 	// Run 2: CHAT_B's file was deleted — only CHAT_A present.
-	const chatsCursor2 = openFingerprintCursor(chatsState1);
+	const chatsCursor2 = openFingerprintCursor(chatsState1, {
+		isSelected: neverDroppedBySelection,
+	});
 	// CHAT_A processed (unchanged — suppressed, but seen).
 	chatsCursor2.shouldEmit(CHAT_A);
 	// CHAT_B not processed (file gone).
@@ -213,11 +236,15 @@ test("no run-clock exclusion needed: record is deterministic across runs (no fet
 	// WhatsApp records are entirely derived from the export file content;
 	// there are no run-clock fields to exclude. The fingerprint is stable
 	// across identical runs without any excludeFromFingerprint option.
-	const cursor1 = openFingerprintCursor(undefined);
+	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
 	cursor1.shouldEmit(MSG_A1);
 	const state1 = { fingerprints: cursor1.toState() };
 
-	const cursor2 = openFingerprintCursor(state1);
+	const cursor2 = openFingerprintCursor(state1, {
+		isSelected: neverDroppedBySelection,
+	});
 	// Same record, no timestamp drift possible — must suppress.
 	assert.equal(
 		cursor2.shouldEmit(MSG_A1),

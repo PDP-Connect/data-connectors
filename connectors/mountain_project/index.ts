@@ -72,7 +72,10 @@ import {
 	nowIso,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	openFingerprintCursor,
+	runtimeSelection,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	buildSavedRouteRecords,
 	buildTickRecords,
@@ -526,7 +529,9 @@ async function emitInventory(
 		expectedCount: number | null;
 	},
 ): Promise<void> {
-	const cursor = openFingerprintCursor(ctx.state?.[stream]);
+	const cursor = openFingerprintCursor(ctx.state?.[stream], {
+		isSelected: runtimeSelection(ctx.isRecordSelected, stream),
+	});
 	let considered = 0;
 	let invalid = 0;
 	let emitted = 0;
@@ -656,7 +661,9 @@ export async function collectMountainProject(
 	}
 	if (wants(PROFILE)) {
 		if (profile && validateRecord(PROFILE, { ...profile }).ok) {
-			const cursor = openFingerprintCursor(ctx.state?.[PROFILE]);
+			const cursor = openFingerprintCursor(ctx.state?.[PROFILE], {
+				isSelected: runtimeSelection(ctx.isRecordSelected, PROFILE),
+			});
 			const data = { ...profile };
 			if (cursor.shouldEmit(data)) await ctx.emitRecord(PROFILE, data);
 			await ctx.emit(buildFullScanCoverageMessage(PROFILE, 1));

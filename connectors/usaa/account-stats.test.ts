@@ -32,7 +32,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	type EmitDeps,
@@ -85,6 +88,7 @@ function nextStateFrom(messages: EmittedMessage[]): Record<string, unknown> {
 
 function openAccountsCursor(priorState: Record<string, unknown>) {
 	return openFingerprintCursor(priorState.accounts, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorAccountFingerprints(priorState),
 	});
@@ -137,6 +141,7 @@ test("account_stats: a balance-only change does not re-emit the entity but does 
 
 	const run1 = makeHarness();
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(
@@ -192,6 +197,7 @@ test("account_stats: a real identity/status change re-emits the entity exactly o
 	];
 	const run1 = makeHarness();
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(
@@ -263,6 +269,7 @@ test("account_stats: emitted observation records pass the real zod schema", asyn
 	];
 	const run = makeHarness();
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(
@@ -328,6 +335,7 @@ test("account_stats: STATE for the entity still carries a fetched_at-excluding f
 	const accounts = [makeAccount({ account_id_raw: "A1" })];
 	const run = makeHarness();
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(

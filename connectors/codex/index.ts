@@ -2962,12 +2962,18 @@ function fileMtimeMs(path: string): number {
 async function emitGatedInventoryStream(input: {
 	coverage: LocalCollectionCoverage;
 	emitRecord: (stream: string, data: RecordData) => void;
+	/** Same drop `makeCodexEmitRecord` applies: a record outside the selected
+	 *  resources is never sent, so it gets no fingerprint. */
+	isSelected: (data: RecordData) => boolean;
 	nowIso: () => string;
 	priorState: unknown;
 	records: readonly RecordData[];
 	stream: string;
 }): Promise<void> {
-	const cursor = openInventoryFingerprintCursor(input.priorState);
+	const cursor = openInventoryFingerprintCursor(
+		input.priorState,
+		input.isSelected,
+	);
 	for (const record of input.records) {
 		if (cursor.shouldEmit(record)) {
 			input.emitRecord(input.stream, record);
@@ -3021,13 +3027,14 @@ async function resolveGatedInventoryRecords(
 	});
 }
 
-async function emitLocalInventoryStreams(input: {
+export async function emitLocalInventoryStreams(input: {
 	coverage: LocalCollectionCoverage;
 	codexHome: string;
 	emitRecord: (stream: string, data: RecordData) => void;
 	inventory: Awaited<ReturnType<typeof buildLocalSourceInventory>>;
 	nowIso: () => string;
 	requested: Map<string, StreamScope>;
+	resFilters: ReadonlyMap<string, ReadonlySet<string> | null>;
 	state: Record<string, unknown>;
 }): Promise<void> {
 	// `shell_snapshots` is enumerated via a directory listing rather than the
@@ -3045,12 +3052,26 @@ async function emitLocalInventoryStreams(input: {
 		await emitGatedInventoryStream({
 			coverage: input.coverage,
 			emitRecord: input.emitRecord,
+			isSelected: (data) => isResourceSelected(input.resFilters, stream, data),
 			nowIso: input.nowIso,
 			priorState: input.state[stream],
 			records,
 			stream,
 		});
 	}
+}
+
+/** The resource drop `makeCodexEmitRecord` applies, as a predicate. */
+function isResourceSelected(
+	resFilters: ReadonlyMap<string, ReadonlySet<string> | null>,
+	stream: string,
+	data: RecordData,
+): boolean {
+	if (data.id == null) {
+		return false;
+	}
+	const resSet = resFilters.get(stream);
+	return !resSet || resSet.has(String(data.id));
 }
 
 /** Factory: returns the emitRecord closure + a live-updating emitted-count ref. */
@@ -3232,6 +3253,7 @@ async function collect({
 		inventory,
 		nowIso,
 		requested,
+		resFilters,
 		state: startMsg.state || {},
 	});
 

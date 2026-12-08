@@ -50,7 +50,7 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { openFingerprintCursor, neverDroppedBySelection } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type EmittedRecord,
 	makeRecordingEmit,
@@ -246,7 +246,7 @@ test("cold run: a fresh account with no prior cursor walks backward and reports 
 	});
 	return (async () => {
 		try {
-			const cursor = openFingerprintCursor(new Map());
+			const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 			const { emitRecord, emitted } = makeHarness();
 			const outcome = await collectGroupMessages(
 				TOKEN,
@@ -295,7 +295,7 @@ test("ordinary resume: a persisted cursor resumes forward via after_id and stops
 	});
 	return (async () => {
 		try {
-			const cursor = openFingerprintCursor(new Map());
+			const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 			const { emitRecord, emitted } = makeHarness();
 			const outcome = await collectGroupMessages(
 				TOKEN,
@@ -354,7 +354,7 @@ test("ordinary resume: equal timestamps with advancing IDs collect and advance a
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
-			openFingerprintCursor(new Map()),
+			openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection }),
 			undefined,
 			undefined,
 			async (_message, extra) => {
@@ -397,7 +397,7 @@ test("ordinary resume: forward-fetch progress remains nonblank without pinning c
 		const { emitRecord } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
-			openFingerprintCursor(new Map()),
+			openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection }),
 			undefined,
 			undefined,
 			async (message, extra) => {
@@ -428,7 +428,7 @@ test("ordinary resume: no new messages (empty forward page) leaves the cursor un
 	});
 	return (async () => {
 		try {
-			const cursor = openFingerprintCursor(new Map());
+			const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 			const { emitRecord, emitted } = makeHarness();
 			const outcome = await collectGroupMessages(
 				TOKEN,
@@ -475,7 +475,7 @@ test(">PAGE_SIZE new messages: forward walk pages past a full page to reach the 
 	});
 	return (async () => {
 		try {
-			const cursor = openFingerprintCursor(new Map());
+			const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 			const { emitRecord, emitted } = makeHarness();
 			const outcome = await collectGroupMessages(
 				TOKEN,
@@ -574,7 +574,7 @@ test(">old-cap discriminator: a group's forward walk pages past 200 full pages w
 	const idPrefix = "fwd";
 	const stub = stubGroupWalkPastOldCap(idPrefix, 1); // 201 total pages: 200 full + 1 short
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -686,7 +686,7 @@ test("repeated/nonprogressing cursor: a forward page whose trailing id repeats f
 	});
 	return (async () => {
 		try {
-			const cursor = openFingerprintCursor(new Map());
+			const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 			const { emitRecord } = makeHarness();
 			const outcome = await collectGroupMessages(
 				TOKEN,
@@ -722,7 +722,7 @@ test("repeated/nonprogressing cursor: a forward page violating documented ascend
 	});
 	return (async () => {
 		try {
-			const cursor = openFingerprintCursor(new Map());
+			const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 			const { emitRecord } = makeHarness();
 			const outcome = await collectGroupMessages(
 				TOKEN,
@@ -813,7 +813,7 @@ function stubFirstFetchStatus(
 test("deleted/invalid cursor fallback: a 400 on the FIRST resumed fetch falls back to a full backward walk for that group only", async () => {
 	const stub = stubFirstFetchStatus(400);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -853,7 +853,7 @@ test("deleted/invalid cursor fallback: progress is plain and the group id and cu
 	const lines: string[] = [];
 	setConnectorDiagnosticSink((line) => lines.push(line));
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		const progress: Array<{ type: "PROGRESS"; message: string }> = [];
 		await collectGroupMessages(
@@ -895,7 +895,7 @@ test("deleted/invalid cursor fallback: a 404 on the FIRST resumed fetch also fal
 	// resolve" are treated identically.
 	const stub = stubFirstFetchStatus(404);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -935,7 +935,7 @@ test("deleted/invalid cursor fallback: a 404 on the FIRST resumed fetch also fal
 test("P1 regression: a 401 on the FIRST resumed fetch propagates as groupme_auth_failed, no fallback", async () => {
 	const stub = stubFirstFetchStatus(401);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		await assert.rejects(
 			() =>
@@ -967,7 +967,7 @@ test("P1 regression: a 401 on the FIRST resumed fetch propagates as groupme_auth
 test("P1 regression: a 403 on the FIRST resumed fetch propagates as groupme_auth_failed, no fallback", async () => {
 	const stub = stubFirstFetchStatus(403);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		await assert.rejects(
 			() =>
@@ -995,7 +995,7 @@ test("P1 regression: a 403 on the FIRST resumed fetch propagates as groupme_auth
 test("P1 regression: a transient 429 on the FIRST resumed fetch recovers in place, no fallback rescan", async () => {
 	const stub = stubFirstFetchStatus(429);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -1032,7 +1032,7 @@ test("P1 regression: a transient 429 on the FIRST resumed fetch recovers in plac
 test("P1 regression: a transient 500 on the FIRST resumed fetch recovers in place, no fallback rescan", async () => {
 	const stub = stubFirstFetchStatus(500);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -1072,7 +1072,7 @@ test("P1 regression: a transient 500 on the FIRST resumed fetch recovers in plac
 test("persistent 429 on the FIRST resumed fetch fails after bounded retries", async () => {
 	const stub = stubFirstFetchStatus(429, true);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -1097,7 +1097,7 @@ test("persistent 429 on the FIRST resumed fetch fails after bounded retries", as
 test("persistent 500 on the FIRST resumed fetch fails after bounded retries", async () => {
 	const stub = stubFirstFetchStatus(500, true);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -1125,7 +1125,7 @@ test("persistent 500 on the FIRST resumed fetch fails after bounded retries", as
 test("P1 true reproducer: a 422 on the FIRST resumed fetch fails the pass, no fallback rescan (422 is not governor-retried and not 400/404)", async () => {
 	const stub = stubFirstFetchStatus(422);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -1188,7 +1188,7 @@ test("deleted/invalid cursor fallback: a mid-walk HTTP error (not the first fetc
 		);
 	}) as typeof globalThis.fetch;
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -1314,7 +1314,7 @@ test("explicit full_refresh bypass: an established forward cursor is ignored, th
 	});
 	return (async () => {
 		try {
-			const cursor = openFingerprintCursor(new Map());
+			const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 			const { emitRecord, emitted } = makeHarness();
 			const outcome = await collectGroupMessages(
 				TOKEN,
@@ -1424,7 +1424,7 @@ test("forward malformed null preserves valid-prefix emission before failed outco
 	try {
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
-			TOKEN, openFingerprintCursor(new Map()), undefined, undefined,
+			TOKEN, openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection }), undefined, undefined,
 			noopProgress, emitRecord, null, { "group-1": "m0" }, "incremental",
 		);
 		assert.deepEqual(

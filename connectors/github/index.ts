@@ -68,7 +68,10 @@ import {
 	nowIso,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	openFingerprintCursor,
+	runtimeSelection,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { RetryBudget } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { githubPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import {
@@ -732,9 +735,7 @@ export async function collectUser(ctx: StreamCtx): Promise<void> {
 		const entityRec = { ...userRecord(u), achievements };
 		const userFpCursor = openFingerprintCursor(ctx.state.user, {
 			excludeFromFingerprint: [],
-			...(ctx.isRecordSelected
-				? { isSelected: (d) => ctx.isRecordSelected?.("user", d) !== false }
-				: {}),
+			isSelected: runtimeSelection(ctx.isRecordSelected, "user"),
 		});
 		if (userFpCursor.shouldEmit(entityRec)) {
 			await ctx.emitRecord("user", entityRec);

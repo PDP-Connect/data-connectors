@@ -123,6 +123,21 @@ export function openCarryForwardCursor<T>(
 	};
 }
 
+/** The explicit "selection never drops this stream's records" gate. Use it
+ *  only where the stream's manifest offers no resources or time_range
+ *  selection, and say so in a comment at the call site. */
+export const neverDroppedBySelection = (_data: RecordData): boolean => true;
+
+/** The runtime's own selection decision for one stream, as a cursor gate.
+ *  `isRecordSelected` is `ctx.isRecordSelected`; the runtime always supplies
+ *  it, and a missing one (a test harness) selects every record. */
+export function runtimeSelection(
+	isRecordSelected: ((stream: string, data: RecordData) => boolean) | undefined,
+	stream: string,
+): (data: RecordData) => boolean {
+	return (data) => isRecordSelected?.(stream, data) ?? true;
+}
+
 export interface FingerprintCursorOptions {
 	/** Fields that appear in the emitted record but must NOT participate in
 	 *  change detection. Typically run-clock fields like `fetched_at` whose
@@ -135,9 +150,14 @@ export interface FingerprintCursorOptions {
 	 *  sent, so its fingerprint must not be saved: if the person later widens
 	 *  the selection, the saved value would say "already sent" and the record
 	 *  would never arrive. `shouldEmit` returns `false` for such a record and
-	 *  leaves its prior fingerprint (if any) untouched. Omit only when the
-	 *  runtime cannot drop this stream's records. */
-	isSelected?: (data: RecordData) => boolean;
+	 *  leaves its prior fingerprint (if any) untouched.
+	 *
+	 *  Required, so a caller cannot forget it. Pass the runtime's own decision
+	 *  (`ctx.isRecordSelected`), or mirror the connector's own resource filter
+	 *  exactly. A gate narrower than the real drop would withhold records. Use
+	 *  `neverDroppedBySelection` only for a stream whose manifest offers no
+	 *  resources or time_range selection. */
+	isSelected: (data: RecordData) => boolean;
 	/** Optional pre-decoded prior fingerprint map. Use this when the caller
 	 *  has already pulled the map out of a non-standard cursor shape. If
 	 *  omitted, the cursor decodes `priorState` itself with the tolerant
@@ -228,7 +248,7 @@ export function recordFingerprint(
  *  record skipped this run still surfaces in the next STATE write. */
 export function openFingerprintCursor(
 	priorState: unknown,
-	options: FingerprintCursorOptions = {},
+	options: FingerprintCursorOptions,
 ): FingerprintCursor {
 	const staticExcludeKeys = options.excludeFromFingerprint ?? [];
 	const resolveExcludeKeys = options.resolveExcludeFromFingerprint;
@@ -250,7 +270,7 @@ export function openFingerprintCursor(
 			if (id.length === 0) {
 				return true;
 			}
-			if (isSelected && !isSelected(data)) {
+			if (!isSelected(data)) {
 				cursor.keep(id);
 				return false;
 			}

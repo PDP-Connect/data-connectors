@@ -35,6 +35,7 @@ import { test } from "node:test";
 import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	type FingerprintCursor,
+	neverDroppedBySelection,
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
@@ -101,7 +102,10 @@ function makeCursors(
 			stream,
 			openFingerprintCursor(
 				{ fingerprints: prior[stream] ?? {} },
-				{ excludeFromFingerprint: FINGERPRINT_EXCLUDE[stream] },
+				{
+					isSelected: neverDroppedBySelection,
+					excludeFromFingerprint: FINGERPRINT_EXCLUDE[stream],
+				},
 			),
 		);
 	}

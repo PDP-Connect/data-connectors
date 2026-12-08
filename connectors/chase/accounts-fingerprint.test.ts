@@ -30,6 +30,7 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
+	neverDroppedBySelection,
 	openFingerprintCursor,
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
@@ -102,6 +103,7 @@ test("accounts: re-emitting with only a new fetched_at is fully suppressed", asy
 
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1);
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(run1.deps, accounts, cursor1);
@@ -110,6 +112,7 @@ test("accounts: re-emitting with only a new fetched_at is fully suppressed", asy
 	const priorState = nextStateFrom(run1.messages);
 	const run2 = makeDeps(FROZEN_EMITTED_AT_2);
 	const cursor2 = openFingerprintCursor(priorState.accounts, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorAccountFingerprints(priorState),
 	});
@@ -124,6 +127,7 @@ test("accounts: re-emitting with only a new fetched_at is fully suppressed", asy
 test("accounts: a changed account field re-emits; unchanged ones stay silent", async () => {
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1);
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(
@@ -135,6 +139,7 @@ test("accounts: a changed account field re-emits; unchanged ones stay silent", a
 	const priorState = nextStateFrom(run1.messages);
 	const run2 = makeDeps(FROZEN_EMITTED_AT_2);
 	const cursor2 = openFingerprintCursor(priorState.accounts, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorAccountFingerprints(priorState),
 	});
@@ -153,6 +158,7 @@ test("accounts: a changed account field re-emits; unchanged ones stay silent", a
 test("accounts: a removed account is pruned so a re-add re-emits", async () => {
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1);
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(
@@ -165,6 +171,7 @@ test("accounts: a removed account is pruned so a re-add re-emits", async () => {
 	const state2 = nextStateFrom(run1.messages);
 	const run2 = makeDeps(FROZEN_EMITTED_AT_2);
 	const cursor2 = openFingerprintCursor(state2.accounts, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorAccountFingerprints(state2),
 	});
@@ -179,6 +186,7 @@ test("accounts: a removed account is pruned so a re-add re-emits", async () => {
 	const state3 = nextStateFrom(run2.messages);
 	const run3 = makeDeps(FROZEN_EMITTED_AT_2);
 	const cursor3 = openFingerprintCursor(state3.accounts, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorAccountFingerprints(state3),
 	});
@@ -196,6 +204,7 @@ test("accounts: a removed account is pruned so a re-add re-emits", async () => {
 test("accounts: STATE carries a fingerprints map keyed by account id", async () => {
 	const run = makeDeps(FROZEN_EMITTED_AT_1);
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(
@@ -255,6 +264,7 @@ test("accounts: a scoped emission preserves the fingerprint for an unselected ac
 		initial.deps,
 		all,
 		openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 		}),
 	);
@@ -271,6 +281,7 @@ test("accounts: a scoped emission preserves the fingerprint for an unselected ac
 		scoped.deps,
 		filteredAccounts,
 		openFingerprintCursor(prior.accounts, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 			priorFingerprints: fps,
 		}),

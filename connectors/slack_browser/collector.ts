@@ -60,6 +60,7 @@ import {
 import {
 	type FingerprintCursor,
 	openFingerprintCursor,
+	runtimeSelection,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	buildChannel,
@@ -177,6 +178,8 @@ export interface SlackBrowserCollectContext {
 	emit: (msg: EmittedMessage) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	emittedAt: string;
+	/** The runtime's resource and time gate; fingerprint cursors take it. */
+	isRecordSelected?: (stream: string, data: RecordData) => boolean;
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>;
 	/** The next page of pending detail gaps; absent when the host offers none. */
 	requestDetailGapPage?: (req?: {
@@ -1757,6 +1760,7 @@ export async function collectSlackBrowser(
 				stream,
 				openFingerprintCursor(run.fullRefresh ? undefined : ctx.state[stream], {
 					excludeFromFingerprint: FINGERPRINT_EXCLUDE[stream],
+					isSelected: runtimeSelection(ctx.isRecordSelected, stream),
 				}),
 			);
 		}

@@ -64,6 +64,7 @@ import {
 import {
 	type FingerprintCursor,
 	openFingerprintCursor,
+	runtimeSelection,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { readPlaywrightDownloadBufferDetailed } from "../../packages/polyfill-connectors/src/playwright-download.ts";
 import { statementFingerprintExcludeKeys } from "../../packages/polyfill-connectors/src/statement-content-fingerprint.ts";
@@ -255,6 +256,8 @@ export interface EmitDeps {
 	credentials?: Readonly<Record<string, string>>;
 	emit: EmitFn;
 	emitRecord: EmitRecordFn;
+	/** The runtime's selection gate; each fingerprint cursor takes its stream's. */
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	reauthenticate?: (input: {
 		context: BrowserContext;
 		page: Page;
@@ -493,6 +496,7 @@ async function maybeRunAccountsStreams(
 	const accountsFingerprintCursor = wantsAccounts
 		? openFingerprintCursor(state.accounts, {
 				excludeFromFingerprint: ["fetched_at"],
+				isSelected: runtimeSelection(deps.isRecordSelected, "accounts"),
 				priorFingerprints: readPriorAccountFingerprints(state),
 			})
 		: undefined;
@@ -3584,6 +3588,7 @@ export async function runInboxStream(
 		// modulo `fetched_at` is suppressed.
 		const fingerprintCursor = openFingerprintCursor(state.inbox_messages, {
 			excludeFromFingerprint: ["fetched_at"],
+			isSelected: runtimeSelection(deps.isRecordSelected, "inbox_messages"),
 			priorFingerprints: readPriorInboxMessageFingerprints(state),
 		});
 		const year = new Date().getFullYear();
@@ -4092,6 +4097,10 @@ async function maybeRunCreditCardBillingStreams(
 	const billingFingerprintCursor = wantsCardBilling
 		? openFingerprintCursor(state.credit_card_billing, {
 				excludeFromFingerprint: ["fetched_at"],
+				isSelected: runtimeSelection(
+					deps.isRecordSelected,
+					"credit_card_billing",
+				),
 				priorFingerprints: readPriorCreditCardBillingFingerprints(state),
 			})
 		: undefined;
@@ -4200,6 +4209,7 @@ export async function collectUsaa(ctx: BrowserCollectContext): Promise<void> {
 		credentials: ctx.credentials,
 		emit,
 		emitRecord,
+		...(ctx.isRecordSelected ? { isRecordSelected: ctx.isRecordSelected } : {}),
 		servedAccountTransactionGaps: buildServedAccountTransactionGapLookup(
 			ctx.detailGaps,
 		),
@@ -4246,6 +4256,7 @@ export async function collectUsaa(ctx: BrowserCollectContext): Promise<void> {
 	const transactionsFingerprintCursor = requested.has("transactions")
 		? openFingerprintCursor(state.transactions, {
 				excludeFromFingerprint: ["fetched_at"],
+				isSelected: runtimeSelection(deps.isRecordSelected, "transactions"),
 				priorFingerprints: readPriorTransactionFingerprints(state),
 			})
 		: undefined;
@@ -4288,6 +4299,7 @@ export async function collectUsaa(ctx: BrowserCollectContext): Promise<void> {
 					// re-encryption re-download with unchanged content is a no-op;
 					// when the content fields are absent (legacy/index-only), only
 					// `fetched_at` is excluded (conservative fallback).
+					isSelected: runtimeSelection(deps.isRecordSelected, "statements"),
 					resolveExcludeFromFingerprint: statementFingerprintExcludeKeys,
 					priorFingerprints: readPriorStatementFingerprints(state),
 				})

@@ -142,7 +142,10 @@ import {
 	emitDetailCoverage,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	openFingerprintCursor,
+	runtimeSelection,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import type { GmcliResult } from "./fixtures.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -742,6 +745,7 @@ export async function collect({
 	requested,
 	emit,
 	emitRecord,
+	isRecordSelected,
 	progress,
 }: CollectContext): Promise<void> {
 	const outcome = await fetchAndParseGmcliMessages();
@@ -812,7 +816,9 @@ export async function collect({
 	// whether the gate emitted it, since a fetched-but-unchanged message
 	// was genuinely considered and is already durably covered from its
 	// prior emission.
-	const cursor = openFingerprintCursor(state.messages);
+	const cursor = openFingerprintCursor(state.messages, {
+		isSelected: runtimeSelection(isRecordSelected, "messages"),
+	});
 
 	connectorDiagnostic("google_messages", "emit_started", {
 		phase: "emit",

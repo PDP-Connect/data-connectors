@@ -48,10 +48,7 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import {
-	type FingerprintCursor,
-	openFingerprintCursor,
-} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { type FingerprintCursor, openFingerprintCursor, runtimeSelection } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { ynabPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -718,9 +715,11 @@ export function budgetRecord(b: YnabBudget): RecordData {
  */
 export function openBudgetCursor(
 	state: Record<string, unknown>,
+	isRecordSelected: CollectContext["isRecordSelected"],
 ): FingerprintCursor {
 	return openFingerprintCursor(state.budgets, {
 		excludeFromFingerprint: BUDGET_FINGERPRINT_EXCLUDE,
+		isSelected: runtimeSelection(isRecordSelected, "budgets"),
 	});
 }
 
@@ -1039,6 +1038,7 @@ export interface BudgetCtx {
 export function openAccountCursor(
 	state: Record<string, unknown>,
 	budgetId: string,
+	isRecordSelected: CollectContext["isRecordSelected"],
 ): FingerprintCursor {
 	const streamState = state.accounts;
 	let budgetEntry: unknown;
@@ -1049,7 +1049,11 @@ export function openAccountCursor(
 	) {
 		budgetEntry = (streamState as Record<string, unknown>)[budgetId];
 	}
-	return openFingerprintCursor(budgetEntry);
+	// The caller already asks `checkpointAdmitsRecord` before `shouldEmit`, so
+	// the gate here agrees with it and never rejects a record that reaches it.
+	return openFingerprintCursor(budgetEntry, {
+		isSelected: runtimeSelection(isRecordSelected, "accounts"),
+	});
 }
 
 /**
@@ -1250,6 +1254,7 @@ async function collectAccounts(
 	const entityCursor = openAccountCursor(
 		priorAccounts?.[budgetId]?.selected_fingerprints === true ? state : {},
 		budgetId,
+		ctx.isRecordSelected,
 	);
 	const wantsEntity = requested.has("accounts");
 	const wantsStats = requested.has("account_stats");
@@ -1552,6 +1557,7 @@ async function collectPayees(ctx: BudgetCtx): Promise<CoverageFact> {
 export function openPayeeLocationCursor(
 	state: Record<string, unknown>,
 	budgetId: string,
+	isRecordSelected: CollectContext["isRecordSelected"],
 ): FingerprintCursor {
 	const streamState = state.payee_locations;
 	let budgetEntry: unknown;
@@ -1562,7 +1568,9 @@ export function openPayeeLocationCursor(
 	) {
 		budgetEntry = (streamState as Record<string, unknown>)[budgetId];
 	}
-	return openFingerprintCursor(budgetEntry);
+	return openFingerprintCursor(budgetEntry, {
+		isSelected: runtimeSelection(isRecordSelected, "payee_locations"),
+	});
 }
 
 /**
@@ -1627,7 +1635,7 @@ async function collectPayeeLocations(
 		count: res.data.payee_locations.length,
 		total: res.data.payee_locations.length,
 	});
-	const cursor = openPayeeLocationCursor(state, budgetId);
+	const cursor = openPayeeLocationCursor(state, budgetId, ctx.isRecordSelected);
 	// covered tallies emitted + suppressed-unchanged, measured at the loop
 	// (see PayeeLocationsBudgetFact doc comment).
 	let covered = 0;
@@ -2543,6 +2551,7 @@ export interface BudgetsStreamDeps {
 	budgets: readonly YnabBudget[];
 	emit: CollectContext["emit"];
 	newState: Record<string, unknown>;
+	isRecordSelected?: CollectContext["isRecordSelected"];
 	state: Record<string, unknown>;
 	trackAndEmit: TrackedEmitRecord;
 }
@@ -2571,7 +2580,7 @@ export async function emitBudgetsStream(
 	deps: BudgetsStreamDeps,
 ): Promise<void> {
 	const { budgets, state, newState, emit, trackAndEmit } = deps;
-	const cursor = openBudgetCursor(state);
+	const cursor = openBudgetCursor(state, deps.isRecordSelected);
 	let covered = 0;
 	for (const b of budgets) {
 		const record = budgetRecord(b);
@@ -2865,7 +2874,14 @@ export async function ynabCollect(
 	});
 
 	if (requested.has("budgets")) {
-		await emitBudgetsStream({ budgets, state, newState, emit, trackAndEmit });
+		await emitBudgetsStream({
+			budgets,
+			isRecordSelected,
+			state,
+			newState,
+			emit,
+			trackAndEmit,
+		});
 	}
 
 	const coverageFacts: YnabCoverageFacts = {

@@ -35,6 +35,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
+	neverDroppedBySelection,
 	openFingerprintCursor,
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
@@ -89,6 +90,7 @@ function nextStateFrom(messages: EmittedMessage[]): Record<string, unknown> {
 
 function openAccountsCursor(priorState: Record<string, unknown>) {
 	return openFingerprintCursor(priorState.accounts, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorAccountFingerprints(priorState),
 	});
@@ -107,6 +109,7 @@ test("accounts: re-emitting with only a new fetched_at is fully suppressed", asy
 
 	const run1 = makeHarness();
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(run1.deps, accounts, RUN1_AT, cursor1);
@@ -132,6 +135,7 @@ test("accounts: a balance-only move does NOT re-emit the entity (balance lives o
 
 	const run1 = makeHarness();
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(run1.deps, accounts, RUN1_AT, cursor1);
@@ -164,6 +168,7 @@ test("accounts: external account dashboard freshness text does NOT re-emit the e
 
 	const run1 = makeHarness();
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(run1.deps, accounts, RUN1_AT, cursor1);
@@ -201,6 +206,7 @@ test("accounts: a real identity/status move re-emits the entity", async () => {
 
 	const run1 = makeHarness();
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(run1.deps, accounts, RUN1_AT, cursor1);
@@ -235,6 +241,7 @@ test("accounts: a disappeared account is pruned so its re-appearance re-emits", 
 
 	const run1 = makeHarness();
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(run1.deps, both, RUN1_AT, cursor1);
@@ -287,6 +294,7 @@ test("accounts: STATE carries a fingerprints map that excludes fetched_at", asyn
 	const accounts = [makeAccount({ account_id_raw: "A1" })];
 	const run = makeHarness();
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(run.deps, accounts, RUN1_AT, cursor);

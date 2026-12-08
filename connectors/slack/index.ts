@@ -88,6 +88,7 @@ import {
 import {
 	type FingerprintCursor,
 	openFingerprintCursor,
+	runtimeSelection,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	buildCanvasRecord,
@@ -2824,9 +2825,7 @@ export function openStreamFingerprintCursors(
 			stream,
 			openFingerprintCursor(state[stream], {
 				excludeFromFingerprint: FINGERPRINT_EXCLUDE[stream],
-				...(isRecordSelected
-					? { isSelected: (data) => isRecordSelected(stream, data) }
-					: {}),
+				isSelected: runtimeSelection(isRecordSelected, stream),
 			}),
 		);
 	}

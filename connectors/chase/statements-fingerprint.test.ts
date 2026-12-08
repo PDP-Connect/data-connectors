@@ -35,6 +35,7 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
+	neverDroppedBySelection,
 	openFingerprintCursor,
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
@@ -142,6 +143,7 @@ test("statements: re-emitting with only a new fetched_at is fully suppressed", a
 	const row = makeRow();
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1);
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitOneStatement(run1.deps, run1.deps.emit, "S1", row, cursor1);
@@ -150,6 +152,7 @@ test("statements: re-emitting with only a new fetched_at is fully suppressed", a
 	const priorState = nextStateFrom(run1.messages);
 	const run2 = makeDeps(FROZEN_EMITTED_AT_2);
 	const cursor2 = openFingerprintCursor(priorState.statements, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorStatementFingerprints(priorState),
 	});
@@ -164,6 +167,7 @@ test("statements: re-emitting with only a new fetched_at is fully suppressed", a
 test("statements: a changed statement field re-emits", async () => {
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1);
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitOneStatement(
@@ -177,6 +181,7 @@ test("statements: a changed statement field re-emits", async () => {
 	const priorState = nextStateFrom(run1.messages);
 	const run2 = makeDeps(FROZEN_EMITTED_AT_2);
 	const cursor2 = openFingerprintCursor(priorState.statements, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorStatementFingerprints(priorState),
 	});
@@ -198,6 +203,7 @@ test("statements: a changed statement field re-emits", async () => {
 test("statements: STATE carries a fingerprints map keyed by statement id", async () => {
 	const run = makeDeps(FROZEN_EMITTED_AT_1);
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitOneStatement(run.deps, run.deps.emit, "S1", makeRow(), cursor);
@@ -364,6 +370,7 @@ function openCursors(priorState: Record<string, unknown>): {
 } {
 	return {
 		fingerprint: openFingerprintCursor(priorState.statements, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 			priorFingerprints: readPriorStatementFingerprints(priorState),
 		}),

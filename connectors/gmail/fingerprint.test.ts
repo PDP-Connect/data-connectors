@@ -16,7 +16,10 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { emitChangedThreads, readPriorThreadFingerprints } from "./index.ts";
 import { buildThreadFingerprint } from "./parsers.ts";
@@ -176,6 +179,7 @@ function openCursorFromState(
 	state: Record<string, unknown>,
 ): ReturnType<typeof openFingerprintCursor> {
 	return openFingerprintCursor(state, {
+		isSelected: neverDroppedBySelection,
 		priorFingerprints: readPriorThreadFingerprints(state),
 	});
 }
@@ -386,7 +390,10 @@ test("shared helper hash matches buildThreadFingerprint — wire-compatible with
 		flagged_count: 0,
 		has_attachments: true,
 	};
-	const cursor = openFingerprintCursor({});
+	const cursor = openFingerprintCursor(
+		{},
+		{ isSelected: neverDroppedBySelection },
+	);
 	const run = makeRecordingEmit();
 	await emitChangedThreads([agg], cursor, run.emitRecord);
 	const helperFp = cursor.toState().T1;

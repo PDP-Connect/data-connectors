@@ -91,7 +91,7 @@ function runPass(
 	observedOn: string,
 	serverKnowledge: number,
 ): PassResult {
-	const cursor = openAccountCursor(priorState, budgetId);
+	const cursor = openAccountCursor(priorState, budgetId, undefined);
 	const entityEmitted: RecordData[] = [];
 	const statsEmitted: RecordData[] = [];
 	for (const a of accounts) {
@@ -507,7 +507,7 @@ test("accountRecord distinguishes unlinked from unknown direct-import status", (
 });
 
 test("accountRecord preserves an explicitly cleared note through the fingerprint cursor", () => {
-	const initial = openAccountCursor({}, BUDGET_A);
+	const initial = openAccountCursor({}, BUDGET_A, undefined);
 	const prior = accountRecord(acct({ note: "synthetic note" }), BUDGET_A);
 	const cleared = accountRecord(acct({ note: "" }), BUDGET_A);
 	assert.equal(cleared.note, "");
@@ -517,6 +517,7 @@ test("accountRecord preserves an explicitly cleared note through the fingerprint
 			accounts: { [BUDGET_A]: { fingerprints: initial.toState() } },
 		},
 		BUDGET_A,
+		undefined,
 	);
 	assert.equal(cursor.shouldEmit(cleared), true);
 	const next = openAccountCursor(
@@ -524,6 +525,7 @@ test("accountRecord preserves an explicitly cleared note through the fingerprint
 			accounts: { [BUDGET_A]: { fingerprints: cursor.toState() } },
 		},
 		BUDGET_A,
+		undefined,
 	);
 	assert.equal(next.shouldEmit(cleared), false);
 });

@@ -78,7 +78,7 @@ import {
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { openFingerprintCursor, runtimeSelection } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import {
 	API_BASE,
@@ -922,6 +922,7 @@ async function collectProfile(
 	const profileUser = account ?? (await fetchProfile(fetchPath));
 	const cursor = openFingerprintCursor(ctx.state.profile, {
 		excludeFromFingerprint: [],
+		isSelected: runtimeSelection(ctx.isRecordSelected, "profile"),
 	});
 	let covered = 0;
 	if (profileUser) {
@@ -980,6 +981,7 @@ async function collectFriends(
 	);
 	const cursor = openFingerprintCursor(ctx.state.friends, {
 		excludeFromFingerprint: [],
+		isSelected: runtimeSelection(ctx.isRecordSelected, "friends"),
 	});
 	let covered = 0;
 	let rejected = false;

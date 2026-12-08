@@ -37,7 +37,10 @@ import type {
 	EmittedMessage,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	type EmitDeps,
@@ -118,6 +121,7 @@ test("accounts considered: a fresh run declares considered === covered === enume
 	];
 	const run = makeDeps(FROZEN_EMITTED_AT_1);
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(run.deps, accounts, cursor);
@@ -143,6 +147,7 @@ test("accounts considered: unreadable dashboard tiles leave the stream partial",
 	const accounts = [makeAccount({ internal_id: "A1" })];
 	const run = makeDeps(FROZEN_EMITTED_AT_1);
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await Reflect.apply(emitAccountsStream, undefined, [
@@ -167,6 +172,7 @@ test("accounts considered: a steady-state run declares covered === considered wh
 
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1);
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(run1.deps, accounts, cursor1);
@@ -177,6 +183,7 @@ test("accounts considered: a steady-state run declares covered === considered wh
 	const priorState = nextStateFrom(run1.messages);
 	const run2 = makeDeps(FROZEN_EMITTED_AT_2);
 	const cursor2 = openFingerprintCursor(priorState.accounts, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorAccountFingerprints(priorState),
 	});
@@ -200,6 +207,7 @@ test("accounts considered: a steady-state run declares covered === considered wh
 test("accounts considered: a one-changed run keeps covered === considered", async () => {
 	const run1 = makeDeps(FROZEN_EMITTED_AT_1);
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(
@@ -216,6 +224,7 @@ test("accounts considered: a one-changed run keeps covered === considered", asyn
 	const priorState = nextStateFrom(run1.messages);
 	const run2 = makeDeps(FROZEN_EMITTED_AT_2);
 	const cursor2 = openFingerprintCursor(priorState.accounts, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorAccountFingerprints(priorState),
 	});
@@ -256,13 +265,15 @@ test("accounts considered: a verified empty inventory clears prior fingerprints"
 	await emitAccountsStream(
 		first.deps,
 		[makeAccount({ internal_id: "synthetic-1" })],
-		openFingerprintCursor(undefined),
+		openFingerprintCursor(undefined, { isSelected: neverDroppedBySelection }),
 	);
 	const current = makeDeps(FROZEN_EMITTED_AT_2);
 	await emitAccountsStream(
 		current.deps,
 		[],
-		openFingerprintCursor(nextStateFrom(first.messages).accounts),
+		openFingerprintCursor(nextStateFrom(first.messages).accounts, {
+			isSelected: neverDroppedBySelection,
+		}),
 	);
 
 	const coverage = accountsSelfCoverage(current.messages);
@@ -283,7 +294,7 @@ test("accounts considered: a rejected write publishes neither coverage nor a suc
 		emitAccountsStream(
 			run.deps,
 			[makeAccount({ internal_id: "synthetic-1" })],
-			openFingerprintCursor(undefined),
+			openFingerprintCursor(undefined, { isSelected: neverDroppedBySelection }),
 		),
 		{ message: failure.message },
 	);

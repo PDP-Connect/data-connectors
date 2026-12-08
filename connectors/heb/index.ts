@@ -39,10 +39,7 @@ import {
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import {
-	type FingerprintCursor,
-	openFingerprintCursor,
-} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { type FingerprintCursor, openFingerprintCursor, runtimeSelection } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import {
 	parseAccountProfile,
@@ -3209,6 +3206,7 @@ export const hebConnector: BrowserConnectorConfig = {
 		const ordersFingerprintCursor = wantsOrders
 			? openFingerprintCursor(state.orders, {
 					excludeFromFingerprint: ["fetched_at"],
+					isSelected: runtimeSelection(ctx.isRecordSelected, "orders"),
 				})
 			: undefined;
 		const orderItemsCoverage = collectItemEvidence

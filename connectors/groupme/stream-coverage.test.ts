@@ -39,7 +39,7 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { openFingerprintCursor, neverDroppedBySelection } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type EmittedRecord,
 	makeRecordingEmit,
@@ -192,7 +192,7 @@ function makeHarness(): {
 test("collectGroups: clean pass reports failed: false and considered === listed groups", async () => {
 	const restore = stubFetch({ response: [group(), group({ id: "group-2" })] });
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroups(
 			TOKEN,
@@ -211,7 +211,7 @@ test("collectGroups: clean pass reports failed: false and considered === listed 
 test("collectGroups: genuine zero groups reports failed: false, considered: 0", async () => {
 	const restore = stubFetch({ response: [] });
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroups(
 			TOKEN,
@@ -235,12 +235,12 @@ test("collectGroups: fingerprint-suppressed (unchanged) group still counts as co
 	const g = group();
 	const restore = stubFetch({ response: [g] });
 	try {
-		const priorCursor = openFingerprintCursor(new Map());
+		const priorCursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord: seedEmit } = makeHarness();
 		await collectGroups(TOKEN, priorCursor, noopProgress, seedEmit);
 		const priorState = priorCursor.toState();
 
-		const cursor = openFingerprintCursor({ fingerprints: priorState });
+		const cursor = openFingerprintCursor({ fingerprints: priorState }, { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroups(
 			TOKEN,
@@ -268,7 +268,7 @@ test("collectGroups: fingerprint-suppressed (unchanged) group still counts as co
 test("collectGroups: http error reports failed: true and does not throw (non-auth failure is caught)", async () => {
 	const restore = stubFetch({ error: "server error" }, 500);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroups(
 			TOKEN,
@@ -294,7 +294,7 @@ test("collectGroups: http error shows plain progress and keeps the raw error in 
 	const lines: string[] = [];
 	setConnectorDiagnosticSink((line) => lines.push(line));
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		const progress: EmittedMessage[] = [];
 		await collectGroups(
@@ -333,7 +333,7 @@ test("collectGroups: http error shows plain progress and keeps the raw error in 
 test("collectGroups: malformed (unparseable) body reports failed: true, not a proven-empty list", async () => {
 	const restore = stubFetchMalformedBody();
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroups(
 			TOKEN,
@@ -358,7 +358,7 @@ test("collectGroups: a rejected/dropped record still counts as considered, not j
 		response: [group({ id: "group-1" }), group({ id: 999 })],
 	});
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroups(
 			TOKEN,
@@ -386,7 +386,7 @@ test("collectGroups: a rejected/dropped record still counts as considered, not j
 test("collectGroups: auth failure (401) propagates instead of being swallowed as a stream failure", async () => {
 	const restore = stubFetch({ error: "unauthorized" }, 401);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		await assert.rejects(
 			() => collectGroups(TOKEN, cursor, noopProgress, emitRecord),
@@ -425,7 +425,7 @@ test("collectGroups: pages past 200 full pages with no truncation (mutation-kill
 		}),
 	);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroups(
 			TOKEN,
@@ -467,7 +467,7 @@ test("collectDirectChats: pages past 200 full pages with no truncation (mutation
 		}),
 	);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChats(
 			TOKEN,
@@ -500,7 +500,7 @@ test("collectGroups: a full-size page contributing zero new ids fails as NonProg
 	// after the second page proves zero new ids.
 	const restore = stubFetch({ response: fullPage });
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		const outcome = await collectGroups(
 			TOKEN,
@@ -539,7 +539,7 @@ test("collectGroupMessages: cold start (no prior cursor) walks backward, clean p
 		}, // group-2 page
 	]);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -615,7 +615,7 @@ test("collectGroupMessages: a declared since bound stops the documented-descendi
 		);
 	}) as typeof globalThis.fetch;
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -675,7 +675,7 @@ test("collectGroupMessages: a non-descending backward page fails as NonProgressE
 		},
 	]);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -699,7 +699,7 @@ test("collectGroupMessages: a non-descending backward page fails as NonProgressE
 test("collectGroupMessages: genuine zero groups reports failed: false, considered: 0", async () => {
 	const restore = stubFetch({ response: [] });
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -740,7 +740,7 @@ test("collectGroupMessages: a rejected/dropped record still counts as considered
 		},
 	]);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -773,7 +773,7 @@ test("collectGroupMessages: http error partway through a group's pages reports f
 		{ body: { error: "server error" }, status: 500 }, // group-1 page fails
 	]);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -798,7 +798,7 @@ test("collectGroupMessages: http error partway through a group's pages reports f
 test("collectGroupMessages: malformed body on the group-list fetch reports failed: true, not a proven-empty walk", async () => {
 	const restore = stubFetchMalformedBody();
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -819,7 +819,7 @@ test("collectGroupMessages: malformed body on the group-list fetch reports faile
 test("collectGroupMessages: auth failure (403) propagates instead of being swallowed as a stream failure", async () => {
 	const restore = stubFetch({ error: "forbidden" }, 403);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		await assert.rejects(
 			() =>
@@ -879,7 +879,7 @@ test("collectGroupMessages: a group's backward walk pages past 200 full pages wi
 		);
 	}) as typeof globalThis.fetch;
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -930,7 +930,7 @@ test("collectDirectChats: clean pass reports failed: false and considered === li
 		],
 	});
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChats(
 			TOKEN,
@@ -970,7 +970,7 @@ test("collectDirectChats: clean pass reports failed: false and considered === li
 test("collectDirectChats: genuine zero chats reports failed: false, considered: 0", async () => {
 	const restore = stubFetch({ response: [] });
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChats(
 			TOKEN,
@@ -994,12 +994,12 @@ test("collectDirectChats: fingerprint-suppressed (unchanged) chat still counts a
 	const chat = directChat();
 	const restore = stubFetch({ response: [chat] });
 	try {
-		const priorCursor = openFingerprintCursor(new Map());
+		const priorCursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord: seedEmit } = makeHarness();
 		await collectDirectChats(TOKEN, priorCursor, noopProgress, seedEmit);
 		const priorState = priorCursor.toState();
 
-		const cursor = openFingerprintCursor({ fingerprints: priorState });
+		const cursor = openFingerprintCursor({ fingerprints: priorState }, { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChats(
 			TOKEN,
@@ -1027,7 +1027,7 @@ test("collectDirectChats: fingerprint-suppressed (unchanged) chat still counts a
 test("collectDirectChats: http error reports failed: true and does not throw (non-auth failure is caught)", async () => {
 	const restore = stubFetch({ error: "server error" }, 500);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChats(
 			TOKEN,
@@ -1051,7 +1051,7 @@ test("collectDirectChats: http error reports failed: true and does not throw (no
 test("collectDirectChats: malformed (unparseable) body reports failed: true, not a proven-empty list", async () => {
 	const restore = stubFetchMalformedBody();
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChats(
 			TOKEN,
@@ -1074,7 +1074,7 @@ test("collectDirectChats: malformed (unparseable) body reports failed: true, not
 test("collectDirectChats: auth failure (401) propagates instead of being swallowed as a stream failure", async () => {
 	const restore = stubFetch({ error: "unauthorized" }, 401);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		await assert.rejects(
 			() => collectDirectChats(TOKEN, cursor, noopProgress, emitRecord),
@@ -1113,7 +1113,7 @@ test("collectDirectChatMessages: clean pass across multiple chats sums considere
 		}, // chat-2 page
 	]);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChatMessages(
 			TOKEN,
@@ -1144,7 +1144,7 @@ test("collectDirectChatMessages: an empty page with count above zero is reported
 		const { emitRecord } = makeHarness();
 		const outcome = await collectDirectChatMessages(
 			TOKEN,
-			openFingerprintCursor(new Map()),
+			openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection }),
 			undefined,
 			undefined,
 			noopProgress,
@@ -1290,7 +1290,7 @@ test("collectDirectChatMessages: uses the direct-message endpoint keyed by the o
 		);
 	}) as typeof globalThis.fetch;
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChatMessages(
 			TOKEN,
@@ -1334,7 +1334,7 @@ test("collectDirectChatMessages: a declared since bound filters out-of-scope row
 		},
 	]);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChatMessages(
 			TOKEN,
@@ -1387,7 +1387,7 @@ test("collectDirectChatMessages: an entirely out-of-scope page does NOT stop the
 		}, // page 2: in scope — only reachable if the walk did NOT stop after page 1
 	]);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChatMessages(
 			TOKEN,
@@ -1420,7 +1420,7 @@ test("collectDirectChatMessages: an entirely out-of-scope page does NOT stop the
 test("collectDirectChatMessages: genuine zero chats reports failed: false, considered: 0", async () => {
 	const restore = stubFetch({ response: [] });
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChatMessages(
 			TOKEN,
@@ -1458,7 +1458,7 @@ test("collectDirectChatMessages: a rejected/dropped record still counts as consi
 		},
 	]);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChatMessages(
 			TOKEN,
@@ -1498,7 +1498,7 @@ test("collectDirectChatMessages: an overlapping short page cannot prove history 
 		const { emitRecord } = makeHarness();
 		const outcome = await collectDirectChatMessages(
 			TOKEN,
-			openFingerprintCursor(new Map()),
+			openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection }),
 			undefined,
 			undefined,
 			noopProgress,
@@ -1521,7 +1521,7 @@ test("collectDirectChatMessages: http error partway through a chat's pages repor
 		{ body: { error: "server error" }, status: 500 }, // chat-1 page fails
 	]);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChatMessages(
 			TOKEN,
@@ -1587,7 +1587,7 @@ test("collectDirectChatMessages: retries one transient chat page in place withou
 		);
 	}) as typeof globalThis.fetch;
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChatMessages(
 			TOKEN,
@@ -1636,7 +1636,7 @@ test("collectDirectChatMessages: persistent 500 remains failed after bounded req
 		);
 	}) as typeof globalThis.fetch;
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChatMessages(
 			TOKEN,
@@ -1662,7 +1662,7 @@ test("collectDirectChatMessages: persistent 500 remains failed after bounded req
 test("collectDirectChatMessages: malformed body on the chat-list fetch reports failed: true, not a proven-empty walk", async () => {
 	const restore = stubFetchMalformedBody();
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChatMessages(
 			TOKEN,
@@ -1683,7 +1683,7 @@ test("collectDirectChatMessages: malformed body on the chat-list fetch reports f
 test("collectDirectChatMessages: auth failure (403) propagates instead of being swallowed as a stream failure", async () => {
 	const restore = stubFetch({ error: "forbidden" }, 403);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		await assert.rejects(
 			() =>
@@ -1747,7 +1747,7 @@ test("collectDirectChatMessages: a chat's walk pages past 200 full pages with no
 		);
 	}) as typeof globalThis.fetch;
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord, emitted } = makeHarness();
 		const outcome = await collectDirectChatMessages(
 			TOKEN,
@@ -1793,7 +1793,7 @@ test("collectDirectChatMessages: a repeated (non-advancing) trailing cursor fail
 		{ body: { response: { count: PAGE_SIZE, direct_messages: stuckPage } } },
 	]);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		const outcome = await collectDirectChatMessages(
 			TOKEN,
@@ -1819,7 +1819,7 @@ test("collectDirectChatMessages: a repeated (non-advancing) trailing cursor fail
 test("collect()-level gating: failed outcome must suppress both STATE and DETAIL_COVERAGE for that stream", async () => {
 	const restore = stubFetch({ error: "server error" }, 500);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		const outcome = await collectGroups(
 			TOKEN,
@@ -1851,7 +1851,7 @@ test("collect()-level gating: failed outcome must suppress both STATE and DETAIL
 test("collect()-level gating: clean outcome allows STATE + DETAIL_COVERAGE with considered matching the walk", async () => {
 	const restore = stubFetch({ response: [group(), group({ id: "group-2" })] });
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		const outcome = await collectGroups(
 			TOKEN,
@@ -2055,7 +2055,7 @@ test("collectGroupMessages: an empty page short of the provider count marks the 
 		{ body: { response: { count: 10, messages: [] } } },
 	]);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -2089,7 +2089,7 @@ test("collectGroupMessages: an empty page whose count AGREES at zero stays a pro
 		{ body: { response: { count: 0, messages: [] } } },
 	]);
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,
@@ -2158,7 +2158,7 @@ test("collectGroupMessages: GroupMe's documented 304 end-of-history is a PROVEN 
 		globalThis.fetch = original;
 	};
 	try {
-		const cursor = openFingerprintCursor(new Map());
+		const cursor = openFingerprintCursor(new Map(), { isSelected: neverDroppedBySelection });
 		const { emitRecord } = makeHarness();
 		const outcome = await collectGroupMessages(
 			TOKEN,

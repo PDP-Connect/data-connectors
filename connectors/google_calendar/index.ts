@@ -39,7 +39,9 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	type FingerprintCursor,
+	neverDroppedBySelection,
 	openFingerprintCursor,
+	runtimeSelection,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type GoogleAccessToken,
@@ -418,7 +420,11 @@ export async function collectGoogleCalendar(
 		(value) => ({ status: 200, value }),
 	);
 
-	const calendarsCursor = openFingerprintCursor(state.calendars);
+	// The manifest offers no resources or time_range selection on calendars,
+	// so the runtime never drops one.
+	const calendarsCursor = openFingerprintCursor(state.calendars, {
+		isSelected: neverDroppedBySelection,
+	});
 	if (wantsCalendars) {
 		for (const entry of calendars.value) {
 			const record = calendarRecord(entry);
@@ -448,6 +454,7 @@ export async function collectGoogleCalendar(
 		const priorCalendarState = state.events?.[entry.id];
 		const eventsCursor = openFingerprintCursor(priorCalendarState, {
 			excludeFromFingerprint: [...EVENT_FINGERPRINT_EXCLUDE],
+			isSelected: runtimeSelection(ctx.isRecordSelected, "events"),
 		});
 		await ctx.progress("Syncing Google Calendar events", { stream: "events" });
 		const result = await syncCalendarEvents({

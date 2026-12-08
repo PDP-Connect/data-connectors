@@ -2509,11 +2509,14 @@ async function emitGatedInventoryStream(input: {
 	coverage: LocalCollectionCoverage;
 	emit: CollectContext["emit"];
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	isSelected: (stream: string, data: RecordData) => boolean;
 	priorState: unknown;
 	records: readonly RecordData[];
 	stream: string;
 }): Promise<void> {
-	const cursor = openInventoryFingerprintCursor(input.priorState);
+	const cursor = openInventoryFingerprintCursor(input.priorState, (data) =>
+		input.isSelected(input.stream, data),
+	);
 	for (const record of input.records) {
 		if (cursor.shouldEmit(record)) {
 			await input.emitRecord(input.stream, record);
@@ -2539,6 +2542,7 @@ async function emitLocalInventoryStreams(input: {
 	emit: CollectContext["emit"];
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	inventory: Awaited<ReturnType<typeof buildLocalSourceInventory>>;
+	isSelected: (stream: string, data: RecordData) => boolean;
 	requested: Map<string, StreamScope>;
 	state: ClaudeCodeState;
 }): Promise<void> {
@@ -2553,6 +2557,7 @@ async function emitLocalInventoryStreams(input: {
 			coverage: input.coverage,
 			emit: input.emit,
 			emitRecord: input.emitRecord,
+			isSelected: input.isSelected,
 			priorState: input.state[stream],
 			records,
 			stream,
@@ -2571,6 +2576,7 @@ async function emitLocalInventoryStreams(input: {
 			coverage: input.coverage,
 			emit: input.emit,
 			emitRecord: input.emitRecord,
+			isSelected: input.isSelected,
 			priorState: input.state.file_history,
 			records: [
 				...(input.inventory.recordsByStream.get("file_history") ?? []),
@@ -3016,6 +3022,8 @@ if (isMainModule(import.meta.url)) {
 					emit,
 					emitRecord,
 					inventory,
+					isSelected: (stream, data) =>
+						isRecordSelected?.(stream, data) ?? true,
 					requested,
 					state: typedState,
 				});
