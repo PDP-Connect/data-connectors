@@ -347,21 +347,59 @@ test("collectAllStreams: unreadable scroll emits incomplete-history signal for b
 	);
 });
 
-test("collectAllStreams: unreadable initial capture with no orders retains not-observed signal", async () => {
-	const harness = makeRecordingEmit(validateRecord);
-	await collectAllStreams(
-		makeCtx(harness, ["orders"], capturePage(["unreadable", "none"])),
-		async () => undefined,
-	);
-	assert.equal(harness.emitted.length, 0);
-	assert.ok(
-		harness.protocolMessages.some(
-			(message) =>
-				message.type === "SKIP_RESULT" &&
-				message.reason === "doordash_orders_response_not_observed",
-		),
-	);
-});
+for (const failure of ["timeout", "503"] as const) {
+	test(`collectAllStreams: first orders request fails with ${failure} and scrolling sends no request`, async () => {
+		const harness = makeRecordingEmit(validateRecord);
+		let observeRequest: ((request: { url: () => string }) => void) | undefined;
+		let waitCount = 0;
+		const page = {
+			...fakePage(),
+			on: (_event: string, listener: typeof observeRequest) => {
+				observeRequest = listener;
+			},
+			off: () => {
+				observeRequest = undefined;
+			},
+			goto: async () => {
+				observeRequest?.({
+					url: () =>
+						"https://www.doordash.com/graphql/getConsumerOrdersWithDetails",
+				});
+			},
+			waitForResponse: async () => {
+				if (waitCount++ === 0 && failure === "503") {
+					return { ok: () => false, status: () => 503 };
+				}
+				throw new Error("synthetic timeout");
+			},
+		} as unknown as Page;
+		await collectAllStreams(
+			makeCtx(harness, ["orders"], page),
+			async () => undefined,
+		);
+		assert.equal(harness.emitted.length, 0);
+		assert.deepEqual(
+			harness.protocolMessages
+				.filter((message) => message.type === "SKIP_RESULT")
+				.map(({ reason, recovery_hint, diagnostics }) => ({
+					reason,
+					recovery_hint,
+					diagnostics,
+				})),
+			[
+				{
+					reason: "doordash_orders_response_unreadable",
+					recovery_hint: { action: "retry_by_runtime", retryable: true },
+					diagnostics: { page_index: 0, total_seen: 0 },
+				},
+			],
+		);
+		assert.equal(
+			harness.protocolMessages.some((message) => message.type === "STATE"),
+			false,
+		);
+	});
+}
 
 test("collectAllStreams: malformed list members hold order coverage partial", async () => {
 	const harness = makeRecordingEmit(validateRecord);

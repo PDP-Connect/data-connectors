@@ -248,7 +248,8 @@ export async function collectOrderNodes(args: {
 	const initialPayload =
 		initialBody.kind === "body" ? initialBody.body : undefined;
 	const initialPartial = reportsGraphqlErrors(initialPayload);
-	const initialUnseen = initialBody.kind !== "body" || initialPartial;
+	const initialUnreadable = initialBody.kind === "unreadable" || initialPartial;
+	const initialMissing = initialBody.kind === "none";
 	if (initialBody.kind === "body") {
 		const orders = parseOrdersResponse(initialPayload, initialPartial);
 		invalidMembers += orders.invalidMembers;
@@ -261,20 +262,16 @@ export async function collectOrderNodes(args: {
 	});
 
 	let zeroAddResponses = 0;
-	let incompletePage: number | null = null;
+	let incompletePage: number | null = initialUnreadable ? 0 : null;
 	for (let pageNumber = 1; ; pageNumber += 1) {
 		const body = await waitForResponseFn(page, async () => {
 			await scrollFn(page);
 		});
 		if (body.kind === "unreadable") {
-			incompletePage = initialUnseen ? 0 : pageNumber;
+			incompletePage ??= initialMissing ? 0 : pageNumber;
 			break;
 		}
-		if (body.kind === "none") {
-			incompletePage =
-				initialUnseen && (initialPartial || nodes.length > 0) ? 0 : null;
-			break;
-		}
+		if (body.kind === "none") break;
 		const payload = body.body;
 		const partial = reportsGraphqlErrors(payload);
 		const orders = parseOrdersResponse(payload, partial);
@@ -288,19 +285,17 @@ export async function collectOrderNodes(args: {
 		// A partial response can still contain orders, but cannot prove that
 		// this page (or the overall history) was completely read.
 		if (partial) {
-			incompletePage = initialUnseen ? 0 : pageNumber;
+			incompletePage ??= initialMissing ? 0 : pageNumber;
 			break;
 		}
 		zeroAddResponses = added === 0 ? zeroAddResponses + 1 : 0;
 		// DoorDash can repeat the current page while the next scroll renders.
 		// Two consecutive zero-add responses also end the walk.
-		if (zeroAddResponses >= 2) {
-			incompletePage =
-				initialUnseen && (initialPartial || nodes.length > 0) ? 0 : null;
-			break;
-		}
+		if (zeroAddResponses >= 2) break;
 		await delay(SCROLL_SETTLE_MS);
 	}
+	// A later response with orders establishes that the first page was missed.
+	if (initialMissing && nodes.length > 0) incompletePage = 0;
 	return {
 		invalidMembers,
 		nodes,
