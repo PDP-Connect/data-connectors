@@ -103,8 +103,8 @@ import {
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
-import { RUN_WALL_CLOCK_BUDGET_MS } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
+import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	orderItemRecords,
 	orderRecord,
@@ -208,7 +208,20 @@ export async function collectOrderNodes(args: {
 	) => Promise<void>;
 	scrollFn?: (page: Page) => Promise<void>;
 	waitForResponseFn?: typeof waitForOrdersResponse;
-	/** Checked before each scroll; a spent budget ends the walk as incomplete. */
+	/**
+	 * Checked before each scroll; a spent budget ends the walk as incomplete.
+	 *
+	 * The next sync cannot continue past this stop; it reads the list from the
+	 * top. The orders page is an infinite scroll, and the only way to reach an
+	 * older order is to scroll through the newer ones: no observed request or
+	 * response carries an offset, cursor or "has more" field (see the header),
+	 * so there is no request that opens the list at a given order, and the
+	 * connector does not guess one. An order's `createdAt` and `orderUuid`
+	 * would let a later sync skip emitting orders it has read, but not the
+	 * scrolling that costs the time. The retryable skip below is the honest
+	 * outcome; a history that takes longer than the budget to scroll cannot
+	 * finish until a live capture shows a request that resumes mid-list.
+	 */
 	budget?: { shouldStop(): boolean };
 }): Promise<CollectOrdersResult> {
 	const { page, progress } = args;
@@ -324,7 +337,7 @@ export async function collectAllStreams(
 	/** Pacing delay between scroll pages, forwarded to collectOrderNodes.
 	 *  Defaults to politeDelay(3000ms); tests inject a no-op. */
 	delay?: (ms: number) => Promise<void>,
-	budget: RunBudget = startDoorDashBudget(),
+	budget: RunBudget = startRunWallClockBudget(),
 ): Promise<void> {
 	const { emit, emitRecord, page, progress, requested } = ctx;
 
@@ -520,12 +533,6 @@ export async function collectAllStreams(
 }
 
 // ─── Entry ──────────────────────────────────────────────────────────────
-
-function startDoorDashBudget(): RunBudget {
-	return new RunBudget({
-		maxWallClockMs: RUN_WALL_CLOCK_BUDGET_MS,
-	});
-}
 
 export async function doorDashEnsureSession(
 	args: EnsureSessionArgs,
