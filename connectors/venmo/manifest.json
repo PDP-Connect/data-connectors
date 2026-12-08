@@ -351,8 +351,8 @@
 			"incremental": false,
 			"query": {
 				"search": {
-					"lexical_fields": ["note", "status", "payment_type", "device_used"],
-					"semantic_fields": ["note"]
+					"lexical_fields": ["title", "counterparty_name", "note", "status", "payment_type", "device_used"],
+					"semantic_fields": ["title", "note"]
 				},
 				"range_filters": {
 					"date_created": ["gte", "gt", "lte", "lt"],
