@@ -29963,7 +29963,7 @@
 				},
 				"connector_key": "venmo",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-				"version": "0.2.39",
+				"version": "0.2.40",
 				"display_name": "Venmo",
 				"brand": {
 					"icon": "icon.svg",
@@ -30211,6 +30211,15 @@
 								"id": {
 									"type": "string"
 								},
+								"title": {
+									"type": ["string", "null"],
+									"description": "Who the payment was with, then the note: counterparty name and note joined by a colon. Null when the story carries neither.",
+									"x_pdpp_role": "primary-title"
+								},
+								"counterparty_name": {
+									"type": ["string", "null"],
+									"description": "Name of the person on the other side of the payment from the owner: their display name, or their username when there is none. Null when the owner or the counterparty cannot be told."
+								},
 								"payment_id": {
 									"type": ["string", "null"]
 								},
@@ -30232,7 +30241,10 @@
 									"enum": ["pay", "charge"]
 								},
 								"amount_cents": {
-									"type": ["integer", "null"]
+									"type": ["integer", "null"],
+									"x_pdpp_role": "amount",
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency": "USD"
 								},
 								"audience": {
 									"type": ["string", "null"],
