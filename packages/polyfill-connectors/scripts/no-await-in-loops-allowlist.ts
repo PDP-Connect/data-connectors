@@ -1981,7 +1981,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/fitbit/archive.test.ts",
-			line: 1306,
+			line: 1307,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "withParts(): extract one declared-size and method case at a time into the shared scratch folder, so each assertion names its case.",
