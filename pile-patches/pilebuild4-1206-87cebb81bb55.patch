@@ -1,0 +1,1222 @@
+diff --git a/connectors/amazon/integration.test.ts b/connectors/amazon/integration.test.ts
+--- a/connectors/amazon/integration.test.ts
++++ b/connectors/amazon/integration.test.ts
+@@ -3769,10 +3769,8 @@
+ 	);
+ });
+ 
+-test("emitOrderAndItems: a detail item that never becomes a record reports a diagnostic without skipping order_items", async () => {
+-	// Two detail items collapse to one record because they carry the same
+-	// identity, so one of the items the page showed us is not in the database.
+-	// Before this check that loss was silent.
++test("emitOrderAndItems: identical detail lines retain distinct records without a shortfall", async () => {
++	// Detail lines, unlike repeated list observations, are authoritative.
+ 	const { deps, protocolMessages, emitted } = makeRecordingDeps();
+ 	const detail = makeDetail({
+ 		items: [
+@@ -3792,26 +3790,60 @@
+ 	} finally {
+ 		setConnectorDiagnosticSink(undefined);
+ 	}
+-	assert.deepEqual(diagnosticLines, [
+-		'[amazon-diagnostic] item_count_shortfall {"declared_items":2,"emitted_items":1}',
+-	]);
+-	assertUserFacingProgress(protocolMessages);
+-
+-	const emittedItems = emitted.filter((r) => r.stream === "order_items").length;
+-	const shortfalls = findItemCountShortfalls(protocolMessages);
+-	assert.equal(emittedItems, 1, "the two detail rows collapsed to one record");
+-	assert.equal(shortfalls.length, 1, "the lost item must be surfaced");
+-	assert.equal(shortfalls[0]?.stream, "order_items");
+-	assert.equal(
+-		shortfalls[0]?.message,
+-		"An order lists 2 items but we could only save 1",
+-	);
++	assert.deepEqual(diagnosticLines, []);
++	const items = emitted.filter((r) => r.stream === "order_items");
++	assert.equal(items.length, 2);
++	assert.equal(items[0]?.data.id, "111-1234567-8901234|B000000001");
++	assert.equal(items[1]?.data.id, "111-1234567-8901234|B000000001|line:2");
++	assert.equal(findItemCountShortfalls(protocolMessages).length, 0);
+ 	assert.equal(
+ 		protocolMessages.filter(
+ 			(m) => (m as { type?: string }).type === "SKIP_RESULT",
+ 		).length,
+ 		0,
+ 		"a per-order issue must not mark the whole order_items stream skipped",
++	);
++});
++
++test("emitOrderAndItems: an emitter-rejected detail record still reports a shortfall", async () => {
++	const { deps, protocolMessages, emitted } = makeRecordingDeps();
++	const emitRecord = deps.emitRecord;
++	deps.emitRecord = async (stream, record, options) => {
++		// Refuse one detail record without calling beforeEmit; it was not saved.
++		if (
++			stream === "order_items" &&
++			record.id === "111-1234567-8901234|B000000002"
++		)
++			return;
++		await emitRecord(stream, record, options);
++	};
++	const diagnosticLines: string[] = [];
++	setConnectorDiagnosticSink((line) => diagnosticLines.push(line));
++	try {
++		const accepted = await emitOrderAndItems(
++			deps,
++			makeListOrder({ items: [] }),
++			makeDetail({
++				items: [
++					makeDetailItem({ asin: "B000000001", name: "Widget A" }),
++					makeDetailItem({ asin: "B000000002", name: "Widget B" }),
++				],
++			}),
++			"2026-01-05",
++		);
++		assert.equal(accepted, false);
++	} finally {
++		setConnectorDiagnosticSink(undefined);
++	}
++	assert.equal(emitted.filter((r) => r.stream === "order_items").length, 1);
++	assert.deepEqual(diagnosticLines, [
++		'[amazon-diagnostic] item_count_shortfall {"declared_items":2,"emitted_items":1}',
++	]);
++	assert.equal(findItemCountShortfalls(protocolMessages).length, 1);
++	assertUserFacingProgress(protocolMessages);
++	assert.equal(
++		protocolMessages.filter((m) => m.type === "SKIP_RESULT").length,
++		0,
+ 	);
+ });
+ 
+diff --git a/connectors/amazon/parsers.test.ts b/connectors/amazon/parsers.test.ts
+--- a/connectors/amazon/parsers.test.ts
++++ b/connectors/amazon/parsers.test.ts
+@@ -847,6 +847,99 @@
+ 	assert.equal(merged[0]?.name, "A");
+ });
+ 
++test("mergeOrderItems: collapses repeated list observations without detail", () => {
++	const list = makeListOrder({
++		items: [
++			{ asin: "B000000001", name: "Milk", url: null },
++			{ asin: "B000000001", name: "Milk", url: null },
++		],
++	});
++	const merged = mergeOrderItems(list, null);
++	assert.equal(merged.length, 1);
++	const records = merged.map((item) =>
++		buildOrderItemRecord(list.orderId, "2024-01-15", item),
++	);
++	assert.equal(records[0]?.id, itemId(list.orderId, list.items[0]!));
++	assert.equal(records.length, 1);
++});
++
++test("mergeOrderItems: redundant list groups never add to a unique detail line", () => {
++	for (const asin of [null, "B000000001"]) {
++		const list = makeListOrder({
++			items: [
++				{ asin, name: "Milk", url: null },
++				{ asin, name: "Milk", url: null },
++			],
++		});
++		const detail = makeDetail({
++			items: [
++				makeDetailItem({ asin: "B000000001", name: "Milk", quantity: 2 }),
++			],
++		});
++		const merged = mergeOrderItems(list, detail);
++		assert.equal(merged.length, 1);
++		assert.deepEqual(
++			merged.map((item) => item.quantity),
++			[2],
++		);
++		const records = merged.map((item) =>
++			buildOrderItemRecord(list.orderId, "2024-01-15", item),
++		);
++		assert.equal(new Set(records.map((item) => item.id)).size, 1);
++		assert.equal(records[0]?.id, list.orderId + "|B000000001");
++	}
++});
++
++test("mergeOrderItems: unmatched list products dedupe by ASIN or normalized name", () => {
++	const list = makeListOrder({
++		items: [
++			{ asin: "B000000001", name: "Milk", url: null },
++			{ asin: "B000000001", name: "Milk again", url: null },
++			{ asin: null, name: " Loose   Tea ", url: null },
++			{ asin: null, name: "loose tea", url: null },
++		],
++	});
++	for (const detail of [
++		null,
++		makeDetail({
++			items: [makeDetailItem({ asin: "B000000002", name: "Bread" })],
++		}),
++	]) {
++		const merged = mergeOrderItems(list, detail);
++		assert.equal(merged.length, detail ? 3 : 2);
++		assert.deepEqual(
++			merged.slice(0, 2).map((item) => item.name),
++			["Milk", " Loose   Tea "],
++		);
++	}
++});
++
++test("mergeOrderItems: a single list observation does not collapse repeated detail lines", () => {
++	const list = makeListOrder({
++		items: [{ asin: "B000000001", name: "Milk", url: null }],
++	});
++	const detail = makeDetail({
++		items: [1, 2, 3].map((quantity) =>
++			makeDetailItem({ asin: "B000000001", name: "Milk", quantity }),
++		),
++	});
++	const records = mergeOrderItems(list, detail).map((item) =>
++		buildOrderItemRecord(list.orderId, "2024-01-15", item),
++	);
++	assert.deepEqual(
++		records.map((item) => item.quantity),
++		[1, 2, 3],
++	);
++	assert.deepEqual(
++		records.map((item) => item.id),
++		[
++			list.orderId + "|B000000001",
++			list.orderId + "|B000000001|line:2",
++			list.orderId + "|B000000001|line:3",
++		],
++	);
++});
++
+ test("buildOrderRecord: both list + detail present — detail wins for enrichment fields", () => {
+ 	const listOrder = makeListOrder({
+ 		orderId: "111-2222222-3333333",
+diff --git a/connectors/amazon/parsers.ts b/connectors/amazon/parsers.ts
+--- a/connectors/amazon/parsers.ts
++++ b/connectors/amazon/parsers.ts
+@@ -1256,54 +1256,140 @@
+ }
+ 
+ /**
++ * A merged item plus, for repeated detail lines, the suffix that keeps
++ * its record id distinct from the first line's legacy id.
++ */
++export type LineMergedItem = MergedItem & { line_suffix?: string };
++
++/**
+  * Merge list-page items with detail-page items into the final emit-ordered
+- * sequence. Preserves original collect() semantics exactly:
+- *   1. For each list-page item, find its detail-page counterpart (ASIN first,
+- *      then normalized name), spread list→detail, emit.
+- *   2. After that, append any detail-page items not seen in the list
+- *      (dedup by ASIN or normalized name against list items).
+- *   3. Dedup emitted items by their final itemId() so repeats within a
+- *      single order aren't duplicated.
++ * sequence. Detail lines determine multiplicity: list observations enrich
++ * at most one detail line each, and redundant list observations never
++ * create extra lines. Pairing is by ASIN first (in source order); name
++ * fallback requires a unique detail name and no conflicting ASIN.
++ * Unmatched list products dedupe by ASIN or normalized name; unmatched
++ * detail lines are appended in source order.
+  */
+ export function mergeOrderItems(
+ 	listOrder: ListPageOrder,
+ 	detail: OrderDetail | null,
+-): MergedItem[] {
++): LineMergedItem[] {
++	const listItems = listOrder.items;
+ 	const detailItems = detail?.items ?? [];
+-	const { byAsin: detailByAsin, byName: detailByName } =
+-		mergeDetailByKey(detailItems);
+-	const emittedIds = new Set<string>();
+-	const out: MergedItem[] = [];
+-
+-	const push = (merged: MergedItem): void => {
+-		const id = itemId(listOrder.orderId, merged);
+-		if (emittedIds.has(id)) {
+-			return;
+-		}
+-		emittedIds.add(id);
+-		out.push(merged);
++	const pairs = new Map<number, number>();
++	const usedDetails = new Set<number>();
++	const coveredLists = new Set<number>();
++	const indexes = <T>(items: T[], keyOf: (item: T) => string) => {
++		const groups = new Map<string, number[]>();
++		items.forEach((item, index) => {
++			const key = keyOf(item);
++			if (!key) {
++				return;
++			}
++			const group = groups.get(key);
++			if (group) {
++				group.push(index);
++			} else {
++				groups.set(key, [index]);
++			}
++		});
++		return groups;
+ 	};
+-
+-	for (const it of listOrder.items) {
+-		const d: Partial<DetailItem> =
+-			(it.asin ? detailByAsin.get(it.asin) : undefined) ??
+-			(it.name ? detailByName.get(normalizeItemName(it.name)) : undefined) ??
+-			{};
+-		push({ ...it, ...d });
+-	}
+-	// Detail-page items that weren't in the list.
+-	for (const di of detailItems) {
+-		const dupByAsin =
+-			di.asin && listOrder.items.some((x) => x.asin === di.asin);
+-		const diNorm = di.name ? normalizeItemName(di.name) : "";
+-		const dupByName =
+-			diNorm &&
+-			listOrder.items.some(
+-				(x) => x.name && normalizeItemName(x.name) === diNorm,
+-			);
+-		if (!(dupByAsin || dupByName)) {
+-			push(di);
+-		}
++	const listAsins = indexes(listItems, (item) => item.asin || "");
++	const detailAsins = indexes(detailItems, (item) => item.asin || "");
++	for (const [asin, left] of listAsins) {
++		const right = detailAsins.get(asin);
++		if (!right) {
++			continue;
++		}
++		left.forEach((listIndex, offset) => {
++			coveredLists.add(listIndex);
++			const detailIndex = right[offset];
++			if (detailIndex === undefined) {
++				return;
++			}
++			pairs.set(listIndex, detailIndex);
++			usedDetails.add(detailIndex);
++		});
++	}
++
++	const listNames = indexes(listItems, (item) => normalizeItemName(item.name));
++	const detailNames = indexes(detailItems, (item) =>
++		normalizeItemName(item.name),
++	);
++	for (const [name, listGroup] of listNames) {
++		const right = detailNames.get(name) ?? [];
++		if (right.length !== 1) {
++			continue;
++		}
++		const detailIndex = right[0]!;
++		const di = detailItems[detailIndex]!;
++		const left = listGroup.filter((index) => !coveredLists.has(index));
++		// Multiple ASINs sharing a title are not a unique product match.
++		const asins = new Set(
++			left.map((index) => listItems[index]!.asin).filter(Boolean),
++		);
++		if (asins.size > 1) {
++			continue;
++		}
++		for (const listIndex of left) {
++			const li = listItems[listIndex]!;
++			if (li.asin && di.asin && li.asin !== di.asin) {
++				continue;
++			}
++			coveredLists.add(listIndex);
++			if (usedDetails.has(detailIndex)) {
++				continue;
++			}
++			pairs.set(listIndex, detailIndex);
++			usedDetails.add(detailIndex);
++		}
++	}
++
++	const out: LineMergedItem[] = [];
++	const unmatchedKeys = new Set<string>();
++	listItems.forEach((item, index) => {
++		const detailIndex = pairs.get(index);
++		if (detailIndex !== undefined) {
++			out.push({ ...item, ...detailItems[detailIndex] });
++		} else if (!coveredLists.has(index)) {
++			const key = item.asin
++				? `asin:${item.asin}`
++				: `name:${normalizeItemName(item.name)}`;
++			if (unmatchedKeys.has(key)) {
++				return;
++			}
++			unmatchedKeys.add(key);
++			out.push({ ...item });
++		}
++	});
++	detailItems.forEach((item, index) => {
++		if (!usedDetails.has(index)) {
++			out.push({ ...item });
++		}
++	});
++	// Reserve every legacy base id so a generated suffix cannot steal the
++	// ordinary id of another (possibly name-keyed) line. First occurrences
++	// keep their exact preexisting ids; only additional lines get suffixes.
++	const reservedIds = new Set(
++		out.map((item) => itemId(listOrder.orderId, item)),
++	);
++	const usedIds = new Set<string>();
++	for (const item of out) {
++		const baseId = itemId(listOrder.orderId, item);
++		if (!usedIds.has(baseId)) {
++			usedIds.add(baseId);
++			continue;
++		}
++		let line = 2;
++		while (
++			reservedIds.has(`${baseId}|line:${line}`) ||
++			usedIds.has(`${baseId}|line:${line}`)
++		) {
++			line++;
++		}
++		item.line_suffix = `|line:${line}`;
++		usedIds.add(`${baseId}${item.line_suffix}`);
+ 	}
+ 	// Amazon prints a returned item's status on its shipment, not on the item
+ 	// (the detail page's per-item return line is empty for it), so an item
+@@ -1321,10 +1407,10 @@
+ export function buildOrderItemRecord(
+ 	orderId: string,
+ 	orderDate: string,
+-	merged: MergedItem,
++	merged: LineMergedItem,
+ ): OrderItemRecord {
+ 	return {
+-		id: itemId(orderId, merged),
++		id: `${itemId(orderId, merged)}${merged.line_suffix ?? ""}`,
+ 		order_id: orderId,
+ 		order_date: orderDate,
+ 		asin: merged.asin || null,
+diff --git a/connectors/anthropic/index.ts b/connectors/anthropic/index.ts
+--- a/connectors/anthropic/index.ts
++++ b/connectors/anthropic/index.ts
+@@ -153,7 +153,13 @@
+  * retries the same nonce and does not request a new export.
+  */
+ 
+-import { closeSync, openSync, readFileSync, statSync } from "node:fs";
++import {
++	closeSync,
++	openSync,
++	readFileSync,
++	readSync,
++	statSync,
++} from "node:fs";
+ import { mkdtemp, rm } from "node:fs/promises";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+@@ -1097,8 +1103,12 @@
+ 	}
+ }
+ 
+-/** A nonce download larger than this is never a manifest. */
+-const MAX_MANIFEST_BYTES = 1024 * 1024;
++/**
++ * Safety bound for a manifest JSON download. Size does not decide the
++ * format (the ZIP magic bytes do); this only caps how much JSON is read
++ * into memory. A non-ZIP file larger than this is not read as a manifest.
++ */
++const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
+ 
+ /**
+  * Claude's nonce download can deliver the split-export manifest JSON
+@@ -1109,13 +1119,25 @@
+  */
+ export function readManifestDownload(path: string): ExportManifest | null {
+ 	const size = statSync(path).size;
+-	if (size === 0 || size > MAX_MANIFEST_BYTES) {
++	if (size === 0) {
+ 		return null;
+ 	}
++	// Sniff only the first two bytes: ZIP magic (PK) means not a manifest
++	// at any size, without reading the whole archive as JSON.
++	const fd = openSync(path, "r");
++	try {
++		const magic = Buffer.alloc(2);
++		readSync(fd, magic, 0, 2, 0);
++		if (magic[0] === 0x50 && magic[1] === 0x4b) {
++			return null;
++		}
++	} finally {
++		closeSync(fd);
++	}
++	if (size > MAX_MANIFEST_BYTES) {
++		return null;
++	}
+ 	const bytes = readFileSync(path);
+-	if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
+-		return null;
+-	}
+ 	const json = safeJsonParse(bytes.toString("utf8"));
+ 	if (!isPlainObject(json) || !Array.isArray(json.data_files)) {
+ 		return null;
+diff --git a/connectors/anthropic/manifest-download.test.ts b/connectors/anthropic/manifest-download.test.ts
+new file mode 100644
+--- /dev/null
++++ b/connectors/anthropic/manifest-download.test.ts
+@@ -0,0 +1,69 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++
++import assert from "node:assert/strict";
++import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import test from "node:test";
++import { readManifestDownload } from "./index.ts";
++
++function withTempFile(
++	content: string | Buffer,
++	fn: (path: string) => void,
++): void {
++	const dir = mkdtempSync(join(tmpdir(), "manifest-download-"));
++	try {
++		const path = join(dir, "download.bin");
++		writeFileSync(path, content);
++		fn(path);
++	} finally {
++		rmSync(dir, { recursive: true, force: true });
++	}
++}
++
++function manifestText(targetBytes: number): { text: string; count: number } {
++	const entries: Array<{ filename: string }> = [{ filename: "a.json" }];
++	const base = JSON.stringify({
++		data_files: [...entries, { filename: "" }],
++	});
++	entries.push({ filename: "p".repeat(targetBytes - base.length) });
++	const text = JSON.stringify({ data_files: entries });
++	assert.equal(Buffer.byteLength(text), targetBytes);
++	return { text, count: entries.length };
++}
++
++test("readManifestDownload reads a manifest larger than 1 MiB", () => {
++	for (const target of [1024 * 1024 + 1, 3 * 1024 * 1024]) {
++		const { text, count } = manifestText(target);
++		withTempFile(text, (path) => {
++			const manifest = readManifestDownload(path);
++			assert.ok(manifest);
++			assert.equal(manifest.data_files.length, count);
++		});
++	}
++});
++
++test("readManifestDownload controls: small manifest, empty, ZIP, wrong shape, non-JSON", () => {
++	withTempFile(
++		JSON.stringify({ data_files: [{ filename: "a.json" }] }),
++		(path) => {
++			assert.equal(readManifestDownload(path)?.data_files.length, 1);
++		},
++	);
++	withTempFile("", (path) => {
++		assert.equal(readManifestDownload(path), null);
++	});
++	const zip = Buffer.alloc(2 * 1024 * 1024);
++	zip[0] = 0x50;
++	zip[1] = 0x4b;
++	withTempFile(zip, (path) => {
++		assert.equal(readManifestDownload(path), null);
++	});
++	withTempFile(JSON.stringify({ nope: [] }), (path) => {
++		assert.equal(readManifestDownload(path), null);
++	});
++	withTempFile("not json at all", (path) => {
++		assert.equal(readManifestDownload(path), null);
++	});
++});
+diff --git a/connectors/apple_photos/parsers.test.ts b/connectors/apple_photos/parsers.test.ts
+--- a/connectors/apple_photos/parsers.test.ts
++++ b/connectors/apple_photos/parsers.test.ts
+@@ -166,7 +166,7 @@
+ 	assert.equal(rec.hydration_status, "skipped_too_large");
+ 	assert.equal(rec.content_sha256, null);
+ 	assert.equal(rec.blob_ref, null);
+-	// No content hash to dedup on — falls back to filename+size+mtime identity.
++	// No content hash to dedup on — falls back to filename+size identity.
+ 	assert.match(rec.id, /^[0-9a-f]{24}$/);
+ });
+ 
+@@ -187,6 +187,27 @@
+ 	assert.equal(rec.hydration_status, "failed");
+ 	assert.equal(rec.hydration_error, "read failed");
+ 	assert.equal(rec.content_sha256, null);
++});
++
++test("an unreadable photo keeps the same id when only its mtime changes", () => {
++	const file: DiscoveredFile = {
++		path: "/tmp/export/unreadable.jpg",
++		sizeBytes: 512,
++		mtimeIso: "2024-06-05T13:45:22.000Z",
++	};
++	const unreadable: MediaHydrationResult = {
++		blobRef: null,
++		contentSha256: null,
++		hydrationError: "read failed",
++		hydrationStatus: "failed",
++		sizeBytes: null,
++	};
++	const photo = (metadata: DiscoveredFile) =>
++		buildPhotoRecord(metadata, "unreadable.jpg", unreadable);
++	const retimed = { ...file, mtimeIso: "2024-06-06T13:45:22.000Z" };
++	assert.equal(photo(retimed).id, photo(file).id);
++	assert.equal(photo(retimed).file_modified_at, retimed.mtimeIso);
++	assert.notEqual(photo({ ...file, sizeBytes: 513 }).id, photo(file).id);
+ });
+ 
+ test("buildPhotoRecord: fallback id (no content hash) still differs across distinct files", () => {
+@@ -234,3 +255,35 @@
+ 		"2024-06-06T00:00:00.000Z",
+ 	);
+ });
++
++test("two same-name same-size unreadable originals in different albums keep distinct ids", () => {
++	const left: DiscoveredFile = {
++		path: "/tmp/export/album-a/IMG_0001.jpg",
++		sizeBytes: 512,
++		mtimeIso: "2024-06-05T00:00:00.000Z",
++	};
++	const right = { ...left, path: "/tmp/export/album-b/IMG_0001.jpg" };
++	const unreadable: MediaHydrationResult = {
++		blobRef: null,
++		contentSha256: null,
++		hydrationError: "read failed",
++		hydrationStatus: "failed",
++		sizeBytes: null,
++	};
++	const photo = (file: DiscoveredFile) =>
++		buildPhotoRecord(file, "IMG_0001.jpg", unreadable);
++	assert.notEqual(photo(left).id, photo(right).id);
++	assert.equal(
++		photo(left).id,
++		photo({ ...left, mtimeIso: "2024-06-09T00:00:00.000Z" }).id,
++	);
++	const readable = {
++		...unreadable,
++		contentSha256: "a".repeat(64),
++		hydrationError: null,
++	};
++	assert.equal(
++		buildPhotoRecord(left, "IMG_0001.jpg", readable).id,
++		buildPhotoRecord(right, "IMG_0001.jpg", readable).id,
++	);
++});
+diff --git a/connectors/apple_photos/parsers.ts b/connectors/apple_photos/parsers.ts
+--- a/connectors/apple_photos/parsers.ts
++++ b/connectors/apple_photos/parsers.ts
+@@ -69,10 +69,10 @@
+  * connector against overlapping exports does not create duplicate photo
+  * records or duplicate blob uploads. When content bytes could not be read
+  * at all (hydration_status is "failed" with no contentSha256), the id falls
+- * back to a filename+size+mtime identity so the file is still represented
+- * rather than silently dropped — that fallback path cannot dedupe across
+- * copies, which is an acceptable and expected consequence of not having
+- * readable bytes to hash.
++ * back to a digest of the discovered path and size. This keeps distinct
++ * files separate and ignores mtime; it cannot dedupe unreadable copies at
++ * different paths. No raw path is written to the record. If path identity is
++ * unavailable, surface the ambiguity with the filename-and-size fallback.
+  *
+  * No EXIF/XMP parsing is performed — taken_at, latitude, longitude,
+  * camera_make, and camera_model are always null in this cut. See the header
+@@ -92,7 +92,9 @@
+ 	const contentSha256 = hydration.blobRef?.sha256 ?? hydration.contentSha256;
+ 	const id = contentSha256
+ 		? hashId(`photo|${contentSha256}`)
+-		: hashId(`photo|${filename}|${file.sizeBytes}|${file.mtimeIso}`);
++		: file.path
++			? hashId(JSON.stringify(["photo-path", file.path, file.sizeBytes]))
++			: hashId(`photo|${filename}|${file.sizeBytes}`);
+ 	return {
+ 		blob_ref: hydration.blobRef,
+ 		camera_make: null,
+@@ -101,7 +103,10 @@
+ 		content_type: detectMimeType(filename),
+ 		file_modified_at: file.mtimeIso,
+ 		filename,
+-		hydration_error: hydration.hydrationError,
++		hydration_error:
++			!contentSha256 && !file.path
++				? "unreadable_original_identity_unavailable"
++				: hydration.hydrationError,
+ 		hydration_status: hydration.hydrationStatus,
+ 		id,
+ 		latitude: null,
+diff --git a/connectors/github/full-history-journey.test.ts b/connectors/github/full-history-journey.test.ts
+new file mode 100644
+--- /dev/null
++++ b/connectors/github/full-history-journey.test.ts
+@@ -0,0 +1,161 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++
++import assert from "node:assert/strict";
++import { type TestContext, test } from "node:test";
++import {
++	collectEvents,
++	createGithubHttpGovernor,
++	GITHUB_RETRYABLE_PATTERN,
++	type StreamCtx,
++} from "./index.ts";
++
++// Match the mocked fetch, event shape and stream capture used by events-contributions.test.ts.
++const api = "https://api.github.com";
++const eventPath = "/users/octocat/events/public";
++const pages = Array.from({ length: 4 }, (_, page) =>
++	Array.from({ length: 2 }, (_, offset) => {
++		const id = String(8 - page * 2 - offset);
++		return {
++			id,
++			type: "WatchEvent",
++			created_at: `2026-06-0${id}T00:00:00Z`,
++			repo: { name: "octocat/hello" },
++			public: true,
++		};
++	}),
++);
++const expectedIds = pages.flat().map(({ id }) => id);
++const terminal = {
++	last_created_at: "2026-06-08T00:00:00Z",
++	last_created_ids: ["8"],
++};
++
++function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
++	return new Response(JSON.stringify(body), { status: 200, ...init });
++}
++
++function installEventsFetch(t: TestContext) {
++	const visited: number[] = [];
++	let stopOnThirdPage = false;
++	t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
++		const url = new URL(input instanceof Request ? input.url : String(input));
++		assert.equal(url.origin, api);
++		if (url.pathname === "/user")
++			return jsonResponse({ id: 42, login: "octocat" });
++		assert.equal(url.pathname, eventPath);
++		const page = Number(url.searchParams.get("page"));
++		const items = pages[page - 1];
++		assert.ok(items, `unexpected event page ${page}`);
++		visited.push(page);
++		if (stopOnThirdPage && page === 3) {
++			return jsonResponse(
++				{ message: "Rate limited" },
++				{
++					status: 429,
++					headers: { "Retry-After": "1" },
++				},
++			);
++		}
++		return jsonResponse(
++			items,
++			page < pages.length
++				? {
++						headers: {
++							Link: `<${api}${eventPath}?per_page=100&page=${page + 1}>; rel="next"`,
++						},
++					}
++				: {},
++		);
++	});
++	return {
++		visited,
++		failThird: () => {
++			stopOnThirdPage = true;
++		},
++		recover: () => {
++			stopOnThirdPage = false;
++			visited.length = 0;
++		},
++	};
++}
++
++function makeCtx(state: Record<string, unknown> = {}) {
++	const ids: string[] = [];
++	const states: unknown[] = [];
++	const coverages: Array<{
++		considered: number | undefined;
++		covered: number | undefined;
++	}> = [];
++	let clock = Date.UTC(2026, 5, 9);
++	const advance = (ms: number) => {
++		clock += ms;
++	};
++	const ctx: StreamCtx = {
++		emit: async (msg) => {
++			if (msg.stream !== "events") return;
++			if (msg.type === "STATE") states.push(msg.cursor);
++			if (msg.type === "DETAIL_COVERAGE")
++				coverages.push({ considered: msg.considered, covered: msg.covered });
++		},
++		emitRecord: async (stream, data) => {
++			assert.equal(stream, "events");
++			assert.equal(typeof data.id, "string");
++			ids.push(String(data.id));
++		},
++		httpGovernor: createGithubHttpGovernor({
++			now: () => clock,
++			sleep: advance,
++			retrySleep: advance,
++		}),
++		progress: async () => undefined,
++		requested: new Map([["events", { name: "events" }]]),
++		state,
++		token: ["fixture", "github", "no", "network"].join("-"),
++	};
++	return { ctx, ids, states, coverages };
++}
++
++test("GitHub events first run walks the whole available history and commits only the terminal watermark", async (t) => {
++	const fetch = installEventsFetch(t);
++	const run = makeCtx();
++	await collectEvents(run.ctx);
++	assert.deepEqual(fetch.visited, [1, 2, 3, 4]);
++	assert.deepEqual(run.ids, expectedIds);
++	assert.equal(new Set(run.ids).size, expectedIds.length);
++	assert.deepEqual(run.states, [terminal]);
++	assert.deepEqual(run.coverages, [
++		{ considered: expectedIds.length, covered: expectedIds.length },
++	]);
++});
++
++test("GitHub events retryable page-three stop cannot advance state or claim full history; restart reaches the end", async (t) => {
++	const fetch = installEventsFetch(t);
++	fetch.failThird();
++	const initial = {};
++	const stopped = makeCtx(initial);
++	await assert.rejects(
++		() => collectEvents(stopped.ctx),
++		GITHUB_RETRYABLE_PATTERN,
++	);
++	assert.deepEqual(fetch.visited, [1, 2, 3, 3, 3, 3]);
++	assert.deepEqual(stopped.ids, expectedIds.slice(0, 4));
++	assert.deepEqual(stopped.coverages, []);
++	assert.deepEqual(stopped.states, []);
++
++	// Events do not persist a page checkpoint yet. The latest committed state is
++	// the original usable input and the permitted retry starts at page one.
++	const lastCursor = stopped.states.at(-1);
++	fetch.recover();
++	const resumed = makeCtx(
++		lastCursor === undefined ? initial : { events: lastCursor },
++	);
++	await collectEvents(resumed.ctx);
++	assert.deepEqual(fetch.visited, [1, 2, 3, 4]);
++	assert.deepEqual(resumed.ids, expectedIds);
++	assert.deepEqual([...new Set([...stopped.ids, ...resumed.ids])], expectedIds);
++	assert.deepEqual(resumed.states, [terminal]);
++	assert.deepEqual(resumed.coverages, [
++		{ considered: expectedIds.length, covered: expectedIds.length },
++	]);
++});
+diff --git a/connectors/gmail/integration.test.ts b/connectors/gmail/integration.test.ts
+--- a/connectors/gmail/integration.test.ts
++++ b/connectors/gmail/integration.test.ts
+@@ -3868,6 +3868,63 @@
+ 	assert.equal(
+ 		emitHarness.protocolMessages.some((msg) => msg.type === "PROGRESS"),
+ 		false,
++	);
++
++	// Simulate the host re-serving the untouched suffix under a fresh lease.
++	const retryHarness = makeRecordingEmit();
++	const nextMessage = makeServedRecoveryMsg({
++		attachments: [16], emailId: "gmmsgid-miss-32", uid: 6032,
++	});
++	const nextGap = makeServedRecoveryGap({
++		gapId: "gap-miss-32", messageId: "gmmsgid-miss-32", partIndex: 1, leaseId: "lease-next-32",
++	});
++	const nextSearch = mock.fn((query: { emailId?: string }) => {
++		assert.equal(query.emailId, "gmmsgid-miss-32");
++		return Promise.resolve([6032]);
++	});
++	const nextFetch = mock.fn((range: string) => {
++		assert.equal(range, "6032");
++		return Promise.resolve(nextMessage);
++	});
++	const second = await recoverServedAttachmentGaps({ search: nextSearch, fetchOne: nextFetch }, {
++		detailGaps: [nextGap],
++		emitProtocol: retryHarness.emit,
++		emitRecord: async (stream, data) => {
++			assert.equal(stream, "attachments");
++			assert.equal(data.id, "gmmsgid-miss-32:1");
++			await retryHarness.emitRecord(stream, data);
++			return true;
++		},
++		hydrateAttachment: async (_message, attachment) => hydratedResult({
++			...attachment,
++			blob_ref: { blob_id: "blob-miss-32", mime_type: "application/pdf", sha256: "sha-miss-32", size_bytes: 16 },
++			content_sha256: "sha-miss-32", hydration_error: null, hydration_status: "hydrated",
++		}),
++	});
++	assert.equal(second.attempted, 1);
++	assert.equal(second.recovered, 1);
++	assert.equal(second.run_cap_deferred, 0);
++	assert.equal(nextSearch.mock.callCount(), 1);
++	assert.equal(nextFetch.mock.callCount(), 1);
++	assert.deepEqual(retryHarness.events.flatMap((event) => {
++		if (event.kind === "record") return ["record"];
++		if (event.kind !== "message") return [];
++		const message = event.message;
++		if (message.type !== "DETAIL_GAP_ATTEMPTED" && message.type !== "DETAIL_GAP_RECOVERED") return [];
++		assert.equal(message.gap_id, "gap-miss-32");
++		assert.equal(message.lease_id, "lease-next-32");
++		return [message.type];
++	}), ["DETAIL_GAP_ATTEMPTED", "record", "DETAIL_GAP_RECOVERED"]);
++	const settledAt = retryHarness.protocolMessages.findIndex(
++		(msg) => msg.type === "DETAIL_GAP_RECOVERED" && msg.gap_id === "gap-miss-32",
++	);
++	assert.notEqual(settledAt, -1);
++	assert.equal(
++		retryHarness.protocolMessages.slice(settledAt + 1).some(
++			(msg) => msg.type === "DETAIL_GAP" && msg.gap_id === "gap-miss-32",
++		),
++		false,
++		"a successful fresh-lease settlement must not re-defer the same gap",
+ 	);
+ });
+ 
+diff --git a/connectors/heb/completion.test.ts b/connectors/heb/completion.test.ts
+--- a/connectors/heb/completion.test.ts
++++ b/connectors/heb/completion.test.ts
+@@ -968,6 +968,49 @@
+ 	assert.equal(findMessages(ctx.protocolMessages, "STATE").length, 0);
+ });
+ 
++test("collect: each order-list page that drops identity-less rows emits its own aggregate skip with that page's counts", async () => {
++	const restoreTimers = collapseTimers();
++	try {
++		const dateForPage = (): string => "Jul 1, 2026";
++		const ctx = makeContext(
++			["orders"],
++			makeCollectPage({
++				detailHtml: WIDGET_DETAIL_HTML,
++				listHtml: "",
++				listHtmlForPage: (pageNum) =>
++					pagedOrdersList(pageNum, 2, dateForPage).replace(
++						"</main>",
++						`${'<a href="/my-account/order-history/not-an-order">x</a>'.repeat(pageNum)}</main>`,
++					),
++			}),
++		);
++
++		await hebConnector.collect(ctx);
++
++		const skips = findMessages(ctx.protocolMessages, "SKIP_RESULT").filter(
++			(skip) =>
++				skip.stream === "orders" && skip.reason === "record_failed_schema",
++		);
++		assert.equal(skips.length, 2);
++		assert.deepEqual(
++			skips.map((skip) => skip.diagnostics),
++			[
++				{ rejected_count: 1, missing_identity_count: 1 },
++				{ rejected_count: 2, missing_identity_count: 2 },
++			],
++		);
++		assert.deepEqual(
++			ctx.emitted
++				.filter((record) => record.stream === "orders")
++				.map((record) => record.data.id)
++				.sort(),
++			["HEB2000000001", "HEB2000000002"],
++		);
++	} finally {
++		restoreTimers();
++	}
++});
++
+ test("collect: an order list whose cards no longer match the parser is a failed read that needs a connector upgrade", async () => {
+ 	const ctx = makeContext(
+ 		["orders"],
+diff --git a/connectors/polar_flow/parsers.test.ts b/connectors/polar_flow/parsers.test.ts
+--- a/connectors/polar_flow/parsers.test.ts
++++ b/connectors/polar_flow/parsers.test.ts
+@@ -606,3 +606,24 @@
+ 	assert.equal(sleepRows({ rows: [] }), null);
+ 	assert.equal(sleepRows(null), null);
+ });
++
++test("profile withholds malformed offsets but keeps valid extremes and absence", () => {
++	for (const [timeZone, expected] of [
++		["+00:60", null],
++		["+14:01", null],
++		["-15:00", null],
++		["+14:00", "+14:00"],
++		["-14:00", "-14:00"],
++		["+05:45", "+05:45"],
++	] as const) {
++		const response = { user: { id: 5 }, localizationInfo: { timeZone } };
++		assert.equal(
++			valid("profile", profileRecord(response)).utc_offset,
++			expected,
++		);
++	}
++	assert.equal(
++		valid("profile", profileRecord({ user: { id: 5 } })).utc_offset,
++		null,
++	);
++});
+diff --git a/connectors/polar_flow/parsers.ts b/connectors/polar_flow/parsers.ts
+--- a/connectors/polar_flow/parsers.ts
++++ b/connectors/polar_flow/parsers.ts
+@@ -130,7 +130,12 @@
+ export function utcOffset(json: unknown): string | null {
+ 	const parsed = currentUserResponse.safeParse(json);
+ 	const zone = parsed.success ? parsed.data.localizationInfo?.timeZone : null;
+-	return typeof zone === "string" && OFFSET.test(zone) ? zone : null;
++	if (typeof zone !== "string" || !OFFSET.test(zone)) return null;
++	const hours = Number(zone.slice(1, 3));
++	const minutes = Number(zone.slice(4, 6));
++	return hours <= 14 && minutes < 60 && (hours < 14 || minutes === 0)
++		? zone
++		: null;
+ }
+ 
+ function birthday(parts: number[] | null | undefined): string | null {
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -308,203 +308,203 @@
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 391,
++			line: 397,
+ 			column: 16,
+ 			category: "dependent_file_cursor",
+ 			note: "entryRangeChunks(): await each bounded pipelined chunk before validating its length and advancing the shared byte offset.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 996,
++			line: 1002,
+ 			column: 19,
+ 			category: "dependent_file_cursor",
+ 			note: "readExportZipMetadata.readJsonEntry(): await each bounded chunk before validating its length and advancing the shared byte offset.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 1013,
++			line: 1019,
+ 			column: 12,
+ 			category: "dependent_file_cursor",
+ 			note: "readExportZipMetadata(): finish parsing each projects/*.json entry before appending it in archive order.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 1086,
++			line: 1092,
+ 			column: 19,
+ 			category: "dependent_file_cursor",
+ 			note: "readManifestPartZipChunks(): advance each entry byte offset only after its bounded read completes, then finish that entry before starting the next.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 1215,
++			line: 1237,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitPendingSkip(): emit export_pending SKIP_RESULT for requested streams in ALL_STREAMS order before returning.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 1260,
++			line: 1282,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitLayoutUnrecognizedSkip(): emit each selected stream layout SKIP_RESULT after the diagnostic progress event and before returning.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 1297,
++			line: 1319,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitManifestPartFailureSkip(): await each selected stream download-failure SKIP_RESULT before returning.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 1856,
++			line: 1878,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "reportOmissions(): one aggregate PROGRESS per stream and reason, in a fixed order, before the stream's coverage and STATE.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 1891,
++			line: 1913,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "reportConversationOmission(): emit each requested stream's incomplete-conversation SKIP_RESULT in stream order before subsequent coverage and STATE decisions.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2037,
++			line: 2059,
+ 			column: 18,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitParsed(): await each selected conversation BLOB/RECORD sequence before the next source conversation and before parsed-message emission.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2052,
++			line: 2074,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitParsed(): await emitMessage in parsed-message order so delivery IDs and duplicate accounting settle before coverage and STATE.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2057,
++			line: 2079,
+ 			column: 18,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitParsed(): await each selected project's BLOB/RECORD sequence before the next source project and before project documents.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2067,
++			line: 2089,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitParsed(): emit project documents in source order after projects and before stream STATE.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2101,
++			line: 2123,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitParsed(): emit export_manifest_incomplete SKIP_RESULT for requested export-derived streams before coverage and STATE decisions.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2145,
++			line: 2167,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitParsed(): emit export_projects_missing SKIP_RESULT in project stream order before coverage and STATE decisions.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2121,
++			line: 2143,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitParsed(): emit export_conversations_missing or export_conversations_incomplete SKIP_RESULT in stream order before coverage and STATE decisions.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2165,
++			line: 2187,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitParsed(): await each dropped-item group's PROGRESS before its matching unparseable SKIP_RESULT.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2174,
++			line: 2196,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitParsed(): emit export_items_unparseable SKIP_RESULT in group stream order and record skipped membership before coverage and STATE decisions.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2355,
++			line: 2377,
+ 			column: 44,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitStreamingConversations.processConversation(): await emitMessage in parsed order so delivery accounting settles before the optional parent record.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2454,
++			line: 2476,
+ 			column: 6,
+ 			category: "dependent_file_cursor",
+ 			note: "emitStreamingConversations.processOversizedConversation(): await each bounded chunk of one message range before joining it; the next chunk starts at the next offset.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2546,
++			line: 2568,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectAnthropic(): emit export_rate_limited SKIP_RESULT for requested streams in ALL_STREAMS order before returning.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2579,
++			line: 2601,
+ 			column: 6,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectAnthropic(): emit export_recently_requested SKIP_RESULT for requested streams in ALL_STREAMS order before returning.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2604,
++			line: 2626,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectAnthropic(): emit no_chat_organization SKIP_RESULT for every requested export-derived stream before returning, avoiding a false empty result.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2643,
++			line: 2665,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectAnthropic(): emit request-failure SKIP_RESULT in ALL_STREAMS order after any retry or bookkeeping STATE, then return.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2713,
++			line: 2735,
+ 			column: 4,
+ 			category: "bounded_retry_polling",
+ 			note: "pollAndEmitOldFormat(): serialize progress, shared-page download attempt, terminal and budget checks, and poll delay; each next attempt depends on the prior result.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2856,
++			line: 2878,
+ 			column: 6,
+ 			category: "ordered_protocol_emission",
+ 			note: "pollAndEmitOldFormat(): finish each raw conversation's accounting and omission SKIP_RESULT before the next conversation and parsed-record emission.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 2908,
++			line: 2930,
+ 			column: 19,
+ 			category: "ordered_browser_interaction",
+ 			note: "downloadAndEmitManifest(): complete each shared-page one-shot download before the next navigation and pacing delay; analyze completeness after all results settle.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 3032,
++			line: 3054,
+ 			column: 8,
+ 			category: "ordered_protocol_emission",
+ 			note: "downloadAndEmitManifest(): report each malformed conversation's omission before marking it accounted and classifying the manifest part.",
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 3072,
++			line: 3094,
+ 			column: 7,
+ 			category: "ordered_protocol_emission",
+ 			note: "downloadAndEmitManifest(): finish each classified conversation's accounting and omission SKIP_RESULT in source order before parsed-record emission and checkpoints.",
+@@ -910,7 +910,7 @@
+ 		},
+ 		{
+ 			path: "connectors/anthropic/index.ts",
+-			line: 1416,
++			line: 1438,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitAccountPlan(): emit one plan per usable organization, default first, before the stream's coverage message.",

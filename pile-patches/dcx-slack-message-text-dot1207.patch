@@ -1,0 +1,527 @@
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+index 3603a13e..7ea54bee 100644
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -23717,7 +23717,7 @@
+ 				},
+ 				"connector_key": "slack",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
+-				"version": "0.7.5",
++				"version": "0.7.6",
+ 				"display_name": "Slack",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -24372,6 +24372,12 @@
+ 									"type": ["string", "null"],
+ 									"x_pdpp_role": "primary-title"
+ 								},
++								"display_text": {
++									"type": ["string", "null"],
++									"maxLength": 4000,
++									"description": "Readable text in message blocks or attachments that the top-level text does not include. Null when there is none.",
++									"x_pdpp_role": "secondary"
++								},
+ 								"edited_ts": {
+ 									"type": ["string", "null"]
+ 								},
+diff --git a/connectors/slack/manifest.json b/connectors/slack/manifest.json
+index 00bd5521..a3d35a0d 100644
+--- a/connectors/slack/manifest.json
++++ b/connectors/slack/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "slack",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
+-	"version": "0.7.5",
++	"version": "0.7.6",
+ 	"display_name": "Slack",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -659,6 +659,12 @@
+ 						"type": ["string", "null"],
+ 						"x_pdpp_role": "primary-title"
+ 					},
++					"display_text": {
++						"type": ["string", "null"],
++						"maxLength": 4000,
++						"description": "Readable text in message blocks or attachments that the top-level text does not include. Null when there is none.",
++						"x_pdpp_role": "secondary"
++					},
+ 					"edited_ts": {
+ 						"type": ["string", "null"]
+ 					},
+diff --git a/connectors/slack/parsers.test.ts b/connectors/slack/parsers.test.ts
+index 64dd0239..d736e945 100644
+--- a/connectors/slack/parsers.test.ts
++++ b/connectors/slack/parsers.test.ts
+@@ -35,6 +35,7 @@ import {
+ 	channelsSchema,
+ 	dmReadStatesSchema,
+ 	filesSchema,
++	messagesSchema,
+ 	remindersSchema,
+ 	starsSchema,
+ 	userGroupsSchema,
+@@ -314,6 +315,103 @@ test("buildMessageRecord: pulls counts + thread + reactions from blob", () => {
+ 	assert.equal(rec.edited_ts, "1713999991.000000");
+ });
+ 
++function displayTextRecord(blob: unknown, text: string | null = null) {
++	const row = {
++		...messageRowFromFixture(),
++		TXT: text,
++		DATA: JSON.stringify(blob),
++	};
++	return buildMessageRecord(parseMessageRow(row, "2026-04-22T00:00:00.000Z"));
++}
++
++test("message display text reads Slack rich-text blocks, context and mentions in order", () => {
++	const { bot } = JSON.parse(readFixture("message-display-text.json"));
++	const record = displayTextRecord(bot);
++	assert.equal(record.text, "");
++	assert.equal(
++		record.display_text,
++		[
++			"Deploy ready",
++			"Ask <@U123> in <#C123> and open the checklist :rocket:",
++			"Run tests",
++			"Publish report",
++			"Quality checked",
++			"Review open",
++			"Updated at noon",
++		].join("\n"),
++	);
++	assert.ok(messagesSchema.safeParse(record).success);
++});
++
++test("message display text reads attachment prose, de-duplicates it and drops URL-only noise", () => {
++	const { unfurl } = JSON.parse(readFixture("message-display-text.json"));
++	assert.equal(
++		displayTextRecord(unfurl).display_text,
++		"Shared article\nA useful guide\nIt explains deployments.\nOnly readable fallback",
++	);
++	assert.equal(
++		displayTextRecord({
++			attachments: [{ fallback: "<https://example.invalid/media>" }],
++		}).display_text,
++		null,
++	);
++});
++
++test("message display text is null when its words already appear in text", () => {
++	const { duplicate } = JSON.parse(readFixture("message-display-text.json"));
++	assert.equal(displayTextRecord(duplicate).display_text, null);
++	assert.equal(displayTextRecord({}, "A normal message").display_text, null);
++	assert.equal(
++		displayTextRecord(
++			{
++				blocks: [
++					{
++						type: "section",
++						text: { type: "plain_text", text: "Extra detail" },
++					},
++				],
++			},
++			"A normal message",
++		).display_text,
++		"Extra detail",
++	);
++});
++
++test("message display text ignores top-level Slack formatting when comparing the words", () => {
++	const blocks = [
++		{ type: "header", text: { type: "plain_text", text: "Release ready" } },
++	];
++	assert.equal(
++		displayTextRecord({ blocks }, "*Release ready*").display_text,
++		null,
++	);
++});
++
++test("message display text preserves bare rich links, is safe and truncates at a whole word", () => {
++	const record = displayTextRecord({
++		blocks: [
++			{
++				type: "rich_text",
++				elements: [
++					{
++						type: "rich_text_section",
++						elements: [
++							{ type: "link", url: "https://example.invalid/detail" },
++							{ type: "text", text: `\u0000 ${"whole ".repeat(900)}` },
++						],
++					},
++				],
++			},
++		],
++	});
++	assert.equal(typeof record.display_text, "string");
++	const display = String(record.display_text);
++	assert.ok(display.startsWith("https://example.invalid/detail whole"));
++	assert.ok(display.length <= 4000);
++	assert.match(display, / whole$/);
++	assert.ok(messagesSchema.safeParse(record).success);
++});
++
+ function messageRecordWithReactions(reactions: unknown) {
+ 	const row: MessageRow = {
+ 		CHANNEL_ID: "C-invented",
+diff --git a/connectors/slack/parsers.ts b/connectors/slack/parsers.ts
+index b1b337c8..222c6421 100644
+--- a/connectors/slack/parsers.ts
++++ b/connectors/slack/parsers.ts
+@@ -7,6 +7,7 @@
+ // in index.ts.
+ 
+ import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
++import { slackDisplayText } from "./message-display-text.ts";
+ import type { DmReadState } from "./slack-api.ts";
+ import type {
+ 	CanvasRow,
+@@ -363,7 +364,8 @@ function messageContentCounts(parsed: ParsedMessage): Record<string, unknown> {
+ }
+ 
+ export function buildMessageRecord(parsed: ParsedMessage): RecordData {
+-	const { blob: d, row: r, channelId, messageId, sentAt, ts } = parsed;
++	const { attachments, blob: d, row: r, channelId, messageId, sentAt, ts } = parsed;
++	const text = r.TXT ?? d.text ?? null;
+ 	return {
+ 		id: messageId,
+ 		channel_id: channelId,
+@@ -374,7 +376,8 @@ export function buildMessageRecord(parsed: ParsedMessage): RecordData {
+ 		ts,
+ 		sent_at: sentAt,
+ 		...messageThreadFields(parsed),
+-		text: r.TXT ?? d.text ?? null,
++		text,
++		display_text: slackDisplayText(text, d.blocks, attachments),
+ 		edited_ts: d.edited?.ts || null,
+ 		edited_by: d.edited?.user || null,
+ 		...messageContentCounts(parsed),
+diff --git a/connectors/slack/schemas.ts b/connectors/slack/schemas.ts
+index bfc9f53e..6eb8ba86 100644
+--- a/connectors/slack/schemas.ts
++++ b/connectors/slack/schemas.ts
+@@ -17,6 +17,7 @@
+ import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
+ import { z } from "zod";
+ import { makeValidateRecord } from "../../packages/polyfill-connectors/src/schema-registry.ts";
++import { SLACK_DISPLAY_TEXT_LIMIT } from "./message-display-text.ts";
+ 
+ // Text-field classification (docs/reference/binary-content-invariant-design-brief.md §4.4):
+ //   - Free-form text (message text, names, titles, body content) → pdppSafeText
+@@ -141,6 +142,7 @@ export const messagesSchema = z.object({
+ 	subtype: z.string().nullable(), // "bot_message", "channel_join", etc. or null
+ 	is_tombstone: z.boolean(),
+ 	text: pdppSafeText.max(10_000_000).nullable(), // Very large messages allowed
++	display_text: pdppSafeText.max(SLACK_DISPLAY_TEXT_LIMIT).nullable().optional(),
+ 	edited_ts: slackTsSchema,
+ 	edited_by: slackIdSchema,
+ 	has_files: z.boolean(),
+diff --git a/connectors/slack/__fixtures__/message-display-text.json b/connectors/slack/__fixtures__/message-display-text.json
+new file mode 100644
+index 00000000..277d3418
+--- /dev/null
++++ b/connectors/slack/__fixtures__/message-display-text.json
+@@ -0,0 +1,112 @@
++{
++	"bot": {
++		"subtype": "bot_message",
++		"text": "",
++		"blocks": [
++			{
++				"type": "header",
++				"text": { "type": "plain_text", "text": "Deploy ready" }
++			},
++			{
++				"type": "rich_text",
++				"elements": [
++					{
++						"type": "rich_text_section",
++						"elements": [
++							{ "type": "text", "text": "Ask " },
++							{ "type": "user", "user_id": "U123" },
++							{ "type": "text", "text": " in " },
++							{ "type": "channel", "channel_id": "C123" },
++							{ "type": "text", "text": " and open " },
++							{
++								"type": "link",
++								"text": "the checklist",
++								"url": "https://example.invalid/list"
++							},
++							{ "type": "text", "text": " " },
++							{ "type": "emoji", "name": "rocket" }
++						]
++					},
++					{
++						"type": "rich_text_list",
++						"elements": [
++							{
++								"type": "rich_text_section",
++								"elements": [{ "type": "text", "text": "Run tests" }]
++							},
++							{
++								"type": "rich_text_section",
++								"elements": [{ "type": "text", "text": "Publish report" }]
++							}
++						]
++					}
++				]
++			},
++			{
++				"type": "section",
++				"text": { "type": "mrkdwn", "text": "Quality checked" },
++				"fields": [{ "type": "plain_text", "text": "Review open" }]
++			},
++			{
++				"type": "context",
++				"elements": [
++					{
++						"type": "image",
++						"alt_text": "Do not show alt text",
++						"image_url": "https://example.invalid/avatar"
++					},
++					{ "type": "plain_text", "text": "Updated at noon" }
++				]
++			},
++			{ "type": "divider" },
++			{ "type": "image", "alt_text": "Do not show image copy" }
++		]
++	},
++	"unfurl": {
++		"text": "",
++		"attachments": [
++			{
++				"pretext": "Shared article",
++				"title": "A useful guide",
++				"text": "It explains deployments.",
++				"fallback": "Unused fallback"
++			},
++			{
++				"title": "A useful guide",
++				"text": "https://example.invalid/noise",
++				"fallback": "Do not repeat the title"
++			},
++			{
++				"title": "https://example.invalid/p",
++				"text": "<https://example.invalid/q>",
++				"fallback": "Only readable fallback"
++			},
++			{
++				"fallback": "https://example.invalid/x https://example.invalid/y",
++				"from_url": "https://example.invalid/x"
++			}
++		]
++	},
++	"duplicate": {
++		"text": "Read <https://example.invalid/list|the checklist>",
++		"blocks": [
++			{
++				"type": "rich_text",
++				"elements": [
++					{
++						"type": "rich_text_section",
++						"elements": [
++							{ "type": "text", "text": "Read " },
++							{
++								"type": "link",
++								"text": "the checklist",
++								"url": "https://example.invalid/list"
++							}
++						]
++					}
++				]
++			}
++		],
++		"attachments": [{ "fallback": "Read the checklist" }]
++	}
++}
+diff --git a/connectors/slack/message-display-text.ts b/connectors/slack/message-display-text.ts
+new file mode 100644
+index 00000000..e68c7c55
+--- /dev/null
++++ b/connectors/slack/message-display-text.ts
+@@ -0,0 +1,183 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++
++import { stripForbiddenControlChars } from "@pdpp/connector-protocol/safe-text-preview";
++
++export const SLACK_DISPLAY_TEXT_LIMIT = 4000;
++// Keep one extra character to know whether the last word is complete.
++const PREVIEW_INPUT_LIMIT = SLACK_DISPLAY_TEXT_LIMIT + 1;
++const MAX_RICH_TEXT_DEPTH = 8;
++const SLACK_LINK = /<((?:https?:\/\/|mailto:)[^<>|\s]+)(?:\|([^<>]+))?>/giu;
++const READABLE_URL = /^(?:https?:\/\/|mailto:)\S+$/iu;
++const URL_ONLY =
++	/^(?:(?:https?:\/\/|mailto:)\S+)(?:\s+(?:https?:\/\/|mailto:)\S+)*$/iu;
++const WHITESPACE = /\s+/gu;
++const SPACE_CHAR = /\s/u;
++const LAST_WORD = /\S+$/u;
++// With the Unicode flag this matches unpaired surrogate units only.
++const SLACK_DECORATION =
++	/(^|[\s(])([*_~\u0060])([^*_~\u0060\n]{1,4096})\2(?=$|[\s.,!?;:)])/gu;
++const SLACK_MENTION_ID = /^[A-Z][A-Z0-9]+$/u;
++const LONE_SURROGATE = /[\uD800-\uDFFF]/gu;
++
++function object(value: unknown): Record<string, unknown> | null {
++	return value && typeof value === "object" && !Array.isArray(value)
++		? (value as Record<string, unknown>)
++		: null;
++}
++
++function str(value: unknown): string {
++	return typeof value === "string" ? wordBoundedPreview(value) : "";
++}
++
++function readableSlackText(value: string): string {
++	return value.replace(
++		SLACK_LINK,
++		(_raw, url: string, label?: string) => label ?? url,
++	);
++}
++
++function safeLine(value: string): string {
++	return stripForbiddenControlChars(readableSlackText(value))
++		.replace(LONE_SURROGATE, "\uFFFD")
++		.trim();
++}
++
++function keyFor(value: string): string {
++	return value.replace(SLACK_DECORATION, "$1$3").replace(WHITESPACE, " ");
++}
++
++function rich(value: unknown, depth = 0): string {
++	const node = object(value);
++	if (!node || depth > MAX_RICH_TEXT_DEPTH) return "";
++	switch (node.type) {
++		case "text":
++			return str(node.text);
++		case "link": {
++			const url = str(node.url);
++			return str(node.text).trim() || (READABLE_URL.test(url) ? url : "");
++		}
++		case "user": {
++			const id = str(node.user_id);
++			return SLACK_MENTION_ID.test(id) ? `<@${id}>` : "";
++		}
++		case "channel": {
++			const id = str(node.channel_id);
++			return SLACK_MENTION_ID.test(id) ? `<#${id}>` : "";
++		}
++		case "emoji": {
++			const name = str(node.name);
++			return name ? `:${name}:` : "";
++		}
++		case "rich_text":
++		case "rich_text_list":
++		case "rich_text_section":
++		case "rich_text_quote":
++		case "rich_text_preformatted": {
++			const between =
++				node.type === "rich_text" || node.type === "rich_text_list" ? "\n" : "";
++			let out = "";
++			for (const child of Array.isArray(node.elements) ? node.elements : []) {
++				const rendered = rich(child, depth + 1);
++				if (!rendered) continue;
++				out += (out ? between : "") + rendered;
++				if (out.length >= PREVIEW_INPUT_LIMIT) return wordBoundedPreview(out);
++			}
++			return out;
++		}
++		default:
++			return "";
++	}
++}
++
++function textObject(value: unknown): string {
++	const node = object(value);
++	return node?.type === "plain_text" || node?.type === "mrkdwn"
++		? str(node.text)
++		: "";
++}
++
++function* blockLines(value: unknown): Generator<string> {
++	const node = object(value);
++	if (!node) return;
++	switch (node.type) {
++		case "rich_text":
++			yield* rich(node).split("\n");
++			return;
++		case "header":
++			yield textObject(node.text);
++			return;
++		case "section":
++			yield textObject(node.text);
++			for (const field of Array.isArray(node.fields) ? node.fields : [])
++				yield textObject(field);
++			return;
++		case "context":
++			for (const child of Array.isArray(node.elements) ? node.elements : [])
++				yield textObject(child);
++			return;
++		default:
++			// No image alt text, interactive controls, or layout as message prose.
++			return;
++	}
++}
++
++function wordBoundedPreview(value: string): string {
++	if (value.length <= SLACK_DISPLAY_TEXT_LIMIT) return value;
++	const prefix = value.slice(0, SLACK_DISPLAY_TEXT_LIMIT);
++	const tail = prefix.search(LAST_WORD);
++	return (
++		tail > 0 && !SPACE_CHAR.test(value[SLACK_DISPLAY_TEXT_LIMIT] ?? "")
++			? prefix.slice(0, tail)
++			: prefix
++	)
++		.trimEnd()
++		.replace(LONE_SURROGATE, "\uFFFD");
++}
++
++/** Displayable message prose not already carried in Slack's top-level text. */
++export function slackDisplayText(
++	text: string | null,
++	blocks: unknown,
++	attachments: readonly unknown[],
++): string | null {
++	if (
++		(!Array.isArray(blocks) || blocks.length === 0) &&
++		attachments.length === 0
++	)
++		return null;
++	const base = ` ${keyFor(safeLine(text ?? ""))} `;
++	const seen = new Set<string>();
++	let merged = "";
++	const append = (line: string) => {
++		if (!line) return;
++		const key = keyFor(line);
++		if (seen.has(key) || base.includes(` ${key} `)) return;
++		seen.add(key);
++		merged += merged ? `\n${line}` : line;
++	};
++	const done = () => merged.length >= PREVIEW_INPUT_LIMIT;
++
++	// Preserve block order (including rich section list entries), then the
++	// attachment order Slack stored in DATA.
++	for (const block of Array.isArray(blocks) ? blocks : []) {
++		for (const line of blockLines(block)) {
++			append(safeLine(line));
++			if (done()) return wordBoundedPreview(merged);
++		}
++	}
++	for (const raw of attachments) {
++		const attachment = object(raw);
++		if (!attachment) continue;
++		const prose = [attachment.pretext, attachment.title, attachment.text]
++			.map((part) => safeLine(str(part)))
++			.filter((part) => part && !URL_ONLY.test(part));
++		const fallback = prose.length ? "" : safeLine(str(attachment.fallback));
++		if (fallback && !URL_ONLY.test(fallback)) prose.push(fallback);
++		for (const line of prose) {
++			append(line);
++			if (done()) return wordBoundedPreview(merged);
++		}
++	}
++	return merged || null;
++}

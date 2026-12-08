@@ -1,0 +1,616 @@
+diff --git a/connectors/amazon/parsers.test.ts b/connectors/amazon/parsers.test.ts
+index 3b96334b..549cf73f 100644
+--- a/connectors/amazon/parsers.test.ts
++++ b/connectors/amazon/parsers.test.ts
+@@ -11,6 +11,7 @@ import {
+ 	buildOrderItemRecord,
+ 	buildOrderRecord,
+ 	countOrderCardsWithoutOrderId,
++	isActualReturn,
+ 	itemId,
+ 	mergeDetailByKey,
+ 	mergeOrderItems,
+@@ -966,6 +967,29 @@ test("buildOrderItemRecord: distinguishes returns from return-window wording", (
+ 	}
+ });
+ 
++test("return wording agrees in the simple and order-context paths", () => {
++	const cases: [string, boolean][] = [
++		["This item might be returned", false],
++		["Item must be returned by January 31", false],
++		["This item can also be returned", false],
++		["This item can still be returned", false],
++		["Refund will be issued", false],
++		["Returned", true],
++		["has been returned", true],
++		["Item returned on January 5", true],
++		["Refunded", true],
++		["Refund issued", true],
++	];
++	for (const [status, returned] of cases) {
++		assert.equal(isActualReturn(status), returned, `standalone: ${status}`);
++		const item = buildOrderItemRecord("111-2222222-3333333", "2024-01-15", {
++			name: "Widget",
++			refund_status: status,
++		});
++		assert.equal(item.returned, returned, `order context: ${status}`);
++	}
++});
++
+ test("mergeDetailByKey: buckets by ASIN first, name second", () => {
+ 	const items: DetailItem[] = [
+ 		{
+diff --git a/connectors/amazon/parsers.ts b/connectors/amazon/parsers.ts
+index c260598a..494416f7 100644
+--- a/connectors/amazon/parsers.ts
++++ b/connectors/amazon/parsers.ts
+@@ -1250,7 +1250,11 @@ export function isActualReturn(status: string | null | undefined): boolean {
+ 	}
+ 	// Affirmative phrases win even when eligibility text is also present.
+ 	// Window/eligibility wording alone does not match these phrases.
+-	return /\breturned\b|\breturn\s+(?:is\s+)?(?:started|complete|received)\b|\brefund\s+(?:has\s+been\s+)?issued\b|\brefunded\b/i.test(
++	// 'returned' counts only when it is not modal eligibility wording:
++	// 'might/must/can also/still be returned' is a return window, not a
++	// return, so the lookbehind keeps it from matching. 'has been
++	// returned' still matches: 'been' is not a modal + 'be'.
++	return /(?<!\b(?:will|may|can|could|should|would|might|must|to)\s+(?:\w+\s+)?be\s+)\breturned\b|\breturn\s+(?:is\s+)?(?:started|complete|received)\b|\brefund\s+(?:has\s+been\s+)?issued\b|\brefunded\b/i.test(
+ 		status,
+ 	);
+ }
+diff --git a/connectors/apple_contacts/carddav-client.test.ts b/connectors/apple_contacts/carddav-client.test.ts
+index 81fb7091..ceb845b1 100644
+--- a/connectors/apple_contacts/carddav-client.test.ts
++++ b/connectors/apple_contacts/carddav-client.test.ts
+@@ -708,3 +708,20 @@ test("addressbookQueryAll retains unreadable members in snapshot accounting", as
+ 		unreadable: 1,
+ 	});
+ });
++
++test("a multistatus with a top-level responsedescription keeps its card", async () => {
++	const card = buildVCard({ uid: "fixture", fn: "Fixture Person" }).trim();
++	const body = (tail: string) => `<D:multistatus xmlns:D="DAV:" xmlns:A="urn:ietf:params:xml:ns:carddav" xmlns:X="urn:fixture"><D:response><D:href>/book/one.vcf</D:href><D:propstat><D:prop><A:address-data>${card}</A:address-data></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>${tail}</D:multistatus>`;
++	const query = (tail: string) => addressbookQueryAll({
++		bookUrl: "https://carddav.example.test/book/",
++		authHeader: AUTH_HEADER,
++		fetchImpl: async () => syntheticResponse(207, {}, body(tail)),
++		trustedOrigins: ["https://carddav.example.test"],
++	});
++	assert.deepEqual(await query("<D:responsedescription>fixture notice</D:responsedescription>"), {
++		resources: [{ href: "https://carddav.example.test/book/one.vcf", vcardText: card }],
++		unreadable: 0,
++	});
++	await assert.rejects(query("<X:responsedescription>fixture notice</X:responsedescription>"), CardDavStructuralError);
++	await assert.rejects(query("<D:unrelated/>"), CardDavStructuralError);
++});
+diff --git a/connectors/apple_contacts/carddav-client.ts b/connectors/apple_contacts/carddav-client.ts
+index ebf46539..68e5f5f8 100644
+--- a/connectors/apple_contacts/carddav-client.ts
++++ b/connectors/apple_contacts/carddav-client.ts
+@@ -460,8 +460,12 @@ function addressbookSnapshotBlocks(xml: string): string[] {
+ 	const prefix = root?.[1]?.split(":") ?? [];
+ 	const attributes = root?.[2] ?? "";
+ 	const namespace = prefix.length === 2 ? "xmlns:" + prefix[0] : "xmlns";
+-	const dav = attributes.matchAll(/\s(xmlns(?::[A-Za-z_][\w.-]*)?)\s*=\s*(["'])([^"']*)\2/g);
+-	if (!root || ![...dav].some(([, key, , value]) => key === namespace && value === "DAV:")) {
++	const namespaces = (attrs: string) => new Map(
++		[...attrs.matchAll(/\s(xmlns(?::[A-Za-z_][\w.-]*)?)\s*=\s*(["'])([^"']*)\2/g)]
++			.map(([, key, , value]) => [key, value] as const),
++	);
++	const rootNamespaces = namespaces(attributes);
++	if (!root || rootNamespaces.get(namespace) !== "DAV:") {
+ 		throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
+ 	}
+ 	const blocks: string[] = [];
+@@ -474,7 +478,13 @@ function addressbookSnapshotBlocks(xml: string): string[] {
+ 		},
+ 	).trim();
+ 	if (unmatched) {
+-		throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
++		// A multistatus may end with a single DAV response description.
++		const description = /^<((?:([A-Za-z_][\w.-]*):)?responsedescription)(\s[^<>]*)?(?:\/>|>[^<]*<\/\1\s*>)$/.exec(unmatched);
++		const key = description?.[2] ? "xmlns:" + description[2] : "xmlns";
++		const declared = description && (namespaces(description[3] ?? "").get(key) ?? rootNamespaces.get(key));
++		if (declared !== "DAV:" || !body.trimEnd().endsWith(unmatched)) {
++			throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
++		}
+ 	}
+ 	return blocks;
+ }
+diff --git a/connectors/apple_health/parsers.test.ts b/connectors/apple_health/parsers.test.ts
+index 41014776..d464b8fd 100644
+--- a/connectors/apple_health/parsers.test.ts
++++ b/connectors/apple_health/parsers.test.ts
+@@ -163,6 +163,27 @@ function scanTags(xml: string): string[] {
+ 	return out;
+ }
+ 
++test("nextTag returns a malformed complete Record tag as an unreadable candidate", () => {
++	const xml =
++		'<HealthData><Record type=Broken/><Record type="Good"/></HealthData>';
++	const split = xml.indexOf("Good") + 2;
++	const chunks = [xml, xml.slice(0, split)];
++
++	for (const chunk of chunks) {
++		// The tokenizer tracks the closing root, not its opening wrapper.
++		const bad = nextTag(chunk, 0);
++		assert.equal(bad?.open, "Record");
++		assert.equal(bad?.attrs, null);
++		const buffered = nextTag(chunk, bad!.end);
++		if (chunk.length < xml.length) assert.equal(buffered, null);
++		const good = nextTag(xml, bad!.end);
++		assert.equal(good?.open, "Record");
++		assert.match(good?.attrs ?? "", /type="Good"/);
++		assert.equal(nextTag(xml, good!.end)?.close, "HealthData");
++	}
++	assert.equal(nextTag("<Record type=Broken", 0), null);
++});
++
+ test("nextTag: matches a Record whose unit attribute contains a slash (count/min)", () => {
+ 	const xml =
+ 		'<Record type="HKQuantityTypeIdentifierHeartRate" sourceName="Apple Watch" unit="count/min" startDate="2024-06-05 13:45:22 -0700" endDate="2024-06-05 13:45:23 -0700" value="72"/>';
+diff --git a/connectors/apple_health/parsers.ts b/connectors/apple_health/parsers.ts
+index 21db14d1..6d1f871b 100644
+--- a/connectors/apple_health/parsers.ts
++++ b/connectors/apple_health/parsers.ts
+@@ -550,6 +550,24 @@ export function nextTag(buf: string, from: number): ScannedTag | null {
+ 		if (tag !== null) {
+ 			return tag;
+ 		}
++		if (open === "Record") {
++			// A bounded malformed Record still belongs to the inventory. Preserve
++			// genuinely unfinished tags, and do not consume the next tag on resync.
++			let quote: string | null = null;
++			for (let i = headEnd; i < buf.length; i++) {
++				const char = buf[i];
++				if (char === "<") {
++					return { attrs: null, close, end: i, open, selfClosing: true };
++				}
++				if (quote !== null) {
++					if (char === quote) quote = null;
++				} else if (char === '"' || char === "'") {
++					quote = char;
++				} else if (char === ">") {
++					return { attrs: null, close, end: i + 1, open, selfClosing: true };
++				}
++			}
++		}
+ 		re.lastIndex = m.index + 1;
+ 	}
+ 	return null;
+diff --git a/connectors/ical/parsers.test.ts b/connectors/ical/parsers.test.ts
+index c044e2d8..7eda519c 100644
+--- a/connectors/ical/parsers.test.ts
++++ b/connectors/ical/parsers.test.ts
+@@ -470,3 +470,30 @@ test("buildEventRecord: TZID is carried additively; start, end and id unchanged"
+ 		assert.ok(eventsSchema.safeParse(rec).success);
+ 	}
+ });
++
++test("the cursor compares event starts as instants across time zones", () => {
++	const since = "2024-01-15T11:00:00Z";
++	// 08:00 in New York in January is 13:00Z — after the cursor, even
++	// though "08:00" sorts before "11:00" as text.
++	assert.equal(
++		isBeforeCursor("2024-01-15T08:00:00", since, {
++			startTzid: "America/New_York",
++		}),
++		false,
++	);
++	assert.equal(
++		advanceCursor(since, "2024-01-15T08:00:00", {
++			nextTzid: "America/New_York",
++		}),
++		"2024-01-15T13:00:00.000Z",
++	);
++	// Control: two Z starts behave as before.
++	assert.equal(isBeforeCursor("2024-01-15T10:00:00Z", since), true);
++	assert.equal(
++		advanceCursor(since, "2024-01-15T12:00:00Z"),
++		"2024-01-15T12:00:00Z",
++	);
++	assert.equal(advanceCursor(since, "2024-01-15T10:00:00Z"), since);
++	// Floating starts and old saved cursor strings keep text comparison.
++	assert.equal(isBeforeCursor("2024-01-15T08:00:00", since), true);
++});
+diff --git a/connectors/ical/parsers.ts b/connectors/ical/parsers.ts
+index 70ba74c3..6a3e53d3 100644
+--- a/connectors/ical/parsers.ts
++++ b/connectors/ical/parsers.ts
+@@ -283,16 +283,102 @@ export function buildEventRecord(
+ 	};
+ }
+ 
++/**
++ * Epoch ms for a start/cursor string when it names a real instant: a
++ * trailing Z (or numeric offset), or a floating local time paired with
++ * its TZID. A floating time with no TZID — including an old saved cursor
++ * string written before TZIDs were carried — returns null so callers
++ * keep the previous text comparison instead of reinterpreting it.
++ */
++function instantMs(value: string, tzid?: string | null): number | null {
++	if (/(?:Z|[+-]\d{2}:?\d{2})$/.test(value)) {
++		const ms = Date.parse(value);
++		return Number.isNaN(ms) ? null : ms;
++	}
++	if (!tzid) {
++		return null;
++	}
++	const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(value);
++	if (!m) {
++		return null;
++	}
++	const wallAsUtc = Date.UTC(
++		Number(m[1]),
++		Number(m[2]) - 1,
++		Number(m[3]),
++		Number(m[4]),
++		Number(m[5]),
++		Number(m[6]),
++	);
++	try {
++		const fmt = new Intl.DateTimeFormat("en-US", {
++			timeZone: tzid,
++			hourCycle: "h23",
++			year: "numeric",
++			month: "2-digit",
++			day: "2-digit",
++			hour: "2-digit",
++			minute: "2-digit",
++			second: "2-digit",
++		});
++		const offsetAt = (epoch: number): number => {
++			const parts = Object.fromEntries(
++				fmt.formatToParts(new Date(epoch)).map((p) => [p.type, p.value]),
++			);
++			const zonedAsUtc = Date.UTC(
++				Number(parts.year),
++				Number(parts.month) - 1,
++				Number(parts.day),
++				Number(parts.hour) % 24,
++				Number(parts.minute),
++				Number(parts.second),
++			);
++			return zonedAsUtc - epoch;
++		};
++		// Two passes settle the offset on either side of a DST transition.
++		let epoch = wallAsUtc - offsetAt(wallAsUtc);
++		epoch = wallAsUtc - offsetAt(epoch);
++		return epoch;
++	} catch {
++		return null;
++	}
++}
++
+ export function isBeforeCursor(
+ 	start: string,
+ 	since: string | undefined,
++	options?: { startTzid?: string | null; sinceTzid?: string | null },
+ ): boolean {
+-	return Boolean(since && start <= since);
++	if (!since) {
++		return false;
++	}
++	const startMs = instantMs(start, options?.startTzid);
++	const sinceMs = instantMs(since, options?.sinceTzid);
++	if (startMs !== null && sinceMs !== null) {
++		return startMs <= sinceMs;
++	}
++	return start <= since;
+ }
+ 
+-export function advanceCursor(prev: string | undefined, next: string): string {
+-	if (!prev || next > prev) {
++export function advanceCursor(
++	prev: string | undefined,
++	next: string,
++	options?: { prevTzid?: string | null; nextTzid?: string | null },
++): string {
++	if (!prev) {
+ 		return next;
+ 	}
+-	return prev;
++	const prevMs = instantMs(prev, options?.prevTzid);
++	const nextMs = instantMs(next, options?.nextTzid);
++	if (prevMs !== null && nextMs !== null) {
++		// Keep the later instant, saved in UTC so the next run can compare
++		// it against starts in any time zone.
++		if (nextMs <= prevMs) {
++			return prev;
++		}
++		return /(?:Z|[+-]\d{2}:?\d{2})$/.test(next)
++			? next
++			: new Date(nextMs).toISOString();
++	}
++	return next > prev ? next : prev;
+ }
+diff --git a/connectors/icloud_notes/parsers.test.ts b/connectors/icloud_notes/parsers.test.ts
+index 71230ce0..64e0df26 100644
+--- a/connectors/icloud_notes/parsers.test.ts
++++ b/connectors/icloud_notes/parsers.test.ts
+@@ -167,7 +167,7 @@ test("decodeBase64Text: rejects noncanonical padding bits rather than aliasing v
+ 
+ test("epochMsToIso: refuses a finite timestamp outside the Date range", () => {
+ 	const endpoint = 8_640_000_000_000_000;
+-	assert.equal(epochMsToIso(endpoint), "+275760-09-13T00:00:00.000Z");
++	assert.equal(epochMsToIso(endpoint), null);
+ 	assert.equal(epochMsToIso(endpoint + 1), null);
+ });
+ 
+@@ -734,6 +734,22 @@ test("readNoteRecord: an explicit epoch zero wins over record metadata", async (
+ 	assert.equal(result.unavailableFields.some(({ field }) => field === "created_at"), false);
+ });
+ 
++test("readNoteRecord: dates beyond four-digit schema years are withheld without losing the note", async () => {
++	const boundary = Date.UTC(10_000, 0, 1);
++	const result = await readNoteRecord({
++		recordName: "synthetic-date-boundary",
++		recordType: "Note",
++		fields: {
++			CreationDate: { value: boundary - 1 },
++			ModificationDate: { value: boundary },
++		},
++	});
++	assert.equal(result.record?.created_at, "9999-12-31T23:59:59.999Z");
++	assert.equal(result.record?.modified_at, null);
++	assert.ok(result.unavailableFields.some(({ field, reason }) =>
++		field === "modified_at" && reason === "invalid_timestamp"));
++});
++
+ test("readNoteRecord: a malformed explicit timestamp is not replaced by valid metadata", async () => {
+ 	const record: CloudKitRecord = {
+ 		recordName: "synthetic-invalid-date",
+diff --git a/connectors/icloud_notes/parsers.ts b/connectors/icloud_notes/parsers.ts
+index d761f175..88658629 100644
+--- a/connectors/icloud_notes/parsers.ts
++++ b/connectors/icloud_notes/parsers.ts
+@@ -52,13 +52,15 @@ function isBase64(value: string): boolean {
+ }
+ 
+ /** CloudKit timestamps are epoch milliseconds. Returns null for anything
+- *  that isn't a non-negative finite number representable by Date. */
++ *  that isn't a non-negative finite number representable as a four-digit UTC year in the note schema. */
+ export function epochMsToIso(value: unknown): string | null {
+ 	if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+ 		return null;
+ 	}
+ 	const date = new Date(value);
+-	return Number.isNaN(date.getTime()) ? null : date.toISOString();
++	return Number.isNaN(date.getTime()) || date.getUTCFullYear() > 9999
++		? null
++		: date.toISOString();
+ }
+ 
+ // ─── Note-body rich-text decoding ──────────────────────────────────────
+diff --git a/connectors/oura_browser/index.test.ts b/connectors/oura_browser/index.test.ts
+index 8c0a87d3..a0b1078c 100644
+--- a/connectors/oura_browser/index.test.ts
++++ b/connectors/oura_browser/index.test.ts
+@@ -272,6 +272,33 @@ for (const malformed of ["", "not-a-day", "2026-02-30", "2026-9-23", "2026-09-23
+   });
+ }
+ 
++for (const outside of ["2026-08-01", "2026-10-01"]) {
++  test(`a terminal Oura chunk cannot checkpoint an out-of-window activity day ${outside}`, async () => {
++    const h = harness({ streams: ["activity"], answers: () => ({
++      data: [...replay.daily_activity, { ...replay.daily_activity[0], id: id(999), day: outside }],
++      next_token: null,
++    }) });
++    await collectOuraBrowser(h.ctx, ACCESS);
++    assert.deepEqual(h.records.map(({ data }) => data.id), [id(401)]);
++    assert.equal(h.messages.some((message) => message.type === "STATE"), false);
++    assert.equal(h.messages.find((message) => message.type === "SKIP_RESULT")?.reason, "inventory_not_proven_complete");
++  });
++}
++
++test("empty and adjacent end-date terminal activity pages still complete", async () => {
++  const empty = harness({ streams: ["activity"], answers: () => ({ data: [], next_token: null }) });
++  await collectOuraBrowser(empty.ctx, ACCESS);
++  assert.equal(empty.records.length, 0);
++  assert.equal(empty.messages.some((message) => message.type === "STATE"), true);
++  const edge = harness({ streams: ["activity"], answers: (_endpoint, _token, window) => ({
++    data: [...replay.daily_activity, { ...replay.daily_activity[0], id: id(999), day: window.end }],
++    next_token: null,
++  }) });
++  await collectOuraBrowser(edge.ctx, ACCESS);
++  assert.deepEqual(edge.records.map(({ data }) => data.id), [id(401)]);
++  assert.equal(edge.messages.some((message) => message.type === "STATE"), true);
++});
++
+ test("a terminal page with an empty id withholds STATE", async () => {
+   const h = harness({ streams: ["readiness"], answers: () => ({
+     data: [...replay.daily_readiness, { ...replay.daily_readiness[0], id: "" }], next_token: null,
+diff --git a/connectors/oura_browser/index.ts b/connectors/oura_browser/index.ts
+index d2a396f4..08ee3389 100644
+--- a/connectors/oura_browser/index.ts
++++ b/connectors/oura_browser/index.ts
+@@ -149,10 +149,10 @@ async function fetchCollection<T extends { id: string; day: string }>(page: Brow
+       if (!Array.isArray(payload.data)) return { rows, complete: false };
+       let invalidRow = false;
+       for (const row of payload.data) {
+-        // A row without an identity or a calendar day cannot be placed in the
+-        // inventory, so its page cannot prove the inventory complete.
++        // Every row must belong to this API chunk, including the tolerated
++        // end-date boundary. Otherwise the page cannot prove completeness.
+         if (!row || typeof row !== "object" || Array.isArray(row) ||
+-          typeof row.id !== "string" || !row.id || !isUtcDay(row.day)) {
++          typeof row.id !== "string" || !row.id || !isUtcDay(row.day) || row.day < start || row.day > addDays(end, 1)) {
+           invalidRow = true;
+           continue;
+         }
+diff --git a/connectors/shopify/parsers.test.ts b/connectors/shopify/parsers.test.ts
+index ad51d5f8..f50d1125 100644
+--- a/connectors/shopify/parsers.test.ts
++++ b/connectors/shopify/parsers.test.ts
+@@ -141,6 +141,29 @@ test("parseDomOrderCards joins a split ISO price only when the integer is its ow
+ 	}
+ });
+ 
++for (const [label, price] of [
++	["trailing whitespace", "<span>12 </span><span>.50 USD</span>"],
++	["leading whitespace", "<span>12</span><span> .50 USD</span>"],
++	["contiguous", "<span>12</span><span>.50 USD</span>"],
++]) {
++	test(`parseDomOrderCards keeps a complete ISO total at an inline ${label} seam`, () => {
++		const [order] = parseDomOrderCards(
++			`<div class="order-card"><a href="/orders/split-iso">Acme Goods</a><div>${price}</div><div>Shipped</div></div>`,
++		);
++		assert.equal(order?.totalCents, 1250);
++		assert.equal(order?.currency, "USD");
++	});
++}
++
++test("parseDomOrderCards omits a total for invalid precision at an inline seam", () => {
++	const [order] = parseDomOrderCards(
++		'<div class="order-card"><a href="/orders/no-total">Acme Goods</a><span>12</span><span> .501 USD</span><div>2 items</div></div>',
++	);
++	assert.equal(order?.itemCount, 2);
++	assert.equal(order?.totalCents, null);
++	assert.equal(order?.currency, null);
++});
++
+ test("parseDomOrderCards keeps two orders that read the same but have different order links", () => {
+ 	const card = (id: string) =>
+ 		`<div class="order-card"><a href="/orders/${id}">Acme Goods</a><div><span>$12.50</span> <span>2 items</span></div><div>Delivered</div></div>`;
+diff --git a/connectors/shopify/parsers.ts b/connectors/shopify/parsers.ts
+index 44ed8019..99cbb500 100644
+--- a/connectors/shopify/parsers.ts
++++ b/connectors/shopify/parsers.ts
+@@ -94,11 +94,16 @@ function cardText(node: Node): string {
+ 			// integer and this fragment is only the fraction, with or without its
+ 			// code: "Order 12" followed by ".50 USD" stays apart. A block
+ 			// boundary clears the previous fragment, so it cannot join.
+-			const continuesIsoPrice = /^[\d,]+$/.test(lastFragment)
+-				&& /^\.\d{1,2}(?:\s*(?:USD|EUR|GBP|CAD)\b|$)/i.test(fragment);
+-			const continuesPrice = continuesDollarPrice || continuesIsoPrice;
+-			if (!continuesPrice) text += " ";
+-			text += fragment;
++			// Strip whitespace only across an inline seam, never a block
++			// (a block boundary clears lastFragment above).
++			const continuesIsoPrice = /^[\d,]+$/.test(lastFragment.trim())
++				&& /^\.\d{1,2}(?:\s*(?:USD|EUR|GBP|CAD)\b|$)/i.test(fragment.trimStart());
++			if (continuesIsoPrice) {
++				text = text.trimEnd() + fragment.trimStart();
++			} else {
++				if (!continuesDollarPrice) text += " ";
++				text += fragment;
++			}
+ 			lastFragment = fragment;
+ 			return;
+ 		}
+diff --git a/connectors/usaa/parsers-regressions.test.ts b/connectors/usaa/parsers-regressions.test.ts
+index 06abef12..39f4f855 100644
+--- a/connectors/usaa/parsers-regressions.test.ts
++++ b/connectors/usaa/parsers-regressions.test.ts
+@@ -6,9 +6,51 @@ import { test } from "node:test";
+ import {
+ 	buildCreditCardBillingStatsRecord,
+ 	currencyToCents,
++	parseCreditCardEra,
+ 	rowsToTransactions,
+ } from "./parsers.ts";
+ 
++test("a card statement table counts an unreadable dated transaction line", () => {
++	const closing = { closingYear: 2026, closingMonth: 8 };
++	const lines = [
++		"TRANSACTIONS",
++		"Trans Date Post Date Description Amount",
++		"08/01 08/02 Readable purchase $12.34",
++		"08/03 08/04 Damaged amount $45.OO",
++		"TOTAL PURCHASES $57.34",
++	];
++	const mixed = parseCreditCardEra(lines.join("\n"), { closing });
++	const rejected = (rows: ReturnType<typeof parseCreditCardEra>) =>
++		(rows as typeof rows & { rejected?: number }).rejected;
++	assert.equal(mixed.length, 1);
++	assert.equal(mixed[0]?.amount, 1234);
++	assert.equal(rejected(mixed), 1);
++	const headings = parseCreditCardEra(
++		lines.filter((_, i) => i < 2 || i === 4).join("\n"),
++		{ closing },
++	);
++	assert.equal(headings.length, 0);
++	assert.equal(rejected(headings), 0);
++});
++
++test("damaged credit amounts with a sign or a damaged integer part are counted as rejected", () => {
++	const closing = { closingYear: 2026, closingMonth: 8 };
++	const header = "TRANSACTIONS\nTrans Date Post Date Description Amount";
++	const footer = "TOTAL PURCHASES $57.34";
++	for (const damaged of ["-$45.OO", "$-45.OO", "$4O.00"]) {
++		const rows = parseCreditCardEra(
++			`${header}\n08/03 08/04 Credit ${damaged}\n${footer}`,
++			{ closing },
++		);
++		assert.equal(rows.length, 0, damaged);
++		assert.equal(rows.rejected, 1, damaged);
++	}
++	assert.equal(
++		parseCreditCardEra(`${header}\n${footer}`, { closing }).rejected,
++		0,
++	);
++});
++
+ test("currency keeps minus signs before or after the dollar symbol", () => {
+ 	for (const input of [
+ 		"$-123.45",
+diff --git a/connectors/usaa/parsers.ts b/connectors/usaa/parsers.ts
+index eb3f21cd..4c83c3e1 100644
+--- a/connectors/usaa/parsers.ts
++++ b/connectors/usaa/parsers.ts
+@@ -94,6 +94,8 @@ const CREDIT_SECTION_END_RE =
+ 	/^\s*(TOTAL\b|FEES\s+CHARGED|INTEREST\s+CHARGED|YEAR-TO-DATE|IMPORTANT\s+ACCOUNT)/i;
+ const CREDIT_TXN_LINE_RE =
+ 	/^(\d{1,2})\/(\d{1,2})\s+(\d{1,2})\/(\d{1,2})\s+(.+?)\s+(-?\$?[\d,]+\.\d{2}-?)\s*$/;
++// Dated table rows with a trailing amount-shaped token can still be malformed.
++const CREDIT_CANDIDATE_RE = /^\d{1,2}\/\d{1,2}\s+.+\s+\(?[-+$]{0,2}[\d,OoIl?]+\.[\dOoIl?]+-?\)?$/;
+ const LAST4_REF_RE = /\*(\d{4})/;
+ const MET_RE = /\bmet\b/i;
+ const NOT_MET_RE = /\bnot(?:\s+(?:been|yet|currently|already|previously|quite|fully)){0,4}\s+met\b|\bunmet\b/i;
+@@ -752,10 +754,11 @@ function parseCreditTxnLine(
+ export function parseCreditCardEra(
+ 	text: string,
+ 	{ closing }: EraParseArgs,
+-): ParsedStatementTxn[] {
++): ParsedStatementTxn[] & { readonly rejected: number } {
+ 	const lines = text.split(STMT_LINE_SPLIT_RE);
+ 	const txns: ParsedStatementTxn[] = [];
+ 	let inTable = false;
++	let rejected = 0;
+ 	const tupleOrd = new Map<string, number>();
+ 	for (const raw of lines) {
+ 		const line = raw.trim();
+@@ -779,9 +782,12 @@ export function parseCreditCardEra(
+ 		const txn = parseCreditTxnLine(line, closing, tupleOrd);
+ 		if (txn) {
+ 			txns.push(txn);
++		} else if (CREDIT_CANDIDATE_RE.test(line)) {
++			rejected += 1;
+ 		}
+ 	}
+-	return txns;
++	return Object.defineProperty(txns, "rejected", { value: rejected }) as
++		ParsedStatementTxn[] & { readonly rejected: number };
+ }
+ 
+ // ─── Check-number extraction (shared) ────────────────────────────────────
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+index f5e51ebb..755f5d27 100644
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -3255,14 +3255,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/icloud_notes/parsers.test.ts",
+-			line: 842,
++			line: 858,
+ 			column: 20,
+ 			category: "test_assertion_sequencing",
+ 			note: "browser decompression parity: decodes each vector per format and compares with Node's zlib output in order",
+ 		},
+ 		{
+ 			path: "connectors/icloud_notes/parsers.ts",
+-			line: 293,
++			line: 295,
+ 			column: 24,
+ 			category: "bounded_retry_polling",
+ 			note: "decodeNoteBody(): tries each of the three compression formats in order and stops at the first that decodes",

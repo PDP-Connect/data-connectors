@@ -1,0 +1,36 @@
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+index e23f3c4d..fae74ceb 100644
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -17830,6 +17830,7 @@
+ 					"jellyfin_auth_failed": "Your Jellyfin API key or token was rejected",
+ 					"jellyfin_error": "We hit a problem talking to your Jellyfin server",
+ 					"jellyfin_http_error": "We hit a network problem talking to your Jellyfin server",
++					"jellyfin_malformed_response": "Jellyfin returned an unreadable response. Try again.",
+ 					"jellyfin_missing_credentials": "Jellyfin needs a server URL and API key to connect"
+ 				}
+ 			}
+diff --git a/connectors/jellyfin/manifest.json b/connectors/jellyfin/manifest.json
+index d15e14ce..a8ecdc87 100644
+--- a/connectors/jellyfin/manifest.json
++++ b/connectors/jellyfin/manifest.json
+@@ -250,6 +250,7 @@
+ 		"jellyfin_auth_failed": "Your Jellyfin API key or token was rejected",
+ 		"jellyfin_error": "We hit a problem talking to your Jellyfin server",
+ 		"jellyfin_http_error": "We hit a network problem talking to your Jellyfin server",
++		"jellyfin_malformed_response": "Jellyfin returned an unreadable response. Try again.",
+ 		"jellyfin_missing_credentials": "Jellyfin needs a server URL and API key to connect"
+ 	}
+ }
+diff --git a/packages/polyfill-connectors/src/manifest-library-metadata.json b/packages/polyfill-connectors/src/manifest-library-metadata.json
+index edf1de6b..6c5fc339 100644
+--- a/packages/polyfill-connectors/src/manifest-library-metadata.json
++++ b/packages/polyfill-connectors/src/manifest-library-metadata.json
+@@ -524,6 +524,7 @@
+ 				"jellyfin_auth_failed": "Your Jellyfin API key or token was rejected",
+ 				"jellyfin_error": "We hit a problem talking to your Jellyfin server",
+ 				"jellyfin_http_error": "We hit a network problem talking to your Jellyfin server",
++				"jellyfin_malformed_response": "Jellyfin returned an unreadable response. Try again.",
+ 				"jellyfin_missing_credentials": "Jellyfin needs a server URL and API key to connect"
+ 			}
+ 		}

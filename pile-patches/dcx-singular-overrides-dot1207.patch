@@ -1,0 +1,584 @@
+diff --git a/AUTHORING.md b/AUTHORING.md
+index 2cd0aeed..1b29a911 100644
+--- a/AUTHORING.md
++++ b/AUTHORING.md
+@@ -49,6 +49,13 @@ The rules behind each step are in the [connector authoring guide](packages/polyf
+    5. Set `coverage_strategy` from the table below. It says what a run must report to show that it read the whole stream.
+    6. Set `freshness_strategy` from the second table below. It says what sets the time the data is current as of.
+ 
++   Keep `display.label` as the name for the whole stream. If the usual
++   singular of that label is wrong or awkward, set `display.singular_label`
++   to a nonblank name for one record (for example, `Slack canvas` for
++   `Slack canvases`). Data Connect uses this override in headings when
++   records have no title. Leave it out otherwise. This is connector
++   presentation metadata and is not emitted in a PDPP SourceDeclaration.
++
+    | Your stream | `coverage_strategy` |
+    |---|---|
+    | Continues from a saved cursor | `checkpoint_window` |
+diff --git a/connectors/apple_health/manifest.json b/connectors/apple_health/manifest.json
+index 7952c578..c8664ecc 100644
+--- a/connectors/apple_health/manifest.json
++++ b/connectors/apple_health/manifest.json
+@@ -577,6 +577,7 @@
+ 			"description": "Apple Health records of the types HealthKit's documentation groups under Lab and test results: blood glucose, insulin delivery, inhaler usage, forced vital capacity, forced expiratory volume, peak expiratory flow rate, electrodermal activity, peripheral perfusion index and number of times fallen. Clinical records from healthcare providers, which Health keeps apart from these, are not included. Not incremental: every import re-sends every record in the export under an id derived from its type and its start, end and creation dates, so a record already held is superseded rather than duplicated. Deletions made in Health are not propagated: no tombstone is emitted. An edit that keeps a record's type and dates replaces the record already held; an edit to any of them arrives as a new record beside the old one.",
+ 			"display": {
+ 				"label": "Your lab and test results",
++				"singular_label": "Your lab or test result",
+ 				"detail": "Blood glucose, insulin delivery, inhaler use, lung function (forced vital capacity, FEV1 and peak expiratory flow), electrodermal activity, peripheral perfusion index, and the number of times you fell. Health records that a doctor, clinic or hospital shared with Health are not included. Each reading carries its type, value and unit as the export states them; its start, end and creation dates; the time-zone offset where it was recorded, which shows when you were in another time zone; and whether it was typed in by hand. The names of the apps and devices that recorded it are not included, nor anything that identifies a particular device, so no reading carries the name someone gave their phone or watch; the device's maker, model, and hardware, firmware and software versions are kept, because a reader needs to know whether a measurement came from a watch or a chest strap. Readings are told apart by their type and their start, end and creation dates only: two readings of the same type with the same start, end and creation dates arrive once, whatever their values, units or devices, and the import receipt counts the second as a duplicate. On a very large export this stops once 400,000 different readings across all the health areas have been remembered, and the import receipt of each area affected says so. Every import brings in everything in your export again: a reading you already have is updated rather than duplicated, and a reading you delete in Health is not removed here."
+ 			},
+ 			"semantics": "mutable_state",
+diff --git a/connectors/apple_photos/manifest.json b/connectors/apple_photos/manifest.json
+index 54cdb92d..eef3a59d 100644
+--- a/connectors/apple_photos/manifest.json
++++ b/connectors/apple_photos/manifest.json
+@@ -46,6 +46,7 @@
+ 			"description": "File-level metadata AND hydrated bytes for images and videos exported from Photos.app, within a configured size cap. Uses the same shared local-media blob hydration module as google_takeout's photos stream (src/local-media-blob-hydration.ts) — bounded local read, sha256 content hash, MIME-by-extension, and upload through the runtime's reference-blob-uploader when blob-upload bindings are configured. A record's `id` is derived from content_sha256 alone, so the same photo present in more than one Photos.app export collapses to one record rather than duplicating.",
+ 			"display": {
+ 				"label": "Your exported photos and videos",
++				"singular_label": "Your exported photo or video",
+ 				"detail": "Filename, size, content hash, MIME type, file-modified timestamp, and (within the size cap) hydrated bytes for each file found in the Photos.app export directory. hydration_status/hydration_error explain when bytes are absent (oversized or unreadable) without dropping the record. EXIF/XMP fields (taken date, GPS, camera) are present in the schema but not populated in this cut — a bounded, explicit omission, not silently missing coverage."
+ 			},
+ 			"semantics": "append_only",
+diff --git a/connectors/discord_browser/manifest.json b/connectors/discord_browser/manifest.json
+index d37a554b..4f45d561 100644
+--- a/connectors/discord_browser/manifest.json
++++ b/connectors/discord_browser/manifest.json
+@@ -302,6 +302,7 @@
+ 			"description": "Messages the owner themselves wrote in servers, from the most recent 90 days. Other people's messages are never collected, and neither are direct messages or group DMs. A run saves at most about 1,000 messages from at most 25 servers; later runs continue with the remaining servers. Discord's search listing stops at offset 9,975, accepted as a server's range end; a server whose walk is cut short by an interruption, an unreadable group, the budget or a refusal is read from its newest message again on the next run.",
+ 			"display": {
+ 				"label": "Your messages in servers",
++				"singular_label": "Your message in a server",
+ 				"detail": "The text you wrote, when you sent and edited it, the server and channel, and the names and sizes of files you attached. No direct messages, and nothing written by anyone else."
+ 			},
+ 			"semantics": "mutable_state",
+diff --git a/connectors/facebook/manifest.json b/connectors/facebook/manifest.json
+index b69661e6..3a78727d 100644
+--- a/connectors/facebook/manifest.json
++++ b/connectors/facebook/manifest.json
+@@ -287,6 +287,7 @@
+ 			"description": "Likes and reactions from the person's activity log.",
+ 			"display": {
+ 				"label": "Your likes and reactions",
++				"singular_label": "Your like or reaction",
+ 				"detail": "When you liked or reacted, what Facebook says you reacted to, and the post's link and text."
+ 			},
+ 			"semantics": "mutable_state",
+diff --git a/connectors/github/manifest.json b/connectors/github/manifest.json
+index cd87913d..6932ea52 100644
+--- a/connectors/github/manifest.json
++++ b/connectors/github/manifest.json
+@@ -195,6 +195,7 @@
+ 			"description": "Sampled metrics for the authenticated user, keyed by {user_id}:{YYYY-MM-DD}. One record per calendar day (UTC); re-running on the same day is idempotent. Preserves a time series of follower/following/repo counts without creating false entity-version churn on the user stream.",
+ 			"display": {
+ 				"label": "Your GitHub profile metrics (daily)",
++				"singular_label": "Your daily GitHub profile snapshot",
+ 				"detail": "Daily snapshot of public_repos, public_gists, followers, following counts. Each record covers one calendar day."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -450,6 +451,7 @@
+ 			"description": "Issues and pull requests across all repos the user has access to, authored by or assigned to them. GitHub's /issues endpoint returns both issues and PRs; the is_pull_request flag lets downstream consumers split them.",
+ 			"display": {
+ 				"label": "Your issues and PRs",
++				"singular_label": "Your issue or PR",
+ 				"detail": "Issue/PR number, title, body, labels, assignees, milestone, reactions, comment count, repository, state, timestamps, and a flag indicating which are pull requests."
+ 			},
+ 			"semantics": "mutable_state",
+diff --git a/connectors/google_maps/manifest.json b/connectors/google_maps/manifest.json
+index f9169c81..2e856b74 100644
+--- a/connectors/google_maps/manifest.json
++++ b/connectors/google_maps/manifest.json
+@@ -182,6 +182,7 @@
+ 			"description": "Google Maps Timeline visits, activities, and path segments.",
+ 			"display": {
+ 				"label": "Your Google Maps visits and activities",
++				"singular_label": "Your Google Maps visit or activity",
+ 				"detail": "Normalized Timeline visits, activities, and movement segments when the export provides semantic Timeline entries."
+ 			},
+ 			"semantics": "append_only",
+diff --git a/connectors/google_messages/manifest.json b/connectors/google_messages/manifest.json
+index 48200435..216c0e1b 100644
+--- a/connectors/google_messages/manifest.json
++++ b/connectors/google_messages/manifest.json
+@@ -60,6 +60,7 @@
+ 			"description": "Google Messages read from the paired Android device's local gmcli archive: `gmcli --json --full chats list --limit <M>` enumerates conversations (M = GMCLI_MAX_CHATS + 1 — an explicit --limit is always passed, never left to gmcli's own default of 50, which would otherwise silently cap enumeration upstream of this connector's own bounding), then `gmcli messages list --conv <id> --json --full --limit <N> --order desc` fetches each conversation's NEWEST messages, up to the bound (Message rows — verified from github.com/johnlindquist/gmkit's internal/store/messages.go source: message_id, conversation_id, source_platform, sender_id, body, timestamp_ms, is_from_me). `--order desc` (not asc): with a flat --limit and no pagination cursor, a full page always drops whatever falls outside the fetched N — newest-first keeps a growing conversation's new activity observable on every run, at the cost of older history beyond the fetched window (a `gmcli_per_chat_limit_reached` SKIP_RESULT surfaces that honestly; it is not a claim of eventual historical convergence). This is a different, complete-listing command from `messages search` (which requires a query term and returns a different struct meant for keyword search) — this connector never uses search for archive collection. No exotic fields (reactions, media, reply-threading, RCS-vs-SMS transport distinction) are claimed. Media attachments are not downloaded (gmcli media download is out of scope). BOUNDED: gmcli's CLI exposes only a flat --limit (no pagination cursor) — this connector caps messages per conversation (GMCLI_MESSAGES_PER_CHAT_LIMIT, default 500) and conversations scanned per run (GMCLI_MAX_CHATS, default 200). gmcli's own `chats list` already returns conversations sorted newest-active-first server-side (`last_message_ts DESC, updated_at DESC`); this connector re-sorts by last_message_time_ms descending with a conversation_id tie-break for a documented total order it does not have to trust gmcli's own secondary-sort behavior to guarantee. A conversation that returns a full page is flagged via a `gmcli_per_chat_limit_reached` SKIP_RESULT, and a chat-list truncation (the probed M+1-th row present) is flagged via a separate `gmcli_chat_scan_limit_reached` SKIP_RESULT that reports only a lower-bound total ('at least N conversations exist') — neither is ever silently presented as complete history. Resume is best-effort only — gmcli's exact resume-cursor semantics were not independently verified from source.",
+ 			"display": {
+ 				"label": "Your Google Messages",
++				"singular_label": "Your message in Google Messages",
+ 				"detail": "Message id, conversation id/name, sender identifier, body text, sent timestamp, and direction (from/to you) for each message in the gmcli-synced archive, bounded per conversation. Requires the Android device to have been QR-paired via `gmcli auth` (run manually by you) and to remain online for gmcli to sync."
+ 			},
+ 			"semantics": "append_only",
+diff --git a/connectors/google_takeout/manifest.json b/connectors/google_takeout/manifest.json
+index e582a150..03294440 100644
+--- a/connectors/google_takeout/manifest.json
++++ b/connectors/google_takeout/manifest.json
+@@ -221,6 +221,7 @@
+ 			"description": "Photos and videos from Google Takeout.",
+ 			"display": {
+ 				"label": "Your Google photos and videos",
++				"singular_label": "Your Google photo or video",
+ 				"detail": "Photos/videos with metadata: timestamps, title, description, geolocation when available. Full-resolution media. Parsed from the Google Takeout Google Photos/ directory (Photos/ in older exports)."
+ 			},
+ 			"semantics": "append_only",
+diff --git a/connectors/groupme/manifest.json b/connectors/groupme/manifest.json
+index b2cef00e..47935297 100644
+--- a/connectors/groupme/manifest.json
++++ b/connectors/groupme/manifest.json
+@@ -138,6 +138,7 @@
+ 			"description": "Messages in GroupMe groups.",
+ 			"display": {
+ 				"label": "Messages from your GroupMe groups",
++				"singular_label": "Message from a GroupMe group",
+ 				"detail": "Message ID, sender, text, creation timestamp, attachments (images/files/emojis), and like count. Attachment images/files are hydrated to blob storage if runtime support available; otherwise stored as URLs."
+ 			},
+ 			"semantics": "mutable_state",
+diff --git a/connectors/instinct/manifest.json b/connectors/instinct/manifest.json
+index 90e21630..d68fde34 100644
+--- a/connectors/instinct/manifest.json
++++ b/connectors/instinct/manifest.json
+@@ -222,6 +222,7 @@
+ 			"description": "Third-party accounts the owner connected to Instinct so the agent can act in them, one record per connected account.",
+ 			"display": {
+ 				"label": "Services connected to your Instinct",
++				"singular_label": "Service connected to your Instinct",
+ 				"detail": "Every outside account you linked - Google Workspace, Outlook, Linear, Notion, GitHub, Slack, Granola, Shop wallet, WHOOP, Stripe Link, WhatsApp, iMessage - with the account identity, whether it is the default for its provider, whether access was revoked, and for Google Workspace which individual services (Gmail, Calendar, Drive, ...) are switched on."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -403,6 +404,7 @@
+ 			"description": "The owner's agent-to-agent trust list: people whose Instinct may reach theirs, people they blocked, and pending requests in both directions.",
+ 			"display": {
+ 				"label": "People your Instinct trusts",
++				"singular_label": "Person your Instinct trusts",
+ 				"detail": "Everyone on your agent-to-agent list - trusted, blocked, asking to connect, or asked by you - with their display name, the phone numbers the request came from, when it was created, and when a pending request expires."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -491,6 +493,7 @@
+ 			"description": "Inventory of what the owner's Instinct vault holds. Metadata only - entry kind, label, and which fields are filled. Never the stored values.",
+ 			"display": {
+ 				"label": "What your Instinct vault holds",
++				"singular_label": "Item in your Instinct vault",
+ 				"detail": "One row per saved vault item - logins, cards, addresses, phone numbers - showing its kind, its label, whether your agent put it there, and which of that kind's fields are filled in. The secret values themselves are never read or exported."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -560,6 +563,7 @@
+ 			"description": "The owner's chats with their Instinct agent, as listed by the app's /agent page. A time range selects chats by last_event_at, the time of their newest event: a chat with events inside the range but a newer event after its end is not included, although its events in the range are. A chat with no events has no last_event_at, so while any chat has none, a run with an end time does not save its progress for chats and chat events.",
+ 			"display": {
+ 				"label": "Your chats with your agent",
++				"singular_label": "Your chat with your agent",
+ 				"detail": "Each chat Instinct keeps with your agent (for example the main chat that gathers every channel, and a WhatsApp channel chat): its title, source, status, and whether a turn is in progress."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -633,6 +637,7 @@
+ 			"description": "Every event in the owner's chats with their Instinct agent: the owner's messages and the agent's tool calls, tool responses, interactions, thinking, and errors. The agent's replies over WhatsApp and SMS are sent through tool calls, so they appear in tool_arguments rather than as message events. Message text, draft field values, interactions, thinking, and tool arguments and results are copied as the app shows them, so they can hold anything the agent typed or read, including values it took from the vault. A regular run reads only events newer than those already collected, so a change Instinct makes to an older event later, such as read_at or an answer to an interaction, is picked up only by a full refresh or when that part of the history is read again.",
+ 			"display": {
+ 				"label": "Your conversations with your agent",
++				"singular_label": "Step in a conversation with your agent",
+ 				"detail": "Each event in your chats: messages you sent and their read time, the tools your agent called with their arguments and responses, approvals it asked for and your answers, and errors. Attachments are listed by name, type, and size; their download links are not kept. Message text, form values, approvals, and tool inputs and outputs are kept as the app shows them, so they can include anything your agent typed or read, such as details it filled in from your vault."
+ 			},
+ 			"semantics": "mutable_state",
+diff --git a/connectors/meta/manifest.json b/connectors/meta/manifest.json
+index 5b2a2c9d..1fc02237 100644
+--- a/connectors/meta/manifest.json
++++ b/connectors/meta/manifest.json
+@@ -187,6 +187,7 @@
+ 			"description": "Likers of the user's own posts (bounded top-likers sample per post; Instagram exposes no full-likers listing endpoint from a logged-in web session).",
+ 			"display": {
+ 				"label": "Likes on your posts",
++				"singular_label": "Like on one of your posts",
+ 				"detail": "Post id, liker id, username and profile picture. Sample, not a full likers list."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -247,6 +248,7 @@
+ 			"description": "Accounts the user follows.",
+ 			"display": {
+ 				"label": "Accounts you follow",
++				"singular_label": "Account you follow",
+ 				"detail": "Username, name, private/verified status."
+ 			},
+ 			"semantics": "mutable_state",
+diff --git a/connectors/slack/manifest.json b/connectors/slack/manifest.json
+index 00bd5521..ebef1a47 100644
+--- a/connectors/slack/manifest.json
++++ b/connectors/slack/manifest.json
+@@ -339,6 +339,7 @@
+ 			"description": "Sampled member counts per channel, keyed by {channel_id}:{YYYY-MM-DD}. One record per channel per calendar day (UTC); re-running on the same day is idempotent. Preserves a time series of membership volume without creating false entity-version churn on the channels stream.",
+ 			"display": {
+ 				"label": "Slack channel member counts (daily)",
++				"singular_label": "Daily Slack channel member count",
+ 				"detail": "Daily snapshot of num_members for each channel. Each record covers one calendar day."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -452,6 +453,7 @@
+ 			},
+ 			"display": {
+ 				"label": "People and bots in your Slack workspace",
++				"singular_label": "Person or bot in your Slack workspace",
+ 				"detail": "Username, real name, display name, email (when visible), timezone, bot flag, admin/owner flags, deletion status."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -796,6 +798,7 @@
+ 			"description": "Link-preview unfurls and bot-generated rich attachments inlined on messages. One row per (message, attachment index).",
+ 			"display": {
+ 				"label": "Link previews and message attachments",
++				"singular_label": "Link preview or message attachment",
+ 				"detail": "Unfurled links (URL, title, description, source service, thumbnail) and bot-generated rich attachments on messages."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -950,6 +953,7 @@
+ 			},
+ 			"display": {
+ 				"label": "Files shared in Slack",
++				"singular_label": "File shared in Slack",
+ 				"detail": "Filename, mimetype, size, upload time, uploader, public/private flags, title."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -1051,6 +1055,7 @@
+ 			"description": "Slack Canvas documents attached to channels (mimetype application/vnd.slack-docs, filetype 'quip'). Archive captures canvas metadata; content bodies live behind files.slack.com authenticated URLs and are not materialized here.",
+ 			"display": {
+ 				"label": "Slack canvases",
++				"singular_label": "Slack canvas",
+ 				"detail": "For each channel canvas: canvas file ID, host channel, author, size, is_empty flag, quip thread ID (Slack's internal doc ID), title, created/updated time, permalink. Document bodies are not in this export."
+ 			},
+ 			"semantics": "mutable_state",
+diff --git a/connectors/slack_browser/manifest.json b/connectors/slack_browser/manifest.json
+index cb395d9d..87db0f69 100644
+--- a/connectors/slack_browser/manifest.json
++++ b/connectors/slack_browser/manifest.json
+@@ -277,6 +277,7 @@
+ 			},
+ 			"display": {
+ 				"label": "People and bots in your Slack workspace",
++				"singular_label": "Person or bot in your Slack workspace",
+ 				"detail": "Username, real name, display name, email (when visible), timezone, bot flag, admin/owner flags, deletion status."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -622,6 +623,7 @@
+ 			"description": "Link-preview unfurls and bot-generated rich attachments inlined on the messages this run read. One row per (message, attachment index).",
+ 			"display": {
+ 				"label": "Link previews and message attachments",
++				"singular_label": "Link preview or message attachment",
+ 				"detail": "Unfurled links (URL, title, description, source service, thumbnail) and bot-generated rich attachments on messages."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -776,6 +778,7 @@
+ 			},
+ 			"display": {
+ 				"label": "Files shared in Slack",
++				"singular_label": "File shared in Slack",
+ 				"detail": "Filename, mimetype, size, upload time, uploader, public/private flags, title."
+ 			},
+ 			"semantics": "mutable_state",
+diff --git a/connectors/tiktok/manifest.json b/connectors/tiktok/manifest.json
+index fe9fafee..d6d3d088 100644
+--- a/connectors/tiktok/manifest.json
++++ b/connectors/tiktok/manifest.json
+@@ -275,6 +275,7 @@
+ 			"description": "Videos the owner liked, in the order TikTok lists them: who posted each and its caption. TikTok does not say when a video was liked, so this stream cannot be limited to a date range. Every run reads the whole list again to TikTok's own end signal (a run limited to chosen videos stops once all of them were read), so a caption or author name can change between runs; a video unliked since an earlier run is no longer listed and is not reported as removed. The video files are not collected.",
+ 			"display": {
+ 				"label": "Videos you liked on TikTok",
++				"singular_label": "Video you liked on TikTok",
+ 				"detail": "The videos you liked: who posted each, its caption and when it was posted."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -479,6 +480,7 @@
+ 			"description": "Which saved videos sit in which Favorites collection: one record per video in a collection, with who posted it and its caption. Each collection is read to TikTok's own end signal (a run limited to chosen collections or videos reads only the collections they name); a collection whose list TikTok did not finish is retried on the next run, and one whose answer cannot be read fails the stream. The video files are not collected.",
+ 			"display": {
+ 				"label": "Videos in your TikTok Favorites collections",
++				"singular_label": "Video in a TikTok Favorites collection",
+ 				"detail": "For each collection, the videos in it: who posted each, its caption and when it was posted."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -570,6 +572,7 @@
+ 			"description": "Accounts the owner follows: handle, display name and id. Every run reads the whole list again (a run limited to chosen accounts stops once all of them were read); the stream fails rather than reports complete when TikTok cuts the list short.",
+ 			"display": {
+ 				"label": "Accounts you follow on TikTok",
++				"singular_label": "Account you follow on TikTok",
+ 				"detail": "Each account's handle, display name and id, and whether it is verified or private."
+ 			},
+ 			"semantics": "mutable_state",
+diff --git a/connectors/usaa/manifest.json b/connectors/usaa/manifest.json
+index c0a8ee58..1d555ae0 100644
+--- a/connectors/usaa/manifest.json
++++ b/connectors/usaa/manifest.json
+@@ -126,6 +126,7 @@
+ 			"description": "Daily balance snapshot for each USAA account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
+ 			"display": {
+ 				"label": "Your USAA account balances (daily)",
++				"singular_label": "Your daily USAA account balance",
+ 				"detail": "Daily snapshot of balance and available balance (cents). Each record covers one calendar day for one account."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -540,6 +541,7 @@
+ 			"description": "Daily per-cycle billing snapshot for each credit card, keyed by {card_id}:{YYYY-MM-DD} (UTC). One record per card per calendar day; re-running on the same day with the same values is idempotent. Preserves a balance/rewards/billing-status time series without creating false entity-version churn on the credit_card_billing stream.",
+ 			"display": {
+ 				"label": "Your credit card balances (daily)",
++				"singular_label": "Your daily credit card balance",
+ 				"detail": "Daily snapshot of current balance, available credit, cash rewards (cents), and the cycle billing status / minimum-payment-met flag. Each record covers one calendar day for one card."
+ 			},
+ 			"semantics": "mutable_state",
+diff --git a/connectors/x_browser/manifest.json b/connectors/x_browser/manifest.json
+index 07c8fe7e..107988b9 100644
+--- a/connectors/x_browser/manifest.json
++++ b/connectors/x_browser/manifest.json
+@@ -329,6 +329,7 @@
+ 			"description": "Posts the signed-in owner liked on X, with who wrote each and its text. X does not say when a post was liked, so this stream cannot be limited to a date range. The first run reads at most about 100 of the newest; later runs add what is newer than the last run. Older history is not read: use the X archive for that.",
+ 			"display": {
+ 				"label": "Posts you liked on X",
++				"singular_label": "Post you liked on X",
+ 				"detail": "The posts you liked: who wrote each, its text, when it was posted, links, hashtags, mentions, media addresses and its counts."
+ 			},
+ 			"semantics": "mutable_state",
+@@ -500,6 +501,7 @@
+ 			"description": "Posts the signed-in owner bookmarked on X, with who wrote each and its text. X does not say when a post was bookmarked, so this stream cannot be limited to a date range. The first run reads at most about 100 of the newest; later runs add what is newer than the last run. Older history is not read: use the X archive for that.",
+ 			"display": {
+ 				"label": "Posts you bookmarked on X",
++				"singular_label": "Post you bookmarked on X",
+ 				"detail": "The posts you bookmarked: who wrote each, its text, when it was posted, links, hashtags, mentions, media addresses and its counts."
+ 			},
+ 			"semantics": "mutable_state",
+diff --git a/connectors/ynab/manifest.json b/connectors/ynab/manifest.json
+index 24a61de1..19cf6968 100644
+--- a/connectors/ynab/manifest.json
++++ b/connectors/ynab/manifest.json
+@@ -312,6 +312,7 @@
+ 			"description": "Daily balance snapshot for each account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
+ 			"display": {
+ 				"label": "Account balances (daily)",
++				"singular_label": "Daily account balance",
+ 				"detail": "Daily snapshot of balance, cleared_balance, and uncleared_balance (YNAB milliunits). Each record covers one calendar day for one account."
+ 			},
+ 			"semantics": "mutable_state",
+diff --git a/packages/connector-installer-core/source-declaration.mjs b/packages/connector-installer-core/source-declaration.mjs
+index 7c218fe8..feb1885b 100644
+--- a/packages/connector-installer-core/source-declaration.mjs
++++ b/packages/connector-installer-core/source-declaration.mjs
+@@ -28,14 +28,27 @@ import {
+ // exists yet, so this names the actual publishing organisation.
+ export const PUBLISHER_ID = "https://github.com/PDP-Connect";
+ 
++/**
++ * Project a manifest display object onto the PDPP declaration. A singular
++ * heading is a local presentation hint, not part of the Core declaration.
++ * @typedef {{label?: string, detail?: string, singular_label?: string}} ConnectorStreamDisplay
++ * @param {ConnectorStreamDisplay | undefined} display
++ */
++export function sourceStreamDisplay(display) {
++  if (!display || !Object.hasOwn(display, "singular_label")) return display;
++  const { singular_label: _singularLabel, ...coreDisplay } = display;
++  return Object.keys(coreDisplay).length ? coreDisplay : undefined;
++}
++
+ // The Core stream members a manifest stream carries. Collection-Profile-only
+ // members (`required`, `incremental`, `coverage_strategy`, ...) are execution
+ // concerns the SourceDeclaration schema forbids, so they are dropped. The
+ // result is a copy, so editing a declaration never edits its manifest.
+ function projectStream(stream) {
++  const display = sourceStreamDisplay(stream.display);
+   return structuredClone({
+     ...(stream.description !== undefined ? { description: stream.description } : {}),
+-    ...(stream.display !== undefined ? { display: stream.display } : {}),
++    ...(display !== undefined ? { display } : {}),
+     ...(stream.cursor_field !== undefined ? { cursor_field: stream.cursor_field } : {}),
+     ...(stream.consent_time_field !== undefined
+       ? { consent_time_field: stream.consent_time_field }
+diff --git a/packages/connector-installer-core/source-declaration.test.mjs b/packages/connector-installer-core/source-declaration.test.mjs
+index 210e1c83..40dbbe72 100644
+--- a/packages/connector-installer-core/source-declaration.test.mjs
++++ b/packages/connector-installer-core/source-declaration.test.mjs
+@@ -65,6 +65,18 @@ describe("buildSourceDeclaration", () => {
+     assert.equal(result.ok, true, JSON.stringify(result.errors));
+   });
+ 
++  it("does not expose manifest-only singular labels or change declaration bytes", () => {
++    const profile = structuredClone(validProfile);
++    profile.streams[0].display.singular_label = "Your sleep session";
++    const declaration = buildSourceDeclaration([profile]);
++    assert.deepEqual(
++      serializeSourceDeclaration(declaration),
++      serializeSourceDeclaration(buildSourceDeclaration([validProfile])),
++    );
++    assert.equal(validateSourceDeclaration(declaration).ok, true);
++    assert.equal(profile.streams[0].display.singular_label, "Your sleep session");
++  });
++
+   it("carries the manifest's own facts, not invented ones", () => {
+     const declaration = buildSourceDeclaration([validProfile]);
+     assert.equal(declaration.source.kind, "connector");
+diff --git a/packages/polyfill-connectors/docs/collection-profile-runtime.md b/packages/polyfill-connectors/docs/collection-profile-runtime.md
+index 3710c287..b7df0cc1 100644
+--- a/packages/polyfill-connectors/docs/collection-profile-runtime.md
++++ b/packages/polyfill-connectors/docs/collection-profile-runtime.md
+@@ -13,7 +13,7 @@ This note describes the current `polyfill-connectors` implementation and the `@p
+ | Authentication helpers | `@pdpp/connector-protocol/auth` |
+ | Option schema resolver | `@pdpp/polyfill-connectors/connector-options-schema` |
+ | Option-kind registry | `@pdpp/polyfill-connectors/connector-config-option-kind-registry` |
+-| Manifest schema (bindings) | [`schemas/connector-manifest.schema.json`](../../../schemas/connector-manifest.schema.json) |
++| Manifest schema (bindings, coverage, presentation) | [`schemas/connector-manifest.schema.json`](../../../schemas/connector-manifest.schema.json) |
+ 
+ `runConnector()` owns standard input, standard output, record validation, scope filtering, counters, interaction messages, and terminal `DONE` output. The runtime in `src/` also owns browser lifecycle, tracing, fixture capture, retryable-error classification and auth resolution.
+ 
+@@ -55,7 +55,7 @@ A connector that depends on one of these fields also depends on the package or r
+ 
+ ## Gaps against the normative profile
+ 
+-`schemas/connector-manifest.schema.json` validates `runtime_requirements` only. No local validator checks the rest of a Collection Profile manifest against Section 3.
++`schemas/connector-manifest.schema.json` checks runtime binding requirements, the coverage capability declaration rule, and optional nonblank `streams[].display.singular_label` values. It does not validate the entire Collection Profile manifest.
+ 
+ | Profile requirement | Current package status |
+ | --- | --- |
+diff --git a/schemas/connector-manifest.schema.json b/schemas/connector-manifest.schema.json
+index 3c3636e7..2d4ef2c1 100644
+--- a/schemas/connector-manifest.schema.json
++++ b/schemas/connector-manifest.schema.json
+@@ -1,10 +1,28 @@
+ {
+   "$schema": "https://json-schema.org/draft/2020-12/schema",
+   "$id": "https://github.com/PDP-Connect/data-connectors/schemas/connector-manifest.schema.json",
+-  "title": "Collection Profile manifest runtime requirements",
+-  "description": "Machine-readable half of docs/spec/collection-profile.md Section 3.3: binding instances, kinds, interface versions, typed constraints, binding features, and filesystem inputs. Other manifest fields are outside this schema's scope, except the coverage_stores declaration rule of Section 7.1.1, which reads only `streams` and `protocol_capabilities`. String patterns for constraint grammars (Section 3.3.4, 3.3.5) are a necessary but not sufficient structural check: they accept the canonical output of schemas/connector-binding-grammar.mjs, but full IDNA canonicalization, IPv4-looking-label rejection, and IPv6 normalization are that module's job, not this schema's. A string this schema accepts can still be non-canonical in a way only that module detects.",
++  "title": "Connector manifest runtime and stream presentation",
++  "description": "Machine-readable half of docs/spec/collection-profile.md Section 3.3: binding instances, kinds, interface versions, typed constraints, binding features, and filesystem inputs. It also checks the Section 7.1.1 coverage_stores declaration rule and the optional manifest-only stream singular label. Other manifest fields are outside its scope. String patterns for constraint grammars (Section 3.3.4, 3.3.5) are a necessary but not sufficient structural check: they accept the canonical output of schemas/connector-binding-grammar.mjs, but full IDNA canonicalization, IPv4-looking-label rejection, and IPv6 normalization are that module's job, not this schema's. A string this schema accepts can still be non-canonical in a way only that module detects.",
+   "type": "object",
+   "properties": {
++    "streams": {
++      "type": "array",
++      "items": {
++        "type": "object",
++        "properties": {
++          "display": {
++            "type": "object",
++            "properties": {
++              "singular_label": {
++                "type": "string",
++                "pattern": "\\S",
++                "description": "Optional nonblank name for one record, for titleless record headings. Does not change the stream label."
++              }
++            }
++          }
++        }
++      }
++    },
+     "runtime_requirements": {
+       "type": "object",
+       "properties": {
+diff --git a/schemas/connector-manifest.schema.test.mjs b/schemas/connector-manifest.schema.test.mjs
+index 4060b586..124b5e02 100644
+--- a/schemas/connector-manifest.schema.test.mjs
++++ b/schemas/connector-manifest.schema.test.mjs
+@@ -846,3 +846,66 @@ test("shipped OTP interaction and posture sets are equal", () => {
+     .map(({ path }) => path).sort();
+   assert.deepEqual(fromPosture, declared, "OTP signals must identify the same shipped manifests");
+ });
++
++test("accepts an omitted or nonblank singular label, but rejects blank and non-string overrides", () => {
++  const withDisplay = (display) => ({ streams: [{ name: "example", display }] });
++  for (const display of [{ label: "Albums" }, { label: "Albums", singular_label: "Album" }]) {
++    assert.equal(validate(withDisplay(display)), true, JSON.stringify(validate.errors));
++  }
++  for (const singular_label of ["", " \t\n\u00a0", "　", null, 7, ["Album"]]) {
++    assert.equal(validate(withDisplay({ label: "Albums", singular_label })), false,
++      `accepted ${JSON.stringify(singular_label)}`);
++    assert.match(validate.errors[0].instancePath, /\/display\/singular_label$/);
++  }
++});
++
++const approvedSingularLabels = new Map(Object.entries({
++  "Your exported photos and videos": "Your exported photo or video",
++  "Your Google photos and videos": "Your Google photo or video",
++  "Your likes and reactions": "Your like or reaction",
++  "Your issues and PRs": "Your issue or PR",
++  "Your Google Maps visits and activities": "Your Google Maps visit or activity",
++  "Link previews and message attachments": "Link preview or message attachment",
++  "People and bots in your Slack workspace": "Person or bot in your Slack workspace",
++  "Your messages in servers": "Your message in a server",
++  "Messages from your GroupMe groups": "Message from a GroupMe group",
++  "People your Instinct trusts": "Person your Instinct trusts",
++  "Slack canvases": "Slack canvas",
++  "Your USAA account balances (daily)": "Your daily USAA account balance",
++  "Your credit card balances (daily)": "Your daily credit card balance",
++  "Account balances (daily)": "Daily account balance",
++  "Slack channel member counts (daily)": "Daily Slack channel member count",
++  "Your GitHub profile metrics (daily)": "Your daily GitHub profile snapshot",
++  "Files shared in Slack": "File shared in Slack",
++  "Services connected to your Instinct": "Service connected to your Instinct",
++  "Your chats with your agent": "Your chat with your agent",
++  "Likes on your posts": "Like on one of your posts",
++  "Accounts you follow": "Account you follow",
++  "Accounts you follow on TikTok": "Account you follow on TikTok",
++  "Videos you liked on TikTok": "Video you liked on TikTok",
++  "Videos in your TikTok Favorites collections": "Video in a TikTok Favorites collection",
++  "Posts you liked on X": "Post you liked on X",
++  "Posts you bookmarked on X": "Post you bookmarked on X",
++  "Your lab and test results": "Your lab or test result",
++  "Your Google Messages": "Your message in Google Messages",
++  "What your Instinct vault holds": "Item in your Instinct vault",
++  "Your conversations with your agent": "Step in a conversation with your agent"
++}));
++
++test("the canonical fleet uses every approved singular on every matching stream", () => {
++  const seen = new Set();
++  for (const { path, manifest } of connectorManifests()) {
++    for (const { name, display } of manifest.streams ?? []) {
++      const where = `${path}#${name}`;
++      if (display?.singular_label !== undefined) {
++        assert.equal(typeof display.singular_label, "string", where);
++        assert.ok(display.singular_label.trim(), where);
++      }
++      if (approvedSingularLabels.has(display?.label)) {
++        seen.add(display.label);
++        assert.equal(display.singular_label, approvedSingularLabels.get(display.label), where);
++      }
++    }
++  }
++  assert.deepEqual([...seen].sort(), [...approvedSingularLabels.keys()].sort());
++});
+diff --git a/scripts/connector-artifact-inputs.mjs b/scripts/connector-artifact-inputs.mjs
+index 5dbb35c6..9957c64f 100644
+--- a/scripts/connector-artifact-inputs.mjs
++++ b/scripts/connector-artifact-inputs.mjs
+@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
+ import { join, posix } from "node:path";
+ import { pathToFileURL } from "node:url";
+ import { build as buildEsbuild } from "esbuild";
++import { sourceStreamDisplay } from "../packages/connector-installer-core/source-declaration.mjs";
+ import {
+   CONSENT_AGGREGATE,
+   CONSENT_RESOLUTION_MODULE,
+@@ -444,20 +445,23 @@ function sourceDeclarationMember(member) {
+       id: member.source?.id,
+       display: { name: member.source?.display?.name },
+     },
+-    streams: (member.streams ?? []).map((stream) => ({
+-      ...(stream.description !== undefined ? { description: stream.description } : {}),
+-      ...(stream.display !== undefined ? { display: stream.display } : {}),
+-      ...(stream.cursor_field !== undefined ? { cursor_field: stream.cursor_field } : {}),
+-      ...(stream.consent_time_field !== undefined ? { consent_time_field: stream.consent_time_field } : {}),
+-      name: stream.name,
+-      primary_key: stream.primary_key,
+-      ...(stream.query !== undefined ? { query: stream.query } : {}),
+-      ...(stream.relationships !== undefined ? { relationships: stream.relationships } : {}),
+-      schema: stream.schema,
+-      selection: stream.selection,
+-      semantics: stream.semantics,
+-      ...(stream.views !== undefined ? { views: stream.views } : {}),
+-    })),
++    streams: (member.streams ?? []).map((stream) => {
++      const display = sourceStreamDisplay(stream.display);
++      return {
++        ...(stream.description !== undefined ? { description: stream.description } : {}),
++        ...(display !== undefined ? { display } : {}),
++        ...(stream.cursor_field !== undefined ? { cursor_field: stream.cursor_field } : {}),
++        ...(stream.consent_time_field !== undefined ? { consent_time_field: stream.consent_time_field } : {}),
++        name: stream.name,
++        primary_key: stream.primary_key,
++        ...(stream.query !== undefined ? { query: stream.query } : {}),
++        ...(stream.relationships !== undefined ? { relationships: stream.relationships } : {}),
++        schema: stream.schema,
++        selection: stream.selection,
++        semantics: stream.semantics,
++        ...(stream.views !== undefined ? { views: stream.views } : {}),
++      };
++    }),
+   };
+ }
+ 

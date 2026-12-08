@@ -1,0 +1,61 @@
+diff --git a/packages/polyfill-connectors/scripts/conformance-readiness.ts b/packages/polyfill-connectors/scripts/conformance-readiness.ts
+index 153cd6b4..0cc867fd 100644
+--- a/packages/polyfill-connectors/scripts/conformance-readiness.ts
++++ b/packages/polyfill-connectors/scripts/conformance-readiness.ts
+@@ -342,6 +342,15 @@ export function checkVersion(
+ 	manifest: ReadinessManifest,
+ 	baseVersion: string | null | undefined,
+ ): Step | null {
++	if (baseVersion === undefined) {
++		return {
++			name: "version",
++			verdict: "UNKNOWN",
++			advisory: true,
++			detail:
++				"Could not read the base connector version; cannot determine version history.",
++		};
++	}
+ 	if (baseVersion !== null) return null;
+ 	const version = typeof manifest.version === "string" ? manifest.version : "";
+ 	if (version === "0.1.0") {
+@@ -405,7 +414,7 @@ export const SHARED_HELPER_RULES: readonly SharedHelperRule[] = [
+  * error message; its default (/ECONN|ETIMEDOUT|timeout/i) matches neither.
+  */
+ const RETRYABLE_ERROR_THROWN =
+-	/throw\s+new\s+\w*Error\(\s*[`'"][^`'"\n]*(?:rate_?limit|_5xx|http_\$\{|\b429\b|\b5\d\d\b)/i;
++	/throw\s+new\s+\w*Error\(\s*[`'"][^`'"\n]*(?:rate[-_ ]?limit|_5xx|http_\$\{|\b429\b|\b5\d\d\b)/i;
+ /**
+  * The governor throws ConnectorRateLimitedError (`<name>_rate_limited`) when
+  * 429s persist. Unless the connector catches it, only `retryablePattern`
+diff --git a/packages/polyfill-connectors/scripts/h0082-defect.test.ts b/packages/polyfill-connectors/scripts/h0082-defect.test.ts
+new file mode 100644
+index 00000000..5bfb681a
+--- /dev/null
++++ b/packages/polyfill-connectors/scripts/h0082-defect.test.ts
+@@ -0,0 +1,26 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { checkSharedHelpers, checkVersion } from "./conformance-readiness.ts";
++
++test("reports an unreadable base without treating a missing connector as unknown", () => {
++	const manifest = { version: "0.1.0" };
++	assert.equal(checkVersion(manifest, undefined)?.verdict, "UNKNOWN");
++	assert.equal(checkVersion(manifest, null)?.verdict, "PASS");
++	assert.equal(checkVersion(manifest, "0.0.9"), null);
++});
++
++test("a thrown rate-limit message requires retry configuration", () => {
++	const source =
++		'runConnector({ collect() { throw new Error("rate-limit reached"); } });';
++	assert.notEqual(checkSharedHelpers(source, {}).verdict, "PASS");
++	assert.equal(
++		checkSharedHelpers(
++			source.replace("collect()", "retryablePattern: /rate-limit/, collect()"),
++			{},
++		).verdict,
++		"PASS",
++	);
++});

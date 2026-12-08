@@ -1,0 +1,880 @@
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+index 3603a13e..b37b8c28 100644
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -3823,7 +3823,7 @@
+ 				},
+ 				"connector_key": "character-ai",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
+-				"version": "0.1.18",
++				"version": "0.1.19",
+ 				"display_name": "Character.AI",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -4714,7 +4714,7 @@
+ 				},
+ 				"connector_key": "chatgpt",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
+-				"version": "0.3.30",
++				"version": "0.3.31",
+ 				"protocol_capabilities": ["BLOB"],
+ 				"display_name": "ChatGPT",
+ 				"brand": {
+diff --git a/connectors/character_ai/index.ts b/connectors/character_ai/index.ts
+index 2455bb5f..8fe8bd54 100644
+--- a/connectors/character_ai/index.ts
++++ b/connectors/character_ai/index.ts
+@@ -119,8 +119,6 @@ import {
+ const HOME = "https://character.ai/";
+ const ORIGIN = "https://character.ai";
+ const REQUEST_TIMEOUT_MS = 30_000;
+-const MAX_CHAT_LIST_PAGES = 200;
+-const MAX_TURN_PAGES = 2000;
+ const PAGE_DELAY_MS = 150;
+ 
+ type PageHandle = BrowserCollectContext["page"];
+@@ -139,6 +137,7 @@ export interface NeoResponse {
+ 	/** The body was not JSON (an HTML or plain-text page from a JSON endpoint). */
+ 	nonJson: boolean;
+ 	noToken: boolean;
++	malformedToken?: boolean;
+ 	status: number;
+ 	wrongOrigin: boolean;
+ }
+@@ -182,9 +181,14 @@ export function neoFetch(
+ 			const match = (document.cookie || "").match(
+ 				/(?:^|;\s*)HTTP_AUTHORIZATION=([^;]+)/,
+ 			);
+-			token = match?.[1]
+-				? decodeURIComponent(match[1]).replace(/^"|"$/g, "")
+-				: null;
++			try {
++				token = match?.[1]
++					? decodeURIComponent(match[1]).replace(/^"|"$/g, "")
++					: null;
++			} catch {
++				// An unreadable local cookie does not prove the owner signed out.
++				return { ...empty, malformedToken: true };
++			}
+ 		}
+ 		if (typeof token !== "string" || token.length === 0) {
+ 			return { ...empty, noToken: true };
+@@ -278,6 +282,13 @@ function classifyFailure(
+ 			"character_ai_auth_failed: the browser tab is not on character.ai",
+ 		);
+ 	}
++	if (response.malformedToken) {
++		return new NeoRequestError(
++			"unavailable",
++			0,
++			"character_ai_interrupted: the browser session cookie could not be read",
++		);
++	}
+ 	if (response.noToken) {
+ 		return new NeoRequestError(
+ 			"auth",
+@@ -754,7 +765,6 @@ function fetchChats(page: PageHandle): Promise<WalkResult<ChatRow>> {
+ 			return parseChatsPage(await neoGetJson(page, "/chats/recent/", query));
+ 		},
+ 		keyOf: (row) => row.chatId,
+-		maxPages: MAX_CHAT_LIST_PAGES,
+ 	});
+ }
+ 
+@@ -768,7 +778,9 @@ interface GapOutcome {
+ 	message: string;
+ }
+ 
+-type TurnsOutcome = { ok: true; turns: ApiTurn[] } | GapOutcome;
++type TurnsOutcome =
++	| { ok: true; turns: ApiTurn[]; foreignTurns: number }
++	| GapOutcome;
+ 
+ function gapOutcome(
+ 	reason: GapReason,
+@@ -809,7 +821,6 @@ async function fetchTurns(
+ 				);
+ 			},
+ 			keyOf: (turn) => turn.turn_key.turn_id,
+-			maxPages: MAX_TURN_PAGES,
+ 		});
+ 	} catch (error) {
+ 		if (error instanceof NeoRequestError && error.kind === "not_found") {
+@@ -836,7 +847,7 @@ async function fetchTurns(
+ 			`turn list ${walk.reason}`,
+ 		);
+ 	}
+-	return { ok: true, turns: walk.items };
++	return { ok: true, turns: walk.items, foreignTurns: walk.unkeyed };
+ }
+ 
+ interface TurnSort {
+@@ -1164,21 +1175,26 @@ async function processChat(
+ 		}
+ 		return { status: "withheld", recordInScope, recordEmitted: false };
+ 	}
+-	const { turns } = outcome;
++	const { turns, foreignTurns } = outcome;
+ 	// A chat outside the chats scope is read only for its messages: its
+ 	// record is not emitted (the runtime would drop it, and a dropped record
+ 	// holds back the run's bounded progress).
+-	const recordEmitted = recordInScope && wholeInWindow(scope, turns);
++	const recordEmitted =
++		recordInScope && wholeInWindow(scope, turns) && foreignTurns === 0;
+ 	if (recordEmitted) {
+ 		const parent = chat.character_name
+ 			? chat
+ 			: { ...chat, character_name: characterNameFromTurns(chat, turns) };
+ 		await ctx.emitRecord("chats", buildChatRecord(parent, hydrationOf(turns)));
+-	} else if (recordInScope) {
++	} else if (recordInScope && foreignTurns === 0) {
+ 		connectorDiagnostic("character_ai", "chat_record_past_window", {});
+ 	}
+ 	if (!scope.wantMessages) {
+-		return { status: "emitted", recordInScope, recordEmitted };
++		return {
++			status: foreignTurns > 0 ? "withheld" : "emitted",
++			recordInScope,
++			recordEmitted,
++		};
+ 	}
+ 	deps.tally.turnsRead += turns.length;
+ 	const sorted = sortTurns(scopedTurns(scope, turns));
+@@ -1190,6 +1206,13 @@ async function processChat(
+ 	// stored as it is keeps the chat as a gap (it is not covered), but no
+ 	// longer holds back the rest of the chat.
+ 	await emitTurns(ctx, sorted.storable);
++	if (foreignTurns > 0) {
++		await recordGap(ctx, chat.chat_id, gapOutcome(
++			"retry_exhausted", "chat_turns_unreadable",
++			`${foreignTurns} turn(s) belonged to a different chat and were skipped`,
++		), deps);
++		return { status: "withheld", recordInScope, recordEmitted: false };
++	}
+ 	const [unstorable] = sorted.unstorable;
+ 	if (unstorable) {
+ 		await recordGap(
+diff --git a/connectors/character_ai/manifest.json b/connectors/character_ai/manifest.json
+index 6d7e106f..a5f05a68 100644
+--- a/connectors/character_ai/manifest.json
++++ b/connectors/character_ai/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "character-ai",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
+-	"version": "0.1.18",
++	"version": "0.1.19",
+ 	"display_name": "Character.AI",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/character_ai/parsers.test.ts b/connectors/character_ai/parsers.test.ts
+index e6823e2a..5ffcf1d1 100644
+--- a/connectors/character_ai/parsers.test.ts
++++ b/connectors/character_ai/parsers.test.ts
+@@ -105,6 +105,7 @@ interface FakePageOptions {
+ 	/** The next N page.evaluate calls reject as if the page navigated under them. */
+ 	interruptions?: { count: number };
+ 	title?: string;
++	cookie?: string;
+ }
+ 
+ function fakePage(
+@@ -157,7 +158,7 @@ function fakePage(
+ 			Object.defineProperty(globalThis, "document", {
+ 				configurable: true,
+ 				value: {
+-					cookie: "",
++					cookie: opts.cookie ?? "",
+ 					title: opts.title ?? "character.ai",
+ 					getElementById: (id: string) =>
+ 						id === "__NEXT_DATA__" ? { textContent: nextData } : null,
+@@ -373,17 +374,23 @@ test("chat list fixture parses; an empty next_token ends the list", () => {
+ 	assert.equal(record.character_name, "Synthetic character_name 4 lorem");
+ });
+ 
+-test("turns fixture parses with a next token, and turns from another chat are refused", () => {
++test("turns fixture parses with a next token, and turns from another chat are counted without dropping own turns", () => {
+ 	const page = parseTurnsPage(
+ 		fixture("get-neo-turns-uuid.json"),
+ 		FIXTURE_CHAT_ID,
+ 	);
+ 	assert.equal(page.items.length, 3);
+ 	assert.ok(page.nextToken);
+-	assert.throws(
+-		() => parseTurnsPage(fixture("get-neo-turns-uuid.json"), CHAT_IDS[1] ?? ""),
+-		CharacterAiPayloadError,
++	const foreign = turnsFor(CHAT_IDS[1] ?? "");
++	const own = fixture("get-neo-turns-uuid.json");
++	assert.ok(Array.isArray(own.turns) && Array.isArray(foreign.turns));
++	const mixed = parseTurnsPage(
++		{ ...own, turns: [...own.turns, foreign.turns[0]] },
++		FIXTURE_CHAT_ID,
+ 	);
++	assert.deepEqual(mixed.items, page.items);
++	assert.equal(mixed.unkeyed, 1);
++	assert.equal(mixed.foreignOnly, false);
+ 	assert.throws(
+ 		() => parseTurnsPage({ turns: "nope" }, FIXTURE_CHAT_ID),
+ 		/character_ai_invalid_payload/,
+@@ -1704,6 +1711,31 @@ function sessionArgs(
+ 
+ const noDelay = async (): Promise<void> => {};
+ 
++test("malformed cookie is unreadable, not signed out or a sign-in handoff", async () => {
++	const page = fakePage(defaultRoute(), [], {
++		token: null,
++		cookie: "HTTP_AUTHORIZATION=%",
++	});
++	const session = sessionArgs(page);
++	assert.equal(await checkCharacterAiSession(page), "unknown");
++	await assert.rejects(ensureCharacterAiSession(session.args, noDelay), /character_ai_interrupted/);
++	assert.deepEqual(session.handoffs, []);
++});
++
++test("foreign-only turn pages advance to the next token; unbounded walk reaches the last page", async () => {
++	const other = CHAT_IDS[1] ?? "";
++	const result = await walkTokenPages({
++		keyOf: (turn) => turn.turn_key.turn_id,
++		fetchPage: async (token) => parseTurnsPage(
++			token === null ? turnsFor(other, "next") : turnsFor(FIXTURE_CHAT_ID, null),
++			FIXTURE_CHAT_ID,
++		),
++	});
++	assert.equal(result.complete, true);
++	assert.equal(result.unkeyed, 3);
++	assert.equal(result.items.length, 3);
++});
++
+ test("a signed-in page is verified in place and never moved", async () => {
+ 	const visits: string[] = [];
+ 	const session = sessionArgs(fakePage(defaultRoute(), [], { visits }));
+diff --git a/connectors/character_ai/parsers.ts b/connectors/character_ai/parsers.ts
+index 884665de..c85d5f85 100644
+--- a/connectors/character_ai/parsers.ts
++++ b/connectors/character_ai/parsers.ts
+@@ -41,6 +41,8 @@ export interface Page<T> {
+ 	nextToken: string | null;
+ 	/** Rows on this page that carry no usable key: nothing can account for them. */
+ 	unkeyed?: number;
++	/** A nonempty turn page whose rows all explicitly name other chats. */
++	foreignOnly?: boolean;
+ }
+ 
+ /** The end of a list is an explicit empty (or null) `meta.next_token`; the schema requires the field. */
+@@ -123,16 +125,15 @@ export function parseTurnsPage(json: unknown, chatId: string): Page<ApiTurn> {
+ 	if (!parsed.success) {
+ 		throw new CharacterAiPayloadError("turns", issuesOf(parsed.error));
+ 	}
+-	const foreign = parsed.data.turns.find(
+-		(turn) => turn.turn_key.chat_id !== chatId,
++	const items = parsed.data.turns.filter(
++		(turn) => turn.turn_key.chat_id === chatId,
+ 	);
+-	if (foreign) {
+-		throw new CharacterAiPayloadError(
+-			"turns",
+-			"a turn belongs to a different chat than the one requested",
+-		);
+-	}
+-	return { items: parsed.data.turns, nextToken: nextTokenOf(parsed.data.meta) };
++	const foreign = parsed.data.turns.length - items.length;
++	return {
++		items,
++		nextToken: nextTokenOf(parsed.data.meta),
++		...(foreign > 0 ? { unkeyed: foreign, foreignOnly: items.length === 0 } : {}),
++	};
+ }
+ 
+ /**
+@@ -401,20 +402,22 @@ export type WalkResult<T> =
+  * Walk a next-token list until the source itself says it ended: a page with
+  * no next token. An empty page ends the list only when it carries no next
+  * token either. A repeated token, an empty page that still claims a
+- * continuation, a non-empty page that adds nothing new, or the page cap stop
+- * the walk as INCOMPLETE, never as a finished list.
++ * continuation, or a page that adds nothing new stops the walk as INCOMPLETE.
++ * A page whose rows are positively identified as belonging to other chats
++ * can still advance. Production ends at the provider's terminal token, not
++ * at a fixed chat or turn count.
+  */
+ export async function walkTokenPages<T>(args: {
+ 	fetchPage: (token: string | null) => Promise<Page<T>>;
+ 	keyOf: (item: T) => string;
+-	maxPages: number;
++	maxPages?: number;
+ }): Promise<WalkResult<T>> {
+ 	const items: T[] = [];
+ 	const seenKeys = new Set<string>();
+ 	const seenTokens = new Set<string>();
+ 	let token: string | null = null;
+ 	let unkeyed = 0;
+-	for (let pageIndex = 0; pageIndex < args.maxPages; pageIndex += 1) {
++	for (let pageIndex = 0; args.maxPages === undefined || pageIndex < args.maxPages; pageIndex += 1) {
+ 		const page = await args.fetchPage(token);
+ 		unkeyed += page.unkeyed ?? 0;
+ 		let added = 0;
+@@ -437,7 +440,7 @@ export async function walkTokenPages<T>(args: {
+ 				reason: "an empty page still carried a next-page token",
+ 			};
+ 		}
+-		if (added === 0) {
++		if (added === 0 && !page.foreignOnly) {
+ 			return {
+ 				complete: false,
+ 				items,
+diff --git a/connectors/chatgpt/full-history-journey.test.ts b/connectors/chatgpt/full-history-journey.test.ts
+index 04f4b24f..7c7d54ae 100644
+--- a/connectors/chatgpt/full-history-journey.test.ts
++++ b/connectors/chatgpt/full-history-journey.test.ts
+@@ -9,6 +9,8 @@ import { NO_DETAIL_WAITS } from "./__fixtures__/empty-conversation-details.ts";
+ import { makePagingApi } from "./__fixtures__/paging-conversation-api.ts";
+ import {
+ 	ChatGptRecoverableRetryExhaustedError,
++	runCustomGptsStream,
++	runSharedConversationsStream,
+ 	runConversationsAndMessagesStreams,
+ } from "./index.ts";
+ import { validateRecord } from "./schemas.ts";
+@@ -202,3 +204,65 @@ test("ChatGPT conversation history drains four primary pages and a page-three re
+ 	);
+ 	assert.deepEqual(resumed.cursor, complete.cursor);
+ });
++
++test("owned lists follow a documented next page after an empty page", async () => {
++	const calls: string[] = [];
++	const harness = makeRecordingEmit(validateRecord);
++	const api: ChatGptApi = {
++		auth: async () => { throw new Error("unexpected auth"); },
++		fetch: async (path = "") => {
++			calls.push(path);
++			if (path.includes("gizmos")) {
++				return {
++					status: 200,
++					json: path.includes("cursor=next")
++						? { items: [{ id: "g-later", display_name: "Later GPT" }], cursor: null }
++						: { items: [], cursor: "next" },
++				};
++			}
++			return {
++				status: 200,
++				json: path.includes("offset=100")
++					? { items: [{ share_id: "s-later", conversation_id: "c-later", title: "Later share", create_time: 1700000000 }], total: 101 }
++					: { items: [], total: 101 },
++			};
++		},
++	};
++	const deps = {
++		api,
++		emit: harness.emit,
++		emitRecord: harness.emitRecord,
++		progress: async () => {},
++		requested: new Map(),
++	};
++	await runCustomGptsStream(deps);
++	await runSharedConversationsStream(deps);
++	assert.deepEqual(calls.map((path) => new URL(path, "https://example.test").pathname), [
++		"/gizmos/mine", "/gizmos/mine", "/shared_conversations", "/shared_conversations",
++	]);
++	assert.deepEqual(harness.emitted.map((record) => record.stream), ["custom_gpts", "shared_conversations"]);
++});
++
++test("a custom GPT page that repeats IDs is retryable and never checkpoints", async () => {
++	const harness = makeRecordingEmit(validateRecord);
++	let calls = 0;
++	const api: ChatGptApi = {
++		auth: async () => { throw new Error("unexpected auth"); },
++		fetch: async () => ({
++			status: 200,
++			json: {
++				items: [{ id: "g-only", display_name: "Only GPT" }],
++				cursor: ++calls === 1 ? "next" : null,
++			},
++		}),
++	};
++	await runCustomGptsStream({
++		api, emit: harness.emit, emitRecord: harness.emitRecord,
++		progress: async () => {}, requested: new Map(),
++	});
++	assert.equal(harness.emitted.length, 1);
++	const skip = harness.protocolMessages.find((message) => message.type === "SKIP_RESULT");
++	assert.ok(skip?.type === "SKIP_RESULT");
++	assert.equal(skip.recovery_hint?.retryable, true);
++	assert.ok(harness.protocolMessages.every((message) => message.type !== "STATE" && message.type !== "DETAIL_COVERAGE"));
++});
+diff --git a/connectors/chatgpt/index.ts b/connectors/chatgpt/index.ts
+index 857da02c..ad8dad53 100644
+--- a/connectors/chatgpt/index.ts
++++ b/connectors/chatgpt/index.ts
+@@ -3250,7 +3250,6 @@ export async function processConversationDetail(
+ }
+ 
+ const PAGINATION_SAFETY_LIMIT = 5000;
+-const GIZMO_MAX_PAGES = 50;
+ // Bound each search walk for scheduling; a saved boundary resumes the older history next run.
+ const CONVERSATION_SEARCH_SLICE = 5000;
+ 
+@@ -3472,6 +3471,16 @@ function buildChatGptRejectAwareFullScanCoverageMessage(
+ 	});
+ }
+ 
++function reportOwnedListStalled(deps: StreamDeps, stream: "custom_gpts" | "shared_conversations"): void {
++	deps.emit({
++		type: "SKIP_RESULT",
++		stream,
++		reason: "owned_list_stalled",
++		message: "The source did not advance, so this run could not verify the full list.",
++		recovery_hint: { action: "retry_by_runtime", retryable: true },
++	});
++}
++
+ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
+ 	deps.emit({
+ 		type: "PROGRESS",
+@@ -3481,17 +3490,9 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
+ 	let cursor: string | null = null;
+ 	let pages = 0;
+ 	let anyError = false;
+-	// The enumerated boundary: every gizmo `/gizmos/mine` listed across all pages,
+-	// counted here at the enumeration site. Deliberately NOT the emitted count —
+-	// a raw item `buildGizmoRecord` drops is still an item the source listed, and
+-	// aliasing the two would let a run that dropped everything read as complete
+-	// (`DetailCoverageParams.considered`).
+-	let considered = 0;
+-	// Items actually emitted. A rejected item (no usable id) is neither emitted
+-	// nor suppressed-as-unchanged (no fingerprint gate on this stream), so it
+-	// does NOT count toward `covered` — leaving `considered > covered` on any
+-	// run with a reject, per `DetailCoverageParams.covered`'s contract.
+-	let covered = 0;
++	const ids = new Set<string>();
++	const cursors = new Set<string>();
++	let rejected = 0;
+ 	do {
+ 		const qs = cursor
+ 			? `?cursor=${encodeURIComponent(cursor)}&limit=100`
+@@ -3515,46 +3516,29 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
+ 			anyError = true;
+ 			break;
+ 		}
+-		considered += page.items.length;
++		const before = ids.size;
++		const rejectedBefore = rejected;
+ 		for (const raw of page.items) {
+ 			const rec = buildGizmoRecord(raw);
+-			if (rec) {
+-				await deps.emitRecord("custom_gpts", rec);
+-				covered += 1;
+-			} else {
++			if (typeof rec?.id !== "string" || !rec.id.trim()) {
++				rejected += 1;
+ 				emitChatGptShapeCheckFailed("custom_gpts", raw, "missing id");
++				continue;
+ 			}
++			if (ids.has(rec.id)) continue;
++			ids.add(rec.id);
++			await deps.emitRecord("custom_gpts", rec);
+ 		}
+-		// Cursor pagination is gizmo-specific (the other list endpoints in this
+-		// file use offset/limit), so it is read directly off the parsed body
+-		// here rather than folded into the shared classifier's generic item shape.
+-		cursor = (res.json?.cursor as string | null | undefined) ?? null;
++		const next = res.json?.cursor;
++		cursor = typeof next === "string" && next ? next : null;
+ 		pages += 1;
+-		if (pages > GIZMO_MAX_PAGES) {
+-			if (cursor !== null) {
+-				// The source handed back another cursor — there is genuinely more to
+-				// list — and the cap stopped the walk before following it. Treated
+-				// identically to a fetch/parse failure: the enumerated boundary is a
+-				// truncated prefix, not the whole account, so it must not prove
+-				// coverage or commit STATE below.
+-				deps.emit({
+-					type: "SKIP_RESULT",
+-					stream: "custom_gpts",
+-					reason: "pagination_cap_truncated",
+-					message: `gizmos/mine pagination stopped at the ${GIZMO_MAX_PAGES}-page safety cap with more pages remaining`,
+-					recovery_hint: {
+-						action: "retry_on_connector_upgrade",
+-						retryable: false,
+-					},
+-					diagnostics: { pages, considered },
+-				});
+-				anyError = true;
+-			}
+-			// cursor === null here means the last page ALSO happened to be the
+-			// final one (no more cursor to follow) — the cap and natural
+-			// completion coincided, so this is honest completion, not truncation.
++		if ((cursor !== null && cursors.has(cursor)) ||
++			(page.items.length > 0 && ids.size === before && rejected === rejectedBefore)) {
++			reportOwnedListStalled(deps, "custom_gpts");
++			anyError = true;
+ 			break;
+ 		}
++		if (cursor !== null) cursors.add(cursor);
+ 	} while (cursor);
+ 	if (!anyError) {
+ 		deps.emit({
+@@ -3562,19 +3546,12 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
+ 			stream: "custom_gpts",
+ 			cursor: { fetched_at: stateFetchedAt(deps) },
+ 		});
+-		// `custom_gpts` is a full scan with no detail-hydration phase, so the
+-		// enumerated boundary is its own coverage. Emitting this only on a clean
+-		// pass is the point: an account that owns zero gizmos then proves
+-		// considered === covered === 0 instead of leaving a committed checkpoint
+-		// with no positive evidence behind it, while every failure path above
+-		// breaks out before reaching here and proves nothing. `covered` may be
+-		// strictly less than `considered` when a listed gizmo was rejected for a
+-		// missing id — see the reject-tracking comment above.
++		// A clean walk counts each owned ID once; rejected rows are not covered.
+ 		deps.emit(
+ 			buildChatGptRejectAwareFullScanCoverageMessage(
+ 				"custom_gpts",
+-				considered,
+-				covered,
++				ids.size + rejected,
++				ids.size,
+ 			),
+ 		);
+ 	}
+@@ -3602,6 +3579,7 @@ export async function runSharedConversationsStream(
+ 	const limit = 100;
+ 	let sawError = false;
+ 	let sawRejected = false;
++	let crossedEmptyPage = false;
+ 	let page = 0;
+ 	// The enumerated boundary: every share `/shared_conversations` listed across
+ 	// all pages, counted here at the enumeration site. Deliberately NOT the
+@@ -3617,10 +3595,11 @@ export async function runSharedConversationsStream(
+ 	let covered = 0;
+ 	const seenShareIds = new Set<string>();
+ 	for (;;) {
++		const reply = await deps.api.fetch(
++			`/shared_conversations?offset=${offset}&limit=${limit}&order=created`,
++		);
+ 		const classified = classifyChatGptListPage<RawSharedConversation>(
+-			await deps.api.fetch(
+-				`/shared_conversations?offset=${offset}&limit=${limit}&order=created`,
+-			),
++			reply,
+ 			{
+ 				stream: "shared_conversations",
+ 				endpointLabel: "shared_conversations",
+@@ -3636,7 +3615,19 @@ export async function runSharedConversationsStream(
+ 			break;
+ 		}
+ 		const { items } = classified;
++		const total = reply.json?.total;
++		const more =
++			typeof total === "number" &&
++			Number.isSafeInteger(total) &&
++			offset + items.length < total;
+ 		if (!items.length) {
++			if (more) {
++				// Shared links use offset/limit and report the inventory total.
++				// An empty page below that total is not the end of the inventory.
++				crossedEmptyPage = true;
++				offset += limit;
++				continue;
++			}
+ 			break;
+ 		}
+ 		// A share listed again on a later page (the list shifted under the
+@@ -3645,7 +3636,7 @@ export async function runSharedConversationsStream(
+ 		let fresh = 0;
+ 		let repeated = 0;
+ 		for (const s of items) {
+-			const rec = buildSharedConversationRecord(s);
++			const rec = s && typeof s === "object" ? buildSharedConversationRecord(s) : null;
+ 			if (!rec) {
+ 				considered += 1;
+ 				sawRejected = true;
+@@ -3682,31 +3673,14 @@ export async function runSharedConversationsStream(
+ 			sawError = true;
+ 			break;
+ 		}
+-		if (items.length < limit) {
+-			break;
+-		}
++		if (!more && items.length < limit) break;
+ 		offset += items.length;
+-		if (offset > PAGINATION_SAFETY_LIMIT) {
+-			// Reaching this line means the just-fetched page was a FULL page
+-			// (`items.length === limit`, or the `items.length < limit` check above
+-			// would already have broken the loop) — the source has more to give
+-			// and the cap stopped the walk short of it. Treated identically to a
+-			// fetch/parse failure: the enumerated boundary is a truncated prefix,
+-			// not the whole account.
+-			deps.emit({
+-				type: "SKIP_RESULT",
+-				stream: "shared_conversations",
+-				reason: "pagination_cap_truncated",
+-				message: `shared_conversations pagination stopped at the ${PAGINATION_SAFETY_LIMIT}-item safety cap with more items remaining`,
+-				recovery_hint: {
+-					action: "retry_on_connector_upgrade",
+-					retryable: false,
+-				},
+-				diagnostics: { offset, considered },
+-			});
+-			sawError = true;
+-			break;
+-		}
++	}
++	// Salvage later shares, but an empty slot in a nonempty inventory does
++	// not prove an exhaustive scan and must not prune existing fingerprints.
++	if (!sawError && crossedEmptyPage) {
++		reportOwnedListStalled(deps, "shared_conversations");
++		sawError = true;
+ 	}
+ 	if (!sawError) {
+ 		// Only prune after a clean full pass — an aborted/errored scan or a
+diff --git a/connectors/chatgpt/integration.test.ts b/connectors/chatgpt/integration.test.ts
+index 133cc885..047e7aa5 100644
+--- a/connectors/chatgpt/integration.test.ts
++++ b/connectors/chatgpt/integration.test.ts
+@@ -10358,12 +10358,7 @@ test("runCustomGptsStream: paginates gizmos/mine and emits STATE when complete",
+ 	);
+ });
+ 
+-test("runCustomGptsStream: hitting the GIZMO_MAX_PAGES safety cap with a cursor still present is truncation — no coverage, no STATE", async () => {
+-	// An account with more gizmos than 50 full pages can list. Every page
+-	// returns a fresh cursor (the source genuinely has more), so the cap fires
+-	// WHILE there is still more to walk — the exact scenario the review's
+-	// Finding 1 named as previously invisible to this fix's own
+-	// coverage/cursor machinery.
++test("custom GPTs reach the provider end beyond the former cap", async () => {
+ 	const harness = makeRecordingEmit(validateRecord);
+ 	let calls = 0;
+ 	const api: ChatGptApi = {
+@@ -10375,7 +10370,7 @@ test("runCustomGptsStream: hitting the GIZMO_MAX_PAGES safety cap with a cursor
+ 			return {
+ 				status: 200,
+ 				json: {
+-					cursor: `page-${calls + 1}`,
++					cursor: calls < 52 ? `page-${calls + 1}` : null,
+ 					items: [{ id: `g-${calls}`, display_name: `GPT ${calls}` }],
+ 				},
+ 			};
+@@ -10391,34 +10386,11 @@ test("runCustomGptsStream: hitting the GIZMO_MAX_PAGES safety cap with a cursor
+ 
+ 	await runCustomGptsStream(deps);
+ 
+-	assert.ok(
+-		calls > 50,
+-		"sanity: the walk actually reached past the 50-page cap",
+-	);
+-	assert.equal(
+-		harness.emitted.filter((r) => r.stream === "custom_gpts").length > 0,
+-		true,
+-		"gizmos genuinely listed before the cap still emit — only the coverage CLAIM is withheld",
+-	);
++	assert.equal(calls, 52);
+ 	const coverage = customGptsCoverage(harness.protocolMessages);
+-	assert.equal(
+-		coverage,
+-		undefined,
+-		"a cap-truncated scan must not claim coverage over its partial prefix",
+-	);
+-	assert.equal(
+-		harness.protocolMessages.filter(
+-			(m) => m.type === "STATE" && m.stream === "custom_gpts",
+-		).length,
+-		0,
+-		"a cap-truncated scan must not commit STATE",
+-	);
+-	const skip = harness.protocolMessages.find(
+-		(m): m is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
+-			m.type === "SKIP_RESULT",
+-	);
+-	assert.ok(skip);
+-	assert.equal(skip.reason, "pagination_cap_truncated");
++	assert.equal(coverage?.covered, 52);
++	assert.ok(harness.protocolMessages.some((message) => message.type === "STATE"));
++
+ });
+ 
+ test("runCustomGptsStream: hitting the GIZMO_MAX_PAGES cap exactly when the source also runs out (no next cursor) is honest completion", async () => {
+@@ -11073,12 +11045,7 @@ test("runSharedConversationsStream: a short last page that overlaps the previous
+ 	assert.equal(coverage.covered, 101);
+ });
+ 
+-test("runSharedConversationsStream: hitting the PAGINATION_SAFETY_LIMIT with more full pages remaining is truncation — no coverage, no STATE, no fingerprint pruning", async () => {
+-	// 51 full (100-item) pages so offset crosses the 5000-item safety cap while
+-	// every page is still full — unambiguous proof there was more to list.
+-	// Finding 1's concrete scenario: this must not (a) prune fingerprint
+-	// carry-forward entries the walk never observed, or (b) emit a false
+-	// considered===covered proof of completeness.
++test("shared links reach the provider end beyond the former cap", async () => {
+ 	const harness = makeRecordingEmit(validateRecord);
+ 	let calls = 0;
+ 	const api: ChatGptApi = {
+@@ -11093,7 +11060,7 @@ test("runSharedConversationsStream: hitting the PAGINATION_SAFETY_LIMIT with mor
+ 				title: `Share ${calls}-${idx}`,
+ 				create_time: 1_700_000_000,
+ 			}));
+-			return { status: 200, json: { items } };
++			return { status: 200, json: { items: calls <= 52 ? items : [] } };
+ 		},
+ 	};
+ 	const deps: StreamDeps = {
+@@ -11108,36 +11075,11 @@ test("runSharedConversationsStream: hitting the PAGINATION_SAFETY_LIMIT with mor
+ 
+ 	await runSharedConversationsStream(deps);
+ 
+-	assert.ok(
+-		calls > 50,
+-		"sanity: the walk actually paged past the 5000-item cap",
+-	);
+-	assert.equal(
+-		harness.emitted.filter((r) => r.stream === "shared_conversations").length >
+-			0,
+-		true,
+-		"shares genuinely listed before the cap still emit — only the coverage CLAIM is withheld",
+-	);
++	assert.equal(calls, 53);
+ 	const coverage = sharedConversationsCoverage(harness.protocolMessages);
+-	assert.equal(
+-		coverage,
+-		undefined,
+-		"a cap-truncated scan must not claim coverage over its partial prefix",
+-	);
+-	const states = harness.protocolMessages.filter(
+-		(m) => m.type === "STATE" && m.stream === "shared_conversations",
+-	);
+-	assert.equal(
+-		states.length,
+-		0,
+-		"a cap-truncated scan must not commit STATE (and therefore never prunes fingerprints)",
+-	);
+-	const skip = harness.protocolMessages.find(
+-		(m): m is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
+-			m.type === "SKIP_RESULT",
+-	);
+-	assert.ok(skip);
+-	assert.equal(skip.reason, "pagination_cap_truncated");
++	assert.equal(coverage?.covered, 5200);
++	assert.ok(harness.protocolMessages.some((message) => message.type === "STATE"));
++
+ });
+ 
+ test("runSharedConversationsStream: 404 → SKIP_RESULT('not_available'), no record", async () => {
+diff --git a/connectors/chatgpt/manifest.json b/connectors/chatgpt/manifest.json
+index ce4413b4..d6d2bf1a 100644
+--- a/connectors/chatgpt/manifest.json
++++ b/connectors/chatgpt/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "chatgpt",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
+-	"version": "0.3.30",
++	"version": "0.3.31",
+ 	"protocol_capabilities": ["BLOB"],
+ 	"display_name": "ChatGPT",
+ 	"brand": {
+diff --git a/connectors/chatgpt/parsers.test.ts b/connectors/chatgpt/parsers.test.ts
+index a28857bc..5245c9ca 100644
+--- a/connectors/chatgpt/parsers.test.ts
++++ b/connectors/chatgpt/parsers.test.ts
+@@ -967,7 +967,7 @@ test("buildMemoryRecord: falls back from content to name", () => {
+ 		updated_at: "2024-01-01T00:00:00Z",
+ 	});
+ 	assert.equal(rec?.content, "remember this");
+-	assert.equal(rec?.updated_at, "2024-01-01T00:00:00Z");
++	assert.equal(rec?.updated_at, "2024-01-01T00:00:00.000Z");
+ });
+ 
+ test("buildMemoryRecord: carries type through when present", () => {
+@@ -987,7 +987,7 @@ test("buildMemoryRecord: created_at comes from created_timestamp (epoch seconds)
+ 		updated_at: "2025-10-02T12:00:00Z",
+ 	});
+ 	assert.equal(dated?.created_at, "2025-10-02T12:00:00.000Z");
+-	assert.equal(dated?.updated_at, "2025-10-02T12:00:00Z");
++	assert.equal(dated?.updated_at, "2025-10-02T12:00:00.000Z");
+ });
+ 
+ test("buildMemoryRecord: reads the legacy created_at / createdAt / updatedAt aliases", () => {
+@@ -998,7 +998,7 @@ test("buildMemoryRecord: reads the legacy created_at / createdAt / updatedAt ali
+ 		updatedAt: "2025-03-02T00:00:00Z",
+ 	});
+ 	assert.equal(snake?.created_at, "2025-03-01T00:00:00.000Z");
+-	assert.equal(snake?.updated_at, "2025-03-02T00:00:00Z");
++	assert.equal(snake?.updated_at, "2025-03-02T00:00:00.000Z");
+ 	const camel = buildMemoryRecord({
+ 		id: "m-camel",
+ 		content: "synthetic",
+@@ -1008,7 +1008,7 @@ test("buildMemoryRecord: reads the legacy created_at / createdAt / updatedAt ali
+ 	});
+ 	assert.equal(camel?.created_at, "2025-04-01T00:00:00.000Z");
+ 	// legacy precedence: updated_at wins over updatedAt
+-	assert.equal(camel?.updated_at, "2025-04-02T00:00:00Z");
++	assert.equal(camel?.updated_at, "2025-04-02T00:00:00.000Z");
+ 	// legacy precedence: created_at wins over createdAt; created_timestamp is the fallback
+ 	const both = buildMemoryRecord({
+ 		id: "m-both",
+@@ -1035,11 +1035,22 @@ test("buildMemoryRecord: created_at is null for an undated memory", () => {
+ 		updated_at: "2024-01-01T00:00:00Z",
+ 	});
+ 	assert.equal(nullTs?.created_at, null);
+-	assert.equal(nullTs?.updated_at, "2024-01-01T00:00:00Z");
++	assert.equal(nullTs?.updated_at, "2024-01-01T00:00:00.000Z");
+ 	const absent = buildMemoryRecord({ id: "m-absent", content: "synthetic" });
+ 	assert.equal(absent?.created_at, null);
+ });
+ 
++test("buildMemoryRecord normalizes the last change without dropping undated memories", () => {
++	const value = buildMemoryRecord({ id: "memory", updated_at: "2025-10-02T14:00:00+02:00" });
++	assert.equal(value?.updated_at, "2025-10-02T12:00:00.000Z");
++	const undated = buildMemoryRecord({ id: "undated", updated_at: "not a date" });
++	assert.ok(undated);
++	assert.equal(undated.updated_at, null);
++	assert.equal(buildMemoryRecord({
++		id: "fallback", updated_at: "not a date", updatedAt: "2025-03-02T00:00:00Z",
++	})?.updated_at, "2025-03-02T00:00:00.000Z");
++});
++
+ test("buildMemoryRecord: type is null when absent", () => {
+ 	const rec = buildMemoryRecord({ id: "m1", content: "x" });
+ 	assert.equal(rec?.type, null);
+@@ -2177,7 +2188,7 @@ test("encodeToolCallStrings: array holes stay holes and an explicit undefined st
+ 	assert.equal(encodedUndefined[0], undefined);
+ });
+ 
+-test("buildMemoryRecord: an epoch-seconds updated_at becomes ISO; strings pass through", () => {
++test("buildMemoryRecord: an epoch-seconds updated_at or string becomes ISO", () => {
+ 	assert.equal(
+ 		buildMemoryRecord({ id: "m1", updated_at: 1700000000 } as never)
+ 			?.updated_at,
+@@ -2190,7 +2201,7 @@ test("buildMemoryRecord: an epoch-seconds updated_at becomes ISO; strings pass t
+ 	assert.equal(
+ 		buildMemoryRecord({ id: "m3", updated_at: "2024-01-01T00:00:00Z" })
+ 			?.updated_at,
+-		"2024-01-01T00:00:00Z",
++		"2024-01-01T00:00:00.000Z",
+ 	);
+ 	assert.equal(buildMemoryRecord({ id: "m4" })?.updated_at, null);
+ });
+diff --git a/connectors/chatgpt/parsers.ts b/connectors/chatgpt/parsers.ts
+index e0c9b694..c39f863f 100644
+--- a/connectors/chatgpt/parsers.ts
++++ b/connectors/chatgpt/parsers.ts
+@@ -715,11 +715,6 @@ export function extractMessage(
+ 
+ // ─── Memories ───────────────────────────────────────────────────────────
+ 
+-function memoryUpdatedAt(value: unknown): string | null {
+-	if (typeof value === "number") return tsToIso(value);
+-	return typeof value === "string" && value ? value : null;
+-}
+-
+ export function buildMemoryRecord(m: RawMemoryEntry): RecordData | null {
+ 	if (m.id === undefined) {
+ 		return null;
+@@ -731,8 +726,7 @@ export function buildMemoryRecord(m: RawMemoryEntry): RecordData | null {
+ 			tsToIso(m.created_at) ??
+ 			tsToIso(m.createdAt) ??
+ 			tsToIso(m.created_timestamp),
+-		// Strings pass through unchanged; an epoch number becomes ISO like created_at.
+-		updated_at: memoryUpdatedAt(m.updated_at || m.updatedAt),
++		updated_at: tsToIso(m.updated_at) ?? tsToIso(m.updatedAt),
+ 		type: m.type || null,
+ 	};
+ }

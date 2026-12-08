@@ -1,0 +1,133 @@
+diff --git a/connectors/netflix_export/parsers.test.ts b/connectors/netflix_export/parsers.test.ts
+index be10112c..bed73d71 100644
+--- a/connectors/netflix_export/parsers.test.ts
++++ b/connectors/netflix_export/parsers.test.ts
+@@ -19,6 +19,7 @@ import {
+ 	hashId,
+ 	inferDirectHistoryDateOrder,
+ 	inferDirectHistoryDateOrderFromRows,
++	parseCSVContentForValidation,
+ 	parseCSVFile,
+ 	parseCSVLine,
+ 	parseDirectHistoryDate,
+@@ -437,3 +438,16 @@ test("full-export timestamps reject calendar rollover but accept leap days", ()
+ 		"2024-02-29T23:59:00.000Z",
+ 	);
+ });
++
++test("parseCSV preserves a blank line inside a quoted field and skips inter-record blank lines", () => {
++	const parsed = parseCSVContentForValidation(
++		'Title,Date\n"First\n\nSecond",2024-01-15\n\nPlain,2024-01-16\n',
++	);
++	assert.equal(parsed.error, undefined);
++	assert.equal(parsed.malformedCount, 0);
++	assert.equal(parsed.rows.length, 2);
++	assert.equal(parsed.rows[0]?.title, "First\n\nSecond");
++	assert.equal(parsed.rows[0]?.date, "2024-01-15");
++	assert.equal(parsed.rows[1]?.title, "Plain");
++	assert.equal(parsed.rows[1]?.date, "2024-01-16");
++});
+diff --git a/connectors/netflix_export/parsers.ts b/connectors/netflix_export/parsers.ts
+index 4aef4718..955b1717 100644
+--- a/connectors/netflix_export/parsers.ts
++++ b/connectors/netflix_export/parsers.ts
+@@ -305,7 +305,13 @@ function parseCSVContent(content: string): {
+ 
+ 	for (let i = 1; i < lines.length; i += 1) {
+ 		const line = lines[i];
+-		if (!line) {
++		if (line === undefined) {
++			continue;
++		}
++		// A blank line between records makes no record, but a blank line
++		// inside a quoted field (currentLine still accumulating) is content:
++		// appending it below preserves the embedded newline.
++		if (line === "" && currentLine === "") {
+ 			continue;
+ 		}
+ 
+diff --git a/connectors/shopify/parsers.test.ts b/connectors/shopify/parsers.test.ts
+index ad51d5f8..c6b150c0 100644
+--- a/connectors/shopify/parsers.test.ts
++++ b/connectors/shopify/parsers.test.ts
+@@ -69,6 +69,8 @@ function synthCache(overrides: Partial<ApolloCache> = {}): ApolloCache {
+ for (const [label, price] of [
+ 	["split integer", "<span>$1</span><span>9.99</span>"],
+ 	["split currency and fraction", "<span>$</span><span>19</span><span>.99</span>"],
++	["whitespace around dollar split", "<span> $  </span> <span> 19 </span> <span> .99 </span>"],
++	["whitespace after incomplete dollar decimal", "<span>$19.</span> <span>99</span>"],
+ ]) {
+ 	test(`parseDomOrderCards preserves ${label} price fragments`, () => {
+ 		const orders = parseDomOrderCards(
+@@ -111,6 +113,24 @@ test("parseDomOrderCards preserves the decimal in an inline ISO price", () => {
+ 	assert.equal(order?.currency, "USD");
+ });
+ 
++test("parseDomOrderCards preserves ISO cents split inside the fractional digits", () => {
++	for (const price of [
++		"<span>12.</span><span>50 USD</span>",
++		"<span>12.5</span><span>0 USD</span>",
++		"<span>12</span><span>.50</span><span>USD</span>",
++	]) {
++		const [order] = parseDomOrderCards(`<div class="order-card"><a href="/orders/iso-fraction-split">Acme Goods</a><div>${price}</div><div>Shipped</div></div>`);
++		assert.equal(order?.totalCents, 1250, price);
++		assert.equal(order?.currency, "USD");
++	}
++});
++
++test("parseDomOrderCards keeps a whole-dollar price separate from an adjacent item count", () => {
++	const [order] = parseDomOrderCards('<div class="order-card"><a href="/orders/whole-dollar-items">Acme Goods</a><div><span>$19</span><span>2 items</span></div><div>Shipped</div></div>');
++	assert.equal(order?.totalCents, 1900);
++	assert.equal(order?.itemCount, 2);
++});
++
+ test("parseDomOrderCards preserves whole ISO and dollar-inline prices", () => {
+ 	for (const price of ["12.50 USD", "<span>$12</span><span>.50</span>"]) {
+ 		const [order] = parseDomOrderCards(`<div class="order-card"><a href="/orders/split-control">Shop</a><div>${price}</div></div>`);
+diff --git a/connectors/shopify/parsers.ts b/connectors/shopify/parsers.ts
+index 44ed8019..bfc09235 100644
+--- a/connectors/shopify/parsers.ts
++++ b/connectors/shopify/parsers.ts
+@@ -84,21 +84,28 @@ function cardText(node: Node): string {
+ 	let lastFragment = "";
+ 	const walk = (current: Node): void => {
+ 		if (current.nodeType === 3) {
+-			const fragment = current.nodeValue ?? "";
+-			// SHOP_MONEY_RE accepts $ as its only currency symbol. A completed
+-			// fraction or a block boundary must not absorb the next numeric field.
+-			const continuesDollarPrice = /(?:^|\s)\$[\d,]*(?:\.\d{0,1})?$/.test(text)
+-				&& /^[\d.]/.test(fragment);
+-			// An ISO amount split as "12" + ".50 USD", or "12" + ".50" + "USD",
+-			// keeps its cents. Join only when the whole previous fragment is the
+-			// integer and this fragment is only the fraction, with or without its
+-			// code: "Order 12" followed by ".50 USD" stays apart. A block
+-			// boundary clears the previous fragment, so it cannot join.
+-			const continuesIsoPrice = /^[\d,]+$/.test(lastFragment)
++			const fragment = (current.nodeValue ?? "").trim();
++			if (!fragment) return;
++			// Join only a whole numeric continuation. A neighboring count or
++			// status is a different field, even if it starts with a digit.
++			const dollar = text.trimEnd().match(/(?:^|\s)\$([\d,]*(?:\.\d{0,1})?)$/);
++			const continuesDollarPrice = dollar !== null
++				&& /^[\d,.]+$/.test(fragment)
++				&& /^[\d,]+(?:\.\d{0,2})?$/.test(dollar[1] + fragment);
++
++			// Keep the existing 12 + .50 + USD form. Also repair a split
++			// inside the fraction when the next fragment supplies the unit.
++			// An intervening block resets lastFragment.
++			const startsIsoFraction = /^[\d,]+$/.test(lastFragment)
+ 				&& /^\.\d{1,2}(?:\s*(?:USD|EUR|GBP|CAD)\b|$)/i.test(fragment);
+-			const continuesPrice = continuesDollarPrice || continuesIsoPrice;
+-			if (!continuesPrice) text += " ";
+-			text += fragment;
++			const isoTail = fragment.match(/^(\d{1,2})\s*(?:USD|EUR|GBP|CAD)$/i);
++			const completesIsoFraction = /^[\d,]+\.\d?$/.test(lastFragment)
++				&& isoTail !== null
++				&& /^[\d,]+\.\d{1,2}$/.test(lastFragment + isoTail[1]);
++
++			if (continuesDollarPrice || startsIsoFraction || completesIsoFraction)
++				text = text.trimEnd() + fragment;
++			else text += " " + fragment;
+ 			lastFragment = fragment;
+ 			return;
+ 		}

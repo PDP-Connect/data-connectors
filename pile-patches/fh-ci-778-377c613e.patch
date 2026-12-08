@@ -1,0 +1,79 @@
+From 04aad543b5ae9419cd45bd1a865f2fe5a6b3b580 Mon Sep 17 00:00:00 2001
+From: Data Connect <local@invalid>
+Date: Mon, 7 Dec 2026 07:23:18 -0600
+Subject: [PATCH] fix(connectors): explain WHOOP workouts missing from sync
+
+Register the existing sync warning in the manifest and regenerate the presentation metadata. Do not change collection behavior.
+---
+ connector-implementation-index.json                      | 3 +++
+ connectors/whoop/manifest.json                           | 3 +++
+ .../scripts/no-await-in-loops-allowlist.ts               | 7 -------
+ .../src/manifest-library-metadata.json                   | 9 +++++++++
+ 4 files changed, 15 insertions(+), 7 deletions(-)
+
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+index e060f2c4..e52d35a0 100644
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -31244,6 +31244,9 @@
+ 						"rationale": "Live owner testing proved all six streams and checkpointed session reuse; first connection still requires the owner to sign in through the isolated WHOOP browser profile. Promoted to supported by the repository owner for stable parity with the WHOOP connector already shipped in the production desktop app."
+ 					}
+ 				},
++				"reason_display_messages": {
++					"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry."
++				},
+ 				"streams": [
+ 					{
+ 						"name": "profile",
+diff --git a/connectors/whoop/manifest.json b/connectors/whoop/manifest.json
+index 40d13743..7382fe30 100644
+--- a/connectors/whoop/manifest.json
++++ b/connectors/whoop/manifest.json
+@@ -40,6 +40,9 @@
+ 			"rationale": "Live owner testing proved all six streams and checkpointed session reuse; first connection still requires the owner to sign in through the isolated WHOOP browser profile. Promoted to supported by the repository owner for stable parity with the WHOOP connector already shipped in the production desktop app."
+ 		}
+ 	},
++	"reason_display_messages": {
++		"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry."
++	},
+ 	"streams": [
+ 		{
+ 			"name": "profile",
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+index c5298fca..7f03ecd6 100644
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -1762,13 +1762,6 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 			category: "dependent_pagination",
+ 			note: "readWindow(): the activity list's next page is read only while the last one was not empty and was below COROS's page count (or, without one, came back full).",
+ 		},
+-		{
+-			path: "connectors/coros_browser/index.ts",
+-			line: 705,
+-			column: 19,
+-			category: "dependent_pagination",
+-			note: "Retry the same COROS page only after an empty reply contradicts its advertised last page.",
+-		},
+ 		{
+ 			path: "connectors/coros_browser/index.ts",
+ 			line: 795,
+diff --git a/packages/polyfill-connectors/src/manifest-library-metadata.json b/packages/polyfill-connectors/src/manifest-library-metadata.json
+index edf1de6b..e8ac8e41 100644
+--- a/packages/polyfill-connectors/src/manifest-library-metadata.json
++++ b/packages/polyfill-connectors/src/manifest-library-metadata.json
+@@ -999,6 +999,15 @@
+ 			}
+ 		}
+ 	},
++	{
++		"file": "whoop.json",
++		"manifest": {
++			"connector_key": "whoop",
++			"reason_display_messages": {
++				"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry."
++			}
++		}
++	},
+ 	{
+ 		"file": "whoop_browser.json",
+ 		"manifest": {

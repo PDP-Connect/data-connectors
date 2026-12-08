@@ -1,0 +1,567 @@
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+index 3603a13e..9bdf5294 100644
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -12777,7 +12777,7 @@
+ 				},
+ 				"connector_key": "gmail",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
+-				"version": "0.2.38",
++				"version": "0.2.39",
+ 				"display_name": "Gmail",
+ 				"brand": {
+ 					"icon": "icon.svg",
+diff --git a/connectors/gmail/attachment-callers.test.ts b/connectors/gmail/attachment-callers.test.ts
+index ea630ce1..bf644e41 100644
+--- a/connectors/gmail/attachment-callers.test.ts
++++ b/connectors/gmail/attachment-callers.test.ts
+@@ -1045,3 +1045,131 @@ test("hydration: a NIL part MIME header fails the transfer instead of storing un
+ 		0,
+ 	);
+ });
++
++const MESSAGE_ID = "1891234567890123456";
++
++for (const stream of ["message_bodies", "messages"] as const) {
++	for (const outcome of [
++		"copied",
++		"gone",
++		"imap failure",
++		"search unavailable",
++		"fetch raced",
++		"rejected",
++	] as const) {
++		test(`served ${stream} gap: ${outcome}`, async () => {
++			const row = {
++				...attachmentMessage(7, MESSAGE_ID),
++				bodyStructure: { type: "text/plain", encoding: "7bit", size: 2 },
++			};
++			const rows = outcome === "gone" ? [] : [row];
++			const m = mailbox(rows, 8);
++			const fetchOne = m.client.fetchOne.bind(m.client);
++			if (outcome === "imap failure") {
++				m.client.fetchOne = async (uid, query, options) => {
++					if (query.bodyParts) throw new Error("SYNTHETIC_RAW_IMAP_ERROR");
++					return fetchOne(uid, query, options);
++				};
++			} else if (outcome === "search unavailable") {
++				m.client.search = (async () => false) as typeof m.client.search;
++			} else if (outcome === "fetch raced") {
++				m.client.fetchOne = async () => false;
++			}
++			const gap: DetailGapStartEntry = {
++				gap_id: "gap-1",
++				lease_id: "lease-1",
++				reference_only: true,
++				status: "pending",
++				stream,
++				record_key: MESSAGE_ID,
++				detail_locator: {
++					kind:
++						stream === "message_bodies"
++							? "gmail.message_body_detail"
++							: "gmail.message_delta_snippet_detail",
++					message_id: MESSAGE_ID,
++					// The old UID must be ignored; fixture has the message at UID 7.
++					...(stream === "message_bodies" ? { uid: 999 } : {}),
++				},
++			};
++			const r = await run(
++				m,
++				ledgerState({ messages: { through: 7, coveredFrom: 1, next: 8 } }, 8),
++				requested([stream]),
++				{
++					detailGaps: [gap],
++					recoveryOnly: outcome !== "copied" || stream === "message_bodies",
++					...(outcome === "rejected"
++						? { wrapEmitRecord: () => async () => false }
++						: {}),
++				},
++			);
++			const life = r.protocol.filter(
++				(event) =>
++					event.type.startsWith("DETAIL_GAP") || event.type === "RECORD",
++			);
++			assert.deepEqual(
++				life.map((event) => event.type),
++				outcome === "copied"
++					? ["DETAIL_GAP_ATTEMPTED", "RECORD", "DETAIL_GAP_RECOVERED"]
++					: ["DETAIL_GAP_ATTEMPTED", "DETAIL_GAP"],
++			);
++			assert.deepEqual(events(r, "DETAIL_GAP_ATTEMPTED"), [
++				{
++					type: "DETAIL_GAP_ATTEMPTED",
++					reference_only: true,
++					stream,
++					gap_id: "gap-1",
++					lease_id: "lease-1",
++				},
++			]);
++			assert.deepEqual(
++				m.lookups,
++				outcome === "search unavailable" ? [] : [MESSAGE_ID],
++			);
++			if (outcome === "copied") {
++				assert.deepEqual(recordKeys(r, stream), [MESSAGE_ID]);
++				const data = events(r, "RECORD")[0]?.data as Record<string, unknown>;
++				assert.equal(
++					data[stream === "messages" ? "snippet" : "body_text"],
++					"hi",
++				);
++				assert.deepEqual(events(r, "DETAIL_GAP_RECOVERED"), [
++					{
++						type: "DETAIL_GAP_RECOVERED",
++						reference_only: true,
++						stream,
++						record_key: MESSAGE_ID,
++						gap_id: "gap-1",
++						lease_id: "lease-1",
++					},
++				]);
++			} else {
++				const failure = events(r, "DETAIL_GAP")[0];
++				assert.equal(failure?.record_key, MESSAGE_ID);
++				assert.equal(failure?.gap_id, "gap-1");
++				assert.equal(failure?.lease_id, "lease-1");
++				assert.equal(
++					failure?.parent_stream,
++					stream === "message_bodies" ? "messages" : undefined,
++				);
++				assert.equal(failure?.retryable, true);
++				const errorClass =
++					outcome === "gone"
++						? "message_not_found"
++						: outcome === "imap failure"
++							? "imap_body_fetch_failed"
++							: outcome === "rejected"
++								? `${stream}_record_rejected`
++								: "message_lookup_unavailable";
++				assert.deepEqual(
++					failure?.last_error,
++					outcome === "gone"
++						? { class: errorClass, http_status: 404 }
++						: { class: errorClass },
++				);
++				assert.ok(!JSON.stringify(life).includes("SYNTHETIC_RAW_IMAP_ERROR"));
++			}
++		});
++	}
++}
+diff --git a/connectors/gmail/index.ts b/connectors/gmail/index.ts
+index 22607b74..b7c43556 100644
+--- a/connectors/gmail/index.ts
++++ b/connectors/gmail/index.ts
+@@ -1195,39 +1195,17 @@ function perMessageInternalDateToIso(
+ 	return new Date(date).toISOString();
+ }
+ 
+-/**
+- * Emit the `message_bodies` record for one message, and — when the body was NOT
+- * actually captured — the durable gap that keeps it refetchable.
+- *
+- * Two distinct ways the body is not captured, both of which previously left an
+- * advancing UID cursor and no trace at all:
+- *
+- *   - the fetch THREW (`bodies.fetchFailed`). The record emitted just above
+- *     says `body_source: "empty"`, which is byte-identical to the record for a
+- *     message that genuinely has no body. Schema-valid, and a lie.
+- *   - `emitRecord` returned false — the record was schema-rejected (a
+- *     SKIP_RESULT went out instead) or carried no key, so nothing landed.
+- *
+- * Either way the body stays retryable behind a pending DETAIL_GAP. A genuinely
+- * empty body that emits cleanly gets NO gap: an empty message is not broken,
+- * and marking every one of them would drown the real losses.
+- *
+- * Honoring `emitRecord === false` is possible here only because Gmail owns its
+- * `makeEmitRecord`, which returns `Promise<boolean>`. The shared runtime's
+- * `emitRecord` is `Promise<void>` and gives a caller nothing to branch on.
+- */
+-async function emitMessageBody(
+-	deps: Pick<PerMessageDeps, "emitProtocol" | "emitRecord" | "uploadBodyBlob">,
++async function writeMessageBody(
++	deps: Pick<PerMessageDeps, "emitRecord" | "uploadBodyBlob">,
+ 	params: {
+ 		bodies: FetchedBodies;
+ 		gmMsgid: string;
+ 		receivedAt: string;
+ 		selection: ReturnType<typeof selectBodyParts>;
+-		uid: number | undefined;
+ 	},
+-): Promise<void> {
+-	const { bodies, gmMsgid, receivedAt, selection, uid } = params;
+-	const { bodyHtmlFull, bodyTextFull, fetchFailed, failureClass } = bodies;
++): Promise<boolean | void> {
++	const { bodies, gmMsgid, receivedAt, selection } = params;
++	const { bodyHtmlFull, bodyTextFull } = bodies;
+ 	const bodyBlobCandidates = canonicalBodyBlobCandidates({
+ 		bodyHtmlFull,
+ 		bodyTextFull,
+@@ -1245,7 +1223,7 @@ async function emitMessageBody(
+ 			stream: "message_bodies",
+ 		});
+ 	}
+-	const bodyEmitted = await deps.emitRecord(
++	return deps.emitRecord(
+ 		"message_bodies",
+ 		buildMessageBodyRecord({
+ 			bodyHtmlFull,
+@@ -1256,6 +1234,45 @@ async function emitMessageBody(
+ 			textCharset: selection.plainCharset,
+ 		}),
+ 	);
++}
++
++/**
++ * Emit the `message_bodies` record for one message, and — when the body was NOT
++ * actually captured — the durable gap that keeps it refetchable.
++ *
++ * Two distinct ways the body is not captured, both of which previously left an
++ * advancing UID cursor and no trace at all:
++ *
++ *   - the fetch THREW (`bodies.fetchFailed`). The record emitted by the writer
++ *     says `body_source: "empty"`, which is byte-identical to the record for a
++ *     message that genuinely has no body. Schema-valid, and a lie.
++ *   - `emitRecord` returned false — the record was schema-rejected (a
++ *     SKIP_RESULT went out instead) or carried no key, so nothing landed.
++ *
++ * Either way the body stays retryable behind a pending DETAIL_GAP. A genuinely
++ * empty body that emits cleanly gets NO gap: an empty message is not broken,
++ * and marking every one of them would drown the real losses.
++ *
++ * Honoring `emitRecord === false` is possible here only because Gmail owns its
++ * `makeEmitRecord`, which returns `Promise<boolean>`. The shared runtime's
++ * `emitRecord` is `Promise<void>` and gives a caller nothing to branch on.
++ */
++async function emitMessageBody(
++	deps: Pick<PerMessageDeps, "emitProtocol" | "emitRecord" | "uploadBodyBlob">,
++	params: {
++		bodies: FetchedBodies;
++		gmMsgid: string;
++		receivedAt: string;
++		selection: ReturnType<typeof selectBodyParts>;
++		uid: number | undefined;
++	},
++): Promise<void> {
++	const bodyEmitted = await writeMessageBody(deps, params);
++	const {
++		bodies: { fetchFailed, failureClass },
++		gmMsgid,
++		uid,
++	} = params;
+ 	if (!(fetchFailed || bodyEmitted === false)) {
+ 		return;
+ 	}
+@@ -2880,24 +2897,212 @@ function normalizeGmailAttachmentRecoveryLocator(gap: DetailGapStartEntry): {
+ 	return { attachmentId, messageId, partIndex };
+ }
+ 
+-async function fetchGmailMessageByMessageId(
++// A negative SEARCH is different from an unavailable command or a FETCH
++// which fails after SEARCH saw a match (including a concurrent move/delete).
++async function lookupGmailMessageByMessageId(
+ 	client: GmailMessageLookupClient,
+ 	messageId: string,
+-): Promise<FetchMessageObject | null> {
++): Promise<FetchMessageObject | "not_found" | "unavailable"> {
+ 	const uids = await client.search({ emailId: messageId }, { uid: true });
+-	if (!uids || uids.length === 0) {
+-		return null;
+-	}
++	if (!Array.isArray(uids)) return "unavailable";
++	if (uids.length === 0) return "not_found";
+ 	const [uid] = uids;
+-	if (uid == null) {
+-		return null;
+-	}
++	if (uid == null) return "unavailable";
+ 	const message = await client.fetchOne(
+ 		String(uid),
+ 		GMAIL_METADATA_FETCH_QUERY,
+ 		{ uid: true },
+ 	);
+-	return message || null;
++	return message || "unavailable";
++}
++
++async function fetchGmailMessageByMessageId(
++	client: GmailMessageLookupClient,
++	messageId: string,
++): Promise<FetchMessageObject | null> {
++	const message = await lookupGmailMessageByMessageId(client, messageId);
++	return typeof message === "string" ? null : message;
++}
++
++type ServedMessageGap = {
++	gap: DetailGapStartEntry;
++	leaseId: string;
++	messageId: string;
++	stream: "message_bodies" | "messages";
++	kind: "gmail.message_body_detail" | "gmail.message_delta_snippet_detail";
++};
++
++function servedMessageGap(
++	gap: DetailGapStartEntry,
++	requested: ReadonlyMap<string, StreamRequest>,
++): ServedMessageGap | null {
++	const { detail_locator: locator, lease_id: leaseId, stream } = gap;
++	if (
++		gap.status !== "pending" ||
++		!leaseId ||
++		(stream !== "message_bodies" && stream !== "messages") ||
++		!requested.has(stream) ||
++		!locator ||
++		typeof locator !== "object" ||
++		Array.isArray(locator)
++	)
++		return null;
++	const kind =
++		stream === "message_bodies"
++			? "gmail.message_body_detail"
++			: "gmail.message_delta_snippet_detail";
++	const messageId = (locator as Record<string, unknown>).message_id;
++	if (
++		(locator as Record<string, unknown>).kind !== kind ||
++		typeof messageId !== "string" ||
++		!messageId ||
++		gap.record_key !== messageId ||
++		outsideResources(requested, stream, messageId)
++	)
++		return null;
++	return { gap, leaseId, messageId, stream, kind };
++}
++
++async function recoverServedMessageGap(
++	client: GmailMessageLookupClient,
++	target: ServedMessageGap,
++	deps: Pick<AllMailDeps, "emitRecord" | "requested" | "uploadBodyBlob">,
++): Promise<void> {
++	const { gap, leaseId, messageId, stream, kind } = target;
++	const lease = { gap_id: gap.gap_id, lease_id: leaseId };
++	const defer = (errorClass: string, httpStatus?: number) =>
++		emit({
++			...buildDetailGap({
++				stream,
++				recordKey: messageId,
++				...(stream === "message_bodies" ? { parentStream: "messages" } : {}),
++				locator: { kind, message_id: messageId },
++				reason: "temporary_unavailable",
++				error: {
++					class: errorClass,
++					...(httpStatus === undefined ? {} : { httpStatus }),
++				},
++			}),
++			...lease,
++		});
++	await emit({
++		type: "DETAIL_GAP_ATTEMPTED",
++		reference_only: true,
++		stream,
++		...lease,
++	});
++
++	let message: Awaited<ReturnType<typeof lookupGmailMessageByMessageId>>;
++	try {
++		message = await lookupGmailMessageByMessageId(client, messageId);
++	} catch (err) {
++		await defer(bodyFetchFailureClass(err));
++		return;
++	}
++	if (message === "not_found") {
++		// Absence is from Gmail's selected All Mail collection surface, not
++		// inferred from FETCH, connection failure, or the old locator UID.
++		await defer("message_not_found", 404);
++		return;
++	}
++	if (
++		message === "unavailable" ||
++		!message.uid ||
++		String(message.emailId ?? "") !== messageId
++	) {
++		await defer("message_lookup_unavailable");
++		return;
++	}
++	const unavailable = unavailableFetchItem(message, stream);
++	if (unavailable) {
++		await defer(unavailable);
++		return;
++	}
++	const receivedAt = new Date(
++		message.internalDate as Date | string,
++	).toISOString();
++	if (!isInTimeRange(receivedAt, deps.requested.get(stream)?.time_range)) {
++		await defer("message_outside_requested_time_range");
++		return;
++	}
++
++	const wantBody = stream === "message_bodies";
++	const selection = selectBodyParts(message.bodyStructure, wantBody);
++	const bodies = await fetchBodies(
++		client,
++		message,
++		selection,
++		wantBody,
++		!wantBody,
++	);
++	if (bodies.fetchFailed) {
++		await defer(bodies.failureClass ?? "body_fetch_failed");
++		return;
++	}
++
++	let written: boolean | void;
++	try {
++		written = wantBody
++			? await writeMessageBody(
++					{
++						emitRecord: deps.emitRecord,
++						uploadBodyBlob: deps.uploadBodyBlob ?? buildRuntimeBlobUploader(),
++					},
++					{ bodies, gmMsgid: messageId, receivedAt, selection },
++				)
++			: await writeMessageSnippet(
++					deps.emitRecord,
++					message,
++					messageId,
++					receivedAt,
++					bodies.snippet,
++				);
++	} catch {
++		await defer(
++			wantBody
++				? "message_bodies_record_write_failed"
++				: "messages_record_write_failed",
++		);
++		return;
++	}
++	if (written === false) {
++		await defer(
++			wantBody ? "message_bodies_record_rejected" : "messages_record_rejected",
++		);
++		return;
++	}
++	await emit({
++		type: "DETAIL_GAP_RECOVERED",
++		reference_only: true,
++		stream,
++		record_key: messageId,
++		...lease,
++	});
++}
++
++async function recoverServedMessageGaps(
++	client: GmailMessageLookupClient,
++	deps: Pick<
++		AllMailDeps,
++		"detailGaps" | "emitRecord" | "requested" | "uploadBodyBlob"
++	>,
++): Promise<void> {
++	// Use the same bounded metadata work and sequential IMAP access as the
++	// attachment lane. Never trust the original UID across UIDVALIDITY epochs.
++	const seen = new Set<string>();
++	const gaps = (deps.detailGaps ?? []).flatMap((gap) => {
++		const target = servedMessageGap(gap, deps.requested);
++		if (!target || seen.has(gap.gap_id)) return [];
++		seen.add(gap.gap_id);
++		return [target];
++	});
++	await gaps
++		.slice(0, SERVED_ATTACHMENT_RECOVERY_METADATA_LOOKUP_LIMIT)
++		.reduce(
++			(previous, target) =>
++				previous.then(() => recoverServedMessageGap(client, target, deps)),
++			Promise.resolve(),
++		);
+ }
+ 
+ function buildServedAttachmentRecoveryProgressMessage(args: {
+@@ -4467,30 +4672,41 @@ export async function runDeltaPass(
+ 			await emit(buildMessageDeltaSnippetDetailGap({ failureClass, gmMsgid }));
+ 			continue;
+ 		}
+-		await emitRecord(
+-			"messages",
+-			buildMessageRecord({
+-				attachmentsCount: decodeBodystructureForAttachments(
+-					msg.bodyStructure,
+-					gmMsgid,
+-					receivedAt,
+-				).length,
+-				dateHeader: env.date ? new Date(env.date).toISOString() : null,
+-				envelope: env,
+-				flagsArr: toFlagsArray(msg.flags),
+-				gmMsgid,
+-				gmThrid: String(msg.threadId ?? ""),
+-				labels: toLabelsArray(msg.labels),
+-				rawHeaders: msg.headers,
+-				receivedAt,
+-				sizeBytes: typeof msg.size === "number" ? msg.size : null,
+-				snippet,
+-			}),
+-		);
++		await writeMessageSnippet(emitRecord, msg, gmMsgid, receivedAt, snippet);
+ 	}
+ 	return { skippedAnyMessage };
+ }
+ 
++function writeMessageSnippet(
++	emitRecord: EmitRecordFn,
++	msg: FetchMessageObject,
++	gmMsgid: string,
++	receivedAt: string,
++	snippet: string | null,
++): Promise<boolean | void> {
++	const env = msg.envelope;
++	if (!env) return Promise.resolve(false);
++	return emitRecord(
++		"messages",
++		buildMessageRecord({
++			attachmentsCount: decodeBodystructureForAttachments(
++				msg.bodyStructure,
++				gmMsgid,
++				receivedAt,
++			).length,
++			dateHeader: env.date ? new Date(env.date).toISOString() : null,
++			envelope: env,
++			flagsArr: toFlagsArray(msg.flags),
++			gmMsgid,
++			gmThrid: String(msg.threadId ?? ""),
++			labels: toLabelsArray(msg.labels),
++			rawHeaders: msg.headers,
++			receivedAt,
++			sizeBytes: typeof msg.size === "number" ? msg.size : null,
++			snippet,
++		}),
++	);
++}
+ // ─── Threads pass ───────────────────────────────────────────────────────
+ 
+ /** X-GM-THRID terms per SEARCH; Gmail evaluates the OR server-side. */
+@@ -4881,6 +5097,7 @@ export async function runAllMailPasses(
+ 		});
+ 
+ 	if (deps.recoveryOnly === true) {
++		await recoverServedMessageGaps(client, deps);
+ 		if (servedAttachmentRecoveryRequested) {
+ 			await recoverServed();
+ 			// Recovery-only mode touches exactly the served gaps it was handed and
+@@ -5217,6 +5434,8 @@ export async function runAllMailPasses(
+ 		(uid, failure) => ledger.oweChange(uid, "messages", failure),
+ 	);
+ 
++	await recoverServedMessageGaps(client, deps);
++
+ 	const commit = ledger.commit(nowIso());
+ 	if (commit.unaccounted.length > 0) {
+ 		gmailDiagnostic("progress_debt_full", {
+diff --git a/connectors/gmail/manifest.json b/connectors/gmail/manifest.json
+index 7c8c5340..8543f1c9 100644
+--- a/connectors/gmail/manifest.json
++++ b/connectors/gmail/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "gmail",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
+-	"version": "0.2.38",
++	"version": "0.2.39",
+ 	"display_name": "Gmail",
+ 	"brand": {
+ 		"icon": "icon.svg",

@@ -1,0 +1,423 @@
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+index 1cc109b6..7a0b3008 100644
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -3817,7 +3817,7 @@
+ 				},
+ 				"connector_key": "character-ai",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
+-				"version": "0.1.12",
++				"version": "0.1.13",
+ 				"display_name": "Character.AI",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -3891,7 +3891,8 @@
+ 								},
+ 								"create_time": {
+ 									"type": "string",
+-									"format": "date-time"
++									"format": "date-time",
++									"x_pdpp_role": "event-time"
+ 								},
+ 								"last_interaction_time": {
+ 									"type": ["string", "null"],
+@@ -4091,7 +4092,7 @@
+ 				},
+ 				"connector_key": "chase",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
+-				"version": "0.2.29",
++				"version": "0.2.30",
+ 				"display_name": "Chase",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -4414,7 +4415,8 @@
+ 								},
+ 								"activity_date": {
+ 									"type": "string",
+-									"format": "date"
++									"format": "date",
++									"x_pdpp_role": "event-time"
+ 								},
+ 								"posted_date": {
+ 									"type": ["string", "null"],
+@@ -16199,7 +16201,7 @@
+ 				},
+ 				"connector_key": "icloud-notes",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
+-				"version": "0.1.50",
++				"version": "0.1.51",
+ 				"display_name": "iCloud Notes",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -16274,6 +16276,7 @@
+ 					},
+ 					{
+ 						"name": "notes",
++						"consent_time_field": "created_at",
+ 						"description": "Notes in iCloud Notes, queried from the CloudKit private database's 'recents' search index. The legacy folder-name projection depends on the folders stream; collection fetches that dependency even when only notes are requested.",
+ 						"display": {
+ 							"label": "Your iCloud notes",
+@@ -16306,12 +16309,12 @@
+ 								},
+ 								"created_at": {
+ 									"type": ["string", "null"],
+-									"format": "date-time"
++									"format": "date-time",
++									"x_pdpp_role": "event-time"
+ 								},
+ 								"modified_at": {
+ 									"type": ["string", "null"],
+-									"format": "date-time",
+-									"x_pdpp_role": "event-time"
++									"format": "date-time"
+ 								},
+ 								"has_attachments": {
+ 									"type": ["boolean", "null"],
+@@ -27808,7 +27811,7 @@
+ 				},
+ 				"connector_key": "tiktok",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
+-				"version": "0.3.18",
++				"version": "0.3.19",
+ 				"display_name": "TikTok (Browser Sign-In)",
+ 				"brand": {
+ 					"icon": "icon.svg",
+diff --git a/connectors/character_ai/manifest.json b/connectors/character_ai/manifest.json
+index ad119d85..3d521818 100644
+--- a/connectors/character_ai/manifest.json
++++ b/connectors/character_ai/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "character-ai",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
+-	"version": "0.1.12",
++	"version": "0.1.13",
+ 	"display_name": "Character.AI",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -83,7 +83,8 @@
+ 					},
+ 					"create_time": {
+ 						"type": "string",
+-						"format": "date-time"
++						"format": "date-time",
++						"x_pdpp_role": "event-time"
+ 					},
+ 					"last_interaction_time": {
+ 						"type": ["string", "null"],
+diff --git a/connectors/chase/manifest.json b/connectors/chase/manifest.json
+index d99590c6..9102fc51 100644
+--- a/connectors/chase/manifest.json
++++ b/connectors/chase/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "chase",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
+-	"version": "0.2.29",
++	"version": "0.2.30",
+ 	"display_name": "Chase",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -325,7 +325,8 @@
+ 					},
+ 					"activity_date": {
+ 						"type": "string",
+-						"format": "date"
++						"format": "date",
++						"x_pdpp_role": "event-time"
+ 					},
+ 					"posted_date": {
+ 						"type": ["string", "null"],
+diff --git a/connectors/icloud_notes/manifest.json b/connectors/icloud_notes/manifest.json
+index 13c26e7a..3342021f 100644
+--- a/connectors/icloud_notes/manifest.json
++++ b/connectors/icloud_notes/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "icloud-notes",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
+-	"version": "0.1.50",
++	"version": "0.1.51",
+ 	"display_name": "iCloud Notes",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -83,6 +83,7 @@
+ 		},
+ 		{
+ 			"name": "notes",
++			"consent_time_field": "created_at",
+ 			"description": "Notes in iCloud Notes, queried from the CloudKit private database's 'recents' search index. The legacy folder-name projection depends on the folders stream; collection fetches that dependency even when only notes are requested.",
+ 			"display": {
+ 				"label": "Your iCloud notes",
+@@ -115,12 +116,12 @@
+ 					},
+ 					"created_at": {
+ 						"type": ["string", "null"],
+-						"format": "date-time"
++						"format": "date-time",
++						"x_pdpp_role": "event-time"
+ 					},
+ 					"modified_at": {
+ 						"type": ["string", "null"],
+-						"format": "date-time",
+-						"x_pdpp_role": "event-time"
++						"format": "date-time"
+ 					},
+ 					"has_attachments": {
+ 						"type": ["boolean", "null"],
+diff --git a/connectors/tiktok/index.ts b/connectors/tiktok/index.ts
+index 710586a3..1356cde5 100644
+--- a/connectors/tiktok/index.ts
++++ b/connectors/tiktok/index.ts
+@@ -324,6 +324,7 @@ type StopClass =
+ 	| "status_error"
+ 	| "missing_param"
+ 	| "scope"
++	| "unstable_collection_list"
+ 	| "incomplete";
+ 
+ const RUN_STOPS: ReadonlySet<StopClass> = new Set([
+@@ -341,6 +342,7 @@ const RETRYABLE_STOPS: ReadonlySet<StopClass> = new Set([
+ 	"server_error",
+ 	"interrupted",
+ 	"request_limit",
++	"unstable_collection_list",
+ ]);
+ 
+ /** The error class each stop reports, as the message prefix. */
+@@ -356,6 +358,7 @@ const STOP_CODES: Record<StopClass, string> = {
+ 	status_error: "tiktok_api_error",
+ 	missing_param: "tiktok_app_value_not_seen",
+ 	scope: "tiktok_parent_stream_required",
++	unstable_collection_list: "tiktok_list_incomplete",
+ 	incomplete: "tiktok_list_incomplete",
+ };
+ 
+@@ -386,6 +389,8 @@ export const STOP_HINTS: Record<
+ 	status_error: { action: "unknown", retryable: false },
+ 	// The person selects favorite_collections together with collection_items.
+ 	scope: { action: "manual_action_required", retryable: false },
++	// Offset paging can repeat the terminal page when the list changes.
++	unstable_collection_list: { action: "retry_by_runtime", retryable: true },
+ 	// The list did not show its end (a repeated cursor, the page cap, fewer
+ 	// entries than counted): not known to clear on a retry.
+ 	incomplete: { action: "unknown", retryable: false },
+@@ -1862,7 +1867,7 @@ export async function collectTikTok(
+ 			if (!page.hasMore) {
+ 				if (pages > 0 && added === 0 && total === null) {
+ 					throw new TikTokStop(
+-						"incomplete",
++						"unstable_collection_list",
+ 						"/api/user/collection_list/ said it had more but gave no new page",
+ 					);
+ 				}
+diff --git a/connectors/tiktok/manifest.json b/connectors/tiktok/manifest.json
+index 664f0947..f7985fdf 100644
+--- a/connectors/tiktok/manifest.json
++++ b/connectors/tiktok/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "tiktok",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
+-	"version": "0.3.18",
++	"version": "0.3.19",
+ 	"display_name": "TikTok (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+index f5e51ebb..0fe6610c 100644
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -1813,168 +1813,168 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 589,
++			line: 594,
+ 			column: 3,
+ 			category: "bounded_retry_polling",
+ 			note: "waitForClient(): polls the page until the web app has made a request of its own, up to the client wait (prepareReader runs it at most twice, around one profile-page open).",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 680,
++			line: 685,
+ 			column: 3,
+ 			category: "bounded_retry_polling",
+ 			note: "readSessionCheck(): waits, without navigating, for the page's own first request so a just-loaded page is not read as signed out; bounded by the probe client wait.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 831,
++			line: 836,
+ 			column: 3,
+ 			category: "bounded_retry_polling",
+ 			note: "ensureTikTokSession(): re-reads the account endpoint in place after a transient or malformed answer, at most SESSION_CHECK_RETRIES times, with no navigation and no handoff.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 954,
++			line: 959,
+ 			column: 16,
+ 			category: "dependent_pagination",
+ 			note: "walkItemList(): each item-list page needs the cursor the previous page returned.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 988,
++			line: 993,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "walkItemList(): items are handed on in list order before the stream's STATE.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 1046,
++			line: 1051,
+ 			column: 16,
+ 			category: "dependent_pagination",
+ 			note: "walkUserList(): each /api/user/list/ page needs the minCursor the previous page returned.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 1067,
++			line: 1072,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "walkUserList(): account records are emitted in list order before the stream's STATE.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 1242,
++			line: 1247,
+ 			column: 31,
+ 			category: "ordered_protocol_emission",
+ 			note: "stopRun(): one failure report per unfinished stream, in stream order.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 1371,
++			line: 1376,
+ 			column: 5,
+ 			category: "dependent_pagination",
+ 			note: "findOwnItem(): each own-videos page needs the cursor the previous page returned, until one video carries the owner's counts.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 1468,
++			line: 1473,
+ 			column: 4,
+ 			category: "bounded_retry_polling",
+ 			note: "ensureCollectionSource(): after opening one collection's page once, polls until the app's own collection request (with its sourceType) is seen, up to the client wait.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 1517,
++			line: 1522,
+ 			column: 17,
+ 			category: "bounded_retry_polling",
+ 			note: "readCollectionItems(): a multi-page collection list, or one listing fewer videos than TikTok counts, is read again until two consecutive reads agree, at most MAX_STABLE_READS times.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 1563,
++			line: 1568,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "hydrateCollection(): a collection's validated video records are emitted in list order before its coverage.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 1621,
++			line: 1626,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "recoverGaps(): one DETAIL_GAP_RECOVERED per pending gap, after the collection's records and before coverage.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 1748,
++			line: 1753,
+ 			column: 37,
+ 			category: "ordered_protocol_emission",
+ 			note: "hydrateAll(): collections are read one at a time so each gets exactly one outcome (hydrated, DETAIL_GAP, or a stream failure) before the single DETAIL_COVERAGE.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 1768,
++			line: 1773,
+ 			column: 45,
+ 			category: "ordered_protocol_emission",
+ 			note: "hydrateAll(): pending gaps are settled one by one (recovered, or the collection a recovery page names is read) before the coverage.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 1772,
++			line: 1777,
+ 			column: 33,
+ 			category: "ordered_protocol_emission",
+ 			note: "hydrateAll(): each later page of pending gaps is settled one gap at a time, before the next page is asked of the runtime and before the coverage.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 1822,
++			line: 1827,
+ 			column: 5,
+ 			category: "dependent_pagination",
+ 			note: "listCollectionsOnce(): each collection_list page needs the cursor the previous page returned.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 1909,
++			line: 1914,
+ 			column: 17,
+ 			category: "bounded_retry_polling",
+ 			note: "listCollections(): a multi-page collection list, or one listing fewer collections than TikTok counts, is read again until two consecutive reads agree, at most MAX_STABLE_READS times.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 1981,
++			line: 1986,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "runCollections(): validated parent collection records are emitted in list order before any child record.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 2027,
++			line: 2032,
+ 			column: 11,
+ 			category: "dependent_pagination",
+ 			note: "recoverCollections(): with no gap in START, asks the runtime for gap pages one at a time until one names a collection or holds no unseen gap.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 2053,
++			line: 2058,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "recoverCollections(): each recovered collection's parent record is emitted before its videos.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 2078,
++			line: 2083,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "recoverCollections(): a collection a later gap page names gets its parent record emitted before its videos.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 2233,
++			line: 2238,
+ 			column: 18,
+ 			category: "bounded_retry_polling",
+ 			note: "walkSaved(): a likes or favorites list that TikTok counts above what it listed is read again until two consecutive reads agree, at most MAX_STABLE_READS times.",
+ 		},
+ 		{
+ 			path: "connectors/tiktok/index.ts",
+-			line: 2283,
++			line: 2288,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "collectTikTok(): streams run one at a time so requests stay paced and each STATE follows its records.",

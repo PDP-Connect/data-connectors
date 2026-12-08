@@ -1,0 +1,595 @@
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+index 3603a13e..0ba05f67 100644
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -431,7 +431,7 @@
+ 				},
+ 				"connector_key": "anthropic",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
+-				"version": "0.2.76",
++				"version": "0.2.77",
+ 				"protocol_capabilities": ["BLOB"],
+ 				"display_name": "Claude (Anthropic)",
+ 				"brand": {
+@@ -770,6 +770,10 @@
+ 								},
+ 								"role": {
+ 									"type": ["string", "null"],
++									"x_pdpp_actor_values": {
++										"self": ["human"],
++										"service": ["assistant"]
++									},
+ 									"x_pdpp_role": "actor"
+ 								},
+ 								"parent_id": {
+@@ -1149,7 +1153,7 @@
+ 				},
+ 				"connector_key": "anthropic-live",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
+-				"version": "0.3.31",
++				"version": "0.3.32",
+ 				"display_name": "Claude (Live Session)",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -1317,6 +1321,10 @@
+ 								},
+ 								"role": {
+ 									"type": ["string", "null"],
++									"x_pdpp_actor_values": {
++										"self": ["human"],
++										"service": ["assistant"]
++									},
+ 									"x_pdpp_role": "actor"
+ 								},
+ 								"parent_id": {
+@@ -4714,7 +4722,7 @@
+ 				},
+ 				"connector_key": "chatgpt",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
+-				"version": "0.3.30",
++				"version": "0.3.31",
+ 				"protocol_capabilities": ["BLOB"],
+ 				"display_name": "ChatGPT",
+ 				"brand": {
+@@ -4879,6 +4887,11 @@
+ 								},
+ 								"role": {
+ 									"type": ["string", "null"],
++									"x_pdpp_actor_values": {
++										"self": ["user"],
++										"service": ["assistant"],
++										"step": ["tool", "system"]
++									},
+ 									"x_pdpp_role": "actor"
+ 								},
+ 								"content": {
+@@ -6339,7 +6352,7 @@
+ 				},
+ 				"connector_key": "claude-code",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
+-				"version": "0.3.38",
++				"version": "0.3.39",
+ 				"display_name": "Claude Code",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -6521,6 +6534,10 @@
+ 								},
+ 								"role": {
+ 									"type": ["string", "null"],
++									"x_pdpp_actor_values": {
++										"self": ["user"],
++										"service": ["assistant"]
++									},
+ 									"x_pdpp_role": "actor"
+ 								},
+ 								"type": {
+@@ -7440,7 +7457,7 @@
+ 				},
+ 				"connector_key": "codex",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
+-				"version": "0.3.23",
++				"version": "0.3.24",
+ 				"display_name": "OpenAI Codex CLI",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -7638,6 +7655,11 @@
+ 								},
+ 								"role": {
+ 									"type": ["string", "null"],
++									"x_pdpp_actor_values": {
++										"self": ["user"],
++										"service": ["assistant"],
++										"step": ["developer"]
++									},
+ 									"x_pdpp_role": "actor"
+ 								},
+ 								"type": {
+@@ -16676,7 +16698,7 @@
+ 				},
+ 				"connector_key": "instinct",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
+-				"version": "0.1.18",
++				"version": "0.1.19",
+ 				"display_name": "Instinct",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -17340,6 +17362,10 @@
+ 								"role": {
+ 									"type": ["string", "null"],
+ 									"description": "Who wrote the message (e.g. user, assistant).",
++									"x_pdpp_actor_values": {
++										"self": ["user"],
++										"service": ["assistant"]
++									},
+ 									"x_pdpp_role": "actor"
+ 								},
+ 								"content": {
+@@ -19264,7 +19290,7 @@
+ 				},
+ 				"connector_key": "muse",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
+-				"version": "0.1.21",
++				"version": "0.1.22",
+ 				"display_name": "Muse (Meta)",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -19391,6 +19417,10 @@
+ 								},
+ 								"role": {
+ 									"type": ["string", "null"],
++									"x_pdpp_actor_values": {
++										"self": ["user"],
++										"service": ["assistant"]
++									},
+ 									"x_pdpp_role": "actor"
+ 								},
+ 								"text": {
+@@ -20947,7 +20977,7 @@
+ 				},
+ 				"connector_key": "perplexity",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
+-				"version": "0.1.18",
++				"version": "0.1.19",
+ 				"display_name": "Perplexity (Browser Sign-In)",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -21101,6 +21131,10 @@
+ 								},
+ 								"role": {
+ 									"type": "string",
++									"x_pdpp_actor_values": {
++										"self": ["user"],
++										"service": ["assistant"]
++									},
+ 									"x_pdpp_role": "actor",
+ 									"enum": ["user", "assistant"]
+ 								},
+diff --git a/connectors/anthropic/manifest.json b/connectors/anthropic/manifest.json
+index 79da35bd..796ea4d2 100644
+--- a/connectors/anthropic/manifest.json
++++ b/connectors/anthropic/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "anthropic",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
+-	"version": "0.2.76",
++	"version": "0.2.77",
+ 	"protocol_capabilities": ["BLOB"],
+ 	"display_name": "Claude (Anthropic)",
+ 	"brand": {
+@@ -308,6 +308,7 @@
+ 					"conversation_id": { "type": "string" },
+ 					"role": {
+ 						"type": ["string", "null"],
++						"x_pdpp_actor_values": {"self": ["human"], "service": ["assistant"]},
+ 						"x_pdpp_role": "actor"
+ 					},
+ 					"parent_id": { "type": ["string", "null"] },
+diff --git a/connectors/anthropic_live/manifest.json b/connectors/anthropic_live/manifest.json
+index 82827836..9bb096dd 100644
+--- a/connectors/anthropic_live/manifest.json
++++ b/connectors/anthropic_live/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "anthropic-live",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
+-	"version": "0.3.31",
++	"version": "0.3.32",
+ 	"display_name": "Claude (Live Session)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -163,6 +163,7 @@
+ 					"conversation_id": { "type": "string" },
+ 					"role": {
+ 						"type": ["string", "null"],
++						"x_pdpp_actor_values": {"self": ["human"], "service": ["assistant"]},
+ 						"x_pdpp_role": "actor"
+ 					},
+ 					"parent_id": {
+diff --git a/connectors/chatgpt/manifest.json b/connectors/chatgpt/manifest.json
+index ce4413b4..111d6fc9 100644
+--- a/connectors/chatgpt/manifest.json
++++ b/connectors/chatgpt/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "chatgpt",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
+-	"version": "0.3.30",
++	"version": "0.3.31",
+ 	"protocol_capabilities": ["BLOB"],
+ 	"display_name": "ChatGPT",
+ 	"brand": {
+@@ -174,6 +174,7 @@
+ 					},
+ 					"role": {
+ 						"type": ["string", "null"],
++						"x_pdpp_actor_values": {"self": ["user"], "service": ["assistant"], "step": ["tool", "system"]},
+ 						"x_pdpp_role": "actor"
+ 					},
+ 					"content": {
+diff --git a/connectors/claude_code/manifest.json b/connectors/claude_code/manifest.json
+index 76cee6c7..d12f39b5 100644
+--- a/connectors/claude_code/manifest.json
++++ b/connectors/claude_code/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "claude-code",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
+-	"version": "0.3.38",
++	"version": "0.3.39",
+ 	"display_name": "Claude Code",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -191,6 +191,7 @@
+ 					},
+ 					"role": {
+ 						"type": ["string", "null"],
++						"x_pdpp_actor_values": {"self": ["user"], "service": ["assistant"]},
+ 						"x_pdpp_role": "actor"
+ 					},
+ 					"type": {
+diff --git a/connectors/codex/manifest.json b/connectors/codex/manifest.json
+index 8e43560f..8033cb43 100644
+--- a/connectors/codex/manifest.json
++++ b/connectors/codex/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "codex",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
+-	"version": "0.3.23",
++	"version": "0.3.24",
+ 	"display_name": "OpenAI Codex CLI",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -207,6 +207,7 @@
+ 					},
+ 					"role": {
+ 						"type": ["string", "null"],
++						"x_pdpp_actor_values": {"self": ["user"], "service": ["assistant"], "step": ["developer"]},
+ 						"x_pdpp_role": "actor"
+ 					},
+ 					"type": {
+diff --git a/connectors/instinct/manifest.json b/connectors/instinct/manifest.json
+index 90e21630..4030e8d6 100644
+--- a/connectors/instinct/manifest.json
++++ b/connectors/instinct/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "instinct",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
+-	"version": "0.1.18",
++	"version": "0.1.19",
+ 	"display_name": "Instinct",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -664,6 +664,7 @@
+ 					"role": {
+ 						"type": ["string", "null"],
+ 						"description": "Who wrote the message (e.g. user, assistant).",
++						"x_pdpp_actor_values": {"self": ["user"], "service": ["assistant"]},
+ 						"x_pdpp_role": "actor"
+ 					},
+ 					"content": {
+diff --git a/connectors/muse/manifest.json b/connectors/muse/manifest.json
+index ebac3723..8c18e370 100644
+--- a/connectors/muse/manifest.json
++++ b/connectors/muse/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "muse",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
+-	"version": "0.1.21",
++	"version": "0.1.22",
+ 	"display_name": "Muse (Meta)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -136,6 +136,7 @@
+ 					},
+ 					"role": {
+ 						"type": ["string", "null"],
++						"x_pdpp_actor_values": {"self": ["user"], "service": ["assistant"]},
+ 						"x_pdpp_role": "actor"
+ 					},
+ 					"text": {
+diff --git a/connectors/perplexity/manifest.json b/connectors/perplexity/manifest.json
+index 83cf934a..085b45d3 100644
+--- a/connectors/perplexity/manifest.json
++++ b/connectors/perplexity/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "perplexity",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
+-	"version": "0.1.18",
++	"version": "0.1.19",
+ 	"display_name": "Perplexity (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -163,6 +163,7 @@
+ 					},
+ 					"role": {
+ 						"type": "string",
++						"x_pdpp_actor_values": {"self": ["user"], "service": ["assistant"]},
+ 						"x_pdpp_role": "actor",
+ 						"enum": ["user", "assistant"]
+ 					},
+diff --git a/package.json b/package.json
+index 2496c466..58328734 100644
+--- a/package.json
++++ b/package.json
+@@ -54,7 +54,7 @@
+     "pdpp-source-contract:generate": "node ./scripts/generate-pdpp-source-contract.mjs",
+     "pdpp-source-contract:check": "node ./scripts/generate-pdpp-source-contract.mjs --check",
+     "old-installer-compat:test": "scripts/test-sandbox/test-sandbox --net host -- node --test ./scripts/old-installer-compat.test.mjs",
+-    "manifest-schema:test": "scripts/test-sandbox/test-sandbox -- node --test ./schemas/connector-manifest.schema.test.mjs ./schemas/connector-binding-grammar.test.mjs ./schemas/observation.schema.test.mjs ./schemas/event-time-anthropic-anthropiclive.test.mjs ./schemas/event-time-characterai-chase.test.mjs ./schemas/event-time-chatgpt-claudecode.test.mjs ./schemas/event-time-codex-discordbrowser.test.mjs ./schemas/event-time-github-gmail.test.mjs ./schemas/event-time-googlemapsdataportability-icloudnotes.test.mjs ./schemas/event-time-instinct-linkedin.test.mjs ./schemas/event-time-mountainproject-muse.test.mjs ./schemas/event-time-perplexity-polarflow.test.mjs ./schemas/event-time-readwise-reddit.test.mjs ./schemas/event-time-slack-slackbrowser.test.mjs ./schemas/event-time-spotify-steam.test.mjs ./schemas/event-time-strava-stravabrowser.test.mjs ./schemas/event-time-tiktok-usaa.test.mjs ./schemas/event-time-venmo-whatsappweb.test.mjs ./schemas/event-time-whoop-xbrowser.test.mjs ./schemas/event-time-ynab-youtube.test.mjs",
++    "manifest-schema:test": "scripts/test-sandbox/test-sandbox -- node --test ./schemas/connector-manifest.schema.test.mjs ./schemas/connector-actor-values.test.mjs ./schemas/connector-binding-grammar.test.mjs ./schemas/observation.schema.test.mjs ./schemas/event-time-anthropic-anthropiclive.test.mjs ./schemas/event-time-characterai-chase.test.mjs ./schemas/event-time-chatgpt-claudecode.test.mjs ./schemas/event-time-codex-discordbrowser.test.mjs ./schemas/event-time-github-gmail.test.mjs ./schemas/event-time-googlemapsdataportability-icloudnotes.test.mjs ./schemas/event-time-instinct-linkedin.test.mjs ./schemas/event-time-mountainproject-muse.test.mjs ./schemas/event-time-perplexity-polarflow.test.mjs ./schemas/event-time-readwise-reddit.test.mjs ./schemas/event-time-slack-slackbrowser.test.mjs ./schemas/event-time-spotify-steam.test.mjs ./schemas/event-time-strava-stravabrowser.test.mjs ./schemas/event-time-tiktok-usaa.test.mjs ./schemas/event-time-venmo-whatsappweb.test.mjs ./schemas/event-time-whoop-xbrowser.test.mjs ./schemas/event-time-ynab-youtube.test.mjs",
+     "polyfill-library-metadata:generate": "node ./scripts/generate-polyfill-library-manifest-metadata.mjs",
+     "polyfill-library-metadata:check": "node ./scripts/generate-polyfill-library-manifest-metadata.mjs --check",
+     "connector-stdout-console:check": "node --import tsx ./packages/polyfill-connectors/scripts/check-connector-stdout-console.ts",
+diff --git a/packages/connector-installer-core/catalog-schema-data.mjs b/packages/connector-installer-core/catalog-schema-data.mjs
+index 9734a363..9db32ff2 100644
+--- a/packages/connector-installer-core/catalog-schema-data.mjs
++++ b/packages/connector-installer-core/catalog-schema-data.mjs
+@@ -180,6 +180,17 @@ export const connectorManifestSchema = {
+   "description": "Machine-readable half of docs/spec/collection-profile.md Section 3.3: binding instances, kinds, interface versions, typed constraints, binding features, and filesystem inputs. Other manifest fields are outside this schema's scope, except the coverage_stores declaration rule of Section 7.1.1, which reads only `streams` and `protocol_capabilities`. String patterns for constraint grammars (Section 3.3.4, 3.3.5) are a necessary but not sufficient structural check: they accept the canonical output of schemas/connector-binding-grammar.mjs, but full IDNA canonicalization, IPv4-looking-label rejection, and IPv6 normalization are that module's job, not this schema's. A string this schema accepts can still be non-canonical in a way only that module detects.",
+   "type": "object",
+   "properties": {
++    "streams": {
++      "type": "array",
++      "items": {
++        "type": "object",
++        "properties": {
++          "schema": {
++            "$ref": "#/$defs/actorAnnotatedSchema"
++          }
++        }
++      }
++    },
+     "runtime_requirements": {
+       "type": "object",
+       "properties": {
+@@ -227,6 +238,73 @@ export const connectorManifestSchema = {
+     }
+   ],
+   "$defs": {
++    "actorValues": {
++      "description": "Literal actor-role values for rendering roles in a conversation. Values must not overlap classes.",
++      "type": "object",
++      "additionalProperties": false,
++      "properties": {
++        "self": {
++          "$ref": "#/$defs/actorValueList"
++        },
++        "service": {
++          "$ref": "#/$defs/actorValueList"
++        },
++        "other": {
++          "$ref": "#/$defs/actorValueList"
++        },
++        "step": {
++          "$ref": "#/$defs/actorValueList"
++        }
++      }
++    },
++    "actorValueList": {
++      "type": "array",
++      "items": {
++        "type": "string",
++        "minLength": 1
++      },
++      "uniqueItems": true
++    },
++    "actorAnnotatedSchema": {
++      "anyOf": [
++        {
++          "type": "boolean"
++        },
++        {
++          "type": "object",
++          "properties": {
++            "x_pdpp_role": {},
++            "x_pdpp_actor_values": {
++              "$ref": "#/$defs/actorValues"
++            },
++            "properties": {
++              "type": "object",
++              "additionalProperties": {
++                "$ref": "#/$defs/actorAnnotatedSchema"
++              }
++            }
++          },
++          "if": {
++            "required": [
++              "x_pdpp_actor_values"
++            ],
++            "properties": {
++              "x_pdpp_actor_values": {}
++            }
++          },
++          "then": {
++            "required": [
++              "x_pdpp_role"
++            ],
++            "properties": {
++              "x_pdpp_role": {
++                "const": "actor"
++              }
++            }
++          }
++        }
++      ]
++    },
+     "bindings": {
+       "type": "object",
+       "propertyNames": {
+diff --git a/packages/polyfill-connectors/docs/connector-authoring-guide.md b/packages/polyfill-connectors/docs/connector-authoring-guide.md
+index 80bf69db..d693fe01 100644
+--- a/packages/polyfill-connectors/docs/connector-authoring-guide.md
++++ b/packages/polyfill-connectors/docs/connector-authoring-guide.md
+@@ -358,6 +358,8 @@ A stream's `query` block has independent axes. None implies another:
+ 4. Declare `group_by_time` on the field that says when the record's event happened, its creation or start time. Secondary state markers (`updated_at`, `closed_at`, `merged_at`, `completed_at`, `last_*`), interval ends (`end_*`), ingest markers (`fetched_at`) and the stream's own `cursor_field` can carry `range_filters` and need no `group_by_time`.
+ 5. `x_pdpp_role` is a field annotation in the manifest that tells clients how to show the field. `x_pdpp_role: event-time` marks the field that a card shows as the record's time. It does not make a field filterable, groupable or searchable. Declare `group_by_time` to chart a message, transaction or metric timestamp. Use the `event-time` role only for a stream that is an event card (a calendar event start, a media capture time). A grant's time range applies to the field that `consent_time_field` names (see the Collection Profile).
+ 
++   For conversation roles, put `x_pdpp_role: "actor"` on the role field, then declare `x_pdpp_actor_values` on that same field. Each optional class contains literal, non-empty strings that the connector actually emits: `self` for the owner of the data, `service` for the replying assistant or service, `other` for another person, and `step` for tool and system steps the reader can fold away. For example, `{"self":["user"],"service":["assistant"],"step":["tool","system"]}`. Assign a value to at most one class and only use enum members on an enum field. Do not classify names or account IDs, guess unknown roles, or use a string to stand in for null. The annotation does not rewrite any record value.
++
+ ### Declared non-support
+ 
+ When a field looks useful for a search, filter or chart declaration and you choose not to expose it (privacy-sensitive addresses, accounting periods, job timing), add an entry with a one-line reason to `QUERY_AFFORDANCE_ALLOWLIST` in `packages/polyfill-connectors/src/query-affordance-allowlist.ts`. The key is `${connectorKey}.${stream}.${field}.${affordance}`, with `connectorKey` the manifest's hyphenated `connector_key`. The test fails on a useful field that is neither declared nor allowlisted, and on an entry whose affordance is declared or whose field was removed from the manifest.
+diff --git a/schemas/connector-manifest.schema.json b/schemas/connector-manifest.schema.json
+index 3c3636e7..9bd61807 100644
+--- a/schemas/connector-manifest.schema.json
++++ b/schemas/connector-manifest.schema.json
+@@ -5,6 +5,15 @@
+   "description": "Machine-readable half of docs/spec/collection-profile.md Section 3.3: binding instances, kinds, interface versions, typed constraints, binding features, and filesystem inputs. Other manifest fields are outside this schema's scope, except the coverage_stores declaration rule of Section 7.1.1, which reads only `streams` and `protocol_capabilities`. String patterns for constraint grammars (Section 3.3.4, 3.3.5) are a necessary but not sufficient structural check: they accept the canonical output of schemas/connector-binding-grammar.mjs, but full IDNA canonicalization, IPv4-looking-label rejection, and IPv6 normalization are that module's job, not this schema's. A string this schema accepts can still be non-canonical in a way only that module detects.",
+   "type": "object",
+   "properties": {
++    "streams": {
++      "type": "array",
++      "items": {
++        "type": "object",
++        "properties": {
++          "schema": { "$ref": "#/$defs/actorAnnotatedSchema" }
++        }
++      }
++    },
+     "runtime_requirements": {
+       "type": "object",
+       "properties": {
+@@ -30,6 +39,43 @@
+     }
+   ],
+   "$defs": {
++    "actorValues": {
++      "description": "Literal actor-role values for rendering roles in a conversation. Values must not overlap classes.",
++      "type": "object",
++      "additionalProperties": false,
++      "properties": {
++        "self": { "$ref": "#/$defs/actorValueList" },
++        "service": { "$ref": "#/$defs/actorValueList" },
++        "other": { "$ref": "#/$defs/actorValueList" },
++        "step": { "$ref": "#/$defs/actorValueList" }
++      }
++    },
++    "actorValueList": {
++      "type": "array",
++      "items": { "type": "string", "minLength": 1 },
++      "uniqueItems": true
++    },
++    "actorAnnotatedSchema": {
++      "anyOf": [
++        { "type": "boolean" },
++        {
++          "type": "object",
++          "properties": {
++            "x_pdpp_role": {},
++            "x_pdpp_actor_values": { "$ref": "#/$defs/actorValues" },
++            "properties": {
++              "type": "object",
++              "additionalProperties": { "$ref": "#/$defs/actorAnnotatedSchema" }
++            }
++          },
++          "if": { "required": ["x_pdpp_actor_values"], "properties": { "x_pdpp_actor_values": {} } },
++          "then": {
++            "required": ["x_pdpp_role"],
++            "properties": { "x_pdpp_role": { "const": "actor" } }
++          }
++        }
++      ]
++    },
+     "bindings": {
+       "type": "object",
+       "propertyNames": { "$ref": "#/$defs/bindingMapKey" },
+diff --git a/schemas/connector-actor-values.test.mjs b/schemas/connector-actor-values.test.mjs
+new file mode 100644
+index 00000000..8e7b7733
+--- /dev/null
++++ b/schemas/connector-actor-values.test.mjs
+@@ -0,0 +1,69 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++
++import assert from "node:assert/strict";
++import { existsSync, readFileSync, readdirSync } from "node:fs";
++import test from "node:test";
++import Ajv from "ajv/dist/2020.js";
++
++const manifestRoot = new URL("../connectors/", import.meta.url);
++const load = (url) => JSON.parse(readFileSync(url, "utf8"));
++const validate = new Ajv({ strict: true, allErrors: true }).compile(load(new URL("./connector-manifest.schema.json", import.meta.url)));
++
++const expected = new Map([
++  ["anthropic/messages/role", { self: ["human"], service: ["assistant"] }],
++  ["anthropic_live/messages/role", { self: ["human"], service: ["assistant"] }],
++  ["chatgpt/messages/role", { self: ["user"], service: ["assistant"], step: ["tool", "system"] }],
++  ["claude_code/messages/role", { self: ["user"], service: ["assistant"] }],
++  ["codex/messages/role", { self: ["user"], service: ["assistant"], step: ["developer"] }],
++  ["instinct/chat_events/role", { self: ["user"], service: ["assistant"] }],
++  ["muse/messages/role", { self: ["user"], service: ["assistant"] }],
++  ["perplexity/messages/role", { self: ["user"], service: ["assistant"] }],
++]);
++
++function checkDeclarations(value, location) {
++  if (value === null || typeof value !== "object") return;
++  if (Object.hasOwn(value, "x_pdpp_actor_values")) {
++    assert.equal(value.x_pdpp_role, "actor", `${location}: only actor fields may declare classes`);
++    const seen = new Set();
++    for (const [kind, roles] of Object.entries(value.x_pdpp_actor_values)) {
++      for (const role of roles) {
++        assert.ok(!seen.has(role), `${location}: duplicate actor value '${role}'`);
++        seen.add(role);
++        if (Array.isArray(value.enum)) {
++          assert.ok(value.enum.includes(role), `${location}: '${role}' in ${kind} is not in the field enum`);
++        }
++      }
++    }
++  }
++  for (const [key, child] of Object.entries(value)) checkDeclarations(child, `${location}/${key}`);
++}
++
++test("known role-based conversation manifests declare the literal values they emit", () => {
++  for (const [path, actorValues] of expected) {
++    const [name, stream, field] = path.split("/");
++    const manifest = load(new URL(`${name}/manifest.json`, manifestRoot));
++    const declaration = manifest.streams.find((entry) => entry.name === stream)?.schema.properties[field];
++    assert.deepEqual(declaration?.x_pdpp_actor_values, actorValues, path);
++  }
++});
++
++test("every declared actor value belongs to one class, is legal for its enum and is on an actor field", () => {
++  for (const name of readdirSync(manifestRoot).sort()) {
++    const url = new URL(`${name}/manifest.json`, manifestRoot);
++    if (!existsSync(url)) continue;
++    const manifest = load(url);
++    assert.ok(validate(manifest), `${name}: ${JSON.stringify(validate.errors)}`);
++    checkDeclarations(manifest, name);
++  }
++});
++
++test("manifest schema accepts an optional actor declaration and rejects invalid classes and literals", () => {
++  const valid = (field) => validate({ streams: [{ schema: { properties: { role: field } } }] });
++  assert.equal(valid({ x_pdpp_role: "actor" }), true);
++  assert.equal(valid({ x_pdpp_role: "actor", x_pdpp_actor_values: { self: ["user"], step: ["tool"] } }), true);
++  for (const value of [null, { stranger: ["user"] }, { service: [""] }, { self: "user" }]) {
++    assert.equal(valid({ x_pdpp_role: "actor", x_pdpp_actor_values: value }), false);
++  }
++  assert.equal(valid({ x_pdpp_role: "primary-title", x_pdpp_actor_values: { self: ["user"] } }), false);
++});

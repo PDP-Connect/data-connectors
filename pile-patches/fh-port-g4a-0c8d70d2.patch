@@ -1,0 +1,1357 @@
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+index 3603a13e..9329b13f 100644
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -16430,7 +16430,7 @@
+ 				},
+ 				"connector_key": "imessage",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
+-				"version": "0.1.33",
++				"version": "0.1.34",
+ 				"display_name": "iMessage (macOS)",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -28568,7 +28568,7 @@
+ 				},
+ 				"connector_key": "twitter-archive",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
+-				"version": "0.1.32",
++				"version": "0.1.33",
+ 				"display_name": "Twitter/X Archive",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -28730,6 +28730,8 @@
+ 					}
+ 				],
+ 				"reason_display_messages": {
++					"archive_malformed": "The export archive could not be read",
++					"archive_unreadable_rows": "Some export entries could not be read",
+ 					"archive_not_found": "We couldn't find an export archive to read"
+ 				}
+ 			}
+@@ -30040,7 +30042,7 @@
+ 				},
+ 				"connector_key": "whatsapp",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
+-				"version": "0.2.35",
++				"version": "0.2.36",
+ 				"display_name": "WhatsApp (chat export)",
+ 				"brand": {
+ 					"icon": "icon.svg",
+diff --git a/connectors/imessage/fixtures.ts b/connectors/imessage/fixtures.ts
+index 3ea70721..c4ab85e8 100644
+--- a/connectors/imessage/fixtures.ts
++++ b/connectors/imessage/fixtures.ts
+@@ -20,8 +20,8 @@ export interface FixtureHandle {
+ export interface FixtureMessage {
+ 	chatId: number;
+ 	/** null simulates a chat.db row with message.date = NULL. */
+-	dateAppleSec: number | null;
+-	dateReadAppleSec?: number | null;
++	dateAppleSec: number | bigint | null;
++	dateReadAppleSec?: number | bigint | null;
+ 	guid: string;
+ 	handleRowid: number | null;
+ 	hasAttachments?: boolean;
+@@ -108,6 +108,11 @@ function createSchema(db: Database.Database, opts: ChatDbFixtureOptions): void {
+  * Apple epoch is seconds/nanos since 2001-01-01. Fixtures use plain seconds
+  * (the "older macOS" branch of the heuristic in index.ts's appleDateToIso).
+  */
++export const ADJACENT_APPLE_NANOS = [
++	800_000_000_000_000_001n,
++	800_000_000_000_000_002n,
++] as const;
++
+ export function appleSecFromUnixMs(unixMs: number): number {
+ 	const APPLE_EPOCH_SEC = 978_307_200;
+ 	return Math.floor(unixMs / 1000) - APPLE_EPOCH_SEC;
+diff --git a/connectors/imessage/index.ts b/connectors/imessage/index.ts
+index ecaaab62..a9259bed 100644
+--- a/connectors/imessage/index.ts
++++ b/connectors/imessage/index.ts
+@@ -90,8 +90,8 @@ import { validateRecord } from "./schemas.ts";
+ interface MessageRow {
+ 	cache_has_attachments: number | null;
+ 	chat_id: number | null;
+-	date: number | null;
+-	date_read: number | null;
++	date: string | null;
++	date_read: string | null;
+ 	guid: string | null;
+ 	handle: string | null;
+ 	id: number;
+@@ -119,9 +119,11 @@ interface AttachmentRow {
+ 
+ // Apple cocoa epoch offset: seconds from 1970 to 2001-01-01 UTC.
+ const APPLE_EPOCH_SEC = 978_307_200;
+-const APPLE_NANOS_THRESHOLD = 1e10;
+-const APPLE_NANOS_DIVISOR = 1e9;
+-const MS_PER_SEC = 1000;
++const APPLE_NANOS_THRESHOLD = 10_000_000_000n;
++const NANOS_PER_MS = 1_000_000n;
++const NANOS_PER_SEC = 1_000_000_000n;
++const MS_PER_SEC = 1000n;
++const MAX_SQLITE_INTEGER = 9_223_372_036_854_775_807n;
+ // Messages are a lightweight row scan (no I/O beyond the SQLite read), so a
+ // wide interval keeps PROGRESS noise low on large histories. Attachments
+ // each do a stat + read + network blob upload — much more expensive per
+@@ -220,18 +222,50 @@ function resolveSafeAttachmentPath(
+ 	return { ok: true, path: realCandidate };
+ }
+ 
+-export function appleDateToIso(raw: number | null | undefined): string | null {
+-	if (!raw) {
+-		return null;
+-	}
+-	// Newer macOS: nanoseconds; older: seconds. Heuristic: > 1e10 → nanos.
+-	const n = Number(raw);
+-	if (!Number.isFinite(n)) {
++function parseAppleInteger(raw: unknown): bigint | null {
++	if (typeof raw === "number" && !Number.isSafeInteger(raw)) return null;
++	if (
++		typeof raw !== "number" &&
++		typeof raw !== "bigint" &&
++		(typeof raw !== "string" || !/^-?\d{1,19}$/.test(raw))
++	)
+ 		return null;
++	const value = BigInt(raw);
++	return value >= -MAX_SQLITE_INTEGER - 1n && value <= MAX_SQLITE_INTEGER
++		? value
++		: null;
++}
++
++function appleDateInNanos(value: bigint): bigint {
++	const nanos = value > APPLE_NANOS_THRESHOLD ? value : value * NANOS_PER_SEC;
++	return nanos > MAX_SQLITE_INTEGER
++		? MAX_SQLITE_INTEGER
++		: nanos < -MAX_SQLITE_INTEGER - 1n
++			? -MAX_SQLITE_INTEGER - 1n
++			: nanos;
++}
++
++export function appleDateToIso(
++	raw: number | bigint | string | null | undefined,
++): string | null {
++	// Preserve the historical display-only conversion for numeric callers.
++	// Database rows and exact cursor values go through the integer path.
++	if (
++		typeof raw === "number" &&
++		Number.isFinite(raw) &&
++		!Number.isSafeInteger(raw)
++	) {
++		const seconds =
++			raw > Number(APPLE_NANOS_THRESHOLD) ? raw / Number(NANOS_PER_SEC) : raw;
++		const date = new Date((APPLE_EPOCH_SEC + seconds) * Number(MS_PER_SEC));
++		return Number.isFinite(date.valueOf()) ? date.toISOString() : null;
+ 	}
+-	const sec = n > APPLE_NANOS_THRESHOLD ? n / APPLE_NANOS_DIVISOR : n;
+-	const date = new Date((APPLE_EPOCH_SEC + sec) * MS_PER_SEC);
+-	return Number.isNaN(date.getTime()) ? null : date.toISOString();
++	const value = parseAppleInteger(raw);
++	if (value === null || value === 0n) return null;
++	const ms =
++		value > APPLE_NANOS_THRESHOLD ? value / NANOS_PER_MS : value * MS_PER_SEC;
++	const date = new Date(Number(BigInt(APPLE_EPOCH_SEC) * MS_PER_SEC + ms));
++	return Number.isFinite(date.valueOf()) ? date.toISOString() : null;
+ }
+ 
+ // Returns true when `table` exists in the opened database. chat.db's schema
+@@ -264,24 +298,25 @@ function tableExists(db: DatabaseSync, table: string): boolean {
+ // that's still strictly better than never surfacing it at all.
+ function queryMessageRows(
+ 	db: DatabaseSync,
+-	since: number,
++	since: bigint,
++	hasChatJoin: boolean,
+ ): IterableIterator<MessageRow> {
+-	const hasChatJoin = tableExists(db, "chat_message_join");
++	const time = `CASE WHEN m.date > ${APPLE_NANOS_THRESHOLD} THEN m.date ELSE m.date * ${NANOS_PER_SEC} END`;
+ 	return db
+ 		.prepare(
+ 			`
+         SELECT m.ROWID as id, m.guid, m.handle_id, m.service, m.is_from_me,
+-               m.text, m.date, m.date_read, m.cache_has_attachments,
++               m.text, CAST(m.date AS TEXT) AS date, CAST(m.date_read AS TEXT) AS date_read, m.cache_has_attachments,
+                h.id as handle,
+                ${hasChatJoin ? "cmj.chat_id" : "NULL"} as chat_id
+         FROM message m
+         LEFT JOIN handle h ON m.handle_id = h.ROWID
+         ${hasChatJoin ? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID" : ""}
+-        WHERE m.date > ? OR m.date IS NULL
+-        ORDER BY m.date ASC
++        WHERE (${time}) >= ? OR m.date IS NULL
++        ORDER BY (${time}) ASC, m.ROWID ASC
+       `,
+ 		)
+-		.iterate(since) as IterableIterator<MessageRow>;
++		.iterate(appleDateInNanos(since)) as IterableIterator<MessageRow>;
+ }
+ 
+ // One row per (chat, handle) membership pair — NOT one row per message, so
+@@ -352,8 +387,8 @@ async function emitMessageRows({
+ 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+ 	progress: (message: string, extra?: Record<string, unknown>) => Promise<void>;
+ 	rows: Iterable<MessageRow>;
+-	since: number;
+-}): Promise<number> {
++	since: bigint;
++}): Promise<bigint> {
+ 	let latestApple = since;
+ 	let itemOrdinal = 0;
+ 	let skippedNullDate = 0;
+@@ -361,7 +396,8 @@ async function emitMessageRows({
+ 	let lastProgress = -1;
+ 	for (const r of rows) {
+ 		itemOrdinal += 1;
+-		const isoDate = appleDateToIso(r.date);
++		const appleDate = parseAppleInteger(r.date);
++		const isoDate = appleDateToIso(appleDate);
+ 		if (isoDate === null) {
+ 			// A message row with an unusable date (NULL, zero, or a non-finite
+ 			// value) has no honest cursor position. Substituting the run's wall
+@@ -385,8 +421,11 @@ async function emitMessageRows({
+ 			has_attachments: Boolean(r.cache_has_attachments),
+ 		});
+ 		emitted += 1;
+-		if (r.date && Number(r.date) > latestApple) {
+-			latestApple = Number(r.date);
++		if (
++			appleDate !== null &&
++			appleDateInNanos(appleDate) > appleDateInNanos(latestApple)
++		) {
++			latestApple = appleDate;
+ 		}
+ 		if (itemOrdinal % PROGRESS_INTERVAL_ROWS === 0) {
+ 			connectorDiagnostic("imessage", "stage_progress", {
+@@ -777,12 +816,16 @@ if (isMainModule(import.meta.url)) {
+ 			}
+ 
+ 			const db = new DatabaseSync(dbPath, { readOnly: true });
++			let hasChatJoin: boolean | undefined;
++			const canReadConversationLinks = () =>
++				(hasChatJoin ??= tableExists(db, "chat_message_join"));
+ 
+ 			if (requested.has("messages")) {
+ 				const messagesState = (state.messages ?? {}) as {
+-					last_apple_date?: number;
++					last_apple_date?: string | number;
+ 				};
+-				const since = messagesState.last_apple_date ?? 0;
++				// Unsafe legacy numeric cursors cannot identify an exact checkpoint; replay by stable ID.
++				const since = parseAppleInteger(messagesState.last_apple_date) ?? 0n;
+ 				connectorDiagnostic("imessage", "stage_progress", {
+ 					phase: "index",
+ 					pass: "index",
+@@ -796,9 +839,9 @@ if (isMainModule(import.meta.url)) {
+ 				// Row iteration is lazy: query errors surface while stepping the iterator,
+ 				// so the emit loop runs inside the failure boundary that maps any query
+ 				// failure to `imessage_db_query_failed` (and leaves STATE unemitted).
+-				let latestApple: number;
++				let latestApple: bigint;
+ 				try {
+-					const rows = queryMessageRows(db, since);
++					const rows = queryMessageRows(db, since, canReadConversationLinks());
+ 					connectorDiagnostic("imessage", "stage_progress", {
+ 						phase: "emit",
+ 						pass: "emit",
+@@ -820,14 +863,38 @@ if (isMainModule(import.meta.url)) {
+ 					throw new Error(`imessage_db_query_failed: ${msg}`, { cause: err });
+ 				}
+ 
+-				await emit({
+-					type: "STATE",
+-					stream: "messages",
+-					cursor: { last_apple_date: latestApple },
+-				});
++				// Rows read without their conversation link carry a null chat_id. The
++				// cursor stays put so a later run, with the table back, re-reads them.
++				if (canReadConversationLinks()) {
++					await emit({
++						type: "STATE",
++						stream: "messages",
++						cursor: { last_apple_date: latestApple.toString() },
++					});
++				}
++			}
++
++			if (!canReadConversationLinks()) {
++				for (const stream of [
++					"messages",
++					"participants",
++					"attachments",
++				] as const) {
++					if (!requested.has(stream)) continue;
++					await emit({
++						type: "SKIP_RESULT",
++						stream,
++						reason: "chat_message_join_table_missing",
++						message:
++							stream === "participants"
++								? "Conversation links could not be read from this message archive."
++								: "Records were read without their conversation links and will be read again on the next run.",
++						recovery_hint: { action: "retry_by_runtime", retryable: true },
++					});
++				}
+ 			}
+ 
+-			if (requested.has("participants")) {
++			if (requested.has("participants") && canReadConversationLinks()) {
+ 				connectorDiagnostic("imessage", "stage_progress", {
+ 					phase: "index",
+ 					pass: "index",
+@@ -886,11 +953,13 @@ if (isMainModule(import.meta.url)) {
+ 							"This chat.db does not expose attachment/message_attachment_join tables; attachment hydration is unavailable on this schema version.",
+ 					});
+ 				}
+-				await emit({
+-					type: "STATE",
+-					stream: "attachments",
+-					cursor: { synced_at: new Date().toISOString() },
+-				});
++				if (canReadConversationLinks()) {
++					await emit({
++						type: "STATE",
++						stream: "attachments",
++						cursor: { synced_at: new Date().toISOString() },
++					});
++				}
+ 			}
+ 		},
+ 	});
+diff --git a/connectors/imessage/integration.test.ts b/connectors/imessage/integration.test.ts
+index e85cce0f..5a5b1a38 100644
+--- a/connectors/imessage/integration.test.ts
++++ b/connectors/imessage/integration.test.ts
+@@ -25,7 +25,11 @@ import {
+ } from "../../packages/polyfill-connectors/src/connector-paths.ts";
+ import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+ import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+-import { appleSecFromUnixMs, buildChatDbFixture } from "./fixtures.ts";
++import {
++	ADJACENT_APPLE_NANOS,
++	appleSecFromUnixMs,
++	buildChatDbFixture,
++} from "./fixtures.ts";
+ import { validateRecord } from "./schemas.ts";
+ 
+ const SYNTHETIC_MESSAGE_TIMES = {
+@@ -285,8 +289,8 @@ test("iMessage emits a one-to-one conversation and a monotonic date cursor", asy
+ 
+ 		const state = states(result.messages).find((s) => s.stream === "messages");
+ 		assert.ok(state, "expected a messages STATE checkpoint");
+-		const cursor = state.cursor as { last_apple_date: number };
+-		assert.equal(cursor.last_apple_date, t0 + 60);
++		const cursor = state.cursor as { last_apple_date: string };
++		assert.equal(cursor.last_apple_date, String(t0 + 60));
+ 	} finally {
+ 		await rm(dir, { force: true, recursive: true });
+ 	}
+@@ -338,9 +342,9 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits
+ 			(s) => s.stream === "messages",
+ 		);
+ 		assert.ok(firstState, "expected a messages STATE checkpoint");
+-		const cursor = (firstState.cursor as { last_apple_date: number })
++		const cursor = (firstState.cursor as { last_apple_date: string })
+ 			.last_apple_date;
+-		assert.equal(cursor, t0 + 120);
++		assert.equal(cursor, String(t0 + 120));
+ 
+ 		const second = await runImessage(
+ 			dbPath,
+@@ -349,8 +353,12 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits
+ 			{ messages: { last_apple_date: t0 } },
+ 		);
+ 		const secondMsgs = records(second.messages, "messages");
+-		assert.equal(secondMsgs.length, 1);
+-		assert.equal(secondMsgs[0]?.id, "MSG-2");
++		// The message at the saved instant is replayed under its stable id so a
++		// late tie is never lost; the newer message follows it.
++		assert.deepEqual(
++			secondMsgs.map((r) => r.id),
++			["MSG-1", "MSG-2"],
++		);
+ 	} finally {
+ 		await rm(dir, { force: true, recursive: true });
+ 	}
+@@ -392,8 +400,10 @@ test("scan progress counts only emitted messages", async () => {
+ 		// fabricated wall-clock timestamp.
+ 		assert.equal(msgs.length, 1);
+ 		assert.equal(msgs[0]?.id, "MSG-1");
+-		const progress = result.messages.filter((m): m is Extract<EmittedMessage, { type: "PROGRESS" }> =>
+-			m.type === "PROGRESS" && /^Imported \d+ messages$/.test(m.message ?? ""),
++		const progress = result.messages.filter(
++			(m): m is Extract<EmittedMessage, { type: "PROGRESS" }> =>
++				m.type === "PROGRESS" &&
++				/^Imported \d+ messages$/.test(m.message ?? ""),
+ 		);
+ 		assert.equal(progress.at(-1)?.message, `Imported ${msgs.length} messages`);
+ 
+@@ -405,9 +415,9 @@ test("scan progress counts only emitted messages", async () => {
+ 		// Cursor is unaffected by the skipped row (stays at the dated message).
+ 		const state = states(result.messages).find((s) => s.stream === "messages");
+ 		assert.ok(state, "expected a messages STATE checkpoint");
+-		const cursor = (state.cursor as { last_apple_date: number })
++		const cursor = (state.cursor as { last_apple_date: string })
+ 			.last_apple_date;
+-		assert.equal(cursor, t0);
++		assert.equal(cursor, String(t0));
+ 	} finally {
+ 		await rm(dir, { force: true, recursive: true });
+ 	}
+@@ -603,6 +613,84 @@ test("iMessage SKIP_RESULTs the participants stream when chat_handle_join is abs
+ 	}
+ });
+ 
++test("iMessage keeps messages when their conversation links table is missing", async () => {
++	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
++	const dbPath = join(dir, "chat.db");
++	const t0 = appleSecFromUnixMs(Date.parse("2024-06-05T13:00:00.000Z"));
++	try {
++		buildChatDbFixture(dbPath, {
++			chatIds: [1],
++			handles: [{ id: "+15551234567", rowid: 10 }],
++			messages: [
++				{
++					chatId: 1,
++					dateAppleSec: t0,
++					guid: "MSG-1",
++					handleRowid: 10,
++					isFromMe: false,
++					rowid: 1,
++					text: "first",
++				},
++				{
++					chatId: 1,
++					dateAppleSec: t0 + 1,
++					guid: "MSG-2",
++					handleRowid: 10,
++					isFromMe: false,
++					rowid: 2,
++					text: "second",
++				},
++			],
++		});
++		const db = new DatabaseSync(dbPath);
++		try {
++			db.exec("DROP TABLE chat_message_join");
++		} finally {
++			db.close();
++		}
++
++		const { messages } = await runImessage(dbPath, [
++			"messages",
++			"participants",
++			"attachments",
++		]);
++		assert.deepEqual(
++			records(messages, "messages").map((r) => r.chat_id),
++			[null, null],
++		);
++		// The cursor stays put so the next run can restore each chat link.
++		assert.equal(
++			states(messages).some((s) => s.stream === "messages"),
++			false,
++		);
++		assert.equal(records(messages, "participants").length, 0);
++		assert.equal(
++			states(messages).some((s) => s.stream === "participants"),
++			false,
++		);
++		const unavailable = skips(messages).filter(
++			(s) => s.reason === "chat_message_join_table_missing",
++		);
++		assert.deepEqual(unavailable.map((s) => s.stream).sort(), [
++			"attachments",
++			"messages",
++			"participants",
++		]);
++		assert.equal(
++			states(messages).some((s) => s.stream === "attachments"),
++			false,
++		);
++		for (const skip of unavailable) {
++			assert.deepEqual(skip.recovery_hint, {
++				action: "retry_by_runtime",
++				retryable: true,
++			});
++		}
++	} finally {
++		await rm(dir, { force: true, recursive: true });
++	}
++});
++
+ // ─── attachments: success/missing/oversize/failure + no local-path leaks ────
+ 
+ function attachmentsRootFor(dir: string): string {
+@@ -1616,9 +1704,56 @@ test("iMessage emits messages without the optional chat join table", async () =>
+ 			records(result.messages, "messages").map((row) => [row.id, row.chat_id]),
+ 			[["fixture-1", null]],
+ 		);
++		assert.equal(
++			states(result.messages).some((row) => row.stream === "messages"),
++			false,
++		);
++	} finally {
++		await rm(dir, { force: true, recursive: true });
++	}
++});
++
++test("iMessage reads tied and adjacent nanoseconds then a newer seconds-format date", async () => {
++	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-exact-time-"));
++	const dbPath = join(dir, "chat.db");
++	try {
++		buildChatDbFixture(dbPath, {
++			chatIds: [1],
++			handles: [{ id: "synthetic", rowid: 10 }],
++			messages: [
++				ADJACENT_APPLE_NANOS[0],
++				ADJACENT_APPLE_NANOS[1],
++				800_000_001,
++				0,
++			].map((dateAppleSec, i) => ({
++				dateAppleSec,
++				chatId: 1,
++				guid: `message-${i}`,
++				handleRowid: 10,
++				isFromMe: false,
++				rowid: i + 1,
++				text: "synthetic",
++			})),
++		});
++		const fresh = await runImessage(dbPath, ["messages"]);
++		assert.ok(
++			skips(fresh.messages).some(
++				(row) => row.reason === "message_date_unusable",
++			),
++		);
++		const { messages } = await runImessage(
++			dbPath,
++			["messages"],
++			{},
++			{ messages: { last_apple_date: ADJACENT_APPLE_NANOS[0].toString() } },
++		);
++		assert.deepEqual(
++			records(messages, "messages").map((row) => row.id),
++			["message-0", "message-1", "message-2"],
++		);
+ 		assert.deepEqual(
+-			states(result.messages).find((row) => row.stream === "messages")?.cursor,
+-			{ last_apple_date: 1 },
++			states(messages).find((row) => row.stream === "messages")?.cursor,
++			{ last_apple_date: "800000001" },
+ 		);
+ 	} finally {
+ 		await rm(dir, { force: true, recursive: true });
+diff --git a/connectors/imessage/manifest.json b/connectors/imessage/manifest.json
+index 8bf1cb23..08e7ac3c 100644
+--- a/connectors/imessage/manifest.json
++++ b/connectors/imessage/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "imessage",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
+-	"version": "0.1.33",
++	"version": "0.1.34",
+ 	"display_name": "iMessage (macOS)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/twitter_archive/archive-stream.test.ts b/connectors/twitter_archive/archive-stream.test.ts
+index 4a2c3977..512fb0ea 100644
+--- a/connectors/twitter_archive/archive-stream.test.ts
++++ b/connectors/twitter_archive/archive-stream.test.ts
+@@ -244,7 +244,9 @@ test("twitter_archive end-to-end: incremental cursor skips already-emitted tweet
+ 		start: {
+ 			type: "START",
+ 			scope: { streams: [{ name: "tweets" }] },
+-			// cursor at the first tweet's created_at → only later tweets emit.
++			// cursor at the first tweet's created_at → that tweet is re-emitted
++			// (timestamps have one-second resolution, so a tie may be a new
++			// entry) and later tweets emit.
+ 			state: { tweets: { last_created_at: "2024-06-05T13:45:22.000Z" } },
+ 		},
+ 	});
+@@ -252,7 +254,7 @@ test("twitter_archive end-to-end: incremental cursor skips already-emitted tweet
+ 	const tweets = recordsFor(result.messages, "tweets");
+ 	assert.deepEqual(
+ 		tweets.map((t) => t.id),
+-		["1002", "1003"],
++		["1001", "1002", "1003"],
+ 	);
+ });
+ 
+diff --git a/connectors/twitter_archive/archive-stream.ts b/connectors/twitter_archive/archive-stream.ts
+index fc1725dd..bc29fd25 100644
+--- a/connectors/twitter_archive/archive-stream.ts
++++ b/connectors/twitter_archive/archive-stream.ts
+@@ -22,6 +22,7 @@ import { JSONParser } from "@streamparser/json";
+ // 64 KB read buffer balances memory against syscalls on large archives,
+ // matching the apple_health streaming reader.
+ const READ_BUFFER_SIZE = 65_536;
++const MAX_ASSIGNMENT_PREFIX_BYTES = 65_536;
+ 
+ // The assignment opener is `window.YTD.<name>.partN = ` followed by the array
+ // literal. We strip everything up to (but not including) the first `[`, which
+@@ -76,7 +77,8 @@ export async function* streamJsArchive(path: string): AsyncGenerator<unknown> {
+ 		highWaterMark: READ_BUFFER_SIZE,
+ 	});
+ 
+-	let head = "";
++	let prefixBytes = 0;
++	let prefixHasText = false;
+ 	let started = false;
+ 
+ 	for await (const chunk of stream as AsyncIterable<string | Buffer>) {
+@@ -86,14 +88,16 @@ export async function* streamJsArchive(path: string): AsyncGenerator<unknown> {
+ 		if (started) {
+ 			toFeed = text;
+ 		} else {
+-			head += text;
+-			toFeed = stripAssignmentPrefix(head);
+-			if (toFeed === null) {
+-				// Array opener not seen yet; keep buffering the prefix.
+-				continue;
++			const opener = text.indexOf(ARRAY_OPEN);
++			const prefix = opener < 0 ? text : text.slice(0, opener);
++			prefixBytes += Buffer.byteLength(prefix, "utf8");
++			if (prefixBytes > MAX_ASSIGNMENT_PREFIX_BYTES) {
++				throw new Error("twitter_archive: assignment prefix exceeds 64 KiB");
+ 			}
++			prefixHasText ||= prefix.trim().length > 0;
++			if (opener < 0) continue;
++			toFeed = text.slice(opener);
+ 			started = true;
+-			head = "";
+ 		}
+ 
+ 		feedParser(parser, toFeed);
+@@ -118,7 +122,7 @@ export async function* streamJsArchive(path: string): AsyncGenerator<unknown> {
+ 		// Whitespace-only is treated as malformed too: a real archive always
+ 		// assigns an array. This mirrors the previous parser returning null for a
+ 		// non-array body, which the call site reports as a missing archive.
+-		if (head.trim().length > 0) {
++		if (prefixHasText) {
+ 			throw new Error(
+ 				"twitter_archive: file is not a window.YTD assignment archive",
+ 			);
+diff --git a/connectors/twitter_archive/index.ts b/connectors/twitter_archive/index.ts
+index ff08c473..7eb17844 100644
+--- a/connectors/twitter_archive/index.ts
++++ b/connectors/twitter_archive/index.ts
+@@ -84,25 +84,21 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
+ 		message: "Reading your tweets",
+ 	});
+ 	let itemOrdinal = 0;
++	let unreadable = 0;
+ 	const iterator = streamJsArchive(path)[Symbol.asyncIterator]();
+ 	try {
+ 		for (;;) {
+ 			let step: IteratorResult<unknown>;
+ 			try {
+ 				step = await iterator.next();
+-			} catch (err) {
+-				// Only advancing the archive iterator is an archive read failure.
+-				// A present-but-malformed archive (not a window.YTD assignment,
+-				// truncated, or non-array body) is reported as a missing archive,
+-				// matching the prior whole-file parser that returned null for any
+-				// non-array body. Delivery errors below propagate unchanged, so a
+-				// sink failure is never misreported as a bad archive and no STATE
+-				// cursor is emitted after it.
++			} catch {
++				// Only iteration failure is source data failure; sink failures still propagate.
+ 				await emit({
+ 					type: "SKIP_RESULT",
+ 					stream: "tweets",
+-					reason: "archive_not_found",
+-					message: `Twitter archive tweets data could not be parsed: ${(err as Error).message}`,
++					reason: "archive_malformed",
++					message:
++						"The archive file is malformed. Retry with a complete export.",
+ 				});
+ 				return;
+ 			}
+@@ -113,7 +109,8 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
+ 			itemOrdinal += 1;
+ 			const tweet = unwrapTweetEntry(raw);
+ 			const rec = buildTweetRecord(tweet);
+-			if (!rec) {
++			if (!rec?.id) {
++				unreadable += 1;
+ 				continue;
+ 			}
+ 			if (isBeforeCursor(rec.created_at, since)) {
+@@ -138,6 +135,7 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
+ 	} finally {
+ 		await iterator.return?.(undefined);
+ 	}
++	if (unreadable > 0) await reportUnreadableRows(emit, "tweets", unreadable);
+ 	await emit({
+ 		type: "STATE",
+ 		stream: "tweets",
+@@ -145,6 +143,20 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
+ 	});
+ }
+ 
++async function reportUnreadableRows(
++	emit: TweetsContext["emit"],
++	stream: "tweets" | "direct_messages",
++	count: number,
++): Promise<void> {
++	await emit({
++		type: "SKIP_RESULT",
++		stream,
++		reason: "archive_unreadable_rows",
++		message: `Skipped ${count} unreadable archive entries. Retry with a complete export.`,
++		diagnostics: { unreadable_rows: count, retryable: true },
++	});
++}
++
+ interface DmsContext {
+ 	emit: (msg: EmittedMessage) => Promise<void>;
+ 	emitRecord: (stream: string, rec: Record<string, unknown>) => Promise<void>;
+@@ -154,6 +166,7 @@ interface DmsContext {
+ 
+ /** Cursor box threaded through the per-message loop. */
+ interface DmCursor {
++	unreadable: number;
+ 	latest: string | undefined;
+ 	since: string | undefined;
+ }
+@@ -164,9 +177,20 @@ async function emitDmConversation(
+ 	emitRecord: DmsContext["emitRecord"],
+ ): Promise<void> {
+ 	const conversation = unwrapDmConversation(rawConvo);
++	if (
++		!conversation ||
++		(conversation.messages != null && !Array.isArray(conversation.messages))
++	) {
++		cursor.unreadable += 1;
++		return;
++	}
+ 	const convId = conversation.conversationId || null;
+-	for (const msg of conversation.messages || []) {
++	for (const msg of conversation.messages ?? []) {
+ 		const mm = unwrapDmMessage(msg);
++		if (!mm) {
++			cursor.unreadable += 1;
++			continue;
++		}
+ 		const rec = buildDmRecord(mm, convId);
+ 		if (!rec) {
+ 			continue;
+@@ -193,6 +217,7 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
+ 		return;
+ 	}
+ 	const cursor: DmCursor = {
++		unreadable: 0,
+ 		since: state?.last_created_at,
+ 		latest: state?.last_created_at,
+ 	};
+@@ -213,14 +238,14 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
+ 			let step: IteratorResult<unknown>;
+ 			try {
+ 				step = await iterator.next();
+-			} catch (err) {
+-				// Only advancing the archive iterator is an archive read failure;
+-				// delivery errors below propagate unchanged and emit no STATE.
++			} catch {
++				// Only iteration failure is source data failure; sink failures still propagate.
+ 				await emit({
+ 					type: "SKIP_RESULT",
+ 					stream: "direct_messages",
+-					reason: "archive_not_found",
+-					message: `Twitter archive direct-message data could not be parsed: ${(err as Error).message}`,
++					reason: "archive_malformed",
++					message:
++						"The archive file is malformed. Retry with a complete export.",
+ 				});
+ 				return;
+ 			}
+@@ -247,6 +272,8 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
+ 	} finally {
+ 		await iterator.return?.(undefined);
+ 	}
++	if (cursor.unreadable > 0)
++		await reportUnreadableRows(emit, "direct_messages", cursor.unreadable);
+ 	await emit({
+ 		type: "STATE",
+ 		stream: "direct_messages",
+diff --git a/connectors/twitter_archive/manifest.json b/connectors/twitter_archive/manifest.json
+index bb732530..8ea87cdf 100644
+--- a/connectors/twitter_archive/manifest.json
++++ b/connectors/twitter_archive/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "twitter-archive",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
+-	"version": "0.1.32",
++	"version": "0.1.33",
+ 	"display_name": "Twitter/X Archive",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -171,6 +171,8 @@
+ 		}
+ 	],
+ 	"reason_display_messages": {
++		"archive_malformed": "The export archive could not be read",
++		"archive_unreadable_rows": "Some export entries could not be read",
+ 		"archive_not_found": "We couldn't find an export archive to read"
+ 	}
+ }
+diff --git a/connectors/twitter_archive/parsers.test.ts b/connectors/twitter_archive/parsers.test.ts
+index cf415df0..fcdfb02b 100644
+--- a/connectors/twitter_archive/parsers.test.ts
++++ b/connectors/twitter_archive/parsers.test.ts
+@@ -2,7 +2,12 @@
+ // SPDX-License-Identifier: Apache-2.0
+ 
+ import assert from "node:assert/strict";
++import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
+ import { test } from "node:test";
++import { streamJsArchive } from "./archive-stream.ts";
++import { runDirectMessagesStream, runTweetsStream } from "./index.ts";
+ import {
+ 	DM_ENTRY,
+ 	DM_ENTRY_WITH_MALFORMED,
+@@ -63,14 +68,14 @@ test("toIntOrNull: non-numeric string → null", () => {
+ 
+ test("unwrapTweetEntry: modern layout → .tweet", () => {
+ 	const t = unwrapTweetEntry(TWEET_ENTRY_MODERN);
+-	assert.equal(t.id_str, "1234567890");
+-	assert.equal(t.full_text, "Hello world!");
++	assert.equal(t?.id_str, "1234567890");
++	assert.equal(t?.full_text, "Hello world!");
+ });
+ 
+ test("unwrapTweetEntry: legacy layout → entry itself", () => {
+ 	const t = unwrapTweetEntry(TWEET_ENTRY_LEGACY);
+-	assert.equal(t.id_str, "9999");
+-	assert.equal(t.full_text, "Legacy shape");
++	assert.equal(t?.id_str, "9999");
++	assert.equal(t?.full_text, "Legacy shape");
+ });
+ 
+ // ─── buildTweetRecord ───────────────────────────────────────────────────
+@@ -93,6 +98,7 @@ test("buildTweetRecord: modern tweet → full record with media/url counts", ()
+ 
+ test("buildTweetRecord: counts all extended media without changing other fields", () => {
+ 	const tweet = unwrapTweetEntry(TWEET_ENTRY_MODERN);
++	assert.ok(tweet);
+ 	const original = buildTweetRecord(tweet);
+ 	assert.ok(original);
+ 	const rec = buildTweetRecord(
+@@ -123,6 +129,7 @@ test("buildTweetRecord: extended media repeats rather than adds the first item",
+ 
+ test("buildTweetRecord: an empty extended media array takes precedence", () => {
+ 	const tweet = unwrapTweetEntry(TWEET_ENTRY_MODERN);
++	assert.ok(tweet);
+ 	const original = buildTweetRecord(tweet);
+ 	assert.ok(original);
+ 	assert.deepEqual(
+@@ -151,6 +158,7 @@ test("buildTweetRecord: malformed extended media falls back to entities", () =>
+ 
+ test("buildTweetRecord: missing or malformed media arrays count as zero", () => {
+ 	const tweet = unwrapTweetEntry(TWEET_ENTRY_MODERN);
++	assert.ok(tweet);
+ 	const original = buildTweetRecord(tweet);
+ 	assert.ok(original);
+ 	for (const media of [undefined, null, "not-an-array", { length: 4 }]) {
+@@ -226,21 +234,24 @@ test("buildTweetRecord: full_text preferred over text when both present", () =>
+ 
+ test("unwrapDmConversation: wrapped entry → conversation", () => {
+ 	const c = unwrapDmConversation(DM_ENTRY);
++	assert.ok(c);
+ 	assert.equal(c.conversationId, "111-222");
+ 	assert.equal(c.messages?.length, 2);
+ });
+ 
+ test("unwrapDmMessage: wrapped message → DMShape", () => {
+ 	const c = unwrapDmConversation(DM_ENTRY);
++	assert.ok(c);
+ 	const m = c.messages?.[0];
+ 	assert.ok(m);
+ 	const dm = unwrapDmMessage(m);
+-	assert.equal(dm.id, "m1");
+-	assert.equal(dm.text, "hey");
++	assert.equal(dm?.id, "m1");
++	assert.equal(dm?.text, "hey");
+ });
+ 
+ test("buildDmRecord: populated DM → full record", () => {
+ 	const c = unwrapDmConversation(DM_ENTRY);
++	assert.ok(c);
+ 	const m = c.messages?.[0];
+ 	assert.ok(m);
+ 	const dm = unwrapDmMessage(m);
+@@ -256,6 +267,7 @@ test("buildDmRecord: populated DM → full record", () => {
+ 
+ test("buildDmRecord: malformed message without createdAt → null", () => {
+ 	const c = unwrapDmConversation(DM_ENTRY_WITH_MALFORMED);
++	assert.ok(c);
+ 	const bad = c.messages?.[1];
+ 	assert.ok(bad);
+ 	const dm = unwrapDmMessage(bad);
+@@ -268,10 +280,10 @@ test("isBeforeCursor: no cursor → false (keep)", () => {
+ 	assert.equal(isBeforeCursor("2024-06-05T13:00:00.000Z", undefined), false);
+ });
+ 
+-test("isBeforeCursor: equal timestamp → true (skip already-emitted)", () => {
++test("isBeforeCursor: equal timestamp → false (keep ties)", () => {
+ 	assert.equal(
+ 		isBeforeCursor("2024-06-05T13:00:00.000Z", "2024-06-05T13:00:00.000Z"),
+-		true,
++		false,
+ 	);
+ });
+ 
+@@ -296,3 +308,126 @@ test("advanceCursor: monotonic max across prev/next combinations", () => {
+ 		"2024-06-06T00:00:00.000Z",
+ 	);
+ });
++
++test("tweet archive keeps a newly added same-second tweet and reports unreadable rows", async () => {
++	const dir = await mkdtemp(join(tmpdir(), "twitter-archive-test-"));
++	const file = join(dir, "data", "tweets.js");
++	const records: string[] = [];
++	const messages: Array<
++		Parameters<Parameters<typeof runTweetsStream>[0]["emit"]>[0]
++	> = [];
++	const since = "2024-06-05T13:00:00.000Z";
++	const tweet = (id: string) => ({ tweet: { id_str: id, created_at: since } });
++	const run = (state: { last_created_at: string } | undefined) =>
++		runTweetsStream({
++			importDir: dir,
++			state,
++			emit: async (msg) => {
++				messages.push(msg);
++			},
++			emitRecord: async (_stream, row) => {
++				records.push(String(row.id));
++			},
++		});
++	try {
++		await mkdir(join(dir, "data"));
++		await writeFile(
++			file,
++			"window.YTD.tweets.part0 = " + JSON.stringify([tweet("first")]),
++		);
++		await run(undefined);
++		assert.deepEqual(records, ["first"]);
++		assert.ok(
++			messages.some(
++				(msg) =>
++					msg.type === "STATE" &&
++					(msg.cursor as { last_created_at?: string } | undefined)
++						?.last_created_at === since,
++			),
++		);
++		records.length = 0;
++		messages.length = 0;
++		await writeFile(
++			file,
++			"window.YTD.tweets.part0 = " +
++				JSON.stringify([tweet("first"), null, tweet("second")]),
++		);
++		await run({ last_created_at: since });
++		assert.deepEqual(records, ["first", "second"]);
++		assert.ok(
++			messages.some(
++				(msg) =>
++					msg.type === "SKIP_RESULT" &&
++					msg.reason === "archive_unreadable_rows" &&
++					/1 unreadable/.test(msg.message ?? ""),
++			),
++		);
++		assert.ok(messages.some((msg) => msg.type === "STATE"));
++	} finally {
++		await rm(dir, { recursive: true, force: true });
++	}
++});
++
++test("malformed conversation and DM elements do not hide valid same-second messages", async () => {
++	const dir = await mkdtemp(join(tmpdir(), "twitter-dm-test-"));
++	const records: string[] = [];
++	const messages: Array<
++		Parameters<Parameters<typeof runDirectMessagesStream>[0]["emit"]>[0]
++	> = [];
++	const since = "2024-06-05T13:00:00.000Z";
++	try {
++		await mkdir(join(dir, "data"));
++		await writeFile(
++			join(dir, "data", "direct-messages.js"),
++			"window.YTD.direct_messages.part0 = " +
++				JSON.stringify([
++					null,
++					{
++						dmConversation: {
++							conversationId: "fixture",
++							messages: [
++								false,
++								{ messageCreate: { id: "new", createdAt: since } },
++							],
++						},
++					},
++				]),
++		);
++		await runDirectMessagesStream({
++			importDir: dir,
++			state: { last_created_at: since },
++			emit: async (msg) => {
++				messages.push(msg);
++			},
++			emitRecord: async (_stream, row) => {
++				records.push(String(row.id));
++			},
++		});
++		assert.deepEqual(records, ["new"]);
++		assert.ok(
++			messages.some(
++				(msg) =>
++					msg.type === "SKIP_RESULT" &&
++					msg.reason === "archive_unreadable_rows" &&
++					/2 unreadable/.test(msg.message ?? ""),
++			),
++		);
++		assert.ok(messages.some((msg) => msg.type === "STATE"));
++	} finally {
++		await rm(dir, { recursive: true, force: true });
++	}
++});
++
++test("archive rejects a prefix larger than 64 KiB before reading data", async () => {
++	const dir = await mkdtemp(join(tmpdir(), "twitter-prefix-test-"));
++	const path = join(dir, "huge-prefix.js");
++	try {
++		await writeFile(path, "x".repeat(65_537) + "[]");
++		await assert.rejects(
++			streamJsArchive(path).next(),
++			/assignment prefix exceeds 64 KiB/,
++		);
++	} finally {
++		await rm(dir, { recursive: true, force: true });
++	}
++});
+diff --git a/connectors/twitter_archive/parsers.ts b/connectors/twitter_archive/parsers.ts
+index 936fd439..e06745b3 100644
+--- a/connectors/twitter_archive/parsers.ts
++++ b/connectors/twitter_archive/parsers.ts
+@@ -7,11 +7,8 @@
+ 
+ import type {
+ 	DMConversation,
+-	DMEntry,
+-	DMMessage,
+ 	DMOut,
+ 	DMShape,
+-	TweetEntry,
+ 	TweetOut,
+ 	TweetShape,
+ } from "./types.ts";
+@@ -49,22 +46,26 @@ export function toIntOrNull(raw: string | number | undefined): number | null {
+  * (the modern layout) or the flat tweet itself (older exports). Unwrap
+  * to a single TweetShape so downstream code stays one-branch.
+  */
+-export function unwrapTweetEntry(raw: unknown): TweetShape {
+-	const entry = raw as TweetEntry;
+-	if (entry.tweet) {
+-		return entry.tweet;
+-	}
+-	return entry as TweetShape;
++export function unwrapTweetEntry(raw: unknown): TweetShape | null {
++	return unwrapObject<TweetShape>(raw, "tweet");
++}
++
++function unwrapObject<T>(raw: unknown, key: string): T | null {
++	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
++	const row = raw as Record<string, unknown>;
++	const value = Object.hasOwn(row, key) ? row[key] : row;
++	return value && typeof value === "object" && !Array.isArray(value)
++		? (value as T)
++		: null;
+ }
+ 
+ /**
+  * Build a single `tweets`-stream record from an unwrapped TweetShape.
+- * Returns null when created_at is missing or unparseable; index.ts treats
+- * that as "skip silently" for malformed rows.
++ * Returns null when the row or its creation timestamp is unreadable.
+  */
+-export function buildTweetRecord(t: TweetShape): TweetOut | null {
+-	const createdAt = toIsoOrNull(t.created_at);
+-	if (!createdAt) {
++export function buildTweetRecord(t: TweetShape | null): TweetOut | null {
++	const createdAt = toIsoOrNull(t?.created_at);
++	if (!t || !createdAt) {
+ 		return null;
+ 	}
+ 	return {
+@@ -88,20 +89,13 @@ export function buildTweetRecord(t: TweetShape): TweetOut | null {
+ // ─── DM unwrapping + record building ───────────────────────────────────
+ 
+ /** Unwrap a DM conversation entry from the `{ dmConversation: {...} }` wrapper. */
+-export function unwrapDmConversation(raw: unknown): DMConversation {
+-	const entry = raw as DMEntry;
+-	if (entry.dmConversation) {
+-		return entry.dmConversation;
+-	}
+-	return entry as DMConversation;
++export function unwrapDmConversation(raw: unknown): DMConversation | null {
++	return unwrapObject<DMConversation>(raw, "dmConversation");
+ }
+ 
+ /** Unwrap a single DM message from the `{ messageCreate: {...} }` wrapper. */
+-export function unwrapDmMessage(raw: DMMessage): DMShape {
+-	if (raw.messageCreate) {
+-		return raw.messageCreate;
+-	}
+-	return raw as DMShape;
++export function unwrapDmMessage(raw: unknown): DMShape | null {
++	return unwrapObject<DMShape>(raw, "messageCreate");
+ }
+ 
+ /**
+@@ -109,11 +103,11 @@ export function unwrapDmMessage(raw: DMMessage): DMShape {
+  * createdAt is missing or unparseable.
+  */
+ export function buildDmRecord(
+-	dm: DMShape,
++	dm: DMShape | null,
+ 	conversationId: string | null,
+ ): DMOut | null {
+-	const createdAt = toIsoOrNull(dm.createdAt);
+-	if (!createdAt) {
++	const createdAt = toIsoOrNull(dm?.createdAt);
++	if (!dm || !createdAt) {
+ 		return null;
+ 	}
+ 	return {
+@@ -132,7 +126,7 @@ export function isBeforeCursor(
+ 	createdAt: string,
+ 	since: string | undefined,
+ ): boolean {
+-	return Boolean(since && createdAt <= since);
++	return Boolean(since && createdAt < since);
+ }
+ 
+ export function advanceCursor(prev: string | undefined, next: string): string {
+diff --git a/connectors/twitter_archive/schemas.test.ts b/connectors/twitter_archive/schemas.test.ts
+index 6f339b72..1b652202 100644
+--- a/connectors/twitter_archive/schemas.test.ts
++++ b/connectors/twitter_archive/schemas.test.ts
+@@ -52,6 +52,7 @@ test("tweets schema accepts a reply record with reply fields populated", () => {
+ 
+ test("direct_messages schema accepts parser-built DM records", () => {
+ 	const convo = unwrapDmConversation(DM_ENTRY);
++	assert.ok(convo);
+ 	for (const m of convo.messages ?? []) {
+ 		const rec = buildDmRecord(unwrapDmMessage(m), convo.conversationId ?? null);
+ 		assert.ok(rec);
+diff --git a/connectors/whatsapp/index.ts b/connectors/whatsapp/index.ts
+index fd1eb48d..cf46b3c7 100755
+--- a/connectors/whatsapp/index.ts
++++ b/connectors/whatsapp/index.ts
+@@ -1401,9 +1401,14 @@ runConnector({
+ 				continue;
+ 			}
+ 			const exportOrdinal = index + 1;
++			const exportSkips: Extract<EmittedMessage, { type: "SKIP_RESULT" }>[] =
++				[];
+ 			const { closeSource, result } = await parseExportFile(
+ 				f,
+-				emit,
++				async (event) => {
++					if (event.type === "SKIP_RESULT") exportSkips.push(event);
++					else await emit(event);
++				},
+ 				progress,
+ 				exportOrdinal,
+ 				files.length,
+@@ -1411,8 +1416,14 @@ runConnector({
+ 			);
+ 			if (!result) {
+ 				closeSource();
++				for (const skip of exportSkips) {
++					for (const stream of STREAM_PRIORITY) {
++						if (requested.has(stream)) await emit({ ...skip, stream });
++					}
++				}
+ 				continue;
+ 			}
++			for (const skip of exportSkips) await emit(skip);
+ 			const { source, summary: chatSummary } = result;
+ 			try {
+ 				// Resolve this export's provisional (identityKey-derived) chatId
+diff --git a/connectors/whatsapp/integration.test.ts b/connectors/whatsapp/integration.test.ts
+index 71f0c674..8a2d84bd 100644
+--- a/connectors/whatsapp/integration.test.ts
++++ b/connectors/whatsapp/integration.test.ts
+@@ -371,6 +371,49 @@ test("WhatsApp connector declares attachment coverage from parsed media inventor
+ 	}
+ });
+ 
++test("WhatsApp connector reports a rejected export on all requested affected streams", async () => {
++	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-skip-"));
++	try {
++		await writeFile(
++			join(importRoot, "not-a-chat.txt"),
++			"not a WhatsApp export",
++		);
++		const result = await runConnectorProtocolSubprocess({
++			cwd: PACKAGE_ROOT,
++			entrypoint: WHATSAPP_ENTRYPOINT,
++			env: {
++				PDPP_OWNER_TOKEN: "",
++				PDPP_RS_URL: "",
++				RS_URL: "",
++				WHATSAPP_EXPORT_DIR: importRoot,
++			},
++			start: {
++				scope: {
++					streams: [
++						{ name: "chats" },
++						{ name: "messages" },
++						{ name: "attachments" },
++					],
++				},
++				type: "START",
++			},
++		});
++		const skips = result.messages.filter(
++			(message): message is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
++				message.type === "SKIP_RESULT",
++		);
++		assert.deepEqual(skips.map((skip) => skip.stream).sort(), [
++			"attachments",
++			"chats",
++			"messages",
++		]);
++		assert.equal(skips[0]?.reason, "unsupported_export");
++		assert.doesNotMatch(skips[0]?.message ?? "", /not-a-chat/);
++	} finally {
++		await rm(importRoot, { force: true, recursive: true });
++	}
++});
++
+ test("WhatsApp connector reports unsupported scoped imports on a declared stream", async () => {
+ 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-skip-"));
+ 	try {
+@@ -438,7 +481,12 @@ test("WhatsApp connector's collect() rejects an export past the message-count ca
+ 			(message): message is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
+ 				message.type === "SKIP_RESULT",
+ 		);
+-		assert.equal(skips.length, 1);
++		// One skip per requested stream (chats and messages): neither is read.
++		assert.equal(skips.length, 2);
++		assert.deepEqual(skips.map((skip) => skip.stream).sort(), [
++			"chats",
++			"messages",
++		]);
+ 		assert.equal(skips[0]?.reason, "import_exceeds_bounded_read_policy");
+ 		const done = result.messages.at(-1);
+ 		assert.equal(done?.type, "DONE");
+diff --git a/connectors/whatsapp/manifest.json b/connectors/whatsapp/manifest.json
+index ff91cc5f..4b4e781b 100644
+--- a/connectors/whatsapp/manifest.json
++++ b/connectors/whatsapp/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "whatsapp",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
+-	"version": "0.2.35",
++	"version": "0.2.36",
+ 	"display_name": "WhatsApp (chat export)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+index e6011b49..7cbe5238 100644
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -3367,25 +3367,32 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/imessage/index.ts",
+-			line: 376,
++			line: 412,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
+ 		},
+ 		{
+ 			path: "connectors/imessage/index.ts",
+-			line: 431,
++			line: 470,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
+ 		},
+ 		{
+ 			path: "connectors/imessage/index.ts",
+-			line: 712,
++			line: 751,
+ 			column: 18,
+ 			category: "provider_pacing_backpressure",
+ 			note: "resolveAttachmentHydration(): rate-limited/budget-gated blob-upload call",
+ 		},
++		{
++			path: "connectors/imessage/index.ts",
++			line: 884,
++			column: 6,
++			category: "ordered_protocol_emission",
++			note: "Publish each affected stream’s retry hint before the collector continues.",
++		},
+ 		{
+ 			path: "connectors/jellyfin/index.ts",
+ 			line: 215,
+@@ -4823,21 +4830,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/twitter_archive/index.ts",
+-			line: 92,
++			line: 93,
+ 			column: 12,
+ 			category: "dependent_file_cursor",
+ 			note: "streamJsArchive(): advancing the async iterator reads the next archive entry in order while preserving backpressure from record delivery.",
+ 		},
+ 		{
+ 			path: "connectors/twitter_archive/index.ts",
+-			line: 215,
++			line: 240,
+ 			column: 12,
+ 			category: "dependent_file_cursor",
+ 			note: "streamJsArchive(): advancing the async iterator reads the next conversation in order while preserving backpressure from record delivery.",
+ 		},
+ 		{
+ 			path: "connectors/twitter_archive/index.ts",
+-			line: 178,
++			line: 202,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
+@@ -5096,11 +5103,25 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/whatsapp/index.ts",
+-			line: 1404,
++			line: 1406,
+ 			column: 36,
+ 			category: "dependent_file_cursor",
+ 			note: "parseExportFile(): sequential file/dir walk, incremental byte-offset read, or one-way fs mutation",
+ 		},
++		{
++			path: "connectors/whatsapp/index.ts",
++			line: 1421,
++			column: 34,
++			category: "ordered_protocol_emission",
++			note: "Publish each requested stream’s export diagnostic in stable stream order.",
++		},
++		{
++			path: "connectors/whatsapp/index.ts",
++			line: 1426,
++			column: 36,
++			category: "ordered_protocol_emission",
++			note: "Replay diagnostics in the original export order before emitting chat records.",
++		},
+ 		{
+ 			path: "connectors/whatsapp/txt-toctou.test.ts",
+ 			line: 51,

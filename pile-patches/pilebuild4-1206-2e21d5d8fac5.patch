@@ -1,0 +1,186 @@
+diff --git a/connectors/github/events-contributions.test.ts b/connectors/github/events-contributions.test.ts
+index f388d8cb..ba968616 100644
+--- a/connectors/github/events-contributions.test.ts
++++ b/connectors/github/events-contributions.test.ts
+@@ -28,6 +28,7 @@ import {
+ 	contributionDayRecord,
+ 	eventRecord,
+ 	flattenContributionDays,
++	pinnedRepositoryRecord,
+ } from "./parsers.ts";
+ 
+ // Same rationale as index.test.ts: resolve pacing waits instantly so these
+@@ -504,6 +505,46 @@ test("collectPinnedRepositories: a node missing identity is dropped and surfaced
+ 	assert.equal(skip?.reason, "github_pinned_item_missing_identity");
+ });
+ 
++test("collectPinnedRepositories: a numeric nameWithOwner is a missing-identity gap, not a covered record", async (t: TestContext) => {
++	installPinnedFetch(t, [
++		{ nameWithOwner: "octocat/hello", name: "hello" },
++		{ nameWithOwner: 42, name: "numeric" },
++	]);
++	const { ctx, records, skips, coverages } = makeCtx(["pinned_repositories"]);
++	await collectPinnedRepositories(ctx);
++
++	assert.deepEqual(
++		records.map((r) => r.data.id),
++		["octocat/hello"],
++	);
++	const skip = skips.find((s) => s.stream === "pinned_repositories");
++	assert.equal(skip?.reason, "github_pinned_item_missing_identity");
++	assert.deepEqual(coverages, [
++		{ stream: "pinned_repositories", considered: 2, covered: 1 },
++	]);
++});
++
++test("pinnedRepositoryRecord: numeric and object nameWithOwner values return null", () => {
++	assert.equal(
++		pinnedRepositoryRecord(
++			{ nameWithOwner: 42 } as unknown as Parameters<
++				typeof pinnedRepositoryRecord
++			>[0],
++			0,
++		),
++		null,
++	);
++	assert.equal(
++		pinnedRepositoryRecord(
++			{ nameWithOwner: { owner: "octocat" } } as unknown as Parameters<
++				typeof pinnedRepositoryRecord
++			>[0],
++			0,
++		),
++		null,
++	);
++});
++
+ test("collectPinnedRepositories: empty pin list emits no records and no SKIP_RESULT", async (t: TestContext) => {
+ 	installPinnedFetch(t, []);
+ 	const { ctx, records, skips } = makeCtx(["pinned_repositories"]);
+diff --git a/connectors/github/parsers.ts b/connectors/github/parsers.ts
+index d33a9ac7..982c6917 100644
+--- a/connectors/github/parsers.ts
++++ b/connectors/github/parsers.ts
+@@ -407,13 +407,15 @@ export function flattenContributionDays(
+  * pinned but are out of scope here). `position` preserves the user's chosen
+  * display order (GitHub has no other stable ordering key for pins).
+  * Returns null for a node missing its identity (`nameWithOwner`) rather
+- * than guessing one.
++ * than guessing one. A non-string identity (a number or object observed
++ * upstream) is missing identity too: it must not become a record id or a
++ * covered unit.
+  */
+ export function pinnedRepositoryRecord(
+ 	node: GitHubPinnedRepoNode,
+ 	position: number,
+ ): Record<string, unknown> | null {
+-	if (!node.nameWithOwner) {
++	if (typeof node.nameWithOwner !== "string" || !node.nameWithOwner) {
+ 		return null;
+ 	}
+ 	const languageNodes = node.languages?.nodes ?? [];
+diff --git a/connectors/imessage/index.ts b/connectors/imessage/index.ts
+index ecaaab62..df8ddf84 100644
+--- a/connectors/imessage/index.ts
++++ b/connectors/imessage/index.ts
+@@ -271,13 +271,13 @@ function queryMessageRows(
+ 		.prepare(
+ 			`
+         SELECT m.ROWID as id, m.guid, m.handle_id, m.service, m.is_from_me,
+-               m.text, m.date, m.date_read, m.cache_has_attachments,
++               m.text, CASE WHEN m.date <= 0 THEN NULL ELSE m.date END AS date, m.date_read, m.cache_has_attachments,
+                h.id as handle,
+                ${hasChatJoin ? "cmj.chat_id" : "NULL"} as chat_id
+         FROM message m
+         LEFT JOIN handle h ON m.handle_id = h.ROWID
+         ${hasChatJoin ? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID" : ""}
+-        WHERE m.date > ? OR m.date IS NULL
++        WHERE m.date > ? OR m.date IS NULL OR m.date <= 0
+         ORDER BY m.date ASC
+       `,
+ 		)
+@@ -363,8 +363,8 @@ async function emitMessageRows({
+ 		itemOrdinal += 1;
+ 		const isoDate = appleDateToIso(r.date);
+ 		if (isoDate === null) {
+-			// A message row with an unusable date (NULL, zero, or a non-finite
+-			// value) has no honest cursor position. Substituting the run's wall
++			// The query re-reads missing and non-positive dates for diagnostics.
++			// They have no honest cursor position. Substituting the run's wall
+ 			// clock (new Date()) would be non-deterministic: the same row would
+ 			// get a different `date` on every run, and since the cursor only
+ 			// advances from `r.date` (never from the fallback), the row would
+diff --git a/connectors/imessage/integration.test.ts b/connectors/imessage/integration.test.ts
+index e85cce0f..c0269f89 100644
+--- a/connectors/imessage/integration.test.ts
++++ b/connectors/imessage/integration.test.ts
+@@ -356,6 +356,29 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits
+ 	}
+ });
+ 
++test("a zero-date message is counted in the unusable-date skip", async () => {
++	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-zero-date-"));
++	const dbPath = join(dir, "chat.db");
++	const dated = appleSecFromUnixMs(Date.parse("2024-06-05T13:00:00.000Z"));
++	try {
++		buildChatDbFixture(dbPath, {
++			chatIds: [1],
++			handles: [{ id: "+15551234567", rowid: 10 }],
++			messages: [
++				{ chatId: 1, dateAppleSec: 0, guid: "ZERO", handleRowid: 10, isFromMe: false, rowid: 1, text: "undated" },
++				{ chatId: 1, dateAppleSec: dated, guid: "DATED", handleRowid: 10, isFromMe: false, rowid: 2, text: "dated" },
++			],
++		});
++		const result = await runImessage(dbPath, ["messages"]);
++		assert.deepEqual(records(result.messages, "messages").map((row) => row.id), ["DATED"]);
++		const missing = skips(result.messages).filter((m) => m.reason === "message_date_unusable");
++		assert.equal(missing.length, 1);
++		assert.match(missing[0]?.message ?? "", /Skipped 1 message/);
++	} finally {
++		await rm(dir, { force: true, recursive: true });
++	}
++});
++
+ test("scan progress counts only emitted messages", async () => {
+ 	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+ 	const dbPath = join(dir, "chat.db");
+diff --git a/connectors/strava_browser/details.test.ts b/connectors/strava_browser/details.test.ts
+index f1490a12..31307182 100644
+--- a/connectors/strava_browser/details.test.ts
++++ b/connectors/strava_browser/details.test.ts
+@@ -42,6 +42,24 @@ test("calorie detail preserves a grouped fractional reading", () => {
+ 	);
+ });
+ 
++test("calorie detail preserves an explicit zero reading", () => {
++	assert.equal(
++		parseActivityCalories(
++			'<div class="spans5">Calories</div><div class="spans3"><strong>0</strong></div>',
++		),
++		0,
++	);
++});
++
++test("calorie detail reports a nonnumeric placeholder as unavailable", () => {
++	assert.equal(
++		parseActivityCalories(
++			'<div class="spans5">Calories</div><div class="spans3"><strong>--</strong></div>',
++		),
++		null,
++	);
++});
++
+ test("calorie detail ignores the numeric value next to a different metric label", () => {
+ 	const html =
+ 		'<div class="spans5">Distance</div><div class="spans3"><strong>99</strong></div>';
+@@ -103,6 +121,10 @@ test("maps only valid ids to displayed owner gear names", () => {
+ 	assert.equal(parseGearNames("not json"), null);
+ });
+ 
++test("empty gear array is a known empty map, not unavailable", () => {
++	assert.deepEqual(parseGearNames("[]"), new Map());
++});
++
+ test("malformed heart-rate response is not a valid stream with no samples", () => {
+ 	for (const body of ["{", "null", "[]", "42"]) {
+ 		assert.equal(parseHeartRateStream(body), null);

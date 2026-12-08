@@ -1,0 +1,321 @@
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+index 3603a13e..d98215ad 100644
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -12777,7 +12777,7 @@
+ 				},
+ 				"connector_key": "gmail",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
+-				"version": "0.2.38",
++				"version": "0.2.39",
+ 				"display_name": "Gmail",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -12874,6 +12874,7 @@
+ 								"from_name": {
+ 									"type": ["string", "null"],
+ 									"x_pdpp_type": "person",
++									"x_pdpp_actor_kind": "person-name",
+ 									"x_pdpp_role": "actor"
+ 								},
+ 								"from_email": {
+@@ -16430,7 +16431,7 @@
+ 				},
+ 				"connector_key": "imessage",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
+-				"version": "0.1.33",
++				"version": "0.1.34",
+ 				"display_name": "iMessage (macOS)",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -16488,6 +16489,7 @@
+ 								},
+ 								"handle": {
+ 									"type": ["string", "null"],
++									"x_pdpp_actor_kind": "person-name",
+ 									"x_pdpp_role": "actor"
+ 								},
+ 								"service": {
+@@ -30040,7 +30042,7 @@
+ 				},
+ 				"connector_key": "whatsapp",
+ 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
+-				"version": "0.2.35",
++				"version": "0.2.36",
+ 				"display_name": "WhatsApp (chat export)",
+ 				"brand": {
+ 					"icon": "icon.svg",
+@@ -30199,6 +30201,7 @@
+ 								},
+ 								"author": {
+ 									"type": ["string", "null"],
++									"x_pdpp_actor_kind": "person-name",
+ 									"x_pdpp_role": "actor"
+ 								},
+ 								"content": {
+diff --git a/connectors/gmail/manifest.json b/connectors/gmail/manifest.json
+index 7c8c5340..09eb9a9d 100644
+--- a/connectors/gmail/manifest.json
++++ b/connectors/gmail/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "gmail",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
+-	"version": "0.2.38",
++	"version": "0.2.39",
+ 	"display_name": "Gmail",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -106,6 +106,7 @@
+ 					"from_name": {
+ 						"type": ["string", "null"],
+ 						"x_pdpp_type": "person",
++						"x_pdpp_actor_kind": "person-name",
+ 						"x_pdpp_role": "actor"
+ 					},
+ 					"from_email": {
+diff --git a/connectors/imessage/manifest.json b/connectors/imessage/manifest.json
+index 8bf1cb23..8b758c72 100644
+--- a/connectors/imessage/manifest.json
++++ b/connectors/imessage/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "imessage",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
+-	"version": "0.1.33",
++	"version": "0.1.34",
+ 	"display_name": "iMessage (macOS)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -64,6 +64,7 @@
+ 					},
+ 					"handle": {
+ 						"type": ["string", "null"],
++						"x_pdpp_actor_kind": "person-name",
+ 						"x_pdpp_role": "actor"
+ 					},
+ 					"service": {
+diff --git a/connectors/whatsapp/manifest.json b/connectors/whatsapp/manifest.json
+index ff91cc5f..4dbbf202 100644
+--- a/connectors/whatsapp/manifest.json
++++ b/connectors/whatsapp/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "whatsapp",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
+-	"version": "0.2.35",
++	"version": "0.2.36",
+ 	"display_name": "WhatsApp (chat export)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -168,6 +168,7 @@
+ 					},
+ 					"author": {
+ 						"type": ["string", "null"],
++						"x_pdpp_actor_kind": "person-name",
+ 						"x_pdpp_role": "actor"
+ 					},
+ 					"content": {
+diff --git a/package.json b/package.json
+index 2496c466..8fb8093b 100644
+--- a/package.json
++++ b/package.json
+@@ -54,7 +54,7 @@
+     "pdpp-source-contract:generate": "node ./scripts/generate-pdpp-source-contract.mjs",
+     "pdpp-source-contract:check": "node ./scripts/generate-pdpp-source-contract.mjs --check",
+     "old-installer-compat:test": "scripts/test-sandbox/test-sandbox --net host -- node --test ./scripts/old-installer-compat.test.mjs",
+-    "manifest-schema:test": "scripts/test-sandbox/test-sandbox -- node --test ./schemas/connector-manifest.schema.test.mjs ./schemas/connector-binding-grammar.test.mjs ./schemas/observation.schema.test.mjs ./schemas/event-time-anthropic-anthropiclive.test.mjs ./schemas/event-time-characterai-chase.test.mjs ./schemas/event-time-chatgpt-claudecode.test.mjs ./schemas/event-time-codex-discordbrowser.test.mjs ./schemas/event-time-github-gmail.test.mjs ./schemas/event-time-googlemapsdataportability-icloudnotes.test.mjs ./schemas/event-time-instinct-linkedin.test.mjs ./schemas/event-time-mountainproject-muse.test.mjs ./schemas/event-time-perplexity-polarflow.test.mjs ./schemas/event-time-readwise-reddit.test.mjs ./schemas/event-time-slack-slackbrowser.test.mjs ./schemas/event-time-spotify-steam.test.mjs ./schemas/event-time-strava-stravabrowser.test.mjs ./schemas/event-time-tiktok-usaa.test.mjs ./schemas/event-time-venmo-whatsappweb.test.mjs ./schemas/event-time-whoop-xbrowser.test.mjs ./schemas/event-time-ynab-youtube.test.mjs",
++    "manifest-schema:test": "scripts/test-sandbox/test-sandbox -- node --test ./schemas/connector-manifest.schema.test.mjs ./schemas/connector-actor-kind.test.mjs ./schemas/connector-binding-grammar.test.mjs ./schemas/observation.schema.test.mjs ./schemas/event-time-anthropic-anthropiclive.test.mjs ./schemas/event-time-characterai-chase.test.mjs ./schemas/event-time-chatgpt-claudecode.test.mjs ./schemas/event-time-codex-discordbrowser.test.mjs ./schemas/event-time-github-gmail.test.mjs ./schemas/event-time-googlemapsdataportability-icloudnotes.test.mjs ./schemas/event-time-instinct-linkedin.test.mjs ./schemas/event-time-mountainproject-muse.test.mjs ./schemas/event-time-perplexity-polarflow.test.mjs ./schemas/event-time-readwise-reddit.test.mjs ./schemas/event-time-slack-slackbrowser.test.mjs ./schemas/event-time-spotify-steam.test.mjs ./schemas/event-time-strava-stravabrowser.test.mjs ./schemas/event-time-tiktok-usaa.test.mjs ./schemas/event-time-venmo-whatsappweb.test.mjs ./schemas/event-time-whoop-xbrowser.test.mjs ./schemas/event-time-ynab-youtube.test.mjs",
+     "polyfill-library-metadata:generate": "node ./scripts/generate-polyfill-library-manifest-metadata.mjs",
+     "polyfill-library-metadata:check": "node ./scripts/generate-polyfill-library-manifest-metadata.mjs --check",
+     "connector-stdout-console:check": "node --import tsx ./packages/polyfill-connectors/scripts/check-connector-stdout-console.ts",
+diff --git a/packages/connector-installer-core/catalog-schema-data.mjs b/packages/connector-installer-core/catalog-schema-data.mjs
+index 9734a363..d47acb49 100644
+--- a/packages/connector-installer-core/catalog-schema-data.mjs
++++ b/packages/connector-installer-core/catalog-schema-data.mjs
+@@ -180,6 +180,17 @@ export const connectorManifestSchema = {
+   "description": "Machine-readable half of docs/spec/collection-profile.md Section 3.3: binding instances, kinds, interface versions, typed constraints, binding features, and filesystem inputs. Other manifest fields are outside this schema's scope, except the coverage_stores declaration rule of Section 7.1.1, which reads only `streams` and `protocol_capabilities`. String patterns for constraint grammars (Section 3.3.4, 3.3.5) are a necessary but not sufficient structural check: they accept the canonical output of schemas/connector-binding-grammar.mjs, but full IDNA canonicalization, IPv4-looking-label rejection, and IPv6 normalization are that module's job, not this schema's. A string this schema accepts can still be non-canonical in a way only that module detects.",
+   "type": "object",
+   "properties": {
++    "streams": {
++      "type": "array",
++      "items": {
++        "type": "object",
++        "properties": {
++          "schema": {
++            "$ref": "#/$defs/actorAnnotatedSchema"
++          }
++        }
++      }
++    },
+     "runtime_requirements": {
+       "type": "object",
+       "properties": {
+@@ -227,6 +238,49 @@ export const connectorManifestSchema = {
+     }
+   ],
+   "$defs": {
++    "actorAnnotatedSchema": {
++      "anyOf": [
++        {
++          "type": "boolean"
++        },
++        {
++          "type": "object",
++          "properties": {
++            "x_pdpp_role": {},
++            "x_pdpp_actor_kind": {
++              "enum": [
++                "person-name"
++              ]
++            },
++            "properties": {
++              "type": "object",
++              "additionalProperties": {
++                "$ref": "#/$defs/actorAnnotatedSchema"
++              }
++            }
++          },
++          "if": {
++            "required": [
++              "x_pdpp_actor_kind"
++            ],
++            "properties": {
++              "x_pdpp_actor_kind": {}
++            }
++          },
++          "then": {
++            "required": [
++              "x_pdpp_role"
++            ],
++            "properties": {
++              "x_pdpp_role": {
++                "const": "actor"
++              },
++              "x_pdpp_actor_values": false
++            }
++          }
++        }
++      ]
++    },
+     "bindings": {
+       "type": "object",
+       "propertyNames": {
+diff --git a/packages/polyfill-connectors/docs/connector-authoring-guide.md b/packages/polyfill-connectors/docs/connector-authoring-guide.md
+index 80bf69db..00d16407 100644
+--- a/packages/polyfill-connectors/docs/connector-authoring-guide.md
++++ b/packages/polyfill-connectors/docs/connector-authoring-guide.md
+@@ -358,6 +358,8 @@ A stream's `query` block has independent axes. None implies another:
+ 4. Declare `group_by_time` on the field that says when the record's event happened, its creation or start time. Secondary state markers (`updated_at`, `closed_at`, `merged_at`, `completed_at`, `last_*`), interval ends (`end_*`), ingest markers (`fetched_at`) and the stream's own `cursor_field` can carry `range_filters` and need no `group_by_time`.
+ 5. `x_pdpp_role` is a field annotation in the manifest that tells clients how to show the field. `x_pdpp_role: event-time` marks the field that a card shows as the record's time. It does not make a field filterable, groupable or searchable. Declare `group_by_time` to chart a message, transaction or metric timestamp. Use the `event-time` role only for a stream that is an event card (a calendar event start, a media capture time). A grant's time range applies to the field that `consent_time_field` names (see the Collection Profile).
+ 
++   If the actor field on a message carries a sender's display name, handle, or email, declare `x_pdpp_role: "actor"` and `x_pdpp_actor_kind: "person-name"` on the same field. The reader can then show it beside the message and in the sender line on rows. Do not use this kind for internal participant IDs, a conversation's title, or values mixed with literal speaker roles. Do not combine it with `x_pdpp_actor_values`, which classifies literal speaker roles rather than names.
++
+ ### Declared non-support
+ 
+ When a field looks useful for a search, filter or chart declaration and you choose not to expose it (privacy-sensitive addresses, accounting periods, job timing), add an entry with a one-line reason to `QUERY_AFFORDANCE_ALLOWLIST` in `packages/polyfill-connectors/src/query-affordance-allowlist.ts`. The key is `${connectorKey}.${stream}.${field}.${affordance}`, with `connectorKey` the manifest's hyphenated `connector_key`. The test fails on a useful field that is neither declared nor allowlisted, and on an entry whose affordance is declared or whose field was removed from the manifest.
+diff --git a/schemas/connector-manifest.schema.json b/schemas/connector-manifest.schema.json
+index 3c3636e7..e4864486 100644
+--- a/schemas/connector-manifest.schema.json
++++ b/schemas/connector-manifest.schema.json
+@@ -5,6 +5,15 @@
+   "description": "Machine-readable half of docs/spec/collection-profile.md Section 3.3: binding instances, kinds, interface versions, typed constraints, binding features, and filesystem inputs. Other manifest fields are outside this schema's scope, except the coverage_stores declaration rule of Section 7.1.1, which reads only `streams` and `protocol_capabilities`. String patterns for constraint grammars (Section 3.3.4, 3.3.5) are a necessary but not sufficient structural check: they accept the canonical output of schemas/connector-binding-grammar.mjs, but full IDNA canonicalization, IPv4-looking-label rejection, and IPv6 normalization are that module's job, not this schema's. A string this schema accepts can still be non-canonical in a way only that module detects.",
+   "type": "object",
+   "properties": {
++    "streams": {
++      "type": "array",
++      "items": {
++        "type": "object",
++        "properties": {
++          "schema": { "$ref": "#/$defs/actorAnnotatedSchema" }
++        }
++      }
++    },
+     "runtime_requirements": {
+       "type": "object",
+       "properties": {
+@@ -30,6 +39,30 @@
+     }
+   ],
+   "$defs": {
++    "actorAnnotatedSchema": {
++      "anyOf": [
++        { "type": "boolean" },
++        {
++          "type": "object",
++          "properties": {
++            "x_pdpp_role": {},
++            "x_pdpp_actor_kind": { "enum": ["person-name"] },
++            "properties": {
++              "type": "object",
++              "additionalProperties": { "$ref": "#/$defs/actorAnnotatedSchema" }
++            }
++          },
++          "if": { "required": ["x_pdpp_actor_kind"], "properties": { "x_pdpp_actor_kind": {} } },
++          "then": {
++            "required": ["x_pdpp_role"],
++            "properties": {
++              "x_pdpp_role": { "const": "actor" },
++              "x_pdpp_actor_values": false
++            }
++          }
++        }
++      ]
++    },
+     "bindings": {
+       "type": "object",
+       "propertyNames": { "$ref": "#/$defs/bindingMapKey" },
+diff --git a/schemas/connector-actor-kind.test.mjs b/schemas/connector-actor-kind.test.mjs
+new file mode 100644
+index 00000000..d0ce6081
+--- /dev/null
++++ b/schemas/connector-actor-kind.test.mjs
+@@ -0,0 +1,48 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++
++import assert from "node:assert/strict";
++import { existsSync, readdirSync, readFileSync } from "node:fs";
++import test from "node:test";
++import Ajv from "ajv/dist/2020.js";
++
++const connectors = new URL("../connectors/", import.meta.url);
++const load = (url) => JSON.parse(readFileSync(url, "utf8"));
++const validate = new Ajv({ allErrors: true, strict: true }).compile(load(new URL("./connector-manifest.schema.json", import.meta.url)));
++
++test("known sender fields with display names or handles declare their kind", () => {
++  for (const [connector, field] of [["gmail", "from_name"], ["imessage", "handle"], ["whatsapp", "author"]]) {
++    const manifest = load(new URL(`${connector}/manifest.json`, connectors));
++    const actor = manifest.streams.find((stream) => stream.name === "messages").schema.properties[field];
++    assert.equal(actor.x_pdpp_role, "actor", connector);
++    assert.equal(actor.x_pdpp_actor_kind, "person-name", `${connector}/messages/${field}`);
++  }
++});
++
++test("the optional person-name kind requires an actor and cannot overlap a role-value map", () => {
++  const accepts = (field) => validate({ streams: [{ schema: { properties: { sender: field } } }] });
++  const actor = { x_pdpp_role: "actor" };
++  const person = { ...actor, x_pdpp_actor_kind: "person-name" };
++  assert.ok(accepts(actor), "legacy actors still validate");
++  assert.ok(accepts(person));
++  assert.ok(!accepts({ x_pdpp_actor_kind: "person-name" }));
++  assert.ok(!accepts({ ...person, x_pdpp_role: "primary-title" }));
++  assert.ok(!accepts({ ...actor, x_pdpp_actor_kind: "role-value" }));
++  assert.ok(!accepts({ ...person, x_pdpp_actor_values: { self: ["user"] } }));
++});
++
++test("every connector's declared person-name kind is on an actor field and not a role-value mapping", () => {
++  function inspect(value, path) {
++    if (!value || typeof value !== "object") return;
++    if (Object.hasOwn(value, "x_pdpp_actor_kind")) {
++      assert.equal(value.x_pdpp_actor_kind, "person-name", path);
++      assert.equal(value.x_pdpp_role, "actor", path);
++      assert.equal(Object.hasOwn(value, "x_pdpp_actor_values"), false, path);
++    }
++    for (const [key, child] of Object.entries(value)) inspect(child, `${path}/${key}`);
++  }
++  for (const name of readdirSync(connectors).sort()) {
++    const path = new URL(`${name}/manifest.json`, connectors);
++    if (existsSync(path)) inspect(load(path), name);
++  }
++});

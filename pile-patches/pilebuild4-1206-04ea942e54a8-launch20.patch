@@ -1,0 +1,216 @@
+diff --git a/connectors/apple_contacts/carddav-client.test.ts b/connectors/apple_contacts/carddav-client.test.ts
+index 81fb7091..ceb845b1 100644
+--- a/connectors/apple_contacts/carddav-client.test.ts
++++ b/connectors/apple_contacts/carddav-client.test.ts
+@@ -708,3 +708,20 @@ test("addressbookQueryAll retains unreadable members in snapshot accounting", as
+ 		unreadable: 1,
+ 	});
+ });
++
++test("a multistatus with a top-level responsedescription keeps its card", async () => {
++	const card = buildVCard({ uid: "fixture", fn: "Fixture Person" }).trim();
++	const body = (tail: string) => `<D:multistatus xmlns:D="DAV:" xmlns:A="urn:ietf:params:xml:ns:carddav" xmlns:X="urn:fixture"><D:response><D:href>/book/one.vcf</D:href><D:propstat><D:prop><A:address-data>${card}</A:address-data></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>${tail}</D:multistatus>`;
++	const query = (tail: string) => addressbookQueryAll({
++		bookUrl: "https://carddav.example.test/book/",
++		authHeader: AUTH_HEADER,
++		fetchImpl: async () => syntheticResponse(207, {}, body(tail)),
++		trustedOrigins: ["https://carddav.example.test"],
++	});
++	assert.deepEqual(await query("<D:responsedescription>fixture notice</D:responsedescription>"), {
++		resources: [{ href: "https://carddav.example.test/book/one.vcf", vcardText: card }],
++		unreadable: 0,
++	});
++	await assert.rejects(query("<X:responsedescription>fixture notice</X:responsedescription>"), CardDavStructuralError);
++	await assert.rejects(query("<D:unrelated/>"), CardDavStructuralError);
++});
+diff --git a/connectors/apple_contacts/carddav-client.ts b/connectors/apple_contacts/carddav-client.ts
+index ebf46539..68e5f5f8 100644
+--- a/connectors/apple_contacts/carddav-client.ts
++++ b/connectors/apple_contacts/carddav-client.ts
+@@ -460,8 +460,12 @@ function addressbookSnapshotBlocks(xml: string): string[] {
+ 	const prefix = root?.[1]?.split(":") ?? [];
+ 	const attributes = root?.[2] ?? "";
+ 	const namespace = prefix.length === 2 ? "xmlns:" + prefix[0] : "xmlns";
+-	const dav = attributes.matchAll(/\s(xmlns(?::[A-Za-z_][\w.-]*)?)\s*=\s*(["'])([^"']*)\2/g);
+-	if (!root || ![...dav].some(([, key, , value]) => key === namespace && value === "DAV:")) {
++	const namespaces = (attrs: string) => new Map(
++		[...attrs.matchAll(/\s(xmlns(?::[A-Za-z_][\w.-]*)?)\s*=\s*(["'])([^"']*)\2/g)]
++			.map(([, key, , value]) => [key, value] as const),
++	);
++	const rootNamespaces = namespaces(attributes);
++	if (!root || rootNamespaces.get(namespace) !== "DAV:") {
+ 		throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
+ 	}
+ 	const blocks: string[] = [];
+@@ -474,7 +478,13 @@ function addressbookSnapshotBlocks(xml: string): string[] {
+ 		},
+ 	).trim();
+ 	if (unmatched) {
+-		throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
++		// A multistatus may end with a single DAV response description.
++		const description = /^<((?:([A-Za-z_][\w.-]*):)?responsedescription)(\s[^<>]*)?(?:\/>|>[^<]*<\/\1\s*>)$/.exec(unmatched);
++		const key = description?.[2] ? "xmlns:" + description[2] : "xmlns";
++		const declared = description && (namespaces(description[3] ?? "").get(key) ?? rootNamespaces.get(key));
++		if (declared !== "DAV:" || !body.trimEnd().endsWith(unmatched)) {
++			throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
++		}
+ 	}
+ 	return blocks;
+ }
+diff --git a/connectors/apple_health/parsers.test.ts b/connectors/apple_health/parsers.test.ts
+index 41014776..d464b8fd 100644
+--- a/connectors/apple_health/parsers.test.ts
++++ b/connectors/apple_health/parsers.test.ts
+@@ -163,6 +163,27 @@ function scanTags(xml: string): string[] {
+ 	return out;
+ }
+ 
++test("nextTag returns a malformed complete Record tag as an unreadable candidate", () => {
++	const xml =
++		'<HealthData><Record type=Broken/><Record type="Good"/></HealthData>';
++	const split = xml.indexOf("Good") + 2;
++	const chunks = [xml, xml.slice(0, split)];
++
++	for (const chunk of chunks) {
++		// The tokenizer tracks the closing root, not its opening wrapper.
++		const bad = nextTag(chunk, 0);
++		assert.equal(bad?.open, "Record");
++		assert.equal(bad?.attrs, null);
++		const buffered = nextTag(chunk, bad!.end);
++		if (chunk.length < xml.length) assert.equal(buffered, null);
++		const good = nextTag(xml, bad!.end);
++		assert.equal(good?.open, "Record");
++		assert.match(good?.attrs ?? "", /type="Good"/);
++		assert.equal(nextTag(xml, good!.end)?.close, "HealthData");
++	}
++	assert.equal(nextTag("<Record type=Broken", 0), null);
++});
++
+ test("nextTag: matches a Record whose unit attribute contains a slash (count/min)", () => {
+ 	const xml =
+ 		'<Record type="HKQuantityTypeIdentifierHeartRate" sourceName="Apple Watch" unit="count/min" startDate="2024-06-05 13:45:22 -0700" endDate="2024-06-05 13:45:23 -0700" value="72"/>';
+diff --git a/connectors/apple_health/parsers.ts b/connectors/apple_health/parsers.ts
+index 21db14d1..6d1f871b 100644
+--- a/connectors/apple_health/parsers.ts
++++ b/connectors/apple_health/parsers.ts
+@@ -550,6 +550,24 @@ export function nextTag(buf: string, from: number): ScannedTag | null {
+ 		if (tag !== null) {
+ 			return tag;
+ 		}
++		if (open === "Record") {
++			// A bounded malformed Record still belongs to the inventory. Preserve
++			// genuinely unfinished tags, and do not consume the next tag on resync.
++			let quote: string | null = null;
++			for (let i = headEnd; i < buf.length; i++) {
++				const char = buf[i];
++				if (char === "<") {
++					return { attrs: null, close, end: i, open, selfClosing: true };
++				}
++				if (quote !== null) {
++					if (char === quote) quote = null;
++				} else if (char === '"' || char === "'") {
++					quote = char;
++				} else if (char === ">") {
++					return { attrs: null, close, end: i + 1, open, selfClosing: true };
++				}
++			}
++		}
+ 		re.lastIndex = m.index + 1;
+ 	}
+ 	return null;
+diff --git a/connectors/usaa/parsers-regressions.test.ts b/connectors/usaa/parsers-regressions.test.ts
+index 06abef12..39f4f855 100644
+--- a/connectors/usaa/parsers-regressions.test.ts
++++ b/connectors/usaa/parsers-regressions.test.ts
+@@ -6,9 +6,51 @@ import { test } from "node:test";
+ import {
+ 	buildCreditCardBillingStatsRecord,
+ 	currencyToCents,
++	parseCreditCardEra,
+ 	rowsToTransactions,
+ } from "./parsers.ts";
+ 
++test("a card statement table counts an unreadable dated transaction line", () => {
++	const closing = { closingYear: 2026, closingMonth: 8 };
++	const lines = [
++		"TRANSACTIONS",
++		"Trans Date Post Date Description Amount",
++		"08/01 08/02 Readable purchase $12.34",
++		"08/03 08/04 Damaged amount $45.OO",
++		"TOTAL PURCHASES $57.34",
++	];
++	const mixed = parseCreditCardEra(lines.join("\n"), { closing });
++	const rejected = (rows: ReturnType<typeof parseCreditCardEra>) =>
++		(rows as typeof rows & { rejected?: number }).rejected;
++	assert.equal(mixed.length, 1);
++	assert.equal(mixed[0]?.amount, 1234);
++	assert.equal(rejected(mixed), 1);
++	const headings = parseCreditCardEra(
++		lines.filter((_, i) => i < 2 || i === 4).join("\n"),
++		{ closing },
++	);
++	assert.equal(headings.length, 0);
++	assert.equal(rejected(headings), 0);
++});
++
++test("damaged credit amounts with a sign or a damaged integer part are counted as rejected", () => {
++	const closing = { closingYear: 2026, closingMonth: 8 };
++	const header = "TRANSACTIONS\nTrans Date Post Date Description Amount";
++	const footer = "TOTAL PURCHASES $57.34";
++	for (const damaged of ["-$45.OO", "$-45.OO", "$4O.00"]) {
++		const rows = parseCreditCardEra(
++			`${header}\n08/03 08/04 Credit ${damaged}\n${footer}`,
++			{ closing },
++		);
++		assert.equal(rows.length, 0, damaged);
++		assert.equal(rows.rejected, 1, damaged);
++	}
++	assert.equal(
++		parseCreditCardEra(`${header}\n${footer}`, { closing }).rejected,
++		0,
++	);
++});
++
+ test("currency keeps minus signs before or after the dollar symbol", () => {
+ 	for (const input of [
+ 		"$-123.45",
+diff --git a/connectors/usaa/parsers.ts b/connectors/usaa/parsers.ts
+index eb3f21cd..4c83c3e1 100644
+--- a/connectors/usaa/parsers.ts
++++ b/connectors/usaa/parsers.ts
+@@ -94,6 +94,8 @@ const CREDIT_SECTION_END_RE =
+ 	/^\s*(TOTAL\b|FEES\s+CHARGED|INTEREST\s+CHARGED|YEAR-TO-DATE|IMPORTANT\s+ACCOUNT)/i;
+ const CREDIT_TXN_LINE_RE =
+ 	/^(\d{1,2})\/(\d{1,2})\s+(\d{1,2})\/(\d{1,2})\s+(.+?)\s+(-?\$?[\d,]+\.\d{2}-?)\s*$/;
++// Dated table rows with a trailing amount-shaped token can still be malformed.
++const CREDIT_CANDIDATE_RE = /^\d{1,2}\/\d{1,2}\s+.+\s+\(?[-+$]{0,2}[\d,OoIl?]+\.[\dOoIl?]+-?\)?$/;
+ const LAST4_REF_RE = /\*(\d{4})/;
+ const MET_RE = /\bmet\b/i;
+ const NOT_MET_RE = /\bnot(?:\s+(?:been|yet|currently|already|previously|quite|fully)){0,4}\s+met\b|\bunmet\b/i;
+@@ -752,10 +754,11 @@ function parseCreditTxnLine(
+ export function parseCreditCardEra(
+ 	text: string,
+ 	{ closing }: EraParseArgs,
+-): ParsedStatementTxn[] {
++): ParsedStatementTxn[] & { readonly rejected: number } {
+ 	const lines = text.split(STMT_LINE_SPLIT_RE);
+ 	const txns: ParsedStatementTxn[] = [];
+ 	let inTable = false;
++	let rejected = 0;
+ 	const tupleOrd = new Map<string, number>();
+ 	for (const raw of lines) {
+ 		const line = raw.trim();
+@@ -779,9 +782,12 @@ export function parseCreditCardEra(
+ 		const txn = parseCreditTxnLine(line, closing, tupleOrd);
+ 		if (txn) {
+ 			txns.push(txn);
++		} else if (CREDIT_CANDIDATE_RE.test(line)) {
++			rejected += 1;
+ 		}
+ 	}
+-	return txns;
++	return Object.defineProperty(txns, "rejected", { value: rejected }) as
++		ParsedStatementTxn[] & { readonly rejected: number };
+ }
+ 
+ // ─── Check-number extraction (shared) ────────────────────────────────────

@@ -1,0 +1,108 @@
+diff --git a/connectors/google_calendar/api.ts b/connectors/google_calendar/api.ts
+index a2a13aca..7e939f8e 100644
+--- a/connectors/google_calendar/api.ts
++++ b/connectors/google_calendar/api.ts
+@@ -59,9 +59,13 @@ export class CalendarSyncTokenExpiredError extends Error {
+  *  be told apart from a genuinely empty list. The message never echoes
+  *  the response body. */
+ export class CalendarListUnreadableError extends Error {
+-	readonly reason: string;
++	readonly reason:
++		| "calendar_list_malformed_page"
++		| "calendar_list_repeated_page_token";
+ 
+-	constructor(reason = "calendar_list_malformed_page") {
++	constructor(
++		reason: CalendarListUnreadableError["reason"] = "calendar_list_malformed_page",
++	) {
+ 		super("google_calendar_unreadable_calendar_list");
+ 		this.reason = reason;
+ 		this.name = "CalendarListUnreadableError";
+@@ -69,9 +73,13 @@ export class CalendarListUnreadableError extends Error {
+ }
+ 
+ export class CalendarEventsUnreadableError extends Error {
+-	readonly reason: string;
++	readonly reason:
++		| "calendar_events_malformed_page"
++		| "calendar_events_repeated_page_token";
+ 
+-	constructor(reason = "calendar_events_malformed_page") {
++	constructor(
++		reason: CalendarEventsUnreadableError["reason"] = "calendar_events_malformed_page",
++	) {
+ 		super(reason);
+ 		this.reason = reason;
+ 		this.name = "CalendarEventsUnreadableError";
+diff --git a/connectors/google_calendar/index.ts b/connectors/google_calendar/index.ts
+index ed3c908e..83327064 100644
+--- a/connectors/google_calendar/index.ts
++++ b/connectors/google_calendar/index.ts
+@@ -402,7 +402,11 @@ function unreadableSuccess(error: unknown): boolean {
+ async function skipUnreadable(
+ 	ctx: CollectContext,
+ 	stream: "calendars" | "events",
+-	reason: string,
++	reason:
++		| "calendar_list_malformed_page"
++		| "calendar_list_repeated_page_token"
++		| "calendar_events_malformed_page"
++		| "calendar_events_repeated_page_token",
+ ): Promise<void> {
+ 	await ctx.emit({
+ 		type: "SKIP_RESULT",
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+index cad7b9de..cf4a057f 100644
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -2905,7 +2905,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/google_calendar/api.ts",
+-			line: 254,
++			line: 262,
+ 			column: 25,
+ 			category: "dependent_pagination",
+ 			note: "listCalendars(): next request depends on the prior page's cursor/offset/response",
+@@ -2919,14 +2919,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/google_calendar/index.ts",
+-			line: 482,
++			line: 486,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "ctx.emitRecord(): Collection Profile protocol emission requiring in-order delivery",
+ 		},
+ 		{
+ 			path: "connectors/google_calendar/index.ts",
+-			line: 509,
++			line: 513,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "ctx.progress(): Collection Profile protocol emission requiring in-order delivery",
+diff --git a/packages/polyfill-connectors/src/manifest-library-metadata.json b/packages/polyfill-connectors/src/manifest-library-metadata.json
+index edf1de6b..40f50b5c 100644
+--- a/packages/polyfill-connectors/src/manifest-library-metadata.json
++++ b/packages/polyfill-connectors/src/manifest-library-metadata.json
+@@ -328,6 +328,10 @@
+ 		"manifest": {
+ 			"connector_key": "google-calendar",
+ 			"reason_display_messages": {
++				"calendar_events_malformed_page": "A calendar event page could not be read; your previous sync position was kept",
++				"calendar_events_repeated_page_token": "Google repeated a calendar event page; your previous sync position was kept",
++				"calendar_list_malformed_page": "The list of Google calendars could not be read",
++				"calendar_list_repeated_page_token": "Google repeated a page in its list of calendars",
+ 				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of this calendar, so older events haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
+ 			}
+ 		}
+@@ -466,7 +470,8 @@
+ 			"connector_key": "ical",
+ 			"reason_display_messages": {
+ 				"ics_fetch_failed": "We couldn't download the calendar feed",
+-				"no_calendar_sources": "No calendars are configured to import from"
++				"no_calendar_sources": "No calendars are configured to import from",
++				"source_incomplete": "Some calendar files could not be read; check access and sync again"
+ 			}
+ 		}
+ 	},

@@ -1,0 +1,1205 @@
+diff --git a/connector-implementation-index.json b/connector-implementation-index.json
+index b37b8c28..ee8b3bec 100644
+--- a/connector-implementation-index.json
++++ b/connector-implementation-index.json
+@@ -6320,6 +6320,7 @@
+ 					"pagination_cap_truncated": "There were more ChatGPT results than we could safely page through in one run, so we stopped early",
+ 					"parse_error": "ChatGPT sent back a response we couldn't read",
+ 					"shape_check_failed": "The data didn't look like we expected",
++					"owned_list_stalled": "ChatGPT did not finish listing your saved GPTs or shared links. We will try again.",
+ 					"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again"
+ 				}
+ 			}
+diff --git a/connectors/character_ai/index.ts b/connectors/character_ai/index.ts
+index 8fe8bd54..47029820 100644
+--- a/connectors/character_ai/index.ts
++++ b/connectors/character_ai/index.ts
+@@ -1207,10 +1207,16 @@ async function processChat(
+ 	// longer holds back the rest of the chat.
+ 	await emitTurns(ctx, sorted.storable);
+ 	if (foreignTurns > 0) {
+-		await recordGap(ctx, chat.chat_id, gapOutcome(
+-			"retry_exhausted", "chat_turns_unreadable",
+-			`${foreignTurns} turn(s) belonged to a different chat and were skipped`,
+-		), deps);
++		await recordGap(
++			ctx,
++			chat.chat_id,
++			gapOutcome(
++				"retry_exhausted",
++				"chat_turns_unreadable",
++				`${foreignTurns} turn(s) belonged to a different chat and were skipped`,
++			),
++			deps,
++		);
+ 		return { status: "withheld", recordInScope, recordEmitted: false };
+ 	}
+ 	const [unstorable] = sorted.unstorable;
+diff --git a/connectors/character_ai/parsers.test.ts b/connectors/character_ai/parsers.test.ts
+index 39dd1dbe..7d2cac70 100644
+--- a/connectors/character_ai/parsers.test.ts
++++ b/connectors/character_ai/parsers.test.ts
+@@ -28,7 +28,6 @@ import {
+ import {
+ 	buildChatRecord,
+ 	buildMessageRecord,
+-	CharacterAiPayloadError,
+ 	checkTurn,
+ 	compareTimes,
+ 	latestTime,
+@@ -1718,21 +1717,33 @@ test("malformed cookie is unreadable, not signed out or a sign-in handoff", asyn
+ 		cookie: "HTTP_AUTHORIZATION=%",
+ 	});
+ 	const session = sessionArgs(page);
+-	const response = await neoFetch(page, { path: "/user/", query: {}, timeoutMs: 1000 });
++	const response = await neoFetch(page, {
++		path: "/user/",
++		query: {},
++		timeoutMs: 1000,
++	});
+ 	assert.equal(response.malformedToken, true);
+ 	assert.equal(await checkCharacterAiSession(page), "unknown");
+-	await assert.rejects(ensureCharacterAiSession(session.args, noDelay), /character_ai_interrupted/);
++	await assert.rejects(
++		ensureCharacterAiSession(session.args, noDelay),
++		/character_ai_interrupted/,
++	);
+ 	assert.deepEqual(session.handoffs, []);
+ });
+ 
+ test("foreign-only turn pages advance to the next token; unbounded walk reaches the last page", async () => {
+ 	const other = CHAT_IDS[1] ?? "";
+-	const result = await walkTokenPages({
++	const result = await walkTokenPages<
++		ReturnType<typeof parseTurnsPage>["items"][number]
++	>({
+ 		keyOf: (turn) => turn.turn_key.turn_id,
+-		fetchPage: async (token) => parseTurnsPage(
+-			token === null ? turnsFor(other, "next") : turnsFor(FIXTURE_CHAT_ID, null),
+-			FIXTURE_CHAT_ID,
+-		),
++		fetchPage: async (token) =>
++			parseTurnsPage(
++				token === null
++					? turnsFor(other, "next")
++					: turnsFor(FIXTURE_CHAT_ID, null),
++				FIXTURE_CHAT_ID,
++			),
+ 	});
+ 	assert.equal(result.complete, true);
+ 	assert.equal(result.unkeyed, 3);
+diff --git a/connectors/character_ai/parsers.ts b/connectors/character_ai/parsers.ts
+index c85d5f85..69116c00 100644
+--- a/connectors/character_ai/parsers.ts
++++ b/connectors/character_ai/parsers.ts
+@@ -90,7 +90,10 @@ export function parseChatsPage(json: unknown): Page<ChatRow> {
+ 		// An account with no chats answers without the list. Only the last page
+ 		// may say that: a page that points to more without a list is a real change.
+ 		if (nextToken !== null) {
+-			throw new CharacterAiPayloadError("chats/recent", "chats: missing on a page that has a next page");
++			throw new CharacterAiPayloadError(
++				"chats/recent",
++				"chats: missing on a page that has a next page",
++			);
+ 		}
+ 		return { items: [], nextToken: null };
+ 	}
+@@ -132,7 +135,9 @@ export function parseTurnsPage(json: unknown, chatId: string): Page<ApiTurn> {
+ 	return {
+ 		items,
+ 		nextToken: nextTokenOf(parsed.data.meta),
+-		...(foreign > 0 ? { unkeyed: foreign, foreignOnly: items.length === 0 } : {}),
++		...(foreign > 0
++			? { unkeyed: foreign, foreignOnly: items.length === 0 }
++			: {}),
+ 	};
+ }
+ 
+@@ -417,7 +422,11 @@ export async function walkTokenPages<T>(args: {
+ 	const seenTokens = new Set<string>();
+ 	let token: string | null = null;
+ 	let unkeyed = 0;
+-	for (let pageIndex = 0; args.maxPages === undefined || pageIndex < args.maxPages; pageIndex += 1) {
++	for (
++		let pageIndex = 0;
++		args.maxPages === undefined || pageIndex < args.maxPages;
++		pageIndex += 1
++	) {
+ 		const page = await args.fetchPage(token);
+ 		unkeyed += page.unkeyed ?? 0;
+ 		let added = 0;
+diff --git a/connectors/chatgpt/full-history-journey.test.ts b/connectors/chatgpt/full-history-journey.test.ts
+index 7c7d54ae..e7fe3f3d 100644
+--- a/connectors/chatgpt/full-history-journey.test.ts
++++ b/connectors/chatgpt/full-history-journey.test.ts
+@@ -9,9 +9,9 @@ import { NO_DETAIL_WAITS } from "./__fixtures__/empty-conversation-details.ts";
+ import { makePagingApi } from "./__fixtures__/paging-conversation-api.ts";
+ import {
+ 	ChatGptRecoverableRetryExhaustedError,
++	runConversationsAndMessagesStreams,
+ 	runCustomGptsStream,
+ 	runSharedConversationsStream,
+-	runConversationsAndMessagesStreams,
+ } from "./index.ts";
+ import { validateRecord } from "./schemas.ts";
+ import type {
+@@ -209,21 +209,36 @@ test("owned lists follow a documented next page after an empty page", async () =
+ 	const calls: string[] = [];
+ 	const harness = makeRecordingEmit(validateRecord);
+ 	const api: ChatGptApi = {
+-		auth: async () => { throw new Error("unexpected auth"); },
++		auth: async () => {
++			throw new Error("unexpected auth");
++		},
+ 		fetch: async (path = "") => {
+ 			calls.push(path);
+ 			if (path.includes("gizmos")) {
+ 				return {
+ 					status: 200,
+ 					json: path.includes("cursor=next")
+-						? { items: [{ id: "g-later", display_name: "Later GPT" }], cursor: null }
++						? {
++								items: [{ id: "g-later", display_name: "Later GPT" }],
++								cursor: null,
++							}
+ 						: { items: [], cursor: "next" },
+ 				};
+ 			}
+ 			return {
+ 				status: 200,
+ 				json: path.includes("offset=100")
+-					? { items: [{ share_id: "s-later", conversation_id: "c-later", title: "Later share", create_time: 1700000000 }], total: 101 }
++					? {
++							items: [
++								{
++									share_id: "s-later",
++									conversation_id: "c-later",
++									title: "Later share",
++									create_time: 1700000000,
++								},
++							],
++							total: 101,
++						}
+ 					: { items: [], total: 101 },
+ 			};
+ 		},
+@@ -237,17 +252,28 @@ test("owned lists follow a documented next page after an empty page", async () =
+ 	};
+ 	await runCustomGptsStream(deps);
+ 	await runSharedConversationsStream(deps);
+-	assert.deepEqual(calls.map((path) => new URL(path, "https://example.test").pathname), [
+-		"/gizmos/mine", "/gizmos/mine", "/shared_conversations", "/shared_conversations",
+-	]);
+-	assert.deepEqual(harness.emitted.map((record) => record.stream), ["custom_gpts", "shared_conversations"]);
++	assert.deepEqual(
++		calls.map((path) => new URL(path, "https://example.test").pathname),
++		[
++			"/gizmos/mine",
++			"/gizmos/mine",
++			"/shared_conversations",
++			"/shared_conversations",
++		],
++	);
++	assert.deepEqual(
++		harness.emitted.map((record) => record.stream),
++		["custom_gpts", "shared_conversations"],
++	);
+ });
+ 
+ test("a custom GPT page that repeats IDs is retryable and never checkpoints", async () => {
+ 	const harness = makeRecordingEmit(validateRecord);
+ 	let calls = 0;
+ 	const api: ChatGptApi = {
+-		auth: async () => { throw new Error("unexpected auth"); },
++		auth: async () => {
++			throw new Error("unexpected auth");
++		},
+ 		fetch: async () => ({
+ 			status: 200,
+ 			json: {
+@@ -257,12 +283,25 @@ test("a custom GPT page that repeats IDs is retryable and never checkpoints", as
+ 		}),
+ 	};
+ 	await runCustomGptsStream({
+-		api, emit: harness.emit, emitRecord: harness.emitRecord,
+-		progress: async () => {}, requested: new Map(),
++		api,
++		emit: harness.emit,
++		emitRecord: harness.emitRecord,
++		progress: async () => {},
++		requested: new Map(),
+ 	});
+ 	assert.equal(harness.emitted.length, 1);
+-	const skip = harness.protocolMessages.find((message) => message.type === "SKIP_RESULT");
++	const skip = harness.protocolMessages.find(
++		(message) => message.type === "SKIP_RESULT",
++	);
+ 	assert.ok(skip?.type === "SKIP_RESULT");
+-	assert.equal(skip.recovery_hint?.retryable, true);
+-	assert.ok(harness.protocolMessages.every((message) => message.type !== "STATE" && message.type !== "DETAIL_COVERAGE"));
++	assert.equal(
++		typeof skip.recovery_hint === "object" && skip.recovery_hint.retryable,
++		true,
++	);
++	assert.ok(
++		harness.protocolMessages.every(
++			(message) =>
++				message.type !== "STATE" && message.type !== "DETAIL_COVERAGE",
++		),
++	);
+ });
+diff --git a/connectors/chatgpt/index.ts b/connectors/chatgpt/index.ts
+index cea0b5e8..d75d28ed 100644
+--- a/connectors/chatgpt/index.ts
++++ b/connectors/chatgpt/index.ts
+@@ -71,6 +71,21 @@ import {
+ import { createRepairBudget } from "../../packages/polyfill-connectors/src/repair-budget.ts";
+ import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+ import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
++import {
++	advanceDetailProgress,
++	CONVERSATION_BACKFILL_PER_RUN,
++	countRowsRead,
++	type DetailProgress,
++	detailListCursor,
++	encodeDetailProgress,
++	planDetailReads,
++	readDetailProgress,
++} from "./conversation-detail-progress.ts";
++import { drainDetailWindows } from "./detail-lane-drain.ts";
++import {
++	DetailNotFoundTracker,
++	type NotFoundTable,
++} from "./detail-not-found.ts";
+ import {
+ 	blobSpoolDir,
+ 	type MessageBlobRef,
+@@ -95,16 +110,6 @@ import {
+ 	toMessageRecord,
+ 	tsToIso,
+ } from "./parsers.ts";
+-import {
+-	advanceDetailProgress,
+-	CONVERSATION_BACKFILL_PER_RUN,
+-	countRowsRead,
+-	type DetailProgress,
+-	detailListCursor,
+-	encodeDetailProgress,
+-	planDetailReads,
+-	readDetailProgress,
+-} from "./conversation-detail-progress.ts";
+ import { validateRecord as validateRecordRaw } from "./schemas.ts";
+ import {
+ 	isSourceUnrepresentable,
+@@ -125,11 +130,6 @@ import type {
+ 	RawMemoryEntry,
+ 	RawSharedConversation,
+ } from "./types.ts";
+-import { drainDetailWindows } from "./detail-lane-drain.ts";
+-import {
+-	DetailNotFoundTracker,
+-	type NotFoundTable,
+-} from "./detail-not-found.ts";
+ import {
+ 	chatGptUsageFetchInBrowser,
+ 	usageCaptureBody,
+@@ -2500,9 +2500,7 @@ function stateFetchedAt(deps: Pick<StreamDeps, "emittedAt">): string {
+  * staleness guard then measures from the start of the run that learned the
+  * interval, which can only make a learned interval look older, never fresher.
+  */
+-function statePacingClock(
+-	deps: Pick<StreamDeps, "emittedAt">,
+-): () => number {
++function statePacingClock(deps: Pick<StreamDeps, "emittedAt">): () => number {
+ 	const emittedAtMs =
+ 		deps.emittedAt === undefined ? Number.NaN : Date.parse(deps.emittedAt);
+ 	return Number.isFinite(emittedAtMs) ? () => emittedAtMs : Date.now;
+@@ -2676,7 +2674,10 @@ export async function runCustomInstructionsStream(
+ 	deps.emit({
+ 		type: "STATE",
+ 		stream: "custom_instructions",
+-		cursor: { fetched_at: stateFetchedAt(deps), fingerprints: fingerprintCursor.toState() },
++		cursor: {
++			fetched_at: stateFetchedAt(deps),
++			fingerprints: fingerprintCursor.toState(),
++		},
+ 	});
+ 	// A singleton full scan: the account has exactly one custom-instructions
+ 	// boundary, and reaching here means it was successfully observed (readable
+@@ -2796,7 +2797,10 @@ export async function runAccountPlanStream(
+ 	deps.emit({
+ 		type: "STATE",
+ 		stream: "account_plan",
+-		cursor: { fetched_at: stateFetchedAt(deps), fingerprints: fingerprintCursor.toState() },
++		cursor: {
++			fetched_at: stateFetchedAt(deps),
++			fingerprints: fingerprintCursor.toState(),
++		},
+ 	});
+ 	deps.emit(buildFullScanCoverageMessage("account_plan", records.length));
+ }
+@@ -3471,12 +3475,16 @@ function buildChatGptRejectAwareFullScanCoverageMessage(
+ 	});
+ }
+ 
+-function reportOwnedListStalled(deps: StreamDeps, stream: "custom_gpts" | "shared_conversations"): void {
++function reportOwnedListStalled(
++	deps: StreamDeps,
++	stream: "custom_gpts" | "shared_conversations",
++): void {
+ 	deps.emit({
+ 		type: "SKIP_RESULT",
+ 		stream,
+ 		reason: "owned_list_stalled",
+-		message: "The source did not advance, so this run could not verify the full list.",
++		message:
++			"The source did not advance, so this run could not verify the full list.",
+ 		recovery_hint: { action: "retry_by_runtime", retryable: true },
+ 	});
+ }
+@@ -3532,8 +3540,12 @@ export async function runCustomGptsStream(deps: StreamDeps): Promise<void> {
+ 		const next = res.json?.cursor;
+ 		cursor = typeof next === "string" && next ? next : null;
+ 		pages += 1;
+-		if ((cursor !== null && cursors.has(cursor)) ||
+-			(page.items.length > 0 && ids.size === before && (cursor !== null || rejected === rejectedBefore))) {
++		if (
++			(cursor !== null && cursors.has(cursor)) ||
++			(page.items.length > 0 &&
++				ids.size === before &&
++				(cursor !== null || rejected === rejectedBefore))
++		) {
+ 			reportOwnedListStalled(deps, "custom_gpts");
+ 			anyError = true;
+ 			break;
+@@ -3598,16 +3610,13 @@ export async function runSharedConversationsStream(
+ 		const reply = await deps.api.fetch(
+ 			`/shared_conversations?offset=${offset}&limit=${limit}&order=created`,
+ 		);
+-		const classified = classifyChatGptListPage<RawSharedConversation>(
+-			reply,
+-			{
+-				stream: "shared_conversations",
+-				endpointLabel: "shared_conversations",
+-				page,
+-				notAvailableOn404: true,
+-				listKeys: ["items"],
+-			},
+-		);
++		const classified = classifyChatGptListPage<RawSharedConversation>(reply, {
++			stream: "shared_conversations",
++			endpointLabel: "shared_conversations",
++			page,
++			notAvailableOn404: true,
++			listKeys: ["items"],
++		});
+ 		page += 1;
+ 		if (!classified.ok) {
+ 			deps.emit(classified.skip);
+@@ -3636,7 +3645,8 @@ export async function runSharedConversationsStream(
+ 		let fresh = 0;
+ 		let repeated = 0;
+ 		for (const s of items) {
+-			const rec = s && typeof s === "object" ? buildSharedConversationRecord(s) : null;
++			const rec =
++				s && typeof s === "object" ? buildSharedConversationRecord(s) : null;
+ 			if (!rec) {
+ 				considered += 1;
+ 				sawRejected = true;
+diff --git a/connectors/chatgpt/integration.test.ts b/connectors/chatgpt/integration.test.ts
+index 047e7aa5..d6358f7f 100644
+--- a/connectors/chatgpt/integration.test.ts
++++ b/connectors/chatgpt/integration.test.ts
+@@ -77,8 +77,8 @@ import {
+ } from "../../packages/polyfill-connectors/src/test-harness.ts";
+ import {
+ 	emptyConversationDetail,
+-	readConversationDetail,
+ 	NO_DETAIL_WAITS,
++	readConversationDetail,
+ 	withEmptyConversationDetails,
+ } from "./__fixtures__/empty-conversation-details.ts";
+ import { withEmptyPrimaryList } from "./__fixtures__/empty-primary-list.ts";
+@@ -111,12 +111,12 @@ import {
+ 	resolveChatGptProviderBudget,
+ 	resolveChatGptRateLimitDensityStop,
+ 	runAccountPlanStream,
+-	runConversationsAndMessagesStreams as runUnionStreams,
+ 	runCustomGptsStream,
+ 	runCustomInstructionsStream,
+ 	runMemoriesStream,
+ 	runMessagesAndConversationsWithDetail,
+ 	runSharedConversationsStream,
++	runConversationsAndMessagesStreams as runUnionStreams,
+ 	type StreamDeps,
+ 	setChatGptDiagnosticSink,
+ 	shouldKeepRetryingChatGptDetail,
+@@ -2306,7 +2306,9 @@ test("partial search resumes its backfill after collecting new arrivals", async
+ 		"the replayed overlap was read in run 1, so run 2 does not emit it again",
+ 	);
+ 	const finalRun = await completePrimaryAfterSearch(
+-		secondDeps, second, firstCursor.last_update_time,
++		secondDeps,
++		second,
++		firstCursor.last_update_time,
+ 	);
+ 	// The detail pass checkpoints every 25 settled rows; the last STATE is final.
+ 	const finalState = finalRun.protocolMessages
+@@ -3615,14 +3617,21 @@ test("runMessagesAndConversationsWithDetail: capped batch requests hold the same
+ 	const ids = (from: number, to: number) =>
+ 		Array.from({ length: to - from }, (_, i) => `convo-${from + i}`);
+ 	// The second batch answers last, after the lane has hydrated the first.
+-	for (const delaysMs of [[0, 0, 0, 0], [0, 30, 0, 0]]) {
++	for (const delaysMs of [
++		[0, 0, 0, 0],
++		[0, 30, 0, 0],
++	]) {
+ 		const run = await runWithBatchDelays(delaysMs);
+ 		assert.deepEqual(
+ 			run.batchCalls,
+ 			[ids(0, 10), ids(10, 20), ids(20, 30), ids(30, 35)],
+ 			`batch ids with batch response delays ${delaysMs.join(",")} ms`,
+ 		);
+-		assert.deepEqual(run.fetches, [], "every hydrated conversation came from a batch");
++		assert.deepEqual(
++			run.fetches,
++			[],
++			"every hydrated conversation came from a batch",
++		);
+ 		assert.deepEqual(run.hydrated, ids(0, 35));
+ 	}
+ });
+@@ -6296,7 +6305,10 @@ test("runConversationsAndMessagesStreams: empty forward poll emits zero coverage
+ 		[
+ 			[
+ 				"messages",
+-				{ enumeration_version: 1, last_update_time: "2026-06-15T00:00:00.000Z" },
++				{
++					enumeration_version: 1,
++					last_update_time: "2026-06-15T00:00:00.000Z",
++				},
+ 			],
+ 			[
+ 				"conversations",
+@@ -6471,7 +6483,9 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
+ 		"a conversation reordered by update is collected",
+ 	);
+ 	const finalRun = await completePrimaryAfterSearch(
+-		second.deps, second.harness, firstCursor.last_update_time,
++		second.deps,
++		second.harness,
++		firstCursor.last_update_time,
+ 	);
+ 	const secondState = finalRun.protocolMessages.find(
+ 		(message) => message.type === "STATE" && message.stream === "conversations",
+@@ -6699,7 +6713,9 @@ test("runConversationsAndMessagesStreams: equal-time rows moved before the resum
+ 		"the unseen equal-time row is collected after moving before the saved boundary ID",
+ 	);
+ 	const finalRun = await completePrimaryAfterSearch(
+-		second.deps, second.harness, firstCursor.last_update_time,
++		second.deps,
++		second.harness,
++		firstCursor.last_update_time,
+ 	);
+ 	assert.ok(
+ 		finalRun.protocolMessages.some(
+@@ -6895,7 +6911,11 @@ test("runConversationsAndMessagesStreams: CURSOR SAFETY — a truncated walk lea
+ 		);
+ 	}
+ 
+-	const finalRun = await completePrimaryAfterSearch(run2Deps, run2, priorCursorIso);
++	const finalRun = await completePrimaryAfterSearch(
++		run2Deps,
++		run2,
++		priorCursorIso,
++	);
+ 	const finalListCoverage = finalRun.protocolMessages.find(
+ 		(m): m is Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }> =>
+ 			m.type === "DETAIL_COVERAGE" && m.stream === "conversations",
+@@ -6930,7 +6950,8 @@ test("runConversationsAndMessagesStreams: CURSOR SAFETY — a truncated walk lea
+ 		"older backfill items do not move the newest-seen watermark backwards",
+ 	);
+ 	assert.equal(
+-		(finalStates.at(-1)?.cursor as { backfill?: unknown } | undefined)?.backfill,
++		(finalStates.at(-1)?.cursor as { backfill?: unknown } | undefined)
++			?.backfill,
+ 		undefined,
+ 		"the completed backfill clears its continuation",
+ 	);
+@@ -7308,19 +7329,25 @@ test("runConversationsAndMessagesStreams: hitting the PAGINATION_SAFETY_LIMIT mi
+ 	);
+ 	assert.ok(skip);
+ 	assert.equal(skip.reason, "pagination_cap_truncated");
+-	assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
++	assert.deepEqual(skip.recovery_hint, {
++		action: "retry_by_runtime",
++		retryable: true,
++	});
+ });
+ 
+ test("conversation search slices resume past 5000 while a truncated head still leaves coverage open", async () => {
+ 	const prior = "2000-01-01T00:00:00.000Z";
+-	const row = (index: number) => makeConvo({
+-		id: `synthetic-history-${index}`,
+-		update_time: 1_700_100_000 - index,
+-	});
++	const row = (index: number) =>
++		makeConvo({
++			id: `synthetic-history-${index}`,
++			update_time: 1_700_100_000 - index,
++		});
+ 	const total = 17_100; // 12,000 older rows after the initial boundary.
+ 	const start = {
+ 		position_hint: 5100,
+-		oldest_update_time: new Date(Number(row(5099).update_time) * 1000).toISOString(),
++		oldest_update_time: new Date(
++			Number(row(5099).update_time) * 1000,
++		).toISOString(),
+ 		boundary_ids: [row(5099).id],
+ 	};
+ 	const run = async (backfill: typeof start, stallSuffix = false) => {
+@@ -7330,40 +7357,70 @@ test("conversation search slices resume past 5000 while a truncated head still l
+ 			auth: (): Promise<never> => Promise.reject(new Error("unused")),
+ 			fetch: async (path: string): Promise<ChatGptFetchResult> => {
+ 				if (path.startsWith("/conversations/search?")) {
+-					const cursor = Number(new URLSearchParams(path.split("?")[1]).get("cursor"));
++					const cursor = Number(
++						new URLSearchParams(path.split("?")[1]).get("cursor"),
++					);
+ 					cursors.push(cursor);
+ 					if (stallSuffix && cursor >= backfill.position_hint - 30) {
+ 						return { status: 503, json: null };
+ 					}
+-					return { status: 200, json: {
+-						items: Array.from({ length: Math.min(30, Math.max(0, total - cursor)) }, (_, i) => row(cursor + i)),
+-						next_cursor: cursor + 30 < total ? cursor + 30 : null,
+-					} };
++					return {
++						status: 200,
++						json: {
++							items: Array.from(
++								{ length: Math.min(30, Math.max(0, total - cursor)) },
++								(_, i) => row(cursor + i),
++							),
++							next_cursor: cursor + 30 < total ? cursor + 30 : null,
++						},
++					};
+ 				}
+-				if (path.startsWith("/conversation/")) return emptyConversationDetail(path);
++				if (path.startsWith("/conversation/"))
++					return emptyConversationDetail(path);
+ 				throw new Error(`unexpected fetch ${path}`);
+ 			},
+ 		};
+-		await runConversationsAndMessagesStreams({
+-			api, emit: harness.emit, emitRecord: harness.emitRecord,
+-			sleep: () => Promise.resolve(), progress: () => Promise.resolve(),
+-			requested: new Map([["conversations", { name: "conversations" }]]),
+-		}, { conversations: {
+-			enumeration_version: 1, last_update_time: prior,
+-			detail_version: 2, detail_frontier: null, backfill,
+-		} } as CollectContext["state"],
+-		{ detailPacing: { random: () => 0, sleep: () => undefined } });
++		await runConversationsAndMessagesStreams(
++			{
++				api,
++				emit: harness.emit,
++				emitRecord: harness.emitRecord,
++				sleep: () => Promise.resolve(),
++				progress: () => Promise.resolve(),
++				requested: new Map([["conversations", { name: "conversations" }]]),
++			},
++			{
++				conversations: {
++					enumeration_version: 1,
++					last_update_time: prior,
++					detail_version: 2,
++					detail_frontier: null,
++					backfill,
++				},
++			} as CollectContext["state"],
++			{ detailPacing: { random: () => 0, sleep: () => undefined } },
++		);
+ 		const states = harness.protocolMessages.filter(
+ 			(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
+ 				m.type === "STATE" && m.stream === "conversations",
+ 		);
+ 		assert.ok(states.length);
+-		const cursor = states.at(-1)?.cursor as { last_update_time: string; backfill: typeof start };
++		const cursor = states.at(-1)?.cursor as {
++			last_update_time: string;
++			backfill: typeof start;
++		};
+ 		assert.equal(cursor.last_update_time, prior);
+-		assert.ok(harness.protocolMessages.some(
+-			(m) => m.type === "SKIP_RESULT" && m.reason === "pagination_cap_truncated",
+-		), "head still truncates");
+-		assert.equal(harness.protocolMessages.some((m) => m.type === "DETAIL_COVERAGE"), false);
++		assert.ok(
++			harness.protocolMessages.some(
++				(m) =>
++					m.type === "SKIP_RESULT" && m.reason === "pagination_cap_truncated",
++			),
++			"head still truncates",
++		);
++		assert.equal(
++			harness.protocolMessages.some((m) => m.type === "DETAIL_COVERAGE"),
++			false,
++		);
+ 		return { cursors, backfill: cursor.backfill };
+ 	};
+ 	const first = await run(start);
+@@ -7372,9 +7429,16 @@ test("conversation search slices resume past 5000 while a truncated head still l
+ 	const second = await run(first.backfill);
+ 	assert.equal(second.backfill.position_hint, 15060);
+ 	const third = await run(second.backfill);
+-	assert.ok(third.cursors.includes(total), "third suffix reads the provider's terminal probe");
++	assert.ok(
++		third.cursors.includes(total),
++		"third suffix reads the provider's terminal probe",
++	);
+ 	assert.equal(third.backfill.position_hint, total);
+-	assert.deepEqual((await run(start, true)).backfill, start, "a stalled suffix cannot replace its saved boundary");
++	assert.deepEqual(
++		(await run(start, true)).backfill,
++		start,
++		"a stalled suffix cannot replace its saved boundary",
++	);
+ });
+ 
+ // ─── task 16: bounded cap-tail deferral materialization ──────────────────────
+@@ -10389,8 +10453,9 @@ test("custom GPTs reach the provider end beyond the former cap", async () => {
+ 	assert.equal(calls, 52);
+ 	const coverage = customGptsCoverage(harness.protocolMessages);
+ 	assert.equal(coverage?.covered, 52);
+-	assert.ok(harness.protocolMessages.some((message) => message.type === "STATE"));
+-
++	assert.ok(
++		harness.protocolMessages.some((message) => message.type === "STATE"),
++	);
+ });
+ 
+ test("runCustomGptsStream: hitting the GIZMO_MAX_PAGES cap exactly when the source also runs out (no next cursor) is honest completion", async () => {
+@@ -11078,8 +11143,9 @@ test("shared links reach the provider end beyond the former cap", async () => {
+ 	assert.equal(calls, 53);
+ 	const coverage = sharedConversationsCoverage(harness.protocolMessages);
+ 	assert.equal(coverage?.covered, 5200);
+-	assert.ok(harness.protocolMessages.some((message) => message.type === "STATE"));
+-
++	assert.ok(
++		harness.protocolMessages.some((message) => message.type === "STATE"),
++	);
+ });
+ 
+ test("runSharedConversationsStream: 404 → SKIP_RESULT('not_available'), no record", async () => {
+diff --git a/connectors/chatgpt/manifest.json b/connectors/chatgpt/manifest.json
+index d6d2bf1a..c299665b 100644
+--- a/connectors/chatgpt/manifest.json
++++ b/connectors/chatgpt/manifest.json
+@@ -1602,6 +1602,7 @@
+ 		"pagination_cap_truncated": "There were more ChatGPT results than we could safely page through in one run, so we stopped early",
+ 		"parse_error": "ChatGPT sent back a response we couldn't read",
+ 		"shape_check_failed": "The data didn't look like we expected",
++		"owned_list_stalled": "ChatGPT did not finish listing your saved GPTs or shared links. We will try again.",
+ 		"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again"
+ 	}
+ }
+diff --git a/connectors/chatgpt/parsers.test.ts b/connectors/chatgpt/parsers.test.ts
+index 5245c9ca..f676420b 100644
+--- a/connectors/chatgpt/parsers.test.ts
++++ b/connectors/chatgpt/parsers.test.ts
+@@ -110,7 +110,10 @@ test("missing and unsupported content do not assert empty text", () => {
+ 			},
+ 		};
+ 		const extracted = extractMessage(
+-			"synthetic", node, "synthetic-conversation", true,
++			"synthetic",
++			node,
++			"synthetic-conversation",
++			true,
+ 		);
+ 		assert.ok(extracted);
+ 		const wire = toMessageRecord(extracted, "synthetic-conversation");
+@@ -424,12 +427,15 @@ test("messages declaration accepts the explicit empty string emitted on the wire
+ 	) as {
+ 		streams: Array<{ name: string; schema: Record<string, unknown> }>;
+ 	};
+-	const messages = manifest.streams.find((stream) => stream.name === "messages");
++	const messages = manifest.streams.find(
++		(stream) => stream.name === "messages",
++	);
+ 	assert.ok(messages);
+ 	// The runtime schema above also checks formats; here check the real public
+ 	// declaration, including nullable content, without custom annotation keywords.
+ 	const validate = new Ajv2020({
+-		strict: false, validateFormats: false,
++		strict: false,
++		validateFormats: false,
+ 	}).compile(messages.schema);
+ 	for (const contentType of ["text", "multimodal_text"]) {
+ 		const node = textNode("");
+@@ -1041,14 +1047,25 @@ test("buildMemoryRecord: created_at is null for an undated memory", () => {
+ });
+ 
+ test("buildMemoryRecord normalizes the last change without dropping undated memories", () => {
+-	const value = buildMemoryRecord({ id: "memory", updated_at: "2025-10-02T14:00:00+02:00" });
++	const value = buildMemoryRecord({
++		id: "memory",
++		updated_at: "2025-10-02T14:00:00+02:00",
++	});
+ 	assert.equal(value?.updated_at, "2025-10-02T12:00:00.000Z");
+-	const undated = buildMemoryRecord({ id: "undated", updated_at: "not a date" });
++	const undated = buildMemoryRecord({
++		id: "undated",
++		updated_at: "not a date",
++	});
+ 	assert.ok(undated);
+ 	assert.equal(undated.updated_at, null);
+-	assert.equal(buildMemoryRecord({
+-		id: "fallback", updated_at: "not a date", updatedAt: "2025-03-02T00:00:00Z",
+-	})?.updated_at, "2025-03-02T00:00:00.000Z");
++	assert.equal(
++		buildMemoryRecord({
++			id: "fallback",
++			updated_at: "not a date",
++			updatedAt: "2025-03-02T00:00:00Z",
++		})?.updated_at,
++		"2025-03-02T00:00:00.000Z",
++	);
+ });
+ 
+ test("buildMemoryRecord: type is null when absent", () => {
+@@ -1696,20 +1713,26 @@ test("maxUpdateTimeIso: empty list → null", () => {
+ });
+ 
+ test("minUpdateTimeIso compares normalized instants, not the raw date spelling", () => {
+-	assert.equal(minUpdateTimeIso([
+-		{ id: "first", update_time: "2025-01-01T10:00:00Z" },
+-		{ id: "second", update_time: "2025-01-01T11:00:00+02:00" },
+-	]), "2025-01-01T09:00:00.000Z");
++	assert.equal(
++		minUpdateTimeIso([
++			{ id: "first", update_time: "2025-01-01T10:00:00Z" },
++			{ id: "second", update_time: "2025-01-01T11:00:00+02:00" },
++		]),
++		"2025-01-01T09:00:00.000Z",
++	);
+ });
+ 
+ test("minUpdateTimeIso returns no boundary when every timestamp is absent or invalid", () => {
+-	assert.equal(minUpdateTimeIso([
+-		{ id: "missing" }, { id: "sentinel", update_time: 0 },
+-		{ id: "invalid", update_time: "not-a-date" },
+-	]), null);
++	assert.equal(
++		minUpdateTimeIso([
++			{ id: "missing" },
++			{ id: "sentinel", update_time: 0 },
++			{ id: "invalid", update_time: "not-a-date" },
++		]),
++		null,
++	);
+ });
+ 
+-
+ // ─── pdpp-safe-escape-v1: the contract a reader mirrors ────────────────────
+ 
+ // A reader implements the decoder from the manifest text alone. This one uses
+diff --git a/connectors/chatgpt/parsers.ts b/connectors/chatgpt/parsers.ts
+index c39f863f..d44daac9 100644
+--- a/connectors/chatgpt/parsers.ts
++++ b/connectors/chatgpt/parsers.ts
+@@ -33,7 +33,8 @@ import type {
+  * 1970-01-01 — returning null keeps "unknown" falsifiable downstream instead
+  * of sorting a timeless record to the beginning of time.
+  */
+-const UNZONED_ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/i;
++const UNZONED_ISO_TIME =
++	/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/i;
+ 
+ export function tsToIso(v: unknown): string | null {
+ 	if (v === null || v === undefined) {
+@@ -641,8 +642,7 @@ export function extractMessageWithBlob(
+ 			parent_id: node.parent ?? null,
+ 			children_ids: node.children ?? [],
+ 			role: m.author?.role ?? null,
+-			content:
+-				oversize || raw === null ? null : encodePdppSafeText(raw),
++			content: oversize || raw === null ? null : encodePdppSafeText(raw),
+ 			non_string_parts: extractNonStringParts(m.content),
+ 			content_type: m.content?.content_type ?? null,
+ 			model_slug: m.metadata?.model_slug ?? null,
+diff --git a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+index e835d170..f24a2617 100644
+--- a/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
++++ b/packages/polyfill-connectors/scripts/no-await-in-loops-allowlist.ts
+@@ -889,7 +889,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 2583,
++			line: 2581,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "runMemoriesStream(): emit memory records in provider order.",
+@@ -938,140 +938,140 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 2785,
++			line: 2786,
+ 			column: 33,
+ 			category: "ordered_protocol_emission",
+ 			note: "runAccountPlanStream(): stateless mode emits every plan record in inventory order before coverage.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 2794,
++			line: 2795,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "runAccountPlanStream(): emit changed plan records in inventory order before coverage.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 3185,
++			line: 3189,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "processConversationDetail(): emit messages in reconciled branch order after ID deduplication.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 3500,
++			line: 3508,
+ 			column: 15,
+ 			category: "dependent_pagination",
+ 			note: "runCustomGptsStream(): each list request uses the prior response cursor.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 3530,
++			line: 3538,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "runCustomGptsStream(): emit custom GPT records in provider page order.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 3598,
++			line: 3610,
+ 			column: 17,
+ 			category: "dependent_pagination",
+ 			note: "runSharedConversationsStream(): request the next offset page after classifying the prior response.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 3660,
++			line: 3670,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "runSharedConversationsStream(): emit shared conversation records in page order.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 4283,
++			line: 4293,
+ 			column: 5,
+ 			category: "bounded_retry_polling",
+ 			note: "walkConversationSearch(): wait before retrying the same list cursor.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 4706,
++			line: 4716,
+ 			column: 13,
+ 			category: "bounded_retry_polling",
+ 			note: "conversationSearchRecovery(): retry the same cursor only after its bounded cooldown wait; consecutive waits stop at eight or the remaining run budget.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 5050,
++			line: 5060,
+ 			column: 20,
+ 			category: "provider_pacing_backpressure",
+ 			note: "rereadShortConversationSearchPages(): read short pages again one at a time, so no read is crowded.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 5102,
++			line: 5112,
+ 			column: 5,
+ 			category: "bounded_retry_polling",
+ 			note: "readConversationSearchFirstPage(): wait before reading the first page again, at most three reads.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 5559,
++			line: 5569,
+ 			column: 16,
+ 			category: "provider_pacing_backpressure",
+ 			note: "classifyChatGptSourcePressure(): probe sequentially and stop at the first pressure response.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 6682,
++			line: 6692,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitRunCapTailConversationDetailGaps(): emit pending detail gaps in original list order.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 6720,
++			line: 6730,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitRunCapTailConversationDetailGaps(): emit per-key deferred detail gaps in backlog order.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 6749,
++			line: 6759,
+ 			column: 6,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitRunCapTailConversationDetailGaps(): emit fallback gaps in backlog order when timestamps are absent.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 6995,
++			line: 7005,
+ 			column: 12,
+ 			category: "bounded_retry_polling",
+ 			note: "fetchConversationDetailWithRecoverableRetry(): retry detail fetch after classifying the previous error.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 7086,
++			line: 7096,
+ 			column: 12,
+ 			category: "provider_pacing_backpressure",
+ 			note: "fetchConversationDetailWaitingOutCircuit(): wait for circuit recovery before the next provider request.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 7434,
++			line: 7444,
+ 			column: 18,
+ 			category: "dependent_pagination",
+ 			note: "recoverPendingConversationDetailGaps(): each recovery page determines whether to request another.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 7608,
++			line: 7618,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "runConversationBackfill(): mark recovered gaps in recovery-item order after hydration.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 8418,
++			line: 8428,
+ 			column: 4,
+ 			category: "ordered_protocol_emission",
+ 			note: "emitConversationsWithDetail(): emit the list-only record of each conversation whose detail was deferred or failed, in list order, before coverage.",
+@@ -1141,35 +1141,35 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/integration.test.ts",
+-			line: 7712,
++			line: 7776,
+ 			column: 3,
+ 			category: "test_assertion_sequencing",
+ 			note: "runConversationsAndMessagesStreams(): test drives and asserts an ordered per-case side effect.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/integration.test.ts",
+-			line: 3501,
++			line: 3503,
+ 			column: 3,
+ 			category: "test_assertion_sequencing",
+ 			note: "repeat detail passes sequentially to prove run-scoped message ID deduplication.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/integration.test.ts",
+-			line: 3619,
++			line: 3624,
+ 			column: 15,
+ 			category: "test_assertion_sequencing",
+ 			note: "capped batch timing cases run one at a time so each sees only its own batch response delays.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/integration.test.ts",
+-			line: 13_820,
++			line: 13_886,
+ 			column: 20,
+ 			category: "test_assertion_sequencing",
+ 			note: "oversize-text cases run one at a time because each sets the process-wide blob spool environment.",
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/integration.test.ts",
+-			line: 14_169,
++			line: 14_235,
+ 			column: 32,
+ 			category: "test_assertion_sequencing",
+ 			note: "tool-recipient cases run one at a time because each sets the process-wide blob spool environment.",
+@@ -1274,112 +1274,112 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/character_ai/index.ts",
+-			line: 1377,
++			line: 1383,
+ 			column: 6,
+ 			category: "ordered_protocol_emission",
+ 			note: "Recovery-only run: each pending chat's parent record, messages and gap outcome precede the next chat and the single DETAIL_COVERAGE.",
+ 		},
+ 		{
+ 			path: "connectors/character_ai/index.ts",
+-			line: 1424,
++			line: 1430,
+ 			column: 7,
+ 			category: "ordered_protocol_emission",
+ 			note: "Later gap pages: each chat's recovery receipt or re-read (parent, messages, gap outcome) is emitted in turn before the DETAIL_COVERAGE.",
+ 		},
+ 		{
+ 			path: "connectors/character_ai/index.ts",
+-			line: 1520,
++			line: 1526,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "chats.resources run: per named chat PROGRESS, then its parent RECORD and its messages or DETAIL_GAP, in order before the DETAIL_COVERAGE and STATE.",
+ 		},
+ 		{
+ 			path: "connectors/character_ai/index.ts",
+-			line: 1584,
++			line: 1590,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "Unproven chat list: one stream failure per requested stream, in a fixed order, before collect returns.",
+ 		},
+ 		{
+ 			path: "connectors/character_ai/index.ts",
+-			line: 1598,
++			line: 1604,
+ 			column: 5,
+ 			category: "ordered_protocol_emission",
+ 			note: "Unkeyed chat list rows: one stream failure per requested stream, in a fixed order, before any chat is read.",
+ 		},
+ 		{
+ 			path: "connectors/character_ai/index.ts",
+-			line: 1611,
++			line: 1617,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "Per-chat PROGRESS, then the chat's parent RECORD and its messages or DETAIL_GAP, in list order before the DETAIL_COVERAGE and STATE.",
+ 		},
+ 		{
+ 			path: "connectors/character_ai/index.ts",
+-			line: 1629,
++			line: 1635,
+ 			column: 3,
+ 			category: "ordered_protocol_emission",
+ 			note: "Pending gaps for chats the list no longer returns: parent, messages and gap outcome per chat before the DETAIL_COVERAGE.",
+ 		},
+ 		{
+ 			path: "connectors/character_ai/parsers.ts",
+-			line: 421,
++			line: 430,
+ 			column: 16,
+ 			category: "dependent_pagination",
+ 			note: "walkTokenPages: each request carries the previous page's meta.next_token.",
+ 		},
+ 		{
+ 			path: "connectors/character_ai/parsers.test.ts",
+-			line: 804,
++			line: 803,
+ 			column: 3,
+ 			category: "test_assertion_sequencing",
+ 			note: "Assert each non-JSON response form fails the run as a challenge, one fake page per case.",
+ 		},
+ 		{
+ 			path: "connectors/character_ai/parsers.test.ts",
+-			line: 1077,
++			line: 1076,
+ 			column: 3,
+ 			category: "test_assertion_sequencing",
+ 			note: "Run recovery-only once with empty and once with absent detail_gaps and assert the coverage each time.",
+ 		},
+ 		{
+ 			path: "connectors/character_ai/parsers.test.ts",
+-			line: 1969,
++			line: 1980,
+ 			column: 3,
+ 			category: "test_assertion_sequencing",
+ 			note: "Each handoff failure shape runs ensureCharacterAiSession against its own fake page in turn, and its assertions finish before the next case starts.",
+ 		},
+ 		{
+ 			path: "connectors/character_ai/parsers.test.ts",
+-			line: 1186,
++			line: 1185,
+ 			column: 3,
+ 			category: "test_assertion_sequencing",
+ 			note: "Assert each 401 body form (empty, text, HTML) fails the run as a sign-in failure, one fake page per case.",
+ 		},
+ 		{
+ 			path: "connectors/character_ai/parsers.test.ts",
+-			line: 2148,
++			line: 2159,
+ 			column: 3,
+ 			category: "test_assertion_sequencing",
+ 			note: "Run with chats and messages, then chats only, against the same failing chat and assert what each run withholds.",
+ 		},
+ 		{
+ 			path: "connectors/character_ai/parsers.test.ts",
+-			line: 2276,
++			line: 2287,
+ 			column: 3,
+ 			category: "test_assertion_sequencing",
+ 			note: "Each narrow window runs, then a wider run reads its checkpoint, in turn; a case's assertions finish before the next starts.",
+ 		},
+ 		{
+ 			path: "connectors/character_ai/parsers.test.ts",
+-			line: 2211,
++			line: 2222,
+ 			column: 3,
+ 			category: "test_assertion_sequencing",
+ 			note: "Each page order runs the same bounded collection against its own fake page in turn; a case's assertions finish before the next starts.",
+ 		},
+ 		{
+ 			path: "connectors/character_ai/parsers.test.ts",
+-			line: 2246,
++			line: 2257,
+ 			column: 3,
+ 			category: "test_assertion_sequencing",
+ 			note: "Each bounded messages scope runs against its own fake page in turn and asserts no gap was closed before the next case.",
+@@ -1393,7 +1393,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/character_ai/parsers.test.ts",
+-			line: 2493,
++			line: 2504,
+ 			column: 3,
+ 			category: "test_assertion_sequencing",
+ 			note: "Each narrow-until run upserts into the store the wide run filled, in turn, and asserts no stored value went down before the next.",
+@@ -6910,7 +6910,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
+ 		},
+ 		{
+ 			path: "connectors/chatgpt/index.ts",
+-			line: 3817,
++			line: 3827,
+ 			column: 15,
+ 			category: "dependent_pagination",
+ 			note: "listPrimaryConversations(): each offset and terminal confirmation depends on the preceding primary page.",
+diff --git a/packages/polyfill-connectors/src/manifest-library-metadata.json b/packages/polyfill-connectors/src/manifest-library-metadata.json
+index edf1de6b..a3ff5d11 100644
+--- a/packages/polyfill-connectors/src/manifest-library-metadata.json
++++ b/packages/polyfill-connectors/src/manifest-library-metadata.json
+@@ -152,6 +152,7 @@
+ 				"pagination_cap_truncated": "There were more ChatGPT results than we could safely page through in one run, so we stopped early",
+ 				"parse_error": "ChatGPT sent back a response we couldn't read",
+ 				"shape_check_failed": "The data didn't look like we expected",
++				"owned_list_stalled": "ChatGPT did not finish listing your saved GPTs or shared links. We will try again.",
+ 				"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again"
+ 			}
+ 		}

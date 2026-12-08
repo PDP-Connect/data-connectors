@@ -1,0 +1,149 @@
+diff --git a/connectors/garmin_browser/parsers.test.ts b/connectors/garmin_browser/parsers.test.ts
+index e2954302..8f14c990 100644
+--- a/connectors/garmin_browser/parsers.test.ts
++++ b/connectors/garmin_browser/parsers.test.ts
+@@ -21,10 +21,10 @@ import {
+ 	dailyHeartRate,
+ 	dailySummary,
+ 	dayRecord,
+-	MAX_HEART_RATE_SAMPLES,
+ 	hrvRow,
+ 	hrvRows,
+ 	isDay,
++	MAX_HEART_RATE_SAMPLES,
+ 	rowRecord,
+ 	siteTimeZone,
+ 	sleepRow,
+@@ -623,6 +623,7 @@ test("dailyHeartRate: a day with no values and no samples is empty", () => {
+ 					restingHeartRate: null,
+ 					minHeartRate: undefined,
+ 					maxHeartRate: null,
++					lastSevenDaysAvgRestingHeartRate: null,
+ 					heartRateValues: [[HEART_START, null]],
+ 				}),
+ 			),
+@@ -687,6 +688,81 @@ test("dailyHeartRate: samples follow the descriptors' order, and come out oldest
+ 	assert.equal((withoutDescriptors.samples as unknown[]).length, 5);
+ });
+ 
++test("dailyHeartRate: missing sample cells are unreadable, but explicit null gaps stay gaps", () => {
++	const gap = recordOf(
++		dailyHeartRate(
++			heartDay,
++			merged(heartBody(), {
++				heartRateValueDescriptors: [
++					{ key: "heartrate", index: 0 },
++					{ key: "timestamp", index: 2 },
++				],
++				heartRateValues: [
++					[null, "ignored", HEART_START],
++					[60, "ignored", HEART_START + 120_000],
++				],
++			}),
++		),
++	);
++	assert.deepEqual(gap.samples, [{ at: at(2), bpm: 60 }]);
++
++	const missing = dailyHeartRate(
++		heartDay,
++		merged(heartBody(), {
++			heartRateValueDescriptors: [
++				{ key: "timestamp", index: 0 },
++				{ key: "heartrate", index: 999 },
++			],
++			heartRateValues: [[HEART_START, 60]],
++		}),
++	);
++	assert.deepEqual(missing, { kind: "unreadable" });
++});
++
++test("dailyHeartRate: a seven-day-only value is a record, not an empty day", () => {
++	const day = { calendarDate: heartDay, lastSevenDaysAvgRestingHeartRate: 53 };
++	const record = recordOf(dailyHeartRate(heartDay, day));
++	assert.equal(record.seven_day_average_resting_heart_rate_bpm, 53);
++	assert.deepEqual(record.samples, []);
++});
++
++test("dailyHeartRate: malformed seven-day-only value is unreadable", () => {
++	assert.deepEqual(
++		dailyHeartRate(heartDay, {
++			calendarDate: heartDay,
++			lastSevenDaysAvgRestingHeartRate: "unreadable",
++		}),
++		{ kind: "unreadable" },
++	);
++});
++
++test("dailyHeartRate: the one-day row cap also counts explicit null gaps", () => {
++	const rows = (count: number) =>
++		Array.from({ length: count }, () => [HEART_START, null]);
++	assert.equal(
++		kindOf(
++			dailyHeartRate(
++				heartDay,
++				merged(heartBody(), {
++					heartRateValues: rows(MAX_HEART_RATE_SAMPLES),
++				}),
++			),
++		),
++		"record",
++	);
++	assert.equal(
++		kindOf(
++			dailyHeartRate(
++				heartDay,
++				merged(heartBody(), {
++					heartRateValues: rows(MAX_HEART_RATE_SAMPLES + 1),
++				}),
++			),
++		),
++		"unreadable",
++	);
++});
++
+ test("dailyHeartRate: a field or sample in a shape the parser does not know makes the day unreadable", () => {
+ 	const changes: Obj[] = [
+ 		{ restingHeartRate: "52" },
+diff --git a/connectors/garmin_browser/parsers.ts b/connectors/garmin_browser/parsers.ts
+index 5078a1a1..ee629ae6 100644
+--- a/connectors/garmin_browser/parsers.ts
++++ b/connectors/garmin_browser/parsers.ts
+@@ -285,12 +285,18 @@ function heartRateSamples(
+ 	descriptors: unknown,
+ ): Field<{ at: string; bpm: number }[]> {
+ 	if (rows === null || rows === undefined) return null;
+-	if (!Array.isArray(rows)) return DRIFT;
++	if (!Array.isArray(rows) || rows.length > MAX_HEART_RATE_SAMPLES)
++		return DRIFT;
+ 	const indexes = sampleIndexes(descriptors);
+ 	if (indexes === DRIFT) return DRIFT;
+ 	const samples: { at: string; bpm: number }[] = [];
+ 	for (const row of rows) {
+-		if (!Array.isArray(row)) return DRIFT;
++		if (
++			!Array.isArray(row) ||
++			indexes.at >= row.length ||
++			indexes.bpm >= row.length
++		)
++			return DRIFT;
+ 		const bpm = number(row[indexes.bpm]);
+ 		if (bpm === DRIFT) return DRIFT;
+ 		if (bpm === null) continue;
+@@ -298,7 +304,6 @@ function heartRateSamples(
+ 		if (typeof at !== "string") return DRIFT;
+ 		samples.push({ at, bpm });
+ 	}
+-	if (samples.length > MAX_HEART_RATE_SAMPLES) return DRIFT;
+ 	return samples.toSorted((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+ }
+ 
+@@ -327,7 +332,8 @@ export function dailyHeartRate(day: string, json: unknown): Built {
+ 		noSamples &&
+ 		metrics.resting_heart_rate_bpm === null &&
+ 		metrics.min_heart_rate_bpm === null &&
+-		metrics.max_heart_rate_bpm === null
++		metrics.max_heart_rate_bpm === null &&
++		metrics.seven_day_average_resting_heart_rate_bpm === null
+ 	) {
+ 		return EMPTY;
+ 	}
