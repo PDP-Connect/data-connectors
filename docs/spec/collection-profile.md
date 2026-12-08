@@ -967,7 +967,9 @@ requirements pass. This exception MUST NOT weaken mandatory 0.3.0 accounting or
 diagnosis.
 
 `PLANNED_STOP_V1` (Section 7.2) is also an elective optional extension, under
-the same exception and the same limits.
+the same exception. For a run that negotiates it, Section 7.2 replaces only the
+closure evidence for a stopped prefix (Sections 5.5, 5.6.1 and 6.1 item 14). It
+changes no other accounting or diagnosis rule.
 
 ### 3.5 Coverage and freshness strategies
 
@@ -1361,9 +1363,9 @@ watermark, such as the end of the last completed collection window. When
 
 The runtime stages `STATE` only after it durably writes all prior records. It
 commits staged state only after successful `DONE`, except for the certified
-stream-scoped failure in Section 5.8. When a run negotiates a planned stop,
-Section 7.2.3 states when the resume point of a stopped stream commits. It MUST apply Section 5.6.3's generation fence and atomic state/receipt rules.
-It MUST NOT commit state after
+stream-scoped failure in Section 5.8. The runtime MUST apply Section 5.6.3's generation fence and atomic state/receipt rules.
+When a run negotiates a planned stop, Section 7.2.3 states when the resume
+point of a stopped stream commits. The runtime MUST NOT commit state after
 cancellation, supervisor loss, a protocol violation, an invalid exit, or an
 uncertified failed `DONE`.
 Recovery seals in Section 5.6.6 remain staged until this same eligible
@@ -1426,9 +1428,9 @@ stream as empty or as complete. It emits `SKIP_RESULT` with `reason:
 "stream_collection_failed"` for the stream, emits no `STATE` that marks the
 enumeration finished, and ends with failed `DONE` whose `error.code` is
 `stream_collection_failed` (Section 5.8). An unprovable enumeration is a stream
-failure, never an empty success. The one exception is a planned stop that the
-run negotiated (Section 7.2), which reports a stream as unfinished, not as
-complete or empty.
+failure, never an empty success. A planned stop that the run negotiated
+(Section 7.2) is the one case in which the connector does not fail the stream.
+It reports the stream as unfinished.
 
 `recovery_hint` is OPTIONAL. It is either an action string or an object with a
 REQUIRED `action` string and an OPTIONAL boolean `retryable`. Portable 0.3.0
@@ -1453,9 +1455,10 @@ parents owing detail under the effective scope. Their canonical keys form
 required_keys. The set MUST NOT be derived from successful parses, emitted
 records or reported gaps. Coverage may be emitted only after parent enumeration
 closes with Section 6.1 item 14 source evidence. Without closure, the connector
-withholds coverage and the runtime MUST withhold the checkpoint. The stopped
-prefix of a negotiated planned stop (Section 7.2.2) is the only exception. An explicitly
-closed enumeration with zero obligated parents is valid.
+withholds coverage and the runtime MUST withhold the checkpoint. An explicitly
+closed enumeration with zero obligated parents is valid. Section 7.2.2 allows
+coverage for the stopped prefix of a negotiated planned stop without closure
+evidence. That is the only exception.
 
 Every required key has an obligations entry identifying its child obligation:
 either {"kind":"inventory"} or {"kind":"delta","range":...}. Inventory means
@@ -2132,7 +2135,8 @@ On a certified stream-scoped failure, a runtime MAY commit staged state for an
 unaffected checkpoint stream with complete detail coverage. It resolves the
 checkpoint parents of all failed streams from the manifest. It adds each parent
 with missing or incomplete coverage and withholds that full set. The overall
-run remains failed.
+run remains failed. For a negotiated planned stop, Section 7.2.3 adds
+conditions for the stopped stream's resume point.
 
 If one eligible state write fails during a multi-checkpoint commit, the runtime
 MUST fail the run. It MUST make the failing checkpoint and every checkpoint
@@ -2495,13 +2499,13 @@ A conforming connector:
     enumeration finished or by ending the run with no skip for that stream,
     only after it observed the end of the enumeration from the source. A
     `STATE` that records progress before a skip, such as a deferred window, is
-    not a completion. Section 7.2 states when such a `STATE` can commit as a
-    resume point. Evidence is a last-page signal or a connection with no
+    not a completion. Evidence is a last-page signal or a connection with no
     next page, a source total that matches the enumerated count, or the
     source's own empty-state payload or renderer for zero items. A timeout, a
     missing list container, or a next-page control that may not have rendered
     is not evidence. A runtime cannot verify this item, as with
-    `STREAM_EVIDENCE.considered` (Section 5.7).
+    `STREAM_EVIDENCE.considered` (Section 5.7). Section 7.2 states when a
+    `STATE` before a planned stop can commit as a resume point.
 15. Applies Section 5.6.5 directly or through a library: registers candidates
     before parsing, distinguishes readable, explicitly empty and unavailable
     fields, retains typed local dispositions, and requires enumeration closure
@@ -2951,9 +2955,9 @@ This extension lets a connector stop a stream that it has not finished at a
 point where a later run can continue, and lets the runtime keep that point. The
 runtime states how long the run can last. The connector chooses where it stops.
 A stopped stream is not finished: nothing in this extension lets a runtime
-treat it as complete, delete records that the run did not see, or replace
-stored records with the run's output. A hard kill, cancellation or supervisor
-loss keeps the base rule: no staged state commits (Section 4).
+treat it as complete or replace stored records with the run's output. A hard
+kill, cancellation or supervisor loss keeps the base rule: no staged state
+commits (Section 4).
 
 Planned stop applies to manifests whose protocol_version is 0.1.0, 0.2.0 or
 0.3.0. It has its own payload version, `planned_stop.version` 1, and its own
@@ -2966,12 +2970,7 @@ elective exception in Section 3.4. Such a runtime that does not support
 `PLANNED_STOP_V1` MAY start the connector only if all other placement
 requirements pass. It MUST omit `START.planned_stop`. Without that member the
 connector MUST NOT report a planned stop, and the exchange is an ordinary
-base-profile exchange.
-
-Old required-only readers that do not support a declared `PLANNED_STOP_V1`
-reject the connector before `START`. Rollout MUST be runtime-first: upgrade
-readers to implement the elective exception, or this extension, before
-deploying manifests that declare `PLANNED_STOP_V1`, as required by Section 8.
+base-profile exchange. Rollout MUST be runtime-first (Section 8).
 
 #### 7.2.1 Declaration and allowance
 
@@ -2992,16 +2991,18 @@ a connector MUST send `START.planned_stop`:
 | --- | --- |
 | `planned_stop.version` | REQUIRED value `1`. |
 | `planned_stop.allowance` | OPTIONAL object. Absence means that the runtime sets no limit that this extension describes. |
-| `allowance.wall_clock_ms` | OPTIONAL positive integer: run time in milliseconds. |
-| `allowance.output_bytes` | OPTIONAL positive integer: bytes that the connector writes to standard output. |
+| `allowance.wall_clock_ms` | OPTIONAL positive integer: run time in milliseconds, including time spent waiting for an interaction response. |
+| `allowance.output_bytes` | OPTIONAL positive integer: UTF-8 bytes that the connector writes to standard output, including line terminators. |
 
 An allowance is a promise from the runtime. The runtime MUST NOT end the run
 because of elapsed time before `wall_clock_ms` has passed since it wrote
 `START`. It MUST NOT end the run because of output size before the connector
-has written `output_bytes` bytes. A runtime that ends a run after an allowance
-is spent cancels the run (Section 4): the run fails and no staged state
-commits. The runtime chooses the values; the connector MUST NOT assume a value
-that the runtime did not send.
+has written `output_bytes` bytes. It MUST NOT end the run for elapsed time
+while it holds unread output that the connector wrote before the allowance
+ended. A runtime that ends a run after an allowance is spent cancels the run
+(Section 4): the run fails and no staged state commits. The runtime chooses
+the values; the connector MUST NOT assume a value that the runtime did not
+send.
 
 The connector measures elapsed time from a moment no later than its receipt of
 `START`, for example its own process start. It MUST keep enough of each
@@ -3028,68 +3029,93 @@ A connector reports a planned stop with `SKIP_RESULT`:
 | `allowance` | Continuing would likely spend `START.planned_stop.allowance`. Valid only when `START` carried an allowance. |
 | `source_pacing` | The source asked the connector to slow down or to stop for now, for example by a rate limit. |
 
-A connector MAY report a planned stop only for a stream that it has not
-finished and that is its own checkpoint stream (Section 3.6). A stream that
-declares `state_stream` stops with its checkpoint stream and MUST NOT carry its
-own report. A connector MUST report at most one planned stop for a stream, and
-MUST NOT report both a planned stop and `stream_collection_failed` for the
+A `SKIP_RESULT` with reason `stream_collection_deferred` and no `planned_stop`
+member is not a planned stop. The base rules apply to it unchanged.
+
+A connector MAY report a planned stop only for a stream that is its own
+checkpoint stream (Section 3.6) and whose enumeration it has not closed. A
+stream whose enumeration has closed is finished for this extension; detail
+work left undone for its parents is reported only as `DETAIL_GAP` under
+Section 5.6.2. A connector MUST report at most one planned stop for a stream,
+and MUST NOT report both a planned stop and `stream_collection_failed` for the
 same stream. A connector MUST NOT report cause `allowance` without an
 allowance, and MUST NOT stop a stream because of a limit that it chose itself.
 
 The **resume point** of a stopped stream is the last `STATE` that the connector
 emitted for that stream before the report. If there is no such `STATE`, the
-stream has no resume point in this run. Before the report the connector MUST
-emit every record, gap and coverage message that the resume point covers.
-After the report it MUST NOT emit any message for that stream or for a stream
-that depends on it through `state_stream`. The connector then continues with
-its other streams and ends with `DONE`.
+stream has no resume point in this run. A connector MUST NOT change a resume
+point except to record progress.
 
-By reporting a planned stop, the connector asserts that an incremental run that
-starts from the resume point collects every item of the stream's obligation
-that this run did not emit before the resume point. A runtime cannot verify
-this, as with Section 6.1 item 14. A connector that reads in ascending order
-of a stable source key can meet it with a cursor at the last whole unit it
-emitted. A connector that reads newest first MUST NOT use the newest item as
-the resume point: its resume point keeps the watermark of the earlier
-completed window and its position in the unfinished walk.
+Before the report, the connector MUST emit every record, gap and coverage
+message that the resume point covers. After the report, it MUST NOT emit a
+`RECORD`, `STATE`, `DETAIL_GAP`, `DETAIL_GAP_RECOVERED`, `DETAIL_COVERAGE`,
+`STREAM_EVIDENCE` or `SKIP_RESULT` for that stream, for a stream that depends
+on it through `state_stream`, or for that stream's boundary in a stream that
+depends on it through `parent_streams`. Those dependent streams are stopped
+for that boundary. The connector then continues with its other streams and
+ends with `DONE`.
+
+By reporting a planned stop, the connector asserts one thing: an incremental
+run that starts from the resume point collects every item of the stream's
+obligation that this run did not emit before the resume point. In a
+`full_refresh` run, that obligation is the whole `full_refresh` obligation; a
+connector that cannot meet it MUST NOT report a planned stop in that run. A
+runtime cannot verify the assertion, as with Section 6.1 item 14.
+
+A connector that reads in ascending order of the field its cursor tracks can
+meet the assertion with a cursor at the last whole unit it emitted. A unit is
+a group of items that the cursor cannot tell apart, for example all items with
+one change time. If the walk covers items changed in a window, the resume
+point MUST keep that window's bounds, and the connector MUST NOT advance its
+watermark beyond the window's upper bound until the walk ends. A later change
+to an item that the walk already passed then falls in the next window. A
+connector that reads newest first MUST NOT use the newest item as the resume
+point: its resume point keeps the watermark of the earlier completed window
+and its position in the unfinished walk.
 
 For a checkpoint parent of detail streams, the stopped boundary is the
-**stopped prefix**: the parents that the connector enumerated before the resume
-point. The connector reports detail accounting for the stopped prefix as it
-would for a closed enumeration, with those parents as `required_keys`
-(Section 5.6). The source evidence of closure that Section 5.6.1 requires is
-replaced by the connector's assertion above. It covers the stopped prefix only.
+**stopped prefix**: the parents that the resume point covers. The connector
+MUST emit a `STATE` that can become a resume point only after it has emitted
+the detail records, gaps and coverage for the parents that `STATE` covers. It
+reports detail accounting for the stopped prefix as it would for a closed
+enumeration, with those parents as `required_keys` (Section 5.6 of the
+applicable base profile). For the stopped prefix only, the assertion above
+replaces the source evidence of closure that Section 5.6.1 requires under
+0.3.0.
+
+A connector MUST NOT emit a delete derived from the absence of a record from a
+stopped stream. A delete derived from the closed child inventory of a parent in
+the stopped prefix remains valid under Section 5.8.1.
 
 #### 7.2.3 Commit and presentation
 
 A runtime MAY commit the resume point of a stopped stream only when all of
 these are true:
 
-1. `START` carried `planned_stop`.
-2. The report is valid under Section 7.2.2.
-3. The run ended with successful `DONE`, or with a certified stream-scoped
-   failure (Section 5.8) that does not affect this stream or its checkpoint
-   parents.
-4. The resume point is staged under Section 5.3, so every prior record is
+1. The run ended with successful `DONE`, or with a certified stream-scoped
+   failure (Section 5.8) in which no failed stream has this stream as a
+   checkpoint parent.
+2. The resume point is staged under Section 5.3, so every prior record is
    durable.
-5. The checkpoint is otherwise eligible: Section 3.6 dependencies, the detail
+3. The checkpoint is otherwise eligible: Section 3.6 dependencies, the detail
    accounting of the stopped prefix under Section 7.2.5, and, under 0.3.0, the
    generation fence and atomic rules of Section 5.6.3.
 
 If any condition fails, the runtime MUST NOT commit that resume point, and the
 stream keeps its prior committed state. A runtime MUST fail the run as a
-protocol violation when a connector emits a message for a stopped stream after
-its report, reports a planned stop without `START.planned_stop`, or sends an
-invalid `planned_stop` member.
+protocol violation when a connector emits a message that Section 7.2.2 forbids
+after a report, reports a planned stop without `START.planned_stop`, or sends
+an invalid `planned_stop` member.
 
 For a stopped stream, whether or not its resume point commits, a runtime MUST
 NOT:
 
 - present the stream as complete, or present it as failed;
-- derive a delete from the absence of a record;
 - replace stored records with this run's output for the stream;
-- report `collected` for its stores under Section 7.1. Section 7.1.2 applies
-  unchanged: the enumeration is not closed.
+- report `collected` for its stores under Section 7.1. A connector that sends
+  `DONE.coverage` reports `failed` for each store of a stopped stream, because
+  the enumeration is not closed (Section 7.1.2). A runtime presents that
+  status as unfinished.
 
 Explicit deletes follow Section 5.8.1 unchanged. A successful `DONE` with a
 stopped stream is a successful run. The runtime presents the stopped stream as
@@ -3099,18 +3125,24 @@ unfinished, for example "more to collect on the next run".
 
 The runtime continues a stopped stream with an incremental run whose
 `START.state` holds the committed resume point. A `full_refresh` run starts
-the stream again from the beginning. This version does not let a `full_refresh`
-obligation span runs: a stream that stops in a `full_refresh` run gets no
-replacement and no absence-derived delete from that run.
+the stream again from the beginning. This version does not let a runtime
+replace stored records from a `full_refresh` obligation that spans runs.
 
 A stopped stream made progress when the run committed a resume point that is
 not structurally equal to that stream's state in `START`. For a stream that
 stopped with cause `allowance` and made no progress, the runtime MUST NOT
-start that stream again with the same or a smaller allowance. It MUST either
-offer a larger allowance or tell the owner that the stream cannot progress
-within the allowance that the runtime can give. For cause `source_pacing`, the
-runtime SHOULD wait before the next run, and SHOULD tell the owner when stops
-continue with no progress.
+start that stream again with the same or a smaller allowance. A smaller
+allowance has no member larger and at least one member smaller; an absent
+member is larger than any value. The runtime MUST either offer a larger
+allowance or tell the owner that the stream cannot progress within the
+allowance that the runtime can give. This rule applies only when no other
+stream in the run made progress or finished, because the stream could then
+use the whole allowance. A connector that stops more than one stream SHOULD
+divide the allowance so that each stopped stream progresses over successive
+runs.
+
+For cause `source_pacing`, the runtime SHOULD wait before the next run, and
+SHOULD tell the owner when stops continue with no progress.
 
 #### 7.2.5 Accounting under the base profile
 
@@ -3129,18 +3161,14 @@ allowance of 30 minutes. The connector reads all projects, then three pages of
 conversations, and emits `STATE` after each page. Near the end of the
 allowance it emits the stop report for `conversations` and successful `DONE`.
 
-- `projects` finished. It commits under the base rules. Absence-derived deletes
-  and replacement are allowed as its strategy permits.
+- `projects` finished. It commits under the base rules.
 - `conversations` commits its resume point after page three and shows as
-  unfinished. No conversation is deleted or replaced because it was absent.
-- The next run starts from page four. A store that merges by key and a store
-  that keeps whole snapshots see the same records: the snapshot store receives
-  no replacement from a stopped stream.
+  unfinished. No stored conversation is replaced or deleted because the run
+  did not reach it.
+- The next run starts from page four.
 
 If the process is killed after page three but before the report, nothing new
-commits. The next run starts again from the state before page one. It reads
-pages one to three again, and a store that merges by key keeps one copy of
-each record.
+commits, and the next run reads pages one to three again.
 
 ### 7.3 Runtime-specific extensions
 
