@@ -240,6 +240,10 @@ async function hostMain({
 		...(methods.includes("setCover")
 			? { setCover: (state) => call("setCover", [state]) }
 			: {}),
+		...(methods.includes("resultFlowNext")
+			? { resultFlowNext: (scope, boundary, afterSeq) =>
+				call("resultFlowNext", [scope, boundary, afterSeq]) }
+			: {}),
 	};
 	if (Object.keys(impl).join() !== methods.join())
 		throw new Error("harness shim drifted from SHIM_METHODS");
@@ -520,6 +524,7 @@ function untilAborted(promise, signal) {
  * @param {number} [o.stateAckDelayMs] delay STATE bridge acknowledgements
  * @param {boolean} [o.resultStreamNeverAck] never acknowledge result:chunk messages
  * @param {number} [o.scopeDoneAckDelayMs] delay result:scope-done acknowledgements, as a stream-sync host does while it saves the scope
+ * @param {(scope:string, boundary:number, afterSeq:number) => Promise<unknown>} [o.resultFlowNext] opt-in v1 fake host long poll
  * @param {boolean} [o.failResultWrite] fail the first successful result write
  * @param {number} [o.failStateWriteAt] reject this one-based STATE attempt before acknowledgement or commit
  * @param {boolean} [o.failFinalStatusWrite] reject Complete/Partial status before storing it
@@ -557,6 +562,7 @@ export async function runHarness({
 	failFinalStatusWrite = false,
 	resultStreamNeverAck = false,
 	scopeDoneAckDelayMs = 0,
+	resultFlowNext,
 	readBridgeLatencyMs = 0,
 	clockNowMs,
 	legacyScopeBridge = false,
@@ -573,6 +579,7 @@ export async function runHarness({
 	const states = { ...initialState };
 	const pendingStates = {};
 	const stateMessages = [];
+	const flowSaves = new Map();
 	let stateWriteAttempts = 0;
 	let failedResultWrite = false;
 	let acceptedLegacyResult = false;
@@ -676,6 +683,19 @@ export async function runHarness({
 							await new Promise((r) => setTimeout(r, gotoDelayMs));
 					}
 					return null;
+				case "resultFlowNext": {
+					const [scope, boundary, afterSeq] = a;
+					const pending = flowSaves.get(boundary);
+					if (!resultFlowNext || pending?.scope !== scope)
+						return { __shimError: "unknown result-flow boundary" };
+					const frame = await resultFlowNext(scope, boundary, afterSeq);
+					if (frame?.kind === "ready" && frame.v === 1 && frame.scope === scope &&
+						frame.boundary === boundary && Number.isSafeInteger(frame.seq) && frame.seq > afterSeq) {
+						await streamHost.setData("result:scope-done", pending);
+						flowSaves.delete(boundary);
+					}
+					return frame;
+				}
 				case "setData":
 					if (String(a[0]).startsWith("result:")) {
 						if (resultStreamNeverAck && a[0] === "result:chunk")
@@ -684,6 +704,11 @@ export async function runHarness({
 							await new Promise((resolve) =>
 								setTimeout(resolve, scopeDoneAckDelayMs),
 							);
+						if (resultFlowNext && a[0] === "result:scope-done" && a[1]?.flow?.v === 1) {
+							const { flow, ...pending } = a[1];
+							flowSaves.set(flow.boundary, pending);
+							return undefined;
+						}
 						if (a[0] === "result:done") resultDoneAttemptOrder = ++eventOrder;
 						const ack = await streamHost.setData(a[0], a[1]);
 						if (a[0] === "result:done") {
@@ -901,6 +926,7 @@ export async function runHarness({
 			methods: [
 				...(resultStreaming ? THIN_HOST_SHIM_METHODS : SHIM_METHODS),
 				...(coverSupport ? ["setCover"] : []),
+				...(resultFlowNext ? ["resultFlowNext"] : []),
 			],
 			loginWaitMs,
 			env,

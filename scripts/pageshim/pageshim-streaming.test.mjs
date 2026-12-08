@@ -605,6 +605,7 @@ test("a stream-sync shell that saves each scope before acknowledging it still co
 		3, false, false, false, false, false, 0, 1_000, bridgeCallTimeoutMs,
 	);
 	const spoolDirectory = join(root, "spool-slow-scope-done");
+	const observed = [];
 	try {
 		const run = await runHarness({
 			bundle,
@@ -612,16 +613,116 @@ test("a stream-sync shell that saves each scope before acknowledging it still co
 			scopes: ["chatgpt.conversations", "chatgpt.messages"],
 			resultStreaming: true,
 			scopeDoneAckDelayMs: bridgeCallTimeoutMs * 6,
+			observeBridge: (method, args) => observed.push([method, args]),
 			resultSpoolDirectory: spoolDirectory,
 		});
 		assert.equal(run.ret.ok, true, run.log.slice(-20).join("\n"));
 		assert.equal(run.data.error, undefined);
 		assert.equal(run.streamResult.completed, true);
 		assert.equal(run.streamResult.scopeCount, 2);
+		assert.ok(!observed.some(([method]) => method === "resultFlowNext"));
+		assert.ok(observed.filter(([method,[key]]) => method === "setData" && key === "result:scope-done")
+			.every(([, [, payload]]) => !Object.hasOwn(payload, "flow")));
 		assertCleanRun(run);
 	} finally {
 		await rm(spoolDirectory, { recursive: true, force: true });
 	}
+});
+
+for (const mode of ["ready", "silent", "duplicate", "wrong-boundary", "failed", "late-ack"]) {
+	test(`v1 scope save gates next begin and checkpoint: ${mode}`, { timeout: 180_000 }, async () => {
+		const timeout = 250;
+		const bundle = await buildSyntheticBundle(
+			3, false, false, false, false, false, 0, 1_000, timeout, true,
+		);
+		const ops = [];
+		const polls = [];
+		const settled = [];
+		const run = await runHarness({
+			bundle,
+			fixtures,
+			scopes: ["chatgpt.conversations", "chatgpt.messages"],
+			resultStreaming: true,
+			resultSpoolDirectory: join(root, `result-flow-${mode}`),
+			scopeDoneAckDelayMs: mode === "late-ack" ? timeout * 3 : 0,
+			observeBridge(method, args, reply) {
+				if (method === "setData") ops.push(args);
+				if (method === "resultFlowNext" && reply?.kind === "ready") ops.push(["ready", reply.boundary]);
+			},
+			async resultFlowNext(scope, boundary, afterSeq) {
+				polls.push([scope, boundary, afterSeq]);
+				if (mode === "silent") return new Promise(() => {});
+				const frame = { v: 1, scope, boundary, seq: afterSeq + 1, kind: "keepalive" };
+				if (mode === "failed") return { ...frame, kind: "failed" };
+				if (mode === "wrong-boundary") return { ...frame, boundary: boundary + 1 };
+				if (mode === "duplicate" && afterSeq) return { ...frame, seq: afterSeq };
+				await new Promise((resolve) => setTimeout(resolve, 100));
+				if (afterSeq === 3) {
+					settled.push(Date.now());
+					return { ...frame, kind: "ready" };
+				}
+				return frame;
+			},
+		});
+		const eventNames = ops.map(([key]) => key);
+		if (mode === "ready") {
+			assert.equal(run.data.error, undefined);
+			assert.ok(run.streamResult.completed);
+			assert.equal(run.streamResult.scopeCount, 2);
+			assert.deepEqual(ops.filter(([key]) => key === "result:scope-done")
+				.map(([, event]) => event.flow), [{ v: 1, boundary: 1 }, { v: 1, boundary: 2 }]);
+			assert.deepEqual(polls.map(([, boundary, seq]) => [boundary, seq]),
+				[[1, 0], [1, 1], [1, 2], [1, 3], [2, 0], [2, 1], [2, 2], [2, 3]]);
+			assert.equal(settled.length, 2);
+			const idx = eventNames.reduce((out, name, i) => name === "result:begin" ? [...out, i] : out, []);
+			assert.ok(eventNames.indexOf("ready") < idx[1]);
+			assert.ok(eventNames.lastIndexOf("ready") < eventNames.indexOf("result:done"));
+		} else {
+			const expected = mode === "late-ack" ? "PageShim bridge call setData timed out after 250ms" :
+				mode === "silent" ? "PageShim result flow host silence" :
+				mode === "failed" ? "PageShim result flow host failure" : "PageShim result flow protocol error";
+			assert.equal(run.data.error, expected);
+			assert.equal(eventNames.filter((name) => name === "result:begin").length, 1);
+			assert.ok(!eventNames.includes("STATE") && !eventNames.includes("result:done"));
+			assert.doesNotMatch(run.data.status ?? "", /^(Complete!|Partial:)/);
+			if (mode === "late-ack") assert.deepEqual(polls, []);
+		}
+		assertCleanRun(run);
+	});
+}
+
+test("v1 serialized scope waits for save before publishing its checkpoint", { timeout: 60_000 }, async () => {
+	const events = [];
+	const scope = "chatgpt.conversations";
+	const run = await runCoverageOutcome(
+		[{ type: "STATE", stream: "conversations", cursor: { checkpoint: "next" } }],
+		{
+			streamRecords: false,
+			observeBridge(method, args, reply) {
+				if (method === "resultFlowNext") events.push([reply.kind, ...args]);
+				if (method !== "setData") return;
+				const [key, payload] = args;
+				if (key === "result:scope-done") events.push([key, payload.scope, payload.flow]);
+				if (key === "STATE" || key === "result:done") events.push([key]);
+			},
+			async resultFlowNext(scope, boundary, afterSeq) {
+				return { v: 1, scope, boundary, seq: afterSeq + 1, kind: "ready" };
+			},
+		},
+	);
+
+	assert.equal(run.data.error, undefined);
+	assert.equal(run.streamResult.completed, true);
+	assert.deepEqual(events, [
+		["result:scope-done", scope, { v: 1, boundary: 1 }],
+		["ready", scope, 1, 0],
+		["STATE"],
+		["result:done"],
+	]);
+	assert.deepEqual(run.stateMessages, [
+		{ type: "STATE", stream: scope, cursor: { checkpoint: "next" } },
+	]);
+	assertCleanRun(run);
 });
 
 test("goto allows 2.5x the base bridge timeout for slow proxies while still bounding hung navigations", async () => {
