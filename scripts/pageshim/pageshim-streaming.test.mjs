@@ -1305,3 +1305,54 @@ for (const [label, scopes] of [
 		assert.equal(run.streamDone, null);
 	});
 }
+
+test("Claude request bookkeeping survives a collection skip without proving coverage", { timeout: 60_000 }, async () => {
+	const fx = await import("./fixtures/anthropic.mjs");
+	fx.reset();
+	await mkdir(root, { recursive: true });
+	const bundle = join(root, "claude-export-request.js");
+	await buildPageshim({ connector: "anthropic", outfile: bundle });
+	const scope = "claude.conversations";
+	const synced_at = "2026-01-01T00:00:00Z";
+	const prior = { [scope]: { synced_at } };
+	const fixtures = {
+		...fx.pageshimCase.fixtures,
+		resolve(url, request) {
+			if (new URL(url).pathname.endsWith("/export_data"))
+				return {
+					status: 429,
+					contentType: "application/json",
+					body: "{}",
+				};
+			return fx.pageshimCase.fixtures.resolve(url, request);
+		},
+	};
+	for (const supportsStateArgument of [true, false]) {
+		const run = await runHarness({
+			bundle,
+			fixtures,
+			scopes: [scope, "claude.account_plan"],
+			initialState: prior,
+			supportsStateArgument,
+			resultStreaming: true,
+			resultSpoolDirectory: join(root, `claude-export-request-${supportsStateArgument}`),
+			fixtureReady: true,
+			timerScale: 0.02,
+		});
+
+		assertCleanRun(run);
+		assert.deepEqual(run.ret, { ok: true });
+		assert.deepEqual(run.streamDone.covered, ["account_plan"]);
+		assert.deepEqual(Object.keys(run.streamScopeFiles), ["claude.account_plan"]);
+		assert.equal(run.streamDone.exportSummary.details.conversations, 0);
+		assert.deepEqual(Object.keys(run.streamDone.wholeStreamEvidence), ["claude.account_plan"]);
+		assert.equal(run.streamDone.errors[0].code, "export_rate_limited");
+		assert.equal(run.states[scope].synced_at, synced_at);
+		if (supportsStateArgument) {
+			assert.equal(run.stateMessages.filter((message) => message.stream === scope).length, 1);
+			assert.equal(typeof run.states[scope].export_retry_not_before, "string");
+		} else {
+			assert.ok(run.stateMessages.every((message) => message.stream !== scope));
+		}
+	}
+});

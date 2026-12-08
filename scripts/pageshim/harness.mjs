@@ -209,7 +209,7 @@ async function hostMain({
 			]);
 			if (r?.ok !== true)
 				return r || { ok: false, error: "extractZipEntries returned nothing" };
-			return { ok: true, handle: r.handle, names: r.names, entries: r.entries };
+			return { ok: true, handle: r.handle, names: r.names, entries: r.entries, partialErrors: r.partialErrors };
 		},
 		readZipEntryChunk: (h, name, offset, length) =>
 			call("readZipEntryChunk", [
@@ -513,6 +513,7 @@ function untilAborted(promise, signal) {
  * @param {Record<string, unknown>} [o.initialState] state committed by an earlier run
  * @param {boolean} [o.supportsStateArgument] model an older shell with a two-argument runner
  * @param {boolean} [o.resultStreaming] model the thin host: offer page.input and accept only streamed results
+ * @param {Array<{part?: string, entry?: string, reason: string}>} [o.archivePartialErrors] failure evidence reported for a host-merged ZIP
  * @param {boolean} [o.coverSupport] offer the native provider cover bridge
  * @param {boolean} [o.acceptLegacyResult] also accept a one-message result (default: only without resultStreaming)
  * @param {boolean} [o.fixtureReady] await fixture load instead of the host navigation delay
@@ -544,6 +545,7 @@ export async function runHarness({
 	env = {},
 	resultStreaming = false,
 	coverSupport = false,
+	archivePartialErrors = [],
 	resultSpoolDirectory = join(
 		process.cwd(),
 		".scratch",
@@ -759,8 +761,10 @@ export async function runHarness({
 					return target.url();
 				case "captureDownload":
 					return archive.captureDownload(String(a[0] ?? ""));
-				case "extractZipEntries":
-					return archive.extractZipEntries(a[1]);
+				case "extractZipEntries": {
+					const result = archive.extractZipEntries(a[1]);
+					return result.ok ? { ...result, partialErrors: archivePartialErrors } : result;
+				}
 				case "readZipEntryChunk":
 					if (readBridgeLatencyMs > 0)
 						await new Promise((resolve) =>
