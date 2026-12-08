@@ -14,6 +14,7 @@ import {
 	type StreamFailureOptions,
 	type StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import { isConnectorErrorCodeShaped } from "../../packages/polyfill-connectors/src/terminal-error.ts";
 import {
@@ -632,6 +633,28 @@ test("pagination only completes on the source's end signal", async () => {
 		maxPages: 2,
 	});
 	assert.equal(capped.complete, false);
+});
+
+test("a walk whose every page is fresh ends at the run budget as incomplete, never as the list's end", async () => {
+	let tick = 0;
+	let requests = 0;
+	const budget = new RunBudget({ maxWallClockMs: 50, now: () => tick });
+	const result = await walkTokenPages({
+		budget,
+		fetchPage: async () => {
+			requests += 1;
+			tick += 1;
+			return { items: [`row-${requests}`], nextToken: `token-${requests}` };
+		},
+		keyOf: (item: string) => item,
+	});
+	assert.equal(result.complete, false);
+	assert.equal(requests, 50);
+	assert.equal(result.items.length, 50);
+	assert.match(
+		result.complete ? "" : result.reason,
+		/run time limit was reached/,
+	);
 });
 
 // ─── Collection ──────────────────────────────────────────────────────────

@@ -412,12 +412,16 @@ export type WalkResult<T> =
  * continuation, or a page that adds nothing new stops the walk as INCOMPLETE.
  * A page whose rows belong to other chats can advance briefly; fresh tokens
  * alone do not prove progress. Each new requested-chat turn resets the
- * consecutive no-progress bound. There is no total page cap in production.
+ * consecutive no-progress bound. There is no total page cap in production;
+ * the caller's run budget ends a walk that keeps finding fresh pages, as
+ * INCOMPLETE, never as the list's end.
  */
 export async function walkTokenPages<T>(args: {
 	fetchPage: (token: string | null) => Promise<Page<T>>;
 	keyOf: (item: T) => string;
 	maxPages?: number;
+	/** Checked before each page request. Once it says stop the walk is incomplete. */
+	budget?: { shouldStop(): boolean };
 }): Promise<WalkResult<T>> {
 	const items: T[] = [];
 	const seenKeys = new Set<string>();
@@ -430,6 +434,14 @@ export async function walkTokenPages<T>(args: {
 		args.maxPages === undefined || pageIndex < args.maxPages;
 		pageIndex += 1
 	) {
+		if (args.budget?.shouldStop()) {
+			return {
+				complete: false,
+				items,
+				unkeyed,
+				reason: "the run time limit was reached before the list ended",
+			};
+		}
 		const page = await args.fetchPage(token);
 		unkeyed += page.unkeyed ?? 0;
 		let added = 0;

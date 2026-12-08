@@ -91,7 +91,9 @@ import {
 	runConnector,
 	type StreamFailureOptions,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
+import manifest from "./manifest.json" with { type: "json" };
 import {
 	buildChatRecord,
 	buildMessageRecord,
@@ -754,8 +756,12 @@ function chatNeedsRead(scope: RunScope, chat: ApiChat): boolean {
  * (the observed account fit on one page, so that parameter name is inferred).
  * The result says whether the list proved its own end.
  */
-function fetchChats(page: PageHandle): Promise<WalkResult<ChatRow>> {
+function fetchChats(
+	page: PageHandle,
+	budget: RunBudget,
+): Promise<WalkResult<ChatRow>> {
 	return walkTokenPages<ChatRow>({
+		budget,
 		fetchPage: async (token): Promise<Page<ChatRow>> => {
 			const query: Record<string, string> = { include_restricted: "true" };
 			if (token) {
@@ -804,10 +810,12 @@ function gapOutcome(
 async function fetchTurns(
 	page: PageHandle,
 	chatId: string,
+	budget: RunBudget,
 ): Promise<TurnsOutcome> {
 	let walk: WalkResult<ApiTurn>;
 	try {
 		walk = await walkTokenPages<ApiTurn>({
+			budget,
 			fetchPage: async (token): Promise<Page<ApiTurn>> => {
 				await politeDelay(PAGE_DELAY_MS);
 				const query: Record<string, string> = token
@@ -1134,6 +1142,8 @@ interface RunDeps {
 	unread: string[];
 	/** Chats Character.AI answered 404 for: proven not to exist. */
 	absent: string[];
+	/** Host run-timeout budget; a list walk it cuts short is incomplete. */
+	budget: RunBudget;
 }
 
 /**
@@ -1173,7 +1183,7 @@ async function processChat(
 		deps.excluded.push(chat.chat_id);
 		return { status: "excluded", recordInScope, recordEmitted: false };
 	}
-	const outcome = await fetchTurns(ctx.page, chat.chat_id);
+	const outcome = await fetchTurns(ctx.page, chat.chat_id, deps.budget);
 	if (!outcome.ok) {
 		connectorDiagnostic("character_ai", "chat_withheld", {
 			class: outcome.errorClass,
@@ -1557,6 +1567,9 @@ export async function collectCharacterAi(
 		tally: { gapKeys: [], hydratedKeys: [], turnsRead: 0 },
 		unread: [],
 		absent: [],
+		budget: new RunBudget({
+			maxWallClockMs: manifest.collection_budget.max_wall_clock_ms,
+		}),
 	};
 	if (ctx.recoveryOnly === true) {
 		if (scope.wantMessages) {
@@ -1570,7 +1583,7 @@ export async function collectCharacterAi(
 	}
 
 	await ctx.progress("Reading the Character.AI chat list", { stream: "chats" });
-	const walk = await fetchChats(ctx.page);
+	const walk = await fetchChats(ctx.page, deps.budget);
 	if (!walk.complete) {
 		// Nothing is emitted: a chat record built without its turns would
 		// overwrite what a previous run stored, and nothing is checkpointed. A
