@@ -75,8 +75,8 @@ import {
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
-import { RUN_WALL_CLOCK_BUDGET_MS } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
+import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	activityTripId,
 	parseFareBreakdown,
@@ -570,14 +570,6 @@ async function fetchFareBreakdown(
 	return parseFareBreakdown(parsed.data?.getReceipt?.receiptData);
 }
 
-function startUberBudget(): RunBudget {
-	const budget = new RunBudget({
-		maxWallClockMs: RUN_WALL_CLOCK_BUDGET_MS,
-	});
-	budget.tripReason();
-	return budget;
-}
-
 /**
  * Exported for integration tests — the full collect() body against an
  * injected page fetch. Hydrates each Activities page before advancing:
@@ -590,7 +582,7 @@ export async function collectAllStreams(
 	ctx: BrowserCollectContext,
 	fetchPath: UberPageFetch,
 	delay: (ms: number) => Promise<void> = politeDelay,
-	budget: RunBudget = startUberBudget(),
+	budget: RunBudget = startRunWallClockBudget(),
 ): Promise<void> {
 	const { emit, emitRecord, requested } = ctx;
 	const wantTrips = requested.has("trips");
@@ -810,7 +802,7 @@ export async function collectAllStreams(
 }
 
 if (isMainModule(import.meta.url)) {
-	const budget = startUberBudget();
+	const budget = startRunWallClockBudget();
 	runConnector({
 		name: "uber",
 		validateRecord,
