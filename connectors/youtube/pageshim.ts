@@ -3,7 +3,13 @@
 
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
-	collectYoutubeBrowser,
+	type BrowserVideo,
+	type HistoryVideoPage,
+	readVideos,
+} from "./browser-dom.ts";
+import { type HistoryApiPage, readHistoryApiPage } from "./history-api.ts";
+import {
+	type collectYoutubeBrowser,
 	hasYoutubeSession,
 	historyIdentity,
 	parseCount,
@@ -11,12 +17,6 @@ import {
 	videoIdentity,
 	youtubeRecordId,
 } from "./index.ts";
-import {
-	type BrowserVideo,
-	type HistoryVideoPage,
-	readVideos,
-} from "./browser-dom.ts";
-import { type HistoryApiPage, readHistoryApiPage } from "./history-api.ts";
 import { enumerationEnded, readListEnd } from "./page-evidence.ts";
 
 /** Each browse request must finish inside the host's 30-second evaluate limit. */
@@ -183,7 +183,6 @@ async function walkHistory(
 	let pages = 0;
 	let rows = 0;
 	let sourcePosition = 0;
-	let hasUnparsedRows = false;
 	let skipped = 0;
 	let unresolvedDates = 0;
 	let page = (await ctx.page.evaluate(readHistoryApiPage as never, {
@@ -206,14 +205,30 @@ async function walkHistory(
 		if (!page.evidence?.recognized)
 			return result("unrecognized_response", page);
 		skipped += page.skippedItems;
+		// Only the rows before the first video entry that failed to parse are
+		// verified. A row after that gap, or on a later page, may be an older
+		// watch of the very video the unread entry holds, and its record would
+		// carry the older date.
+		const rowPositions =
+			page.rowPositions ?? page.rows.map((_, index) => index);
+		const parsedPositions = new Set(rowPositions);
+		let firstGap = page.videoItems;
+		for (let item = 0; item < page.videoItems; item += 1) {
+			if (!parsedPositions.has(item)) {
+				firstGap = item;
+				break;
+			}
+		}
 		for (const [index, video] of page.rows.entries()) {
+			const itemPosition = rowPositions[index] ?? index;
+			if (itemPosition >= firstGap) break;
 			const identity = historyIdentity(video, date);
 			if (headAnchors.length < HISTORY_HEAD_ANCHORS) headAnchors.push(identity);
 			await emitHistoryRow(
 				ctx,
 				stream,
 				video,
-				sourcePosition + (page.rowPositions?.[index] ?? index),
+				sourcePosition + itemPosition,
 				date,
 				emitted,
 				() => {
@@ -222,12 +237,9 @@ async function walkHistory(
 			);
 			rows += 1;
 		}
-		// Keep following recognized continuations even when this page has a
-		// damaged row. It is never evidence of a complete, checkpointable walk.
+		if (firstGap < page.videoItems) return result("rows_unparsed", page);
 		sourcePosition += page.videoItems;
-		hasUnparsedRows ||= page.rows.length !== page.videoItems;
-		if (!page.evidence.hasContinuation)
-			return result(hasUnparsedRows ? "rows_unparsed" : "source_end", page);
+		if (!page.evidence.hasContinuation) return result("source_end", page);
 		const token = page.evidence.nextContinuation;
 		if (!token) return result("continuation_without_token");
 		if (requested.has(token)) return result("repeated_continuation");

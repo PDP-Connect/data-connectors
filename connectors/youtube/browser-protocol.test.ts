@@ -37,7 +37,7 @@ test("mobile history navigation failure does not claim it read a prefix", async 
 	]);
 });
 
-test("mobile history keeps later pages and original positions after an unreadable row", async () => {
+test("mobile history saves only the rows before an unreadable row and reads no later page", async () => {
 	const output: Record<string, unknown>[] = [];
 	const records: Record<string, unknown>[] = [];
 	const tokens: string[] = [];
@@ -98,14 +98,10 @@ test("mobile history keeps later pages and original positions after an unreadabl
 		progress: async () => undefined,
 	} as unknown as Parameters<typeof collectYoutubeHistoryPageShim>[0];
 	await collectYoutubeHistoryPageShim(ctx);
-	assert.deepEqual(tokens, ["next-page"]);
+	assert.deepEqual(tokens, []);
 	assert.deepEqual(
 		records.map((row) => [row.video_id, row.position]),
-		[
-			["aaaaaaaaaaa", 0],
-			["bbbbbbbbbbb", 2],
-			["ccccccccccc", 3],
-		],
+		[["aaaaaaaaaaa", 0]],
 	);
 	assert.equal(
 		output.some((message) => message.type === "STATE"),
