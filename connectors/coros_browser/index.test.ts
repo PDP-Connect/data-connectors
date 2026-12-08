@@ -711,6 +711,32 @@ test("collect: one unreadable row among good ones reports the bad row and advanc
 	});
 });
 
+test("collect: the next sync rereads a corrected row inside the overlap", async () => {
+	const data = fixtureData();
+	const activity = data.activities[1] as Record<string, unknown>;
+	const id = "476000000000000299";
+	data.activities.push({ ...activity, labelId: id, avgHr: 900 });
+	const { page } = fakePage(corosApi(data));
+	const first = context(page, { activities: undefined });
+	await collectCorosBrowser(first.ctx, FAST, NOW);
+	assert.ok(!idsOf(first.records, "activities").includes(id));
+	assert.ok(first.messages.some((m) => m.type === "PROGRESS" && m.count === 1));
+	const saved = statesOf(first.messages);
+	assert.deepEqual(saved.activities, {
+		v: 1,
+		floor: "2016-01-01",
+		next_day: "2026-11-12",
+	});
+
+	data.activities[data.activities.length - 1] = { ...activity, labelId: id };
+	const second = context(page, { activities: undefined }, saved);
+	await collectCorosBrowser(second.ctx, FAST, new Date("2026-11-11T18:00:00Z"));
+	assert.ok(idsOf(second.records, "activities").includes(id));
+	assert.ok(
+		!second.messages.some((m) => m.type === "PROGRESS" && m.count === 1),
+	);
+});
+
 test("collect: the request budget stops the run with source_limit_reached", async () => {
 	const { page } = fakePage(corosApi());
 	const { ctx, messages } = context(page, EVERY);

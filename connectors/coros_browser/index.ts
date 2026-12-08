@@ -812,6 +812,9 @@ async function collectDays(
 			failure = read;
 			break;
 		}
+		// A readable envelope establishes the window was scanned. Count bad rows
+		// as gaps in that response and advance so one row cannot pin the cursor.
+		// HTTP and envelope failures stop above. The overlap rereads recent rows.
 		for (const record of read.built) {
 			if (record === null) {
 				unreadable += 1;
