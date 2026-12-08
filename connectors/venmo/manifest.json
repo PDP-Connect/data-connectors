@@ -259,12 +259,12 @@
 					},
 					"title": {
 						"type": ["string", "null"],
-						"description": "Who the payment was with, then the note: counterparty name and note joined by a colon. Null when the story carries neither.",
+						"description": "Who the payment was with, then the note: counterparty name and note joined by a colon. Absent when the story carries neither.",
 						"x_pdpp_role": "primary-title"
 					},
 					"counterparty_name": {
 						"type": ["string", "null"],
-						"description": "Name of the person on the other side of the payment from the owner: their display name, or their username when there is none. Null when the owner or the counterparty cannot be told."
+						"description": "Name of the person on the other side of the payment from the owner: their display name, or their username when there is none. Absent when the owner or the counterparty cannot be told."
 					},
 					"payment_id": {
 						"type": ["string", "null"]
