@@ -3043,8 +3043,11 @@ allowance, and MUST NOT stop a stream because of a limit that it chose itself.
 
 The **resume point** of a stopped stream is the last `STATE` that the connector
 emitted for that stream before the report. If there is no such `STATE`, the
-stream has no resume point in this run. A connector MUST NOT change a resume
-point except to record progress.
+stream has no resume point in this run. A connector MUST NOT report a planned
+stop unless its last `STATE` for the stream is a valid resume point; it MAY
+emit one just before the report. It SHOULD emit a resume point after each unit
+it completes, so that a stop keeps as much progress as it can. A connector
+MUST NOT change a resume point except to record progress.
 
 Before the report, the connector MUST emit every record, gap and coverage
 message that the resume point covers. After the report, it MUST NOT emit a
@@ -3070,8 +3073,8 @@ point MUST keep that window's bounds, and the connector MUST NOT advance its
 watermark beyond the window's upper bound until the walk ends. A later change
 to an item that the walk already passed then falls in the next window. A
 connector that reads newest first MUST NOT use the newest item as the resume
-point: its resume point keeps the watermark of the earlier completed window
-and its position in the unfinished walk.
+point: its resume point keeps the watermark of the earlier completed window,
+the upper bound of the window it is walking, and its position in that walk.
 
 For a checkpoint parent of detail streams, the stopped boundary is the
 **stopped prefix**: the parents that the resume point covers. The connector

@@ -158,6 +158,8 @@ test("the resume point is the last STATE before the report, and only the connect
   assert.match(text, /After the report, it MUST NOT emit a `RECORD`, `STATE`, `DETAIL_GAP`, `DETAIL_GAP_RECOVERED`, `DETAIL_COVERAGE`, `STREAM_EVIDENCE` or `SKIP_RESULT` for that stream, for a stream that depends on it through `state_stream`, or for that stream's boundary in a stream that depends on it through `parent_streams`\./);
   assert.match(text, /A `SKIP_RESULT` with reason `stream_collection_deferred` and no `planned_stop` member is not a planned stop\./);
   assert.match(text, /A connector that reads newest first MUST NOT use the newest item as the resume point/);
+  assert.match(text, /A connector MUST NOT report a planned stop unless its last `STATE` for the stream is a valid resume point;/);
+  assert.match(text, /its resume point keeps the watermark of the earlier completed window, the upper bound of the window it is walking, and its position in that walk\./);
   assert.match(text, /the resume point MUST keep that window's bounds, and the connector MUST NOT advance its watermark beyond the window's upper bound until the walk ends\./);
   assert.match(text, /The connector MUST emit a `STATE` that can become a resume point only after it has emitted the detail records, gaps and coverage for the parents that `STATE` covers\./);
   assert.match(text, /a connector that cannot meet it MUST NOT report a planned stop in that run\./);
