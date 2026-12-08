@@ -80,6 +80,21 @@ test("catalog fetches the requested signed digest even after latest moves", asyn
   assert.ok(!registry.requests.includes(`/v2/${CATALOG_REPOSITORY}/manifests/latest`));
 });
 
+test("catalog fetches a signed v1.1 catalog carrying source identity by exact digest", async (t) => {
+  const { registry, signer, options } = await fixture(t);
+  const v11 = freshCatalog();
+  v11.catalog_version = "1.1";
+  v11.connectors[0].source = { id: "https://registry.pdpp.dev/sources/ynab", display: { name: "YNAB" } };
+  const first = publishCatalog(registry, signer, { catalog: v11 });
+  // A later v1.0 feed moves latest; the exact digest must still resolve to v1.1.
+  publishCatalog(registry, signer, { catalog: { ...freshCatalog(), generated_at: "2026-09-16T12:00:00.000Z" } });
+
+  const result = await fetchCatalog({ ...options, catalogDigest: first.digest });
+  assert.deepEqual(result, { catalog: v11, digest: first.digest });
+  assert.equal(result.catalog.connectors[0].source.display.name, "YNAB");
+  assert.ok(!registry.requests.includes(`/v2/${CATALOG_REPOSITORY}/manifests/latest`));
+});
+
 test("catalog refuses an unavailable requested digest without falling back to latest", async (t) => {
   const { registry, signer, options } = await fixture(t);
   publishCatalog(registry, signer);

@@ -394,6 +394,7 @@ export function publishArtifact(
     displayName = "YNAB",
     tier = "supported",
     runtimeBindings = { network: { required: true } },
+    serviceSource = undefined,
     setupModality = "static_secret",
     withAssets = false,
     signer = null,
@@ -427,10 +428,12 @@ export function publishArtifact(
     version,
     protocol_version: protocolVersion,
     display_name: displayName,
-    source: {
-      id: `https://registry.pdpp.dev/sources/${connectorKey.replaceAll("-", "_")}`,
-      display: { name: displayName },
-    },
+    ...(serviceSource === null ? {} : {
+      source: serviceSource ?? {
+        id: `https://registry.pdpp.dev/sources/${connectorKey.replaceAll("-", "_")}`,
+        display: { name: displayName },
+      },
+    }),
     runtime_requirements: { bindings: runtimeBindings },
     setup: { modality: setupModality },
     capabilities: { public_listing: { tier } },

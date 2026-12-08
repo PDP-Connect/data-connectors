@@ -16,7 +16,10 @@ export default {
   ],
   "properties": {
     "catalog_version": {
-      "const": "1.0"
+      "enum": [
+        "1.0",
+        "1.1"
+      ]
     },
     "generated_at": {
       "type": "string",
@@ -30,6 +33,26 @@ export default {
       "type": "array",
       "items": {
         "$ref": "#/$defs/connector"
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "catalog_version": {
+        "const": "1.0"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "connectors": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "source": false
+          }
+        }
       }
     }
   },
@@ -122,6 +145,32 @@ export default {
         "display_name": {
           "type": "string",
           "minLength": 1
+        },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "format": "uri"
+            },
+            "display": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
         },
         "tier": {
           "enum": [
