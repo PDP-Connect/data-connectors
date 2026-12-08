@@ -208,7 +208,6 @@
 		}
 	],
 	"reason_display_messages": {
-		"doordash_orders_run_budget_reached": "This sync reached its time limit before your whole DoorDash order history was read. Sync again to retry.",
 		"doordash_orders_response_unreadable": "We couldn't read part of your DoorDash order history, so some orders may be missing. Sync again to retry.",
 		"doordash_orders_response_not_observed": "We couldn't read your DoorDash order history this time. This can mean your account has no orders yet, or that DoorDash changed something on their end — we'll try again on the next scheduled run.",
 		"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your DoorDash order history, so older orders haven't been collected yet. Nothing was lost — the next run picks up more history.",

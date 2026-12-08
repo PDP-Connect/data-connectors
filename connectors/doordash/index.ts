@@ -103,8 +103,6 @@ import {
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
-import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	orderItemRecords,
 	orderRecord,
@@ -186,8 +184,6 @@ export interface CollectOrdersResult {
 	nodes: DoorDashOrderNode[];
 	truncated: boolean;
 	incompletePage: number | null;
-	/** The scroll that did not start because the run budget was spent, or null. */
-	budgetStoppedPage: number | null;
 }
 
 /**
@@ -208,21 +204,6 @@ export async function collectOrderNodes(args: {
 	) => Promise<void>;
 	scrollFn?: (page: Page) => Promise<void>;
 	waitForResponseFn?: typeof waitForOrdersResponse;
-	/**
-	 * Checked before each scroll; a spent budget ends the walk as incomplete.
-	 *
-	 * The next sync cannot continue past this stop; it reads the list from the
-	 * top. The orders page is an infinite scroll, and the only way to reach an
-	 * older order is to scroll through the newer ones: no observed request or
-	 * response carries an offset, cursor or "has more" field (see the header),
-	 * so there is no request that opens the list at a given order, and the
-	 * connector does not guess one. An order's `createdAt` and `orderUuid`
-	 * would let a later sync skip emitting orders it has read, but not the
-	 * scrolling that costs the time. The retryable skip below is the honest
-	 * outcome; a history that takes longer than the budget to scroll cannot
-	 * finish until a live capture shows a request that resumes mid-list.
-	 */
-	budget?: { shouldStop(): boolean };
 }): Promise<CollectOrdersResult> {
 	const { page, progress } = args;
 	const delay = args.delay ?? politeDelay;
@@ -282,15 +263,7 @@ export async function collectOrderNodes(args: {
 
 	let zeroAddResponses = 0;
 	let incompletePage: number | null = initialUnreadable ? 0 : null;
-	let budgetStoppedPage: number | null = null;
 	for (let pageNumber = 1; ; pageNumber += 1) {
-		// Every scroll can reveal new orders, so only the budget bounds the walk
-		// when DoorDash keeps returning fresh ones. It ends incomplete, never
-		// as the end of the list.
-		if (args.budget?.shouldStop()) {
-			budgetStoppedPage = pageNumber;
-			break;
-		}
 		const body = await waitForResponseFn(page, async () => {
 			await scrollFn(page);
 		});
@@ -326,9 +299,8 @@ export async function collectOrderNodes(args: {
 	return {
 		invalidMembers,
 		nodes,
-		truncated: incompletePage !== null || budgetStoppedPage !== null,
+		truncated: incompletePage !== null,
 		incompletePage,
-		budgetStoppedPage,
 	};
 }
 
@@ -337,7 +309,6 @@ export async function collectAllStreams(
 	/** Pacing delay between scroll pages, forwarded to collectOrderNodes.
 	 *  Defaults to politeDelay(3000ms); tests inject a no-op. */
 	delay?: (ms: number) => Promise<void>,
-	budget: RunBudget = startRunWallClockBudget(),
 ): Promise<void> {
 	const { emit, emitRecord, page, progress, requested } = ctx;
 
@@ -347,13 +318,11 @@ export async function collectAllStreams(
 		return;
 	}
 
-	const { invalidMembers, nodes, incompletePage, budgetStoppedPage } =
-		await collectOrderNodes({
-			page,
-			progress,
-			budget,
-			...(delay ? { delay } : {}),
-		});
+	const { invalidMembers, nodes, incompletePage } = await collectOrderNodes({
+		page,
+		progress,
+		...(delay ? { delay } : {}),
+	});
 
 	let ordersConsidered = 0;
 	let ordersCovered = 0;
@@ -449,31 +418,7 @@ export async function collectAllStreams(
 		if (wantsItems) await reportIncomplete("order_items");
 	}
 
-	if (budgetStoppedPage !== null) {
-		const reportBudget = async (stream: string): Promise<void> => {
-			await emit({
-				type: "SKIP_RESULT",
-				stream,
-				reason: "doordash_orders_run_budget_reached",
-				recovery_hint: { action: "retry_by_runtime", retryable: true },
-				message:
-					"This sync reached its time limit before the whole DoorDash order history was read. The next sync reads it again.",
-				diagnostics: {
-					page_index: budgetStoppedPage,
-					total_seen: nodes.length,
-				},
-			});
-		};
-		if (wantsOrders) await reportBudget("orders");
-		if (wantsItems) await reportBudget("order_items");
-	}
-
-	if (
-		nodes.length === 0 &&
-		invalidMembers === 0 &&
-		incompletePage === null &&
-		budgetStoppedPage === null
-	) {
+	if (nodes.length === 0 && invalidMembers === 0 && incompletePage === null) {
 		// Zero orders observed across the whole walk is a drift signal, not
 		// necessarily "no data" — the GraphQL response for the order list never
 		// arrived (or arrived empty). Report it so a selector/endpoint break is

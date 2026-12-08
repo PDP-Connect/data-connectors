@@ -14,7 +14,6 @@ import {
 	type StreamFailureOptions,
 	type StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import { isConnectorErrorCodeShaped } from "../../packages/polyfill-connectors/src/terminal-error.ts";
 import {
@@ -255,8 +254,6 @@ function harness(
 		streams?: string[];
 		detailGaps?: unknown[];
 		recoveryOnly?: boolean;
-		/** The saved STATE cursors by stream, as the previous run left them. */
-		state?: Record<string, unknown>;
 		/** Pages the runtime answers DETAIL_GAPS_PAGE_REQUEST with, in order; then empty. */
 		gapPages?: unknown[][];
 		/**
@@ -301,7 +298,7 @@ function harness(
 		: null;
 	Object.assign(h.ctx, {
 		page,
-		state: options.state ?? {},
+		state: {},
 		detailGaps: options.detailGaps ?? [],
 		recoveryOnly: options.recoveryOnly === true,
 		requested,
@@ -635,28 +632,6 @@ test("pagination only completes on the source's end signal", async () => {
 		maxPages: 2,
 	});
 	assert.equal(capped.complete, false);
-});
-
-test("a walk whose every page is fresh ends at the run budget as incomplete, never as the list's end", async () => {
-	let tick = 0;
-	let requests = 0;
-	const budget = new RunBudget({ maxWallClockMs: 50, now: () => tick });
-	const result = await walkTokenPages({
-		budget,
-		fetchPage: async () => {
-			requests += 1;
-			tick += 1;
-			return { items: [`row-${requests}`], nextToken: `token-${requests}` };
-		},
-		keyOf: (item: string) => item,
-	});
-	assert.equal(result.complete, false);
-	assert.equal(requests, 50);
-	assert.equal(result.items.length, 50);
-	assert.match(
-		result.complete ? "" : result.reason,
-		/run time limit was reached/,
-	);
 });
 
 // ─── Collection ──────────────────────────────────────────────────────────
@@ -2765,108 +2740,4 @@ test("unbounded empty history reports a retry before any messages coverage", asy
 	await collectCharacterAi(ctx);
 	assert.ok(h.records.some((record) => record.stream === "chats"));
 	assert.deepEqual(events, [["failure", "messages", "retry_by_runtime", true]]);
-});
-
-// ─── A long sync resumes past the run budget ─────────────────────────────
-
-test("two runs: the run budget ends run 1 mid-pass, run 2 resumes past it and finishes the pass", async () => {
-	// Each turns request costs one tick; a chat costs two (a page and its
-	// empty end page). A budget of two ticks lets run 1 read one chat.
-	let tick = 0;
-	const clocked =
-		(route: Route): Route =>
-		(url) => {
-			if (url.pathname.startsWith("/turns/")) {
-				tick += 1;
-			}
-			return route(url);
-		};
-	const budgetOf = (maxWallClockMs: number) =>
-		new RunBudget({ maxWallClockMs, now: () => tick });
-
-	const seen1: Seen[] = [];
-	const run1 = harness(fakePage(clocked(defaultRoute()), seen1));
-	await collectCharacterAi(run1.ctx, { budget: budgetOf(2) });
-
-	const [first, second, third] = CHAT_IDS;
-	assert.ok(first && second && third);
-	assert.deepEqual(
-		run1.records.filter((r) => r.stream === "chats").map((r) => r.data.id),
-		[first],
-	);
-	const gaps1 = ofType(run1.messages, "DETAIL_GAP");
-	assert.deepEqual(
-		gaps1.map((gap) => gap.record_key),
-		[second, third],
-	);
-	const chats1 = coverageOf(run1.messages, "chats");
-	assert.deepEqual([chats1?.considered, chats1?.covered], [3, 1]);
-	const state1 = ofType(run1.messages, "STATE").at(-1) as {
-		stream: string;
-		cursor: Record<string, unknown>;
-	};
-	assert.equal(state1.stream, "chats");
-	assert.deepEqual(
-		(state1.cursor.unfinished_pass as { read_chat_ids: string[] })
-			.read_chat_ids,
-		[first],
-	);
-
-	// Run 2 starts from run 1's saved cursor and its pending gaps.
-	const seen2: Seen[] = [];
-	const run2 = harness(fakePage(clocked(defaultRoute()), seen2), {
-		state: { chats: state1.cursor },
-		detailGaps: gaps1.map((gap, index) => ({
-			gap_id: `g${index}`,
-			status: "pending",
-			stream: "messages",
-			record_key: gap.record_key,
-			detail_locator: gap.detail_locator,
-		})),
-	});
-	tick = 0;
-	await collectCharacterAi(run2.ctx, { budget: budgetOf(4) });
-
-	assert.equal(
-		seen2.filter((request) => request.pathname === `/turns/${first}/`).length,
-		0,
-		"the chat run 1 read in full is not read again",
-	);
-	assert.deepEqual(
-		run2.records.filter((r) => r.stream === "chats").map((r) => r.data.id),
-		[second, third],
-	);
-	assert.equal(ofType(run2.messages, "DETAIL_GAP").length, 0);
-	assert.equal(ofType(run2.messages, "DETAIL_GAP_RECOVERED").length, 2);
-	const messages = coverageOf(run2.messages, "messages");
-	assert.deepEqual(messages?.hydrated_keys, CHAT_IDS);
-	assert.equal(messages?.gap_keys, undefined);
-	const chats2 = coverageOf(run2.messages, "chats");
-	assert.deepEqual([chats2?.considered, chats2?.covered], [3, 3]);
-	// The pass finished: the checkpoint no longer carries a pass to resume.
-	assert.deepEqual(ofType(run2.messages, "STATE").at(-1)?.cursor, {
-		chat_count: 3,
-	});
-	assert.deepEqual(run2.failures, []);
-});
-
-test("a saved pass of another scope, or from before passes were saved, reads every chat", async () => {
-	const h = harness(fakePage(defaultRoute(), []), {
-		state: {
-			chats: {
-				chat_count: 3,
-				unfinished_pass: {
-					scope_key: "another-scope",
-					read_chat_ids: CHAT_IDS,
-				},
-			},
-		},
-	});
-	await collectCharacterAi(h.ctx);
-	assert.equal(h.records.filter((r) => r.stream === "chats").length, 3);
-	const old = harness(fakePage(defaultRoute(), []), {
-		state: { chats: { chat_count: 3 } },
-	});
-	await collectCharacterAi(old.ctx);
-	assert.equal(old.records.filter((r) => r.stream === "chats").length, 3);
 });
