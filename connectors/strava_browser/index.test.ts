@@ -13,6 +13,7 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import {
 	collectStravaBrowser,
@@ -470,6 +471,57 @@ test("an empty page below the distinct advertised count leaves a retryable gap w
 					skip.recovery_hint.retryable === true,
 			),
 	);
+});
+
+test("a list that adds a row per page and raises its total with it ends at the run budget as retryable and unproven", async () => {
+	let tick = 0;
+	let reads = 0;
+	const h = harness(BOTH);
+	await withStrava(
+		(url) => {
+			reads += 1;
+			tick += 1;
+			const n = Number(url.searchParams.get("page"));
+			return json(
+				JSON.stringify({
+					models: [
+						{
+							id: 92000000000 + n,
+							sport_type: "Run",
+							start_time: new Date(
+								Date.parse("2026-09-29T12:00:00Z") - n * 60_000,
+							).toISOString(),
+							distance_raw: 5000,
+							moving_time_raw: 1800,
+							elapsed_time_raw: 1900,
+							elevation_gain_raw: 12,
+						},
+					],
+					page: n,
+					perPage: 1,
+					total: n + 1,
+				}),
+			);
+		},
+		() =>
+			collectStravaBrowser(h.ctx, {
+				...FAST,
+				budget: new RunBudget({ maxWallClockMs: 40, now: () => tick }),
+			}),
+	);
+	assert.equal(reads, 40);
+	assert.equal(h.of("activities").length, 40);
+	assert.ok(
+		h
+			.skips()
+			.some(
+				(skip) =>
+					skip.reason === "collection_interrupted" &&
+					typeof skip.recovery_hint === "object" &&
+					skip.recovery_hint.retryable === true,
+			),
+	);
+	assert.ok(!h.messages.some((message) => message.type === "STATE"));
 });
 
 for (const phase of ["detail evaluate", "gear navigation"] as const) {

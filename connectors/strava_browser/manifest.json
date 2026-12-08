@@ -10,6 +10,10 @@
 	"connector_key": "strava-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
 	"version": "0.1.61",
+	"collection_budget": {
+		"max_wall_clock_ms": 1080000,
+		"reason": "The RSS hard timeout defaults to 25 minutes and no host deadline is exposed to this connector. Stop starting list pages at 18 minutes to leave time for an in-flight page and for reporting what was left unread."
+	},
 	"display_name": "Strava (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",

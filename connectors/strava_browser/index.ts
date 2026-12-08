@@ -36,6 +36,7 @@ import {
 	createConnectorFailure,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	activityGearId,
@@ -43,6 +44,7 @@ import {
 	parseGearNames,
 	parseHeartRateStream,
 } from "./details.ts";
+import manifest from "./manifest.json" with { type: "json" };
 import {
 	activityModelId,
 	buildActivityRecord,
@@ -128,6 +130,12 @@ export interface StravaCollectOptions {
 	rateLimitDelayMs?: number;
 	/** Base delay before retrying a list read that got no answer. */
 	transientRetryDelayMs?: number;
+	/**
+	 * Host run-timeout budget, checked before each list page. Independent of
+	 * the advertised total: a source that adds a row per page and raises its
+	 * total with it never catches up, and this ends that walk as incomplete.
+	 */
+	budget?: { shouldStop(): boolean };
 	/**
 	 * Throw when the activity list walk stops early after listing some
 	 * activities, instead of emitting that prefix. Set by hosts that store
@@ -688,6 +696,12 @@ const earlier = (a: string | null, b: string): string =>
 const later = (a: string | null, b: string | null): string | null =>
 	!a ? b : !b ? a : a > b ? a : b;
 
+function startStravaBudget(): RunBudget {
+	return new RunBudget({
+		maxWallClockMs: manifest.collection_budget.max_wall_clock_ms,
+	});
+}
+
 export async function collectStravaBrowser(
 	ctx: StravaCollectContext,
 	options: StravaCollectOptions = {},
@@ -770,7 +784,16 @@ export async function collectStravaBrowser(
 		return name ? { name } : { name: null, reason: "gear_id_unmatched" };
 	};
 
+	const budget = options.budget ?? startStravaBudget();
 	while (true) {
+		if (budget.shouldStop()) {
+			failure = {
+				reason: "collection_interrupted",
+				message:
+					"This sync reached its time limit before the whole Strava activity list was read. The next sync reads it again.",
+			};
+			break;
+		}
 		if (pagesRead > 0) {
 			await delay(pageDelayMs);
 		}
