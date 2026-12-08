@@ -6,7 +6,7 @@
  * PDPP Oura Connector (v0.1.1)
  *
  * Auth: OURA_PERSONAL_ACCESS_TOKEN env var.
- * Generate at https://cloud.ouraring.com/personal-access-tokens
+ * Credentials: https://developer.ouraring.com/applications
  *
  * Streams: sleep, readiness, activity. Incremental via day cursor.
  * API: https://api.ouraring.com/v2/usercollection/*
