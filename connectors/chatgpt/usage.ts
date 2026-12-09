@@ -1141,13 +1141,16 @@ function emptyFeatures(): Record<UsageFeature, number> {
 export const USAGE_SUMMARY_TITLE = "Your ChatGPT usage";
 
 /**
- * Run counters on the usage summary: how many pages were listed and how many
- * conversations were read, failed or skipped in this run's detail sample.
+ * Run counters on the usage summary: how many pages were listed (`list_pages`,
+ * and `pages` inside `project_listing`, which moves with page boundaries) and
+ * how many conversations were read, failed or skipped in this run's detail
+ * sample.
  * They describe the run, not the account, so they do not decide whether the
  * summary changed. Matched by key name at any depth.
  */
 export const USAGE_SUMMARY_RUN_COUNTER_KEYS = [
 	"list_pages",
+	"pages",
 	"detail_fetched",
 	"detail_unavailable",
 	"detail_failed",

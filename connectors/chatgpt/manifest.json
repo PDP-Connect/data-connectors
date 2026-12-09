@@ -984,6 +984,7 @@
 			"compaction_fingerprint": {
 				"exclude_keys": [
 					"list_pages",
+					"pages",
 					"detail_fetched",
 					"detail_unavailable",
 					"detail_failed",

@@ -2291,3 +2291,73 @@ test("usage_summary is emitted once when only the run counters differ between ru
 	await third.run();
 	assert.equal(records(third.harness, "usage_summary").length, 1);
 });
+
+test("a complete summary is sent again after a partial one, then not again while unchanged", async () => {
+	const projects = (failB: boolean) => ({
+		"g-p-CANARYPROJECTA": [[projectItem(50)]],
+		"g-p-CANARYPROJECTB": failB ? ("fail" as const) : [[projectItem(51)]],
+	});
+	const stateAfter = (h: ReturnType<typeof makeRecordingEmit>) => {
+		const last = h.protocolMessages
+			.filter((m) => m.type === "STATE" && m.stream === "usage_summary")
+			.at(-1) as { cursor?: unknown } | undefined;
+		assert.ok(last, "the run wrote usage_summary STATE");
+		return { usage_summary: last.cursor } as CollectContext["state"];
+	};
+	const run = async (failB: boolean, state: CollectContext["state"]) => {
+		const h = runHarness(["usage_summary"], {
+			site: { conversations: many(3), projects: projects(failB) },
+			state,
+		});
+		await h.run();
+		return h.harness;
+	};
+
+	const first = await run(false, {});
+	assert.equal(records(first, "usage_summary").length, 1);
+	const partial = await run(true, stateAfter(first));
+	const [partialSummary] = records(partial, "usage_summary");
+	assert.ok(partialSummary, "the partial summary is sent");
+	assert.equal(sub(partialSummary, "coverage").listing_complete, false);
+	// A partial run does not certify a full scan.
+	assert.equal(
+		partial.protocolMessages.filter((m) => m.type === "DETAIL_COVERAGE").length,
+		0,
+	);
+	// The same complete listing as the first run: the correction is sent.
+	const third = await run(false, stateAfter(partial));
+	const [corrected] = records(third, "usage_summary");
+	assert.ok(corrected, "the complete summary replaces the partial one");
+	assert.equal(sub(corrected, "coverage").listing_complete, true);
+	// And once sent, an unchanged complete summary is not sent again.
+	const fourth = await run(false, stateAfter(third));
+	assert.equal(records(fourth, "usage_summary").length, 0);
+});
+
+test("usage_summary ignores the project page count, which moves with page boundaries", async () => {
+	const first = runHarness(["usage_summary"], {
+		site: {
+			conversations: many(3),
+			projects: { "g-p-CANARYPROJECTA": [[projectItem(50)]] },
+		},
+	});
+	await first.run();
+	const [summary] = records(first.harness, "usage_summary");
+	assert.ok(summary);
+	const earlier = structuredClone(summary) as Record<string, unknown>;
+	const listing = sub(sub(earlier, "coverage"), "project_listing");
+	listing.pages = Number(listing.pages) + 2;
+	const gate = openFingerprintCursor(undefined, {
+		excludeFromFingerprint: USAGE_SUMMARY_RUN_COUNTER_KEYS,
+	});
+	gate.shouldEmit(earlier);
+	const second = runHarness(["usage_summary"], {
+		site: {
+			conversations: many(3),
+			projects: { "g-p-CANARYPROJECTA": [[projectItem(50)]] },
+		},
+		state: { usage_summary: { fingerprints: gate.toState() } },
+	});
+	await second.run();
+	assert.equal(records(second.harness, "usage_summary").length, 0);
+});

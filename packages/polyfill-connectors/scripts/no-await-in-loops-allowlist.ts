@@ -1197,14 +1197,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/chatgpt/usage-stream.ts",
-			line: 1012,
+			line: 1013,
 			column: 28,
 			category: "ordered_protocol_emission",
 			note: "emitGated(): emit usage records in order (stateless host).",
 		},
 		{
 			path: "connectors/chatgpt/usage-stream.ts",
-			line: 1019,
+			line: 1020,
 			column: 29,
 			category: "ordered_protocol_emission",
 			note: "emitGated(): emit usage records in order behind the fingerprint gate.",
@@ -4991,7 +4991,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/uber/index.ts",
-			line: 640,
+			line: 637,
 			column: 16,
 			category: "provider_pacing_backpressure",
 			note: "collectAllStreams(): trip and receipt detail requests share one politely paced loop, and records are emitted in trip order.",

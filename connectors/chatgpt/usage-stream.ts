@@ -936,11 +936,9 @@ async function runUsageSummary(
 			(id) => outcomes.get(id)?.status === "fetched",
 		),
 	});
-	if (!listingComplete) {
-		// Keep the partial observation, but do not checkpoint or certify a full scan.
-		await deps.emitRecord("usage_summary", summary);
-		return;
-	}
+	// Partial or complete, the gate compares with the record last emitted, so a
+	// complete run that follows a partial one is sent again instead of being
+	// matched against an older complete record.
 	await emitGated(
 		deps,
 		state,
@@ -949,7 +947,10 @@ async function runUsageSummary(
 		[summary],
 		USAGE_SUMMARY_RUN_COUNTER_KEYS,
 	);
-	await deps.emit(buildFullScanCoverageMessage("usage_summary", 1));
+	// Only a complete listing certifies a full scan.
+	if (listingComplete) {
+		await deps.emit(buildFullScanCoverageMessage("usage_summary", 1));
+	}
 }
 
 // ─── Entry ────────────────────────────────────────────────────────────
