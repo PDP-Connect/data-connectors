@@ -4,12 +4,12 @@
 	"source": {
 		"id": "https://registry.pdpp.dev/sources/coros_browser",
 		"display": {
-			"name": "COROS (Browser Sign-In)"
+			"name": "COROS"
 		}
 	},
 	"connector_key": "coros-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-	"version": "0.1.15",
+	"version": "0.1.16",
 	"display_name": "COROS (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",

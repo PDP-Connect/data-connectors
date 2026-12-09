@@ -471,6 +471,24 @@ test("extractContent: code with language → fenced block", () => {
 	assert.equal(out, "```python\nprint(1)\n```");
 });
 
+test("extractContent: code whose language ChatGPT sends as unknown → fenced block with no label", () => {
+	for (const language of ["unknown", "Unknown"]) {
+		assert.equal(
+			extractContent({ content_type: "code", language, text: "echo hi" }),
+			"```\necho hi\n```",
+		);
+	}
+	assert.equal(
+		extractContent({ content_type: "code", language: "unknown", text: "" }),
+		null,
+	);
+	// A real language still labels the fence.
+	assert.equal(
+		extractContent({ content_type: "code", language: "bash", text: "echo hi" }),
+		"```bash\necho hi\n```",
+	);
+});
+
 test("extractContent: code without language → raw body", () => {
 	const out = extractContent({ content_type: "code", text: "echo hi" });
 	assert.equal(out, "echo hi");

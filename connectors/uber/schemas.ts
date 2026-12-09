@@ -48,6 +48,7 @@ const centsSchema = z.number().int().nullable();
  */
 export const tripsSchema = z.object({
 	id: z.string().min(1).max(200),
+	title: pdppSafeText.max(2100).nullable().optional(),
 	status: z.string().min(1).max(64).nullable(),
 	requested_at: isoDateTimeNullable,
 	completed_at: isoDateTimeNullable,
@@ -81,6 +82,7 @@ const fareBreakdownLineSchema = z.object({
 export const receiptsSchema = z.object({
 	id: z.string().min(1).max(200),
 	trip_id: z.string().min(1).max(200),
+	title: pdppSafeText.max(2100).nullable().optional(),
 	currency: z
 		.string()
 		.regex(ISO_4217_RE, "must be an ISO 4217 code")

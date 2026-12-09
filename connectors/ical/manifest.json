@@ -4,12 +4,12 @@
 	"source": {
 		"id": "https://registry.pdpp.dev/sources/ical",
 		"display": {
-			"name": "Calendar (iCal)"
+			"name": "iCal"
 		}
 	},
 	"connector_key": "ical",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
-	"version": "0.1.34",
+	"version": "0.1.35",
 	"display_name": "Calendar (iCal)",
 	"brand": {
 		"icon": "icon.svg",
@@ -22,6 +22,30 @@
 			}
 		},
 		"environment_variables": ["ICAL_IMPORT_DIR", "ICAL_SUBSCRIPTION_URL"]
+	},
+	"setup": {
+		"modality": "manual_or_upload",
+		"manual_or_upload": {
+			"label": "Calendar export (.ics)",
+			"description": "Export a calendar from your calendar app as an .ics file, then put the file in the import folder.",
+			"acquisition_methods": [
+				{
+					"label": "Export from Apple Calendar",
+					"platform": "device",
+					"posture": "primary",
+					"detail": "In Calendar on your Mac, select a calendar, choose File > Export > Export, and save the .ics file. Put it in the import folder."
+				},
+				{
+					"label": "Export from Google Calendar",
+					"platform": "web",
+					"posture": "secondary",
+					"detail": "In Google Calendar on the web, open Settings > Import & export > Export. Unzip the download and put the .ics files in the import folder."
+				}
+			],
+			"accepted_file_extensions": [".ics"],
+			"import_dir_env_var": "ICAL_IMPORT_DIR",
+			"help_text": "Calendar apps can export an .ics file with no sign-in. This source reads the .ics files in the import folder; a calendar shared as a web link can be read from its link instead."
+		}
 	},
 	"capabilities": {
 		"human_interaction": [],

@@ -9,7 +9,7 @@
 	},
 	"connector_key": "uber",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-	"version": "1.0.43",
+	"version": "1.0.44",
 	"display_name": "Uber",
 	"brand": {
 		"icon": "icon.svg",
@@ -55,6 +55,11 @@
 				"properties": {
 					"id": {
 						"type": "string"
+					},
+					"title": {
+						"type": ["string", "null"],
+						"description": "A one-line name for the trip: the pickup place to the dropoff place, or the one that is known, or the vehicle type when no place is known. Absent when the trip carries none of them.",
+						"x_pdpp_role": "primary-title"
 					},
 					"status": {
 						"type": ["string", "null"]
@@ -115,7 +120,8 @@
 			"incremental": true,
 			"query": {
 				"search": {
-					"lexical_fields": ["driver_name"]
+					"lexical_fields": ["title", "driver_name"],
+					"semantic_fields": ["title"]
 				},
 				"range_filters": {
 					"requested_at": ["gte", "gt", "lte", "lt"],
@@ -147,6 +153,11 @@
 					},
 					"trip_id": {
 						"type": "string"
+					},
+					"title": {
+						"type": ["string", "null"],
+						"description": "A one-line name built from the receipt's own total, such as \"Receipt for $47.43\". Absent when the receipt has no total line.",
+						"x_pdpp_role": "primary-title"
 					},
 					"currency": {
 						"type": ["string", "null"]
@@ -193,6 +204,10 @@
 				}
 			],
 			"query": {
+				"search": {
+					"lexical_fields": ["title"],
+					"semantic_fields": ["title"]
+				},
 				"range_filters": {
 					"fare_total_cents": ["gte", "gt", "lte", "lt"]
 				},

@@ -3974,7 +3974,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -3985,6 +3985,24 @@
 						"filesystem": {
 							"required": true
 						}
+					},
+					"environment_variables": ["APPLE_PHOTOS_EXPORT_DIR"]
+				},
+				"setup": {
+					"modality": "manual_or_upload",
+					"manual_or_upload": {
+						"label": "Photos library export",
+						"description": "Export your photos and videos from the Photos app on a Mac, then put the exported files in the import folder.",
+						"acquisition_methods": [
+							{
+								"label": "Export from the Photos app on a Mac",
+								"platform": "device",
+								"posture": "primary",
+								"detail": "In Photos on your Mac, select the photos and videos you want, then choose File > Export > Export Unmodified Originals. Pick a new folder, click Export, and put the exported files in the import folder."
+							}
+						],
+						"import_dir_env_var": "APPLE_PHOTOS_EXPORT_DIR",
+						"help_text": "Apple Photos has no account sign-in this source can use. It reads the photo and video files you exported yourself into the import folder."
 					}
 				},
 				"capabilities": {
@@ -5030,7 +5048,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.35",
+				"version": "0.3.36",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -6016,7 +6034,14 @@
 						"required": false,
 						"description": "Aggregate ChatGPT usage with no text. Exact, from every conversation's list entry: totals and flags (archived, pinned, shared, temporary, automation), custom GPT and project share, conversations per month, active days, longest streak, first and last activity, hour-of-day and day-of-week of conversation starts. Sample-based and labelled as such: message counts, model mix and feature use over the most recently updated conversations.",
 						"compaction_fingerprint": {
-							"exclude_keys": []
+							"exclude_keys": [
+								"list_pages",
+								"pages",
+								"detail_fetched",
+								"detail_unavailable",
+								"detail_failed",
+								"detail_not_read"
+							]
 						},
 						"display": {
 							"label": "Your ChatGPT usage summary",
@@ -6029,6 +6054,12 @@
 								"id": {
 									"type": "string",
 									"const": "usage_summary"
+								},
+								"title": {
+									"type": "string",
+									"maxLength": 200,
+									"description": "The fixed name of the one usage summary record.",
+									"x_pdpp_role": "primary-title"
 								},
 								"timezone": {
 									"type": "string",
@@ -6144,7 +6175,8 @@
 								},
 								"last_activity_at": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"history_span_days": {
 									"type": ["integer", "null"],
@@ -6522,12 +6554,17 @@
 						},
 						"incremental": true,
 						"query": {
+							"search": {
+								"lexical_fields": ["title"],
+								"semantic_fields": ["title"]
+							},
 							"range_filters": {
 								"first_activity_at": ["gte", "gt", "lte", "lt"],
 								"last_activity_at": ["gte", "gt", "lte", "lt"]
 							},
 							"aggregations": {
-								"count": true
+								"count": true,
+								"group_by_time": ["last_activity_at"]
 							}
 						},
 						"coverage_strategy": "singleton_presence",
@@ -8630,12 +8667,12 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/coros_browser",
 					"display": {
-						"name": "COROS (Browser Sign-In)"
+						"name": "COROS"
 					}
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.15",
+				"version": "0.1.16",
 				"display_name": "COROS (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -15015,7 +15052,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -15031,6 +15068,30 @@
 						}
 					},
 					"environment_variables": ["GOOGLE_TAKEOUT_DIR"]
+				},
+				"setup": {
+					"modality": "manual_or_upload",
+					"manual_or_upload": {
+						"label": "Google Takeout export",
+						"description": "Request an export of your Google data from Google Takeout, then put the unzipped folders in the import folder.",
+						"acquisition_methods": [
+							{
+								"label": "Request an export from Google Takeout",
+								"platform": "takeout",
+								"posture": "primary",
+								"detail": "Go to takeout.google.com, choose the data you want (Location History, YouTube and YouTube Music, My Activity, Google Photos), and create the export. Download the .zip when Google tells you it is ready.",
+								"help_url": "https://takeout.google.com/"
+							},
+							{
+								"label": "Unzip it into the import folder",
+								"platform": "device",
+								"posture": "primary",
+								"detail": "Unzip the download and put the folders inside it, such as My Activity and Google Photos, directly in the import folder."
+							}
+						],
+						"import_dir_env_var": "GOOGLE_TAKEOUT_DIR",
+						"help_text": "Google Takeout is an export you request yourself, with no sign-in used here. This source reads the unzipped export from the import folder."
+					}
 				},
 				"capabilities": {
 					"human_interaction": [],
@@ -16415,12 +16476,12 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/ical",
 					"display": {
-						"name": "Calendar (iCal)"
+						"name": "iCal"
 					}
 				},
 				"connector_key": "ical",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
-				"version": "0.1.34",
+				"version": "0.1.35",
 				"display_name": "Calendar (iCal)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16433,6 +16494,30 @@
 						}
 					},
 					"environment_variables": ["ICAL_IMPORT_DIR", "ICAL_SUBSCRIPTION_URL"]
+				},
+				"setup": {
+					"modality": "manual_or_upload",
+					"manual_or_upload": {
+						"label": "Calendar export (.ics)",
+						"description": "Export a calendar from your calendar app as an .ics file, then put the file in the import folder.",
+						"acquisition_methods": [
+							{
+								"label": "Export from Apple Calendar",
+								"platform": "device",
+								"posture": "primary",
+								"detail": "In Calendar on your Mac, select a calendar, choose File > Export > Export, and save the .ics file. Put it in the import folder."
+							},
+							{
+								"label": "Export from Google Calendar",
+								"platform": "web",
+								"posture": "secondary",
+								"detail": "In Google Calendar on the web, open Settings > Import & export > Export. Unzip the download and put the .ics files in the import folder."
+							}
+						],
+						"accepted_file_extensions": [".ics"],
+						"import_dir_env_var": "ICAL_IMPORT_DIR",
+						"help_text": "Calendar apps can export an .ics file with no sign-in. This source reads the .ics files in the import folder; a calendar shared as a web link can be read from its link instead."
+					}
 				},
 				"capabilities": {
 					"human_interaction": [],
@@ -28925,12 +29010,12 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/twitter_archive",
 					"display": {
-						"name": "Twitter/X Archive"
+						"name": "X"
 					}
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.34",
+				"version": "0.1.35",
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",
@@ -28943,6 +29028,30 @@
 						}
 					},
 					"environment_variables": ["TWITTER_ARCHIVE_DIR"]
+				},
+				"setup": {
+					"modality": "manual_or_upload",
+					"manual_or_upload": {
+						"label": "X (Twitter) archive",
+						"description": "Request your data archive from X, then put its unzipped data folder in the import folder.",
+						"acquisition_methods": [
+							{
+								"label": "Request your archive from X",
+								"platform": "web",
+								"posture": "primary",
+								"detail": "On x.com open Settings and privacy > Your account > Download an archive of your data, confirm it is you, and request the archive. Download the .zip when X tells you it is ready.",
+								"help_url": "https://x.com/settings/download_your_data"
+							},
+							{
+								"label": "Unzip it into the import folder",
+								"platform": "device",
+								"posture": "primary",
+								"detail": "Unzip the download and put its data folder, which holds tweets.js, in the import folder."
+							}
+						],
+						"import_dir_env_var": "TWITTER_ARCHIVE_DIR",
+						"help_text": "X has no account API this source can use. It reads the archive you request yourself from the import folder."
+					}
 				},
 				"capabilities": {
 					"human_interaction": [],
@@ -29114,7 +29223,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.43",
+				"version": "1.0.44",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -29160,6 +29269,11 @@
 							"properties": {
 								"id": {
 									"type": "string"
+								},
+								"title": {
+									"type": ["string", "null"],
+									"description": "A one-line name for the trip: the pickup place to the dropoff place, or the one that is known, or the vehicle type when no place is known. Absent when the trip carries none of them.",
+									"x_pdpp_role": "primary-title"
 								},
 								"status": {
 									"type": ["string", "null"]
@@ -29220,7 +29334,8 @@
 						"incremental": true,
 						"query": {
 							"search": {
-								"lexical_fields": ["driver_name"]
+								"lexical_fields": ["title", "driver_name"],
+								"semantic_fields": ["title"]
 							},
 							"range_filters": {
 								"requested_at": ["gte", "gt", "lte", "lt"],
@@ -29252,6 +29367,11 @@
 								},
 								"trip_id": {
 									"type": "string"
+								},
+								"title": {
+									"type": ["string", "null"],
+									"description": "A one-line name built from the receipt's own total, such as \"Receipt for $47.43\". Absent when the receipt has no total line.",
+									"x_pdpp_role": "primary-title"
 								},
 								"currency": {
 									"type": ["string", "null"]
@@ -29298,6 +29418,10 @@
 							}
 						],
 						"query": {
+							"search": {
+								"lexical_fields": ["title"],
+								"semantic_fields": ["title"]
+							},
 							"range_filters": {
 								"fare_total_cents": ["gte", "gt", "lte", "lt"]
 							},

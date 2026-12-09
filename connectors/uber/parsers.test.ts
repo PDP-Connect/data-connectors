@@ -13,6 +13,7 @@ import {
 	parseIsoDateTime,
 	receiptRecord,
 	tripRecord,
+	tripTitle,
 } from "./parsers.ts";
 import type { UberActivity, UberReceiptSummary, UberTrip } from "./types.ts";
 
@@ -246,6 +247,43 @@ test("tripRecord: builds a full trips record from GetTrip's trip + receipt", () 
 	// Detail-only fields that belong to receipts must never appear here (D3).
 	assert.ok(!("fare_breakdown" in record));
 	assert.ok(!("currency" in record));
+	assert.equal(
+		record.title,
+		"Example Straße 1, 10115 Example City to Example Airport Terminal 1, 12345 Example City",
+	);
+});
+
+test("tripTitle: names the trip from the places it carries, never inventing one", () => {
+	assert.equal(tripTitle("A St", "B Ave", "UberX"), "A St to B Ave");
+	assert.equal(tripTitle(null, "B Ave", "UberX"), "Trip to B Ave");
+	assert.equal(tripTitle("A St", null, "UberX"), "Trip from A St");
+	assert.equal(tripTitle(null, null, "UberX"), "UberX");
+	assert.equal(tripTitle("  ", "", null), null);
+	assert.equal(tripTitle(undefined, undefined, undefined), null);
+});
+
+test("tripRecord: carries no title when the trip has no places and no vehicle type", () => {
+	const record = tripRecord("trip-t", { fare: "$5.00" }, undefined);
+	assert.ok(record);
+	assert.ok(!("title" in record));
+});
+
+test("receiptRecord: is named from its own total, the same on every run", () => {
+	const lines = [
+		{ amountRaw: "$47.43", label: "Fare total", slug: "fare_total" },
+	];
+	const first = receiptRecord("t1", lines);
+	const again = receiptRecord("t1", lines);
+	assert.ok(first && again);
+	assert.equal(first.title, "Receipt for $47.43");
+	assert.deepEqual(first, again);
+	// A receipt carries no date of its own, and none is carried in from a trip.
+	assert.ok(!("requested_at" in first));
+	const noTotal = receiptRecord("t1", [
+		{ amountRaw: "$1.00", label: "Tip", slug: "tip" },
+	]);
+	assert.ok(noTotal);
+	assert.ok(!("title" in noTotal));
 });
 
 test("tripRecord: falls back to vehicleDisplayName when receipt carries no vehicleType", () => {

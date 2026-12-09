@@ -158,6 +158,31 @@ export function parseDurationSeconds(
 }
 
 /**
+ * A one-line name for a trip, built only from what the trip carries:
+ * "pickup to dropoff" when both places are known, "Trip to dropoff" or
+ * "Trip from pickup" when only one is, else the product type. Null when the
+ * trip carries none of them — a title is never invented.
+ */
+export function tripTitle(
+	pickup: string | null | undefined,
+	dropoff: string | null | undefined,
+	productType: string | null | undefined,
+): string | null {
+	const from = pickup?.trim();
+	const to = dropoff?.trim();
+	if (from && to) {
+		return `${from} to ${to}`;
+	}
+	if (to) {
+		return `Trip to ${to}`;
+	}
+	if (from) {
+		return `Trip from ${from}`;
+	}
+	return productType?.trim() || null;
+}
+
+/**
  * `trips` record for one trip, hydrated from `GetTrip`'s `trip`/`receipt`
  * (D5 revised per capability-map.json's `lead_decision_live`: the Activities
  * list carries only a trip id, so every other field comes from GetTrip, not
@@ -174,14 +199,20 @@ export function tripRecord(
 		return null;
 	}
 	const waypoints = trip.waypoints ?? [];
+	const pickupAddress = waypoints[0] ?? null;
+	const dropoffAddress =
+		waypoints.length > 1 ? waypoints[waypoints.length - 1] : null;
+	const productType =
+		receiptSummary?.vehicleType || trip.vehicleDisplayName || null;
+	const title = tripTitle(pickupAddress, dropoffAddress, productType);
 	return {
 		id: tripId,
+		...(title ? { title } : {}),
 		status: trip.status ?? null,
 		requested_at: parseIsoDateTime(trip.beginTripTime),
 		completed_at: parseIsoDateTime(trip.dropoffTime),
-		pickup_address: waypoints[0] ?? null,
-		dropoff_address:
-			waypoints.length > 1 ? waypoints[waypoints.length - 1] : null,
+		pickup_address: pickupAddress,
+		dropoff_address: dropoffAddress,
 		driver_name: trip.driver || null,
 		fare_total: trip.fare ?? null,
 		fare_total_cents: parseCurrencyCents(trip.fare),
@@ -200,8 +231,7 @@ export function tripRecord(
 			typeof receiptSummary?.duration === "string"
 				? receiptSummary.duration
 				: null,
-		product_type:
-			receiptSummary?.vehicleType || trip.vehicleDisplayName || null,
+		product_type: productType,
 		is_surge: trip.isSurgeTrip ?? null,
 	};
 }
@@ -243,6 +273,8 @@ export function receiptRecord(
 	const totalLine = fareBreakdown.find((l) => l.slug === "fare_total");
 	const breakdownLines = fareBreakdown.filter((l) => l.slug !== "fare_total");
 	const fareRaw = totalLine?.amountRaw ?? null;
+	// Named from the receipt's own total, so the name is the same on every run.
+	const title = fareRaw ? `Receipt for ${fareRaw}` : null;
 	return {
 		// The runtime's emit gate requires a literal `id` field regardless of
 		// the manifest's declared `primary_key` (see connector-runtime.ts's
@@ -252,6 +284,7 @@ export function receiptRecord(
 		// receipts RECORD was silently dropped because this field was missing.
 		id: tripId,
 		trip_id: tripId,
+		...(title ? { title } : {}),
 		currency: parseCurrencyCode(fareRaw),
 		fare_total: fareRaw,
 		fare_total_cents: parseCurrencyCents(fareRaw),
