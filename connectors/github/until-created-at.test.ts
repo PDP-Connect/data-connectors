@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
 import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
+	__setSearchMinIntervalMs,
 	collectEvents,
 	collectGists,
 	collectIssues,
@@ -18,6 +19,8 @@ import {
 	createGithubHttpGovernor,
 	type StreamCtx,
 } from "./index.ts";
+
+__setSearchMinIntervalMs(0);
 
 const UNTIL = "2026-06-05T00:00:00Z";
 

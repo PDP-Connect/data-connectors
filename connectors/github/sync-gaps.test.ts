@@ -4,11 +4,14 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import {
+	__setSearchMinIntervalMs,
 	collectIssues,
 	collectPullRequests,
 	createGithubHttpGovernor,
 	type StreamCtx,
 } from "./index.ts";
+
+__setSearchMinIntervalMs(0);
 
 type Event = Parameters<StreamCtx["emit"]>[0];
 

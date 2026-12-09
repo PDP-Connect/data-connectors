@@ -19,6 +19,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
+	__setSearchMinIntervalMs,
 	__setMaxGithubListPages,
 	collectGists,
 	collectIssues,
@@ -33,6 +34,8 @@ import {
 	resolvePrSearchWindows,
 	type StreamCtx,
 } from "./index.ts";
+
+__setSearchMinIntervalMs(0);
 
 // The connector now ships adaptive pacing on by default (the shared governor's
 // default-on rate control). A per-run governor sleeps the real GCRA interval

@@ -8,12 +8,16 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import {
+	__setSearchMinIntervalMs,
 	bisectSearchWindow,
 	collectIssues,
 	collectPullRequests,
 	createGithubHttpGovernor,
 	type StreamCtx,
 } from "./index.ts";
+
+__setSearchMinIntervalMs(0);
+
 import { issueRecord } from "./parsers.ts";
 import { issuesSchema } from "./schemas.ts";
 
@@ -358,4 +362,98 @@ test("issues: forbidden control characters are stripped and the record is kept",
 	await collectIssues(ctx);
 	assert.equal(records.length, 1);
 	assert.equal(issuesSchema.safeParse(records[0]).success, true);
+});
+
+test("scope since: a bounded read keeps the legacy cursor and does not stamp the full-read marker", async (t) => {
+	const legacy = { last_updated_at: "2026-07-02T00:00:00Z" };
+	const issuesQueries: string[] = [];
+	installSearch(t, [], "issue", issueFetch([], issuesQueries));
+	const bounded = capture("issues", { issues: legacy });
+	bounded.ctx.requested.set("issues", {
+		name: "issues",
+		time_range: { since: "2026-06-01T00:00:00Z" },
+	});
+	await collectIssues(bounded.ctx);
+	const state = bounded.emitted.find((e) => e.type === "STATE");
+	assert.deepEqual(state && "cursor" in state ? state.cursor : null, legacy);
+
+	// The next run has no scope since, so the legacy cursor is ignored: full read.
+	issuesQueries.length = 0;
+	const full = capture("issues", { issues: legacy });
+	await collectIssues(full.ctx);
+	assert.doesNotMatch(issuesQueries[0] ?? "", /since=/);
+	const next = full.emitted.find((e) => e.type === "STATE");
+	assert.equal(
+		(next && "cursor" in next ? (next.cursor as { full_read_v?: number }) : {})
+			.full_read_v,
+		1,
+	);
+});
+
+test("scope since: pull requests carry the prior marker forward unchanged", async (t) => {
+	installSearch(t, [], "pr");
+	const { ctx, emitted } = capture("pull_requests", {
+		pull_requests: { last_updated_at: "2026-07-02T00:00:00Z" },
+	});
+	ctx.requested.set("pull_requests", {
+		name: "pull_requests",
+		time_range: { since: "2026-06-01T00:00:00Z" },
+	});
+	await collectPullRequests(ctx);
+	const state = emitted.find((e) => e.type === "STATE");
+	assert.deepEqual(state && "cursor" in state ? state.cursor : null, {
+		last_updated_at: "2026-07-02T00:00:00Z",
+	});
+});
+
+test("search incomplete_results fails retryably and writes no checkpoint", async (t) => {
+	t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+		const url = new URL(input instanceof Request ? input.url : String(input));
+		if (url.pathname === "/user") {
+			return json({ id: 42, login: "octocat", created_at: ACCOUNT_CREATED });
+		}
+		return json({ total_count: 0, items: [], incomplete_results: true });
+	});
+	const { ctx, emitted, records } = capture("pull_requests");
+	await assert.rejects(
+		() => collectPullRequests(ctx),
+		(error: unknown) =>
+			(error as { code?: string }).code === "github_pagination_gap",
+	);
+	assert.equal(records.length, 0);
+	assert.equal(
+		emitted.some((e) => e.type === "STATE"),
+		false,
+	);
+	assert.ok(
+		emitted.some(
+			(e) =>
+				e.type === "SKIP_RESULT" &&
+				e.reason === "github_search_incomplete_results",
+		),
+	);
+});
+
+test("search requests are spaced; other requests are not", async (t) => {
+	__setSearchMinIntervalMs(60);
+	t.after(() => __setSearchMinIntervalMs(0));
+	const times: Array<[string, number]> = [];
+	t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+		const url = new URL(input instanceof Request ? input.url : String(input));
+		times.push([url.pathname, Date.now()]);
+		if (url.pathname === "/user") {
+			return json({
+				id: 42,
+				login: "octocat",
+				created_at: "2025-01-01T00:00:00Z",
+			});
+		}
+		return json({ total_count: 0, items: [] });
+	});
+	const { ctx } = capture("pull_requests");
+	await collectPullRequests(ctx);
+	const searches = times.filter(([p]) => p === "/search/issues");
+	assert.ok(searches.length >= 2, "two year windows");
+	const [a, b] = [searches[0]?.[1] ?? 0, searches[1]?.[1] ?? 0];
+	assert.ok(b - a >= 55, `searches ${String(b - a)}ms apart`);
 });

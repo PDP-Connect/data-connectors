@@ -298,6 +298,7 @@ async function gh<T>(
 ): Promise<GhResult<T>> {
 	let raw: GhRawResponse;
 	let lastResponse: GhRawResponse | undefined;
+	await spaceSearchRequest(ctx, path);
 	try {
 		const r = await ctx.httpGovernor.request<GhRawResponse, GhRawResponse>(
 			async (): Promise<GhRawResponse> => {
@@ -585,6 +586,27 @@ export interface StreamCtx {
 	 * was not collected (warm-start simply does not persist this run).
 	 */
 	userCursor?: Record<string, unknown>;
+	/** Wall-clock ms of this run's last `/search/*` request (search pacing). */
+	lastSearchAt?: number;
+}
+
+// GitHub allows 30 search requests a minute, half the governor's ceiling.
+let searchMinIntervalMs = 2000;
+
+/** Test-only: zero the search spacing so tests do not sleep. */
+export function __setSearchMinIntervalMs(ms: number): void {
+	searchMinIntervalMs = ms;
+}
+
+async function spaceSearchRequest(ctx: StreamCtx, path: string): Promise<void> {
+	if (!path.startsWith("/search/")) {
+		return;
+	}
+	const wait = (ctx.lastSearchAt ?? 0) + searchMinIntervalMs - Date.now();
+	if (wait > 0) {
+		await new Promise<void>((resolve) => setTimeout(resolve, wait));
+	}
+	ctx.lastSearchAt = Date.now();
 }
 
 async function failGithubPagination(
@@ -1091,6 +1113,31 @@ function fullReadDone(state: AuthoredSearchState | undefined): boolean {
 }
 
 /**
+ * The STATE cursor for issues and pull requests. A read bounded by a scope
+ * `time_range.since` did not cover history, so it must not stamp the full-read
+ * marker: it carries the prior marker and legacy cursor forward unchanged.
+ */
+function authoredCursor(
+	state: AuthoredSearchState | undefined,
+	latest: string | null | undefined,
+	priorUpdated: string | undefined,
+	boundedBySince: boolean,
+): Record<string, unknown> {
+	if (boundedBySince) {
+		return {
+			last_updated_at: latest || priorUpdated || state?.last_updated_at || null,
+			...(state?.full_read_v === undefined
+				? {}
+				: { full_read_v: state.full_read_v }),
+		};
+	}
+	return {
+		last_updated_at: latest || priorUpdated || null,
+		full_read_v: FULL_READ_VERSION,
+	};
+}
+
+/**
  * Emit one page of issues found by `/search/issues` that `/issues` did not
  * already return. `seen` carries the ids emitted so far this run.
  */
@@ -1235,10 +1282,12 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 	await ctx.emit({
 		type: "STATE",
 		stream: "issues",
-		cursor: {
-			last_updated_at: latestUpdated || priorUpdated || null,
-			full_read_v: FULL_READ_VERSION,
-		},
+		cursor: authoredCursor(
+			issuesState,
+			latestUpdated,
+			priorUpdated,
+			Boolean(explicitSince),
+		),
 	});
 }
 
@@ -1610,6 +1659,21 @@ async function drainSearchWindow(
 			}
 			throw error;
 		}
+		if (page.data?.incomplete_results === true) {
+			// GitHub timed out part-way through this search: the page may omit
+			// matches. Fail retryably rather than checkpoint over the hole.
+			const message = `GitHub ${spec.label} search returned incomplete_results; collection is incomplete`;
+			await ctx.emit({
+				type: "SKIP_RESULT",
+				stream: spec.stream,
+				reason: "github_search_incomplete_results",
+				message,
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			});
+			throw createConnectorFailure("github_pagination_gap", message, {
+				retryable: true,
+			});
+		}
 		const search = parsePrSearchResponse(page.data);
 		const { items, total_count: totalCount } = search;
 		reportedTotal = Math.max(reportedTotal, totalCount);
@@ -1899,10 +1963,12 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 	await ctx.emit({
 		type: "STATE",
 		stream: "pull_requests",
-		cursor: {
-			last_updated_at: totals.latest || priorUpdated || null,
-			full_read_v: FULL_READ_VERSION,
-		},
+		cursor: authoredCursor(
+			prState,
+			totals.latest,
+			priorUpdated,
+			Boolean(req?.time_range?.since),
+		),
 	});
 }
 

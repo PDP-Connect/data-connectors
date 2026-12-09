@@ -6,7 +6,13 @@ import test from "node:test";
 import type {
 	EmittedMessage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { collectGithub, createGithubHttpGovernor } from "./index.ts";
+import {
+	__setSearchMinIntervalMs,
+	collectGithub,
+	createGithubHttpGovernor,
+} from "./index.ts";
+
+__setSearchMinIntervalMs(0);
 
 const day = "2026-05-01T00:00:00Z";
 
