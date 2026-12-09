@@ -3026,8 +3026,8 @@ A connector reports a planned stop with `SKIP_RESULT`:
 
 | `cause` | Meaning |
 | --- | --- |
-| `allowance` | Continuing would likely spend `START.planned_stop.allowance`. Valid only when `START` carried an allowance. |
-| `source_pacing` | The source asked the connector to slow down or to stop for now, for example by a rate limit. |
+| `allowance` | The next unit of work would leave less of `START.planned_stop.allowance` than the connector needs to end the run. Valid only when `START` carried an allowance. |
+| `source_pacing` | The source asked the connector to slow down or to stop for now, for example by a rate limit, or the next request would exceed a quota that the source publishes, for example a daily limit on API calls. A runtime cannot verify a published quota, as with Section 6.1 item 14. |
 
 A `SKIP_RESULT` with reason `stream_collection_deferred` and no `planned_stop`
 member is not a planned stop. The base rules apply to it unchanged.
@@ -3040,6 +3040,10 @@ Section 5.6.2. A connector MUST report at most one planned stop for a stream,
 and MUST NOT report both a planned stop and `stream_collection_failed` for the
 same stream. A connector MUST NOT report cause `allowance` without an
 allowance, and MUST NOT stop a stream because of a limit that it chose itself.
+This does not limit pacing: a connector MAY slow its requests by its own rule.
+A connector MAY measure what it has spent from its own counts, such as pages,
+but it reports cause `allowance` only when it expects the next unit of work to
+leave less of the allowance than it needs to end the run.
 
 The **resume point** of a stopped stream is the last `STATE` that the connector
 emitted for that stream before the report. If there is no such `STATE`, the
@@ -3047,7 +3051,8 @@ stream has no resume point in this run. A connector MUST NOT report a planned
 stop unless its last `STATE` for the stream is a valid resume point; it MAY
 emit one just before the report. It SHOULD emit a resume point after each unit
 it completes, so that a stop keeps as much progress as it can. A connector
-MUST NOT change a resume point except to record progress.
+MUST NOT emit a resume point that differs from the stream's state in `START`
+unless it covers more of the obligation.
 
 Before the report, the connector MUST emit every record, gap and coverage
 message that the resume point covers. After the report, it MUST NOT emit a
@@ -3132,17 +3137,26 @@ the stream again from the beginning. This version does not let a runtime
 replace stored records from a `full_refresh` obligation that spans runs.
 
 A stopped stream made progress when the run committed a resume point that is
-not structurally equal to that stream's state in `START`. For a stream that
-stopped with cause `allowance` and made no progress, the runtime MUST NOT
-start that stream again with the same or a smaller allowance. A smaller
-allowance has no member larger and at least one member smaller; an absent
-member is larger than any value. The runtime MUST either offer a larger
-allowance or tell the owner that the stream cannot progress within the
-allowance that the runtime can give. This rule applies only when no other
-stream in the run made progress or finished, because the stream could then
-use the whole allowance. A connector that stops more than one stream SHOULD
-divide the allowance so that each stopped stream progresses over successive
-runs.
+not structurally equal to that stream's state in `START`. A run is a
+**no-progress run** for a stream when the stream stopped with cause
+`allowance`, the run met condition 1 of Section 7.2.3, and the stream made no
+progress. A run that does not meet condition 1 is not a no-progress run, so a
+failure for another reason does not bar the stream from its allowance. Each
+no-progress run adds one to the stream's count of no-progress runs. A run in
+which the stream made progress or finished sets the count to zero; any other
+run leaves it unchanged.
+
+After a no-progress run, the runtime MUST NOT start that stream again with the
+same or a smaller allowance than that run had, unless another stream in that
+run made progress or finished, because the stopped stream could not then use
+the whole allowance. That exception covers one no-progress run only: once the
+count reaches two, the rule applies whatever the other streams did. A
+smaller allowance has no member larger and at least one member smaller; an
+absent member is larger than any value. Where this rule bars a run, the runtime
+MUST either offer a larger allowance or tell the owner that the stream cannot
+progress within the allowance that the runtime can give. A connector that stops
+more than one stream SHOULD divide the allowance so that each stopped stream
+progresses over successive runs.
 
 For cause `source_pacing`, the runtime SHOULD wait before the next run, and
 SHOULD tell the owner when stops continue with no progress.
