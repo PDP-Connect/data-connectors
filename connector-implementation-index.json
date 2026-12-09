@@ -5030,7 +5030,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.35",
+				"version": "0.3.36",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -6016,7 +6016,13 @@
 						"required": false,
 						"description": "Aggregate ChatGPT usage with no text. Exact, from every conversation's list entry: totals and flags (archived, pinned, shared, temporary, automation), custom GPT and project share, conversations per month, active days, longest streak, first and last activity, hour-of-day and day-of-week of conversation starts. Sample-based and labelled as such: message counts, model mix and feature use over the most recently updated conversations.",
 						"compaction_fingerprint": {
-							"exclude_keys": []
+							"exclude_keys": [
+								"list_pages",
+								"detail_fetched",
+								"detail_unavailable",
+								"detail_failed",
+								"detail_not_read"
+							]
 						},
 						"display": {
 							"label": "Your ChatGPT usage summary",
@@ -6029,6 +6035,12 @@
 								"id": {
 									"type": "string",
 									"const": "usage_summary"
+								},
+								"title": {
+									"type": "string",
+									"maxLength": 200,
+									"description": "The fixed name of the one usage summary record.",
+									"x_pdpp_role": "primary-title"
 								},
 								"timezone": {
 									"type": "string",
@@ -6144,7 +6156,8 @@
 								},
 								"last_activity_at": {
 									"type": ["string", "null"],
-									"format": "date-time"
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
 								},
 								"history_span_days": {
 									"type": ["integer", "null"],

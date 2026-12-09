@@ -1137,6 +1137,23 @@ function emptyFeatures(): Record<UsageFeature, number> {
 	>;
 }
 
+/** The one-line name of the single usage summary record. */
+export const USAGE_SUMMARY_TITLE = "Your ChatGPT usage";
+
+/**
+ * Run counters on the usage summary: how many pages were listed and how many
+ * conversations were read, failed or skipped in this run's detail sample.
+ * They describe the run, not the account, so they do not decide whether the
+ * summary changed. Matched by key name at any depth.
+ */
+export const USAGE_SUMMARY_RUN_COUNTER_KEYS = [
+	"list_pages",
+	"detail_fetched",
+	"detail_unavailable",
+	"detail_failed",
+	"detail_not_read",
+] as const;
+
 const isoOrNull = (t: number | null): string | null =>
 	t === null ? null : new Date(t * 1000).toISOString();
 
@@ -1248,6 +1265,7 @@ export function buildUsageSummaryRecord(input: UsageSummaryInput): RecordData {
 	const n = totals.conversations;
 	return {
 		id: "usage_summary",
+		title: USAGE_SUMMARY_TITLE,
 		timezone,
 		timezone_source:
 			input.client.timezone === timezone ? "browser" : "default_utc",

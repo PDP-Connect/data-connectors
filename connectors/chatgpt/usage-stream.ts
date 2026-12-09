@@ -76,6 +76,7 @@ import {
 	readConversationUsageProjection,
 	type UsageListItem,
 	type UsageSummaryConversation,
+	USAGE_SUMMARY_RUN_COUNTER_KEYS,
 } from "./usage.ts";
 
 export const USAGE_STREAMS = ["account_profile", "usage_summary"] as const;
@@ -940,7 +941,14 @@ async function runUsageSummary(
 		await deps.emitRecord("usage_summary", summary);
 		return;
 	}
-	await emitGated(deps, state, "usage_summary", stateless, [summary]);
+	await emitGated(
+		deps,
+		state,
+		"usage_summary",
+		stateless,
+		[summary],
+		USAGE_SUMMARY_RUN_COUNTER_KEYS,
+	);
 	await deps.emit(buildFullScanCoverageMessage("usage_summary", 1));
 }
 
@@ -998,12 +1006,15 @@ async function emitGated(
 	stream: string,
 	stateless: boolean,
 	records: readonly RecordData[],
+	excludeFromFingerprint: readonly string[] = [],
 ): Promise<void> {
 	if (stateless) {
 		for (const r of records) await deps.emitRecord(stream, r);
 		return;
 	}
-	const cursor = openFingerprintCursor(state[stream]);
+	const cursor = openFingerprintCursor(state[stream], {
+		excludeFromFingerprint,
+	});
 	for (const r of records) {
 		if (cursor.shouldEmit(r)) await deps.emitRecord(stream, r);
 	}
