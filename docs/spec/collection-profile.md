@@ -3114,8 +3114,9 @@ these are true:
 If any condition fails, the runtime MUST NOT commit that resume point, and the
 stream keeps its prior committed state. A runtime MUST fail the run as a
 protocol violation when a connector emits a message that Section 7.2.2 forbids
-after a report, reports a planned stop without `START.planned_stop`, or sends
-an invalid `planned_stop` member.
+after a report, reports a planned stop without `START.planned_stop`, reports a
+planned stop for a stream with no `STATE` for that stream earlier in the run,
+or sends an invalid `planned_stop` member.
 
 For a stopped stream, whether or not its resume point commits, a runtime MUST
 NOT:
@@ -3140,34 +3141,32 @@ the stream again from the beginning. This version does not let a runtime
 replace stored records from a `full_refresh` obligation that spans runs.
 
 A stopped stream made progress when the run committed a resume point that is
-not structurally equal to that stream's state in `START`. The runtime keeps a
-count of no-progress runs for each stream of a connection. A run in which the
-stream did not finish adds one to the count when either of these is true:
+not structurally equal to that stream's state in `START`. A run **stalls** a
+stream that did not finish when either of these is true:
 
 1. The stream stopped with cause `allowance`, the run met condition 1 of
-   Section 7.2.3, and the connector emitted no resume point, emitted one
-   structurally equal to the stream's state in `START`, or emitted one that its
-   own detail accounting made ineligible (Section 7.2.5).
+   Section 7.2.3, and the stream made no progress because its resume point is
+   structurally equal to its state in `START` or its own detail accounting
+   made the resume point ineligible (Section 7.2.5).
 2. The runtime ended the run because an allowance was spent (Section 7.2.1).
 
-A run in which the stream made progress or finished sets the count to zero.
-Any other run leaves the count unchanged, for example a run that failed for
-another reason, or one whose resume point did not commit because of a storage
-failure or a generation fence.
+The runtime records each stall against the stream's committed state and its
+entry in `START.scope` (Section 5.1). Progress replaces the committed state, so
+earlier stalls no longer apply. A run that neither stalls nor progresses the
+stream changes no record, for example a run that failed for another reason, or
+one whose resume point did not commit because of a storage failure or a
+generation fence. A run with a different scope entry for the stream has its
+own record.
 
-After a run that added one to the count, the runtime MUST start that stream
-again only with a larger allowance than that run had, or tell the owner that
-the stream cannot progress within the allowance that the runtime can give. A
-larger allowance has no member smaller and at least one member larger; an
-absent member is larger than any value. There is one exception: when the
-count is one and another stream in that run made progress or finished, the
-runtime MAY start the stream again with an allowance that is not smaller,
-because the stopped stream could not use the whole allowance. Once the count
-reaches two, the rule applies whatever the other streams did. Because each
-such run needs a larger allowance than the last, a runtime that cannot give
-more tells the owner. A connector that stops more than one stream SHOULD
-divide the allowance so that each stopped stream progresses over successive
-runs.
+After the first stall, the runtime SHOULD start the stream again with a larger
+allowance. A larger allowance has no member smaller and at least one member
+larger; an absent member is larger than any value. After the second stall with
+the same committed state and scope, the runtime MUST tell the owner that the
+stream cannot progress within the allowance that the runtime gave. From then
+on it MUST NOT start the stream from that state and scope with an allowance
+that is not larger than every allowance that stalled there, unless the owner
+asks for that run. A connector that stops more than one stream SHOULD divide
+the allowance so that each stopped stream progresses over successive runs.
 
 For cause `source_pacing`, the runtime SHOULD wait before the next run, and
 SHOULD tell the owner when stops continue with no progress.
