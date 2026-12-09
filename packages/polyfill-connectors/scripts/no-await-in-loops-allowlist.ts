@@ -1834,7 +1834,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/coros_browser/index.ts",
-			line: 836,
+			line: 838,
 			column: 8,
 			category: "ordered_protocol_emission",
 			note: "collectDays(): each record emitted in order before the stream's STATE.",
@@ -1862,7 +1862,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/coros_browser/index.ts",
-			line: 884,
+			line: 893,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collectCorosBrowser(): a stopped run reports each remaining stream's SKIP_RESULT in stream order.",
