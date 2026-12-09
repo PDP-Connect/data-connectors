@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
+	buildDetailGap,
 	buildFullScanCoverageMessage,
 	runConnector,
 } from "../connector-runtime.ts";
@@ -10,8 +11,16 @@ import {
 const knownManifest = process.env.PDPP_TEST_KNOWN_DONE_MANIFEST === "true";
 runConnector({
 	name: knownManifest ? "youtube" : "protocol-subprocess-done-covered",
-	...(knownManifest ? {} : { timeRangeField: "updated_at" }),
-	async collect({ emit, emitRecord, requested }) {
+	...(knownManifest || process.env.PDPP_TEST_DONE_NO_TIME_FIELD === "true"
+		? {}
+		: { timeRangeField: "updated_at" }),
+	async collect({
+		declareFinished,
+		emit,
+		emitRecord,
+		reportStreamFailure,
+		requested,
+	}) {
 		// Rows, no whole-stream report.
 		await emitRecord("rows", { id: "r1", updated_at: "2026-01-01T00:00:00Z" });
 		await emitRecord("rows", { id: "r2", updated_at: "2026-02-01T00:00:00Z" });
@@ -68,6 +77,42 @@ runConnector({
 		if (requested.has("duplicate_proofs")) {
 			await emit(buildFullScanCoverageMessage("duplicate_proofs", 0));
 			await emit(buildFullScanCoverageMessage("duplicate_proofs", 0));
+		}
+		for (const stream of ["rows", "uncovered", "skipped", "unrequested"]) {
+			declareFinished?.(stream);
+		}
+		if (requested.has("late_gap")) {
+			declareFinished?.("late_gap");
+			await emit(
+				buildDetailGap({
+					stream: "late_gap",
+					recordKey: "one",
+					reason: "retry_exhausted",
+					locator: { kind: "fixture.item" },
+				}),
+			);
+		}
+		for (const [stream, reason] of [
+			["backlog", "stream_collection_deferred"],
+			["retry_skip", "temporary_unavailable"],
+		] as const) {
+			if (!requested.has(stream)) continue;
+			declareFinished?.(stream);
+			await emit({
+				type: "SKIP_RESULT",
+				stream,
+				reason,
+				message: "This test stream has work left.",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			});
+		}
+		if (requested.has("terminal_failure")) {
+			declareFinished?.("terminal_failure");
+			await reportStreamFailure?.(
+				"terminal_failure",
+				"synthetic fixture failure",
+				{ retryable: true },
+			);
 		}
 		// Skipped.
 		await emit({

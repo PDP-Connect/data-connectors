@@ -181,6 +181,7 @@ export interface HarnessOptions {
 export function harness(convs: Conv[], options: HarnessOptions = {}) {
 	const calls: string[] = [];
 	const emitted: EmittedMessage[] = [];
+	const finished: string[] = [];
 	const records: Array<{ stream: string; data: RecordData }> = [];
 	const failures: Array<{ stream: string; retryable: boolean | undefined }> =
 		[];
@@ -320,6 +321,9 @@ export function harness(convs: Conv[], options: HarnessOptions = {}) {
 	}
 	const ctx = {
 		collectionMode: options.collectionMode ?? "incremental",
+		declareFinished: (stream: string) => {
+			finished.push(stream);
+		},
 		emit: (message: EmittedMessage) => emit(message),
 		emitRecord: (stream: string, data: RecordData) => emitRecord(stream, data),
 		page,
@@ -367,6 +371,7 @@ export function harness(convs: Conv[], options: HarnessOptions = {}) {
 		detailReads,
 		emitted,
 		failures,
+		finished,
 		heldStates: () => heldStates,
 		ids,
 		nextState,

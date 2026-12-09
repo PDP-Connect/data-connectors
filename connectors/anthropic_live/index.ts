@@ -544,6 +544,7 @@ export function selectChatOrganization(orgs: unknown): RawOrganization | null {
 type Ctx = Pick<
 	BrowserCollectContext,
 	| "collectionMode"
+	| "declareFinished"
 	| "emit"
 	| "emitRecord"
 	| "page"
@@ -1581,6 +1582,7 @@ export async function runConversationStreams(
 	let changed: ListedConversation[] = [];
 	let batch: ListedConversation[] = [];
 	let readCount = 0;
+	let completeMessageDetails = true;
 	// Anchored before the list read: the budget covers the conversation phase.
 	const budget = new RunBudget({ maxWallClockMs: maxRunWallClockMs() });
 	budget.tripReason();
@@ -1621,6 +1623,7 @@ export async function runConversationStreams(
 					`${orgPath}/chat_conversations/${item.id}`,
 				);
 				if (res.status === 200 && res.light) {
+					if (needs(messages, item)) completeMessageDetails = false;
 					await ctx.progress(
 						`Conversation ${index + 1} of ${batch.length} was read without tool details: the full read did not finish`,
 						{ stream: MESSAGES_STREAM },
@@ -1743,6 +1746,18 @@ export async function runConversationStreams(
 			messages.readThrough?.update_time ?? messages.emittedThrough;
 	}
 	await saveState();
+	// Completion describes the finished walk, not permission to checkpoint a
+	// partial one. A light read lists the conversation but changes message text.
+	if (readCount === changed.length) {
+		for (const { stream } of plans) {
+			if (
+				unrestricted(ctx, stream) &&
+				(stream !== MESSAGES_STREAM || completeMessageDetails)
+			) {
+				ctx.declareFinished?.(stream);
+			}
+		}
+	}
 }
 
 export async function collectAnthropicLive(ctx: Ctx): Promise<void> {

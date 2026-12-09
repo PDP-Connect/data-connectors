@@ -2458,6 +2458,7 @@ export interface StreamDeps {
 	/** Optional clock seam for deterministic list retry tests. */
 	sleep?: (milliseconds: number) => Promise<void>;
 	detailGaps?: CollectContext["detailGaps"];
+	declareFinished?: CollectContext["declareFinished"];
 	emit: CollectContext["emit"];
 	emitRecord: (
 		stream: string,
@@ -3868,6 +3869,8 @@ export async function runSharedConversationsStream(
  * numeric position is only a hint that is replayed with overlap and confirmed.
  */
 interface ConversationListResult {
+	// A verified natural end, not merely an incremental watermark stop.
+	exhausted?: boolean;
 	backfill: ConversationBackfill | null;
 	backfillItems?: ConversationListItem[];
 	// Verified resume progress, including the terminal replay anchor while the head is unfinished.
@@ -4321,7 +4324,7 @@ async function walkConversationSearch(
 	// Every next cursor must be the expected successor of the one before it.
 	// A jump leaves the rows between unread, so the walk cannot claim the end.
 	let contiguous = true;
-	const complete = (): ConversationListResult => {
+	const complete = (exhausted = false): ConversationListResult => {
 		if (!contiguous) {
 			emitConversationListUnstable(
 				deps,
@@ -4366,6 +4369,7 @@ async function walkConversationSearch(
 			items: [...conversationsById.values()],
 			truncated: false,
 			backfill: null,
+			exhausted,
 			...(resumeBackfill
 				? {
 						backfillItems: [...backfillTailById.values()],
@@ -4606,9 +4610,7 @@ async function walkConversationSearch(
 				// An empty response cannot prove a true end: a stable false terminal
 				// page from this endpoint is indistinguishable from a real end without
 				// an independent source boundary. This is an inherent client limit.
-				return {
-					...complete(),
-				};
+				return complete(true);
 			}
 			// A delayed re-probe found more data or a continuation. Revisit this
 			// cursor on the next iteration so no ids from the probe are lost.
@@ -5420,6 +5422,7 @@ async function selectConversationListsForRequestedStreams({
 	conversationsToSync: ConversationListItem[];
 	messageDetailConversations: ConversationListItem[];
 	backfill: ConversationBackfill | null;
+	listExhausted: boolean;
 	// Whether the list backing THAT stream's selection was truncated by a
 	// failed/unreadable page. When `wantsConversations && wantsMessages` share
 	// one underlying list call, a truncation of that shared call truncates both
@@ -5452,6 +5455,7 @@ async function selectConversationListsForRequestedStreams({
 					conversationIsAfterCursor(c, priorMessagesCursor),
 			),
 			backfill: sharedList.backfill,
+			listExhausted: sharedList.exhausted === true,
 			conversationsListTruncated: sharedList.truncated,
 			messagesListTruncated: sharedList.truncated,
 			conversationsBackfillIds: backfillIds,
@@ -5468,6 +5472,7 @@ async function selectConversationListsForRequestedStreams({
 			),
 			messageDetailConversations: [],
 			backfill: list.backfill,
+			listExhausted: list.exhausted === true,
 			conversationsListTruncated: list.truncated,
 			messagesListTruncated: false,
 			conversationsBackfillIds: backfillIds,
@@ -5484,6 +5489,7 @@ async function selectConversationListsForRequestedStreams({
 					conversationIsAfterCursor(c, priorMessagesCursor),
 			),
 			backfill: list.backfill,
+			listExhausted: list.exhausted === true,
 			conversationsListTruncated: false,
 			messagesListTruncated: list.truncated,
 			conversationsBackfillIds: new Set(),
@@ -5493,6 +5499,7 @@ async function selectConversationListsForRequestedStreams({
 		conversationsToSync: [],
 		messageDetailConversations: [],
 		backfill: null,
+		listExhausted: false,
 		conversationsListTruncated: false,
 		messagesListTruncated: false,
 		conversationsBackfillIds: new Set(),
@@ -7798,10 +7805,9 @@ async function recoverPendingConversationDetailGapPage(
 }
 
 /**
- * Run gap recovery before the forward walk. Returns void: recovery stopping with
- * pending items (a transient source-pressure circuit trip) is NOT a reason to
- * terminate the run — the un-hydrated recovery items are already durable
- * `DETAIL_GAP` records and will be re-attempted next run. The caller decides
+ * Run gap recovery before the forward walk. Pending items withhold completion,
+ * but are not a reason to terminate the run: they are already durable
+ * `DETAIL_GAP` records and will be re-attempted next run.
  * whether to proceed to the forward walk based on the RUN BUDGET, not on
  * recovery's transient stop (drain-within-budget, recovery-early-exit-diagnosis
  * §5). The intra-recovery `stoppedWithPending` paging guard inside
@@ -7816,9 +7822,9 @@ async function recoverPendingMessageDetailGapsBeforeForwardRun(
 		detail: ConversationDetail | null,
 	) => Promise<void>,
 	pacing: ConversationDetailPacingOptions = {},
-): Promise<void> {
+): Promise<boolean> {
 	if (!wantsMessages) {
-		return;
+		return false;
 	}
 	const recovery = await recoverPendingConversationDetailGaps(
 		deps,
@@ -7836,6 +7842,7 @@ async function recoverPendingMessageDetailGapsBeforeForwardRun(
 				"Some conversations are still pending; they will be fetched next time",
 		});
 	}
+	return recovery.stoppedWithPending;
 }
 
 /**
@@ -7963,9 +7970,11 @@ async function walkConversationsAndMessages(
 	} = {},
 ): Promise<void> {
 	let primaryList: ConversationListResult | null = null;
+	let emittedDetailGap = false;
 	const deps: StreamDeps = {
 		...inputDeps,
 		emit: (message) => {
+			if (message.type === "DETAIL_GAP") emittedDetailGap = true;
 			if (
 				message.type !== "STATE" ||
 				(message.stream !== "conversations" && message.stream !== "messages") ||
@@ -8141,6 +8150,7 @@ async function walkConversationsAndMessages(
 			return {
 				items: [...merged.values()],
 				truncated: forward.truncated || backfill.truncated,
+				exhausted: backfill.exhausted === true,
 				backfill: nextBackfill,
 				backfillItems: backfill.backfillItems ?? backfill.items,
 			};
@@ -8185,12 +8195,13 @@ async function walkConversationsAndMessages(
 		await deps.emitRecord("conversations", buildConversationRecord(c, detail));
 	};
 
-	await recoverPendingMessageDetailGapsBeforeForwardRun(
-		runDeps,
-		wantsMessages,
-		emitConversation,
-		options.detailPacing,
-	);
+	const recoveryStillPending =
+		await recoverPendingMessageDetailGapsBeforeForwardRun(
+			runDeps,
+			wantsMessages,
+			emitConversation,
+			options.detailPacing,
+		);
 	if (shouldSuppressForwardWalkAfterRecovery(deps)) {
 		// Forward walk suppressed; persist the learned interval so warm-start
 		// survives, then return — deferred work stays durable DETAIL_GAPs for the
@@ -8236,6 +8247,7 @@ async function walkConversationsAndMessages(
 		conversationsToSync,
 		messageDetailConversations,
 		backfill,
+		listExhausted,
 		conversationsListTruncated,
 		messagesListTruncated,
 		conversationsBackfillIds,
@@ -8261,6 +8273,8 @@ async function walkConversationsAndMessages(
 	}
 
 	let messageDetailDeferred = false;
+	let messageDetailsComplete = !wantsMessages;
+	let conversationDetailsComplete = false;
 	if (wantsMessages) {
 		const foundMessageDetailProgressMsg = {
 			type: "PROGRESS",
@@ -8285,6 +8299,14 @@ async function walkConversationsAndMessages(
 				})
 			: null;
 		messageDetailDeferred = coverage.deferred;
+		const hydrated = new Set(coverage.hydratedKeys.map(String));
+		messageDetailsComplete =
+			!coverage.deferred &&
+			coverage.gapKeys.length === 0 &&
+			coverage.sourceUnrepresentableKeys.length === 0 &&
+			coverage.notFoundKeys.length === 0 &&
+			(notFound?.table.length ?? 0) === 0 &&
+			messageDetailConversations.every((c) => hydrated.has(c.id));
 		await emitMessagesCoverageAndState(deps, {
 			messageDetailConversations,
 			coverage,
@@ -8352,12 +8374,32 @@ async function walkConversationsAndMessages(
 		// fabricate completion the same way the malformed-200 defect did upstream.
 		// Rows still owed a detail read are considered but not covered.
 		if (!conversationsListTruncated) {
+			const covered = countRowsRead(conversationsToSync, progress, settled);
 			await deps.emit(
-				makeConversationListCoverage(
-					conversationsToSync.length,
-					countRowsRead(conversationsToSync, progress, settled),
-				),
+				makeConversationListCoverage(conversationsToSync.length, covered),
 			);
+			// The messages pass can leave gaps for rows counted as taken by
+			// conversations. Such a run may be covered, but is not finished.
+			conversationDetailsComplete =
+				messageDetailsComplete &&
+				!outcome.deferred &&
+				outcome.failed.size === 0 &&
+				covered === conversationsToSync.length;
+		}
+	}
+	// The independent primary walk is folded into each stream's truncation
+	// flag. A list watermark, pending suffix, or detail debt is not an end.
+	if (
+		listExhausted &&
+		backfill === null &&
+		!recoveryStillPending &&
+		!emittedDetailGap
+	) {
+		if (wantsMessages && !messagesListTruncated && messageDetailsComplete) {
+			deps.declareFinished?.("messages");
+		}
+		if (wantsConversations && conversationDetailsComplete) {
+			deps.declareFinished?.("conversations");
 		}
 	}
 }
@@ -8519,7 +8561,8 @@ async function emitConversationsWithDetail(
 			failed: ReadonlySet<string>,
 		) => void;
 	},
-): Promise<{ settled: Set<string>; failed: Set<string> }> {
+): Promise<{ settled: Set<string>; failed: Set<string>; deferred: boolean }> {
+	let deferred = false;
 	const settled = new Set<string>();
 	const failed = new Set<string>();
 	const listOnly = new Set(plan.listOnly.map((c) => c.id));
@@ -8535,7 +8578,7 @@ async function emitConversationsWithDetail(
 	};
 	if (fetchDetail && plan.toRead.length > 0) {
 		let settledAtCheckpoint = 0;
-		await runMessagesAndConversationsWithDetail(
+		const coverage = await runMessagesAndConversationsWithDetail(
 			conversationDetailOnlyDeps(deps, (c, outcome) => {
 				if (outcome === "retry") {
 					failed.add(c.id);
@@ -8555,13 +8598,14 @@ async function emitConversationsWithDetail(
 			emitOnce,
 			pacing,
 		);
+		deferred = coverage.deferred;
 	}
 	for (const c of plan.listOnly) {
 		if (!emitted.has(c.id)) {
 			await emitOnce(c, null);
 		}
 	}
-	return { settled, failed };
+	return { settled, failed, deferred };
 }
 
 /**
@@ -8805,6 +8849,7 @@ export async function collectChatGpt(
 		sleep: (milliseconds) =>
 			new Promise((resolve) => setTimeout(resolve, milliseconds)),
 		detailGaps: ctx.detailGaps,
+		declareFinished: ctx.declareFinished,
 		emit,
 		emitRecord,
 		isRecordSelected: ctx.isRecordSelected,

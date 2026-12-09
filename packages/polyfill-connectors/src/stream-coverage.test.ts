@@ -154,6 +154,7 @@ for (const [label, bounds] of [
 	test(`coverage rejects a report from a scoped read: ${label}`, () => {
 		assert.deepEqual(read([record, complete], { name: "s", ...bounds }), {
 			covered: [],
+			finished: [],
 			wholeStreamEvidence: {},
 		});
 	});
@@ -172,4 +173,91 @@ test("scope normalization rejects duplicates and unknown names", () => {
 		() => normalizeRequestedScopes([{ name: "x" }], new Set(["s"])),
 		/unknown requested stream: x/,
 	);
+});
+
+test("declared natural completion never substitutes for inferred whole proof", () => {
+	const observer = new StreamCoverageObserver(
+		new Map([
+			["s", { name: "s" }],
+			["silent", { name: "silent" }],
+			["proved", { name: "proved" }],
+		]),
+	);
+	observer.observe(record);
+	observer.observe(state);
+	observer.observe(buildFullScanCoverageMessage("proved", 0));
+	observer.declareFinished?.("s");
+	observer.declareFinished?.("s");
+	observer.declareFinished?.("unrequested");
+	assert.deepEqual(observer.finish().covered, ["proved"]);
+	assert.deepEqual(Object.keys(observer.finish().wholeStreamEvidence), [
+		"proved",
+	]);
+	assert.deepEqual(observer.finish().finished, ["s"]);
+});
+
+const incompleteCases = [
+	["detail gap", gap],
+	["collection skip", skipped],
+	["backlog defer", { ...skipped, reason: "stream_collection_deferred" }],
+	[
+		"retryable skip",
+		{ ...skipped, reason: "temporary_unavailable", retryable: true },
+	],
+	["uncovered detail", { ...windowReceipt, considered: 2 }],
+	[
+		"unaccounted inventory",
+		{
+			type: "STREAM_EVIDENCE",
+			stream: "s",
+			considered: 1,
+			outcomes: { emitted: 0, unchanged: 0, gapped: 0, unaccounted: 1 },
+		},
+	],
+	["whole count contradicting retained rows", complete],
+] as const;
+for (const [label, blocker] of incompleteCases) {
+	test("a declared end is withheld after " + label, () => {
+		const observer = new StreamCoverageObserver(
+			new Map([["s", { name: "s" }]]),
+		);
+		observer.declareFinished?.("s");
+		observer.observe(blocker);
+		assert.deepEqual(observer.finish().covered, []);
+		assert.deepEqual(observer.finish().finished, []);
+	});
+}
+
+test("a retained row with a shape notice can still be explicitly finished", () => {
+	const observer = new StreamCoverageObserver(new Map([["s", { name: "s" }]]));
+	observer.observe(record);
+	observer.observe(shape);
+	observer.observe(complete);
+	observer.declareFinished?.("s");
+	assert.deepEqual(observer.finish().covered, ["s"]);
+	assert.deepEqual(observer.finish().finished, ["s"]);
+});
+
+test("natural completion excludes bounded, host-withheld and recovery-only streams", () => {
+	const requested = new Map<string, StreamScope>([
+		["unbounded", { name: "unbounded" }],
+		["bounded", { name: "bounded", resources: ["one"] }],
+		["host_bounded", { name: "host_bounded" }],
+		["host_withheld", { name: "host_withheld" }],
+	]);
+	for (const recoveryOnly of [false, true]) {
+		const observer = new StreamCoverageObserver(
+			requested,
+			recoveryOnly,
+			new Set(["host_bounded"]),
+		);
+		for (const name of requested.keys()) {
+			observer.declareFinished?.(name);
+		}
+		assert.deepEqual(observer.finish().covered, []);
+		assert.deepEqual(
+			observer.finish(new Set(["host_withheld"])).finished,
+			recoveryOnly ? [] : ["unbounded"],
+		);
+	}
 });
