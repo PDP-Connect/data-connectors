@@ -29114,7 +29114,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.43",
+				"version": "1.0.44",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -29161,6 +29161,11 @@
 								"id": {
 									"type": "string"
 								},
+								"title": {
+									"type": ["string", "null"],
+									"description": "A one-line name for the trip: the pickup place to the dropoff place, or the one that is known, or the vehicle type when no place is known. Absent when the trip carries none of them.",
+									"x_pdpp_role": "primary-title"
+								},
 								"status": {
 									"type": ["string", "null"]
 								},
@@ -29187,7 +29192,14 @@
 									"type": ["string", "null"]
 								},
 								"fare_total_cents": {
-									"type": ["integer", "null"]
+									"type": ["integer", "null"],
+									"x_pdpp_role": "amount",
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency"
+								},
+								"currency": {
+									"type": ["string", "null"],
+									"description": "ISO 4217 code read from the symbol on the fare total. Absent when the symbol is missing or ambiguous."
 								},
 								"distance_meters": {
 									"type": ["number", "null"]
@@ -29220,7 +29232,7 @@
 						"incremental": true,
 						"query": {
 							"search": {
-								"lexical_fields": ["driver_name"]
+								"lexical_fields": ["title", "driver_name"]
 							},
 							"range_filters": {
 								"requested_at": ["gte", "gt", "lte", "lt"],
@@ -29252,6 +29264,17 @@
 								},
 								"trip_id": {
 									"type": "string"
+								},
+								"title": {
+									"type": ["string", "null"],
+									"description": "The trip's one-line name when the trip was read in the same run, else the receipt total. Absent when neither is known.",
+									"x_pdpp_role": "primary-title"
+								},
+								"requested_at": {
+									"type": ["string", "null"],
+									"format": "date-time",
+									"description": "When the trip was requested, carried in from the trip read in the same run. Absent when the trip was not read.",
+									"x_pdpp_role": "event-time"
 								},
 								"currency": {
 									"type": ["string", "null"]

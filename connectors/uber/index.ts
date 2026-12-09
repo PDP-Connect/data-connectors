@@ -632,6 +632,9 @@ export async function collectAllStreams(
 				return "budget";
 			}
 			let getTrip: UberGetTripResult | undefined;
+			let tripForReceipt:
+				| { title: string | null; requestedAt: string | null }
+				| undefined;
 			if (wantTrips && !tripsPaused) {
 				try {
 					getTrip = await retryTripDetail(
@@ -656,6 +659,13 @@ export async function collectAllStreams(
 					? tripRecord(tripId, getTrip.trip, getTrip.receipt)
 					: null;
 				if (record) {
+					tripForReceipt = {
+						title: typeof record.title === "string" ? record.title : null,
+						requestedAt:
+							typeof record.requested_at === "string"
+								? record.requested_at
+								: null,
+					};
 					await emitRecord("trips", record);
 					tripsHydrated.push(tripId);
 					saved = true;
@@ -685,7 +695,7 @@ export async function collectAllStreams(
 					receiptsGap ||= receiptsPaused;
 					if (!receiptsPaused) failedReceipts += 1;
 				}
-				const receipt = receiptRecord(tripId, fareBreakdown);
+				const receipt = receiptRecord(tripId, fareBreakdown, tripForReceipt);
 				if (receipt) {
 					await emitRecord("receipts", receipt);
 					saved = true;
