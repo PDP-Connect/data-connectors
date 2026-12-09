@@ -14,7 +14,6 @@
  * LOCATION, DESCRIPTION, UID, ORGANIZER, ATTENDEE, RRULE, STATUS.
  */
 
-import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -26,8 +25,7 @@ import {
 	advanceCursor,
 	buildEventRecord,
 	ICS_EXT_RE,
-	isBeforeCursor,
-	parseIcs,
+	parseIcsWithStatus,
 	RETRYABLE_FETCH_RE,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
@@ -41,30 +39,49 @@ async function fetchIcs(url: string): Promise<string> {
 	return res.text();
 }
 
-/**
- * Read every .ics file inside `dir` (if it exists) into an IcsSource.
- * Silently swallows read errors — matches the prior inline try/catch
- * behavior in collect() before decomposition.
- */
-async function loadLocalSources(dir: string): Promise<IcsSource[]> {
+interface SourceRead {
+	sources: IcsSource[];
+	incomplete: boolean;
+}
+
+async function loadLocalSources(
+	dir: string,
+	emit: (msg: EmittedMessage) => Promise<void>,
+): Promise<SourceRead> {
 	const sources: IcsSource[] = [];
-	if (!existsSync(dir)) {
-		return sources;
-	}
+	let files: string[];
 	try {
-		const files = (await readdir(dir)).filter((f) =>
-			f.toLowerCase().endsWith(".ics"),
-		);
-		for (const f of files) {
+		files = (await readdir(dir)).filter((name) => ICS_EXT_RE.test(name)).sort();
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT")
+			return { sources, incomplete: false };
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "events",
+			reason: "source_incomplete",
+			message:
+				"Could not read the calendar import folder. Check access and sync again.",
+		});
+		return { sources, incomplete: true };
+	}
+	let incomplete = false;
+	for (const file of files) {
+		try {
 			sources.push({
-				name: f.replace(ICS_EXT_RE, ""),
-				text: await readFile(join(dir, f), "utf8"),
+				name: file.replace(ICS_EXT_RE, ""),
+				text: await readFile(join(dir, file), "utf8"),
+			});
+		} catch {
+			incomplete = true;
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "events",
+				reason: "source_incomplete",
+				message: `Could not read ${JSON.stringify(file)}. Check access and sync again.`,
 			});
 		}
-	} catch {
-		/* ignore — fall through with whatever we collected */
 	}
-	return sources;
+	return { sources, incomplete };
 }
 
 /**
@@ -74,23 +91,25 @@ async function loadLocalSources(dir: string): Promise<IcsSource[]> {
 async function loadSubscriptionSources(
 	urls: readonly string[],
 	emit: (msg: EmittedMessage) => Promise<void>,
-): Promise<IcsSource[]> {
+): Promise<SourceRead> {
 	const sources: IcsSource[] = [];
+	let incomplete = false;
 	for (const url of urls) {
 		try {
 			const text = await fetchIcs(url);
 			sources.push({ name: new URL(url).hostname, text });
-		} catch (e) {
-			const msg = e instanceof Error ? e.message : String(e);
+		} catch {
+			incomplete = true;
 			await emit({
 				type: "SKIP_RESULT",
 				stream: "events",
 				reason: "ics_fetch_failed",
-				message: msg,
+				message:
+					"Could not read a calendar subscription. Check its address and sync again.",
 			});
 		}
 	}
-	return sources;
+	return { sources, incomplete };
 }
 
 function readSubscriptionUrls(): string[] {
@@ -103,7 +122,6 @@ function readSubscriptionUrls(): string[] {
 /** Cursor state mutated while iterating sources. */
 interface EventCursor {
 	latest: string | undefined;
-	since: string | undefined;
 }
 
 export async function emitEventsFromSource(
@@ -111,23 +129,22 @@ export async function emitEventsFromSource(
 	cursor: EventCursor,
 	emitRecord: (stream: string, rec: Record<string, unknown>) => Promise<void>,
 	progress: (message: string, opts?: { stream?: string }) => Promise<void>,
-): Promise<number> {
+): Promise<{ malformed: boolean; unreadable: number }> {
 	await progress(`Parsing ${src.name}`, { stream: "events" });
-	const events = parseIcs(src.text, src.name);
+	const parsed = parseIcsWithStatus(src.text, src.name);
 	let unreadable = 0;
-	for (const e of events) {
+	for (const e of parsed.events) {
 		const rec = buildEventRecord(e, src.name);
 		if (!rec) {
 			unreadable += 1;
 			continue;
 		}
-		if (isBeforeCursor(rec.start, cursor.since)) {
-			continue;
-		}
 		cursor.latest = advanceCursor(cursor.latest, rec.start);
+		// Re-read the entire input so a later-added older event is not skipped.
+		// Preserve the existing ID formula; a moved start still has a new ID.
 		await emitRecord("events", { ...rec });
 	}
-	return unreadable;
+	return { malformed: parsed.incomplete, unreadable };
 }
 
 runConnector({
@@ -139,11 +156,13 @@ runConnector({
 			process.env.ICAL_IMPORT_DIR || join(homedir(), ".pdpp/imports/ical");
 		const subscriptionUrls = readSubscriptionUrls();
 
-		const localSources = await loadLocalSources(dir);
+		const localSources = await loadLocalSources(dir, emit);
 		const remoteSources = await loadSubscriptionSources(subscriptionUrls, emit);
-		const sources = [...localSources, ...remoteSources];
+		const sources = [...localSources.sources, ...remoteSources.sources];
+		const incomplete = localSources.incomplete || remoteSources.incomplete;
 
 		if (!sources.length) {
+			if (incomplete) return;
 			await emit({
 				type: "SKIP_RESULT",
 				stream: "events",
@@ -155,23 +174,42 @@ runConnector({
 
 		const typedState = state as IcalState;
 		const cursor: EventCursor = {
-			since: typedState.events?.latest_start,
 			latest: typedState.events?.latest_start,
 		};
 
+		let malformedEvents = false;
 		let unreadable = 0;
 		for (const src of sources) {
-			unreadable += await emitEventsFromSource(src, cursor, emitRecord, progress);
+			const result = await emitEventsFromSource(
+				src,
+				cursor,
+				emitRecord,
+				progress,
+			);
+			malformedEvents ||= result.malformed;
+			unreadable += result.unreadable;
+		}
+		if (malformedEvents) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "events",
+				reason: "calendar_events_incomplete",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				message:
+					"A calendar source had unreadable events. Export or download it again, then retry sync.",
+			});
 		}
 		if (unreadable > 0) {
 			await emit({
 				type: "SKIP_RESULT",
 				stream: "events",
 				reason: "invalid_record",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
 				message: `Skipped ${unreadable} unreadable calendar event(s) with no UID or usable start time.`,
 			});
 		}
 
+		if (incomplete || malformedEvents || unreadable > 0) return;
 		await emit({
 			type: "STATE",
 			stream: "events",

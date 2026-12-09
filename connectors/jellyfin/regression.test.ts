@@ -78,13 +78,18 @@ function makeContext({
 	};
 }
 
-/** Minimal Jellyfin-shaped fake server: System/Info, Users, one library's Views, and a
+/** Minimal Jellyfin-shaped fake server: System/Info, Users, library Views, and a
  *  paginated Items endpoint driven by an injected page-producing function. */
 function startPagedServer(
-	pageForStartIndex: (startIndex: number) => {
+	pageForStartIndex: (
+		startIndex: number,
+		libraryId: string,
+	) => {
 		items: { Id: string; Name: string }[];
 		total: number;
+		raw?: string;
 	},
+	options: { libraryIds?: readonly string[]; onViews?: () => void } = {},
 ): Promise<{ stop: () => Promise<void>; url: Promise<string> }> {
 	let server: any;
 	let port = 0;
@@ -112,8 +117,15 @@ function startPagedServer(
 			}
 
 			if (path === "/Users/user-123/Views") {
+				options.onViews?.();
 				res.writeHead(200);
-				res.end(JSON.stringify({ Items: [{ Id: "lib1", Name: "Lib1" }] }));
+				res.end(
+					JSON.stringify({
+						Items: options.libraryIds?.map((id) => ({ Id: id, Name: id })) ?? [
+							{ Id: "lib1", Name: "Lib1" },
+						],
+					}),
+				);
 				return;
 			}
 
@@ -123,9 +135,14 @@ function startPagedServer(
 					url.searchParams.get("StartIndex") || "0",
 					10,
 				);
-				const { items, total } = pageForStartIndex(startIndex);
+				const { items, total, raw } = pageForStartIndex(
+					startIndex,
+					url.searchParams.get("ParentId") ?? "",
+				);
 				res.writeHead(200);
-				res.end(JSON.stringify({ Items: items, TotalRecordCount: total }));
+				res.end(
+					raw ?? JSON.stringify({ Items: items, TotalRecordCount: total }),
+				);
 				return;
 			}
 
@@ -280,7 +297,7 @@ test("regression: distinct pages that happen to share a first item ID must still
 		let threwError = false;
 		let errorMsg = "";
 
-		const { ctx, records } = makeContext({
+		const { ctx, records, messages } = makeContext({
 			credentials: { base_url: baseUrl, secret: "test-key" },
 			streams: [{ name: "items" }],
 		});
@@ -300,7 +317,205 @@ test("regression: distinct pages that happen to share a first item ID must still
 			1000,
 			`Should emit all 1000 items, got ${itemRecords.length}`,
 		);
+		const coverage = messages.find(
+			(
+				message,
+			): message is Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }> =>
+				message.type === "DETAIL_COVERAGE" && message.stream === "items",
+		);
+		assert.equal(
+			coverage?.covered,
+			999,
+			"the repeated ID cannot prove a distinct item",
+		);
+		assert.ok(
+			messages.some(
+				(message) =>
+					message.type === "SKIP_RESULT" && message.stream === "items",
+			),
+		);
+		assert.ok(
+			!messages.some(
+				(message) => message.type === "STATE" && message.stream === "items",
+			),
+		);
 	} finally {
 		await server.stop();
 	}
+});
+
+test("a short library keeps items partial even when another returns extra IDs", async () => {
+	const server = await startPagedServer(
+		(_offset, libraryId) => ({
+			items: (libraryId === "A" ? ["a", "a"] : ["b", "c"]).map((id) => ({
+				Id: id,
+				Name: id,
+			})),
+			total: libraryId === "A" ? 2 : 1,
+		}),
+		{ libraryIds: ["A", "B"] },
+	);
+	try {
+		const { ctx, messages, records } = makeContext({
+			credentials: { base_url: await server.url, secret: "synthetic-test-key" },
+			streams: [{ name: "items" }],
+		});
+		await collect(ctx);
+		assert.deepEqual(
+			records.map(({ data }) => data.id),
+			["a", "a", "b", "c"],
+		);
+		assert.ok(
+			messages.every(
+				(message) => message.type !== "STATE" || message.stream !== "items",
+			),
+			"an extra ID in library B cannot earn a checkpoint for library A",
+		);
+		const skip = messages.find(
+			(message) => message.type === "SKIP_RESULT" && message.stream === "items",
+		);
+		assert.ok(skip?.type === "SKIP_RESULT");
+		assert.deepEqual(skip.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
+		const coverage = messages.find(
+			(message) =>
+				message.type === "DETAIL_COVERAGE" && message.stream === "items",
+		);
+		assert.ok(coverage?.type === "DETAIL_COVERAGE");
+		assert.equal(coverage.considered, 3);
+		assert.equal(coverage.covered, 2);
+	} finally {
+		await server.stop();
+	}
+});
+
+test("a short nonfinal Jellyfin page advances by rows returned", async () => {
+	const offsets: number[] = [];
+	const server = await startPagedServer((offset) => {
+		offsets.push(offset);
+		return {
+			items: (offset === 0
+				? ["one"]
+				: offset === 1
+					? ["two", "three"]
+					: []
+			).map((id) => ({ Id: id, Name: id })),
+			total: 3,
+		};
+	});
+	try {
+		const { ctx, records } = makeContext({
+			credentials: { base_url: await server.url, secret: "synthetic-test-key" },
+			streams: [{ name: "items" }],
+		});
+		await collect(ctx);
+		assert.deepEqual(offsets, [0, 1]);
+		assert.equal(records.length, 3);
+	} finally {
+		await server.stop();
+	}
+});
+
+test("an empty nonfinal page fails and does not skip already-covered libraries", async () => {
+	const server = await startPagedServer(() => ({ items: [], total: 1 }));
+	try {
+		const { ctx, messages } = makeContext({
+			credentials: { base_url: await server.url, secret: "synthetic-test-key" },
+			streams: [{ name: "libraries" }, { name: "items" }],
+		});
+		await assert.rejects(collect(ctx), /empty nonfinal page/);
+		assert.deepEqual(
+			messages.filter((m) => m.type === "SKIP_RESULT").map((m) => m.stream),
+			["items"],
+		);
+	} finally {
+		await server.stop();
+	}
+});
+
+test("a run shares the Views fetch and only an unreadable items reply is retryable", async () => {
+	let views = 0;
+	const server = await startPagedServer(
+		() => ({ items: [], total: 0, raw: "<unreadable provider fixture>" }),
+		{
+			onViews: () => {
+				views += 1;
+			},
+		},
+	);
+	try {
+		const { ctx, messages } = makeContext({
+			credentials: { base_url: await server.url, secret: "synthetic-test-key" },
+			streams: [{ name: "libraries" }, { name: "items" }],
+		});
+		await assert.rejects(collect(ctx), /jellyfin_malformed_response/);
+		assert.equal(views, 1);
+		const skipped = messages.filter((msg) => msg.type === "SKIP_RESULT");
+		assert.equal(skipped.length, 1);
+		assert.equal(skipped[0]?.stream, "items");
+		assert.equal(skipped[0]?.reason, "jellyfin_malformed_response");
+		assert.deepEqual(skipped[0]?.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
+	} finally {
+		await server.stop();
+	}
+});
+
+test("plain HTTP is allowed on the bracketed IPv6 loopback", async (t) => {
+	const fetch = t.mock.method(globalThis, "fetch", async (input: URL) => {
+		const url = new URL(input);
+		assert.equal(url.origin, "http://[::1]:8096");
+		if (url.pathname === "/System/Info")
+			return Response.json({
+				Id: "server",
+				ServerName: "Synthetic",
+				Version: "10.11.11",
+			});
+		if (url.pathname === "/Users")
+			return Response.json([{ Id: "user-123", Name: "Test" }]);
+		if (url.pathname === "/Users/Me") return Response.json({ Id: "user-123" });
+		assert.equal(url.pathname, "/Users/user-123/Views");
+		return Response.json({ Items: [{ Id: "lib1", Name: "Library" }] });
+	});
+	const { ctx, records } = makeContext({
+		credentials: {
+			base_url: "http://[::1]:8096",
+			secret: "synthetic-test-key",
+		},
+		streams: [{ name: "libraries" }],
+	});
+	await collect(ctx);
+	assert.ok(fetch.mock.callCount() >= 2);
+	assert.equal(records.length, 1);
+});
+
+test("malformed Jellyfin sign-in sends credentials once and is not retryable", async (t) => {
+	const fetch = t.mock.method(
+		globalThis,
+		"fetch",
+		async (input: string, init?: RequestInit) => {
+			assert.equal(new URL(input).pathname, "/Users/AuthenticateByName");
+			assert.equal(init?.method, "POST");
+			return new Response("{malformed");
+		},
+	);
+	const { ctx, messages } = makeContext({
+		credentials: {
+			base_url: "http://127.0.0.1:8096",
+			username: "synthetic-test-user",
+			password: "synthetic-test-password",
+		},
+		streams: [{ name: "libraries" }],
+	});
+	await assert.rejects(collect(ctx), {
+		message:
+			/jellyfin_session_failed: jellyfin_authenticate_by_name_response_malformed/,
+		retryable: false,
+	});
+	assert.equal(fetch.mock.callCount(), 1);
+	assert.ok(!messages.some((message) => message.type === "STATE"));
 });

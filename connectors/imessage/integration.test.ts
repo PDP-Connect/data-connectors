@@ -25,7 +25,11 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
-import { appleSecFromUnixMs, buildChatDbFixture } from "./fixtures.ts";
+import {
+	ADJACENT_APPLE_NANOS,
+	appleSecFromUnixMs,
+	buildChatDbFixture,
+} from "./fixtures.ts";
 import { validateRecord } from "./schemas.ts";
 
 const SYNTHETIC_MESSAGE_TIMES = {
@@ -285,8 +289,8 @@ test("iMessage emits a one-to-one conversation and a monotonic date cursor", asy
 
 		const state = states(result.messages).find((s) => s.stream === "messages");
 		assert.ok(state, "expected a messages STATE checkpoint");
-		const cursor = state.cursor as { last_apple_date: number };
-		assert.equal(cursor.last_apple_date, t0 + 60);
+		const cursor = state.cursor as { last_apple_date: string };
+		assert.equal(cursor.last_apple_date, String(t0 + 60));
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -338,9 +342,9 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 			(s) => s.stream === "messages",
 		);
 		assert.ok(firstState, "expected a messages STATE checkpoint");
-		const cursor = (firstState.cursor as { last_apple_date: number })
+		const cursor = (firstState.cursor as { last_apple_date: string })
 			.last_apple_date;
-		assert.equal(cursor, t0 + 120);
+		assert.equal(cursor, String(t0 + 120));
 
 		const second = await runImessage(
 			dbPath,
@@ -349,8 +353,12 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 			{ messages: { last_apple_date: t0 } },
 		);
 		const secondMsgs = records(second.messages, "messages");
-		assert.equal(secondMsgs.length, 1);
-		assert.equal(secondMsgs[0]?.id, "MSG-2");
+		// The message at the saved instant is replayed under its stable id so a
+		// late tie is never lost; the newer message follows it.
+		assert.deepEqual(
+			secondMsgs.map((r) => r.id),
+			["MSG-1", "MSG-2"],
+		);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -365,15 +373,37 @@ test("a zero-date message is counted in the unusable-date skip", async () => {
 			chatIds: [1],
 			handles: [{ id: "+15551234567", rowid: 10 }],
 			messages: [
-				{ chatId: 1, dateAppleSec: 0, guid: "ZERO", handleRowid: 10, isFromMe: false, rowid: 1, text: "undated" },
-				{ chatId: 1, dateAppleSec: dated, guid: "DATED", handleRowid: 10, isFromMe: false, rowid: 2, text: "dated" },
+				{
+					chatId: 1,
+					dateAppleSec: 0,
+					guid: "ZERO",
+					handleRowid: 10,
+					isFromMe: false,
+					rowid: 1,
+					text: "undated",
+				},
+				{
+					chatId: 1,
+					dateAppleSec: dated,
+					guid: "DATED",
+					handleRowid: 10,
+					isFromMe: false,
+					rowid: 2,
+					text: "dated",
+				},
 			],
 		});
 		const result = await runImessage(dbPath, ["messages"]);
-		assert.deepEqual(records(result.messages, "messages").map((row) => row.id), ["DATED"]);
-		const missing = skips(result.messages).filter((m) => m.reason === "message_date_unusable");
+		assert.deepEqual(
+			records(result.messages, "messages").map((row) => row.id),
+			["DATED"],
+		);
+		const missing = skips(result.messages).filter(
+			(m) => m.reason === "message_date_unusable",
+		);
 		assert.equal(missing.length, 1);
 		assert.match(missing[0]?.message ?? "", /Skipped 1 message/);
+		assert.ok(states(result.messages).every((s) => s.stream !== "messages"));
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -415,8 +445,10 @@ test("scan progress counts only emitted messages", async () => {
 		// fabricated wall-clock timestamp.
 		assert.equal(msgs.length, 1);
 		assert.equal(msgs[0]?.id, "MSG-1");
-		const progress = result.messages.filter((m): m is Extract<EmittedMessage, { type: "PROGRESS" }> =>
-			m.type === "PROGRESS" && /^Imported \d+ messages$/.test(m.message ?? ""),
+		const progress = result.messages.filter(
+			(m): m is Extract<EmittedMessage, { type: "PROGRESS" }> =>
+				m.type === "PROGRESS" &&
+				/^Imported \d+ messages$/.test(m.message ?? ""),
 		);
 		assert.equal(progress.at(-1)?.message, `Imported ${msgs.length} messages`);
 
@@ -425,12 +457,7 @@ test("scan progress counts only emitted messages", async () => {
 		assert.equal(skip?.reason, "message_date_unusable");
 		assert.match(skip?.message ?? "", /Skipped 1 message/);
 
-		// Cursor is unaffected by the skipped row (stays at the dated message).
-		const state = states(result.messages).find((s) => s.stream === "messages");
-		assert.ok(state, "expected a messages STATE checkpoint");
-		const cursor = (state.cursor as { last_apple_date: number })
-			.last_apple_date;
-		assert.equal(cursor, t0);
+		assert.ok(states(result.messages).every((s) => s.stream !== "messages"));
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -621,6 +648,84 @@ test("iMessage SKIP_RESULTs the participants stream when chat_handle_join is abs
 		);
 		assert.ok(skip, "expected a participants SKIP_RESULT");
 		assert.equal(skip?.reason, "chat_handle_join_table_missing");
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage keeps messages when their conversation links table is missing", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	const t0 = appleSecFromUnixMs(Date.parse("2024-06-05T13:00:00.000Z"));
+	try {
+		buildChatDbFixture(dbPath, {
+			chatIds: [1],
+			handles: [{ id: "+15551234567", rowid: 10 }],
+			messages: [
+				{
+					chatId: 1,
+					dateAppleSec: t0,
+					guid: "MSG-1",
+					handleRowid: 10,
+					isFromMe: false,
+					rowid: 1,
+					text: "first",
+				},
+				{
+					chatId: 1,
+					dateAppleSec: t0 + 1,
+					guid: "MSG-2",
+					handleRowid: 10,
+					isFromMe: false,
+					rowid: 2,
+					text: "second",
+				},
+			],
+		});
+		const db = new DatabaseSync(dbPath);
+		try {
+			db.exec("DROP TABLE chat_message_join");
+		} finally {
+			db.close();
+		}
+
+		const { messages } = await runImessage(dbPath, [
+			"messages",
+			"participants",
+			"attachments",
+		]);
+		assert.deepEqual(
+			records(messages, "messages").map((r) => r.chat_id),
+			[null, null],
+		);
+		// The cursor stays put so the next run can restore each chat link.
+		assert.equal(
+			states(messages).some((s) => s.stream === "messages"),
+			false,
+		);
+		assert.equal(records(messages, "participants").length, 0);
+		assert.equal(
+			states(messages).some((s) => s.stream === "participants"),
+			false,
+		);
+		const unavailable = skips(messages).filter(
+			(s) => s.reason === "chat_message_join_table_missing",
+		);
+		assert.deepEqual(unavailable.map((s) => s.stream).sort(), [
+			"attachments",
+			"messages",
+			"participants",
+		]);
+		assert.equal(
+			states(messages).some((s) => s.stream === "attachments"),
+			false,
+		);
+		for (const skip of unavailable) {
+			assert.deepEqual(skip.recovery_hint, {
+				action: "retry_by_runtime",
+				retryable: true,
+			});
+		}
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -1639,10 +1744,54 @@ test("iMessage emits messages without the optional chat join table", async () =>
 			records(result.messages, "messages").map((row) => [row.id, row.chat_id]),
 			[["fixture-1", null]],
 		);
-		assert.deepEqual(
-			states(result.messages).find((row) => row.stream === "messages")?.cursor,
-			{ last_apple_date: 1 },
+		assert.equal(
+			states(result.messages).some((row) => row.stream === "messages"),
+			false,
 		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage reads tied and adjacent nanoseconds then a newer seconds-format date", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-exact-time-"));
+	const dbPath = join(dir, "chat.db");
+	try {
+		buildChatDbFixture(dbPath, {
+			chatIds: [1],
+			handles: [{ id: "synthetic", rowid: 10 }],
+			messages: [
+				ADJACENT_APPLE_NANOS[0],
+				ADJACENT_APPLE_NANOS[1],
+				800_000_001,
+				0,
+			].map((dateAppleSec, i) => ({
+				dateAppleSec,
+				chatId: 1,
+				guid: `message-${i}`,
+				handleRowid: 10,
+				isFromMe: false,
+				rowid: i + 1,
+				text: "synthetic",
+			})),
+		});
+		const fresh = await runImessage(dbPath, ["messages"]);
+		assert.ok(
+			skips(fresh.messages).some(
+				(row) => row.reason === "message_date_unusable",
+			),
+		);
+		const { messages } = await runImessage(
+			dbPath,
+			["messages"],
+			{},
+			{ messages: { last_apple_date: ADJACENT_APPLE_NANOS[0].toString() } },
+		);
+		assert.deepEqual(
+			records(messages, "messages").map((row) => row.id),
+			["message-0", "message-1", "message-2"],
+		);
+		assert.ok(states(messages).every((row) => row.stream !== "messages"));
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -1678,9 +1827,8 @@ test("an undated message in two chats is counted once", async () => {
 		);
 		assert.equal(unusable.length, 1);
 		assert.match(unusable[0]?.message ?? "", /Skipped 1 message/);
-		assert.deepEqual(
-			states(result.messages).find((row) => row.stream === "messages")?.cursor,
-			{ last_apple_date: saved },
+		assert.ok(
+			states(result.messages).every((row) => row.stream !== "messages"),
 		);
 	} finally {
 		await rm(dir, { force: true, recursive: true });

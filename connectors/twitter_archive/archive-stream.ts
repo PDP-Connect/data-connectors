@@ -76,7 +76,7 @@ export async function* streamJsArchive(path: string): AsyncGenerator<unknown> {
 		highWaterMark: READ_BUFFER_SIZE,
 	});
 
-	let head = "";
+	let prefixHasText = false;
 	let started = false;
 
 	for await (const chunk of stream as AsyncIterable<string | Buffer>) {
@@ -86,14 +86,13 @@ export async function* streamJsArchive(path: string): AsyncGenerator<unknown> {
 		if (started) {
 			toFeed = text;
 		} else {
-			head += text;
-			toFeed = stripAssignmentPrefix(head);
-			if (toFeed === null) {
-				// Array opener not seen yet; keep buffering the prefix.
-				continue;
-			}
+			const opener = text.indexOf(ARRAY_OPEN);
+			const prefix = opener < 0 ? text : text.slice(0, opener);
+			// Discard every prefix chunk as it arrives; retain no prefix text.
+			prefixHasText ||= prefix.trim().length > 0;
+			if (opener < 0) continue;
+			toFeed = text.slice(opener);
 			started = true;
-			head = "";
 		}
 
 		feedParser(parser, toFeed);
@@ -118,7 +117,7 @@ export async function* streamJsArchive(path: string): AsyncGenerator<unknown> {
 		// Whitespace-only is treated as malformed too: a real archive always
 		// assigns an array. This mirrors the previous parser returning null for a
 		// non-array body, which the call site reports as a missing archive.
-		if (head.trim().length > 0) {
+		if (prefixHasText) {
 			throw new Error(
 				"twitter_archive: file is not a window.YTD assignment archive",
 			);

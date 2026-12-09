@@ -122,6 +122,11 @@ function idOf(value: unknown): string | null {
 	return null;
 }
 
+/** Source identity is independent of whether the rest of the row can be read. */
+export function activityModelId(model: unknown): string | null {
+	return isRecord(model) ? idOf(model.id) : null;
+}
+
 function activityTypeOf(model: Record<string, unknown>): string | null {
 	const legacy = model.type;
 	if (typeof legacy === "string" && legacy.trim() !== "") {
@@ -196,7 +201,7 @@ export function buildActivityRecord(model: unknown): ActivityRecord | null {
 	if (!isRecord(model)) {
 		return null;
 	}
-	const id = idOf(model.id);
+	const id = activityModelId(model);
 	const utc = normalizeStartTime(model.start_time);
 	if (!id || !utc) {
 		return null;

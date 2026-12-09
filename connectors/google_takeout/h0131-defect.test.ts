@@ -16,7 +16,9 @@ const emitPhotos = runInNewContext(
 	{
 		makeBlobUploadGapReporter: () => async () => {},
 		buildPhotoRecordForFile: async ({ time }: { time: string | null }) =>
-			time === null ? null : { event_time: time },
+			time === null
+				? null
+				: { record: { event_time: time }, retryableUpload: false },
 	},
 );
 

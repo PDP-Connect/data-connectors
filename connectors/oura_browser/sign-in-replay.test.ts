@@ -96,7 +96,10 @@ async function withReplay(stale: boolean, run: (page: Page, state: { signOuts: (
 				if (property === "context") return () => ({ request: {
 					get: async () => ({ status: () => scopeProbeStatuses[Math.min(dailyProbes++, scopeProbeStatuses.length - 1)], dispose: async () => {} }),
 					post: async (_url: string, options: { data: string }) => {
-						const code = new URLSearchParams(options.data).get("code") ?? "";
+						const grant = new URLSearchParams(options.data);
+						if (grant.get("grant_type") === "refresh_token")
+							return { ok: () => false, status: () => 400, json: async () => ({ error: "invalid_grant" }), dispose: async () => {} };
+						const code = grant.get("code") ?? "";
 						assert.match(code, /^synthetic-code-\d+$/);
 						assert.equal(exchangedCodes.has(code), false, "each authorization uses a fresh code");
 						exchangedCodes.add(code);

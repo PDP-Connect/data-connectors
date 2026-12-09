@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.40",
+				"version": "0.2.41",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -431,7 +431,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.85",
+				"version": "0.2.86",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -1152,7 +1152,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.0",
+				"version": "0.4.1",
 				"display_name": "Claude (Live Session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -1919,7 +1919,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -2329,7 +2329,7 @@
 				},
 				"connector_key": "apple-health",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
-				"version": "0.2.17",
+				"version": "0.2.18",
 				"display_name": "Apple Health",
 				"brand": {
 					"icon": "icon.svg",
@@ -3974,7 +3974,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.36",
+				"version": "0.1.37",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -4116,6 +4116,9 @@
 					}
 				],
 				"reason_display_messages": {
+					"photo_blob_upload_incomplete": "Some photos could not be uploaded. Retry to upload their bytes.",
+					"photo_blob_upload_needs_attention": "Some photos were rejected during upload and need attention before you retry.",
+					"photo_file_read_incomplete": "Some photo files could not be read. Retry to import them.",
 					"export_not_found": "We couldn't find an export to import",
 					"source_incomplete": "Some files weren't imported because their file type isn't supported"
 				}
@@ -4136,7 +4139,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.19",
+				"version": "0.1.20",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -4411,7 +4414,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.35",
+				"version": "0.2.36",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -5027,7 +5030,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.34",
+				"version": "0.3.35",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -6633,6 +6636,7 @@
 					"pagination_cap_truncated": "There were more ChatGPT results than we could safely page through in one run, so we stopped early",
 					"parse_error": "ChatGPT sent back a response we couldn't read",
 					"shape_check_failed": "The data didn't look like we expected",
+					"owned_list_stalled": "ChatGPT did not finish listing your saved GPTs or shared links. We will try again.",
 					"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again"
 				}
 			}
@@ -6652,7 +6656,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.38",
+				"version": "0.3.39",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -8631,7 +8635,7 @@
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.10",
+				"version": "0.1.15",
 				"display_name": "COROS (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9130,7 +9134,7 @@
 					}
 				],
 				"reason_display_messages": {
-					"collection_interrupted": "COROS Training Hub stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
+					"collection_interrupted": "Some COROS records could not be imported. The next sync retries the incomplete period.",
 					"sign_in_required": "COROS Training Hub needs you to sign in again before this can continue.",
 					"source_limit_reached": "This run read as much COROS history as one run allows. The next run continues from where this one stopped.",
 					"source_unreadable": "COROS Training Hub answered with something this connector doesn't recognise, so nothing more was read. COROS may have changed its site; please report this rather than retrying."
@@ -9611,7 +9615,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.38",
+				"version": "0.2.40",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -9810,6 +9814,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"doordash_orders_response_unreadable": "We couldn't read part of your DoorDash order history, so some orders may be missing. Sync again to retry.",
 					"doordash_orders_response_not_observed": "We couldn't read your DoorDash order history this time. This can mean your account has no orders yet, or that DoorDash changed something on their end — we'll try again on the next scheduled run.",
 					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your DoorDash order history, so older orders haven't been collected yet. Nothing was lost — the next run picks up more history.",
 					"shape_check_failed": "The data didn't look like we expected"
@@ -11254,7 +11259,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.12",
+				"version": "0.7.13",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -13769,7 +13774,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.31",
+				"version": "0.1.35",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -14026,6 +14031,13 @@
 					}
 				],
 				"reason_display_messages": {
+					"calendar_events_access_denied": "Google denied access to events in some calendars. Those calendars kept their previous sync positions.",
+					"calendar_events_rate_limited": "Google slowed some calendar reads. Those calendars kept their previous sync positions.",
+					"calendar_events_malformed_page": "A calendar event page could not be read; your previous sync position was kept",
+					"calendar_events_missing_pagination": "Google didn't confirm whether there are more events to read; your previous sync position was kept",
+					"calendar_events_repeated_page_token": "Google repeated a calendar event page; your previous sync position was kept",
+					"calendar_list_malformed_page": "The list of Google calendars could not be read",
+					"calendar_list_repeated_page_token": "Google repeated a page in its list of calendars",
 					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of this calendar, so older events haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
 				}
 			}
@@ -14979,7 +14991,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.36",
+				"version": "0.1.37",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -15293,6 +15305,9 @@
 					"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
 					"history_not_found": "We couldn't find any history to import",
 					"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
+					"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
+					"photo_blob_upload_needs_attention": "Some photos or videos could not be uploaded. Check the upload setup before trying again.",
+					"photo_file_read_incomplete": "Some photos or videos could not be read. Retry to import them.",
 					"photo_event_time_missing": "We skipped some photos or videos that have no usable date or time",
 					"photos_not_found": "We couldn't find your Google Photos export",
 					"records_not_found": "We didn't find any records to import",
@@ -16381,7 +16396,7 @@
 				},
 				"connector_key": "ical",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "Calendar (iCal)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16481,7 +16496,7 @@
 							"fields": true,
 							"resources": true
 						},
-						"incremental": true,
+						"incremental": false,
 						"query": {
 							"search": {
 								"lexical_fields": ["summary", "description", "location"],
@@ -16501,9 +16516,11 @@
 					}
 				],
 				"reason_display_messages": {
+					"calendar_events_incomplete": "A calendar source had unfinished events; export or download it again, then retry sync",
 					"ics_fetch_failed": "We couldn't download the calendar feed",
-					"invalid_record": "We skipped calendar events without a usable start time or UID",
-					"no_calendar_sources": "No calendars are configured to import from"
+					"no_calendar_sources": "No calendars are configured to import from",
+					"source_incomplete": "Some calendar files could not be read; check access and sync again",
+					"invalid_record": "We skipped calendar events without a usable start time or UID"
 				}
 			}
 		},
@@ -16746,7 +16763,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.34",
+				"version": "0.1.35",
 				"display_name": "iMessage (macOS)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16973,6 +16990,7 @@
 				"reason_display_messages": {
 					"attachment_tables_missing": "Your Messages database is missing attachment data we need",
 					"chat_handle_join_table_missing": "Your Messages database is missing chat-participant data we need",
+					"chat_message_join_table_missing": "Your Messages database is missing conversation links we need",
 					"message_date_unusable": "We skipped a message with a date we couldn't read"
 				}
 			}
@@ -17906,7 +17924,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.28",
+				"version": "0.2.29",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -18147,6 +18165,7 @@
 					"jellyfin_auth_failed": "Your Jellyfin API key or token was rejected",
 					"jellyfin_error": "We hit a problem talking to your Jellyfin server",
 					"jellyfin_http_error": "We hit a network problem talking to your Jellyfin server",
+					"jellyfin_malformed_response": "Jellyfin returned an unreadable response. Try again.",
 					"jellyfin_missing_credentials": "Jellyfin needs a server URL and API key to connect"
 				}
 			}
@@ -20930,7 +20949,7 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.62",
+				"version": "0.1.63",
 				"display_name": "Oura (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -23584,7 +23603,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.48",
+				"version": "0.2.50",
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -27731,7 +27750,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.39",
+				"version": "1.0.41",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -27914,7 +27933,7 @@
 				],
 				"reason_display_messages": {
 					"collection_interrupted": "Your export file ended earlier than expected, so some activities are missing. Ask Strava for a fresh copy of your account and upload the new download.",
-					"records_unreadable": "Some entries in your export couldn't be read and were skipped — everything else imported normally. Importing the same file again won't recover them.",
+					"records_unreadable": "Some activities in your export couldn’t be read. Import a corrected export to recover them; importing the same file won’t help.",
 					"sign_in_required": "Strava needs you to sign in again before this can continue.",
 					"source_limit_reached": "We read up to the limit this import allows, so older activities haven't been collected yet.",
 					"source_unreadable": "That file isn't a Strava export we can read. It should be the .zip Strava emails you — not one you've unzipped, and not a single activity file.",
@@ -27938,7 +27957,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.60",
+				"version": "0.1.61",
 				"display_name": "Strava (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -28887,7 +28906,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",
@@ -29049,6 +29068,8 @@
 					}
 				],
 				"reason_display_messages": {
+					"archive_malformed": "The export archive could not be read",
+					"archive_unreadable_rows": "Some export entries could not be read",
 					"archive_not_found": "We couldn't find an export archive to read",
 					"invalid_record": "We skipped archive entries that could not be read"
 				}
@@ -29069,7 +29090,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.41",
+				"version": "1.0.43",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -29172,7 +29193,7 @@
 							"fields": true,
 							"resources": true
 						},
-						"incremental": false,
+						"incremental": true,
 						"query": {
 							"search": {
 								"lexical_fields": ["driver_name"]
@@ -29187,7 +29208,7 @@
 								"group_by": ["status", "product_type"]
 							}
 						},
-						"coverage_strategy": "full_inventory",
+						"coverage_strategy": "checkpoint_window",
 						"freshness_strategy": "manual_as_of"
 					},
 					{
@@ -29243,7 +29264,7 @@
 							"fields": true,
 							"resources": true
 						},
-						"incremental": false,
+						"incremental": true,
 						"relationships": [
 							{
 								"name": "trip",
@@ -29262,13 +29283,12 @@
 							}
 						},
 						"coverage_strategy": "checkpoint_window",
-						"state_stream": "trips",
 						"freshness_strategy": "manual_as_of"
 					}
 				],
 				"reason_display_messages": {
-					"trips_deferred_page_budget": "Uber trip history stopped early to stay within a safety limit",
-					"trips_deferred_detail_budget": "Uber trip detail stopped early to stay within a safety limit",
+					"receipt_hydration_failed": "Some Uber receipts could not be read. Run again to retry them.",
+					"trips_run_budget_reached": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
 					"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",
 					"trips_detail_interrupted": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
 				}
@@ -30360,7 +30380,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.36",
+				"version": "0.2.37",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
@@ -31529,7 +31549,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.38",
+				"version": "0.1.39",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -31565,6 +31585,7 @@
 					}
 				},
 				"reason_display_messages": {
+					"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry.",
 					"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
 				},
 				"streams": [
@@ -34562,7 +34583,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.66",
+				"version": "0.2.67",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",

@@ -312,7 +312,7 @@ export function deriveGroups(
 	for (const { card, uid } of contacts) {
 		for (const category of categoriesOf(card)) {
 			const group = membersByGroup.get(category) ?? { memberUids: [] };
-			group.memberUids.push(uid);
+			group.memberUids.push(card.uid ?? uid);
 			membersByGroup.set(category, group);
 		}
 	}

@@ -11,7 +11,11 @@ import type {
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type { CalendarEvent, CalendarListEntry, EventsPage } from "./api.ts";
-import { CalendarApiError, CalendarSyncTokenExpiredError } from "./api.ts";
+import {
+	CalendarApiError,
+	CalendarSyncTokenExpiredError,
+	GoogleCalendarClient,
+} from "./api.ts";
 import { collectGoogleCalendar } from "./index.ts";
 import { calendarsSchema } from "./schemas.ts";
 
@@ -885,3 +889,240 @@ test("default getAccessToken path surfaces google_calendar_auth_failed on invali
 		globalThis.fetch = originalFetch;
 	}
 });
+
+for (const blank of [true, false]) {
+	test(`Google Calendar list distinguishes ${blank ? "a blank body" : "valid empty JSON"}`, async () => {
+		const client = new GoogleCalendarClient({
+			accessToken: "fixture",
+			fetch: async () =>
+				blank ? new Response("", { status: 200 }) : Response.json({}),
+		});
+		const run = makeContext({
+			state: { calendars: { fingerprints: { prior: "fixture" } } },
+		});
+		await collectGoogleCalendar(run.ctx, {
+			clientFactory: () => client,
+			...FAKE_TOKEN,
+		});
+		if (blank) {
+			assert.deepEqual(
+				run.messages.flatMap((m) =>
+					m.type === "SKIP_RESULT"
+						? [[m.stream, m.reason, m.recovery_hint]]
+						: [],
+				),
+				["calendars", "events"].map((stream) => [
+					stream,
+					"calendar_list_malformed_page",
+					{ action: "retry_by_runtime", retryable: true },
+				]),
+			);
+			assert.ok(
+				!run.messages.some(
+					(m) => m.type === "STATE" || m.type === "DETAIL_COVERAGE",
+				),
+			);
+		} else {
+			assert.ok(lastStateCursor(run.messages, "calendars"));
+			assert.ok(run.messages.some((m) => m.type === "DETAIL_COVERAGE"));
+			assert.ok(!run.messages.some((m) => m.type === "SKIP_RESULT"));
+		}
+		assert.deepEqual(run.records, []);
+	});
+}
+
+test("an invalid event continuation emits a skip without publishing state or coverage", async () => {
+	const client = new GoogleCalendarClient({
+		accessToken: "fixture",
+		fetch: async (url) =>
+			Response.json(
+				new URL(url).pathname.endsWith("calendarList")
+					? { items: [{ id: "primary" }] }
+					: { items: [], nextPageToken: 123 },
+			),
+	});
+	const state = { events: { primary: { sync_token: "keep-me" } } };
+	const run = makeContext({ state });
+	await collectGoogleCalendar(run.ctx, {
+		clientFactory: () => client,
+		...FAKE_TOKEN,
+	});
+	assert.ok(
+		run.messages.some(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				message.reason === "calendar_events_malformed_page",
+		),
+	);
+	assert.equal(lastStateCursor(run.messages, "events"), undefined);
+	assert.ok(
+		!run.messages.some((message) => message.type === "DETAIL_COVERAGE"),
+	);
+});
+
+test("an expired-token fallback preserves prior fingerprints and gives no coverage when completion is missing", async () => {
+	const client = new GoogleCalendarClient({
+		accessToken: "fixture",
+		fetch: async (url) => {
+			const request = new URL(url);
+			if (request.pathname.endsWith("calendarList")) {
+				return Response.json({
+					items: [{ id: "primary" }, { id: "secondary" }],
+				});
+			}
+			if (request.searchParams.has("syncToken")) {
+				return new Response(null, { status: 410 });
+			}
+			return request.pathname.endsWith("/primary/events")
+				? new Response("", { status: 200 })
+				: Response.json({ nextSyncToken: "confirmed-empty" });
+		},
+	});
+	const primary = { sync_token: "expired", fingerprints: { old: "prior" } };
+	const run = makeContext({ state: { events: { primary } } });
+	await collectGoogleCalendar(run.ctx, {
+		clientFactory: () => client,
+		...FAKE_TOKEN,
+	});
+	assert.ok(
+		run.messages.some(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				message.reason === "calendar_events_missing_pagination",
+		),
+	);
+	assert.deepEqual(lastStateCursor(run.messages, "events"), {
+		primary,
+		secondary: { sync_token: "confirmed-empty", fingerprints: {} },
+	});
+	assert.ok(
+		!run.messages.some((message) => message.type === "DETAIL_COVERAGE"),
+	);
+});
+
+test("a repeated calendar list continuation stops before publishing state", async () => {
+	let requests = 0;
+	const client = new GoogleCalendarClient({
+		accessToken: "fixture",
+		fetch: async () => {
+			assert.ok(++requests <= 2, "pagination did not stop");
+			return Response.json({
+				items: [{ id: "primary" }],
+				nextPageToken: "repeat",
+			});
+		},
+	});
+	const run = makeContext();
+	await collectGoogleCalendar(run.ctx, {
+		clientFactory: () => client,
+		...FAKE_TOKEN,
+	});
+	assert.equal(requests, 2);
+	assert.ok(
+		run.messages.some(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				message.reason === "calendar_list_repeated_page_token",
+		),
+	);
+	assert.deepEqual(run.records, []);
+	assert.ok(
+		!run.messages.some(
+			(message) =>
+				message.type === "STATE" || message.type === "DETAIL_COVERAGE",
+		),
+	);
+});
+
+test("a refusal in the middle of calendar event reads keeps each calendar at its own sync position", async () => {
+	const { CalendarApiError } = await import("./api.ts");
+	const ids = ["fixture-first", "fixture-refused", "fixture-last"];
+	const fake = new FakeCalendarClient({
+		calendars: ids.map((id) => ({
+			id,
+			summary: null,
+			primary: false,
+			accessRole: "reader",
+			timeZone: null,
+		})),
+		onListEvents(calendarId) {
+			if (calendarId === "fixture-refused")
+				throw new CalendarApiError(403, "synthetic");
+			return {
+				events: [makeEvent({ id: calendarId })],
+				nextPageToken: null,
+				nextSyncToken: "synthetic-next",
+			};
+		},
+	});
+	const prior = { sync_token: "synthetic-prior", fingerprints: {} };
+	const run = makeContext({ state: { events: { "fixture-refused": prior } } });
+	await collectGoogleCalendar(run.ctx, {
+		clientFactory: () => fake,
+		...FAKE_TOKEN,
+	});
+	assert.deepEqual(
+		fake.calls
+			.filter((call) => call.method === "listEventsPage")
+			.map((call) => (call.args as { calendarId: string }).calendarId),
+		ids,
+	);
+	assert.equal(run.records.filter((r) => r.stream === "calendars").length, 3);
+	assert.deepEqual(
+		run.records.filter((r) => r.stream === "events").map((r) => r.data.id),
+		["fixture-first", "fixture-last"],
+	);
+	assert.ok(lastStateCursor(run.messages, "calendars"));
+	const cursor = lastStateCursor(run.messages, "events") as
+		| Record<string, { sync_token?: string }>
+		| undefined;
+	assert.deepEqual(cursor?.["fixture-refused"], prior);
+	for (const id of ["fixture-first", "fixture-last"]) {
+		assert.equal(cursor?.[id]?.sync_token, "synthetic-next");
+	}
+	assert.ok(!run.messages.some((m) => m.type === "DETAIL_COVERAGE"));
+	assert.deepEqual(
+		run.messages.flatMap((m) =>
+			m.type === "SKIP_RESULT" ? [[m.stream, m.reason, m.recovery_hint]] : [],
+		),
+		[
+			[
+				"events",
+				"calendar_events_access_denied",
+				{ action: "retry_by_runtime", retryable: true },
+			],
+		],
+	);
+});
+
+for (const reason of ["rateLimitExceeded", "userRateLimitExceeded"]) {
+	test(`Calendar retries a 403 with ${reason} and saves the resulting token`, async () => {
+		let eventRequests = 0;
+		const client = new GoogleCalendarClient({
+			accessToken: "synthetic",
+			fetch: async (url) => {
+				if (url.includes("/calendarList")) {
+					return Response.json({ items: [{ id: "fixture" }] });
+				}
+				eventRequests += 1;
+				if (eventRequests === 1) {
+					return Response.json(
+						{ error: { errors: [{ reason }] } },
+						{ status: 403 },
+					);
+				}
+				return Response.json({ nextSyncToken: "synthetic-next" });
+			},
+		});
+		const run = makeContext();
+		await collectGoogleCalendar(run.ctx, {
+			clientFactory: () => client,
+			...FAKE_TOKEN,
+		});
+		assert.equal(eventRequests, 2);
+		assert.deepEqual(lastStateCursor(run.messages, "events"), {
+			fixture: { sync_token: "synthetic-next", fingerprints: {} },
+		});
+		assert.ok(!run.messages.some((m) => m.type === "SKIP_RESULT"));
+	});
+}

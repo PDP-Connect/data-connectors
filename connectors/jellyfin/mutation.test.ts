@@ -257,8 +257,9 @@ test("mutation: repeated-page detection catches non-advancing pagination", async
 });
 
 test("mutation: max-pages guard is testable with injected config", async () => {
-	// Create server that returns empty pages with huge claimed total
-	const emptyPagingServer = new (class {
+	// Create a server that advances one row per page with a huge reported total
+	const offsets: Array<string | null> = [];
+	const shortPagingServer = new (class {
 		private server: any;
 		private port = 0;
 
@@ -295,10 +296,19 @@ test("mutation: max-pages guard is testable with injected config", async () => {
 						}
 
 						if (path.includes("/Users/user-123/Items")) {
-							// Empty items but claim 1 million total (forces pagination loop)
+							// Nonempty short pages advance until the configured cap.
+							const offset = new URL(path, "http://localhost").searchParams.get(
+								"StartIndex",
+							);
+							offsets.push(offset);
 							res.writeHead(200);
 							res.end(
-								JSON.stringify({ Items: [], TotalRecordCount: 1_000_000 }),
+								JSON.stringify({
+									Items: [
+										{ Id: `item-${offset}`, Name: "Test", Type: "Movie" },
+									],
+									TotalRecordCount: 1_000_000,
+								}),
 							);
 							return;
 						}
@@ -328,7 +338,7 @@ test("mutation: max-pages guard is testable with injected config", async () => {
 		}
 	})();
 
-	const pagingUrl = await emptyPagingServer.start();
+	const pagingUrl = await shortPagingServer.start();
 
 	try {
 		// Set low max pages (3) for fast test
@@ -348,13 +358,14 @@ test("mutation: max-pages guard is testable with injected config", async () => {
 		});
 
 		assert.ok(threwError, "Max-page guard must fire on excessive pagination");
+		assert.deepEqual(offsets, ["0", "1", "2"]);
 		assert.ok(
 			errorMsg.includes("max_pages"),
 			`Expected max-pages error, got: ${errorMsg}`,
 		);
 	} finally {
 		__setMaxPagesPerStream(1000); // Restore
-		await emptyPagingServer.stop();
+		await shortPagingServer.stop();
 	}
 });
 
