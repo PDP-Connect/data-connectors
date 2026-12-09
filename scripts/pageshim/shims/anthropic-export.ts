@@ -39,6 +39,7 @@ type ExtractResult =
 			handle: string;
 			names: string[];
 			entries: Array<{ name: string; size: number }>;
+			partialErrors?: Array<{ part?: string; entry?: string; reason: string }>;
 	  }
 	| { ok: false; error: string };
 export interface ExportHostPage extends ShimPage {
@@ -63,7 +64,7 @@ let armedUrl: string | null = null;
 /** Extracted archives, keyed by the path index.ts thinks it saved to. */
 const archives = new Map<
 	string,
-	{ names: string[]; entries: Array<{ name: string; size: number }> }
+	{ names: string[]; entries: Array<{ name: string; size: number }>; incomplete: boolean }
 >();
 /** Host handle of the last extracted archive, for readSavedZipEntryChunk. */
 let activeArchiveHandle: string | null = null;
@@ -164,8 +165,18 @@ export async function savePlaywrightDownload(
 		throw new Error(
 			`The Claude export archive could not be read: ${r?.error ?? "no result"}`,
 		);
-	archives.set(path, { names: r.names, entries: r.entries });
+	archives.set(path, {
+		names: r.names,
+		entries: r.entries,
+		incomplete: (r.partialErrors?.length ?? 0) > 0,
+	});
 	activeArchiveHandle = r.handle;
+}
+
+/** The host flattens a split export, so failure reports cannot be mapped
+ * back to the streams that the failed parts might have fed. */
+export function hasPartialArchive(path: string): boolean {
+	return archives.get(path)?.incomplete === true;
 }
 
 export async function readSavedZipEntryChunk(

@@ -1746,9 +1746,8 @@ test("anthropic: export paths on the PageShim host", {
 		}
 	});
 
-	// An account with no projects: the thin host must still get both project
-	// scopes, empty, or it cannot tell "none" from "not collected".
-	await t.test("streamed result sends confirmed-empty project scopes", async () => {
+	// A flat archive with no project entries does not establish empty inventory.
+	await t.test("streamed result skips absent project scopes", async () => {
 		const streamBundle = await buildPageshim({
 			connector: "anthropic",
 			outfile: join(out, "anthropic-streamed-no-projects.js"),
@@ -1774,7 +1773,10 @@ test("anthropic: export paths on the PageShim host", {
 			});
 			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 			assert.equal(r.streamResult?.completed, true);
-			assert.deepEqual(r.streamDone.errors, []);
+			assert.deepEqual(
+				r.streamDone.errors.filter(({ code }) => code === "export_projects_missing").map(({ scope }) => scope),
+				["claude.projects", "claude.project_documents"],
+			);
 			const streamed = Object.fromEntries(
 				Object.entries(r.streamScopeFiles).map(([scope, path]) => [
 					scope,
@@ -1786,8 +1788,6 @@ test("anthropic: export paths on the PageShim host", {
 				"claude.account_plan": 1,
 				"claude.conversations": 1,
 				"claude.messages": 0,
-				"claude.projects": 0,
-				"claude.project_documents": 0,
 			});
 		} finally {
 			rmSync(spool, { recursive: true, force: true });
@@ -2179,6 +2179,46 @@ test("anthropic: host-merged eight-part export", {
 			});
 		}
 	}
+
+	await t.test("a part timeout keeps readable records and leaves the merged export incomplete", async () => {
+		const { projects: _missingPart, ...readableParts } = parts;
+		fx.reset({ zip: fx.zipOf(Object.assign({}, ...Object.values(readableParts))) });
+		const synced_at = "2026-01-01T00:00:00.000Z";
+		const pending_export = {
+			organization_id: fx.ORG,
+			nonce: fx.NONCE,
+			requested_at: time,
+		};
+		const prior = { synced_at, pending_export };
+		const run = await runHarness({
+			bundle: built.outfile,
+			scopes: c.scopes,
+			fixtures: c.fixtures,
+			initialState: { "claude.conversations": prior },
+			archivePartialErrors: [{
+				part: String(manifest.data_files.findIndex(({ category }) => category === "projects") + 1),
+				reason: "timeout",
+			}],
+			resultStreaming: true,
+			resultSpoolDirectory: spool,
+		});
+
+		assertCleanRun(run);
+		assert.deepEqual(run.ret, { ok: true });
+		assert.equal(run.calls.captureDownload, 1);
+		assert.equal(run.calls.extractZipEntries, 1);
+		assert.ok(run.calls.readZipEntryChunk > 0);
+		assert.deepEqual(run.states["claude.conversations"], prior);
+		assert.deepEqual(run.stateMessages, []);
+		assert.ok(run.streamScopeFiles["claude.conversations"]);
+		assert.ok(run.streamScopeFiles["claude.messages"]);
+		assert.equal(run.streamScopeFiles["claude.projects"], undefined);
+		assert.equal(run.streamScopeFiles["claude.project_documents"], undefined);
+		assert.deepEqual(run.streamDone.covered, ["account_plan"]);
+		assert.deepEqual(run.streamDone.errors.map(({ scope }) => scope).sort(),
+			c.scopes.filter((scope) => scope !== "claude.account_plan").sort());
+		assert.ok(run.streamDone.errors.every(({ recovery_hint }) => recovery_hint?.retryable === true));
+	});
 });
 
 // resultStreaming models the thin host, which offers page.input.
@@ -2202,6 +2242,7 @@ test(`anthropic: eight-part split export reads only supported parts through boun
 		built.outfile,
 		`"use strict";\n${readFileSync(built.outfile, "utf8")}`,
 	);
+	const accountId = "multipart-fixture-account";
 	const partData = [
 		{
 			category: "conversations",
@@ -2245,7 +2286,7 @@ test(`anthropic: eight-part split export reads only supported parts through boun
 		},
 		{
 			category: "light_metadata",
-			entry: ["users.json", [{ full_name: "Sample User" }]],
+			entry: ["users.json", [{ uuid: accountId, full_name: "Sample User" }]],
 		},
 	];
 	const manifest = JSON.parse(readFileSync(
@@ -2265,6 +2306,13 @@ test(`anthropic: eight-part split export reads only supported parts through boun
 		...c.fixtures,
 		resolve(raw) {
 			const url = new URL(raw);
+			if (url.pathname === "/api/account") {
+				return {
+					status: 200,
+					contentType: "application/json",
+					body: JSON.stringify({ uuid: accountId }),
+				};
+			}
 			if (
 				url.pathname ===
 				"/api/organizations/org-syn-0000-0000-0000-000000000001/export_data"
@@ -4852,44 +4900,4 @@ test("chatgpt: a phone run saves its checkpoints and the next run resumes from t
 		fx.pageshimCase.emptyExportSummary,
 		"nothing changed since the saved checkpoint, so nothing is collected again",
 	);
-});
-
-test("Claude pending export keeps its resume reference without proving scope coverage", async () => {
-	const { CollectionOutcome } = await import("./collection-outcome.ts");
-	const { deferPendingClaudeExport } = await import("./anthropic-export-pending.ts");
-	const cursor = {
-		synced_at: "2026-01-01T00:00:00Z",
-		pending_export: {
-			organization_id: "fixture-org",
-			nonce: "fixture-nonce",
-			requested_at: "2026-01-02T00:00:00Z",
-		},
-	};
-	const finish = (transform, reason = "export_pending", retryable = true) => {
-		const staged = new CollectionOutcome("claude.", ["conversations", "messages"]);
-		staged.checkpoint("conversations", cursor);
-		for (const stream of ["conversations", "messages"]) {
-			staged.skip(transform({
-				type: "SKIP_RESULT",
-				stream,
-				reason,
-				message: "Export is still pending.",
-				recovery_hint: { action: "retry_by_runtime", retryable },
-			}));
-		}
-		return staged.finalize(new Set(), new Set());
-	};
-	assert.equal(finish((message) => message).streams[0].checkpoint, undefined);
-	const pending = finish(deferPendingClaudeExport);
-	assert.deepEqual(pending.streams[0].checkpoint, { cursor });
-	assert.equal(pending.streams[1].checkpoint, undefined);
-	assert.ok(pending.streams.every((stream) => !stream.confirmedEmptyInventory));
-	assert.equal(pending.partial, true);
-	for (const error of pending.errors) {
-		assert.equal(error.code, "export_pending_deferred");
-		assert.equal(error.errorClass, "partial");
-		assert.deepEqual(error.recovery_hint, { action: "retry_by_runtime", retryable: true });
-	}
-	assert.equal(finish(deferPendingClaudeExport, "export_manifest_incomplete").streams[0].checkpoint, undefined);
-	assert.equal(finish(deferPendingClaudeExport, "export_pending", false).streams[0].checkpoint, undefined);
 });
