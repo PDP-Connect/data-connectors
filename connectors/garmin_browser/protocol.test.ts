@@ -618,10 +618,10 @@ test("garmin_browser: a manual, development-tier browser profile with the Garmin
 	}
 });
 
-test("garmin_browser: its own source, named apart from every other profile's", () => {
+test("garmin_browser: its own source, told apart from every other profile by its id", () => {
 	assert.deepEqual(manifest.source, {
 		id: "https://registry.pdpp.dev/sources/garmin_browser",
-		display: { name: "Garmin (Browser Sign-In)" },
+		display: { name: "Garmin" },
 	});
 	assert.equal(manifest.display_name, "Garmin (Browser Sign-In)");
 	const connectors = new URL("../", import.meta.url);

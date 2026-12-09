@@ -346,6 +346,12 @@ function scopedRowsRequest(
 	};
 }
 
+const CHANGE_GATED_STREAMS = new Set<string>([
+	"categories",
+	"category_groups",
+	"payees",
+]);
+
 for (const [stream, endpoint, firstId, otherId] of SCOPED_STREAMS) {
 	test(`ynabCollect: widening ${stream} replays the older rows after a narrow receipt`, async () => {
 		const streams =
@@ -375,12 +381,16 @@ for (const [stream, endpoint, firstId, otherId] of SCOPED_STREAMS) {
 		const wide = makeCtx(streams, state);
 		const calls: (number | undefined)[] = [];
 		await ynabCollect(wide.ctx, scopedRowsRequest(endpoint, false, calls));
+		// A stream with a change gate does not send the row it already sent.
+		const expectedAfterWidening = CHANGE_GATED_STREAMS.has(stream)
+			? [otherId]
+			: [firstId, otherId].sort();
 		assert.deepEqual(
 			wide.emitted
 				.filter((row) => row.stream === stream)
 				.map(({ data }) => data.id)
 				.sort(),
-			[firstId, otherId].sort(),
+			expectedAfterWidening,
 		);
 		assert.deepEqual(calls, [1]);
 	});

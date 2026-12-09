@@ -54,6 +54,7 @@ const UNDENOMINATED_AMOUNTS = new Set([
 const US_ONLY_FIXED_CURRENCY_CONNECTORS = new Map([
 	["heb", "USD"], // heb.com orders from H-E-B's US stores.
 	["usaa", "USD"], // USAA holds US-dollar accounts for US members.
+	["venmo", "USD"], // Venmo pays between US bank accounts and cards.
 	["wholefoods", "USD"], // Orders are read from amazon.com.
 ]);
 
