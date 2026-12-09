@@ -14114,12 +14114,15 @@ async function collectWithOversizeMessage(
 		"q".repeat(INLINE_CAP + 5),
 		"assistant",
 	),
+	memoryRefusal?: { response: Response; sessionResponses: boolean[] },
 ): Promise<{
 	events: Array<{ kind: "BLOB" | "RECORD"; key: string }>;
 	records: Array<Record<string, unknown>>;
+	protocol: EmittedMessage[];
 }> {
 	const events: Array<{ kind: "BLOB" | "RECORD"; key: string }> = [];
 	const records: Array<Record<string, unknown>> = [];
+	const protocol: EmittedMessage[] = [];
 	const detail = {
 		title: "Big",
 		create_time: 1_700_000_000,
@@ -14131,14 +14134,28 @@ async function collectWithOversizeMessage(
 		},
 	};
 	const fakePage = {
+		url: () => "https://chatgpt.com/",
 		evaluate: ((fn: unknown, arg?: unknown): Promise<unknown> => {
 			if (typeof fn === "function" && arg === undefined) {
+				if (memoryRefusal && String(fn).includes("/api/auth/session")) {
+					const signedIn = memoryRefusal.sessionResponses.shift();
+					return Promise.resolve(signedIn ? { user: {} } : {});
+				}
 				return Promise.resolve("https://chatgpt.com/");
 			}
 			if (arg === undefined) {
 				return Promise.resolve({ accessToken: "tok", deviceId: "dev" });
 			}
 			const { path } = arg as { path: string };
+			if (memoryRefusal && path.startsWith("/memories?")) {
+				const originalFetch = globalThis.fetch;
+				globalThis.fetch = () => Promise.resolve(memoryRefusal.response);
+				return chatGptBackendFetchInBrowser(
+					arg as Parameters<typeof chatGptBackendFetchInBrowser>[0],
+				).finally(() => {
+					globalThis.fetch = originalFetch;
+				});
+			}
 			if (path.startsWith("/conversations/search?")) {
 				const cursor = Number(
 					new URLSearchParams(path.split("?")[1]).get("cursor"),
@@ -14166,13 +14183,16 @@ async function collectWithOversizeMessage(
 			return Promise.resolve({ status: 404, json: null });
 		}) as Page["evaluate"],
 		goto: () => Promise.resolve(null),
+		waitForTimeout: () => Promise.resolve(),
 		waitForFunction: () => Promise.resolve(null),
 	};
 	const requested = new Map([
 		["conversations", { name: "conversations" }],
 		["messages", messagesScope],
 	]);
+	if (memoryRefusal) requested.set("memories", { name: "memories" });
 	const emit = (msg: EmittedMessage): Promise<void> => {
+		protocol.push(msg);
 		if (msg.type === "BLOB")
 			events.push({ kind: "BLOB", key: String(msg.key) });
 		if (msg.type === "RECORD" && msg.stream === "messages") {
@@ -14204,7 +14224,135 @@ async function collectWithOversizeMessage(
 		requested,
 		state: {},
 	} as unknown as Parameters<typeof collectChatGpt>[0]);
-	return { events, records };
+	return { events, records, protocol };
+}
+
+test("collectChatGpt: a verified memories refusal preserves conversations and messages", async () => {
+	const { protocol } = await collectWithOversizeMessage(
+		{ name: "messages" },
+		userNode("a0", [], "ordinary fixture", "assistant"),
+		{
+			response: Response.json(
+				{ error: { message: "Data is not available" } },
+				{ status: 403 },
+			),
+			sessionResponses: [false, true],
+		},
+	);
+	for (const stream of ["conversations", "messages"]) {
+		assert.ok(
+			protocol.some(
+				(event) => event.type === "RECORD" && event.stream === stream,
+			),
+		);
+		assert.ok(
+			protocol.some(
+				(event) => event.type === "STATE" && event.stream === stream,
+			),
+		);
+	}
+	const skip = protocol.find(
+		(event) => event.type === "SKIP_RESULT" && event.stream === "memories",
+	);
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.equal(skip.reason, "not_available");
+	assert.deepEqual(skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+	assert.deepEqual(skip.diagnostics, { http_status: 403 });
+	assert.ok(
+		!protocol.some(
+			(event) => event.type === "STATE" && event.stream === "memories",
+		),
+	);
+});
+
+for (const message of [
+	"Memory is blocked for this account",
+	"Blocked by workspace policy",
+	"Memory is disabled by workspace security policy",
+]) {
+	test(`collectChatGpt: a memories policy refusal is retryable (${message})`, async () => {
+		const { protocol } = await collectWithOversizeMessage(
+			{ name: "messages" },
+			userNode("a0", [], "ordinary fixture", "assistant"),
+			{
+				response: Response.json({ error: { message } }, { status: 403 }),
+				sessionResponses: [true],
+			},
+		);
+		assert.ok(
+			protocol.some(
+				(event) => event.type === "SKIP_RESULT" && event.stream === "memories",
+			),
+		);
+		assert.ok(
+			!protocol.some(
+				(event) => event.type === "STATE" && event.stream === "memories",
+			),
+		);
+	});
+}
+
+for (const [reason, response, sessionResponses] of [
+	[
+		"the session has expired",
+		Response.json({ error: "Data is not available" }, { status: 403 }),
+		[],
+	],
+	...[
+		{ error: { code: "cf_challenge" } },
+		{ error: { code: "challenge_required" } },
+		{ error: { code: "token_expired" } },
+		{ error: { message: "Your session has expired" } },
+		{ error: { message: "Login required" } },
+		{ error: { message: "Invalid authentication token" } },
+		{ error: { message: "Please complete verification" } },
+		{ error: { message: "Security challenge" } },
+		{},
+		{ message: "Data is not available" },
+	].map(
+		(body) =>
+			[
+				JSON.stringify(body),
+				Response.json(body, { status: 403 }),
+				[true],
+			] as const,
+	),
+	[
+		"the response carries cf-mitigated",
+		Response.json(
+			{ error: "Data is not available" },
+			{ status: 403, headers: { "cf-mitigated": "challenge" } },
+		),
+		[true],
+	],
+	[
+		"the response carries retry-after",
+		Response.json(
+			{ error: "Data is not available" },
+			{ status: 403, headers: { "retry-after": "5" } },
+		),
+		[true],
+	],
+	[
+		"the response is HTML",
+		new Response("<html>Forbidden</html>", { status: 403 }),
+		[true],
+	],
+] as const) {
+	test(`collectChatGpt: a memories refusal stops the sync when ${reason}`, async () => {
+		await assert.rejects(
+			() =>
+				collectWithOversizeMessage(
+					{ name: "messages" },
+					userNode("a0", [], "ordinary fixture", "assistant"),
+					{ response, sessionResponses: [...sessionResponses] },
+				),
+			/got 403 .*auth - not retryable/u,
+		);
+	});
 }
 
 test("collectChatGpt: a blob-backed message emits its BLOB event immediately before its RECORD", async () => {

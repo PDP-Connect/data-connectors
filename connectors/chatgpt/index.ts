@@ -40,6 +40,7 @@ import {
 } from "../../packages/polyfill-connectors/src/adaptive-lane.ts";
 import {
 	CHATGPT_STORED_CREDENTIAL_REJECTED_MESSAGE,
+	checkSessionWithRetry,
 	ensureChatGptSession,
 } from "../../packages/polyfill-connectors/src/auto-login/chatgpt.ts";
 import {
@@ -1208,7 +1209,8 @@ export async function chatGptBackendFetchInBrowser({
 		const providerFetchStarted = measureProviderFetch ? performance.now() : 0;
 		const res = await fetch(`https://chatgpt.com/backend-api${path}`, init);
 		const { status } = res;
-		const retryAfter = res.headers.get("retry-after") ?? undefined;
+		const retryAfter = res.headers.get("retry-after");
+		const mitigated = status === 403 ? res.headers.get("cf-mitigated") : null;
 		let json: unknown = null;
 		if (parseJson) {
 			try {
@@ -1224,7 +1226,16 @@ export async function chatGptBackendFetchInBrowser({
 			...(providerFetchMs === undefined ? {} : { providerFetchMs }),
 			status,
 			json: json as ChatGptFetchResult["json"],
-			...(retryAfter ? { headers: { "retry-after": retryAfter } } : {}),
+			...(retryAfter ||
+			(status === 403 && retryAfter !== null) ||
+			mitigated !== null
+				? {
+						headers: {
+							...(retryAfter !== null ? { "retry-after": retryAfter } : {}),
+							...(mitigated !== null ? { "cf-mitigated": mitigated } : {}),
+						},
+					}
+				: {}),
 		};
 	} catch (err) {
 		if (controller.signal.aborted) {
@@ -2001,7 +2012,16 @@ export function createChatGptApi({
 					});
 				}
 			},
-			shouldAbort: (result) => result.status === 401 || result.status === 403,
+			// A feature-specific refusal can be classified by the memories stream.
+			// retryHttp does not retry a 403 even when shouldAbort returns false.
+			shouldAbort: (result) =>
+				result.status === 401 ||
+				(result.status === 403 &&
+					!(
+						method === "GET" &&
+						path === MEMORIES_PATH &&
+						isOrdinaryMemoriesRefusal(result)
+					)),
 		}).catch((err: unknown) => {
 			if (err instanceof TerminalHttpStatusError) {
 				throw new Error(
@@ -2424,6 +2444,7 @@ export {
 
 export interface StreamDeps {
 	api: ChatGptApi;
+	checkMemoriesSession?: () => Promise<boolean>;
 	/**
 	 * The run's `emittedAt` (read once per run), used for every STATE
 	 * timestamp. Replay returns recorded clock values in read order, so a fresh
@@ -2543,6 +2564,37 @@ export function recordChatGptUnlanedRateLimit(
 
 const MEMORIES_PATH = "/memories?include_memory_entries=true";
 
+function isOrdinaryMemoriesRefusal(result: ChatGptFetchResult): boolean {
+	if (
+		result.headers?.["retry-after"] !== undefined ||
+		result.headers?.["cf-mitigated"] !== undefined ||
+		!isChatGptJsonObject(result.json)
+	) {
+		return false;
+	}
+	const description = JSON.stringify(result.json).replace(/[_-]+/gu, " ");
+	if (
+		CHATGPT_MANUAL_ACTION_RE.test(description) ||
+		/\b(?:two factor|manual action|verification|authentication|auth required|signed out|security check|unauthori[sz]ed|(?:sign|log) ?in required|(?:invalid|expired|missing) token|token (?:is )?(?:expired|invalid|missing|required)|session (?:has |is )?(?:expired|invalid|required)|throttl\w*|rate limit\w*|too many requests)\b/iu.test(
+			description,
+		)
+	) {
+		return false;
+	}
+
+	const { error } = result.json;
+	const fields = isChatGptJsonObject(error)
+		? [error.code, error.message]
+		: [error];
+	return fields.some(
+		(field) =>
+			typeof field === "string" &&
+			/\b(?:not available|unavailable|not enabled|disabled|(?:memor(?:y|ies)|feature) (?:is |are )?blocked|blocked by (?:workspace|account) (?:security )?policy)\b/iu.test(
+				field.replace(/[_-]+/gu, " "),
+			),
+	);
+}
+
 /**
  * Fetch /memories and emit one record per entry.
  *
@@ -2587,6 +2639,25 @@ export async function runMemoriesStream(deps: StreamDeps): Promise<void> {
 			throw error;
 		}
 		response = { status: error.httpStatus, json: null };
+	}
+	if (response.status === 403) {
+		const stillSignedIn = await deps
+			.checkMemoriesSession?.()
+			.catch(() => false);
+		if (stillSignedIn !== true) {
+			throw new Error(
+				`apiFetch got 403 on GET ${MEMORIES_PATH} (auth - not retryable)`,
+			);
+		}
+		deps.emit({
+			type: "SKIP_RESULT",
+			stream: "memories",
+			reason: "not_available",
+			message: "Memories are unavailable through the current connection",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			diagnostics: { http_status: 403 },
+		});
+		return;
 	}
 	const classified = classifyChatGptListPage<RawMemoryEntry>(response, {
 		stream: "memories",
@@ -8698,6 +8769,15 @@ export async function collectChatGpt(
 
 	const deps: StreamDeps = {
 		api,
+		checkMemoriesSession: async () =>
+			new URL(page.url()).origin === "https://chatgpt.com" &&
+			(
+				await withTimeout(
+					checkSessionWithRetry(page),
+					10_000,
+					"ChatGPT session probe timed out",
+				)
+			).active,
 		emittedAt: ctx.emittedAt,
 		sleep: (milliseconds) =>
 			new Promise((resolve) => setTimeout(resolve, milliseconds)),
