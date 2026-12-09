@@ -99,6 +99,9 @@
 		"manifest": {
 			"connector_key": "apple-photos",
 			"reason_display_messages": {
+				"photo_blob_upload_incomplete": "Some photos could not be uploaded. Retry to upload their bytes.",
+				"photo_blob_upload_needs_attention": "Some photos were rejected during upload and need attention before you retry.",
+				"photo_file_read_incomplete": "Some photo files could not be read. Retry to import them.",
 				"export_not_found": "We couldn't find an export to import",
 				"source_incomplete": "Some files weren't imported because their file type isn't supported"
 			}
@@ -154,6 +157,7 @@
 				"pagination_cap_truncated": "There were more ChatGPT results than we could safely page through in one run, so we stopped early",
 				"parse_error": "ChatGPT sent back a response we couldn't read",
 				"shape_check_failed": "The data didn't look like we expected",
+				"owned_list_stalled": "ChatGPT did not finish listing your saved GPTs or shared links. We will try again.",
 				"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again"
 			}
 		}
@@ -214,7 +218,7 @@
 		"manifest": {
 			"connector_key": "coros-browser",
 			"reason_display_messages": {
-				"collection_interrupted": "COROS Training Hub stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
+				"collection_interrupted": "Some COROS records could not be imported. The next sync retries the incomplete period.",
 				"sign_in_required": "COROS Training Hub needs you to sign in again before this can continue.",
 				"source_limit_reached": "This run read as much COROS history as one run allows. The next run continues from where this one stopped.",
 				"source_unreadable": "COROS Training Hub answered with something this connector doesn't recognise, so nothing more was read. COROS may have changed its site; please report this rather than retrying."
@@ -243,6 +247,7 @@
 		"manifest": {
 			"connector_key": "doordash",
 			"reason_display_messages": {
+				"doordash_orders_response_unreadable": "We couldn't read part of your DoorDash order history, so some orders may be missing. Sync again to retry.",
 				"doordash_orders_response_not_observed": "We couldn't read your DoorDash order history this time. This can mean your account has no orders yet, or that DoorDash changed something on their end — we'll try again on the next scheduled run.",
 				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your DoorDash order history, so older orders haven't been collected yet. Nothing was lost — the next run picks up more history.",
 				"shape_check_failed": "The data didn't look like we expected"
@@ -331,6 +336,13 @@
 		"manifest": {
 			"connector_key": "google-calendar",
 			"reason_display_messages": {
+				"calendar_events_access_denied": "Google denied access to events in some calendars. Those calendars kept their previous sync positions.",
+				"calendar_events_rate_limited": "Google slowed some calendar reads. Those calendars kept their previous sync positions.",
+				"calendar_events_malformed_page": "A calendar event page could not be read; your previous sync position was kept",
+				"calendar_events_missing_pagination": "Google didn't confirm whether there are more events to read; your previous sync position was kept",
+				"calendar_events_repeated_page_token": "Google repeated a calendar event page; your previous sync position was kept",
+				"calendar_list_malformed_page": "The list of Google calendars could not be read",
+				"calendar_list_repeated_page_token": "Google repeated a page in its list of calendars",
 				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of this calendar, so older events haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
 			}
 		}
@@ -417,6 +429,9 @@
 				"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
 				"history_not_found": "We couldn't find any history to import",
 				"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
+				"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
+				"photo_blob_upload_needs_attention": "Some photos or videos could not be uploaded. Check the upload setup before trying again.",
+				"photo_file_read_incomplete": "Some photos or videos could not be read. Retry to import them.",
 				"photo_event_time_missing": "We skipped some photos or videos that have no usable date or time",
 				"photos_not_found": "We couldn't find your Google Photos export",
 				"records_not_found": "We didn't find any records to import",
@@ -469,9 +484,11 @@
 		"manifest": {
 			"connector_key": "ical",
 			"reason_display_messages": {
+				"calendar_events_incomplete": "A calendar source had unfinished events; export or download it again, then retry sync",
 				"ics_fetch_failed": "We couldn't download the calendar feed",
-				"invalid_record": "We skipped calendar events without a usable start time or UID",
-				"no_calendar_sources": "No calendars are configured to import from"
+				"no_calendar_sources": "No calendars are configured to import from",
+				"source_incomplete": "Some calendar files could not be read; check access and sync again",
+				"invalid_record": "We skipped calendar events without a usable start time or UID"
 			}
 		}
 	},
@@ -499,6 +516,7 @@
 			"reason_display_messages": {
 				"attachment_tables_missing": "Your Messages database is missing attachment data we need",
 				"chat_handle_join_table_missing": "Your Messages database is missing chat-participant data we need",
+				"chat_message_join_table_missing": "Your Messages database is missing conversation links we need",
 				"message_date_unusable": "We skipped a message with a date we couldn't read"
 			}
 		}
@@ -530,6 +548,7 @@
 				"jellyfin_auth_failed": "Your Jellyfin API key or token was rejected",
 				"jellyfin_error": "We hit a problem talking to your Jellyfin server",
 				"jellyfin_http_error": "We hit a network problem talking to your Jellyfin server",
+				"jellyfin_malformed_response": "Jellyfin returned an unreadable response. Try again.",
 				"jellyfin_missing_credentials": "Jellyfin needs a server URL and API key to connect"
 			}
 		}
@@ -862,7 +881,7 @@
 			"connector_key": "strava",
 			"reason_display_messages": {
 				"collection_interrupted": "Your export file ended earlier than expected, so some activities are missing. Ask Strava for a fresh copy of your account and upload the new download.",
-				"records_unreadable": "Some entries in your export couldn't be read and were skipped — everything else imported normally. Importing the same file again won't recover them.",
+				"records_unreadable": "Some activities in your export couldn’t be read. Import a corrected export to recover them; importing the same file won’t help.",
 				"sign_in_required": "Strava needs you to sign in again before this can continue.",
 				"source_limit_reached": "We read up to the limit this import allows, so older activities haven't been collected yet.",
 				"source_unreadable": "That file isn't a Strava export we can read. It should be the .zip Strava emails you — not one you've unzipped, and not a single activity file.",
@@ -912,6 +931,8 @@
 		"manifest": {
 			"connector_key": "twitter-archive",
 			"reason_display_messages": {
+				"archive_malformed": "The export archive could not be read",
+				"archive_unreadable_rows": "Some export entries could not be read",
 				"archive_not_found": "We couldn't find an export archive to read",
 				"invalid_record": "We skipped archive entries that could not be read"
 			}
@@ -922,8 +943,8 @@
 		"manifest": {
 			"connector_key": "uber",
 			"reason_display_messages": {
-				"trips_deferred_page_budget": "Uber trip history stopped early to stay within a safety limit",
-				"trips_deferred_detail_budget": "Uber trip detail stopped early to stay within a safety limit",
+				"receipt_hydration_failed": "Some Uber receipts could not be read. Run again to retry them.",
+				"trips_run_budget_reached": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
 				"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",
 				"trips_detail_interrupted": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
 			}
@@ -1013,6 +1034,7 @@
 		"manifest": {
 			"connector_key": "whoop",
 			"reason_display_messages": {
+				"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry.",
 				"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
 			}
 		}

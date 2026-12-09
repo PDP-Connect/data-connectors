@@ -84,26 +84,21 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 		message: "Reading your tweets",
 	});
 	let itemOrdinal = 0;
-	let skippedCount = 0;
+	let unreadable = 0;
 	const iterator = streamJsArchive(path)[Symbol.asyncIterator]();
 	try {
 		for (;;) {
 			let step: IteratorResult<unknown>;
 			try {
 				step = await iterator.next();
-			} catch (err) {
-				// Only advancing the archive iterator is an archive read failure.
-				// A present-but-malformed archive (not a window.YTD assignment,
-				// truncated, or non-array body) is reported as a missing archive,
-				// matching the prior whole-file parser that returned null for any
-				// non-array body. Delivery errors below propagate unchanged, so a
-				// sink failure is never misreported as a bad archive and no STATE
-				// cursor is emitted after it.
+			} catch {
+				// Only iteration failure is source data failure; sink failures still propagate.
 				await emit({
 					type: "SKIP_RESULT",
 					stream: "tweets",
-					reason: "archive_not_found",
-					message: `Twitter archive tweets data could not be parsed: ${(err as Error).message}`,
+					reason: "archive_malformed",
+					message:
+						"The archive file is malformed. Retry with a complete export.",
 				});
 				return;
 			}
@@ -114,8 +109,8 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 			itemOrdinal += 1;
 			const tweet = unwrapTweetEntry(raw);
 			const rec = buildTweetRecord(tweet);
-			if (!rec) {
-				skippedCount += 1;
+			if (!rec?.id) {
+				unreadable += 1;
 				continue;
 			}
 			if (isBeforeCursor(rec.created_at, since)) {
@@ -140,18 +135,34 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 	} finally {
 		await iterator.return?.(undefined);
 	}
-	if (skippedCount > 0) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "tweets",
-			reason: "invalid_record",
-			message: `Skipped ${skippedCount} Twitter archive tweet${skippedCount === 1 ? "" : "s"} because the record could not be read.`,
-		});
+	if (unreadable > 0) {
+		// An unreadable entry can be older than the latest readable one.
+		// Deliver the readable rows, but don't move past a possible repair.
+		await reportUnreadableRows(emit, "tweets", unreadable);
+		return;
 	}
 	await emit({
 		type: "STATE",
 		stream: "tweets",
 		cursor: { last_created_at: latest },
+	});
+}
+
+async function reportUnreadableRows(
+	emit: TweetsContext["emit"],
+	stream: "tweets" | "direct_messages",
+	count: number,
+): Promise<void> {
+	const noun = stream === "tweets" ? "tweet" : "direct message";
+	await emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason: "archive_unreadable_rows",
+		message: `Skipped ${count} Twitter archive ${noun}${count === 1 ? "" : "s"} because ${count === 1 ? "the record" : "the records"} could not be read. Retry with a complete export.`,
+		...(stream === "direct_messages"
+			? { recovery_hint: { action: "manual_action_required", retryable: true } }
+			: {}),
+		diagnostics: { unreadable_rows: count, retryable: true },
 	});
 }
 
@@ -164,9 +175,9 @@ interface DmsContext {
 
 /** Cursor box threaded through the per-message loop. */
 interface DmCursor {
+	unreadable: number;
 	latest: string | undefined;
 	since: string | undefined;
-	skippedCount: number;
 }
 
 async function emitDmConversation(
@@ -175,12 +186,33 @@ async function emitDmConversation(
 	emitRecord: DmsContext["emitRecord"],
 ): Promise<void> {
 	const conversation = unwrapDmConversation(rawConvo);
+	if (
+		!conversation ||
+		(conversation.messages != null && !Array.isArray(conversation.messages))
+	) {
+		cursor.unreadable += 1;
+		return;
+	}
 	const convId = conversation.conversationId || null;
-	for (const msg of conversation.messages || []) {
+	for (const msg of conversation.messages ?? []) {
 		const mm = unwrapDmMessage(msg);
+		if (!mm) {
+			cursor.unreadable += 1;
+			continue;
+		}
 		const rec = buildDmRecord(mm, convId);
 		if (!rec) {
-			cursor.skippedCount += 1;
+			// Conversations may contain events other than messages. Count a
+			// missing key or unreadable date only for wrapped or recognizable flat DMs.
+			if (
+				Object.hasOwn(msg, "messageCreate") ||
+				Object.hasOwn(mm, "createdAt") ||
+				Object.hasOwn(mm, "id") ||
+				Object.hasOwn(mm, "senderId") ||
+				Object.hasOwn(mm, "recipientId")
+			) {
+				cursor.unreadable += 1;
+			}
 			continue;
 		}
 		if (isBeforeCursor(rec.created_at, cursor.since)) {
@@ -205,9 +237,9 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 		return;
 	}
 	const cursor: DmCursor = {
+		unreadable: 0,
 		since: state?.last_created_at,
 		latest: state?.last_created_at,
-		skippedCount: 0,
 	};
 	connectorDiagnostic("twitter_archive", "stream_started", {
 		phase: "emit",
@@ -226,14 +258,14 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 			let step: IteratorResult<unknown>;
 			try {
 				step = await iterator.next();
-			} catch (err) {
-				// Only advancing the archive iterator is an archive read failure;
-				// delivery errors below propagate unchanged and emit no STATE.
+			} catch {
+				// Only iteration failure is source data failure; sink failures still propagate.
 				await emit({
 					type: "SKIP_RESULT",
 					stream: "direct_messages",
-					reason: "archive_not_found",
-					message: `Twitter archive direct-message data could not be parsed: ${(err as Error).message}`,
+					reason: "archive_malformed",
+					message:
+						"The archive file is malformed. Retry with a complete export.",
 				});
 				return;
 			}
@@ -260,13 +292,9 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 	} finally {
 		await iterator.return?.(undefined);
 	}
-	if (cursor.skippedCount > 0) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "direct_messages",
-			reason: "invalid_record",
-			message: `Skipped ${cursor.skippedCount} Twitter archive direct message${cursor.skippedCount === 1 ? "" : "s"} because the record could not be read.`,
-		});
+	if (cursor.unreadable > 0) {
+		await reportUnreadableRows(emit, "direct_messages", cursor.unreadable);
+		return;
 	}
 	await emit({
 		type: "STATE",

@@ -27,6 +27,11 @@ jobs:
       - name: Test PageShim port profiles
         run: node --test scripts/pageshim/port-profile.test.mjs
 
+      - name: Check the generated connector indexes match every manifest
+        run: |
+          node ./scripts/generate-connector-implementation-index.mjs --check
+          node --import tsx ./scripts/generate-connector-conformance-index.mjs --check
+
       - name: Check stream schemas for run-clock fields
         run: node scripts/check-run-clock-schema-fields.mjs
 

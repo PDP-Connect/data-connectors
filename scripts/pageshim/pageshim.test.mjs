@@ -1521,14 +1521,29 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 		connector: "oura_browser",
 		outfile: join(out, "oura_browser-failed-window.js"),
 	});
-	const resolve = (raw) =>
-		new URL(raw).origin === "https://api.ouraring.com"
-			? {
-					status: 500,
-					contentType: "application/json",
-					body: JSON.stringify({ error: "fixture unavailable" }),
-				}
-			: resolveFixture(raw);
+	let validations = 0;
+	let failedCollectionReads = 0;
+	const resolve = (raw) => {
+		const url = new URL(raw);
+		if (url.origin !== "https://api.ouraring.com") return resolveFixture(raw);
+		const start = url.searchParams.get("start_date");
+		// The cached-token probe is a zero-width daily-activity window. Let
+		// it validate the credential; only the inventory reads are failing.
+		if (
+			url.pathname === "/v2/usercollection/daily_activity" &&
+			start !== null &&
+			start === url.searchParams.get("end_date")
+		) {
+			validations += 1;
+			return resolveFixture(raw);
+		}
+		failedCollectionReads += 1;
+		return {
+			status: 500,
+			contentType: "application/json",
+			body: JSON.stringify({ error: "fixture unavailable" }),
+		};
+	};
 	const r = await runHarness({
 		bundle: built.outfile,
 		fixtures: { ...c.fixtures, resolve },
@@ -1536,6 +1551,8 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 	});
 	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 	assert.match(r.data.status, /^Partial:/);
+	assert.ok(validations > 0, "the credential was verified");
+	assert.ok(failedCollectionReads > 0, "inventory reads exercised the intended failure");
 	assert.deepEqual(
 		r.result.errors.map((e) => [e.scope, e.disposition]),
 		[
@@ -1544,7 +1561,10 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 			["oura.activity", "omitted"],
 		],
 	);
-	for (const e of r.result.errors) assert.match(e.reason, /did not prove complete coverage/);
+	for (const e of r.result.errors) {
+		assert.match(e.reason, /did not prove complete coverage/);
+		assert.equal(r.states?.[e.scope], undefined);
+	}
 });
 
 test("harness rejects a page member the host does not offer", {
@@ -2896,20 +2916,38 @@ test("strava_browser: records and fail-closed paths on the PageShim host", {
 	await t.test(
 		"a list whose activities are all unreadable reports the scope as not answered",
 		async () => {
-			const r = await thinHost(
-				firstPage({
-					status: 200,
-					contentType: "application/json",
-					body: JSON.stringify({
-						models: [{ id: 1 }, { id: 2, start_time: "yesterday" }],
-						page: 1,
-						perPage: 20,
-						total: 2,
-					}),
+			const expectedSinglePage = firstPage({
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({
+					models: [{ id: 1 }, { id: 2, start_time: "yesterday" }],
+					page: 1,
+					perPage: 20,
+					total: 2,
 				}),
-				"strava-page1-unreadable",
-			);
+			});
+			const requests = [];
+			const r = await thinHost((raw) => {
+				const url = new URL(raw);
+				if (
+					url.pathname === "/athlete/training_activities" &&
+					url.searchParams.get("per_page") !== "1"
+				) {
+					requests.push(url.searchParams.get("page"));
+					// Diagnose an unnecessary next read immediately, rather than
+					// letting a repeated fixture consume the parent timeout.
+					if (requests.length > 1) {
+						return {
+							status: 503,
+							contentType: "text/html",
+							body: "<html>Unexpected page</html>",
+						};
+					}
+				}
+				return expectedSinglePage(raw);
+			}, "strava-page1-unreadable");
 			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+			assert.deepEqual(requests, ["1"]);
 			assert.deepEqual(r.data.scopeCounts, {
 				"strava.activities": { found: 0, ok: false },
 			});
@@ -3692,6 +3730,28 @@ test("oura_browser: cached API token works after the portal cookie expires", { t
   assert.equal(r.data.error, undefined, r.log.slice(-20).join("\n"));
   assert.deepEqual(r.result.errors, []);
   assert.deepEqual(r.result.exportSummary, c.exportSummary);
+});
+
+test("oura_browser: a signed-out cached grant outage does not open mobile login", { timeout: 180_000 }, async () => {
+  const { pageshimCase: c, cachedTokenWithoutCookieFixtures } = await import("./fixtures/oura_browser.mjs");
+  const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-cached-outage.js") });
+  const base = cachedTokenWithoutCookieFixtures;
+  const fixtures = {
+    ...base,
+    resolve(raw) {
+      if (new URL(raw).origin === "https://api.ouraring.com")
+        return { status: 503, contentType: "application/json", body: JSON.stringify({ error: "unavailable" }) };
+      return base.resolve(raw);
+    },
+  };
+  const r = await runHarness({ bundle: built.outfile, fixtures, scopes: c.scopes,
+    loginAfterMs: Number.POSITIVE_INFINITY, loginWaitMs: 100 });
+  assert.equal(r.calls.showBrowser, undefined, "an outage must not open interactive login");
+  assert.equal(r.calls.promptUser, undefined, "an outage must not prompt for credentials");
+  assert.match(r.data.error ?? "", /oura_token_unverifiable/);
+  assert.equal(r.result?.errors[0]?.code, "oura_token_unverifiable");
+  assert.deepEqual(r.result?.errors[0]?.recovery_hint, { action: "retry_by_runtime", retryable: true });
+  assert.deepEqual(r.states, {});
 });
 
 test("oura_browser: an unproven API v2 page upserts read rows without STATE on both hosts", { timeout: 180_000 }, async () => {

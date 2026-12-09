@@ -119,8 +119,6 @@ import {
 const HOME = "https://character.ai/";
 const ORIGIN = "https://character.ai";
 const REQUEST_TIMEOUT_MS = 30_000;
-const MAX_CHAT_LIST_PAGES = 200;
-const MAX_TURN_PAGES = 2000;
 const PAGE_DELAY_MS = 150;
 
 type PageHandle = BrowserCollectContext["page"];
@@ -139,6 +137,7 @@ export interface NeoResponse {
 	/** The body was not JSON (an HTML or plain-text page from a JSON endpoint). */
 	nonJson: boolean;
 	noToken: boolean;
+	malformedToken?: boolean;
 	status: number;
 	wrongOrigin: boolean;
 }
@@ -182,9 +181,14 @@ export function neoFetch(
 			const match = (document.cookie || "").match(
 				/(?:^|;\s*)HTTP_AUTHORIZATION=([^;]+)/,
 			);
-			token = match?.[1]
-				? decodeURIComponent(match[1]).replace(/^"|"$/g, "")
-				: null;
+			try {
+				token = match?.[1]
+					? decodeURIComponent(match[1]).replace(/^"|"$/g, "")
+					: null;
+			} catch {
+				// An unreadable local cookie does not prove the owner signed out.
+				return { ...empty, malformedToken: true };
+			}
 		}
 		if (typeof token !== "string" || token.length === 0) {
 			return { ...empty, noToken: true };
@@ -276,6 +280,13 @@ function classifyFailure(
 			"auth",
 			0,
 			"character_ai_auth_failed: the browser tab is not on character.ai",
+		);
+	}
+	if (response.malformedToken) {
+		return new NeoRequestError(
+			"unavailable",
+			0,
+			"character_ai_interrupted: the browser session cookie could not be read",
 		);
 	}
 	if (response.noToken) {
@@ -754,7 +765,6 @@ function fetchChats(page: PageHandle): Promise<WalkResult<ChatRow>> {
 			return parseChatsPage(await neoGetJson(page, "/chats/recent/", query));
 		},
 		keyOf: (row) => row.chatId,
-		maxPages: MAX_CHAT_LIST_PAGES,
 	});
 }
 
@@ -809,7 +819,6 @@ async function fetchTurns(
 				);
 			},
 			keyOf: (turn) => turn.turn_key.turn_id,
-			maxPages: MAX_TURN_PAGES,
 		});
 	} catch (error) {
 		if (error instanceof NeoRequestError && error.kind === "not_found") {
@@ -834,6 +843,16 @@ async function fetchTurns(
 			"retry_exhausted",
 			"chat_turns_unproven_end",
 			`turn list ${walk.reason}`,
+		);
+	}
+	if (walk.unkeyed > 0) {
+		// Mixed ownership cannot prove the parent's full turn inventory. Keep
+		// both the parent and children behind the gap so a first sync never
+		// emits messages under a chat it did not emit.
+		return gapOutcome(
+			"retry_exhausted",
+			"chat_turns_unreadable",
+			`${walk.unkeyed} turn(s) belonged to a different chat and were skipped`,
 		);
 	}
 	return { ok: true, turns: walk.items };
@@ -1178,7 +1197,11 @@ async function processChat(
 		connectorDiagnostic("character_ai", "chat_record_past_window", {});
 	}
 	if (!scope.wantMessages) {
-		return { status: "emitted", recordInScope, recordEmitted };
+		return {
+			status: "emitted",
+			recordInScope,
+			recordEmitted,
+		};
 	}
 	deps.tally.turnsRead += turns.length;
 	const sorted = sortTurns(scopedTurns(scope, turns));

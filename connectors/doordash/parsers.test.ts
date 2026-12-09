@@ -336,6 +336,33 @@ test("orderItemRecords: dropping whitespace names preserves the next item's sour
 	]);
 });
 
+test("parseOrdersResponse: retains orders after a null GraphQL list entry", () => {
+	const order = { orderUuid: "synthetic-after-null" };
+	assert.deepEqual(
+		parseOrdersResponse({
+			data: { consumer: { ordersWithDetails: { orders: [null, order] } } },
+			errors: [{ message: "synthetic partial failure" }],
+		}),
+		[order],
+	);
+});
+
+test("parseOrdersResponse: salvages a valid sibling from an already incomplete page", () => {
+	const order = { ...SYNTHETIC_NODE, orderUuid: "synthetic-later-order" };
+	const data = {
+		consumer: { ordersWithDetails: { orders: [{ broken: true }, order] } },
+	};
+	assert.deepEqual(parseOrdersResponse(data, true), [order]);
+	const fallback = parseOrdersResponse(data);
+	assert.deepEqual(fallback, [order]);
+	assert.equal(fallback.invalidMembers, 1);
+	assert.deepEqual(
+		parseOrdersResponse({ alternate: [{ broken: true }, order] }),
+		[],
+	);
+	assert.deepEqual(parseOrdersResponse({ orders: [order] }), [order]);
+});
+
 test("a damaged order with one recognized field counts as malformed", () => {
 	for (const damaged of [
 		{ store: null },

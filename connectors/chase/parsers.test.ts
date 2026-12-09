@@ -21,6 +21,7 @@ import {
 	ofxNumber,
 	ofxString,
 	parseCurrentActivityDom,
+	parseCurrentActivityDomWithCoverage,
 	parseDashboardAccountsDom,
 	parseDateDelivered,
 	parseStatementsListDom,
@@ -40,7 +41,12 @@ test("calendar dates: statement delivery is host-zone independent", () => {
 	try {
 		for (const zone of ["Pacific/Auckland", "America/Los_Angeles"]) {
 			process.env.TZ = zone;
-			for (const raw of ["Apr 13, 2026", "April 13, 2026", "04/13/2026", "2026-04-13"]) {
+			for (const raw of [
+				"Apr 13, 2026",
+				"April 13, 2026",
+				"04/13/2026",
+				"2026-04-13",
+			]) {
 				assert.equal(parseDateDelivered(raw), "2026-04-13", zone + ": " + raw);
 			}
 		}
@@ -68,10 +74,16 @@ test("calendar dates: recent activity resolves yearless dates before the scrape 
 		assert.ok(row);
 		assert.equal(row.activity_date, "2026-12-31");
 		assert.equal(row.posted_date, "2026-12-31");
-		assert.equal(currentActivityId("SYNTHETIC", row), "SYNTHETIC|txn_synthetic_01");
+		assert.equal(
+			currentActivityId("SYNTHETIC", row),
+			"SYNTHETIC|txn_synthetic_01",
+		);
 	}
 	for (const date of ["Jan 1", "1/1", "Jan 2", "1/2"]) {
-		assert.equal(rowsFor(date)[0]?.activity_date, date.includes("2") ? "2027-01-02" : "2027-01-01");
+		assert.equal(
+			rowsFor(date)[0]?.activity_date,
+			date.includes("2") ? "2027-01-02" : "2027-01-01",
+		);
 	}
 	assert.equal(rowsFor("Dec 31, 2025")[0]?.activity_date, "2025-12-31");
 	assert.equal(rowsFor("12/31/25")[0]?.activity_date, "2025-12-31");
@@ -504,7 +516,10 @@ test("a malformed button for a readable account does not add an unreadable tile"
 		<button id="accounts-name-link-button-123-mobile">Checking (...1234)</button>
 		<span id="accounts-name-link-button-123-label">Checking (...1234)</span>
 	`);
-	assert.deepEqual(accounts.map((account) => account.internal_id), ["123"]);
+	assert.deepEqual(
+		accounts.map((account) => account.internal_id),
+		["123"],
+	);
 	assert.equal(accounts.unreadable, 0);
 });
 
@@ -714,6 +729,8 @@ test("parseCurrentActivityDom: extracts Chase MDS dashboard rows from data-value
 test("parseCurrentActivityDom: MDS grouped amounts retain their complete cents and clean description", () => {
 	for (const [amount, expected] of [
 		["$1,234.56", 123456],
+		["1,234.56", 123456],
+		["1234.56", 123456],
 		["-$1,234.56", -123456],
 		["−$1,234.56", -123456],
 		["($12.00)", -1200],
@@ -767,7 +784,14 @@ test("parseCurrentActivityDom: explicit signs beat debit wording in both row lay
 		["Synthetic refund", "-$12.34", -1234],
 		["Synthetic refund", "($12.34)", -1234],
 		["Synthetic debit", "$12.34", -1234],
+		["CREDIT CARD PURCHASE BOOKSTORE", "$12.34", -1234],
+		["CREDIT CARD PURCHASE BOOKSTORE", "+$12.34", 1234],
+		["CREDIT CARD PURCHASE REFUND", "$12.34", 1234],
+		["Purchase credit", "$12.34", 1234],
 		["Synthetic refund", "$12.34", 1234],
+		["WAL-MART Purchase Return", "$42.50", 4250],
+		["Debit card refund", "$12.34", 1234],
+		["SYNTHETIC PURCHASE REVERSAL", "−$12.34", -1234],
 	] as const) {
 		for (const html of [
 			`<table><tr><td>Apr 13, 2026</td> <td>${description}</td> <td>${amount}</td> <td>Posted</td></tr></table>`,
@@ -1070,12 +1094,85 @@ test("parseStatementsListDom: local real capture parses ≥1 statement row", {
 	}
 });
 
+test("current activity coverage reports dated rows whose amount is absent", () => {
+	const html = `<table><tr class="mds-activity-table__row" data-values="Apr 13, 2026, NO AMOUNT, Posted"></tr>
+		<tr><td>Apr 14, 2026</td> <td>UNPRICEABLE PURCHASE</td> <td>Posted</td></tr>
+		<tr class="mds-activity-table__row" data-values="Apr 15, 2026, VALID PURCHASE, 1,234.56, Posted"></tr></table>`;
+	const result = parseCurrentActivityDomWithCoverage(html, "2026-05-15");
+	assert.equal(result.unreadableRows, 2);
+	assert.deepEqual(
+		result.rows.map((row) => row.amount_cents),
+		[-123456],
+	);
+});
+
+test("chooseActivity: unparseable explicit dates do not throw", () => {
+	const requested = new Map([
+		["transactions", { time_range: { since: "not-a-date" } }],
+	]);
+	const state = { per_account: { ID: { max_seen_date: "2026-01-01" } } };
+	assert.deepEqual(
+		chooseActivity(
+			requested,
+			state,
+			"transactions",
+			"ID",
+			"2026-08-13T12:00:00Z",
+		),
+		{
+			activity: "date_range",
+			dateRange: { from: "2026-01-01", to: "2026-08-13" },
+		},
+	);
+});
+
+test("a price in a Chase description does not hide a final bare amount", () => {
+	const html =
+		'<table><tr class="mds-activity-table__row" data-values="Apr 13, 2026, Synthetic debit offer $3.00, 19.25, Posted"></tr></table>';
+	assert.equal(
+		parseCurrentActivityDom(html, "2026-05-15")[0]?.amount_cents,
+		-1925,
+	);
+});
+
+test("a row with two bare numeric columns is reported unreadable, never guessed", () => {
+	const ambiguous =
+		'<table><tr class="mds-activity-table__row" data-values="03/04/2026, CHECK 123, -12.34, 995.12"></tr></table>';
+	const result = parseCurrentActivityDomWithCoverage(ambiguous, "2026-05-15");
+	assert.deepEqual(result.rows, []);
+	assert.equal(result.unreadableRows, 1);
+	// The same shape with a status column after the balance is still ambiguous.
+	const withStatus =
+		'<table><tr class="mds-activity-table__row" data-values="Apr 13, 2026, CHECK 123, 1,234.56, 995.12, Posted"></tr></table>';
+	assert.equal(
+		parseCurrentActivityDomWithCoverage(withStatus, "2026-05-15").unreadableRows,
+		1,
+	);
+	// A single bare amount column is still read.
+	const valid =
+		'<table><tr class="mds-activity-table__row" data-values="03/04/2026, CHECK 124, -12.34"></tr></table>';
+	const ok = parseCurrentActivityDomWithCoverage(valid, "2026-05-15");
+	assert.equal(ok.unreadableRows, 0);
+	assert.deepEqual(
+		ok.rows.map((row) => row.amount_cents),
+		[-1234],
+	);
+});
+
 test("an unmatched account button is counted as unreadable", () => {
-	const valid = '<button id="accounts-name-link-button-123">Checking (...1234)</button>';
-	const malformed = '<button id="accounts-name-link-button-account-456">Savings (...4567)</button>';
+	const valid =
+		'<button id="accounts-name-link-button-123">Checking (...1234)</button>';
+	const malformed =
+		'<button id="accounts-name-link-button-account-456">Savings (...4567)</button>';
 	const accounts = parseDashboardAccountsDom(valid + malformed);
-	assert.deepEqual(accounts.map((account) => account.internal_id), ["123"]);
-	assert.equal((accounts as typeof accounts & { unreadable?: number }).unreadable, 1);
+	assert.deepEqual(
+		accounts.map((account) => account.internal_id),
+		["123"],
+	);
+	assert.equal(
+		(accounts as typeof accounts & { unreadable?: number }).unreadable,
+		1,
+	);
 
 	const clean = parseDashboardAccountsDom(valid);
 	assert.equal((clean as typeof clean & { unreadable?: number }).unreadable, 0);

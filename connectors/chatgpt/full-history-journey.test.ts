@@ -10,6 +10,8 @@ import { makePagingApi } from "./__fixtures__/paging-conversation-api.ts";
 import {
 	ChatGptRecoverableRetryExhaustedError,
 	runConversationsAndMessagesStreams,
+	runCustomGptsStream,
+	runSharedConversationsStream,
 } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 import type {
@@ -201,4 +203,326 @@ test("ChatGPT conversation history drains four primary pages and a page-three re
 		"each ID appears once across both runs",
 	);
 	assert.deepEqual(resumed.cursor, complete.cursor);
+});
+
+test("owned lists follow a documented next page after an empty page", async () => {
+	const calls: string[] = [];
+	const harness = makeRecordingEmit(validateRecord);
+	const api: ChatGptApi = {
+		auth: async () => {
+			throw new Error("unexpected auth");
+		},
+		fetch: async (path = "") => {
+			calls.push(path);
+			if (path.includes("gizmos")) {
+				return {
+					status: 200,
+					json: path.includes("cursor=next")
+						? {
+								items: [{ id: "g-later", display_name: "Later GPT" }],
+								cursor: null,
+							}
+						: { items: [], cursor: "next" },
+				};
+			}
+			return {
+				status: 200,
+				json: path.includes("offset=100")
+					? {
+							items: [
+								{
+									share_id: "s-later",
+									conversation_id: "c-later",
+									title: "Later share",
+									create_time: 1700000000,
+								},
+							],
+							total: 101,
+						}
+					: { items: [], total: 101 },
+			};
+		},
+	};
+	const deps = {
+		api,
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		progress: async () => {},
+		requested: new Map(),
+	};
+	await runCustomGptsStream(deps);
+	await runSharedConversationsStream(deps);
+	assert.deepEqual(
+		calls.map((path) => new URL(path, "https://example.test").pathname),
+		[
+			"/gizmos/mine",
+			"/gizmos/mine",
+			"/shared_conversations",
+			"/shared_conversations",
+		],
+	);
+	assert.deepEqual(
+		harness.emitted.map((record) => record.stream),
+		["custom_gpts", "shared_conversations"],
+	);
+});
+
+test("a custom GPT page that repeats IDs is retryable and never checkpoints", async () => {
+	const harness = makeRecordingEmit(validateRecord);
+	let calls = 0;
+	const api: ChatGptApi = {
+		auth: async () => {
+			throw new Error("unexpected auth");
+		},
+		fetch: async () => ({
+			status: 200,
+			json: {
+				items: [{ id: "g-only", display_name: "Only GPT" }],
+				cursor: ++calls === 1 ? "next" : null,
+			},
+		}),
+	};
+	await runCustomGptsStream({
+		api,
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		progress: async () => {},
+		requested: new Map(),
+	});
+	assert.equal(harness.emitted.length, 1);
+	const skip = harness.protocolMessages.find(
+		(message) => message.type === "SKIP_RESULT",
+	);
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.equal(
+		typeof skip.recovery_hint === "object" && skip.recovery_hint.retryable,
+		true,
+	);
+	assert.ok(
+		harness.protocolMessages.every(
+			(message) =>
+				message.type !== "STATE" && message.type !== "DETAIL_COVERAGE",
+		),
+	);
+});
+
+function ownedListHarness(fetch: ChatGptApi["fetch"]) {
+	const harness = makeRecordingEmit(validateRecord);
+	const api: ChatGptApi = {
+		auth: async () => {
+			throw new Error("unexpected auth");
+		},
+		fetch,
+	};
+	return {
+		harness,
+		deps: {
+			api,
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			progress: async () => {},
+			requested: new Map(),
+		},
+	};
+}
+
+function assertOwnedListRetry(messages: EmittedMessage[]) {
+	const skip = messages.find((message) => message.type === "SKIP_RESULT");
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.equal(skip.reason, "owned_list_stalled");
+	assert.deepEqual(skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+	assert.equal(
+		messages.some(
+			(message) =>
+				message.type === "STATE" || message.type === "DETAIL_COVERAGE",
+		),
+		false,
+	);
+}
+
+const gptForOwnedList = (id: string) => ({ id, display_name: id });
+const shareForOwnedList = (id: string) => ({
+	share_id: id,
+	conversation_id: `c-${id}`,
+	title: id,
+	create_time: 1_700_000_000,
+});
+
+test("owned-list shared malformed totals retry without pruning; absent total remains supported", async () => {
+	const prior = ownedListHarness(async () => ({
+		status: 200,
+		json: { items: [shareForOwnedList("a"), shareForOwnedList("b")], total: 2 },
+	}));
+	await runSharedConversationsStream(prior.deps);
+	const state = prior.harness.protocolMessages.find(
+		(message) => message.type === "STATE",
+	);
+	assert.ok(state?.type === "STATE");
+	await Promise.all(
+		["2", -1, 1.5, null].map(async (total) => {
+			const { harness, deps } = ownedListHarness(async () => ({
+				status: 200,
+				// Deliberately malformed provider reply.
+				json: {
+					items: [shareForOwnedList("a"), shareForOwnedList("c")],
+					total: total as unknown as number,
+				},
+			}));
+			await runSharedConversationsStream(deps, {
+				shared_conversations: state.cursor,
+			});
+			assert.deepEqual(
+				harness.emitted.map(({ data }) => data.id),
+				["c"],
+			);
+			assertOwnedListRetry(harness.protocolMessages);
+		}),
+	);
+	const legacy = ownedListHarness(async () => ({
+		status: 200,
+		json: { items: [shareForOwnedList("a"), shareForOwnedList("c")] },
+	}));
+	await runSharedConversationsStream(legacy.deps, {
+		shared_conversations: state.cursor,
+	});
+	assert.deepEqual(
+		legacy.harness.emitted.map(({ data }) => data.id),
+		["c"],
+	);
+	assert.ok(
+		legacy.harness.protocolMessages.some((message) => message.type === "STATE"),
+	);
+	assert.ok(
+		legacy.harness.protocolMessages.every(
+			(message) => message.type !== "SKIP_RESULT",
+		),
+	);
+});
+
+test("owned-list mixed terminal GPT page keeps readable records but retries", async () => {
+	const { harness, deps } = ownedListHarness(async () => ({
+		status: 200,
+		json: {
+			items: [gptForOwnedList("g-a"), { display_name: "missing id" }],
+			cursor: null,
+		},
+	}));
+	await runCustomGptsStream(deps);
+	assert.deepEqual(
+		harness.emitted.map(({ data }) => data.id),
+		["g-a"],
+	);
+	assertOwnedListRetry(harness.protocolMessages);
+});
+
+test("owned-list mixed terminal shared page keeps readable records but retries", async () => {
+	const { harness, deps } = ownedListHarness(async () => ({
+		status: 200,
+		json: {
+			items: [shareForOwnedList("a"), { title: "missing id" }],
+			total: 1,
+		},
+	}));
+	await runSharedConversationsStream(deps);
+	assert.deepEqual(
+		harness.emitted.map(({ data }) => data.id),
+		["a"],
+	);
+	assertOwnedListRetry(harness.protocolMessages);
+});
+
+test("owned-list malformed GPT continuation retains the valid prefix and retries", async () => {
+	const { harness, deps } = ownedListHarness(async () => ({
+		status: 200,
+		json: {
+			items: [gptForOwnedList("g-a")],
+			// The mock intentionally violates the provider's typed response.
+			cursor: { next: "b" } as unknown as string,
+		},
+	}));
+	await runCustomGptsStream(deps);
+	assert.deepEqual(
+		harness.emitted.map(({ data }) => data.id),
+		["g-a"],
+	);
+	assertOwnedListRetry(harness.protocolMessages);
+});
+
+test("owned-list fresh GPT tokens do not excuse consecutive empty pages", async () => {
+	let calls = 0;
+	const { harness, deps } = ownedListHarness(async () => {
+		calls += 1;
+		return {
+			status: 200,
+			json: {
+				items: calls === 1 ? [gptForOwnedList("g-a")] : [],
+				cursor: calls < 5 ? `next-${calls}` : null,
+			},
+		};
+	});
+	await runCustomGptsStream(deps);
+	assert.equal(calls, 3);
+	assert.deepEqual(
+		harness.emitted.map(({ data }) => data.id),
+		["g-a"],
+	);
+	assertOwnedListRetry(harness.protocolMessages);
+});
+
+test("owned-list shared offset reaching total does not replace proof of distinct shares", async () => {
+	const a = shareForOwnedList("a"),
+		b = shareForOwnedList("b"),
+		c = shareForOwnedList("c");
+	const first = ownedListHarness(async () => ({
+		status: 200,
+		json: { items: [a, b, c], total: 3 },
+	}));
+	await runSharedConversationsStream(first.deps);
+	const prior = first.harness.protocolMessages.find(
+		(message) => message.type === "STATE",
+	);
+	assert.ok(prior?.type === "STATE");
+	const offsets: string[] = [];
+	const { harness, deps } = ownedListHarness(async (path = "") => {
+		const offset =
+			new URL(path, "https://example.test").searchParams.get("offset") ?? "";
+		offsets.push(offset);
+		return {
+			status: 200,
+			json: { items: offset === "0" ? [a] : [a, b], total: 3 },
+		};
+	});
+	await runSharedConversationsStream(deps, {
+		shared_conversations: prior.cursor,
+	});
+	assert.deepEqual(offsets, ["0", "1"]);
+	assertOwnedListRetry(harness.protocolMessages); // No published state may prune c.
+});
+
+test("owned-list shared empty setbacks keep the largest total and stop on consecutive nonprogress", async () => {
+	const offsets: string[] = [];
+	const { harness, deps } = ownedListHarness(async (path = "") => {
+		const offset =
+			new URL(path, "https://example.test").searchParams.get("offset") ?? "";
+		offsets.push(offset);
+		if (offset === "0")
+			return {
+				status: 200,
+				json: { items: [shareForOwnedList("a")], total: 1_001 },
+			};
+		if (offset === "1") return { status: 200, json: { items: [], total: 0 } };
+		if (offset === "101")
+			return { status: 200, json: { items: [], total: 1_001 } };
+		return { status: 200, json: { items: [], total: 0 } };
+	});
+	await runSharedConversationsStream(deps);
+	assert.deepEqual(offsets, ["0", "1", "101"]);
+	assert.deepEqual(
+		harness.emitted.map(({ data }) => data.id),
+		["a"],
+	);
+	assertOwnedListRetry(harness.protocolMessages);
 });

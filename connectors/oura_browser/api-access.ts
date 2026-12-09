@@ -3,6 +3,7 @@
 
 /** Oura 3.1.2's owner-app authorization flow, shared by Desktop and PageShim. */
 import type { Page } from "playwright";
+import { createConnectorFailure } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 
 const PORTAL = "https://developer.ouraring.com";
 const APPLICATIONS = `${PORTAL}/applications`;
@@ -135,27 +136,77 @@ async function forgetToken(page: Page): Promise<void> {
 async function tokenRequest(page: Page, grant: Record<string, string>, clientId: string, clientSecret: string,
 	account: string): Promise<TokenEntry> {
 	const body = new URLSearchParams({ ...grant, client_id: clientId, client_secret: clientSecret });
-	const response = await page.context().request.post(TOKEN, {
-		data: body.toString(),
-		headers: {
-			"Content-Type": "application/x-www-form-urlencoded",
-			Accept: "application/json",
-			// The mobile host must fall back to native HTTP before the one-use code is spent.
-			"X-Vana-Connector": "oura",
-		},
-	});
+	const refreshing = grant.grant_type === "refresh_token";
+	const response = await (async () => {
+		try {
+			return await page.context().request.post(TOKEN, {
+				data: body.toString(),
+				headers: {
+					"Content-Type": "application/x-www-form-urlencoded",
+					Accept: "application/json",
+					// The mobile host must fall back to native HTTP before the one-use code is spent.
+					"X-Vana-Connector": "oura",
+				},
+			});
+		} catch (error) {
+			if (refreshing) throw tokenUnverifiable();
+			throw error;
+		}
+	})();
 	try {
 		const value: unknown = await response.json().catch(() => null);
-		if (!response.ok() || !value || typeof value !== "object") throw new Error(`oura_token_${response.status()}`);
+		if (!response.ok() || !value || typeof value !== "object") {
+			const status = response.status();
+			const rejection = value && typeof value === "object" && "error" in value ? value.error : null;
+			const invalid = status === 401 || status === 403 || (status === 400 &&
+				(rejection === "invalid_grant" || rejection === "invalid_client" || rejection === "unauthorized_client"));
+			if (refreshing && !invalid) throw tokenUnverifiable();
+			throw new Error(`oura_token_${status}`);
+		}
 		const token = value as Record<string, unknown>;
-		if (typeof token.access_token !== "string") throw new Error("oura_token_invalid_payload");
+		if (typeof token.access_token !== "string") {
+			if (refreshing) throw tokenUnverifiable();
+			throw new Error("oura_token_invalid_payload");
+		}
 		return {
 			accessToken: token.access_token,
 			refreshToken: typeof token.refresh_token === "string" ? token.refresh_token : grant.refresh_token ?? null,
 			expiresAt: Date.now() + (typeof token.expires_in === "number" ? token.expires_in : 86_400) * 1000,
 			clientId, clientSecret, account,
 		};
-	} finally { await response.dispose(); }
+	} finally {
+		// Cleanup cannot turn a definitive refresh answer into reauthorization.
+		if (refreshing) await response.dispose().catch(() => undefined);
+		else await response.dispose();
+	}
+}
+
+export type OuraTokenValidity = "valid" | "invalid" | "unverifiable";
+
+/**
+ * Classify a token-status HTTP status (0 when the request itself failed).
+ * 401/403 mean the token is invalid; a network failure, a 5xx, or any other
+ * non-2xx answer proves nothing either way, so the token is unverifiable
+ * and the caller should retry later instead of reusing or discarding it.
+ */
+export function classifyOuraTokenStatus(status: number): OuraTokenValidity {
+	if (status >= 200 && status < 300) return "valid";
+	if (status === 401 || status === 403) return "invalid";
+	return "unverifiable";
+}
+
+const TOKEN_UNVERIFIABLE = "oura_token_unverifiable";
+
+function tokenUnverifiable(): Error {
+	return createConnectorFailure(
+		TOKEN_UNVERIFIABLE,
+		"oura_token_unverifiable: network or server failure; retryable",
+		{ retryable: true, recoveryHint: { action: "retry_by_runtime", retryable: true } },
+	);
+}
+
+function isTokenUnverifiable(error: unknown): boolean {
+	return error instanceof Error && "code" in error && error.code === TOKEN_UNVERIFIABLE;
 }
 
 async function tokenStatus(page: Page, accessToken: string): Promise<number> {
@@ -290,18 +341,25 @@ async function reusableCachedAccess(page: Page, session: PortalSession): Promise
 	if (!cached || session.status === "unknown" ||
 		(session.status === "signed_in" && session.account !== cached.account)) return null;
 	if (cached.expiresAt > Date.now() + 600_000) {
-		const status = await tokenStatus(page, cached.accessToken).catch(() => 0);
-		if (status !== 401 && status !== 403) return { accessToken: cached.accessToken, account: cached.account };
+		const validity = classifyOuraTokenStatus(
+			await tokenStatus(page, cached.accessToken).catch(() => 0));
+		if (validity === "valid") return { accessToken: cached.accessToken, account: cached.account };
+		if (validity === "unverifiable") throw tokenUnverifiable();
 	}
 	if (cached.refreshToken) {
 		try {
 			const renewed = await tokenRequest(page, {
 				grant_type: "refresh_token", refresh_token: cached.refreshToken,
 			}, cached.clientId, cached.clientSecret, cached.account);
-			await saveToken(page, renewed);
-			const status = await tokenStatus(page, renewed.accessToken).catch(() => 0);
-			if (status !== 401 && status !== 403) return { accessToken: renewed.accessToken, account: renewed.account };
-		} catch { /* A revoked grant needs owner authorization. */ }
+			await saveToken(page, renewed).catch(() => { throw tokenUnverifiable(); });
+			const validity = classifyOuraTokenStatus(
+				await tokenStatus(page, renewed.accessToken).catch(() => 0));
+			if (validity === "valid") return { accessToken: renewed.accessToken, account: renewed.account };
+			if (validity === "unverifiable") throw tokenUnverifiable();
+		} catch (error) {
+			if (isTokenUnverifiable(error)) throw error;
+			/* A revoked grant needs owner authorization. */
+		}
 	}
 	return null;
 }
@@ -310,7 +368,12 @@ export async function probeOuraCachedApiAccess(page: Page): Promise<string | nul
 	try {
 		if ((await page.evaluate(() => location.origin).catch(() => "")) !== PORTAL) return null;
 		return (await reusableCachedAccess(page, await settledPortalSession(page)))?.accessToken ?? null;
-	} catch { return null; }
+	} catch (error) {
+		// PageShim treats a false probe as a reason to open interactive login.
+		// An outage must instead reach its typed terminal handler before that.
+		if (isTokenUnverifiable(error)) throw error;
+		return null;
+	}
 }
 
 export async function probeOuraSignInInProgress(page: Page): Promise<boolean> {
@@ -448,12 +511,13 @@ export async function ensureOuraApiAccess(page: Page, interact: Interact): Promi
 	}
 	const { clientId, clientSecret } = app;
 	let entry = await authorizeWithUser(page, interact, owner, clientId, clientSecret, true);
-	let status = await tokenStatus(page, entry.accessToken);
-	if (status === 401 || status === 403) {
+	let validity = classifyOuraTokenStatus(await tokenStatus(page, entry.accessToken).catch(() => 0));
+	if (validity === "invalid") {
 		entry = await authorizeWithUser(page, interact, owner, clientId, clientSecret, false);
-		status = await tokenStatus(page, entry.accessToken);
+		validity = classifyOuraTokenStatus(await tokenStatus(page, entry.accessToken).catch(() => 0));
 	}
-	if (status === 401 || status === 403) throw new Error("oura_daily_scope_missing");
+	if (validity === "unverifiable") throw tokenUnverifiable();
+	if (validity === "invalid") throw new Error("oura_daily_scope_missing");
 	await saveToken(page, entry);
 	return { accessToken: entry.accessToken, account: entry.account };
 }

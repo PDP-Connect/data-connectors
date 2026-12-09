@@ -52,6 +52,7 @@ test("tweets schema accepts a reply record with reply fields populated", () => {
 
 test("direct_messages schema accepts parser-built DM records", () => {
 	const convo = unwrapDmConversation(DM_ENTRY);
+	assert.ok(convo);
 	for (const m of convo.messages ?? []) {
 		const rec = buildDmRecord(unwrapDmMessage(m), convo.conversationId ?? null);
 		assert.ok(rec);

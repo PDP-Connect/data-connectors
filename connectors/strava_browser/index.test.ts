@@ -283,13 +283,249 @@ test("training page parser accepts an explicitly empty inventory", () => {
 });
 
 test("training page parser rejects unusable pagination metadata even with an empty list", () => {
-	for (const [total, perPage] of [[0, 0], [0.5, 25]]) {
+	for (const [total, perPage] of [
+		[0, 0],
+		[0.5, 25],
+	]) {
 		assert.deepEqual(
-			parseTrainingActivitiesPage(JSON.stringify({ models: [], total, perPage })),
-			{ ok: false, message: "The activity list had no usable total or perPage." },
+			parseTrainingActivitiesPage(
+				JSON.stringify({ models: [], total, perPage }),
+			),
+			{
+				ok: false,
+				message: "The activity list had no usable total or perPage.",
+			},
 		);
 	}
 });
+
+test("a short nonfinal page does not complete the Strava inventory", async () => {
+	const models = JSON.parse(syntheticActivityPages(3)["1"] as string).models;
+	const page = (n: number, rows: unknown[]) =>
+		JSON.stringify({ models: rows, page: n, perPage: 20, total: 3 });
+	const h = harness(BOTH);
+	const log: string[] = [];
+	await withStrava(
+		listFetcher(
+			{ "1": page(1, models.slice(0, 1)), "2": page(2, models) },
+			log,
+		),
+		() => collectStravaBrowser(h.ctx, FAST),
+	);
+	assert.equal(log.length, 2);
+	assert.equal(h.of("activities").length, 3);
+	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, true);
+});
+
+test("one duplicate-only page does not hide later Strava activities", async () => {
+	const models = JSON.parse(syntheticActivityPages(5)["1"] as string).models;
+	const h = harness(BOTH);
+	const log: string[] = [];
+	const page = (n: number, rows: unknown[]) =>
+		JSON.stringify({ models: rows, page: n, perPage: 3, total: 5 });
+	await withStrava(
+		listFetcher(
+			{
+				"1": page(1, models.slice(0, 2)),
+				"2": page(2, models.slice(0, 2).reverse()),
+				"3": page(3, models.slice(2)),
+			},
+			log,
+		),
+		() => collectStravaBrowser(h.ctx, FAST),
+	);
+	assert.equal(log.length, 3);
+	assert.equal(h.of("activities").length, 5);
+	assert.equal(h.skips().length, 0);
+	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, true);
+});
+
+test("a reordered page without new Strava IDs retries without checkpointing", async () => {
+	const models = JSON.parse(syntheticActivityPages(2)["1"] as string).models;
+	const h = harness(BOTH);
+	const log: string[] = [];
+	const page = (n: number, rows: unknown[]) =>
+		JSON.stringify({ models: rows, page: n, perPage: 2, total: 5 });
+	await withStrava(
+		listFetcher(
+			{
+				"1": page(1, models),
+				"2": page(2, [...models].reverse()),
+				"3": page(3, models),
+			},
+			log,
+		),
+		() => collectStravaBrowser(h.ctx, FAST),
+	);
+	assert.equal(log.length, 3);
+	assert.equal(h.of("activities").length, 2);
+	assert.equal(h.skips()[0]?.reason, "collection_interrupted");
+	const hint = h.skips()[0]?.recovery_hint;
+	assert.equal(typeof hint === "object" && hint.retryable, true);
+	assert.ok(!h.messages.some((message) => message.type === "STATE"));
+});
+
+test("all unreadable activity rows can reach the provider total without a second page", async () => {
+	const h = harness(BOTH);
+	const listPages: string[] = [];
+	await withStrava(
+		(url) => {
+			const page = url.searchParams.get("page") ?? "";
+			listPages.push(page);
+			// Bound the negative control, rather than letting the old loop hang.
+			if (page !== "1") return json("{}", 503);
+			return json(
+				JSON.stringify({
+					models: [{ id: 1 }, { id: 2, start_time: "yesterday" }],
+					page: 1,
+					perPage: 20,
+					total: 2,
+				}),
+			);
+		},
+		() =>
+			collectStravaBrowser(h.ctx, { ...FAST, failRunOnIncompleteList: true }),
+	);
+	assert.deepEqual(listPages, ["1"]);
+	assert.deepEqual(h.of("activities"), []);
+	assert.equal(h.skips()[0]?.reason, "records_unreadable");
+	assert.ok(!h.messages.some((message) => message.type === "STATE"));
+});
+
+test("an all-unidentifiable activity page cannot loop or replace the saved list", async () => {
+	const h = harness(BOTH);
+	const listPages: string[] = [];
+	await assert.rejects(
+		() =>
+			withStrava(
+				(url) => {
+					const page = url.searchParams.get("page") ?? "";
+					listPages.push(page);
+					if (page !== "1") return json("{}", 503);
+					return json(
+						JSON.stringify({
+							models: [{}, {}],
+							page: 1,
+							perPage: 20,
+							total: 3,
+						}),
+					);
+				},
+				() =>
+					collectStravaBrowser(h.ctx, {
+						...FAST,
+						failRunOnIncompleteList: true,
+					}),
+			),
+		/without new usable activity identifiers/,
+	);
+	assert.deepEqual(listPages, ["1"]);
+	assert.deepEqual(h.of("activities"), []);
+	assert.ok(!h.messages.some((message) => message.type === "STATE"));
+});
+
+test("a PageShim list failure after one good page still emits no prefix or state", async () => {
+	const h = harness(BOTH);
+	let listReads = 0;
+	await assert.rejects(
+		() =>
+			withStrava(
+				() =>
+					++listReads === 1 ? json(PAGES["1"] as string) : json("{}", 503),
+				() =>
+					collectStravaBrowser(h.ctx, {
+						...FAST,
+						failRunOnIncompleteList: true,
+					}),
+			),
+		/HTTP 503/,
+	);
+	assert.equal(listReads, 2);
+	assert.deepEqual(h.of("activities"), []);
+	assert.ok(!h.messages.some((message) => message.type === "STATE"));
+});
+
+test("an empty page below the distinct advertised count leaves a retryable gap without a checkpoint", async () => {
+	const models = JSON.parse(syntheticActivityPages(4)["1"] as string).models;
+	const page = (n: number, rows: unknown[]) =>
+		JSON.stringify({ models: rows, page: n, perPage: 2, total: 4 });
+	const h = harness(BOTH);
+	await withStrava(
+		listFetcher({
+			"1": page(1, models.slice(0, 2)),
+			"2": page(2, [models[2]]),
+			"3": page(3, []),
+		}),
+		() => collectStravaBrowser(h.ctx, FAST),
+	);
+	assert.equal(h.of("activities").length, 3);
+	assert.ok(!h.messages.some((message) => message.type === "STATE"));
+	assert.ok(
+		h
+			.skips()
+			.some(
+				(skip) =>
+					skip.reason === "collection_interrupted" &&
+					typeof skip.recovery_hint === "object" &&
+					skip.recovery_hint.retryable === true,
+			),
+	);
+});
+
+for (const phase of ["detail evaluate", "gear navigation"] as const) {
+	test(`a rejected Strava ${phase} emits a retryable skip and keeps detail work`, async () => {
+		const initial = harness(BOTH);
+		await withStrava(listFetcher(), () =>
+			collectStravaBrowser(initial.ctx, FAST),
+		);
+		const h = harness(BOTH, { activities: initial.cursor() });
+		const page = fakePage();
+		const evaluate = page.evaluate.bind(page);
+		const goto = page.goto.bind(page);
+		h.ctx.page = {
+			...page,
+			evaluate: (fn: unknown, arg: unknown) => {
+				if (
+					phase === "detail evaluate" &&
+					typeof (arg as { pathname?: unknown } | undefined)?.pathname ===
+						"string"
+				) {
+					return Promise.reject(new Error("fixture bridge timed out"));
+				}
+				return (evaluate as (fn: unknown, arg: unknown) => Promise<unknown>)(
+					fn,
+					arg,
+				);
+			},
+			goto: (url: string, opts: unknown) => {
+				if (phase === "gear navigation" && url.endsWith("/settings/gear")) {
+					return Promise.reject(new Error("fixture bridge timed out"));
+				}
+				return (goto as (url: string, opts: unknown) => Promise<unknown>)(
+					url,
+					opts,
+				);
+			},
+		} as unknown as StravaCollectContext["page"];
+		await withStrava(listFetcher(), () => collectStravaBrowser(h.ctx, FAST));
+		const cursor = h.cursor() as {
+			pending_detail_ids: string[];
+			list_complete: boolean;
+		};
+		assert.equal(cursor.list_complete, true);
+		assert.ok(cursor.pending_detail_ids.includes("90000000005"));
+		assert.ok(
+			h
+				.skips()
+				.some(
+					(skip) =>
+						skip.reason === "collection_interrupted" &&
+						typeof skip.recovery_hint === "object" &&
+						skip.recovery_hint.retryable === true,
+				),
+		);
+	});
+}
 
 test("shares the strava source and its stream names", () => {
 	// The contract identity is asserted against the published declaration in
@@ -733,12 +969,11 @@ test("an interrupted widening keeps the prior since and retries the full list", 
 		},
 		() => collectStravaBrowser(widened.ctx, FAST),
 	);
-	const interrupted = widened.cursor() as { requested_since: string | null };
-	assert.equal(interrupted.requested_since, priorSince);
+	assert.ok(!widened.messages.some((message) => message.type === "STATE"));
 	assert.equal(widened.skips().length, 1);
 
 	const log: string[] = [];
-	const retried = harness(BOTH, { activities: interrupted }, range);
+	const retried = harness(BOTH, widened.ctx.state, range);
 	await withStrava(listFetcher(PAGES, log), () =>
 		collectStravaBrowser(retried.ctx, FAST),
 	);
@@ -774,15 +1009,16 @@ for (const issue of ["unreadable", "unplaced"] as const) {
 			{ since: "2026-09-01" },
 		);
 		const lines = await captureDiagnostics(() =>
-			withStrava(listFetcher({ ...PAGES, "2": JSON.stringify(page) }, log), () =>
-				collectStravaBrowser(h.ctx, FAST),
+			withStrava(
+				listFetcher({ ...PAGES, "2": JSON.stringify(page) }, log),
+				() => collectStravaBrowser(h.ctx, FAST),
 			),
 		);
 		assert.equal(log.length, 2);
 		const coverage = coverageOf(lines);
 		assert.equal(coverage.status, "partial");
 		assert.equal(coverage.unreadable, issue === "unreadable" ? 1 : 0);
-		assert.equal((h.cursor() as { requested_since: string | null }).requested_since, priorSince);
+		assert.ok(!h.messages.some((message) => message.type === "STATE"));
 	});
 }
 
@@ -790,15 +1026,27 @@ test("a first scan with an unreadable activity does not save list_complete", asy
 	for (const unreadable of [true, false]) {
 		const pages = syntheticActivityPages(21);
 		if (unreadable) {
-			const older = JSON.parse(pages["2"] as string) as { models: Array<{ id?: number }> };
+			const older = JSON.parse(pages["2"] as string) as {
+				models: Array<{ id?: number }>;
+			};
 			delete older.models[0]?.id;
 			pages["2"] = JSON.stringify(older);
 		}
 		const h = harness(["activities"]);
 		const requests: string[] = [];
-		await withStrava(listFetcher(pages, requests), () => collectStravaBrowser(h.ctx, FAST));
-		assert.equal(requests.length, 2);
-		assert.equal((h.cursor() as { list_complete: boolean }).list_complete, !unreadable);
+		await withStrava(listFetcher(pages, requests), () =>
+			collectStravaBrowser(h.ctx, FAST),
+		);
+		if (unreadable) {
+			assert.equal(requests.length, 3);
+			assert.ok(!h.messages.some((message) => message.type === "STATE"));
+		} else {
+			assert.equal(requests.length, 2);
+			assert.equal(
+				(h.cursor() as { list_complete: boolean }).list_complete,
+				true,
+			);
+		}
 		assert.equal(h.of("activities").length, unreadable ? 20 : 21);
 	}
 });
