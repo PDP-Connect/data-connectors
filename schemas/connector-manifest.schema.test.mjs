@@ -174,6 +174,7 @@ test("the resume point is the last STATE before the report, and only the connect
 test("a stopped stream never counts as complete, never loses unseen records, and never replaces stored records", () => {
   const text = profileSection("#### 7.2.3 Commit and presentation", "#### 7.2.4 ");
   assert.match(text, /If any condition fails, the runtime MUST NOT commit that resume point, and the stream keeps its prior committed state\./);
+  assert.match(text, /When all are true and the run ended with successful `DONE`, the runtime MUST commit the resume point/);
   assert.match(text, /present the stream as complete, or present it as failed;/);
   assert.match(text, /replace stored records with this run's output for the stream;/);
   assert.match(text, /report `collected` for its stores under Section 7\.1\./);
@@ -183,10 +184,10 @@ test("a stream that stops without progress does not get the same run again", () 
   const text = profileSection("#### 7.2.4 Continuation and progress", "#### 7.2.5 ");
   assert.match(text, /The stream stopped with cause `allowance`, the run met condition 1 of Section 7\.2\.3, and the stream made no progress because its resume point is structurally equal to its state in `START`/);
   assert.match(text, /The runtime ended the run because an allowance was spent \(Section 7\.2\.1\)\./);
-  assert.match(text, /The runtime records each stall against the stream's committed state and its entry in `START\.scope` \(Section 5\.1\)\./);
+  assert.match(text, /The runtime records each stall against the stream's committed state, its entry in `START\.scope` and the run's `collection_mode` \(Section 5\.1\)\./);
   assert.match(text, /A run that neither stalls nor progresses the stream changes no record/);
-  assert.match(text, /After the second stall with the same committed state and scope, the runtime MUST tell the owner/);
-  assert.match(text, /MUST NOT start the stream from that state and scope with an allowance that is not larger than every allowance that stalled there, unless the owner asks for that run\./);
+  assert.match(text, /After the second stall with the same record, the runtime MUST tell the owner/);
+  assert.match(text, /MUST NOT start a run with that record with an allowance that is not larger than every allowance that stalled there, unless the owner asks for that run\./);
   assert.match(text, /A larger allowance has no member smaller and at least one member larger; an absent member is larger than any value\./);
   assert.match(text, /This version does not let a runtime replace stored records from a `full_refresh` obligation that spans runs\./);
 });

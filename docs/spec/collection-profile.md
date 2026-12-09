@@ -3099,7 +3099,7 @@ the stopped prefix remains valid under Section 5.8.1.
 
 #### 7.2.3 Commit and presentation
 
-A runtime MAY commit the resume point of a stopped stream only when all of
+A runtime MUST NOT commit the resume point of a stopped stream unless all of
 these are true:
 
 1. The run ended with successful `DONE`, or with a certified stream-scoped
@@ -3112,7 +3112,10 @@ these are true:
    generation fence and atomic rules of Section 5.6.3.
 
 If any condition fails, the runtime MUST NOT commit that resume point, and the
-stream keeps its prior committed state. A runtime MUST fail the run as a
+stream keeps its prior committed state. When all are true and the run ended
+with successful `DONE`, the runtime MUST commit the resume point, as it
+commits the state of a finished stream. After a certified stream-scoped
+failure it MAY commit it, as Section 5.8 allows for unaffected streams. A runtime MUST fail the run as a
 protocol violation when a connector emits a message that Section 7.2.2 forbids
 after a report, reports a planned stop without `START.planned_stop`, reports a
 planned stop for a stream with no `STATE` for that stream earlier in the run,
@@ -3150,23 +3153,25 @@ stream that did not finish when either of these is true:
    made the resume point ineligible (Section 7.2.5).
 2. The runtime ended the run because an allowance was spent (Section 7.2.1).
 
-The runtime records each stall against the stream's committed state and its
-entry in `START.scope` (Section 5.1). Progress replaces the committed state, so
-earlier stalls no longer apply. A run that neither stalls nor progresses the
-stream changes no record, for example a run that failed for another reason, or
-one whose resume point did not commit because of a storage failure or a
-generation fence. A run with a different scope entry for the stream has its
-own record.
+The runtime records each stall against the stream's committed state, its entry
+in `START.scope` and the run's `collection_mode` (Section 5.1). Two scope
+entries are the same when they have the same `name` and `time_range` and the
+same sets of `resources` and `fields`, in any order. Progress replaces the
+committed state, so earlier stalls no longer apply. A run that neither stalls
+nor progresses the stream changes no record, for example a run that failed for
+another reason, or one whose resume point did not commit because of a storage
+failure or a generation fence. A run with a different scope entry or
+`collection_mode` has its own record.
 
 After the first stall, the runtime SHOULD start the stream again with a larger
 allowance. A larger allowance has no member smaller and at least one member
 larger; an absent member is larger than any value. After the second stall with
-the same committed state and scope, the runtime MUST tell the owner that the
-stream cannot progress within the allowance that the runtime gave. From then
-on it MUST NOT start the stream from that state and scope with an allowance
-that is not larger than every allowance that stalled there, unless the owner
-asks for that run. A connector that stops more than one stream SHOULD divide
-the allowance so that each stopped stream progresses over successive runs.
+the same record, the runtime MUST tell the owner that the stream cannot
+progress within the allowance that the runtime gave. From then on it MUST NOT
+start a run with that record with an allowance that is not larger than every
+allowance that stalled there, unless the owner asks for that run. A connector
+that stops more than one stream SHOULD divide the allowance so that each
+stopped stream progresses over successive runs.
 
 For cause `source_pacing`, the runtime SHOULD wait before the next run, and
 SHOULD tell the owner when stops continue with no progress.
