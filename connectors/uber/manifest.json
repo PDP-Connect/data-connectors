@@ -127,7 +127,8 @@
 			"incremental": true,
 			"query": {
 				"search": {
-					"lexical_fields": ["title", "driver_name"]
+					"lexical_fields": ["title", "driver_name"],
+					"semantic_fields": ["title"]
 				},
 				"range_filters": {
 					"requested_at": ["gte", "gt", "lte", "lt"],
@@ -216,12 +217,18 @@
 				}
 			],
 			"query": {
+				"search": {
+					"lexical_fields": ["title"],
+					"semantic_fields": ["title"]
+				},
 				"range_filters": {
-					"fare_total_cents": ["gte", "gt", "lte", "lt"]
+					"fare_total_cents": ["gte", "gt", "lte", "lt"],
+					"requested_at": ["gte", "gt", "lte", "lt"]
 				},
 				"aggregations": {
 					"count": true,
-					"sum": ["fare_total_cents"]
+					"sum": ["fare_total_cents"],
+					"group_by_time": ["requested_at"]
 				}
 			},
 			"coverage_strategy": "checkpoint_window",
