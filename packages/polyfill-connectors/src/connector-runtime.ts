@@ -442,6 +442,11 @@ interface BaseRunConnectorConfig {
 	 * manifest.
 	 */
 	recordKeyFields?: Readonly<Record<string, readonly string[]>>;
+	/**
+	 * Add DONE.finished for this connector's successful runs, even when empty.
+	 * Declaring a stream finished does not opt in. Omit this for legacy wire.
+	 */
+	reportFinished?: boolean;
 	retryablePattern?: RegExp;
 	/**
 	 * Record field that scope.time_range filters on, for a connector with no
@@ -1015,6 +1020,7 @@ export function runConnector(config: RunConnectorConfig): void {
 		): TerminalErrorDetails => error,
 		onDurableCommit,
 		recordKeyFields,
+		reportFinished = false,
 		retryablePattern = DEFAULT_RETRYABLE_PATTERN,
 		timeRangeField,
 		isTombstone,
@@ -1439,7 +1445,9 @@ export function runConnector(config: RunConnectorConfig): void {
 		if (requested.size === 0) {
 			// Every requested stream was skipped: nothing to collect, so the
 			// run ends here without opening a session.
-			await emit(succeededDone(0, { covered: [], finished: [] }));
+			await emit(
+				succeededDone(0, { covered: [], finished: [] }, reportFinished),
+			);
 			flushAndExit(0);
 			return;
 		}
@@ -1596,6 +1604,7 @@ export function runConnector(config: RunConnectorConfig): void {
 			coverage.finish(emitRecord.withheldAtOrAfterUntil),
 			progress,
 			emit,
+			reportFinished,
 		);
 		flushAndExit(0);
 	}
@@ -2747,13 +2756,15 @@ type RunCoverageLists = Pick<
 function succeededDone(
 	recordsEmitted: number,
 	{ covered, finished }: RunCoverageLists,
-): Extract<EmittedMessage, { type: "DONE" }> & RunCoverageLists {
+	reportFinished: boolean,
+): Extract<EmittedMessage, { type: "DONE" }> &
+	Pick<RunCoverageLists, "covered"> {
 	return {
 		type: "DONE",
 		status: "succeeded",
 		records_emitted: recordsEmitted,
 		covered,
-		finished,
+		...(reportFinished === true ? { finished } : {}),
 	};
 }
 
@@ -2767,6 +2778,7 @@ async function finalizeRun(
 	coverage: RunCoverageLists,
 	progress: BaseCollectContext["progress"],
 	emit: (msg: EmittedMessage) => Promise<void>,
+	reportFinished: boolean,
 ): Promise<void> {
 	if (counters.totalSkipped > 0) {
 		connectorDiagnostic("runtime", "shape_check_skipped", {
@@ -2785,7 +2797,7 @@ async function finalizeRun(
 			records: counters.totalAnomalous,
 		});
 	}
-	await emit(succeededDone(counters.totalEmitted, coverage));
+	await emit(succeededDone(counters.totalEmitted, coverage, reportFinished));
 }
 
 // ─── Browser-mode helpers ──────────────────────────────────────────────

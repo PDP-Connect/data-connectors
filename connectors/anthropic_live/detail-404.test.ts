@@ -21,6 +21,7 @@ test("a transient detail 404 stops safely and recovers old messages", async () =
 
 	assert.deepEqual(first.ids("messages"), [uuid(1001), uuid(1002)]);
 	assert.equal(first.failures.length, 2);
+	assert.deepEqual(first.finished, []);
 	assert.ok(first.failures.every((failure) => failure.retryable === true));
 	const failedState = first.nextState();
 	for (const stream of ["conversations", "messages"]) {

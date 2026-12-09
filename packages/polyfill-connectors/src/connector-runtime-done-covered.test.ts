@@ -25,12 +25,14 @@ async function doneFor(
 	knownManifest = false,
 	recoveryOnly = false,
 	noTimeField = false,
+	reportFinished = true,
 ) {
 	const result = await runConnectorProtocolSubprocess({
 		allowFailedDone: true,
 		env: {
 			PDPP_TEST_KNOWN_DONE_MANIFEST: String(knownManifest),
 			PDPP_TEST_DONE_NO_TIME_FIELD: String(noTimeField),
+			PDPP_TEST_REPORT_FINISHED: String(reportFinished),
 		},
 		cwd: fileURLToPath(new URL("..", import.meta.url)),
 		entrypoint: fileURLToPath(
@@ -50,6 +52,9 @@ async function doneFor(
 	assert.ok(done, "the run ends with DONE");
 	return {
 		done: done as unknown as Record<string, unknown>,
+		doneLine: result.rawStdout
+			.split("\n")
+			.findLast((line) => line.startsWith('{"type":"DONE"')),
 		messages: result.messages as unknown as Record<string, unknown>[],
 		rowKeys: result.messages.flatMap((message) =>
 			message.type === "RECORD" && message.stream === "rows"
@@ -147,6 +152,38 @@ test("desktop keeps the whole-stream report for an unbounded stream", async () =
 	assert.equal(report?.whole_stream, true);
 });
 
+test("a declaration does not implicitly opt in or change the old DONE bytes", async () => {
+	const { done, doneLine } = await doneFor(
+		undefined,
+		undefined,
+		false,
+		false,
+		false,
+		false,
+	);
+	assert.equal(Object.hasOwn(done, "finished"), false);
+	assert.equal(
+		doneLine,
+		'{"type":"DONE","status":"succeeded","records_emitted":3,"covered":["empty_proven"]}',
+	);
+});
+
+test("a non-opted-in early success keeps the old DONE bytes", async () => {
+	const { done, doneLine } = await doneFor(
+		undefined,
+		[{ name: "rows", time_range: { until: "2026-02-01T00:00:00Z" } }],
+		false,
+		false,
+		true,
+		false,
+	);
+	assert.equal(Object.hasOwn(done, "finished"), false);
+	assert.equal(
+		doneLine,
+		'{"type":"DONE","status":"succeeded","records_emitted":0,"covered":[]}',
+	);
+});
+
 test("succeeded DONE separates declared natural ends from legacy coverage", async () => {
 	const { done } = await doneFor("full_refresh");
 	assert.equal(done.status, "succeeded");
@@ -202,6 +239,23 @@ test("succeeded DONE explicitly has no finished streams when no declarations qua
 	assert.equal(done.status, "succeeded");
 	assert.deepEqual(done.covered, ["empty_proven"]);
 	assert.deepEqual(done.finished, []);
+});
+
+test("a reported stream failure yields failed DONE without finished or an explicit connector skip", async () => {
+	const { done, messages } = await doneFor(undefined, [
+		{ name: "reported_failure" },
+	]);
+	assert.equal(done.status, "failed");
+	assert.equal(Object.hasOwn(done, "finished"), false);
+	assert.ok(
+		messages.some(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				message.stream === "reported_failure" &&
+				message.reason === "stream_collection_failed",
+		),
+		"the runtime supplies the failure receipt",
+	);
 });
 
 test("failed DONE omits finished even after a connector declared an end", async () => {

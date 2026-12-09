@@ -8919,6 +8919,7 @@ export const chatGptUsageHooks: UsageStreamHooks = {
 if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "chatgpt",
+		reportFinished: true,
 		validateRecord,
 		// See the chase declaration: without this the runtime resolves `{}`, never
 		// raises the `credentials` INTERACTION, and the no-credential branch opens

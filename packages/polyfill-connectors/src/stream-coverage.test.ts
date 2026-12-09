@@ -199,6 +199,10 @@ test("declared natural completion never substitutes for inferred whole proof", (
 const incompleteCases = [
 	["detail gap", gap],
 	["collection skip", skipped],
+	[
+		"reported stream failure",
+		{ ...skipped, reason: "stream_collection_failed" },
+	],
 	["backlog defer", { ...skipped, reason: "stream_collection_deferred" }],
 	[
 		"retryable skip",

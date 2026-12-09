@@ -1821,6 +1821,7 @@ export async function collectAnthropicLive(ctx: Ctx): Promise<void> {
 if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "anthropic_live",
+		reportFinished: true,
 		browser: { profileName: "anthropic_live" },
 		validateRecord,
 		retryablePattern:

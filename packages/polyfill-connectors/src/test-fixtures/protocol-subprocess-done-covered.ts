@@ -11,6 +11,7 @@ import {
 const knownManifest = process.env.PDPP_TEST_KNOWN_DONE_MANIFEST === "true";
 runConnector({
 	name: knownManifest ? "youtube" : "protocol-subprocess-done-covered",
+	reportFinished: process.env.PDPP_TEST_REPORT_FINISHED === "true",
 	...(knownManifest || process.env.PDPP_TEST_DONE_NO_TIME_FIELD === "true"
 		? {}
 		: { timeRangeField: "updated_at" }),
@@ -111,6 +112,13 @@ runConnector({
 			await reportStreamFailure?.(
 				"terminal_failure",
 				"synthetic fixture failure",
+				{ retryable: true },
+			);
+		}
+		if (requested.has("reported_failure")) {
+			await reportStreamFailure?.(
+				"reported_failure",
+				"synthetic detail read failed",
 				{ retryable: true },
 			);
 		}
