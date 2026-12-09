@@ -12376,7 +12376,6 @@
 					"github_pagination_repeated_next": "GitHub repeated a pagination link, so collection stopped before claiming complete coverage",
 					"github_pinned_item_missing_identity": "We skipped a pinned repository whose identity was unavailable",
 					"pr_detail_fetch_failed": "We saved these pull requests but couldn't load every detail",
-					"github_search_incomplete_results": "GitHub returned a partial search result, so we stopped and will retry instead of claiming a complete import",
 					"issue_search_cap_truncated": "There were more issues than GitHub's search will return for one time period, so some couldn't be collected",
 					"pr_search_cap_truncated": "There were more pull requests than GitHub's search will return for one time period, so some couldn't be collected",
 					"starred_entry_missing_repo": "We skipped a starred entry whose repository was unavailable",

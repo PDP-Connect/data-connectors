@@ -10,6 +10,7 @@ import test, { type TestContext } from "node:test";
 import {
 	__setSearchMinIntervalMs,
 	bisectSearchWindow,
+	collectGithub,
 	collectIssues,
 	collectPullRequests,
 	createGithubHttpGovernor,
@@ -390,10 +391,10 @@ test("scope since: a bounded read keeps the legacy cursor and does not stamp the
 	);
 });
 
-test("scope since: pull requests carry the prior marker forward unchanged", async (t) => {
+test("scope since older than the marker's cursor covers the gap and may advance it", async (t) => {
 	installSearch(t, [], "pr");
 	const { ctx, emitted } = capture("pull_requests", {
-		pull_requests: { last_updated_at: "2026-07-02T00:00:00Z" },
+		pull_requests: { last_updated_at: "2026-07-02T00:00:00Z", full_read_v: 1 },
 	});
 	ctx.requested.set("pull_requests", {
 		name: "pull_requests",
@@ -403,35 +404,166 @@ test("scope since: pull requests carry the prior marker forward unchanged", asyn
 	const state = emitted.find((e) => e.type === "STATE");
 	assert.deepEqual(state && "cursor" in state ? state.cursor : null, {
 		last_updated_at: "2026-07-02T00:00:00Z",
+		full_read_v: 1,
 	});
 });
 
-test("search incomplete_results fails retryably and writes no checkpoint", async (t) => {
+test("scope since newer than the stored cursor leaves the cursor alone (pull requests)", async (t) => {
+	const dataset = [
+		{ id: 1, created: "2026-05-01T00:00:00Z", updated: "2026-07-15T00:00:00Z" },
+		{ id: 2, created: "2026-05-02T00:00:00Z", updated: "2026-08-15T00:00:00Z" },
+	];
+	installSearch(t, dataset, "pr");
+	const stored = { last_updated_at: "2026-07-01T00:00:00Z", full_read_v: 1 };
+	const bounded = capture("pull_requests", { pull_requests: stored });
+	bounded.ctx.requested.set("pull_requests", {
+		name: "pull_requests",
+		time_range: { since: "2026-08-01T00:00:00Z" },
+	});
+	await collectPullRequests(bounded.ctx);
+	assert.deepEqual(
+		bounded.records.map((r) => r.id),
+		["2"],
+	);
+	const state = bounded.emitted.find((e) => e.type === "STATE");
+	assert.deepEqual(state && "cursor" in state ? state.cursor : null, stored);
+
+	const next = capture("pull_requests", { pull_requests: stored });
+	await collectPullRequests(next.ctx);
+	assert.ok(
+		next.records.some((r) => r.id === "1"),
+		"the 07-15 PR is read",
+	);
+});
+
+test("scope since newer than the stored cursor leaves the cursor alone (issues)", async (t) => {
+	const rows = [
+		{ id: 1, created: "2026-05-01T00:00:00Z", updated: "2026-07-15T00:00:00Z" },
+		{ id: 2, created: "2026-05-02T00:00:00Z", updated: "2026-08-15T00:00:00Z" },
+	];
+	const handler = (url: URL): Response | null => {
+		if (url.pathname !== "/issues") return null;
+		const since = url.searchParams.get("since");
+		return json(
+			rows
+				.filter((r) => !since || Date.parse(r.updated) > Date.parse(since))
+				.map((r) => item(r, "issue")),
+		);
+	};
+	installSearch(t, [], "issue", handler);
+	const stored = { last_updated_at: "2026-07-01T00:00:00Z", full_read_v: 1 };
+	const bounded = capture("issues", { issues: stored });
+	bounded.ctx.requested.set("issues", {
+		name: "issues",
+		time_range: { since: "2026-08-01T00:00:00Z" },
+	});
+	await collectIssues(bounded.ctx);
+	assert.deepEqual(
+		bounded.records.map((r) => r.id),
+		["2"],
+	);
+	const state = bounded.emitted.find((e) => e.type === "STATE");
+	assert.deepEqual(state && "cursor" in state ? state.cursor : null, stored);
+
+	const next = capture("issues", { issues: stored });
+	await collectIssues(next.ctx);
+	assert.ok(
+		next.records.some((r) => r.id === "1"),
+		"the 07-15 issue is read",
+	);
+});
+
+function collectContext(
+	streams: string[],
+	messages: Array<Record<string, unknown>>,
+	records: string[],
+): Parameters<typeof collectGithub>[0] {
+	const scopes = streams.map((name) => ({ name }));
+	return {
+		credentials: { GITHUB_TOKEN: "fixture-only" },
+		state: {},
+		requested: new Map(scopes.map((scope) => [scope.name, scope])),
+		emit: async (message: Record<string, unknown>) => {
+			messages.push(message);
+		},
+		emitRecord: async (stream: string, row: Record<string, unknown>) => {
+			records.push(`${stream}:${String(row.id)}`);
+		},
+		progress: async () => {},
+	} as unknown as Parameters<typeof collectGithub>[0];
+}
+
+test("search incomplete_results fails only its own stream, retryably, and later streams still collect", async (t) => {
 	t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
 		const url = new URL(input instanceof Request ? input.url : String(input));
 		if (url.pathname === "/user") {
 			return json({ id: 42, login: "octocat", created_at: ACCOUNT_CREATED });
 		}
+		if (url.pathname === "/gists") {
+			return json([{ id: "g1", updated_at: "2026-05-01T00:00:00Z" }]);
+		}
 		return json({ total_count: 0, items: [], incomplete_results: true });
 	});
-	const { ctx, emitted, records } = capture("pull_requests");
-	await assert.rejects(
-		() => collectPullRequests(ctx),
-		(error: unknown) =>
-			(error as { code?: string }).code === "github_pagination_gap",
+	const messages: Array<Record<string, unknown>> = [];
+	const records: string[] = [];
+	await collectGithub(
+		collectContext(["pull_requests", "gists"], messages, records),
+		createGithubHttpGovernor({
+			retrySleep: async () => {},
+			sleep: async () => {},
+		}),
 	);
-	assert.equal(records.length, 0);
+	assert.deepEqual(records, ["gists:g1"]);
 	assert.equal(
-		emitted.some((e) => e.type === "STATE"),
+		messages.some((m) => m.type === "STATE" && m.stream === "pull_requests"),
 		false,
 	);
 	assert.ok(
-		emitted.some(
-			(e) =>
-				e.type === "SKIP_RESULT" &&
-				e.reason === "github_search_incomplete_results",
+		messages.some(
+			(m) =>
+				m.type === "SKIP_RESULT" &&
+				m.stream === "pull_requests" &&
+				(m.recovery_hint as { retryable?: boolean }).retryable === true,
 		),
 	);
+});
+
+test("a page that is over the cap and incomplete splits instead of failing", async (t) => {
+	const rows = minuteRows("2026-03-10T00:00:00Z", 5, 1);
+	t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+		const url = new URL(input instanceof Request ? input.url : String(input));
+		if (url.pathname === "/user") {
+			return json({
+				id: 42,
+				login: "octocat",
+				created_at: "2026-01-01T00:00:00Z",
+			});
+		}
+		if (/^\/repos\/.+\/pulls\/\d+$/.test(url.pathname)) {
+			return json({ merged_at: null, commits: 1 });
+		}
+		const q = url.searchParams.get("q") ?? "";
+		// Only the whole-year window is over the cap and timed out.
+		if (q.includes("created:2026-01-01..2026-12-31")) {
+			return json({
+				total_count: 1200,
+				items: rows.map((r) => item(r, "pr")),
+				incomplete_results: true,
+			});
+		}
+		const [lo, hi] = boundsMs(/created:(\S+)/.exec(q)?.[1] ?? "");
+		const inside = rows.filter((r) => {
+			const at = Date.parse(r.created);
+			return at >= lo && at <= hi;
+		});
+		return json({
+			total_count: inside.length,
+			items: inside.map((r) => item(r, "pr")),
+		});
+	});
+	const { ctx, records } = capture("pull_requests");
+	await collectPullRequests(ctx);
+	assert.equal(records.length, 5);
 });
 
 test("search requests are spaced; other requests are not", async (t) => {

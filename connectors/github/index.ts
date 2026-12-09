@@ -1121,11 +1121,20 @@ function authoredCursor(
 	state: AuthoredSearchState | undefined,
 	latest: string | null | undefined,
 	priorUpdated: string | undefined,
-	boundedBySince: boolean,
+	scopeSince: string | undefined,
 ): Record<string, unknown> {
-	if (boundedBySince) {
+	if (scopeSince) {
+		// A scope since newer than the stored cursor leaves a gap between them,
+		// so the cursor must not move past it. At or before the cursor, the read
+		// covered everything after the cursor and may advance it.
+		const stored = state?.last_updated_at;
+		const covered =
+			fullReadDone(state) &&
+			Boolean(stored) &&
+			Date.parse(scopeSince) <= Date.parse(stored ?? "");
 		return {
-			last_updated_at: latest || priorUpdated || state?.last_updated_at || null,
+			last_updated_at:
+				(covered ? latest || priorUpdated : null) || stored || null,
 			...(state?.full_read_v === undefined
 				? {}
 				: { full_read_v: state.full_read_v }),
@@ -1286,7 +1295,7 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 			issuesState,
 			latestUpdated,
 			priorUpdated,
-			Boolean(explicitSince),
+			explicitSince,
 		),
 	});
 }
@@ -1659,21 +1668,6 @@ async function drainSearchWindow(
 			}
 			throw error;
 		}
-		if (page.data?.incomplete_results === true) {
-			// GitHub timed out part-way through this search: the page may omit
-			// matches. Fail retryably rather than checkpoint over the hole.
-			const message = `GitHub ${spec.label} search returned incomplete_results; collection is incomplete`;
-			await ctx.emit({
-				type: "SKIP_RESULT",
-				stream: spec.stream,
-				reason: "github_search_incomplete_results",
-				message,
-				recovery_hint: { action: "retry_by_runtime", retryable: true },
-			});
-			throw createConnectorFailure("github_pagination_gap", message, {
-				retryable: true,
-			});
-		}
 		const search = parsePrSearchResponse(page.data);
 		const { items, total_count: totalCount } = search;
 		reportedTotal = Math.max(reportedTotal, totalCount);
@@ -1693,6 +1687,19 @@ async function drainSearchWindow(
 				reportedTotal,
 				pageIndexEnd: pageIndex + 1,
 			};
+		}
+		if (page.data?.incomplete_results === true) {
+			// GitHub timed out part-way through this search: the page may omit
+			// matches. Fail only this stream, retryably, rather than checkpoint
+			// over the hole. (An over-cap page splits first, above: smaller
+			// windows are less likely to time out.)
+			throw unreadGithubResponse(
+				createConnectorFailure(
+					"github_search_incomplete_results",
+					`GitHub ${spec.label} search returned incomplete_results; collection is incomplete`,
+					{ retryable: true },
+				),
+			);
 		}
 		const result = await spec.emitPage(items, sinceParam, until, latest);
 		({ latest } = result);
@@ -1967,7 +1974,7 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 			prState,
 			totals.latest,
 			priorUpdated,
-			Boolean(req?.time_range?.since),
+			req?.time_range?.since,
 		),
 	});
 }
