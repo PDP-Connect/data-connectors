@@ -87,14 +87,7 @@
 						"type": ["string", "null"]
 					},
 					"fare_total_cents": {
-						"type": ["integer", "null"],
-						"x_pdpp_role": "amount",
-						"x_pdpp_type": "currency_minor_units",
-						"x_pdpp_currency_field": "currency"
-					},
-					"currency": {
-						"type": ["string", "null"],
-						"description": "ISO 4217 code read from the symbol on the fare total. Absent when the symbol is missing or ambiguous."
+						"type": ["integer", "null"]
 					},
 					"distance_meters": {
 						"type": ["number", "null"]
@@ -163,14 +156,8 @@
 					},
 					"title": {
 						"type": ["string", "null"],
-						"description": "The trip's one-line name when the trip was read in the same run, else the receipt total. Absent when neither is known.",
+						"description": "A one-line name built from the receipt's own total, such as \"Receipt for $47.43\". Absent when the receipt has no total line.",
 						"x_pdpp_role": "primary-title"
-					},
-					"requested_at": {
-						"type": ["string", "null"],
-						"format": "date-time",
-						"description": "When the trip was requested, carried in from the trip read in the same run. Absent when the trip was not read.",
-						"x_pdpp_role": "event-time"
 					},
 					"currency": {
 						"type": ["string", "null"]
@@ -222,13 +209,11 @@
 					"semantic_fields": ["title"]
 				},
 				"range_filters": {
-					"fare_total_cents": ["gte", "gt", "lte", "lt"],
-					"requested_at": ["gte", "gt", "lte", "lt"]
+					"fare_total_cents": ["gte", "gt", "lte", "lt"]
 				},
 				"aggregations": {
 					"count": true,
-					"sum": ["fare_total_cents"],
-					"group_by_time": ["requested_at"]
+					"sum": ["fare_total_cents"]
 				}
 			},
 			"coverage_strategy": "checkpoint_window",

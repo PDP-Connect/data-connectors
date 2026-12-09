@@ -216,7 +216,6 @@ export function tripRecord(
 		driver_name: trip.driver || null,
 		fare_total: trip.fare ?? null,
 		fare_total_cents: parseCurrencyCents(trip.fare),
-		currency: parseCurrencyCode(trip.fare),
 		distance_meters: parseDistanceMeters(
 			receiptSummary?.distance,
 			receiptSummary?.distanceLabel,
@@ -267,7 +266,6 @@ export function parseFareBreakdown(
 export function receiptRecord(
 	tripId: string,
 	fareBreakdown: UberFareBreakdownLine[],
-	trip?: { title?: string | null; requestedAt?: string | null },
 ): RecordData | null {
 	if (fareBreakdown.length === 0) {
 		return null;
@@ -275,8 +273,8 @@ export function receiptRecord(
 	const totalLine = fareBreakdown.find((l) => l.slug === "fare_total");
 	const breakdownLines = fareBreakdown.filter((l) => l.slug !== "fare_total");
 	const fareRaw = totalLine?.amountRaw ?? null;
-	// Named after the trip when it was read alongside; else after its total.
-	const title = trip?.title || (fareRaw ? `Receipt for ${fareRaw}` : null);
+	// Named from the receipt's own total, so the name is the same on every run.
+	const title = fareRaw ? `Receipt for ${fareRaw}` : null;
 	return {
 		// The runtime's emit gate requires a literal `id` field regardless of
 		// the manifest's declared `primary_key` (see connector-runtime.ts's
@@ -287,7 +285,6 @@ export function receiptRecord(
 		id: tripId,
 		trip_id: tripId,
 		...(title ? { title } : {}),
-		...(trip?.requestedAt ? { requested_at: trip.requestedAt } : {}),
 		currency: parseCurrencyCode(fareRaw),
 		fare_total: fareRaw,
 		fare_total_cents: parseCurrencyCents(fareRaw),

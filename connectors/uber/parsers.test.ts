@@ -246,8 +246,7 @@ test("tripRecord: builds a full trips record from GetTrip's trip + receipt", () 
 	assert.equal(record.is_surge, false);
 	// Detail-only fields that belong to receipts must never appear here (D3).
 	assert.ok(!("fare_breakdown" in record));
-	// The fare's own symbol names the currency the amount is in.
-	assert.equal(record.currency, "EUR");
+	assert.ok(!("currency" in record));
 	assert.equal(
 		record.title,
 		"Example Straße 1, 10115 Example City to Example Airport Terminal 1, 12345 Example City",
@@ -267,30 +266,19 @@ test("tripRecord: carries no title when the trip has no places and no vehicle ty
 	const record = tripRecord("trip-t", { fare: "$5.00" }, undefined);
 	assert.ok(record);
 	assert.ok(!("title" in record));
-	assert.equal(record.currency, "USD");
 });
 
-test("tripRecord: a fare symbol that names no currency leaves currency null", () => {
-	const record = tripRecord("trip-u", { fare: "R$12.00" }, undefined);
-	assert.ok(record);
-	assert.equal(record.currency, null);
-});
-
-test("receiptRecord: takes its title and event time from the trip read alongside it", () => {
+test("receiptRecord: is named from its own total, the same on every run", () => {
 	const lines = [
 		{ amountRaw: "$47.43", label: "Fare total", slug: "fare_total" },
 	];
-	const withTrip = receiptRecord("t1", lines, {
-		title: "A St to B Ave",
-		requestedAt: "2026-01-15T10:00:00.000Z",
-	});
-	assert.ok(withTrip);
-	assert.equal(withTrip.title, "A St to B Ave");
-	assert.equal(withTrip.requested_at, "2026-01-15T10:00:00.000Z");
-	const alone = receiptRecord("t1", lines);
-	assert.ok(alone);
-	assert.equal(alone.title, "Receipt for $47.43");
-	assert.ok(!("requested_at" in alone));
+	const first = receiptRecord("t1", lines);
+	const again = receiptRecord("t1", lines);
+	assert.ok(first && again);
+	assert.equal(first.title, "Receipt for $47.43");
+	assert.deepEqual(first, again);
+	// A receipt carries no date of its own, and none is carried in from a trip.
+	assert.ok(!("requested_at" in first));
 	const noTotal = receiptRecord("t1", [
 		{ amountRaw: "$1.00", label: "Tip", slug: "tip" },
 	]);

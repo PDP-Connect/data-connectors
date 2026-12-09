@@ -74,8 +74,7 @@ test("trips schema rejects a missing id", () => {
 });
 
 test("trips schema has no detail-only field owned by receipts (D3)", () => {
-	// `currency` is carried on trips too, so the trip's fare total names its currency.
-	for (const field of ["fare_breakdown"]) {
+	for (const field of ["fare_breakdown", "currency"]) {
 		assert.ok(
 			!(field in tripsSchema.shape),
 			`trips schema must not declare receipts-only field ${field}`,
@@ -125,7 +124,7 @@ test("receipts schema rejects a fare_breakdown line with no label", () => {
 test("receipts schema has no trips-only field (D3)", () => {
 	for (const field of [
 		"status",
-		// `requested_at` is carried in from the trip read alongside, as the receipt's event time.
+		"requested_at",
 		"completed_at",
 		"pickup_address",
 		"dropoff_address",

@@ -21,8 +21,10 @@
  * `currency` on `receipts` is derived from the fare_total line's leading
  * currency symbol via a closed, small symbol table (parsers.ts's
  * `parseCurrencyCode`) — null when the symbol is missing or ambiguous,
- * never guessed. `trips.currency` is read from the symbol on the trip's
- * own `fare_total` the same way, so the trip's amount names its currency.
+ * never guessed. `trips.fare_total` keeps the raw display string as
+ * currency is not resolved at list-detail-hydration time on `trips`
+ * (see the report's CONTRACT-CHANGE-REQUEST for `trips`'s own currency
+ * field).
  */
 
 import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
@@ -55,11 +57,6 @@ export const tripsSchema = z.object({
 	driver_name: pdppSafeText.max(300).nullable(),
 	fare_total: pdppSafeText.max(64).nullable(),
 	fare_total_cents: centsSchema,
-	currency: z
-		.string()
-		.regex(ISO_4217_RE, "must be an ISO 4217 code")
-		.nullable()
-		.optional(),
 	distance_meters: z.number().min(0).nullable(),
 	duration_seconds: z.number().int().min(0).nullable(),
 	distance_display: pdppSafeText.max(128).nullable().optional(),
@@ -86,7 +83,6 @@ export const receiptsSchema = z.object({
 	id: z.string().min(1).max(200),
 	trip_id: z.string().min(1).max(200),
 	title: pdppSafeText.max(2100).nullable().optional(),
-	requested_at: isoDateTimeNullable.optional(),
 	currency: z
 		.string()
 		.regex(ISO_4217_RE, "must be an ISO 4217 code")
