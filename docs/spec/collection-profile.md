@@ -1096,7 +1096,8 @@ Standard error is diagnostic only and MUST NOT contain protocol messages.
 
 Before spawn, the runtime MUST match the bindings, binding features, and
 protocol capabilities required by the connector against its advertised support.
-A mismatch fails the run before any connector code executes. Unsupported
+A mismatch fails the run before any connector code executes, except for the
+elective exceptions in Section 3.4. Unsupported
 profile versions MUST also be refused before spawn (Section 8).
 
 The runtime sends exactly one `START` message. It is the first message on
@@ -3000,7 +3001,8 @@ because of elapsed time before `wall_clock_ms` has passed since it wrote
 has written `output_bytes` bytes. It MUST NOT end the run for elapsed time
 while it holds unread output that the connector wrote before the allowance
 ended. A runtime that ends a run after an allowance is spent cancels the run
-(Section 4): the run fails and no staged state commits. The runtime chooses
+(Section 4): the run fails, no staged state commits, and the run counts under
+Section 7.2.4. The runtime chooses
 the values; the connector MUST NOT assume a value that the runtime did not
 send.
 
@@ -3122,8 +3124,9 @@ NOT:
 - replace stored records with this run's output for the stream;
 - report `collected` for its stores under Section 7.1. A connector that sends
   `DONE.coverage` reports `failed` for each store of a stopped stream, because
-  the enumeration is not closed (Section 7.1.2). A runtime presents that
-  status as unfinished.
+  the enumeration is not closed, unless the precedence in Section 7.1.2 gives
+  the store `unavailable`. A runtime presents `failed` for a stopped stream as
+  unfinished.
 
 Explicit deletes follow Section 5.8.1 unchanged. A successful `DONE` with a
 stopped stream is a successful run. The runtime presents the stopped stream as
@@ -3137,26 +3140,34 @@ the stream again from the beginning. This version does not let a runtime
 replace stored records from a `full_refresh` obligation that spans runs.
 
 A stopped stream made progress when the run committed a resume point that is
-not structurally equal to that stream's state in `START`. A run is a
-**no-progress run** for a stream when the stream stopped with cause
-`allowance`, the run met condition 1 of Section 7.2.3, and the stream made no
-progress. A run that does not meet condition 1 is not a no-progress run, so a
-failure for another reason does not bar the stream from its allowance. Each
-no-progress run adds one to the stream's count of no-progress runs. A run in
-which the stream made progress or finished sets the count to zero; any other
-run leaves it unchanged.
+not structurally equal to that stream's state in `START`. The runtime keeps a
+count of no-progress runs for each stream of a connection. A run in which the
+stream did not finish adds one to the count when either of these is true:
 
-After a no-progress run, the runtime MUST NOT start that stream again with the
-same or a smaller allowance than that run had, unless another stream in that
-run made progress or finished, because the stopped stream could not then use
-the whole allowance. That exception covers one no-progress run only: once the
-count reaches two, the rule applies whatever the other streams did. A
-smaller allowance has no member larger and at least one member smaller; an
-absent member is larger than any value. Where this rule bars a run, the runtime
-MUST either offer a larger allowance or tell the owner that the stream cannot
-progress within the allowance that the runtime can give. A connector that stops
-more than one stream SHOULD divide the allowance so that each stopped stream
-progresses over successive runs.
+1. The stream stopped with cause `allowance`, the run met condition 1 of
+   Section 7.2.3, and the connector emitted no resume point, emitted one
+   structurally equal to the stream's state in `START`, or emitted one that its
+   own detail accounting made ineligible (Section 7.2.5).
+2. The runtime ended the run because an allowance was spent (Section 7.2.1).
+
+A run in which the stream made progress or finished sets the count to zero.
+Any other run leaves the count unchanged, for example a run that failed for
+another reason, or one whose resume point did not commit because of a storage
+failure or a generation fence.
+
+After a run that added one to the count, the runtime MUST start that stream
+again only with a larger allowance than that run had, or tell the owner that
+the stream cannot progress within the allowance that the runtime can give. A
+larger allowance has no member smaller and at least one member larger; an
+absent member is larger than any value. There is one exception: when the
+count is one and another stream in that run made progress or finished, the
+runtime MAY start the stream again with an allowance that is not smaller,
+because the stopped stream could not use the whole allowance. Once the count
+reaches two, the rule applies whatever the other streams did. Because each
+such run needs a larger allowance than the last, a runtime that cannot give
+more tells the owner. A connector that stops more than one stream SHOULD
+divide the allowance so that each stopped stream progresses over successive
+runs.
 
 For cause `source_pacing`, the runtime SHOULD wait before the next run, and
 SHOULD tell the owner when stops continue with no progress.

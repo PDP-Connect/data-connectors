@@ -145,7 +145,7 @@ test("planned stop is elective, negotiated per run, and rolled out runtime-first
 test("the allowance is a runtime promise; spending it and then killing the run commits nothing", () => {
   const text = profileSection("#### 7.2.1 Declaration and allowance", "#### 7.2.2 ");
   assert.match(text, /The runtime MUST NOT end the run because of elapsed time before `wall_clock_ms` has passed since it wrote `START`\./);
-  assert.match(text, /A runtime that ends a run after an allowance is spent cancels the run \(Section 4\): the run fails and no staged state commits\./);
+  assert.match(text, /A runtime that ends a run after an allowance is spent cancels the run \(Section 4\): the run fails, no staged state commits, and the run counts under Section 7\.2\.4\./);
   assert.match(text, /the connector MUST NOT assume a value that the runtime did not send\./);
   assert.match(text, /It MUST keep enough of each allowance to write the messages that end the run, including `DONE`\./);
   assert.match(text, /It MUST NOT end the run for elapsed time while it holds unread output that the connector wrote before the allowance ended\./);
@@ -165,6 +165,10 @@ test("the resume point is the last STATE before the report, and only the connect
   assert.match(text, /a connector that cannot meet it MUST NOT report a planned stop in that run\./);
   assert.match(text, /A connector MUST NOT emit a delete derived from the absence of a record from a stopped stream\./);
   assert.match(text, /MUST NOT stop a stream because of a limit that it chose itself\./);
+  assert.match(text, /This does not limit pacing: a connector MAY slow its requests by its own rule\./);
+  assert.match(text, /it reports cause `allowance` only when it expects the next unit of work to leave less of the allowance than it needs to end the run\./);
+  assert.match(text, /the next request would exceed a quota that the source publishes/);
+  assert.match(text, /A connector MUST NOT emit a resume point that differs from the stream's state in `START` unless it covers more of the obligation\./);
 });
 
 test("a stopped stream never counts as complete, never loses unseen records, and never replaces stored records", () => {
@@ -177,8 +181,13 @@ test("a stopped stream never counts as complete, never loses unseen records, and
 
 test("a stream that stops without progress does not get the same run again", () => {
   const text = profileSection("#### 7.2.4 Continuation and progress", "#### 7.2.5 ");
-  assert.match(text, /For a stream that stopped with cause `allowance` and made no progress, the runtime MUST NOT start that stream again with the same or a smaller allowance\./);
-  assert.match(text, /This rule applies only when no other stream in the run made progress or finished/);
+  assert.match(text, /The runtime keeps a count of no-progress runs for each stream of a connection\./);
+  assert.match(text, /the run met condition 1 of Section 7\.2\.3, and the connector emitted no resume point, emitted one structurally equal to the stream's state in `START`, or emitted one that its own detail accounting made ineligible/);
+  assert.match(text, /The runtime ended the run because an allowance was spent \(Section 7\.2\.1\)\./);
+  assert.match(text, /A run in which the stream made progress or finished sets the count to zero\. Any other run leaves the count unchanged/);
+  assert.match(text, /the runtime MUST start that stream again only with a larger allowance than that run had, or tell the owner/);
+  assert.match(text, /A larger allowance has no member smaller and at least one member larger; an absent member is larger than any value\./);
+  assert.match(text, /Once the count reaches two, the rule applies whatever the other streams did\./);
   assert.match(text, /This version does not let a runtime replace stored records from a `full_refresh` obligation that spans runs\./);
 });
 
