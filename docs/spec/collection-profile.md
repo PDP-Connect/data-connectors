@@ -3148,9 +3148,10 @@ not structurally equal to that stream's state in `START`. A run **stalls** a
 stream that did not finish when either of these is true:
 
 1. The stream stopped with cause `allowance`, the run met condition 1 of
-   Section 7.2.3, and the stream made no progress because its resume point is
-   structurally equal to its state in `START` or its own detail accounting
-   made the resume point ineligible (Section 7.2.5).
+   Section 7.2.3, and the stream made no progress, unless a state write failed
+   or a generation fence withheld the resume point (Section 5.6.3). A runtime
+   that declines a commit that Section 5.8 allows after a certified
+   stream-scoped failure therefore records a stall.
 2. The runtime ended the run because an allowance was spent (Section 7.2.1).
 
 The runtime records each stall against the stream's committed state, its entry
@@ -3158,9 +3159,9 @@ in `START.scope` and the run's `collection_mode` (Section 5.1). Two scope
 entries are the same when they have the same `name` and `time_range` and the
 same sets of `resources` and `fields`, in any order. Progress replaces the
 committed state, so earlier stalls no longer apply. A run that neither stalls
-nor progresses the stream changes no record, for example a run that failed for
-another reason, or one whose resume point did not commit because of a storage
-failure or a generation fence. A run with a different scope entry or
+nor progresses the stream changes no record, for example a run that did not
+meet condition 1 of Section 7.2.3, or one whose resume point did not commit
+because of a state write failure or a generation fence. A run with a different scope entry or
 `collection_mode` has its own record.
 
 After the first stall, the runtime SHOULD start the stream again with a larger

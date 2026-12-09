@@ -182,7 +182,8 @@ test("a stopped stream never counts as complete, never loses unseen records, and
 
 test("a stream that stops without progress does not get the same run again", () => {
   const text = profileSection("#### 7.2.4 Continuation and progress", "#### 7.2.5 ");
-  assert.match(text, /The stream stopped with cause `allowance`, the run met condition 1 of Section 7\.2\.3, and the stream made no progress because its resume point is structurally equal to its state in `START`/);
+  assert.match(text, /The stream stopped with cause `allowance`, the run met condition 1 of Section 7\.2\.3, and the stream made no progress, unless a state write failed or a generation fence withheld the resume point \(Section 5\.6\.3\)\./);
+  assert.match(text, /A runtime that declines a commit that Section 5\.8 allows after a certified stream-scoped failure therefore records a stall\./);
   assert.match(text, /The runtime ended the run because an allowance was spent \(Section 7\.2\.1\)\./);
   assert.match(text, /The runtime records each stall against the stream's committed state, its entry in `START\.scope` and the run's `collection_mode` \(Section 5\.1\)\./);
   assert.match(text, /A run that neither stalls nor progresses the stream changes no record/);
