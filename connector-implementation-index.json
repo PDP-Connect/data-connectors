@@ -17932,7 +17932,7 @@
 								"type": "text",
 								"required": true,
 								"autocomplete": "off",
-								"help_text": "The address where you open your Jellyfin server, for example https://jellyfin.example.com or http://192.168.1.100:8096.",
+								"help_text": "Your Jellyfin server's base address, for example https://jellyfin.example.com or http://192.168.1.100:8096. If your server uses a path prefix, include it, but leave off anything after it, such as the sign-in page.",
 								"env": ["JELLYFIN_BASE_URL"]
 							},
 							{
@@ -17942,7 +17942,7 @@
 								"required": false,
 								"secret": true,
 								"autocomplete": "username",
-								"help_text": "The username you sign in to Jellyfin with. Any account works, not only an administrator's. Leave this and the password empty only if you use an API key instead.",
+								"help_text": "The username you sign in to Jellyfin with. Any account that can sign in works, not only an administrator's. Leave this and the password empty only if you use an API key instead.",
 								"env": ["JELLYFIN_USERNAME"]
 							},
 							{
@@ -17971,7 +17971,7 @@
 								"type": "text",
 								"required": false,
 								"autocomplete": "off",
-								"help_text": "Needed only with an API key on a server with more than one account: the username or user ID whose data to collect. An administrator can see both in the Jellyfin dashboard under Users. Not needed when you sign in with a username and password.",
+								"help_text": "Needed only with an API key: a key belongs to the server, not to a person, so on a server with more than one account, enter the username or user ID whose data to collect. An administrator can see both in the Jellyfin dashboard under Users. Not needed when you sign in with a username and password.",
 								"env": ["JELLYFIN_USER_ID"]
 							}
 						]
@@ -27362,7 +27362,7 @@
 								"required": true,
 								"secret": false,
 								"help_url": "https://steamcommunity.com/my/profile",
-								"help_text": "Open your Steam profile from the link while you are signed in to Steam. The end of that page's address is a 17-digit number or the custom name you chose for your profile; enter it here. Your sign-in name and your display name will not work.",
+								"help_text": "Open your Steam profile from the link while you are signed in to Steam. The end of that page's address, without the final slash, is either a 17-digit number such as 76561197960435530 or the custom name you chose for your profile; enter it here. Your sign-in name and your display name will not work.",
 								"env": ["STEAM_USER_ID"]
 							},
 							{
@@ -27373,7 +27373,7 @@
 								"secret": true,
 								"autocomplete": "off",
 								"help_url": "https://steamcommunity.com/dev/apikey",
-								"help_text": "Open the link while you are signed in to Steam. If Steam asks for a domain name, any name works, for example localhost. Copy the key that Steam shows and paste it here. Steam gives keys only to accounts that have spent at least US$5 in its store.",
+								"help_text": "Open the link while you are signed in to Steam, fill in the domain name that Steam asks for, then copy the key that Steam shows and paste it here. Steam gives keys only to accounts that are not limited: an account stops being limited once it has spent or added at least US$5 on Steam.",
 								"env": ["STEAM_API_KEY"]
 							}
 						]
