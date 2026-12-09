@@ -934,6 +934,9 @@ test("buildOrderItemRecord: builds emit-ready shape with cents, returned flag, a
 
 test("buildOrderItemRecord: distinguishes returns from return-window wording", () => {
 	const cases: [string | null, boolean][] = [
+		["This item can be returned until January 31", false],
+		["May be returned for 30 days", false],
+		["This item can be returned until January 31. Refund issued", true],
 		["Return or replace items: Eligible through November 30, 2026", false],
 		["Return window closed on October 4, 2026", false],
 		["Eligible for Return", false],
@@ -1108,3 +1111,50 @@ test("parseOrderDate: calendar dates and explicit-zone instants are host-zone in
 		}
 	}
 });
+
+for (const greeting of [
+	"Hallo,",
+	"Bonjour",
+	"Ciao,",
+	"Hola,",
+	"Olá,",
+	"こんにちは、",
+]) {
+	test(`parseAmazonProfileDom: named account after ${greeting}`, () => {
+		const html = `<div id="nav-link-accountList"><span class="nav-line-1">${greeting} Ada Example</span></div>`;
+		assert.equal(parseAmazonProfileDom(html).name, "Ada Example");
+	});
+}
+
+for (const labels of [
+	[
+		["Total", "$10.50"],
+		["Total savings", "$1.20"],
+	],
+	[
+		["Total savings", "$1.20"],
+		["Total:", "$10.50"],
+		["Subtotal", "$8.00"],
+	],
+	[
+		["Subtotal", "$8.00"],
+		["Total", "$10.50"],
+		["Total", "$1.20"],
+	],
+		[["Subtotal", "$8.00"], ["Order Total:", "$10.50"], ["Total savings", "$1.20"]],
+		[["ORDER   TOTAL", "$10.50"]],
+]) {
+	test(`parseOrderDetailDom: finds the first exact total after ${labels[0]?.[0]}`, () => {
+		const rows = labels
+			.map(
+				([label, value]) =>
+					`<div class="a-row"><dt>${label}</dt><dd>${value}</dd></div>`,
+			)
+			.join("");
+		const fixture = readFixture("order-detail-ufpo-minimal.html").replace(
+			/(<dl[^>]*ufpo-order-summary-list[^>]*>)[\s\S]*?(<\/dl>)/,
+			(_match, open, close) => open + rows + close,
+		);
+		assert.equal(parseOrderDetailDom(fixture)?.grand_total, "$10.50");
+	});
+}

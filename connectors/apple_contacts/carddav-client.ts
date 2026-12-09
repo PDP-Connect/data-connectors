@@ -349,15 +349,15 @@ export async function syncCollectionReport(args: {
 		};
 	}
 	if (res.status === 507) {
-		// Insufficient storage / token too old (RFC 6578 §3.6): server wants a
-		// full resync. Signal via empty sync token so the caller re-derives.
+		// A stale token permits one retry. A 507 without a prior token
+		// cannot prove inventory, so use the addressbook-query fallback.
 		return {
 			resources: [],
 			deletedHrefs: [],
 			hrefsMissingBodies: [],
-			supportsSyncCollection: true,
+			supportsSyncCollection: priorSyncToken !== "",
 			truncated: false,
-			syncToken: "",
+			...(priorSyncToken ? { syncToken: "" } : {}),
 		};
 	}
 	if (res.status < 200 || res.status >= 300) {
@@ -390,7 +390,9 @@ export async function syncCollectionReport(args: {
 		}
 		if (status !== null && (status < 200 || status >= 300)) {
 			// Do not return the replacement token for an incomplete delta.
-			throw new Error(`carddav_sync_collection_failed: member status=${String(status)}`);
+			throw new Error(
+				`carddav_sync_collection_failed: member status=${String(status)}`,
+			);
 		}
 		const absoluteHref = new URL(href, res.finalUrl).toString();
 		// The collection's own href appears in the multistatus alongside its
@@ -486,34 +488,50 @@ export async function addressbookMultiget(args: {
 
 function addressbookSnapshotBlocks(xml: string): string[] {
 	const document = xml.trim().replace(/^<\?xml\s[^?]*\?>\s*/, "");
-	const root = /^<((?:[A-Za-z_][\w.-]*:)?multistatus)(\s[^<>]*)?(?:\/>|>([\s\S]*)<\/\1\s*>)$/.exec(document);
+	const root =
+		/^<((?:[A-Za-z_][\w.-]*:)?multistatus)(\s[^<>]*)?(?:\/>|>([\s\S]*)<\/\1\s*>)$/.exec(
+			document,
+		);
 	const prefix = root?.[1]?.split(":") ?? [];
 	const attributes = root?.[2] ?? "";
 	const namespace = prefix.length === 2 ? "xmlns:" + prefix[0] : "xmlns";
-	const namespaces = (attrs: string) => new Map(
-		[...attrs.matchAll(/\s(xmlns(?::[A-Za-z_][\w.-]*)?)\s*=\s*(["'])([^"']*)\2/g)]
-			.map(([, key, , value]) => [key, value] as const),
-	);
+	const namespaces = (attrs: string) =>
+		new Map(
+			[
+				...attrs.matchAll(
+					/\s(xmlns(?::[A-Za-z_][\w.-]*)?)\s*=\s*(["'])([^"']*)\2/g,
+				),
+			].map(([, key, , value]) => [key, value] as const),
+		);
 	const rootNamespaces = namespaces(attributes);
 	if (!root || rootNamespaces.get(namespace) !== "DAV:") {
 		throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
 	}
 	const blocks: string[] = [];
 	const body = (root[3] ?? "").replace(/<!--[\s\S]*?-->/g, "");
-	const unmatched = body.replace(
-		/<((?:[A-Za-z_][\w.-]*:)?response)(?:\s[^<>]*)?>([\s\S]*?)<\/\1\s*>/g,
-		(_full, _tag: string, block: string) => {
-			blocks.push(block);
-			return "";
-		},
-	).trim();
+	const unmatched = body
+		.replace(
+			/<((?:[A-Za-z_][\w.-]*:)?response)(?:\s[^<>]*)?>([\s\S]*?)<\/\1\s*>/g,
+			(_full, _tag: string, block: string) => {
+				blocks.push(block);
+				return "";
+			},
+		)
+		.trim();
 	if (unmatched) {
 		// A multistatus may end with a single DAV response description.
-		const description = /^<((?:([A-Za-z_][\w.-]*):)?responsedescription)(\s[^<>]*)?(?:\/>|>[^<]*<\/\1\s*>)$/.exec(unmatched);
+		const description =
+			/^<((?:([A-Za-z_][\w.-]*):)?responsedescription)(\s[^<>]*)?(?:\/>|>[^<]*<\/\1\s*>)$/.exec(
+				unmatched,
+			);
 		const key = description?.[2] ? "xmlns:" + description[2] : "xmlns";
-		const declared = description && (namespaces(description[3] ?? "").get(key) ?? rootNamespaces.get(key));
+		const declared =
+			description &&
+			(namespaces(description[3] ?? "").get(key) ?? rootNamespaces.get(key));
 		if (declared !== "DAV:" || !body.trimEnd().endsWith(unmatched)) {
-			throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
+			throw new CardDavStructuralError(
+				"carddav_invalid_addressbook_multistatus",
+			);
 		}
 	}
 	return blocks;

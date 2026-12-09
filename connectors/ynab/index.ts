@@ -550,6 +550,8 @@ function utcDateForTimestamp(value: string): string | undefined {
 }
 
 interface ScopedKnowledge {
+	/** Per-record content fingerprints, kept so an unchanged row is not re-emitted. */
+	fingerprints?: Record<string, string>;
 	server_knowledge?: number;
 	scope_fingerprint?: string;
 }
@@ -617,11 +619,53 @@ function checkpointAdmitsRecord(
 	);
 }
 
+/**
+ * Open the per-budget fingerprint cursor for a stream whose rows come from a
+ * `server_knowledge` delta (categories, category groups, payees). The delta
+ * answers "what changed since the cursor", but an empty delta makes the
+ * collector re-read the whole collection, and a replay or widened scope
+ * re-reads it too. The fingerprints keep those re-reads from re-emitting rows
+ * whose content did not change.
+ */
+function openScopedFingerprintCursor(
+	ctx: BudgetCtx,
+	stream: string,
+): FingerprintCursor {
+	const cursors = ctx.state[stream] as
+		| Record<string, ScopedKnowledge>
+		| undefined;
+	return openFingerprintCursor(cursors?.[ctx.budgetId], {
+		isSelected: (record) => checkpointAdmitsRecord(ctx, stream, record),
+	});
+}
+
+/**
+ * Emit a delta row only when its content changed since the last saved run.
+ * A row the checkpoint would not admit (outside the selection, or invalid) is
+ * passed through so the runtime reports it, and is never fingerprinted. A
+ * soft-deleted row arrives with `deleted: true`, which changes its content, so
+ * the tombstone is emitted once.
+ */
+async function emitWhenChanged(
+	ctx: BudgetCtx,
+	stream: string,
+	cursor: FingerprintCursor,
+	record: RecordData,
+): Promise<void> {
+	if (
+		!checkpointAdmitsRecord(ctx, stream, record) ||
+		cursor.shouldEmit(record)
+	) {
+		await ctx.trackAndEmit(stream, record);
+	}
+}
+
 async function checkpointScopedRows(
 	ctx: BudgetCtx,
 	stream: string,
 	serverKnowledge: number,
 	records: readonly RecordData[],
+	fingerprints?: Record<string, string>,
 ): Promise<void> {
 	if (
 		!ctx.requested.has(stream) ||
@@ -633,6 +677,7 @@ async function checkpointScopedRows(
 	cursors[ctx.budgetId] = {
 		server_knowledge: serverKnowledge,
 		scope_fingerprint: scopeFingerprint(ctx.requested.get(stream)),
+		...(fingerprints === undefined ? {} : { fingerprints }),
 	};
 	ctx.newState[stream] = cursors;
 	await ctx.emit({ type: "STATE", stream, cursor: cursors });
@@ -1380,7 +1425,6 @@ export async function collectCategoriesAndGroups(ctx: BudgetCtx): Promise<{
 		request,
 		token,
 		requested,
-		trackAndEmit,
 		progress,
 	} = ctx;
 	const window = scopedKnowledgeWindow(ctx, ["categories", "category_groups"]);
@@ -1436,31 +1480,41 @@ export async function collectCategoriesAndGroups(ctx: BudgetCtx): Promise<{
 	});
 	const categoryGroupRecords: RecordData[] = [];
 	const categoryRecords: RecordData[] = [];
+	const groupCursor = openScopedFingerprintCursor(ctx, "category_groups");
+	const categoryCursor = openScopedFingerprintCursor(ctx, "categories");
 	for (const group of categoryGroups) {
 		if (requested.has("category_groups")) {
 			const record = categoryGroupRecord(group, budgetId);
 			categoryGroupRecords.push(record);
-			await trackAndEmit("category_groups", record);
+			await emitWhenChanged(ctx, "category_groups", groupCursor, record);
 		}
 		if (requested.has("categories")) {
 			for (const c of group.categories) {
 				const record = categoryRecord(c, group, budgetId);
 				categoryRecords.push(record);
-				await trackAndEmit("categories", record);
+				await emitWhenChanged(ctx, "categories", categoryCursor, record);
 			}
 		}
+	}
+	// A whole-collection read shows what still exists; a delta shows only
+	// what changed, so only the whole read may forget a fingerprint.
+	if (enumeratedFresh) {
+		groupCursor.dropUnseenIds();
+		categoryCursor.dropUnseenIds();
 	}
 	await checkpointScopedRows(
 		ctx,
 		"categories",
 		res.data.server_knowledge,
 		categoryRecords,
+		categoryCursor.toState(),
 	);
 	await checkpointScopedRows(
 		ctx,
 		"category_groups",
 		res.data.server_knowledge,
 		categoryGroupRecords,
+		groupCursor.toState(),
 	);
 	return {
 		categoryGroups: coverageForRecords(
@@ -1476,15 +1530,8 @@ export async function collectCategoriesAndGroups(ctx: BudgetCtx): Promise<{
 	};
 }
 
-async function collectPayees(ctx: BudgetCtx): Promise<CoverageFact> {
-	const {
-		budgetId,
-		budgetOrdinal = 0,
-		request,
-		token,
-		trackAndEmit,
-		progress,
-	} = ctx;
+export async function collectPayees(ctx: BudgetCtx): Promise<CoverageFact> {
+	const { budgetId, budgetOrdinal = 0, request, token, progress } = ctx;
 	const window = scopedKnowledgeWindow(ctx, ["payees"]);
 	const { knowledge } = window;
 	await progress("Fetching YNAB payees window", {
@@ -1531,10 +1578,18 @@ async function collectPayees(ctx: BudgetCtx): Promise<CoverageFact> {
 		total: res.data.payees.length,
 	});
 	const records = res.data.payees.map((p) => payeeRecord(p, budgetId));
+	const cursor = openScopedFingerprintCursor(ctx, "payees");
 	for (const record of records) {
-		await trackAndEmit("payees", record);
+		await emitWhenChanged(ctx, "payees", cursor, record);
 	}
-	await checkpointScopedRows(ctx, "payees", res.data.server_knowledge, records);
+	if (enumeratedFresh) cursor.dropUnseenIds();
+	await checkpointScopedRows(
+		ctx,
+		"payees",
+		res.data.server_knowledge,
+		records,
+		cursor.toState(),
+	);
 	return coverageForRecords("payees", records, enumeratedFresh);
 }
 

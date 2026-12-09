@@ -90,8 +90,16 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor, runtimeSelection } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
+	createOrderHistoryApiReader,
+	fetchOrderHistoryPageInPage,
+	type OrderHistoryPageIdentity,
+	orderHistoryCacheIdentity,
+	sameOrderHistoryPage,
+} from "./order-history-api.ts";
+import {
 	canonicalShopUrl,
 	collectAllOrderRefs,
+	type DomOrderCoverage,
 	extractOrdersWithCoverage,
 	hasDeclaredOrderTotal,
 	hasNextOrdersPage,
@@ -100,21 +108,15 @@ import {
 	hasVerifiedOrdersEnd,
 	isShopOrderHistoryPageUrl,
 	isShopOrigin,
-	parseDomOrderCards,
+	parseDomOrderCardsWithCoverage,
 	resolveOrderId,
 } from "./parsers.ts";
-import {
-	createOrderHistoryApiReader, fetchOrderHistoryPageInPage, orderHistoryCacheIdentity,
-	sameOrderHistoryPage, type OrderHistoryPageIdentity,
-} from "./order-history-api.ts";
 import { validateRecord } from "./schemas.ts";
 import type { ApolloCache, ParsedOrder } from "./types.ts";
 
 const ORDER_HISTORY_URL = "https://shop.app/account/order-history";
 const BOOTSTRAP_SCROLL_DELAY_MS = 800;
 const CONTINUATION_SCROLL_DELAY_MS = 1_500;
-const MAX_BOOTSTRAP_SCROLLS = 25;
-const MAX_CONTINUATION_SCROLLS = 20;
 const MAX_UNCHANGED_BOOTSTRAP_ROUNDS = 3;
 const APOLLO_READINESS_TIMEOUT_MS = 8_000;
 const APOLLO_POLL_INTERVAL_MS = 200;
@@ -159,7 +161,9 @@ async function withBrowserOperationBudget<T>(
 	}
 }
 
-function isBrowserOperationTimeout(cause: unknown): cause is ShopifyBrowserOperationTimeout {
+function isBrowserOperationTimeout(
+	cause: unknown,
+): cause is ShopifyBrowserOperationTimeout {
 	return cause instanceof ShopifyBrowserOperationTimeout;
 }
 
@@ -188,24 +192,35 @@ const EMPTY_SHOP_DIAGNOSTICS: ShopSkipDiagnostics = {
 /** Page-local diagnostics. This function is serialized by Playwright, so it
  *  must not depend on module-level helpers or return page text/record fields. */
 export function shopSkipDiagnosticsInPage(): ShopSkipDiagnostics {
-	const signInPage = Boolean(document.querySelector(
-		'input[type="email"], input[name="email"], input[type="password"], input[autocomplete="one-time-code"], input[name="code"]',
-	)) || /\/(?:login|sign-in|signin)(?:\/|$)/i.test(location.pathname);
+	const signInPage =
+		Boolean(
+			document.querySelector(
+				'input[type="email"], input[name="email"], input[type="password"], input[autocomplete="one-time-code"], input[name="code"]',
+			),
+		) || /\/(?:login|sign-in|signin)(?:\/|$)/i.test(location.pathname);
 	const headings = Array.from(document.querySelectorAll("h1, h2, h3"));
-	const orderContext = !signInPage && (
-		headings.some((heading) => /orders?|order history/i.test(heading.textContent ?? "")) ||
-		Boolean(document.querySelector(
-			'[data-test*="order"], [data-testid*="order"], .order-card, a[href*="/orders/"], a[href*="/order/"]',
-		))
-	);
+	const orderContext =
+		!signInPage &&
+		(headings.some((heading) =>
+			/orders?|order history/i.test(heading.textContent ?? ""),
+		) ||
+			Boolean(
+				document.querySelector(
+					'[data-test*="order"], [data-testid*="order"], .order-card, a[href*="/orders/"], a[href*="/order/"]',
+				),
+			));
 	const root: unknown = document.querySelector("#root") ?? document.body;
 	let fiberCachePresent = false;
 	if (typeof root === "object" && root !== null) {
 		const rootObject = root as Record<string, FiberNode>;
-		const fiberKey = Object.keys(rootObject).find((key) =>
-			key.startsWith("__reactFiber") || key.startsWith("__reactInternalInstance"),
+		const fiberKey = Object.keys(rootObject).find(
+			(key) =>
+				key.startsWith("__reactFiber") ||
+				key.startsWith("__reactInternalInstance"),
 		);
-		let fiber: FiberNode | null | undefined = fiberKey ? rootObject[fiberKey] : null;
+		let fiber: FiberNode | null | undefined = fiberKey
+			? rootObject[fiberKey]
+			: null;
 		let steps = 0;
 		while (fiber && steps < 300) {
 			steps += 1;
@@ -222,23 +237,31 @@ export function shopSkipDiagnosticsInPage(): ShopSkipDiagnostics {
 			fiber = fiber.return;
 		}
 	}
-	interface WindowWithApolloState { __APOLLO_STATE__?: Record<string, unknown> }
+	interface WindowWithApolloState {
+		__APOLLO_STATE__?: Record<string, unknown>;
+	}
 	const ssrState = (window as Window & WindowWithApolloState).__APOLLO_STATE__;
-	const links = Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]'));
+	const links = Array.from(
+		document.querySelectorAll<HTMLAnchorElement>("a[href]"),
+	);
 	const cardKeys = new Set(
 		links.flatMap((link) => {
 			try {
-				const origin = new URL(link.getAttribute("href") ?? "", location.href).origin;
-				if (origin !== "https://shop.app" && origin !== "https://shop.com") return [];
+				const origin = new URL(link.getAttribute("href") ?? "", location.href)
+					.origin;
+				if (origin !== "https://shop.app" && origin !== "https://shop.com")
+					return [];
 			} catch {
 				return [];
 			}
-			const card = link.closest(
-				'.order-card, [data-testid*="order"], [data-test*="order"], div[class]',
-			) ?? link;
+			const card =
+				link.closest(
+					'.order-card, [data-testid*="order"], [data-test*="order"], div[class]',
+				) ?? link;
 			const text = (card.textContent ?? "").replace(/\s+/g, " ").trim();
-			return /(?:\$\s*[\d,]+(?:\.\d{1,2})?|[\d,]+(?:\.\d{1,2})?\s*(?:USD|EUR|GBP|CAD)\b)/i.test(text) ||
-				/\b\d+\s*items?\b/i.test(text)
+			return /(?:\$\s*[\d,]+(?:\.\d{1,2})?|[\d,]+(?:\.\d{1,2})?\s*(?:USD|EUR|GBP|CAD)\b)/i.test(
+				text,
+			) || /\b\d+\s*items?\b/i.test(text)
 				? [card]
 				: [];
 		}),
@@ -257,82 +280,159 @@ export function shopSkipDiagnosticsInPage(): ShopSkipDiagnostics {
 
 /** Order-history or sign-in UI has replaced the document-loading shell. */
 export function isShopOrderHistoryReadyInPage(): boolean {
-	const hasSignInCTA = Array.from(document.querySelectorAll<HTMLElement>("button, a, [role=button]")).some((element) => {
-		const label = (element.getAttribute("aria-label") ?? element.textContent ?? "").trim().replace(/\s+/g, " ");
+	const hasSignInCTA = Array.from(
+		document.querySelectorAll<HTMLElement>("button, a, [role=button]"),
+	).some((element) => {
+		const label = (
+			element.getAttribute("aria-label") ??
+			element.textContent ??
+			""
+		)
+			.trim()
+			.replace(/\s+/g, " ");
 		// A sign-in prompt, not an account link that merely starts with the same words
 		// (the signed-in sidebar has "Sign in & security").
-		if (typeof element.getClientRects === "function" && element.getClientRects().length === 0) return false;
-		return /^(?:(?:sign|log)[\s-]?in(?:\s+to\s+[^&]+)?|continue to (?:sign|log) in)$/i.test(label);
+		if (
+			typeof element.getClientRects === "function" &&
+			element.getClientRects().length === 0
+		)
+			return false;
+		return /^(?:(?:sign|log)[\s-]?in(?:\s+to\s+[^&]+)?|continue to (?:sign|log) in)$/i.test(
+			label,
+		);
 	});
 	const signIn = document.querySelector(
 		'input[type="email"], input[name="email"], input[type="password"], input[autocomplete="one-time-code"], input[name="code"]',
 	);
 	const headings = Array.from(document.querySelectorAll("h1, h2, h3"));
-	const orderContext = headings.some((heading) =>
-		/orders?|order history/i.test(heading.textContent ?? ""),
-	) || Boolean(document.querySelector(
-		'[data-test*="order"], [data-testid*="order"], .order-card, a[href*="/orders/"], a[href*="/order/"]',
-	));
+	const orderContext =
+		headings.some((heading) =>
+			/orders?|order history/i.test(heading.textContent ?? ""),
+		) ||
+		Boolean(
+			document.querySelector(
+				'[data-test*="order"], [data-testid*="order"], .order-card, a[href*="/orders/"], a[href*="/order/"]',
+			),
+		);
 	return Boolean(signIn) || orderContext || hasSignInCTA;
 }
 
 /** Page ownership/readability evidence used to bind cache proof to this navigation. */
 export function readShopOrderPageEvidenceInPage(): ShopOrderPageEvidence {
 	const url = new URL(location.href);
-	const hasSignInCTA = Array.from(document.querySelectorAll<HTMLElement>("button, a, [role=button]")).some((element) => {
-		const label = (element.getAttribute("aria-label") ?? element.textContent ?? "").trim().replace(/\s+/g, " ");
-		if (typeof element.getClientRects === "function" && element.getClientRects().length === 0) return false;
-		return /^(?:(?:sign|log)[\s-]?in(?:\s+to\s+[^&]+)?|continue to (?:sign|log) in)$/i.test(label);
+	const hasSignInCTA = Array.from(
+		document.querySelectorAll<HTMLElement>("button, a, [role=button]"),
+	).some((element) => {
+		const label = (
+			element.getAttribute("aria-label") ??
+			element.textContent ??
+			""
+		)
+			.trim()
+			.replace(/\s+/g, " ");
+		if (
+			typeof element.getClientRects === "function" &&
+			element.getClientRects().length === 0
+		)
+			return false;
+		return /^(?:(?:sign|log)[\s-]?in(?:\s+to\s+[^&]+)?|continue to (?:sign|log) in)$/i.test(
+			label,
+		);
 	});
-	const login = Boolean(document.querySelector(
-		'input[type="email"], input[name="email"], input[type="password"], input[autocomplete="one-time-code"], input[name="code"]',
-	)) || hasSignInCTA;
+	const login =
+		Boolean(
+			document.querySelector(
+				'input[type="email"], input[name="email"], input[type="password"], input[autocomplete="one-time-code"], input[name="code"]',
+			),
+		) || hasSignInCTA;
 	const headings = Array.from(document.querySelectorAll("h1, h2, h3"));
-	const orderContext = !login && (
-		headings.some((heading) => /orders?|order history/i.test(heading.textContent ?? "")) ||
-		Boolean(document.querySelector(
-			'[data-test*="order"], [data-testid*="order"], .order-card, a[href*="/orders/"], a[href*="/order/"]',
-		))
+	const orderContext =
+		!login &&
+		(headings.some((heading) =>
+			/orders?|order history/i.test(heading.textContent ?? ""),
+		) ||
+			Boolean(
+				document.querySelector(
+					'[data-test*="order"], [data-testid*="order"], .order-card, a[href*="/orders/"], a[href*="/order/"]',
+				),
+			));
+	const blockedText = Array.from(document.querySelectorAll("body *")).some(
+		(element) => {
+			if (element.children.length > 0) return false;
+			const text = (element.textContent ?? "").trim().toLowerCase();
+			return /access denied|verify you are human|something went wrong|try again later/.test(
+				text,
+			);
+		},
 	);
-	const blockedText = Array.from(document.querySelectorAll("body *")).some((element) => {
-		if (element.children.length > 0) return false;
-		const text = (element.textContent ?? "").trim().toLowerCase();
-		return /access denied|verify you are human|something went wrong|try again later/.test(text);
-	});
-	const controls = Array.from(document.querySelectorAll<HTMLElement>("button, a, [role=button]"));
-	const nextControls = controls.filter((control) =>
-		/^(?:next|load more|show more orders)$/i.test((control.textContent ?? "").trim()) ||
-		/^(?:next|load-more)$/i.test(control.getAttribute("data-testid") ?? ""),
-	).filter((control) => {
-		const rect = control.getBoundingClientRect();
-		const style = getComputedStyle(control);
-		const owner = control.closest('[data-testid*="order"], [data-test*="order"], [role="list"], ul, ol, .order-list');
-		return rect.width > 0 && rect.height > 0 && style.display !== "none" &&
-			style.visibility !== "hidden" && owner !== null;
-	});
-	const domHasContinuation = nextControls.some((control) =>
-		!control.hasAttribute("disabled") && control.getAttribute("aria-disabled") !== "true",
+	const controls = Array.from(
+		document.querySelectorAll<HTMLElement>("button, a, [role=button]"),
+	);
+	const nextControls = controls
+		.filter(
+			(control) =>
+				/^(?:next|load more|show more orders)$/i.test(
+					(control.textContent ?? "").trim(),
+				) ||
+				/^(?:next|load-more)$/i.test(control.getAttribute("data-testid") ?? ""),
+		)
+		.filter((control) => {
+			const rect = control.getBoundingClientRect();
+			const style = getComputedStyle(control);
+			const owner = control.closest(
+				'[data-testid*="order"], [data-test*="order"], [role="list"], ul, ol, .order-list',
+			);
+			return (
+				rect.width > 0 &&
+				rect.height > 0 &&
+				style.display !== "none" &&
+				style.visibility !== "hidden" &&
+				owner !== null
+			);
+		});
+	const domHasContinuation = nextControls.some(
+		(control) =>
+			!control.hasAttribute("disabled") &&
+			control.getAttribute("aria-disabled") !== "true",
 	);
 	const domCardCount = new Set(
-		Array.from(document.querySelectorAll<HTMLAnchorElement>('a[href]')).flatMap((link) => {
-			try {
-				const origin = new URL(link.getAttribute("href") ?? "", location.href).origin;
-				if (origin !== "https://shop.app" && origin !== "https://shop.com") return [];
-			} catch {
-				return [];
-			}
-			const card = link.closest('.order-card, [data-testid*="order"], [data-test*="order"], div[class]') ?? link;
-			const text = (card.textContent ?? "").replace(/\s+/g, " ").trim();
-			return /(?:\$\s*[\d,]+(?:\.\d{1,2})?|[\d,]+(?:\.\d{1,2})?\s*(?:USD|EUR|GBP|CAD)\b)/i.test(text) ||
-				/\b\d+\s*items?\b/i.test(text) ? [card] : [];
-		}),
+		Array.from(document.querySelectorAll<HTMLAnchorElement>("a[href]")).flatMap(
+			(link) => {
+				try {
+					const origin = new URL(link.getAttribute("href") ?? "", location.href)
+						.origin;
+					if (origin !== "https://shop.app" && origin !== "https://shop.com")
+						return [];
+				} catch {
+					return [];
+				}
+				const card =
+					link.closest(
+						'.order-card, [data-testid*="order"], [data-test*="order"], div[class]',
+					) ?? link;
+				const text = (card.textContent ?? "").replace(/\s+/g, " ").trim();
+				return /(?:\$\s*[\d,]+(?:\.\d{1,2})?|[\d,]+(?:\.\d{1,2})?\s*(?:USD|EUR|GBP|CAD)\b)/i.test(
+					text,
+				) || /\b\d+\s*items?\b/i.test(text)
+					? [card]
+					: [];
+			},
+		),
 	).size;
 	return {
 		url: `${url.origin}${url.pathname}`,
 		navigation: String(performance.timeOrigin),
 		orderContext,
-		blocked: login || blockedText || (url.origin !== "https://shop.app" && url.origin !== "https://shop.com") || url.pathname !== "/account/order-history",
-		pageHeight: Math.max(document.body?.scrollHeight ?? 0, document.documentElement?.scrollHeight ?? 0),
+		blocked:
+			login ||
+			blockedText ||
+			(url.origin !== "https://shop.app" &&
+				url.origin !== "https://shop.com") ||
+			url.pathname !== "/account/order-history",
+		pageHeight: Math.max(
+			document.body?.scrollHeight ?? 0,
+			document.documentElement?.scrollHeight ?? 0,
+		),
 		domHasContinuation,
 		domCardCount,
 	};
@@ -352,7 +452,11 @@ export async function waitForApolloCache({
 	pollIntervalMs,
 	now = Date.now,
 	wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-}: WaitForApolloCacheArgs): Promise<{ cache: ApolloCache | null; timedOut: boolean; reason?: string }> {
+}: WaitForApolloCacheArgs): Promise<{
+	cache: ApolloCache | null;
+	timedOut: boolean;
+	reason?: string;
+}> {
 	const deadline = now() + timeoutMs;
 	while (true) {
 		const remainingBeforeRead = deadline - now();
@@ -360,18 +464,28 @@ export async function waitForApolloCache({
 		const cache = await Promise.race([
 			readCache().catch(() => null),
 			new Promise<null>((resolve) => {
-				timer = setTimeout(() => resolve(null), Math.max(0, remainingBeforeRead));
+				timer = setTimeout(
+					() => resolve(null),
+					Math.max(0, remainingBeforeRead),
+				);
 			}),
 		]).finally(() => {
 			if (timer) clearTimeout(timer);
 		});
 		if (cache) return { cache, timedOut: false };
 		const remaining = deadline - now();
-		if (remaining <= 0) return { cache: null, timedOut: true, reason: "shopify_browser_operation_timeout" };
+		if (remaining <= 0)
+			return {
+				cache: null,
+				timedOut: true,
+				reason: "shopify_browser_operation_timeout",
+			};
 		try {
 			await withBrowserOperationBudget(
-				"apollo_poll_wait", () => wait(Math.min(pollIntervalMs, remaining)),
-				Date.now() + remaining, remaining,
+				"apollo_poll_wait",
+				() => wait(Math.min(pollIntervalMs, remaining)),
+				Date.now() + remaining,
+				remaining,
 			);
 		} catch (cause) {
 			if (isBrowserOperationTimeout(cause)) {
@@ -439,18 +553,26 @@ export function readApolloCacheInPage(): ApolloCache | null {
 	}
 	const globalState = (window as Window & WindowWithApolloState)
 		.__APOLLO_STATE__;
-	const ssrState = globalState && typeof globalState === "object" ? globalState : null;
+	const ssrState =
+		globalState && typeof globalState === "object" ? globalState : null;
 	const ssrQuery = ssrState?.ROOT_QUERY;
 	const liveQuery = liveState?.ROOT_QUERY;
-	const liveHasOrderConnection = typeof liveQuery === "object" && liveQuery !== null &&
-		!Array.isArray(liveQuery) && Object.keys(liveQuery).some((key) => /^deliveriesOrdersList[:(]/.test(key));
-	const ssrHasOrderConnection = typeof ssrQuery === "object" && ssrQuery !== null &&
-		!Array.isArray(ssrQuery) && Object.keys(ssrQuery).some((key) => /^deliveriesOrdersList[:(]/.test(key));
-	const state = liveState && liveHasOrderConnection
-		? liveState
-		: ssrState && ssrHasOrderConnection
-			? ssrState
-			: liveState ?? ssrState;
+	const liveHasOrderConnection =
+		typeof liveQuery === "object" &&
+		liveQuery !== null &&
+		!Array.isArray(liveQuery) &&
+		Object.keys(liveQuery).some((key) => /^deliveriesOrdersList[:(]/.test(key));
+	const ssrHasOrderConnection =
+		typeof ssrQuery === "object" &&
+		ssrQuery !== null &&
+		!Array.isArray(ssrQuery) &&
+		Object.keys(ssrQuery).some((key) => /^deliveriesOrdersList[:(]/.test(key));
+	const state =
+		liveState && liveHasOrderConnection
+			? liveState
+			: ssrState && ssrHasOrderConnection
+				? ssrState
+				: (liveState ?? ssrState);
 	return state && typeof state === "object" ? state : null;
 }
 
@@ -460,14 +582,20 @@ export function readLiveApolloCacheInPage(): ApolloCache | null {
 		const root: unknown = document.querySelector("#root") ?? document.body;
 		if (typeof root !== "object" || root === null) return null;
 		const rootObject = root as Record<string, FiberNode>;
-		const fiberKey = Object.keys(rootObject).find((key) =>
-			key.startsWith("__reactFiber") || key.startsWith("__reactInternalInstance"),
+		const fiberKey = Object.keys(rootObject).find(
+			(key) =>
+				key.startsWith("__reactFiber") ||
+				key.startsWith("__reactInternalInstance"),
 		);
-		let fiber: FiberNode | null | undefined = fiberKey ? rootObject[fiberKey] : null;
+		let fiber: FiberNode | null | undefined = fiberKey
+			? rootObject[fiberKey]
+			: null;
 		let steps = 0;
 		while (fiber && steps < 300) {
 			steps += 1;
-			const extracted = (fiber.memoizedProps ?? fiber.pendingProps)?.client?.cache?.extract?.();
+			const extracted = (
+				fiber.memoizedProps ?? fiber.pendingProps
+			)?.client?.cache?.extract?.();
 			if (extracted && typeof extracted === "object") return extracted;
 			fiber = fiber.return;
 		}
@@ -480,10 +608,24 @@ export function readLiveApolloCacheInPage(): ApolloCache | null {
 /** True only with an authenticated viewer, an unfiltered terminal empty
  *  orders request, and a visible exact generic empty-state phrase. */
 export function hasVerifiedEmptyOrderHistoryInPage(): boolean {
-	const hasSignInCTA = Array.from(document.querySelectorAll<HTMLElement>("button, a, [role=button]")).some((element) => {
-		const label = (element.getAttribute("aria-label") ?? element.textContent ?? "").trim().replace(/\s+/g, " ");
-		if (typeof element.getClientRects === "function" && element.getClientRects().length === 0) return false;
-		return /^(?:(?:sign|log)[\s-]?in(?:\s+to\s+[^&]+)?|continue to (?:sign|log) in)$/i.test(label);
+	const hasSignInCTA = Array.from(
+		document.querySelectorAll<HTMLElement>("button, a, [role=button]"),
+	).some((element) => {
+		const label = (
+			element.getAttribute("aria-label") ??
+			element.textContent ??
+			""
+		)
+			.trim()
+			.replace(/\s+/g, " ");
+		if (
+			typeof element.getClientRects === "function" &&
+			element.getClientRects().length === 0
+		)
+			return false;
+		return /^(?:(?:sign|log)[\s-]?in(?:\s+to\s+[^&]+)?|continue to (?:sign|log) in)$/i.test(
+			label,
+		);
 	});
 	const allowedPhrases = new Set([
 		"no orders yet",
@@ -493,17 +635,21 @@ export function hasVerifiedEmptyOrderHistoryInPage(): boolean {
 		"your order history is empty",
 	]);
 	if (
-		(location.origin !== "https://shop.app" && location.origin !== "https://shop.com") ||
+		(location.origin !== "https://shop.app" &&
+			location.origin !== "https://shop.com") ||
 		location.pathname !== "/account/order-history" ||
 		document.querySelector(
 			'input[type="email"], input[name="email"], input[type="password"], input[autocomplete="one-time-code"], input[name="code"]',
-		) || hasSignInCTA
+		) ||
+		hasSignInCTA
 	) {
 		return false;
 	}
 	const headings = Array.from(document.querySelectorAll("h1, h2, h3"));
 	const hasOrderContext =
-		headings.some((heading) => /orders?|order history/i.test(heading.textContent ?? "")) ||
+		headings.some((heading) =>
+			/orders?|order history/i.test(heading.textContent ?? ""),
+		) ||
 		Boolean(
 			document.querySelector(
 				'[data-test*="order"], [data-testid*="order"], a[href*="/orders/"], a[href*="/order/"]',
@@ -517,13 +663,19 @@ export function hasVerifiedEmptyOrderHistoryInPage(): boolean {
 		if (typeof root === "object" && root !== null) {
 			const rootObject = root as Record<string, FiberNode>;
 			const fiberKey = Object.keys(rootObject).find(
-				(key) => key.startsWith("__reactFiber") || key.startsWith("__reactInternalInstance"),
+				(key) =>
+					key.startsWith("__reactFiber") ||
+					key.startsWith("__reactInternalInstance"),
 			);
-			let fiber: FiberNode | null | undefined = fiberKey ? rootObject[fiberKey] : null;
+			let fiber: FiberNode | null | undefined = fiberKey
+				? rootObject[fiberKey]
+				: null;
 			let steps = 0;
 			while (fiber && steps < 300) {
 				steps += 1;
-				const extracted = (fiber.memoizedProps ?? fiber.pendingProps)?.client?.cache?.extract?.();
+				const extracted = (
+					fiber.memoizedProps ?? fiber.pendingProps
+				)?.client?.cache?.extract?.();
 				if (extracted && typeof extracted === "object") {
 					state = extracted;
 					break;
@@ -536,17 +688,35 @@ export function hasVerifiedEmptyOrderHistoryInPage(): boolean {
 		return false;
 	}
 	if (!state) return false;
-	const ssrState = typeof window === "undefined" ? undefined :
-		(window as Window & { __APOLLO_STATE__?: Record<string, unknown> }).__APOLLO_STATE__;
+	const ssrState =
+		typeof window === "undefined"
+			? undefined
+			: (window as Window & { __APOLLO_STATE__?: Record<string, unknown> })
+					.__APOLLO_STATE__;
 	const ssrQuery = ssrState?.ROOT_QUERY;
-	if (typeof ssrQuery === "object" && ssrQuery !== null && !Array.isArray(ssrQuery)) {
+	if (
+		typeof ssrQuery === "object" &&
+		ssrQuery !== null &&
+		!Array.isArray(ssrQuery)
+	) {
 		const ssrHasOrderRef = Object.entries(ssrQuery).some(([key, value]) => {
-			if (!/^deliveriesOrdersList[:(]/.test(key) || typeof value !== "object" || value === null || Array.isArray(value)) return false;
+			if (
+				!/^deliveriesOrdersList[:(]/.test(key) ||
+				typeof value !== "object" ||
+				value === null ||
+				Array.isArray(value)
+			)
+				return false;
 			const nodes = (value as { nodes?: unknown }).nodes;
-			return Array.isArray(nodes) && nodes.some((node) =>
-				typeof node === "object" && node !== null &&
-				typeof (node as { __ref?: unknown }).__ref === "string" &&
-				(node as { __ref: string }).__ref.startsWith("Order:"),
+			return (
+				Array.isArray(nodes) &&
+				nodes.some(
+					(node) =>
+						typeof node === "object" &&
+						node !== null &&
+						typeof (node as { __ref?: unknown }).__ref === "string" &&
+						(node as { __ref: string }).__ref.startsWith("Order:"),
+				)
 			);
 		});
 		if (ssrHasOrderRef) return false;
@@ -554,13 +724,26 @@ export function hasVerifiedEmptyOrderHistoryInPage(): boolean {
 	const query = state?.ROOT_QUERY;
 	if (!query || typeof query !== "object" || Array.isArray(query)) return false;
 	const viewer = (query as Record<string, unknown>).viewer;
-	if (typeof viewer !== "object" || viewer === null || !("__ref" in viewer) || typeof viewer.__ref !== "string") return false;
+	if (
+		typeof viewer !== "object" ||
+		viewer === null ||
+		!("__ref" in viewer) ||
+		typeof viewer.__ref !== "string"
+	)
+		return false;
 	const viewerEntity = state[viewer.__ref];
-	if (typeof viewerEntity !== "object" || viewerEntity === null || Array.isArray(viewerEntity)) return false;
+	if (
+		typeof viewerEntity !== "object" ||
+		viewerEntity === null ||
+		Array.isArray(viewerEntity)
+	)
+		return false;
 	const viewerId = (viewerEntity as Record<string, unknown>).id;
 	if (typeof viewerId !== "string" || viewerId.length === 0) return false;
-	const orderRequests = Object.entries(query).filter(([key]) =>
-		key.startsWith("deliveriesOrdersList:") || key.startsWith("deliveriesOrdersList("),
+	const orderRequests = Object.entries(query).filter(
+		([key]) =>
+			key.startsWith("deliveriesOrdersList:") ||
+			key.startsWith("deliveriesOrdersList("),
 	);
 	if (orderRequests.length === 0) return false;
 	for (const [key, value] of orderRequests) {
@@ -573,25 +756,60 @@ export function hasVerifiedEmptyOrderHistoryInPage(): boolean {
 		} catch {
 			return false;
 		}
-		if (typeof args !== "object" || args === null || Array.isArray(args)) return false;
+		if (typeof args !== "object" || args === null || Array.isArray(args))
+			return false;
 		const request = args as Record<string, unknown>;
-		if (Object.keys(request).some((name) => !["filter", "sortBy", "sortKey", "first", "after"].includes(name))) return false;
-		if (request.filter !== undefined && request.filter !== null &&
-			(typeof request.filter !== "object" || request.filter === null || Array.isArray(request.filter) || Object.keys(request.filter).length > 0)) return false;
+		if (
+			Object.keys(request).some(
+				(name) =>
+					!["filter", "sortBy", "sortKey", "first", "after"].includes(name),
+			)
+		)
+			return false;
+		if (
+			request.filter !== undefined &&
+			request.filter !== null &&
+			(typeof request.filter !== "object" ||
+				request.filter === null ||
+				Array.isArray(request.filter) ||
+				Object.keys(request.filter).length > 0)
+		)
+			return false;
 		if (request.after !== undefined && request.after !== null) return false;
-		if (request.first !== undefined && (!Number.isInteger(request.first) || Number(request.first) <= 0)) return false;
-		if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+		if (
+			request.first !== undefined &&
+			(!Number.isInteger(request.first) || Number(request.first) <= 0)
+		)
+			return false;
+		if (typeof value !== "object" || value === null || Array.isArray(value))
+			return false;
 		const connection = value as Record<string, unknown>;
 		const pageInfo = connection.pageInfo;
-		if (!Array.isArray(connection.nodes) || connection.nodes.length !== 0 ||
-			typeof pageInfo !== "object" || pageInfo === null || Array.isArray(pageInfo) ||
-			(pageInfo as Record<string, unknown>).hasNextPage !== false) return false;
+		if (
+			!Array.isArray(connection.nodes) ||
+			connection.nodes.length !== 0 ||
+			typeof pageInfo !== "object" ||
+			pageInfo === null ||
+			Array.isArray(pageInfo) ||
+			(pageInfo as Record<string, unknown>).hasNextPage !== false
+		)
+			return false;
 		const totals: unknown[] = [];
-		if (Object.hasOwn(connection, "totalCount")) totals.push(connection.totalCount);
-		if (Object.hasOwn(pageInfo, "totalCount")) totals.push((pageInfo as Record<string, unknown>).totalCount);
-		if (totals.some((total) => total === undefined || total === null ||
-			((typeof total !== "number" && typeof total !== "string") ||
-				(typeof total === "string" && total.trim().length === 0) || Number(total) !== 0))) return false;
+		if (Object.hasOwn(connection, "totalCount"))
+			totals.push(connection.totalCount);
+		if (Object.hasOwn(pageInfo, "totalCount"))
+			totals.push((pageInfo as Record<string, unknown>).totalCount);
+		if (
+			totals.some(
+				(total) =>
+					total === undefined ||
+					total === null ||
+					(typeof total !== "number" && typeof total !== "string") ||
+						(typeof total === "string" && total.trim().length === 0) ||
+					Number(total) !== 0,
+			)
+		)
+			return false;
 	}
 	return Array.from(document.querySelectorAll("body *")).some((element) => {
 		if (element.children.length > 0) return false;
@@ -605,7 +823,10 @@ export function hasVerifiedEmptyOrderHistoryInPage(): boolean {
 		) {
 			return false;
 		}
-		const phrase = (element.textContent ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+		const phrase = (element.textContent ?? "")
+			.trim()
+			.toLowerCase()
+			.replace(/\s+/g, " ");
 		return allowedPhrases.has(phrase);
 	});
 }
@@ -658,7 +879,8 @@ export interface CacheWalkArgs {
 	initialPageIdentity?: Readonly<OrderHistoryPageIdentity> | null;
 	initialCache?: ApolloCache | null;
 	initialOrders?: ParsedOrder[];
-	readDomOrders?: () => Promise<ParsedOrder[]>;
+	initialUnkeyedCardCount?: number;
+	readDomOrders?: () => Promise<ParsedOrder[] | DomOrderCoverage>;
 	readPageEvidence?: () => Promise<ShopOrderPageEvidence>;
 	readVerifiedEmptyState?: () => Promise<boolean>;
 	maxBootstrapScrolls?: number;
@@ -685,7 +907,12 @@ export interface CacheWalkResult {
 	orders: ParsedOrder[];
 	truncated: boolean;
 	complete: boolean;
-	reason: "terminal" | "page_blocked" | "no_progress" | "page_budget" | "end_unproven";
+	reason:
+		| "terminal"
+		| "page_blocked"
+		| "no_progress"
+		| "page_budget"
+		| "end_unproven";
 	pageEvidence: ShopOrderPageEvidence | null;
 	domDiscardedRows: number;
 	coverage: {
@@ -698,32 +925,49 @@ export interface CacheWalkResult {
 
 export async function walkOrdersCache(
 	args: CacheWalkArgs,
-	): Promise<CacheWalkResult> {
+): Promise<CacheWalkResult> {
 	const {
-		readCache, readDomOrders, readPageEvidence, scroll,
-		maxBootstrapScrolls = MAX_BOOTSTRAP_SCROLLS,
-		maxContinuationScrolls = MAX_CONTINUATION_SCROLLS,
+		readCache,
+		readDomOrders,
+		readPageEvidence,
+		scroll,
+		maxBootstrapScrolls = Number.POSITIVE_INFINITY,
+		maxContinuationScrolls = Number.POSITIVE_INFINITY,
 		wait = async () => undefined,
 	} = args;
 	const deadlineAt = args.runDeadlineAt ?? Date.now() + DEFAULT_RUN_BUDGET_MS;
-	const operationTimeoutMs = args.browserOperationTimeoutMs ?? DEFAULT_BROWSER_OPERATION_TIMEOUT_MS;
+	const operationTimeoutMs =
+		args.browserOperationTimeoutMs ?? DEFAULT_BROWSER_OPERATION_TIMEOUT_MS;
 	let cache = args.initialCache ?? null;
 	let pageEvidence: ShopOrderPageEvidence | null = null;
 	const initialCacheIdentity = orderHistoryCacheIdentity(cache);
 	let boundPageIdentity = args.initialPageIdentity ?? initialCacheIdentity;
 	const currentPageEvidence = (): ShopOrderPageEvidence | null => pageEvidence;
-	const currentBoundPageIdentity = (): { url: string; navigation: string } | null => boundPageIdentity;
+	const currentBoundPageIdentity = (): {
+		url: string;
+		navigation: string;
+	} | null => boundPageIdentity;
 	const orders = new Map<string, ParsedOrder>();
 	const apolloIdentities = new Set<string>();
-	const unavailableDomOrders = new Map<string, Array<{ field: string; reason: string }>>();
+	const unavailableDomOrders = new Map<
+		string,
+		Array<{ field: string; reason: string }>
+	>();
 	const discoveredRows = new Set<string>();
-	const unavailableByRef = new Map<string, Array<{ field: string; reason: string }>>();
-	const unidentifiedIssues = new Map<string, Array<{ field: string; reason: string }>>();
+	const unavailableByRef = new Map<
+		string,
+		Array<{ field: string; reason: string }>
+	>();
+	const unidentifiedIssues = new Map<
+		string,
+		Array<{ field: string; reason: string }>
+	>();
 	let countMismatch = false;
 	let freshCache: ApolloCache | null = null;
 	const mergeCoverage = (snapshot: ApolloCache): void => {
 		const coverage = extractOrdersWithCoverage(snapshot);
-		for (const ref of collectAllOrderRefs(snapshot)) discoveredRows.add(`ref:${ref}`);
+		for (const ref of collectAllOrderRefs(snapshot))
+			discoveredRows.add(`ref:${ref}`);
 		for (const ref of coverage.availableRefs) unavailableByRef.delete(ref);
 		for (const item of coverage.unavailableByRef) {
 			discoveredRows.add(`ref:${item.ref}`);
@@ -743,7 +987,8 @@ export async function walkOrdersCache(
 		merge(coverage.orders, true);
 		if (hasDeclaredOrderTotal(snapshot)) {
 			countMismatch = hasOrderCountMismatch(snapshot);
-			if (hasVerifiedOrdersEnd(snapshot) && !countMismatch) unidentifiedIssues.clear();
+			if (hasVerifiedOrdersEnd(snapshot) && !countMismatch)
+				unidentifiedIssues.clear();
 		}
 	};
 	const coverageSummary = () => {
@@ -753,7 +998,9 @@ export async function walkOrdersCache(
 			...unavailableDomOrders.values(),
 		].map((fields) => ({ fields }));
 		for (let index = 0; index < domDiscardedRows; index += 1) {
-			withheldRows.push({ fields: [{ field: "order", reason: "unreadable_dom_card" }] });
+			withheldRows.push({
+				fields: [{ field: "order", reason: "unreadable_dom_card" }],
+			});
 		}
 		return {
 			discoveredRows: discoveredRows.size + domDiscardedRows,
@@ -761,7 +1008,7 @@ export async function walkOrdersCache(
 			withheldRows,
 		};
 	};
-	let domDiscardedRows = 0;
+	let domDiscardedRows = args.initialUnkeyedCardCount ?? 0;
 	const merge = (found: readonly ParsedOrder[], replace = false) => {
 		for (const order of found) {
 			const id = resolveOrderIdentity(order);
@@ -785,40 +1032,72 @@ export async function walkOrdersCache(
 	if (args.initialCache) mergeCoverage(args.initialCache);
 	for (const order of args.initialOrders ?? []) mergeDomOrder(order);
 	const read = async (): Promise<boolean> => {
-		if (initialCacheIdentity !== null && boundPageIdentity !== null &&
-			!sameOrderHistoryPage(initialCacheIdentity, boundPageIdentity)) return false;
+		if (
+			initialCacheIdentity !== null &&
+			boundPageIdentity !== null &&
+			!sameOrderHistoryPage(initialCacheIdentity, boundPageIdentity)
+		)
+			return false;
 		const before = readPageEvidence
-			? await withBrowserOperationBudget("page_evidence_read", readPageEvidence, deadlineAt, operationTimeoutMs)
+			? await withBrowserOperationBudget(
+					"page_evidence_read",
+					readPageEvidence,
+					deadlineAt,
+					operationTimeoutMs,
+				)
 			: undefined;
 		if (before) {
 			pageEvidence = before;
 			if (
-				before.blocked || !before.orderContext ||
-				!isShopOrderHistoryPageUrl(before.url) || before.navigation.length === 0 ||
-				(boundPageIdentity !== null && !sameOrderHistoryPage(boundPageIdentity, before))
-			) return false;
+				before.blocked ||
+				!before.orderContext ||
+				!isShopOrderHistoryPageUrl(before.url) ||
+				before.navigation.length === 0 ||
+				(boundPageIdentity !== null &&
+					!sameOrderHistoryPage(boundPageIdentity, before))
+			)
+				return false;
 		}
-		const refreshed = await withBrowserOperationBudget("apollo_cache_read", readCache, deadlineAt, operationTimeoutMs).catch((cause: unknown) => {
+		const refreshed = await withBrowserOperationBudget(
+			"apollo_cache_read",
+			readCache,
+			deadlineAt,
+			operationTimeoutMs,
+		).catch((cause: unknown) => {
 			if (isBrowserOperationTimeout(cause)) throw cause;
 			return null;
 		});
 		const after = readPageEvidence
-			? await withBrowserOperationBudget("page_evidence_read", readPageEvidence, deadlineAt, operationTimeoutMs)
+			? await withBrowserOperationBudget(
+					"page_evidence_read",
+					readPageEvidence,
+					deadlineAt,
+					operationTimeoutMs,
+				)
 			: undefined;
 		if (after) {
 			pageEvidence = after;
 			if (
-				after.blocked || !after.orderContext || !isShopOrderHistoryPageUrl(after.url) ||
-				before?.navigation !== after.navigation || before?.url !== after.url ||
+				after.blocked ||
+				!after.orderContext ||
+				!isShopOrderHistoryPageUrl(after.url) ||
+				before?.navigation !== after.navigation ||
+				before?.url !== after.url ||
 				(boundPageIdentity !== null &&
-					(boundPageIdentity.url !== after.url || boundPageIdentity.navigation !== after.navigation))
-			) return false;
+					(boundPageIdentity.url !== after.url ||
+						boundPageIdentity.navigation !== after.navigation))
+			)
+				return false;
 			boundPageIdentity ??= { url: after.url, navigation: after.navigation };
 		}
 		const source = orderHistoryCacheIdentity(refreshed);
 		if (source !== null) {
-			if ((boundPageIdentity !== null && !sameOrderHistoryPage(boundPageIdentity, source)) ||
-				(after !== undefined && !sameOrderHistoryPage(after, source))) return false;
+			if (
+				(boundPageIdentity !== null &&
+					!sameOrderHistoryPage(boundPageIdentity, source)) ||
+				(after !== undefined && !sameOrderHistoryPage(after, source))
+			)
+				return false;
 			boundPageIdentity ??= source;
 		}
 		freshCache = refreshed;
@@ -827,29 +1106,74 @@ export async function walkOrdersCache(
 			if (hasOrdersConnection(refreshed)) mergeCoverage(refreshed);
 		}
 		if (readDomOrders) {
-			const domOrders = await withBrowserOperationBudget("dom_order_read", readDomOrders, deadlineAt, operationTimeoutMs).catch((cause: unknown) => {
+			const read = await withBrowserOperationBudget(
+				"dom_order_read",
+				readDomOrders,
+				deadlineAt,
+				operationTimeoutMs,
+			).catch((cause: unknown) => {
 				if (isBrowserOperationTimeout(cause)) throw cause;
 				return [];
 			});
+			const { orders: domOrders, unkeyedCardCount } =
+				normalizeDomOrderRead(read);
 			domDiscardedRows = Math.max(
 				domDiscardedRows,
-				Math.max(0, (pageEvidence?.domCardCount ?? domOrders.length) - domOrders.length),
+				unkeyedCardCount,
+				Math.max(
+					0,
+					(pageEvidence?.domCardCount ?? domOrders.length) - domOrders.length,
+				),
 			);
 			for (const order of domOrders) mergeDomOrder(order);
 		}
 		return true;
 	};
-		if (!(await read())) {
-		return { cache, orders: [...orders.values()], truncated: true, complete: false, reason: "page_blocked", pageEvidence, domDiscardedRows, coverage: coverageSummary(), countMismatch };
+	if (!(await read())) {
+		return {
+			cache,
+			orders: [...orders.values()],
+			truncated: true,
+			complete: false,
+			reason: "page_blocked",
+			pageEvidence,
+			domDiscardedRows,
+			coverage: coverageSummary(),
+			countMismatch,
+		};
 	}
 
 	let unchanged = 0;
 	let previousSignature = orderWalkSignature(cache, orders, pageEvidence);
-	for (let round = 0; round < maxBootstrapScrolls && unchanged < MAX_UNCHANGED_BOOTSTRAP_ROUNDS; round += 1) {
-		await withBrowserOperationBudget("scroll", scroll, deadlineAt, operationTimeoutMs);
-		await withBrowserOperationBudget("bootstrap_wait", () => wait(BOOTSTRAP_SCROLL_DELAY_MS), deadlineAt, operationTimeoutMs);
+	for (
+		let round = 0;
+		round < maxBootstrapScrolls && unchanged < MAX_UNCHANGED_BOOTSTRAP_ROUNDS;
+		round += 1
+	) {
+		await withBrowserOperationBudget(
+			"scroll",
+			scroll,
+			deadlineAt,
+			operationTimeoutMs,
+		);
+		await withBrowserOperationBudget(
+			"bootstrap_wait",
+			() => wait(BOOTSTRAP_SCROLL_DELAY_MS),
+			deadlineAt,
+			operationTimeoutMs,
+		);
 		if (!(await read())) {
-			return { cache, orders: [...orders.values()], truncated: true, complete: false, reason: "page_blocked", pageEvidence, domDiscardedRows, coverage: coverageSummary(), countMismatch };
+			return {
+				cache,
+				orders: [...orders.values()],
+				truncated: true,
+				complete: false,
+				reason: "page_blocked",
+				pageEvidence,
+				domDiscardedRows,
+				coverage: coverageSummary(),
+				countMismatch,
+			};
 		}
 		const signature = orderWalkSignature(cache, orders, pageEvidence);
 		unchanged = signature === previousSignature ? unchanged + 1 : 0;
@@ -858,18 +1182,52 @@ export async function walkOrdersCache(
 
 	let continuationScrolls = 0;
 	let noProgress = 0;
-	while (cache && hasNextOrdersPage(cache) && continuationScrolls < maxContinuationScrolls) {
+	while (
+		cache &&
+		hasNextOrdersPage(cache) &&
+		continuationScrolls < maxContinuationScrolls
+	) {
 		const before = orderWalkSignature(cache, orders, pageEvidence, false);
-		await withBrowserOperationBudget("scroll", scroll, deadlineAt, operationTimeoutMs);
-		await withBrowserOperationBudget("continuation_wait", () => wait(CONTINUATION_SCROLL_DELAY_MS), deadlineAt, operationTimeoutMs);
+		await withBrowserOperationBudget(
+			"scroll",
+			scroll,
+			deadlineAt,
+			operationTimeoutMs,
+		);
+		await withBrowserOperationBudget(
+			"continuation_wait",
+			() => wait(CONTINUATION_SCROLL_DELAY_MS),
+			deadlineAt,
+			operationTimeoutMs,
+		);
 		continuationScrolls += 1;
 		if (!(await read())) {
-			return { cache, orders: [...orders.values()], truncated: true, complete: false, reason: "page_blocked", pageEvidence, domDiscardedRows, coverage: coverageSummary(), countMismatch };
+			return {
+				cache,
+				orders: [...orders.values()],
+				truncated: true,
+				complete: false,
+				reason: "page_blocked",
+				pageEvidence,
+				domDiscardedRows,
+				coverage: coverageSummary(),
+				countMismatch,
+			};
 		}
 		const after = orderWalkSignature(cache, orders, pageEvidence, false);
 		noProgress = after === before ? noProgress + 1 : 0;
 		if (noProgress >= MAX_UNCHANGED_BOOTSTRAP_ROUNDS) {
-			return { cache, orders: [...orders.values()], truncated: true, complete: false, reason: "no_progress", pageEvidence, domDiscardedRows, coverage: coverageSummary(), countMismatch };
+			return {
+				cache,
+				orders: [...orders.values()],
+				truncated: true,
+				complete: false,
+				reason: "no_progress",
+				pageEvidence,
+				domDiscardedRows,
+				coverage: coverageSummary(),
+				countMismatch,
+			};
 		}
 	}
 	const finalPageEvidence = currentPageEvidence();
@@ -878,29 +1236,59 @@ export async function walkOrdersCache(
 	let verifiedEmptyEnd = false;
 	if (!cacheEnd && args.readVerifiedEmptyState) {
 		const before = readPageEvidence
-			? await withBrowserOperationBudget("page_evidence_read", readPageEvidence, deadlineAt, operationTimeoutMs)
+			? await withBrowserOperationBudget(
+					"page_evidence_read",
+					readPageEvidence,
+					deadlineAt,
+					operationTimeoutMs,
+				)
 			: undefined;
-		const marker = await withBrowserOperationBudget("verified_empty_read", args.readVerifiedEmptyState, deadlineAt, operationTimeoutMs).catch((cause: unknown) => {
+		const marker = await withBrowserOperationBudget(
+			"verified_empty_read",
+			args.readVerifiedEmptyState,
+			deadlineAt,
+			operationTimeoutMs,
+		).catch((cause: unknown) => {
 			if (isBrowserOperationTimeout(cause)) throw cause;
 			return false;
 		});
 		const after = readPageEvidence
-			? await withBrowserOperationBudget("page_evidence_read", readPageEvidence, deadlineAt, operationTimeoutMs)
+			? await withBrowserOperationBudget(
+					"page_evidence_read",
+					readPageEvidence,
+					deadlineAt,
+					operationTimeoutMs,
+				)
 			: undefined;
-		verifiedEmptyEnd = marker && ((before === undefined && after === undefined) || (
-			before !== undefined && after !== undefined &&
-			before.url === after.url && before.navigation === after.navigation &&
-			isShopOrderHistoryPageUrl(after.url) && !after.blocked && after.orderContext &&
-			(finalBoundPageIdentity === null || (
-				finalBoundPageIdentity.url === after.url && finalBoundPageIdentity.navigation === after.navigation
-			))
-		));
+		verifiedEmptyEnd =
+			marker &&
+			((before === undefined && after === undefined) ||
+				(before !== undefined &&
+					after !== undefined &&
+					before.url === after.url &&
+					before.navigation === after.navigation &&
+					isShopOrderHistoryPageUrl(after.url) &&
+					!after.blocked &&
+					after.orderContext &&
+					(finalBoundPageIdentity === null ||
+						(finalBoundPageIdentity.url === after.url &&
+							finalBoundPageIdentity.navigation === after.navigation))));
 	}
 	const coverage = coverageSummary();
 	const cacheSnapshotIsCurrent = cache === null || freshCache !== null;
-	const complete = cacheSnapshotIsCurrent && (cacheEnd || verifiedEmptyEnd) && !finalPageEvidence?.domHasContinuation &&
-		!(cache && hasNextOrdersPage(cache)) && !domDiscardedRows && coverage.discardedRows === 0 && !countMismatch;
-	const budgetHit = Boolean(cache && hasNextOrdersPage(cache) && continuationScrolls >= maxContinuationScrolls);
+	const complete =
+		cacheSnapshotIsCurrent &&
+		(cacheEnd || verifiedEmptyEnd) &&
+		!finalPageEvidence?.domHasContinuation &&
+		!(cache && hasNextOrdersPage(cache)) &&
+		!domDiscardedRows &&
+		coverage.discardedRows === 0 &&
+		!countMismatch;
+	const budgetHit = Boolean(
+		cache &&
+			hasNextOrdersPage(cache) &&
+			continuationScrolls >= maxContinuationScrolls,
+	);
 	return {
 		cache,
 		orders: [...orders.values()],
@@ -914,16 +1302,26 @@ export async function walkOrdersCache(
 	};
 }
 
-function domUnavailableFields(order: ParsedOrder): Array<{ field: string; reason: string }> {
+function domUnavailableFields(
+	order: ParsedOrder,
+): Array<{ field: string; reason: string }> {
 	const fields: Array<{ field: string; reason: string }> = [];
-	if (order.orderNumber === null) fields.push({ field: "order_number", reason: "not_present_in_dom" });
-	if (order.placedAt === null) fields.push({ field: "placed_at", reason: "not_present_in_dom" });
-	if (order.merchantName === null) fields.push({ field: "merchant_name", reason: "not_present_in_dom" });
-	if (order.totalCents === null) fields.push({ field: "total", reason: "not_present_in_dom" });
-	if (order.currency === null) fields.push({ field: "currency", reason: "not_present_in_dom" });
-	if (order.status === null) fields.push({ field: "status", reason: "not_present_in_dom" });
-	if (order.itemCount === null) fields.push({ field: "item_count", reason: "not_present_in_dom" });
-	if (order.lineItemTitles.length === 0) fields.push({ field: "line_item_titles", reason: "not_present_in_dom" });
+	if (order.orderNumber === null)
+		fields.push({ field: "order_number", reason: "not_present_in_dom" });
+	if (order.placedAt === null)
+		fields.push({ field: "placed_at", reason: "not_present_in_dom" });
+	if (order.merchantName === null)
+		fields.push({ field: "merchant_name", reason: "not_present_in_dom" });
+	if (order.totalCents === null)
+		fields.push({ field: "total", reason: "not_present_in_dom" });
+	if (order.currency === null)
+		fields.push({ field: "currency", reason: "not_present_in_dom" });
+	if (order.status === null)
+		fields.push({ field: "status", reason: "not_present_in_dom" });
+	if (order.itemCount === null)
+		fields.push({ field: "item_count", reason: "not_present_in_dom" });
+	if (order.lineItemTitles.length === 0)
+		fields.push({ field: "line_item_titles", reason: "not_present_in_dom" });
 	return fields;
 }
 
@@ -937,7 +1335,7 @@ function orderWalkSignature(
 	return [
 		refs.join(","),
 		[...orders.keys()].join(","),
-	includeHeight ? page?.pageHeight ?? "" : "",
+		includeHeight ? (page?.pageHeight ?? "") : "",
 	].join("|");
 }
 
@@ -964,7 +1362,7 @@ export interface CollectShopifyArgs {
 	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	progress: BrowserCollectContext["progress"];
 	readCache: () => Promise<ApolloCache | null>;
-	readDomOrders?: () => Promise<ParsedOrder[]>;
+	readDomOrders?: () => Promise<ParsedOrder[] | DomOrderCoverage>;
 	readSkipDiagnostics?: () => Promise<ShopSkipDiagnostics>;
 	readPageEvidence?: () => Promise<ShopOrderPageEvidence>;
 	wait?: (ms: number) => Promise<void>;
@@ -984,10 +1382,25 @@ export interface CollectShopifyArgs {
 	runDeadlineAt?: number;
 }
 
+function normalizeDomOrderRead(
+	read: ParsedOrder[] | DomOrderCoverage,
+): DomOrderCoverage {
+	return Array.isArray(read) ? { orders: read, unkeyedCardCount: 0 } : read;
+}
+
 type OrderHistoryEvidence =
-	| { kind: "orders"; cache: ApolloCache | null; orders: ParsedOrder[] }
+	| {
+			kind: "orders";
+			cache: ApolloCache | null;
+			orders: ParsedOrder[];
+			unkeyedCardCount?: number;
+	  }
 	| { kind: "verified_empty"; cache: ApolloCache; orders: ParsedOrder[] }
-	| { kind: "deadline_expired"; cache: ApolloCache | null; orders: ParsedOrder[] };
+	| {
+			kind: "deadline_expired";
+			cache: ApolloCache | null;
+			orders: ParsedOrder[];
+	  };
 
 function aggregateWithheldFields(
 	rows: Array<{ fields: Array<{ field: string; reason: string }> }>,
@@ -1001,23 +1414,41 @@ function aggregateWithheldFields(
 	}
 	return [...counts].map(([key, count]) => {
 		const [fieldName, reason] = key.split("\u0000");
-		return { field: fieldName ?? "unknown", reason: reason ?? "unavailable", count };
+		return {
+			field: fieldName ?? "unknown",
+			reason: reason ?? "unavailable",
+			count,
+		};
 	});
 }
 
 function schemaWithheldRows(
 	issues: readonly { path: string; message: string }[],
 ): Array<{ fields: Array<{ field: string; reason: string }> }> {
-	const uniqueFields = new Set(issues.map((issue) => issue.path.split(".")[0] ?? "record"));
-	return [{
-		fields: [...uniqueFields].map((fieldName) => ({ field: fieldName, reason: "schema_validation_failed" })),
-	}];
+	const uniqueFields = new Set(
+		issues.map((issue) => issue.path.split(".")[0] ?? "record"),
+	);
+	return [
+		{
+			fields: [...uniqueFields].map((fieldName) => ({
+				field: fieldName,
+				reason: "schema_validation_failed",
+			})),
+		},
+	];
 }
 
 /** Keep inspecting the hydrated page until records or stable empty evidence appear. */
 async function waitForOrderHistoryEvidence({
-	readCache, readDomOrders, readVerifiedEmptyState, timeoutMs, pollIntervalMs,
-	now, wait, runDeadlineAt, operationTimeoutMs,
+	readCache,
+	readDomOrders,
+	readVerifiedEmptyState,
+	timeoutMs,
+	pollIntervalMs,
+	now,
+	wait,
+	runDeadlineAt,
+	operationTimeoutMs,
 }: {
 	readCache: CollectShopifyArgs["readCache"];
 	readDomOrders: CollectShopifyArgs["readDomOrders"];
@@ -1035,7 +1466,10 @@ async function waitForOrderHistoryEvidence({
 	let firstRead = true;
 	while (firstRead || now() < deadline) {
 		firstRead = false;
-		const readWithinDeadline = async <T>(reader: () => Promise<T>, fallback: T): Promise<T> => {
+		const readWithinDeadline = async <T>(
+			reader: () => Promise<T>,
+			fallback: T,
+		): Promise<T> => {
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			return Promise.race([
 				reader().catch((cause: unknown) => {
@@ -1043,7 +1477,10 @@ async function waitForOrderHistoryEvidence({
 					return fallback;
 				}),
 				new Promise<T>((resolve) => {
-					timer = setTimeout(() => resolve(fallback), Math.max(0, deadline - now()));
+					timer = setTimeout(
+						() => resolve(fallback),
+						Math.max(0, deadline - now()),
+					);
 				}),
 			]).finally(() => {
 				if (timer) clearTimeout(timer);
@@ -1052,16 +1489,22 @@ async function waitForOrderHistoryEvidence({
 		const refreshed = await readWithinDeadline(readCache, null);
 		if (refreshed) cache = refreshed;
 		const cacheOrders = cache ? extractOrdersWithCoverage(cache).orders : [];
-		if (cacheOrders.length > 0) return { kind: "orders", cache, orders: cacheOrders };
+		if (cacheOrders.length > 0)
+			return { kind: "orders", cache, orders: cacheOrders };
 		const coverage = cache ? extractOrdersWithCoverage(cache) : null;
-		if (coverage && coverage.discoveredRows > 0) return { kind: "orders", cache, orders: coverage.orders };
-		const domOrders = readDomOrders
-			? await readWithinDeadline(readDomOrders, [] as ParsedOrder[])
-			: [];
-		if (domOrders.length > 0) return { kind: "orders", cache, orders: domOrders };
-		const empty = refreshed && readVerifiedEmptyState
-			? await readWithinDeadline(readVerifiedEmptyState, false)
-			: false;
+		if (coverage && coverage.discoveredRows > 0)
+			return { kind: "orders", cache, orders: coverage.orders };
+		const dom = normalizeDomOrderRead(
+			readDomOrders
+				? await readWithinDeadline(readDomOrders, [] as ParsedOrder[])
+				: [],
+		);
+		if (dom.orders.length > 0 || dom.unkeyedCardCount > 0)
+			return { kind: "orders", cache, ...dom };
+		const empty =
+			refreshed && readVerifiedEmptyState
+				? await readWithinDeadline(readVerifiedEmptyState, false)
+				: false;
 		consecutiveEmptyReads = empty ? consecutiveEmptyReads + 1 : 0;
 		if (cache && consecutiveEmptyReads >= 2) {
 			return { kind: "verified_empty", cache, orders: [] };
@@ -1069,43 +1512,76 @@ async function waitForOrderHistoryEvidence({
 		const remaining = deadline - now();
 		if (remaining <= 0) break;
 		await withBrowserOperationBudget(
-			"evidence_poll_wait", () => wait(Math.min(pollIntervalMs, remaining)),
-			runDeadlineAt, operationTimeoutMs,
+			"evidence_poll_wait",
+			() => wait(Math.min(pollIntervalMs, remaining)),
+			runDeadlineAt,
+			operationTimeoutMs,
 		);
 	}
-	return { kind: "deadline_expired", cache, orders: cache ? extractOrdersWithCoverage(cache).orders : [] };
+	return {
+		kind: "deadline_expired",
+		cache,
+		orders: cache ? extractOrdersWithCoverage(cache).orders : [],
+	};
 }
 
 /** The connector's whole `orders` stream logic, independent of Playwright —
  *  `readCache`/`scroll` are injected so integration tests can drive this with
  *  a fake page. `collect()` below binds them to a real `page`. */
 export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
-	const { emit, emitRecord, isRecordSelected, progress, readCache, readDomOrders, readSkipDiagnostics, navigationStartedAt, requested, scroll, state } =
-		args;
+	const {
+		emit,
+		emitRecord,
+		isRecordSelected,
+		progress,
+		readCache,
+		readDomOrders,
+		readSkipDiagnostics,
+		navigationStartedAt,
+		requested,
+		scroll,
+		state,
+	} = args;
 	if (!requested.has(ORDERS_STREAM)) {
 		return;
 	}
-	const runDeadlineAt = args.runDeadlineAt ?? Date.now() + (args.runBudgetMs ?? DEFAULT_RUN_BUDGET_MS);
-	const operationTimeoutMs = args.browserOperationTimeoutMs ?? DEFAULT_BROWSER_OPERATION_TIMEOUT_MS;
+	const runDeadlineAt =
+		args.runDeadlineAt ??
+		Date.now() + (args.runBudgetMs ?? DEFAULT_RUN_BUDGET_MS);
+	const operationTimeoutMs =
+		args.browserOperationTimeoutMs ?? DEFAULT_BROWSER_OPERATION_TIMEOUT_MS;
 	let cachedDiagnostics = EMPTY_SHOP_DIAGNOSTICS;
 	const refreshDiagnostics = (): void => {
 		if (!readSkipDiagnostics) return;
 		void withBrowserOperationBudget(
-			"diagnostics_read", readSkipDiagnostics, runDeadlineAt,
+			"diagnostics_read",
+			readSkipDiagnostics,
+			runDeadlineAt,
 			Math.min(operationTimeoutMs, DIAGNOSTICS_TIMEOUT_MS),
-		).then((diagnostics) => { cachedDiagnostics = diagnostics; }).catch(() => undefined);
+		)
+			.then((diagnostics) => {
+				cachedDiagnostics = diagnostics;
+			})
+			.catch(() => undefined);
 	};
 	const diagnostics = (): ShopSkipDiagnostics => ({
 		...cachedDiagnostics,
-		navigation_to_first_cache_attempt_ms: navigationStartedAt === undefined ? null : Math.max(0, Date.now() - navigationStartedAt),
+		navigation_to_first_cache_attempt_ms:
+			navigationStartedAt === undefined
+				? null
+				: Math.max(0, Date.now() - navigationStartedAt),
 		navigation_to_cache_success_ms: null,
 	});
-	const emitBrowserTimeout = async (cause: ShopifyBrowserOperationTimeout): Promise<void> => {
+	const emitBrowserTimeout = async (
+		cause: ShopifyBrowserOperationTimeout,
+	): Promise<void> => {
 		await emit({
-			type: "SKIP_RESULT", stream: ORDERS_STREAM,
+			type: "SKIP_RESULT",
+			stream: ORDERS_STREAM,
 			reason: "shopify_browser_operation_timeout",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
-			message: "Shop order-history browser read exceeded its time budget; retry to collect it.",
+			message:
+				"Shop order-history browser read exceeded its time budget; retry to collect it.",
 			diagnostics: { ...diagnostics(), timed_out_operation: cause.operation },
 		});
 	};
@@ -1126,16 +1602,31 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 	if (args.readPageEvidence) {
 		try {
 			const page = await withBrowserOperationBudget(
-				"page_evidence_read", args.readPageEvidence, runDeadlineAt, operationTimeoutMs,
+				"page_evidence_read",
+				args.readPageEvidence,
+				runDeadlineAt,
+				operationTimeoutMs,
 			);
 			initialPageIdentity = { url: page.url, navigation: page.navigation };
-			if (page.blocked || !page.orderContext || !isShopOrderHistoryPageUrl(page.url) || page.navigation.length === 0) {
+			if (
+				page.blocked ||
+				!page.orderContext ||
+				!isShopOrderHistoryPageUrl(page.url) ||
+				page.navigation.length === 0
+			) {
 				await emit({
-					type: "SKIP_RESULT", stream: ORDERS_STREAM,
-					reason: page.blocked ? "shopify_signed_out_or_blocked" : "shopify_order_history_unconfirmed",
+					type: "SKIP_RESULT",
+					stream: ORDERS_STREAM,
+					reason: page.blocked
+						? "shopify_signed_out_or_blocked"
+						: "shopify_order_history_unconfirmed",
 					recovery_hint: { action: "retry_by_runtime", retryable: true },
 					message: "Shop did not show an authenticated order-history page.",
-					diagnostics: { ...diagnostics(), page_owner: page.url, page_navigation: page.navigation },
+					diagnostics: {
+						...diagnostics(),
+						page_owner: page.url,
+						page_navigation: page.navigation,
+					},
 				});
 				return;
 			}
@@ -1148,7 +1639,10 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 	}
 
 	const cacheTiming = {
-		firstAttemptMs: navigationStartedAt === undefined ? null : Math.max(0, Date.now() - navigationStartedAt),
+		firstAttemptMs:
+			navigationStartedAt === undefined
+				? null
+				: Math.max(0, Date.now() - navigationStartedAt),
 		successMs: null as number | null,
 	};
 	let evidence: OrderHistoryEvidence;
@@ -1156,47 +1650,127 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 	try {
 		evidence = await waitForOrderHistoryEvidence({
 			readCache: async () => {
-				const cache = await withBrowserOperationBudget("apollo_cache_read", readCache, runDeadlineAt, operationTimeoutMs);
-				if (cache && cacheTiming.successMs === null && navigationStartedAt !== undefined) {
+				const cache = await withBrowserOperationBudget(
+					"apollo_cache_read",
+					readCache,
+					runDeadlineAt,
+					operationTimeoutMs,
+				);
+				if (
+					cache &&
+					cacheTiming.successMs === null &&
+					navigationStartedAt !== undefined
+				) {
 					cacheTiming.successMs = Math.max(0, Date.now() - navigationStartedAt);
 				}
 				return cache;
 			},
-			readDomOrders: readDomOrders ? async () => withBrowserOperationBudget("dom_order_read", readDomOrders, runDeadlineAt, operationTimeoutMs) : undefined,
-			readVerifiedEmptyState: args.readVerifiedEmptyState ? async () => withBrowserOperationBudget("verified_empty_read", args.readVerifiedEmptyState as () => Promise<boolean>, runDeadlineAt, operationTimeoutMs) : undefined,
-			timeoutMs: Math.min(args.cacheWaitTimeoutMs ?? APOLLO_READINESS_TIMEOUT_MS, Math.max(0, runDeadlineAt - Date.now())),
+			readDomOrders: readDomOrders
+				? async () =>
+						withBrowserOperationBudget(
+							"dom_order_read",
+							readDomOrders,
+							runDeadlineAt,
+							operationTimeoutMs,
+						)
+				: undefined,
+			readVerifiedEmptyState: args.readVerifiedEmptyState
+				? async () =>
+						withBrowserOperationBudget(
+							"verified_empty_read",
+							args.readVerifiedEmptyState as () => Promise<boolean>,
+							runDeadlineAt,
+							operationTimeoutMs,
+						)
+				: undefined,
+			timeoutMs: Math.min(
+				args.cacheWaitTimeoutMs ?? APOLLO_READINESS_TIMEOUT_MS,
+				Math.max(0, runDeadlineAt - Date.now()),
+			),
 			pollIntervalMs: args.cachePollIntervalMs ?? APOLLO_POLL_INTERVAL_MS,
 			now: args.evidenceNow ?? Date.now,
-			wait: args.evidenceWait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+			wait:
+				args.evidenceWait ??
+				((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
 			runDeadlineAt,
 			operationTimeoutMs,
 		});
-		walked = evidence.kind === "deadline_expired"
-			? {
-				cache: evidence.cache, orders: evidence.orders, truncated: false, complete: false,
-				reason: "end_unproven", pageEvidence: null, domDiscardedRows: 0,
-				coverage: { discoveredRows: 0, discardedRows: 0, withheldRows: [] },
-				countMismatch: false,
-			}
-			: await walkOrdersCache({
-		initialCache: evidence.cache,
-		initialPageIdentity,
-		initialOrders: evidence.orders,
-		browserOperationTimeoutMs: operationTimeoutMs,
-		runDeadlineAt,
-		readCache: async () => {
-			const refreshed = await withBrowserOperationBudget("apollo_cache_read", readCache, runDeadlineAt, operationTimeoutMs);
-			if (refreshed && cacheTiming.successMs === null && navigationStartedAt !== undefined) {
-				cacheTiming.successMs = Math.max(0, Date.now() - navigationStartedAt);
-			}
-			return refreshed;
-		},
-		...(readDomOrders ? { readDomOrders: async () => withBrowserOperationBudget("dom_order_read", readDomOrders, runDeadlineAt, operationTimeoutMs) } : {}),
-		...(args.readPageEvidence ? { readPageEvidence: async () => withBrowserOperationBudget("page_evidence_read", args.readPageEvidence as () => Promise<ShopOrderPageEvidence>, runDeadlineAt, operationTimeoutMs) } : {}),
-		...(args.readVerifiedEmptyState ? { readVerifiedEmptyState: async () => withBrowserOperationBudget("verified_empty_read", args.readVerifiedEmptyState as () => Promise<boolean>, runDeadlineAt, operationTimeoutMs) } : {}),
-		scroll,
-		...(args.wait ? { wait: args.wait } : {}),
-		});
+		walked =
+			evidence.kind === "deadline_expired"
+				? {
+						cache: evidence.cache,
+						orders: evidence.orders,
+						truncated: false,
+						complete: false,
+						reason: "end_unproven",
+						pageEvidence: null,
+						domDiscardedRows: 0,
+						coverage: { discoveredRows: 0, discardedRows: 0, withheldRows: [] },
+						countMismatch: false,
+					}
+				: await walkOrdersCache({
+						initialCache: evidence.cache,
+						initialPageIdentity,
+						initialOrders: evidence.orders,
+						initialUnkeyedCardCount:
+							evidence.kind === "orders" ? (evidence.unkeyedCardCount ?? 0) : 0,
+						browserOperationTimeoutMs: operationTimeoutMs,
+						runDeadlineAt,
+						readCache: async () => {
+							const refreshed = await withBrowserOperationBudget(
+								"apollo_cache_read",
+								readCache,
+								runDeadlineAt,
+								operationTimeoutMs,
+							);
+							if (
+								refreshed &&
+								cacheTiming.successMs === null &&
+								navigationStartedAt !== undefined
+							) {
+								cacheTiming.successMs = Math.max(
+									0,
+									Date.now() - navigationStartedAt,
+								);
+							}
+							return refreshed;
+						},
+						...(readDomOrders
+							? {
+									readDomOrders: async () =>
+										withBrowserOperationBudget(
+											"dom_order_read",
+											readDomOrders,
+											runDeadlineAt,
+											operationTimeoutMs,
+										),
+								}
+							: {}),
+						...(args.readPageEvidence
+							? {
+									readPageEvidence: async () =>
+										withBrowserOperationBudget(
+											"page_evidence_read",
+											args.readPageEvidence as () => Promise<ShopOrderPageEvidence>,
+											runDeadlineAt,
+											operationTimeoutMs,
+										),
+								}
+							: {}),
+						...(args.readVerifiedEmptyState
+							? {
+									readVerifiedEmptyState: async () =>
+										withBrowserOperationBudget(
+											"verified_empty_read",
+											args.readVerifiedEmptyState as () => Promise<boolean>,
+											runDeadlineAt,
+											operationTimeoutMs,
+										),
+								}
+							: {}),
+						scroll,
+						...(args.wait ? { wait: args.wait } : {}),
+					});
 	} catch (cause) {
 		if (!isBrowserOperationTimeout(cause)) throw cause;
 		await emitBrowserTimeout(cause);
@@ -1209,7 +1783,9 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 		await emit({
 			type: "SKIP_RESULT",
 			stream: ORDERS_STREAM,
-			reason: cache ? "shopify_order_history_evidence_timeout" : "shopify_apollo_state_unavailable",
+			reason: cache
+				? "shopify_order_history_evidence_timeout"
+				: "shopify_apollo_state_unavailable",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 			message: cache
 				? `Shop order history did not expose loaded orders or a stable verified empty marker within ${String(args.cacheWaitTimeoutMs ?? APOLLO_READINESS_TIMEOUT_MS)}ms.`
@@ -1238,13 +1814,27 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 	const discardedRows = cacheCoverage.discardedRows + invalidShapeCount;
 	const pageComplete = walked.complete;
 	const pageBlocked = walked.reason === "page_blocked";
-	const mismatch = walked.countMismatch || Boolean(cache && hasOrderCountMismatch(cache));
+	const mismatch =
+		walked.countMismatch || Boolean(cache && hasOrderCountMismatch(cache));
 	const allWithheldRows = [
 		...cacheCoverage.withheldRows,
 		...schemaIssues.flatMap((issue) => schemaWithheldRows([issue])),
-		...(mismatch ? [{ fields: [{ field: "total_count", reason: "invalid_or_unreconciled" }] }] : []),
+		...(mismatch
+			? [
+					{
+						fields: [
+							{ field: "total_count", reason: "invalid_or_unreconciled" },
+						],
+					},
+				]
+			: []),
 	];
-	const complete = pageComplete && !truncated && !pageBlocked && !mismatch && discardedRows === 0;
+	const complete =
+		pageComplete &&
+		!truncated &&
+		!pageBlocked &&
+		!mismatch &&
+		discardedRows === 0;
 	// A sign-in or block page during the walk is the session's failure, not a
 	// list that failed to prove its end: end the run as `ensureShopifySession`
 	// does.
@@ -1270,31 +1860,41 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 			stream: ORDERS_STREAM,
 			reason: "shopify_order_rows_unresolved",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
-			message: "Shop order history contained rows that could not be read completely; retry to collect them.",
+			message:
+				"Shop order history contained rows that could not be read completely; retry to collect them.",
 			diagnostics: skipDiagnostics(),
 		});
 	} else if (!complete && pageBlocked) {
 		// The page changed or lost its order-history context mid-walk: the read
 		// failed, so nothing about the list's end was observed.
-		const message = "Shop order history changed during the read; retry to collect the remaining rows.";
+		const message =
+			"Shop order history changed during the read; retry to collect the remaining rows.";
 		const failure = {
 			recoveryHint: { action: "retry_by_runtime", retryable: true },
 			diagnostics: skipDiagnostics(),
 		};
-		if (args.reportStreamFailure) await args.reportStreamFailure(ORDERS_STREAM, message, failure);
-		else await emit({
-			type: "SKIP_RESULT", stream: ORDERS_STREAM, reason: "stream_collection_failed", message,
-			recovery_hint: { action: "retry_by_runtime", retryable: true }, diagnostics: failure.diagnostics,
-		});
+		if (args.reportStreamFailure)
+			await args.reportStreamFailure(ORDERS_STREAM, message, failure);
+		else
+			await emit({
+				type: "SKIP_RESULT",
+				stream: ORDERS_STREAM,
+				reason: "stream_collection_failed",
+				message,
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				diagnostics: failure.diagnostics,
+			});
 	} else if (!complete && (!pageComplete || mismatch)) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream: ORDERS_STREAM,
-			reason: truncated && walked.reason === "page_budget"
-				? "older_pages_deferred_page_budget"
-				: "inventory_not_proven_complete",
+			reason:
+				truncated && walked.reason === "page_budget"
+					? "older_pages_deferred_page_budget"
+					: "inventory_not_proven_complete",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
-			message: "Shop order history could not be proven complete; retry to collect the remaining rows.",
+			message:
+				"Shop order history could not be proven complete; retry to collect the remaining rows.",
 			diagnostics: skipDiagnostics(),
 		});
 	}
@@ -1325,11 +1925,24 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 }
 
 export function hasShopOrderHistoryContextInPage(): boolean {
-	const hasSignInCTA = Array.from(document.querySelectorAll<HTMLElement>("button, a, [role=button]")).some((element) => {
-		const ariaLabel = typeof element.getAttribute === "function" ? element.getAttribute("aria-label") : null;
-		const label = (ariaLabel ?? element.textContent ?? "").trim().replace(/\s+/g, " ");
-		if (typeof element.getClientRects === "function" && element.getClientRects().length === 0) return false;
-		return /^(?:(?:sign|log)[\s-]?in(?:\s+to\s+[^&]+)?|continue to (?:sign|log) in)$/i.test(label);
+	const hasSignInCTA = Array.from(
+		document.querySelectorAll<HTMLElement>("button, a, [role=button]"),
+	).some((element) => {
+		const ariaLabel =
+			typeof element.getAttribute === "function"
+				? element.getAttribute("aria-label")
+				: null;
+		const label = (ariaLabel ?? element.textContent ?? "")
+			.trim()
+			.replace(/\s+/g, " ");
+		if (
+			typeof element.getClientRects === "function" &&
+			element.getClientRects().length === 0
+		)
+			return false;
+		return /^(?:(?:sign|log)[\s-]?in(?:\s+to\s+[^&]+)?|continue to (?:sign|log) in)$/i.test(
+			label,
+		);
 	});
 	if (
 		document.querySelector(
@@ -1353,14 +1966,33 @@ export function hasShopOrderHistoryContextInPage(): boolean {
 }
 
 export function hasShopSignInWallInPage(): boolean {
-	const hasSignInCTA = Array.from(document.querySelectorAll<HTMLElement>("button, a, [role=button]")).some((element) => {
-		const label = (element.getAttribute("aria-label") ?? element.textContent ?? "").trim().replace(/\s+/g, " ");
-		if (typeof element.getClientRects === "function" && element.getClientRects().length === 0) return false;
-		return /^(?:(?:sign|log)[\s-]?in(?:\s+to\s+[^&]+)?|continue to (?:sign|log) in)$/i.test(label);
+	const hasSignInCTA = Array.from(
+		document.querySelectorAll<HTMLElement>("button, a, [role=button]"),
+	).some((element) => {
+		const label = (
+			element.getAttribute("aria-label") ??
+			element.textContent ??
+			""
+		)
+			.trim()
+			.replace(/\s+/g, " ");
+		if (
+			typeof element.getClientRects === "function" &&
+			element.getClientRects().length === 0
+		)
+			return false;
+		return /^(?:(?:sign|log)[\s-]?in(?:\s+to\s+[^&]+)?|continue to (?:sign|log) in)$/i.test(
+			label,
+		);
 	});
-	return hasSignInCTA || Boolean(document.querySelector(
-		'input[type="email"], input[name="email"], input[type="password"], input[autocomplete="one-time-code"], input[name="code"]',
-	));
+	return (
+		hasSignInCTA ||
+		Boolean(
+			document.querySelector(
+				'input[type="email"], input[name="email"], input[type="password"], input[autocomplete="one-time-code"], input[name="code"]',
+			),
+		)
+	);
 }
 
 async function hasShopOrderHistorySession(page: Page): Promise<boolean> {
@@ -1374,18 +2006,28 @@ async function hasShopOrderHistorySession(page: Page): Promise<boolean> {
 		}
 		await withBrowserOperationBudget(
 			"session_readiness_wait",
-			() => page.waitForFunction(isShopOrderHistoryReadyInPage, undefined, { timeout: 10_000 }),
+			() =>
+				page.waitForFunction(isShopOrderHistoryReadyInPage, undefined, {
+					timeout: 10_000,
+				}),
 			Date.now() + 10_000,
 			10_000,
 		);
 		if (typeof page.evaluate === "function") {
 			const wall = await withBrowserOperationBudget(
-				"auth_wall_probe", () => page.evaluate(hasShopSignInWallInPage),
-				Date.now() + 1_000, 1_000,
+				"auth_wall_probe",
+				() => page.evaluate(hasShopSignInWallInPage),
+				Date.now() + 1_000,
+				1_000,
 			);
-			return !wall && await withBrowserOperationBudget(
-				"order_history_context_probe", () => page.evaluate(hasShopOrderHistoryContextInPage),
-				Date.now() + 1_000, 1_000,
+			return (
+				!wall &&
+				(await withBrowserOperationBudget(
+					"order_history_context_probe",
+					() => page.evaluate(hasShopOrderHistoryContextInPage),
+					Date.now() + 1_000,
+					1_000,
+				))
 			);
 		}
 		return true;
@@ -1457,28 +2099,42 @@ export async function collect(
 	const navigationStartedAt = Date.now();
 	await withBrowserOperationBudget(
 		"order_history_navigation",
-		() => page.goto(ORDER_HISTORY_URL, {
-			waitUntil: "domcontentloaded",
-			timeout: Math.min(30_000, Math.max(1, runDeadlineAt - Date.now())),
-		}),
+		() =>
+			page.goto(ORDER_HISTORY_URL, {
+				waitUntil: "domcontentloaded",
+				timeout: Math.min(30_000, Math.max(1, runDeadlineAt - Date.now())),
+			}),
 		runDeadlineAt,
 		30_000,
 	).catch(() => null);
 	const orderHistoryReady = await withBrowserOperationBudget(
 		"order_history_readiness_wait",
-		() => page.waitForFunction(isShopOrderHistoryReadyInPage, undefined, {
-			timeout: Math.min(ORDER_HISTORY_READY_TIMEOUT_MS, Math.max(1, runDeadlineAt - Date.now())),
-		}),
+		() =>
+			page.waitForFunction(isShopOrderHistoryReadyInPage, undefined, {
+				timeout: Math.min(
+					ORDER_HISTORY_READY_TIMEOUT_MS,
+					Math.max(1, runDeadlineAt - Date.now()),
+				),
+			}),
 		runDeadlineAt,
 		ORDER_HISTORY_READY_TIMEOUT_MS,
-	).then(() => true).catch(() => false);
+	)
+		.then(() => true)
+		.catch(() => false);
 	// Diagnostics refresh in the background. A stalled page evaluation cannot
 	// block the typed readiness/operation failure emitted by collectShopify.
 	let latestDiagnostics = EMPTY_SHOP_DIAGNOSTICS;
 	const orderHistoryApi = createOrderHistoryApiReader({
 		readPageIdentity: async () => {
-			const evidence = await evaluateShopReaderInMainWorld(page, readShopOrderPageEvidenceInPage);
-			return evidence.blocked || !evidence.orderContext || !isShopOrderHistoryPageUrl(evidence.url) ? null : evidence;
+			const evidence = await evaluateShopReaderInMainWorld(
+				page,
+				readShopOrderPageEvidenceInPage,
+			);
+			return evidence.blocked ||
+				!evidence.orderContext ||
+				!isShopOrderHistoryPageUrl(evidence.url)
+				? null
+				: evidence;
 		},
 		fetchPage: (request) => page.evaluate(fetchOrderHistoryPageInPage, request),
 	});
@@ -1497,12 +2153,18 @@ export async function collect(
 		// shop.com serves orders from its own JSON endpoint, with no reachable
 		// Apollo cache; shop.app still has one, so it remains the fallback.
 		readCache: async () =>
-			(await orderHistoryApi.read()) ?? evaluateShopReaderInMainWorld(page, readLiveApolloCacheInPage),
-		readDomOrders: async () => parseDomOrderCards(await page.content()),
-		readPageEvidence: () => evaluateShopReaderInMainWorld(page, readShopOrderPageEvidenceInPage),
+			(await orderHistoryApi.read()) ??
+			evaluateShopReaderInMainWorld(page, readLiveApolloCacheInPage),
+		readDomOrders: async () =>
+			parseDomOrderCardsWithCoverage(await page.content()),
+		readPageEvidence: () =>
+			evaluateShopReaderInMainWorld(page, readShopOrderPageEvidenceInPage),
 		readSkipDiagnostics: async () => {
 			try {
-				latestDiagnostics = await evaluateShopReaderInMainWorld(page, shopSkipDiagnosticsInPage);
+				latestDiagnostics = await evaluateShopReaderInMainWorld(
+					page,
+					shopSkipDiagnosticsInPage,
+				);
 			} catch {
 				// Preserve the last captured page-only fields if the page has closed.
 			}

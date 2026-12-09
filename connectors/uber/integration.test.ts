@@ -8,16 +8,13 @@
  *
  * The load-bearing assertion here is D5 as revised by capability-map.json's
  * `lead_decision_live`: a trips-only START must perform zero GetReceipt
- * calls. `receipts` is declared `state_stream: "trips"` /
- * `coverage_strategy: "checkpoint_window"` in manifests/uber.json (it rides
- * trips' checkpoint rather than proving its own) — this file proves the
- * connector honors the zero-GetReceipt-calls dependency at the collect()
- * layer, not just in the manifest declaration.
+ * calls. Receipts-only STARTs likewise make zero GetTrip calls.
  */
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	collectAllStreams,
@@ -425,10 +422,13 @@ for (const continuations of [
 	});
 }
 
-test("fetchAllActivities: fresh duplicate-only continuations still honor the page ceiling", async () => {
+test("fetchAllActivities: fresh duplicate-only continuations follow the provider token past 200 pages", async () => {
 	const { fetchPath, calls } = makeScriptedFetch({
-		activitiesPages: Array.from({ length: 200 }, (_, i) => ({
-			body: activitiesBody([{ uuid: "trip-a" }], `fresh-${i}`),
+		activitiesPages: Array.from({ length: 205 }, (_, i) => ({
+			body: activitiesBody(
+				[{ uuid: "trip-a" }],
+				i < 204 ? `fresh-${i}` : undefined,
+			),
 		})),
 	});
 	const delays: number[] = [];
@@ -437,11 +437,11 @@ test("fetchAllActivities: fresh duplicate-only continuations still honor the pag
 	});
 	assert.deepEqual(result, {
 		activities: [{ uuid: "trip-a" }],
-		truncated: true,
+		truncated: false,
 		incomplete: false,
 	});
-	assert.equal(calls.length, 200);
-	assert.equal(delays.length, 199);
+	assert.equal(calls.length, 205);
+	assert.equal(delays.length, 204);
 });
 
 // ─── Records-before-DETAIL_COVERAGE ordering ────────────────────────────────
@@ -468,7 +468,7 @@ test("collectAllStreams: records emit before DETAIL_COVERAGE for trips", async (
 	);
 });
 
-test("collectAllStreams: trips (full_inventory) emits no STATE", async () => {
+test("collectAllStreams: a complete first walk needs no continuation STATE", async () => {
 	const { fetchPath } = makeScriptedFetch({
 		activitiesPages: [{ body: activitiesBody([{ uuid: "trip-1" }]) }],
 		getTrip: { "trip-1": { body: getTripBody({ status: "COMPLETED" }) } },
@@ -478,7 +478,7 @@ test("collectAllStreams: trips (full_inventory) emits no STATE", async () => {
 	assert.equal(
 		messages.some((m) => m.type === "STATE"),
 		false,
-		"trips is incremental: false / full_inventory — it must not claim a cursor via STATE",
+		"a first walk that reaches the end needs no cursor",
 	);
 });
 
@@ -688,7 +688,10 @@ test("collectAllStreams: a partial GraphQL page keeps its trips and reports a re
 		name: "errors without data",
 		body: JSON.stringify({ errors: [{ message: "temporarily unavailable" }] }),
 	},
-	{ name: "a missing Activities container", body: JSON.stringify({ data: {} }) },
+	{
+		name: "a missing Activities container",
+		body: JSON.stringify({ data: {} }),
+	},
 	{ name: "an empty body", body: "" },
 	{ name: "truncated JSON", body: '{"data":' },
 ].forEach(({ name, body }) => {
@@ -707,9 +710,9 @@ test("collectAllStreams: a partial GraphQL page keeps its trips and reports a re
 		await collectAllStreams(ctx, fetchPath, NO_DELAY);
 		assert.deepEqual(calls, [
 			"Activities",
-			"Activities",
 			"GetTrip:good-trip",
 			"GetReceipt:good-trip",
+			"Activities",
 		]);
 		assert.deepEqual(
 			emitted.map((record) => record.stream),
@@ -738,36 +741,50 @@ const activitiesWithInvalidCursor = (token: unknown) =>
 	{ name: "rejected transport", rejects: true, body: "" },
 	{ name: "malformed continuation", body: activitiesWithInvalidCursor(0) },
 ].forEach(({ name, status, rejects, body }) => {
-	test("collectAllStreams: later " + name + " keeps the prefix and emits a retryable gap", async () => {
-		const { fetchPath, calls } = makeScriptedFetch({
-			activitiesPages: [
-				{ body: activitiesBody([{ uuid: "good-trip" }], "page-2") },
-				{ ...(status === undefined ? {} : { status }), body },
-			],
-			getTrip: { "good-trip": { body: getTripBody({ status: "COMPLETED" }) } },
-			getReceipt: { "good-trip": { body: getReceiptBody(RECEIPT_HTML("$10.00")) } },
-		});
-		let pages = 0;
-		const fetch: UberPageFetch = (operation, query, variables) => {
-			if (operation === "Activities" && ++pages === 2 && rejects) {
-				return Promise.reject(new Error("uber_transport_error fixture"));
-			}
-			return fetchPath(operation, query, variables);
-		};
-		const { ctx, emitted, messages } = makeCtx(["trips", "receipts"]);
-		await collectAllStreams(ctx, fetch, NO_DELAY);
-		assert.equal(pages, 2);
-		assert.ok(calls.includes("GetTrip:good-trip"));
-		assert.deepEqual(emitted.map((item) => item.stream), ["trips", "receipts"]);
-		assert.deepEqual(
-			messages.filter((item) => item.type === "SKIP_RESULT").map((item) =>
-				[item.stream, item.reason, item.recovery_hint],
-			),
-			["trips", "receipts"].map((stream) => [
-				stream, "trips_source_incomplete", { action: "retry_by_runtime", retryable: true },
-			]),
-		);
-	});
+	test(
+		"collectAllStreams: later " +
+			name +
+			" keeps the prefix and emits a retryable gap",
+		async () => {
+			const { fetchPath, calls } = makeScriptedFetch({
+				activitiesPages: [
+					{ body: activitiesBody([{ uuid: "good-trip" }], "page-2") },
+					{ ...(status === undefined ? {} : { status }), body },
+				],
+				getTrip: {
+					"good-trip": { body: getTripBody({ status: "COMPLETED" }) },
+				},
+				getReceipt: {
+					"good-trip": { body: getReceiptBody(RECEIPT_HTML("$10.00")) },
+				},
+			});
+			let pages = 0;
+			const fetch: UberPageFetch = (operation, query, variables) => {
+				if (operation === "Activities" && ++pages === 2 && rejects) {
+					return Promise.reject(new Error("uber_transport_error fixture"));
+				}
+				return fetchPath(operation, query, variables);
+			};
+			const { ctx, emitted, messages } = makeCtx(["trips", "receipts"]);
+			await collectAllStreams(ctx, fetch, NO_DELAY);
+			assert.equal(pages, 2);
+			assert.ok(calls.includes("GetTrip:good-trip"));
+			assert.deepEqual(
+				emitted.map((item) => item.stream),
+				["trips", "receipts"],
+			);
+			assert.deepEqual(
+				messages
+					.filter((item) => item.type === "SKIP_RESULT")
+					.map((item) => [item.stream, item.reason, item.recovery_hint]),
+				["trips", "receipts"].map((stream) => [
+					stream,
+					"trips_source_incomplete",
+					{ action: "retry_by_runtime", retryable: true },
+				]),
+			);
+		},
+	);
 });
 
 [
@@ -776,45 +793,81 @@ const activitiesWithInvalidCursor = (token: unknown) =>
 	{ status: 429, prefix: "uber_rate_limited" },
 ].forEach(({ status, prefix }) => {
 	[false, true].forEach((later) => {
-		test("collectAllStreams: Activities HTTP " + status + " before details, later=" + later, async () => {
-			const { fetchPath, calls } = makeScriptedFetch({
-				activitiesPages: [
-					...(later ? [{ body: activitiesBody([{ uuid: "good-trip" }], "page-2") }] : []),
-					{ status, body: "" },
-				],
-			});
-			const { ctx, emitted, messages } = makeCtx(["trips"]);
-			await assert.rejects(collectAllStreams(ctx, fetchPath, NO_DELAY), {
-				message: prefix + " [endpoint Activities]",
-			});
-			assert.deepEqual(calls, later ? ["Activities", "Activities"] : ["Activities"]);
-			assert.deepEqual(emitted, []);
-			assert.deepEqual(messages, []);
-		});
+		test(
+			"collectAllStreams: Activities HTTP " +
+				status +
+				" stops the walk, later=" +
+				later,
+			async () => {
+				const { fetchPath, calls } = makeScriptedFetch({
+					activitiesPages: [
+						...(later
+							? [{ body: activitiesBody([{ uuid: "good-trip" }], "page-2") }]
+							: []),
+						{ status, body: "" },
+					],
+					getTrip: {
+						"good-trip": { body: getTripBody({ status: "COMPLETED" }) },
+					},
+				});
+				const { ctx, emitted, messages } = makeCtx(["trips"]);
+				await assert.rejects(collectAllStreams(ctx, fetchPath, NO_DELAY), {
+					message: prefix + " [endpoint Activities]",
+				});
+				assert.deepEqual(
+					calls,
+					later
+						? ["Activities", "GetTrip:good-trip", "Activities"]
+						: ["Activities"],
+				);
+				assert.deepEqual(
+					emitted.map(({ data }) => data.id),
+					later ? ["good-trip"] : [],
+				);
+				assert.deepEqual(messages, []);
+			},
+		);
 	});
 });
 
 [
 	{ status: 503, body: "", prefix: /uber_http_503 \[endpoint Activities\]/ },
-	{ body: activitiesWithInvalidCursor(0), prefix: /uber_graphql_error .* malformed continuation/i },
-	{ body: activitiesWithInvalidCursor({ fixture: true }), prefix: /uber_graphql_error .* malformed continuation/i },
+	{
+		body: activitiesWithInvalidCursor(0),
+		prefix: /uber_graphql_error .* malformed continuation/i,
+	},
+	{
+		body: activitiesWithInvalidCursor({ fixture: true }),
+		prefix: /uber_graphql_error .* malformed continuation/i,
+	},
 ].forEach(({ status, body, prefix }) => {
-	test("collectAllStreams: rejects unusable first Activities response: " + (status ?? body), async () => {
-		const { fetchPath, calls } = makeScriptedFetch({
-			activitiesPages: [{ ...(status === undefined ? {} : { status }), body }],
-		});
-		const { ctx, emitted, messages } = makeCtx(["trips"]);
-		await assert.rejects(collectAllStreams(ctx, fetchPath, NO_DELAY), prefix);
-		assert.deepEqual(calls, ["Activities"]);
-		assert.deepEqual(emitted, []);
-		assert.deepEqual(messages, []);
-	});
+	test(
+		"collectAllStreams: rejects unusable first Activities response: " +
+			(status ?? body),
+		async () => {
+			const { fetchPath, calls } = makeScriptedFetch({
+				activitiesPages: [
+					{ ...(status === undefined ? {} : { status }), body },
+				],
+			});
+			const { ctx, emitted, messages } = makeCtx(["trips"]);
+			await assert.rejects(collectAllStreams(ctx, fetchPath, NO_DELAY), prefix);
+			assert.deepEqual(calls, ["Activities"]);
+			assert.deepEqual(emitted, []);
+			assert.deepEqual(messages, []);
+		},
+	);
 });
 
 test("collectAllStreams: truncated JSON on the first page refuses before emitting anything", async () => {
-	const { fetchPath, calls } = makeScriptedFetch({ activitiesPages: [{ body: '{"data":' }] });
+	const { fetchPath, calls } = makeScriptedFetch({
+		activitiesPages: [{ body: '{"data":' }],
+	});
 	const { ctx, emitted, messages } = makeCtx(["trips", "receipts"]);
-	await assert.rejects(collectAllStreams(ctx, fetchPath, NO_DELAY), /uber_graphql_error .* malformed JSON/i);
+	await assert.rejects(
+		collectAllStreams(ctx, fetchPath, NO_DELAY),
+		/uber_graphql_error .* malformed JSON/i,
+	);
 	assert.deepEqual(calls, ["Activities"]);
 	assert.deepEqual(emitted, []);
 	assert.deepEqual(messages, []);
@@ -836,16 +889,16 @@ test("collectAllStreams: truncated JSON on the first page refuses before emittin
 		fetched: ["trip-1"],
 	},
 	{
-		name: "the page ceiling",
+		name: "an incomplete provider response after 200 pages",
 		pages: Array.from({ length: 200 }, (_, i) => ({
 			body: activitiesBody([{ uuid: "trip-1" }], `fresh-${i}`),
 		})),
-		reason: "trips_deferred_page_budget",
+		reason: "trips_source_incomplete",
 		tripIds: ["trip-1"],
 		fetched: ["trip-1"],
 	},
 	{
-		name: "the detail-fetch ceiling",
+		name: "over 200 receipts without a local detail ceiling",
 		pages: [
 			{
 				body: activitiesBody(
@@ -853,9 +906,9 @@ test("collectAllStreams: truncated JSON on the first page refuses before emittin
 				),
 			},
 		],
-		reason: "trips_deferred_detail_budget",
+		reason: null,
 		tripIds: Array.from({ length: 201 }, (_, i) => `trip-${i}`),
-		fetched: Array.from({ length: 200 }, (_, i) => `trip-${i}`),
+		fetched: Array.from({ length: 201 }, (_, i) => `trip-${i}`),
 	},
 ].forEach(({ name, pages, reason, tripIds, fetched }) => {
 	test(`collectAllStreams: a receipts-only run reports ${name} on receipts`, async () => {
@@ -879,7 +932,7 @@ test("collectAllStreams: truncated JSON on the first page refuses before emittin
 			messages
 				.filter((message) => message.type === "SKIP_RESULT")
 				.map((skip) => [skip.stream, skip.reason]),
-			[["receipts", reason]],
+			reason === null ? [] : [["receipts", reason]],
 		);
 		assert.equal(
 			messages.some(
@@ -905,7 +958,11 @@ test("collectAllStreams: id-less-only activity history refuses without emitting"
 	assert.deepEqual(messages, []);
 });
 
-const detailFailureFetch = (operation: string, status: number, transport: boolean) => {
+const detailFailureFetch = (
+	operation: string,
+	status: number,
+	transport: boolean,
+) => {
 	const { fetchPath, calls } = makeScriptedFetch({
 		activitiesPages: [
 			{ body: activitiesBody([{ uuid: "trip-1" }, { uuid: "trip-2" }]) },
@@ -928,7 +985,9 @@ const detailFailureFetch = (operation: string, status: number, transport: boolea
 	const scripted: UberPageFetch = async (name, query, variables) => {
 		const response = await fetchPath(name, query, variables);
 		if (transport && name === operation) {
-			throw new Error(`uber_transport_error [endpoint ${name}]: synthetic offline`);
+			throw new Error(
+				`uber_transport_error [endpoint ${name}]: synthetic offline`,
+			);
 		}
 		return response;
 	};
@@ -1064,7 +1123,15 @@ for (const [failed, status, body] of [
 					assert.ok(recovery_hint && typeof recovery_hint === "object");
 					return [stream, reason, recovery_hint.retryable];
 				}),
-			[[affected, "trips_detail_interrupted", true]],
+			[
+				[
+					affected,
+					affected === "receipts"
+						? "receipt_hydration_failed"
+						: "trips_detail_interrupted",
+					true,
+				],
+			],
 		);
 		assert.ok(messages.every((m) => m.type !== "STATE"));
 	});
@@ -1108,12 +1175,17 @@ test("collectAllStreams: GetReceipt recovers on attempt three with growing waits
 		return fetchPath(name, query, variables);
 	};
 	const { ctx, emitted } = makeCtx(["receipts"]);
-	await collectAllStreams(ctx, scripted, async (ms) => { waits.push(ms); });
+	await collectAllStreams(ctx, scripted, async (ms) => {
+		waits.push(ms);
+	});
 	assert.equal(attempts, 3);
 	assert.equal(waits.length, 2);
 	assert.ok((waits[0] ?? 0) > 0);
 	assert.ok((waits[1] ?? 0) > (waits[0] ?? 0));
-	assert.deepEqual(emitted.map(record => record.stream), ["receipts"]);
+	assert.deepEqual(
+		emitted.map((record) => record.stream),
+		["receipts"],
+	);
 });
 
 test("collectAllStreams: GetTrip HTTP 404 remains a per-trip coverage gap", async () => {
@@ -1137,4 +1209,206 @@ test("collectAllStreams: GetTrip HTTP 404 remains a per-trip coverage gap", asyn
 	assert.equal(coverage.considered, 2);
 	assert.equal(coverage.covered, 1);
 	assert.deepEqual(coverage.hydrated_keys, ["trip-2"]);
+});
+
+test("an HTTP 500 and malformed JSON on GetReceipt are counted and reported as retryable", async () => {
+	const { fetchPath } = makeScriptedFetch({
+		activitiesPages: [
+			{ body: activitiesBody([{ uuid: "trip-1" }, { uuid: "trip-2" }]) },
+		],
+		getReceipt: {
+			"trip-1": { status: 500, body: "boom" },
+			"trip-2": { body: "{not json" },
+		},
+	});
+	const { ctx, messages } = makeCtx(["receipts"]);
+	await collectAllStreams(ctx, fetchPath, NO_DELAY);
+	const skip = messages.find(
+		(m) => m.type === "SKIP_RESULT" && m.stream === "receipts",
+	);
+	assert.ok(skip && skip.type === "SKIP_RESULT");
+	assert.equal(skip.reason, "receipt_hydration_failed");
+	assert.deepEqual(skip.diagnostics, { failed_count: 2 });
+	assert.deepEqual(skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+});
+
+test("a budgeted Uber sync resumes at the next unread page, then clears the position", async () => {
+	let elapsed = 0;
+	const pageTokens: unknown[] = [];
+	const fetchPath: UberPageFetch = async (name, _query, vars) => {
+		if (name === "Activities") {
+			pageTokens.push(vars.nextPageToken);
+			return {
+				status: 200,
+				body: vars.nextPageToken
+					? activitiesBody([{ uuid: "older" }])
+					: activitiesBody([{ uuid: "newer" }], "page-2"),
+			};
+		}
+		elapsed += 10;
+		return { status: 200, body: getTripBody({ status: "COMPLETED" }) };
+	};
+	const first = makeCtx(["trips"]);
+	const budget = (): RunBudget =>
+		new RunBudget({ maxWallClockMs: 10, now: () => elapsed });
+	await collectAllStreams(first.ctx, fetchPath, NO_DELAY, budget());
+	assert.deepEqual(
+		first.emitted.map(({ data }) => data.id),
+		["newer"],
+	);
+	const checkpoint = first.messages.find((message) => message.type === "STATE");
+	assert.ok(checkpoint && checkpoint.type === "STATE");
+	assert.deepEqual(
+		first.messages.flatMap((m) =>
+			m.type === "SKIP_RESULT" ? [[m.reason, m.recovery_hint]] : [],
+		),
+		[
+			[
+				"trips_run_budget_reached",
+				{ action: "retry_by_runtime", retryable: true },
+			],
+		],
+	);
+	const second = makeCtx(["trips"]);
+	await collectAllStreams(
+		{ ...second.ctx, state: { trips: checkpoint.cursor } },
+		fetchPath,
+		NO_DELAY,
+		budget(),
+	);
+	assert.deepEqual(
+		second.emitted.map(({ data }) => data.id),
+		["older"],
+	);
+	assert.deepEqual(pageTokens, [undefined, "page-2"]);
+	const reset = second.messages.find((m) => m.type === "STATE");
+	assert.ok(reset && reset.type === "STATE");
+	assert.deepEqual(reset.cursor, {});
+	assert.ok(second.messages.every((m) => m.type !== "SKIP_RESULT"));
+	const third = makeCtx(["trips"]);
+	await collectAllStreams(
+		{ ...third.ctx, state: { trips: reset.cursor } },
+		fetchPath,
+		NO_DELAY,
+		budget(),
+	);
+	assert.deepEqual(
+		third.emitted.map(({ data }) => data.id),
+		["newer"],
+	);
+});
+
+test("an Uber receipts-only budget stop saves an in-scope continuation", async () => {
+	let elapsed = 0;
+	const fetchPath: UberPageFetch = async (name, _query, variables) => {
+		if (name === "Activities") {
+			return {
+				status: 200,
+				body: variables.nextPageToken
+					? activitiesBody([{ uuid: "older" }])
+					: activitiesBody([{ uuid: "newer" }], "next"),
+			};
+		}
+		assert.equal(name, "GetReceipt");
+		elapsed += 10;
+		return { status: 200, body: getReceiptBody(RECEIPT_HTML("$10.00")) };
+	};
+	const first = makeCtx(["receipts"]);
+	const budget = (): RunBudget =>
+		new RunBudget({ maxWallClockMs: 10, now: () => elapsed });
+	await collectAllStreams(first.ctx, fetchPath, NO_DELAY, budget());
+	const position = first.messages.find((m) => m.type === "STATE");
+	assert.ok(position && position.type === "STATE");
+	assert.equal(position.stream, "receipts");
+	const second = makeCtx(["receipts"]);
+	await collectAllStreams(
+		{ ...second.ctx, state: { receipts: position.cursor } },
+		fetchPath,
+		NO_DELAY,
+		budget(),
+	);
+	assert.deepEqual(
+		second.emitted.map(({ data }) => data.id),
+		["older"],
+	);
+});
+
+test("an Uber sync restarts once when its saved resume token is rejected, then saves a fresh verified position", async () => {
+	let elapsed = 0;
+	let rejectSaved = false;
+	const pageTokens: unknown[] = [];
+	const fetchPath: UberPageFetch = async (name, _query, vars) => {
+		if (name === "Activities") {
+			pageTokens.push(vars.nextPageToken);
+			if (vars.nextPageToken === "token-a" && rejectSaved) {
+				return { status: 400, body: "unknown page token" };
+			}
+			if (vars.nextPageToken === "token-fresh") {
+				return { status: 200, body: activitiesBody([{ uuid: "older" }]) };
+			}
+			return {
+				status: 200,
+				body: activitiesBody(
+					[{ uuid: rejectSaved ? "newest" : "newer" }],
+					rejectSaved ? "token-fresh" : "token-a",
+				),
+			};
+		}
+		elapsed += 10;
+		return { status: 200, body: getTripBody({ status: "COMPLETED" }) };
+	};
+	const budget = (): RunBudget =>
+		new RunBudget({ maxWallClockMs: 10, now: () => elapsed });
+
+	const first = makeCtx(["trips"]);
+	await collectAllStreams(first.ctx, fetchPath, NO_DELAY, budget());
+	const saved = first.messages.find((m) => m.type === "STATE");
+	assert.ok(saved && saved.type === "STATE");
+	assert.deepEqual(saved.cursor, {
+		next_page_token: "token-a",
+		streams: "trips",
+	});
+
+	rejectSaved = true;
+	pageTokens.length = 0;
+	elapsed = 0;
+	const second = makeCtx(["trips"]);
+	await collectAllStreams(
+		{ ...second.ctx, state: { trips: saved.cursor } },
+		fetchPath,
+		NO_DELAY,
+		budget(),
+	);
+	assert.deepEqual(pageTokens, ["token-a", undefined]);
+	assert.deepEqual(
+		second.emitted.map(({ data }) => data.id),
+		["newest"],
+	);
+	const replaced = second.messages.find((m) => m.type === "STATE");
+	assert.ok(replaced && replaced.type === "STATE");
+	assert.deepEqual(replaced.cursor, {
+		next_page_token: "token-fresh",
+		streams: "trips",
+	});
+});
+
+test("an Uber sync does not restart when the saved token meets an auth or throttling answer", async () => {
+	for (const status of [401, 403, 429]) {
+		const fetchPath: UberPageFetch = async () => ({ status, body: "no" });
+		const run = makeCtx(["trips"]);
+		await assert.rejects(
+			collectAllStreams(
+				{
+					...run.ctx,
+					state: { trips: { next_page_token: "token-a", streams: "trips" } },
+				},
+				fetchPath,
+				NO_DELAY,
+			),
+			/uber_(session_expired|rate_limited)/,
+		);
+	}
 });

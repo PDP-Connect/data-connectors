@@ -87,11 +87,11 @@ import {
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import { validateRecord } from "./schemas.ts";
 
-interface MessageRow {
+export interface MessageRow {
 	cache_has_attachments: number | null;
 	chat_id: number | null;
-	date: number | null;
-	date_read: number | null;
+	date: string | null;
+	date_read: string | null;
 	guid: string | null;
 	handle: string | null;
 	id: number;
@@ -119,9 +119,11 @@ interface AttachmentRow {
 
 // Apple cocoa epoch offset: seconds from 1970 to 2001-01-01 UTC.
 const APPLE_EPOCH_SEC = 978_307_200;
-const APPLE_NANOS_THRESHOLD = 1e10;
-const APPLE_NANOS_DIVISOR = 1e9;
-const MS_PER_SEC = 1000;
+const APPLE_NANOS_THRESHOLD = 10_000_000_000n;
+const NANOS_PER_MS = 1_000_000n;
+const NANOS_PER_SEC = 1_000_000_000n;
+const MS_PER_SEC = 1000n;
+const MAX_SQLITE_INTEGER = 9_223_372_036_854_775_807n;
 // Messages are a lightweight row scan (no I/O beyond the SQLite read), so a
 // wide interval keeps PROGRESS noise low on large histories. Attachments
 // each do a stat + read + network blob upload — much more expensive per
@@ -220,18 +222,50 @@ function resolveSafeAttachmentPath(
 	return { ok: true, path: realCandidate };
 }
 
-export function appleDateToIso(raw: number | null | undefined): string | null {
-	if (!raw) {
+function parseAppleInteger(raw: unknown): bigint | null {
+	if (typeof raw === "number" && !Number.isSafeInteger(raw)) return null;
+	if (
+		typeof raw !== "number" &&
+		typeof raw !== "bigint" &&
+		(typeof raw !== "string" || !/^-?\d{1,19}$/.test(raw))
+	)
 		return null;
+	const value = BigInt(raw);
+	return value >= -MAX_SQLITE_INTEGER - 1n && value <= MAX_SQLITE_INTEGER
+		? value
+		: null;
+}
+
+function appleDateInNanos(value: bigint): bigint {
+	const nanos = value > APPLE_NANOS_THRESHOLD ? value : value * NANOS_PER_SEC;
+	return nanos > MAX_SQLITE_INTEGER
+		? MAX_SQLITE_INTEGER
+		: nanos < -MAX_SQLITE_INTEGER - 1n
+			? -MAX_SQLITE_INTEGER - 1n
+			: nanos;
+}
+
+export function appleDateToIso(
+	raw: number | bigint | string | null | undefined,
+): string | null {
+	// Preserve the historical display-only conversion for numeric callers.
+	// Database rows and exact cursor values go through the integer path.
+	if (
+		typeof raw === "number" &&
+		Number.isFinite(raw) &&
+		!Number.isSafeInteger(raw)
+	) {
+		const seconds =
+			raw > Number(APPLE_NANOS_THRESHOLD) ? raw / Number(NANOS_PER_SEC) : raw;
+		const date = new Date((APPLE_EPOCH_SEC + seconds) * Number(MS_PER_SEC));
+		return Number.isFinite(date.valueOf()) ? date.toISOString() : null;
 	}
-	// Newer macOS: nanoseconds; older: seconds. Heuristic: > 1e10 → nanos.
-	const n = Number(raw);
-	if (!Number.isFinite(n)) {
-		return null;
-	}
-	const sec = n > APPLE_NANOS_THRESHOLD ? n / APPLE_NANOS_DIVISOR : n;
-	const date = new Date((APPLE_EPOCH_SEC + sec) * MS_PER_SEC);
-	return Number.isNaN(date.getTime()) ? null : date.toISOString();
+	const value = parseAppleInteger(raw);
+	if (value === null || value === 0n) return null;
+	const ms =
+		value > APPLE_NANOS_THRESHOLD ? value / NANOS_PER_MS : value * MS_PER_SEC;
+	const date = new Date(Number(BigInt(APPLE_EPOCH_SEC) * MS_PER_SEC + ms));
+	return Number.isFinite(date.valueOf()) ? date.toISOString() : null;
 }
 
 // Returns true when `table` exists in the opened database. chat.db's schema
@@ -247,6 +281,98 @@ function tableExists(db: DatabaseSync, table: string): boolean {
 	return row !== undefined;
 }
 
+export interface MessageRangeQuery {
+	order: string;
+	params: bigint[];
+	where: string;
+}
+
+/**
+ * The three message groups, each filtered and ordered on the raw `m.date`
+ * column so SQLite can use the date index. A normalizing CASE in WHERE or
+ * ORDER BY hides the column from the index and makes every resume scan the
+ * whole table. Seconds and nanoseconds live in the same column, so each unit
+ * gets its own raw range; the caller merges them by normalized time.
+ */
+export function messageRangeQueries(since: bigint): {
+	nanoseconds: MessageRangeQuery;
+	seconds: MessageRangeQuery;
+	unusable: MessageRangeQuery;
+} {
+	const sinceNanos = appleDateInNanos(since);
+	// A seconds row is read when date * 1e9 >= since, that is date >= ceil(since / 1e9).
+	const secondsSince =
+		sinceNanos / NANOS_PER_SEC + (sinceNanos % NANOS_PER_SEC > 0n ? 1n : 0n);
+	const nanosFloor =
+		sinceNanos > APPLE_NANOS_THRESHOLD
+			? sinceNanos
+			: APPLE_NANOS_THRESHOLD + 1n;
+	const order = "m.date ASC, m.ROWID ASC";
+	return {
+		// Missing and non-positive dates have no cursor position; they are read
+		// only so they can be reported.
+		unusable: {
+			where: "m.date IS NULL OR m.date <= 0",
+			order: "m.ROWID ASC",
+			params: [],
+		},
+		seconds: {
+			where: `m.date > 0 AND m.date <= ${APPLE_NANOS_THRESHOLD} AND m.date >= ?`,
+			order,
+			params: [secondsSince],
+		},
+		nanoseconds: {
+			where: `m.date > ${APPLE_NANOS_THRESHOLD} AND m.date >= ?`,
+			order,
+			params: [nanosFloor],
+		},
+	};
+}
+
+export function messageRowsSql(
+	hasChatJoin: boolean,
+	query: MessageRangeQuery,
+): string {
+	return `
+        SELECT m.ROWID as id, m.guid, m.handle_id, m.service, m.is_from_me,
+               m.text, CAST(CASE WHEN m.date > 0 THEN m.date END AS TEXT) AS date, CAST(m.date_read AS TEXT) AS date_read, m.cache_has_attachments,
+               h.id as handle,
+               ${hasChatJoin ? "cmj.chat_id" : "NULL"} as chat_id
+        FROM message m
+        LEFT JOIN handle h ON m.handle_id = h.ROWID
+        ${hasChatJoin ? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID" : ""}
+        WHERE ${query.where}
+        ORDER BY ${query.order}
+      `;
+}
+
+function messageSortKey(row: MessageRow): [bigint, number] {
+	const date = parseAppleInteger(row.date);
+	return [date === null ? 0n : appleDateInNanos(date), row.id];
+}
+
+/** Merge two streams that are each in (time, row id) order, without buffering them. */
+function* mergeByTimeAndId(
+	first: IterableIterator<MessageRow>,
+	second: IterableIterator<MessageRow>,
+): IterableIterator<MessageRow> {
+	let a = first.next();
+	let b = second.next();
+	while (!(a.done || b.done)) {
+		const [aTime, aId] = messageSortKey(a.value);
+		const [bTime, bId] = messageSortKey(b.value);
+		if (aTime < bTime || (aTime === bTime && aId <= bId)) {
+			yield a.value;
+			a = first.next();
+		} else {
+			yield b.value;
+			b = second.next();
+		}
+	}
+	for (; !a.done; a = first.next()) yield a.value;
+	for (; !b.done; b = second.next()) yield b.value;
+}
+
 // Returns a lazy row iterator instead of materializing the whole result set.
 // `.iterate(since)` streams one row at a time so process memory is bounded by a
 // single row plus emitted-record bounds, never by the size of `chat.db`. The
@@ -254,7 +380,7 @@ function tableExists(db: DatabaseSync, table: string): boolean {
 // eager but row stepping is lazy); the caller wraps stepping to preserve the
 // `imessage_db_query_failed` failure contract.
 //
-// `OR m.date IS NULL` is deliberate: SQLite's `NULL > ?` is NULL (falsy), so
+// The `unusable` group is deliberate: SQLite's `NULL > ?` is NULL (falsy), so
 // a plain `WHERE m.date > ?` silently excludes null-date rows from every
 // run — the caller would never even see them to report a diagnostic. Making
 // them visible here lets emitMessageRows() surface a SKIP_RESULT instead of
@@ -262,26 +388,20 @@ function tableExists(db: DatabaseSync, table: string): boolean {
 // tradeoff: a null-date row is re-selected (and re-skipped) on every run,
 // since there's no date value to gate it out of a future `since` window —
 // that's still strictly better than never surfacing it at all.
-function queryMessageRows(
+export function queryMessageRows(
 	db: DatabaseSync,
-	since: number,
+	since: bigint,
+	hasChatJoin: boolean,
 ): IterableIterator<MessageRow> {
-	const hasChatJoin = tableExists(db, "chat_message_join");
-	return db
-		.prepare(
-			`
-        SELECT m.ROWID as id, m.guid, m.handle_id, m.service, m.is_from_me,
-               m.text, CASE WHEN m.date <= 0 THEN NULL ELSE m.date END AS date, m.date_read, m.cache_has_attachments,
-               h.id as handle,
-               ${hasChatJoin ? "cmj.chat_id" : "NULL"} as chat_id
-        FROM message m
-        LEFT JOIN handle h ON m.handle_id = h.ROWID
-        ${hasChatJoin ? "LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID" : ""}
-        WHERE m.date > ? OR m.date IS NULL OR m.date <= 0
-        ORDER BY m.date ASC
-      `,
-		)
-		.iterate(since) as IterableIterator<MessageRow>;
+	const queries = messageRangeQueries(since);
+	const read = (query: MessageRangeQuery) =>
+		db
+			.prepare(messageRowsSql(hasChatJoin, query))
+			.iterate(...query.params) as IterableIterator<MessageRow>;
+	return (function* () {
+		yield* read(queries.unusable);
+		yield* mergeByTimeAndId(read(queries.seconds), read(queries.nanoseconds));
+	})();
 }
 
 // One row per (chat, handle) membership pair — NOT one row per message, so
@@ -352,8 +472,8 @@ async function emitMessageRows({
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	progress: (message: string, extra?: Record<string, unknown>) => Promise<void>;
 	rows: Iterable<MessageRow>;
-	since: number;
-}): Promise<number> {
+	since: bigint;
+}): Promise<bigint | null> {
 	let latestApple = since;
 	let itemOrdinal = 0;
 	const skippedNullDate = new Set<number>();
@@ -361,7 +481,8 @@ async function emitMessageRows({
 	let lastProgress = -1;
 	for (const r of rows) {
 		itemOrdinal += 1;
-		const isoDate = appleDateToIso(r.date);
+		const appleDate = parseAppleInteger(r.date);
+		const isoDate = appleDateToIso(appleDate);
 		if (isoDate === null) {
 			// The query re-reads missing and non-positive dates for diagnostics.
 			// They have no honest cursor position. Substituting the run's wall
@@ -385,8 +506,11 @@ async function emitMessageRows({
 			has_attachments: Boolean(r.cache_has_attachments),
 		});
 		emitted += 1;
-		if (r.date && Number(r.date) > latestApple) {
-			latestApple = Number(r.date);
+		if (
+			appleDate !== null &&
+			appleDateInNanos(appleDate) > appleDateInNanos(latestApple)
+		) {
+			latestApple = appleDate;
 		}
 		if (itemOrdinal % PROGRESS_INTERVAL_ROWS === 0) {
 			connectorDiagnostic("imessage", "stage_progress", {
@@ -411,6 +535,7 @@ async function emitMessageRows({
 			reason: "message_date_unusable",
 			message: `Skipped ${skippedNullDate.size} message(s) with a missing or unusable date; they cannot be placed on the date cursor without fabricating a timestamp.`,
 		});
+		return null;
 	}
 	return latestApple;
 }
@@ -777,12 +902,16 @@ if (isMainModule(import.meta.url)) {
 			}
 
 			const db = new DatabaseSync(dbPath, { readOnly: true });
+			let hasChatJoin: boolean | undefined;
+			const canReadConversationLinks = () =>
+				(hasChatJoin ??= tableExists(db, "chat_message_join"));
 
 			if (requested.has("messages")) {
 				const messagesState = (state.messages ?? {}) as {
-					last_apple_date?: number;
+					last_apple_date?: string | number;
 				};
-				const since = messagesState.last_apple_date ?? 0;
+				// Unsafe legacy numeric cursors cannot identify an exact checkpoint; replay by stable ID.
+				const since = parseAppleInteger(messagesState.last_apple_date) ?? 0n;
 				connectorDiagnostic("imessage", "stage_progress", {
 					phase: "index",
 					pass: "index",
@@ -796,9 +925,9 @@ if (isMainModule(import.meta.url)) {
 				// Row iteration is lazy: query errors surface while stepping the iterator,
 				// so the emit loop runs inside the failure boundary that maps any query
 				// failure to `imessage_db_query_failed` (and leaves STATE unemitted).
-				let latestApple: number;
+				let latestApple: bigint | null;
 				try {
-					const rows = queryMessageRows(db, since);
+					const rows = queryMessageRows(db, since, canReadConversationLinks());
 					connectorDiagnostic("imessage", "stage_progress", {
 						phase: "emit",
 						pass: "emit",
@@ -820,14 +949,38 @@ if (isMainModule(import.meta.url)) {
 					throw new Error(`imessage_db_query_failed: ${msg}`, { cause: err });
 				}
 
-				await emit({
-					type: "STATE",
-					stream: "messages",
-					cursor: { last_apple_date: latestApple },
-				});
+				// Rows read without their conversation link carry a null chat_id. The
+				// cursor stays put so a later run, with the table back, re-reads them.
+				if (latestApple !== null && canReadConversationLinks()) {
+					await emit({
+						type: "STATE",
+						stream: "messages",
+						cursor: { last_apple_date: latestApple.toString() },
+					});
+				}
 			}
 
-			if (requested.has("participants")) {
+			if (!canReadConversationLinks()) {
+				for (const stream of [
+					"messages",
+					"participants",
+					"attachments",
+				] as const) {
+					if (!requested.has(stream)) continue;
+					await emit({
+						type: "SKIP_RESULT",
+						stream,
+						reason: "chat_message_join_table_missing",
+						message:
+							stream === "participants"
+								? "Conversation links could not be read from this message archive."
+								: "Records were read without their conversation links and will be read again on the next run.",
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					});
+				}
+			}
+
+			if (requested.has("participants") && canReadConversationLinks()) {
 				connectorDiagnostic("imessage", "stage_progress", {
 					phase: "index",
 					pass: "index",
@@ -886,11 +1039,13 @@ if (isMainModule(import.meta.url)) {
 							"This chat.db does not expose attachment/message_attachment_join tables; attachment hydration is unavailable on this schema version.",
 					});
 				}
-				await emit({
-					type: "STATE",
-					stream: "attachments",
-					cursor: { synced_at: new Date().toISOString() },
-				});
+				if (canReadConversationLinks()) {
+					await emit({
+						type: "STATE",
+						stream: "attachments",
+						cursor: { synced_at: new Date().toISOString() },
+					});
+				}
 			}
 		},
 	});

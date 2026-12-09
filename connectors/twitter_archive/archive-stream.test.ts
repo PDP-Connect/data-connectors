@@ -169,7 +169,7 @@ function recordsFor(
 		.map((m) => m.data as Record<string, unknown>);
 }
 
-test("twitter_archive end-to-end: streams tweet + DM records and STATE cursors", async () => {
+test("twitter_archive end-to-end: streams readable rows without checkpointing incomplete archives", async () => {
 	const result = await runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
 		entrypoint: ENTRYPOINT,
@@ -224,23 +224,108 @@ test("twitter_archive end-to-end: streams tweet + DM records and STATE cursors",
 		/\[twitter_archive-diagnostic\] stream_started \{"phase":"emit","pass":"emit","stream":"direct_messages"\}/,
 	);
 
-	const states = result.messages.filter((m) => m.type === "STATE");
-	assert.ok(
-		states.some(
-			(m) =>
-				(m as Extract<EmittedMessage, { type: "STATE" }>).stream === "tweets",
-		),
-		"expected a STATE cursor for tweets",
+	assert.deepEqual(
+		result.messages
+			.filter((m) => m.type === "SKIP_RESULT")
+			.map((m) => [m.stream, m.reason]),
+		[
+			["tweets", "archive_unreadable_rows"],
+			["direct_messages", "archive_unreadable_rows"],
+		],
 	);
-	assert.ok(
-		states.some(
-			(m) =>
-				(m as Extract<EmittedMessage, { type: "STATE" }>).stream ===
-				"direct_messages",
-		),
-		"expected a STATE cursor for direct_messages",
+	assert.equal(
+		result.messages.some((m) => m.type === "STATE"),
+		false,
 	);
 });
+
+for (const unreadable of [
+	"intact export",
+	"missing id",
+	"numeric timestamp",
+] as const) {
+	test(`twitter_archive end-to-end: ${unreadable} keeps the DM cursor recoverable`, async (t) => {
+		const dir = mkdtempSync(join(tmpdir(), "tw-unreadable-dm-"));
+		t.after(() => rmSync(dir, { recursive: true, force: true }));
+		mkdirSync(join(dir, "data"));
+		const first = {
+			id: "synthetic-first",
+			createdAt: "2026-05-02T00:00:00.000Z",
+		};
+		const last = {
+			id: "synthetic-last",
+			createdAt: "2026-05-03T00:00:00.000Z",
+		};
+		const broken =
+			unreadable === "missing id"
+				? { createdAt: first.createdAt }
+				: { ...first, createdAt: Date.parse(first.createdAt) };
+		const write = (oldest: typeof first | typeof broken) =>
+			writeFileSync(
+				join(dir, "data", "direct-messages.js"),
+				`window.YTD.direct_messages.part0 = ${JSON.stringify([
+					{
+						dmConversation: {
+							conversationId: "synthetic-conversation",
+							messages: [{ messageCreate: oldest }, { messageCreate: last }],
+						},
+					},
+				])};\n`,
+			);
+		const prior = { last_created_at: "2026-05-01T00:00:00.000Z" };
+		const run = () =>
+			runConnectorProtocolSubprocess({
+				cwd: PACKAGE_ROOT,
+				entrypoint: ENTRYPOINT,
+				env: { TWITTER_ARCHIVE_DIR: dir },
+				start: {
+					type: "START",
+					scope: { streams: [{ name: "direct_messages" }] },
+					state: { direct_messages: prior },
+				},
+			});
+		if (unreadable !== "intact export") {
+			write(broken);
+			const partial = await run();
+			assert.deepEqual(
+				recordsFor(partial.messages, "direct_messages").map((row) => row.id),
+				[last.id],
+			);
+			assert.ok(
+				!partial.messages.some(
+					(m) => m.type === "STATE" && m.stream === "direct_messages",
+				),
+			);
+			const skips = partial.messages.filter(
+				(m) => m.type === "SKIP_RESULT" && m.stream === "direct_messages",
+			);
+			assert.equal(skips.length, 1);
+			const [skip] = skips;
+			assert.ok(skip?.type === "SKIP_RESULT");
+			assert.equal(skip.reason, "archive_unreadable_rows");
+			assert.ok(typeof skip.recovery_hint === "object");
+			assert.equal(skip.recovery_hint.retryable, true);
+		}
+
+		// The owner replaces the export; the stored cursor is still the prior one.
+		write(first);
+		const repaired = await run();
+		assert.deepEqual(
+			recordsFor(repaired.messages, "direct_messages").map((row) => row.id),
+			[first.id, last.id],
+		);
+		assert.ok(!repaired.messages.some((m) => m.type === "SKIP_RESULT"));
+		const checkpoint = repaired.messages.find(
+			(m) => m.type === "STATE" && m.stream === "direct_messages",
+		);
+		assert.ok(checkpoint?.type === "STATE");
+		assert.deepEqual(checkpoint.cursor, { last_created_at: last.createdAt });
+		assert.ok(
+			repaired.messages.indexOf(checkpoint) >
+				repaired.messages.findLastIndex((m) => m.type === "RECORD"),
+		);
+	});
+}
 
 test("twitter_archive end-to-end: incremental cursor skips already-emitted tweets", async () => {
 	const result = await runConnectorProtocolSubprocess({
@@ -250,7 +335,9 @@ test("twitter_archive end-to-end: incremental cursor skips already-emitted tweet
 		start: {
 			type: "START",
 			scope: { streams: [{ name: "tweets" }] },
-			// cursor at the first tweet's created_at → only later tweets emit.
+			// cursor at the first tweet's created_at → that tweet is re-emitted
+			// (timestamps have one-second resolution, so a tie may be a new
+			// entry) and later tweets emit.
 			state: { tweets: { last_created_at: "2024-06-05T13:45:22.000Z" } },
 		},
 	});
@@ -258,7 +345,7 @@ test("twitter_archive end-to-end: incremental cursor skips already-emitted tweet
 	const tweets = recordsFor(result.messages, "tweets");
 	assert.deepEqual(
 		tweets.map((t) => t.id),
-		["1002", "1003"],
+		["1001", "1002", "1003"],
 	);
 });
 
@@ -375,10 +462,12 @@ test("record delivery rejection is not an archive read error", async () => {
 	assert.equal(delivered, 2);
 	assert.equal(
 		messages.some(
-			(m) => m.type === "SKIP_RESULT" && m.reason === "archive_not_found",
+			(m) =>
+				m.type === "SKIP_RESULT" &&
+				(m.reason === "archive_not_found" || m.reason === "archive_malformed"),
 		),
 		false,
-		"a delivery rejection must not be reported as archive_not_found",
+		"a delivery rejection must not be reported as an archive read error",
 	);
 	assert.equal(
 		messages.some((m) => m.type === "STATE" && m.stream === "tweets"),
@@ -408,7 +497,7 @@ test("record delivery rejection is not an archive read error", async () => {
 			m.type === "SKIP_RESULT",
 	);
 	assert.equal(skips.length, 1);
-	assert.equal(skips[0]?.reason, "archive_not_found");
+	assert.equal(skips[0]?.reason, "archive_malformed");
 	assert.equal(
 		badMessages.some((m) => m.type === "STATE" && m.stream === "tweets"),
 		false,
@@ -461,8 +550,8 @@ test("runTweetsStream reports a tweet with an unparseable created_at as skipped"
 			(m) => m.type === "STATE" && m.stream === "tweets",
 		);
 		assert.ok(
-			skip >= 0 && state > skip,
-			"one unreadable tweet must be reported before STATE",
+			skip >= 0 && state === -1,
+			"one unreadable tweet must be reported without STATE",
 		);
 		events.length = recorded.length = 0;
 		write([good]);
@@ -506,7 +595,7 @@ test("runTweetsStream reports a tweet with an unparseable created_at as skipped"
 		const dmState = events.findIndex(
 			(m) => m.type === "STATE" && m.stream === "direct_messages",
 		);
-		assert.ok(dmSkip >= 0 && dmState > dmSkip);
+		assert.ok(dmSkip >= 0 && dmState === -1);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

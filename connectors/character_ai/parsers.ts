@@ -41,6 +41,8 @@ export interface Page<T> {
 	nextToken: string | null;
 	/** Rows on this page that carry no usable key: nothing can account for them. */
 	unkeyed?: number;
+	/** A nonempty turn page whose rows all explicitly name other chats. */
+	foreignOnly?: boolean;
 }
 
 /** The end of a list is an explicit empty (or null) `meta.next_token`; the schema requires the field. */
@@ -88,7 +90,10 @@ export function parseChatsPage(json: unknown): Page<ChatRow> {
 		// An account with no chats answers without the list. Only the last page
 		// may say that: a page that points to more without a list is a real change.
 		if (nextToken !== null) {
-			throw new CharacterAiPayloadError("chats/recent", "chats: missing on a page that has a next page");
+			throw new CharacterAiPayloadError(
+				"chats/recent",
+				"chats: missing on a page that has a next page",
+			);
 		}
 		return { items: [], nextToken: null };
 	}
@@ -123,16 +128,17 @@ export function parseTurnsPage(json: unknown, chatId: string): Page<ApiTurn> {
 	if (!parsed.success) {
 		throw new CharacterAiPayloadError("turns", issuesOf(parsed.error));
 	}
-	const foreign = parsed.data.turns.find(
-		(turn) => turn.turn_key.chat_id !== chatId,
+	const items = parsed.data.turns.filter(
+		(turn) => turn.turn_key.chat_id === chatId,
 	);
-	if (foreign) {
-		throw new CharacterAiPayloadError(
-			"turns",
-			"a turn belongs to a different chat than the one requested",
-		);
-	}
-	return { items: parsed.data.turns, nextToken: nextTokenOf(parsed.data.meta) };
+	const foreign = parsed.data.turns.length - items.length;
+	return {
+		items,
+		nextToken: nextTokenOf(parsed.data.meta),
+		...(foreign > 0
+			? { unkeyed: foreign, foreignOnly: items.length === 0 }
+			: {}),
+	};
 }
 
 /**
@@ -393,6 +399,8 @@ export function buildMessageRecord(
 
 // ─── Pagination ──────────────────────────────────────────────────────────
 
+const MAX_CONSECUTIVE_FOREIGN_ONLY_PAGES = 4;
+
 export type WalkResult<T> =
 	| { complete: true; items: T[]; unkeyed: number }
 	| { complete: false; items: T[]; unkeyed: number; reason: string };
@@ -401,20 +409,27 @@ export type WalkResult<T> =
  * Walk a next-token list until the source itself says it ended: a page with
  * no next token. An empty page ends the list only when it carries no next
  * token either. A repeated token, an empty page that still claims a
- * continuation, a non-empty page that adds nothing new, or the page cap stop
- * the walk as INCOMPLETE, never as a finished list.
+ * continuation, or a page that adds nothing new stops the walk as INCOMPLETE.
+ * A page whose rows belong to other chats can advance briefly; fresh tokens
+ * alone do not prove progress. Each new requested-chat turn resets the
+ * consecutive no-progress bound. There is no total page cap in production.
  */
 export async function walkTokenPages<T>(args: {
 	fetchPage: (token: string | null) => Promise<Page<T>>;
 	keyOf: (item: T) => string;
-	maxPages: number;
+	maxPages?: number;
 }): Promise<WalkResult<T>> {
 	const items: T[] = [];
 	const seenKeys = new Set<string>();
 	const seenTokens = new Set<string>();
 	let token: string | null = null;
 	let unkeyed = 0;
-	for (let pageIndex = 0; pageIndex < args.maxPages; pageIndex += 1) {
+	let foreignOnlyStreak = 0;
+	for (
+		let pageIndex = 0;
+		args.maxPages === undefined || pageIndex < args.maxPages;
+		pageIndex += 1
+	) {
 		const page = await args.fetchPage(token);
 		unkeyed += page.unkeyed ?? 0;
 		let added = 0;
@@ -437,7 +452,7 @@ export async function walkTokenPages<T>(args: {
 				reason: "an empty page still carried a next-page token",
 			};
 		}
-		if (added === 0) {
+		if (added === 0 && !page.foreignOnly) {
 			return {
 				complete: false,
 				items,
@@ -451,6 +466,16 @@ export async function walkTokenPages<T>(args: {
 				items,
 				unkeyed,
 				reason: "the next-page token repeated",
+			};
+		}
+		foreignOnlyStreak =
+			added === 0 && page.foreignOnly ? foreignOnlyStreak + 1 : 0;
+		if (foreignOnlyStreak >= MAX_CONSECUTIVE_FOREIGN_ONLY_PAGES) {
+			return {
+				complete: false,
+				items,
+				unkeyed,
+				reason: "consecutive pages had no turns for the requested chat",
 			};
 		}
 		seenTokens.add(page.nextToken);

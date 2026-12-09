@@ -162,6 +162,13 @@ test("accounts considered: unreadable dashboard tiles leave the stream partial",
 	assert.ok(coverage, "accounts emits a self-coverage message");
 	assert.equal(coverage.considered, 2);
 	assert.equal(coverage.covered, 1);
+	assert.ok(
+		run.messages.some(
+			(message) =>
+				message.type === "SKIP_RESULT" && message.stream === "accounts",
+		),
+	);
+	assert.ok(run.messages.every((message) => message.type !== "STATE"));
 });
 
 test("accounts considered: a steady-state run declares covered === considered while collected is 0", async () => {

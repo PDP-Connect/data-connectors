@@ -30,7 +30,10 @@
  */
 
 import { isMainModule } from "@pdpp/connector-protocol";
-import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
+import {
+	ConnectorRateLimitedError,
+	createConnectorHttpGovernor,
+} from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
 	type CollectContext,
 	emitDetailCoverage,
@@ -54,43 +57,20 @@ import { google_calendarPacingProfile } from "../../packages/polyfill-connectors
 import {
 	CalendarApiError,
 	type CalendarEvent,
+	CalendarEventsUnreadableError,
 	type CalendarListEntry,
+	CalendarListUnreadableError,
 	CalendarSyncTokenExpiredError,
 	GoogleCalendarClient,
 } from "./api.ts";
 import { validateRecord } from "./schemas.ts";
 
-/**
- * `httpGovernor.request` runs `send()` through `retryHttp`, which wraps a
- * thrown, non-retryable error in `RetryExhaustedError` (with the real error
- * on `.originalCause`) once its bounded attempts are exhausted. `maxAttempts:
- * 1` means that wrapping happens on the very first throw, so a direct
- * `instanceof CalendarSyncTokenExpiredError` check on the caught error never
- * matches — it must also check `.originalCause`.
- */
 function isSyncTokenExpired(error: unknown): boolean {
-	if (error instanceof CalendarSyncTokenExpiredError) {
-		return true;
-	}
-	return (
-		error instanceof Error &&
-		"originalCause" in error &&
-		(error as { originalCause?: unknown }).originalCause instanceof
-			CalendarSyncTokenExpiredError
-	);
+	return error instanceof CalendarSyncTokenExpiredError;
 }
 
 function isCalendarBadRequest(error: unknown): boolean {
-	if (error instanceof CalendarApiError) {
-		return error.status === 400;
-	}
-	return (
-		error instanceof Error &&
-		"originalCause" in error &&
-		(error as { originalCause?: unknown }).originalCause instanceof
-			CalendarApiError &&
-		(error as { originalCause: CalendarApiError }).originalCause.status === 400
-	);
+	return error instanceof CalendarApiError && error.status === 400;
 }
 
 const REFRESH_TOKEN_ENV_VAR = "GOOGLE_CALENDAR_REFRESH_TOKEN";
@@ -98,9 +78,38 @@ const MAX_PAGES_PER_CALENDAR = 200;
 
 const httpGovernor = createConnectorHttpGovernor({
 	name: "google_calendar",
-	maxAttempts: 1,
+	maxAttempts: 3,
 	profile: google_calendarPacingProfile(),
 });
+
+async function requestCalendar<T>(send: () => Promise<T>): Promise<T> {
+	const { value: result } = await httpGovernor.request(
+		async () => {
+			try {
+				return { ok: true as const, value: await send() };
+			} catch (error) {
+				return { ok: false as const, error };
+			}
+		},
+		(value) => {
+			if (
+				!value.ok &&
+				value.error instanceof CalendarApiError &&
+				value.error.quotaExceeded
+			) {
+				return {
+					status: 429,
+					headers: { "retry-after": value.error.retryAfter },
+					value,
+				};
+			}
+			// Keep Google's other typed errors for the caller's recovery logic.
+			return { status: 200, value };
+		},
+	);
+	if (!result.ok) throw result.error;
+	return result.value;
+}
 
 interface EventsCalendarState {
 	readonly fingerprints?: Record<string, string>;
@@ -196,50 +205,54 @@ async function pageThroughEvents(args: {
 }): Promise<Omit<EventsSyncResult, "fullResync">> {
 	const { calendarId, client, ctx, cursor, maxPages, syncToken } = args;
 	let pageToken = args.startPageToken;
+	const seenTokens = new Set(pageToken ? [pageToken] : []);
 	let nextSyncToken: string | null = null;
 	const walk = await walkPagesWithCeiling({
 		maxPages,
 		fetchPage: async (pageNumber) => {
-			const page = await httpGovernor.request(
-				() =>
-					Promise.resolve()
-						.then(() =>
-							client.listEventsPage(calendarId, {
-								...(syncToken ? { syncToken } : {}),
-								...(pageToken ? { pageToken } : {}),
-							}),
-						)
-						.catch((error: unknown) => {
-							if (
-								pageNumber === 1 &&
-								args.startPageToken &&
-								error instanceof CalendarApiError &&
-								error.status === 400
-							) {
-								throw new SavedCalendarPageRejected(
-									"Google Calendar rejected the saved page position",
-									{ cause: error },
-								);
-							}
-							throw error;
-						}),
-				(value) => ({ status: 200, value }),
-			);
+			const page = await requestCalendar(async () => {
+				try {
+					return await client.listEventsPage(calendarId, {
+						...(syncToken ? { syncToken } : {}),
+						...(pageToken ? { pageToken } : {}),
+					});
+				} catch (error) {
+					if (
+						pageNumber === 1 &&
+						args.startPageToken &&
+						isCalendarBadRequest(error)
+					) {
+						throw new SavedCalendarPageRejected(
+							"Google Calendar rejected the saved page position",
+							{ cause: error },
+						);
+					}
+					throw error;
+				}
+			});
+			const nextPageToken = page.nextPageToken ?? undefined;
+			if (nextPageToken) {
+				if (seenTokens.has(nextPageToken))
+					throw new CalendarEventsUnreadableError(
+						"calendar_events_repeated_page_token",
+					);
+				seenTokens.add(nextPageToken);
+			}
 			await ctx.progress(
 				`Fetched Google Calendar events page ${String(pageNumber)}`,
 				{
 					stream: "events",
-					count: page.value.events.length,
+					count: page.events.length,
 				},
 			);
-			for (const event of page.value.events) {
+			for (const event of page.events) {
 				const record = eventRecord(calendarId, event);
 				if (cursor.shouldEmit(record)) {
 					await ctx.emitRecord("events", record);
 				}
 			}
-			pageToken = page.value.nextPageToken ?? undefined;
-			nextSyncToken = page.value.nextSyncToken ?? nextSyncToken;
+			pageToken = nextPageToken;
+			if (!pageToken) nextSyncToken = page.nextSyncToken;
 			return Boolean(pageToken);
 		},
 	});
@@ -272,17 +285,13 @@ async function syncCalendarEvents(args: {
 		});
 		return { fullResync: false, ...result };
 	} catch (error) {
-		const original =
-			error instanceof Error && "originalCause" in error
-				? error.originalCause
-				: error;
 		if (
 			!isSyncTokenExpired(error) &&
-			!(original instanceof SavedCalendarPageRejected)
+			!(error instanceof SavedCalendarPageRejected)
 		) {
 			throw error;
 		}
-		if (original instanceof SavedCalendarPageRejected && priorSyncToken) {
+		if (error instanceof SavedCalendarPageRejected && priorSyncToken) {
 			// Only the saved page position was rejected; the sync token may still
 			// be valid. Retry page 1 keeping it, so cancelled tombstones in the
 			// delta still arrive as deletions. Full-resync only if that retry
@@ -376,6 +385,34 @@ interface CalendarCollectOptions {
 	readonly maxPagesPerCalendar?: number;
 }
 
+function unreadableSuccess(error: unknown): boolean {
+	return (
+		error instanceof CalendarApiError &&
+		error.status >= 200 &&
+		error.status < 300
+	);
+}
+
+async function skipUnreadable(
+	ctx: CollectContext,
+	stream: "calendars" | "events",
+	reason:
+		| "calendar_list_malformed_page"
+		| "calendar_list_repeated_page_token"
+		| "calendar_events_malformed_page"
+		| "calendar_events_missing_pagination"
+		| "calendar_events_repeated_page_token",
+): Promise<void> {
+	await ctx.emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason,
+		recovery_hint: { action: "retry_by_runtime", retryable: true },
+		message:
+			"A Google Calendar page could not be read; the previous sync position was kept.",
+	});
+}
+
 export async function collectGoogleCalendar(
 	ctx: CollectContext,
 	options: CalendarCollectOptions = {},
@@ -415,10 +452,23 @@ export async function collectGoogleCalendar(
 		: new GoogleCalendarClient({ accessToken });
 
 	const state = (ctx.state as GoogleCalendarState) ?? {};
-	const calendars = await httpGovernor.request(
-		() => client.listCalendars(),
-		(value) => ({ status: 200, value }),
+	const calendars = await requestCalendar(() => client.listCalendars()).catch(
+		async (cause: unknown) => {
+			if (
+				!(cause instanceof CalendarListUnreadableError) &&
+				!unreadableSuccess(cause)
+			)
+				throw cause;
+			const reason =
+				cause instanceof CalendarListUnreadableError
+					? cause.reason
+					: "calendar_list_malformed_page";
+			if (wantsCalendars) await skipUnreadable(ctx, "calendars", reason);
+			if (wantsEvents) await skipUnreadable(ctx, "events", reason);
+			return null;
+		},
 	);
+	if (calendars === null) return;
 
 	// The manifest offers no resources or time_range selection on calendars,
 	// so the runtime never drops one.
@@ -426,7 +476,7 @@ export async function collectGoogleCalendar(
 		isSelected: neverDroppedBySelection,
 	});
 	if (wantsCalendars) {
-		for (const entry of calendars.value) {
+		for (const entry of calendars) {
 			const record = calendarRecord(entry);
 			if (calendarsCursor.shouldEmit(record)) {
 				await ctx.emitRecord("calendars", record);
@@ -447,10 +497,14 @@ export async function collectGoogleCalendar(
 	const nextEventsState: Record<string, EventsCalendarState> = {
 		...(state.events ?? {}),
 	};
-	const requiredCalendarIds = calendars.value.map((c) => c.id);
+	const requiredCalendarIds = calendars.map((c) => c.id);
 	const coveredCalendarIds: string[] = [];
+	let malformedEvents = false;
+	let refusedEvents = false;
+	let rateLimitedEvents = false;
+	let hasEventsCheckpoint = false;
 
-	for (const entry of calendars.value) {
+	for (const entry of calendars) {
 		const priorCalendarState = state.events?.[entry.id];
 		const eventsCursor = openFingerprintCursor(priorCalendarState, {
 			excludeFromFingerprint: [...EVENT_FINGERPRINT_EXCLUDE],
@@ -465,11 +519,30 @@ export async function collectGoogleCalendar(
 			maxPages: maxPagesPerCalendar,
 			priorSyncToken: priorCalendarState?.sync_token,
 			priorPageToken: priorCalendarState?.next_page_token,
-		}).catch((error: unknown) => {
-			const cause =
-				error instanceof Error && "originalCause" in error
-					? error.originalCause
-					: error;
+		}).catch(async (cause: unknown) => {
+			if (
+				cause instanceof CalendarEventsUnreadableError ||
+				unreadableSuccess(cause)
+			) {
+				malformedEvents = true;
+				await skipUnreadable(
+					ctx,
+					"events",
+					cause instanceof CalendarEventsUnreadableError
+						? cause.reason
+						: "calendar_events_malformed_page",
+				);
+				return null;
+			}
+			if (cause instanceof ConnectorRateLimitedError) {
+				rateLimitedEvents = true;
+				return null;
+			}
+			// A calendar-specific denial must not stop the remaining calendars.
+			if (cause instanceof CalendarApiError && cause.status === 403) {
+				refusedEvents = true;
+				return null;
+			}
 			if (
 				!(cause instanceof CalendarApiError) ||
 				!(
@@ -478,7 +551,7 @@ export async function collectGoogleCalendar(
 					(cause.status >= 500 && cause.status <= 599)
 				)
 			) {
-				throw error;
+				throw cause;
 			}
 			return null;
 		});
@@ -499,13 +572,37 @@ export async function collectGoogleCalendar(
 		) {
 			coveredCalendarIds.push(entry.id);
 		}
+		hasEventsCheckpoint = true;
+	}
+
+	if (refusedEvents) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "events",
+			reason: "calendar_events_access_denied",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			message:
+				"Google Calendar denied access to some events. The affected calendars kept their previous sync positions.",
+		});
+	}
+	if (rateLimitedEvents) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream: "events",
+			reason: "calendar_events_rate_limited",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			message:
+				"Google slowed some calendar reads. The affected calendars kept their previous sync positions.",
+		});
+	}
+	if (hasEventsCheckpoint) {
 		await ctx.emit({
 			type: "STATE",
 			stream: "events",
 			cursor: nextEventsState,
 		});
 	}
-
+	if (malformedEvents || refusedEvents || rateLimitedEvents) return;
 	await emitDetailCoverage(ctx, {
 		stream: "events",
 		stateStream: "events",

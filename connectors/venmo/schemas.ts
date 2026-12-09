@@ -86,6 +86,8 @@ const transactionCounterpartySchema = z
 
 export const transactionsSchema = z.object({
 	id: z.string().regex(NUMERIC_ID_RE, "id must be a numeric story id"),
+	title: nullablePdppSafeText.optional(),
+	counterparty_name: nullablePdppSafeText.optional(),
 	payment_id: z
 		.string()
 		.regex(PAYMENT_ID_RE, "payment_id must be alphanumeric")

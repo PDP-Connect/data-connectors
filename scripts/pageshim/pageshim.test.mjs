@@ -1521,14 +1521,29 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 		connector: "oura_browser",
 		outfile: join(out, "oura_browser-failed-window.js"),
 	});
-	const resolve = (raw) =>
-		new URL(raw).origin === "https://api.ouraring.com"
-			? {
-					status: 500,
-					contentType: "application/json",
-					body: JSON.stringify({ error: "fixture unavailable" }),
-				}
-			: resolveFixture(raw);
+	let validations = 0;
+	let failedCollectionReads = 0;
+	const resolve = (raw) => {
+		const url = new URL(raw);
+		if (url.origin !== "https://api.ouraring.com") return resolveFixture(raw);
+		const start = url.searchParams.get("start_date");
+		// The cached-token probe is a zero-width daily-activity window. Let
+		// it validate the credential; only the inventory reads are failing.
+		if (
+			url.pathname === "/v2/usercollection/daily_activity" &&
+			start !== null &&
+			start === url.searchParams.get("end_date")
+		) {
+			validations += 1;
+			return resolveFixture(raw);
+		}
+		failedCollectionReads += 1;
+		return {
+			status: 500,
+			contentType: "application/json",
+			body: JSON.stringify({ error: "fixture unavailable" }),
+		};
+	};
 	const r = await runHarness({
 		bundle: built.outfile,
 		fixtures: { ...c.fixtures, resolve },
@@ -1536,6 +1551,8 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 	});
 	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 	assert.match(r.data.status, /^Partial:/);
+	assert.ok(validations > 0, "the credential was verified");
+	assert.ok(failedCollectionReads > 0, "inventory reads exercised the intended failure");
 	assert.deepEqual(
 		r.result.errors.map((e) => [e.scope, e.disposition]),
 		[
@@ -1544,7 +1561,10 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 			["oura.activity", "omitted"],
 		],
 	);
-	for (const e of r.result.errors) assert.match(e.reason, /did not prove complete coverage/);
+	for (const e of r.result.errors) {
+		assert.match(e.reason, /did not prove complete coverage/);
+		assert.equal(r.states?.[e.scope], undefined);
+	}
 });
 
 test("harness rejects a page member the host does not offer", {
@@ -1746,9 +1766,8 @@ test("anthropic: export paths on the PageShim host", {
 		}
 	});
 
-	// An account with no projects: the thin host must still get both project
-	// scopes, empty, or it cannot tell "none" from "not collected".
-	await t.test("streamed result sends confirmed-empty project scopes", async () => {
+	// A flat archive with no project entries does not establish empty inventory.
+	await t.test("streamed result skips absent project scopes", async () => {
 		const streamBundle = await buildPageshim({
 			connector: "anthropic",
 			outfile: join(out, "anthropic-streamed-no-projects.js"),
@@ -1774,7 +1793,10 @@ test("anthropic: export paths on the PageShim host", {
 			});
 			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 			assert.equal(r.streamResult?.completed, true);
-			assert.deepEqual(r.streamDone.errors, []);
+			assert.deepEqual(
+				r.streamDone.errors.filter(({ code }) => code === "export_projects_missing").map(({ scope }) => scope),
+				["claude.projects", "claude.project_documents"],
+			);
 			const streamed = Object.fromEntries(
 				Object.entries(r.streamScopeFiles).map(([scope, path]) => [
 					scope,
@@ -1786,8 +1808,6 @@ test("anthropic: export paths on the PageShim host", {
 				"claude.account_plan": 1,
 				"claude.conversations": 1,
 				"claude.messages": 0,
-				"claude.projects": 0,
-				"claude.project_documents": 0,
 			});
 		} finally {
 			rmSync(spool, { recursive: true, force: true });
@@ -2179,6 +2199,46 @@ test("anthropic: host-merged eight-part export", {
 			});
 		}
 	}
+
+	await t.test("a part timeout keeps readable records and leaves the merged export incomplete", async () => {
+		const { projects: _missingPart, ...readableParts } = parts;
+		fx.reset({ zip: fx.zipOf(Object.assign({}, ...Object.values(readableParts))) });
+		const synced_at = "2026-01-01T00:00:00.000Z";
+		const pending_export = {
+			organization_id: fx.ORG,
+			nonce: fx.NONCE,
+			requested_at: time,
+		};
+		const prior = { synced_at, pending_export };
+		const run = await runHarness({
+			bundle: built.outfile,
+			scopes: c.scopes,
+			fixtures: c.fixtures,
+			initialState: { "claude.conversations": prior },
+			archivePartialErrors: [{
+				part: String(manifest.data_files.findIndex(({ category }) => category === "projects") + 1),
+				reason: "timeout",
+			}],
+			resultStreaming: true,
+			resultSpoolDirectory: spool,
+		});
+
+		assertCleanRun(run);
+		assert.deepEqual(run.ret, { ok: true });
+		assert.equal(run.calls.captureDownload, 1);
+		assert.equal(run.calls.extractZipEntries, 1);
+		assert.ok(run.calls.readZipEntryChunk > 0);
+		assert.deepEqual(run.states["claude.conversations"], prior);
+		assert.deepEqual(run.stateMessages, []);
+		assert.ok(run.streamScopeFiles["claude.conversations"]);
+		assert.ok(run.streamScopeFiles["claude.messages"]);
+		assert.equal(run.streamScopeFiles["claude.projects"], undefined);
+		assert.equal(run.streamScopeFiles["claude.project_documents"], undefined);
+		assert.deepEqual(run.streamDone.covered, ["account_plan"]);
+		assert.deepEqual(run.streamDone.errors.map(({ scope }) => scope).sort(),
+			c.scopes.filter((scope) => scope !== "claude.account_plan").sort());
+		assert.ok(run.streamDone.errors.every(({ recovery_hint }) => recovery_hint?.retryable === true));
+	});
 });
 
 // resultStreaming models the thin host, which offers page.input.
@@ -2202,6 +2262,7 @@ test(`anthropic: eight-part split export reads only supported parts through boun
 		built.outfile,
 		`"use strict";\n${readFileSync(built.outfile, "utf8")}`,
 	);
+	const accountId = "multipart-fixture-account";
 	const partData = [
 		{
 			category: "conversations",
@@ -2245,7 +2306,7 @@ test(`anthropic: eight-part split export reads only supported parts through boun
 		},
 		{
 			category: "light_metadata",
-			entry: ["users.json", [{ full_name: "Sample User" }]],
+			entry: ["users.json", [{ uuid: accountId, full_name: "Sample User" }]],
 		},
 	];
 	const manifest = JSON.parse(readFileSync(
@@ -2265,6 +2326,13 @@ test(`anthropic: eight-part split export reads only supported parts through boun
 		...c.fixtures,
 		resolve(raw) {
 			const url = new URL(raw);
+			if (url.pathname === "/api/account") {
+				return {
+					status: 200,
+					contentType: "application/json",
+					body: JSON.stringify({ uuid: accountId }),
+				};
+			}
 			if (
 				url.pathname ===
 				"/api/organizations/org-syn-0000-0000-0000-000000000001/export_data"
@@ -2896,20 +2964,38 @@ test("strava_browser: records and fail-closed paths on the PageShim host", {
 	await t.test(
 		"a list whose activities are all unreadable reports the scope as not answered",
 		async () => {
-			const r = await thinHost(
-				firstPage({
-					status: 200,
-					contentType: "application/json",
-					body: JSON.stringify({
-						models: [{ id: 1 }, { id: 2, start_time: "yesterday" }],
-						page: 1,
-						perPage: 20,
-						total: 2,
-					}),
+			const expectedSinglePage = firstPage({
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({
+					models: [{ id: 1 }, { id: 2, start_time: "yesterday" }],
+					page: 1,
+					perPage: 20,
+					total: 2,
 				}),
-				"strava-page1-unreadable",
-			);
+			});
+			const requests = [];
+			const r = await thinHost((raw) => {
+				const url = new URL(raw);
+				if (
+					url.pathname === "/athlete/training_activities" &&
+					url.searchParams.get("per_page") !== "1"
+				) {
+					requests.push(url.searchParams.get("page"));
+					// Diagnose an unnecessary next read immediately, rather than
+					// letting a repeated fixture consume the parent timeout.
+					if (requests.length > 1) {
+						return {
+							status: 503,
+							contentType: "text/html",
+							body: "<html>Unexpected page</html>",
+						};
+					}
+				}
+				return expectedSinglePage(raw);
+			}, "strava-page1-unreadable");
 			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+			assert.deepEqual(requests, ["1"]);
 			assert.deepEqual(r.data.scopeCounts, {
 				"strava.activities": { found: 0, ok: false },
 			});
@@ -3692,6 +3778,28 @@ test("oura_browser: cached API token works after the portal cookie expires", { t
   assert.equal(r.data.error, undefined, r.log.slice(-20).join("\n"));
   assert.deepEqual(r.result.errors, []);
   assert.deepEqual(r.result.exportSummary, c.exportSummary);
+});
+
+test("oura_browser: a signed-out cached grant outage does not open mobile login", { timeout: 180_000 }, async () => {
+  const { pageshimCase: c, cachedTokenWithoutCookieFixtures } = await import("./fixtures/oura_browser.mjs");
+  const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-cached-outage.js") });
+  const base = cachedTokenWithoutCookieFixtures;
+  const fixtures = {
+    ...base,
+    resolve(raw) {
+      if (new URL(raw).origin === "https://api.ouraring.com")
+        return { status: 503, contentType: "application/json", body: JSON.stringify({ error: "unavailable" }) };
+      return base.resolve(raw);
+    },
+  };
+  const r = await runHarness({ bundle: built.outfile, fixtures, scopes: c.scopes,
+    loginAfterMs: Number.POSITIVE_INFINITY, loginWaitMs: 100 });
+  assert.equal(r.calls.showBrowser, undefined, "an outage must not open interactive login");
+  assert.equal(r.calls.promptUser, undefined, "an outage must not prompt for credentials");
+  assert.match(r.data.error ?? "", /oura_token_unverifiable/);
+  assert.equal(r.result?.errors[0]?.code, "oura_token_unverifiable");
+  assert.deepEqual(r.result?.errors[0]?.recovery_hint, { action: "retry_by_runtime", retryable: true });
+  assert.deepEqual(r.states, {});
 });
 
 test("oura_browser: an unproven API v2 page upserts read rows without STATE on both hosts", { timeout: 180_000 }, async () => {
@@ -4852,44 +4960,4 @@ test("chatgpt: a phone run saves its checkpoints and the next run resumes from t
 		fx.pageshimCase.emptyExportSummary,
 		"nothing changed since the saved checkpoint, so nothing is collected again",
 	);
-});
-
-test("Claude pending export keeps its resume reference without proving scope coverage", async () => {
-	const { CollectionOutcome } = await import("./collection-outcome.ts");
-	const { deferPendingClaudeExport } = await import("./anthropic-export-pending.ts");
-	const cursor = {
-		synced_at: "2026-01-01T00:00:00Z",
-		pending_export: {
-			organization_id: "fixture-org",
-			nonce: "fixture-nonce",
-			requested_at: "2026-01-02T00:00:00Z",
-		},
-	};
-	const finish = (transform, reason = "export_pending", retryable = true) => {
-		const staged = new CollectionOutcome("claude.", ["conversations", "messages"]);
-		staged.checkpoint("conversations", cursor);
-		for (const stream of ["conversations", "messages"]) {
-			staged.skip(transform({
-				type: "SKIP_RESULT",
-				stream,
-				reason,
-				message: "Export is still pending.",
-				recovery_hint: { action: "retry_by_runtime", retryable },
-			}));
-		}
-		return staged.finalize(new Set(), new Set());
-	};
-	assert.equal(finish((message) => message).streams[0].checkpoint, undefined);
-	const pending = finish(deferPendingClaudeExport);
-	assert.deepEqual(pending.streams[0].checkpoint, { cursor });
-	assert.equal(pending.streams[1].checkpoint, undefined);
-	assert.ok(pending.streams.every((stream) => !stream.confirmedEmptyInventory));
-	assert.equal(pending.partial, true);
-	for (const error of pending.errors) {
-		assert.equal(error.code, "export_pending_deferred");
-		assert.equal(error.errorClass, "partial");
-		assert.deepEqual(error.recovery_hint, { action: "retry_by_runtime", retryable: true });
-	}
-	assert.equal(finish(deferPendingClaudeExport, "export_manifest_incomplete").streams[0].checkpoint, undefined);
-	assert.equal(finish(deferPendingClaudeExport, "export_pending", false).streams[0].checkpoint, undefined);
 });

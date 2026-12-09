@@ -16,6 +16,7 @@
 import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
 import { z } from "zod";
 import { makeValidateRecord } from "../../packages/polyfill-connectors/src/schema-registry.ts";
+import { isIsoDateTime } from "./parsers.ts";
 import { INLINE_TEXT_MAX_UNITS } from "./safe-escape.ts";
 
 // Text fields carry the pdpp-safe-escape-v1 encoding (see safe-escape.ts). The
@@ -23,14 +24,12 @@ import { INLINE_TEXT_MAX_UNITS } from "./safe-escape.ts";
 // over it is left absent, never cut.
 const encodedText = pdppSafeText.max(INLINE_TEXT_MAX_UNITS);
 
-// Module-scoped regex (Biome useTopLevelRegex).
-const ISO_DT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
 const PLAN_TYPE_RE = /^[a-z][a-z_-]{0,39}$/;
 
 const idSchema = z.string().min(1).max(128);
 const isoDateTimeNullable = z
 	.string()
-	.regex(ISO_DT_RE, "must be an ISO-8601 datetime")
+	.refine(isIsoDateTime, "must be an ISO-8601 datetime")
 	.nullable();
 
 export const conversationsSchema = z.object({
