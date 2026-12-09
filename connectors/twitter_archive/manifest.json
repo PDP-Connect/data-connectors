@@ -23,6 +23,30 @@
 		},
 		"environment_variables": ["TWITTER_ARCHIVE_DIR"]
 	},
+	"setup": {
+		"modality": "manual_or_upload",
+		"manual_or_upload": {
+			"label": "X (Twitter) archive",
+			"description": "Request your data archive from X, then put its unzipped data folder in the import folder.",
+			"acquisition_methods": [
+				{
+					"label": "Request your archive from X",
+					"platform": "web",
+					"posture": "primary",
+					"detail": "On x.com open Settings and privacy > Your account > Download an archive of your data, confirm it is you, and request the archive. Download the .zip when X tells you it is ready.",
+					"help_url": "https://x.com/settings/download_your_data"
+				},
+				{
+					"label": "Unzip it into the import folder",
+					"platform": "device",
+					"posture": "primary",
+					"detail": "Unzip the download and put its data folder, which holds tweets.js, in the import folder."
+				}
+			],
+			"import_dir_env_var": "TWITTER_ARCHIVE_DIR",
+			"help_text": "X has no account API this source can use. It reads the archive you request yourself from the import folder."
+		}
+	},
 	"capabilities": {
 		"human_interaction": [],
 		"refresh_policy": {

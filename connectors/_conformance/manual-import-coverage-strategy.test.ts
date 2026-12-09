@@ -67,10 +67,14 @@ test("every manual-upload connector is discoverable by setup modality", () => {
 	// would silently empty and every assertion below would vacuously pass.
 	assert.deepEqual(found, [
 		"apple-health",
+		"apple-photos",
 		"fitbit",
 		"google-maps",
+		"google-takeout",
+		"ical",
 		"netflix-export",
 		"strava",
+		"twitter-archive",
 		"whatsapp",
 		"youtube-takeout",
 	]);

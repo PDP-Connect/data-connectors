@@ -3974,7 +3974,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -3985,6 +3985,24 @@
 						"filesystem": {
 							"required": true
 						}
+					},
+					"environment_variables": ["APPLE_PHOTOS_EXPORT_DIR"]
+				},
+				"setup": {
+					"modality": "manual_or_upload",
+					"manual_or_upload": {
+						"label": "Photos library export",
+						"description": "Export your photos and videos from the Photos app on a Mac, then put the exported files in the import folder.",
+						"acquisition_methods": [
+							{
+								"label": "Export from the Photos app on a Mac",
+								"platform": "device",
+								"posture": "primary",
+								"detail": "In Photos on your Mac, select the photos and videos you want, then choose File > Export > Export Unmodified Originals. Pick a new folder, click Export, and put the exported files in the import folder."
+							}
+						],
+						"import_dir_env_var": "APPLE_PHOTOS_EXPORT_DIR",
+						"help_text": "Apple Photos has no account sign-in this source can use. It reads the photo and video files you exported yourself into the import folder."
 					}
 				},
 				"capabilities": {
@@ -15028,7 +15046,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -15044,6 +15062,30 @@
 						}
 					},
 					"environment_variables": ["GOOGLE_TAKEOUT_DIR"]
+				},
+				"setup": {
+					"modality": "manual_or_upload",
+					"manual_or_upload": {
+						"label": "Google Takeout export",
+						"description": "Request an export of your Google data from Google Takeout, then put the unzipped folders in the import folder.",
+						"acquisition_methods": [
+							{
+								"label": "Request an export from Google Takeout",
+								"platform": "takeout",
+								"posture": "primary",
+								"detail": "Go to takeout.google.com, choose the data you want (Location History, YouTube and YouTube Music, My Activity, Google Photos), and create the export. Download the .zip when Google tells you it is ready.",
+								"help_url": "https://takeout.google.com/"
+							},
+							{
+								"label": "Unzip it into the import folder",
+								"platform": "device",
+								"posture": "primary",
+								"detail": "Unzip the download and put the folders inside it, such as My Activity and Google Photos, directly in the import folder."
+							}
+						],
+						"import_dir_env_var": "GOOGLE_TAKEOUT_DIR",
+						"help_text": "Google Takeout is an export you request yourself, with no sign-in used here. This source reads the unzipped export from the import folder."
+					}
 				},
 				"capabilities": {
 					"human_interaction": [],
@@ -16446,6 +16488,30 @@
 						}
 					},
 					"environment_variables": ["ICAL_IMPORT_DIR", "ICAL_SUBSCRIPTION_URL"]
+				},
+				"setup": {
+					"modality": "manual_or_upload",
+					"manual_or_upload": {
+						"label": "Calendar export (.ics)",
+						"description": "Export a calendar from your calendar app as an .ics file, then put the file in the import folder.",
+						"acquisition_methods": [
+							{
+								"label": "Export from Apple Calendar",
+								"platform": "device",
+								"posture": "primary",
+								"detail": "In Calendar on your Mac, select a calendar, choose File > Export > Export, and save the .ics file. Put it in the import folder."
+							},
+							{
+								"label": "Export from Google Calendar",
+								"platform": "web",
+								"posture": "secondary",
+								"detail": "In Google Calendar on the web, open Settings > Import & export > Export. Unzip the download and put the .ics files in the import folder."
+							}
+						],
+						"accepted_file_extensions": [".ics"],
+						"import_dir_env_var": "ICAL_IMPORT_DIR",
+						"help_text": "Calendar apps can export an .ics file with no sign-in. This source reads the .ics files in the import folder; a calendar shared as a web link can be read from its link instead."
+					}
 				},
 				"capabilities": {
 					"human_interaction": [],
@@ -28956,6 +29022,30 @@
 						}
 					},
 					"environment_variables": ["TWITTER_ARCHIVE_DIR"]
+				},
+				"setup": {
+					"modality": "manual_or_upload",
+					"manual_or_upload": {
+						"label": "X (Twitter) archive",
+						"description": "Request your data archive from X, then put its unzipped data folder in the import folder.",
+						"acquisition_methods": [
+							{
+								"label": "Request your archive from X",
+								"platform": "web",
+								"posture": "primary",
+								"detail": "On x.com open Settings and privacy > Your account > Download an archive of your data, confirm it is you, and request the archive. Download the .zip when X tells you it is ready.",
+								"help_url": "https://x.com/settings/download_your_data"
+							},
+							{
+								"label": "Unzip it into the import folder",
+								"platform": "device",
+								"posture": "primary",
+								"detail": "Unzip the download and put its data folder, which holds tweets.js, in the import folder."
+							}
+						],
+						"import_dir_env_var": "TWITTER_ARCHIVE_DIR",
+						"help_text": "X has no account API this source can use. It reads the archive you request yourself from the import folder."
+					}
 				},
 				"capabilities": {
 					"human_interaction": [],
