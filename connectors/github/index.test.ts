@@ -81,6 +81,29 @@ function mockFetch(t: TestContext, implementation: GithubFetch): void {
 }
 
 /**
+ * `/issues` returns `items`; the owner has no authored issues outside it, so
+ * `/user` answers with a login and `/search/issues` with an empty result.
+ */
+function mockIssuesFetch(t: TestContext, items: unknown[]): void {
+	mockFetch(t, (input: string | URL | Request) => {
+		const url = typeof input === "string" ? input : input.toString();
+		if (url.endsWith("/user")) {
+			return Promise.resolve(
+				jsonResponse({
+					id: 42,
+					login: "octocat",
+					created_at: "2026-01-01T00:00:00Z",
+				}),
+			);
+		}
+		if (url.includes("/search/issues")) {
+			return Promise.resolve(jsonResponse({ total_count: 0, items: [] }));
+		}
+		return Promise.resolve(jsonResponse(items));
+	});
+}
+
+/**
  * `collectUser` also makes one unauthenticated, ungoverned fetch to the
  * public profile page (`https://github.com/{login}`, achievements scrape) in
  * addition to the REST `/user` call. Route by host so that call gets a
@@ -600,6 +623,20 @@ test("resolvePrSearchWindows: missing account created_at floors at current year 
 
 // ─── Search-cap windowing: integration through collectPullRequests ───────
 
+/** True when the query's `created:` range covers `instant` (inclusive). */
+function windowHolds(query: string, instant: string): boolean {
+	const match = /created:(\S+?)\.\.(\S+)/.exec(query);
+	if (!match) {
+		return true;
+	}
+	const toMs = (value: string, end: boolean) =>
+		Date.parse(
+			value.length === 10 ? `${value}T${end ? "23:59:59" : "00:00:00"}Z` : value,
+		);
+	const at = Date.parse(instant);
+	return toMs(match[1] ?? "", false) <= at && at <= toMs(match[2] ?? "", true);
+}
+
 interface WindowedPrFetch {
 	/** Every /search/issues query path the connector issued, in order. */
 	searchPaths: string[];
@@ -639,6 +676,11 @@ function installWindowedPrFetch(
 				: Number.NaN;
 			const items = itemsByYear[year] ?? [];
 			const total = totalCountByYear[year] ?? items.length;
+			// A total at or above the search cap belongs to the one instant the
+			// items were created at, so the connector must split down to it.
+			if (total >= 1000 && !windowHolds(decoded, `${String(year)}-06-15T00:00:00Z`)) {
+				return Promise.resolve(jsonResponse({ total_count: 0, items: [] }));
+			}
 			return Promise.resolve(jsonResponse({ total_count: total, items }));
 		}
 		if (/\/repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(url)) {
@@ -728,7 +770,10 @@ test("collectPullRequests: a window over the search cap fails without a checkpoi
 
 	// Records that WERE reachable are still emitted.
 	assert.equal(records.filter((r) => r.stream === "pull_requests").length, 2);
-	assert.equal(fetchHandle.searchPaths.length, 1);
+	assert.ok(
+		fetchHandle.searchPaths.length > 20,
+		"the over-cap window is split repeatedly",
+	);
 	// Exactly one cap-truncation gap, counts only (no PR identifiers).
 	const capSkip = skips.find((s) => s.reason === "pr_search_cap_truncated");
 	assert.ok(capSkip, "expected a pr_search_cap_truncated SKIP_RESULT");
@@ -764,8 +809,9 @@ test("collectPullRequests: windows under the cap emit no cap gap (honest only wh
 
 	await collectPullRequests(ctx);
 
-	// total_count exactly at the cap is reachable (the cap is ~1000 inclusive);
-	// only strictly-greater trips the gap.
+	// A total of exactly 1000 is split further, and the single-second window
+	// that holds it is reachable in full (the cap is ~1000 inclusive); only a
+	// strictly-greater total that cannot be split trips the gap.
 	assert.equal(
 		skips.filter((s) => s.reason === "pr_search_cap_truncated").length,
 		0,
@@ -811,7 +857,10 @@ test("collectPullRequests: incremental run (cursor set) issues one unwindowed up
 		return Promise.resolve(jsonResponse({}));
 	});
 	const { ctx, records } = makeCtx(["pull_requests"], {
-		pull_requests: { last_updated_at: "2026-05-03T00:30:00+05:30" },
+		pull_requests: {
+			last_updated_at: "2026-05-03T00:30:00+05:30",
+			full_read_v: 1,
+		},
 	});
 
 	await collectPullRequests(ctx);
@@ -931,15 +980,11 @@ test("collectStarred: dropped malformed entries make considered exceed collected
 });
 
 test("collectIssues: until-filtered issues are considered-not-collected (considered > collected)", async (t: TestContext) => {
-	mockFetch(t, () =>
-		Promise.resolve(
-			jsonResponse([
-				issueItem(1, "2026-06-01T00:00:00Z"),
-				issueItem(2, "2026-06-10T00:00:00Z"),
-				issueItem(3, "2026-05-01T00:00:00Z"),
-			]),
-		),
-	);
+	mockIssuesFetch(t, [
+		issueItem(1, "2026-06-01T00:00:00Z"),
+		issueItem(2, "2026-06-10T00:00:00Z"),
+		issueItem(3, "2026-05-01T00:00:00Z"),
+	]);
 	const { ctx, records, coverages } = makeCtx(["issues"]);
 	// until cutoff excludes the two issues updated at/after it; they were still
 	// fetched and weighed → considered counts them, collected does not.
@@ -1228,15 +1273,11 @@ test("collectStarred: zero drops → covered === considered (steady state proves
 });
 
 test("collectIssues: considered > collected (until-filtered) but fully covered — proves complete, not partial", async (t: TestContext) => {
-	mockFetch(t, () =>
-		Promise.resolve(
-			jsonResponse([
-				issueItem(1, "2026-06-01T00:00:00Z"),
-				issueItem(2, "2026-06-10T00:00:00Z"),
-				issueItem(3, "2026-05-01T00:00:00Z"),
-			]),
-		),
-	);
+	mockIssuesFetch(t, [
+		issueItem(1, "2026-06-01T00:00:00Z"),
+		issueItem(2, "2026-06-10T00:00:00Z"),
+		issueItem(3, "2026-05-01T00:00:00Z"),
+	]);
 	const { ctx, records, coverages } = makeCtx(["issues"]);
 	ctx.requested.set("issues", {
 		name: "issues",
@@ -1806,7 +1847,7 @@ for (const failure of ["429", "transport"] as const) {
 			replay.states,
 			[
 				{
-					cursor: { last_updated_at: "2026-05-02T00:00:00Z" },
+					cursor: { last_updated_at: "2026-05-02T00:00:00Z", full_read_v: 1 },
 					stream: REPLAY_STREAM,
 				},
 			],

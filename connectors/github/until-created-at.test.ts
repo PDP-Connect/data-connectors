@@ -54,9 +54,19 @@ function makeCtx(stream: string): {
 }
 
 function mockList(t: TestContext, items: unknown[]): void {
-	t.mock.method(globalThis, "fetch", () =>
-		Promise.resolve(new Response(JSON.stringify(items), { status: 200 })),
-	);
+	t.mock.method(globalThis, "fetch", (input: string | URL | Request) => {
+		const { pathname } = new URL(
+			input instanceof Request ? input.url : String(input),
+		);
+		// Search finds no authored issues beyond the list under test.
+		const body =
+			pathname === "/user"
+				? { id: 42, login: "octocat" }
+				: pathname === "/search/issues"
+					? { total_count: 0, items: [] }
+					: items;
+		return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+	});
 }
 
 const item = (id: number, created: string, updated: string) => ({
@@ -79,7 +89,10 @@ test("collectIssues: until applies to created_at, and the cursor stays below unt
 	const { ctx, ids, cursor } = makeCtx("issues");
 	await collectIssues(ctx);
 	assert.deepEqual(ids().sort(), [1, 3].map(String).sort());
-	assert.deepEqual(cursor(), { last_updated_at: "2026-06-04T23:59:59.000Z" });
+	assert.deepEqual(cursor(), {
+		last_updated_at: "2026-06-04T23:59:59.000Z",
+		full_read_v: 1,
+	});
 });
 
 test("collectGists: until applies to created_at", async (t) => {
