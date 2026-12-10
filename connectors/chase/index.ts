@@ -74,6 +74,7 @@ import { attachDownloadQueue } from "../../packages/polyfill-connectors/src/down
 import {
 	type FingerprintCursor,
 	openFingerprintCursor,
+	runtimeSelection,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import type {
 	CaptureSession,
@@ -1775,6 +1776,19 @@ export function readPriorTransactionFingerprints(
 	return out;
 }
 
+/** The `transactions` fingerprint cursor, gated by the runtime's selection so
+ *  a transaction the runtime drops is never marked as already sent. */
+export function openTransactionsFingerprintCursor(
+	startState: Record<string, unknown>,
+	isRecordSelected: BrowserCollectContext["isRecordSelected"],
+): FingerprintCursor {
+	return openFingerprintCursor(startState.transactions, {
+		excludeFromFingerprint: ["fetched_at", "source"],
+		isSelected: runtimeSelection(isRecordSelected, "transactions"),
+		priorFingerprints: readPriorTransactionFingerprints(startState),
+	});
+}
+
 /**
  * Emit one `transactions` record per QFX tx, maintain the per-account
  * max_seen_date cursor, and skip rows with no date.
@@ -3240,10 +3254,7 @@ if (isMainModule(import.meta.url)) {
 			// transactions is a partial incremental scan (see
 			// emitTransactionsForAccount).
 			const transactionsFingerprintCursor = requested.has("transactions")
-				? openFingerprintCursor(startState.transactions, {
-						excludeFromFingerprint: ["fetched_at", "source"],
-						priorFingerprints: readPriorTransactionFingerprints(startState),
-					})
+				? openTransactionsFingerprintCursor(startState, ctx.isRecordSelected)
 				: undefined;
 
 			// Per-row fingerprint cursor for `current_activity` (excludes the
@@ -3255,6 +3266,10 @@ if (isMainModule(import.meta.url)) {
 			const currentActivityFingerprintCursor = requested.has("current_activity")
 				? openFingerprintCursor(startState.current_activity, {
 						excludeFromFingerprint: ["fetched_at"],
+						isSelected: runtimeSelection(
+							ctx.isRecordSelected,
+							"current_activity",
+						),
 						priorFingerprints: readPriorCurrentActivityFingerprints(startState),
 					})
 				: undefined;
@@ -3374,6 +3389,7 @@ if (isMainModule(import.meta.url)) {
 						startState.accounts,
 						{
 							excludeFromFingerprint: ["fetched_at"],
+							isSelected: runtimeSelection(ctx.isRecordSelected, "accounts"),
 							priorFingerprints: readPriorAccountFingerprints(startState),
 						},
 					);
@@ -3412,6 +3428,7 @@ if (isMainModule(import.meta.url)) {
 					const statementsFingerprintCursor = openFingerprintCursor(
 						startState.statements,
 						{
+							isSelected: runtimeSelection(ctx.isRecordSelected, "statements"),
 							resolveExcludeFromFingerprint: statementFingerprintExcludeKeys,
 							priorFingerprints: readPriorStatementFingerprints(startState),
 						},

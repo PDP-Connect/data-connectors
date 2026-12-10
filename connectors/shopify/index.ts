@@ -88,7 +88,7 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { openFingerprintCursor, runtimeSelection } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	createOrderHistoryApiReader,
 	fetchOrderHistoryPageInPage,
@@ -1359,6 +1359,7 @@ function resolveOrderIdentity(order: ParsedOrder): string | null {
 export interface CollectShopifyArgs {
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	progress: BrowserCollectContext["progress"];
 	readCache: () => Promise<ApolloCache | null>;
 	readDomOrders?: () => Promise<ParsedOrder[] | DomOrderCoverage>;
@@ -1531,6 +1532,7 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 	const {
 		emit,
 		emitRecord,
+		isRecordSelected,
 		progress,
 		readCache,
 		readDomOrders,
@@ -1793,7 +1795,9 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 		return;
 	}
 
-	const cursor = openFingerprintCursor(state[ORDERS_STREAM]);
+	const cursor = openFingerprintCursor(state[ORDERS_STREAM], {
+		isSelected: runtimeSelection(isRecordSelected, ORDERS_STREAM),
+	});
 	const validRecords: RecordData[] = [];
 	let invalidShapeCount = 0;
 	const schemaIssues: Array<{ path: string; message: string }> = [];
@@ -2090,6 +2094,7 @@ export async function collect(
 	options: { wait?: (ms: number) => Promise<void> } = {},
 ): Promise<void> {
 	const { page, emit, emitRecord, progress, requested, state } = ctx;
+	const isRecordSelected = ctx.isRecordSelected;
 	const runDeadlineAt = Date.now() + DEFAULT_RUN_BUDGET_MS;
 	const navigationStartedAt = Date.now();
 	await withBrowserOperationBudget(
@@ -2137,6 +2142,7 @@ export async function collect(
 	await collectShopify({
 		emit,
 		emitRecord,
+		...(isRecordSelected ? { isRecordSelected } : {}),
 		progress,
 		requested,
 		reportStreamFailure: ctx.reportStreamFailure,

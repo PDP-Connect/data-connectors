@@ -1951,10 +1951,11 @@ export function readPriorLabelFingerprints(
  * each run, accumulating ~269 versions per label of byte-identical
  * history.
  */
-async function emitLabelsStream(
+export async function emitLabelsStream(
 	client: ImapFlow,
 	emitRecord: EmitRecordFn,
 	state: Record<string, unknown>,
+	requested?: ReadonlyMap<string, StreamRequest>,
 ): Promise<void> {
 	// `labels` is keyed by `name`, not `id`, and the stored record body has
 	// no `id` field. The fingerprint cursor keys on `data.id`, so we pass a
@@ -1965,6 +1966,7 @@ async function emitLabelsStream(
 	// the stored `record_json` (no `id`) with an empty exclude set.
 	const cursor = openFingerprintCursor(state, {
 		excludeFromFingerprint: ["id"],
+		isSelected: selectedByResources(requested, "labels"),
 		priorFingerprints: readPriorLabelFingerprints(state),
 	});
 	const mailboxes: ListResponse[] = await client.list();
@@ -5024,6 +5026,10 @@ export async function runAllMailPasses(
 		// default `fingerprints` key, so the prior map is decoded by the
 		// gmail-local reader and handed in via `priorFingerprints`.
 		const threadCursor = openFingerprintCursor(state, {
+			// Same resource drop `makeEmitRecord` applies. The message-progress
+			// checkpoint still blocks re-reading a widened thread on an unchanged
+			// mailbox; that part is open.
+			isSelected: selectedByResources(deps.requested, "threads"),
 			priorFingerprints: readPriorThreadFingerprints(state),
 		});
 		const threadMetas = metas.filter((m) =>
@@ -5327,6 +5333,18 @@ async function emitPageEvidence(
 
 // ─── emitRecord factory ─────────────────────────────────────────────────
 
+/** The same resource gate `makeEmitRecord` applies, for the fingerprint cursor:
+ *  a record this rejects is never sent, so its fingerprint must not be saved. */
+function selectedByResources(
+	requested: ReadonlyMap<string, StreamRequest> | undefined,
+	stream: string,
+): (data: Record<string, unknown>) => boolean {
+	const scope = requested?.get(stream);
+	const resources = scope ? resourceSet(scope) : null;
+	return (data) =>
+		resources === null || resources.has(String(data.id ?? data.name));
+}
+
 export function makeEmitRecord(
 	resFilters: Map<string, Set<string> | null>,
 	emittedAt: string,
@@ -5442,7 +5460,7 @@ async function main(): Promise<void> {
 		});
 
 		if (requested.has("labels") && !recoveryOnly) {
-			await emitLabelsStream(client, emitRecord, state);
+			await emitLabelsStream(client, emitRecord, state, requested);
 		}
 
 		const allMail = await findAllMailbox(client);

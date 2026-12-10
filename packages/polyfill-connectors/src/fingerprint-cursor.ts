@@ -59,6 +59,9 @@ export interface CarryForwardCursor<T> {
 	 *  run, every prior id is dropped — the correct outcome for a requested
 	 *  full-scan stream that returned zero records. */
 	dropUnseenIds: () => void;
+	/** Mark this id as observed without changing its stored value, so a prune
+	 *  does not drop it. For a record the run saw but did not send. */
+	keep: (id: string) => void;
 	/** Record this id's fingerprint into the next-run map and the seen-set.
 	 *  Carry-forward and prune both depend on every observed id passing
 	 *  through here, even when the connector decides not to emit the record. */
@@ -93,6 +96,9 @@ export function openCarryForwardCursor<T>(
 		prior(id: string): T | undefined {
 			return prior.get(id);
 		},
+		keep(id: string): void {
+			seen.add(id);
+		},
 		note(id: string, value: T): void {
 			next.set(id, value);
 			seen.add(id);
@@ -117,6 +123,21 @@ export function openCarryForwardCursor<T>(
 	};
 }
 
+/** The explicit "selection never drops this stream's records" gate. Use it
+ *  only where the stream's manifest offers no resources or time_range
+ *  selection, and say so in a comment at the call site. */
+export const neverDroppedBySelection = (_data: RecordData): boolean => true;
+
+/** The runtime's own selection decision for one stream, as a cursor gate.
+ *  `isRecordSelected` is `ctx.isRecordSelected`; the runtime always supplies
+ *  it, and a missing one (a test harness) selects every record. */
+export function runtimeSelection(
+	isRecordSelected: ((stream: string, data: RecordData) => boolean) | undefined,
+	stream: string,
+): (data: RecordData) => boolean {
+	return (data) => isRecordSelected?.(stream, data) ?? true;
+}
+
 export interface FingerprintCursorOptions {
 	/** Fields that appear in the emitted record but must NOT participate in
 	 *  change detection. Typically run-clock fields like `fetched_at` whose
@@ -124,6 +145,19 @@ export interface FingerprintCursorOptions {
 	 *  changed". Without exclusion, the fingerprint would never match across
 	 *  runs even when the source has not moved. */
 	excludeFromFingerprint?: readonly string[];
+	/** The runtime's selection gate for this stream, e.g.
+	 *  `(r) => ctx.isRecordSelected(stream, r)`. A record it rejects is never
+	 *  sent, so its fingerprint must not be saved: if the person later widens
+	 *  the selection, the saved value would say "already sent" and the record
+	 *  would never arrive. `shouldEmit` returns `false` for such a record and
+	 *  leaves its prior fingerprint (if any) untouched.
+	 *
+	 *  Required, so a caller cannot forget it. Pass the runtime's own decision
+	 *  (`ctx.isRecordSelected`), or mirror the connector's own resource filter
+	 *  exactly. A gate narrower than the real drop would withhold records. Use
+	 *  `neverDroppedBySelection` only for a stream whose manifest offers no
+	 *  resources or time_range selection. */
+	isSelected: (data: RecordData) => boolean;
 	/** Optional pre-decoded prior fingerprint map. Use this when the caller
 	 *  has already pulled the map out of a non-standard cursor shape. If
 	 *  omitted, the cursor decodes `priorState` itself with the tolerant
@@ -156,9 +190,10 @@ export interface FingerprintCursor {
 	 *  exposes the prior value. */
 	priorFingerprint: (id: string) => string | undefined;
 	/** Returns `true` iff the record's fingerprint differs from the prior
-	 *  cursor value for this id (or no prior exists). Always records the
-	 *  computed fingerprint into the next map and the id into the seen
-	 *  set — even when returning `false` — so STATE carry-forward is
+	 *  cursor value for this id (or no prior exists). A record rejected by
+	 *  `options.isSelected` returns `false` and is not fingerprinted. Any other
+	 *  record has its computed fingerprint stored in the next map and its id in
+	 *  the seen set — even when returning `false` — so STATE carry-forward is
 	 *  intact and the prune step has the right inputs.
 	 *
 	 *  Records whose `data.id` is null/undefined/empty cannot be
@@ -213,10 +248,11 @@ export function recordFingerprint(
  *  record skipped this run still surfaces in the next STATE write. */
 export function openFingerprintCursor(
 	priorState: unknown,
-	options: FingerprintCursorOptions = {},
+	options: FingerprintCursorOptions,
 ): FingerprintCursor {
 	const staticExcludeKeys = options.excludeFromFingerprint ?? [];
 	const resolveExcludeKeys = options.resolveExcludeFromFingerprint;
+	const isSelected = options.isSelected;
 	const prior =
 		options.priorFingerprints ?? decodePriorFingerprints(priorState);
 	// The hashed-record specialization is layer 1 (compute the fingerprint,
@@ -233,6 +269,10 @@ export function openFingerprintCursor(
 			const id = String(rawId);
 			if (id.length === 0) {
 				return true;
+			}
+			if (!isSelected(data)) {
+				cursor.keep(id);
+				return false;
 			}
 			const record = data as Record<string, unknown>;
 			const excludeKeys = resolveExcludeKeys

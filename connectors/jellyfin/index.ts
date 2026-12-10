@@ -80,6 +80,7 @@ import {
 import {
 	type FingerprintCursor,
 	openFingerprintCursor,
+	runtimeSelection,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { jellyfinPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { createRepairBudget } from "../../packages/polyfill-connectors/src/repair-budget.ts";
@@ -694,9 +695,13 @@ export function itemRecord(
  * fingerprinting prevents re-emitting unchanged libraries across runs.
  * Exclude fetched_at from fingerprint since it changes on every run.
  */
-function openLibraryCursor(state: Record<string, unknown>): FingerprintCursor {
+function openLibraryCursor(
+	state: Record<string, unknown>,
+	isRecordSelected: CollectContext["isRecordSelected"],
+): FingerprintCursor {
 	return openFingerprintCursor(state.libraries, {
 		excludeFromFingerprint: ["fetched_at"],
+		isSelected: runtimeSelection(isRecordSelected, "libraries"),
 	});
 }
 
@@ -876,12 +881,15 @@ async function fetchLibraries(
 
 async function collectLibraries(
 	views: readonly Record<string, unknown>[],
-	ctx: Pick<CollectContext, "emit" | "emitRecord" | "progress" | "state">,
+	ctx: Pick<
+		CollectContext,
+		"emit" | "emitRecord" | "isRecordSelected" | "progress" | "state"
+	>,
 	now: string,
 ): Promise<void> {
 	const { state, emitRecord, emit, progress } = ctx;
 
-	const libraryCursor = openLibraryCursor(state);
+	const libraryCursor = openLibraryCursor(state, ctx.isRecordSelected);
 
 	for (const view of views) {
 		const rec = libraryRecord(view);

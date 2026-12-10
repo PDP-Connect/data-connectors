@@ -14,7 +14,10 @@ import type {
 	EmittedMessage,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	openStatementHydrationCursor,
 	type StatementHydration,
@@ -84,7 +87,10 @@ test("statement enumeration failure is not an empty complete run and preserves c
 	const { deps, messages } = makeDeps();
 	const fingerprints = openFingerprintCursor(
 		{ fingerprints: { S1: "prior-fingerprint" } },
-		{ excludeFromFingerprint: ["fetched_at"] },
+		{
+			isSelected: neverDroppedBySelection,
+			excludeFromFingerprint: ["fetched_at"],
+		},
 	);
 	const hydration = openStatementHydrationCursor(
 		new Map([["S1", PRIOR_HYDRATION]]),
@@ -149,7 +155,10 @@ test("healthy empty statement enumeration still reports measured complete 0/0", 
 	const { deps, messages } = makeDeps();
 	const fingerprints = openFingerprintCursor(
 		{ fingerprints: { stale: "prior-fingerprint" } },
-		{ excludeFromFingerprint: ["fetched_at"] },
+		{
+			isSelected: neverDroppedBySelection,
+			excludeFromFingerprint: ["fetched_at"],
+		},
 	);
 	const hydration = openStatementHydrationCursor(
 		new Map([["stale", PRIOR_HYDRATION]]),

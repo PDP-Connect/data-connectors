@@ -17,7 +17,7 @@
  * `runCreditCardBillingStream` interleaves per-card Playwright navigation with
  * emit, so it is not unit-testable without a live browser. These tests
  * exercise the exact split the loop runs — the two builders plus the entity
- * `openFingerprintCursor({excludeFromFingerprint:["fetched_at"]})` gate — plus
+ * `openFingerprintCursor({excludeFromFingerprint:["fetched_at"]}, { isSelected: neverDroppedBySelection })` gate — plus
  * the join-key contract.
  *
  * These tests pin:
@@ -37,6 +37,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
 	type FingerprintCursor,
+	neverDroppedBySelection,
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
@@ -173,6 +174,7 @@ test("credit_card_billing_stats: a balance / rewards / status change does NOT re
 	]) {
 		const a = makeCardAccount();
 		const cursor1 = openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 		});
 		assert.equal(
@@ -184,6 +186,7 @@ test("credit_card_billing_stats: a balance / rewards / status change does NOT re
 		const state1 = { credit_card_billing: { fingerprints: cursor1.toState() } };
 
 		const cursor2 = openFingerprintCursor(state1.credit_card_billing, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 			priorFingerprints: readPriorCreditCardBillingFingerprints(state1),
 		});
@@ -204,6 +207,7 @@ test("credit_card_billing_stats: a credit-limit / APR / nickname change DOES re-
 	]) {
 		const a = makeCardAccount();
 		const cursor1 = openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 		});
 		entityWouldEmit(cursor1, a, makeBilling(), RUN1_AT);
@@ -211,6 +215,7 @@ test("credit_card_billing_stats: a credit-limit / APR / nickname change DOES re-
 		const state1 = { credit_card_billing: { fingerprints: cursor1.toState() } };
 
 		const cursor2 = openFingerprintCursor(state1.credit_card_billing, {
+			isSelected: neverDroppedBySelection,
 			excludeFromFingerprint: ["fetched_at"],
 			priorFingerprints: readPriorCreditCardBillingFingerprints(state1),
 		});

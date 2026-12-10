@@ -17,6 +17,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	neverDroppedBySelection,
 	openCarryForwardCursor,
 	openFingerprintCursor,
 	recordFingerprint,
@@ -52,13 +53,17 @@ test("identical second run: cursor reports no changes for every record", () => {
 		{ id: "U2", name: "bob" },
 	];
 
-	const first = openFingerprintCursor(undefined);
+	const first = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
 	for (const r of records) {
 		assert.equal(first.shouldEmit(r), true, "first run emits every record");
 	}
 	const stateAfterFirst = { fingerprints: first.toState() };
 
-	const second = openFingerprintCursor(stateAfterFirst);
+	const second = openFingerprintCursor(stateAfterFirst, {
+		isSelected: neverDroppedBySelection,
+	});
 	for (const r of records) {
 		assert.equal(
 			second.shouldEmit(r),
@@ -73,6 +78,7 @@ test("identical second run: cursor reports no changes for every record", () => {
 
 test("run-clock exclusion: only `fetched_at` moved → no re-emit", () => {
 	const first = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const workspace = {
@@ -85,7 +91,10 @@ test("run-clock exclusion: only `fetched_at` moved → no re-emit", () => {
 
 	const second = openFingerprintCursor(
 		{ fingerprints: first.toState() },
-		{ excludeFromFingerprint: ["fetched_at"] },
+		{
+			isSelected: neverDroppedBySelection,
+			excludeFromFingerprint: ["fetched_at"],
+		},
 	);
 	const advanced = { ...workspace, fetched_at: "2026-05-26T13:00:00Z" };
 	assert.equal(
@@ -99,11 +108,16 @@ test("run-clock exclusion: only `fetched_at` moved → no re-emit", () => {
 // ─── Scenario 3: source-field change re-emits ───────────────────────────
 
 test("source-field change: exactly the changed record re-emits", () => {
-	const first = openFingerprintCursor(undefined);
+	const first = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
 	first.shouldEmit({ id: "U1", name: "alice", updated: 1000 });
 	first.shouldEmit({ id: "U2", name: "bob", updated: 2000 });
 
-	const second = openFingerprintCursor({ fingerprints: first.toState() });
+	const second = openFingerprintCursor(
+		{ fingerprints: first.toState() },
+		{ isSelected: neverDroppedBySelection },
+	);
 	assert.equal(
 		second.shouldEmit({ id: "U1", name: "alice", updated: 1000 }),
 		false,
@@ -119,11 +133,16 @@ test("source-field change: exactly the changed record re-emits", () => {
 // ─── Scenario 4: prior id absent → pruned ───────────────────────────────
 
 test("dropUnseenIds: id present in prior but absent from this run is dropped", () => {
-	const first = openFingerprintCursor(undefined);
+	const first = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
 	first.shouldEmit({ id: "U1", name: "alice" });
 	first.shouldEmit({ id: "U2", name: "bob" });
 
-	const second = openFingerprintCursor({ fingerprints: first.toState() });
+	const second = openFingerprintCursor(
+		{ fingerprints: first.toState() },
+		{ isSelected: neverDroppedBySelection },
+	);
 	// Only alice shows up this run; bob disappeared from the source.
 	second.shouldEmit({ id: "U1", name: "alice" });
 
@@ -143,10 +162,15 @@ test("dropUnseenIds: id present in prior but absent from this run is dropped", (
 });
 
 test("dropUnseenIds: empty seen-set on a full-scan stream drops every prior id", () => {
-	const first = openFingerprintCursor(undefined);
+	const first = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
 	first.shouldEmit({ id: "U1", name: "alice" });
 
-	const second = openFingerprintCursor({ fingerprints: first.toState() });
+	const second = openFingerprintCursor(
+		{ fingerprints: first.toState() },
+		{ isSelected: neverDroppedBySelection },
+	);
 	// Run did nothing — source returned zero rows. On a requested full-scan
 	// stream, this is correct: everything should be pruned.
 	second.dropUnseenIds();
@@ -154,11 +178,16 @@ test("dropUnseenIds: empty seen-set on a full-scan stream drops every prior id",
 });
 
 test("dropUnseenIds: seen-but-unchanged ids survive", () => {
-	const first = openFingerprintCursor(undefined);
+	const first = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
 	first.shouldEmit({ id: "U1", name: "alice" });
 	const firstFp = first.toState().U1;
 
-	const second = openFingerprintCursor({ fingerprints: first.toState() });
+	const second = openFingerprintCursor(
+		{ fingerprints: first.toState() },
+		{ isSelected: neverDroppedBySelection },
+	);
 	assert.equal(
 		second.shouldEmit({ id: "U1", name: "alice" }),
 		false,
@@ -185,7 +214,9 @@ test("tolerant decode: empty / undefined / legacy / malformed → empty prior", 
 		{ fingerprints: 7 },
 		{ fingerprints: ["bad"] },
 	]) {
-		const cursor = openFingerprintCursor(prior);
+		const cursor = openFingerprintCursor(prior, {
+			isSelected: neverDroppedBySelection,
+		});
 		// Without a prior, every record looks new.
 		assert.equal(
 			cursor.shouldEmit({ id: "X", v: 1 }),
@@ -197,7 +228,10 @@ test("tolerant decode: empty / undefined / legacy / malformed → empty prior", 
 });
 
 test("tolerant decode: legacy synced_at-only cursor → empty prior, run rebuilds map", () => {
-	const cursor = openFingerprintCursor({ synced_at: "2026-05-20T00:00:00Z" });
+	const cursor = openFingerprintCursor(
+		{ synced_at: "2026-05-20T00:00:00Z" },
+		{ isSelected: neverDroppedBySelection },
+	);
 	assert.equal(
 		cursor.shouldEmit({ id: "X", v: 1 }),
 		true,
@@ -207,14 +241,17 @@ test("tolerant decode: legacy synced_at-only cursor → empty prior, run rebuild
 });
 
 test("tolerant decode: mixed-good-and-bad entries → only valid strings survive", () => {
-	const cursor = openFingerprintCursor({
-		fingerprints: {
-			good: "abc123",
-			wrongType: 42,
-			empty: "",
-			alsoGood: "def456",
+	const cursor = openFingerprintCursor(
+		{
+			fingerprints: {
+				good: "abc123",
+				wrongType: 42,
+				empty: "",
+				alsoGood: "def456",
+			},
 		},
-	});
+		{ isSelected: neverDroppedBySelection },
+	);
 	assert.equal(cursor.priorFingerprint("good"), "abc123");
 	assert.equal(cursor.priorFingerprint("alsoGood"), "def456");
 	assert.equal(cursor.priorFingerprint("wrongType"), undefined);
@@ -224,7 +261,9 @@ test("tolerant decode: mixed-good-and-bad entries → only valid strings survive
 // ─── Ergonomic surface ─────────────────────────────────────────────────
 
 test("anonymous records (no id) pass through and never touch cursor state", () => {
-	const cursor = openFingerprintCursor(undefined);
+	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
 	cursor.shouldEmit({ id: "U1", name: "alice" });
 	assert.equal(cursor.size(), 1, "seeded by alice");
 
@@ -245,11 +284,16 @@ test("anonymous records (no id) pass through and never touch cursor state", () =
 });
 
 test("priorFingerprint: returns the prior cursor's value, unchanged across shouldEmit calls", () => {
-	const first = openFingerprintCursor(undefined);
+	const first = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
 	first.shouldEmit({ id: "U1", name: "alice", updated: 1000 });
 	const priorFp = first.toState().U1;
 
-	const second = openFingerprintCursor({ fingerprints: first.toState() });
+	const second = openFingerprintCursor(
+		{ fingerprints: first.toState() },
+		{ isSelected: neverDroppedBySelection },
+	);
 	// Even after shouldEmit advances the next-map, priorFingerprint still
 	// reports the *prior* run's value — connector-specific
 	// derived-field-preservation policies depend on this.
@@ -260,6 +304,7 @@ test("priorFingerprint: returns the prior cursor's value, unchanged across shoul
 test("priorFingerprints option: callers can pre-decode and inject the prior map", () => {
 	const injected = new Map<string, string>([["U1", "preset-fp"]]);
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		priorFingerprints: injected,
 	});
 	assert.equal(cursor.priorFingerprint("U1"), "preset-fp");
@@ -272,7 +317,9 @@ test("priorFingerprints option: callers can pre-decode and inject the prior map"
 });
 
 test("toState: empty cursor produces an empty object", () => {
-	const cursor = openFingerprintCursor(undefined);
+	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
 	assert.deepEqual(cursor.toState(), {});
 	assert.equal(cursor.size(), 0);
 });
@@ -333,4 +380,37 @@ test("openCarryForwardCursor: empty prior → first run notes seed the map", () 
 	cursor.note("a", { updated_at: 1, count: 5 });
 	assert.equal(cursor.size(), 1);
 	assert.deepEqual(cursor.toState().a, { updated_at: 1, count: 5 });
+});
+
+test("isSelected: a rejected record is not fingerprinted and keeps its prior value", () => {
+	const keep = new Set(["a"]);
+	const first = openFingerprintCursor(undefined, {
+		isSelected: (d) => keep.has(String(d.id)),
+	});
+	assert.equal(first.shouldEmit({ id: "a", v: 1 }), true);
+	assert.equal(first.shouldEmit({ id: "b", v: 1 }), false);
+	assert.deepEqual(Object.keys(first.toState()), ["a"]);
+
+	// Widened selection: "b" was never recorded, so it is emitted now.
+	keep.add("b");
+	const second = openFingerprintCursor(
+		{ fingerprints: first.toState() },
+		{ isSelected: (d) => keep.has(String(d.id)) },
+	);
+	assert.equal(second.shouldEmit({ id: "a", v: 1 }), false);
+	assert.equal(second.shouldEmit({ id: "b", v: 1 }), true);
+});
+
+test("isSelected: a rejected id survives dropUnseenIds", () => {
+	const prior = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
+	});
+	prior.shouldEmit({ id: "b", v: 1 });
+	const narrowed = openFingerprintCursor(
+		{ fingerprints: prior.toState() },
+		{ isSelected: () => false },
+	);
+	narrowed.shouldEmit({ id: "b", v: 2 });
+	narrowed.dropUnseenIds();
+	assert.deepEqual(narrowed.toState(), prior.toState());
 });

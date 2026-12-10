@@ -11,7 +11,10 @@ import type {
 	DetailCoverageMessage,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	makeRecordingEmit,
 	type RecordingEmit,
@@ -64,7 +67,10 @@ function makeDeps(db: DatabaseSync, recording: RecordingEmit): StreamDeps {
 				"files",
 				openFingerprintCursor(
 					{ fingerprints: {} },
-					{ excludeFromFingerprint: FINGERPRINT_EXCLUDE.files },
+					{
+						isSelected: neverDroppedBySelection,
+						excludeFromFingerprint: FINGERPRINT_EXCLUDE.files,
+					},
 				),
 			],
 		]),

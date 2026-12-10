@@ -19,6 +19,7 @@ import {
 	assertUserFacingProgress,
 	setConnectorDiagnosticSink,
 } from "./connector-diagnostic.ts";
+import { neverDroppedBySelection } from "./fingerprint-cursor.ts";
 import {
 	buildCoverageDiagnosticsStateSnapshot,
 	buildDerivedCoverageRecord,
@@ -150,7 +151,10 @@ for (const [name, state] of [
 }
 
 test("mtime-only tick on a directory inventory record is a no-op emit", () => {
-	const run1 = openInventoryFingerprintCursor(undefined);
+	const run1 = openInventoryFingerprintCursor(
+		undefined,
+		neverDroppedBySelection,
+	);
 	assert.equal(
 		run1.shouldEmit(inventoryRecord()),
 		true,
@@ -161,7 +165,7 @@ test("mtime-only tick on a directory inventory record is a no-op emit", () => {
 	// Backup directory's mtime ticks because a new backup was written, but the
 	// inventory meaning (the directory still exists, same path, same class) is
 	// unchanged. Must not re-version.
-	const run2 = openInventoryFingerprintCursor(state);
+	const run2 = openInventoryFingerprintCursor(state, neverDroppedBySelection);
 	assert.equal(
 		run2.shouldEmit(inventoryRecord({ mtime_epoch: 1_717_009_999 })),
 		false,
@@ -182,13 +186,16 @@ test("size-only growth on a file inventory record is a no-op emit", () => {
 			reason: "metadata-only until prompt-history payload contract is approved",
 		});
 
-	const run1 = openInventoryFingerprintCursor(undefined);
+	const run1 = openInventoryFingerprintCursor(
+		undefined,
+		neverDroppedBySelection,
+	);
 	assert.equal(run1.shouldEmit(fileRecord(1024, 1_717_000_000)), true);
 	const state = { fingerprints: run1.toState() };
 
 	// history.jsonl grew (codex appended a line) — size_bytes and mtime both
 	// move, but it is still the same inventory-only store. No re-version.
-	const run2 = openInventoryFingerprintCursor(state);
+	const run2 = openInventoryFingerprintCursor(state, neverDroppedBySelection);
 	assert.equal(
 		run2.shouldEmit(fileRecord(2048, 1_717_009_999)),
 		false,
@@ -197,13 +204,16 @@ test("size-only growth on a file inventory record is a no-op emit", () => {
 });
 
 test("a real inventory transition (type change) re-emits", () => {
-	const run1 = openInventoryFingerprintCursor(undefined);
+	const run1 = openInventoryFingerprintCursor(
+		undefined,
+		neverDroppedBySelection,
+	);
 	assert.equal(run1.shouldEmit(inventoryRecord()), true);
 	const state = { fingerprints: run1.toState() };
 
 	// The store changed shape on disk: what was a directory is now a file. That
 	// is a meaningful inventory transition and must re-version.
-	const run2 = openInventoryFingerprintCursor(state);
+	const run2 = openInventoryFingerprintCursor(state, neverDroppedBySelection);
 	assert.equal(
 		run2.shouldEmit(
 			inventoryRecord({
@@ -218,11 +228,14 @@ test("a real inventory transition (type change) re-emits", () => {
 });
 
 test("a classification change re-emits", () => {
-	const run1 = openInventoryFingerprintCursor(undefined);
+	const run1 = openInventoryFingerprintCursor(
+		undefined,
+		neverDroppedBySelection,
+	);
 	assert.equal(run1.shouldEmit(inventoryRecord()), true);
 	const state = { fingerprints: run1.toState() };
 
-	const run2 = openInventoryFingerprintCursor(state);
+	const run2 = openInventoryFingerprintCursor(state, neverDroppedBySelection);
 	assert.equal(
 		run2.shouldEmit(
 			inventoryRecord({ classification: "defer", mtime_epoch: 1_717_009_999 }),
@@ -233,13 +246,16 @@ test("a classification change re-emits", () => {
 });
 
 test("skipped record carries its fingerprint forward into the next STATE", () => {
-	const run1 = openInventoryFingerprintCursor(undefined);
+	const run1 = openInventoryFingerprintCursor(
+		undefined,
+		neverDroppedBySelection,
+	);
 	run1.shouldEmit(inventoryRecord());
 	const state1 = { fingerprints: run1.toState() };
 
 	// Run 2: same record, only mtime moved → skipped. The fingerprint must
 	// still survive into STATE so run 3 also skips it (no re-emit churn).
-	const run2 = openInventoryFingerprintCursor(state1);
+	const run2 = openInventoryFingerprintCursor(state1, neverDroppedBySelection);
 	assert.equal(
 		run2.shouldEmit(inventoryRecord({ mtime_epoch: 1_717_009_999 })),
 		false,
@@ -251,7 +267,7 @@ test("skipped record carries its fingerprint forward into the next STATE", () =>
 		"skipped record's fingerprint is carried forward",
 	);
 
-	const run3 = openInventoryFingerprintCursor(state2);
+	const run3 = openInventoryFingerprintCursor(state2, neverDroppedBySelection);
 	assert.equal(
 		run3.shouldEmit(inventoryRecord({ mtime_epoch: 1_717_020_000 })),
 		false,
@@ -260,7 +276,10 @@ test("skipped record carries its fingerprint forward into the next STATE", () =>
 });
 
 test("a store that disappears is pruned and re-emits on re-appearance", () => {
-	const run1 = openInventoryFingerprintCursor(undefined);
+	const run1 = openInventoryFingerprintCursor(
+		undefined,
+		neverDroppedBySelection,
+	);
 	run1.shouldEmit(inventoryRecord());
 	run1.dropUnseenIds();
 	const state1 = { fingerprints: run1.toState() };
@@ -271,7 +290,7 @@ test("a store that disappears is pruned and re-emits on re-appearance", () => {
 
 	// Run 2: the backups store is gone this run (not observed). Full-scan prune
 	// drops it from the cursor.
-	const run2 = openInventoryFingerprintCursor(state1);
+	const run2 = openInventoryFingerprintCursor(state1, neverDroppedBySelection);
 	run2.dropUnseenIds();
 	const state2 = { fingerprints: run2.toState() };
 	assert.equal(
@@ -282,7 +301,7 @@ test("a store that disappears is pruned and re-emits on re-appearance", () => {
 
 	// Run 3: the store re-appears with the same content. Because the prior
 	// fingerprint was pruned, it re-emits (does not stay gated as a no-op).
-	const run3 = openInventoryFingerprintCursor(state2);
+	const run3 = openInventoryFingerprintCursor(state2, neverDroppedBySelection);
 	assert.equal(
 		run3.shouldEmit(inventoryRecord()),
 		true,
@@ -293,9 +312,12 @@ test("a store that disappears is pruned and re-emits on re-appearance", () => {
 test("legacy cursor (no fingerprints field) re-emits everything once", () => {
 	// A pre-gate STATE cursor shape — only { fetched_at } — must not throw and
 	// must re-emit every record exactly once so the gate self-heals.
-	const cursor = openInventoryFingerprintCursor({
-		fetched_at: "2026-06-01T00:00:00Z",
-	});
+	const cursor = openInventoryFingerprintCursor(
+		{
+			fetched_at: "2026-06-01T00:00:00Z",
+		},
+		neverDroppedBySelection,
+	);
 	assert.equal(
 		cursor.shouldEmit(inventoryRecord()),
 		true,

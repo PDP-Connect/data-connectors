@@ -108,7 +108,7 @@ import {
 	createConnectorFailure,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor, recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { openFingerprintCursor, recordFingerprint, runtimeSelection } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import type { FieldOmission as ParsedFieldOmission } from "./parsers.ts";
 import {
 	readCloudKitRecordType,
@@ -1233,6 +1233,7 @@ export async function collectAllStreams(
 		};
 		const cursor = openFingerprintCursor(state.profile, {
 			excludeFromFingerprint: [],
+			isSelected: runtimeSelection(ctx.isRecordSelected, "profile"),
 		});
 		if (cursor.shouldEmit(profile)) await emitRecord("profile", profile);
 		if (remainsInICloudNotes(await readPageUrl(page), pageUrl)) {
@@ -1346,6 +1347,7 @@ export async function collectAllStreams(
 		if (requested.has("folders")) {
 			const cursor = openFingerprintCursor(state.folders, {
 				excludeFromFingerprint: [],
+				isSelected: runtimeSelection(ctx.isRecordSelected, "folders"),
 			});
 			let covered = 0;
 			for (const record of folderWalk.records) {
@@ -1420,6 +1422,7 @@ export async function collectAllStreams(
 			// TextDataEncrypted bytes each run — not a run-clock field — so it
 			// participates in the fingerprint like every other field.
 			excludeFromFingerprint: [],
+			isSelected: runtimeSelection(ctx.isRecordSelected, "notes"),
 		});
 		let covered = 0;
 		let omitted = 0;

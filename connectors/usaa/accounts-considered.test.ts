@@ -32,7 +32,10 @@ import type {
 	DetailCoverageMessage,
 	EmittedMessage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	type EmitDeps,
@@ -82,6 +85,7 @@ function nextStateFrom(messages: EmittedMessage[]): Record<string, unknown> {
 
 function openAccountsCursor(priorState: Record<string, unknown>) {
 	return openFingerprintCursor(priorState.accounts, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorAccountFingerprints(priorState),
 	});
@@ -111,6 +115,7 @@ test("accounts considered: a fresh run declares considered === covered === enume
 	];
 	const run = makeHarness();
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(run.deps, accounts, RUN1_AT, cursor);
@@ -144,6 +149,7 @@ test("accounts considered: a steady-state run declares covered === considered wh
 
 	const run1 = makeHarness();
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(run1.deps, accounts, RUN1_AT, cursor1);
@@ -174,6 +180,7 @@ test("accounts considered: a steady-state run declares covered === considered wh
 test("accounts considered: a one-changed run keeps covered === considered", async () => {
 	const run1 = makeHarness();
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	await emitAccountsStream(

@@ -73,7 +73,10 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	openFingerprintCursor,
+	runtimeSelection,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { groupmePacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import {
 	makeReferenceBlobUploader,
@@ -2730,6 +2733,7 @@ export async function collect(
 		credentials,
 		emit,
 		emitRecord,
+		isRecordSelected,
 		progress,
 		reportStreamFailure,
 		collectionMode,
@@ -2750,13 +2754,22 @@ export async function collect(
 	const uploader =
 		"uploader" in testDependencies ? testDependencies.uploader : makeUploader();
 
-	const groupCursor = openFingerprintCursor(state.groups);
-	const groupMessageCursor = openFingerprintCursor(state.group_messages);
-	const directChatCursor = openFingerprintCursor(state.direct_messages);
-	const directChatMessageCursor = openFingerprintCursor(
-		state.direct_chat_messages,
-	);
-	const attachmentCursor = openFingerprintCursor(state.attachments);
+	const cursorFor = (
+		stream:
+			| "groups"
+			| "group_messages"
+			| "direct_messages"
+			| "direct_chat_messages"
+			| "attachments",
+	) =>
+		openFingerprintCursor(state[stream], {
+			isSelected: runtimeSelection(isRecordSelected, stream),
+		});
+	const groupCursor = cursorFor("groups");
+	const groupMessageCursor = cursorFor("group_messages");
+	const directChatCursor = cursorFor("direct_messages");
+	const directChatMessageCursor = cursorFor("direct_chat_messages");
+	const attachmentCursor = cursorFor("attachments");
 
 	const attachmentsRequested = requested.has("attachments");
 	const attachmentCoverageByParent: Record<

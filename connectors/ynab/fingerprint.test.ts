@@ -70,7 +70,7 @@ function runPass(
 	budgetId: string,
 	locations: readonly PayeeLocationInput[],
 ): PassResult {
-	const cursor = openPayeeLocationCursor(priorState, budgetId);
+	const cursor = openPayeeLocationCursor(priorState, budgetId, undefined);
 	const emitted: RecordData[] = [];
 	for (const l of locations) {
 		const record = payeeLocationRecord(l, budgetId);
@@ -328,7 +328,7 @@ function runBudgetPass(
 	priorState: Record<string, unknown>,
 	budgets: readonly BudgetInput[],
 ): BudgetPassResult {
-	const cursor = openBudgetCursor(priorState);
+	const cursor = openBudgetCursor(priorState, undefined);
 	const emitted: RecordData[] = [];
 	for (const b of budgets) {
 		const record = budgetRecord(b);

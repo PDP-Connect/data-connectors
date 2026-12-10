@@ -76,7 +76,7 @@ function makeHarness(): {
 }
 
 /** Re-shape the persisted budgets STATE into the `{ budgets: cursor }` shape the
- *  next run reads via `openBudgetCursor(state)`. */
+ *  next run reads via `openBudgetCursor(state, undefined)`. */
 function nextStateFrom(messages: EmittedMessage[]): Record<string, unknown> {
 	const state = messages
 		.filter((m) => m.type === "STATE" && m.stream === "budgets")

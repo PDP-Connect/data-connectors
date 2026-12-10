@@ -21,7 +21,10 @@ import {
 	assertUserFacingProgress,
 	setConnectorDiagnosticSink,
 } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	makeRecordingEmit,
 	skipPoliteDelays,
@@ -89,7 +92,9 @@ async function runOrders(stubs: OrderStub[], html: Record<string, string>) {
 	await connector.collectOrderStubs({
 		emit: harness.emit,
 		emitRecord: harness.emitRecord,
-		ordersCursor: openFingerprintCursor(undefined),
+		ordersCursor: openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
+		}),
 		page: pageServing(html),
 		progress: (message, details) => {
 			progressUpdates.push({ message, details });

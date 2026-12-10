@@ -18,7 +18,10 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 
 interface GroupMeRecord {
 	created_at: string;
@@ -55,12 +58,18 @@ describe("GroupMe two-run dedup test", () => {
 			},
 		];
 
-		const groupCursor = openFingerprintCursor({
-			fingerprints: priorState.groups ?? {},
-		});
-		const msgCursor = openFingerprintCursor({
-			fingerprints: priorState.group_messages ?? {},
-		});
+		const groupCursor = openFingerprintCursor(
+			{
+				fingerprints: priorState.groups ?? {},
+			},
+			{ isSelected: neverDroppedBySelection },
+		);
+		const msgCursor = openFingerprintCursor(
+			{
+				fingerprints: priorState.group_messages ?? {},
+			},
+			{ isSelected: neverDroppedBySelection },
+		);
 
 		const emittedGroups: GroupMeRecord[] = [];
 		const emittedMessages: GroupMeRecord[] = [];
@@ -108,11 +117,17 @@ describe("GroupMe two-run dedup test", () => {
 			},
 		];
 
-		const seedGroupCursor = openFingerprintCursor({ fingerprints: {} });
+		const seedGroupCursor = openFingerprintCursor(
+			{ fingerprints: {} },
+			{ isSelected: neverDroppedBySelection },
+		);
 		for (const g of run1Groups) {
 			seedGroupCursor.shouldEmit(g);
 		}
-		const seedMsgCursor = openFingerprintCursor({ fingerprints: {} });
+		const seedMsgCursor = openFingerprintCursor(
+			{ fingerprints: {} },
+			{ isSelected: neverDroppedBySelection },
+		);
 		for (const m of run1Messages) {
 			seedMsgCursor.shouldEmit(m);
 		}
@@ -125,12 +140,18 @@ describe("GroupMe two-run dedup test", () => {
 		const run2Groups = run1Groups;
 		const run2Messages = run1Messages;
 
-		const groupCursor = openFingerprintCursor({
-			fingerprints: run1State.groups ?? {},
-		});
-		const msgCursor = openFingerprintCursor({
-			fingerprints: run1State.group_messages ?? {},
-		});
+		const groupCursor = openFingerprintCursor(
+			{
+				fingerprints: run1State.groups ?? {},
+			},
+			{ isSelected: neverDroppedBySelection },
+		);
+		const msgCursor = openFingerprintCursor(
+			{
+				fingerprints: run1State.group_messages ?? {},
+			},
+			{ isSelected: neverDroppedBySelection },
+		);
 
 		const emittedGroups: GroupMeRecord[] = [];
 		const emittedMessages: GroupMeRecord[] = [];
@@ -179,7 +200,10 @@ describe("GroupMe two-run dedup test", () => {
 			{ id: "m1", text: "Hello", created_at: "2021-01-01T12:00:00Z" },
 			{ id: "m2", text: "Hi", created_at: "2021-01-01T13:00:00Z" },
 		];
-		const seedCursor = openFingerprintCursor({ fingerprints: {} });
+		const seedCursor = openFingerprintCursor(
+			{ fingerprints: {} },
+			{ isSelected: neverDroppedBySelection },
+		);
 		for (const m of run1Messages) {
 			seedCursor.shouldEmit(m);
 		}
@@ -190,9 +214,12 @@ describe("GroupMe two-run dedup test", () => {
 			{ id: "m2", text: "Hi", created_at: "2021-01-01T13:00:00Z" }, // unchanged
 		];
 
-		const msgCursor = openFingerprintCursor({
-			fingerprints: run1State.group_messages ?? {},
-		});
+		const msgCursor = openFingerprintCursor(
+			{
+				fingerprints: run1State.group_messages ?? {},
+			},
+			{ isSelected: neverDroppedBySelection },
+		);
 		const emitted: GroupMeRecord[] = [];
 
 		for (const m of run2Messages) {
@@ -246,11 +273,17 @@ describe("GroupMe two-run dedup test", () => {
 			],
 		};
 
-		const run1Cursor = openFingerprintCursor({ fingerprints: {} });
+		const run1Cursor = openFingerprintCursor(
+			{ fingerprints: {} },
+			{ isSelected: neverDroppedBySelection },
+		);
 		run1Cursor.shouldEmit(msgWithoutBlob);
 		const run1State = run1Cursor.toState();
 
-		const run2Cursor = openFingerprintCursor({ fingerprints: run1State });
+		const run2Cursor = openFingerprintCursor(
+			{ fingerprints: run1State },
+			{ isSelected: neverDroppedBySelection },
+		);
 		const changed = run2Cursor.shouldEmit(msgWithBlob);
 
 		assert.equal(

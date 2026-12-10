@@ -46,7 +46,9 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	type FingerprintCursor,
+	neverDroppedBySelection,
 	openFingerprintCursor,
+	runtimeSelection,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type GoogleAccessToken,
@@ -402,7 +404,11 @@ export async function collectGoogleContacts(
 		}
 	}
 	if (groups !== undefined) {
-		const groupsCursor = openFingerprintCursor(state.contact_groups);
+		// The manifest offers no resources or time_range selection on
+		// contact_groups, so the runtime never drops one.
+		const groupsCursor = openFingerprintCursor(state.contact_groups, {
+			isSelected: neverDroppedBySelection,
+		});
 		for (const group of groups) {
 			const record = contactGroupRecord(group);
 			if (groupsCursor.shouldEmit(record)) {
@@ -423,6 +429,7 @@ export async function collectGoogleContacts(
 
 	const peopleCursor = openFingerprintCursor(state.people, {
 		excludeFromFingerprint: [...PERSON_FINGERPRINT_EXCLUDE],
+		isSelected: runtimeSelection(ctx.isRecordSelected, "people"),
 	});
 	const result = await syncPeopleWithFallback({
 		client,

@@ -4,7 +4,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import type { DiscoveryFetch, DiscoveryFetchResponse } from "./discovery.ts";
 import { collectAddressBook, deriveGroups } from "./index.ts";
 import { buildVCard } from "./test-carddav-server.ts";
@@ -77,7 +80,10 @@ test("collectAddressBook: legacy token without an initialization boundary re-enu
 	const result = await collectAddressBook({
 		authHeader: "Basic fixture",
 		book: { url: BOOK_URL },
-		bookCursor: openFingerprintCursor({ fingerprints: {} }),
+		bookCursor: openFingerprintCursor(
+			{ fingerprints: {} },
+			{ isSelected: neverDroppedBySelection },
+		),
 		collectionMode: undefined,
 		emit: () => Promise.resolve(),
 		emitRecord: (_stream, data) => {
@@ -113,7 +119,10 @@ test("collectAddressBook: legacy token without an initialization boundary re-enu
 	const followUp = await collectAddressBook({
 		authHeader: "Basic fixture",
 		book: { url: BOOK_URL },
-		bookCursor: openFingerprintCursor({ fingerprints: {} }),
+		bookCursor: openFingerprintCursor(
+			{ fingerprints: {} },
+			{ isSelected: neverDroppedBySelection },
+		),
 		collectionMode: undefined,
 		emit: () => Promise.resolve(),
 		emitRecord: (_stream, data) => {
@@ -167,7 +176,10 @@ for (const prior of [undefined, "stale-token"]) {
 		const result = await collectAddressBook({
 			authHeader: "Basic fixture",
 			book: { url: BOOK_URL },
-			bookCursor: openFingerprintCursor({ fingerprints: {} }),
+			bookCursor: openFingerprintCursor(
+				{ fingerprints: {} },
+				{ isSelected: neverDroppedBySelection },
+			),
 			collectionMode: undefined,
 			emit: () => Promise.resolve(),
 			emitRecord: (_stream, data) => {

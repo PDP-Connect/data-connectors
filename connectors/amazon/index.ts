@@ -37,11 +37,7 @@ import {
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import {
-	type FingerprintCursor,
-	openFingerprintCursor,
-	recordFingerprint,
-} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { type FingerprintCursor, openFingerprintCursor, recordFingerprint, runtimeSelection } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import {
 	buildOrderItemRecord,
@@ -2882,6 +2878,7 @@ if (isMainModule(import.meta.url)) {
 			const ordersFingerprintCursor = requested.has("orders")
 				? openFingerprintCursor(state.orders, {
 						excludeFromFingerprint: ["fetched_at"],
+						isSelected: runtimeSelection(ctx.isRecordSelected, "orders"),
 						priorFingerprints: readPriorOrderFingerprints(state),
 					})
 				: undefined;

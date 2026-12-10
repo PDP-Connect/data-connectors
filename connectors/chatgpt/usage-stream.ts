@@ -55,7 +55,7 @@ import {
 	buildFullScanCoverageMessage,
 	nowIso,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { openFingerprintCursor, neverDroppedBySelection } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import type { StreamDeps } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 import type { ChatGptFetchResult } from "./types.ts";
@@ -1003,7 +1003,11 @@ async function emitGated(
 		for (const r of records) await deps.emitRecord(stream, r);
 		return;
 	}
-	const cursor = openFingerprintCursor(state[stream]);
+	// account_profile and usage_summary offer no resources or time_range
+	// selection in the manifest, so the runtime never drops one.
+	const cursor = openFingerprintCursor(state[stream], {
+		isSelected: neverDroppedBySelection,
+	});
 	for (const r of records) {
 		if (cursor.shouldEmit(r)) await deps.emitRecord(stream, r);
 	}

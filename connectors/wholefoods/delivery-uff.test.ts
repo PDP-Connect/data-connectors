@@ -17,7 +17,10 @@ import {
 	assertUserFacingProgress,
 	setConnectorDiagnosticSink,
 } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	makeRecordingEmit,
 	skipPoliteDelays,
@@ -121,7 +124,9 @@ test("delivery count mismatch withholds same-key rows and reports PROGRESS", asy
 	await connector.collectOrderStubs({
 		emit: harness.emit,
 		emitRecord: harness.emitRecord,
-		ordersCursor: openFingerprintCursor(undefined),
+		ordersCursor: openFingerprintCursor(undefined, {
+			isSelected: neverDroppedBySelection,
+		}),
 		page: pageServing(FIXTURE),
 		progress: () => Promise.resolve(),
 		state: {},

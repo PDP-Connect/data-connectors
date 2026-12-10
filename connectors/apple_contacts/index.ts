@@ -52,6 +52,7 @@ import {
 import {
 	type FingerprintCursor,
 	openFingerprintCursor,
+	runtimeSelection,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	addressbookMultiget,
@@ -351,6 +352,10 @@ interface AddressBookCollectionCtx {
 	}) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	fetchImpl: DiscoveryFetch;
+	/** The runtime's selection gate; see `FingerprintCursorOptions.isSelected`. */
+	isRecordSelected?:
+		| ((stream: string, data: RecordData) => boolean)
+		| undefined;
 	newState: Record<string, unknown>;
 	progress: (
 		message: string,
@@ -655,6 +660,7 @@ export async function collectAddressBook(
 		requested,
 		emit,
 		emitRecord,
+		isRecordSelected,
 		progress,
 	} = ctx;
 	const bookKey = addressBookId(book.url);
@@ -728,7 +734,9 @@ export async function collectAddressBook(
 				{ fingerprints?: Record<string, string> }
 			>
 		)?.[bookKey] ?? {};
-	const entityCursor = openFingerprintCursor(fingerprintState);
+	const entityCursor = openFingerprintCursor(fingerprintState, {
+		isSelected: runtimeSelection(isRecordSelected, "contacts"),
+	});
 	const seenCards: Array<{ card: ParsedVCard; uid: string }> = [];
 	let contactCount = 0;
 	let resourcesEnumerated = 0;
@@ -972,6 +980,7 @@ if (isMainModule(import.meta.url)) {
 			credentials,
 			emit,
 			emitRecord,
+			isRecordSelected,
 			progress,
 			collectionMode,
 		}) {
@@ -1029,9 +1038,10 @@ if (isMainModule(import.meta.url)) {
 					string,
 					{ fingerprints?: Record<string, string> }
 				>) ?? {};
-			const bookCursor: FingerprintCursor = openFingerprintCursor({
-				fingerprints: priorBookState.fingerprints,
-			});
+			const bookCursor: FingerprintCursor = openFingerprintCursor(
+				{ fingerprints: priorBookState.fingerprints },
+				{ isSelected: runtimeSelection(isRecordSelected, "address_books") },
+			);
 
 			let considered = 0;
 			let covered = 0;
@@ -1065,6 +1075,7 @@ if (isMainModule(import.meta.url)) {
 					requested,
 					emit,
 					emitRecord,
+					isRecordSelected,
 					progress,
 				});
 				if (bookCovered) {

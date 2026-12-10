@@ -32,11 +32,15 @@ import { createInterface } from "node:readline";
 import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
 import {
 	buildDetailCoverageMessage,
+	type CollectContext,
 	type EmittedMessage,
 	type ProgressExtra,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	openFingerprintCursor,
+	runtimeSelection,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	makeReferenceBlobUploader,
 	type ReferenceBlobRef,
@@ -880,11 +884,18 @@ async function emitAttachmentRecords(
 	};
 }
 
-function openWhatsAppCursors(state: Record<string, unknown>): WhatsAppCursors {
+function openWhatsAppCursors(
+	state: Record<string, unknown>,
+	isRecordSelected: CollectContext["isRecordSelected"],
+): WhatsAppCursors {
+	const cursorFor = (stream: "attachments" | "chats" | "messages") =>
+		openFingerprintCursor(state[stream], {
+			isSelected: runtimeSelection(isRecordSelected, stream),
+		});
 	return {
-		attachments: openFingerprintCursor(state.attachments),
-		chats: openFingerprintCursor(state.chats),
-		messages: openFingerprintCursor(state.messages),
+		attachments: cursorFor("attachments"),
+		chats: cursorFor("chats"),
+		messages: cursorFor("messages"),
 	};
 }
 
@@ -1351,7 +1362,14 @@ async function emitRequestedState(
 runConnector({
 	name: "whatsapp",
 	validateRecord,
-	async collect({ requested, state, emit, emitRecord, progress }) {
+	async collect({
+		requested,
+		state,
+		emit,
+		emitRecord,
+		isRecordSelected,
+		progress,
+	}) {
 		const importDir =
 			process.env.WHATSAPP_EXPORT_DIR ||
 			join(homedir(), ".pdpp/imports/whatsapp");
@@ -1363,7 +1381,7 @@ runConnector({
 		// unbounded churn downstream. The cursor skips records whose content has
 		// not changed and carries unchanged fingerprints forward into the next
 		// STATE write so they are not re-emitted on the following run either.
-		const cursors = openWhatsAppCursors(state);
+		const cursors = openWhatsAppCursors(state, isRecordSelected);
 		const identityCursor = openChatIdentityCursor(state);
 		const skipStream = firstRequestedStream(requested);
 		// One gap per run, across every chat export, not one per attachment.

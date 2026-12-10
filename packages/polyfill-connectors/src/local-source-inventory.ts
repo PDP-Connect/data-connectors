@@ -860,8 +860,10 @@ export const INVENTORY_FINGERPRINT_EXCLUDE_KEYS = [
  *  disappears must drop out of the cursor so its re-appearance re-emits. */
 export function openInventoryFingerprintCursor(
 	priorState: unknown,
+	isSelected: (data: RecordData) => boolean,
 ): FingerprintCursor {
 	return openFingerprintCursor(priorState, {
 		excludeFromFingerprint: INVENTORY_FINGERPRINT_EXCLUDE_KEYS,
+		isSelected,
 	});
 }

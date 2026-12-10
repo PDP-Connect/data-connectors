@@ -40,7 +40,10 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	openFingerprintCursor,
+	runtimeSelection,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { steamPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -492,6 +495,7 @@ function steamLevelRecord(steamid: string, level: unknown): RecordData {
 interface StreamDeps {
 	emit: (msg: EmittedMessage) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	isRecordSelected: CollectContext["isRecordSelected"];
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>;
 }
 
@@ -622,6 +626,7 @@ async function collectOwnedGames(
 
 	const gamesCursor = openFingerprintCursor(
 		(newState.owned_games as unknown) ?? {},
+		{ isSelected: runtimeSelection(deps.isRecordSelected, "owned_games") },
 	);
 	const coverage = await emitSteamSnapshotRecords(
 		"owned_games",
@@ -705,6 +710,12 @@ async function collectRecentlyPlayed(
 
 	const recentCursor = openFingerprintCursor(
 		(newState.recently_played_games as unknown) ?? {},
+		{
+			isSelected: runtimeSelection(
+				deps.isRecordSelected,
+				"recently_played_games",
+			),
+		},
 	);
 	const coverage = await emitSteamSnapshotRecords(
 		"recently_played_games",
@@ -832,6 +843,7 @@ async function collectFriends(
 
 	const friendsCursor = openFingerprintCursor(
 		(newState.friends as unknown) ?? {},
+		{ isSelected: runtimeSelection(deps.isRecordSelected, "friends") },
 	);
 	const records = friends.map((friend) =>
 		friendRecord(friend, steamid, personas.get(friend.steamid)),
@@ -970,10 +982,17 @@ export async function steamCollect({
 	credentials,
 	emit,
 	emitRecord,
+	isRecordSelected,
 	progress,
 }: Pick<
 	CollectContext,
-	"state" | "requested" | "credentials" | "emit" | "emitRecord" | "progress"
+	| "state"
+	| "requested"
+	| "credentials"
+	| "emit"
+	| "emitRecord"
+	| "isRecordSelected"
+	| "progress"
 >): Promise<void> {
 	const apiKey = credentials.STEAM_API_KEY;
 	if (!apiKey) {
@@ -994,7 +1013,7 @@ export async function steamCollect({
 	const steamid = await resolveSteamId(apiKey, rawSteamId);
 
 	const newState: Record<string, unknown> = JSON.parse(JSON.stringify(state));
-	const deps: StreamDeps = { emit, emitRecord, progress };
+	const deps: StreamDeps = { emit, emitRecord, isRecordSelected, progress };
 
 	await progress("Fetching Steam profile", { stream: "profile" });
 

@@ -3,7 +3,10 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "vitest";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { collectGroups } from "./index.ts";
 
 describe("GroupMe connector", () => {
@@ -19,7 +22,7 @@ it("a rejected credential asks for new credentials", async () => {
 	const collect = () =>
 		collectGroups(
 			"fixture-token",
-			openFingerprintCursor(undefined),
+			openFingerprintCursor(undefined, { isSelected: neverDroppedBySelection }),
 			async () => {},
 			async () => {},
 			async (_stream, _message, options) => {

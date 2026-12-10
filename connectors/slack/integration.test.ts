@@ -39,7 +39,10 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setConnectorDiagnosticSink } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	neverDroppedBySelection,
+	openFingerprintCursor,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type EmittedRecord,
 	makeRecordingEmit,
@@ -196,7 +199,13 @@ function makeChannelDeps(requestedStreams: readonly string[]): {
 			emittedAt: "2026-06-03T12:00:00.000Z",
 			failedStreams: new Set(),
 			fingerprintCursors: new Map([
-				["channels", openFingerprintCursor({}, { excludeFromFingerprint: [] })],
+				[
+					"channels",
+					openFingerprintCursor(
+						{},
+						{ isSelected: neverDroppedBySelection, excludeFromFingerprint: [] },
+					),
+				],
 			]),
 			progress: () => Promise.resolve(),
 			requested,

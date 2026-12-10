@@ -34,6 +34,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
 	type FingerprintCursor,
+	neverDroppedBySelection,
 	openFingerprintCursor,
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
@@ -98,6 +99,7 @@ function openInboxCursor(
 	priorState: Record<string, unknown>,
 ): FingerprintCursor {
 	return openFingerprintCursor(priorState.inbox_messages, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 		priorFingerprints: readPriorInboxMessageFingerprints(priorState),
 	});
@@ -114,6 +116,7 @@ const TWO_MESSAGES: readonly InboxRow[] = [
 
 test("inbox_messages: re-scraping the same inbox (only fetched_at differs) is fully suppressed", () => {
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	const run1 = emitFullScan(cursor1, records(RUN1_AT, TWO_MESSAGES));
@@ -131,6 +134,7 @@ test("inbox_messages: re-scraping the same inbox (only fetched_at differs) is fu
 
 test("inbox_messages: a read/unread status flip re-emits (real transition, not run-clock)", () => {
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	emitFullScan(cursor1, records(RUN1_AT, [makeRow({ status: "Unread" })]));
@@ -156,6 +160,7 @@ test("inbox_messages: a read/unread status flip re-emits (real transition, not r
 
 test("inbox_messages: a disappeared message is pruned so its re-appearance re-emits", () => {
 	const cursor1 = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	emitFullScan(cursor1, records(RUN1_AT, TWO_MESSAGES));
@@ -193,6 +198,7 @@ test("inbox_messages: a disappeared message is pruned so its re-appearance re-em
 
 test("inbox_messages: STATE carries a fingerprints map that excludes fetched_at", () => {
 	const cursor = openFingerprintCursor(undefined, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["fetched_at"],
 	});
 	emitFullScan(cursor, records(RUN1_AT, TWO_MESSAGES));

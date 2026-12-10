@@ -25,6 +25,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	neverDroppedBySelection,
 	openFingerprintCursor,
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
@@ -52,6 +53,7 @@ function runLabelsPass(
 	bodies: Record<string, unknown>[],
 ): { emitted: string[]; nextState: Record<string, unknown> } {
 	const cursor = openFingerprintCursor(priorState, {
+		isSelected: neverDroppedBySelection,
 		excludeFromFingerprint: ["id"],
 		priorFingerprints: readPriorLabelFingerprints(priorState),
 	});

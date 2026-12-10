@@ -48,6 +48,7 @@ import {
 	type CarryForwardCursor,
 	openCarryForwardCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { buildLocalCollectionCoverage } from "../../packages/polyfill-connectors/src/local-collection-coverage.ts";
 import {
 	type EmittedRecord,
 	makeRecordingEmit,
@@ -55,6 +56,7 @@ import {
 import {
 	decideRolloutAction,
 	emitSessionsFromMaps,
+	emitSessionsFromRows,
 	flushPendingCalls,
 	type LineEmitDeps,
 	makeRolloutParseState,
@@ -1540,4 +1542,41 @@ test("readPriorFileCursors: legacy state with only file_mtimes yields no rich cu
 		{},
 		"legacy mtime-only state → empty rich-cursor map",
 	);
+});
+
+test("emitSessionsFromRows: widening the selected sessions delivers the session skipped before", () => {
+	const rows = [makeThreadRow("s1"), makeThreadRow("s2")];
+	const run = (
+		selected: ReadonlySet<string>,
+		prior: readonly [string, ThreadFingerprint][],
+	): { cursor: CarryForwardCursor<ThreadFingerprint>; sent: string[] } => {
+		const sent: string[] = [];
+		const cursor = makeCursor(prior);
+		emitSessionsFromRows({
+			coverage: buildLocalCollectionCoverage(() => ({
+				ok: true,
+				data: {},
+				issues: [],
+			})),
+			cursor,
+			durableCapture: () => undefined,
+			// Same drop the runtime applies to records outside the selection.
+			emitRecord: (_stream, data) => {
+				if (selected.has(String(data.id))) {
+					sent.push(String(data.id));
+				}
+			},
+			forceReemit: new Set(),
+			isSelected: (id) => selected.has(id),
+			rolloutAggregates: new Map(),
+			threadsRows: rows,
+		});
+		return { cursor, sent };
+	};
+
+	const first = run(new Set(["s1"]), []);
+	assert.deepEqual(first.sent, ["s1"]);
+	const carried = Object.entries(first.cursor.toState());
+	const second = run(new Set(["s1", "s2"]), carried);
+	assert.deepEqual(second.sent, ["s2"]);
 });
