@@ -9,7 +9,7 @@
 	},
 	"connector_key": "chatgpt",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-	"version": "0.3.35",
+	"version": "0.3.36",
 	"protocol_capabilities": ["BLOB"],
 	"display_name": "ChatGPT",
 	"brand": {
@@ -81,7 +81,16 @@
 						"type": ["string", "null"],
 						"format": "date-time"
 					},
+					"source_created_at": {
+						"type": ["string", "null"],
+						"format": "date-time"
+					},
 					"update_time": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
+					},
+					"source_updated_at": {
 						"type": ["string", "null"],
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
@@ -198,6 +207,11 @@
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
 					},
+					"source_created_at": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
+					},
 					"finish_reason": {
 						"type": ["string", "null"]
 					},
@@ -286,7 +300,16 @@
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
 					},
+					"source_created_at": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
+					},
 					"updated_at": {
+						"type": ["string", "null"],
+						"format": "date-time"
+					},
+					"source_updated_at": {
 						"type": ["string", "null"],
 						"format": "date-time"
 					},
@@ -359,7 +382,16 @@
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
 					},
+					"source_created_at": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
+					},
 					"updated_at": {
+						"type": ["string", "null"],
+						"format": "date-time"
+					},
+					"source_updated_at": {
 						"type": ["string", "null"],
 						"format": "date-time"
 					},
@@ -449,6 +481,11 @@
 						"type": ["string", "null"],
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
+					},
+					"source_updated_at": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
 					}
 				},
 				"required": ["id"]
@@ -506,6 +543,11 @@
 						"x_pdpp_role": "primary-title"
 					},
 					"created_at": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
+					},
+					"source_created_at": {
 						"type": ["string", "null"],
 						"format": "date-time",
 						"x_pdpp_role": "event-time"

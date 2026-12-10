@@ -9,7 +9,7 @@
 	},
 	"connector_key": "venmo",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-	"version": "0.2.40",
+	"version": "0.2.41",
 	"display_name": "Venmo",
 	"brand": {
 		"icon": "icon.svg",
@@ -274,7 +274,16 @@
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
 					},
+					"source_created_at": {
+						"type": "string",
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
+					},
 					"date_updated": {
+						"type": ["string", "null"],
+						"format": "date-time"
+					},
+					"source_updated_at": {
 						"type": ["string", "null"],
 						"format": "date-time"
 					},

@@ -9,7 +9,7 @@
 	},
 	"connector_key": "slack",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
-	"version": "0.7.5",
+	"version": "0.7.6",
 	"display_name": "Slack",
 	"brand": {
 		"icon": "icon.svg",
@@ -254,6 +254,11 @@
 						"type": ["integer", "null"]
 					},
 					"created_at": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
+					},
+					"source_created_at": {
 						"type": ["string", "null"],
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
@@ -987,6 +992,11 @@
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
 					},
+					"source_created_at": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
+					},
 					"uploader_id": {
 						"type": ["string", "null"]
 					},
@@ -1110,10 +1120,19 @@
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
 					},
+					"source_created_at": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
+					},
 					"updated": {
 						"type": ["integer", "null"]
 					},
 					"updated_at": {
+						"type": ["string", "null"],
+						"format": "date-time"
+					},
+					"source_updated_at": {
 						"type": ["string", "null"],
 						"format": "date-time"
 					},
@@ -1276,6 +1295,11 @@
 						"type": ["integer", "null"]
 					},
 					"created_at": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
+					},
+					"source_created_at": {
 						"type": ["string", "null"],
 						"format": "date-time",
 						"x_pdpp_role": "event-time"

@@ -9,7 +9,7 @@
 	},
 	"connector_key": "whoop",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-	"version": "0.1.39",
+	"version": "0.1.40",
 	"display_name": "WHOOP",
 	"brand": {
 		"icon": "icon.svg",
@@ -207,6 +207,11 @@
 					"id": { "type": "string" },
 					"cycle_id": { "type": "integer" },
 					"created_at": {
+						"type": "string",
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
+					},
+					"source_created_at": {
 						"type": "string",
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
