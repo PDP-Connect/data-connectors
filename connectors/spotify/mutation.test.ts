@@ -203,7 +203,24 @@ test("bounded Spotify streams emit typed gaps and never claim full-scan STATE", 
 		gaps[0]?.type === "SKIP_RESULT" ? gaps[0].recovery_hint : undefined,
 		{ action: "retry_on_connector_upgrade", retryable: false },
 	);
+	// Capped or unbounded lists never attest the whole stream.
+	for (const stream of names) {
+		assert.deepEqual(selfCoverage(messages, stream), [{ considered: 1, covered: 1, whole: false }]);
+	}
 });
+
+/** Each self-coverage report for `stream`, and whether it attests the whole stream. */
+function selfCoverage(
+	messages: EmittedMessage[],
+	stream: string,
+): Array<{ considered: unknown; covered: unknown; whole: boolean }> {
+	return messages.flatMap((message) => {
+		const m = message as unknown as Record<string, unknown>;
+		return m.type === "DETAIL_COVERAGE" && m.stream === stream
+			? [{ considered: m.considered, covered: m.covered, whole: m.whole_stream === true }]
+			: [];
+	});
+}
 
 test("recent contexts request their profile query hash and checkpoint the list Spotify ended", async () => {
 	const requestedOperations: string[] = [];
@@ -222,6 +239,10 @@ test("recent contexts request their profile query hash and checkpoint the list S
 		),
 		true,
 	);
+	const recent = selfCoverage(result.messages, "recently_played_contexts");
+	assert.equal(recent.length, 1);
+	assert.equal(recent[0]?.whole, true);
+	assert.equal(recent[0]?.considered, recent[0]?.covered);
 });
 
 test("ranked-list query hash is discovered, a short page continues to the reported total, and a ranking read to its total is complete", async () => {
@@ -259,6 +280,7 @@ test("ranked-list query hash is discovered, a short page continues to the report
 		time_ranges: ["short_term", "long_term"],
 	});
 	assert.equal(result.messages.some((message) => message.type === "SKIP_RESULT"), false);
+	assert.deepEqual(selfCoverage(result.messages, "top_artists"), [{ considered: 6, covered: 6, whole: true }]);
 });
 
 test("a ranking whose total is above the 100-row bound stays capped", async () => {
@@ -271,6 +293,7 @@ test("a ranking whose total is above the 100-row bound stays capped", async () =
 	});
 	assert.equal(result.messages.some((message) => message.type === "STATE" && message.stream === "top_artists"), false);
 	assert.ok(result.messages.some((message) => message.type === "SKIP_RESULT" && message.reason === "spotify_ranked_list_capped"));
+	assert.deepEqual(selfCoverage(result.messages, "top_artists").map((report) => report.whole), [false]);
 });
 
 function makeContext(
