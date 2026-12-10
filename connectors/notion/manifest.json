@@ -9,7 +9,7 @@
 	},
 	"connector_key": "notion",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-	"version": "0.1.33",
+	"version": "0.1.34",
 	"display_name": "Notion",
 	"brand": {
 		"icon": "icon.svg",
@@ -104,7 +104,16 @@
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
 					},
+					"source_created_at": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
+					},
 					"last_edited_time": {
+						"type": ["string", "null"],
+						"format": "date-time"
+					},
+					"source_updated_at": {
 						"type": ["string", "null"],
 						"format": "date-time"
 					},
@@ -176,7 +185,16 @@
 						"format": "date-time",
 						"x_pdpp_role": "event-time"
 					},
+					"source_created_at": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
+					},
 					"last_edited_time": {
+						"type": ["string", "null"],
+						"format": "date-time"
+					},
+					"source_updated_at": {
 						"type": ["string", "null"],
 						"format": "date-time"
 					},

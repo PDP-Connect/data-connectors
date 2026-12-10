@@ -10,7 +10,7 @@
 	},
 	"connector_key": "whatsapp-web",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-	"version": "0.1.21",
+	"version": "0.1.22",
 	"display_name": "WhatsApp (web)",
 	"brand": {
 		"icon": "icon.svg",
@@ -383,6 +383,11 @@
 						"x_pdpp_role": "primary-title"
 					},
 					"created_at": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"description": "The time the group was created."
+					},
+					"source_created_at": {
 						"type": ["string", "null"],
 						"format": "date-time",
 						"description": "The time the group was created."
