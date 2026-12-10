@@ -26,7 +26,8 @@ import type {
 	RawUsageWindow,
 } from "./types.ts";
 
-const ISO_DT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+const ISO_DT_RE =
+	/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/;
 const NON_SLUG_RE = /[^a-z0-9]+/g;
 const SLUG_TRIM_RE = /^_+|_+$/g;
 
@@ -46,8 +47,33 @@ function num(value: unknown): number | null {
 	return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+/** Complete ISO datetime with a valid Gregorian calendar date and clock,
+ * a required zone, and sub-second precision preserved verbatim. Mirrors
+ * connectors/anthropic/parsers.ts `isIsoDateTime` so both Claude connectors
+ * apply one rule. */
+export function isIsoDateTime(value: string): boolean {
+	const match = ISO_DT_RE.exec(value);
+	if (match === null || match[0] !== value) return false;
+	const year = Number(match[1]);
+	const month = Number(match[2]);
+	const day = Number(match[3]);
+	const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+	const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+	return (
+		month >= 1 &&
+		month <= 12 &&
+		day >= 1 &&
+		day <= (days[month - 1] ?? 0) &&
+		Number(match[4]) <= 23 &&
+		Number(match[5]) <= 59 &&
+		Number(match[6]) <= 59 &&
+		(match[7] === undefined || Number(match[7]) <= 23) &&
+		(match[8] === undefined || Number(match[8]) <= 59)
+	);
+}
+
 export function isoOrNull(value: unknown): string | null {
-	return typeof value === "string" && ISO_DT_RE.test(value) ? value : null;
+	return typeof value === "string" && isIsoDateTime(value) ? value : null;
 }
 
 function safeText(value: unknown, max: number): string | null {

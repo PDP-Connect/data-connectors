@@ -7,11 +7,8 @@
 
 import type {
 	DMConversation,
-	DMEntry,
-	DMMessage,
 	DMOut,
 	DMShape,
-	TweetEntry,
 	TweetOut,
 	TweetShape,
 } from "./types.ts";
@@ -49,22 +46,26 @@ export function toIntOrNull(raw: string | number | undefined): number | null {
  * (the modern layout) or the flat tweet itself (older exports). Unwrap
  * to a single TweetShape so downstream code stays one-branch.
  */
-export function unwrapTweetEntry(raw: unknown): TweetShape {
-	const entry = raw as TweetEntry;
-	if (entry.tweet) {
-		return entry.tweet;
-	}
-	return entry as TweetShape;
+export function unwrapTweetEntry(raw: unknown): TweetShape | null {
+	return unwrapObject<TweetShape>(raw, "tweet");
+}
+
+function unwrapObject<T>(raw: unknown, key: string): T | null {
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+	const row = raw as Record<string, unknown>;
+	const value = Object.hasOwn(row, key) ? row[key] : row;
+	return value && typeof value === "object" && !Array.isArray(value)
+		? (value as T)
+		: null;
 }
 
 /**
  * Build a single `tweets`-stream record from an unwrapped TweetShape.
- * Returns null when created_at is missing or unparseable; index.ts treats
- * that as "skip silently" for malformed rows.
+ * Returns null when the row or its creation timestamp is unreadable.
  */
-export function buildTweetRecord(t: TweetShape): TweetOut | null {
-	const createdAt = toIsoOrNull(t.created_at);
-	if (!createdAt) {
+export function buildTweetRecord(t: TweetShape | null): TweetOut | null {
+	const createdAt = toIsoOrNull(t?.created_at);
+	if (!t || !createdAt) {
 		return null;
 	}
 	return {
@@ -88,36 +89,37 @@ export function buildTweetRecord(t: TweetShape): TweetOut | null {
 // ─── DM unwrapping + record building ───────────────────────────────────
 
 /** Unwrap a DM conversation entry from the `{ dmConversation: {...} }` wrapper. */
-export function unwrapDmConversation(raw: unknown): DMConversation {
-	const entry = raw as DMEntry;
-	if (entry.dmConversation) {
-		return entry.dmConversation;
-	}
-	return entry as DMConversation;
+export function unwrapDmConversation(raw: unknown): DMConversation | null {
+	return unwrapObject<DMConversation>(raw, "dmConversation");
 }
 
 /** Unwrap a single DM message from the `{ messageCreate: {...} }` wrapper. */
-export function unwrapDmMessage(raw: DMMessage): DMShape {
-	if (raw.messageCreate) {
-		return raw.messageCreate;
-	}
-	return raw as DMShape;
+export function unwrapDmMessage(raw: unknown): DMShape | null {
+	return unwrapObject<DMShape>(raw, "messageCreate");
 }
 
 /**
- * Build a single `direct_messages`-stream record. Returns null when
- * createdAt is missing or unparseable.
+ * Build a single `direct_messages`-stream record. A missing key or unreadable
+ * timestamp leaves the row unreadable; the caller must not checkpoint past it.
  */
 export function buildDmRecord(
-	dm: DMShape,
+	dm: DMShape | null,
 	conversationId: string | null,
 ): DMOut | null {
+	if (
+		!dm ||
+		typeof dm.id !== "string" ||
+		dm.id.length === 0 ||
+		typeof dm.createdAt !== "string"
+	) {
+		return null;
+	}
 	const createdAt = toIsoOrNull(dm.createdAt);
 	if (!createdAt) {
 		return null;
 	}
 	return {
-		id: dm.id ?? null,
+		id: dm.id,
 		conversation_id: conversationId,
 		sender_id: dm.senderId ?? null,
 		recipient_id: dm.recipientId ?? null,
@@ -132,7 +134,7 @@ export function isBeforeCursor(
 	createdAt: string,
 	since: string | undefined,
 ): boolean {
-	return Boolean(since && createdAt <= since);
+	return Boolean(since && createdAt < since);
 }
 
 export function advanceCursor(prev: string | undefined, next: string): string {

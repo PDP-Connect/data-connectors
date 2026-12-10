@@ -281,18 +281,16 @@ test("COUNTERWEIGHT: a successful run still emits its records and advances its c
 			["22222222-2222-4222-8222-222222222222"],
 			"categories records emit unchanged",
 		);
-		assert.deepEqual(ctx.newState.categories, {
-			[BUDGET_ID]: {
+		for (const stream of ["categories", "category_groups"]) {
+			const { fingerprints, ...cursor } = (
+				ctx.newState[stream] as Record<string, Record<string, unknown>>
+			)[BUDGET_ID] as Record<string, unknown>;
+			assert.deepEqual(cursor, {
 				server_knowledge: 4242,
 				scope_fingerprint: "[null,null,null]",
-			},
-		});
-		assert.deepEqual(ctx.newState.category_groups, {
-			[BUDGET_ID]: {
-				server_knowledge: 4242,
-				scope_fingerprint: "[null,null,null]",
-			},
-		});
+			});
+			assert.equal(Object.keys(fingerprints as object).length, 1);
+		}
 	} finally {
 		restore();
 	}

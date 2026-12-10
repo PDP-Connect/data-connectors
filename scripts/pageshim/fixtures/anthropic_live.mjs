@@ -15,6 +15,9 @@ const html = (body = "") => ({
 
 const ORG = "00000000-0000-4000-8000-0000000000f1";
 const CONVERSATION = "00000000-0000-4000-8000-0000000000c1";
+const ACCOUNT = "00000000-0000-4000-8000-0000000000e1";
+const PROJECT = "00000000-0000-4000-8000-0000000000b1";
+const PROJECT_DOC = "00000000-0000-4000-8000-0000000000d1";
 const O = `/api/organizations/${ORG}`;
 
 let loggedIn = true;
@@ -66,6 +69,20 @@ function messages() {
 	];
 }
 
+function project() {
+	return {
+		uuid: PROJECT,
+		name: "Synthetic project",
+		description: "A synthetic project.",
+		is_private: true,
+		is_starter_project: false,
+		creator: { uuid: ACCOUNT, full_name: "Synthetic Person" },
+		created_at: "2026-01-01T00:00:00.000000Z",
+		updated_at: "2026-01-02T00:00:00.000000Z",
+		archived_at: null,
+	};
+}
+
 export function resolveFixture(raw) {
 	const url = new URL(raw);
 	const p = url.pathname;
@@ -112,6 +129,36 @@ export function resolveFixture(raw) {
 	if (p === `${O}/chat_conversations/${CONVERSATION}`) {
 		return json({ ...conversation(), chat_messages: messages() });
 	}
+	if (p === "/api/account") {
+		return json({
+			uuid: ACCOUNT,
+			email_address: "person@example.invalid",
+			full_name: "Synthetic Person",
+			display_name: "Synthetic",
+			created_at: "2025-03-01T12:00:00.000000Z",
+			updated_at: "2025-03-01T12:00:00.000000Z",
+			memberships: [{ organization: { uuid: ORG } }],
+		});
+	}
+	if (p === `${O}/projects`) {
+		return json([project()]);
+	}
+	if (p === `${O}/projects/${PROJECT}`) {
+		return json({
+			...project(),
+			prompt_template: "Synthetic project instructions.",
+		});
+	}
+	if (p === `${O}/projects/${PROJECT}/docs`) {
+		return json([
+			{
+				uuid: PROJECT_DOC,
+				file_name: "synthetic-notes.md",
+				content: "Synthetic document body.",
+				created_at: "2026-01-01T01:00:00.000000Z",
+			},
+		]);
+	}
 	return json({ error: "not found" }, 404);
 }
 
@@ -130,6 +177,9 @@ export const pageshimCase = {
 		"claude_live.messages",
 		"claude_live.account_plan",
 		"claude_live.usage_limits",
+		"claude_live.account_profile",
+		"claude_live.projects",
+		"claude_live.project_documents",
 	],
 	exportSummary: {
 		count: 1,

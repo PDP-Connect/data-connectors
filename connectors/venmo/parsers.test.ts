@@ -135,6 +135,39 @@ test("parseTransactionStory converts a pay story to a valid record, correctly de
 	assert.equal(validateRecord("transactions", record).ok, true);
 });
 
+test("parseTransactionStory titles a payment with the other person and the note", () => {
+	const sent = validTransactionRecord(RAW_PAY_STORY, "1234567890123456789");
+	assert.equal(sent.title, "John Smith: lunch");
+	assert.equal(sent.counterparty_name, "John Smith");
+	const received = validTransactionRecord(RAW_PAY_STORY, "9876543210987654321");
+	assert.equal(received.title, "Jane Doe: lunch");
+	assert.equal(validateRecord("transactions", sent).ok, true);
+});
+
+test("parseTransactionStory titles with the username when there is no display name, and omits the title when nothing is readable", () => {
+	const noName = validTransactionRecord(
+		{
+			...RAW_PAY_STORY,
+			payment: {
+				...RAW_PAY_STORY.payment,
+				note: null,
+				target: { user: { id: "9876543210987654321", username: "john_smith" } },
+			},
+		},
+		"1234567890123456789",
+	);
+	assert.equal(noName.title, "john_smith");
+	assert.equal(noName.counterparty_name, "john_smith");
+	const bare = validTransactionRecord(
+		{
+			...RAW_PAY_STORY,
+			payment: { ...RAW_PAY_STORY.payment, note: "  ", target: null },
+		},
+		"1234567890123456789",
+	);
+	assert.equal(bare.title, undefined);
+});
+
 test("parseTransactionStory preserves an unknown payment amount as null", () => {
 	const missingAmountPayment = { ...RAW_PAY_STORY.payment };
 	delete missingAmountPayment.amount;

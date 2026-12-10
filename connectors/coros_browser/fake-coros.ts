@@ -23,6 +23,7 @@ export interface SiteData {
 	dashboard: unknown;
 	/** Activity rows, newest first, each with its local `date`. */
 	activities: unknown[];
+	emptyActivityPage?: number;
 	/** Day rows (`happenDay`). */
 	days: unknown[];
 	/** The calendar: entries (`happenDay`) and the workouts they point at. */
@@ -110,7 +111,10 @@ export function corosApi(
 				count: rows.length,
 				pageNumber,
 				totalPage: Math.ceil(rows.length / size),
-				dataList: rows.slice(start, start + size),
+				dataList:
+					pageNumber === data.emptyActivityPage
+						? []
+						: rows.slice(start, start + size),
 			});
 		}
 		if (at === "/analyse/dayDetail/query") {

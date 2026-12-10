@@ -111,6 +111,17 @@ function makeCtx(requestedStreams: readonly string[]): {
 	return { ctx, emitted: harness.emitted, messages: harness.protocolMessages };
 }
 
+/** A budget's checkpoint without the per-row fingerprints, which have their own tests. */
+function withoutFingerprints(
+	cursors: unknown,
+	budgetId: string,
+): Record<string, unknown> {
+	const { fingerprints: _fingerprints, ...rest } = (
+		cursors as Record<string, Record<string, unknown>>
+	)[budgetId] as Record<string, unknown>;
+	return rest;
+}
+
 function stateMessagesFor(
 	messages: EmittedMessage[],
 	stream: string,
@@ -144,12 +155,13 @@ test("collectCategoriesAndGroups: succeeded run stages a category_groups checkpo
 			1,
 			"expected exactly one category_groups STATE checkpoint",
 		);
-		assert.deepEqual(ctx.newState.category_groups, {
-			[BUDGET_ID]: {
+		assert.deepEqual(
+			withoutFingerprints(ctx.newState.category_groups, BUDGET_ID),
+			{
 				server_knowledge: 4242,
 				scope_fingerprint: "[null,null,null]",
 			},
-		});
+		);
 		assert.deepEqual(groupState[0]?.cursor, ctx.newState.category_groups);
 
 		// It shares the identical server_knowledge cursor as categories: both
@@ -157,15 +169,10 @@ test("collectCategoriesAndGroups: succeeded run stages a category_groups checkpo
 		// the same delta boundary.
 		const catState = stateMessagesFor(messages, "categories");
 		assert.equal(catState.length, 1, "categories checkpoint still staged");
-		assert.deepEqual(
-			(ctx.newState.categories as Record<string, { server_knowledge: number }>)[
-				BUDGET_ID
-			],
-			{
-				server_knowledge: 4242,
-				scope_fingerprint: "[null,null,null]",
-			},
-		);
+		assert.deepEqual(withoutFingerprints(ctx.newState.categories, BUDGET_ID), {
+			server_knowledge: 4242,
+			scope_fingerprint: "[null,null,null]",
+		});
 
 		// The new emit is gated on request scope: `category_groups` is a manifest
 		// stream, so when requested it is in the runtime START scope and the STATE

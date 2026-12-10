@@ -169,6 +169,89 @@ test("collectWhoop filters unrequested streams and carries incremental overlap",
 	);
 });
 
+test("collectWhoop keeps valid workouts, reports one without an activity id, and holds the workouts cursor", async () => {
+	const cycles = structuredClone(await fixture("cycles.json")) as Array<{
+		workouts?: Array<Record<string, unknown>>;
+	}>;
+	const withWorkouts = cycles.find(
+		(cycle) => (cycle.workouts ?? []).length > 0,
+	);
+	assert.ok(withWorkouts?.workouts);
+	const keptCount = withWorkouts.workouts.length;
+	withWorkouts.workouts.push({ activity_id: null, during: null });
+	const source = scriptedFetch(await fixture("bootstrap.json"), cycles);
+	const harness = makeRecordingEmit(validateRecord);
+	await collectWhoop({
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		fetchPath: source.fetch,
+		now: NOW,
+		requested: new Set(["cycles", "workouts"]),
+		state: {},
+	});
+	assert.ok(keptCount >= 1);
+	assert.equal(
+		harness.emitted.filter((record) => record.stream === "workouts").length,
+		keptCount,
+	);
+	const skip = harness.protocolMessages.find(
+		(message) => message.type === "SKIP_RESULT",
+	);
+	assert.equal(skip?.stream, "workouts");
+	assert.deepEqual(skip?.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+	const stateStreams = harness.protocolMessages
+		.filter((message) => message.type === "STATE")
+		.map((message) => message.stream);
+	assert.equal(stateStreams.includes("workouts"), false);
+	assert.equal(stateStreams.includes("cycles"), true);
+});
+
+test("collectWhoop leaves whitespace-only workout IDs retryable without rekeying usable IDs", async () => {
+	const cycles = structuredClone(await fixture("cycles.json")) as Array<{
+		workouts?: Array<Record<string, unknown>>;
+	}>;
+	const withWorkouts = cycles.find(
+		(cycle) => (cycle.workouts ?? []).length > 0,
+	);
+	assert.ok(withWorkouts?.workouts);
+	const usable = { ...withWorkouts.workouts[0], activity_id: " real-id " };
+	withWorkouts.workouts.push(
+		{ ...usable, activity_id: " " },
+		{ ...usable, activity_id: " " },
+		usable,
+	);
+	const source = scriptedFetch(await fixture("bootstrap.json"), cycles);
+	const harness = makeRecordingEmit(validateRecord);
+	await collectWhoop({
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		fetchPath: source.fetch,
+		now: NOW,
+		requested: new Set(["cycles", "recoveries", "workouts"]),
+		state: {},
+	});
+
+	const ids = emittedData(harness, "workouts").map((record) => record.id);
+	assert.ok(ids.includes(" real-id "));
+	assert.equal(ids.includes(" "), false);
+	const skip = harness.protocolMessages.find(
+		(message) => message.type === "SKIP_RESULT",
+	);
+	assert.equal(skip?.stream, "workouts");
+	assert.match(String(skip?.message), /2 workouts/);
+	assert.deepEqual(skip?.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+	const stateStreams = harness.protocolMessages
+		.filter((message) => message.type === "STATE")
+		.map((message) => message.stream);
+	assert.deepEqual(new Set(stateStreams), new Set(["cycles", "recoveries"]));
+});
+
 for (const [label, result, pattern] of [
 	["401", { status: 401, json: null }, /owner_repair_required/u],
 	["403", { status: 403, json: null }, /owner_repair_required/u],
@@ -278,6 +361,27 @@ const syntheticHistoryBootstrap = {
 	membership: { status: "synthetic", in_effect: true },
 };
 const historyStreams = ["cycles", "recoveries", "sleeps", "workouts"];
+
+test("collectWhoop rejects a bad cycle ID in a recognized history envelope without STATE", async () => {
+	const harness = makeRecordingEmit(validateRecord);
+	const source = scriptedFetch(syntheticHistoryBootstrap, {
+		records: [{ cycle: { id: "drift" }, sleeps: [] }],
+	});
+	await assert.rejects(
+		collectWhoop({
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			fetchPath: source.fetch,
+			now: NOW,
+			requested: new Set(["cycles"]),
+			state: {},
+		}),
+		{ name: "ZodError" },
+	);
+	assert.ok(
+		harness.protocolMessages.every((message) => message.type !== "STATE"),
+	);
+});
 
 for (const [label, failedWindow, failure] of [
 	["HTTP 503", 1, { status: 503, json: null }],
