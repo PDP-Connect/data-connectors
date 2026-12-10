@@ -362,3 +362,50 @@ describe("projects and project_documents", () => {
 		assert.equal(coverage(h, "project_documents").length, 1);
 	});
 });
+
+describe("a failing conversation list does not take the independent streams with it", () => {
+	const ALL = [...PROFILE_PROJECT_STREAMS, "conversations", "messages"];
+	for (const [label, response] of [
+		["a server error", { status: 503 }],
+		["a body that is not a list", { status: 200, body: { error: "oops" } }],
+	] as const) {
+		test(`${label} fails only the chat streams, retryably`, async () => {
+			const h = harness([], {
+				streams: ALL,
+				route: api({ [`${O}/chat_conversations`]: response }),
+			});
+			await collectAnthropicLive(h.ctx);
+			assert.equal(h.of("account_profile").length, 1);
+			assert.deepEqual(h.ids("projects"), [P1, P2]);
+			assert.equal(h.ids("project_documents").length, DOCS.length);
+			assert.deepEqual(h.failures.map((f) => [f.stream, f.retryable]).sort(), [
+				["conversations", true],
+				["messages", true],
+			]);
+			assert.deepEqual(h.states("conversations"), []);
+			assert.deepEqual(h.states("messages"), []);
+		});
+	}
+
+	test("a rate limit on the list still fails the run", async () => {
+		const h = harness([], {
+			streams: ALL,
+			route: api({ [`${O}/chat_conversations`]: { status: 429 } }),
+		});
+		await assert.rejects(
+			collectAnthropicLive(h.ctx),
+			/anthropic_live_list_failed: http 429/,
+		);
+	});
+
+	test("an auth failure on the list still fails the run as signed out", async () => {
+		const h = harness([], {
+			streams: ALL,
+			route: api({ [`${O}/chat_conversations`]: { status: 401 } }),
+		});
+		await assert.rejects(
+			collectAnthropicLive(h.ctx),
+			/anthropic_live_auth_failed/,
+		);
+	});
+});

@@ -1369,6 +1369,15 @@ async function listPage(
 	if (res.status === 401 || res.status === 403) {
 		throw new AuthError(res.status);
 	}
+	// Claude failing or answering with something that is not a list affects
+	// only the chat streams; the independent streams are already saved. A rate
+	// limit (or any other status) keeps failing the whole run.
+	if (res.status >= 500 || (res.status === 200 && !Array.isArray(res.json))) {
+		throw new ChatCollectionFailure(
+			`Claude's conversation list failed (${res.status === 200 ? "an unreadable answer" : `http ${res.status}`}) at offset ${offset}; nothing was checkpointed.`,
+			true,
+		);
+	}
 	if (res.status !== 200 || !Array.isArray(res.json)) {
 		throw new Error(`anthropic_live_list_failed: http ${res.status}`);
 	}
