@@ -2708,6 +2708,154 @@ for (const verified of [true, false]) {
 	});
 }
 
+const CHALLENGE = "exportChallenge01";
+const CHALLENGE_URL = `https://claude.ai/api/auth/action_verification/challenges/${CHALLENGE}`;
+
+/** Claude refuses the export until its challenge is verified with `CODE`. */
+function emailedCodeExport(accepted: string) {
+	const calls: { path: string; body: unknown }[] = [];
+	let verified = false;
+	const fetchStub: FetchStub = async (url, init) => {
+		if (url.endsWith("/api/organizations"))
+			return jsonResponse(200, ORG_RESPONSE);
+		if (init?.method !== "POST") return jsonResponse(404, {});
+		const body: unknown = init.body ? JSON.parse(String(init.body)) : null;
+		calls.push({ path: url.replace("https://claude.ai", ""), body });
+		if (url === `${CHALLENGE_URL}/start`)
+			return jsonResponse(200, { challenge_id: CHALLENGE, status: "pending" });
+		if (url === `${CHALLENGE_URL}/verify`) {
+			verified = (body as { code?: unknown }).code === accepted;
+			return verified
+				? jsonResponse(200, { status: "verified", grant_expires_at: "2026-01-08T00:00:00Z" })
+				: jsonResponse(400, { error: { type: "invalid_request_error" } });
+		}
+		assert.equal(url, "https://claude.ai/api/organizations/org-1/export_data");
+		return verified
+			? jsonResponse(202, { accepted: true, nonce: "verified-export" })
+			: jsonResponse(403, {
+					type: "error",
+					error: {
+						type: "permission_error",
+						details: {
+							challenge_id: CHALLENGE,
+							error_code: "action_verification_required",
+						},
+					},
+				});
+	};
+	return { calls, fetchStub };
+}
+
+test("collectAnthropic: an emailed code asked of the host confirms it's you and the export continues", async () => {
+	const claude = emailedCodeExport("12345678");
+	const prompts: { message: string; timeoutSeconds: number }[] = [];
+	const { ctx, page, protocolMessages } = makeContext({
+		streams: ALL_EXPORT_STREAMS,
+		fetchStub: claude.fetchStub,
+	});
+	await collectAnthropic({
+		...ctx,
+		requestEmailedCode: async (prompt) => {
+			prompts.push(prompt);
+			assert.deepEqual(
+				claude.calls.map(({ path }) => path),
+				["/api/organizations/org-1/export_data", `${CHALLENGE_URL.slice(17)}/start`],
+			);
+			return "1234 5678";
+		},
+	});
+	assert.equal(prompts.length, 1);
+	assert.match(prompts[0]!.message, /emailed you an 8-digit code to approve this export/u);
+	assert.ok(prompts[0]!.timeoutSeconds > 500);
+	assert.deepEqual(claude.calls, [
+		{ path: "/api/organizations/org-1/export_data", body: {} },
+		{ path: `${CHALLENGE_URL.slice(17)}/start`, body: {} },
+		{ path: `${CHALLENGE_URL.slice(17)}/verify`, body: { code: "12345678" } },
+		{ path: "/api/organizations/org-1/export_data", body: {} },
+	]);
+	assert.equal(page.gotoCalls.includes(PRIVACY_SETTINGS), false);
+	assert.ok(
+		page.gotoCalls.includes("https://claude.ai/export/org-1/download/verified-export"),
+	);
+	assert.ok(skipsOf(protocolMessages).every((msg) => msg.reason === "export_pending"));
+	assert.match(JSON.stringify(statesOf(protocolMessages)), /"nonce":"verified-export"/);
+});
+
+test("collectAnthropic: a rejected emailed code is asked for again", async () => {
+	const claude = emailedCodeExport("87654321");
+	const answers = ["11111111", "87654321"];
+	const messages: string[] = [];
+	const { ctx, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		fetchStub: claude.fetchStub,
+	});
+	await collectAnthropic({
+		...ctx,
+		requestEmailedCode: async ({ message }) => {
+			messages.push(message);
+			return answers.shift()!;
+		},
+	});
+	assert.equal(messages.length, 2);
+	assert.match(messages[1]!, /did not accept that code/u);
+	assert.equal(claude.calls.filter(({ path }) => path.endsWith("/start")).length, 1);
+	assert.equal(skipsOf(protocolMessages)[0]?.reason, "export_pending");
+});
+
+for (const outcome of ["unanswered", "never accepted"] as const) {
+	test(`collectAnthropic: an emailed code ${outcome} ends with an honest verification skip`, async () => {
+		const claude = emailedCodeExport("87654321");
+		let asked = 0;
+		const { ctx, protocolMessages } = makeContext({
+			streams: ["conversations"],
+			fetchStub: claude.fetchStub,
+		});
+		await collectAnthropic({
+			...ctx,
+			requestEmailedCode: async () => {
+				asked += 1;
+				if (outcome === "unanswered") throw new Error("no answer within the prompt window");
+				return "00000000";
+			},
+		});
+		assert.equal(asked, outcome === "unanswered" ? 1 : 3);
+		assert.equal(
+			claude.calls.filter(({ path }) => path.endsWith("/export_data")).length,
+			1,
+		);
+		assert.deepEqual(statesOf(protocolMessages), []);
+		const [skip, ...rest] = skipsOf(protocolMessages);
+		assert.equal(rest.length, 0);
+		assert.equal(skip?.reason, "export_verification_required");
+		assert.match(skip?.message ?? "", /no code it accepted was entered/u);
+		assert.deepEqual(skip?.recovery_hint, { action: "retry_by_runtime", retryable: true });
+	});
+}
+
+test("collectAnthropic: a refusal without a challenge id never asks for a code", async () => {
+	let asked = 0;
+	const paths: string[] = [];
+	const { ctx, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		testOverrides: { exportVerificationWaitMs: 50 },
+		fetchStub: async (url, init) => {
+			paths.push(url);
+			return fakeChallengeFetch(url, init);
+		},
+	});
+	await collectAnthropic({
+		...ctx,
+		requestEmailedCode: async () => {
+			asked += 1;
+			return "12345678";
+		},
+	});
+	assert.equal(asked, 0);
+	assert.ok(paths.some((url) => url.endsWith("/export_data")));
+	assert.equal(paths.some((url) => url.includes("/challenge")), false);
+	assert.equal(skipsOf(protocolMessages)[0]?.reason, "export_verification_required");
+});
+
 function pendingVerificationValue<T>() {
 	let resolve!: (value: T) => void;
 	const promise = new Promise<T>((done) => {

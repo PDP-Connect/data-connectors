@@ -9,7 +9,7 @@
 	},
 	"connector_key": "anthropic-live",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-	"version": "0.4.2",
+	"version": "0.4.3",
 	"display_name": "Claude (Live Session)",
 	"brand": {
 		"icon": "icon.svg",
@@ -55,7 +55,7 @@
 	},
 	"mobile": {
 		"pageshim": {
-			"scope_prefix": "claude_live",
+			"scope_prefix": "claude",
 			"login_url": "https://claude.ai/login",
 			"login_message": "Sign in to Claude, then return here.",
 			"collect_export": "collectAnthropicLive",

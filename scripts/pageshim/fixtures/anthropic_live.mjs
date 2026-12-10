@@ -173,13 +173,13 @@ export const anthropicLiveFixtures = {
 export const pageshimCase = {
 	fixtures: anthropicLiveFixtures,
 	scopes: [
-		"claude_live.conversations",
-		"claude_live.messages",
-		"claude_live.account_plan",
-		"claude_live.usage_limits",
-		"claude_live.account_profile",
-		"claude_live.projects",
-		"claude_live.project_documents",
+		"claude.conversations",
+		"claude.messages",
+		"claude.account_plan",
+		"claude.usage_limits",
+		"claude.account_profile",
+		"claude.projects",
+		"claude.project_documents",
 	],
 	exportSummary: {
 		count: 1,
