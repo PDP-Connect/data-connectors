@@ -181,6 +181,7 @@ test("a conversation whose full read fails at the bridge is read in the light re
 	]);
 	assert.deepEqual(h.failures, []);
 	assert.deepEqual(h.skips(), []);
+	assert.deepEqual(h.finished, ["conversations"]);
 });
 
 test("a started full read the host stops polling stays until its expiry, then leaves the page", async () => {

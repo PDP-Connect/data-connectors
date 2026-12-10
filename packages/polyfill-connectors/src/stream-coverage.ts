@@ -96,6 +96,7 @@ export function normalizeRequestedScopes(
 
 type StreamFacts = {
 	bounded: boolean;
+	finished: boolean;
 	incomplete: boolean;
 	keys: Set<string>;
 	wholeStreamCount?: number;
@@ -155,10 +156,17 @@ export class StreamCoverageObserver {
 			this.facts.set(stream, {
 				bounded:
 					runBounded || hostBounded.has(stream) || isBoundedStreamScope(scope),
+				finished: false,
 				incomplete: false,
 				keys: new Set(),
 				selfReportSeen: false,
 			});
+	}
+
+	/** Record an explicit connector claim; final evidence can still withhold it. */
+	declareFinished(stream: string): void {
+		const facts = this.facts.get(stream);
+		if (facts) facts.finished = true;
 	}
 
 	observe(sent: { type: string }): void {
@@ -238,18 +246,30 @@ export class StreamCoverageObserver {
 
 	finish(withheld?: ReadonlySet<string>): {
 		covered: string[];
+		finished: string[];
 		wholeStreamEvidence: Record<string, WholeStreamEvidence>;
 	} {
 		const evidence = new Map<string, WholeStreamEvidence>();
+		const finished: string[] = [];
 		for (const [stream, facts] of this.facts) {
 			const scope = this.requested.get(stream);
 			if (!scope || withheld?.has(stream) || isBoundedStreamScope(scope))
 				continue;
 			const proof = streamCoverage(stream, facts);
 			if (proof) evidence.set(stream, proof);
+			// No whole-stream proof is required, but a supplied proof cannot
+			// contradict the observed record keys. Neither a proof nor rows infer an end.
+			if (
+				facts.finished &&
+				!facts.bounded &&
+				!facts.incomplete &&
+				(facts.wholeStreamCount === undefined || proof !== undefined)
+			)
+				finished.push(stream);
 		}
 		return {
 			covered: [...evidence.keys()],
+			finished,
 			wholeStreamEvidence: Object.fromEntries(evidence),
 		};
 	}

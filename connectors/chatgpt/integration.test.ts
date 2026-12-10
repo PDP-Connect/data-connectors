@@ -6188,6 +6188,101 @@ test("runConversationsAndMessagesStreams: one run budget bounds the recovery pas
 	);
 });
 
+for (const capped of [false, true]) {
+	test(`finished declares only after natural list exhaustion and no detail deferral (capped=${capped})`, async () => {
+		const harness = makeRecordingEmit(validateRecord);
+		const finished: string[] = [];
+		const items = [
+			makeConvo({ id: "complete-1", update_time: 1_700_000_300 }),
+			makeConvo({ id: "complete-2", update_time: 1_700_000_200 }),
+		];
+		const api: ChatGptApi = {
+			auth: (): Promise<never> => Promise.reject(new Error("auth unused")),
+			fetch: async (path: string): Promise<ChatGptFetchResult> => {
+				const url = new URL(path, "https://example.invalid");
+				if (url.pathname === "/conversations/search") {
+					return {
+						status: 200,
+						json: {
+							items: url.searchParams.get("cursor") === "0" ? items : [],
+						} as ChatGptJson,
+					};
+				}
+				if (url.pathname === "/conversations") {
+					return {
+						status: 200,
+						json: {
+							items: url.searchParams.get("offset") === "0" ? items : [],
+						} as ChatGptJson,
+					};
+				}
+				assert.match(path, /^\/conversation\/complete-[12]$/);
+				return makeDetailOk();
+			},
+		};
+		const deps = {
+			api,
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			sleep: async () => {},
+			progress: async () => {},
+			requested: new Map(["conversations", "messages"].map((name) => [name, { name }])),
+			declareFinished: (stream: string) => { finished.push(stream); },
+			...(capped ? { runBudget: new ChatGptRunBudget({ maxFetches: 1 }) } : {}),
+		} satisfies StreamDeps & { declareFinished: (stream: string) => void };
+		await runConversationsAndMessagesStreams(deps, {}, {
+			detailPacing: { random: () => 0, sleep: () => undefined },
+		});
+		const gaps = harness.protocolMessages.filter((message) => message.type === "DETAIL_GAP");
+		assert.equal(gaps.some((gap) => gap.detail?.class === "run_cap_deferred"), capped);
+		assert.deepEqual(finished.sort(), capped ? [] : ["conversations", "messages"]);
+	});
+}
+
+test("finished does not confuse a clean incremental watermark stop with a natural list end", async () => {
+	const harness = makeRecordingEmit(validateRecord);
+	const finished: string[] = [];
+	const searched: number[] = [];
+	const items = Array.from({ length: 90 }, (_, i) =>
+		makeConvo({ id: "history-" + i, update_time: 1_700_000_100 - i }),
+	);
+	const api: ChatGptApi = {
+		auth: (): Promise<never> => Promise.reject(new Error("auth unused")),
+		fetch: async (path: string): Promise<ChatGptFetchResult> => {
+			const url = new URL(path, "https://example.invalid");
+			if (url.pathname === "/conversations/search") {
+				const offset = Number(url.searchParams.get("cursor"));
+				searched.push(offset);
+				return { status: 200, json: { items: items.slice(offset, offset + 30) } as ChatGptJson };
+			}
+			assert.equal(url.pathname, "/conversations");
+			return {
+				status: 200,
+				json: { items: url.searchParams.get("offset") === "0" ? items : [] } as ChatGptJson,
+			};
+		},
+	};
+	const deps = {
+		api,
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		sleep: async () => {},
+		progress: async () => {},
+		requested: new Map([["messages", { name: "messages" }]]),
+		declareFinished: (stream: string) => { finished.push(stream); },
+	} satisfies StreamDeps & { declareFinished: (stream: string) => void };
+	await runConversationsAndMessagesStreams(deps, {
+		messages: {
+			enumeration_version: 1,
+			last_update_time: new Date(1_700_010_000 * 1000).toISOString(),
+		},
+	});
+	assert.deepEqual(searched, [0, 30, 60], "stopped at the watermark, never read the empty tail");
+	assert.ok(harness.protocolMessages.some((message) => message.type === "DETAIL_COVERAGE"));
+	assert.deepEqual(finished, []);
+});
+
+
 test("runConversationsAndMessagesStreams: capped forward run covers full listed tail before messages STATE", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	const listItems = Array.from({ length: 8 }, (_, index) =>

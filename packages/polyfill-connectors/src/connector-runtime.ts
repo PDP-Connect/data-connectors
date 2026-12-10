@@ -283,6 +283,13 @@ interface BaseCollectContext {
 		extra?: { message?: string },
 	) => Promise<void>;
 	credentials: Credentials;
+	/**
+	 * Report a requested stream whose listing reached its natural end this run.
+	 * Do not call for a bounded, skipped, stopped, or deferred walk. Later
+	 * negative evidence can still withhold this stream. The runtime always
+	 * supplies this; optional for older hand-built collect contexts.
+	 */
+	declareFinished?: (stream: string) => void;
 	detailGaps: readonly DetailGapStartEntry[];
 	emit: (msg: EmittedMessage) => Promise<void>;
 	emitRecord: (
@@ -435,6 +442,11 @@ interface BaseRunConnectorConfig {
 	 * manifest.
 	 */
 	recordKeyFields?: Readonly<Record<string, readonly string[]>>;
+	/**
+	 * Add DONE.finished for this connector's successful runs, even when empty.
+	 * Declaring a stream finished does not opt in. Omit this for legacy wire.
+	 */
+	reportFinished?: boolean;
 	retryablePattern?: RegExp;
 	/**
 	 * Record field that scope.time_range filters on, for a connector with no
@@ -1008,6 +1020,7 @@ export function runConnector(config: RunConnectorConfig): void {
 		): TerminalErrorDetails => error,
 		onDurableCommit,
 		recordKeyFields,
+		reportFinished = false,
 		retryablePattern = DEFAULT_RETRYABLE_PATTERN,
 		timeRangeField,
 		isTombstone,
@@ -1432,7 +1445,9 @@ export function runConnector(config: RunConnectorConfig): void {
 		if (requested.size === 0) {
 			// Every requested stream was skipped: nothing to collect, so the
 			// run ends here without opening a session.
-			await emit(succeededDone(0, []));
+			await emit(
+				succeededDone(0, { covered: [], finished: [] }, reportFinished),
+			);
 			flushAndExit(0);
 			return;
 		}
@@ -1513,6 +1528,9 @@ export function runConnector(config: RunConnectorConfig): void {
 			state: startMsg.state ?? {},
 			requested,
 			credentials,
+			declareFinished: (stream) => {
+				if (requested.has(stream)) coverage.declareFinished(stream);
+			},
 			emit: emitConnectorMessage,
 			emitRecord: emitRecord.emit,
 			isRecordSelected: emitRecord.isSelected,
@@ -1583,9 +1601,10 @@ export function runConnector(config: RunConnectorConfig): void {
 		}
 		await finalizeRun(
 			emitRecord.counters,
-			coverage.finish(emitRecord.withheldAtOrAfterUntil).covered,
+			coverage.finish(emitRecord.withheldAtOrAfterUntil),
 			progress,
 			emit,
+			reportFinished,
 		);
 		flushAndExit(0);
 	}
@@ -2725,19 +2744,27 @@ function attachBrowserDisconnectedDiagnostic(
 	};
 }
 
+type RunCoverageLists = Pick<
+	ReturnType<StreamCoverageObserver["finish"]>,
+	"covered" | "finished"
+>;
+
 /**
- * The succeeded DONE. `covered` names the requested streams this run covered
- * (src/stream-coverage.ts); a host holds back every requested stream left out.
+ * The succeeded DONE: covered is the existing whole-stream proof, finished
+ * is the explicit, observed-safe natural end. Neither field fills the other.
  */
 function succeededDone(
 	recordsEmitted: number,
-	covered: string[],
-): Extract<EmittedMessage, { type: "DONE" }> & { covered: string[] } {
+	{ covered, finished }: RunCoverageLists,
+	reportFinished: boolean,
+): Extract<EmittedMessage, { type: "DONE" }> &
+	Pick<RunCoverageLists, "covered"> {
 	return {
 		type: "DONE",
 		status: "succeeded",
 		records_emitted: recordsEmitted,
 		covered,
+		...(reportFinished === true ? { finished } : {}),
 	};
 }
 
@@ -2748,9 +2775,10 @@ async function finalizeRun(
 		totalSkipped: number;
 		totalAnomalous?: number;
 	},
-	covered: string[],
+	coverage: RunCoverageLists,
 	progress: BaseCollectContext["progress"],
 	emit: (msg: EmittedMessage) => Promise<void>,
+	reportFinished: boolean,
 ): Promise<void> {
 	if (counters.totalSkipped > 0) {
 		connectorDiagnostic("runtime", "shape_check_skipped", {
@@ -2769,7 +2797,7 @@ async function finalizeRun(
 			records: counters.totalAnomalous,
 		});
 	}
-	await emit(succeededDone(counters.totalEmitted, covered));
+	await emit(succeededDone(counters.totalEmitted, coverage, reportFinished));
 }
 
 // ─── Browser-mode helpers ──────────────────────────────────────────────
