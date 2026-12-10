@@ -235,6 +235,14 @@ const EXPORT_VERIFICATION_INSTRUCTION =
 // even if nobody acts.
 const EXPORT_VERIFICATION_WAIT_MS = 10 * 60_000;
 const EXPORT_VERIFICATION_POLL_MS = 10_000;
+const EXPORT_CODE_MESSAGE =
+	"Claude emailed you an 8-digit code to approve this export. Enter it to start the export.";
+const EXPORT_CODE_RETRY_MESSAGE =
+	"Claude did not accept that code. Enter the 8-digit code from Claude's latest email.";
+const EXPORT_CODE_NOT_ENTERED =
+	"Claude emailed an 8-digit code to approve this export, and no code it accepted was entered. Start the export again to get a new code.";
+// Claude allows five tries per code.
+const EXPORT_CODE_ATTEMPTS = 3;
 // Allow the browser's fetch deadline to elapse, then give the evaluation
 // result one PageShim bridge-call budget to reach the connector. Desktop
 // evaluate has no transport deadline of its own.
@@ -672,6 +680,10 @@ type RequestExportResult =
 			/** Raw Retry-After header, when the response had one. */
 			retryAfter?: string;
 			verificationRequired?: true;
+			/** Claude's "confirm it's you" challenge for this refusal. */
+			challengeId?: string;
+			/** The emailed-code step ran and no accepted code came back. */
+			verificationCodeMissing?: true;
 			requestTimedOut?: true;
 			exportMayHaveStarted?: true;
 			pendingNonce?: string;
@@ -751,11 +763,18 @@ async function requestExport(
 						"error_code" in details &&
 						details.error_code === "action_verification_required"
 					) {
+						const challengeId =
+							"challenge_id" in details &&
+							typeof details.challenge_id === "string" &&
+							/^[A-Za-z0-9_-]{8,64}$/.test(details.challenge_id)
+								? details.challenge_id
+								: undefined;
 						return {
 							ok: false,
 							status: 403,
 							format: null,
 							verificationRequired: true,
+							...(challengeId === undefined ? {} : { challengeId }),
 						};
 					}
 				}
@@ -829,6 +848,53 @@ async function requestExport(
 	});
 }
 
+/**
+ * POST one step of Claude's "confirm it's you" challenge from the page:
+ * `start` emails the owner an 8-digit code, `verify` with `{code}` turns it
+ * into a grant. Resolves whether Claude answered 2xx and, for `verify`,
+ * reported the challenge verified.
+ */
+async function postExportChallenge(
+	page: BrowserCollectContext["page"],
+	challengeId: string,
+	step: "start" | "verify",
+	timeoutMs: number,
+	code?: string,
+): Promise<boolean> {
+	const answered = await withDeadline(
+		page.evaluate(
+			async ({ id, step, code, timeoutMs }) => {
+				try {
+					const res = await fetch(
+						`https://claude.ai/api/auth/action_verification/challenges/${id}/${step}`,
+						{
+							method: "POST",
+							credentials: "include",
+							headers: { "content-type": "application/json", accept: "*/*" },
+							body: JSON.stringify(code === undefined ? {} : { code }),
+							signal: AbortSignal.timeout(timeoutMs),
+						},
+					);
+					if (!res.ok) return false;
+					if (step === "start") return true;
+					const body: unknown = await res.json().catch(() => null);
+					return (
+						typeof body === "object" &&
+						body !== null &&
+						"status" in body &&
+						body.status === "verified"
+					);
+				} catch {
+					return false;
+				}
+			},
+			{ id: challengeId, step, code, timeoutMs },
+		),
+		timeoutMs + EXPORT_POST_RECEIPT_TRANSPORT_MS,
+	).catch(() => false);
+	return answered === true;
+}
+
 /** Retry-After is delta-seconds or an HTTP-date (RFC 9110 §10.2.3). */
 function parseRetryAfterSeconds(
 	value: string | undefined,
@@ -878,7 +944,9 @@ export function classifyExportRequestFailure(
 	if (req.verificationRequired) {
 		return {
 			reason: "export_verification_required",
-			message: EXPORT_VERIFICATION_INSTRUCTION,
+			message: req.verificationCodeMissing
+				? EXPORT_CODE_NOT_ENTERED
+				: EXPORT_VERIFICATION_INSTRUCTION,
 			recoveryHint: { action: "retry_by_runtime", retryable: true },
 			diagnostics: { http_status: status },
 		};
@@ -1497,6 +1565,7 @@ export async function collectAnthropic({
 	progress,
 	sendInteraction,
 	setExportCover,
+	requestEmailedCode,
 	readZipEntryChunk: readHostChunk,
 	hasPartialArchive,
 	entriesValidated,
@@ -1510,6 +1579,12 @@ export async function collectAnthropic({
 	storeSourceRecords?: boolean;
 	/** Phone's native cover while the export request is in progress. */
 	setExportCover?: (screen: "waiting" | "hidden") => Promise<void>;
+	/** Asks the owner for the code Claude emailed. Rejects when nobody
+	 * answers in `timeoutSeconds` or nobody can be asked. */
+	requestEmailedCode?: (prompt: {
+		message: string;
+		timeoutSeconds: number;
+	}) => Promise<string>;
 	/** Records the largest text the oversize-parent reader held at once. */
 	bufferMeter?: BufferMeter;
 	/** Per-collection test seam. Production calls use the real limits and delay. */
@@ -3049,6 +3124,10 @@ export async function collectAnthropic({
 			const first = await post();
 			if (first.ok || !first.verificationRequired) return first;
 			deadlineFailure = first;
+			if (requestEmailedCode && first.challengeId) {
+				deadlineFailure = { ...first, verificationCodeMissing: true };
+				return confirmWithEmailedCode(first.challengeId, requestEmailedCode);
+			}
 
 			await budget.wait((timeout) =>
 				page.goto(CLAUDE_PRIVACY_URL, {
@@ -3120,11 +3199,55 @@ export async function collectAnthropic({
 			]);
 		}
 
+		// Claude emails the code when the challenge starts. The owner's code
+		// becomes a grant, and the same export request is then accepted.
+		async function confirmWithEmailedCode(
+			challengeId: string,
+			ask: NonNullable<typeof requestEmailedCode>,
+		): Promise<RequestExportResult> {
+			showCover("hidden");
+			const sent = await budget.wait(
+				(timeout) => postExportChallenge(page, challengeId, "start", timeout),
+				signal,
+			);
+			if (!sent) throw new Error("Claude did not send the verification code");
+			for (let attempt = 0; attempt < EXPORT_CODE_ATTEMPTS; attempt += 1) {
+				const message =
+					attempt === 0 ? EXPORT_CODE_MESSAGE : EXPORT_CODE_RETRY_MESSAGE;
+				await budget.wait(
+					() => progress(message, { stream: CONVERSATIONS_STREAM }),
+					signal,
+				);
+				const code = await budget.wait(
+					(timeout) =>
+						ask({ message, timeoutSeconds: Math.floor(timeout / 1000) }),
+					signal,
+				);
+				const entered = code.replace(/[\s-]/g, "");
+				if (
+					entered &&
+					(await budget.wait(
+						(timeout) =>
+							postExportChallenge(page, challengeId, "verify", timeout, entered),
+						signal,
+					))
+				) {
+					const { verificationCodeMissing: _, ...verified } = deadlineFailure;
+					deadlineFailure = verified;
+					showCover("waiting");
+					return post();
+				}
+			}
+			throw new Error("Claude did not accept the verification code");
+		}
+
 		try {
 			return await run();
 		} catch {
 			verificationAbort.abort();
-			if (!dispatched) return deadlineFailure;
+			// The only POST sent was the refused one: no code was accepted.
+			if (!dispatched || deadlineFailure.verificationCodeMissing)
+				return deadlineFailure;
 			// Wait for the bounded receipt of the POST already sent.
 			const acknowledged = await dispatched;
 			if (acknowledged.ok) {
