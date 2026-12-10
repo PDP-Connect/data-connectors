@@ -61,6 +61,29 @@ const manifestScopes = (name) => {
 	);
 };
 
+/**
+ * Manifest streams still omitted from a connector's PageShim fixture case.
+ * Shrink-only: adding a new stream to a connector manifest must also add
+ * fixture coverage; once a listed stream is added to `pageshimCase.scopes`,
+ * the test fails until it is removed here.
+ */
+const PARTIAL_FIXTURE_SCOPES = {
+	chatgpt: [
+		"chatgpt.memories",
+		"chatgpt.custom_gpts",
+		"chatgpt.custom_instructions",
+		"chatgpt.shared_conversations",
+		"chatgpt.account_plan",
+		"chatgpt.account_profile",
+		"chatgpt.usage_summary",
+	],
+	meta: [
+		"instagram.posts",
+		"instagram.post_likes",
+		"instagram.ads",
+	],
+};
+
 function assertCleanRun(run) {
 	assert.deepEqual(
 		run.stubHits,
@@ -134,6 +157,26 @@ for (const name of pageShimConnectors(
 			assert.fail(`${name} has no fixtures/${name}.mjs: ${error.message}`);
 		}
 		assert.ok(c, `fixtures/${name}.mjs must export pageshimCase`);
+		await t.test("fixture covers every manifest stream", () => {
+			const expected = manifestScopes(name);
+			const allowed = new Set(PARTIAL_FIXTURE_SCOPES[name] ?? []);
+			const missing = expected.filter(
+				(scope) => !c.scopes.includes(scope) && !allowed.has(scope),
+			);
+			assert.deepEqual(
+				missing,
+				[],
+				`fixtures/${name}.mjs pageshimCase.scopes omits manifest scopes: ${missing.join(", ")}`,
+			);
+			const stale = [...allowed].filter(
+				(scope) => c.scopes.includes(scope) || !expected.includes(scope),
+			);
+			assert.deepEqual(
+				stale,
+				[],
+				`PARTIAL_FIXTURE_SCOPES.${name} has covered or removed scopes; delete them: ${stale.join(", ")}`,
+			);
+		});
 		const suppliedBundle =
 			process.env.PAGESHIM_CONNECTOR === name
 				? process.env.PAGESHIM_BUNDLE
