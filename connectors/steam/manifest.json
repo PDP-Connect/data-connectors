@@ -222,10 +222,10 @@
 		},
 		{
 			"name": "recently_played_games",
-			"description": "Recently played games returned by Steam for the provider-defined recent-play window.",
+			"description": "Games Steam lists as played in the last two weeks.",
 			"display": {
 				"label": "Your recently played games",
-				"detail": "Steam-returned recent games: name, 2-week and provider-reported total playtime, platform playtimes, and last-played timestamp. Visibility limits are preserved as provider response semantics."
+				"detail": "Games you played on Steam in the last two weeks: the name, playtime in those two weeks and in total, playtime on each platform, and when you last played. Games your Steam privacy settings hide do not appear."
 			},
 			"semantics": "mutable_state",
 			"primary_key": ["id"],
