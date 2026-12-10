@@ -2834,10 +2834,14 @@ for (const outcome of ["unanswered", "never accepted"] as const) {
 
 test("collectAnthropic: a refusal without a challenge id never asks for a code", async () => {
 	let asked = 0;
+	const paths: string[] = [];
 	const { ctx, protocolMessages } = makeContext({
 		streams: ["conversations"],
-		testOverrides: { exportVerificationWaitMs: 0 },
-		fetchStub: fakeChallengeFetch,
+		testOverrides: { exportVerificationWaitMs: 50 },
+		fetchStub: async (url, init) => {
+			paths.push(url);
+			return fakeChallengeFetch(url, init);
+		},
 	});
 	await collectAnthropic({
 		...ctx,
@@ -2847,7 +2851,9 @@ test("collectAnthropic: a refusal without a challenge id never asks for a code",
 		},
 	});
 	assert.equal(asked, 0);
-	assert.equal(skipsOf(protocolMessages)[0]?.reason, "export_request_failed");
+	assert.ok(paths.some((url) => url.endsWith("/export_data")));
+	assert.equal(paths.some((url) => url.includes("/challenge")), false);
+	assert.equal(skipsOf(protocolMessages)[0]?.reason, "export_verification_required");
 });
 
 function pendingVerificationValue<T>() {
