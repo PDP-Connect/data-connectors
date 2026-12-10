@@ -43,6 +43,27 @@ type AnthropicHostPage = ShimPage & {
 	setCover?: (state: { screen: "waiting" | "hidden"; title?: string }) => Promise<unknown>;
 };
 
+type RequestInput = (request: {
+	kind: string;
+	message: string;
+	schema: unknown;
+	timeout_seconds: number;
+}) => Promise<Record<string, unknown> | null | undefined>;
+
+/** A host that can prompt its user (remote-scraping-service) offers
+ * requestInput. The phone shows Claude's own page instead, and its bridge
+ * may reject access to a member it does not offer. */
+function hostRequestInput(host: ShimPage): RequestInput | undefined {
+	try {
+		const requestInput: unknown = Reflect.get(host, "requestInput");
+		return typeof requestInput === "function"
+			? (request) => requestInput.call(host, request)
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 /** Desktop reads the HttpOnly session cookie from the browser context. The
  * PageShim has no context, so ask Claude's API from the claude.ai document. */
 async function probe(page: Facade): Promise<boolean> {
@@ -75,6 +96,26 @@ definePageShimEntry((page) => {
 			// Older phone shells have no cover bridge and already show the page.
 		}
 	};
+	const requestInput = hostRequestInput(host);
+	const requestEmailedCode = requestInput
+		? async ({ message, timeoutSeconds }: { message: string; timeoutSeconds: number }) => {
+				const answer = await requestInput({
+					kind: "otp",
+					message,
+					schema: {
+						type: "object",
+						required: ["code"],
+						properties: {
+							code: { type: "string", title: "Code from Claude's email" },
+						},
+					},
+					timeout_seconds: timeoutSeconds,
+				});
+				const code = answer?.code;
+				if (typeof code !== "string") throw new Error("no verification code entered");
+				return code;
+			}
+		: undefined;
 	return {
 		platform: "claude",
 		scopes: STREAMS.map((s) => `claude.${s}`),
@@ -123,6 +164,7 @@ definePageShimEntry((page) => {
 				hasPartialArchive,
 				entriesValidated: true,
 				setExportCover,
+				...(requestEmailedCode ? { requestEmailedCode } : {}),
 				storeSourceRecords: false,
 			});
 		},
