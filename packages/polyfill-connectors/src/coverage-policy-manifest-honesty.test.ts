@@ -335,7 +335,6 @@ const KNOWN_MISSING_REQUIRED = new Map([
 	["slack.channel_stats", "e1992218be93380a"],
 	["slack.channel_memberships", "e082c8d57da01c1c"],
 	["slack.users", "1cae0a8da39124f9"],
-	["slack.messages", "3679539216215eaf"],
 	// slack.message_attachments and slack.reactions left this map by declaring
 	// `required: false` explicitly (the encouraged shrink path). Both are
 	// additive per-message detail (link-preview/rich-attachment unfurls and
