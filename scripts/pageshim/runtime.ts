@@ -37,13 +37,30 @@ import {
 /** Set by build.mjs: the connector directory whose manifest declares the streams. */
 declare const PAGESHIM_CONNECTOR_MANIFEST: string | undefined;
 
+// A v1 host returns this receipt for a flow-tagged result:scope-done.
+// A failed scope ends the run. A later retry starts a new run, and the host
+// keys saves idempotently so a save that already happened is not duplicated.
+type ResultFlowReceipt = {
+	v: 1;
+	boundary: number;
+	/**
+	 * The host's remaining save budget in milliseconds. The runtime counts
+	 * from its monotonic send time. The host computes the budget at or after
+	 * receiving the request, so the runtime's deadline is at or before the
+	 * host's cutoff.
+	 */
+	deadlineMs: number;
+};
+
 /** The subset of the PageShim page API this adapter calls. */
 export interface ShimPage {
 	requestedScopes: () => string[];
 	evaluate: (code: string) => Promise<unknown>;
 	goto: (url: string) => Promise<null>;
 	sleep: (ms: number) => Promise<void>;
-	setData: (key: string, value: unknown) => Promise<void>;
+	setData: (key: string, value: unknown) => Promise<unknown>;
+	// v1 is optional. Without flow, new hosts must still ACK after saving.
+	resultFlowNext?: (scope: string, boundary: number, afterSeq: number) => Promise<unknown>;
 	setProgress: (p: unknown) => Promise<void>;
 	showBrowser: (url?: string) => Promise<{ headed: boolean }>;
 	goHeadless: () => Promise<void>;
@@ -109,10 +126,17 @@ const USER_WAIT_CALLS = new Set<PropertyKey>(["promptUser"]);
 // even when the save fails, so the per-call bridge timeout does not apply.
 const HOST_PACED_RESULT_KEYS = new Set<unknown>(["result:scope-done"]);
 
-function waitsOnHostPacing(property: PropertyKey, args: unknown[]): boolean {
+class BridgeCallTimeout extends Error {}
+class HostSaveDeadlinePassed extends Error {
+	constructor() {
+		super("PageShim result flow host save deadline passed");
+	}
+}
+
+function waitsOnHostPacing(property: PropertyKey, args: unknown[], flowV1: boolean): boolean {
 	return (
 		USER_WAIT_CALLS.has(property) ||
-		(property === "setData" && HOST_PACED_RESULT_KEYS.has(args[0]))
+		(!flowV1 && property === "setData" && HOST_PACED_RESULT_KEYS.has(args[0]))
 	);
 }
 
@@ -134,6 +158,7 @@ export function withBridgeCallTimeout(
 		elapsedMs: number,
 	) => void,
 	overrideTimeoutMs?: number,
+	getResultSaveDeadline?: () => number | undefined,
 ): ShimPage {
 	const baseTimeoutMs =
 		typeof overrideTimeoutMs === "number" && overrideTimeoutMs > 0
@@ -152,25 +177,34 @@ export function withBridgeCallTimeout(
 				let timer: ReturnType<typeof setTimeout> | undefined;
 				let result: unknown;
 				try {
-					if (waitsOnHostPacing(property, args)) {
+					if (waitsOnHostPacing(property, args, getResultSaveDeadline !== undefined)) {
 						result = await value.apply(target, args);
 						return result;
 					}
 					const callTimeoutMs = bridgeCallTimeoutFor(property, baseTimeoutMs);
+					const saveDeadline =
+						property === "resultFlowNext" ? getResultSaveDeadline?.() : undefined;
+					const remainingMs = saveDeadline === undefined ? Infinity : saveDeadline - started;
+					if (remainingMs <= 0) throw new HostSaveDeadlinePassed();
+					const saveDeadlineFirst = remainingMs <= callTimeoutMs;
 					result = await Promise.race([
 						value.apply(target, args),
 						new Promise<never>((_, reject) => {
 							timer = setTimeout(
 								() =>
 									reject(
-										new Error(
-											`PageShim bridge call ${String(property)} timed out after ${callTimeoutMs}ms`,
-										),
+										saveDeadlineFirst
+											? new HostSaveDeadlinePassed()
+											: new BridgeCallTimeout(
+													`PageShim bridge call ${String(property)} timed out after ${callTimeoutMs}ms`,
+												),
 									),
-								callTimeoutMs,
+								saveDeadlineFirst ? Math.ceil(remainingMs) : callTimeoutMs,
 							);
 						}),
 					]);
+					if (saveDeadline !== undefined && performance.now() >= saveDeadline)
+						throw new HostSaveDeadlinePassed();
 					return result;
 				} finally {
 					if (timer) clearTimeout(timer);
@@ -628,6 +662,11 @@ export function definePageShimEntry(
 	};
 }
 
+function supportsResultFlow(page: ShimPage): boolean {
+	try { return typeof page.resultFlowNext === "function"; }
+	catch { return false; }
+}
+
 async function runOnPageShim(
 	pageShim: ShimPage,
 	connector: PageshimConnector,
@@ -641,10 +680,14 @@ async function runOnPageShim(
 				elapsedMs: number,
 		  ) => void)
 		| null = null;
+	const flowV1 = supportsResultFlow(pageShim);
+	let resultSaveDeadline: number | undefined;
 	const shim = withBridgeCallTimeout(
 		pageShim,
 		(method, args, result, elapsedMs) =>
 			observeBridgeCall?.(method, args, result, elapsedMs),
+		undefined,
+		flowV1 ? () => resultSaveDeadline : undefined,
 	);
 	const page = playwrightPageFacade(shim);
 	let requestedScopes = [...connector.scopes];
@@ -840,17 +883,56 @@ async function runOnPageShim(
 	const sendStreamMessage = async (
 		key: string,
 		value: unknown,
-	): Promise<void> => {
+	): Promise<unknown> => {
 		try {
 			if (
 				JSON.stringify(["setData", [key, value]]).length > PAGE_BRIDGE_MAX_UNITS
 			)
 				throw new Error("PageShim result metadata exceeds the bridge limit");
-			await shim.setData(key, value);
+			return await shim.setData(key, value);
 		} catch (error) {
 			streamSendFailed = true;
 			streamFailure = error instanceof Error ? error : new Error(String(error));
 			throw streamFailure;
+		}
+	};
+	let flowBoundary = 0;
+	const finishResultScope = async (scope: string, chunkCount: number) => {
+		if (!flowV1) {
+			await sendStreamMessage("result:scope-done", { scope, chunkCount });
+			return;
+		}
+		const boundary = ++flowBoundary;
+		try {
+			const payload = { scope, chunkCount, flow: { v: 1, boundary } };
+			const sentAt = performance.now();
+			const receipt = await sendStreamMessage("result:scope-done", payload) as Partial<ResultFlowReceipt> | null;
+			if (!receipt || receipt.v !== 1 || receipt.boundary !== boundary ||
+				typeof receipt.deadlineMs !== "number" || !Number.isSafeInteger(receipt.deadlineMs) ||
+				receipt.deadlineMs <= 0)
+				throw new Error("PageShim result flow protocol error");
+			resultSaveDeadline = sentAt + receipt.deadlineMs;
+			let afterSeq = 0;
+			for (;;) {
+				const raw = await shim.resultFlowNext!(scope, boundary, afterSeq);
+				const f = raw as Record<string, unknown> | null;
+				if (!f || typeof f !== "object" || f.v !== 1 || f.scope !== scope ||
+					f.boundary !== boundary || typeof f.seq !== "number" ||
+					!Number.isSafeInteger(f.seq) || f.seq <= afterSeq ||
+					(f.kind !== "keepalive" && f.kind !== "ready" && f.kind !== "failed"))
+					throw new Error("PageShim result flow protocol error");
+				if (f.kind === "ready") return;
+				if (f.kind === "failed") throw new Error("PageShim result flow host failure");
+				afterSeq = f.seq;
+			}
+		} catch (error) {
+			streamSendFailed = true;
+			streamFailure = error instanceof BridgeCallTimeout && resultSaveDeadline !== undefined
+				? new Error("PageShim result flow host silence")
+				: error instanceof Error ? error : new Error(String(error));
+			throw streamFailure;
+		} finally {
+			resultSaveDeadline = undefined;
 		}
 	};
 	const sendStreamText = async (
@@ -989,10 +1071,7 @@ async function runOnPageShim(
 		const scope = `${prefix}${activeStream}`;
 		pendingStreamText += "]}";
 		await flushStreamText(true);
-		await sendStreamMessage("result:scope-done", {
-			scope,
-			chunkCount: activeSequence,
-		});
+		await finishResultScope(scope, activeSequence);
 		if (activeStream === "messages") finishCompletedTimings(true);
 		streamedScopeCount++;
 		activeStream = null;
@@ -1207,7 +1286,7 @@ async function runOnPageShim(
 		const sendDone = (
 			scopeCount: number,
 			exportSummary: unknown,
-		): Promise<void> =>
+		) =>
 			sendStreamMessage("result:done", {
 				scopeCount,
 				exportSummary,
@@ -1289,10 +1368,7 @@ async function runOnPageShim(
 				await sendStreamMessage("result:begin", { scope });
 				activeSequence = 0;
 				await sendStreamText(scope, text);
-				await sendStreamMessage("result:scope-done", {
-					scope,
-					chunkCount: activeSequence,
-				});
+				await finishResultScope(scope, activeSequence);
 			}
 			await flushCheckpoints();
 			const exportSummary = connector.summarize(scopes);
