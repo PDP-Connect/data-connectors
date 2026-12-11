@@ -123,7 +123,8 @@ export interface ClaudeMessagesCursorV1 {
 	fetched_at: string;
 	file_cursors: Record<string, ClaudeChildFileCursorV1>;
 	file_mtimes: Record<string, number>;
-	local_jsonl_cursor_version: 2;
+	/** 2 once messages were emitted with `prose`; a stored 1 is the old format. */
+	local_jsonl_cursor_version: 1 | 2;
 }
 
 export interface ClaudeSessionsCursorV1 {

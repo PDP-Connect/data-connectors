@@ -2307,7 +2307,10 @@ test("messages cursor v1 (before prose) forces one full re-read that emits prose
 	// A cursor written before `prose` existed: v1 with the same byte offsets.
 	const oldState = {
 		...first.states,
-		messages: { ...first.states.messages, local_jsonl_cursor_version: 1 },
+		messages: {
+			...(first.states.messages as Record<string, unknown>),
+			local_jsonl_cursor_version: 1,
+		},
 	};
 	const rerun = await run({ ...source, state: oldState });
 	const replayed = rerun.records.filter((r) => r.stream === "messages");
@@ -2324,4 +2327,36 @@ test("messages cursor v1 (before prose) forces one full re-read that emits prose
 	// After the re-read the new cursor is steady again.
 	const after = await run({ ...source, state: rerun.states });
 	assert.equal(after.records.filter((r) => r.stream === "messages").length, 0);
+});
+
+test("an attachments-only run keeps a stored v1 messages cursor so a later messages run still re-reads", async () => {
+	const source = await makeSource();
+	const first = await run(source);
+	const oldState = {
+		...first.states,
+		messages: {
+			...(first.states.messages as Record<string, unknown>),
+			local_jsonl_cursor_version: 1,
+		},
+	};
+	const attachmentsOnly = await run({
+		...source,
+		state: oldState,
+		streams: ["attachments"],
+	});
+	assert.equal(
+		(attachmentsOnly.states.messages as { local_jsonl_cursor_version: number })
+			.local_jsonl_cursor_version,
+		1,
+		"messages were not re-emitted, so the cursor stays v1",
+	);
+	const later = await run({
+		...source,
+		state: { ...oldState, messages: attachmentsOnly.states.messages },
+	});
+	const replayed = later.records.filter((r) => r.stream === "messages");
+	assert.equal(replayed.length, 2);
+	for (const record of replayed) {
+		assert.equal(record.data.prose, "x");
+	}
 });

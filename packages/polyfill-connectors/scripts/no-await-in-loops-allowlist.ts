@@ -7168,7 +7168,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/claude_code/index.ts",
-			line: 3473,
+			line: 3480,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "Publish each local coverage receipt after the source pass and its checkpoints; preserve protocol backpressure.",

@@ -3457,7 +3457,14 @@ if (isMainModule(import.meta.url)) {
 							source_gaps: childSourceGaps,
 							file_mtimes: newMessageFileMtimes,
 							fetched_at: nowIso(),
-							local_jsonl_cursor_version: MESSAGES_CURSOR_VERSION,
+							// Only a run that requested messages re-emitted them with
+							// `prose`; an attachments-only run keeps a stored v1 so a later
+							// messages run still does the one-time re-read.
+							local_jsonl_cursor_version:
+								requested.has("messages") ||
+								messageRaw?.local_jsonl_cursor_version !== 1
+									? MESSAGES_CURSOR_VERSION
+									: (1 as const),
 						};
 						telemetry.cursorStateBytes += Buffer.byteLength(
 							JSON.stringify(cursor),
