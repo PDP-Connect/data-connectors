@@ -3081,8 +3081,13 @@ if (isMainModule(import.meta.url)) {
 							? sessionsRaw?.file_mtimes
 							: undefined,
 					);
+					// A v1 cursor stays usable (incremental) for a run that does not
+					// sync messages; only a messages run ignores its offsets.
 					const priorChildCursors =
-						messageRaw?.local_jsonl_cursor_version === MESSAGES_CURSOR_VERSION
+						messageRaw?.local_jsonl_cursor_version ===
+							MESSAGES_CURSOR_VERSION ||
+						(messageRaw?.local_jsonl_cursor_version === 1 &&
+							!requested.has("messages"))
 							? readChildFileCursors(messageRaw.file_cursors)
 							: {};
 					const decodedSessionCursors =

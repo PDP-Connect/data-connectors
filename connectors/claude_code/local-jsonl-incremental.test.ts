@@ -2360,3 +2360,42 @@ test("an attachments-only run keeps a stored v1 messages cursor so a later messa
 		assert.equal(record.data.prose, "x");
 	}
 });
+
+test("attachments-only runs from a v1 messages cursor stay incremental", async () => {
+	const source = await makeAttachmentSource();
+	await writeFile(
+		source.top,
+		`${transcriptLine("top-1", "2026-07-21T00:00:00Z", {
+			message: {
+				content: [{ type: "tool_use", id: "tu-1", name: "Bash", input: {} }],
+			},
+		})}\n`,
+	);
+	const first = await run({ ...source, streams: ["attachments"] });
+	assert.ok(
+		first.records.some((r) => r.stream === "attachments"),
+		"the fixture produces attachment records",
+	);
+	const v1 = {
+		messages: {
+			...(first.states.messages as Record<string, unknown>),
+			local_jsonl_cursor_version: 1,
+		},
+	};
+	const second = await run({ ...source, state: v1, streams: ["attachments"] });
+	const third = await run({
+		...source,
+		state: { messages: second.states.messages },
+		streams: ["attachments"],
+	});
+	assert.equal(
+		(third.states.messages as { local_jsonl_cursor_version: number })
+			.local_jsonl_cursor_version,
+		1,
+	);
+	assert.equal(
+		third.records.length,
+		0,
+		"the second attachments-only run from v1 emits nothing new",
+	);
+});
