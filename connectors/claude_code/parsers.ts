@@ -131,12 +131,20 @@ export function extractContent(obj: unknown): string | null {
 	return null;
 }
 
+// User-type lines the CLI writes that no person typed.
+const MACHINE_USER_TEXT_RE =
+	/^(?:<(?:task-notification|local-command-stdout|local-command-stderr|command-name|command-message|command-args)>|\[Request interrupted by user(?: for tool use)?\]$)/;
+
+function isMachineUserText(obj: JsonlObject, text: string): boolean {
+	return obj.type === "user" && MACHINE_USER_TEXT_RE.test(text.trim());
+}
+
 /**
  * The text a person would search for in a message record: the user's typed
  * prompt or the assistant's text reply. Only `text` blocks (or a plain string
  * body) count, so tool calls, tool results and thinking blocks yield null, and
- * so do meta entries (`isMeta`) and compaction summaries, which the CLI writes
- * as user-type lines.
+ * so do meta entries (`isMeta`), compaction summaries and other CLI-written
+ * user lines (command echoes, task notifications, interrupt markers).
  */
 export function extractProse(obj: JsonlObject): string | null {
 	if (obj.isMeta === true || obj.isCompactSummary === true) {
@@ -148,7 +156,9 @@ export function extractProse(obj: JsonlObject): string | null {
 	const body = (obj.message as { content?: unknown } | null | undefined)
 		?.content;
 	if (typeof body === "string") {
-		return textPreview(body, MESSAGE_CONTENT_PREVIEW_CHARS);
+		return isMachineUserText(obj, body)
+			? null
+			: textPreview(body, MESSAGE_CONTENT_PREVIEW_CHARS);
 	}
 	if (!Array.isArray(body)) {
 		return null;
@@ -163,7 +173,9 @@ export function extractProse(obj: JsonlObject): string | null {
 		})
 		.filter(Boolean)
 		.join("\n");
-	return textPreview(text || null, MESSAGE_CONTENT_PREVIEW_CHARS);
+	return isMachineUserText(obj, text)
+		? null
+		: textPreview(text || null, MESSAGE_CONTENT_PREVIEW_CHARS);
 }
 
 // ─── Frontmatter parsing ────────────────────────────────────────────────

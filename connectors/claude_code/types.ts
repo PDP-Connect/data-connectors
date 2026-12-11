@@ -123,7 +123,7 @@ export interface ClaudeMessagesCursorV1 {
 	fetched_at: string;
 	file_cursors: Record<string, ClaudeChildFileCursorV1>;
 	file_mtimes: Record<string, number>;
-	local_jsonl_cursor_version: 1;
+	local_jsonl_cursor_version: 2;
 }
 
 export interface ClaudeSessionsCursorV1 {

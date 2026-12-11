@@ -513,7 +513,7 @@ test("M17: matching legacy mtimes establish rich state without transcript replay
 	assert.equal(
 		(migrated.states.messages as { local_jsonl_cursor_version: number })
 			.local_jsonl_cursor_version,
-		1,
+		2,
 	);
 });
 
@@ -596,7 +596,11 @@ test("M17 live legacy shape: 11,378 mtime entries baseline matching sources whil
 			file_mtimes: Record<string, number>;
 			local_jsonl_cursor_version: number;
 		};
-		assert.equal(cursor.local_jsonl_cursor_version, 1, `${stream} writes v1`);
+		assert.equal(
+			cursor.local_jsonl_cursor_version,
+			stream === "messages" ? 2 : 1,
+			`${stream} writes its current cursor version`,
+		);
 		assert.equal(
 			Object.keys(cursor.file_cursors).length,
 			60,
@@ -1035,7 +1039,7 @@ test("legacy baseline migration writes bounded private rich state", async () => 
 		file_cursors?: Record<string, unknown>;
 		session_aggregates?: Record<string, unknown>;
 	};
-	assert.equal(childCursor.local_jsonl_cursor_version, 1);
+	assert.equal(childCursor.local_jsonl_cursor_version, 2);
 	assert.equal(Object.keys(childCursor.file_cursors ?? {}).length, 2);
 	assert.equal(
 		Object.keys(sessionCursor.session_aggregates ?? {}).length,
@@ -1350,8 +1354,8 @@ test("M24: Claude mtime touch queues no transcript records while advancing its d
 		assert.equal(
 			(persistedState.messages as { local_jsonl_cursor_version?: number })
 				.local_jsonl_cursor_version,
-			1,
-			"first migration commits the child v1 cursor",
+			2,
+			"first migration commits the current child cursor",
 		);
 		assert.equal(
 			(persistedState.sessions as { local_jsonl_cursor_version?: number })
@@ -2288,4 +2292,36 @@ test("dangling transcript and session-directory symlinks report gaps on every ru
 		[],
 	);
 	assertGaps(rerun);
+});
+
+test("messages cursor v1 (before prose) forces one full re-read that emits prose for old lines", async () => {
+	const source = await makeSource();
+	const first = await run(source);
+	const fresh = first.records.filter((r) => r.stream === "messages");
+	assert.equal(fresh.length, 2);
+
+	// Same state, steady: nothing is re-read.
+	const steady = await run({ ...source, state: first.states });
+	assert.equal(steady.records.filter((r) => r.stream === "messages").length, 0);
+
+	// A cursor written before `prose` existed: v1 with the same byte offsets.
+	const oldState = {
+		...first.states,
+		messages: { ...first.states.messages, local_jsonl_cursor_version: 1 },
+	};
+	const rerun = await run({ ...source, state: oldState });
+	const replayed = rerun.records.filter((r) => r.stream === "messages");
+	assert.equal(replayed.length, 2, "every old line is re-emitted once");
+	for (const record of replayed) {
+		assert.equal(record.data.prose, "x");
+	}
+	assert.equal(
+		(rerun.states.messages as { local_jsonl_cursor_version: number })
+			.local_jsonl_cursor_version,
+		2,
+	);
+
+	// After the re-read the new cursor is steady again.
+	const after = await run({ ...source, state: rerun.states });
+	assert.equal(after.records.filter((r) => r.stream === "messages").length, 0);
 });

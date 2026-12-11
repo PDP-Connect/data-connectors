@@ -304,6 +304,13 @@ function updateSessionAccumulatorFromCurrentLine(
 
 // ─── Type predicates ────────────────────────────────────────────────────
 
+/**
+ * Message cursor format. 2 = first format whose emitted messages carry
+ * `prose`; a stored version 1 cursor forces one full re-read (see collect).
+ * The sessions cursor keeps its own version 1.
+ */
+export const MESSAGES_CURSOR_VERSION = 2 as const;
+
 export function isMessageType(type: string | undefined): boolean {
 	return type === "user" || type === "assistant";
 }
@@ -3055,8 +3062,13 @@ if (isMainModule(import.meta.url)) {
 					const sessionsRaw = typedState.sessions;
 					const sessionSourceGaps = readSourceGaps(sessionsRaw?.source_gaps);
 					const childSourceGaps = readSourceGaps(messageRaw?.source_gaps);
+					// Version 1 message cursors predate `messages.prose`: ignore their
+					// byte offsets so each file is read once more and every message is
+					// re-emitted with `prose`. They are not a pre-v1 lineage, so their
+					// mtimes must not baseline (suppress) that re-read.
 					const messageUsesLegacyJsonlMtimes =
-						messageRaw?.local_jsonl_cursor_version !== 1;
+						messageRaw?.local_jsonl_cursor_version !== 1 &&
+						messageRaw?.local_jsonl_cursor_version !== MESSAGES_CURSOR_VERSION;
 					const sessionsUsesLegacyJsonlMtimes =
 						sessionsRaw?.local_jsonl_cursor_version !== 1;
 					const messageLegacyJsonlMtimes = readLegacyJsonlMtimes(
@@ -3070,7 +3082,7 @@ if (isMainModule(import.meta.url)) {
 							: undefined,
 					);
 					const priorChildCursors =
-						messageRaw?.local_jsonl_cursor_version === 1
+						messageRaw?.local_jsonl_cursor_version === MESSAGES_CURSOR_VERSION
 							? readChildFileCursors(messageRaw.file_cursors)
 							: {};
 					const decodedSessionCursors =
@@ -3445,7 +3457,7 @@ if (isMainModule(import.meta.url)) {
 							source_gaps: childSourceGaps,
 							file_mtimes: newMessageFileMtimes,
 							fetched_at: nowIso(),
-							local_jsonl_cursor_version: 1 as const,
+							local_jsonl_cursor_version: MESSAGES_CURSOR_VERSION,
 						};
 						telemetry.cursorStateBytes += Buffer.byteLength(
 							JSON.stringify(cursor),

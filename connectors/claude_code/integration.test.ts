@@ -734,3 +734,34 @@ test("messages.prose: meta entry is null even with text", () => {
 		null,
 	);
 });
+
+test("messages.prose: CLI-written user lines are null, a real prompt that mentions a tag is not", () => {
+	for (const text of [
+		"<task-notification>done</task-notification>",
+		"<local-command-stdout>ok</local-command-stdout>",
+		"<local-command-stderr>bad</local-command-stderr>",
+		"<command-name>/clear</command-name>",
+		"<command-message>clear</command-message>",
+		"<command-args>x</command-args>",
+		"[Request interrupted by user]",
+		"[Request interrupted by user for tool use]",
+	]) {
+		assert.equal(proseOf({ message: { content: text } }), null, text);
+		assert.equal(
+			proseOf({ message: { content: [{ type: "text", text }] } }),
+			null,
+			text,
+		);
+	}
+	assert.equal(
+		proseOf({ message: { content: "why does <command-name> show up?" } }),
+		"why does <command-name> show up?",
+	);
+	assert.equal(
+		proseOf({
+			type: "assistant",
+			message: { content: "[Request interrupted by user]" },
+		}),
+		"[Request interrupted by user]",
+	);
+});
