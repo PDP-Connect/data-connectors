@@ -11,7 +11,7 @@
 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
 	"version": "0.2.88",
 	"protocol_capabilities": ["BLOB"],
-	"display_name": "Claude: data export",
+	"display_name": "Claude",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#D97757"

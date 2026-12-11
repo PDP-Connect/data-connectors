@@ -33,16 +33,18 @@ async function buildIndex() {
 			// declares no brand object at all and falls back to the console's
 			// deterministic monogram, rather than shipping an invented or hand-drawn
 			// logo. See NOTICE and /home/tnunamak/code/pdpp/local/ICON-ART-0918.md.
-			if (manifest.brand !== undefined) {
+			// A brand with only background_color is allowed: no symbol mark, so the
+			// app draws a letter tile in that colour.
+			if (manifest.brand?.icon !== undefined) {
 				assert.equal(
 					typeof manifest.brand.icon,
 					"string",
-					`${key} must declare brand.icon when brand is present`,
+					`${key} brand.icon must be a string`,
 				);
 			}
 			const entry = `./connectors/${key}/index.ts`;
 			const brandIcon =
-				manifest.brand !== undefined
+				manifest.brand?.icon !== undefined
 					? `./connectors/${key}/${manifest.brand.icon}`
 					: undefined;
 			await access(

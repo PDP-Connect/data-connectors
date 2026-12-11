@@ -581,7 +581,6 @@ test("garmin_browser: a manual, development-tier browser profile with the Garmin
 	});
 	assert.equal("mobile" in manifest, false);
 	assert.deepEqual(manifest.brand, {
-		icon: "icon.svg",
 		background_color: "#000000",
 	});
 	const { capabilities } = manifest;

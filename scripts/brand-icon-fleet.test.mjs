@@ -111,7 +111,10 @@ test("every shipped polyfill manifest either declares a local brand icon or has 
       continue;
     }
     assert.ok(manifest.brand && typeof manifest.brand === "object" && !Array.isArray(manifest.brand), `${filename}: brand must be an object when present`);
-    assertLocalAsset(path, manifest.brand.icon, "icon");
+    // A service with no symbol mark declares only its colour: the app draws a
+    // letter tile in that colour. An icon is optional; if declared it must exist.
+    if (manifest.brand.icon !== undefined) assertLocalAsset(path, manifest.brand.icon, "icon");
+    else assert.equal(typeof manifest.brand.background_color, "string", `${filename}: a brand without an icon must declare background_color`);
     if (manifest.brand.dark_icon !== undefined) assertLocalAsset(path, manifest.brand.dark_icon, "dark_icon");
   }
 
@@ -140,6 +143,7 @@ test("every declared brand icon is a real brand mark, not a hand-drawn glyph", (
   for (const filename of manifestFiles()) {
     const { path, manifest } = readManifest(filename);
     if (manifest.brand === undefined) continue;
+    if (manifest.brand.icon === undefined) continue;
     const iconPath = join(dirname(path), manifest.brand.icon);
     assertRealBrandMarkShape(readFileSync(iconPath, "utf8"), iconPath);
   }
