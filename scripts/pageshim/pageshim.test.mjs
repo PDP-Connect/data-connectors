@@ -4579,6 +4579,14 @@ test("spotify: seven mobile streams read to their end export clean and checkpoin
 		if (resultStreaming) {
 			assert.equal(r.streamResult.completed, true);
 			assert.equal(r.streamResult.scopeCount, 7);
+			// Every full-scan stream read to its end is whole-stream evidence,
+			// which is what lets a host count it covered and advance its
+			// cursor. The checkpoint_window streams (the recent list Spotify
+			// trims and the capped rankings) send plain counts and never attest,
+			// even though they checkpoint.
+			const windowed = /\.(recently_played_contexts|top_artists|top_tracks)$/;
+			assert.deepEqual(Object.keys(r.streamDone.wholeStreamEvidence).sort(),
+				c.scopes.filter((scope) => !windowed.test(scope)).sort());
 		}
 	}
 });
@@ -4683,7 +4691,12 @@ test("spotify: every requested scope is produced or omitted when the library, a 
 		assertEveryScopeAccounted(r.result, scopes);
 		assert.equal(r.result["spotify.playlist_items"].records.length, 1);
 		assert.equal(r.result["spotify.playlist_items"].records[0].position, 1);
-		assert.ok(r.result.errors.some((e) => e.scope === "spotify.playlist_items" && e.disposition === "degraded"));
+		// The connector's own reason and its non-retryable hint reach the
+		// result: only a connector upgrade reads that row type.
+		assert.ok(r.result.errors.some((e) => e.scope === "spotify.playlist_items" && e.disposition === "degraded" &&
+			e.code === "spotify_playlist_rows_unsupported" &&
+			e.recovery_hint?.action === "retry_on_connector_upgrade" && e.recovery_hint?.retryable === false));
+		assert.equal(r.result.errors.some((e) => e.code === "stream_collection_failed" || e.code === "inventory_not_proven_complete"), false);
 		assert.equal(r.result["spotify.playlists"].records.length, 1);
 		assert.equal(r.states["spotify.playlist_items"], undefined);
 	});
@@ -4755,7 +4768,7 @@ test("spotify: bounded pagination, source gaps, and acknowledged STATE", { timeo
 		assertCleanRun(r);
 		assert.equal(r.result[scope].records.length, 1);
 		assert.match(r.data.status, /^Partial:/);
-		assert.ok(r.result.errors.some((error) => /inventory completeness is unproven/.test(error.reason)));
+		assert.ok(r.result.errors.some((error) => error.scope === scope && error.errorClass === "partial"));
 		assert.equal(r.states[scope], undefined);
 	});
 	await t.test("unbound pagination totals never commit STATE", async () => {
