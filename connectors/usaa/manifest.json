@@ -9,10 +9,9 @@
 	},
 	"connector_key": "usaa",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-	"version": "0.2.35",
+	"version": "0.2.36",
 	"display_name": "USAA",
 	"brand": {
-		"icon": "icon.svg",
 		"background_color": "#12395B"
 	},
 	"runtime_requirements": {
