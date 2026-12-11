@@ -149,6 +149,12 @@ function validateBaseUrl(urlStr: string): URL {
 		throw new Error("jellyfin_base_url_unsafe_scheme");
 	}
 
+	// A pasted browser URL carries the web client's route: "/web/#/home" or
+	// "/web/index.html#!/login". The API lives at the server root, above /web.
+	// Relative request paths drop the base's query anyway, so clear it too.
+	url.hash = "";
+	url.search = "";
+	url.pathname = url.pathname.replace(/\/web(\/(index\.html)?)?$/, "/");
 	if (!url.pathname.endsWith("/")) {
 		url.pathname = `${url.pathname}/`;
 	}
@@ -1391,4 +1397,5 @@ export {
 	buildMediaBrowserAuthHeader,
 	deriveStableDeviceId,
 	normalizeReleaseDate,
+	validateBaseUrl,
 };
