@@ -203,7 +203,7 @@ test("bounded Spotify streams emit typed gaps and never claim full-scan STATE", 
 		gaps[0]?.type === "SKIP_RESULT" ? gaps[0].recovery_hint : undefined,
 		{ action: "retry_on_connector_upgrade", retryable: false },
 	);
-	// Capped or unbounded lists never attest the whole stream.
+	// checkpoint_window streams never attest the whole stream.
 	for (const stream of names) {
 		assert.deepEqual(selfCoverage(messages, stream), [{ considered: 1, covered: 1, whole: false }]);
 	}
@@ -240,8 +240,10 @@ test("recent contexts request their profile query hash and checkpoint the list S
 		true,
 	);
 	const recent = selfCoverage(result.messages, "recently_played_contexts");
+	// Checkpointed, but Spotify trims the recent list: a plain count, never a
+	// whole-stream claim a host could tombstone aged-out contexts from.
 	assert.equal(recent.length, 1);
-	assert.equal(recent[0]?.whole, true);
+	assert.equal(recent[0]?.whole, false);
 	assert.equal(recent[0]?.considered, recent[0]?.covered);
 });
 
@@ -280,7 +282,9 @@ test("ranked-list query hash is discovered, a short page continues to the report
 		time_ranges: ["short_term", "long_term"],
 	});
 	assert.equal(result.messages.some((message) => message.type === "SKIP_RESULT"), false);
-	assert.deepEqual(selfCoverage(result.messages, "top_artists"), [{ considered: 6, covered: 6, whole: true }]);
+	// Read to its total and checkpointed, yet a ranking window is not a
+	// whole-stream claim.
+	assert.deepEqual(selfCoverage(result.messages, "top_artists"), [{ considered: 6, covered: 6, whole: false }]);
 });
 
 test("a ranking whose total is above the 100-row bound stays capped", async () => {
@@ -482,6 +486,28 @@ test("spotify browser collect emits modern profile, playlists, and playlist_item
 	assert.equal(
 		messages.filter((message) => message.type === "DETAIL_COVERAGE").length,
 		3,
+	);
+});
+
+test("a skipped playlist row withholds playlist_items' whole-stream attestation even when its counts are full", async () => {
+	// Baseline: the same proven read attests both playlist streams whole.
+	const baseline = makeContext(webFixture, ["playlists", "playlist_items"]);
+	await spotifyCollect(baseline.ctx);
+	for (const stream of ["playlists", "playlist_items"]) {
+		assert.deepEqual(selfCoverage(baseline.messages, stream).map((report) => report.whole), [true]);
+	}
+	const skipped = makeContext(
+		{ ...webFixture, playlistRowsSkipped: { count: 1, types: { FutureType: 1 } } },
+		["playlists", "playlist_items"],
+	);
+	await spotifyCollect(skipped.ctx);
+	assert.deepEqual(selfCoverage(skipped.messages, "playlist_items").map((report) => report.whole), [false]);
+	// The playlist list itself was still read whole.
+	assert.deepEqual(selfCoverage(skipped.messages, "playlists").map((report) => report.whole), [true]);
+	assert.ok(
+		skipped.messages.some(
+			(m) => m.type === "SKIP_RESULT" && m.stream === "playlist_items" && m.reason === "spotify_playlist_rows_unsupported",
+		),
 	);
 });
 
@@ -1494,6 +1520,44 @@ test("a history that fills its last page ends at Spotify's past-the-end 404 and 
 		setConnectorDiagnosticSink(undefined);
 	}
 	assert.ok(diagnostics.some((line) => line.includes("recently_played_end") && line.includes("not_found_past_end")));
+});
+
+test("a recent list cut off by the 20-page cap neither checkpoints nor attests the whole stream", async () => {
+	const offsets: string[] = [];
+	const result = await collectWithInPageFetch(["recently_played_contexts"], profileAndTopFixture, undefined, {
+		// Every page is full, so Spotify never ends the list.
+		recentlyPlayed: (url) => {
+			const offset = Number(new URL(url).searchParams.get("offset"));
+			offsets.push(String(offset));
+			return new Response(
+				JSON.stringify({
+					playContexts: Array.from({ length: 50 }, (_, index) => ({
+						uri: `spotify:album:album${offset + index}`,
+						lastPlayedTime: 1_720_000_000_000 - offset - index,
+						lastPlayedTrackUri: null,
+					})),
+				}),
+				{ status: 200 },
+			);
+		},
+	});
+	assert.equal(offsets.length, 20);
+	assert.equal(
+		result.messages.some((m) => m.type === "STATE" && m.stream === "recently_played_contexts"),
+		false,
+	);
+	assert.ok(
+		result.messages.some(
+			(m) =>
+				m.type === "SKIP_RESULT" &&
+				m.stream === "recently_played_contexts" &&
+				m.reason === "spotify_recent_context_boundary_unverified",
+		),
+	);
+	assert.deepEqual(
+		selfCoverage(result.messages, "recently_played_contexts").map((report) => report.whole),
+		[false],
+	);
 });
 
 test("a recently-played 404 at offset 0 is an empty history, not a failure", async () => {

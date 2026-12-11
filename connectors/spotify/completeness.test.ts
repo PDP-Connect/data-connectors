@@ -1479,6 +1479,14 @@ test("playlist item rows of an unrecognized type are skipped as uncovered rows, 
 	// No full-scan checkpoint for a stream with a skipped row; playlists keeps one.
 	const states = result.messages.filter((message) => message.type === "STATE").map((message) => message.stream);
 	assert.deepEqual(states, ["playlists"]);
+	// The skipped row withholds the whole-stream attestation from
+	// playlist_items; the playlist list itself was read whole and still attests.
+	assert.deepEqual(selfCoverage(result.messages, "playlist_items"), [
+		{ considered: 2, covered: 1, whole: false },
+	]);
+	assert.deepEqual(selfCoverage(result.messages, "playlists"), [
+		{ considered: 1, covered: 1, whole: true },
+	]);
 	const skipped = diagnostics.find((line) => line.includes("playlist_rows_skipped"));
 	assert.ok(skipped);
 	assert.match(skipped, /FutureType:1/);

@@ -4579,13 +4579,14 @@ test("spotify: seven mobile streams read to their end export clean and checkpoin
 		if (resultStreaming) {
 			assert.equal(r.streamResult.completed, true);
 			assert.equal(r.streamResult.scopeCount, 7);
-			// Every stream read to its end is whole-stream evidence, which is
-			// what lets a host count it covered and advance its cursor. The
-			// rankings attest too, but PageShim keys records by `id` alone, not
-			// by their `[id, time_range]` primary key, so one artist in both
-			// windows counts once against two considered rows.
+			// Every full-scan stream read to its end is whole-stream evidence,
+			// which is what lets a host count it covered and advance its
+			// cursor. The checkpoint_window streams (the recent list Spotify
+			// trims and the capped rankings) send plain counts and never attest,
+			// even though they checkpoint.
+			const windowed = /\.(recently_played_contexts|top_artists|top_tracks)$/;
 			assert.deepEqual(Object.keys(r.streamDone.wholeStreamEvidence).sort(),
-				c.scopes.filter((scope) => !/\.top_/.test(scope)).sort());
+				c.scopes.filter((scope) => !windowed.test(scope)).sort());
 		}
 	}
 });

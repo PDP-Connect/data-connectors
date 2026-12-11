@@ -3711,22 +3711,19 @@ export async function spotifyCollect({
 		}
 		const counts = data.sourceCounts[stream] ?? { considered: 0, covered: 0 };
 		const recent = data.diagnostics?.recentlyPlayed;
-		// Whole only where the checkpoint below is saved: Spotify ended the
-		// recent list itself, or every ranking window reached Spotify's total.
+		// Spotify ended the recent list itself, or every ranking window reached
+		// Spotify's total: the checkpoint below is saved.
 		const listEnded =
 			stream === "recently_played_contexts"
 				? recent?.endedBy === "short_page" ||
 					recent?.endedBy === "not_found_past_end" ||
 					recent?.endedBy === "not_found_at_start"
 				: data.topProvenComplete?.[stream] !== undefined;
-		await emitRecordsWithCoverage(
-			stream,
-			data[stream],
-			counts,
-			emit,
-			emitRecord,
-			listEnded,
-		);
+		// Plain counts, never a whole-stream claim: these are checkpoint_window
+		// streams. Spotify trims the recent list and caps each ranking, so a row
+		// missing from this read may still exist; attesting the whole list would
+		// let a host tombstone it.
+		await emitRecordsWithCoverage(stream, data[stream], counts, emit, emitRecord);
 		if (counts.covered < counts.considered) {
 			await emit({
 				type: "SKIP_RESULT",
