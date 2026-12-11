@@ -1152,7 +1152,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.2",
+				"version": "0.4.3",
 				"display_name": "Claude (Live Session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -3974,7 +3974,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",

@@ -420,6 +420,50 @@ test("photos stream retries an unreadable file without losing a readable sibling
 	}
 });
 
+test("photos stream keeps readable siblings when one file cannot be statted, and retries without acknowledging STATE", async (t) => {
+	if (process.platform === "win32" || process.getuid?.() === 0) {
+		t.skip("requires POSIX directory mode enforcement on the fixture");
+		return;
+	}
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-unstatable-"));
+	const locked = join(dir, "locked");
+	try {
+		// A directory with read but no search permission lists its entries yet
+		// fails stat() on each of them: a file-local error, not a systemic one.
+		await mkdir(locked);
+		await writeFile(join(locked, "IMG_locked.jpg"), TINY_JPEG_A);
+		await writeFile(join(dir, "IMG_readable.jpg"), TINY_JPEG_A);
+		await chmod(locked, 0o400);
+		await assert.rejects(stat(join(locked, "IMG_locked.jpg")), {
+			code: "EACCES",
+		});
+		const { messages, photos } = await runApplePhotos(dir);
+		assert.equal(photos.length, 1);
+		assert.equal(photos[0]?.filename, "IMG_readable.jpg");
+		// No upload credential here, so a separate upload gap is also reported.
+		const gaps = messages.filter(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				message.reason === "photo_file_read_incomplete",
+		);
+		assert.equal(gaps.length, 1);
+		assert.ok(gaps[0]?.type === "SKIP_RESULT");
+		assert.deepEqual(gaps[0].recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
+		assert.ok(
+			!messages.some(
+				(message) => message.type === "STATE" && message.stream === "photos",
+			),
+		);
+		assertPhotoCoverage(messages, "1 photo couldn't be read");
+	} finally {
+		await chmod(locked, 0o700).catch(() => undefined);
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
 function assertPhotoGap(
 	messages: readonly EmittedMessage[],
 	reason: string,

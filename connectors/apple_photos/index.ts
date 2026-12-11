@@ -206,6 +206,13 @@ function coverageMessage(
 	return found + skips + uploads + rejections + reads;
 }
 
+const FILE_LOCAL_STAT_ERRORS = new Set(["ENOENT", "EACCES", "EPERM"]);
+
+function isFileLocalStatError(error: unknown): boolean {
+	const code = (error as NodeJS.ErrnoException | null)?.code;
+	return typeof code === "string" && FILE_LOCAL_STAT_ERRORS.has(code);
+}
+
 /**
  * Recursively walk `dir`, yielding one DiscoveredFile per supported media
  * file. Uses async iteration over opendir so entries are streamed rather
@@ -214,12 +221,13 @@ function coverageMessage(
 async function* walkDir(
 	dir: string,
 	unsupported: Map<string, number>,
+	unreadable: { count: number },
 ): AsyncGenerator<DiscoveredFile> {
 	const handle = await opendir(dir);
 	for await (const entry of handle) {
 		const entryPath = join(dir, entry.name);
 		if (entry.isDirectory()) {
-			yield* walkDir(entryPath, unsupported);
+			yield* walkDir(entryPath, unsupported, unreadable);
 			continue;
 		}
 		if (!entry.isFile()) {
@@ -243,7 +251,18 @@ async function* walkDir(
 			unsupported.set(bucket, (unsupported.get(bucket) ?? 0) + 1);
 			continue;
 		}
-		const st = await stat(entryPath);
+		let st: Awaited<ReturnType<typeof stat>>;
+		try {
+			st = await stat(entryPath);
+		} catch (error) {
+			// A file that vanished or cannot be statted must not stop its
+			// siblings; it is reported as unreadable so the run stays retryable.
+			if (isFileLocalStatError(error)) {
+				unreadable.count += 1;
+				continue;
+			}
+			throw error;
+		}
 		yield {
 			path: entryPath,
 			sizeBytes: st.size,
@@ -303,6 +322,7 @@ runConnector({
 		let fileCount = 0;
 		let retryableUploads = 0;
 		let rejectedUploads = 0;
+		const unreadableStats = { count: 0 };
 		let unreadableFiles = 0;
 		const unsupported = new Map<string, number>();
 		const maxBytes = resolveMaxMediaBytes(MAX_PHOTO_BYTES_ENV);
@@ -319,7 +339,7 @@ runConnector({
 		});
 		await progress("Reading your exported photos");
 
-		for await (const file of walkDir(dir, unsupported)) {
+		for await (const file of walkDir(dir, unsupported, unreadableStats)) {
 			fileCount += 1;
 			const filename = basename(file.path);
 			const hydration = await hydratePhotoMediaBytes({
@@ -351,6 +371,7 @@ runConnector({
 			}
 		}
 
+		unreadableFiles += unreadableStats.count;
 		connectorDiagnostic("apple_photos", "emit_scan", {
 			files_scanned: fileCount,
 			final: true,
