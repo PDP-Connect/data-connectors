@@ -82,7 +82,7 @@ const CASES: readonly Case[] = [
 	{
 		name: "a structural request failure needs a connector update",
 		failure: {
-			message: "carddav_redirect_loop",
+			message: "carddav_discovery_too_many_redirects",
 			retryable: false,
 			code: "discovery_failed",
 		},
@@ -118,6 +118,23 @@ for (const c of CASES) {
 		}
 	});
 }
+
+test("Apple Contacts: an HTTP-status failure that is not retryable passes through unchanged", () => {
+	for (const failure of [
+		{
+			message: "carddav_list_addressbooks_failed: HTTP 503",
+			retryable: false,
+			code: "carddav_request_failed",
+		},
+		{
+			message: "carddav_discovery_home_set_failed status=503",
+			retryable: false,
+			code: "discovery_failed",
+		},
+	] satisfies TerminalErrorDetails[]) {
+		assert.deepEqual(normalizeAppleContactsTerminalError(failure), failure);
+	}
+});
 
 test("Apple Contacts: a failure no rule names passes through unchanged", () => {
 	const failure: TerminalErrorDetails = {

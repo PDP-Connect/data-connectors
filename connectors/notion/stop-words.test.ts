@@ -102,3 +102,11 @@ test("Notion: a failure no rule names passes through unchanged", () => {
 	};
 	assert.deepEqual(normalizeNotionTerminalError(failure), failure);
 });
+
+test("Notion: a stop that cannot be retried is not promised a retry", () => {
+	for (const message of ["notion_http_502", "read ETIMEDOUT"]) {
+		const failure: TerminalErrorDetails = { message, retryable: false };
+		const result = normalizeNotionTerminalError(failure);
+		assert.notEqual(result.recovery_hint, "retry_by_runtime", message);
+	}
+});

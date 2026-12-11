@@ -984,9 +984,13 @@ export const normalizeAppleContactsTerminalError: NormalizeTerminalError =
 				"Apple Contacts did not respond, and the next sync will try again.",
 			whenRetryable: true,
 		},
+		// Only structural failures (redirect loops, oversized or malformed
+		// answers, no address book) are the connector's to fix. An HTTP-status
+		// failure can be an outage, so it passes through unchanged.
 		{
 			hint: "retry_on_connector_upgrade",
-			match: /^(?:carddav_request_failed|discovery_failed)$/m,
+			match:
+				/carddav_discovery_(?:too_many_redirects|response_too_large|redirect_missing_location|no_addressbook_home_set|no_current_user_principal)|carddav_invalid_addressbook_multistatus/,
 			sentence: "Apple Contacts sent an answer this connector cannot read.",
 			whenRetryable: false,
 		},

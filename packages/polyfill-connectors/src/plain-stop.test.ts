@@ -130,3 +130,35 @@ test("every reason a scoped connector can show a person is one plain sentence", 
 		}
 	}
 });
+
+test("plainStops never pairs retry_by_runtime with a failure that cannot be retried", () => {
+	const normalize = plainStops("demo", [
+		{
+			hint: "retry_by_runtime",
+			match: /demo_flaky/,
+			retryable: true,
+			sentence: "Demo did not respond, and the next sync will try again.",
+		},
+		{
+			hint: "retry_on_connector_upgrade",
+			match: /demo_flaky/,
+			sentence: "Demo sent an answer this connector cannot read.",
+			whenRetryable: false,
+		},
+	]);
+	const final = normalize({ message: "demo_flaky", retryable: false });
+	assert.equal(final.recovery_hint, "retry_on_connector_upgrade");
+	assert.equal(final.retryable, false);
+	const retried = normalize({ message: "demo_flaky", retryable: true });
+	assert.equal(retried.recovery_hint, "retry_by_runtime");
+	assert.equal(retried.retryable, true);
+	const lone = plainStops("demo", [
+		{
+			hint: "retry_by_runtime",
+			match: /demo_flaky/,
+			sentence: "Demo did not respond, and the next sync will try again.",
+		},
+	]);
+	const failure = { message: "demo_flaky", retryable: false };
+	assert.deepEqual(lone(failure), failure);
+});

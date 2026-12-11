@@ -840,7 +840,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/apple_contacts/index.ts",
-			line: 1100,
+			line: 1104,
 			column: 9,
 			category: "shared_mutable_accumulator",
 			note: "collectAddressBook(): loop body mutates a shared bookCursor/newState accumulator the next iteration reads",

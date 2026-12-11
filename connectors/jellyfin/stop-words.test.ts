@@ -121,3 +121,11 @@ test("Jellyfin: a failure no rule names passes through unchanged", () => {
 	};
 	assert.deepEqual(normalizeJellyfinTerminalError(failure), failure);
 });
+
+test("Jellyfin: a stop that cannot be retried is not promised a retry", () => {
+	for (const message of ["jellyfin_http_503: upstream"]) {
+		const failure: TerminalErrorDetails = { message, retryable: false };
+		const result = normalizeJellyfinTerminalError(failure);
+		assert.notEqual(result.recovery_hint, "retry_by_runtime", message);
+	}
+});

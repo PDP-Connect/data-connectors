@@ -2968,13 +2968,20 @@ export const normalizeGroupMeTerminalError: NormalizeTerminalError = plainStops(
 		{
 			hint: "retry_by_runtime",
 			match:
-				/groupme_http_(?:429|5\d\d)|groupme_rate_limited|fetch failed|ECONN|ETIMEDOUT|retryable status \d+|walk made no progress/i,
+				/groupme_http_(?:429|5\d\d)|groupme_rate_limited|fetch failed|ECONN|ETIMEDOUT|retryable status \d+/i,
 			sentence: "GroupMe did not respond, and the next sync will try again.",
 		},
 		{
 			hint: "retry_on_connector_upgrade",
 			match: /groupme_missing_timestamp|groupme_direct_chat_missing_/,
 			sentence: "GroupMe sent an answer this connector cannot read.",
+		},
+		// The walk stalls at the same cursor on every try, so a retry cannot help.
+		{
+			hint: "retry_on_connector_upgrade",
+			match: /walk made no progress/,
+			sentence:
+				"GroupMe returned the same messages again, so this connector needs an update.",
 		},
 	],
 );

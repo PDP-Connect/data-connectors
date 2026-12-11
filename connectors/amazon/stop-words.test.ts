@@ -139,3 +139,17 @@ test("Amazon: a failure no rule names passes through unchanged", () => {
 	};
 	assert.deepEqual(normalizeAmazonTerminalError(failure), failure);
 });
+
+test("Amazon: a stop that cannot be retried is not promised a retry", () => {
+	for (const message of [
+		"amazon_walk_page_budget: 50",
+		"amazon_walk_time_budget",
+		"amazon_list_page_navigation_failed",
+		"amazon_empty_list_page_renderer_diagnostics_failed",
+		"amazon_empty_list_page_empty_first_page_without_terminal_signal",
+	]) {
+		const failure: TerminalErrorDetails = { message, retryable: false };
+		const result = normalizeAmazonTerminalError(failure);
+		assert.notEqual(result.recovery_hint, "retry_by_runtime", message);
+	}
+});

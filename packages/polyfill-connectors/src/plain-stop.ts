@@ -88,7 +88,10 @@ export function plainStops(
 			(candidate) =>
 				candidate.match.test(subject) &&
 				(candidate.whenRetryable === undefined ||
-					candidate.whenRetryable === failure.retryable),
+					candidate.whenRetryable === failure.retryable) &&
+				// DataConnect reads `retry_by_runtime` as "a retry is armed". A
+				// failure that is not retryable has none, so no rule may pair them.
+				(candidate.hint !== "retry_by_runtime" || failure.retryable === true),
 		);
 		if (!rule) {
 			return failure;

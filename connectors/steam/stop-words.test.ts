@@ -113,3 +113,11 @@ test("Steam: a failure no rule names passes through unchanged", () => {
 	};
 	assert.deepEqual(normalizeSteamTerminalError(failure), failure);
 });
+
+test("Steam: a stop that cannot be retried is not promised a retry", () => {
+	for (const message of ["steam_http_503: upstream", "steam_http_500"]) {
+		const failure: TerminalErrorDetails = { message, retryable: false };
+		const result = normalizeSteamTerminalError(failure);
+		assert.notEqual(result.recovery_hint, "retry_by_runtime", message);
+	}
+});

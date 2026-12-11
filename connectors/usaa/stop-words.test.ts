@@ -27,16 +27,27 @@ interface Case {
 
 const CASES: readonly Case[] = [
 	{
-		name: "the stalled sign-in the owner saw asks for a new sign-in, with the guess in the run log",
+		name: "a stall that USAA's page blamed on its own system is tried again, with the guess in the run log",
 		failure: {
 			message:
 				"usaa_session_failed: USAA login stalled after Next click (inputs=[] body-preview=We are unable to complete your request source_unavailable_login_action=recovered); manual action did not establish a session",
 			retryable: true,
 		},
+		hint: "retry_by_runtime",
+		sentence: "USAA's site was unavailable, and the next sync will try again.",
+		retryable: true,
+		logged: "source_unavailable_login_action=recovered",
+	},
+	{
+		name: "a stalled sign-in with no source-unavailable marker asks for a new sign-in",
+		failure: {
+			message:
+				"usaa_session_failed: USAA login stalled after Next click (inputs=[] body-preview=Log on); manual action did not establish a session",
+			retryable: true,
+		},
 		hint: "refresh_credentials",
 		sentence: "Sign in to USAA again.",
 		retryable: true,
-		logged: "source_unavailable_login_action=recovered",
 	},
 	{
 		name: "a sign-in that finished with no dashboard asks for a new sign-in",

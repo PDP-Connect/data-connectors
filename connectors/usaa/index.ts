@@ -4139,6 +4139,13 @@ const usaaStops = plainStops("usaa", [
 		sentence: "Enter the security code USAA sent to your phone.",
 	},
 	{
+		hint: "retry_by_runtime",
+		match:
+			/login stalled after Next click[\s\S]*source_unavailable_login_action=/,
+		sentence: "USAA's site was unavailable, and the next sync will try again.",
+		whenRetryable: true,
+	},
+	{
 		hint: "refresh_credentials",
 		match:
 			/login stalled after Next click|manual (?:action|login) did not establish a session|no verified authenticated dashboard session|session expired mid-run|session_dead_redirect_to_logon/,

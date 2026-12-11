@@ -72,6 +72,18 @@ const CASES: readonly Case[] = [
 		sentence: "GroupMe sent an answer this connector cannot read.",
 		retryable: false,
 	},
+	{
+		name: "a walk that stalls at the same place needs a connector update",
+		failure: {
+			message:
+				"groupme: group 1 forward walk made no progress at cursor 9 — refusing to loop",
+			retryable: true,
+		},
+		hint: "retry_on_connector_upgrade",
+		sentence:
+			"GroupMe returned the same messages again, so this connector needs an update.",
+		retryable: true,
+	},
 ];
 
 for (const c of CASES) {

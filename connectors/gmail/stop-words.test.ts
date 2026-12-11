@@ -81,15 +81,15 @@ const CASES: readonly Case[] = [
 		retryable: false,
 	},
 	{
-		name: "a throttled login is tried again",
+		name: "a throttled login that can be retried is tried again",
 		failure: {
 			message: "Command failed: [THROTTLED] Too many login attempts",
-			retryable: false,
+			retryable: true,
 		},
 		hint: "retry_by_runtime",
 		sentence:
 			"Gmail asked DataConnect to slow down, and the next sync will try again.",
-		retryable: false,
+		retryable: true,
 	},
 	{
 		name: "a dropped connection is tried again",
@@ -128,6 +128,14 @@ for (const c of CASES) {
 		}
 	});
 }
+
+test("Gmail: a throttled login that cannot be retried is not promised a retry", () => {
+	const failure: TerminalErrorDetails = {
+		message: "Command failed: [THROTTLED] Too many login attempts",
+		retryable: false,
+	};
+	assert.deepEqual(normalizeGmailTerminalError(failure), failure);
+});
 
 test("Gmail: a failure no rule names passes through unchanged", () => {
 	const failure: TerminalErrorDetails = {
