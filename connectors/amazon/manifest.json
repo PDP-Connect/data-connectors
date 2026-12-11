@@ -9,7 +9,7 @@
 	},
 	"connector_key": "amazon",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-	"version": "0.2.41",
+	"version": "0.2.42",
 	"display_name": "Amazon",
 	"brand": {
 		"icon": "icon.svg",
@@ -389,23 +389,23 @@
 		}
 	],
 	"reason_display_messages": {
-		"amazon_empty_history_after_prior_orders": "Amazon reported no order history for a year in which we previously collected orders. Your stored orders are retained and untouched. We stopped this run instead of recording an empty history, because a page showing no orders can't prove those orders are gone",
+		"amazon_empty_history_after_prior_orders": "Amazon showed no orders for a year that had orders before, so this run stopped and kept your stored orders",
 		"empty_first_page_without_diagnostics": "The first page came back empty and we couldn't tell why",
 		"item_count_shortfall": "An order lists more items than we could save",
 		"list_page_order_id_not_found": "We skipped some order cards on this page because we couldn't find their order IDs",
 		"empty_first_page_without_terminal_signal": "The first page came back empty with no sign it was really the end",
 		"list_page_navigation_failed": "We couldn't load an orders page, so we stopped before advancing",
-		"list_page_readiness_timeout": "The orders page took too long to load. Try again.",
+		"list_page_readiness_timeout": "The orders page took too long to load, so try again.",
 		"list_page_shape_check_failed": "The page didn't look like we expected",
 		"no_orders_text": "This account shows no orders to import",
-		"older_pages_deferred_page_budget": "We stopped after reading a set number of pages for one year, so some older orders from that year haven't been collected yet. Nothing was lost — that year stays open so a later run can finish it",
+		"older_pages_deferred_page_budget": "Some older orders from one year are not collected yet, and a later run will finish them",
 		"pagination_exhausted": "We reached the end of the available pages",
 		"profile_page_read_failed": "We couldn't read the page to get your account profile",
 		"renderer_diagnostics_failed": "We couldn't inspect an empty orders page, so we stopped before advancing",
 		"selector_drift": "The page layout changed and we couldn't find what we needed",
 		"source_auth_or_challenge": "We need you to sign in or pass a verification check to continue",
 		"unparseable_order_date": "We skipped some orders because their dates couldn't be read",
-		"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read. If you shop on another Amazon store, pick that store and connect again",
-		"amazon_stopped_early": "Amazon stopped showing older orders part way. We kept the orders read so far; connect again later to read the rest"
+		"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read, so pick the store where you shop and connect again",
+		"amazon_stopped_early": "Amazon stopped showing older orders part way, so connect again later to read the rest"
 	}
 }

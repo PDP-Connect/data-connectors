@@ -25,6 +25,7 @@ import type {
 } from "@pdpp/connector-protocol/connector-runtime-protocol";
 import type { BrowserContext, Locator, Page } from "playwright";
 import { manualBrowserLogin } from "../browser-handoff.ts";
+import { connectorDiagnostic } from "../connector-diagnostic.ts";
 import type {
 	InteractionRequest,
 	InteractionResponse,
@@ -248,17 +249,17 @@ async function requestManualLoginForChallenge({
 > & {
 	readonly reason: string;
 }): Promise<boolean> {
+	// What the connector saw (a missing form, a likely challenge) is a guess
+	// about the cause: it stays in the run log, out of the owner's words.
+	connectorDiagnostic("amazon", "sign_in_handoff", { reason });
 	return await waitForManualLogin({
 		ordersUrl,
 		...getManualHandoffOptions({ assist, capture, completeAssistance }),
 		handoffReason: "captcha",
 		message:
-			`Amazon did not render the expected sign-in form (${reason}). ` +
-			"This usually means Amazon is showing a CAPTCHA/puzzle or an approve-on-device challenge to the automated browser. " +
-			(assist && completeAssistance
-				? "Complete Amazon sign-in in the secure browser. The import will continue automatically when sign-in is detected. "
-				: "If this run opened a visible browser, complete Amazon sign-in there and respond success. ") +
-			"If it is headless, cancel this interaction and rerun with PDPP_BROWSER_HEADLESS=0 (or unset it) on a browser-capable deployment.",
+			assist && completeAssistance
+				? "Complete the Amazon sign-in in the secure browser to continue."
+				: "Complete the Amazon sign-in in the secure browser, then continue.",
 		page,
 		sendInteraction,
 	});
@@ -269,7 +270,6 @@ async function requestManualLoginWithoutCredentials({
 	capture,
 	completeAssistance,
 	ordersUrl,
-	credentialReason,
 	page,
 	sendInteraction,
 }: Pick<
@@ -280,18 +280,15 @@ async function requestManualLoginWithoutCredentials({
 	| "ordersUrl"
 	| "page"
 	| "sendInteraction"
-> & {
-	readonly credentialReason: string;
-}): Promise<boolean> {
+>): Promise<boolean> {
 	return await waitForManualLogin({
 		ordersUrl,
 		...getManualHandoffOptions({ assist, capture, completeAssistance }),
 		handoffReason: "login",
 		message:
-			`${credentialReason} ` +
-			(assist && completeAssistance
-				? "Sign in to Amazon in the secure browser and complete any CAPTCHA, OTP, passkey, or other human verification there. The import will continue automatically when sign-in is detected."
-				: "Sign in to Amazon in the secure browser and complete any CAPTCHA, OTP, passkey, or other human verification there, then continue."),
+			assist && completeAssistance
+				? "No saved Amazon sign-in is available, so sign in to Amazon in the secure browser."
+				: "No saved Amazon sign-in is available, so sign in to Amazon in the secure browser, then continue.",
 		page,
 		sendInteraction,
 	});
@@ -343,7 +340,6 @@ async function ensureManualSessionWithoutCredentials({
 	checkpoint,
 	completeAssistance,
 	ordersUrl,
-	credentialReason,
 	page,
 	sendInteraction,
 }: {
@@ -352,8 +348,6 @@ async function ensureManualSessionWithoutCredentials({
 	checkpoint: SessionCheckpointFn;
 	completeAssistance?: EnsureAmazonSessionArgs["completeAssistance"];
 	ordersUrl?: string | undefined;
-	/** Member-facing reason explaining that no saved sign-in is available. */
-	readonly credentialReason: string;
 	page: Page;
 	sendInteraction: (req: InteractionRequest) => Promise<InteractionResponse>;
 }): Promise<boolean> {
@@ -362,7 +356,6 @@ async function ensureManualSessionWithoutCredentials({
 		await requestManualLoginWithoutCredentials({
 			ordersUrl,
 			...getManualHandoffOptions({ assist, capture, completeAssistance }),
-			credentialReason,
 			page,
 			sendInteraction,
 		})
@@ -470,7 +463,6 @@ export async function ensureAmazonSession({
 			ordersUrl,
 			...getManualHandoffOptions({ assist, capture, completeAssistance }),
 			checkpoint,
-			credentialReason: resolved.reason,
 			page,
 			sendInteraction,
 		});
@@ -565,7 +557,7 @@ export async function ensureAmazonSession({
 		const resp = await sendInteraction({
 			kind: "otp",
 			message:
-				"Amazon 2FA required. Check your phone / authenticator and reply with the code.",
+				"Enter the verification code Amazon sent to your phone or authenticator.",
 			schema: {
 				type: "object",
 				properties: { code: { type: "string", pattern: "^\\d{4,10}$" } },

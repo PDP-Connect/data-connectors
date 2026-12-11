@@ -73,6 +73,7 @@ import {
 	buildFullScanCoverageMessage,
 	type CollectContext,
 	createConnectorFailure,
+	type NormalizeTerminalError,
 	nowIso,
 	type RecordData,
 	runConnector,
@@ -81,6 +82,7 @@ import {
 	type FingerprintCursor,
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { jellyfinPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { createRepairBudget } from "../../packages/polyfill-connectors/src/repair-budget.ts";
 import {
@@ -1354,9 +1356,44 @@ async function collect(ctx: CollectContext): Promise<void> {
 	}
 }
 
+/**
+ * A stopped Jellyfin sync gives DataConnect a reason it knows (a recovery
+ * hint) and one plain sentence. The thrown text goes to the run log. The
+ * session wrapper's code (`jellyfin_session_failed`) carries no cause of its
+ * own, so the cause inside its message decides.
+ */
+export const normalizeJellyfinTerminalError: NormalizeTerminalError =
+	plainStops("jellyfin", [
+		{
+			hint: "refresh_credentials",
+			match: /jellyfin_auth_failed/,
+			sentence: "Jellyfin did not accept the sign-in, so sign in again.",
+		},
+		{
+			hint: "manual_action_required",
+			match:
+				/jellyfin_missing_credentials|jellyfin_base_url_|jellyfin_ssrf_rejected_cross_origin|jellyfin_media_browser_device_id_empty|jellyfin_ambiguous_user|jellyfin_configured_user_not_found|jellyfin_no_users|jellyfin_user_id_missing/,
+			sentence:
+				"Check the Jellyfin server address and sign-in on this connection.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match:
+				/jellyfin_rate_limited|jellyfin_malformed_response|jellyfin_http_5\d\d|fetch failed|ECONN|ETIMEDOUT|retryable status \d+/i,
+			sentence: "Jellyfin did not respond, and the next sync will try again.",
+		},
+		{
+			hint: "retry_on_connector_upgrade",
+			match:
+				/jellyfin_response_too_large|_response_malformed|jellyfin_authenticate_by_name_no_access_token|jellyfin_total_record_count|jellyfin_pagination_non_advancing|jellyfin_max_pages_exceeded/,
+			sentence: "Jellyfin sent an answer this connector cannot read.",
+		},
+	]);
+
 if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "jellyfin",
+		normalizeTerminalError: normalizeJellyfinTerminalError,
 		collect,
 		validateRecord,
 		retryablePattern: JELLYFIN_RETRYABLE_PATTERN,

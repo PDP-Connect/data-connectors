@@ -45,6 +45,7 @@ import {
 	buildFullScanCoverageMessage,
 	createConnectorFailure,
 	emitDetailCoverage,
+	type NormalizeTerminalError,
 	nowIso,
 	type RecordData,
 	runConnector,
@@ -53,6 +54,7 @@ import {
 	type FingerprintCursor,
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import {
 	addressbookMultiget,
 	addressbookQueryAll,
@@ -949,9 +951,51 @@ export async function collectAddressBook(
 	};
 }
 
+/**
+ * A stopped Apple Contacts sync gives DataConnect a reason it knows (a
+ * recovery hint) and one plain sentence. The typed `code` stays as it is; the
+ * thrown text, which can carry a server path, goes to the run log.
+ */
+export const normalizeAppleContactsTerminalError: NormalizeTerminalError =
+	plainStops("apple_contacts", [
+		{
+			hint: "refresh_credentials",
+			match: /credentials were not provided/,
+			retryable: false,
+			sentence: "Enter your Apple ID and an app-specific password.",
+		},
+		{
+			hint: "refresh_credentials",
+			match: /^auth_failed$/m,
+			retryable: false,
+			sentence:
+				"Apple did not accept the Apple ID or app-specific password, so enter them again.",
+		},
+		{
+			hint: "not_retriable",
+			match: /^unsafe_redirect_refused$|carddav_unsafe_redirect/m,
+			sentence:
+				"Apple's contacts service sent DataConnect to an address it does not trust.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match: /^(?:carddav_request_failed|discovery_failed)$/m,
+			sentence:
+				"Apple Contacts did not respond, and the next sync will try again.",
+			whenRetryable: true,
+		},
+		{
+			hint: "retry_on_connector_upgrade",
+			match: /^(?:carddav_request_failed|discovery_failed)$/m,
+			sentence: "Apple Contacts sent an answer this connector cannot read.",
+			whenRetryable: false,
+		},
+	]);
+
 if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "apple_contacts",
+		normalizeTerminalError: normalizeAppleContactsTerminalError,
 		// Every carddav_*_failed throw site below now goes through
 		// createConnectorFailure, which sets its own explicit `retryable` bit
 		// (see classifyDiscoveryFailure and the two per-call .catch sites) and

@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.41",
+				"version": "0.2.42",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -395,24 +395,24 @@
 					}
 				],
 				"reason_display_messages": {
-					"amazon_empty_history_after_prior_orders": "Amazon reported no order history for a year in which we previously collected orders. Your stored orders are retained and untouched. We stopped this run instead of recording an empty history, because a page showing no orders can't prove those orders are gone",
+					"amazon_empty_history_after_prior_orders": "Amazon showed no orders for a year that had orders before, so this run stopped and kept your stored orders",
 					"empty_first_page_without_diagnostics": "The first page came back empty and we couldn't tell why",
 					"item_count_shortfall": "An order lists more items than we could save",
 					"list_page_order_id_not_found": "We skipped some order cards on this page because we couldn't find their order IDs",
 					"empty_first_page_without_terminal_signal": "The first page came back empty with no sign it was really the end",
 					"list_page_navigation_failed": "We couldn't load an orders page, so we stopped before advancing",
-					"list_page_readiness_timeout": "The orders page took too long to load. Try again.",
+					"list_page_readiness_timeout": "The orders page took too long to load, so try again.",
 					"list_page_shape_check_failed": "The page didn't look like we expected",
 					"no_orders_text": "This account shows no orders to import",
-					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages for one year, so some older orders from that year haven't been collected yet. Nothing was lost — that year stays open so a later run can finish it",
+					"older_pages_deferred_page_budget": "Some older orders from one year are not collected yet, and a later run will finish them",
 					"pagination_exhausted": "We reached the end of the available pages",
 					"profile_page_read_failed": "We couldn't read the page to get your account profile",
 					"renderer_diagnostics_failed": "We couldn't inspect an empty orders page, so we stopped before advancing",
 					"selector_drift": "The page layout changed and we couldn't find what we needed",
 					"source_auth_or_challenge": "We need you to sign in or pass a verification check to continue",
 					"unparseable_order_date": "We skipped some orders because their dates couldn't be read",
-					"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read. If you shop on another Amazon store, pick that store and connect again",
-					"amazon_stopped_early": "Amazon stopped showing older orders part way. We kept the orders read so far; connect again later to read the rest"
+					"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read, so pick the store where you shop and connect again",
+					"amazon_stopped_early": "Amazon stopped showing older orders part way, so connect again later to read the rest"
 				}
 			}
 		},
@@ -1919,7 +1919,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.32",
+				"version": "0.1.33",
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -5030,7 +5030,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.35",
+				"version": "0.3.36",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -6636,7 +6636,7 @@
 					"pagination_cap_truncated": "There were more ChatGPT results than we could safely page through in one run, so we stopped early",
 					"parse_error": "ChatGPT sent back a response we couldn't read",
 					"shape_check_failed": "The data didn't look like we expected",
-					"owned_list_stalled": "ChatGPT did not finish listing your saved GPTs or shared links. We will try again.",
+					"owned_list_stalled": "ChatGPT did not finish listing your saved GPTs or shared links, so it will try again",
 					"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again"
 				}
 			}
@@ -13120,7 +13120,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.38",
+				"version": "0.2.39",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -13777,8 +13777,8 @@
 					}
 				],
 				"reason_display_messages": {
-					"historical_backfill_pending": "This bounded sync page completed; more historical Gmail data remains and will be collected automatically",
-					"historical_message_unaccounted": "A historical message could not be represented; its UID was recorded as a permanent coverage gap",
+					"historical_backfill_pending": "This sync page finished, and the rest of your older Gmail will be collected automatically",
+					"historical_message_unaccounted": "One older message could not be copied, so it is recorded as a permanent gap",
 					"schema_validation_failed": "Some data didn't match the expected format and was skipped"
 				}
 			}
@@ -15354,7 +15354,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -15796,7 +15796,7 @@
 				"reason_display_messages": {
 					"group_message_count_unanchored": "GroupMe didn't report a message count for some groups, so we can't confirm their history is complete",
 					"provider_reports_more_messages_than_walked": "GroupMe reports more messages than we collected, so some group history may be missing",
-					"history_ended_before_provider_count": "Some older group conversations stop partway: GroupMe's total for the group is higher than the history it will actually hand back, which usually means the oldest messages are no longer stored on GroupMe's side. Everything we did collect is saved. There is nothing for you to do, and we retry in case the rest becomes available."
+					"history_ended_before_provider_count": "Some older group conversations stop partway because GroupMe will not hand back its oldest messages, and everything collected is saved"
 				}
 			}
 		},
@@ -17948,7 +17948,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.31",
+				"version": "0.2.32",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -18189,7 +18189,7 @@
 					"jellyfin_auth_failed": "Your Jellyfin API key or token was rejected",
 					"jellyfin_error": "We hit a problem talking to your Jellyfin server",
 					"jellyfin_http_error": "We hit a network problem talking to your Jellyfin server",
-					"jellyfin_malformed_response": "Jellyfin returned an unreadable response. Try again.",
+					"jellyfin_malformed_response": "Jellyfin returned an unreadable response, so try again",
 					"jellyfin_missing_credentials": "Jellyfin needs a server URL and API key to connect"
 				}
 			}
@@ -20416,7 +20416,7 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
@@ -22830,7 +22830,7 @@
 				},
 				"connector_key": "reddit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/reddit",
-				"version": "0.4.20",
+				"version": "0.4.21",
 				"display_name": "Reddit",
 				"brand": {
 					"icon": "icon.svg",
@@ -27378,7 +27378,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.34",
+				"version": "0.1.35",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -27425,8 +27425,8 @@
 				},
 				"reason_display_messages": {
 					"steam_optional_resource_unavailable": "Steam did not make this optional account data available",
-					"steam_response_malformed": "Steam sent an unreadable answer, so this data was skipped; a later sync retries",
-					"steam_friend_persona_batch_incomplete": "Some friend names and avatars could not be refreshed from Steam; a later sync retries"
+					"steam_response_malformed": "Steam sent an unreadable answer, so this data was skipped and a later sync retries",
+					"steam_friend_persona_batch_incomplete": "Some friend names and avatars could not be refreshed from Steam, and a later sync retries"
 				},
 				"capabilities": {
 					"human_interaction": [],
@@ -29333,7 +29333,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.35",
+				"version": "0.2.36",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -29969,12 +29969,12 @@
 					"csv_no_data_rows": "The transactions file had no rows to import",
 					"csv_no_usable_transactions": "We couldn't find any usable transactions in that file",
 					"csv_partial_parse": "We couldn't read some transaction rows, so the checkpoint hasn't moved forward",
-					"export_affordance_missing": "We couldn't find the export controls on this page — the site may have changed",
+					"export_affordance_missing": "We couldn't find the export controls on this page",
 					"export_error": "The export couldn't be downloaded",
 					"export_no_download": "The export didn't produce a downloadable file",
 					"export_window_incomplete": "The export did not cover all of the requested transaction history",
 					"hydrate_crashed": "Something went wrong while loading the page",
-					"inbox_rows_unresolved": "We found inbox messages but couldn't read them — the site may have changed",
+					"inbox_rows_unresolved": "We found inbox messages but couldn't read them",
 					"pdf_download_click_failed": "We couldn't click the download option for a statement PDF",
 					"pdf_download_direct_link_failed": "We couldn't download a statement PDF from its direct link",
 					"pdf_download_empty": "A statement PDF download didn't produce any file",
@@ -31223,7 +31223,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.56",
+				"version": "0.3.57",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",
@@ -33205,7 +33205,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.40",
+				"version": "0.3.41",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
@@ -33266,7 +33266,7 @@
 					}
 				},
 				"reason_display_messages": {
-					"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets. Try syncing again to finish."
+					"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets, so try syncing again to finish"
 				},
 				"streams": [
 					{

@@ -39,7 +39,6 @@ import {
 	createAdaptiveLane,
 } from "../../packages/polyfill-connectors/src/adaptive-lane.ts";
 import {
-	CHATGPT_STORED_CREDENTIAL_REJECTED_MESSAGE,
 	checkSessionWithRetry,
 	ensureChatGptSession,
 } from "../../packages/polyfill-connectors/src/auto-login/chatgpt.ts";
@@ -58,11 +57,11 @@ import {
 	type ProviderBudgetProgress,
 	type RecordData,
 	runConnector,
-	type TerminalErrorDetails,
 	type ValidateRecord,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import type { CaptureSession } from "../../packages/polyfill-connectors/src/fixture-capture.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import {
 	type ProviderBudgetCircuitTransition,
 	ProviderBudgetController,
@@ -189,39 +188,50 @@ function scrubChatGptTerminalDiagnostic(message: string): string {
 		.slice(0, CHATGPT_TERMINAL_DIAGNOSTIC_MAX);
 }
 
-export const normalizeChatGptTerminalError: NormalizeTerminalError = ({
-	message,
-	retryable,
-}: TerminalErrorDetails): TerminalErrorDetails => {
-	const diagnostic = scrubChatGptTerminalDiagnostic(message);
-	if (message.includes(CHATGPT_STORED_CREDENTIAL_REJECTED_MESSAGE)) {
-		return {
+/**
+ * A stopped ChatGPT sync gives DataConnect a reason it knows (a recovery hint)
+ * and one plain sentence. The thrown text, scrubbed, goes to the run log.
+ * Auth and login challenges are durable owner actions; a failure no rule
+ * names keeps its retry claim.
+ */
+export const normalizeChatGptTerminalError: NormalizeTerminalError = plainStops(
+	"chatgpt",
+	[
+		{
 			code: "credential_rejected",
-			message: `chatgpt_preprogress_failure: refresh_credentials: ${diagnostic}`,
-			recovery_hint: "refresh_credentials",
+			hint: "refresh_credentials",
+			match: /chatgpt_stored_credential_rejected/u,
 			retryable: false,
-		};
-	}
-	if (CHATGPT_AUTH_FAILURE_RE.test(message)) {
-		return {
-			message: `chatgpt_preprogress_failure: refresh_credentials: ${diagnostic}`,
-			recovery_hint: "refresh_credentials",
+			sentence: "ChatGPT did not accept the saved sign-in, so sign in again.",
+		},
+		{
+			hint: "refresh_credentials",
+			match: CHATGPT_AUTH_FAILURE_RE,
 			retryable: false,
-		};
-	}
-	if (CHATGPT_MANUAL_ACTION_RE.test(message)) {
-		return {
-			message: `chatgpt_preprogress_failure: manual_action_required: ${diagnostic}`,
-			recovery_hint: "manual_action_required",
+			sentence: "Sign in to ChatGPT again.",
+		},
+		{
+			hint: "manual_action_required",
+			match: CHATGPT_MANUAL_ACTION_RE,
 			retryable: false,
-		};
-	}
-	return {
-		message: `chatgpt_preprogress_failure: runtime_exception: ${diagnostic}`,
-		...(retryable ? {} : { recovery_hint: "retry_on_connector_upgrade" }),
-		retryable,
-	};
-};
+			sentence: "Finish the ChatGPT check in the secure browser.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match: /[\s\S]*/u,
+			sentence:
+				"ChatGPT could not finish this sync, and it will be tried again.",
+			whenRetryable: true,
+		},
+		{
+			hint: "retry_on_connector_upgrade",
+			match: /[\s\S]*/u,
+			sentence: "ChatGPT could not finish this sync.",
+			whenRetryable: false,
+		},
+	],
+	{ scrub: scrubChatGptTerminalDiagnostic },
+);
 
 // ─── Browser auth ───────────────────────────────────────────────────────
 

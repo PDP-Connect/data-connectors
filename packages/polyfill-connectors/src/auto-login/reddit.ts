@@ -30,6 +30,7 @@ import {
 	manualBrowserLogin,
 	withDeadline,
 } from "../browser-handoff.ts";
+import { connectorDiagnostic } from "../connector-diagnostic.ts";
 import type {
 	InteractionRequest,
 	InteractionResponse,
@@ -50,7 +51,7 @@ const OTP_SELECTOR =
 	'input[name="otp"], input[name="verification_code"], input[autocomplete="one-time-code"]';
 const SUBMIT_BUTTON_NAME_RE = /^(log in|continue)$/i;
 const MANUAL_LOGIN_WITHOUT_CREDENTIALS_MESSAGE =
-	"No optional Reddit sign-in details were provided. Sign in to Reddit in the secure browser. The import continues automatically when the session is ready.";
+	"Sign in to Reddit in the secure browser to continue.";
 
 const LOGIN_LOCATOR_PROBES: LocatorProbe[] = [
 	{
@@ -487,10 +488,15 @@ async function clickRedditLoginSubmit(
 }
 
 function loginBlockedMessage(cfSignals: string[]): string {
+	// The detected signals and the guess that the page changed are technical
+	// detail for the run log; the owner reads one sentence they can act on.
+	connectorDiagnostic("reddit", "sign_in_handoff", {
+		cloudflare_signals: cfSignals.join(",") || undefined,
+	});
 	if (cfSignals.length > 0) {
-		return `Cloudflare challenge confirmed (signals: ${cfSignals.join(", ")}). Complete the "Verify you are human" check on reddit.com in the secure browser. The import continues automatically when the session is ready.`;
+		return 'Complete the "Verify you are human" check on reddit.com in the secure browser.';
 	}
-	return "Reddit login page did not render expected inputs and no Cloudflare challenge was detected (the page may have changed). Log in to reddit.com in the secure browser. The import continues automatically when the session is ready.";
+	return "Log in to reddit.com in the secure browser to continue.";
 }
 
 /**
@@ -760,7 +766,7 @@ export async function ensureRedditSession({
 		const resp = await sendInteraction({
 			kind: "otp",
 			message:
-				"Reddit requires a 2FA verification code. Enter the 6-digit code from your authenticator app or SMS:",
+				"Enter the 6-digit Reddit code from your authenticator app or text message.",
 			schema: {
 				type: "object",
 				properties: { code: { type: "string", pattern: "^\\d{6}$" } },
