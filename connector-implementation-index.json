@@ -18839,7 +18839,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.52",
+				"version": "0.4.53",
 				"display_name": "Instagram (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -19036,7 +19036,7 @@
 							"type": "object",
 							"properties": {
 								"liker_ordinal": {
-									"type": "integer"
+									"type": "string"
 								},
 								"post_id": {
 									"type": "string"
@@ -26873,7 +26873,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.69",
+				"version": "0.1.70",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
@@ -27073,7 +27073,7 @@
 							"type": "object",
 							"properties": {
 								"id": {
-									"type": ["string", "null"]
+									"type": "string"
 								},
 								"identity_unresolved": {
 									"type": "boolean"
