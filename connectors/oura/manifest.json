@@ -9,8 +9,8 @@
 	},
 	"connector_key": "oura",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-	"version": "0.1.36",
-	"display_name": "Oura",
+	"version": "0.1.37",
+	"display_name": "Oura: access token",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#2F4A73"

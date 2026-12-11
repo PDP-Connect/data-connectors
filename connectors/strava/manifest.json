@@ -9,8 +9,8 @@
 	},
 	"connector_key": "strava",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-	"version": "1.0.42",
-	"display_name": "Strava",
+	"version": "1.0.43",
+	"display_name": "Strava: account export",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#FC4C02"

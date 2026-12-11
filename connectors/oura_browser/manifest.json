@@ -9,8 +9,8 @@
   },
   "connector_key": "oura-browser",
   "manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-  "version": "0.1.63",
-  "display_name": "Oura (Browser Sign-In)",
+  "version": "0.1.64",
+  "display_name": "Oura: sign in",
   "brand": {
     "icon": "icon.svg",
     "background_color": "#2F4A73"

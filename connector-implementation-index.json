@@ -431,9 +431,9 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.87",
+				"version": "0.2.88",
 				"protocol_capabilities": ["BLOB"],
-				"display_name": "Claude (Anthropic)",
+				"display_name": "Claude: data export",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#D97757"
@@ -1152,8 +1152,8 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.3",
-				"display_name": "Claude (Live Session)",
+				"version": "0.4.4",
+				"display_name": "Claude: signed-in browser",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#D97757"
@@ -20635,8 +20635,8 @@
 				},
 				"connector_key": "oura",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-				"version": "0.1.36",
-				"display_name": "Oura",
+				"version": "0.1.37",
+				"display_name": "Oura: access token",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#2F4A73"
@@ -20973,8 +20973,8 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.63",
-				"display_name": "Oura (Browser Sign-In)",
+				"version": "0.1.64",
+				"display_name": "Oura: sign in",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#2F4A73"
@@ -27774,8 +27774,8 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.42",
-				"display_name": "Strava",
+				"version": "1.0.43",
+				"display_name": "Strava: account export",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#FC4C02"
@@ -27981,8 +27981,8 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.61",
-				"display_name": "Strava (Browser Sign-In)",
+				"version": "0.1.62",
+				"display_name": "Strava: sign in",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#FC4C02"
