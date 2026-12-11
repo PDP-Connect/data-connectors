@@ -9,7 +9,7 @@
 	},
 	"connector_key": "notion",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-	"version": "0.1.33",
+	"version": "0.1.34",
 	"display_name": "Notion",
 	"brand": {
 		"icon": "icon.svg",
@@ -58,7 +58,7 @@
 			"rationale": "Notion is a server-to-server API-token connector: no browser, no interactive login, nothing to assist, so unattended refresh is mechanically safe. It remains unproven pending credentialed live testing, which public_listing.tier:preview records — auto-enrollment gates on tier, not on refresh mode."
 		},
 		"public_listing": {
-			"tier": "preview"
+			"tier": "supported"
 		},
 		"auth": {
 			"kind": "env",

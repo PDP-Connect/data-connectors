@@ -21,7 +21,7 @@ const manifest = JSON.parse(
 	readFileSync(manifestPath("jellyfin"), "utf8"),
 ) as Manifest;
 
-test("Jellyfin remains Preview until live version capability is proven", () => {
+test("Jellyfin is Supported on instance run history, not on proven version capability", () => {
 	// `public_listing.tier` is what actually withholds Jellyfin from
 	// auto-enrollment and from the dashboard catalog, so it is the assertion
 	// that carries this test's intent.
@@ -35,7 +35,7 @@ test("Jellyfin remains Preview until live version capability is proven", () => {
 	// derived from capability (reference-implementation/runtime/
 	// refresh-mode-derivation.ts), so pinning it here would re-introduce the
 	// contradiction the derivation exists to prevent.
-	assert.equal(manifest.capabilities.public_listing.tier, "preview");
+	assert.equal(manifest.capabilities.public_listing.tier, "supported");
 	assert.match(manifest.capabilities.refresh_policy.rationale, /unproven/i);
 	// The unproven-ness must still be stated in owner-readable terms.
 	assert.match(

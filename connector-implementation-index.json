@@ -1919,7 +1919,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.32",
+				"version": "0.1.33",
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -1979,7 +1979,7 @@
 						"rationale": "Apple does not publish a CardDAV rate limit. Contacts change infrequently for most owners; a 6-hour cadence is conservative given the undocumented ceiling, and sync-collection (when supported) makes repeat runs cheap regardless of cadence."
 					},
 					"public_listing": {
-						"tier": "preview"
+						"tier": "supported"
 					}
 				},
 				"streams": [
@@ -4414,7 +4414,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.36",
+				"version": "0.2.37",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -4474,7 +4474,7 @@
 						"rationale": "Chase requires OTP and short-lived browser sessions; never run a bank refresh in the background."
 					},
 					"public_listing": {
-						"tier": "supported"
+						"tier": "preview"
 					}
 				},
 				"streams": [
@@ -6656,7 +6656,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.39",
+				"version": "0.3.40",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -6702,7 +6702,7 @@
 						"rationale": "Claude Code session logs live on local disk; re-reading them is cheap and has no platform cost."
 					},
 					"public_listing": {
-						"tier": "supported"
+						"tier": "preview"
 					}
 				},
 				"streams": [
@@ -7757,7 +7757,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.23",
+				"version": "0.3.24",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -7810,7 +7810,7 @@
 						"rationale": "Codex CLI session state lives on local disk; re-reading it is cheap."
 					},
 					"public_listing": {
-						"tier": "supported"
+						"tier": "preview"
 					}
 				},
 				"streams": [
@@ -11259,7 +11259,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.13",
+				"version": "0.7.14",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -11316,7 +11316,7 @@
 						"rationale": "GitHub uses a personal access token with documented rate limits; hourly refresh is safe."
 					},
 					"public_listing": {
-						"tier": "supported"
+						"tier": "preview"
 					}
 				},
 				"streams": [
@@ -13120,7 +13120,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.38",
+				"version": "0.2.39",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -13188,7 +13188,7 @@
 						"rationale": "Gmail uses durable IMAP credentials and tolerates frequent background polling."
 					},
 					"public_listing": {
-						"tier": "preview"
+						"tier": "supported"
 					}
 				},
 				"streams": [
@@ -14324,7 +14324,7 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "Google Maps Timeline Import",
 				"brand": {
 					"icon": "icon.svg",
@@ -14401,7 +14401,7 @@
 						"rationale": "Google Maps Timeline imports require the owner to export a fresh Timeline JSON file from Google Maps or Android settings. Google's documented Data Portability API exposes other Maps resource groups, but not Timeline points or Timeline segments, so this connector does not authenticate to Google or refresh in the background."
 					},
 					"public_listing": {
-						"tier": "supported"
+						"tier": "preview"
 					}
 				},
 				"streams": [
@@ -15354,7 +15354,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -15407,7 +15407,7 @@
 						"rationale": "GroupMe API rate limits are undocumented; conservative pacing (10s+ between requests) keeps well below observed abuse thresholds. Static access token is reused across runs; no refresh authorization needed."
 					},
 					"public_listing": {
-						"tier": "development"
+						"tier": "supported"
 					}
 				},
 				"streams": [
@@ -17948,7 +17948,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.31",
+				"version": "0.2.32",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -18031,10 +18031,10 @@
 						"rate_limit_sensitivity": "low",
 						"bot_detection_sensitivity": "low",
 						"background_safe": true,
-						"rationale": "Jellyfin is a self-hosted API-key connector with no public rate limits and no interactive login, so unattended refresh is mechanically safe. Core API provides LastPlayedDate and PlayCount as aggregate state (not per-session history); items are fetched as a full inventory snapshot each run because the core API exposes no true incremental cursor. Version and credentialed-deployment compatibility remain unproven, which public_listing.tier:preview records — auto-enrollment gates on tier, not on refresh mode. PlaybackReporting plugin is optional and marks v2 scope expansion; core v1 scope is limited to aggregate playback metadata."
+						"rationale": "Jellyfin is a self-hosted API-key connector with no public rate limits and no interactive login, so unattended refresh is mechanically safe. Core API provides LastPlayedDate and PlayCount as aggregate state (not per-session history); items are fetched as a full inventory snapshot each run because the core API exposes no true incremental cursor. Version and credentialed-deployment compatibility remain unproven; public_listing.tier:supported rests on unattended run history on the owner's instance, not on that proof — auto-enrollment gates on tier, not on refresh mode. PlaybackReporting plugin is optional and marks v2 scope expansion; core v1 scope is limited to aggregate playback metadata."
 					},
 					"public_listing": {
-						"tier": "preview"
+						"tier": "supported"
 					}
 				},
 				"streams": [
@@ -20416,7 +20416,7 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
@@ -20465,7 +20465,7 @@
 						"rationale": "Notion is a server-to-server API-token connector: no browser, no interactive login, nothing to assist, so unattended refresh is mechanically safe. It remains unproven pending credentialed live testing, which public_listing.tier:preview records — auto-enrollment gates on tier, not on refresh mode."
 					},
 					"public_listing": {
-						"tier": "preview"
+						"tier": "supported"
 					},
 					"auth": {
 						"kind": "env",
@@ -27378,7 +27378,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.34",
+				"version": "0.1.35",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -27442,7 +27442,7 @@
 						"rationale": "Steam Web API is an API-key connector with no interactive login, so unattended refresh is mechanically safe. Steam does not publish rate limits; the connector policy is a 250ms per-request floor, honoring Retry-After when supplied, and preserving 429/throttled transient failures for recovery, with 403 treated as an authorization or visibility failure. One-hour polling is conservative to avoid community-reported multi-hour lockouts. Repeated live runs are still outstanding, which public_listing.tier:preview records — auto-enrollment gates on tier, not on refresh mode."
 					},
 					"public_listing": {
-						"tier": "preview"
+						"tier": "supported"
 					}
 				},
 				"streams": [
@@ -27774,7 +27774,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.42",
+				"version": "1.0.43",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -27834,7 +27834,7 @@
 						"rationale": "Collection reads an archive the owner requested from Strava; there is no credential, no session and nothing to poll, so an unattended run has nothing to collect. Refreshing means the owner requesting a new archive and uploading it, which Strava fulfils in hours to days."
 					},
 					"public_listing": {
-						"tier": "supported"
+						"tier": "preview"
 					}
 				},
 				"streams": [
@@ -29114,7 +29114,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.43",
+				"version": "1.0.44",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -29142,7 +29142,7 @@
 						"rationale": "Uber trip history is browser-scraped behind a login wall; refresh manually."
 					},
 					"public_listing": {
-						"tier": "supported"
+						"tier": "preview"
 					}
 				},
 				"streams": [
@@ -30418,7 +30418,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.37",
+				"version": "0.2.38",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30491,7 +30491,7 @@
 						"rationale": "WhatsApp data comes from a manual chat export; refresh requires a new export."
 					},
 					"public_listing": {
-						"tier": "supported"
+						"tier": "preview"
 					},
 					"record_identity": {
 						"generation": 1
@@ -31587,7 +31587,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.39",
+				"version": "0.1.40",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -31618,8 +31618,8 @@
 						"rationale": "The owner signs in through an isolated WHOOP browser profile. A live owner run proved the full backfill and a second checkpointed run reused the saved session without prompting, so scheduled refresh reuses that session. assisted_after_owner_auth:true means a background run may ask the owner for bounded help if the session lapses."
 					},
 					"public_listing": {
-						"tier": "supported",
-						"rationale": "Live owner testing proved all six streams and checkpointed session reuse; first connection still requires the owner to sign in through the isolated WHOOP browser profile. Promoted to supported by the repository owner for stable parity with the WHOOP connector already shipped in the production desktop app."
+						"tier": "preview",
+						"rationale": "No recent sync evidence on the owner's instance, so WHOOP is listed as an early feature until a fresh run is recorded. Live owner testing earlier proved all six streams and checkpointed session reuse; first connection still requires the owner to sign in through the isolated WHOOP browser profile."
 					}
 				},
 				"reason_display_messages": {

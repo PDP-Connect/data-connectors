@@ -9,7 +9,7 @@
 	},
 	"connector_key": "whatsapp",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-	"version": "0.2.37",
+	"version": "0.2.38",
 	"display_name": "WhatsApp (chat export)",
 	"brand": {
 		"icon": "icon.svg",
@@ -82,7 +82,7 @@
 			"rationale": "WhatsApp data comes from a manual chat export; refresh requires a new export."
 		},
 		"public_listing": {
-			"tier": "supported"
+			"tier": "preview"
 		},
 		"record_identity": {
 			"generation": 1

@@ -9,7 +9,7 @@
 	},
 	"connector_key": "apple-contacts",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-	"version": "0.1.32",
+	"version": "0.1.33",
 	"display_name": "Apple Contacts",
 	"brand": {
 		"icon": "icon.svg",
@@ -69,7 +69,7 @@
 			"rationale": "Apple does not publish a CardDAV rate limit. Contacts change infrequently for most owners; a 6-hour cadence is conservative given the undocumented ceiling, and sync-collection (when supported) makes repeat runs cheap regardless of cadence."
 		},
 		"public_listing": {
-			"tier": "preview"
+			"tier": "supported"
 		}
 	},
 	"streams": [
