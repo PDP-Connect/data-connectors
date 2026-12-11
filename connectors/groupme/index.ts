@@ -70,10 +70,12 @@ import {
 	type CollectContext,
 	createConnectorFailure,
 	type DetailCoverageMessage,
+	type NormalizeTerminalError,
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { groupmePacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import {
 	makeReferenceBlobUploader,
@@ -2944,9 +2946,50 @@ export async function collect(
 	}
 }
 
+/**
+ * A stopped GroupMe sync gives DataConnect a reason it knows (a recovery hint)
+ * and one plain sentence. A 401 asks for a new token and a 403 asks the person
+ * to check their access, so the hint the failure already carries decides
+ * between them. The thrown text goes to the run log.
+ */
+export const normalizeGroupMeTerminalError: NormalizeTerminalError = plainStops(
+	"groupme",
+	[
+		{
+			hint: "manual_action_required",
+			match: /groupme_auth_failed[\s\S]*hint=manual_action_required/,
+			sentence: "GroupMe refused this request, so check your GroupMe access.",
+		},
+		{
+			hint: "refresh_credentials",
+			match: /groupme_auth_failed/,
+			sentence: "GroupMe did not accept the access token, so add a new one.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match:
+				/groupme_http_(?:429|5\d\d)|groupme_rate_limited|fetch failed|ECONN|ETIMEDOUT|retryable status \d+/i,
+			sentence: "GroupMe did not respond, and the next sync will try again.",
+		},
+		{
+			hint: "retry_on_connector_upgrade",
+			match: /groupme_missing_timestamp|groupme_direct_chat_missing_/,
+			sentence: "GroupMe sent an answer this connector cannot read.",
+		},
+		// The walk stalls at the same cursor on every try, so a retry cannot help.
+		{
+			hint: "retry_on_connector_upgrade",
+			match: /walk made no progress/,
+			sentence:
+				"GroupMe returned the same messages again, so this connector needs an update.",
+		},
+	],
+);
+
 if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "groupme",
+		normalizeTerminalError: normalizeGroupMeTerminalError,
 		validateRecord,
 		retryablePattern: /ECONN|fetch failed|rate_limited/i,
 		auth: { kind: "env", required: ["GROUPME_ACCESS_TOKEN"] },

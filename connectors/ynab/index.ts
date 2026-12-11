@@ -34,8 +34,8 @@
 
 import { isMainModule, resourceSet } from "@pdpp/connector-protocol";
 import {
-	redactTransportDetail,
 	RetryExhaustedError,
+	redactTransportDetail,
 } from "@pdpp/connector-protocol/http-retry";
 import {
 	type ConnectorHttpGovernor,
@@ -44,6 +44,7 @@ import {
 import {
 	type CollectContext,
 	emitDetailCoverage,
+	type NormalizeTerminalError,
 	nowIso,
 	type RecordData,
 	runConnector,
@@ -52,6 +53,7 @@ import {
 	type FingerprintCursor,
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { ynabPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -2994,9 +2996,48 @@ export async function ynabCollect(
 	);
 }
 
+/**
+ * A stopped YNAB sync gives DataConnect a reason it knows (a recovery hint)
+ * and one plain sentence. The thrown text, with its endpoint label, goes to
+ * the run log.
+ */
+export const normalizeYnabTerminalError: NormalizeTerminalError = plainStops(
+	"ynab",
+	[
+		{
+			hint: "refresh_credentials",
+			match: /ynab_auth_failed/,
+			sentence: "YNAB did not accept the access token, so add a new one.",
+		},
+		{
+			hint: "manual_action_required",
+			match: /ynab_http_403/,
+			sentence:
+				"YNAB refused this request, so check your YNAB account and access token.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match: /ynab_rate_limited/,
+			sentence:
+				"YNAB asked DataConnect to slow down, and the next sync will try again.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match: /fetch failed|ECONN|ETIMEDOUT|retry budget|retryable status \d+/i,
+			sentence: "YNAB did not respond, and the next sync will try again.",
+		},
+		{
+			hint: "retry_on_connector_upgrade",
+			match: /ynab_response_malformed|ynab_response_stale/,
+			sentence: "YNAB sent an answer this connector cannot read.",
+		},
+	],
+);
+
 if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "ynab",
+		normalizeTerminalError: normalizeYnabTerminalError,
 		// Transport vocabulary (`fetch failed`, `ECONN…`, `ETIMEDOUT`) plus YNAB's
 		// own `ynab_rate_limited`. `retryable status \d+` covers the retry layer's
 		// exhausted-5xx/408/429 wording: those statuses are retryable BY

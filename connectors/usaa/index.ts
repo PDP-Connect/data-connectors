@@ -51,6 +51,7 @@ import {
 	emitDetailGap,
 	type InteractionRequest,
 	type InteractionResponse,
+	type NormalizeTerminalError,
 	nowIso,
 	politeDelay,
 	runConnector,
@@ -65,6 +66,7 @@ import {
 	type FingerprintCursor,
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { readPlaywrightDownloadBufferDetailed } from "../../packages/polyfill-connectors/src/playwright-download.ts";
 import { statementFingerprintExcludeKeys } from "../../packages/polyfill-connectors/src/statement-content-fingerprint.ts";
 import {
@@ -4116,12 +4118,54 @@ async function maybeRunCreditCardBillingStreams(
 export const USAA_RETRYABLE_PATTERN =
 	/ECONN|ETIMEDOUT|timeout|source_unavailable/i;
 
+/**
+ * The first sign-in field never showing is its own cause for DataConnect
+ * ("showed a page it didn't expect, your saved sign-in was not tried"), and a
+ * sign-in hint would hide it, so that failure keeps its original shape.
+ */
+const USAA_SIGN_IN_PAGE_UNEXPECTED_RE =
+	/waitForSelector:\s*Timeout\s+\d+\s*ms exceeded[\s\S]*memberId/i;
+
+const usaaStops = plainStops("usaa", [
+	{
+		hint: "manual_action_required",
+		match: /usaa_text_code_choice_not_found/,
+		sentence:
+			"Choose how to receive your USAA security code in the secure browser.",
+	},
+	{
+		hint: "manual_action_required",
+		match: /USAA OTP not provided/,
+		sentence: "Enter the security code USAA sent to your phone.",
+	},
+	{
+		hint: "retry_by_runtime",
+		match:
+			/login stalled after Next click[\s\S]*source_unavailable_login_action=/,
+		sentence: "USAA's site was unavailable, and the next sync will try again.",
+		whenRetryable: true,
+	},
+	{
+		hint: "refresh_credentials",
+		match:
+			/login stalled after Next click|manual (?:action|login) did not establish a session|no verified authenticated dashboard session|session expired mid-run|session_dead_redirect_to_logon/,
+		sentence: "Sign in to USAA again.",
+	},
+]);
+
+/** Gives a stopped USAA sync a reason DataConnect knows and one plain sentence. */
+export const normalizeUsaaTerminalError: NormalizeTerminalError = (failure) =>
+	USAA_SIGN_IN_PAGE_UNEXPECTED_RE.test(failure.message)
+		? failure
+		: usaaStops(failure);
+
 // Guarded so `import "./index.ts"` in tests doesn't spin up the runtime
 // and block the Node event loop on stdin. Only fires when this module
 // IS the process entry point (i.e. `tsx connectors/usaa/index.ts`).
 if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "usaa",
+		normalizeTerminalError: normalizeUsaaTerminalError,
 		retryablePattern: USAA_RETRYABLE_PATTERN,
 		validateRecord,
 		auth: { kind: "env", required: ["USAA_USERNAME", "USAA_PASSWORD"] },

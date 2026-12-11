@@ -34,6 +34,7 @@ import {
 	createConnectorFailure,
 	type DetailGapMessage,
 	emitDetailCoverage,
+	type NormalizeTerminalError,
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -43,6 +44,7 @@ import {
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import {
 	buildOrderItemRecord,
 	buildOrderRecord,
@@ -2310,8 +2312,7 @@ export async function runYear(
 				year,
 				start_index: startIndex,
 				orders_seen: (resumeFrom?.orders_seen ?? 0) + yearOrderCount,
-				undated_rows:
-					(resumeFrom?.undated_rows ?? 0) + unparseableDateCount,
+				undated_rows: (resumeFrom?.undated_rows ?? 0) + unparseableDateCount,
 			};
 			if (walkPagesSpent(flags)) {
 				throw new Error("amazon_walk_page_budget");
@@ -2721,11 +2722,58 @@ export function amazonNoOrdersOnStoreMessage(store: AmazonStore): string {
 // ─── Main ────────────────────────────────────────────────────────────────
 
 // Guarded so `import "./index.ts"` in tests doesn't spin up the runtime
+/**
+ * A stopped Amazon sync gives DataConnect a reason it knows (a recovery hint)
+ * and one plain sentence. The thrown text goes to the run log. The first
+ * matching rule decides, so the sign-in stops come before the page stops.
+ */
+export const normalizeAmazonTerminalError: NormalizeTerminalError = plainStops(
+	"amazon",
+	[
+		{
+			hint: "refresh_credentials",
+			match: /source_auth_or_challenge|amazon_session_required/,
+			sentence: "Amazon asked for a new sign-in, so sign in again.",
+		},
+		{
+			hint: "manual_action_required",
+			match:
+				/amazon_login_manual_incomplete|amazon_login_unexpected_ui|amazon_2fa_not_provided/,
+			sentence: "Finish the Amazon sign-in in the secure browser.",
+		},
+		{
+			hint: "refresh_credentials",
+			match: /amazon_login_incomplete_after_submit/,
+			sentence: "Amazon did not finish signing in, so sign in again.",
+		},
+		{
+			hint: "manual_action_required",
+			match: /amazon_empty_history_after_prior_orders/,
+			sentence:
+				"Check your Amazon order history in a browser, then try this sync again.",
+		},
+		{
+			hint: "update_selector",
+			match: /amazon_empty_list_page_selector_drift/,
+			sentence:
+				"Amazon's order page looks different, so it cannot be read yet.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match:
+				/amazon_empty_list_page_empty_first_page_without_terminal_signal|amazon_empty_list_page_renderer_diagnostics_failed|amazon_list_page_navigation_failed|amazon_list_page_readiness_timeout|amazon_walk_page_budget|amazon_walk_time_budget/,
+			sentence:
+				"Amazon's order list did not finish loading, and the next sync will continue.",
+		},
+	],
+);
+
 // and block the Node event loop on stdin. Only fires when this module
 // IS the process entry point (i.e. `tsx connectors/amazon/index.ts`).
 if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "amazon",
+		normalizeTerminalError: normalizeAmazonTerminalError,
 		validateRecord,
 		// See the chase declaration: without this the runtime resolves `{}`, never
 		// raises the `credentials` INTERACTION, and Amazon's hand-off says "no
