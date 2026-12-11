@@ -9,7 +9,7 @@
 	},
 	"connector_key": "strava",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-	"version": "1.0.41",
+	"version": "1.0.42",
 	"display_name": "Strava",
 	"brand": {
 		"icon": "icon.svg",
@@ -35,7 +35,7 @@
 					"label": "Request your account export from Strava",
 					"platform": "web",
 					"posture": "primary",
-					"detail": "On strava.com go to Settings, My Account, 'Download or Delete Your Account', and choose Request Your Archive under Download Request. Strava emails a download link when the archive is ready — usually within a day, sometimes longer for a large history. Upload the ZIP here, or upload just activities.csv from inside it. Don't unzip it first unless the file is too large to upload.",
+					"detail": "On strava.com go to Settings, My Account, “Download or Delete Your Account”, and choose Request Your Archive under Download Request. Strava emails a download link when the archive is ready — usually within a day, sometimes longer for a large history. Upload the ZIP here, or upload just activities.csv from inside it. Don't unzip it first unless the file is too large to upload.",
 					"help_url": "https://support.strava.com/hc/en-us/articles/216918437-Exporting-your-Data-and-Bulk-Export"
 				}
 			],

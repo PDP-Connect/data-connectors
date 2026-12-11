@@ -17948,7 +17948,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.29",
+				"version": "0.2.31",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -17966,55 +17966,55 @@
 					"credential_capture": {
 						"kind": "username_password",
 						"label": "Jellyfin sign-in details",
-						"description": "Sign in with your normal Jellyfin username and password — you do not need to be a server admin. An admin API key is also accepted as an advanced/secondary option below, but a personal account cannot create one, so username+password is the option almost everyone should use.",
+						"description": "Sign in with the username and password you use for Jellyfin. You do not need to be a server administrator. A server administrator can use an API key instead.",
 						"submit_label": "Create Jellyfin connection and start first sync",
 						"fields": [
 							{
 								"name": "base_url",
-								"label": "Jellyfin Server Base URL",
+								"label": "Jellyfin server address",
 								"type": "text",
 								"required": true,
 								"autocomplete": "off",
-								"help_text": "The base URL of your Jellyfin instance (e.g., https://jellyfin.example.com or http://192.168.1.100:8096).",
+								"help_text": "Your Jellyfin server's base address, for example https://jellyfin.example.com or http://192.168.1.100:8096. If your server uses a path prefix, include it, but leave off anything after it, such as the sign-in page.",
 								"env": ["JELLYFIN_BASE_URL"]
 							},
 							{
 								"name": "username",
-								"label": "Jellyfin Username",
+								"label": "Jellyfin username",
 								"type": "text",
 								"required": false,
 								"secret": true,
 								"autocomplete": "username",
-								"help_text": "Your normal Jellyfin sign-in username — the same one you use at /web/#/login on your server. Any account works, not just an admin. Leave both this and Password blank only if you're using the advanced API Key option below instead.",
+								"help_text": "The username you sign in to Jellyfin with. Any account that can sign in works, not only an administrator's. Leave this and the password empty only if you use an API key instead.",
 								"env": ["JELLYFIN_USERNAME"]
 							},
 							{
 								"name": "password",
-								"label": "Jellyfin Password",
+								"label": "Jellyfin password",
 								"type": "password",
 								"required": false,
 								"secret": true,
 								"autocomplete": "current-password",
-								"help_text": "Your normal Jellyfin sign-in password. Sealed as a secret and used only to obtain a per-user access token — never logged or stored in plain text.",
+								"help_text": "The password you sign in to Jellyfin with. It is kept as a secret and used only to sign in to your server.",
 								"env": ["JELLYFIN_PASSWORD"]
 							},
 							{
 								"name": "secret",
-								"label": "Jellyfin API Key (advanced, admin-only)",
+								"label": "Jellyfin API key (administrators only)",
 								"type": "password",
 								"required": false,
 								"secret": true,
 								"autocomplete": "off",
-								"help_text": "Advanced/secondary option: only a server administrator can generate this, under Dashboard > Advanced > API Keys (path: /web/#/dashboard/keys on your server). Most owners should use Username/Password above instead — a non-admin account cannot create an API key at all.",
+								"help_text": "Only a server administrator can create an API key, in the Jellyfin dashboard under Advanced, then API Keys. Most people should use their username and password instead.",
 								"env": ["JELLYFIN_API_KEY"]
 							},
 							{
 								"name": "jellyfin_user_id",
-								"label": "Jellyfin User ID or Username (advanced API Key option only)",
+								"label": "Jellyfin user to collect (API key only)",
 								"type": "text",
 								"required": false,
 								"autocomplete": "off",
-								"help_text": "Only needed with the advanced API Key option: an API key authenticates to your server but does not identify a user, so if your server has more than one account you must say which one to collect as. Find your user id or username under Dashboard > Users (path: /web/#/dashboard/users on your server), or in your own profile page's URL. Not needed when signing in with Username/Password above — that already identifies you.",
+								"help_text": "Needed only with an API key: a key belongs to the server, not to a person, so on a server with more than one account, enter the username or user ID whose data to collect. An administrator can see both in the Jellyfin dashboard under Users. Not needed when you sign in with a username and password.",
 								"env": ["JELLYFIN_USER_ID"]
 							}
 						]
@@ -27378,7 +27378,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -27396,28 +27396,28 @@
 					"credential_capture": {
 						"kind": "api_key",
 						"label": "Steam API key",
-						"description": "Use a free Steam Web API key for your Steam account.",
+						"description": "Steam needs two things from you, and both are required: your Steam profile number or custom name, and a free Steam Web API key.",
 						"submit_label": "Create Steam connection and start first sync",
 						"fields": [
 							{
 								"name": "steamid",
-								"label": "Steam identity",
+								"label": "Steam profile number or custom name",
 								"type": "text",
 								"required": true,
 								"secret": false,
 								"help_url": "https://steamcommunity.com/my/profile",
-								"help_text": "Enter your 17-digit SteamID64, or the custom profile name from your Steam profile URL. Use https://steamcommunity.com/my/profile while logged in: copy the number after '/profiles/', or the name after '/id/'. Do not enter your Steam login username or display name.",
+								"help_text": "Open your Steam profile from the link while you are signed in to Steam. The end of that page's address, without the final slash, is either a 17-digit number such as 76561197960435530 or the custom name you chose for your profile; enter it here. Your sign-in name and your display name will not work.",
 								"env": ["STEAM_USER_ID"]
 							},
 							{
 								"name": "secret",
-								"label": "Steam API Key",
+								"label": "Steam Web API key",
 								"type": "password",
 								"required": true,
 								"secret": true,
 								"autocomplete": "off",
 								"help_url": "https://steamcommunity.com/dev/apikey",
-								"help_text": "Generate a free Web API key, then paste it here.",
+								"help_text": "Open the link while you are signed in to Steam, fill in the domain name that Steam asks for, then copy the key that Steam shows and paste it here. Steam gives keys only to accounts that are not limited: an account stops being limited once it has spent or added at least US$5 on Steam.",
 								"env": ["STEAM_API_KEY"]
 							}
 						]
@@ -27597,10 +27597,10 @@
 					},
 					{
 						"name": "recently_played_games",
-						"description": "Recently played games returned by Steam for the provider-defined recent-play window.",
+						"description": "Games Steam lists as played in the last two weeks.",
 						"display": {
 							"label": "Your recently played games",
-							"detail": "Steam-returned recent games: name, 2-week and provider-reported total playtime, platform playtimes, and last-played timestamp. Visibility limits are preserved as provider response semantics."
+							"detail": "Games you played on Steam in the last two weeks: the name, playtime in those two weeks and in total, playtime on each platform, and when you last played. Games your Steam privacy settings hide do not appear."
 						},
 						"semantics": "mutable_state",
 						"primary_key": ["id"],
@@ -27774,7 +27774,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.41",
+				"version": "1.0.42",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -27800,7 +27800,7 @@
 								"label": "Request your account export from Strava",
 								"platform": "web",
 								"posture": "primary",
-								"detail": "On strava.com go to Settings, My Account, 'Download or Delete Your Account', and choose Request Your Archive under Download Request. Strava emails a download link when the archive is ready — usually within a day, sometimes longer for a large history. Upload the ZIP here, or upload just activities.csv from inside it. Don't unzip it first unless the file is too large to upload.",
+								"detail": "On strava.com go to Settings, My Account, “Download or Delete Your Account”, and choose Request Your Archive under Download Request. Strava emails a download link when the archive is ready — usually within a day, sometimes longer for a large history. Upload the ZIP here, or upload just activities.csv from inside it. Don't unzip it first unless the file is too large to upload.",
 								"help_url": "https://support.strava.com/hc/en-us/articles/216918437-Exporting-your-Data-and-Bulk-Export"
 							}
 						],
