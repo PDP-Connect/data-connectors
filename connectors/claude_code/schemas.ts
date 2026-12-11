@@ -87,6 +87,7 @@ export const messagesSchema = z.object({
 	role: stringMaxSchema(64),
 	type: stringMaxSchema(64),
 	content: pdppSafeText.max(10_000_000).nullable(),
+	prose: pdppSafeText.max(10_000_000).nullable(),
 	timestamp: isoDateTimeSchema,
 	is_sidechain: z.boolean(),
 	user_type: stringMaxSchema(40),

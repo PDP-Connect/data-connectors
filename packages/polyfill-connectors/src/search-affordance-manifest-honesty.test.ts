@@ -105,6 +105,15 @@ const SEMANTIC_FIELD_NAMES = new Set([
 	"transcript",
 ]);
 
+// Natural-language fields kept out of semantic search on purpose, keyed
+// `<connector_key>.<stream>.<field>`. Each needs a reason; the field stays lexical.
+const LEXICAL_ONLY_BY_DESIGN = new Map<string, string>([
+	[
+		"claude-code.messages.content",
+		"mixes tool calls and tool output; `prose` carries the semantic part",
+	],
+]);
+
 const NON_TEXT_FIELD_NAME =
 	/(^id$|_id$|id$|url|uri|href|link|path|sha|hash|email|phone|address|type$|status|code|token|currency|locale|timezone|mime|content_type|created|updated|date|time|ts$|at$|count|bytes|size|ordinal|index|version|etag|key$|ref$|fingerprint)/i;
 
@@ -183,7 +192,8 @@ test("connector manifests declare search for owner-visible natural-language stri
 				}
 				if (
 					fieldShouldBeSemantic(field, schema) &&
-					!semanticFields.has(field)
+					!semanticFields.has(field) &&
+					!LEXICAL_ONLY_BY_DESIGN.has(`${connectorKey}.${streamName}.${field}`)
 				) {
 					violations.push(
 						`${connectorKey}.${streamName}.${field}: natural-language field is missing query.search.semantic_fields`,
