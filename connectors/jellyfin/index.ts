@@ -154,7 +154,7 @@ function validateBaseUrl(urlStr: string): URL {
 	// Relative request paths drop the base's query anyway, so clear it too.
 	url.hash = "";
 	url.search = "";
-	url.pathname = url.pathname.replace(/\/web(\/.*)?$/, "/");
+	url.pathname = url.pathname.replace(/\/web(\/(index\.html)?)?$/, "/");
 	if (!url.pathname.endsWith("/")) {
 		url.pathname = `${url.pathname}/`;
 	}

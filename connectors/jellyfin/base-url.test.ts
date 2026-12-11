@@ -20,6 +20,8 @@ const cases: Array<[string, string]> = [
 	["https://jf.example.com/?foo=bar", "https://jf.example.com/"],
 	["https://host/jellyfin/web/?foo=bar#/home", "https://host/jellyfin/"],
 	["https://host/webstuff/", "https://host/webstuff/"],
+	["https://host/web/jellyfin/", "https://host/web/jellyfin/"],
+	["https://host/web/jellyfin/web/#/home", "https://host/web/jellyfin/"],
 ];
 
 for (const [input, expected] of cases) {
