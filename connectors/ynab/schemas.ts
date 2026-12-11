@@ -107,6 +107,7 @@ export const accountStatsSchema = z
 	.object({
 		id: z.string(),
 		account_id: z.string().regex(UUID_RE, "account_id must be UUID v4"),
+		account_name: z.string().nullable(),
 		budget_id: z.string().regex(UUID_RE, "budget_id must be UUID v4"),
 		observed_on: z
 			.string()

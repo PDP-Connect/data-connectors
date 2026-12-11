@@ -367,7 +367,6 @@ const KNOWN_MISSING_REQUIRED = new Map([
 	["wholefoods.order_items", "64da9ffc7bab5eaf"],
 	["ynab.budgets", "e8476b164b31a208"],
 	["ynab.accounts", "db6d5e850d1e0547"],
-	["ynab.account_stats", "d46926a0eb84aa19"],
 	["ynab.category_groups", "bbae3e5ae7aa0797"],
 	["ynab.categories", "e97af498f620ac5e"],
 	["ynab.payees", "adbaeb2df184bbf7"],

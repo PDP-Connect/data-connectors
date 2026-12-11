@@ -513,6 +513,7 @@ test("YNAB composite record IDs match the fields that identify their row", () =>
 	const statsRow = {
 		id: `${ACCOUNT_1}:${month}`,
 		account_id: ACCOUNT_1,
+		account_name: "Checking",
 		budget_id: BUDGET_A,
 		observed_on: month,
 		balance: 100,
@@ -950,6 +951,7 @@ test("ynabCollect: a run on an established (many-runs-old) connection still prov
 			data: {
 				id: `${ACCOUNT_1}:${observed_on}`,
 				account_id: ACCOUNT_1,
+				account_name: "Checking",
 				budget_id: BUDGET_A,
 				observed_on,
 				balance: 100_000,
