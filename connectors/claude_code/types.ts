@@ -20,6 +20,8 @@ export interface JsonlObject {
 	entrypoint?: string;
 	gitBranch?: string;
 	imagePasteIds?: unknown;
+	isCompactSummary?: boolean | null;
+	isMeta?: boolean | null;
 	isSidechain?: boolean | null;
 	message?: unknown;
 	parentUuid?: string | null;

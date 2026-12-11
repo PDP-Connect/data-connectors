@@ -37,6 +37,7 @@ import {
 	makeRecordingEmit,
 } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
+	buildMessageRecord,
 	emitSessionsFromAccumulators,
 	type JsonlObservations,
 	type LineEmitDeps,
@@ -659,4 +660,77 @@ test("session observations preserve the full time range when rows arrive out of 
 	}
 	assert.equal(obs.firstTimestamp, timestamps[1]);
 	assert.equal(obs.lastTimestamp, timestamps[2]);
+});
+
+// ─── messages.prose ─────────────────────────────────────────────────────
+
+function proseOf(overrides: Partial<JsonlObject>): string | null {
+	const record = buildMessageRecord(
+		messageLine(overrides),
+		"sess-1",
+		"msg-uuid-1",
+		null,
+	);
+	return record.prose as string | null;
+}
+
+test("messages.prose: user prompt (string body) is prose", () => {
+	assert.equal(
+		proseOf({ message: { role: "user", content: "fix the login bug" } }),
+		"fix the login bug",
+	);
+});
+
+test("messages.prose: assistant text reply is prose, tool_use and thinking are dropped", () => {
+	assert.equal(
+		proseOf({
+			type: "assistant",
+			message: {
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "private" },
+					{ type: "text", text: "Done, tests pass." },
+					{ type: "tool_use", id: "t1", name: "Bash", input: { cmd: "ls" } },
+				],
+			},
+		}),
+		"Done, tests pass.",
+	);
+});
+
+test("messages.prose: tool_use only assistant message is null", () => {
+	assert.equal(
+		proseOf({
+			type: "assistant",
+			message: {
+				content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }],
+			},
+		}),
+		null,
+	);
+});
+
+test("messages.prose: tool_result user message is null", () => {
+	assert.equal(
+		proseOf({
+			message: {
+				content: [
+					{ type: "tool_result", tool_use_id: "t1", content: "big output" },
+				],
+			},
+		}),
+		null,
+	);
+});
+
+test("messages.prose: meta entry is null even with text", () => {
+	assert.equal(
+		proseOf({
+			isMeta: true,
+			message: {
+				content: "<local-command-caveat>ignore</local-command-caveat>",
+			},
+		}),
+		null,
+	);
 });

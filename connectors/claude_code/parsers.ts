@@ -8,6 +8,7 @@
 import { safeTextPreview } from "@pdpp/connector-protocol/safe-text-preview";
 import type {
 	ContentPart,
+	JsonlObject,
 	ParsedFrontmatter,
 	SessionAccumulator,
 } from "./types.ts";
@@ -128,6 +129,41 @@ export function extractContent(obj: unknown): string | null {
 		return extractFromObject(obj as { content?: unknown; text?: unknown });
 	}
 	return null;
+}
+
+/**
+ * The text a person would search for in a message record: the user's typed
+ * prompt or the assistant's text reply. Only `text` blocks (or a plain string
+ * body) count, so tool calls, tool results and thinking blocks yield null, and
+ * so do meta entries (`isMeta`) and compaction summaries, which the CLI writes
+ * as user-type lines.
+ */
+export function extractProse(obj: JsonlObject): string | null {
+	if (obj.isMeta === true || obj.isCompactSummary === true) {
+		return null;
+	}
+	if (obj.type !== "user" && obj.type !== "assistant") {
+		return null;
+	}
+	const body = (obj.message as { content?: unknown } | null | undefined)
+		?.content;
+	if (typeof body === "string") {
+		return textPreview(body, MESSAGE_CONTENT_PREVIEW_CHARS);
+	}
+	if (!Array.isArray(body)) {
+		return null;
+	}
+	const text = body
+		.map((part) => {
+			if (typeof part === "string") {
+				return part;
+			}
+			const block = part as ContentPart | null;
+			return block?.type === "text" ? (block.text ?? "") : "";
+		})
+		.filter(Boolean)
+		.join("\n");
+	return textPreview(text || null, MESSAGE_CONTENT_PREVIEW_CHARS);
 }
 
 // ─── Frontmatter parsing ────────────────────────────────────────────────
