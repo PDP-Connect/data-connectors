@@ -27616,7 +27616,6 @@
 							"fields": true,
 							"resources": true
 						},
-						"consent_time_field": "last_played_at",
 						"required": false,
 						"coverage_strategy": "full_inventory",
 						"freshness_strategy": "scheduled_window",
@@ -27626,10 +27625,6 @@
 							},
 							"range_filters": {
 								"last_played_at": ["gte", "gt", "lte", "lt"]
-							},
-							"aggregations": {
-								"count": true,
-								"group_by_time": ["last_played_at"]
 							}
 						},
 						"schema": {
@@ -27670,10 +27665,10 @@
 									"type": ["string", "null"]
 								},
 								"rtime_last_played": {
+									"x_pdpp_role": "event-time",
 									"type": ["integer", "null"]
 								},
 								"last_played_at": {
-									"x_pdpp_role": "event-time",
 									"type": ["string", "null"],
 									"format": "date-time",
 									"description": "When the game was last played, as an RFC 3339 time derived from rtime_last_played. Null when Steam reports 0 (never played) or no value."

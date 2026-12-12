@@ -63,6 +63,8 @@ const DELIBERATELY_TIMELESS: Record<string, string> = {
 	"spotify/top_tracks":
 		"a computed ranking over a window, not a moment the owner lived",
 	"steam/profile": "a standing profile snapshot",
+	"steam/recently_played_games":
+		"Steam sends no per-game play time for the two-week list (rtime_last_played is undocumented for this call and stored records carry null or 0), so no consent boundary can be honest; last_played_at is filled only when Steam does send the value",
 	"steam/steam_level": "a standing scalar with no timestamp",
 	"usaa/accounts":
 		"an account is a standing entity; its only timestamp is the run-clock fetched_at",
@@ -139,7 +141,11 @@ test("steam owned_games is positioned by when the OWNER last played, not the gam
 	const recent = readManifest("steam").streams?.find(
 		(s) => s.name === "recently_played_games",
 	);
-	assert.equal(recent?.consent_time_field, "last_played_at");
+	// Steam does not document rtime_last_played for GetRecentlyPlayedGames and
+	// stored records carry null or 0, so a consent boundary on it would return no
+	// games for every time-bounded grant. The stream stays unsupported for time
+	// bounds; last_played_at is filled whenever Steam does send the value.
+	assert.equal(recent?.consent_time_field, undefined);
 	for (const stream of [owned, recent]) {
 		const properties = (
 			stream?.schema as

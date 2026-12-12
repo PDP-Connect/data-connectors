@@ -375,7 +375,7 @@ export const CONSENT_TIME_FIELDS: Readonly<
 		friends: null,
 		owned_games: { field: "last_played_at", format: "date-time" },
 		profile: null,
-		recently_played_games: { field: "last_played_at", format: "date-time" },
+		recently_played_games: null,
 		steam_level: null,
 	},
 	strava: {

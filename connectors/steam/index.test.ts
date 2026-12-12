@@ -17,9 +17,9 @@ import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connecto
 import {
 	classifySteamHttpResponse,
 	isSteamId64,
+	lastPlayedAt,
 	resolveRawSteamIdFromCredentials,
 	STEAM_RETRYABLE_PATTERN,
-	lastPlayedAt,
 	SteamHttpError,
 	steamCollect,
 } from "./index.ts";
