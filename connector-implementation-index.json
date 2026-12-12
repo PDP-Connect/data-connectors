@@ -18081,7 +18081,7 @@
 						"name": "items",
 						"description": "Items (content) across all Jellyfin libraries. Includes movies, TV episodes, music tracks, photos, etc. One record per item with current playback state (LastPlayedDate, PlayCount, and Played when UserData is available; null means unavailable). Does not include session-level watch history—use PlaybackReporting plugin for that if available on your instance.",
 						"display": {
-							"label": "Your Jellyfin items",
+							"label": "Your Jellyfin films, shows, music and other library items",
 							"detail": "Item names, types, library, playback state (LastPlayedDate, PlayCount, Played when available), genres, release date, and external provider IDs (IMDb, TVDB, TMDB). Includes a relative cover-art URL when Jellyfin provides a primary-image tag; this connector does not upload media blobs."
 						},
 						"semantics": "mutable_state",
