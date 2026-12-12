@@ -27543,6 +27543,9 @@
 						"query": {
 							"search": {
 								"lexical_fields": ["name"]
+							},
+							"range_filters": {
+								"last_played_at": ["gte", "gt", "lte", "lt"]
 							}
 						},
 						"schema": {
@@ -27620,6 +27623,13 @@
 						"query": {
 							"search": {
 								"lexical_fields": ["name"]
+							},
+							"range_filters": {
+								"last_played_at": ["gte", "gt", "lte", "lt"]
+							},
+							"aggregations": {
+								"count": true,
+								"group_by_time": ["last_played_at"]
 							}
 						},
 						"schema": {
