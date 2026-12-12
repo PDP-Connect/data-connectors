@@ -33205,7 +33205,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.40",
+				"version": "0.3.41",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
@@ -33875,6 +33875,7 @@
 					},
 					{
 						"name": "transactions",
+						"required": true,
 						"description": "Transactions across all selected budgets and accounts. Amounts in YNAB milliunits (1000 milliunits = 1 currency unit).",
 						"display": {
 							"label": "Your transactions",
@@ -33895,7 +33896,7 @@
 								},
 								"account_name": {
 									"type": ["string", "null"],
-									"x_pdpp_role": "primary-title"
+									"x_pdpp_role": "secondary"
 								},
 								"account_type": {
 									"type": ["string", "null"]
@@ -33914,7 +33915,8 @@
 									"type": ["string", "null"]
 								},
 								"payee_name": {
-									"type": ["string", "null"]
+									"type": ["string", "null"],
+									"x_pdpp_role": "primary-title"
 								},
 								"category_id": {
 									"type": ["string", "null"]
@@ -33923,8 +33925,7 @@
 									"type": ["string", "null"]
 								},
 								"memo": {
-									"type": ["string", "null"],
-									"x_pdpp_role": "secondary"
+									"type": ["string", "null"]
 								},
 								"cleared": {
 									"type": "string"
@@ -34155,13 +34156,14 @@
 								},
 								"account_name": {
 									"type": ["string", "null"],
-									"x_pdpp_role": "primary-title"
+									"x_pdpp_role": "secondary"
 								},
 								"payee_id": {
 									"type": ["string", "null"]
 								},
 								"payee_name": {
-									"type": ["string", "null"]
+									"type": ["string", "null"],
+									"x_pdpp_role": "primary-title"
 								},
 								"category_id": {
 									"type": ["string", "null"]
@@ -34170,8 +34172,7 @@
 									"type": ["string", "null"]
 								},
 								"memo": {
-									"type": ["string", "null"],
-									"x_pdpp_role": "secondary"
+									"type": ["string", "null"]
 								},
 								"transfer_account_id": {
 									"type": ["string", "null"]
