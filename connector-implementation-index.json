@@ -13196,8 +13196,8 @@
 						"name": "messages",
 						"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID.",
 						"display": {
-							"label": "Your messages",
-							"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references."
+							"label": "Your email details (sender, subject, date)",
+							"detail": "Email details without the email text: sender, recipients, subject, date, labels, flags, whether there is an attachment, and a short snippet. The full text of each email is in the separate stream called The text of your emails, and attachment files are kept apart from it."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -15573,8 +15573,8 @@
 						"name": "direct_messages",
 						"description": "Direct messages between the authenticated user and other GroupMe users.",
 						"display": {
-							"label": "Your GroupMe direct messages",
-							"detail": "Conversation ID, last message, recipient name/ID, avatar, and most recent message timestamp."
+							"label": "Your GroupMe direct chats",
+							"detail": "The list of your direct chats: who each chat is with (name, ID, avatar), the last message in it, and when that message was sent. The full message history is in direct chat messages."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -20465,7 +20465,7 @@
 						"rationale": "Notion is a server-to-server API-token connector: no browser, no interactive login, nothing to assist, so unattended refresh is mechanically safe. It remains unproven pending credentialed live testing, which public_listing.tier:preview records — auto-enrollment gates on tier, not on refresh mode."
 					},
 					"public_listing": {
-						"tier": "supported"
+						"tier": "preview"
 					},
 					"auth": {
 						"kind": "env",
@@ -20477,8 +20477,8 @@
 						"name": "pages",
 						"description": "Notion pages and database items accessible to the integration.",
 						"display": {
-							"label": "Your Notion pages",
-							"detail": "Page title, parent, archived flag, created/edited timestamps, URL. Block content (rich text) is fetched per-page separately."
+							"label": "Your Notion page titles and dates",
+							"detail": "Page title, parent, archived flag, created and last-edited dates, and URL. This does not include the text written on the pages."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -20552,8 +20552,8 @@
 						"name": "databases",
 						"description": "Notion databases.",
 						"display": {
-							"label": "Your Notion databases",
-							"detail": "Database titles, parent, property schema."
+							"label": "Your Notion database names and columns",
+							"detail": "Database name, parent, archived flag, created and last-edited dates, URL, and the names of its columns."
 						},
 						"semantics": "mutable_state",
 						"schema": {

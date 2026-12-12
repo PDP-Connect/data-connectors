@@ -616,7 +616,7 @@
 			"id": "notion",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "supported"
+			"tier": "preview"
 		},
 		{
 			"dir": "oura",

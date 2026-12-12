@@ -228,8 +228,8 @@
 			"name": "direct_messages",
 			"description": "Direct messages between the authenticated user and other GroupMe users.",
 			"display": {
-				"label": "Your GroupMe direct messages",
-				"detail": "Conversation ID, last message, recipient name/ID, avatar, and most recent message timestamp."
+				"label": "Your GroupMe direct chats",
+				"detail": "The list of your direct chats: who each chat is with (name, ID, avatar), the last message in it, and when that message was sent. The full message history is in direct chat messages."
 			},
 			"semantics": "mutable_state",
 			"schema": {
