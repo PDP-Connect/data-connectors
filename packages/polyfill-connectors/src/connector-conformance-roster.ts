@@ -38,6 +38,7 @@ export const PRODUCTION_READY_CONNECTORS: Record<string, { testFile: string }> =
 		claude_code: { testFile: "connectors/claude_code/integration.test.ts" },
 		codex: { testFile: "connectors/codex/integration.test.ts" },
 		github: { testFile: "connectors/github/parsers.test.ts" },
+		groupme: { testFile: "connectors/groupme/collection.test.ts" },
 		gmail: { testFile: "connectors/gmail/integration.test.ts" },
 		heb: { testFile: "connectors/heb/index.test.ts" },
 		google_maps: { testFile: "connectors/google_maps/parsers.test.ts" },
@@ -104,7 +105,6 @@ export const REAL_UNLISTED_CONNECTORS: Record<string, { testFile: string }> = {
 		testFile: "connectors/google_messages/integration.test.ts",
 	},
 	google_takeout: { testFile: "connectors/google_takeout/schemas.test.ts" },
-	groupme: { testFile: "connectors/groupme/collection.test.ts" },
 	// Real collector, Development tier: exercised live over CDP against an
 	// owner account, but Instinct is invite-only private beta and that account
 	// had no connections, devices, trusted people, or vault entries, so four of

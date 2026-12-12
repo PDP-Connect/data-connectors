@@ -64,7 +64,7 @@
 			"id": "apple-contacts",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "preview"
+			"tier": "supported"
 		},
 		{
 			"dir": "apple_health",
@@ -124,7 +124,7 @@
 			"id": "chase",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "supported"
+			"tier": "preview"
 		},
 		{
 			"dir": "chatgpt",
@@ -162,7 +162,7 @@
 			"id": "claude-code",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "supported"
+			"tier": "preview"
 		},
 		{
 			"dir": "codex",
@@ -176,7 +176,7 @@
 			"id": "codex",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "supported"
+			"tier": "preview"
 		},
 		{
 			"dir": "coros_browser",
@@ -267,7 +267,7 @@
 			"id": "github",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "supported"
+			"tier": "preview"
 		},
 		{
 			"dir": "github_browser",
@@ -310,7 +310,7 @@
 			"id": "gmail",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "preview"
+			"tier": "supported"
 		},
 		{
 			"dir": "google_calendar",
@@ -357,7 +357,7 @@
 			"id": "google-maps",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "supported"
+			"tier": "preview"
 		},
 		{
 			"dir": "google_maps_data_portability",
@@ -391,11 +391,22 @@
 		},
 		{
 			"dir": "groupme",
-			"gaps": [],
+			"gaps": [
+				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				}
+			],
 			"id": "groupme",
 			"isKnownScaffold": false,
-			"staticPassed": true,
-			"tier": "development"
+			"staticPassed": false,
+			"tier": "supported"
 		},
 		{
 			"dir": "heb",
@@ -499,7 +510,7 @@
 			"id": "jellyfin",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "preview"
+			"tier": "supported"
 		},
 		{
 			"dir": "linkedin",
@@ -825,7 +836,7 @@
 			"id": "steam",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "preview"
+			"tier": "supported"
 		},
 		{
 			"dir": "strava",
@@ -849,7 +860,7 @@
 			"id": "strava",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "supported"
+			"tier": "preview"
 		},
 		{
 			"dir": "strava_browser",
@@ -914,7 +925,7 @@
 			"id": "uber",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "supported"
+			"tier": "preview"
 		},
 		{
 			"dir": "usaa",
@@ -981,7 +992,7 @@
 			"id": "whatsapp",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "supported"
+			"tier": "preview"
 		},
 		{
 			"dir": "whatsapp_web",
@@ -1028,7 +1039,7 @@
 			"id": "whoop",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "supported"
+			"tier": "preview"
 		},
 		{
 			"dir": "whoop_browser",

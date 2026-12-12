@@ -9,7 +9,7 @@
 	},
 	"connector_key": "jellyfin",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-	"version": "0.2.31",
+	"version": "0.2.32",
 	"display_name": "Jellyfin",
 	"brand": {
 		"icon": "icon.svg",
@@ -92,10 +92,10 @@
 			"rate_limit_sensitivity": "low",
 			"bot_detection_sensitivity": "low",
 			"background_safe": true,
-			"rationale": "Jellyfin is a self-hosted API-key connector with no public rate limits and no interactive login, so unattended refresh is mechanically safe. Core API provides LastPlayedDate and PlayCount as aggregate state (not per-session history); items are fetched as a full inventory snapshot each run because the core API exposes no true incremental cursor. Version and credentialed-deployment compatibility remain unproven, which public_listing.tier:preview records — auto-enrollment gates on tier, not on refresh mode. PlaybackReporting plugin is optional and marks v2 scope expansion; core v1 scope is limited to aggregate playback metadata."
+			"rationale": "Jellyfin is a self-hosted API-key connector with no public rate limits and no interactive login, so unattended refresh is mechanically safe. Core API provides LastPlayedDate and PlayCount as aggregate state (not per-session history); items are fetched as a full inventory snapshot each run because the core API exposes no true incremental cursor. Version and credentialed-deployment compatibility remain unproven; public_listing.tier:supported rests on unattended run history on the owner's instance, not on that proof — auto-enrollment gates on tier, not on refresh mode. PlaybackReporting plugin is optional and marks v2 scope expansion; core v1 scope is limited to aggregate playback metadata."
 		},
 		"public_listing": {
-			"tier": "preview"
+			"tier": "supported"
 		}
 	},
 	"streams": [
@@ -140,10 +140,10 @@
 		},
 		{
 			"name": "items",
-			"description": "Items (content) across all Jellyfin libraries. Includes movies, TV episodes, music tracks, photos, etc. One record per item with current playback state (LastPlayedDate, PlayCount, and Played when UserData is available; null means unavailable). Does not include session-level watch history—use PlaybackReporting plugin for that if available on your instance.",
+			"description": "The top-level entries of each Jellyfin library: films, series, books and folders. Not their contents: a series is one record without its episodes, and a music folder is one record without its tracks. One record per entry with current playback state (LastPlayedDate, PlayCount, and Played when UserData is available; null means unavailable). Does not include session-level watch history—use PlaybackReporting plugin for that if available on your instance.",
 			"display": {
-				"label": "Your Jellyfin items",
-				"detail": "Item names, types, library, playback state (LastPlayedDate, PlayCount, Played when available), genres, release date, and external provider IDs (IMDb, TVDB, TMDB). Includes a relative cover-art URL when Jellyfin provides a primary-image tag; this connector does not upload media blobs."
+				"label": "Your Jellyfin films and series",
+				"detail": "Each film, series, book and folder at the top of your libraries, not the episodes or tracks inside them. Names, types, library, playback state (LastPlayedDate, PlayCount, Played when available), genres, release date, and external provider IDs (IMDb, TVDB, TMDB). Includes a relative cover-art URL when Jellyfin provides a primary-image tag; this connector does not upload media blobs."
 			},
 			"semantics": "mutable_state",
 			"schema": {

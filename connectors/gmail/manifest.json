@@ -9,7 +9,7 @@
 	},
 	"connector_key": "gmail",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-	"version": "0.2.38",
+	"version": "0.2.39",
 	"display_name": "Gmail",
 	"brand": {
 		"icon": "icon.svg",
@@ -77,7 +77,7 @@
 			"rationale": "Gmail uses durable IMAP credentials and tolerates frequent background polling."
 		},
 		"public_listing": {
-			"tier": "preview"
+			"tier": "supported"
 		}
 	},
 	"streams": [
@@ -85,8 +85,8 @@
 			"name": "messages",
 			"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID.",
 			"display": {
-				"label": "Your messages",
-				"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references."
+				"label": "Your email details (sender, subject, date)",
+				"detail": "Email details without the email text: sender, recipients, subject, date, labels, flags, whether there is an attachment, and a short snippet. The full text of each email is in the separate stream called The text of your emails, and attachment files are kept apart from it."
 			},
 			"semantics": "mutable_state",
 			"schema": {

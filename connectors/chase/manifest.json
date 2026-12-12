@@ -9,7 +9,7 @@
 	},
 	"connector_key": "chase",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-	"version": "0.2.36",
+	"version": "0.2.37",
 	"display_name": "Chase",
 	"brand": {
 		"icon": "icon.svg",
@@ -69,7 +69,7 @@
 			"rationale": "Chase requires OTP and short-lived browser sessions; never run a bank refresh in the background."
 		},
 		"public_listing": {
-			"tier": "supported"
+			"tier": "preview"
 		}
 	},
 	"streams": [

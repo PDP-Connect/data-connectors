@@ -9,7 +9,7 @@
 	},
 	"connector_key": "strava",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-	"version": "1.0.42",
+	"version": "1.0.43",
 	"display_name": "Strava",
 	"brand": {
 		"icon": "icon.svg",
@@ -69,7 +69,7 @@
 			"rationale": "Collection reads an archive the owner requested from Strava; there is no credential, no session and nothing to poll, so an unattended run has nothing to collect. Refreshing means the owner requesting a new archive and uploading it, which Strava fulfils in hours to days."
 		},
 		"public_listing": {
-			"tier": "supported"
+			"tier": "preview"
 		}
 	},
 	"streams": [
