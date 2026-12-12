@@ -2,7 +2,7 @@
  "_comment": [
   "data-connectors conformance kit: config only. Roles: source-declaration, declaration-publisher, collection-runtime, profile-publisher (ROLE-MAP.md).",
   "declarations: each published connector's SourceDeclaration, an OCI referrer of ghcr.io/pdp-connect/connector/<key>:<version>, pinned by its sha256 content digest.",
-  "runtimeRuns: file-input connectors run through the Collection Profile run protocol on synthetic inputs. 'fixture:' inputs are built by the suite side (shim until the suite builds fixtures); 'repo:' inputs are this repository's committed synthetic fixtures.",
+  "runtimeRuns: file-input connectors run through the Collection Profile run protocol on synthetic inputs. 'fixture:' inputs are provided by the suite; 'repo:' inputs are this repository's committed synthetic fixtures.",
   "Not valid against the B1 target schema (7ac4b9605c): it has no member for published documents or runtime runs, and requires discoveryUrl, which a product with no AS or RS cannot give (MEASURED.md, gaps G1 and G3)."
  ],
  "id": "pdp-connect-data-connectors",
@@ -370,7 +370,7 @@
    "declarationDigest": "sha256:8d8a2f5c25ce36e9859fd5400a53d486453ffacb153e8ae4b219d46b5719a753"
   }
  ],
- "notPublished": [
+ "unavailable": [
   {
    "connector": "apple-photos",
    "version": "0.1.38",
