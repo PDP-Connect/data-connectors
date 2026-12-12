@@ -9,7 +9,7 @@
 	},
 	"connector_key": "anthropic",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-	"version": "0.2.87",
+	"version": "0.2.88",
 	"protocol_capabilities": ["BLOB"],
 	"display_name": "Claude (Anthropic)",
 	"brand": {
@@ -307,8 +307,12 @@
 					"id": { "type": "string" },
 					"conversation_id": { "type": "string" },
 					"role": {
+						"type": ["string", "null"]
+					},
+					"sender_name": {
 						"type": ["string", "null"],
-						"x_pdpp_role": "actor"
+						"x_pdpp_role": "actor",
+						"description": "The sender as a person reads it: \"Claude\" for assistant messages, \"You\" for the account owner's messages (human), null for any other sender. role keeps Claude's internal value."
 					},
 					"parent_id": { "type": ["string", "null"] },
 					"content": {

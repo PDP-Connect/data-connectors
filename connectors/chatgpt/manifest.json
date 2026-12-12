@@ -9,7 +9,7 @@
 	},
 	"connector_key": "chatgpt",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-	"version": "0.3.35",
+	"version": "0.3.36",
 	"protocol_capabilities": ["BLOB"],
 	"display_name": "ChatGPT",
 	"brand": {
@@ -173,8 +173,12 @@
 						"description": "Record ids of the source node's children, including children on other branches that are not emitted."
 					},
 					"role": {
+						"type": ["string", "null"]
+					},
+					"sender_name": {
 						"type": ["string", "null"],
-						"x_pdpp_role": "actor"
+						"x_pdpp_role": "actor",
+						"description": "The sender as a person reads it: \"ChatGPT\" for assistant messages, \"You\" for the account owner's messages, the tool's own name for tool messages that have one, null for system messages and any other role. role keeps ChatGPT's internal value."
 					},
 					"content": {
 						"type": ["string", "null"],
