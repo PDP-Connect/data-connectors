@@ -421,6 +421,19 @@ function profileRecord(summary: SteamPlayerSummary): RecordData {
 	};
 }
 
+/**
+ * Steam reports the last session as Unix seconds and uses 0 for a game that
+ * was never played. The consent-time field must be an RFC 3339 string, so the
+ * epoch value is also published as `last_played_at`; null means no recorded play.
+ */
+export function lastPlayedAt(rtime: number | null | undefined): string | null {
+	if (typeof rtime !== "number" || !Number.isFinite(rtime) || rtime <= 0) {
+		return null;
+	}
+	const date = new Date(rtime * 1000);
+	return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
 function ownedGameRecord(game: SteamOwnedGame, steamid: string): RecordData {
 	return {
 		id: `${steamid}:${game.appid}`,
@@ -435,6 +448,7 @@ function ownedGameRecord(game: SteamOwnedGame, steamid: string): RecordData {
 		img_logo_url: game.img_logo_url ?? null,
 		has_community_visible_stats: game.has_community_visible_stats ?? null,
 		rtime_last_played: game.rtime_last_played ?? null,
+		last_played_at: lastPlayedAt(game.rtime_last_played),
 		content_descriptorids: game.content_descriptorids ?? null,
 	};
 }
@@ -456,6 +470,7 @@ function recentlyPlayedRecord(
 		img_icon_url: game.img_icon_url ?? null,
 		img_logo_url: game.img_logo_url ?? null,
 		rtime_last_played: game.rtime_last_played ?? null,
+		last_played_at: lastPlayedAt(game.rtime_last_played),
 	};
 }
 

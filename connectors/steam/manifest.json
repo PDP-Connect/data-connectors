@@ -9,7 +9,7 @@
 	},
 	"connector_key": "steam",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-	"version": "0.1.34",
+	"version": "0.1.35",
 	"display_name": "Steam",
 	"brand": {
 		"icon": "icon.svg",
@@ -161,7 +161,7 @@
 			"semantics": "mutable_state",
 			"primary_key": ["id"],
 			"selection": { "fields": true, "resources": true },
-			"consent_time_field": "rtime_last_played",
+			"consent_time_field": "last_played_at",
 			"required": false,
 			"coverage_strategy": "full_inventory",
 			"freshness_strategy": "scheduled_window",
@@ -210,6 +210,11 @@
 					"rtime_last_played": {
 						"type": ["integer", "null"]
 					},
+					"last_played_at": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"description": "When the game was last played, as an RFC 3339 time derived from rtime_last_played. Null when Steam reports 0 (never played) or no value."
+					},
 					"content_descriptorids": {
 						"type": ["array", "null"],
 						"items": {
@@ -230,7 +235,7 @@
 			"semantics": "mutable_state",
 			"primary_key": ["id"],
 			"selection": { "fields": true, "resources": true },
-			"consent_time_field": "rtime_last_played",
+			"consent_time_field": "last_played_at",
 			"required": false,
 			"coverage_strategy": "full_inventory",
 			"freshness_strategy": "scheduled_window",
@@ -277,8 +282,13 @@
 						"type": ["string", "null"]
 					},
 					"rtime_last_played": {
-						"x_pdpp_role": "event-time",
 						"type": ["integer", "null"]
+					},
+					"last_played_at": {
+						"x_pdpp_role": "event-time",
+						"type": ["string", "null"],
+						"format": "date-time",
+						"description": "When the game was last played, as an RFC 3339 time derived from rtime_last_played. Null when Steam reports 0 (never played) or no value."
 					}
 				},
 				"required": ["id", "steamid", "appid", "name", "playtime_forever"]

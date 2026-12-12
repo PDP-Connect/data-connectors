@@ -133,7 +133,24 @@ test("steam owned_games is positioned by when the OWNER last played, not the gam
 	);
 	// rtime_last_played describes the owner's relationship to the game. Playtime
 	// totals and store metadata describe the game itself and never qualify.
-	assert.equal(owned?.consent_time_field, "rtime_last_played");
+	// The consent-time field must be an RFC 3339 string, so the epoch seconds are
+	// also published as last_played_at and the grant boundary points there.
+	assert.equal(owned?.consent_time_field, "last_played_at");
+	const recent = readManifest("steam").streams?.find(
+		(s) => s.name === "recently_played_games",
+	);
+	assert.equal(recent?.consent_time_field, "last_played_at");
+	for (const stream of [owned, recent]) {
+		const properties = (
+			stream?.schema as
+				| {
+						properties: Record<string, { type?: unknown; format?: string }>;
+				  }
+				| undefined
+		)?.properties;
+		assert.deepEqual(properties?.last_played_at?.type, ["string", "null"]);
+		assert.equal(properties?.last_played_at?.format, "date-time");
+	}
 });
 
 test("gmail message_bodies is positioned by its parent message's received time", () => {
