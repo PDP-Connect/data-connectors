@@ -32,6 +32,7 @@ import {
 	isEscapedUnit,
 	maxUpdateTimeIso,
 	messageRecordId,
+	messageSenderName,
 	minUpdateTimeIso,
 	reconcileEmittedBranchMessages,
 	resolveGizmoIsPublic,
@@ -940,6 +941,47 @@ test("extractMessage: returns null for synthetic root (no message)", () => {
 		extractMessage("root", { parent: null, children: ["x"] }, "conv1", false),
 		null,
 	);
+});
+
+test("messageSenderName: names the assistant, the owner and a named tool; everything else is null", () => {
+	assert.equal(messageSenderName({ role: "assistant" }), "ChatGPT");
+	assert.equal(messageSenderName({ role: "user" }), "You");
+	assert.equal(messageSenderName({ role: "tool", name: "web.run" }), "web.run");
+	assert.equal(messageSenderName({ role: "tool", name: "  " }), null);
+	assert.equal(messageSenderName({ role: "tool" }), null);
+	assert.equal(messageSenderName({ role: "tool", name: null }), null);
+	assert.equal(messageSenderName({ role: "system", name: "x" }), null);
+	assert.equal(messageSenderName({ role: "something_new" }), null);
+	assert.equal(messageSenderName({ role: null }), null);
+	assert.equal(messageSenderName({}), null);
+	assert.equal(messageSenderName(undefined), null);
+});
+
+test("extractMessageWithBlob: sender_name is on the record and role is unchanged", () => {
+	const build = (author: { role?: string; name?: string }) =>
+		extractMessageWithBlob(
+			"n1",
+			{
+				parent: null,
+				children: [],
+				message: {
+					id: "n1",
+					author,
+					content: { content_type: "text", parts: ["hi"] },
+				},
+			},
+			"conv1",
+			true,
+		).record;
+	assert.equal(build({ role: "assistant" })?.sender_name, "ChatGPT");
+	assert.equal(build({ role: "assistant" })?.role, "assistant");
+	assert.equal(build({ role: "user" })?.sender_name, "You");
+	assert.equal(build({ role: "tool", name: "python" })?.sender_name, "python");
+	assert.equal(build({ role: "tool" })?.sender_name, null);
+	assert.equal(build({ role: "system" })?.sender_name, null);
+	const unknown = build({ role: "other" });
+	assert.ok(unknown && "sender_name" in unknown);
+	assert.equal(unknown.sender_name, null);
 });
 
 test("extractMessage: builds a RECORD with content + children + current-branch flag", () => {

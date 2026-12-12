@@ -361,6 +361,7 @@ test("parseMessage: maps sender->role, parent_message_uuid->parent_id per capabi
 		id: "m1",
 		conversation_id: "conv-1",
 		role: "assistant",
+		sender_name: "Claude",
 		parent_id: "m0",
 		content: "hello",
 		model: null,
@@ -368,6 +369,18 @@ test("parseMessage: maps sender->role, parent_message_uuid->parent_id per capabi
 		update_time: "2026-01-01T00:01:05.000Z",
 		attachments: [{ id: "a1", name: "file.txt" }],
 	});
+});
+
+test("parseMessage: sender_name is Claude, You or null; role stays the source value", () => {
+	const name = (sender: unknown) =>
+		parseMessage({ uuid: "m1", sender }, "conv-1");
+	assert.equal(name("assistant")?.sender_name, "Claude");
+	assert.equal(name("human")?.sender_name, "You");
+	assert.equal(name("human")?.role, "human");
+	assert.equal(name("system")?.sender_name, null);
+	assert.equal(name("something_new")?.sender_name, null);
+	assert.equal(name(undefined)?.sender_name, null);
+	assert.equal(name(undefined)?.role, null);
 });
 
 test("parseMessage: a message with no uuid is dropped (never fabricates an id)", () => {
