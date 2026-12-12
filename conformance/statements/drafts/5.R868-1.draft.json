@@ -1,0 +1,9 @@
+{
+ "_draft": "UNSIGNED DRAFT. Not a statement: it has no signer, signature, kind, dates or subject digest, so the suite's statement schema refuses it. A person accountable for data-connectors must read, correct, and sign it with their own key. It must not be fed to a run until then.",
+ "_role": "source-declaration",
+ "_coreText": "The `consent_time_field` may be the same field as `cursor_field`, but they serve different purposes and MUST be declared separately:",
+ "requirementIds": [
+  "5.R868-1"
+ ],
+ "statement": "Each published declaration names consent_time_field and cursor_field as two separate members, also where both name the same field."
+}

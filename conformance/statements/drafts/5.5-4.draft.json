@@ -1,0 +1,9 @@
+{
+ "_draft": "UNSIGNED DRAFT. Not a statement: it has no signer, signature, kind, dates or subject digest, so the suite's statement schema refuses it. A person accountable for data-connectors must read, correct, and sign it with their own key. It must not be fed to a run until then.",
+ "_role": "declaration-publisher",
+ "_coreText": "The publisher MUST make every version of one value state the same meaning: a language map carries translations, not different descriptions.",
+ "requirementIds": [
+  "5.5-4"
+ ],
+ "statement": "Every language map in a SourceDeclaration this repository publishes carries translations of one text. No published declaration uses a language map to carry different descriptions."
+}

@@ -1,0 +1,10 @@
+{
+ "installed-profiles": ["PDPP Collection Profile 0.3.0 (docs/spec/collection-profile.md), published by this repository"],
+ "features-not-offered": [
+  "evidence-profile: the Collection Profile defines no evidence verification procedure",
+  "processing-profile: the Collection Profile defines no processing permission",
+  "companion-binding: the Collection Profile defines no binding over Core resource-server operations"
+ ],
+ "limit:runtime-fixtures": "Only connectors whose sole required binding is filesystem run on synthetic input. Network and browser connectors reach their platform's real address, and the deployed setup offers no way to point them at a recorded site.",
+ "limit:host-half": "The host half of a run (spawn, ingest, owner token, screens) is DataConnect's product and is assessed by DataConnect's kit, not this one."
+}

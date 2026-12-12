@@ -1,0 +1,443 @@
+{
+ "_comment": [
+  "data-connectors conformance kit: config only. Roles: source-declaration, declaration-publisher, collection-runtime, profile-publisher (ROLE-MAP.md).",
+  "declarations: each published connector's SourceDeclaration, an OCI referrer of ghcr.io/pdp-connect/connector/<key>:<version>, pinned by its sha256 content digest.",
+  "runtimeRuns: file-input connectors run through the Collection Profile run protocol on synthetic inputs. 'fixture:' inputs are built by the suite side (shim until the suite builds fixtures); 'repo:' inputs are this repository's committed synthetic fixtures.",
+  "Not valid against the B1 target schema (7ac4b9605c): it has no member for published documents or runtime runs, and requires discoveryUrl, which a product with no AS or RS cannot give (MEASURED.md, gaps G1 and G3)."
+ ],
+ "id": "pdp-connect-data-connectors",
+ "version": "308abe370f3c4a799c06444a5e393a4c9d8f4903",
+ "registry": "ghcr.io/pdp-connect/connector",
+ "declarations": [
+  {
+   "connector": "amazon",
+   "version": "0.2.41",
+   "manifestDigest": "sha256:746de6b85e69f68a8d8d4e8683683f76b0cebcaf2fdbf86179024c2deb019e26",
+   "declarationDigest": "sha256:f5a397f10d49a81e53b6ef4a04159294da9a76d54d900708bc92799789c80e34"
+  },
+  {
+   "connector": "anthropic",
+   "version": "0.2.87",
+   "manifestDigest": "sha256:84dc84b634255750f36f99bbab8dd09c61d9ddd6308c600c2118f707d3ddecfe",
+   "declarationDigest": "sha256:c355d71a5741cbbdd7076640011f1609c0eab46c30347891267d2f9ef590ba2a"
+  },
+  {
+   "connector": "anthropic-live",
+   "version": "0.4.3",
+   "manifestDigest": "sha256:7e36154e7ab88b8712ceac4aeb89204299879e709c26daf3877ac8676fa2a2ed",
+   "declarationDigest": "sha256:c355d71a5741cbbdd7076640011f1609c0eab46c30347891267d2f9ef590ba2a"
+  },
+  {
+   "connector": "apple-contacts",
+   "version": "0.1.32",
+   "manifestDigest": "sha256:3234e31b005d6f795a04c300ecee3d74f2ee4fa8548a897f21f6f988bf692793",
+   "declarationDigest": "sha256:58341a3fa9964ea309998b0b33b254a5bd4a23062685d0f8ae077690653e20f1"
+  },
+  {
+   "connector": "apple-health",
+   "version": "0.2.18",
+   "manifestDigest": "sha256:895d4bafd9ac53c033cf2eef941d6678431abcb5fd3deeb860b76df9e97b7fcf",
+   "declarationDigest": "sha256:1790ece4f701a0fd74ee2df56a149fecc81fdd338dd31ac5e882c7f7a0d0e873"
+  },
+  {
+   "connector": "character-ai",
+   "version": "0.1.20",
+   "manifestDigest": "sha256:c5b4c454defcbe9c76f63f5e310d9235f260902a3ffef3b25eb3f4f7c8fe28d3",
+   "declarationDigest": "sha256:c0eb1dbb3e3749248f8361657e20e8e3e74e5101be301033c3f61923e2397f60"
+  },
+  {
+   "connector": "chase",
+   "version": "0.2.36",
+   "manifestDigest": "sha256:8c9599822de7f8cea218c937a7f9401ec7b4d142546e11712f7f26f6bbe1aefd",
+   "declarationDigest": "sha256:0b924ec64ae0f368098602c9cf666da7b1ac0ab50d65ee62e01d41950e4f6622"
+  },
+  {
+   "connector": "chatgpt",
+   "version": "0.3.35",
+   "manifestDigest": "sha256:10fa8c527016be59300a57608f3125cd0b41f886031c1271a9e57d37bfd024de",
+   "declarationDigest": "sha256:841303a3f0a5a8893c30a979171d02570dae609b2734698604b0a9da4d99bbcd"
+  },
+  {
+   "connector": "claude-code",
+   "version": "0.3.39",
+   "manifestDigest": "sha256:219600ef2bfef1cd892940002a77df36f276a3509c0ce502c06ab40dc75d9d15",
+   "declarationDigest": "sha256:158ca43e9d49faeaab2c2cf39f02f8b3256dc52ae09f2f9e866fd4739e6f63fb"
+  },
+  {
+   "connector": "codex",
+   "version": "0.3.23",
+   "manifestDigest": "sha256:e536eafbfe408bbbe11933c2e811b7cc0b83c67fe5fc76a166980d3dabb0d4ff",
+   "declarationDigest": "sha256:2603388edd6db793c80e54ac35d734a99f4e33fa45a87c8552d584bdcd8062bc"
+  },
+  {
+   "connector": "coros-browser",
+   "version": "0.1.15",
+   "manifestDigest": "sha256:04be18c672aa240c4a3ba526b2e9adfd0a3ce60c13e01f0575b104946f7a59de",
+   "declarationDigest": "sha256:4d6ff48bfc366ece600403026f40ce85b328ebb37e7e63f1c833dc5deb586016"
+  },
+  {
+   "connector": "discord-browser",
+   "version": "0.1.31",
+   "manifestDigest": "sha256:d59a1055acce17428c6548819f3ee59f303d61dce8a5c8a2aacc4c96aa2194e4",
+   "declarationDigest": "sha256:5a2d8e5057d13c25a74c98580cd36ed980a45c1c59fce36adadc18123497f600"
+  },
+  {
+   "connector": "doordash",
+   "version": "0.2.40",
+   "manifestDigest": "sha256:f40dce69f4d2d5dfc3bf1084773d71fed2222fb2a30ed2a967ef29a04319b360",
+   "declarationDigest": "sha256:870fd96fd9070990e702fbed08cfe6a8f90da0469cff251debd6a0116f810a88"
+  },
+  {
+   "connector": "facebook",
+   "version": "0.1.23",
+   "manifestDigest": "sha256:7994d2b3f2158c947a0040da05d1b2308fff565acf37498717778250bea15074",
+   "declarationDigest": "sha256:72bc5a9306e6c921186c9220fa137b04f99e4cab4112a3f685fc34b7098d53c5"
+  },
+  {
+   "connector": "fitbit",
+   "version": "0.1.17",
+   "manifestDigest": "sha256:fc26e318a9e8ed99e61761a89e6ee8185ce912d080cce09b911222d5fa127041",
+   "declarationDigest": "sha256:e506cd58adc78e91e8378b39cc644bafd784bd148fd5cdd9c8bbf32282589833"
+  },
+  {
+   "connector": "garmin-browser",
+   "version": "0.1.18",
+   "manifestDigest": "sha256:503912089c69a385ec2f7b1fb76a93c0343a798f71f855ee51b2ae139e186a01",
+   "declarationDigest": "sha256:31d21c55866407dc2604b69f4f3db546d8ac1dfe83721cac369ad408a1b4318c"
+  },
+  {
+   "connector": "github-browser",
+   "version": "0.3.34",
+   "manifestDigest": "sha256:b343e9adeef35bc5edbd5528a31d2feb6916a02b805011a5b69a21def99697b4",
+   "declarationDigest": "sha256:e8a7b57a52140dbc0fca2e06174eb75f7ff99f4d6784410eb4a7654c42afd9f9"
+  },
+  {
+   "connector": "gmail",
+   "version": "0.2.38",
+   "manifestDigest": "sha256:d9e2274ffaf09ee7c7e80d859c0052b8213add19445e2cecfba149656c7f9403",
+   "declarationDigest": "sha256:712f4d82d066a10eae777ad538c7928f04b8c4f820b74e1b61ad8d4f09f4f816"
+  },
+  {
+   "connector": "google-calendar",
+   "version": "0.1.35",
+   "manifestDigest": "sha256:98c59747c6a7849e3476fab2b62ae6498f98a18c9a2c527b6274066dd8cd9977",
+   "declarationDigest": "sha256:5eb9fc8b51ca29a3239c8459fccbdd90eded8163d2b4c0165d888e8bef6065d5"
+  },
+  {
+   "connector": "google-contacts",
+   "version": "0.1.31",
+   "manifestDigest": "sha256:a90544fa832191780776b2c412f32dd1e8fb2cf7842ebd22962f0ada3ff4570d",
+   "declarationDigest": "sha256:3a3483e28b0cb621ae3f3061227e65149a9b5d06040cbbf53e60dd07374a9788"
+  },
+  {
+   "connector": "google-maps",
+   "version": "0.1.31",
+   "manifestDigest": "sha256:0d6df56cb30da405062774e7afa890c77a667996db3e4bc1d25fbeb2ad849662",
+   "declarationDigest": "sha256:e1d91b12d67654ba3bf00d02b7036dc2e72745342b20e8dc008314c93249059b"
+  },
+  {
+   "connector": "google-takeout",
+   "version": "0.1.37",
+   "manifestDigest": "sha256:cd06e444e808c6c4250fc4b3bdebf0d879ac5224355ef6cfec09c41e9a74d69e",
+   "declarationDigest": "sha256:50302cf4f5c6b8411616746b2744877e502004b525770af2fa161f904e562853"
+  },
+  {
+   "connector": "groupme",
+   "version": "0.1.33",
+   "manifestDigest": "sha256:0eb22c506df4d7af2be84ca6ce18e0fedabe670c8dbcf45161337dab9ac8ba85",
+   "declarationDigest": "sha256:d5d76a11a629976683fd231d915ee7529395942decad83013a548054df39bbbe"
+  },
+  {
+   "connector": "heb",
+   "version": "0.6.40",
+   "manifestDigest": "sha256:b3ea8e7e307b75dbab29853339bb72f017fb41d4651ca9849c21e35b3cc93909",
+   "declarationDigest": "sha256:46f6e0136cc0c36beeb11951d6e13db0d034f12da72e9046ea4c9f38aa1fd2cd"
+  },
+  {
+   "connector": "ical",
+   "version": "0.1.34",
+   "manifestDigest": "sha256:6d865f1080f210ca30106b95684c98f5ef8b45ee5a058ee71dedbd0e2bf91dac",
+   "declarationDigest": "sha256:f6f59f2a67b0c06296fb81b5531ee73dd34b0c7b92b370c3a19908daa268080e"
+  },
+  {
+   "connector": "icloud-notes",
+   "version": "0.1.55",
+   "manifestDigest": "sha256:d1ec2b5824bff69b759c66a02afdf46d81c16b64dbd85c4c129ec3142e687919",
+   "declarationDigest": "sha256:5b1ae441a9c560336442f99c610df48e5365365b094e624c20d9ed625577d797"
+  },
+  {
+   "connector": "imessage",
+   "version": "0.1.35",
+   "manifestDigest": "sha256:b2971d81d92598424a6673f859c85299b5accb0b2b8225eb33273aac365115e9",
+   "declarationDigest": "sha256:190400b632d48152dbacdfdc16793a1ceb47ad9d64cae22a4657d2bcb88fe0e7"
+  },
+  {
+   "connector": "instinct",
+   "version": "0.1.20",
+   "manifestDigest": "sha256:9c26ee6d1ff1d5bad413a4f6cb423fa381f0e3fe3a4ecbe180777d1694e69873",
+   "declarationDigest": "sha256:f7816ac993c9f3fd7068cbf253a37b588afcafa64097161318ce490d2e2808fe"
+  },
+  {
+   "connector": "jellyfin",
+   "version": "0.2.31",
+   "manifestDigest": "sha256:23f50c1f2d5ad7fb0d50aab6d3ea43fa48c349ed3c09f546aaa391fbed64a3af",
+   "declarationDigest": "sha256:4d865691ca655ff5ab04bd87548fd3bee6be4de75a6d348272c8752346255e8e"
+  },
+  {
+   "connector": "linkedin",
+   "version": "0.3.55",
+   "manifestDigest": "sha256:7c41cbb4570387cf05c32ec2755d4d8290ea7319fd4a4e17459b791d8262643a",
+   "declarationDigest": "sha256:c62e479c468bdf797e3560e3966b370d479e6a77fb65cb543b3613635ee75eab"
+  },
+  {
+   "connector": "meta",
+   "version": "0.4.52",
+   "manifestDigest": "sha256:61f5e49c498560af09f2f1760bc6c571cf3dd6087b559ee7a6ec1d88af6e9851",
+   "declarationDigest": "sha256:bdc4a44df0fbc5278c5853dd555743c67ded61ca467f7ce45f6dddd99bafb181"
+  },
+  {
+   "connector": "mountain-project",
+   "version": "0.1.11",
+   "manifestDigest": "sha256:aba90ec59b83812e902157b2c8ddd00dec9a0a5ad2156a13fec221cdf83990aa",
+   "declarationDigest": "sha256:e9c9a37f715fa4d98ed907e988e5fbfed49d9ab89a8c1e1188ee1c9884cdeddf"
+  },
+  {
+   "connector": "muse",
+   "version": "0.1.24",
+   "manifestDigest": "sha256:2d8bb12fa0fce72fb76902e5aec993cf47eb726fd66160bdd7fbbdc245c6ad9d",
+   "declarationDigest": "sha256:87f955219b88952c17a8fbd92644b61b5504683eee29fdb993cf9adb37420a7b"
+  },
+  {
+   "connector": "netflix-export",
+   "version": "0.1.40",
+   "manifestDigest": "sha256:1d2655df9f57ffceb46479dab691a19c15b6d5b7fd1f63995b77a4f46115f1dd",
+   "declarationDigest": "sha256:66b288cbe733635176a83d7f76be3014e6d6f30e59825b99221206c28e02328d"
+  },
+  {
+   "connector": "notion",
+   "version": "0.1.33",
+   "manifestDigest": "sha256:ee696ca6e773c0e8f5746d4d35a0de9b4e9afab9ccd5d55b241c8082ac40ee2c",
+   "declarationDigest": "sha256:a326a9b82787da9ccc7a48a1ca3a7a013a96a86ab8cdc4697656fb877e089454"
+  },
+  {
+   "connector": "oura",
+   "version": "0.1.36",
+   "manifestDigest": "sha256:d2fc0f73ad6b590e92d20f9c52a2c4a5d441ab17732a02a310f2447f4301b335",
+   "declarationDigest": "sha256:64f0482ee6456ee72c9129cb4136f902c5be6d609adea5a5ea1efcc502f54a39"
+  },
+  {
+   "connector": "oura-browser",
+   "version": "0.1.63",
+   "manifestDigest": "sha256:ef48c47af3d4776a3142abec3e6efa32525ec33716dcbf113269ebe43371f101",
+   "declarationDigest": "sha256:64f0482ee6456ee72c9129cb4136f902c5be6d609adea5a5ea1efcc502f54a39"
+  },
+  {
+   "connector": "perplexity",
+   "version": "0.1.20",
+   "manifestDigest": "sha256:a9c513ee4fcd29f92c20bf9b239f929aa074a258de6719e84f0d8a5661f72289",
+   "declarationDigest": "sha256:e3d605fd760ce3525b495e9822cc83649f9d957ecc37bb2f4dd2a25501f9b5fb"
+  },
+  {
+   "connector": "polar-flow",
+   "version": "0.1.12",
+   "manifestDigest": "sha256:01f4b47b42b14c3b04b004cbfa549718607e1ebdbaffbdf99836d22fc097abfa",
+   "declarationDigest": "sha256:39837cc110f8bc9a753de026b294b0834e18b33083da767c2dbbe4cd596ca05e"
+  },
+  {
+   "connector": "readwise",
+   "version": "0.1.6",
+   "manifestDigest": "sha256:2cff86cb520f3bbc39fd6c12cc287b950e79a2012d99486c20e08eb655cc85d1",
+   "declarationDigest": "sha256:4041b7b5d2a5f911f290d73c9d8f2d34eb1db359dfe4fda3925bce9dded6d9be"
+  },
+  {
+   "connector": "reddit",
+   "version": "0.4.20",
+   "manifestDigest": "sha256:6803c5b67910bec0e1b024a2799bc8ca208b9f2b3a1c57fc181013d50bebbf09",
+   "declarationDigest": "sha256:0167f298e448a96bbdb96815a0721f57e8673470156edab36ec0502e0a7cf4ba"
+  },
+  {
+   "connector": "shopify",
+   "version": "0.2.50",
+   "manifestDigest": "sha256:5689e250a527a9cfe6bdf06f86fba64ae24981d70ecb6c673be1e8e35953d3a3",
+   "declarationDigest": "sha256:52768ed6b698491073b1f18f9e323ce55f6d4ba6d7cab5467a7fc445feffaead"
+  },
+  {
+   "connector": "slack-browser",
+   "version": "0.1.19",
+   "manifestDigest": "sha256:d5ceb93eb15d8e08fac30a7594204e9b666f391c28d85eded5fb95a9d6d0c740",
+   "declarationDigest": "sha256:546ea64c25995bb5b0c2db46e735e66fa3c67901e9982f08eb67fa04c5bd2c0f"
+  },
+  {
+   "connector": "spotify",
+   "version": "0.1.70",
+   "manifestDigest": "sha256:cea77eee5955b713355e584ae38bf0c58a004c6e3cc5448f6a0007ef8cdd9896",
+   "declarationDigest": "sha256:116a037edd096ffc7990b0af078f7fddfe81ad4f93da0d71740bba6a93bba534"
+  },
+  {
+   "connector": "steam",
+   "version": "0.1.34",
+   "manifestDigest": "sha256:32899a4feb6d9eecc9e3f9327090b2a3a990c8b08004401f1a4e9960759cc1f0",
+   "declarationDigest": "sha256:c0023ddbab1b0c42550e208e05478fd3d1988038161151e855432de6dfed3460"
+  },
+  {
+   "connector": "strava",
+   "version": "1.0.42",
+   "manifestDigest": "sha256:d26790b37836d93a1ba89ef94d4fb5ef45b0a7c82947a2f54c9df8c92b332b66",
+   "declarationDigest": "sha256:623453c316466daa5fe5adc49ced5ab9a0d78fb4462e95b291e3ed4cb0157bd6"
+  },
+  {
+   "connector": "strava-browser",
+   "version": "0.1.61",
+   "manifestDigest": "sha256:6c84182fee647b880cecff0c3e50a54540f9f8fbfb0d18801dc0838badbcf059",
+   "declarationDigest": "sha256:623453c316466daa5fe5adc49ced5ab9a0d78fb4462e95b291e3ed4cb0157bd6"
+  },
+  {
+   "connector": "tiktok",
+   "version": "0.3.25",
+   "manifestDigest": "sha256:6a4dab0cb88d14f280031aad8a2006c684adf6b91b3feaa5f785fd247e655f42",
+   "declarationDigest": "sha256:2554998e974426368ace53b2bfca2911b968aef2bc142dca6209162b16794240"
+  },
+  {
+   "connector": "twitter-archive",
+   "version": "0.1.34",
+   "manifestDigest": "sha256:bc2945b49a73d48ccffb17c3e9da9691fd49ac9e5d9fe6dcc7c42ba45687bc96",
+   "declarationDigest": "sha256:d051d372bef194f75498bfa1ea3d08779d0b83256d0d9e17a9a1c419fa8f66c8"
+  },
+  {
+   "connector": "uber",
+   "version": "1.0.43",
+   "manifestDigest": "sha256:b4faa4f191bb745a607820d90452fc9a3deff3befb3cfb6318af6c7f05c502ee",
+   "declarationDigest": "sha256:aa0bd027a81c0805829d02ced39d02914a430dc029a43c2d373c6565cdec7573"
+  },
+  {
+   "connector": "usaa",
+   "version": "0.2.35",
+   "manifestDigest": "sha256:0c6c05e83128563dcc99c711bbd1908fff835399d6da1b02690154ecd551fa2f",
+   "declarationDigest": "sha256:3a40773419b0cd25baf22f194fc85a9e055bb03a8d1654d77b6fd1db6a0bffce"
+  },
+  {
+   "connector": "venmo",
+   "version": "0.2.40",
+   "manifestDigest": "sha256:88d2357ebdf3efbd7efc12c0f1b0b6543264eb37c112e7b6f6951d4b12038ec4",
+   "declarationDigest": "sha256:6e92722a96f2fc55eeb542de3d11a0c32648c4e7499ca1c64d59090b21804a2b"
+  },
+  {
+   "connector": "whatsapp",
+   "version": "0.2.37",
+   "manifestDigest": "sha256:820bdcaba03880a93e1b99d0de7a45f82e49b93c62c22722ed4612c7f0c88d07",
+   "declarationDigest": "sha256:d0fadb21a1f343dc8ca86d164aa2281b073fb30066e577bff31a96c17d9a9729"
+  },
+  {
+   "connector": "whatsapp-web",
+   "version": "0.1.21",
+   "manifestDigest": "sha256:d71ae740b84b56ec2513bb0e5e2ad0e6fcdb8247c2f22a56d7f343e6b6d671af",
+   "declarationDigest": "sha256:caa8cd074193745dea9cb0f4be2e1924119acc2c66eff37a31f8b5f3b77a0381"
+  },
+  {
+   "connector": "wholefoods",
+   "version": "0.3.56",
+   "manifestDigest": "sha256:30ea3f91ae2febb650b5f80328ad675a1e7e70e6870a6ab8a3b93c980d49e552",
+   "declarationDigest": "sha256:566e5de62aec94c7d3469ff683023654f8a604ee199cb541aebbffccdaf0ea22"
+  },
+  {
+   "connector": "whoop",
+   "version": "0.1.39",
+   "manifestDigest": "sha256:c107036e5a577dc0e4ef92a333b9b29aa2265b116c5449d5fb54787613356926",
+   "declarationDigest": "sha256:3ad5645a270b10e30ce8b2ef6019d11b61f42d1d802a85886683bd6aeaf73b11"
+  },
+  {
+   "connector": "whoop-browser",
+   "version": "0.1.14",
+   "manifestDigest": "sha256:5782cf649aac9ffc37a7b997cb0cd134523795baef80de47376061891f5bc573",
+   "declarationDigest": "sha256:aa03b6ad7101e835e67f842d55178752ad6027e26ccbab376e2f7b64c2501585"
+  },
+  {
+   "connector": "x-browser",
+   "version": "0.1.33",
+   "manifestDigest": "sha256:81b74ff9b3be23ba3dc7554fe23b72064096c44cf64d323dda494507c00ced34",
+   "declarationDigest": "sha256:bbba9cc9e29477695d325abb1aafecb4d026b0f570d0dbeb34abd1c5a91a0748"
+  },
+  {
+   "connector": "ynab",
+   "version": "0.3.40",
+   "manifestDigest": "sha256:b21f634d6c8237626048b6572e0ea65fff62b879132f10e05b58bd5cf56878e7",
+   "declarationDigest": "sha256:e5843b93d9938e66a2868689fe3df9eeddb16709547186522221c7a670576917"
+  },
+  {
+   "connector": "youtube",
+   "version": "0.2.67",
+   "manifestDigest": "sha256:60a128a0ae0bb3f6e0c995433940bf407e8fbc863188244f99f5b2b903bca74f",
+   "declarationDigest": "sha256:8d8a2f5c25ce36e9859fd5400a53d486453ffacb153e8ae4b219d46b5719a753"
+  }
+ ],
+ "notPublished": [
+  {
+   "connector": "apple-photos",
+   "version": "0.1.38",
+   "registryAnswer": "error HTTPError: HTTP Error 404: Not Found"
+  },
+  {
+   "connector": "github",
+   "version": "0.7.13",
+   "registryAnswer": "error HTTPError: HTTP Error 404: Not Found"
+  },
+  {
+   "connector": "google-maps-data-portability",
+   "version": "0.1.28",
+   "registryAnswer": "error HTTPError: HTTP Error 404: Not Found"
+  },
+  {
+   "connector": "google-messages",
+   "version": "0.1.3",
+   "registryAnswer": "error HTTPError: HTTP Error 403: Forbidden"
+  },
+  {
+   "connector": "loom",
+   "version": "0.1.27",
+   "registryAnswer": "error HTTPError: HTTP Error 404: Not Found"
+  },
+  {
+   "connector": "pocket",
+   "version": "0.1.27",
+   "registryAnswer": "error HTTPError: HTTP Error 404: Not Found"
+  },
+  {
+   "connector": "signal",
+   "version": "0.1.4",
+   "registryAnswer": "error HTTPError: HTTP Error 403: Forbidden"
+  },
+  {
+   "connector": "slack",
+   "version": "0.7.5",
+   "registryAnswer": "error HTTPError: HTTP Error 403: Forbidden"
+  },
+  {
+   "connector": "youtube-takeout",
+   "version": "0.1.4",
+   "registryAnswer": "error HTTPError: HTTP Error 403: Forbidden"
+  }
+ ],
+ "runtimeRuns": [
+  {
+   "connector": "ical",
+   "dir": "ical",
+   "env": {
+    "ICAL_IMPORT_DIR": "fixture:ical"
+   }
+  },
+  {
+   "connector": "twitter-archive",
+   "dir": "twitter_archive",
+   "env": {
+    "TWITTER_ARCHIVE_DIR": "repo:connectors/twitter_archive/__fixtures__/archive-files"
+   }
+  },
+  {
+   "connector": "claude-code",
+   "dir": "claude_code",
+   "env": {
+    "CLAUDE_CODE_HOME": "repo:connectors/claude_code/fixtures/source-home/deviceA/claude-home"
+   }
+  }
+ ]
+}
