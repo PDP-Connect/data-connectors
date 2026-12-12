@@ -63,13 +63,21 @@ const DELIBERATELY_TIMELESS: Record<string, string> = {
 	"spotify/top_tracks":
 		"a computed ranking over a window, not a moment the owner lived",
 	"steam/profile": "a standing profile snapshot",
-	"steam/recently_played_games":
-		"Steam sends no per-game play time for the two-week list (rtime_last_played is undocumented for this call and stored records carry null or 0), so no consent boundary can be honest; last_played_at is filled only when Steam does send the value",
 	"steam/steam_level": "a standing scalar with no timestamp",
 	"usaa/accounts":
 		"an account is a standing entity; its only timestamp is the run-clock fetched_at",
 	"usaa/credit_card_billing":
 		"standing billing terms (APR, limit), not an event",
+};
+
+// Streams that do correspond to a moment in the owner's life, but whose source
+// withholds the per-record time. They are not timeless: the moment exists and
+// Steam just does not send it. What keeps such a stream honest is that it
+// declares no consent_time_field, so a time-bounded grant on it gets
+// scope_not_supported instead of an empty result.
+const SOURCE_WITHHOLDS_TIME: Record<string, string> = {
+	"steam/recently_played_games":
+		"Steam sends no per-game play time for the two-week list (rtime_last_played is undocumented for this call and stored records carry null or 0), so no consent boundary can be honest; last_played_at is filled only when Steam does send the value",
 };
 
 // The connectors this suite governs. Scoped rather than global so it states a
@@ -96,9 +104,12 @@ test("every audited stream either declares an owner-moment field or is recorded 
 		for (const stream of readManifest(connector).streams ?? []) {
 			const id = `${connector}/${stream.name}`;
 			const declared = stream.consent_time_field ?? stream.cursor_field;
-			const timeless = id in DELIBERATELY_TIMELESS;
+			const timeless =
+				id in DELIBERATELY_TIMELESS || id in SOURCE_WITHHOLDS_TIME;
 			if (declared && timeless) {
-				violations.push(`${id}: listed as timeless but declares "${declared}"`);
+				violations.push(
+					`${id}: listed as timeless or time-withheld but declares "${declared}"`,
+				);
 			}
 			if (!(declared || timeless)) {
 				violations.push(
