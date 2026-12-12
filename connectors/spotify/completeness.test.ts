@@ -297,6 +297,65 @@ function savedResponse(
 	};
 }
 
+/** Each self-coverage report for `stream`, and whether it attests the whole stream. */
+function selfCoverage(
+	messages: EmittedMessage[],
+	stream: string,
+): Array<{ considered: unknown; covered: unknown; whole: boolean }> {
+	return messages.flatMap((message) => {
+		const m = message as unknown as Record<string, unknown>;
+		return m.type === "DETAIL_COVERAGE" && m.stream === stream
+			? [{ considered: m.considered, covered: m.covered, whole: m.whole_stream === true }]
+			: [];
+	});
+}
+
+async function captureDiagnostics<T>(
+	run: () => Promise<T>,
+): Promise<{ result: T; diagnostics: string[] }> {
+	const diagnostics: string[] = [];
+	setConnectorDiagnosticSink((line) => diagnostics.push(line));
+	try {
+		return { result: await run(), diagnostics };
+	} finally {
+		setConnectorDiagnosticSink(undefined);
+	}
+}
+
+test("hash discovery reads the main web-player bundle before the other loaded scripts", async () => {
+	const cdn = "https://open.spotifycdn.com/cdn/build/web-player";
+	const player = `${cdn}/web-player.5c1d2e3f.js`;
+	const result = await collectSavedTracks(() => savedResponse([], 0), {
+		bundle: () => "",
+		extraScripts: [`${cdn}/vendor~web-player.0a1b.js`, player],
+		chunks: {
+			[`${cdn}/vendor~web-player.0a1b.js`]: "unrelated",
+			[player]: bundleFor(["fetchLibraryTracks"]),
+		},
+	});
+	assert.deepEqual(result.chunkRequests, [player]);
+	assert.equal(result.bundleRequests, 0);
+	assert.deepEqual(result.requests, [0]);
+});
+
+test("a bundle fetch that fails is counted by source in the query_hashes diagnostic", async () => {
+	const cdn = "https://open.spotifycdn.com/cdn/build/web-player";
+	const { result, diagnostics } = await captureDiagnostics(() =>
+		collectSavedTracks(() => savedResponse([], 0), {
+			bundle: () => "",
+			// Not served by the fixture, so its fetch throws.
+			extraScripts: [`${cdn}/broken.0a1b.js?token=secret`, `${cdn}/late.2c3d.js`],
+			chunks: { [`${cdn}/late.2c3d.js`]: bundleFor(["fetchLibraryTracks"]) },
+		}),
+	);
+	assert.deepEqual(result.requests, [0]);
+	const line = diagnostics.find((entry) => entry.includes("query_hashes")) ?? "";
+	assert.match(line, /"scanErrors":"scripts:Error:1"/);
+	assert.match(line, /"scanErrorCount":1/);
+	assert.match(line, /"bundlesBySource":"precache:0,scripts:2,sw-manifest:0"/);
+	assert.doesNotMatch(line, /broken|secret|https?:/);
+});
+
 test("requested saved-track hash discovery retries until that operation is ready", async () => {
 	const originalSetTimeout = globalThis.setTimeout;
 	const delays: number[] = [];
@@ -485,6 +544,9 @@ test("a verified empty playlist inventory gives exact zero coverage for both str
 		);
 		assert.equal(coverage?.type === "DETAIL_COVERAGE" ? coverage.considered : null, 0);
 		assert.equal(coverage?.type === "DETAIL_COVERAGE" ? coverage.covered : null, 0);
+		assert.deepEqual(selfCoverage(result.messages, stream), [
+			{ considered: 0, covered: 0, whole: true },
+		]);
 	}
 });
 
@@ -1028,6 +1090,10 @@ test("a fully covered nonempty saved-track scan emits STATE after exact coverage
 		result.messages.filter((message) => message.type === "STATE" && message.stream === "saved_tracks").length,
 		1,
 	);
+	// A host counts the stream covered only from one whole-stream attestation.
+	assert.deepEqual(selfCoverage(result.messages, "saved_tracks"), [
+		{ considered: 1, covered: 1, whole: true },
+	]);
 });
 
 test("a verified empty saved-track scan emits exact zero coverage and STATE", async () => {
@@ -1268,6 +1334,12 @@ test("unknown library row types and folders are skipped and reported as a covera
 	assert.deepEqual(coverage("playlists"), { considered: 5, covered: 1 });
 	assert.deepEqual(coverage("playlist_items"), { considered: 5, covered: 1 });
 	for (const stream of ["playlists", "playlist_items"]) {
+		assert.deepEqual(
+			selfCoverage(result.messages, stream).map((report) => report.whole),
+			[false],
+		);
+	}
+	for (const stream of ["playlists", "playlist_items"]) {
 		assert.equal(
 			result.messages.some(
 				(message) =>
@@ -1407,6 +1479,14 @@ test("playlist item rows of an unrecognized type are skipped as uncovered rows, 
 	// No full-scan checkpoint for a stream with a skipped row; playlists keeps one.
 	const states = result.messages.filter((message) => message.type === "STATE").map((message) => message.stream);
 	assert.deepEqual(states, ["playlists"]);
+	// The skipped row withholds the whole-stream attestation from
+	// playlist_items; the playlist list itself was read whole and still attests.
+	assert.deepEqual(selfCoverage(result.messages, "playlist_items"), [
+		{ considered: 2, covered: 1, whole: false },
+	]);
+	assert.deepEqual(selfCoverage(result.messages, "playlists"), [
+		{ considered: 1, covered: 1, whole: true },
+	]);
 	const skipped = diagnostics.find((line) => line.includes("playlist_rows_skipped"));
 	assert.ok(skipped);
 	assert.match(skipped, /FutureType:1/);
@@ -1746,6 +1826,10 @@ test("unavailable mapped saved-track fields withhold the whole row and reduce co
 			(message) =>
 				message.type === "STATE" && message.stream === "saved_tracks",
 		),
+	);
+	assert.deepEqual(
+		selfCoverage(result.messages, "saved_tracks").map((report) => report.whole),
+		[false],
 	);
 });
 
@@ -2088,6 +2172,9 @@ test("profile collection preserves an explicitly empty source image URL", async 
 	assert.deepEqual(result.emittedRecords[0]?.data.images, [
 		{ url: "", width: null, height: null },
 	]);
+	assert.deepEqual(selfCoverage(result.messages, "profile"), [
+		{ considered: 1, covered: 1, whole: true },
+	]);
 });
 
 test("profile with the image key absent from both sources omits the image field", async () => {
@@ -2184,6 +2271,10 @@ test("malformed profile image data withholds the whole row and coverage", async 
 	assert.equal(
 		coverage?.type === "DETAIL_COVERAGE" ? coverage.covered : null,
 		0,
+	);
+	assert.deepEqual(
+		selfCoverage(result.messages, "profile").map((report) => report.whole),
+		[false],
 	);
 });
 
