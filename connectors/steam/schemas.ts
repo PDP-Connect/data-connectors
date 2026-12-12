@@ -40,6 +40,7 @@ const ownedGameSchema = z.object({
 	img_logo_url: z.string().nullable(),
 	has_community_visible_stats: z.boolean().nullable(),
 	rtime_last_played: z.number().nullable(),
+	last_played_at: z.string().datetime().nullable(),
 	content_descriptorids: z.array(z.number()).nullable(),
 });
 
@@ -56,6 +57,7 @@ const recentlyPlayedSchema = z.object({
 	img_icon_url: z.string().nullable(),
 	img_logo_url: z.string().nullable(),
 	rtime_last_played: z.number().nullable(),
+	last_played_at: z.string().datetime().nullable(),
 });
 
 const friendSchema = z.object({

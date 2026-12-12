@@ -17,6 +17,7 @@ import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connecto
 import {
 	classifySteamHttpResponse,
 	isSteamId64,
+	lastPlayedAt,
 	resolveRawSteamIdFromCredentials,
 	STEAM_RETRYABLE_PATTERN,
 	SteamHttpError,
@@ -109,6 +110,7 @@ test("steam owned_games schema - validates game record", () => {
 			"https://media.steampowered.com/steamcommunity/public/images/apps/730/...",
 		has_community_visible_stats: true,
 		rtime_last_played: 1_234_567_890,
+		last_played_at: "2009-02-13T23:31:30.000Z",
 		content_descriptorids: null,
 	};
 
@@ -130,6 +132,7 @@ test("steam owned_games schema rejects string playtime and mixed descriptor IDs"
 		img_logo_url: null,
 		has_community_visible_stats: null,
 		rtime_last_played: null,
+		last_played_at: null,
 		content_descriptorids: [1, 2],
 	};
 	assert.equal(validateRecord("owned_games", record).ok, true);
@@ -160,6 +163,7 @@ test("steam owned_games schema - tolerates optional rtime_last_played", () => {
 		img_logo_url: null,
 		has_community_visible_stats: true,
 		rtime_last_played: 1_234_567_890,
+		last_played_at: "2009-02-13T23:31:30.000Z",
 		content_descriptorids: null,
 	};
 
@@ -176,6 +180,7 @@ test("steam owned_games schema - tolerates optional rtime_last_played", () => {
 		img_logo_url: null,
 		has_community_visible_stats: false,
 		rtime_last_played: null,
+		last_played_at: null,
 		content_descriptorids: null,
 	};
 
@@ -207,6 +212,7 @@ test("steam recently_played schema - validates record", () => {
 		img_logo_url:
 			"https://media.steampowered.com/steamcommunity/public/images/apps/730/...",
 		rtime_last_played: 1_234_567_890,
+		last_played_at: "2009-02-13T23:31:30.000Z",
 	};
 
 	const result = validateRecord("recently_played_games", record);
@@ -290,6 +296,7 @@ test("steam - full-snapshot collection with fingerprint dedup", () => {
 			"https://media.steampowered.com/steamcommunity/public/images/apps/730/logo.jpg",
 		has_community_visible_stats: true,
 		rtime_last_played: 1_234_567_890,
+		last_played_at: "2009-02-13T23:31:30.000Z",
 		content_descriptorids: null,
 	};
 
@@ -1067,4 +1074,42 @@ test("Steam HTTP classification does not let response body text override status"
 		message: "steam_forbidden_auth_or_visibility",
 		status: 403,
 	});
+});
+
+test("steam lastPlayedAt - epoch seconds become RFC 3339, never-played and absent become null", () => {
+	assert.equal(lastPlayedAt(1_234_567_890), "2009-02-13T23:31:30.000Z");
+	assert.equal(lastPlayedAt(0), null);
+	assert.equal(lastPlayedAt(null), null);
+	assert.equal(lastPlayedAt(undefined), null);
+	assert.equal(lastPlayedAt(-1), null);
+	assert.equal(lastPlayedAt(Number.NaN), null);
+	assert.equal(lastPlayedAt(1e18), null);
+});
+
+test("steam owned_games schema - last_played_at must be an RFC 3339 string or null", () => {
+	const record = {
+		id: "synthetic-user:1",
+		steamid: "synthetic-user",
+		appid: 1,
+		name: "Invented Game",
+		playtime_forever: 0,
+		playtime_windows: null,
+		playtime_mac: null,
+		playtime_linux: null,
+		img_icon_url: null,
+		img_logo_url: null,
+		has_community_visible_stats: null,
+		rtime_last_played: 0,
+		last_played_at: null,
+		content_descriptorids: null,
+	};
+	assert.equal(validateRecord("owned_games", record).ok, true);
+	assert.equal(
+		validateRecord("owned_games", { ...record, last_played_at: "1234567890" }).ok,
+		false,
+	);
+	assert.equal(
+		validateRecord("owned_games", { ...record, last_played_at: 1234567890 }).ok,
+		false,
+	);
 });
