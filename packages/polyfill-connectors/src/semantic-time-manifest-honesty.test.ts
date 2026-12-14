@@ -70,6 +70,16 @@ const DELIBERATELY_TIMELESS: Record<string, string> = {
 		"standing billing terms (APR, limit), not an event",
 };
 
+// Streams that do correspond to a moment in the owner's life, but whose source
+// withholds the per-record time. They are not timeless: the moment exists and
+// Steam just does not send it. What keeps such a stream honest is that it
+// declares no consent_time_field, so a time-bounded grant on it gets
+// scope_not_supported instead of an empty result.
+const SOURCE_WITHHOLDS_TIME: Record<string, string> = {
+	"steam/recently_played_games":
+		"Steam sends no per-game play time for the two-week list (rtime_last_played is undocumented for this call and stored records carry null or 0), so no consent boundary can be honest; last_played_at is filled only when Steam does send the value",
+};
+
 // The connectors this suite governs. Scoped rather than global so it states a
 // verified claim about streams that were actually read, instead of asserting a
 // contract over connectors nobody audited.
@@ -94,9 +104,12 @@ test("every audited stream either declares an owner-moment field or is recorded 
 		for (const stream of readManifest(connector).streams ?? []) {
 			const id = `${connector}/${stream.name}`;
 			const declared = stream.consent_time_field ?? stream.cursor_field;
-			const timeless = id in DELIBERATELY_TIMELESS;
+			const timeless =
+				id in DELIBERATELY_TIMELESS || id in SOURCE_WITHHOLDS_TIME;
 			if (declared && timeless) {
-				violations.push(`${id}: listed as timeless but declares "${declared}"`);
+				violations.push(
+					`${id}: listed as timeless or time-withheld but declares "${declared}"`,
+				);
 			}
 			if (!(declared || timeless)) {
 				violations.push(
@@ -133,7 +146,28 @@ test("steam owned_games is positioned by when the OWNER last played, not the gam
 	);
 	// rtime_last_played describes the owner's relationship to the game. Playtime
 	// totals and store metadata describe the game itself and never qualify.
-	assert.equal(owned?.consent_time_field, "rtime_last_played");
+	// The consent-time field must be an RFC 3339 string, so the epoch seconds are
+	// also published as last_played_at and the grant boundary points there.
+	assert.equal(owned?.consent_time_field, "last_played_at");
+	const recent = readManifest("steam").streams?.find(
+		(s) => s.name === "recently_played_games",
+	);
+	// Steam does not document rtime_last_played for GetRecentlyPlayedGames and
+	// stored records carry null or 0, so a consent boundary on it would return no
+	// games for every time-bounded grant. The stream stays unsupported for time
+	// bounds; last_played_at is filled whenever Steam does send the value.
+	assert.equal(recent?.consent_time_field, undefined);
+	for (const stream of [owned, recent]) {
+		const properties = (
+			stream?.schema as
+				| {
+						properties: Record<string, { type?: unknown; format?: string }>;
+				  }
+				| undefined
+		)?.properties;
+		assert.deepEqual(properties?.last_played_at?.type, ["string", "null"]);
+		assert.equal(properties?.last_played_at?.format, "date-time");
+	}
 });
 
 test("gmail message_bodies is positioned by its parent message's received time", () => {
