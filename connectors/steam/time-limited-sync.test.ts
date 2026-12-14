@@ -109,7 +109,9 @@ async function sync(
 
 	const saved: Record<string, unknown> = { ...state };
 	const sent: unknown[] = [];
-	let coverage: { considered?: number; covered?: number } | undefined;
+	let coverage:
+		| { considered: number | undefined; covered: number | undefined }
+		| undefined;
 	for (const message of messages) {
 		if (message.type === "RECORD") {
 			sent.push(
@@ -168,18 +170,26 @@ test("steam: coverage of a time-limited sync counts the games inside the limit a
 
 test("steam: the runtime still learns of a game held back by the end of the range", async () => {
 	serveSteam();
-	const { sent, withheldAtOrAfterUntil } = await sync("owned_games", {}, {
-		time_range: { until: "2026-01-01T00:00:00Z" },
-	});
+	const { sent, withheldAtOrAfterUntil } = await sync(
+		"owned_games",
+		{},
+		{
+			time_range: { until: "2026-01-01T00:00:00Z" },
+		},
+	);
 	assert.deepEqual(sent, ["Old"]);
 	assert.deepEqual([...withheldAtOrAfterUntil], ["owned_games"]);
 });
 
 test("steam: a full sync after one limited to chosen friends sends the other friends", async () => {
 	serveSteam();
-	const narrow = await sync("friends", {}, {
-		resources: [`${STEAM_ID}:${FRIENDS[0]}`],
-	});
+	const narrow = await sync(
+		"friends",
+		{},
+		{
+			resources: [`${STEAM_ID}:${FRIENDS[0]}`],
+		},
+	);
 	assert.deepEqual(narrow.sent, [FRIENDS[0]]);
 	assert.deepEqual(narrow.coverage, { considered: 1, covered: 1 });
 

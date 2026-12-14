@@ -4865,14 +4865,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/steam/index.ts",
-			line: 540,
-			column: 4,
+			line: 553,
+			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/steam/index.ts",
-			line: 784,
+			line: 798,
 			column: 16,
 			category: "provider_pacing_backpressure",
 			note: "fetchPlayerSummaries(): steamApiRequest(): 100-id GetPlayerSummaries batches are sent one at a time through the shared per-provider pacing governor rather than fanned out concurrently",
