@@ -84,6 +84,7 @@ import {
 	buildSlashCommandRecord,
 	buildUsageRecord,
 	extractContent,
+	extractProse,
 	LINE_PROGRESS_INTERVAL,
 	MESSAGE_CONTENT_PREVIEW_CHARS,
 	makeEmptySessionAccumulator,
@@ -303,6 +304,13 @@ function updateSessionAccumulatorFromCurrentLine(
 
 // ─── Type predicates ────────────────────────────────────────────────────
 
+/**
+ * Message cursor format. 2 = first format whose emitted messages carry
+ * `prose`; a stored version 1 cursor forces one full re-read (see collect).
+ * The sessions cursor keeps its own version 1.
+ */
+export const MESSAGES_CURSOR_VERSION = 2 as const;
+
 export function isMessageType(type: string | undefined): boolean {
 	return type === "user" || type === "assistant";
 }
@@ -346,6 +354,7 @@ export function buildMessageRecord(
 			extractContent(obj.message || obj),
 			MESSAGE_CONTENT_PREVIEW_CHARS,
 		),
+		prose: extractProse(obj),
 		timestamp: obj.timestamp || null,
 		is_sidechain: obj.isSidechain ?? null,
 		user_type: obj.userType ?? null,
@@ -3053,8 +3062,13 @@ if (isMainModule(import.meta.url)) {
 					const sessionsRaw = typedState.sessions;
 					const sessionSourceGaps = readSourceGaps(sessionsRaw?.source_gaps);
 					const childSourceGaps = readSourceGaps(messageRaw?.source_gaps);
+					// Version 1 message cursors predate `messages.prose`: ignore their
+					// byte offsets so each file is read once more and every message is
+					// re-emitted with `prose`. They are not a pre-v1 lineage, so their
+					// mtimes must not baseline (suppress) that re-read.
 					const messageUsesLegacyJsonlMtimes =
-						messageRaw?.local_jsonl_cursor_version !== 1;
+						messageRaw?.local_jsonl_cursor_version !== 1 &&
+						messageRaw?.local_jsonl_cursor_version !== MESSAGES_CURSOR_VERSION;
 					const sessionsUsesLegacyJsonlMtimes =
 						sessionsRaw?.local_jsonl_cursor_version !== 1;
 					const messageLegacyJsonlMtimes = readLegacyJsonlMtimes(
@@ -3067,8 +3081,13 @@ if (isMainModule(import.meta.url)) {
 							? sessionsRaw?.file_mtimes
 							: undefined,
 					);
+					// A v1 cursor stays usable (incremental) for a run that does not
+					// sync messages; only a messages run ignores its offsets.
 					const priorChildCursors =
-						messageRaw?.local_jsonl_cursor_version === 1
+						messageRaw?.local_jsonl_cursor_version ===
+							MESSAGES_CURSOR_VERSION ||
+						(messageRaw?.local_jsonl_cursor_version === 1 &&
+							!requested.has("messages"))
 							? readChildFileCursors(messageRaw.file_cursors)
 							: {};
 					const decodedSessionCursors =
@@ -3443,7 +3462,14 @@ if (isMainModule(import.meta.url)) {
 							source_gaps: childSourceGaps,
 							file_mtimes: newMessageFileMtimes,
 							fetched_at: nowIso(),
-							local_jsonl_cursor_version: 1 as const,
+							// Only a run that requested messages re-emitted them with
+							// `prose`; an attachments-only run keeps a stored v1 so a later
+							// messages run still does the one-time re-read.
+							local_jsonl_cursor_version:
+								requested.has("messages") ||
+								messageRaw?.local_jsonl_cursor_version !== 1
+									? MESSAGES_CURSOR_VERSION
+									: (1 as const),
 						};
 						telemetry.cursorStateBytes += Buffer.byteLength(
 							JSON.stringify(cursor),
