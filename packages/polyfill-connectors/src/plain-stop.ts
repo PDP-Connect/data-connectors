@@ -55,6 +55,15 @@ export interface StopRule {
 
 const DETAIL_MAX_CHARS = 240;
 
+/**
+ * Playwright ends an action failure with a "Call log:" that quotes the value
+ * being typed, so a password box that stops responding would put the password
+ * in the run log. Cut here, before any connector's own scrubber runs.
+ */
+function withoutCallLog(message: string): string {
+	return message.replace(/\s*Call log:[\s\S]*$/iu, "");
+}
+
 /** Free text bounded for the run log: no links, no addresses, one line. */
 function boundedDetail(message: string): string {
 	return message
@@ -99,7 +108,7 @@ export function plainStops(
 		const code = rule.code ?? failure.code;
 		connectorDiagnostic(source, "stopped", {
 			code,
-			detail: scrub(failure.message),
+			detail: scrub(withoutCallLog(failure.message)),
 			hint: rule.hint,
 		});
 		// A hint the failure already carries for the same action keeps its own

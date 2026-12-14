@@ -87,6 +87,37 @@ test("plainStops gives the first matching rule's hint and sentence and logs the 
 	}
 });
 
+test("plainStops keeps a value Playwright was typing out of the run log, whatever the scrubber", () => {
+	for (const options of [{}, { scrub: (message: string) => message }]) {
+		const lines: string[] = [];
+		setConnectorDiagnosticSink((line) => {
+			lines.push(line);
+		});
+		try {
+			plainStops(
+				"demo",
+				[
+					{
+						hint: "retry_on_connector_upgrade",
+						match: /[\s\S]*/u,
+						sentence: "Demo needs an update.",
+					},
+				],
+				options,
+			)({
+				message:
+					"locator.fill: Timeout 30000ms exceeded.\nCall log:\n  - waiting for locator('#pw')\n  - fill(\"typed-secret\")",
+				retryable: true,
+			});
+		} finally {
+			setConnectorDiagnosticSink(undefined);
+		}
+		const log = lines.join("\n");
+		assert.match(log, /Timeout 30000ms exceeded/u);
+		assert.doesNotMatch(log, /typed-secret/u);
+	}
+});
+
 test("plainStops reads a hint the failure already carries, and a retry claim, when a rule asks", () => {
 	const normalize = plainStops("demo", [
 		{
