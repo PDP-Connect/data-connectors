@@ -980,9 +980,10 @@ test("apple_contacts integration: fails cleanly on rejected credentials", async 
 		// channel); error.message is human-readable free-form text that still
 		// goes through the same redaction as any other connector diagnostic.
 		assert.equal(done.error?.code, "auth_failed");
+		assert.equal(done.error?.recovery_hint, "refresh_credentials");
 		assert.equal(
 			done.error?.message,
-			"Apple ID or app-specific password was rejected",
+			"Apple did not accept the Apple ID or app-specific password, so enter them again.",
 		);
 		assert.equal(
 			result.messages.some(
@@ -1034,7 +1035,11 @@ test("apple_contacts integration: an unsafe-redirect refusal on sync-collection 
 			false,
 			"an unsafe-redirect refusal cannot self-resolve on retry",
 		);
-		assert.ok(done.error?.message?.startsWith("carddav_unsafe_redirect"));
+		assert.equal(done.error?.recovery_hint, "not_retriable");
+		assert.equal(
+			done.error?.message,
+			"Apple's contacts service sent DataConnect to an address it does not trust.",
+		);
 	} finally {
 		await server.close();
 	}
@@ -1071,7 +1076,11 @@ test("apple_contacts integration: an unsafe-redirect refusal on the bounded-snap
 			false,
 			"an unsafe-redirect refusal cannot self-resolve on retry",
 		);
-		assert.ok(done.error?.message?.startsWith("carddav_unsafe_redirect"));
+		assert.equal(done.error?.recovery_hint, "not_retriable");
+		assert.equal(
+			done.error?.message,
+			"Apple's contacts service sent DataConnect to an address it does not trust.",
+		);
 	} finally {
 		await server.close();
 	}

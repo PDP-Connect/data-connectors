@@ -114,16 +114,18 @@ const SENT_NOTIFICATION_TEXT = /sent a notification/i;
 const TRY_WITH_EMAIL_TEXT = /try with email/i;
 const STORED_CREDENTIAL_REJECTION_TEXT =
 	/incorrect email address or password|incorrect password|invalid password|wrong password|email or password is incorrect/i;
+// One plain sentence each, for the person. What the connector saw is technical
+// detail for the run log (`connectorDiagnostic`), never part of these words.
 export const CHATGPT_PUSH_APPROVAL_ASSISTANCE_MESSAGE =
-	"ChatGPT sent an app approval notification. Approve it in the ChatGPT app. The import continues automatically once ChatGPT confirms the session.";
+	"Approve the sign-in request in the ChatGPT app.";
 export const CHATGPT_PUSH_APPROVAL_PROGRESS_MESSAGE =
 	CHATGPT_PUSH_APPROVAL_ASSISTANCE_MESSAGE;
 export const CHATGPT_PUSH_APPROVAL_FALLBACK_MESSAGE =
-	"ChatGPT approval did not complete automatically; open the ChatGPT app to approve it. The import resumes when the session continues.";
+	"Open the ChatGPT app to approve the sign-in request.";
 export const CHATGPT_BROWSER_LOGIN_ASSISTANCE_MESSAGE =
-	"ChatGPT could not finish sign-in automatically; open the browser to continue. The import resumes when sign-in succeeds.";
+	"Sign in to ChatGPT in the secure browser to continue.";
 export const CHATGPT_BROWSER_LOGIN_FALLBACK_MESSAGE =
-	"ChatGPT could not finish sign-in automatically; open the browser to continue. The import resumes when sign-in succeeds.";
+	CHATGPT_BROWSER_LOGIN_ASSISTANCE_MESSAGE;
 export const CHATGPT_SESSION_REQUIRED_NON_INTERACTIVE_MESSAGE =
 	"chatgpt_session_required: ChatGPT session is not active; start an owner-attended manual refresh to repair authentication.";
 export const CHATGPT_STORED_CREDENTIAL_REJECTED_MESSAGE =
@@ -1005,8 +1007,7 @@ async function handleOtpIfPresent({
 
 	const resp = await sendInteraction({
 		kind: "otp",
-		message:
-			"ChatGPT requires a 2FA verification code. Enter the 6-digit code:",
+		message: "Enter the 6-digit ChatGPT verification code.",
 		timeout_seconds: 300,
 	});
 	const code = interactionResponseCode(resp);
@@ -1214,7 +1215,7 @@ async function repairWithManualBrowserLogin({
 	| "progress"
 	| "sendInteraction"
 > & {
-	/** Set when this connection had no stored sign-in pair; leads the copy. */
+	/** Set when this connection had no stored sign-in pair; changes the copy. */
 	readonly credentialReason?: string | undefined;
 }): Promise<boolean> {
 	await openChatGptLogin(page);
@@ -1225,7 +1226,8 @@ async function repairWithManualBrowserLogin({
 		...(completeAssistance ? { completeAssistance } : {}),
 		...(credentialReason
 			? {
-					message: `${credentialReason} ${CHATGPT_BROWSER_LOGIN_ASSISTANCE_MESSAGE}`,
+					message:
+						"No saved ChatGPT sign-in is available, so sign in to ChatGPT in the secure browser.",
 				}
 			: {}),
 		page,

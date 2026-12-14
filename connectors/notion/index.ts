@@ -23,6 +23,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { notionPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { validateRecord } from "./schemas.ts";
+import { normalizeNotionTerminalError } from "./stop-words.ts";
 
 // Single per-provider send governor + retry layer. `maxAttempts: 1` keeps the
 // 429 throw byte-identical (cross-run cooldown via `retryablePattern`).
@@ -415,6 +416,7 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 
 runConnector({
 	name: "notion",
+	normalizeTerminalError: normalizeNotionTerminalError,
 	validateRecord,
 	retryablePattern: /ECONN|fetch failed|rate_limited/i,
 	auth: { kind: "env", required: ["NOTION_API_TOKEN"] },

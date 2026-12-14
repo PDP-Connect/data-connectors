@@ -4,12 +4,32 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { BrowserContext, Locator, Page } from "playwright";
+import { setConnectorDiagnosticSink } from "../connector-diagnostic.ts";
 import type {
 	InteractionRequest,
 	InteractionResponse,
 } from "../connector-runtime.ts";
 import type { CaptureSession } from "../fixture-capture.ts";
+import { isOnePlainSentence } from "../plain-stop.ts";
 import { classifyUsaaLoginStepFailure, ensureUsaaSession } from "./usaa.ts";
+
+const SIGN_IN_SENTENCE = "Sign in to USAA in the secure browser to continue.";
+
+/** Runs `body` while collecting the technical run-log lines it writes. */
+async function collectingDiagnostics(
+	body: () => Promise<void>,
+): Promise<string[]> {
+	const lines: string[] = [];
+	setConnectorDiagnosticSink((line) => {
+		lines.push(line);
+	});
+	try {
+		await body();
+	} finally {
+		setConnectorDiagnosticSink(undefined);
+	}
+	return lines;
+}
 
 const DASHBOARD_URL = "https://www.usaa.com/my/usaa";
 const LOGIN_URL = "https://www.usaa.com/my/logon";
@@ -536,11 +556,7 @@ test("ensureUsaaSession hands off to the secure browser when optional credential
 		assert.deepEqual(gotoCalls, [LOGIN_URL, DASHBOARD_URL]);
 		assert.equal(interactions.requests.length, 1);
 		assert.equal(interactions.requests[0]?.kind, "manual_action");
-		assert.match(
-			interactions.requests[0]?.message ?? "",
-			/No optional USAA sign-in details/,
-		);
-		assert.match(interactions.requests[0]?.message ?? "", /secure browser/);
+		assert.equal(interactions.requests[0]?.message, SIGN_IN_SENTENCE);
 		assert.doesNotMatch(
 			interactions.requests[0]?.message ?? "",
 			/password|test-user/u,
@@ -587,8 +603,7 @@ test("ensureUsaaSession self-resolves the no-credentials manual handoff via assi
 		assert.equal(assistCalls.length, 1);
 		assert.deepEqual(assistCalls[0], {
 			attachments: [{ kind: "browser_surface", role: "streaming_companion" }],
-			message:
-				"No optional USAA sign-in details were provided. Sign in to USAA in the secure browser. The import continues automatically when the session is ready.",
+			message: SIGN_IN_SENTENCE,
 			owner_action: "operate_attachment",
 			progress_posture: "blocked",
 			response_contract: "none",
@@ -623,10 +638,7 @@ test("ensureUsaaSession emits manual_action when USAA login navigation trips HTT
 		assert.deepEqual(gotoCalls, [LOGIN_URL, DASHBOARD_URL]);
 		assert.equal(interactions.requests.length, 1);
 		assert.equal(interactions.requests[0]?.kind, "manual_action");
-		assert.match(
-			interactions.requests[0]?.message ?? "",
-			/USAA could not finish sign-in automatically; open the browser to continue\. The import resumes when sign-in succeeds\./,
-		);
+		assert.equal(interactions.requests[0]?.message, SIGN_IN_SENTENCE);
 		assert.doesNotMatch(
 			interactions.requests[0]?.message ?? "",
 			/url=|inputs=|body-preview=/,
@@ -870,10 +882,13 @@ for (const [fixture, expectedOutcome] of [
 			]);
 			const interactions = makeInteractionHarness();
 
-			const ok = await ensureUsaaSession({
-				context,
-				page,
-				sendInteraction: interactions.sendInteraction,
+			let ok = false;
+			const lines = await collectingDiagnostics(async () => {
+				ok = await ensureUsaaSession({
+					context,
+					page,
+					sendInteraction: interactions.sendInteraction,
+				});
 			});
 
 			assert.equal(ok, true);
@@ -882,9 +897,12 @@ for (const [fixture, expectedOutcome] of [
 				interactions.requests.map((request) => request.kind),
 				["manual_action"],
 			);
-			assert.match(
-				interactions.requests[0]?.message ?? "",
-				new RegExp(`source_unavailable_login_action=${expectedOutcome}`),
+			assert.equal(interactions.requests[0]?.message, SIGN_IN_SENTENCE);
+			assert.ok(
+				lines.some((line) =>
+					line.includes(`"login_action":"${expectedOutcome}"`),
+				),
+				`the recovery outcome ${expectedOutcome} is technical detail in the run log`,
 			);
 			assert.equal(
 				fixturePage.actionClicks,
@@ -894,7 +912,7 @@ for (const [fixture, expectedOutcome] of [
 	});
 }
 
-test("ensureUsaaSession still routes a delayed USAA source-unavailable page after member-id submit to genuine manual_action, with an owner-visible diagnostic note", async () => {
+test("ensureUsaaSession still routes a delayed USAA source-unavailable page after member-id submit to genuine manual_action, with the guess kept out of the owner's words", async () => {
 	// Corrected 2026-07-10: this exact page (source-unavailable copy after the
 	// memberId "Next" click, password field never appearing) is the connector's
 	// dominant, weeks-long recurring failure mode per prior fixes' own commit
@@ -918,32 +936,37 @@ test("ensureUsaaSession still routes a delayed USAA source-unavailable page afte
 		]);
 		const interactions = makeInteractionHarness();
 
-		const ok = await ensureUsaaSession({
-			context,
-			page,
-			sendInteraction: interactions.sendInteraction,
+		let ok = false;
+		const lines = await collectingDiagnostics(async () => {
+			ok = await ensureUsaaSession({
+				context,
+				page,
+				sendInteraction: interactions.sendInteraction,
+			});
 		});
 
 		assert.equal(ok, true);
 		assert.equal(interactions.requests.length, 1);
 		assert.equal(interactions.requests[0]?.kind, "manual_action");
-		assert.match(
+		// The owner reads one sentence they can act on: no guess about USAA's
+		// uptime, no recovery token. Those are technical detail in the run log.
+		assert.equal(interactions.requests[0]?.message, SIGN_IN_SENTENCE);
+		assert.ok(isOnePlainSentence(interactions.requests[0]?.message ?? ""));
+		assert.doesNotMatch(
 			interactions.requests[0]?.message ?? "",
-			/USAA could not finish sign-in automatically; open the browser to continue\. The import resumes when sign-in succeeds\./,
+			/unavailable|recurred|outage|source_unavailable/i,
 		);
-		// The owner-visible note distinguishing this from an unrecognized stall.
-		assert.match(
-			interactions.requests[0]?.message ?? "",
-			/USAA's page reported its own system as unavailable, but this exact failure has recurred/,
-		);
-		assert.match(
-			interactions.requests[0]?.message ?? "",
-			/source_unavailable_login_action=absent/,
+		assert.ok(
+			lines.some(
+				(line) =>
+					line.includes('"classification":"source_unavailable"') &&
+					line.includes('"login_action":"absent"'),
+			),
 		);
 	});
 });
 
-test("ensureUsaaSession routes a lockout/challenge page containing 'try again later' to manual_action without the source-unavailable note", async () => {
+test("ensureUsaaSession routes a lockout/challenge page containing 'try again later' to manual_action with the same one sentence", async () => {
 	// Contrast case: a page that says "try again later" without either strong
 	// provider-unavailable phrase (e.g. an account lockout or bot-challenge
 	// page) must still reach manual_action, but WITHOUT the source-unavailable
@@ -969,14 +992,7 @@ test("ensureUsaaSession routes a lockout/challenge page containing 'try again la
 		assert.equal(ok, true);
 		assert.equal(interactions.requests.length, 1);
 		assert.equal(interactions.requests[0]?.kind, "manual_action");
-		assert.match(
-			interactions.requests[0]?.message ?? "",
-			/USAA could not finish sign-in automatically; open the browser to continue\. The import resumes when sign-in succeeds\./,
-		);
-		assert.doesNotMatch(
-			interactions.requests[0]?.message ?? "",
-			/USAA's page reported its own system as unavailable/,
-		);
+		assert.equal(interactions.requests[0]?.message, SIGN_IN_SENTENCE);
 	});
 });
 
