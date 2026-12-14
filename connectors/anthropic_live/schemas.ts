@@ -47,6 +47,8 @@ export const messagesSchema = z.object({
 	id: idSchema,
 	conversation_id: idSchema,
 	role: z.string().min(1).max(64).nullable(),
+	// What a person reads as the sender; see messageSenderName.
+	sender_name: z.string().min(1).max(64).nullable().optional(),
 	parent_id: idSchema.nullable(),
 	content: encodedText.nullable().optional(),
 	model: z.string().min(1).max(128).nullable(),

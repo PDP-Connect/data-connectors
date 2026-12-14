@@ -107,6 +107,8 @@ export const messageSchema = z
 		children_ids: z.array(messageIdSchema),
 		// role can be user / assistant / system / tool / etc.
 		role: pdppSafeText.max(40).nullable(),
+		// What a person reads as the sender; see messageSenderName.
+		sender_name: pdppSafeText.max(600).nullable().optional(),
 		// A string is the text; null means the source had none, or the text is in
 		// `blob_ref`; ABSENT means the text exists but cannot be stored (no blob
 		// spool on this host, or over the 32 MiB blob cap).

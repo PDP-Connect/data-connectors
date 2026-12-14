@@ -621,6 +621,34 @@ export function extractRawMessageText(node: ChatGptNode): string | null {
 	return extractContentParts(node.message?.content).raw;
 }
 
+/**
+ * The name a person reads on a message row. ChatGPT's own roles (assistant,
+ * user, system, tool) are internal. The owner is "You": this connector does
+ * not fetch the account holder's name (account_profile drops it), so there is
+ * no name to use. A tool shows its own name when ChatGPT gives one. System
+ * messages and unknown roles have no sender, so a new role never gets a
+ * wrong name.
+ */
+export function messageSenderName(
+	author: { role?: string | null; name?: string | null } | undefined,
+): string | null {
+	switch (author?.role) {
+		case "assistant":
+			return "ChatGPT";
+		case "user":
+			return "You";
+		case "tool": {
+			const name = author.name;
+			// A tool name is short; the cap keeps a bad value from failing the record.
+			return typeof name === "string" && name.trim() !== ""
+				? encodePdppSafeText(name.slice(0, 100))
+				: null;
+		}
+		default:
+			return null;
+	}
+}
+
 export function extractMessageWithBlob(
 	nodeId: string,
 	node: ChatGptNode,
@@ -642,6 +670,7 @@ export function extractMessageWithBlob(
 			parent_id: node.parent ?? null,
 			children_ids: node.children ?? [],
 			role: m.author?.role ?? null,
+			sender_name: messageSenderName(m.author),
 			content: oversize || raw === null ? null : encodePdppSafeText(raw),
 			non_string_parts: extractNonStringParts(m.content),
 			content_type: m.content?.content_type ?? null,

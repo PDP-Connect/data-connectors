@@ -85,6 +85,8 @@ export const messagesSchema = z.object({
 	id: idSchema,
 	conversation_id: idSchema,
 	role: z.string().min(1).max(64).nullable(),
+	// What a person reads as the sender; see messageSenderName.
+	sender_name: z.string().min(1).max(64).nullable().optional(),
 	parent_id: idSchema.nullable(),
 	// Full message text up to the inline cap. Longer text is not cut: `content`
 	// is null and `blob_ref` holds the full text (a JSON string, application/

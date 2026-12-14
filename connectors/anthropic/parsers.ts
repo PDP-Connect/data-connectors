@@ -238,6 +238,7 @@ export interface MessageRecord {
 	id: string;
 	conversation_id: string;
 	role: string | null;
+	sender_name: string | null;
 	parent_id: string | null;
 	content: PdppSafeText | null;
 	model: string | null;
@@ -319,6 +320,19 @@ function parseAttachments(raw: unknown): Record<string, unknown>[] | null {
 }
 
 /**
+ * The name a person reads on a message row. Claude's own senders (human,
+ * assistant) are internal. The owner is "You": the name in the export or the
+ * browser menu reaches account_profile only when it is clearly the account
+ * holder's, so messages do not borrow it. Any other sender has no name, so a
+ * new sender never gets a wrong one.
+ */
+export function messageSenderName(sender: string | null): string | null {
+	if (sender === "assistant") return "Claude";
+	if (sender === "human") return "You";
+	return null;
+}
+
+/**
  * Parse one raw export message (`conversation.chat_messages[]` element) into
  * a `messages` record. Field map (capability-map.json, claude.conversations
  * -> anthropic.messages): id<-uuid, role<-sender, parent_id<-
@@ -341,6 +355,7 @@ export function parseMessage(
 		id,
 		conversation_id: conversationId,
 		role: str(raw.sender),
+		sender_name: messageSenderName(str(raw.sender)),
 		parent_id: str(raw.parent_message_uuid),
 		content: body.content,
 		// The export's per-message payload carries no model field (confirmed

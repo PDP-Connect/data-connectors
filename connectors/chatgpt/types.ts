@@ -61,7 +61,7 @@ export interface ChatGptContent {
 }
 
 export interface ChatGptMessage {
-	author?: { role?: string | null };
+	author?: { role?: string | null; name?: string | null };
 	content?: ChatGptContent;
 	create_time?: number | string | null;
 	end_turn?: boolean;

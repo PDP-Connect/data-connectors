@@ -518,6 +518,18 @@ test("parsers: plan family, usage fallback and message edge cases", () => {
 	);
 });
 
+test("buildMessageRecord: sender_name is Claude, You or null; role stays the source value", () => {
+	const name = (sender?: string) =>
+		buildMessageRecord({ uuid: uuid(1), sender }, uuid(2), null);
+	assert.equal(name("assistant")?.sender_name, "Claude");
+	assert.equal(name("human")?.sender_name, "You");
+	assert.equal(name("human")?.role, "human");
+	assert.equal(name("system")?.sender_name, null);
+	assert.equal(name("something_new")?.sender_name, null);
+	assert.equal(name()?.sender_name, null);
+	assert.equal(name()?.role, null);
+});
+
 test("text projection keeps a nonempty plain value ahead of block metadata", () => {
 	assert.equal(
 		flattenMessageText({

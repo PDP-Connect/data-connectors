@@ -574,14 +574,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/anthropic/parsers.ts",
-			line: 617,
+			line: 632,
 			column: 17,
 			category: "dependent_file_cursor",
 			note: "parseJsonArrayChunks(): request the next bounded input chunk at the current offset.",
 		},
 		{
 			path: "connectors/anthropic/parsers.ts",
-			line: 718,
+			line: 733,
 			column: 5,
 			category: "shared_mutable_accumulator",
 			note: "parseJsonArrayChunks(): finishValue commits tokenizer state before scanning the next array value.",

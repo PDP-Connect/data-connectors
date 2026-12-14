@@ -129,6 +129,19 @@ function compact(record: Record<string, unknown>): Record<string, unknown> {
 }
 
 /**
+ * The name a person reads on a message row. Claude's own senders (human,
+ * assistant) are internal. The owner is "You": the name in the export or the
+ * browser menu reaches account_profile only when it is clearly the account
+ * holder's, so messages do not borrow it. Any other sender has no name, so a
+ * new sender never gets a wrong one.
+ */
+export function messageSenderName(sender: string | null): string | null {
+	if (sender === "assistant") return "Claude";
+	if (sender === "human") return "You";
+	return null;
+}
+
+/**
  * `conversations` record. `message_count` is known only when the detail was
  * fetched (the list carries no count); pass null otherwise.
  */
@@ -204,6 +217,7 @@ export function buildMessageRecord(
 			id,
 			conversation_id: conversationId,
 			role,
+			sender_name: messageSenderName(role),
 			parent_id: str(raw.parent_message_uuid),
 			// Over the inline cap the text would be a blob; this connector has
 			// no blob store, so the field is absent, never cut.
