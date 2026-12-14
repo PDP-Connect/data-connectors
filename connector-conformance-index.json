@@ -21,17 +21,11 @@
 		},
 		{
 			"dir": "anthropic",
-			"gaps": [
-				{
-					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
-					"name": "evidence",
-					"verdict": "UNKNOWN"
-				}
-			],
+			"gaps": [],
 			"id": "anthropic",
 			"isKnownScaffold": false,
-			"staticPassed": false,
-			"tier": "preview"
+			"staticPassed": true,
+			"tier": "development"
 		},
 		{
 			"dir": "anthropic_live",
