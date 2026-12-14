@@ -1182,7 +1182,7 @@
 						"bot_detection_sensitivity": "high",
 						"background_safe": true,
 						"assisted_after_owner_auth": true,
-						"rationale": "Reads your Claude chats live from your signed-in session as they change, along with your plan and usage limits. It asks for no export and sends no email. Collection reuses the owner's signed-in claude.ai browser session and reads the web app's own JSON endpoints; it requests no data export and sends no email. Automatic refresh is session-reuse-only: first collection and expired sessions need the owner to sign in through the browser handoff. Each run reads at most 200 changed conversations."
+						"rationale": "Collection reuses the owner's signed-in claude.ai browser session and reads the web app's own JSON endpoints; it requests no data export and sends no email. Automatic refresh is session-reuse-only: first collection and expired sessions need the owner to sign in through the browser handoff. Each run reads at most 200 changed conversations."
 					},
 					"public_listing": {
 						"tier": "preview"
@@ -31582,7 +31582,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.40",
+				"version": "0.1.39",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -31610,7 +31610,7 @@
 						"bot_detection_sensitivity": "medium",
 						"background_safe": true,
 						"assisted_after_owner_auth": true,
-						"rationale": "Reads your WHOOP profile and body measurements, plus your cycles, recoveries, sleeps and workouts. The owner signs in through an isolated WHOOP browser profile. A live owner run proved the full backfill and a second checkpointed run reused the saved session without prompting, so scheduled refresh reuses that session. assisted_after_owner_auth:true means a background run may ask the owner for bounded help if the session lapses."
+						"rationale": "The owner signs in through an isolated WHOOP browser profile. A live owner run proved the full backfill and a second checkpointed run reused the saved session without prompting, so scheduled refresh reuses that session. assisted_after_owner_auth:true means a background run may ask the owner for bounded help if the session lapses."
 					},
 					"public_listing": {
 						"tier": "supported",
@@ -32107,10 +32107,11 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "medium",
 						"background_safe": false,
-						"rationale": "Reads your WHOOP cycles, recoveries, sleeps and workouts from the pages the WHOOP web app loads. Collection reads the cycles, recoveries, sleeps and workouts that app.whoop.com loads for the owner's own signed-in session, from inside that page. The first run and an expired session need the owner to sign in through the browser handoff. The first run reads the account's history in thirty-day windows; later runs re-read the last week, which WHOOP may still be scoring, and continue from there. Requests go one at a time with pauses."
+						"rationale": "Collection reads the cycles, recoveries, sleeps and workouts that app.whoop.com loads for the owner's own signed-in session, from inside that page. The first run and an expired session need the owner to sign in through the browser handoff. The first run reads the account's history in thirty-day windows; later runs re-read the last week, which WHOOP may still be scoring, and continue from there. Requests go one at a time with pauses."
 					},
 					"public_listing": {
-						"tier": "development"
+						"tier": "development",
+						"rationale": "Reads your WHOOP cycles, recoveries, sleep and workouts from the WHOOP website. The WHOOP connector reads the same and also your profile and body measurements, so use that one."
 					}
 				},
 				"streams": [

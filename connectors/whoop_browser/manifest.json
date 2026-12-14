@@ -30,9 +30,12 @@
 			"rate_limit_sensitivity": "medium",
 			"bot_detection_sensitivity": "medium",
 			"background_safe": false,
-			"rationale": "Reads your WHOOP cycles, recoveries, sleeps and workouts from the pages the WHOOP web app loads. Collection reads the cycles, recoveries, sleeps and workouts that app.whoop.com loads for the owner's own signed-in session, from inside that page. The first run and an expired session need the owner to sign in through the browser handoff. The first run reads the account's history in thirty-day windows; later runs re-read the last week, which WHOOP may still be scoring, and continue from there. Requests go one at a time with pauses."
+			"rationale": "Collection reads the cycles, recoveries, sleeps and workouts that app.whoop.com loads for the owner's own signed-in session, from inside that page. The first run and an expired session need the owner to sign in through the browser handoff. The first run reads the account's history in thirty-day windows; later runs re-read the last week, which WHOOP may still be scoring, and continue from there. Requests go one at a time with pauses."
 		},
-		"public_listing": { "tier": "development" }
+		"public_listing": {
+			"tier": "development",
+			"rationale": "Reads your WHOOP cycles, recoveries, sleep and workouts from the WHOOP website. The WHOOP connector reads the same and also your profile and body measurements, so use that one."
+		}
 	},
 	"streams": [
 		{

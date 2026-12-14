@@ -39,7 +39,7 @@
 			"bot_detection_sensitivity": "high",
 			"background_safe": true,
 			"assisted_after_owner_auth": true,
-			"rationale": "Reads your Claude chats live from your signed-in session as they change, along with your plan and usage limits. It asks for no export and sends no email. Collection reuses the owner's signed-in claude.ai browser session and reads the web app's own JSON endpoints; it requests no data export and sends no email. Automatic refresh is session-reuse-only: first collection and expired sessions need the owner to sign in through the browser handoff. Each run reads at most 200 changed conversations."
+			"rationale": "Collection reuses the owner's signed-in claude.ai browser session and reads the web app's own JSON endpoints; it requests no data export and sends no email. Automatic refresh is session-reuse-only: first collection and expired sessions need the owner to sign in through the browser handoff. Each run reads at most 200 changed conversations."
 		},
 		"public_listing": {
 			"tier": "preview"
