@@ -33,6 +33,7 @@ import {
 	accountStatsRecord,
 	openAccountCursor,
 } from "./index.ts";
+import { validateRecord } from "./schemas.ts";
 
 // Minimal account input shape (mirrors the connector's internal YnabAccount).
 interface AccountInput {
@@ -159,6 +160,28 @@ test("accountStatsRecord: date-scoped key carries the day's balances", () => {
 	assert.equal(rec.balance, 123_456);
 	assert.equal(rec.cleared_balance, 100_000);
 	assert.equal(rec.uncleared_balance, 0);
+});
+
+test("accountStatsRecord: carries the account name from the same account object", () => {
+	const rec = accountStatsRecord(
+		acct({ name: "Joint Checking" }),
+		BUDGET_A,
+		"2026-06-03",
+	);
+	assert.equal(rec.account_name, "Joint Checking");
+	assert.equal(validateRecord("account_stats", rec).ok, true);
+});
+
+test("accountStatsRecord: an account with no name gets null, not a guess", () => {
+	for (const name of ["", undefined]) {
+		const rec = accountStatsRecord(
+			acct({ name: name as unknown as string }),
+			BUDGET_A,
+			"2026-06-03",
+		);
+		assert.equal(rec.account_name, null);
+		assert.equal(validateRecord("account_stats", rec).ok, true);
+	}
 });
 
 test("accountStatsRecord: a later day produces a distinct key (time series, not overwrite)", () => {
