@@ -9,7 +9,7 @@
 	},
 	"connector_key": "ynab",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-	"version": "0.3.40",
+	"version": "0.3.41",
 	"display_name": "YNAB",
 	"brand": {
 		"icon": "icon.svg",
@@ -312,6 +312,7 @@
 		},
 		{
 			"name": "account_stats",
+			"required": true,
 			"description": "Daily balance snapshot for each account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
 			"display": {
 				"label": "Your daily account balances",
@@ -326,6 +327,11 @@
 					},
 					"account_id": {
 						"type": "string"
+					},
+					"account_name": {
+						"type": ["string", "null"],
+						"description": "Name of the account at the time of the snapshot, from the same run's account list. Null when YNAB returned no name.",
+						"x_pdpp_role": "primary-title"
 					},
 					"budget_id": {
 						"type": "string"
