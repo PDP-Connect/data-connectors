@@ -6656,7 +6656,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.39",
+				"version": "0.3.40",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -6847,6 +6847,10 @@
 									"type": ["string", "null"],
 									"x_pdpp_role": "primary-title"
 								},
+								"prose": {
+									"type": ["string", "null"],
+									"description": "The text a person would search for: the user's typed prompt or the assistant's text reply. Null for tool calls, tool results, meta and system entries, and compaction summaries."
+								},
 								"timestamp": {
 									"type": ["string", "null"],
 									"format": "date-time",
@@ -6901,7 +6905,7 @@
 									"user_type",
 									"agent_id"
 								],
-								"semantic_fields": ["content"]
+								"semantic_fields": ["prose"]
 							},
 							"range_filters": {
 								"timestamp": ["gte", "gt", "lte", "lt"]
@@ -7013,12 +7017,7 @@
 						],
 						"query": {
 							"search": {
-								"lexical_fields": [
-									"event_type",
-									"hook_name",
-									"content_preview"
-								],
-								"semantic_fields": ["content_preview"]
+								"lexical_fields": ["event_type", "hook_name", "content_preview"]
 							},
 							"range_filters": {
 								"timestamp": ["gte", "gt", "lte", "lt"],
@@ -7757,7 +7756,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.23",
+				"version": "0.3.24",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -8065,8 +8064,7 @@
 						],
 						"query": {
 							"search": {
-								"lexical_fields": ["name", "arguments", "output_preview"],
-								"semantic_fields": ["arguments", "output_preview"]
+								"lexical_fields": ["name", "arguments", "output_preview"]
 							},
 							"range_filters": {
 								"timestamp": ["gte", "gt", "lte", "lt"]
