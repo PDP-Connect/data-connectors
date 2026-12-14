@@ -64,7 +64,8 @@ function assertSafeRecognisableSvg(source, filename) {
 // No vector exists for three brands' small marks, so these were traced from the
 // owner's own raster icon, keeping only the white shape:
 //   heb           the "H" of the H-E-B app icon, from its App Store listing
-//                 (512 px JPEG); traced from the PNG/JPEG as a 12-point polygon
+//                 https://apps.apple.com/us/app/my-h-e-b/id1477891300
+//                 (512 px JPEG artwork); traced from the PNG/JPEG as a 12-point polygon
 //                 measured from the shape's edges
 //   oura*         the ring with a bar above it ("Ō") of the Oura app icon,
 //                 https://ouraring.com/assets/icons/apple-touch-icon.png;
