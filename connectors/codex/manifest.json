@@ -317,8 +317,7 @@
 			],
 			"query": {
 				"search": {
-					"lexical_fields": ["name", "arguments", "output_preview"],
-					"semantic_fields": ["arguments", "output_preview"]
+					"lexical_fields": ["name", "arguments", "output_preview"]
 				},
 				"range_filters": {
 					"timestamp": ["gte", "gt", "lte", "lt"]

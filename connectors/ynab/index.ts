@@ -806,6 +806,9 @@ export function accountStatsRecord(
 	return {
 		id: `${a.id}:${observedOn}`,
 		account_id: a.id,
+		// Name from the same account object this run fetched; null when the API
+		// returned none, never inferred from another source.
+		account_name: a.name || null,
 		budget_id: budgetId,
 		observed_on: observedOn,
 		balance: a.balance,
