@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.42",
+				"version": "0.2.43",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -4414,7 +4414,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.36",
+				"version": "0.2.37",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -5030,7 +5030,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.36",
+				"version": "0.3.37",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -9613,7 +9613,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.40",
+				"version": "0.2.41",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -15813,7 +15813,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.41",
+				"version": "0.6.42",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -22828,7 +22828,7 @@
 				},
 				"connector_key": "reddit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/reddit",
-				"version": "0.4.21",
+				"version": "0.4.22",
 				"display_name": "Reddit",
 				"brand": {
 					"icon": "icon.svg",
@@ -29346,7 +29346,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.36",
+				"version": "0.2.37",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -30021,7 +30021,7 @@
 				},
 				"connector_key": "venmo",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-				"version": "0.2.41",
+				"version": "0.2.42",
 				"display_name": "Venmo",
 				"brand": {
 					"icon": "icon.svg",
@@ -31236,7 +31236,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.57",
+				"version": "0.3.58",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",

@@ -26,6 +26,7 @@ import type {
 } from "../connector-runtime.ts";
 import type { CaptureSession } from "../fixture-capture.ts";
 import { locatorIsUsable } from "./locator-helpers.ts";
+import { hideTypedValues } from "./typed-values.ts";
 
 const DASHBOARD_URL = "https://www.usaa.com/my/usaa";
 const LOGIN_URL = "https://www.usaa.com/my/logon";
@@ -634,7 +635,7 @@ function usaaAssistHooks({
 	};
 }
 
-export async function ensureUsaaSession({
+async function signInToUsaa({
 	assist,
 	capture,
 	completeAssistance,
@@ -782,3 +783,5 @@ export async function ensureUsaaSession({
 		`USAA login completed but no verified authenticated dashboard session was detected (classification=${classification}). url=${page.url()} inputs=${JSON.stringify(inputs)} body-preview=${trimForDiagnostic(finalText, 300)}`,
 	);
 }
+
+export const ensureUsaaSession = hideTypedValues(signInToUsaa);
