@@ -34,7 +34,8 @@
 			"rationale": "Twitter/X archive must be requested from the platform; refresh cannot run in the background."
 		},
 		"public_listing": {
-			"tier": "development"
+			"tier": "development",
+			"rationale": "Imports your posts and direct messages from the archive file you download from X's settings. The other X connector reads your profile, posts, likes and bookmarks from your signed-in account instead."
 		}
 	},
 	"streams": [
