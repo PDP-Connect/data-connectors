@@ -55,7 +55,6 @@ export const PRODUCTION_READY_CONNECTORS: Record<string, { testFile: string }> =
 		whatsapp: { testFile: "connectors/whatsapp/integration.test.ts" },
 		whoop: { testFile: "connectors/whoop/integration.test.ts" },
 		ynab: { testFile: "connectors/ynab/integration.test.ts" },
-		anthropic: { testFile: "connectors/anthropic/integration.test.ts" },
 		meta: { testFile: "connectors/meta/integration.test.ts" },
 		youtube: { testFile: "connectors/youtube/index.test.ts" },
 		spotify: { testFile: "connectors/spotify/schemas.test.ts" },
@@ -87,6 +86,8 @@ export const KNOWN_SCAFFOLD_CONNECTORS = [
  * or Supported; the conformance test keeps the rosters disjoint.
  */
 export const REAL_UNLISTED_CONNECTORS: Record<string, { testFile: string }> = {
+	// Tier development since the live Claude connector is the one offered.
+	anthropic: { testFile: "connectors/anthropic/integration.test.ts" },
 	readwise: { testFile: "connectors/readwise/index.test.ts" },
 	// Tier development. The oracle is the end-to-end protocol test, matching
 	// strava.

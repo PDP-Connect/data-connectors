@@ -52,7 +52,7 @@
 		},
 		"public_listing": {
 			"tier": "development",
-			"rationale": "Imports the data export Claude emails you. The offered Claude connector reads the same chats live and needs no export, so use that one."
+			"rationale": "Imports your conversations from a Claude data export instead of reading them from your signed-in account."
 		}
 	},
 	"streams": [
