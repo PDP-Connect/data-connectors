@@ -431,9 +431,9 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.88",
+				"version": "0.2.87",
 				"protocol_capabilities": ["BLOB"],
-				"display_name": "Claude",
+				"display_name": "Claude (Anthropic)",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#D97757"
@@ -475,7 +475,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "high",
 						"background_safe": false,
-						"rationale": "Imports your Claude data export: conversations, messages, projects and project documents. Claude emails you each time it prepares an export, so a new one is requested at most once every 24 hours. Reading it needs a signed-in Claude browser session; background polling risks lockouts."
+						"rationale": "Claude.ai conversations are browser-scraped behind a login wall; background polling risks lockouts."
 					},
 					"public_listing": {
 						"tier": "preview"
