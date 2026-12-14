@@ -1038,7 +1038,11 @@ test("Steam protocol execution: required endpoint 401 remains a failed DONE", as
 		assert.equal(done?.type, "DONE");
 		if (done?.type === "DONE") {
 			assert.equal(done.status, "failed");
-			assert.equal(done.error?.message, "steam_auth_failed");
+			assert.equal(
+				done.error?.message,
+				"Steam did not accept the API key, so add a new one.",
+			);
+			assert.equal(done.error?.recovery_hint, "refresh_credentials");
 			assert.equal(done.error?.retryable, false);
 		}
 	} finally {

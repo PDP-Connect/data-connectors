@@ -63,11 +63,13 @@ import {
 import type { Page } from "playwright";
 import type { AdaptiveLaneRunContext } from "../../packages/polyfill-connectors/src/adaptive-lane.ts";
 import { CHATGPT_STORED_CREDENTIAL_REJECTED_MESSAGE } from "../../packages/polyfill-connectors/src/auto-login/chatgpt.ts";
+import { setConnectorDiagnosticSink } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	type CollectContext,
 	type EmittedMessage,
 	makeEmitRecord as makeRuntimeEmitRecord,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { isOnePlainSentence } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { ProviderBudgetController } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import {
 	type EmittedRecord,
@@ -431,7 +433,7 @@ test("normalizeChatGptTerminalError maps pre-progress auth failures to refresh_c
 		}),
 		{
 			code: "credential_rejected",
-			message: `chatgpt_preprogress_failure: refresh_credentials: ${CHATGPT_STORED_CREDENTIAL_REJECTED_MESSAGE}`,
+			message: "ChatGPT did not accept the saved sign-in, so sign in again.",
 			recovery_hint: "refresh_credentials",
 			retryable: false,
 		},
@@ -443,8 +445,7 @@ test("normalizeChatGptTerminalError maps pre-progress auth failures to refresh_c
 			retryable: true,
 		}),
 		{
-			message:
-				"chatgpt_preprogress_failure: refresh_credentials: chatgpt_session_failed: apiFetch got 401 on GET [redacted-path] (auth - not retryable)",
+			message: "Sign in to ChatGPT again.",
 			recovery_hint: "refresh_credentials",
 			retryable: false,
 		},
@@ -456,8 +457,7 @@ test("normalizeChatGptTerminalError maps pre-progress auth failures to refresh_c
 			retryable: false,
 		}),
 		{
-			message:
-				"chatgpt_preprogress_failure: refresh_credentials: chatgpt_session_failed: chatgpt_session_required: ChatGPT session is not active; start an owner-attended manual refresh to repair authentication.",
+			message: "Sign in to ChatGPT again.",
 			recovery_hint: "refresh_credentials",
 			retryable: false,
 		},
@@ -475,7 +475,7 @@ for (const code of CHATGPT_MANUAL_ACTION_ERROR_CODES) {
 		assert.deepEqual(
 			normalizeChatGptTerminalError({ message: code, retryable: false }),
 			{
-				message: `chatgpt_preprogress_failure: manual_action_required: ${code}`,
+				message: "Finish the ChatGPT check in the secure browser.",
 				recovery_hint: "manual_action_required",
 				retryable: false,
 			},
@@ -494,7 +494,10 @@ test("normalizeChatGptTerminalError does not read the runtime's session_failed p
 		retryable: false,
 	});
 	assert.equal(unexpectedUi.recovery_hint, "manual_action_required");
-	assert.doesNotMatch(unexpectedUi.message, /refresh_credentials/u);
+	assert.equal(
+		unexpectedUi.message,
+		"Finish the ChatGPT check in the secure browser.",
+	);
 
 	// The pre-fix shape of the same incident: a fill on a hidden input timed
 	// out. A timeout says nothing about the credential.
@@ -504,7 +507,7 @@ test("normalizeChatGptTerminalError does not read the runtime's session_failed p
 		retryable: false,
 	});
 	assert.notEqual(fillTimeout.recovery_hint, "refresh_credentials");
-	assert.doesNotMatch(fillTimeout.message, /refresh_credentials/u);
+	assert.ok(isOnePlainSentence(fillTimeout.message));
 });
 
 test("normalizeChatGptTerminalError maps a generic visible challenge to manual action", () => {
@@ -516,52 +519,57 @@ test("normalizeChatGptTerminalError maps a generic visible challenge to manual a
 	assert.equal(normalized.retryable, false);
 });
 
-test("normalizeChatGptTerminalError bounds and redacts parser/runtime diagnostics", () => {
-	const normalized = normalizeChatGptTerminalError({
-		message: `parser error for user@example.com with access_token=secret-token and {"access_token":"json-secret"} at https://chatgpt.com/backend-api/conversation/abc ${"x".repeat(400)}`,
-		retryable: false,
+/** Runs `body` and returns the technical run-log lines it wrote. */
+function stopDiagnostics(body: () => void): string[] {
+	const lines: string[] = [];
+	setConnectorDiagnosticSink((line) => {
+		lines.push(line);
 	});
-	assert.equal(normalized.retryable, false);
-	assert.equal(normalized.recovery_hint, "retry_on_connector_upgrade");
+	try {
+		body();
+	} finally {
+		setConnectorDiagnosticSink(undefined);
+	}
+	return lines;
+}
+
+test("normalizeChatGptTerminalError keeps the owner's words plain and puts bounded, redacted detail in the run log", () => {
+	let normalized: ReturnType<typeof normalizeChatGptTerminalError> | undefined;
+	const lines = stopDiagnostics(() => {
+		normalized = normalizeChatGptTerminalError({
+			message: `parser error for user@example.com with access_token=secret-token and {"access_token":"json-secret"} at https://chatgpt.com/backend-api/conversation/abc ${"x".repeat(400)}`,
+			retryable: false,
+		});
+	});
+	assert.equal(normalized?.retryable, false);
+	assert.equal(normalized?.recovery_hint, "retry_on_connector_upgrade");
 	assert.equal(
-		"code" in normalized,
+		normalized !== undefined && "code" in normalized,
 		false,
-		"runtime_exception fallback must not invent a code",
+		"the fallback must not invent a code",
 	);
-	assert.match(
-		normalized.message,
-		/^chatgpt_preprogress_failure: runtime_exception: /,
-	);
-	assert.ok(!normalized.message.includes("user@example.com"));
-	assert.ok(!normalized.message.includes("secret-token"));
-	assert.ok(!normalized.message.includes("json-secret"));
-	assert.ok(!normalized.message.includes("https://chatgpt.com"));
-	assert.ok(
-		normalized.message.length <=
-			"chatgpt_preprogress_failure: runtime_exception: ".length + 240,
-	);
+	assert.equal(normalized?.message, "ChatGPT could not finish this sync.");
+	const log = lines.join("\n");
+	assert.match(log, /chatgpt-diagnostic\] stopped/u);
+	assert.ok(!log.includes("user@example.com"));
+	assert.ok(!log.includes("secret-token"));
+	assert.ok(!log.includes("json-secret"));
+	assert.ok(!log.includes("https://chatgpt.com"));
 });
 
-test("normalizeChatGptTerminalError redacts relative provider paths, IDs, queries, and cursors but keeps structure", () => {
-	const normalized = normalizeChatGptTerminalError({
-		message:
-			"apiFetch got 404 on /conversation/private-conversation-id?cursor=secret-cursor&query=private-query " +
-			"request_id=private-request-id conversation_id=private-conversation-id",
-		retryable: false,
+test("normalizeChatGptTerminalError redacts relative provider paths, IDs, queries, and cursors in the run log but keeps structure", () => {
+	const lines = stopDiagnostics(() => {
+		normalizeChatGptTerminalError({
+			message:
+				"apiFetch got 404 on /conversation/private-conversation-id?cursor=secret-cursor&query=private-query " +
+				"request_id=private-request-id conversation_id=private-conversation-id",
+			retryable: false,
+		});
 	});
-
-	assert.equal(normalized.recovery_hint, "retry_on_connector_upgrade");
-	assert.match(
-		normalized.message,
-		/apiFetch got 404/u,
-		"status and recovery facts remain visible",
-	);
-	assert.match(normalized.message, /\[redacted-path\]/u);
-	assert.doesNotMatch(
-		normalized.message,
-		/\$1/u,
-		"redaction replacements must not leak capture placeholders",
-	);
+	const log = lines.join("\n");
+	assert.match(log, /apiFetch got 404/u, "status facts remain visible");
+	assert.match(log, /\[redacted-path\]/u);
+	assert.doesNotMatch(log, /\$1/u, "redaction must not leak placeholders");
 	for (const secret of [
 		"private-conversation-id",
 		"secret-cursor",
@@ -569,24 +577,33 @@ test("normalizeChatGptTerminalError redacts relative provider paths, IDs, querie
 		"private-request-id",
 	]) {
 		assert.equal(
-			normalized.message.includes(secret),
+			log.includes(secret),
 			false,
 			`diagnostic must redact ${secret}`,
 		);
 	}
 });
 
-test("normalizeChatGptTerminalError omits recovery_hint when the runtime_exception fallback is retryable", () => {
+test("normalizeChatGptTerminalError gives a retryable fallback the reason DataConnect knows for a try-again stop", () => {
 	const normalized = normalizeChatGptTerminalError({
 		message: "some transient parser hiccup",
 		retryable: true,
 	});
 	assert.equal(normalized.retryable, true);
-	assert.equal("recovery_hint" in normalized, false);
-	assert.match(
-		normalized.message,
-		/^chatgpt_preprogress_failure: runtime_exception: /,
-	);
+	assert.equal(normalized.recovery_hint, "retry_by_runtime");
+	assert.ok(isOnePlainSentence(normalized.message));
+});
+
+test("normalizeChatGptTerminalError words the session-required stop as one sentence about signing in", () => {
+	// The raw message the owner saw: a compound of internal codes.
+	const normalized = normalizeChatGptTerminalError({
+		message:
+			"chatgpt_session_failed: chatgpt_session_required: ChatGPT session is not active; start an owner-attended manual refresh to repair authentication.",
+		retryable: false,
+	});
+	assert.equal(normalized.recovery_hint, "refresh_credentials");
+	assert.equal(normalized.message, "Sign in to ChatGPT again.");
+	assert.ok(isOnePlainSentence(normalized.message));
 });
 
 test("shouldKeepRetryingChatGptDetail fast-opens on bare 429 but keeps honest waits", () => {
@@ -14266,7 +14283,8 @@ for (const error of [
 	{ code: "memories_disabled" },
 	{
 		code: "memories_disabled",
-		message: "Memory is disabled by workspace policy. Ask an admin for permission.",
+		message:
+			"Memory is disabled by workspace policy. Ask an admin for permission.",
 	},
 	{ message: "Memory is blocked for this account. You can still open chats." },
 	{ type: "invalid_request_error", message: "Blocked by workspace policy" },

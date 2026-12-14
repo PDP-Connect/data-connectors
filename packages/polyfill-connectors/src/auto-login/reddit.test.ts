@@ -12,6 +12,7 @@ import type {
 	InteractionRequest,
 	InteractionResponse,
 } from "../connector-runtime.ts";
+import { isOnePlainSentence } from "../plain-stop.ts";
 import {
 	establishSession,
 	type SessionEstablishArgs,
@@ -790,7 +791,7 @@ test("ensureRedditSession hands off when optional credentials are absent", async
 		assert.equal(requests[0]?.kind, "manual_action");
 		assert.match(
 			requests[0]?.message ?? "",
-			/No optional Reddit sign-in details/,
+			/^Sign in to Reddit in the secure browser to continue\.$/,
 		);
 		assert.doesNotMatch(requests[0]?.message ?? "", /password|test-user/u);
 	});
@@ -824,7 +825,11 @@ test("ensureRedditSession emits manual_action when login inputs are blocked", as
 		assert.equal(requests.length, 1);
 		assert.equal(requests[0]?.kind, "manual_action");
 		assert.ok(requests[0]?.request_id?.startsWith("int_"));
-		assert.match(requests[0]?.message ?? "", /Cloudflare challenge/u);
+		assert.equal(
+			requests[0]?.message,
+			"Log in to reddit.com in the secure browser to continue.",
+		);
+		assert.ok(isOnePlainSentence(requests[0]?.message ?? ""));
 	});
 });
 

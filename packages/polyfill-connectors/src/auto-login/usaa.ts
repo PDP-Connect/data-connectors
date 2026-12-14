@@ -19,6 +19,7 @@ import type {
 } from "@pdpp/connector-protocol/connector-runtime-protocol";
 import type { BrowserContext, Locator, Page } from "playwright";
 import { manualBrowserLogin } from "../browser-handoff.ts";
+import { connectorDiagnostic } from "../connector-diagnostic.ts";
 import type {
 	InteractionRequest,
 	InteractionResponse,
@@ -62,12 +63,14 @@ const USAA_LOGIN_ACTION_NAME = /^(Log in|Log On)$/i;
 const USAA_ORIGIN = "https://www.usaa.com";
 const MEMBER_ID_INPUT = 'input[name="memberId"]';
 const MAX_OTP_ATTEMPTS = 3;
+// One plain sentence each. What the connector saw (a source-unavailable page,
+// a recovery outcome, a missing control) is technical detail and goes to the
+// run log through `connectorDiagnostic`, never into these words.
 const MANUAL_LOGIN_MESSAGE =
-	"USAA could not finish sign-in automatically; open the browser to continue. The import resumes when sign-in succeeds.";
-const MANUAL_LOGIN_WITHOUT_CREDENTIALS_MESSAGE =
-	"No optional USAA sign-in details were provided. Sign in to USAA in the secure browser. The import continues automatically when the session is ready.";
+	"Sign in to USAA in the secure browser to continue.";
+const MANUAL_LOGIN_WITHOUT_CREDENTIALS_MESSAGE = MANUAL_LOGIN_MESSAGE;
 const MANUAL_LOGIN_MESSAGE_CHOICE_MISSING =
-	"USAA asked for a security code but the connector could not find the control that sends it, so it did not request one. Choose how to receive your code in the secure browser and finish sign-in. The import resumes when sign-in succeeds.";
+	"Choose how to receive your USAA security code in the secure browser, then finish signing in.";
 // `classifyUsaaLoginStepFailure` returning `source_unavailable` proves only
 // that USAA's page copy matches known outage boilerplate — it does NOT prove
 // the provider is actually down. It still reaches manual_action unless this
@@ -75,9 +78,8 @@ const MANUAL_LOGIN_MESSAGE_CHOICE_MISSING =
 // when activated once, returns to USAA's same-origin member-ID form. That is a
 // proven continuation of the stored-credential flow, not a retry or an uptime
 // claim; every absent, ambiguous, foreign, or failed transition falls through
-// to the established owner handoff.
-const MANUAL_LOGIN_MESSAGE_SOURCE_UNAVAILABLE_SUFFIX =
-	" USAA's page reported its own system as unavailable, but this exact failure has recurred — if USAA works normally in your own browser, this may be an automated sign-in issue rather than a real outage.";
+// to the established owner handoff. The classification is a guess about the
+// cause, so it is logged as technical detail and never put in the owner's words.
 const STACK_TRACE_LOCATION_SUFFIX_RE = /\s+at\s+https?:\/\/\S+$/i;
 
 interface EnsureUsaaSessionArgs {
@@ -363,8 +365,8 @@ async function requestOtp(
 		kind: "otp",
 		message:
 			attempt === 1
-				? "USAA sent a 6-digit security code to your phone. Reply with the code to continue."
-				: "USAA did not accept the previous security code. Reply with the newest 6-digit USAA code to continue.",
+				? "Enter the 6-digit security code USAA sent to your phone."
+				: "Enter the newest 6-digit security code from USAA, since it did not accept the last one.",
 		schema: {
 			type: "object",
 			properties: { code: { type: "string", pattern: "^\\d{6}$" } },
@@ -595,13 +597,10 @@ async function handlePasswordFieldStall(
 		inputs,
 		url: page.url(),
 	});
-	const manualLoginMessage =
-		classification === "source_unavailable"
-			? `${MANUAL_LOGIN_MESSAGE}${MANUAL_LOGIN_MESSAGE_SOURCE_UNAVAILABLE_SUFFIX}`
-			: MANUAL_LOGIN_MESSAGE;
-	const recoveryDiagnostic = recoveryOutcome
-		? ` ${sourceUnavailableLoginRecoveryDiagnostic(recoveryOutcome)}.`
-		: "";
+	connectorDiagnostic("usaa", "sign_in_handoff", {
+		classification,
+		login_action: recoveryOutcome ?? undefined,
+	});
 	if (
 		await requestManualLoginRecovery(
 			{
@@ -611,7 +610,7 @@ async function handlePasswordFieldStall(
 				page,
 				sendInteraction,
 			},
-			`${manualLoginMessage}${recoveryDiagnostic}`,
+			MANUAL_LOGIN_MESSAGE,
 		)
 	) {
 		return "logged_in";
@@ -775,7 +774,7 @@ export async function ensureUsaaSession({
 		})
 		.catch((): InputProbe[] => []);
 	// `classification` here is a diagnostic label, not proof of provider
-	// uptime — see the comment on MANUAL_LOGIN_MESSAGE_SOURCE_UNAVAILABLE_SUFFIX.
+	// uptime — see the comment above `classifyUsaaLoginStepFailure`.
 	// It is folded into the thrown diagnostic so downstream classification/logs
 	// can see it, but it does not change what error this throws or suppress
 	// the owner-visible diagnostic that was already here.

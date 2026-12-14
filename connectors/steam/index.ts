@@ -35,12 +35,14 @@ import {
 	type CollectContext,
 	type EmittedMessage,
 	emitDetailCoverage,
+	type NormalizeTerminalError,
 	nowIso,
 	type ProgressExtra,
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { steamPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -1015,9 +1017,48 @@ export async function steamCollect({
 	}
 }
 
+/**
+ * A stopped Steam sync gives DataConnect a reason it knows (a recovery hint)
+ * and one plain sentence. The thrown text goes to the run log.
+ */
+export const normalizeSteamTerminalError: NormalizeTerminalError = plainStops(
+	"steam",
+	[
+		{
+			hint: "refresh_credentials",
+			match: /steam_auth_failed/,
+			sentence: "Steam did not accept the API key, so add a new one.",
+		},
+		{
+			hint: "manual_action_required",
+			match: /steam_forbidden_auth_or_visibility/,
+			sentence:
+				"Steam refused this request, so check the API key and that your game details are public.",
+		},
+		{
+			hint: "manual_action_required",
+			match:
+				/steam_setup_invalid|steam_setup_incomplete|steam_vanity_url_not_found|steam_profile_identity_not_found/,
+			sentence: "Enter a SteamID64 or custom Steam profile name.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match:
+				/steam_rate_limited|steam_http_5\d\d|fetch failed|ECONN|ETIMEDOUT|retryable status \d+/i,
+			sentence: "Steam did not respond, and the next sync will try again.",
+		},
+		{
+			hint: "retry_on_connector_upgrade",
+			match: /steam_response_malformed/,
+			sentence: "Steam sent an answer this connector cannot read.",
+		},
+	],
+);
+
 if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "steam",
+		normalizeTerminalError: normalizeSteamTerminalError,
 		retryablePattern: STEAM_RETRYABLE_PATTERN,
 		auth: { kind: "env", required: [["STEAM_API_KEY"]] },
 		validateRecord,
