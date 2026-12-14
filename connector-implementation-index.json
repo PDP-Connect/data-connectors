@@ -7751,13 +7751,13 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/codex",
 					"display": {
-						"name": "OpenAI Codex CLI"
+						"name": "Codex"
 					}
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.24",
-				"display_name": "OpenAI Codex CLI",
+				"version": "0.3.25",
+				"display_name": "Codex",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#10A37F"
@@ -8628,13 +8628,13 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/coros_browser",
 					"display": {
-						"name": "COROS (Browser Sign-In)"
+						"name": "COROS"
 					}
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.15",
-				"display_name": "COROS (Browser Sign-In)",
+				"version": "0.1.16",
+				"display_name": "COROS",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#F8273B"
@@ -9154,8 +9154,8 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.31",
-				"display_name": "Discord (Browser Sign-In)",
+				"version": "0.1.32",
+				"display_name": "Discord",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#5865F2"
@@ -10632,8 +10632,8 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.19",
-				"display_name": "Garmin (Browser Sign-In)",
+				"version": "0.1.20",
+				"display_name": "Garmin",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#000000"
@@ -12395,8 +12395,8 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.34",
-				"display_name": "GitHub (browser session)",
+				"version": "0.3.35",
+				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#181717"
@@ -14322,8 +14322,8 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.31",
-				"display_name": "Google Maps Timeline Import",
+				"version": "0.1.32",
+				"display_name": "Google Maps",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#4285F4"
@@ -14598,13 +14598,13 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/google_maps_data_portability",
 					"display": {
-						"name": "Google Maps Data Portability"
+						"name": "Google Maps"
 					}
 				},
 				"connector_key": "google-maps-data-portability",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps-data-portability",
-				"version": "0.1.28",
-				"display_name": "Google Maps Data Portability",
+				"version": "0.1.29",
+				"display_name": "Google Maps",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#4285F4"
@@ -14849,8 +14849,8 @@
 				},
 				"connector_key": "google-messages",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-				"version": "0.1.3",
-				"display_name": "Google Messages (via gmcli)",
+				"version": "0.1.4",
+				"display_name": "Google Messages",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#1A73E8"
@@ -16404,7 +16404,6 @@
 			}
 		},
 		{
-			"brandIcon": "./connectors/ical/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/ical",
 			"entry": "./connectors/ical/index.ts",
 			"manifest": {
@@ -16413,17 +16412,13 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/ical",
 					"display": {
-						"name": "Calendar (iCal)"
+						"name": "Calendar"
 					}
 				},
 				"connector_key": "ical",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
-				"version": "0.1.34",
-				"display_name": "Calendar (iCal)",
-				"brand": {
-					"icon": "icon.svg",
-					"background_color": "#FF3B30"
-				},
+				"version": "0.1.35",
+				"display_name": "Calendar",
 				"runtime_requirements": {
 					"bindings": {
 						"filesystem": {
@@ -16785,8 +16780,8 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.35",
-				"display_name": "iMessage (macOS)",
+				"version": "0.1.36",
+				"display_name": "iMessage",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#30D158"
@@ -18837,8 +18832,8 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.52",
-				"display_name": "Instagram (Meta)",
+				"version": "0.4.53",
+				"display_name": "Instagram",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#E1306C"
@@ -19622,8 +19617,8 @@
 				},
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-				"version": "0.1.24",
-				"display_name": "Muse (Meta)",
+				"version": "0.1.25",
+				"display_name": "Muse",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#0467DF"
@@ -20239,8 +20234,8 @@
 				},
 				"connector_key": "netflix-export",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
-				"version": "0.1.40",
-				"display_name": "Netflix Export",
+				"version": "0.1.41",
+				"display_name": "Netflix",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#E50914"
@@ -21306,8 +21301,8 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.20",
-				"display_name": "Perplexity (Browser Sign-In)",
+				"version": "0.1.21",
+				"display_name": "Perplexity",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#1FB8CD"
@@ -23625,8 +23620,8 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.50",
-				"display_name": "Shopify Shop",
+				"version": "0.2.51",
+				"display_name": "Shop",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#95BF47"
@@ -23763,8 +23758,8 @@
 				},
 				"connector_key": "signal",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/signal",
-				"version": "0.1.4",
-				"display_name": "Signal Desktop",
+				"version": "0.1.5",
+				"display_name": "Signal",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#3A76F0"
@@ -25675,8 +25670,8 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.19",
-				"display_name": "Slack (Browser Sign-In)",
+				"version": "0.1.20",
+				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#4A154B"
@@ -28179,8 +28174,8 @@
 				},
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-				"version": "0.3.25",
-				"display_name": "TikTok (Browser Sign-In)",
+				"version": "0.3.26",
+				"display_name": "TikTok",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#000000"
@@ -28923,13 +28918,13 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/twitter_archive",
 					"display": {
-						"name": "Twitter/X Archive"
+						"name": "X"
 					}
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.34",
-				"display_name": "Twitter/X Archive",
+				"version": "0.1.35",
+				"display_name": "X",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#000000"
@@ -28953,7 +28948,8 @@
 						"rationale": "Twitter/X archive must be requested from the platform; refresh cannot run in the background."
 					},
 					"public_listing": {
-						"tier": "development"
+						"tier": "development",
+						"rationale": "Imports your posts and direct messages from the archive file you download from X."
 					}
 				},
 				"streams": [
@@ -30416,8 +30412,8 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.37",
-				"display_name": "WhatsApp (chat export)",
+				"version": "0.2.38",
+				"display_name": "WhatsApp",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#25D366"
@@ -30736,14 +30732,14 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/whatsapp_web",
 					"display": {
-						"name": "WhatsApp (web)",
+						"name": "WhatsApp",
 						"description": "WhatsApp chats, messages, contacts and groups, read from the signed-in WhatsApp Web page's own local stores."
 					}
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.21",
-				"display_name": "WhatsApp (web)",
+				"version": "0.1.22",
+				"display_name": "WhatsApp",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#25D366"
@@ -32078,13 +32074,13 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/whoop_browser",
 					"display": {
-						"name": "WHOOP (Browser Sign-In)"
+						"name": "WHOOP"
 					}
 				},
 				"connector_key": "whoop-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-				"version": "0.1.14",
-				"display_name": "WHOOP (Browser Sign-In)",
+				"version": "0.1.15",
+				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#000000"
@@ -32113,7 +32109,8 @@
 						"rationale": "Collection reads the cycles, recoveries, sleeps and workouts that app.whoop.com loads for the owner's own signed-in session, from inside that page. The first run and an expired session need the owner to sign in through the browser handoff. The first run reads the account's history in thirty-day windows; later runs re-read the last week, which WHOOP may still be scoring, and continue from there. Requests go one at a time with pauses."
 					},
 					"public_listing": {
-						"tier": "development"
+						"tier": "development",
+						"rationale": "Reads your cycles, recovery, sleep and workouts from the WHOOP website, but not your profile or body measurements."
 					}
 				},
 				"streams": [
@@ -32503,8 +32500,8 @@
 				},
 				"connector_key": "x-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-				"version": "0.1.33",
-				"display_name": "X (Browser Sign-In)",
+				"version": "0.1.34",
+				"display_name": "X",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#000000"
@@ -32536,7 +32533,7 @@
 					},
 					"public_listing": {
 						"tier": "development",
-						"rationale": "Completed a real run on a real iPhone 12 in a mobile app on 2026-10-08/09, through the real connect flow with a signed-in owner, collecting the owner's profile, posts, likes and bookmarks. Desktop, incremental second runs and Android are not verified. X's terms do not permit automated access; see the connector README for the owner's legal basis and the limits this connector keeps to."
+						"rationale": "Reads your profile, posts, likes and bookmarks from your signed-in X account."
 					}
 				},
 				"streams": [
@@ -35160,8 +35157,8 @@
 				},
 				"connector_key": "youtube-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube-takeout",
-				"version": "0.1.4",
-				"display_name": "YouTube Takeout",
+				"version": "0.1.5",
+				"display_name": "YouTube",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#FF0000"

@@ -678,22 +678,25 @@ test("whoop_browser: a manual, development-tier browser profile with no PageShim
 		"assisted_after_owner_auth" in capabilities.refresh_policy,
 		false,
 	);
-	assert.deepEqual(capabilities.public_listing, { tier: "development" });
+	assert.equal(capabilities.public_listing.tier, "development");
+	// Same name and way of adding as WHOOP, so its development note must say
+	// how it differs in one plain sentence.
+	assert.match(String(capabilities.public_listing.rationale), /^[^.]+\.$/);
 	for (const key of ["auth", "setup", "credential_capture"]) {
 		assert.equal(key in manifest, false, key);
 		assert.equal(key in capabilities, false, `capabilities.${key}`);
 	}
 });
 
-test("whoop_browser: its own source, named apart from WHOOP and from the upstream profile", () => {
+test("whoop_browser: its own source with the plain service name, kept out of the offered list", () => {
 	assert.equal(
 		manifest.source.id,
 		"https://registry.pdpp.dev/sources/whoop_browser",
 	);
-	assert.notEqual(manifest.source.display.name.trim(), "WHOOP");
 	assert.notEqual(manifest.source.id, upstreamWhoop.source.id);
-	assert.notEqual(
-		manifest.source.display.name,
-		upstreamWhoop.source.display.name,
-	);
+	// Connectors are named for the service only; the two WHOOP connectors
+	// share the name, so at most one of them may be offered.
+	assert.equal(manifest.source.display.name, "WHOOP");
+	assert.equal(manifest.source.display.name, upstreamWhoop.source.display.name);
+	assert.equal(manifest.capabilities.public_listing.tier, "development");
 });

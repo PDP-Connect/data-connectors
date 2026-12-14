@@ -3,12 +3,12 @@
 	"connector_id": "https://registry.pdpp.dev/connectors/whoop-browser",
 	"source": {
 		"id": "https://registry.pdpp.dev/sources/whoop_browser",
-		"display": { "name": "WHOOP (Browser Sign-In)" }
+		"display": { "name": "WHOOP" }
 	},
 	"connector_key": "whoop-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-	"version": "0.1.14",
-	"display_name": "WHOOP (Browser Sign-In)",
+	"version": "0.1.15",
+	"display_name": "WHOOP",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#000000"
@@ -32,7 +32,10 @@
 			"background_safe": false,
 			"rationale": "Collection reads the cycles, recoveries, sleeps and workouts that app.whoop.com loads for the owner's own signed-in session, from inside that page. The first run and an expired session need the owner to sign in through the browser handoff. The first run reads the account's history in thirty-day windows; later runs re-read the last week, which WHOOP may still be scoring, and continue from there. Requests go one at a time with pauses."
 		},
-		"public_listing": { "tier": "development" }
+		"public_listing": {
+			"tier": "development",
+			"rationale": "Reads your cycles, recovery, sleep and workouts from the WHOOP website, but not your profile or body measurements."
+		}
 	},
 	"streams": [
 		{

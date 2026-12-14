@@ -623,7 +623,7 @@ test("garmin_browser: its own source, told apart from every other profile by its
 		id: "https://registry.pdpp.dev/sources/garmin_browser",
 		display: { name: "Garmin" },
 	});
-	assert.equal(manifest.display_name, "Garmin (Browser Sign-In)");
+	assert.equal(manifest.display_name, "Garmin");
 	const connectors = new URL("../", import.meta.url);
 	for (const dir of readdirSync(connectors, { withFileTypes: true })) {
 		if (!dir.isDirectory() || dir.name === "garmin_browser") continue;

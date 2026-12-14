@@ -7,8 +7,8 @@
 	},
 	"connector_key": "garmin-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-	"version": "0.1.19",
-	"display_name": "Garmin (Browser Sign-In)",
+	"version": "0.1.20",
+	"display_name": "Garmin",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#000000"

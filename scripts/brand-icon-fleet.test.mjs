@@ -77,7 +77,9 @@ function assertSafeRecognisableSvg(source, filename) {
 //                 points
 // A connector with no legitimately available mark is listed here and declares
 // no `brand`, so consumers fall back to the monogram instead of an invented logo.
-const CONNECTORS_WITHOUT_A_BRAND_MARK = new Set([]);
+//   ical          reads any calendar's .ics file or subscription feed, so no one
+//                 calendar app's logo (it had Apple's) describes it
+const CONNECTORS_WITHOUT_A_BRAND_MARK = new Set(["ical.json"]);
 
 function assertRealBrandMarkShape(source, filename) {
   const root = source.match(/^\s*<svg\b([^>]*)>/);

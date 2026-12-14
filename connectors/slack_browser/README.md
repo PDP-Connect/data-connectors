@@ -1,4 +1,4 @@
-# Slack (Browser Sign-In)
+# Slack
 
 The browser-session profile of the Slack source. The owner signs in to Slack
 in the connector's own browser; collection then calls the Slack Web API from
