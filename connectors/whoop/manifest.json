@@ -9,7 +9,7 @@
 	},
 	"connector_key": "whoop",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-	"version": "0.1.39",
+	"version": "0.1.40",
 	"display_name": "WHOOP",
 	"brand": {
 		"icon": "icon.svg",
@@ -33,7 +33,7 @@
 			"bot_detection_sensitivity": "medium",
 			"background_safe": true,
 			"assisted_after_owner_auth": true,
-			"rationale": "The owner signs in through an isolated WHOOP browser profile. A live owner run proved the full backfill and a second checkpointed run reused the saved session without prompting, so scheduled refresh reuses that session. assisted_after_owner_auth:true means a background run may ask the owner for bounded help if the session lapses."
+			"rationale": "Reads your WHOOP profile and body measurements, plus your cycles, recoveries, sleeps and workouts. The owner signs in through an isolated WHOOP browser profile. A live owner run proved the full backfill and a second checkpointed run reused the saved session without prompting, so scheduled refresh reuses that session. assisted_after_owner_auth:true means a background run may ask the owner for bounded help if the session lapses."
 		},
 		"public_listing": {
 			"tier": "supported",

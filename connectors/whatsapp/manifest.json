@@ -9,8 +9,8 @@
 	},
 	"connector_key": "whatsapp",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-	"version": "0.2.37",
-	"display_name": "WhatsApp (chat export)",
+	"version": "0.2.38",
+	"display_name": "WhatsApp",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#25D366"

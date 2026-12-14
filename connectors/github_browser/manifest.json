@@ -9,8 +9,8 @@
 	},
 	"connector_key": "github-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-	"version": "0.3.34",
-	"display_name": "GitHub (browser session)",
+	"version": "0.3.35",
+	"display_name": "GitHub",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#181717"

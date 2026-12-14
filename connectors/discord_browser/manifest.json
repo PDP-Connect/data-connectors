@@ -9,8 +9,8 @@
 	},
 	"connector_key": "discord-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-	"version": "0.1.31",
-	"display_name": "Discord (Browser Sign-In)",
+	"version": "0.1.32",
+	"display_name": "Discord",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#5865F2"
