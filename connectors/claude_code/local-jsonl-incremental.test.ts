@@ -513,7 +513,7 @@ test("M17: matching legacy mtimes establish rich state without transcript replay
 	assert.equal(
 		(migrated.states.messages as { local_jsonl_cursor_version: number })
 			.local_jsonl_cursor_version,
-		1,
+		2,
 	);
 });
 
@@ -596,7 +596,11 @@ test("M17 live legacy shape: 11,378 mtime entries baseline matching sources whil
 			file_mtimes: Record<string, number>;
 			local_jsonl_cursor_version: number;
 		};
-		assert.equal(cursor.local_jsonl_cursor_version, 1, `${stream} writes v1`);
+		assert.equal(
+			cursor.local_jsonl_cursor_version,
+			stream === "messages" ? 2 : 1,
+			`${stream} writes its current cursor version`,
+		);
 		assert.equal(
 			Object.keys(cursor.file_cursors).length,
 			60,
@@ -1035,7 +1039,7 @@ test("legacy baseline migration writes bounded private rich state", async () => 
 		file_cursors?: Record<string, unknown>;
 		session_aggregates?: Record<string, unknown>;
 	};
-	assert.equal(childCursor.local_jsonl_cursor_version, 1);
+	assert.equal(childCursor.local_jsonl_cursor_version, 2);
 	assert.equal(Object.keys(childCursor.file_cursors ?? {}).length, 2);
 	assert.equal(
 		Object.keys(sessionCursor.session_aggregates ?? {}).length,
@@ -1350,8 +1354,8 @@ test("M24: Claude mtime touch queues no transcript records while advancing its d
 		assert.equal(
 			(persistedState.messages as { local_jsonl_cursor_version?: number })
 				.local_jsonl_cursor_version,
-			1,
-			"first migration commits the child v1 cursor",
+			2,
+			"first migration commits the current child cursor",
 		);
 		assert.equal(
 			(persistedState.sessions as { local_jsonl_cursor_version?: number })
@@ -2288,4 +2292,110 @@ test("dangling transcript and session-directory symlinks report gaps on every ru
 		[],
 	);
 	assertGaps(rerun);
+});
+
+test("messages cursor v1 (before prose) forces one full re-read that emits prose for old lines", async () => {
+	const source = await makeSource();
+	const first = await run(source);
+	const fresh = first.records.filter((r) => r.stream === "messages");
+	assert.equal(fresh.length, 2);
+
+	// Same state, steady: nothing is re-read.
+	const steady = await run({ ...source, state: first.states });
+	assert.equal(steady.records.filter((r) => r.stream === "messages").length, 0);
+
+	// A cursor written before `prose` existed: v1 with the same byte offsets.
+	const oldState = {
+		...first.states,
+		messages: {
+			...(first.states.messages as Record<string, unknown>),
+			local_jsonl_cursor_version: 1,
+		},
+	};
+	const rerun = await run({ ...source, state: oldState });
+	const replayed = rerun.records.filter((r) => r.stream === "messages");
+	assert.equal(replayed.length, 2, "every old line is re-emitted once");
+	for (const record of replayed) {
+		assert.equal(record.data.prose, "x");
+	}
+	assert.equal(
+		(rerun.states.messages as { local_jsonl_cursor_version: number })
+			.local_jsonl_cursor_version,
+		2,
+	);
+
+	// After the re-read the new cursor is steady again.
+	const after = await run({ ...source, state: rerun.states });
+	assert.equal(after.records.filter((r) => r.stream === "messages").length, 0);
+});
+
+test("an attachments-only run keeps a stored v1 messages cursor so a later messages run still re-reads", async () => {
+	const source = await makeSource();
+	const first = await run(source);
+	const oldState = {
+		...first.states,
+		messages: {
+			...(first.states.messages as Record<string, unknown>),
+			local_jsonl_cursor_version: 1,
+		},
+	};
+	const attachmentsOnly = await run({
+		...source,
+		state: oldState,
+		streams: ["attachments"],
+	});
+	assert.equal(
+		(attachmentsOnly.states.messages as { local_jsonl_cursor_version: number })
+			.local_jsonl_cursor_version,
+		1,
+		"messages were not re-emitted, so the cursor stays v1",
+	);
+	const later = await run({
+		...source,
+		state: { ...oldState, messages: attachmentsOnly.states.messages },
+	});
+	const replayed = later.records.filter((r) => r.stream === "messages");
+	assert.equal(replayed.length, 2);
+	for (const record of replayed) {
+		assert.equal(record.data.prose, "x");
+	}
+});
+
+test("attachments-only runs from a v1 messages cursor stay incremental", async () => {
+	const source = await makeAttachmentSource();
+	await writeFile(
+		source.top,
+		`${transcriptLine("top-1", "2026-07-21T00:00:00Z", {
+			message: {
+				content: [{ type: "tool_use", id: "tu-1", name: "Bash", input: {} }],
+			},
+		})}\n`,
+	);
+	const first = await run({ ...source, streams: ["attachments"] });
+	assert.ok(
+		first.records.some((r) => r.stream === "attachments"),
+		"the fixture produces attachment records",
+	);
+	const v1 = {
+		messages: {
+			...(first.states.messages as Record<string, unknown>),
+			local_jsonl_cursor_version: 1,
+		},
+	};
+	const second = await run({ ...source, state: v1, streams: ["attachments"] });
+	const third = await run({
+		...source,
+		state: { messages: second.states.messages },
+		streams: ["attachments"],
+	});
+	assert.equal(
+		(third.states.messages as { local_jsonl_cursor_version: number })
+			.local_jsonl_cursor_version,
+		1,
+	);
+	assert.equal(
+		third.records.length,
+		0,
+		"the second attachments-only run from v1 emits nothing new",
+	);
 });
