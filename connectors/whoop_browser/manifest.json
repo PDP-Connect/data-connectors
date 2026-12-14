@@ -34,7 +34,7 @@
 		},
 		"public_listing": {
 			"tier": "development",
-			"rationale": "Reads your WHOOP cycles, recoveries, sleep and workouts from the WHOOP website. The WHOOP connector reads the same and also your profile and body measurements, so use that one."
+			"rationale": "Reads your cycles, recovery, sleep and workouts from the WHOOP website, but not your profile or body measurements."
 		}
 	},
 	"streams": [

@@ -42,7 +42,7 @@
 		},
 		"public_listing": {
 			"tier": "development",
-			"rationale": "Reads your X profile, posts, likes and bookmarks from your signed-in X account. The other X connector imports the archive file you download from X instead."
+			"rationale": "Reads your profile, posts, likes and bookmarks from your signed-in X account."
 		}
 	},
 	"streams": [
