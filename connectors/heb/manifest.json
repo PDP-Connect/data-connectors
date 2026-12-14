@@ -12,6 +12,7 @@
 	"version": "0.6.41",
 	"display_name": "H-E-B",
 	"brand": {
+		"icon": "icon.svg",
 		"background_color": "#E1251B"
 	},
 	"runtime_requirements": {

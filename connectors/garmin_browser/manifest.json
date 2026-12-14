@@ -10,6 +10,7 @@
 	"version": "0.1.19",
 	"display_name": "Garmin (Browser Sign-In)",
 	"brand": {
+		"icon": "icon.svg",
 		"background_color": "#000000"
 	},
 	"runtime_requirements": {

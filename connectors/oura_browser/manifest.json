@@ -12,6 +12,7 @@
   "version": "0.1.64",
   "display_name": "Oura",
   "brand": {
+    "icon": "icon.svg",
     "background_color": "#2F4A73"
   },
   "runtime_requirements": {

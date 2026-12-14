@@ -4125,6 +4125,7 @@
 			}
 		},
 		{
+			"brandIcon": "./connectors/character_ai/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/character-ai",
 			"entry": "./connectors/character_ai/index.ts",
 			"manifest": {
@@ -4138,9 +4139,10 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.21",
+				"version": "0.1.20",
 				"display_name": "Character.AI",
 				"brand": {
+					"icon": "icon.svg",
 					"background_color": "#000000"
 				},
 				"runtime_requirements": {
@@ -8619,6 +8621,7 @@
 			}
 		},
 		{
+			"brandIcon": "./connectors/coros_browser/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/coros-browser",
 			"entry": "./connectors/coros_browser/index.ts",
 			"manifest": {
@@ -8632,9 +8635,10 @@
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.16",
+				"version": "0.1.15",
 				"display_name": "COROS (Browser Sign-In)",
 				"brand": {
+					"icon": "icon.svg",
 					"background_color": "#F8273B"
 				},
 				"runtime_requirements": {
@@ -10616,6 +10620,7 @@
 			}
 		},
 		{
+			"brandIcon": "./connectors/garmin_browser/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/garmin-browser",
 			"entry": "./connectors/garmin_browser/index.ts",
 			"manifest": {
@@ -10632,6 +10637,7 @@
 				"version": "0.1.19",
 				"display_name": "Garmin (Browser Sign-In)",
 				"brand": {
+					"icon": "icon.svg",
 					"background_color": "#000000"
 				},
 				"runtime_requirements": {
@@ -15795,6 +15801,7 @@
 			}
 		},
 		{
+			"brandIcon": "./connectors/heb/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/heb",
 			"entry": "./connectors/heb/index.ts",
 			"manifest": {
@@ -15811,6 +15818,7 @@
 				"version": "0.6.41",
 				"display_name": "H-E-B",
 				"brand": {
+					"icon": "icon.svg",
 					"background_color": "#E1251B"
 				},
 				"runtime_requirements": {
@@ -19177,6 +19185,7 @@
 			}
 		},
 		{
+			"brandIcon": "./connectors/mountain_project/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/mountain-project",
 			"entry": "./connectors/mountain_project/index.ts",
 			"manifest": {
@@ -19190,9 +19199,10 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.12",
+				"version": "0.1.11",
 				"display_name": "Mountain Project",
 				"brand": {
+					"icon": "icon.svg",
 					"background_color": "#336799"
 				},
 				"runtime_requirements": {
@@ -20611,6 +20621,7 @@
 			}
 		},
 		{
+			"brandIcon": "./connectors/oura/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/oura",
 			"entry": "./connectors/oura/index.ts",
 			"manifest": {
@@ -20627,6 +20638,7 @@
 				"version": "0.1.37",
 				"display_name": "Oura",
 				"brand": {
+					"icon": "icon.svg",
 					"background_color": "#2F4A73"
 				},
 				"runtime_requirements": {
@@ -20947,6 +20959,7 @@
 			}
 		},
 		{
+			"brandIcon": "./connectors/oura_browser/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/oura-browser",
 			"entry": "./connectors/oura_browser/index.ts",
 			"manifest": {
@@ -20963,6 +20976,7 @@
 				"version": "0.1.64",
 				"display_name": "Oura",
 				"brand": {
+					"icon": "icon.svg",
 					"background_color": "#2F4A73"
 				},
 				"runtime_requirements": {
@@ -29086,6 +29100,7 @@
 			}
 		},
 		{
+			"brandIcon": "./connectors/uber/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/uber",
 			"entry": "./connectors/uber/index.ts",
 			"manifest": {
@@ -29099,9 +29114,10 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.44",
+				"version": "1.0.43",
 				"display_name": "Uber",
 				"brand": {
+					"icon": "icon.svg",
 					"background_color": "#000000"
 				},
 				"runtime_requirements": {
@@ -29303,6 +29319,7 @@
 			}
 		},
 		{
+			"brandIcon": "./connectors/usaa/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/usaa",
 			"entry": "./connectors/usaa/index.ts",
 			"manifest": {
@@ -29316,9 +29333,10 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.36",
+				"version": "0.2.35",
 				"display_name": "USAA",
 				"brand": {
+					"icon": "icon.svg",
 					"background_color": "#12395B"
 				},
 				"runtime_requirements": {
@@ -29976,6 +29994,7 @@
 			}
 		},
 		{
+			"brandIcon": "./connectors/venmo/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/venmo",
 			"entry": "./connectors/venmo/index.ts",
 			"manifest": {
@@ -29992,6 +30011,7 @@
 				"version": "0.2.41",
 				"display_name": "Venmo",
 				"brand": {
+					"icon": "icon.svg",
 					"background_color": "#3D95CE"
 				},
 				"runtime_requirements": {
@@ -31553,6 +31573,7 @@
 			}
 		},
 		{
+			"brandIcon": "./connectors/whoop/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/whoop",
 			"entry": "./connectors/whoop/index.ts",
 			"manifest": {
@@ -31566,9 +31587,10 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.40",
+				"version": "0.1.39",
 				"display_name": "WHOOP",
 				"brand": {
+					"icon": "icon.svg",
 					"background_color": "#000000"
 				},
 				"runtime_requirements": {
@@ -32049,6 +32071,7 @@
 			}
 		},
 		{
+			"brandIcon": "./connectors/whoop_browser/icon.svg",
 			"connectorId": "https://registry.pdpp.dev/connectors/whoop-browser",
 			"entry": "./connectors/whoop_browser/index.ts",
 			"manifest": {
@@ -32062,9 +32085,10 @@
 				},
 				"connector_key": "whoop-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-				"version": "0.1.15",
+				"version": "0.1.14",
 				"display_name": "WHOOP (Browser Sign-In)",
 				"brand": {
+					"icon": "icon.svg",
 					"background_color": "#000000"
 				},
 				"runtime_requirements": {
