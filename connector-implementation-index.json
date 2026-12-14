@@ -1152,8 +1152,8 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.3",
-				"display_name": "Claude (Live Session)",
+				"version": "0.4.4",
+				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#D97757"
@@ -10632,7 +10632,7 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.18",
+				"version": "0.1.19",
 				"display_name": "Garmin (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -15813,7 +15813,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.40",
+				"version": "0.6.41",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -20633,11 +20633,11 @@
 				},
 				"connector_key": "oura",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-				"version": "0.1.36",
+				"version": "0.1.37",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
-					"background_color": "#2F4A73"
+					"background_color": "#000000"
 				},
 				"runtime_requirements": {
 					"bindings": {
@@ -20971,11 +20971,11 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.63",
-				"display_name": "Oura (Browser Sign-In)",
+				"version": "0.1.64",
+				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
-					"background_color": "#2F4A73"
+					"background_color": "#000000"
 				},
 				"runtime_requirements": {
 					"bindings": {
@@ -27772,7 +27772,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.42",
+				"version": "1.0.43",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -27979,8 +27979,8 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.61",
-				"display_name": "Strava (Browser Sign-In)",
+				"version": "0.1.62",
+				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#FC4C02"
@@ -30006,7 +30006,7 @@
 				},
 				"connector_key": "venmo",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-				"version": "0.2.40",
+				"version": "0.2.41",
 				"display_name": "Venmo",
 				"brand": {
 					"icon": "icon.svg",
