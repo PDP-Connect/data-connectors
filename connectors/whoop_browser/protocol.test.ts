@@ -681,7 +681,7 @@ test("whoop_browser: a manual, development-tier browser profile with no PageShim
 	assert.equal(capabilities.public_listing.tier, "development");
 	// Same name and way of adding as WHOOP, so its development note must say
 	// how it differs in one plain sentence.
-	assert.match(capabilities.public_listing.rationale, /^[^.]+\.$/);
+	assert.match(String(capabilities.public_listing.rationale), /^[^.]+\.$/);
 	for (const key of ["auth", "setup", "credential_capture"]) {
 		assert.equal(key in manifest, false, key);
 		assert.equal(key in capabilities, false, `capabilities.${key}`);
