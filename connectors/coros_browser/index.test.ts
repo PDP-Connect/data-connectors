@@ -1129,6 +1129,72 @@ test("collect: a failed history window resumes at its first unread day", async (
 	);
 });
 
+/** One good day and one unreadable day inside the same older window (20 Aug to 16 Sep 2026). */
+function oldWindowWithBadRow() {
+	const data = fixtureData();
+	const template = data.days[0] as Record<string, unknown>;
+	data.days.push(
+		{ ...template, happenDay: "20260901" },
+		{ ...template, happenDay: "20260902.5" },
+	);
+	return data;
+}
+
+test("collect: an older window with one unreadable row is read again before history moves past it", async () => {
+	const data = oldWindowWithBadRow();
+	const { page } = fakePage(corosApi(data));
+	const first = context(page, { daily_metrics: undefined });
+	await collectCorosBrowser(first.ctx, FAST, NOW);
+	assert.ok(idsOf(first.records, "daily_metrics").includes("2026-09-01"));
+	assert.deepEqual(skipsOf(first.messages), [
+		[
+			"daily_metrics",
+			"collection_interrupted",
+			{ action: "retry_by_runtime", retryable: true },
+		],
+	]);
+	const saved = statesOf(first.messages).daily_metrics as DayCursor;
+	assert.equal(saved.history_from, "2026-09-17");
+
+	// The bad row is corrected: the next run reads that window again and finishes.
+	const template = data.days[0] as Record<string, unknown>;
+	data.days[data.days.length - 1] = { ...template, happenDay: "20260902" };
+	const second = context(
+		page,
+		{ daily_metrics: undefined },
+		statesOf(first.messages),
+	);
+	await collectCorosBrowser(second.ctx, FAST, NOW);
+	assert.ok(idsOf(second.records, "daily_metrics").includes("2026-09-02"));
+	assert.deepEqual(skipsOf(second.messages), []);
+	assert.equal(
+		(statesOf(second.messages).daily_metrics as DayCursor).history_from,
+		"2016-01-01",
+	);
+});
+
+test("collect: an older window whose row stays unreadable is released after one more read", async () => {
+	const data = oldWindowWithBadRow();
+	const { page } = fakePage(corosApi(data));
+	const first = context(page, { daily_metrics: undefined });
+	await collectCorosBrowser(first.ctx, FAST, NOW);
+	assert.equal(skipsOf(first.messages).length, 1);
+	const second = context(
+		page,
+		{ daily_metrics: undefined },
+		statesOf(first.messages),
+	);
+	await collectCorosBrowser(second.ctx, FAST, NOW);
+	assert.deepEqual(skipsOf(second.messages), []);
+	assert.ok(
+		second.messages.some((m) => m.type === "PROGRESS" && m.count === 1),
+	);
+	assert.equal(
+		(statesOf(second.messages).daily_metrics as DayCursor).history_from,
+		"2016-01-01",
+	);
+});
+
 test("collect: planned workouts walk the full past plan history", async () => {
 	const { page, paths } = fakePage(corosApi());
 	const { ctx, messages, records } = context(page, {

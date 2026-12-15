@@ -1848,7 +1848,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/coros_browser/index.ts",
-			line: 934,
+			line: 949,
 			column: 8,
 			category: "ordered_protocol_emission",
 			note: "collectDays(): each record emitted in order before the stream's STATE.",
@@ -1862,21 +1862,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/coros_browser/index.ts",
-			line: 788,
+			line: 800,
 			column: 19,
 			category: "dependent_pagination",
 			note: "readWindow(): the activity list's next page is read only while the last one was not empty and was below COROS's page count (or, without one, came back full).",
 		},
 		{
 			path: "connectors/coros_browser/index.ts",
-			line: 906,
+			line: 920,
 			column: 16,
 			category: "provider_pacing_backpressure",
 			note: "collectDays(): windows read one at a time in plan order, so the cursor moves only over days read through and the run's request budget holds.",
 		},
 		{
 			path: "connectors/coros_browser/index.ts",
-			line: 1019,
+			line: 1051,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collectCorosBrowser(): a stopped run reports each remaining stream's SKIP_RESULT in stream order.",

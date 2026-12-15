@@ -510,6 +510,11 @@ export interface DayCursor {
 	floor: string;
 	history_from: string;
 	next_day: string;
+	/**
+	 * An older window that had an unreadable row and was held back once: it is read again, and
+	 * if the row is still unreadable the walk moves past it (the bad row is counted, not looped on).
+	 */
+	retry?: { from: string; to: string };
 }
 type Range = { since?: string; until?: string };
 
@@ -546,7 +551,12 @@ export function readCursor(value: unknown): DayCursor | null {
 	}
 	if (v !== CURSOR_VERSION || !isDay(history_from)) return null;
 	if (history_from < floor || history_from > next_day) return null;
-	return { v: CURSOR_VERSION, floor, history_from, next_day };
+	const held = (value as { retry?: { from?: unknown; to?: unknown } }).retry;
+	const retry =
+		held && isDay(held.from) && isDay(held.to) && held.from <= held.to
+			? { retry: { from: held.from, to: held.to } }
+			: {};
+	return { v: CURSOR_VERSION, floor, history_from, next_day, ...retry };
 }
 
 /** One window of a plan, and which part of the delivered interval reading it extends. */
@@ -570,7 +580,9 @@ export interface DayPlan {
 
 /**
  * Pure: one stream's plan. A grant's instants become days with a day of slack each side, for the
- * owner's time zone; the runtime still holds every record to the grant itself. Without a grant
+ * owner's time zone; the runtime still holds every record to the grant itself, so the request
+ * reads a day more than the grant for date-valued streams too (only activities also get a local
+ * check against the grant end here). Without a grant
  * start every stream's floor is HISTORY_FLOOR. Activities walk forward from the floor (or from
  * the overlap before their cursor). Daily metrics and planned workouts read their newest days
  * first, then any gap since their cursor, then history windows newest-to-oldest below what an
@@ -879,9 +891,10 @@ async function collectDays(
 	today: string,
 ): Promise<Failure | null> {
 	const range = ctx.requested.get(stream)?.time_range;
+	const previousCursor = readCursor(ctx.state[stream]);
 	const plan = planDays(
 		stream,
-		readCursor(ctx.state[stream]),
+		previousCursor,
 		range,
 		ctx.collectionMode === "full_refresh",
 		today,
@@ -899,6 +912,7 @@ async function collectDays(
 	let readTo: string | null = null;
 	let historyFrom = plan.history_from;
 	let nextDay = plan.kept;
+	let retry = plan.kept !== undefined ? previousCursor?.retry : undefined;
 	const recentFrom = plan.windows.find((w) => w.kind === "recent")?.from;
 	const gapPending = plan.windows.some((w) => w.kind === "gap");
 	const seen = new Set<string>();
@@ -912,6 +926,7 @@ async function collectDays(
 		// the overlap rereads recent rows. A window whose every row is bad looks like a changed
 		// shape rather than a bad row, so it stops here and keeps the cursor before it.
 		let readable = 0;
+		const unreadableBefore = unreadable;
 		for (const record of read.built) {
 			if (record === null) {
 				unreadable += 1;
@@ -943,8 +958,24 @@ async function collectDays(
 		}
 		// An empty window advances the walk like any other; only a failed or cut window stops
 		// it, leaving the cursor at that window's first unread day for the next run.
+		if (
+			window.kind === "history" &&
+			unreadable > unreadableBefore &&
+			!(retry && retry.from === window.from && retry.to === window.to)
+		) {
+			// An older window with an unreadable row: keep history_from above it and read it
+			// once more next run. A second read that still finds the row bad moves on.
+			retry = { from: window.from, to: window.to };
+			failure = {
+				ok: false,
+				reason: "collection_interrupted",
+				message: "Some rows of one older window could not be read yet.",
+			};
+			break;
+		}
 		if (window.kind === "history") {
 			historyFrom = window.from;
+			if (retry && window.from <= retry.from) retry = undefined;
 		} else if (window.kind === "gap") {
 			nextDay = addDays(window.to, 1);
 			if (recentFrom !== undefined && nextDay >= recentFrom) {
@@ -968,6 +999,7 @@ async function collectDays(
 				floor: plan.floor,
 				history_from: historyFrom,
 				next_day: nextDay,
+				...(retry ? { retry } : {}),
 			};
 			await ctx.emit({ type: "STATE", stream, cursor });
 		}
