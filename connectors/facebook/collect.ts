@@ -15,14 +15,14 @@
  *      cannot be found fails the stream as `facebook_query_outdated`;
  *   4. page with the source's cursor until `has_next_page` is false.
  *
- * A list is complete only on the source's own end signal. A missing end
- * signal, a repeated cursor, a page that adds nothing new, or the page cap
- * fails the stream and writes no STATE.
+ * A list is complete only on the source's own end signal, or once every
+ * requested resource was read. A missing end signal, a repeated cursor, or
+ * a page that adds nothing new fails the stream and writes no STATE. There
+ * is no page cap: a long list is read to its end, so a later run re-reads
+ * from the top and copies any history an earlier limit skipped.
  *
- * A bounded grant narrows the walk at the source:
- *   - `since`: the timeline and the activity log list newest first, so a walk
- *     ends once a run of items older than `since` (OLDER_ITEMS_TO_STOP) closes
- *     a page; nothing after it can be in the window;
+ * A bounded grant narrows the walk at the source only where the source
+ * itself can carry the bound:
  *   - `until` (posts): the timeline query's own `beforeTime`/`afterTime` date
  *     variables carry the window, widened by a day on each side, and only when
  *     the query declares them. A bounded walk that brings no item at all, or
@@ -50,7 +50,6 @@ import {
 	type CapturedOperation,
 	type ConnectionMatcher,
 	ERROR_CLASSES,
-	edgeCreationSeconds,
 	erroredItemCount,
 	extractPreloadedPayloads,
 	extractProfileIntro,
@@ -94,25 +93,6 @@ export const NAVIGATION_DELAY_MS: readonly [number, number] = [3000, 6000];
 /** Pause after each scroll that waits for the page to ask for the next part of a list. */
 export const SCROLL_WAIT_MS: readonly [number, number] = [2500, 4000];
 export const SCROLL_ATTEMPTS = 4;
-
-export const MAX_PAGES: Readonly<Record<string, number>> = {
-	posts: 600,
-	friends: 700,
-	groups: 200,
-	reactions: 400,
-	comments: 400,
-};
-
-/**
- * A walk under `since` ends when this many items in a row, closing a page,
- * are older than `since`. More than one page of each list, so a single item
- * out of order (a pinned or back-dated post) cannot end it early.
- */
-export const OLDER_ITEMS_TO_STOP: Readonly<Record<string, number>> = {
-	posts: 9,
-	reactions: 30,
-	comments: 30,
-};
 
 /** Slack added on each side of a time bound sent in the source's own date variables. */
 export const PUSHED_BOUND_SLACK_SECONDS = 86_400;
@@ -362,7 +342,6 @@ interface WalkPlan {
 	fromQuery?: boolean;
 	/** Variables set only when the query declares them (the source's date filters). */
 	ifDeclared?: JsonRecord;
-	maxPages: number;
 	/** Variables this stream always sets (for example the activity category). */
 	overrides: JsonRecord;
 	snapshot: PageSnapshot;
@@ -507,12 +486,6 @@ async function walkQueryPages(
 	const operation = await resolveOperation(services, plan.spec, plan.stream);
 	const match = samePagesMatcher(plan, first);
 	for (let page = 0; ; page += 1) {
-		if (page >= plan.maxPages) {
-			throw facebookError(
-				ERROR_CLASSES.incomplete,
-				`${plan.stream}: stopped after ${plan.maxPages} pages`,
-			);
-		}
 		await pause(services, REQUEST_DELAY_MS);
 		const variables = buildVariables({
 			cursor: state.cursor,
@@ -635,44 +608,21 @@ function streamGrant(ctx: CollectorContext, stream: string): StreamGrant {
 }
 
 /**
- * Decides when a newest-first walk has read all of a grant: every requested
- * id was met, or a run of OLDER_ITEMS_TO_STOP items older than `since`
- * closed a page. An item with no readable time breaks the run.
+ * Decides when a walk has read all of a grant's requested resources. Time
+ * bounds never end a walk early: ordering is not guaranteed, so stopping
+ * after older items could skip in-window history and still report complete.
+ * The runtime drops records outside the grant.
  */
 class GrantStop {
-	private olderRun = 0;
 	private readonly grant: StreamGrant;
 	private readonly keyOf: (edge: unknown) => string | null;
-	private readonly observed = new Set<string>();
-	private readonly olderToStop: number;
 	private readonly pending: Set<string> | null;
 
 	/** `keyOf` gives an edge's record id when the raw edge proves it, else null. */
-	constructor(
-		grant: StreamGrant,
-		olderToStop: number,
-		keyOf: (edge: unknown) => string | null,
-	) {
+	constructor(grant: StreamGrant, keyOf: (edge: unknown) => string | null) {
 		this.grant = grant;
 		this.keyOf = keyOf;
-		this.olderToStop = olderToStop;
 		this.pending = grant.resources ? new Set(grant.resources) : null;
-	}
-
-	/** Items met again (a re-read page, a restart from the top) do not add to the older run. */
-	observeEdges(edges: readonly unknown[]): void {
-		const since = this.grant.sinceSeconds;
-		if (since === null) return;
-		for (const edge of edges) {
-			const key = this.keyOf(edge);
-			if (key !== null) {
-				if (this.observed.has(key)) continue;
-				this.observed.add(key);
-			}
-			const seconds = edgeCreationSeconds(edge);
-			this.olderRun =
-				seconds !== null && seconds < since ? this.olderRun + 1 : 0;
-		}
 	}
 
 	/**
@@ -695,10 +645,7 @@ class GrantStop {
 	}
 
 	done(): boolean {
-		if (this.pending !== null && this.pending.size === 0) return true;
-		return (
-			this.grant.sinceSeconds !== null && this.olderRun >= this.olderToStop
-		);
+		return this.pending !== null && this.pending.size === 0;
 	}
 }
 
@@ -785,11 +732,7 @@ async function collectPosts(run: StreamRun): Promise<void> {
 	const walk = async (
 		dates: JsonRecord | null,
 	): Promise<{ edges: number; unreadable: number }> => {
-		const stop = new GrantStop(
-			grant,
-			OLDER_ITEMS_TO_STOP.posts ?? 9,
-			numericKey(postIdKey),
-		);
+		const stop = new GrantStop(grant, numericKey(postIdKey));
 		let unreadable = 0;
 		const walked = await walkList(run.services, {
 			stream: "posts",
@@ -802,11 +745,9 @@ async function collectPosts(run: StreamRun): Promise<void> {
 			...(dates
 				? { fromQuery: true, ifDeclared: dates }
 				: { ifDeclared: { afterTime: null, beforeTime: null } }),
-			maxPages: MAX_PAGES.posts ?? 600,
 			stopAfterPage: () => stop.done(),
 			skipsEdge: (edge) => stop.skips(edge),
 			onEdges: async (edges) => {
-				stop.observeEdges(edges);
 				for (const edge of edges) {
 					if (stop.allMet()) break;
 					if (stop.skips(edge)) continue;
@@ -861,7 +802,7 @@ async function collectInventory(
 ): Promise<void> {
 	const counter = newTextCounter();
 	const grant = streamGrant(run.ctx, stream);
-	const stop = new GrantStop(grant, Number.POSITIVE_INFINITY, recordKey);
+	const stop = new GrantStop(grant, recordKey);
 	const seen = new Set<string>();
 	let unreadable = 0;
 	let rejected = 0;
@@ -871,7 +812,6 @@ async function collectInventory(
 		snapshot: run.snapshot,
 		viewerId: run.viewer.id,
 		overrides: {},
-		maxPages: MAX_PAGES[stream] ?? 200,
 		stopAfterPage: () => stop.done(),
 		skipsEdge: (edge) => stop.skips(edge),
 		onEdges: async (edges) => {
@@ -915,11 +855,7 @@ async function collectActivity(
 ): Promise<void> {
 	const counter = newTextCounter();
 	const grant = streamGrant(run.ctx, stream);
-	const stop = new GrantStop(
-		grant,
-		OLDER_ITEMS_TO_STOP[stream] ?? 30,
-		ACTIVITY_OPERATION.itemKey,
-	);
+	const stop = new GrantStop(grant, ACTIVITY_OPERATION.itemKey);
 	const seen = new Set<string>();
 	let unreadable = 0;
 	let rejected = 0;
@@ -929,11 +865,9 @@ async function collectActivity(
 		snapshot: run.snapshot,
 		viewerId: run.viewer.id,
 		overrides: { category_key: ACTIVITY_CATEGORIES[kind] },
-		maxPages: MAX_PAGES[stream] ?? 400,
 		stopAfterPage: () => stop.done(),
 		skipsEdge: (edge) => stop.skips(edge),
 		onEdges: async (edges) => {
-			stop.observeEdges(edges);
 			for (const edge of edges) {
 				if (stop.allMet()) break;
 				if (stop.skips(edge)) continue;
