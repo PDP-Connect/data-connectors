@@ -1088,13 +1088,9 @@ async function readHistoryVideoList(
 		rowsSeen.add(key);
 	};
 
-	// Budgets (time and scroll rounds) count from the resume anchor, not from
-	// page load: scrolling down over the already-copied prefix to reach it must
-	// not use up the budget, or a history longer than one budget could never
-	// be read past the point an earlier run reached.
-	let budgetStartedAt = startedAt;
+	// Navigation, replay and tail reads share one clock.
 	while (true) {
-		const elapsed = performance.now() - budgetStartedAt;
+		const elapsed = performance.now() - startedAt;
 		remainingMs = HISTORY_TIME_BUDGET_MS - elapsed;
 		if (remainingMs <= 0) {
 			stopReason = "time-budget";
@@ -1167,7 +1163,6 @@ async function readHistoryVideoList(
 				// a missing anchor as permission to skip an unknown prefix.
 				resumeAnchor = null;
 				resumeAnchorFound = true;
-				budgetStartedAt = performance.now();
 				unchangedRounds = 0;
 				phase = "backfill";
 				offset = 0;
@@ -1199,7 +1194,16 @@ async function readHistoryVideoList(
 				stopReason = "scroll-budget";
 				break;
 			}
+			remainingMs = HISTORY_TIME_BUDGET_MS - (performance.now() - startedAt);
+			if (remainingMs <= 0) {
+				stopReason = "time-budget";
+				break;
+			}
 			lastScrollGeometry = await scrollHistoryOnce(page, remainingMs);
+			if (performance.now() - startedAt >= HISTORY_TIME_BUDGET_MS) {
+				stopReason = "time-budget";
+				break;
+			}
 			const scrollPosition =
 				lastScrollGeometry.containerTop ?? lastScrollGeometry.windowScrollY;
 			if (resumeAnchorFound) scrollRounds += 1;
@@ -1267,6 +1271,7 @@ async function readHistoryVideoList(
 			break;
 		}
 		for (const video of rows) {
+			if (performance.now() - startedAt >= HISTORY_TIME_BUDGET_MS) break;
 			if (!video) {
 				parseGap = true;
 				stopReason = "parse-gap";
@@ -1294,7 +1299,6 @@ async function readHistoryVideoList(
 			const matchingResumeAnchor = matchesResumeAnchor;
 			if (matchingResumeAnchor) {
 				resumeAnchorFound = true;
-				budgetStartedAt = performance.now();
 				phase = "backfill";
 			}
 			if (rowsSeen.has(key)) {
@@ -1318,6 +1322,12 @@ async function readHistoryVideoList(
 	}
 	let stableEnd = false;
 	for (let refresh = 0; refresh < 3; refresh += 1) {
+		if (performance.now() - startedAt >= HISTORY_TIME_BUDGET_MS) {
+			sourceEnded = false;
+			verifiedEmpty = false;
+			if (!parseGap) stopReason = "time-budget";
+			break;
+		}
 		await responseTracker.flush();
 		if (!responseTracker.allArrivalsProcessed) continue;
 		const snapshot = {
@@ -1355,7 +1365,7 @@ async function readHistoryVideoList(
 			stopReason = "final-proof-invalidated";
 		}
 	}
-	if (!stableEnd || !responseTracker.trackingComplete) {
+	if ((!stableEnd && stopReason !== "time-budget") || !responseTracker.trackingComplete) {
 		sourceEnded = false;
 		verifiedEmpty = false;
 		evidence = { kind: "unproven", page: currentEnd };

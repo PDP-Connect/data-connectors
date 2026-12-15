@@ -603,6 +603,35 @@ test("history resumes after the last seen video checkpoint", async () => {
 	assert.equal(secondState.complete, true);
 });
 
+test("finding the history anchor does not start a second clock", async (t) => {
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	const videos = [0, 1, 2, 3].map((i) => ({
+		...VIDEO,
+		video_id: `video${i}`,
+		video_url: `https://www.youtube.com/watch?v=video${i}`,
+	}));
+	const ids: unknown[] = [];
+	const messages: Record<string, unknown>[] = [];
+	await collectYoutubeBrowser({
+		page: historyFixturePage(videos) as never,
+		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
+		state: { watch_history: { last_seen_video_id: "video1", position: 1 } },
+		emitRecord: async (_stream, data) => {
+			ids.push(data.video_id);
+			if (data.video_id === "video0") now = 179_500;
+			if (data.video_id === "video1") now = 180_100;
+		},
+		emit: async (message) => { messages.push(message as Record<string, unknown>); },
+		reportStreamFailure: async () => undefined,
+		progress: async () => undefined,
+	});
+	assert.deepEqual(ids, ["video0", "video1"]);
+	const cursor = messages.find((message) => message.type === "STATE")?.cursor as Record<string, unknown>;
+	assert.equal(cursor.complete, false);
+	assert.equal(cursor.stop_reason, "time-budget");
+});
+
 test("history checkpoints an accounted prefix but reports a pending continuation", async () => {
 	const videos = Array.from({ length: 41 }, (_, i) => ({
 		...VIDEO,
