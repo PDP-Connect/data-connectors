@@ -496,7 +496,18 @@ test("garmin_browser: sign-in and collection keep one headless Patchright page",
 				NOW,
 			);
 
-			assert.deepEqual(h.skipped, []);
+			// Day streams defer their history after ninety forward days; range
+			// streams exhaust theirs in this run.
+			assert.deepEqual(
+				h.protocolMessages
+					.filter((m) => m.type === "SKIP_RESULT")
+					.map((m) => [m.stream, m.reason]),
+				[
+					["daily_summaries", "source_limit_reached"],
+					["training_status", "source_limit_reached"],
+					["heart_rate", "source_limit_reached"],
+				],
+			);
 			for (const stream of STREAMS) {
 				assert.equal(
 					h.emitted.filter((r) => r.stream === stream).length,
@@ -505,15 +516,30 @@ test("garmin_browser: sign-in and collection keep one headless Patchright page",
 				);
 			}
 			assert.deepEqual(
-				h.protocolMessages.filter(
-					(m) => m.type === "SKIP_RESULT" || m.type === "PROGRESS",
-				),
+				h.protocolMessages.filter((m) => m.type === "PROGRESS"),
 				[],
 			);
-			const cursor = { next_day: "2026-09-22", floor: "2026-06-24" };
+			const dayCursor = { next_day: "2026-09-22", floor: "2026-06-24" };
+			const rangeCursor = {
+				next_day: "2026-09-22",
+				floor: "2025-06-25",
+				history_exhausted: true,
+			};
+			const cursors: Record<string, unknown> = {
+				daily_summaries: dayCursor,
+				sleep: rangeCursor,
+				hrv: rangeCursor,
+				training_status: dayCursor,
+				activities: rangeCursor,
+				heart_rate: dayCursor,
+			};
 			assert.deepEqual(
 				h.protocolMessages.filter((m) => m.type === "STATE"),
-				STREAMS.map((stream) => ({ type: "STATE", stream, cursor })),
+				STREAMS.map((stream) => ({
+					type: "STATE",
+					stream,
+					cursor: cursors[stream],
+				})),
 			);
 			const reads = api.slice(readsBefore);
 			assert.equal(reads[0]?.path, PROBE_PATH);
@@ -536,7 +562,7 @@ test("garmin_browser: sign-in and collection keep one headless Patchright page",
 					"/gc-api/usersummary-service/usersummary/daily?calendarDate=2026-09-21",
 				],
 			);
-			assert.equal(reads.length, 1 + 4 + 6 + 4 + 4 + 90 + 4 + 90);
+			assert.equal(reads.length, 1 + 4 + 6 + 17 + 17 + 90 + 17 + 90);
 			for (const r of reads) {
 				assert.equal(r.method, "GET", r.path);
 				assert.equal(r.session, true, r.path);

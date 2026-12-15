@@ -608,8 +608,12 @@ test("a 400, a 404 page, a 200 that is not JSON, or JSON that does not parse is 
 // ── Layer 1: the retry list ────────────────────────────────────────────────
 /** A retry span; one day when `to` is left out. */
 const span = (from: string, to = from) => ({ from, to });
-/** A first run's cursor at NOW, in the fixture account's Pacific/Auckland. */
-const CURSOR = { next_day: "2026-09-22", floor: "2026-06-24" };
+/** A history-exhausted cursor at NOW, in the fixture account's Pacific/Auckland. */
+const CURSOR = {
+	next_day: "2026-09-22",
+	floor: "2026-06-24",
+	history_exhausted: true as const,
+};
 
 test("normaliseRetry sorts, merges spans that overlap, touch or nest, keeps apart those a day apart, and leaves its input alone", () => {
 	const input = [
@@ -839,8 +843,15 @@ test("planDays keeps the retry list, and where reading it again stopped, through
 	assert.equal(Object.hasOwn(first.cursor, "retry"), false);
 	assert.deepEqual(
 		first.segments.map(({ kind }) => kind),
-		["forward"],
+		["forward", "history"],
+		"a first run plans its first history chunk below the floor",
 	);
+	assert.deepEqual(first.segments[1], {
+		kind: "history",
+		from: "2026-05-27",
+		to: "2026-06-23",
+		empty: 0,
+	});
 });
 
 test("planDays re-reads the overlap it is given before the cursor, never before the floor: a week for daily streams, for range streams from four weeks before the last run's day", () => {
@@ -1106,7 +1117,7 @@ test("planDays reads on from a re-read a start cut short only once a grant reach
 	assert.equal(reach("2026-11-10").cursor.reread, "2026-08-12");
 });
 
-test("planDays reads history from where it stopped for a start no earlier than the one it was read from, and from the start for an earlier one", () => {
+test("planDays reads grant-bounded history from where it stopped, and with no start walks a history chunk below the floor instead", () => {
 	const cursor = {
 		next_day: "2026-09-22",
 		floor: "2026-08-01",
@@ -1116,11 +1127,78 @@ test("planDays reads history from where it stopped for a start no earlier than t
 		planDays(cursor, "2026-09-21", since ? { since } : {}, false, 7)
 			.segments.filter(({ kind }) => kind === "backfill")
 			.map(({ from, to }) => [from, to]);
-	// With no start, ninety days back: 24 June.
-	assert.deepEqual(history(), [["2026-07-10", "2026-07-31"]]);
+	// With no start there is no backfill: the walk's chunk below the 1 August floor,
+	// and the saved backfill is dropped.
+	assert.deepEqual(history(), []);
+	const walk = planDays(cursor, "2026-09-21", {}, false, 7);
+	assert.deepEqual(
+		walk.segments.filter(({ kind }) => kind === "history"),
+		[{ kind: "history", from: "2026-07-04", to: "2026-07-31", empty: 0 }],
+	);
+	assert.equal(walk.cursor.backfill, undefined);
 	assert.deepEqual(history("2026-07-01"), [["2026-07-10", "2026-07-31"]]);
 	assert.deepEqual(history("2026-07-15"), [["2026-07-15", "2026-07-31"]]);
 	assert.deepEqual(history("2026-06-20"), [["2026-06-20", "2026-07-31"]]);
+});
+
+test("readCursor keeps a valid history walk or exhaustion, and drops a walk that does not read", () => {
+	const base = { next_day: "2026-09-22", floor: "2026-06-24" };
+	assert.deepEqual(
+		readCursor({ ...base, history: { to: "2026-05-26", empty: 3 } }),
+		{ ...base, history: { to: "2026-05-26", empty: 3 } },
+	);
+	assert.deepEqual(readCursor({ ...base, history_exhausted: true }), {
+		...base,
+		history_exhausted: true,
+	});
+	for (const history of [
+		{ to: "2026-06-24", empty: 0 },
+		{ to: "2026-06-25", empty: 0 },
+		{ to: "soon", empty: 0 },
+		{ to: "2026-05-26", empty: -1 },
+		{ to: "2026-05-26", empty: 13 },
+		{ to: "2026-05-26", empty: 1.5 },
+		"2026-05-26",
+		null,
+	]) {
+		assert.deepEqual(
+			readCursor({ ...base, history }),
+			base,
+			JSON.stringify(history),
+		);
+	}
+});
+
+test("planDays resumes the history walk below the floor, defers it under a start or an until that cuts the chunk, and plans none once exhausted", () => {
+	const walking = {
+		next_day: "2026-09-22",
+		floor: "2026-05-27",
+		history: { to: "2026-05-26", empty: 1 },
+	};
+	const kinds = (grant: DayRange, prev: DayCursor = walking) =>
+		planDays(prev, "2026-09-21", grant, false, 7).segments;
+	assert.deepEqual(kinds({}).at(-1), {
+		kind: "history",
+		from: "2026-04-29",
+		to: "2026-05-26",
+		empty: 1,
+	});
+	// A grant's start bounds history with a backfill instead of the walk.
+	assert.equal(
+		kinds({ since: "2026-05-01" }).some(({ kind }) => kind === "history"),
+		false,
+	);
+	// An until ending before the chunk's last day defers the walk whole.
+	assert.equal(
+		kinds({ until: "2026-05-20" }).some(({ kind }) => kind === "history"),
+		false,
+	);
+	assert.deepEqual(kinds({}, { ...walking, history_exhausted: true }).at(-1), {
+		kind: "forward",
+		from: "2026-09-15",
+		to: "2026-09-21",
+		since: "2026-05-27",
+	});
 });
 
 test("readCursor keeps a grant's instants that parse, and starts afresh from one that does not, keeping only its retry list", () => {
