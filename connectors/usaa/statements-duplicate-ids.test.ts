@@ -9,6 +9,7 @@
  */
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
@@ -18,6 +19,7 @@ import {
 } from "../../packages/polyfill-connectors/src/statement-hydration-carry-forward.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
+	buildIndexRows,
 	type EmitDeps,
 	emitStatementRecords,
 	type HydrationSummary,
@@ -94,6 +96,10 @@ async function run(
 	return {
 		records: harness.emitted.filter((r) => r.stream === "statements"),
 		hydration: readPriorStatementHydration(state?.cursor),
+		skip: messages.find(
+			(m) => m.type === "SKIP_RESULT" && m.stream === "statements",
+		),
+		state,
 		coverage,
 	};
 }
@@ -124,6 +130,53 @@ for (const [orderName, results] of ORDERS) {
 		});
 	}
 }
+
+test("two distinct bodies under the same display id report partial without replacing the old record", async () => {
+	const other = {
+		...FRESH,
+		buffer: Buffer.from("another pdf"),
+		pdfSha256: "a".repeat(64),
+		pdfPath: "/tmp/usaa/second.pdf",
+	};
+	const outs = await Promise.all([
+		run([FRESH, other], OLDER_STATE),
+		run([other, FRESH], OLDER_STATE),
+	]);
+	for (const out of outs) {
+		assert.equal(out.records.length, 0);
+		assert.equal(out.state, undefined);
+		assert.equal(out.skip?.type, "SKIP_RESULT");
+		assert.equal(out.coverage?.considered, 1);
+		assert.equal(out.coverage?.covered, 0);
+	}
+});
+
+test("identical successful statements share one record and keep the original id", async () => {
+	const out = await run([FRESH, FRESH], {});
+	assert.equal(out.records.length, 1);
+	assert.equal(out.records[0]?.data.id, "S1");
+	assert.equal(out.skip, undefined);
+	assert.ok(out.state);
+	assert.equal(out.coverage?.covered, 1);
+});
+
+test("a regular statement keeps the established display identity", () => {
+	const [one] = buildIndexRows(
+		[
+			{
+				account_reference: "USAA CHECKING *9241",
+				date_delivered: "04/13/2026",
+				rowIndex: 0,
+				title: "April 2026 STATEMENT",
+			},
+		],
+		[],
+	);
+	const established = createHash("sha256")
+		.update("USAA CHECKING *9241|04/13/2026|April 2026 STATEMENT")
+		.digest("hex");
+	assert.equal(one?.id, established.slice(0, 32));
+});
 
 test("repeated statement id with no successful copy keeps the older pointer and reports a gap", async () => {
 	const out = await run([TIMEOUT, TIMEOUT], OLDER_STATE);

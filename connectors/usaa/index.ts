@@ -850,7 +850,37 @@ export async function emitStatementRecords(
 	// statement-coverage.ts. Collected here because this loop already resolves
 	// both for every row; emitted once after the loop (below).
 	const coverageRows: StatementCoverageRow[] = [];
+	// The document table exposes only visible columns. A generic or signed
+	// download URL and the row position are not a stable provider identity.
+	const bodyById = new Map<string, string>();
+	const collisions = new Set<string>();
+	for (const row of indexRows) {
+		const body = hydrationSuccess(
+			hydrationResults.get(row.rowIndex),
+		)?.pdfSha256;
+		if (!body) continue;
+		const first = bodyById.get(row.id);
+		if (first === undefined) bodyById.set(row.id, body);
+		else if (first !== body) collisions.add(row.id);
+	}
 	for (const row of coalesceStatementRows(indexRows, hydrationResults)) {
+		if (collisions.has(row.id)) {
+			// The downloaded bodies are separately archived by their hashes;
+			// neither can safely replace the other under the old statement id.
+			coverageRows.push({
+				id: row.id,
+				isCandidate: true,
+				pointers: {
+					document_url: null,
+					pdf_path: null,
+					pdf_sha256: null,
+					pdf_text_sha256: null,
+					pdf_page_count: null,
+				},
+				downloadFailed: true,
+			});
+			continue;
+		}
 		const ok = hydrationSuccess(hydrationResults.get(row.rowIndex));
 		// On success use this run's fresh pointers; on failure carry the prior
 		// hydrated pointers forward if the statement was previously hydrated,
@@ -915,8 +945,11 @@ export async function emitStatementRecords(
 	// (and the carried hydration pointers, in lockstep) for statements no
 	// longer listed so a re-appearance re-emits and a delisted statement
 	// stops being carried forever.
-	fingerprintCursor?.dropUnseenIds();
-	hydrationCursor?.dropUnseenIds();
+	// Ambiguity must not prune a previous pointer or advance the checkpoint.
+	if (collisions.size === 0) {
+		fingerprintCursor?.dropUnseenIds();
+		hydrationCursor?.dropUnseenIds();
+	}
 	// Honest per-run detail coverage for the statement-PDF detail pass. Emitted
 	// only when the run saw at least one statement-document row (a real
 	// denominator). Each gap candidate (a statement whose PDF is not present this
@@ -939,6 +972,17 @@ export async function emitStatementRecords(
 		total: summary.attempts || indexRows.length,
 	} as const;
 	await deps.emit(progressMsg);
+	if (collisions.size > 0) {
+		await deps.emit({
+			type: "SKIP_RESULT",
+			stream: "statements",
+			reason: "inventory_not_proven_complete",
+			message:
+				"USAA listed different statements with the same details, so this sync couldn’t tell them apart.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+		return;
+	}
 	const cursor: Record<string, unknown> = { fetched_at: nowIso() };
 	if (fingerprintCursor && fingerprintCursor.size() > 0) {
 		cursor.fingerprints = fingerprintCursor.toState();
