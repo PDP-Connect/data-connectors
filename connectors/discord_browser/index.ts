@@ -51,7 +51,9 @@
  * budget saves the unread ranges in STATE and the next run resumes them
  * after reading newer messages; coverage is complete only once no unread
  * range remains. Search offsets never pass Discord's ceiling: the walk
- * slices by max_id instead. An unreadable group or a refusal writes no
+ * slices by max_id instead. Cuts resume from the last handled message, which
+ * is re-read and skipped by id, so an inclusive or exclusive max_id both work.
+ * Each search is bounded by min_id/max_id from the since/until window. An unreadable group or a refusal writes no
  * coverage, so that server is read from its newest message again next run.
  * Every server attempted in a run, finished or not, moves to the back of that
  * queue, so no server is retried before every other has been attempted.
@@ -650,7 +652,11 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			? { kind: "skipped", refused: false }
 			: {
 					kind: "complete",
-					cursor: { newest_id: newestId(), floor_ms: floorMs, until_ms: untilMs },
+					cursor: {
+						newest_id: newestId(),
+						floor_ms: floorMs,
+						until_ms: untilMs,
+					},
 				};
 
 	/** Partial cursor for a budget stop; undefined if nothing is proven yet. */
@@ -678,13 +684,16 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 		const segment = segments[seg] as ResumeGap;
 		const remaining = segments.slice(seg + 1);
 		let offset = 0;
-		let maxId: string | null = segment.max_id;
+		// The overlap point: the last message this segment already handled.
+		// Discord does not document whether max_id is inclusive, so the walk
+		// re-reads from the anchor and skips it by id; it loses nothing either way.
+		let anchor: string | null = segment.max_id;
 		let oldestSeen: string | null = null;
 		let segmentDone = false;
 		while (!segmentDone) {
 			const query =
 				`author_id=${ownerId}&sort_by=timestamp&sort_order=desc&offset=${offset}` +
-				(maxId === null ? "" : `&max_id=${maxId}`);
+				windowBounds(anchor, floorMs, untilMs);
 			const path = `/guilds/${server.id}/messages/search?${query}`;
 			let outcome = await api.get(path);
 			if (outcome.kind === "response" && outcome.status === 202) {
@@ -699,15 +708,16 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			}
 			if (outcome.kind === "stop") {
 				if (outcome.stop === "request_limit") {
-					const gapMax =
-						oldestSeen !== null
-							? String(BigInt(oldestSeen) - 1n)
-							: maxId;
+					const gapMax = oldestSeen !== null ? oldestSeen : anchor;
 					const cursor = partial([
 						{ max_id: gapMax, after_id: segment.after_id },
 						...remaining,
 					]);
-					return { kind: "stop", stop: outcome.stop, ...(cursor ? { cursor } : {}) };
+					return {
+						kind: "stop",
+						stop: outcome.stop,
+						...(cursor ? { cursor } : {}),
+					};
 				}
 				return { kind: "stop", stop: outcome.stop };
 			}
@@ -721,6 +731,9 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 				reportUnreadable(page.unreadable, page.unreadablePositions, offset);
 			}
 			for (const hit of page.hits) {
+				// The overlap re-read: already handled, never charged to the budget.
+				if (anchor !== null && hit.id === anchor) continue;
+				const handledBefore: string | null = oldestSeen ?? anchor;
 				oldestSeen = hit.id;
 				if (hit.timestampMs < floorMs) {
 					segmentDone = true;
@@ -749,7 +762,7 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 				if (untilMs !== null && hit.timestampMs >= untilMs) continue;
 				if (budget.messagesLeft <= 0) {
 					const cursor = partial([
-						{ max_id: hit.id, after_id: segment.after_id },
+						{ max_id: handledBefore, after_id: segment.after_id },
 						...remaining,
 					]);
 					return { kind: "limit", ...(cursor ? { cursor } : {}) };
@@ -764,7 +777,7 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			if (offset + page.groups > MAX_SEARCH_OFFSET) {
 				// Slice by id instead of passing Discord's offset ceiling.
 				if (oldestSeen === null) return { kind: "skipped", refused: false };
-				maxId = String(BigInt(oldestSeen) - 1n);
+				anchor = oldestSeen;
 				offset = 0;
 			} else {
 				offset += page.groups;
@@ -772,6 +785,40 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 		}
 	}
 	return finish();
+}
+
+const DISCORD_EPOCH_MS = 1_420_070_400_000n;
+
+/** The smallest snowflake created at `ms`. */
+function snowflakeAt(ms: number): bigint {
+	return (BigInt(ms) - DISCORD_EPOCH_MS) << 22n;
+}
+
+/**
+ * Search query bounds. Discord's guild search accepts min_id and max_id, so
+ * the request itself is limited to the current since/until window and the
+ * resume anchor. The lower bound sits one id below the window, so an
+ * inclusive or exclusive min_id both keep the edge message; the upper bound
+ * is the first id of the until instant, which no in-window message reaches.
+ * The per-message since/until guards in the walk stay the exact filter and
+ * the fallback if Discord ignores either parameter.
+ */
+function windowBounds(
+	anchor: string | null,
+	floorMs: number,
+	untilMs: number | null,
+): string {
+	let upper: bigint | null = anchor === null ? null : BigInt(anchor);
+	if (untilMs !== null && untilMs > Number(DISCORD_EPOCH_MS)) {
+		const untilId = snowflakeAt(untilMs);
+		if (upper === null || untilId < upper) upper = untilId;
+	}
+	const lower =
+		floorMs > Number(DISCORD_EPOCH_MS) ? snowflakeAt(floorMs) - 1n : null;
+	return (
+		(lower === null ? "" : `&min_id=${lower}`) +
+		(upper === null ? "" : `&max_id=${upper}`)
+	);
 }
 
 /** Only the owner's own messages are kept. */
@@ -811,11 +858,17 @@ function readMessagesState(value: unknown): Required<MessagesState> {
 			if (Array.isArray(resumeRaw)) {
 				resumeOk = true;
 				for (const gap of resumeRaw) {
-					if (!gap || typeof gap !== "object") { resumeOk = false; break; }
+					if (!gap || typeof gap !== "object") {
+						resumeOk = false;
+						break;
+					}
 					const maxOk = gap.max_id === null || snowflake(gap.max_id) !== null;
 					const afterOk =
 						gap.after_id === null || snowflake(gap.after_id) !== null;
-					if (!maxOk || !afterOk) { resumeOk = false; break; }
+					if (!maxOk || !afterOk) {
+						resumeOk = false;
+						break;
+					}
 					resume.push({
 						max_id: gap.max_id === null ? null : snowflake(gap.max_id),
 						after_id: gap.after_id === null ? null : snowflake(gap.after_id),
@@ -1210,9 +1263,7 @@ export async function collectDiscordBrowser(
 		...searched,
 	];
 	const waiting = queue.filter(
-		(id) =>
-			cursors[id] === undefined ||
-			(cursors[id]?.resume?.length ?? 0) > 0,
+		(id) => cursors[id] === undefined || (cursors[id]?.resume?.length ?? 0) > 0,
 	).length;
 
 	if (stop) {
@@ -1223,7 +1274,7 @@ export async function collectDiscordBrowser(
 				ctx,
 				options,
 				"servers_skipped",
-				`${plural(skippedServers, "server", "servers")} could not be searched this time. A later run tries again.`, 
+				`${plural(skippedServers, "server", "servers")} could not be searched this time. A later run tries again.`,
 			);
 		}
 		if (limitReached || waiting > 0) {

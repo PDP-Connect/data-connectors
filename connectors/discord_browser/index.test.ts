@@ -97,6 +97,8 @@ const ok = (body: unknown): Answer => ({ status: 200, body });
 function discordApi(
 	servers: Record<string, RawMessage[]>,
 	override?: (path: string, call: number) => Answer | undefined,
+	/** Discord does not document whether search max_id is inclusive. */
+	maxIdMode: "exclusive" | "inclusive" = "inclusive",
 ): Responder {
 	return (path, call) => {
 		const custom = override?.(path, call);
@@ -115,8 +117,14 @@ function discordApi(
 			assert.equal(url.searchParams.get("sort_by"), "timestamp");
 			assert.equal(url.searchParams.get("sort_order"), "desc");
 			const maxId = url.searchParams.get("max_id");
+			const minId = url.searchParams.get("min_id");
 			const all = (servers[match[1]] ?? []).filter(
-				(message) => maxId === null || BigInt(message.id) <= BigInt(maxId),
+				(message) =>
+					(maxId === null ||
+						(maxIdMode === "inclusive"
+							? BigInt(message.id) <= BigInt(maxId)
+							: BigInt(message.id) < BigInt(maxId))) &&
+					(minId === null || BigInt(message.id) > BigInt(minId)),
 			);
 			const offset = Number(url.searchParams.get("offset"));
 			return ok({
@@ -1415,7 +1423,8 @@ test("an interrupted disjoint expansion cannot omit the uncovered interval", asy
 		{ timeRange: { until } },
 	);
 	await collectDiscordBrowser(second.ctx, fast());
-	assert.equal(second.of("messages").length, 20);
+	// The request is bounded to the until window, so every page is in range.
+	assert.equal(second.of("messages").length, 50);
 
 	// Run 3 asks for the whole window. Days 8..30 were never read and must not
 	// be treated as covered by the failed run's resume marker.
@@ -1459,12 +1468,15 @@ test("past the 9,975 offset ceiling the walk slices by max_id and completes", as
 });
 
 test("the default request budget stops a 10,500-message server before the search offset ceiling", async () => {
-	const all = messagesBy(OWNER, 10_500);
+	// The newest 2,000 hits belong to someone else: scanning them consumes
+	// requests but not the message budget.
+	const others = messagesBy(OTHER, 2_000);
+	const all = [
+		...others,
+		...messagesBy(OWNER, 8_500, NOW - DAY_MS - 2_000 * 60_000),
+	];
 	const fake = fakeDiscord({ respond: discordApi({ [SERVER_A]: all }) });
-	// Leave both budgets untouched; scanning the newest 2,000 excluded hits
-	// consumes requests but not the message budget.
-	const until = all[1_999]!.timestamp;
-	const h = harness(fake, ["messages"], {}, { timeRange: { until } });
+	const h = harness(fake, ["messages"]);
 	await collectDiscordBrowser(h.ctx, fast());
 	assert.equal(fake.calls.length, 100);
 	assert.equal(searches(fake).length, 98);
@@ -1488,7 +1500,7 @@ test("the default request budget stops a 10,500-message server before the search
 		>;
 	};
 	assert.equal(state.servers[SERVER_A]?.floor_ms, 0);
-	// The until bound excludes the newest 2,000 hits from collection.
+	// Someone else's 2,000 newest hits are never collected.
 	assert.equal(state.servers[SERVER_A]?.newest_id, all[2000]?.id);
 	assert.equal(state.servers[SERVER_A]?.resume?.length, 1);
 	assert.equal(state.servers[SERVER_A]?.resume?.[0]?.after_id, null);
@@ -1509,10 +1521,7 @@ test("a 300-message server still writes complete coverage", async () => {
 		>;
 	};
 	assert.equal(state.servers[SERVER_A]?.newest_id, all[0]?.id);
-	assert.equal(
-		state.servers[SERVER_A]?.floor_ms,
-		0,
-	);
+	assert.equal(state.servers[SERVER_A]?.floor_ms, 0);
 	assert.equal(state.servers[SERVER_A]?.until_ms, null);
 });
 
@@ -1601,7 +1610,7 @@ test("an interrupted walk resumes where it stopped and completes across runs", a
 		>;
 	};
 	assert.deepEqual(afterFirst.servers[SERVER_A]?.resume, [
-		{ after_id: null, max_id: listing[40]?.id },
+		{ after_id: null, max_id: listing[39]?.id },
 	]);
 
 	// The next run continues at the resume gap and completes the channel;
@@ -1664,7 +1673,7 @@ test("the message limit leaves a resume gap; a later run completes it", async ()
 				newest_id: listing[0]?.id,
 				floor_ms: 0,
 				until_ms: null,
-				resume: [{ after_id: null, max_id: listing[40]?.id }],
+				resume: [{ after_id: null, max_id: listing[39]?.id }],
 			},
 		},
 	});
@@ -1832,7 +1841,7 @@ test("a server over budget moves to the back so every other is read first", asyn
 		resume?: { after_id: string | null; max_id: string }[];
 	};
 	assert.equal(aAfterSecond.resume?.length, 1);
-	assert.equal(aAfterSecond.resume?.[0]?.max_id, big[1994]?.id);
+	assert.equal(aAfterSecond.resume?.[0]?.max_id, big[1993]?.id);
 	assert.equal(afterSecond.servers[SERVER_B] !== undefined, true);
 	assert.equal(afterSecond.servers[SERVER_C] !== undefined, true);
 
@@ -1870,7 +1879,7 @@ test("a server over budget moves to the back so every other is read first", asyn
 	assert.equal(aAfterThird?.floor_ms, 0);
 	assert.equal(aAfterThird?.until_ms, null);
 	assert.deepEqual(aAfterThird?.resume, [
-		{ after_id: null, max_id: big[2994]?.id },
+		{ after_id: null, max_id: big[2993]?.id },
 	]);
 
 	// Run 4: the final 6 messages complete A; coverage is now whole.
@@ -2023,4 +2032,79 @@ test("an until-only request reads its older messages instead of reporting them e
 	await collectDiscordBrowser(h.ctx, fast());
 	assert.equal(h.of("messages").length, 40);
 	assert.deepEqual(h.skips(), []);
+});
+
+/** `count` messages with consecutive ids, newest first, in one instant. */
+function adjacentMessages(count: number): RawMessage[] {
+	const base = BigInt(flake(NOW - DAY_MS, 0));
+	return Array.from({ length: count }, (_, index) => ({
+		id: String(base + BigInt(count - index)),
+		author: { id: OWNER },
+		channel_id: "797751839293440006",
+		content: `Synthetic message ${index}`,
+		hit: true,
+		timestamp: new Date(NOW - DAY_MS).toISOString(),
+	}));
+}
+
+for (const maxIdMode of ["inclusive", "exclusive"] as const) {
+	const cuts: Array<[string, number, DiscordCollectOptions]> = [
+		["record limit", 200, { maxMessages: 30 }],
+		["request limit", 200, { maxRequests: 7 }],
+		["offset limit", 10_200, { maxMessages: 20_000, maxRequests: 450 }],
+	];
+	for (const [cut, count, limits] of cuts) {
+		test(`a ${cut} cut loses nothing when search max_id is ${maxIdMode}`, async () => {
+			const listing = adjacentMessages(count);
+			const servers = { [SERVER_A]: listing };
+			const seen: string[] = [];
+			let state: Record<string, unknown> = {};
+			let done = false;
+			for (let run = 0; run < 400 && !done; run += 1) {
+				const fake = fakeDiscord({
+					respond: discordApi(servers, undefined, maxIdMode),
+				});
+				const h = harness(fake, ["messages"], state);
+				await collectDiscordBrowser(h.ctx, fast([], limits));
+				for (const record of h.of("messages")) seen.push(String(record.id));
+				state = { messages: h.cursor("messages") };
+				const cursor = state.messages as {
+					servers: Record<string, { resume?: unknown[] }>;
+				};
+				done = h.skips().length === 0 && !cursor.servers[SERVER_A]?.resume;
+			}
+			assert.ok(done, "the walk completes");
+			assert.equal(new Set(seen).size, seen.length, "no repeats");
+			assert.deepEqual(
+				[...seen].sort(),
+				listing.map((message) => message.id).sort(),
+			);
+		});
+	}
+}
+
+test("the search request itself is bounded to the since and until window", async () => {
+	const listing = messagesBy(OWNER, 90, NOW - DAY_MS, DAY_MS);
+	const fake = fakeDiscord({ respond: discordApi({ [SERVER_A]: listing }) });
+	const since = new Date(NOW - 60 * DAY_MS).toISOString();
+	const until = new Date(NOW - 30 * DAY_MS).toISOString();
+	const h = harness(fake, ["messages"], {}, { timeRange: { since, until } });
+	await collectDiscordBrowser(h.ctx, fast());
+	const [first] = searches(fake);
+	const query = new URL(first?.path ?? "", ORIGIN).searchParams;
+	assert.ok(BigInt(query.get("min_id") ?? "0") > 0n);
+	assert.ok(
+		BigInt(query.get("min_id") ?? "0") <= BigInt(flake(Date.parse(since))),
+	);
+	assert.ok(
+		BigInt(query.get("max_id") ?? "0") >= BigInt(flake(Date.parse(until))) - 1n,
+	);
+	assert.ok(
+		BigInt(query.get("max_id") ?? "0") <= BigInt(flake(Date.parse(until))),
+	);
+	for (const record of h.of("messages")) {
+		const ms = Date.parse(String(record.timestamp));
+		assert.ok(ms >= Date.parse(since) && ms < Date.parse(until));
+	}
+	assert.ok(h.of("messages").length > 0);
 });

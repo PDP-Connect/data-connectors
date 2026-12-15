@@ -123,6 +123,14 @@ Constants in `index.ts`:
   page past that ceiling, it restarts the listing below the oldest message
   seen so far (a `max_id` bound) with the offset reset, so results beyond
   9,975 are still reached; the ceiling is a paging boundary, not a range end.
+- Discord does not document whether a search `max_id` is inclusive. Every
+  cut (message limit, request limit, offset ceiling) therefore resumes from
+  the last message it fully handled, re-reads that message, and skips it by
+  id without charging it to the budget, so nothing is lost either way.
+- Each search request carries `min_id` and `max_id` derived from the current
+  since and until dates, so Discord is asked only for that window. The walk
+  still checks every message's time itself, in case Discord ignores either
+  parameter.
 - A 401, a captcha or account-check payload, a 403 on a profile endpoint, a
   second 429, a long or account-wide 429, or a server error ends the run with
   no retry. A 403 or a search index that is still not ready skips that server.
