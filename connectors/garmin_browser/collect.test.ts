@@ -32,6 +32,7 @@ import {
 	APP_URL,
 	collectGarminBrowser,
 	type GarminCollectContext,
+	HISTORY_FLOOR,
 	ORIGIN,
 	type Pacing,
 	type PageFetch,
@@ -51,14 +52,16 @@ const FLOOR = "2026-06-24";
  */
 const FULL = { next_day: "2026-09-22", floor: FLOOR, history_exhausted: true };
 /** A day stream after a first run: ninety forward days fill the cap, history deferred whole. */
+/** Windows per run enough to walk every history chunk down to the 2008 floor in one run. */
+const WALK_WINDOWS = 400;
 const FIRST_DAY = { next_day: "2026-09-22", floor: FLOOR };
 /**
- * A range stream after a first run: four forward windows, then thirteen empty 28-day history
- * chunks (364 days) below FLOOR, so the walk is exhausted in the same run.
+ * A range stream after a first run that walked to the end: four forward windows, then every
+ * empty 28-day history chunk below FLOOR down to 2008-01-01 (the helper's pacing allows it).
  */
 const FIRST_RANGE = {
 	next_day: "2026-09-22",
-	floor: "2025-06-25",
+	floor: "2008-01-01",
 	history_exhausted: true,
 };
 /** Every stream's cursor after a first run. */
@@ -117,12 +120,19 @@ function daysFrom(from: string, to: string): string[] {
 	return days;
 }
 
-/** The thirteen empty history chunks below `floor`, newest first, as [from, to] windows. */
-const historyWindows = (floor: string = FLOOR): Array<[string, string]> =>
-	Array.from({ length: 13 }, (_, i) => {
-		const to = addDays(floor, -1 - 28 * i);
-		return [addDays(to, -27), to] as [string, string];
-	});
+/**
+ * The empty history chunks below `floor`, newest first, as [from, to] windows: whole 28-day
+ * chunks down to the 2008-01-01 floor, the last cut to it.
+ */
+const historyWindows = (floor: string = FLOOR): Array<[string, string]> => {
+	const windows: Array<[string, string]> = [];
+	for (let to = addDays(floor, -1); to >= HISTORY_FLOOR; ) {
+		const from = addDays(to, -27);
+		windows.push([from < HISTORY_FLOOR ? HISTORY_FLOOR : from, to]);
+		to = addDays(to, -28);
+	}
+	return windows;
+};
 
 // ── Garmin's answers ───────────────────────────────────────────────────────
 type Answer = (path: string) => PageFetch;
@@ -313,7 +323,13 @@ async function collect(
 			requested,
 			state: options.state ?? {},
 		},
-		{ requestDelayMs: 0, sleep: fake.sleep, ...options.pacing },
+		// A cap of 40 windows would stop a first run's history walk, now 240 chunks long, partway.
+		{
+			requestDelayMs: 0,
+			sleep: fake.sleep,
+			maxWindowsPerRun: WALK_WINDOWS,
+			...options.pacing,
+		},
 		options.now ?? NOW,
 	);
 	return h;
@@ -414,7 +430,7 @@ function assertStateLast(h: RecordingEmit): void {
 }
 
 // ── First run ──────────────────────────────────────────────────────────────
-test("collect: a first run emits every fixture record once; range streams walk thirteen empty history chunks to exhaustion, day streams defer history after ninety forward days", async () => {
+test("collect: a first run emits every fixture record once; range streams walk their empty history chunks down to 2008, day streams defer history after ninety forward days", async () => {
 	const fake = fakeGarmin();
 	const h = await collect(fake);
 	assert.deepEqual(countsOf(h), COUNTS);
@@ -462,7 +478,7 @@ test("collect: reads settings once, then each day of the daily streams and 28-da
 		pathsOf(fake, "heart_rate"),
 		days.map((day) => `${HEART_RATE}${day}`),
 	);
-	// Forward windows, then the thirteen empty history chunks below the floor.
+	// Forward windows, then the empty history chunks below the floor, down to 2008.
 	const windows = [...WINDOWS, ...historyWindows()];
 	assert.deepEqual(
 		pathsOf(fake, "sleep"),
@@ -485,7 +501,11 @@ test("collect: reads settings once, then each day of the daily streams and 28-da
 		fake.paths.filter((path) => path.startsWith(SUMMARY_RANGE)),
 		[`${SUMMARY_RANGE}startDate=2026-09-16&endDate=2026-09-20`],
 	);
-	assert.equal(fake.paths.length, 1 + 1 + 90 + 17 + 17 + 90 + 17 + 90);
+	const walked = WINDOWS.length + historyWindows().length;
+	assert.equal(
+		fake.paths.length,
+		1 + 1 + 90 + walked + walked + 90 + walked + 90,
+	);
 	// Streams one after another, in manifest order.
 	const order = fake.paths
 		.map(streamOf)
@@ -1321,13 +1341,13 @@ const leavesOf = (
 /**
  * A cursor whose next window is 9 to 21 September: thirteen days, an odd number. Its floor lies
  * inside the ninety days a first run reads forward, as after a grant that dropped its start, so
- * the full-history walk below it is read after the window: thirteen empty chunks, no activity
- * lying there, and the walk exhausted 364 days below the floor.
+ * the full-history walk below it is read after the window: empty chunks to 2008, no activity
+ * lying there, and the walk exhausted at the 2008-01-01 floor.
  */
 const ODD = { next_day: "2026-09-09", floor: "2026-09-09" };
 const ODD_DONE = {
 	next_day: "2026-09-22",
-	floor: "2025-09-10",
+	floor: "2008-01-01",
 	history_exhausted: true,
 };
 /** The history chunks below ODD's floor, in the windows read after it. */
@@ -1396,8 +1416,11 @@ test("collect: every request of a halved window, its full answers included, come
 	});
 	assert.deepEqual(fake.log, [
 		"read settings",
-		// Seven pieces of the window, then the thirteen history chunks below its floor.
-		...Array.from({ length: 20 }, () => ["sleep 5", "read activities"]).flat(),
+		// Seven pieces of the window, then the history chunks below its floor, down to 2008.
+		...Array.from({ length: 7 + historyWindows(ODD.floor).length }, () => [
+			"sleep 5",
+			"read activities",
+		]).flat(),
 	]);
 });
 
@@ -1965,18 +1988,18 @@ test("collect: full_refresh ignores the saved cursor, reads ninety days forward 
 		daily_summaries: { next_day: "2026-09-24", floor: "2026-06-26" },
 		sleep: {
 			next_day: "2026-09-24",
-			floor: "2025-06-27",
+			floor: "2008-01-01",
 			history_exhausted: true,
 		},
 		hrv: {
 			next_day: "2026-09-24",
-			floor: "2025-06-27",
+			floor: "2008-01-01",
 			history_exhausted: true,
 		},
 		training_status: { next_day: "2026-09-24", floor: "2026-06-26" },
 		activities: {
 			next_day: "2026-09-24",
-			floor: "2025-06-27",
+			floor: "2008-01-01",
 			history_exhausted: true,
 		},
 		heart_rate: { next_day: "2026-09-24", floor: "2026-06-26" },
@@ -3060,12 +3083,12 @@ test("collect: a grant that drops both its bounds walks history below its floor,
 		daily_summaries: {
 			next_day: "2026-11-02",
 			floor: "2026-08-17",
-			history: { to: "2026-08-16", empty: 0 },
+			history: { to: "2026-08-16" },
 		},
-		// Activities: a chunk holding September's records, then thirteen empty chunks.
+		// Activities: a chunk holding September's records, then empty chunks down to the floor.
 		activities: {
 			next_day: "2026-11-02",
-			floor: "2025-08-20",
+			floor: "2008-01-01",
 			history_exhausted: true,
 		},
 	});
@@ -3076,12 +3099,12 @@ test("collect: a grant that drops its start walks history below its floor, the d
 	const fake = fakeGarmin();
 	const open = await activitiesRun({}, first, fake);
 	assert.deepEqual(idsOf(open, "activities"), ["41000101"]);
-	// The chunk below the raised floor holds the run; thirteen empty chunks follow it.
-	assert.deepEqual(piecesOf(fake).at(-1), ["2025-08-20", "2025-09-16"]);
+	// The chunk below the raised floor holds the run; empty chunks follow it, down to the floor.
+	assert.deepEqual(piecesOf(fake).at(-1)?.[0], "2008-01-01");
 	assert.deepEqual(statesOf(open), {
 		activities: {
 			next_day: "2026-11-02",
-			floor: "2025-08-20",
+			floor: "2008-01-01",
 			history_exhausted: true,
 		},
 	});
@@ -3972,6 +3995,7 @@ test("collect: a long kept list read again and still unreadable stays whole", as
 });
 
 test("collect: full_refresh keeps the days still to read again, and reads them after its forward days and history walk", async () => {
+	const historyDays = daysFrom(HISTORY_FLOOR, "2026-06-25").length;
 	const fake = fakeGarmin(
 		site((data) => summaryOn(data, "2026-01-10", "8432")),
 	);
@@ -3980,14 +4004,13 @@ test("collect: full_refresh keeps the days still to read again, and reads them a
 		streams: ["daily_summaries"],
 		now: LATER,
 		mode: "full_refresh",
-		// Ninety forward days, then history: the sixth chunk holds the unreadable kept day, so
-		// it is not empty and thirteen more empty chunks follow (19 chunks, 532 days) before
-		// exhaustion; one more day lets the kept day's retry read in last.
-		pacing: { maxDaysPerRun: 623 },
+		// Ninety forward days, then every history day down to the 2008 floor, the chunk with the
+		// unreadable kept day among them; one more day lets the kept day's retry read in last.
+		pacing: { maxDaysPerRun: 90 + historyDays + 1 },
 	});
 	const days = pathsOf(fake, "daily_summaries").map(dayOf);
 	assert.deepEqual(days.slice(0, 90), daysFrom("2026-06-26", "2026-09-23"));
-	assert.equal(days.length, 623);
+	assert.equal(days.length, 90 + historyDays + 1);
 	assert.equal(days.at(-1), "2026-01-10");
 	// The unreadable kept day is counted twice: once when the history walk reaches it,
 	// and once when its kept retry reads it again last; no record is emitted either time.
@@ -3995,7 +4018,7 @@ test("collect: full_refresh keeps the days still to read again, and reads them a
 	assert.deepEqual(statesOf(h), {
 		daily_summaries: {
 			next_day: "2026-09-24",
-			floor: "2025-01-10",
+			floor: "2008-01-01",
 			history_exhausted: true,
 			retry: [span("2026-01-10")],
 		},
@@ -4062,7 +4085,8 @@ test("collect: full history reaches a record older than ninety days over looped 
 	let state: Record<string, unknown> = {};
 	const shipped: unknown[] = [];
 	let runs = 0;
-	for (; runs < 12; runs += 1) {
+	// Ninety days a run, so the walk down to the 2008 floor takes about a hundred runs.
+	for (; runs < 150; runs += 1) {
 		const h = await collect(account(), {
 			state,
 			streams: ["daily_summaries"],
@@ -4072,15 +4096,87 @@ test("collect: full history reaches a record older than ninety days over looped 
 		if (messagesOf(h, "SKIP_RESULT").length === 0) break;
 		assertSkips(h, "source_limit_reached", RETRY, ["daily_summaries"]);
 	}
-	assert.ok(runs > 1 && runs < 12, `looped ${runs + 1} runs`);
+	assert.ok(runs > 1 && runs < 150, `looped ${runs + 1} runs`);
 	// The old record ships exactly once, however many runs the walk took.
 	assert.equal(shipped.filter((id) => id === oldest).length, 1);
-	// Its chunk (7 January to 3 February) resets the empty streak; thirteen empty
-	// chunks below it exhaust the walk 364 days under that chunk's first day.
+	// Empty chunks below it do not end the walk: it stops at the 2008 floor.
 	assert.deepEqual(state, {
 		daily_summaries: {
 			next_day: "2026-09-22",
-			floor: "2025-01-08",
+			floor: "2008-01-01",
+			history_exhausted: true,
+		},
+	});
+});
+
+test("collect: history walks past an 18-month gap to older records, and ends exactly at the 2008 floor", async () => {
+	// Newest night 15 July 2026 (inside the first run's forward read); the next older record is
+	// 10 February 2024, after 29 empty months: far more than 13 empty chunks (364 days).
+	const recent = "2026-07-15";
+	const older = "2024-02-10";
+	const account = () =>
+		fakeGarmin(
+			site((data) => {
+				nightOn(data, recent);
+				nightOn(data, older);
+			}),
+		);
+	let state: Record<string, unknown> = {};
+	const shipped: unknown[] = [];
+	const windows: string[] = [];
+	let runs = 0;
+	for (; runs < 20; runs += 1) {
+		const fake = account();
+		const h = await collect(fake, {
+			state,
+			streams: ["sleep"],
+			pacing: { maxWindowsPerRun: 40 },
+		});
+		shipped.push(...idsOf(h, "sleep"));
+		windows.push(...pathsOf(fake, "sleep"));
+		state = statesOf(h);
+		if (messagesOf(h, "SKIP_RESULT").length === 0) break;
+		assertSkips(h, "source_limit_reached", RETRY, ["sleep"]);
+	}
+	assert.ok(runs > 1 && runs < 20, `looped ${runs + 1} runs`);
+	assert.equal(shipped.filter((id) => id === older).length, 1);
+	assert.equal(shipped.filter((id) => id === recent).length >= 1, true);
+	// Empty chunks never end the walk: it stops only at the floor, whose first chunk is cut to it.
+	const starts = windows.map((path) => path.slice(SLEEP.length).split("/")[0]);
+	assert.equal(starts.toSorted()[0], "2008-01-01");
+	assert.equal(
+		windows.some((path) => path.includes("/2007-")),
+		false,
+	);
+	assert.deepEqual(state, {
+		sleep: {
+			next_day: "2026-09-22",
+			floor: "2008-01-01",
+			history_exhausted: true,
+		},
+	});
+});
+
+test("collect: the history chunk that crosses 2008-01-01 is cut to it and exhausts the walk, even when empty", async () => {
+	const walking = {
+		next_day: "2026-09-22",
+		floor: "2008-01-20",
+		history: { to: "2008-01-19" },
+	};
+	const fake = fakeGarmin();
+	const h = await collect(fake, {
+		state: { sleep: walking },
+		streams: ["sleep"],
+	});
+	assert.ok(pathsOf(fake, "sleep").includes(`${SLEEP}2008-01-01/2008-01-19`));
+	assert.equal(
+		pathsOf(fake, "sleep").some((path) => path.includes("2007")),
+		false,
+	);
+	assert.deepEqual(statesOf(h), {
+		sleep: {
+			next_day: "2026-09-22",
+			floor: "2008-01-01",
 			history_exhausted: true,
 		},
 	});
@@ -4091,7 +4187,7 @@ test("collect: a failed history chunk leaves the stream incomplete at the same f
 	const walking = {
 		next_day: "2026-09-22",
 		floor: "2026-05-27",
-		history: { to: "2026-05-26", empty: 1 },
+		history: { to: "2026-05-26" },
 	};
 	const account = () => site((data) => nightOn(data, night));
 	const failed = await collect(
@@ -4115,11 +4211,11 @@ test("collect: a failed history chunk leaves the stream incomplete at the same f
 		pathsOf(fake, "sleep").includes(`${SLEEP}2026-04-29/2026-05-26`),
 		"the failed chunk is read again whole",
 	);
-	// That chunk held a record, so thirteen empty chunks below it exhaust the walk.
+	// The empty chunks below it follow, down to the 2008 floor, which exhausts the walk.
 	assert.deepEqual(statesOf(resumed), {
 		sleep: {
 			next_day: "2026-09-22",
-			floor: "2025-04-30",
+			floor: "2008-01-01",
 			history_exhausted: true,
 		},
 	});

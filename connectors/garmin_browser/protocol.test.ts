@@ -34,19 +34,28 @@ const text = (name: string): string =>
 const NOW = "2026-09-20T13:30:00.000Z";
 /** The account's zone is Pacific/Auckland: at NOW the owner's day is the 21st, so a first run reads 24 June to 21 September. */
 const FULL = { next_day: "2026-09-22", floor: "2026-06-24" };
-/** A range stream's first run also walks history: 13 empty 28-day chunks below the floor exhaust it. */
+/** A range stream whose history walk reached the 2008-01-01 floor. */
 const EXHAUSTED = {
 	next_day: "2026-09-22",
-	floor: "2025-06-25",
+	floor: "2008-01-01",
 	history_exhausted: true,
 };
-/** First-run cursor per stream: day streams spend their 90 days forward and defer history. */
+/**
+ * A range stream's first run walks history for the rest of its 40 windows: 4 forward, then 36
+ * 28-day chunks (1008 days) below the floor. The walk is far from the 2008 floor, so it resumes.
+ */
+const WALKING = {
+	next_day: "2026-09-22",
+	floor: "2023-09-20",
+	history: { to: "2023-09-19" },
+};
+/** First-run cursor per stream: day streams spend their 90 days forward and defer history; range streams are mid-walk. */
 const FIRST: Record<Stream, object> = {
 	daily_summaries: FULL,
-	sleep: EXHAUSTED,
-	hrv: EXHAUSTED,
+	sleep: WALKING,
+	hrv: WALKING,
 	training_status: FULL,
-	activities: EXHAUSTED,
+	activities: WALKING,
 	heart_rate: FULL,
 };
 const IDS: Record<Stream, string[]> = {
@@ -164,11 +173,11 @@ test(
 );
 
 test(
-	"garmin_browser: a clean first run reports nothing unreadable; day streams defer their history walk",
+	"garmin_browser: a clean first run reports nothing unreadable; every stream's history walk is still to finish",
 	SUBPROCESS,
 	async () => {
 		// Day streams spend the run's 90 days on the forward read, so the history chunk below the
-		// floor is deferred (retryable); range streams exhaust history within their windows.
+		// floor is deferred (retryable); range streams spend their 40 windows and resume the walk.
 		assert.deepEqual(
 			noiseOf(await full()).map((m) => [
 				m.type,
@@ -177,7 +186,10 @@ test(
 			]),
 			[
 				["SKIP_RESULT", "daily_summaries", "source_limit_reached"],
+				["SKIP_RESULT", "sleep", "source_limit_reached"],
+				["SKIP_RESULT", "hrv", "source_limit_reached"],
 				["SKIP_RESULT", "training_status", "source_limit_reached"],
+				["SKIP_RESULT", "activities", "source_limit_reached"],
 				["SKIP_RESULT", "heart_rate", "source_limit_reached"],
 			],
 		);
@@ -210,7 +222,7 @@ test(
 		const run = await start([{ name: "sleep" }, { name: "hrv" }]);
 		assertSucceeded(run);
 		assert.deepEqual(countsOf(run), { sleep: 2, hrv: 3 });
-		assertCursors(run, { sleep: EXHAUSTED, hrv: EXHAUSTED });
+		assertCursors(run, { sleep: WALKING, hrv: WALKING });
 		for (const m of run.messages) {
 			const stream = streamOf(m);
 			if (stream !== undefined)
@@ -317,10 +329,18 @@ test(
 	SUBPROCESS,
 	async () => {
 		const first = await full();
-		const state = Object.fromEntries(
+		const saved = Object.fromEntries(
 			statesOf(first).map((m) => [m.stream, m.cursor]),
 		);
-		assert.deepEqual(Object.keys(state), [...STREAMS]);
+		assert.deepEqual(Object.keys(saved), [...STREAMS]);
+		// The range streams' history walks were far from done: seed them finished, so this
+		// run is about the re-read, not the walk.
+		const state = {
+			...saved,
+			sleep: EXHAUSTED,
+			hrv: EXHAUSTED,
+			activities: EXHAUSTED,
+		};
 		const run = await start(everyStream(), { state });
 		assertSucceeded(run);
 		// The daily streams re-read from the 15th, the range streams from 24 August: between them they
@@ -345,7 +365,7 @@ test(
 						: {
 								next_day: "2026-09-22",
 								floor: "2026-04-29",
-								history: { to: "2026-04-28", empty: 2 },
+								history: { to: "2026-04-28" },
 							},
 				]),
 			),
