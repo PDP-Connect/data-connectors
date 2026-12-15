@@ -130,11 +130,17 @@ test("collectProfile emits a legacy-compatible profile from the authenticated gr
 test("a failed optional profile read is reported without throwing", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	const page = fakePage("");
-	page.content = async () => { throw new Error("synthetic detached page"); };
+	page.content = async () => {
+		throw new Error("synthetic detached page");
+	};
 	const failures: string[] = [];
-	await collectProfile(page, harness.emitRecord, async (stream, _message, options) => {
-		if (options?.retryable) failures.push(stream);
-	});
+	await collectProfile(
+		page,
+		harness.emitRecord,
+		async (stream, _message, options) => {
+			if (options?.retryable) failures.push(stream);
+		},
+	);
 	assert.deepEqual(failures, ["profile"]);
 	assert.equal(harness.emitted.length, 0);
 });
@@ -454,7 +460,10 @@ test("order search accepts the signed-in current empty-orders shell without card
 			}),
 		}),
 	} as unknown as Page;
-	assert.deepEqual(await discoverOrderStubs(shape, noProgress), { stubs: [] });
+	assert.deepEqual(await discoverOrderStubs(shape, noProgress), {
+		searchResume: null,
+		stubs: [],
+	});
 });
 
 test("HTTP 503 product navigation is an error", async () => {
@@ -1218,7 +1227,10 @@ test("collectOrders reports every requested stream failed when the search naviga
 	assert.match(failures[0]?.message ?? "", /navigation_failed: TimeoutError/);
 	assert.doesNotMatch(failures[0]?.message ?? "", /111-1111111-1111111/);
 	// A failed navigation is a failed read, never an unproven enumeration.
-	assert.deepEqual(new Set(failures.map((failure) => failure.kind)), new Set(["read_failed"]));
+	assert.deepEqual(
+		new Set(failures.map((failure) => failure.kind)),
+		new Set(["read_failed"]),
+	);
 	assert.deepEqual(stateStreams(harness), []);
 });
 
@@ -1238,7 +1250,10 @@ test("collectOrders reports a detail navigation timeout as a stream failure with
 		["orders", true],
 		["nutrition", true],
 	]);
-	assert.deepEqual(new Set(failures.map((failure) => failure.kind)), new Set(["read_failed"]));
+	assert.deepEqual(
+		new Set(failures.map((failure) => failure.kind)),
+		new Set(["read_failed"]),
+	);
 	assert.deepEqual(stateStreams(harness), []);
 });
 
@@ -1248,7 +1263,10 @@ test("collectOrders reports a search HTTP 503 as a stream failure", async () => 
 		["orders"],
 	);
 	assert.deepEqual(failedStreams(failures), [["orders", true]]);
-	assert.deepEqual(failures.map((failure) => failure.kind), ["read_failed"]);
+	assert.deepEqual(
+		failures.map((failure) => failure.kind),
+		["read_failed"],
+	);
 });
 
 test("collectOrders keeps an HTTP 403 search response a plain error, not a stream failure", async () => {
@@ -1399,7 +1417,18 @@ test("collectOrders keeps the orders it read when the page cap is reached", asyn
 		["order_items", true],
 	]);
 	assert.match(run.failures[0]?.message ?? "", /page limit/);
-	assert.deepEqual(stateStreams(run.harness), []);
+	// The capped walk saves where it stopped, and only that: the streams
+	// above are still reported incomplete.
+	assert.deepEqual(stateStreams(run.harness), ["orders"]);
+	const saved = run.harness.protocolMessages.find(
+		(m) => m.type === "STATE",
+	) as unknown as {
+		cursor: { search_resume: { boundary_order_id: string; next_page: number } };
+	};
+	assert.deepEqual(saved.cursor.search_resume, {
+		boundary_order_id: "250-0000000-0000000",
+		next_page: 251,
+	});
 	assert.equal(
 		run.harness.emitted.filter((r) => r.stream === "orders").length,
 		250,
@@ -3405,20 +3434,27 @@ const tenItemDetail = (orderId: string) =>
 
 test("an unreadable second search page retains the first page's order stubs", async () => {
 	const first = searchPage(1, [[ORDER_A, asinN(0)]], true);
-	const page = redirectingOrdersSite([first, first], (orderId) => ({html: tenItemDetail(orderId), finalOrderId: orderId}));
+	const page = redirectingOrdersSite([first, first], (orderId) => ({
+		html: tenItemDetail(orderId),
+		finalOrderId: orderId,
+	}));
 	const content = page.content.bind(page);
 	let reads = 0;
 	page.content = async () => {
 		if (++reads === 2) throw new Error("synthetic disconnected page");
 		return content();
 	};
-	await assert.rejects(discoverOrderStubs(page, async () => {}), (error) => {
-		assert.ok(error instanceof Error);
-		assert.match(error.message, /could not read/i);
-		const partial = (error as Error & { partialStubs?: OrderStub[] }).partialStubs;
-		assert.equal(partial?.[0]?.orderId, ORDER_A);
-		return true;
-	});
+	await assert.rejects(
+		discoverOrderStubs(page, async () => {}),
+		(error) => {
+			assert.ok(error instanceof Error);
+			assert.match(error.message, /could not read/i);
+			const partial = (error as Error & { partialStubs?: OrderStub[] })
+				.partialStubs;
+			assert.equal(partial?.[0]?.orderId, ORDER_A);
+			return true;
+		},
+	);
 });
 
 test("N6: a repeated search page changes no partial order count", async () => {
@@ -3491,4 +3527,96 @@ test("N7: a malformed detail is that order's failure; the next readable order is
 			[ORDER_B],
 		);
 	}
+});
+
+test("order search stopped at its page budget resumes over two runs with a new order between them", async () => {
+	const a = "111-1111111-1111111";
+	const b = "222-2222222-2222222";
+	const c = "333-3333333-3333333";
+	const d = "444-4444444-4444444";
+	const fresh = "555-5555555-5555555";
+	const firstRunPages = [
+		searchPage(1, [[a, "B012345678"]], true),
+		searchPage(2, [[b, "B012345678"]], true),
+		searchPage(3, [[c, "B012345678"]], true),
+		searchPage(4, [[d, "B012345678"]], false),
+	];
+	let stopped: unknown = null;
+	try {
+		await discoverOrderStubs(pagedSearch(firstRunPages), noProgress, {
+			maxPages: 2,
+		});
+	} catch (error) {
+		stopped = error;
+	}
+	assert.ok(stopped instanceof OrderEnumerationUnprovenError);
+	const stoppedError = stopped as OrderEnumerationUnprovenError;
+	assert.deepEqual(stoppedError.searchResume, {
+		boundary_order_id: b,
+		next_page: 3,
+	});
+	assert.deepEqual(
+		stoppedError.partialStubs.map((s) => s.orderId),
+		[a, b],
+	);
+	// A new order arrives before the next run: the head is re-read, then
+	// the walk continues at the saved page to the terminal page.
+	const secondRunPages = [
+		searchPage(1, [[fresh, "B012345678"]], true),
+		searchPage(2, [[a, "B012345678"]], true),
+		searchPage(3, [[c, "B012345678"]], true),
+		searchPage(4, [[d, "B012345678"]], false),
+	];
+	const { searchResume, stubs } = await discoverOrderStubs(
+		pagedSearch(secondRunPages),
+		noProgress,
+		{ maxPages: 10, resume: stoppedError.searchResume },
+	);
+	assert.equal(searchResume, null);
+	assert.deepEqual(
+		stubs.map((s) => s.orderId),
+		[fresh, c, d],
+	);
+	const copied = [
+		...stoppedError.partialStubs.map((s) => s.orderId),
+		...stubs.map((s) => s.orderId),
+	];
+	assert.deepEqual([...copied].sort(), [a, b, c, d, fresh].sort());
+	assert.equal(new Set(copied).size, copied.length);
+});
+
+test("a nutrition panel at tile 9 resolves on the resumed run", async () => {
+	const tiles: Record<string, string> = {};
+	for (let i = 0; i < 8; i += 1) {
+		tiles[`/product/other-${i}`] =
+			`<html><body>${ldNode8({ "@type": "Product", name: `Other Thing ${i}` })}<h1>Other Thing ${i}</h1></body></html>`;
+	}
+	tiles["/product/banana-peppers"] =
+		`<html><body>${ldNode8({ "@type": "Product", name: "Banana Peppers" })}<h1>Banana Peppers</h1>${PEPPERS_PANEL}</body></html>`;
+	let nextOffset: number | null = null;
+	const first = await lookupNutritionForProduct(
+		site8(AMAZON_PRODUCT_NO_PANEL, tiles),
+		"Banana Peppers",
+		"B012345678",
+		{
+			onTileResume: (offset) => {
+				nextOffset = offset;
+			},
+		},
+	);
+	assert.equal(first.status, "error");
+	assert.equal(nextOffset, 8);
+	const second = await lookupNutritionForProduct(
+		site8(AMAZON_PRODUCT_NO_PANEL, tiles),
+		"Banana Peppers",
+		"B012345678",
+		{
+			tileOffset: nextOffset ?? 0,
+			onTileResume: (offset) => {
+				nextOffset = offset;
+			},
+		},
+	);
+	assert.equal(second.status, "matched");
+	assert.equal(nextOffset, null);
 });

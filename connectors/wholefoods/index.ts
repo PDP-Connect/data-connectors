@@ -117,6 +117,52 @@ function wholeFoodsSearchUrl(page: number): string {
 	return `${AMAZON_SEARCH_BASE}&page=${page}`;
 }
 
+/** A saved order-search position: the next unread search page and the last
+ *  order read before it, so a later run can tell where it stopped. */
+export interface SearchResume {
+	boundary_order_id: string | null;
+	next_page: number;
+}
+
+/** Read a saved search position from a prior orders cursor, tolerantly: a
+ *  missing or malformed position simply starts the search at the head. */
+function parseSearchResume(state: unknown): SearchResume | null {
+	if (typeof state !== "object" || state === null) return null;
+	const resume = (state as { search_resume?: unknown }).search_resume;
+	if (typeof resume !== "object" || resume === null) return null;
+	const { boundary_order_id, next_page } = resume as {
+		boundary_order_id?: unknown;
+		next_page?: unknown;
+	};
+	if (
+		typeof next_page !== "number" ||
+		!Number.isInteger(next_page) ||
+		next_page <= 1
+	) {
+		return null;
+	}
+	return {
+		boundary_order_id:
+			typeof boundary_order_id === "string" ? boundary_order_id : null,
+		next_page,
+	};
+}
+
+/** Read saved per-product nutrition tile offsets from a prior nutrition
+ *  cursor, tolerantly: malformed entries are dropped, never fatal. */
+function parseTileOffsets(state: unknown): Record<string, number> {
+	const offsets: Record<string, number> = {};
+	if (typeof state !== "object" || state === null) return offsets;
+	const saved = (state as { tile_offsets?: unknown }).tile_offsets;
+	if (typeof saved !== "object" || saved === null) return offsets;
+	for (const [productId, offset] of Object.entries(saved)) {
+		if (typeof offset === "number" && Number.isInteger(offset) && offset > 0) {
+			offsets[productId] = offset;
+		}
+	}
+	return offsets;
+}
+
 /**
  * The order list or an order detail page did not give the source's own
  * evidence of what it contains (or where the list ends). Per Collection
@@ -129,6 +175,9 @@ export class OrderEnumerationUnprovenError extends Error {
 	 *  source rows, so the caller still delivers them (without a finishing
 	 *  STATE) before it reports the failure. */
 	partialStubs: readonly OrderStub[] = [];
+	/** Where the next run continues the order search, when this run stopped
+	 *  at its page budget with more pages behind it. Null otherwise. */
+	searchResume: SearchResume | null = null;
 	constructor(message: string, options?: ErrorOptions) {
 		super(message, options);
 		this.name = "OrderEnumerationUnprovenError";
@@ -268,17 +317,19 @@ async function collectProfile(
 async function discoverOrderStubs(
 	page: Page,
 	progress: BrowserCollectContext["progress"],
-): Promise<{ stubs: OrderStub[] }> {
+	options: { maxPages?: number; resume?: SearchResume | null } = {},
+): Promise<{ searchResume: SearchResume | null; stubs: OrderStub[] }> {
 	const stubs: OrderStub[] = [];
 	try {
-		await walkSearchPages(page, progress, stubs);
+		await walkSearchPages(page, progress, stubs, options);
 	} catch (error) {
 		if (error instanceof OrderEnumerationUnprovenError) {
 			error.partialStubs = stubs;
 		}
 		throw error;
 	}
-	return { stubs };
+	// The walk saw the source's own end signal, so no position is saved.
+	return { searchResume: null, stubs };
 }
 
 /** Walk the search pages, appending each new order to `stubs`. Throws an
@@ -287,10 +338,22 @@ async function walkSearchPages(
 	page: Page,
 	progress: BrowserCollectContext["progress"],
 	stubs: OrderStub[],
+	options: { maxPages?: number; resume?: SearchResume | null } = {},
 ): Promise<void> {
+	const maxPages = options.maxPages ?? MAX_SEARCH_PAGES;
+	const resume = options.resume ?? null;
 	const seen = new Set<string>();
 	let previousRowSignature: string | null = null;
-	for (let pageNum = 1; pageNum <= MAX_SEARCH_PAGES; pageNum += 1) {
+	// A resumed walk re-reads the head first, so orders placed since the
+	// saved position was taken are still copied, then continues at the
+	// saved page. Deduplication by order id keeps the overlap (new orders
+	// shift later rows onto later pages) from copying any order twice,
+	// and the shift only ever moves unread rows later, never past the
+	// saved page, so none are skipped.
+	let pageNum = 1;
+	let pagesRead = 0;
+	while (true) {
+		pagesRead += 1;
 		await navigateOrderPage(
 			page,
 			wholeFoodsSearchUrl(pageNum),
@@ -357,10 +420,19 @@ async function walkSearchPages(
 		});
 		if (selectedPage !== null && selectedPage > pageNum)
 			throw servedOtherPage();
-		if (hasNextPage && pageNum === MAX_SEARCH_PAGES) {
-			throw new OrderEnumerationUnprovenError(
+		if (hasNextPage && pagesRead >= maxPages) {
+			// The per-run page budget is spent with pages still behind it:
+			// save where to continue instead of re-walking this prefix on
+			// every later run. The search is still reported incomplete.
+			const stopped = new OrderEnumerationUnprovenError(
 				"Whole Foods order search exceeded the page limit before reaching the end",
 			);
+			stopped.searchResume = {
+				boundary_order_id:
+					stubs.at(-1)?.orderId ?? resume?.boundary_order_id ?? null,
+				next_page: pageNum === 1 && resume ? resume.next_page : pageNum + 1,
+			};
+			throw stopped;
 		}
 		if (!hasNextPage) {
 			// The end needs the source's own signal: Amazon's disabled "Next"
@@ -373,7 +445,10 @@ async function walkSearchPages(
 			}
 			break;
 		}
-		previousRowSignature = rowSignature;
+		const jumpingToResume =
+			pageNum === 1 && resume !== null && resume.next_page > 2;
+		previousRowSignature = jumpingToResume ? null : rowSignature;
+		pageNum = pageNum === 1 && resume ? resume.next_page : pageNum + 1;
 		await politeDelay(POLITE_DELAY_MS);
 	}
 }
@@ -537,7 +612,15 @@ async function lookupNutritionForProduct(
 	page: Page,
 	name: string,
 	productId = "B012345678",
+	options: {
+		/** Tiles already read for this product on earlier runs. */
+		tileOffset?: number;
+		/** Reports the offset a later run should continue from, or null
+		 *  when the product is resolved or its results have ended. */
+		onTileResume?: (nextOffset: number | null) => void;
+	} = {},
 ): Promise<NutritionLookup> {
+	const tileOffset = options.tileOffset ?? 0;
 	const query = normalizeName(name).base;
 	const requested = {
 		asin: productId,
@@ -668,7 +751,10 @@ async function lookupNutritionForProduct(
 					product,
 					product.gtin !== null || read.hasProductTitle,
 				);
-				if (direct) return matched(direct);
+				if (direct) {
+					options.onTileResume?.(null);
+					return matched(direct);
+				}
 			}
 		}
 	} catch {
@@ -693,15 +779,29 @@ async function lookupNutritionForProduct(
 				unable({ status: "error", cause: "http_error" });
 			} else {
 				const search = readWholeFoodsSearchPage(searchHtml);
-				const visited = search.urls.slice(0, MAX_WHOLE_FOODS_TILES);
+				// Continue past the tiles earlier runs already read, so a
+				// product whose panel sits beyond one run's tile budget is
+				// reached on a later run instead of never.
+				const visited = search.urls.slice(
+					tileOffset,
+					tileOffset + MAX_WHOLE_FOODS_TILES,
+				);
 				for (const productUrl of visited) {
 					const accepted = await readTile(productUrl);
-					if (accepted) return matched(accepted);
+					if (accepted) {
+						options.onTileResume?.(null);
+						return matched(accepted);
+					}
 				}
-				if (search.urls.length > visited.length) {
+				if (search.urls.length > tileOffset + visited.length) {
 					// The walk stopped at its budget: the results it did not read
-					// may hold this product's panel.
+					// may hold this product's panel. Save where to continue;
+					// the lookup is still reported incomplete.
+					options.onTileResume?.(tileOffset + visited.length);
 					unable({ status: "error", cause: "search_incomplete" });
+				} else if (search.urls.length > 0) {
+					// Every result has now been read: nothing to resume.
+					options.onTileResume?.(null);
 				} else if (search.urls.length === 0) {
 					if (
 						search.showsEmptyState &&
@@ -853,6 +953,7 @@ async function collectOrderStubs({
 	const nutritionCursor = wantsNutrition
 		? openFingerprintCursor(state.nutrition)
 		: null;
+	const tileOffsets = parseTileOffsets(state.nutrition);
 
 	let processed = 0;
 	for (const stub of stubs) {
@@ -970,10 +1071,21 @@ async function collectOrderStubs({
 					continue;
 				}
 				consideredProductIds.add(item.productId);
+				const productId = item.productId;
 				const outcome = await lookupNutritionForProduct(
 					page,
 					item.name,
-					item.productId,
+					productId,
+					{
+						tileOffset: tileOffsets[productId] ?? 0,
+						onTileResume: (nextOffset) => {
+							if (nextOffset === null) {
+								delete tileOffsets[productId];
+							} else {
+								tileOffsets[productId] = nextOffset;
+							}
+						},
+					},
 				);
 				// Only what a source showed is emitted. A product whose panel
 				// could not be read, or that has none, gets no row: a row with no
@@ -1065,6 +1177,20 @@ async function collectOrderStubs({
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 			});
 		}
+		if (Object.keys(tileOffsets).length > 0) {
+			// Save where each unfinished product's tile walk continues, so
+			// the next run reads further tiles instead of the same first
+			// ones. A position only, saved after the incomplete report
+			// above; it never marks the stream complete.
+			await emit({
+				type: "STATE",
+				stream: "nutrition",
+				cursor: {
+					fingerprints: nutritionCursor.toState(),
+					tile_offsets: tileOffsets,
+				},
+			});
+		}
 	}
 	return { unreadable, unverifiedCountOrders };
 }
@@ -1086,9 +1212,14 @@ async function collectOrders(
 	},
 ): Promise<void> {
 	const { requested, reportStreamFailure } = ctx;
+	const ordersCursor = openFingerprintCursor(ctx.state.orders);
+	const priorResume = parseSearchResume(ctx.state.orders);
+	let searchReachedEnd = false;
 	try {
-		const ordersCursor = openFingerprintCursor(ctx.state.orders);
-		const { stubs } = await discoverOrderStubs(ctx.page, ctx.progress);
+		const { stubs } = await discoverOrderStubs(ctx.page, ctx.progress, {
+			resume: priorResume,
+		});
+		searchReachedEnd = true;
 		await ctx.progress(`Found ${stubs.length} Whole Foods order(s)`, {
 			count: stubs.length,
 			stream: "orders",
@@ -1132,7 +1263,11 @@ async function collectOrders(
 		let deliveryError: unknown = null;
 		if (error.partialStubs.length > 0) {
 			try {
-				const partial = await deliverPartialStubs(ctx, error.partialStubs);
+				const partial = await deliverPartialStubs(
+					ctx,
+					error.partialStubs,
+					ordersCursor,
+				);
 				deliveryError = partial.unreadable?.first ?? null;
 			} catch (caught) {
 				deliveryError = caught;
@@ -1165,6 +1300,30 @@ async function collectOrders(
 				});
 			}
 		}
+		if (error.searchResume) {
+			// Save where the order search continues next run. This is a
+			// position only, never a completion: every requested stream
+			// was still reported incomplete above.
+			await ctx.emit({
+				type: "STATE",
+				stream: "orders",
+				cursor: {
+					fingerprints: ordersCursor.toState(),
+					search_resume: error.searchResume,
+				},
+			});
+		} else if (priorResume && searchReachedEnd) {
+			// The resumed search reached the end, so the saved position is
+			// spent; clear it instead of re-walking the tail every run.
+			await ctx.emit({
+				type: "STATE",
+				stream: "orders",
+				cursor: {
+					fingerprints: ordersCursor.toState(),
+					search_resume: null,
+				},
+			});
+		}
 		// A signed-out or blocked page is not an enumeration verdict: after the
 		// streams are reported, it still ends the run as the error it is.
 		if (
@@ -1183,11 +1342,12 @@ async function collectOrders(
 async function deliverPartialStubs(
 	ctx: Parameters<typeof collectOrders>[0],
 	stubs: readonly OrderStub[],
+	ordersCursor: ReturnType<typeof openFingerprintCursor>,
 ): Promise<OrderCollectionOutcome> {
 	return collectOrderStubs({
 		emit: ctx.emit,
 		emitRecord: ctx.emitRecord,
-		ordersCursor: openFingerprintCursor(ctx.state.orders),
+		ordersCursor,
 		page: ctx.page,
 		progress: ctx.progress,
 		state: ctx.state,
