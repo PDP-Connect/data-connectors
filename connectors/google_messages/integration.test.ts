@@ -162,7 +162,7 @@ test("missing gmcli binary: SKIP_RESULT reason gmcli_not_installed, zero records
 	assert.equal(done?.status, "succeeded");
 });
 
-test("not paired: SKIP_RESULT reason gmcli_not_paired tells the user to run gmcli auth manually", async () => {
+test("not paired: explains how to reconnect in plain language", async () => {
 	const result = await runGoogleMessages(["messages"], {
 		GMCLI_BIN: FAKE_GMCLI,
 		FAKE_GMCLI_MODE: "not_paired",
@@ -170,7 +170,10 @@ test("not paired: SKIP_RESULT reason gmcli_not_paired tells the user to run gmcl
 	const skip = skips(result.messages).find((s) => s.stream === "messages");
 	assert.ok(skip, "expected a messages SKIP_RESULT");
 	assert.equal(skip?.reason, "gmcli_not_paired");
-	assert.match(skip?.message ?? "", /gmcli auth/);
+	assert.equal(
+		skip?.message,
+		"Pair your phone with Google Messages for web, then try again.",
+	);
 });
 
 test("schema drift: malformed chats output produces a typed error, not a silent wrong-shape emit", async () => {
@@ -199,6 +202,20 @@ test("schema drift: malformed messages output produces a typed error, not a sile
 	);
 	assert.equal(skip?.reason, "gmcli_query_failed");
 	assert.equal(records(result.messages, "messages").length, 0);
+});
+
+test("message pages preserve emoji and CJK split across child output reads", async () => {
+	const { messages } = await runGoogleMessages(["messages"], {
+		GMCLI_BIN: FAKE_GMCLI,
+		FAKE_GMCLI_MODE: "split_utf8",
+	});
+	const rows = records(messages, "messages");
+	assert.equal(rows.length, 400);
+	assert.equal(
+		rows.find((row) => row.id === "split_200")?.body,
+		"Hello 🙂 世界",
+	);
+	assert.equal(skips(messages).length, 0);
 });
 
 test("a full page still reads the older messages and reports coverage", async () => {

@@ -150,11 +150,11 @@ export function runGmcli(
 		const child = spawn(bin, [...args], { stdio: ["ignore", "pipe", "pipe"] });
 		let stdout = "";
 		let stderr = "";
-		child.stdout?.on("data", (d: Buffer) => {
-			stdout += d.toString();
+		child.stdout?.setEncoding("utf8").on("data", (text: string) => {
+			stdout += text;
 		});
-		child.stderr?.on("data", (d: Buffer) => {
-			stderr += d.toString();
+		child.stderr?.setEncoding("utf8").on("data", (text: string) => {
+			stderr += text;
 		});
 		const timer = setTimeout(() => {
 			child.kill();
@@ -165,7 +165,7 @@ export function runGmcli(
 				),
 			);
 		}, timeoutMs);
-		child.on("exit", (code) => {
+		child.on("close", (code) => {
 			clearTimeout(timer);
 			if (code === 0) {
 				resolve({ stdout, stderr, exitCode: code });
@@ -175,7 +175,7 @@ export function runGmcli(
 			if (NOT_PAIRED_OUTPUT_RE.test(combined)) {
 				reject(
 					new GmcliError(
-						`gmcli reports the device is not paired (exit ${String(code)}). Run \`gmcli auth\` yourself to pair — this connector cannot do it for you. Detail: ${combined}`,
+						"Pair your phone with Google Messages for web, then try again.",
 						"not_paired",
 					),
 				);
@@ -614,7 +614,8 @@ export async function collect(
 			type: "SKIP_RESULT",
 			stream: "messages",
 			reason: outcome.reason,
-			message: outcome.message ?? outcome.reason,
+			message:
+				outcome.message ?? "Google Messages could not be read this time.",
 		});
 		return;
 	}

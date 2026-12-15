@@ -233,7 +233,29 @@ if (isChatsList) {
 }
 
 if (isMessagesList) {
-	if (mode === "malformed_messages") {
+	if (mode === "split_utf8") {
+		const payload = Buffer.from(queryMessages(
+			Array.from({ length: 400 }, (_, i) => ({
+				message_id: `split_${String(i)}`,
+				conversation_id: "chat_alice",
+				body: i === 200 ? "Hello 🙂 世界" : "x".repeat(100),
+				timestamp_ms: 1_754_071_452_000 + i * 1000,
+				is_from_me: false,
+			})),
+		));
+		const emoji = payload.indexOf(Buffer.from("🙂")) + 1;
+		const cjk = payload.indexOf(Buffer.from("世")) + 1;
+		// Flush each byte fragment before sending the rest so the parent
+		// observes ordinary child stdout reads split inside both code points.
+		const write = (chunk) => new Promise((resolve, reject) => {
+			process.stdout.write(chunk, (error) => error ? reject(error) : resolve());
+		});
+		await write(payload.subarray(0, emoji));
+		await new Promise((resolve) => setTimeout(resolve, 75));
+		await write(payload.subarray(emoji, cjk));
+		await new Promise((resolve) => setTimeout(resolve, 75));
+		await write(payload.subarray(cjk));
+	} else if (mode === "malformed_messages") {
 		process.stdout.write(MESSAGES_MALFORMED);
 	} else if (mode === "full_page") {
 		process.stdout.write(fullPageMessages());
