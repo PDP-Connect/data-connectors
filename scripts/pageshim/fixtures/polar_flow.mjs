@@ -99,6 +99,8 @@ export const pageshimCase = {
 	fixtures: polarFlowFixtures,
 	// The fake account holds one week; see gateScopes in pageshim.test.mjs.
 	recentWindowDays: 30,
+	// The profile has no date to bound, so it takes no time range.
+	untimedScopes: ["polar_flow.profile"],
 	scopes: [
 		"polar_flow.profile",
 		"polar_flow.training_sessions",

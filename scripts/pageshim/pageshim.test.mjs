@@ -109,8 +109,12 @@ function thirtyDayScopes(scopes, now = Date.now()) {
  */
 function gateScopes(c, now = Date.now()) {
 	if (c.recentWindowDays === undefined) return c.scopes;
-	const since = new Date(now - c.recentWindowDays * 86_400_000).toISOString();
-	return c.scopes.map((name) => ({ name, time_range: { since } }));
+	// A full date: date-valued streams refuse a since with a time of day. Streams with no
+	// consent time field (named in untimedScopes) take no time range at all.
+	const since = new Date(now - c.recentWindowDays * 86_400_000).toISOString().slice(0, 10);
+	return c.scopes.map((name) =>
+		c.untimedScopes?.includes(name) ? name : { name, time_range: { since } },
+	);
 }
 
 function scopeEntries(scopes, timeRanges) {
