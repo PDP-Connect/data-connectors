@@ -1237,16 +1237,17 @@ async function walkConversation(
 	const last = plan.channelLastTs[conversation.id];
 	const { headOldest, repliesSince } = window;
 	const key = continuationKey(team, conversation.id);
-	// A continuation was saved under an earlier grant. It is read only inside
-	// this run's authorized window: its floor is raised to the window's start,
-	// and a debt that now lies entirely below that start is dropped.
+	// Narrow the fetch plan, never the durable debt below a temporary start.
 	const saved = plan.historyContinuations[key] ?? [];
+	const belowFloor = saved.flatMap((debt) => {
+		if (debt.oldest >= plan.floorSec) return [];
+		if (slackTsSeconds(debt.latest) <= plan.floorSec) return [debt];
+		// Slack's latest is exclusive; the active run reads the since edge.
+		return [{ ...debt, latest: String(plan.floorSec) }];
+	});
 	const debts = saved
 		.flatMap((debt) => narrowToWindow(debt, plan.floorSec) ?? [])
 		.sort((a, b) => compareSlackTs(b.latest, a.latest));
-	if (saved.length > 0 && debts.length === 0) {
-		delete plan.historyContinuations[key];
-	}
 	const fetchedThreads = new Set<string>();
 	const threadCaps = new Map<string, string>();
 	// Threads an earlier run stopped reading at their page cap finish first,
@@ -1307,7 +1308,7 @@ async function walkConversation(
 				oldest: headOldest,
 				top: newestTs(head.newestTs, undefined),
 			},
-			...debts,
+			...saved,
 		]);
 		saveThreadCaps(plan, key, threadCaps, owedBeyondUntil);
 		throw new SlackApiError(
@@ -1320,7 +1321,7 @@ async function walkConversation(
 	// The head is read; the older history earlier runs left is read from where
 	// they stopped, each interval down to the floor it was walking to. Whatever
 	// stays unread is kept as its own interval, never folded into another.
-	const owed: HistoryContinuation[] = [];
+	const owed: HistoryContinuation[] = [...belowFloor];
 	let tailCapped = false;
 	for (const debt of debts) {
 		if (tailCapped) {

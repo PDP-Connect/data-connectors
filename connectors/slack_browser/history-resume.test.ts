@@ -181,6 +181,68 @@ test("history longer than the page cap resumes next run, and a message that arri
 	);
 });
 
+test("a temporarily excluded Slack tail is read when the grant widens", async () => {
+	const answer = server(() => OLD.map((ts) => message(ts)));
+	const first = await runOnce({}, answer, { history: 3 });
+	const firstState = first.h.state("messages");
+	assert.ok(firstState?.history_continuations);
+	const since = new Date((M5 - 45 * DAY) * 1000).toISOString();
+	const narrow = await runOnce(
+		{ messages: firstState },
+		answer,
+		{ history: 10 },
+		{ since },
+	);
+	assert.ok(narrow.h.state("messages")?.history_continuations);
+	const owed = [OLD[0], OLD[1]].map(id);
+	assert.ok(narrow.ids.every((value) => !owed.includes(value)));
+	const wide = await runOnce({ messages: narrow.h.state("messages") }, answer, {
+		history: 10,
+	});
+	assert.deepEqual(
+		[...first.ids, ...narrow.ids, ...wide.ids]
+			.filter((value) => owed.includes(value))
+			.sort(),
+		owed.sort(),
+	);
+	assert.equal(
+		Object.hasOwn(wide.h.state("messages") ?? {}, "history_continuations"),
+		false,
+	);
+});
+
+test("the since edge is read now and the preceding microsecond after widening", async () => {
+	const boundary = M5 - 70 * DAY;
+	const exact = `${boundary}.000000`;
+	const below = `${boundary - 1}.999999`;
+	const edges = [id(exact), id(below)];
+	const rows = [
+		...OLD.map((ts) => message(ts)),
+		message(exact),
+		message(below),
+	];
+	const answer = server(() => rows);
+	const first = await runOnce({}, answer, { history: 3 });
+	assert.ok(first.h.state("messages")?.history_continuations);
+	const narrow = await runOnce(
+		{ messages: first.h.state("messages") },
+		answer,
+		{ history: 10 },
+		{ since: new Date(boundary * 1000).toISOString() },
+	);
+	assert.deepEqual(
+		narrow.ids.filter((value) => edges.includes(value)),
+		[id(exact)],
+	);
+	const wide = await runOnce({ messages: narrow.h.state("messages") }, answer, {
+		history: 10,
+	});
+	assert.deepEqual(
+		wide.ids.filter((value) => edges.includes(value)),
+		[id(below)],
+	);
+});
+
 test("a thread longer than the reply page cap resumes after the last reply read", async () => {
 	const parent = message(OLD[4], {
 		reply_count: 4,
@@ -219,7 +281,7 @@ test("a thread longer than the reply page cap resumes after the last reply read"
 
 const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
 
-test("a history continuation is cut to the grant's current window, and dropped when it falls outside", async () => {
+test("a history continuation is cut to the grant's current window, and kept owed when it falls outside", async () => {
 	const store = OLD.map((ts) => message(ts));
 	const cap = { history: 2 };
 	// Wide grant: the run stops after the two newest messages.
@@ -252,7 +314,8 @@ test("a history continuation is cut to the grant's current window, and dropped w
 	assert.ok(!narrowed.ids.includes(id(OLD[1])));
 	assert.ok(!narrowed.ids.includes(id(OLD[0])));
 
-	// The grant narrows past the stop point: the continuation is dropped.
+	// The grant narrows past the stop point: nothing below it is read now, and
+	// the continuation stays owed for a later, wider grant.
 	const later = await runOnce(
 		{ messages: cursor },
 		server(() => store),
@@ -265,9 +328,9 @@ test("a history continuation is cut to the grant's current window, and dropped w
 		"nothing below the narrowed window is read",
 	);
 	assert.deepEqual(later.coverage?.gap_keys ?? [], []);
-	assert.equal(
-		Object.hasOwn(later.h.state("messages") ?? {}, "history_continuations"),
-		false,
+	assert.ok(
+		later.h.state("messages")?.history_continuations,
+		"the debt below the narrowed window is kept for a wider grant",
 	);
 });
 
