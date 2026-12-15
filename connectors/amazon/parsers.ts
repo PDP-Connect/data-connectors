@@ -401,10 +401,12 @@ const DOLLAR_RE =
 	/((?:[A-Z]{1,3}\s?)?(?:[$£€₹]|R\$)\s?\d[\d.,\s\u00a0\u202f]*[.,]\d{2}|\d[\d.,\s\u00a0\u202f]*[.,]\d{2}\s?€)/;
 const INT_RE = /^\d+$/;
 const FOPO_BR_RE = /<br\s*\/?>/i;
-const FOPO_AT_PRICE_RE = /@\s*(\$[\d,]+\.\d{2})/;
+const FOPO_AT_PRICE_RE = /@\s*(\$[\d,]+\.\d{2})(?:\s*\/\s*(lb|oz|kg|g)\b)?/i;
 const FOPO_CARD_TAIL_PREFIX_RE = /^\*/;
 const HTML_TAG_RE = /<[^>]*>/g;
-const FOPO_QTY_RE = /\bQty:\s*(\d+(?:\.\d+)?)/i;
+const FOPO_QTY_RE = /\bQty:\s*(\d+(?:\.\d+)?)(?:\s*(lb|oz|kg|g)\b)?/i;
+const WEIGHT_UNIT_RE = /\/\s*(lb|oz|kg|g)\b/i;
+const MONEY_NUMBER_RE = /\d[\d.,\s\u00a0\u202f]*[.,]\d{2}/;
 const UFPO_ITEM_ROW_ID_RE = /^([A-Z0-9]{10})-item-grid-row$/;
 const UFPO_TOTAL_LABEL_RE = /^(?:order\s+)?total\s*:?$/i;
 
@@ -529,6 +531,94 @@ function findRowRoot(rightGrid: Element): Element {
 	return rightGrid;
 }
 
+/**
+ * Item price fields, saying what they are. `unit_price` is always the
+ * price of one counted unit (null when the page gives no way to derive it
+ * without guessing); `line_total` is the amount paid for the whole line;
+ * an item sold by weight carries its weight and price per unit of weight
+ * instead, with quantity 1 (one line), so quantity keeps meaning counted
+ * units.
+ */
+interface ItemPrices {
+	currency: string | null;
+	line_total: string | null;
+	price_per_weight_unit: string | null;
+	unit_price: string | null;
+	weight_quantity: number | null;
+	weight_unit: string | null;
+}
+
+const NO_WEIGHT = {
+	price_per_weight_unit: null,
+	weight_quantity: null,
+	weight_unit: null,
+} as const;
+
+/** Re-render a cents amount in the shape of a shown money string ("$6.00" -> "$3.00"). */
+function moneyFromCents(template: string, cents: number): string {
+	const amount = (cents / CURRENCY_CENTS_MULTIPLIER).toFixed(2);
+	return template.replace(MONEY_NUMBER_RE, amount);
+}
+
+/** Counted item whose page shows the line total: derive the unit price only on exact division. */
+function pricesFromLineTotal(
+	line_total: string | null,
+	quantity: number,
+	store: AmazonStore,
+): ItemPrices {
+	const lineCents = parseCurrencyCents(line_total);
+	const unit_price =
+		line_total &&
+		lineCents !== null &&
+		quantity > 0 &&
+		lineCents % quantity === 0
+			? moneyFromCents(line_total, lineCents / quantity)
+			: null;
+	return {
+		unit_price,
+		line_total,
+		...NO_WEIGHT,
+		currency: store.currency,
+	};
+}
+
+/** Counted item whose page shows the unit price: the line total is implied. */
+function pricesFromUnitPrice(
+	unit_price: string | null,
+	quantity: number,
+	store: AmazonStore,
+): ItemPrices {
+	const unitCents = parseCurrencyCents(unit_price);
+	const line_total =
+		unit_price && unitCents !== null && quantity > 0
+			? moneyFromCents(unit_price, unitCents * quantity)
+			: null;
+	return {
+		unit_price,
+		line_total,
+		...NO_WEIGHT,
+		currency: store.currency,
+	};
+}
+
+/** Weighed item: no counted unit price; weight and price per weight unit instead. */
+function pricesFromWeight(
+	line_total: string | null,
+	price_per_weight_unit: string | null,
+	weight_quantity: number | null,
+	weight_unit: string | null,
+	store: AmazonStore,
+): ItemPrices {
+	return {
+		unit_price: null,
+		line_total,
+		price_per_weight_unit,
+		weight_quantity,
+		weight_unit: weight_unit?.toLowerCase() ?? null,
+		currency: store.currency,
+	};
+}
+
 function parseDetailItem(
 	rightGrid: Element,
 	store: AmazonStore,
@@ -562,18 +652,34 @@ function parseDetailItem(
 	const priceEl = rightGrid.querySelector<HTMLElement>(
 		'[data-component="unitPrice"]',
 	);
-	let unit_price: string | null = null;
+	let shownPrice: string | null = null;
+	let shownWeightUnit: string | null = null;
 	if (priceEl) {
 		const pt = normText(priceEl);
 		const pm = pt.match(DOLLAR_RE);
-		unit_price = pm?.[1] ? pm[1].trim() : null;
+		shownPrice = pm?.[1] ? pm[1].trim() : null;
+		shownWeightUnit = pt.match(WEIGHT_UNIT_RE)?.[1] ?? null;
 	}
 
 	const qtyOverlayEl = scanRoot.querySelector<HTMLElement>(
 		".od-item-view-qty span, .od-item-view-qty",
 	);
 	const qtyOverlayText = textOf(qtyOverlayEl).trim();
-	const quantity = INT_RE.test(qtyOverlayText) ? Number(qtyOverlayText) : 1;
+	const weighed = shownWeightUnit !== null;
+	const weightQuantity = Number(qtyOverlayText);
+	const quantity =
+		!weighed && INT_RE.test(qtyOverlayText) ? Number(qtyOverlayText) : 1;
+	const prices = weighed
+		? pricesFromWeight(
+				null,
+				shownPrice,
+				Number.isFinite(weightQuantity) && weightQuantity > 0
+					? weightQuantity
+					: null,
+				shownWeightUnit,
+				store,
+			)
+		: pricesFromUnitPrice(shownPrice, quantity, store);
 
 	const img = scanRoot.querySelector<HTMLElement>(
 		'[data-component="itemImage"] img, [data-component="purchasedItemsLeftGrid"] img',
@@ -593,7 +699,7 @@ function parseDetailItem(
 		asin: asinM[1],
 		name: name.slice(0, ITEM_NAME_MAX_LEN),
 		url: absoluteHref,
-		unit_price,
+		...prices,
 		quantity,
 		seller,
 		item_image_url,
@@ -652,27 +758,38 @@ function parseFopoDetailItem(
 	const asinM = href.match(ASIN_RE);
 	const absoluteHref = absoluteStoreUrl(store, href);
 
+	// The right-hand amount is the line total ("Qty: 2" beside "$6.00" paid
+	// $3.00 each); a weighed row adds "Qty: 1.5 lb @ $3.00/lb" beside its
+	// "$4.50" line total.
 	const priceText = [
 		...row.querySelectorAll<HTMLElement>(".a-text-right span.a-size-small"),
 	]
 		.map((el) => normText(el))
 		.find((text) => DOLLAR_RE.test(text));
-	const unitPriceMatch =
-		normText(row).match(FOPO_AT_PRICE_RE) ?? priceText?.match(DOLLAR_RE);
-	let unit_price: string | null = null;
-	if (unitPriceMatch?.[1]) {
-		unit_price = unitPriceMatch[1].trim();
-	}
-
+	const line_total = priceText?.match(DOLLAR_RE)?.[1]?.trim() ?? null;
+	const atPriceMatch = normText(row).match(FOPO_AT_PRICE_RE);
 	const qtyMatch = normText(row).match(FOPO_QTY_RE);
-	const quantity = qtyMatch?.[1] ? Number(qtyMatch[1]) : 1;
+	const qtyValue = qtyMatch?.[1] ? Number(qtyMatch[1]) : 1;
+	const weightUnit = qtyMatch?.[2] ?? atPriceMatch?.[2] ?? null;
+	const weighed = weightUnit !== null || !Number.isInteger(qtyValue);
+	const quantity =
+		!weighed && Number.isFinite(qtyValue) && qtyValue > 0 ? qtyValue : 1;
+	const prices = weighed
+		? pricesFromWeight(
+				line_total,
+				atPriceMatch?.[1]?.trim() ?? null,
+				Number.isFinite(qtyValue) && qtyValue > 0 ? qtyValue : null,
+				weightUnit,
+				store,
+			)
+		: pricesFromLineTotal(line_total, quantity, store);
 
 	return {
 		asin: asinM?.[1] ?? null,
 		name: name.slice(0, ITEM_NAME_MAX_LEN),
 		url: absoluteHref,
-		unit_price,
-		quantity: Number.isFinite(quantity) && quantity > 0 ? quantity : 1,
+		...prices,
+		quantity,
 		seller: null,
 		item_image_url: img?.getAttribute("src") ?? null,
 		refund_status: null,
@@ -736,16 +853,36 @@ function parseUfpoDetailItem(
 		(child) => child.getAttribute("role") === "gridcell",
 	);
 	const quantityText = normText(cells[1]);
-	const quantity = INT_RE.test(quantityText) ? Number(quantityText) : 1;
+	const qtyValue = Number(quantityText.replace(/[^\d.]/g, ""));
+	const weightText = normText(cells[2]);
+	const weightUnit =
+		quantityText.match(/\b(lb|oz|kg|g)\b/i)?.[1] ??
+		weightText.match(WEIGHT_UNIT_RE)?.[1] ??
+		null;
+	const weighed =
+		weightUnit !== null ||
+		(Number.isFinite(qtyValue) && qtyValue > 0 && !Number.isInteger(qtyValue));
+	const quantity =
+		!weighed && INT_RE.test(quantityText) ? Number(quantityText) : 1;
 	const totalText = normText(cells.at(-1));
-	const totalMatch = totalText.match(DOLLAR_RE);
+	const line_total = totalText.match(DOLLAR_RE)?.[1]?.trim() ?? null;
+	const pricePerWeight = weightText.match(DOLLAR_RE)?.[1]?.trim() ?? null;
+	const prices = weighed
+		? pricesFromWeight(
+				line_total,
+				pricePerWeight,
+				Number.isFinite(qtyValue) && qtyValue > 0 ? qtyValue : null,
+				weightUnit,
+				store,
+			)
+		: pricesFromLineTotal(line_total, quantity, store);
 	const itemStatus = normText(row.querySelector(".ufpo-item-status"));
 
 	return {
 		asin: asinM[1],
 		name: name.slice(0, ITEM_NAME_MAX_LEN),
 		url: absoluteHref,
-		unit_price: quantity === 1 && totalMatch?.[1] ? totalMatch[1].trim() : null,
+		...prices,
 		quantity,
 		seller: null,
 		item_image_url:
@@ -836,6 +973,11 @@ function parseUffOrderDetailDom(
 			name: item.name,
 			url: item.url,
 			unit_price: null,
+			line_total: null,
+			price_per_weight_unit: null,
+			weight_quantity: null,
+			weight_unit: null,
+			currency: store.currency,
 			quantity: 1,
 			seller: null,
 			item_image_url: null,
@@ -1331,6 +1473,15 @@ export function buildOrderItemRecord(
 		url: merged.url || null,
 		unit_price: merged.unit_price || null,
 		unit_price_cents: parseCurrencyCents(merged.unit_price ?? null),
+		line_total: merged.line_total || null,
+		line_total_cents: parseCurrencyCents(merged.line_total ?? null),
+		price_per_weight_unit: merged.price_per_weight_unit || null,
+		price_per_weight_unit_cents: parseCurrencyCents(
+			merged.price_per_weight_unit ?? null,
+		),
+		weight_quantity: merged.weight_quantity ?? null,
+		weight_unit: merged.weight_unit || null,
+		currency: merged.currency || null,
 		quantity: merged.quantity ?? 1,
 		seller: merged.seller || null,
 		item_image_url: merged.item_image_url || null,

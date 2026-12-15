@@ -500,9 +500,35 @@ test("parseOrderDetailDom: synthetic-minimal fixture parses full OrderDetail", (
 	assert.equal(item.url, "https://www.amazon.com/dp/B01ABCDEFG?ref=fake");
 	assert.equal(item.seller, "Fictional Seller Inc");
 	assert.equal(item.unit_price, "$39.99");
+	assert.equal(item.line_total, "$39.99");
+	assert.equal(item.price_per_weight_unit, null);
+	assert.equal(item.weight_quantity, null);
+	assert.equal(item.weight_unit, null);
+	assert.equal(item.currency, "USD");
 	assert.equal(item.quantity, 1);
 	assert.equal(item.item_image_url, "https://example.com/img.jpg");
 	assert.equal(item.refund_status, null);
+	const rec = buildOrderItemRecord("111-2222222-3333333", "2024-01-15", {
+		...item,
+	});
+	assert.equal(rec.unit_price_cents, 3999);
+	assert.equal(rec.line_total_cents, 3999);
+});
+
+test("buildOrderItemRecord: line total and weight fields pass through; inexact unit stays null", () => {
+	const rec = buildOrderItemRecord("111-2222222-3333333", "2024-01-15", {
+		name: "Widget",
+		unit_price: null,
+		line_total: "$10.00",
+		price_per_weight_unit: null,
+		weight_quantity: null,
+		weight_unit: null,
+		currency: "USD",
+		quantity: 3,
+	});
+	assert.equal(rec.unit_price_cents, null);
+	assert.equal(rec.line_total_cents, 1000);
+	assert.equal(rec.currency, "USD");
 });
 
 test("parseOrderDetailDom: fopo Whole Foods detail fixture parses alternate detail shape", () => {
@@ -522,26 +548,55 @@ test("parseOrderDetailDom: fopo Whole Foods detail fixture parses alternate deta
 	assert.equal(d.gift_order, false);
 	assert.equal(d.digital_order, false);
 	assert.equal(d.items.length, 2);
+	// Weighed: 1.5 lb at $3.00/lb, $4.50 for the line. The per-pound price
+	// is not a unit price and 1.5 is not a counted quantity.
 	assert.deepEqual(d.items[0], {
 		asin: "B01FOPO001",
 		name: "Fictional Market Apples",
 		url: "https://www.amazon.com/dp/B01FOPO001?ref_=wfmInStore_food_od_product_details",
-		unit_price: "$3.00",
-		quantity: 1.5,
+		unit_price: null,
+		line_total: "$4.50",
+		price_per_weight_unit: "$3.00",
+		weight_quantity: 1.5,
+		weight_unit: "lb",
+		currency: "USD",
+		quantity: 1,
 		seller: null,
 		item_image_url: "https://example.com/fopo-a.jpg",
 		refund_status: null,
 	});
+	// Counted: Qty 2 beside $6.00 is the line total, so one unit is $3.00.
 	assert.deepEqual(d.items[1], {
 		asin: null,
 		name: "Fictional Bulk Peaches",
 		url: null,
-		unit_price: "$6.00",
+		unit_price: "$3.00",
+		line_total: "$6.00",
+		price_per_weight_unit: null,
+		weight_quantity: null,
+		weight_unit: null,
+		currency: "USD",
 		quantity: 2,
 		seller: null,
 		item_image_url: "https://example.com/fopo-b.jpg",
 		refund_status: null,
 	});
+	const weighed = buildOrderItemRecord("111-2222222-3333333", "2024-01-15", {
+		...d.items[0],
+	});
+	assert.equal(weighed.unit_price_cents, null);
+	assert.equal(weighed.line_total_cents, 450);
+	assert.equal(weighed.price_per_weight_unit_cents, 300);
+	assert.equal(weighed.weight_quantity, 1.5);
+	assert.equal(weighed.weight_unit, "lb");
+	assert.equal(weighed.quantity, 1);
+	assert.equal(weighed.currency, "USD");
+	const counted = buildOrderItemRecord("111-2222222-3333333", "2024-01-15", {
+		...d.items[1],
+	});
+	assert.equal(counted.unit_price_cents, 300);
+	assert.equal(counted.line_total_cents, 600);
+	assert.equal(counted.quantity, 2);
 });
 
 test("parseOrderDetailDom: ufpo grocery detail fixture parses current alternate detail shape", () => {
@@ -562,16 +617,27 @@ test("parseOrderDetailDom: ufpo grocery detail fixture parses current alternate 
 		name: "Fictional Grocery Apples",
 		url: "https://www.amazon.com/gp/product/B01UFPO001?ref_=uff_od_product",
 		unit_price: "$3.00",
+		line_total: "$3.00",
+		price_per_weight_unit: null,
+		weight_quantity: null,
+		weight_unit: null,
+		currency: "USD",
 		quantity: 1,
 		seller: null,
 		item_image_url: "https://example.com/ufpo-a.jpg",
 		refund_status: "Delivered",
 	});
+	// The total column is the line total: Qty 2, $6.00 line, $3.00 a unit.
 	assert.deepEqual(d.items[1], {
 		asin: "B02UFPO002",
 		name: "Fictional Grocery Peaches",
 		url: "https://www.amazon.com/dp/B02UFPO002?ref_=uff_od_product",
-		unit_price: null,
+		unit_price: "$3.00",
+		line_total: "$6.00",
+		price_per_weight_unit: null,
+		weight_quantity: null,
+		weight_unit: null,
+		currency: "USD",
 		quantity: 2,
 		seller: null,
 		item_image_url: "https://example.com/ufpo-b.jpg",
@@ -593,6 +659,11 @@ test("parseOrderDetailDom: uff order-card detail fixture parses alternate detail
 		name: "Synthetic Widget Model A",
 		url: "https://www.amazon.com/dp/B01ABCDEFG?ref=fake",
 		unit_price: null,
+		line_total: null,
+		price_per_weight_unit: null,
+		weight_quantity: null,
+		weight_unit: null,
+		currency: "USD",
 		quantity: 1,
 		seller: null,
 		item_image_url: null,
@@ -926,6 +997,11 @@ test("buildOrderItemRecord: builds emit-ready shape with cents, returned flag, a
 	assert.equal(rec.name, "Widget");
 	assert.equal(rec.unit_price, "$9.99");
 	assert.equal(rec.unit_price_cents, 999);
+	assert.equal(rec.line_total, null);
+	assert.equal(rec.line_total_cents, null);
+	assert.equal(rec.price_per_weight_unit_cents, null);
+	assert.equal(rec.weight_quantity, null);
+	assert.equal(rec.currency, null);
 	assert.equal(rec.quantity, 3);
 	assert.equal(rec.seller, "Amazon.com");
 	assert.equal(rec.returned, true);
@@ -1141,8 +1217,12 @@ for (const labels of [
 		["Total", "$10.50"],
 		["Total", "$1.20"],
 	],
-		[["Subtotal", "$8.00"], ["Order Total:", "$10.50"], ["Total savings", "$1.20"]],
-		[["ORDER   TOTAL", "$10.50"]],
+	[
+		["Subtotal", "$8.00"],
+		["Order Total:", "$10.50"],
+		["Total savings", "$1.20"],
+	],
+	[["ORDER   TOTAL", "$10.50"]],
 ]) {
 	test(`parseOrderDetailDom: finds the first exact total after ${labels[0]?.[0]}`, () => {
 		const rows = labels
