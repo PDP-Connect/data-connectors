@@ -41,7 +41,10 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import {
+	openFingerprintCursor,
+	recordFingerprint,
+} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { steamPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { validateRecord } from "./schemas.ts";
@@ -567,6 +570,7 @@ export async function emitSteamSnapshotRecords(
 	cursor: ReturnType<typeof openFingerprintCursor>,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
 	isRecordSelected?: CollectContext["isRecordSelected"],
+	isWithheld?: (record: RecordData) => boolean,
 ): Promise<SteamSnapshotCoverage> {
 	let considered = 0;
 	let covered = 0;
@@ -578,6 +582,9 @@ export async function emitSteamSnapshotRecords(
 			continue;
 		}
 		if (selected) {
+			// A row deliberately held back while its stored copy differs from
+			// this one is not covered: the store lacks what this run knows.
+			if (isWithheld?.(record)) continue;
 			covered += 1;
 			if (!cursor.shouldEmit(record)) continue;
 			emitted += 1;
@@ -902,22 +909,19 @@ async function collectFriends(
 	const coverage = await emitSteamSnapshotRecords(
 		"friends",
 		records,
-		{
-			...friendsCursor,
-			shouldEmit: (record) => {
-				const { id, steamid: friendId } = record;
-				if (
-					typeof id === "string" &&
-					typeof friendId === "string" &&
-					incomplete.has(friendId) &&
-					friendsCursor.priorFingerprint(id) !== undefined
-				)
-					return false;
-				return friendsCursor.shouldEmit(record);
-			},
-		},
+		friendsCursor,
 		deps.emitRecord,
 		deps.isRecordSelected,
+		(record) => {
+			const { id, steamid: friendId } = record;
+			if (typeof id !== "string" || typeof friendId !== "string") return false;
+			const stored = friendsCursor.priorFingerprint(id);
+			return (
+				incomplete.has(friendId) &&
+				stored !== undefined &&
+				recordFingerprint(record) !== stored
+			);
+		},
 	);
 	if (incomplete.size === 0) {
 		friendsCursor.dropUnseenIds();

@@ -1198,6 +1198,7 @@ async function collectFriends(options: {
 	};
 	const records: Record<string, unknown>[] = [];
 	let checkpoint: Record<string, unknown> | undefined;
+	let coverage: { considered: number; covered: number } | undefined;
 	try {
 		await steamCollect({
 			state: options.state ?? {},
@@ -1209,6 +1210,11 @@ async function collectFriends(options: {
 			emit: async (message) => {
 				if (message.type === "STATE" && message.stream === "friends")
 					checkpoint = message.cursor as Record<string, unknown>;
+				if (message.type === "DETAIL_COVERAGE" && message.stream === "friends")
+					coverage = {
+						considered: message.considered ?? 0,
+						covered: message.covered ?? 0,
+					};
 			},
 			emitRecord: async (_stream, data) => {
 				records.push(data);
@@ -1218,7 +1224,7 @@ async function collectFriends(options: {
 	} finally {
 		globalThis.fetch = originalFetch;
 	}
-	return { checkpoint, records };
+	return { checkpoint, coverage, records };
 }
 
 test("a friend whose start is past year 9999 keeps the raw seconds and gets no date", async () => {
@@ -1301,6 +1307,11 @@ test("a friend whose names could not be refreshed waits for the next complete sy
 		[],
 		"known friends are not overwritten with empty names, so they get no date yet",
 	);
+	assert.deepEqual(
+		partial.coverage,
+		{ considered: 2, covered: 0 },
+		"rows held back without their date are not covered",
+	);
 	const complete = await collectFriends({
 		friends,
 		state: { friends: partial.checkpoint },
@@ -1308,4 +1319,5 @@ test("a friend whose names could not be refreshed waits for the next complete sy
 	assert.equal(complete.records.length, 2);
 	for (const record of complete.records)
 		assert.equal(record.friend_since_at, "2023-11-14T22:13:20.000Z");
+	assert.deepEqual(complete.coverage, { considered: 2, covered: 2 });
 });
