@@ -2487,10 +2487,12 @@ async function replayCommittedPrefix(input: {
 			return { kind: "lineage_changed" };
 		}
 		const replayed = await readRange(onLine);
-		const [afterHandle, afterPath] = await Promise.all([
-			readSource(source.path, "stat", () => handle.stat()),
-			readSource(source.path, "stat", () => stat(source.path)),
-		]);
+		const afterHandle = await readSource(source.path, "stat", () =>
+			handle.stat(),
+		);
+		const afterPath = await readSource(source.path, "stat", () =>
+			stat(source.path),
+		);
 		if (
 			replayed !== cursor.committed_prefix_sha256 ||
 			afterHandle.dev !== snapshot.dev ||
