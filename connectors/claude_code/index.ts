@@ -28,7 +28,7 @@
 
 import { createHash } from "node:crypto";
 import { createReadStream, type Dirent, type Stats, statSync } from "node:fs";
-import { lstat, readdir, readlink, stat } from "node:fs/promises";
+import { lstat, open, readdir, readlink, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { createInterface as createFileReader } from "node:readline";
@@ -308,9 +308,15 @@ function updateSessionAccumulatorFromCurrentLine(
 /**
  * Message cursor format. 2 = first format whose emitted messages carry
  * `prose`; a stored version 1 cursor forces one full re-read (see collect).
+ * 3 = first format that states, for every file, which child streams have no
+ * records for its committed lines (`unemitted_streams`, an empty list when
+ * none). A version 2 cursor cannot say: a run that requested one stream
+ * advanced the shared offset past lines the other never emitted. Its files
+ * are replayed once for each requested stream (see `readChildFileCursors`).
  * The sessions cursor keeps its own version 1.
  */
-export const MESSAGES_CURSOR_VERSION = 2 as const;
+export const MESSAGES_CURSOR_VERSION = 3 as const;
+const AMBIGUOUS_MESSAGES_CURSOR_VERSION = 2 as const;
 
 export function isMessageType(type: string | undefined): boolean {
 	return type === "user" || type === "assistant";
@@ -1644,7 +1650,7 @@ export async function scanProjectDirs(
 
 // ─── Rich local-JSONL collection ────────────────────────────────────────
 
-interface ClaudeJsonlSource {
+export interface ClaudeJsonlSource {
 	forcedSessionId: string | null;
 	path: string;
 	projectDir: string;
@@ -1816,19 +1822,24 @@ function isOwedOffset(
 const CHILD_STREAMS: readonly ClaudeChildStream[] = ["messages", "attachments"];
 
 /**
- * Absent means both streams are covered. A value that is present but not a
- * list of known stream names cannot say what was covered, so it owes both:
- * one re-read costs duplicate upserts, a wrong "covered" loses records.
+ * Only a list of known stream names says what was covered; an empty list
+ * says everything was. Anything else (absent, malformed, or written by a
+ * format that did not record coverage) owes both streams: re-reading costs
+ * duplicate upserts by stable record id, a wrong "covered" loses records.
  */
-function readUnemittedStreams(value: unknown): ClaudeChildStream[] {
-	if (value === undefined) return [];
-	if (!Array.isArray(value)) return [...CHILD_STREAMS];
+function readUnemittedStreams(
+	value: unknown,
+	trusted: boolean,
+): ClaudeChildStream[] {
+	if (!(trusted && Array.isArray(value))) return [...CHILD_STREAMS];
 	const known = CHILD_STREAMS.filter((stream) => value.includes(stream));
 	return known.length === value.length ? known : [...CHILD_STREAMS];
 }
 
+/** `trustCoverage` is false for a cursor format that never recorded it. */
 function readChildFileCursors(
 	value: unknown,
+	trustCoverage: boolean,
 ): Record<string, ClaudeChildFileCursorV1> {
 	if (!isRecord(value)) {
 		return {};
@@ -1846,16 +1857,13 @@ function readChildFileCursors(
 				unemitted_streams: unemitted,
 				...physical
 			} = cursor;
-			const unemittedStreams = readUnemittedStreams(unemitted);
 			out[path] = {
 				...physical,
 				current_session_id: cursor.current_session_id as string | null,
 				...(isOwedOffset(owedFrom, cursor.committed_offset_bytes)
 					? { attachments_owed_from_bytes: owedFrom }
 					: {}),
-				...(unemittedStreams.length > 0
-					? { unemitted_streams: unemittedStreams }
-					: {}),
+				unemitted_streams: readUnemittedStreams(unemitted, trustCoverage),
 			};
 		}
 	}
@@ -1987,25 +1995,27 @@ async function scanClaudeJsonl(input: {
 	};
 }
 
-interface LocalJsonlTelemetry {
+export interface LocalJsonlTelemetry {
 	appendFiles: number;
 	cursorStateBytes: number;
 	fastSkipFiles: number;
 	prefixBytesHashed: number;
 	rebuildFiles: number;
+	replayBytesRead: number;
 	sessionRebuildAll: number;
 	tailBytesParsed: number;
 	transcriptRecordsEmitted: number;
 	verifiedNoopFiles: number;
 }
 
-function makeLocalJsonlTelemetry(): LocalJsonlTelemetry {
+export function makeLocalJsonlTelemetry(): LocalJsonlTelemetry {
 	return {
 		appendFiles: 0,
 		cursorStateBytes: 0,
 		fastSkipFiles: 0,
 		prefixBytesHashed: 0,
 		rebuildFiles: 0,
+		replayBytesRead: 0,
 		sessionRebuildAll: 0,
 		tailBytesParsed: 0,
 		transcriptRecordsEmitted: 0,
@@ -2047,6 +2057,7 @@ async function emitLocalJsonlTelemetry(
 		fast_skip_files: telemetry.fastSkipFiles,
 		prefix_bytes_hashed: telemetry.prefixBytesHashed,
 		rebuild_files: telemetry.rebuildFiles,
+		replay_bytes_read: telemetry.replayBytesRead,
 		session_rebuild_all: telemetry.sessionRebuildAll,
 		tail_bytes_parsed: telemetry.tailBytesParsed,
 		transcript_records_emitted: telemetry.transcriptRecordsEmitted,
@@ -2327,60 +2338,184 @@ async function scanSessionSource(input: {
 	};
 }
 
+const REPLAY_READ_CHUNK_BYTES = 64 * 1024;
+
+/** Filesystem failure, kept distinct from a failure in the emit callback. */
+async function readSource<T>(
+	path: string,
+	operation: LocalJsonlSourceReadError["operation"],
+	action: () => Promise<T>,
+): Promise<T> {
+	try {
+		return await action();
+	} catch (error) {
+		throw new LocalJsonlSourceReadError(path, operation, error);
+	}
+}
+
+type CommittedReplay =
+	| { kind: "replayed"; attachmentsOwedFrom: number | undefined }
+	| { kind: "lineage_changed" };
+
 /**
- * Emit records for `streams` only from lines `[from, to)` that an earlier
- * run committed: attachments whose body was not captured, or a stream that
- * run did not request. Records of other streams are not re-emitted. Lines
- * before `from` are parsed only to carry the session id forward. Returns
- * the offset of the first line whose attachment body is still owed.
+ * Emit records from the lines an earlier run committed, `[0, committed)`:
+ * messages when `messages` is set, attachments from `attachmentsFrom` on
+ * (their uncaptured bodies, or a stream that run never requested). Lines
+ * before `attachmentsFrom` are parsed only to carry the session id forward.
+ *
+ * The committed prefix is proven to be the same bytes the cursor describes
+ * BEFORE anything is emitted, and the read stops at the committed offset, so
+ * a file that was rotated, truncated or replaced reports `lineage_changed`
+ * with nothing emitted (the scan that follows rebuilds it once), and bytes
+ * appended since are left to that scan. The delivered bytes are hashed again
+ * and the file re-checked afterwards: a source that changed under the replay
+ * throws, so the cursor that owes the records is never settled.
  */
-async function replayCommittedLines(input: {
+async function replayCommittedPrefix(input: {
+	attachmentsFrom: number | undefined;
+	cursor: ClaudeChildFileCursorV1;
 	deps: LineEmitDeps;
-	from: number;
+	messages: boolean;
 	source: ClaudeJsonlSource;
-	streams: readonly ClaudeChildStream[];
 	subagentSessionId: string | null;
-	to: number;
-}): Promise<number | undefined> {
-	const deps: LineEmitDeps = {
+	telemetry: LocalJsonlTelemetry;
+}): Promise<CommittedReplay> {
+	const { cursor, source } = input;
+	const end = cursor.committed_offset_bytes;
+	if (
+		!isLocalJsonlPhysicalCursorV1(cursor) ||
+		end > cursor.observed_size_bytes
+	) {
+		return { kind: "lineage_changed" };
+	}
+	const only = (streams: readonly ClaudeChildStream[]): LineEmitDeps => ({
 		...input.deps,
 		requested: new Map(
 			[...input.deps.requested].filter(([name]) =>
-				input.streams.includes(name as ClaudeChildStream),
+				streams.includes(name as ClaudeChildStream),
 			),
 		),
-	};
+	});
+	const messagesDeps = input.messages ? only(["messages"]) : undefined;
+	const attachmentsDeps =
+		input.attachmentsFrom === undefined ? undefined : only(["attachments"]);
+	const bothDeps =
+		input.messages && input.attachmentsFrom !== undefined
+			? only(["messages", "attachments"])
+			: undefined;
 	const observation = makeJsonlObservations(
-		input.source.forcedSessionId,
+		source.forcedSessionId,
 		input.subagentSessionId,
 	);
 	let owedFrom: number | undefined;
-	await scanLocalJsonl({
-		path: input.source.path,
-		prior: undefined,
-		onLine: async (line, byteOffset) => {
-			if (byteOffset >= input.to) return;
-			let obj: unknown;
-			try {
-				obj = JSON.parse(line.toString("utf8"));
-			} catch {
-				return;
+	const onLine = async (line: Buffer, byteOffset: number): Promise<void> => {
+		let obj: unknown;
+		try {
+			obj = JSON.parse(line.toString("utf8"));
+		} catch {
+			return;
+		}
+		if (!isRecord(obj)) return;
+		observeJsonlFields(obj, observation, source.forcedSessionId);
+		const attachments =
+			input.attachmentsFrom !== undefined &&
+			byteOffset >= input.attachmentsFrom;
+		const deps = input.messages
+			? attachments
+				? bothDeps
+				: messagesDeps
+			: attachments
+				? attachmentsDeps
+				: undefined;
+		if (!deps) return;
+		const owed = await processJsonlLine({ deps, obj, obs: observation });
+		if (owed && attachments) owedFrom ??= byteOffset;
+	};
+
+	const handle = await readSource(source.path, "open", () =>
+		open(source.path, "r"),
+	);
+	let failed = false;
+	try {
+		const snapshot = await readSource(source.path, "stat", () => handle.stat());
+		if (snapshot.size < end) return { kind: "lineage_changed" };
+		const readRange = async (
+			deliver: ((line: Buffer, byteOffset: number) => Promise<void>) | null,
+		): Promise<string> => {
+			const hash = createHash("sha256");
+			let position = 0;
+			let lineStart = 0;
+			let pending = Buffer.alloc(0);
+			while (position < end) {
+				const buffer = Buffer.allocUnsafe(
+					Math.min(REPLAY_READ_CHUNK_BYTES, end - position),
+				);
+				const { bytesRead } = await readSource(source.path, "read", () =>
+					handle.read(buffer, 0, buffer.length, position),
+				);
+				if (bytesRead !== buffer.length) {
+					throw new LocalJsonlUnstableSourceError(
+						"local JSONL source ended during a committed-prefix read",
+					);
+				}
+				input.telemetry.replayBytesRead += bytesRead;
+				position += bytesRead;
+				hash.update(buffer);
+				if (!deliver) continue;
+				pending =
+					pending.length === 0 ? buffer : Buffer.concat([pending, buffer]);
+				for (
+					let lineEnd = pending.indexOf(0x0a);
+					lineEnd !== -1;
+					lineEnd = pending.indexOf(0x0a)
+				) {
+					await deliver(pending.subarray(0, lineEnd), lineStart);
+					lineStart += lineEnd + 1;
+					pending = pending.subarray(lineEnd + 1);
+				}
 			}
-			if (!isRecord(obj)) return;
-			observeJsonlFields(obj, observation, input.source.forcedSessionId);
-			if (byteOffset < input.from) return;
-			const owed = await processJsonlLine({
-				deps,
-				obj,
-				obs: observation,
-			});
-			if (owed) owedFrom ??= byteOffset;
-		},
-	});
-	return owedFrom;
+			if (pending.length > 0) {
+				throw new LocalJsonlUnstableSourceError(
+					"local JSONL committed offset is not on a line boundary",
+				);
+			}
+			return hash.digest("hex");
+		};
+		// Decide identity first: nothing is emitted for a file that is not the
+		// one the cursor describes.
+		if ((await readRange(null)) !== cursor.committed_prefix_sha256) {
+			return { kind: "lineage_changed" };
+		}
+		const replayed = await readRange(onLine);
+		const [afterHandle, afterPath] = await Promise.all([
+			readSource(source.path, "stat", () => handle.stat()),
+			readSource(source.path, "stat", () => stat(source.path)),
+		]);
+		if (
+			replayed !== cursor.committed_prefix_sha256 ||
+			afterHandle.dev !== snapshot.dev ||
+			afterHandle.ino !== snapshot.ino ||
+			afterPath.dev !== snapshot.dev ||
+			afterPath.ino !== snapshot.ino ||
+			afterHandle.size < snapshot.size ||
+			(afterHandle.size === snapshot.size &&
+				afterHandle.mtimeMs !== snapshot.mtimeMs)
+		) {
+			throw new LocalJsonlUnstableSourceError(
+				"local JSONL committed prefix changed during a replay",
+			);
+		}
+		return { kind: "replayed", attachmentsOwedFrom: owedFrom };
+	} catch (error) {
+		failed = true;
+		throw error;
+	} finally {
+		if (failed) await handle.close().catch(() => undefined);
+		else await readSource(source.path, "close", () => handle.close());
+	}
 }
 
-async function scanChildSource(input: {
+export async function scanChildSource(input: {
 	captureContext?: ArtifactCaptureContext | null;
 	captureLedger?: ArtifactCaptureLedger | null;
 	cursor: ClaudeChildFileCursorV1 | undefined;
@@ -2415,25 +2550,14 @@ async function scanChildSource(input: {
 	};
 	const emitAttachments = input.requested.has("attachments");
 	// A prior run advanced this offset without requesting a stream that is
-	// requested now: its records for the committed lines were never emitted.
-	// Emit them first, for that stream alone; the scan below handles new
-	// lines for every requested stream.
+	// requested now (or the cursor cannot say it did not): its records for the
+	// committed lines were never emitted. Emit them first, for that stream
+	// alone; the scan below handles new lines for every requested stream.
 	const lateStreams = CHILD_STREAMS.filter(
 		(stream) =>
 			input.requested.has(stream) &&
 			input.cursor?.unemitted_streams?.includes(stream),
 	);
-	const committedTo = input.cursor?.committed_offset_bytes ?? 0;
-	if (lateStreams.includes("messages")) {
-		await replayCommittedLines({
-			deps,
-			from: 0,
-			source: input.source,
-			streams: ["messages"],
-			subagentSessionId,
-			to: committedTo,
-		});
-	}
 	// Attachments owed from a prior run's uncaptured bodies are retried the
 	// same way, from their own offset, or from the start when the whole
 	// stream is late.
@@ -2443,16 +2567,21 @@ async function scanChildSource(input: {
 		: emitAttachments
 			? priorOwedFrom
 			: undefined;
+	const replayMessages = lateStreams.includes("messages");
 	let replayOwedFrom: number | undefined;
-	if (input.cursor && attachmentsFrom !== undefined) {
-		replayOwedFrom = await replayCommittedLines({
+	let replaySkipped = false;
+	if (input.cursor && (replayMessages || attachmentsFrom !== undefined)) {
+		const replay = await replayCommittedPrefix({
+			attachmentsFrom,
+			cursor: input.cursor,
 			deps,
-			from: attachmentsFrom,
+			messages: replayMessages,
 			source: input.source,
-			streams: ["attachments"],
 			subagentSessionId,
-			to: committedTo,
+			telemetry: input.telemetry,
 		});
+		if (replay.kind === "replayed") replayOwedFrom = replay.attachmentsOwedFrom;
+		else replaySkipped = true;
 	}
 	let scanOwedFrom: number | undefined;
 	const result = await scanClaudeJsonl({
@@ -2471,26 +2600,33 @@ async function scanChildSource(input: {
 	});
 	observeLocalJsonlScan(input.telemetry, result);
 	const rebuilt = result.decision.kind === "rebuild";
+	// A replay that found a different file emitted nothing. The scan above
+	// rebuilt it, which re-derived every line for every requested stream; if
+	// it somehow did not (the file changed back in between), the debts stay.
+	const debtsKept = replaySkipped && !rebuilt;
 	// A rebuild re-derived every line, so earlier offsets no longer apply. A
 	// run without the attachments stream leaves a prior obligation in place.
 	const owedFrom = emitAttachments
 		? rebuilt
 			? scanOwedFrom
-			: (replayOwedFrom ?? scanOwedFrom)
+			: debtsKept
+				? (priorOwedFrom ?? scanOwedFrom)
+				: (replayOwedFrom ?? scanOwedFrom)
 		: rebuilt
 			? undefined
 			: priorOwedFrom;
 	// A stream this run did not request has no records for any line the
-	// offset moved past, and keeps owing the ones an earlier run skipped.
+	// offset moved past, and keeps owing the ones an earlier run skipped. A
+	// requested stream is settled by the replay or the rebuild above.
 	const advanced =
 		!input.cursor ||
 		rebuilt ||
 		result.cursor.committed_offset_bytes !==
 			input.cursor.committed_offset_bytes;
-	const unemittedStreams = CHILD_STREAMS.filter(
-		(stream) =>
-			!input.requested.has(stream) &&
-			(advanced || input.cursor?.unemitted_streams?.includes(stream)),
+	const unemittedStreams = CHILD_STREAMS.filter((stream) =>
+		input.requested.has(stream)
+			? debtsKept && lateStreams.includes(stream)
+			: advanced || input.cursor?.unemitted_streams?.includes(stream),
 	);
 	const {
 		attachments_owed_from_bytes: _settled,
@@ -2504,9 +2640,7 @@ async function scanChildSource(input: {
 			...(owedFrom === undefined
 				? {}
 				: { attachments_owed_from_bytes: owedFrom }),
-			...(unemittedStreams.length > 0
-				? { unemitted_streams: unemittedStreams }
-				: {}),
+			unemitted_streams: unemittedStreams,
 		},
 	};
 }
@@ -3059,7 +3193,7 @@ if (isMainModule(import.meta.url)) {
 					}
 					if (requested.has("messages") || requested.has("attachments")) {
 						for (const cursor of Object.values(
-							readChildFileCursors(typedState.messages?.file_cursors),
+							readChildFileCursors(typedState.messages?.file_cursors, true),
 						))
 							await reportGaps(cursor.jsonl_gaps);
 					}
@@ -3139,6 +3273,8 @@ if (isMainModule(import.meta.url)) {
 					// mtimes must not baseline (suppress) that re-read.
 					const messageUsesLegacyJsonlMtimes =
 						messageRaw?.local_jsonl_cursor_version !== 1 &&
+						messageRaw?.local_jsonl_cursor_version !==
+							AMBIGUOUS_MESSAGES_CURSOR_VERSION &&
 						messageRaw?.local_jsonl_cursor_version !== MESSAGES_CURSOR_VERSION;
 					const sessionsUsesLegacyJsonlMtimes =
 						sessionsRaw?.local_jsonl_cursor_version !== 1;
@@ -3153,13 +3289,19 @@ if (isMainModule(import.meta.url)) {
 							: undefined,
 					);
 					// A v1 cursor stays usable (incremental) for a run that does not
-					// sync messages; only a messages run ignores its offsets.
+					// sync messages; only a messages run ignores its offsets. A v2
+					// cursor never recorded which streams its offsets cover, so its
+					// files owe every requested stream one replay; v1 and v3 files
+					// are believed only where they state their coverage.
+					const messageCursorVersion = messageRaw?.local_jsonl_cursor_version;
 					const priorChildCursors =
-						messageRaw?.local_jsonl_cursor_version ===
-							MESSAGES_CURSOR_VERSION ||
-						(messageRaw?.local_jsonl_cursor_version === 1 &&
-							!requested.has("messages"))
-							? readChildFileCursors(messageRaw.file_cursors)
+						messageCursorVersion === MESSAGES_CURSOR_VERSION ||
+						messageCursorVersion === AMBIGUOUS_MESSAGES_CURSOR_VERSION ||
+						(messageCursorVersion === 1 && !requested.has("messages"))
+							? readChildFileCursors(
+									messageRaw?.file_cursors,
+									messageCursorVersion !== AMBIGUOUS_MESSAGES_CURSOR_VERSION,
+								)
 							: {};
 					const decodedSessionCursors =
 						sessionsRaw?.local_jsonl_cursor_version === 1

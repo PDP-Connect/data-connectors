@@ -105,11 +105,12 @@ export interface ClaudeChildFileCursorV1 extends LocalJsonlPhysicalCursorV1 {
 	jsonl_gaps?: ClaudeJsonlGap[];
 	current_session_id: string | null;
 	/**
-	 * Child streams whose records were not emitted for the lines before
-	 * `committed_offset_bytes` because a run advanced the offset without
-	 * requesting them. The first run that requests one re-reads the committed
-	 * lines for that stream alone. Absent: both streams are covered (the
-	 * format written before this field existed).
+	 * Child streams with no records for the lines before
+	 * `committed_offset_bytes`, because a run advanced the offset without
+	 * requesting them. The first run that requests one replays the committed
+	 * lines for that stream alone. Written in every cursor from messages cursor
+	 * version 3 on, as an empty list when nothing is owed. Absent (version 2
+	 * and earlier): coverage is unknown, so both streams are owed.
 	 */
 	unemitted_streams?: ClaudeChildStream[];
 }
@@ -134,8 +135,11 @@ export interface ClaudeMessagesCursorV1 {
 	fetched_at: string;
 	file_cursors: Record<string, ClaudeChildFileCursorV1>;
 	file_mtimes: Record<string, number>;
-	/** 2 once messages were emitted with `prose`; a stored 1 is the old format. */
-	local_jsonl_cursor_version: 1 | 2;
+	/**
+	 * 2 once messages were emitted with `prose` (a stored 1 is the old format);
+	 * 3 once every file cursor states which streams it covers.
+	 */
+	local_jsonl_cursor_version: 1 | 2 | 3;
 }
 
 export interface ClaudeSessionsCursorV1 {
