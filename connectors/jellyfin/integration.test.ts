@@ -868,8 +868,8 @@ test("e2e: subpath-hosted server (base URL with a path segment) is reachable", a
 	}
 });
 
-// Note: max-page guard test deferred (would require 1000+ paced requests = 100+ seconds)
-// Guard is present in code, validates pageCount >= MAX_PAGES_PER_STREAM (1000)
+// There is no total-page ceiling; see the "old fixed page ceiling" test in
+// mutation.test.ts and the non-advancing-page tests for the guards that remain.
 
 test("item projection preserves string provider IDs without coercing other values", () => {
 	const item = {
@@ -1094,6 +1094,95 @@ test("e2e: items copies every episode, season, album and track, once each, acros
 			!messages.some((m) => m.type === "SKIP_RESULT" && m.stream === "items"),
 			"a complete recursive copy is not reported incomplete",
 		);
+	} finally {
+		await new Promise((resolve) => server.close(() => resolve(undefined)));
+	}
+});
+
+test("e2e: an item two views return keeps the first view's values and fills only what it left empty from a later view", async () => {
+	// View A returns the movie with no parent link and no playback data; view B
+	// returns the same movie with both, plus a conflicting parent. The saved
+	// movie keeps A's library, takes B's playback data where A had none, and
+	// does not let B overwrite anything A already knew.
+	const viewA = {
+		Id: "movie-1",
+		Name: "Movie",
+		ParentId: "folder-a",
+		Type: "Movie",
+	};
+	const viewB = {
+		Id: "movie-1",
+		Name: "Movie",
+		ParentId: "folder-b",
+		SeriesId: "series-b",
+		Type: "Movie",
+		UserData: {
+			LastPlayedDate: "2026-05-01T10:00:00Z",
+			PlayCount: 3,
+			Played: true,
+		},
+	};
+	const perLibrary: Record<string, unknown[]> = {
+		"lib-a": [viewA],
+		"lib-b": [viewB],
+	};
+	const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+		const path = req.url || "";
+		const json = (body: unknown) => {
+			res.writeHead(200, { "Content-Type": "application/json" });
+			res.end(JSON.stringify(body));
+		};
+		if (path === "/System/Info") {
+			json({ Id: "test", ServerName: "Test", Version: "10.11.11" });
+		} else if (path === "/Users") {
+			json([{ Id: "test-user-123", Name: "TestUser" }]);
+		} else if (path === "/Users/test-user-123/Views") {
+			json({
+				Items: [
+					{ Id: "lib-a", Name: "A", CollectionType: "movies" },
+					{ Id: "lib-b", Name: "B", CollectionType: "movies" },
+				],
+			});
+		} else if (path.includes("/Users/test-user-123/Items")) {
+			const parentId =
+				new URL(path, "http://localhost").searchParams.get("ParentId") || "";
+			const items = perLibrary[parentId] ?? [];
+			json({ Items: items, TotalRecordCount: items.length });
+		} else {
+			res.writeHead(404);
+			res.end("Not found");
+		}
+	});
+	const baseUrl: string = await new Promise((resolve, reject) => {
+		server.listen(0, "127.0.0.1", () =>
+			resolve(
+				`http://127.0.0.1:${(server.address() as { port: number }).port}`,
+			),
+		);
+		server.on("error", reject);
+	});
+	try {
+		const { ctx, messages, records } = makeContext({
+			credentials: { base_url: baseUrl, secret: "test-key" },
+			streams: [{ name: "items" }],
+		});
+		await collect(ctx);
+		const emitted = records
+			.filter((r) => r.stream === "items" && r.data.id === "movie-1")
+			.map((r) => r.data);
+		// The store keeps the last row per id.
+		const saved = emitted.at(-1);
+		assert.ok(saved);
+		assert.equal(saved.library_id, "lib-a", "the first view's library");
+		assert.equal(saved.parent_id, "folder-a", "a known value is not replaced");
+		assert.equal(saved.series_id, "series-b", "an empty link is filled");
+		assert.equal(saved.played, true);
+		assert.equal(saved.play_count, 3);
+		assert.equal(saved.last_played_date, "2026-05-01T10:00:00.000Z");
+		const coverage = messages.find((m) => m.type === "DETAIL_COVERAGE");
+		assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
+		assert.equal(coverage.considered, 2);
+		assert.equal(coverage.covered, 2);
 	} finally {
 		await new Promise((resolve) => server.close(() => resolve(undefined)));
 	}

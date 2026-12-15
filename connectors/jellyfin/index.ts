@@ -97,9 +97,6 @@ import {
 // ─── Configuration ────────────────────────────────────────────────────────
 
 let MAX_JSON_BYTES = 50 * 1024 * 1024; // 50MB per response (streaming byte cap, injectable for testing)
-// Jellyfin uses offsets over a mutable library with no stable snapshot. Bound
-// runaway enumeration if reordered results never reach the end.
-let MAX_PAGES_PER_STREAM = 1000;
 
 // A bounded in-run retry budget can still end in a transient provider error.
 // Keep those errors eligible for the runtime's cross-run recovery path while
@@ -527,6 +524,32 @@ function validateTotalRecordCount(value: unknown, priorTotal?: number): number {
 	return value;
 }
 
+function hasNullField(record: RecordData): boolean {
+	return Object.values(record).some((value) => value === null);
+}
+
+/**
+ * `kept` with each of its null fields taken from `later`, or undefined when
+ * `later` fills none. A non-null value in `kept` is never replaced, so which
+ * view came first still decides every field both views know.
+ * `kept === null` means the kept record had no null field to fill.
+ */
+function fillNullFields(
+	kept: RecordData | null,
+	later: RecordData,
+): RecordData | undefined {
+	if (!kept) return undefined;
+	let filled: RecordData | undefined;
+	for (const [key, value] of Object.entries(kept)) {
+		const candidate = later[key];
+		if (value === null && candidate !== null && candidate !== undefined) {
+			filled ??= { ...kept };
+			filled[key] = candidate;
+		}
+	}
+	return filled;
+}
+
 /**
  * Fingerprint a page's full ordered item-ID sequence. A first-item-only
  * comparison false-positives when two genuinely distinct pages happen to
@@ -938,12 +961,21 @@ async function collectLibraries(
 	});
 }
 
-/** Paginate every item in a single library (Recursive=true, 500/page), guarding against non-advancing and runaway pagination. `seenItemIds` is shared across libraries so an item two libraries or views both return is emitted once, under the first library that returned it; it still counts toward each library's reported total. */
+/**
+ * Paginate every item in a single library (Recursive=true, 500/page). There is
+ * no cap on the number of pages: a library is as long as the server says, and
+ * a run that cannot progress ends incomplete through the progress checks below
+ * (an empty nonfinal page, a repeated page, a shrinking or malformed total).
+ * `emittedItems` is shared across libraries so an item two libraries or views
+ * both return keeps the first library's record, with any field that record left
+ * null filled from the later view; it still counts toward each library's
+ * reported total.
+ */
 async function collectItemsForLibrary(
 	conn: JellyfinConn,
 	libraryId: string,
 	ctx: Pick<CollectContext, "emitRecord">,
-	seenItemIds: Set<string>,
+	emittedItems: Map<string, RecordData | null>,
 ): Promise<{
 	considered: number;
 	covered: number;
@@ -962,13 +994,6 @@ async function collectItemsForLibrary(
 	let unreadablePlaybackTimes = 0;
 
 	while (hasMore) {
-		// Guard against infinite pagination (max pages configurable for testing)
-		if (pageCount >= MAX_PAGES_PER_STREAM) {
-			throw new Error(
-				`jellyfin_max_pages_exceeded: library ${libraryId} exceeded ${MAX_PAGES_PER_STREAM} pages`,
-			);
-		}
-
 		const itemsPath = `Users/${conn.userId}/Items?ParentId=${libraryId}&Recursive=true&StartIndex=${startIndex}&Limit=${pageSize}`;
 		const itemsResp = await jellyfinRequest<{
 			Items: unknown[];
@@ -1010,10 +1035,7 @@ async function collectItemsForLibrary(
 		for (const item of pageItems) {
 			const rec = itemRecord(item as Record<string, unknown>, libraryId);
 			const alreadyEmitted =
-				typeof rec.id === "string" && seenItemIds.has(rec.id);
-			if (typeof rec.id === "string") {
-				seenItemIds.add(rec.id);
-			}
+				typeof rec.id === "string" && emittedItems.has(rec.id);
 			if (
 				!alreadyEmitted &&
 				item.UserData?.LastPlayedDate != null &&
@@ -1024,7 +1046,16 @@ async function collectItemsForLibrary(
 			if (typeof rec.id === "string" && validateRecord("items", rec).ok) {
 				coveredIds.add(rec.id);
 			}
-			if (!alreadyEmitted) {
+			if (typeof rec.id !== "string") {
+				await emitRecord("items", rec);
+			} else if (alreadyEmitted) {
+				const filled = fillNullFields(emittedItems.get(rec.id) ?? null, rec);
+				if (filled) {
+					emittedItems.set(rec.id, filled);
+					await emitRecord("items", filled);
+				}
+			} else {
+				emittedItems.set(rec.id, hasNullField(rec) ? rec : null);
 				await emitRecord("items", rec);
 			}
 		}
@@ -1069,7 +1100,7 @@ async function collectItems(
 	let totalItemsConsidered = 0;
 	let unreadablePlaybackTimes = 0;
 	// One emission per item id across every library and view in this run.
-	const seenItemIds = new Set<string>();
+	const emittedItems = new Map<string, RecordData | null>();
 
 	for (const view of views) {
 		const libraryId = (view as Record<string, string>)?.Id;
@@ -1082,7 +1113,7 @@ async function collectItems(
 			conn,
 			libraryId,
 			ctx,
-			seenItemIds,
+			emittedItems,
 		);
 		// Extra IDs from this library cannot cover positions in another library.
 		totalItemsCovered += Math.min(library.covered, library.considered);
@@ -1424,7 +1455,7 @@ export const normalizeJellyfinTerminalError: NormalizeTerminalError =
 		{
 			hint: "retry_on_connector_upgrade",
 			match:
-				/jellyfin_response_too_large|_response_malformed|jellyfin_authenticate_by_name_no_access_token|jellyfin_total_record_count|jellyfin_pagination_non_advancing|jellyfin_max_pages_exceeded/,
+				/jellyfin_response_too_large|_response_malformed|jellyfin_authenticate_by_name_no_access_token|jellyfin_total_record_count|jellyfin_pagination_non_advancing/,
 			sentence: "Jellyfin sent an answer this connector cannot read.",
 		},
 	]);
@@ -1463,9 +1494,6 @@ function normalizeLastPlayedDate(raw: unknown): string | null {
 
 export { collect };
 // Test-only exports (allow injection of config for testing without slow network calls)
-export const __setMaxPagesPerStream = (n: number) => {
-	MAX_PAGES_PER_STREAM = n;
-};
 export const __setMaxJsonBytes = (n: number) => {
 	MAX_JSON_BYTES = n;
 };

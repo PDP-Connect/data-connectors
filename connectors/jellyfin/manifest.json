@@ -143,7 +143,7 @@
 			"description": "Every item in each Jellyfin library, at every level: movies, series, seasons, TV episodes, music folders, albums, tracks, photos, etc. One record per item, copied once even when more than one library or view contains it, with the parent links Jellyfin reports (parent_id, series_id, season_id, album_id) and current playback state (LastPlayedDate, PlayCount, and Played when UserData is available; null means unavailable). Does not include session-level watch history—use PlaybackReporting plugin for that if available on your instance.",
 			"display": {
 				"label": "Your Jellyfin items",
-				"detail": "Every item in your libraries, including series, seasons, episodes, albums and tracks: names, types, library, parent links, playback state (LastPlayedDate, PlayCount, Played when available), genres, release date, and external provider IDs (IMDb, TVDB, TMDB). Includes a relative cover-art URL when Jellyfin provides a primary-image tag; this connector does not upload media blobs."
+				"detail": "Everything in your libraries, including films, series, episodes, albums and tracks, with what you have watched or played."
 			},
 			"semantics": "mutable_state",
 			"schema": {

@@ -20,7 +20,8 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { __setMaxJsonBytes, __setMaxPagesPerStream, collect } from "./index.ts";
+import * as jellyfin from "./index.ts";
+import { __setMaxJsonBytes, collect } from "./index.ts";
 
 /** Build a real CollectContext — same protocol shape runConnector() builds. */
 function makeContext({
@@ -256,116 +257,64 @@ test("mutation: repeated-page detection catches non-advancing pagination", async
 	}
 });
 
-test("mutation: max-pages guard is testable with injected config", async () => {
-	// Create a server that advances one row per page with a huge reported total
+test("a library longer than the old fixed page ceiling is read to the end", async () => {
+	// A server that returns one new item per request and reports 6 in total.
+	// An earlier release stopped any library after a fixed number of pages
+	// however well it advanced; its setter is still called here, with a cap
+	// far below this library, so the test fails against a release that has it.
+	const oldCap = jellyfin as unknown as {
+		__setMaxPagesPerStream?: (pages: number) => void;
+	};
+	oldCap.__setMaxPagesPerStream?.(3);
 	const offsets: Array<string | null> = [];
-	const shortPagingServer = new (class {
-		private server: any;
-		private port = 0;
-
-		start(): Promise<string> {
-			return new Promise((resolve, reject) => {
-				this.server = createServer(
-					(req: IncomingMessage, res: ServerResponse) => {
-						const path = req.url || "";
-
-						if (path === "/System/Info") {
-							res.writeHead(200);
-							res.end(
-								JSON.stringify({
-									Id: "test",
-									ServerName: "Test",
-									Version: "10.11.11",
-								}),
-							);
-							return;
-						}
-
-						if (path === "/Users") {
-							res.writeHead(200);
-							res.end(JSON.stringify([{ Id: "user-123", Name: "Test" }]));
-							return;
-						}
-
-						if (path === "/Users/user-123/Views") {
-							res.writeHead(200);
-							res.end(
-								JSON.stringify({ Items: [{ Id: "lib1", Name: "Lib1" }] }),
-							);
-							return;
-						}
-
-						if (path.includes("/Users/user-123/Items")) {
-							// Nonempty short pages advance until the configured cap.
-							const offset = new URL(path, "http://localhost").searchParams.get(
-								"StartIndex",
-							);
-							offsets.push(offset);
-							res.writeHead(200);
-							res.end(
-								JSON.stringify({
-									Items: [
-										{ Id: `item-${offset}`, Name: "Test", Type: "Movie" },
-									],
-									TotalRecordCount: 1_000_000,
-								}),
-							);
-							return;
-						}
-
-						res.writeHead(404);
-						res.end();
-					},
-				);
-
-				this.server.listen(0, "127.0.0.1", () => {
-					this.port = (this.server.address() as any).port;
-					resolve(`http://127.0.0.1:${this.port}`);
-				});
-
-				this.server.on("error", reject);
+	const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+		const path = req.url || "";
+		const json = (body: unknown) => {
+			res.writeHead(200);
+			res.end(JSON.stringify(body));
+		};
+		if (path === "/System/Info") {
+			json({ Id: "test", ServerName: "Test", Version: "10.11.11" });
+		} else if (path === "/Users") {
+			json([{ Id: "user-123", Name: "Test" }]);
+		} else if (path === "/Users/user-123/Views") {
+			json({ Items: [{ Id: "lib1", Name: "Lib1" }] });
+		} else if (path.includes("/Users/user-123/Items")) {
+			const offset = new URL(path, "http://localhost").searchParams.get(
+				"StartIndex",
+			);
+			offsets.push(offset);
+			json({
+				Items: [{ Id: `item-${offset}`, Name: "Test", Type: "Movie" }],
+				TotalRecordCount: 6,
 			});
+		} else {
+			res.writeHead(404);
+			res.end();
 		}
-
-		stop(): Promise<void> {
-			return new Promise((resolve, reject) => {
-				if (this.server) {
-					this.server.close((err: any) => (err ? reject(err) : resolve()));
-				} else {
-					resolve();
-				}
-			});
-		}
-	})();
-
-	const pagingUrl = await shortPagingServer.start();
-
+	});
+	const url: string = await new Promise((resolve, reject) => {
+		server.listen(0, "127.0.0.1", () =>
+			resolve(
+				`http://127.0.0.1:${(server.address() as { port: number }).port}`,
+			),
+		);
+		server.on("error", reject);
+	});
 	try {
-		// Set low max pages (3) for fast test
-		__setMaxPagesPerStream(3);
-
-		let threwError = false;
-		let errorMsg = "";
-
-		const { ctx } = makeContext({
-			credentials: { base_url: pagingUrl, secret: "test-key" },
+		const { ctx, records, messages } = makeContext({
+			credentials: { base_url: url, secret: "test-key" },
 			streams: [{ name: "items" }],
 		});
-
-		await collect(ctx).catch((e) => {
-			threwError = true;
-			errorMsg = (e as any).message || String(e);
-		});
-
-		assert.ok(threwError, "Max-page guard must fire on excessive pagination");
-		assert.deepEqual(offsets, ["0", "1", "2"]);
+		await collect(ctx);
+		assert.deepEqual(offsets, ["0", "1", "2", "3", "4", "5"]);
+		assert.equal(records.filter((r) => r.stream === "items").length, 6);
 		assert.ok(
-			errorMsg.includes("max_pages"),
-			`Expected max-pages error, got: ${errorMsg}`,
+			!messages.some((m) => m.type === "SKIP_RESULT" && m.stream === "items"),
 		);
 	} finally {
-		__setMaxPagesPerStream(1000); // Restore
-		await shortPagingServer.stop();
+		oldCap.__setMaxPagesPerStream?.(1000);
+		await new Promise((resolve) => server.close(() => resolve(undefined)));
 	}
 });
 
