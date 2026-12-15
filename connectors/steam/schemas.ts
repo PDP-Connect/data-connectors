@@ -66,6 +66,7 @@ const friendSchema = z.object({
 	owner_steamid: z.string(),
 	relationship: z.string(),
 	friend_since: z.number(),
+	friend_since_at: z.string().datetime().nullable(),
 	persona_name: z.string().nullable(),
 	avatar_url: z.string().nullable(),
 	profile_url: z.string().nullable(),

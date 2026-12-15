@@ -157,6 +157,20 @@ test("steam owned_games is positioned by when the OWNER last played, not the gam
 	// games for every time-bounded grant. The stream stays unsupported for time
 	// bounds; last_played_at is filled whenever Steam does send the value.
 	assert.equal(recent?.consent_time_field, undefined);
+	// friend_since is epoch seconds, which Core does not accept as a consent
+	// time field (it must be a date or date-time string), so the boundary points
+	// at the derived friend_since_at.
+	const friends = readManifest("steam").streams?.find(
+		(s) => s.name === "friends",
+	);
+	assert.equal(friends?.consent_time_field, "friend_since_at");
+	const friendProps = (
+		friends?.schema as
+			| { properties: Record<string, { type?: unknown; format?: string }> }
+			| undefined
+	)?.properties;
+	assert.deepEqual(friendProps?.friend_since_at?.type, ["string", "null"]);
+	assert.equal(friendProps?.friend_since_at?.format, "date-time");
 	for (const stream of [owned, recent]) {
 		const properties = (
 			stream?.schema as

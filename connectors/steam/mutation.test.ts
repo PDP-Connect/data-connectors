@@ -268,6 +268,9 @@ test("steam: friends stream hydrates persona fields via a single batched GetPlay
 		(record) => record.data.steamid === "76561198000000001",
 	);
 	assert.equal(hydrated?.data.persona_name, "Friend One");
+	// friend_since is epoch seconds; the grant boundary needs an RFC 3339 time.
+	assert.equal(hydrated?.data.friend_since, 1_700_000_000);
+	assert.equal(hydrated?.data.friend_since_at, "2023-11-14T22:13:20.000Z");
 	assert.equal(hydrated?.data.avatar_url, "https://example.com/one.jpg");
 	assert.equal(
 		hydrated?.data.profile_url,
