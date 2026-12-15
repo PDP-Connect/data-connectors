@@ -39,6 +39,7 @@ import type {
 import type { CaptureSession, LocatorProbe } from "../fixture-capture.ts";
 import { detectCloudflareChallenge } from "../platform-probes.ts";
 import { locatorIsVisible } from "./locator-helpers.ts";
+import { hideTypedValues } from "./typed-values.ts";
 
 const LOGIN_URL = "https://www.reddit.com/login/";
 const HOME_URL = "https://www.reddit.com/";
@@ -636,7 +637,7 @@ async function recoverRedditBlockedLogin({
 	throw new Error("reddit_login_unexpected_ui");
 }
 
-export async function ensureRedditSession({
+async function signInToReddit({
 	assist,
 	capture,
 	checkpoint,
@@ -828,3 +829,5 @@ export async function ensureRedditSession({
 	// isolated change. Left as a follow-up rather than done under this fix.
 	throw new Error("reddit_login_post_submit_failed");
 }
+
+export const ensureRedditSession = hideTypedValues(signInToReddit);

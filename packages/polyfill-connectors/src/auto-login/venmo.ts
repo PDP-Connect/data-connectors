@@ -48,6 +48,7 @@ import type {
 } from "../connector-runtime.ts";
 import type { CaptureSession, LocatorProbe } from "../fixture-capture.ts";
 import { locatorIsVisible } from "./locator-helpers.ts";
+import { hideTypedValues } from "./typed-values.ts";
 
 /** Same bound `index.ts`'s `errorDetail` applies after redaction — keeps one link short and legible without truncating mid-token. */
 const PROBE_TRANSPORT_DETAIL_MAX = 200;
@@ -2295,7 +2296,7 @@ async function loginWithSavedCredentials({
  * The `null` is load-bearing: returning a fabricated `{ live: true }` would
  * let a caller believe a check happened that never did.
  */
-export async function ensureVenmoSession({
+async function signInToVenmo({
 	assist,
 	capture,
 	checkpoint = noopCheckpoint,
@@ -2357,3 +2358,5 @@ export async function ensureVenmoSession({
 	}
 	throw new Error("venmo_login_incomplete_after_submit");
 }
+
+export const ensureVenmoSession = hideTypedValues(signInToVenmo);
