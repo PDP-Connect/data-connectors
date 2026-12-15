@@ -51,8 +51,10 @@
  * budget saves the unread ranges in STATE and the next run resumes them
  * after reading newer messages; coverage is complete only once no unread
  * range remains. Search offsets never pass Discord's ceiling: the walk
- * slices by max_id instead. Cuts resume from the last handled message, which
- * is re-read and skipped by id, so an inclusive or exclusive max_id both work.
+ * slices by max_id instead. Cuts resume at the end of the last handled
+ * message's millisecond: that whole tied group is read again and the ids
+ * already handled in it are skipped, so neither an inclusive or exclusive
+ * max_id nor a tied group in any id order loses or repeats a message.
  * Each search is bounded by min_id/max_id from the since/until window. An unreadable group or a refusal writes no
  * coverage, so that server is read from its newest message again next run.
  * Every server attempted in a run, finished or not, moves to the back of that
@@ -195,6 +197,13 @@ interface ResumeGap {
 	max_id: string | null;
 	/** Collected id below the range; the walk stops at or below it. */
 	after_id: string | null;
+	/**
+	 * Messages already handled in the one millisecond just below `max_id`.
+	 * Discord sorts by timestamp, so messages sharing a millisecond can come
+	 * back in any id order; `max_id` is the first id of the next millisecond so
+	 * the whole tied group is read again, and these ids are skipped.
+	 */
+	handled_ids?: string[];
 }
 
 interface ServerCursor {
@@ -688,6 +697,24 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 		// Discord does not document whether max_id is inclusive, so the walk
 		// re-reads from the anchor and skips it by id; it loses nothing either way.
 		let anchor: string | null = segment.max_id;
+		// The millisecond group being read and the ids already handled in it.
+		// A cut saves the group's end as the bound and these ids as skips, so a
+		// message tied with the last one is never left above the bound.
+		let skip = new Set(segment.handled_ids ?? []);
+		let groupMs: number | null =
+			skip.size > 0 && anchor !== null ? idMs(anchor) - 1 : null;
+		let groupIds = new Set(skip);
+		let progressed = false;
+		const cutGap = (): ResumeGap => {
+			if (groupMs === null || !progressed) {
+				return { max_id: anchor, after_id: segment.after_id };
+			}
+			return {
+				max_id: String(snowflakeAt(groupMs + 1)),
+				after_id: segment.after_id,
+				...(groupIds.size > 0 ? { handled_ids: [...groupIds] } : {}),
+			};
+		};
 		let oldestSeen: string | null = null;
 		let segmentDone = false;
 		while (!segmentDone) {
@@ -708,11 +735,7 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			}
 			if (outcome.kind === "stop") {
 				if (outcome.stop === "request_limit") {
-					const gapMax = oldestSeen !== null ? oldestSeen : anchor;
-					const cursor = partial([
-						{ max_id: gapMax, after_id: segment.after_id },
-						...remaining,
-					]);
+					const cursor = partial([cutGap(), ...remaining]);
 					return {
 						kind: "stop",
 						stop: outcome.stop,
@@ -732,8 +755,18 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			}
 			for (const hit of page.hits) {
 				// The overlap re-read: already handled, never charged to the budget.
-				if (anchor !== null && hit.id === anchor) continue;
-				const handledBefore: string | null = oldestSeen ?? anchor;
+				if (anchor !== null && compareSnowflakes(hit.id, anchor) >= 0) {
+					continue;
+				}
+				const hitMs = idMs(hit.id);
+				if (hitMs !== groupMs) {
+					groupMs = hitMs;
+					groupIds = new Set();
+					skip = new Set();
+				}
+				if (skip.has(hit.id)) continue;
+				const handledGap = cutGap();
+				progressed = true;
 				oldestSeen = hit.id;
 				if (hit.timestampMs < floorMs) {
 					segmentDone = true;
@@ -761,23 +794,29 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 				if (!isOwnMessage(hit, ownerId)) continue;
 				if (untilMs !== null && hit.timestampMs >= untilMs) continue;
 				if (budget.messagesLeft <= 0) {
-					const cursor = partial([
-						{ max_id: handledBefore, after_id: segment.after_id },
-						...remaining,
-					]);
+					const cursor = partial([handledGap, ...remaining]);
 					return { kind: "limit", ...(cursor ? { cursor } : {}) };
 				}
 				await walk.emitMessage(hit.record);
 				budget.messagesLeft -= 1;
-				newestEmitted ??= hit.id;
+				if (
+					newestEmitted === null ||
+					compareSnowflakes(hit.id, newestEmitted) > 0
+				) {
+					newestEmitted = hit.id;
+				}
+				groupIds.add(hit.id);
 			}
 			if (segmentDone) break;
 			if (offset + page.groups >= page.total) break;
 			if (page.groups === 0) return { kind: "skipped", refused: false };
 			if (offset + page.groups > MAX_SEARCH_OFFSET) {
 				// Slice by id instead of passing Discord's offset ceiling.
-				if (oldestSeen === null) return { kind: "skipped", refused: false };
-				anchor = oldestSeen;
+				if (oldestSeen === null || groupMs === null) {
+					return { kind: "skipped", refused: false };
+				}
+				anchor = String(snowflakeAt(groupMs + 1));
+				skip = new Set(groupIds);
 				offset = 0;
 			} else {
 				offset += page.groups;
@@ -788,6 +827,11 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 }
 
 const DISCORD_EPOCH_MS = 1_420_070_400_000n;
+
+/** The millisecond a snowflake was created. */
+function idMs(id: string): number {
+	return Number((BigInt(id) >> 22n) + DISCORD_EPOCH_MS);
+}
 
 /** The smallest snowflake created at `ms`. */
 function snowflakeAt(ms: number): bigint {
@@ -865,13 +909,21 @@ function readMessagesState(value: unknown): Required<MessagesState> {
 					const maxOk = gap.max_id === null || snowflake(gap.max_id) !== null;
 					const afterOk =
 						gap.after_id === null || snowflake(gap.after_id) !== null;
-					if (!maxOk || !afterOk) {
+					const handled = (gap as ResumeGap).handled_ids;
+					const handledOk =
+						handled === undefined ||
+						(Array.isArray(handled) &&
+							handled.every((id) => snowflake(id) !== null));
+					if (!maxOk || !afterOk || !handledOk) {
 						resumeOk = false;
 						break;
 					}
 					resume.push({
 						max_id: gap.max_id === null ? null : snowflake(gap.max_id),
 						after_id: gap.after_id === null ? null : snowflake(gap.after_id),
+						...(handled && handled.length > 0
+							? { handled_ids: handled.map((id) => snowflake(id) as string) }
+							: {}),
 					});
 				}
 			}

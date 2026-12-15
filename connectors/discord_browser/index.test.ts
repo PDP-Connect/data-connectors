@@ -57,6 +57,10 @@ const CONNECTIONS = fixture("connections.json");
 const flake = (ms: number, sequence = 0): string =>
 	String(((BigInt(ms) - 1_420_070_400_000n) << 22n) | BigInt(sequence));
 
+/** The saved resume bound for a cut at `message`: the first id of the next millisecond. */
+const bucketEnd = (message: RawMessage | undefined): string =>
+	flake(Date.parse(message?.timestamp ?? "") + 1);
+
 interface RawMessage {
 	author: { id: string };
 	channel_id: string;
@@ -1610,7 +1614,7 @@ test("an interrupted walk resumes where it stopped and completes across runs", a
 		>;
 	};
 	assert.deepEqual(afterFirst.servers[SERVER_A]?.resume, [
-		{ after_id: null, max_id: listing[39]?.id },
+		{ after_id: null, max_id: bucketEnd(listing[40]) },
 	]);
 
 	// The next run continues at the resume gap and completes the channel;
@@ -1673,7 +1677,7 @@ test("the message limit leaves a resume gap; a later run completes it", async ()
 				newest_id: listing[0]?.id,
 				floor_ms: 0,
 				until_ms: null,
-				resume: [{ after_id: null, max_id: listing[39]?.id }],
+				resume: [{ after_id: null, max_id: bucketEnd(listing[40]) }],
 			},
 		},
 	});
@@ -1841,7 +1845,7 @@ test("a server over budget moves to the back so every other is read first", asyn
 		resume?: { after_id: string | null; max_id: string }[];
 	};
 	assert.equal(aAfterSecond.resume?.length, 1);
-	assert.equal(aAfterSecond.resume?.[0]?.max_id, big[1993]?.id);
+	assert.equal(aAfterSecond.resume?.[0]?.max_id, bucketEnd(big[1994]));
 	assert.equal(afterSecond.servers[SERVER_B] !== undefined, true);
 	assert.equal(afterSecond.servers[SERVER_C] !== undefined, true);
 
@@ -1879,7 +1883,7 @@ test("a server over budget moves to the back so every other is read first", asyn
 	assert.equal(aAfterThird?.floor_ms, 0);
 	assert.equal(aAfterThird?.until_ms, null);
 	assert.deepEqual(aAfterThird?.resume, [
-		{ after_id: null, max_id: big[2993]?.id },
+		{ after_id: null, max_id: bucketEnd(big[2994]) },
 	]);
 
 	// Run 4: the final 6 messages complete A; coverage is now whole.
@@ -2034,17 +2038,24 @@ test("an until-only request reads its older messages instead of reporting them e
 	assert.deepEqual(h.skips(), []);
 });
 
-/** `count` messages with consecutive ids, newest first, in one instant. */
+/**
+ * `count` messages with consecutive ids, newest first, three to a millisecond
+ * (Discord's worker and sequence bits allow at most a few per millisecond in
+ * practice), so adjacent ids sit on both sides of every cut.
+ */
 function adjacentMessages(count: number): RawMessage[] {
-	const base = BigInt(flake(NOW - DAY_MS, 0));
-	return Array.from({ length: count }, (_, index) => ({
-		id: String(base + BigInt(count - index)),
-		author: { id: OWNER },
-		channel_id: "797751839293440006",
-		content: `Synthetic message ${index}`,
-		hit: true,
-		timestamp: new Date(NOW - DAY_MS).toISOString(),
-	}));
+	return Array.from({ length: count }, (_, index) => {
+		const group = Math.floor(index / 3);
+		const ms = NOW - DAY_MS - group * 1000;
+		return {
+			id: flake(ms, 3 - (index % 3)),
+			author: { id: OWNER },
+			channel_id: "797751839293440006",
+			content: `Synthetic message ${index}`,
+			hit: true as const,
+			timestamp: new Date(ms).toISOString(),
+		};
+	});
 }
 
 for (const maxIdMode of ["inclusive", "exclusive"] as const) {
@@ -2080,6 +2091,78 @@ for (const maxIdMode of ["inclusive", "exclusive"] as const) {
 				listing.map((message) => message.id).sort(),
 			);
 		});
+	}
+}
+
+/**
+ * `count` messages in groups that share one millisecond, newest group first.
+ * Discord sorts by timestamp only, so inside a group the ids may come back in
+ * any order: ascending here, or a fixed shuffle.
+ */
+function tiedMessages(
+	count: number,
+	groupSize: number,
+	order: "ascending" | "shuffled",
+): RawMessage[] {
+	const out: RawMessage[] = [];
+	for (let start = 0; start < count; start += groupSize) {
+		const ms = NOW - DAY_MS - (start / groupSize) * 1000;
+		const size = Math.min(groupSize, count - start);
+		const group = Array.from({ length: size }, (_, index) => ({
+			id: flake(ms, index + 1),
+			author: { id: OWNER },
+			channel_id: "797751839293440006",
+			content: `Synthetic message ${start + index}`,
+			hit: true as const,
+			timestamp: new Date(ms).toISOString(),
+		}));
+		if (order === "shuffled") {
+			group.sort(
+				(a, b) =>
+					((Number(a.id.slice(-3)) * 7) % 5) -
+						((Number(b.id.slice(-3)) * 7) % 5) || (a.id < b.id ? -1 : 1),
+			);
+		}
+		out.push(...group);
+	}
+	return out;
+}
+
+for (const maxIdMode of ["inclusive", "exclusive"] as const) {
+	for (const order of ["ascending", "shuffled"] as const) {
+		const cuts: Array<[string, number, DiscordCollectOptions]> = [
+			["record limit", 200, { maxMessages: 30 }],
+			["tie split across pages", 200, { maxRequests: 7 }],
+			["offset limit", 10_200, { maxMessages: 20_000, maxRequests: 450 }],
+		];
+		for (const [cut, count, limits] of cuts) {
+			test(`a ${cut} cut in a tied ${order} bucket loses nothing when search max_id is ${maxIdMode}`, async () => {
+				const listing = tiedMessages(count, 4, order);
+				const servers = { [SERVER_A]: listing };
+				const seen: string[] = [];
+				let state: Record<string, unknown> = {};
+				let done = false;
+				for (let run = 0; run < 400 && !done; run += 1) {
+					const fake = fakeDiscord({
+						respond: discordApi(servers, undefined, maxIdMode),
+					});
+					const h = harness(fake, ["messages"], state);
+					await collectDiscordBrowser(h.ctx, fast([], limits));
+					for (const record of h.of("messages")) seen.push(String(record.id));
+					state = { messages: h.cursor("messages") };
+					const cursor = state.messages as {
+						servers: Record<string, { resume?: unknown[] }>;
+					};
+					done = h.skips().length === 0 && !cursor.servers[SERVER_A]?.resume;
+				}
+				assert.ok(done, "the walk completes");
+				assert.equal(new Set(seen).size, seen.length, "no repeats");
+				assert.deepEqual(
+					[...seen].sort(),
+					listing.map((message) => message.id).sort(),
+				);
+			});
+		}
 	}
 }
 
