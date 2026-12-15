@@ -18,7 +18,7 @@ collected a record.
 | workspace | `auth.test` + `team.info`, one record per signed-in workspace |
 | channels | `users.conversations`: every conversation the owner belongs to |
 | users | `users.list` |
-| messages | `conversations.history` per conversation (the lookback window on a first read, then from its cursor), plus `conversations.replies` for every thread that got a reply since the last run |
+| messages | `conversations.history` per conversation (its full history on a first read, then from its cursor), plus `conversations.replies` for every thread that got a reply since the last run |
 | message_attachments, reactions, files | derived from each message read |
 | user_groups | `usergroups.list` |
 | reminders | `reminders.list` |
@@ -32,8 +32,8 @@ not already say.
 
 | variable | default | meaning |
 | --- | --- | --- |
-| `SLACK_LOOKBACK_DAYS` | 7 | how far back a conversation's first read goes; 0 for everything |
-| `SLACK_MAX_BACKFILL_DAYS` | 90 | how far back a later read may catch up from its cursor after a long pause; 0 for no limit |
+| `SLACK_LOOKBACK_DAYS` | 0 | owner opt-in only: how far back a conversation's first read goes; 0 (the default) copies full history |
+| `SLACK_MAX_BACKFILL_DAYS` | 0 | how far back a later read may catch up from its cursor after a long pause; 0 (the default) for no limit |
 | `SLACK_CHANNEL_TYPES` | public,private,im,mpim | which conversation kinds to read |
 | `SLACK_CHANNEL_ALLOWLIST` | (all) | channel ids or names to read |
 | `SLACK_WORKSPACE` | (all signed in) | one workspace by subdomain, id, name or URL |
@@ -65,7 +65,7 @@ open, for the workspace being read only.
 ## Running locally
 
 ```
-SLACK_LOOKBACK_DAYS=30 vana connect slack_browser --from <this checkout>
+vana connect slack_browser --from <this checkout>
 ```
 
 or, from `packages/polyfill-connectors`:

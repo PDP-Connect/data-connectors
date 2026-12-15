@@ -199,7 +199,11 @@ interface Run {
 	concurrency: number;
 	ctx: SlackBrowserCollectContext;
 	cursors: Map<FingerprintedStream, FingerprintCursor>;
-	/** Optional streams that ended in a SKIP_RESULT this run. */
+	/**
+	 * Streams this run cannot prove complete (an optional stream that ended
+	 * in a SKIP_RESULT, or a full scan that skipped part of its boundary):
+	 * no coverage and no STATE checkpoint go out for them.
+	 */
 	failed: Set<string>;
 	/**
 	 * Each full-scan stream's enumerated size, summed across the workspaces
@@ -247,6 +251,8 @@ interface MessagesPlan {
 	resumeClampSec: number;
 	/** This run's start, stored as the next cursor's replies_checked_ts. */
 	runSec: number;
+	/** A stored cursor exists but does not cover this run's floor. */
+	widened: boolean;
 }
 
 /** Where one conversation's read starts this run, and which replies it owes a look for. */
@@ -463,15 +469,20 @@ async function collectWorkspace(run: Run, team: SignedInTeam): Promise<void> {
 			await run.api.call(team.id, "team.info", {}),
 		);
 	} catch (error) {
-		// team.info only adds the domain and icon; auth.test already names the team.
+		// team.info only adds the domain and icon; auth.test already names the
+		// team, so the record still emits — but the workspace scan missed part
+		// of its boundary, so it reports incomplete (no coverage, no STATE).
 		if (!(error instanceof SlackApiError) || isHostFault(error)) {
 			throw error;
 		}
+		run.failed.add("workspace");
 	}
 	const record = buildWorkspace(auth, info);
 	if (record !== null) {
 		await emitFingerprinted(run, "workspace", record);
 		countFullScan(run, "workspace", 1);
+	} else {
+		run.failed.add("workspace");
 	}
 }
 
@@ -517,14 +528,21 @@ async function listConversations(
 	const allowed = new Set(
 		run.options.channelAllowlist.map((entry) => entry.toLowerCase()),
 	);
-	return pages
-		.flatMap((page) => page.channels ?? [])
-		.filter(
-			(conversation) =>
-				allowed.size === 0 ||
-				allowed.has(conversation.id.toLowerCase()) ||
-				allowed.has((conversation.name ?? "").toLowerCase()),
-		);
+	const listed = pages.flatMap((page) => page.channels ?? []);
+	const kept = listed.filter(
+		(conversation) =>
+			allowed.size === 0 ||
+			allowed.has(conversation.id.toLowerCase()) ||
+			allowed.has((conversation.name ?? "").toLowerCase()),
+	);
+	// A skipped channel (allowlist, or conversation kinds not asked for)
+	// means this run did not enumerate the whole channels boundary: the
+	// stream reports incomplete — no full-scan coverage, no STATE — rather
+	// than claiming the kept subset was everything.
+	if (kept.length < listed.length || run.options.channelTypes.length < 4) {
+		run.failed.add("channels");
+	}
+	return kept;
 }
 
 async function collectChannels(
@@ -568,15 +586,25 @@ function planMessages(run: Run): MessagesPlan {
 	const stored = run.fullRefresh
 		? null
 		: readMessagesCursor(run.ctx.state.messages);
-	const covers = stored !== null && stored.floor_ts <= floorSec;
+	// A cursor whose floor already reaches past the owner's max-backfill
+	// window covers this run even when the floor asks for more: the owner
+	// window, not the stored floor, bounds how far back the catch-up goes.
+	const covers =
+		stored !== null && stored.floor_ts <= Math.max(floorSec, backfillFloor);
+	const widened = stored !== null && !covers;
 	return {
 		backfillFloorSec: backfillFloor,
 		channelLastTs: covers ? { ...stored.channel_last_ts } : {},
 		floorSec,
-		nextFloorSec: covers ? Math.min(stored.floor_ts, floorSec) : floorSec,
+		// A widened walk clamped by the max backfill must not claim the
+		// floor it never reached.
+		nextFloorSec: covers
+			? Math.min(stored.floor_ts, floorSec)
+			: Math.max(floorSec, widened ? backfillFloor : 0),
 		repliesCheckedSec: covers ? (stored.replies_checked_ts ?? null) : null,
 		resumeClampSec: Math.max(sinceSec, backfillFloor),
 		runSec: nowSec,
+		widened,
 	};
 }
 
@@ -596,10 +624,15 @@ function conversationWindow(
 ): ConversationWindow {
 	const last = plan.channelLastTs[conversationId];
 	if (last === undefined) {
+		// A widened walk is a catch-up from a stored cursor, so the owner's
+		// max backfill bounds it; a first read is bounded by the floor only.
+		const headOldest = plan.widened
+			? Math.max(plan.floorSec, plan.backfillFloorSec)
+			: plan.floorSec;
 		return {
-			clamped: false,
-			headOldest: plan.floorSec,
-			repliesSince: plan.floorSec,
+			clamped: plan.widened && plan.floorSec < plan.backfillFloorSec,
+			headOldest,
+			repliesSince: headOldest,
 		};
 	}
 	const fromCursor = Math.max(
