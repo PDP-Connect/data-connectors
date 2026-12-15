@@ -4,7 +4,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 pin=540ebfcb4a891626907f98826dfe90ea73a12a21
 if [[ ${1:-} != --suite || $# -lt 2 ]]; then
-  echo "Usage: conformance/run.sh --suite <pdpp checkout>/packages/conformance-suite --out <empty dir>" >&2
+  echo "Usage: conformance/run.sh --suite <pdpp checkout>/packages/conformance-suite --out <empty dir> [--only <connector> ...]" >&2
   exit 64
 fi
 suite=$(cd "$2" && pwd -P)

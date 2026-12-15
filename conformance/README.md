@@ -5,6 +5,7 @@ The pinned suite fetches inputs, captures fixture output and decides each result
 
 | File | What it is |
 | --- | --- |
+| `HOW-TO-RUN.md` | The command, output files and who fixes each kind of failure. |
 | `ROLE-MAP.md` | The deployed entry (section 1) and the PDPP Core roles this repository plays (section 2). |
 | `target.json` | Config: the published declarations by registry digest, unavailable registry inputs, and the file-input connectors and synthetic fixtures to run. |
 | `answers.json` | Answers: profiles published, features the Collection Profile does not offer, limits of the fixture runs. |
