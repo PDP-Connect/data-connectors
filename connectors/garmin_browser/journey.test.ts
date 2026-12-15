@@ -525,10 +525,12 @@ test("garmin_browser: sign-in and collection keep one headless Patchright page",
 				[],
 			);
 			const dayCursor = { next_day: "2026-09-22", floor: "2026-06-24" };
+			// Range streams read forty windows and stop with the walk toward the
+			// 2008 floor still open: the next run resumes below history.to.
 			const rangeCursor = {
 				next_day: "2026-09-22",
-				floor: "2025-06-25",
-				history_exhausted: true,
+				floor: "2023-09-20",
+				history: { to: "2023-09-19" },
 			};
 			const cursors: Record<string, unknown> = {
 				daily_summaries: dayCursor,
