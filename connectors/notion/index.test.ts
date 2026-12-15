@@ -681,12 +681,53 @@ test("a 403 on one page's blocks emits no row for it and leaves the stream incom
 	);
 });
 
+test("the diagnostic watermark passes a repaired page even when a newer page was delivered while it was failing", async () => {
+	const newerId = "44444444-4444-4444-8444-444444444444";
+	const olderEdited = "2026-08-12T05:00:00.000Z";
+	const newerEdited = "2026-08-12T10:00:00.000Z";
+	const pages = [
+		notionPage(PAGE_ID, "Older page", olderEdited),
+		notionPage(newerId, "Newer page", newerEdited),
+	];
+	const readable = (text: string) => [
+		{
+			has_more: false,
+			next_cursor: null,
+			results: [textBlock(`b-${text}`, "paragraph", text)],
+		},
+	];
+	const partial = await runNotionPagesScenario(pages, {
+		[PAGE_ID]: { status: 403 },
+		[newerId]: readable("newer"),
+	});
+	const partialState = stateOf(partial.messages);
+	assert.ok(partialState.delivered_edits[newerId], "newer page was delivered");
+	assert.equal(
+		partialState.last_edited_time,
+		null,
+		"the watermark cannot pass the unread older page",
+	);
+	const repaired = await runNotionPagesScenario(
+		pages,
+		{ [PAGE_ID]: readable("older"), [newerId]: readable("newer") },
+		{ pages: partialState },
+	);
+	assert.equal(
+		stateOf(repaired.messages).last_edited_time,
+		newerEdited,
+		"the unchanged newer page's edit time counts once the older page reads",
+	);
+});
+
 function stateOf(messages: readonly EmittedMessage[]) {
 	const state = messages.find(
 		(m) => m.type === "STATE" && m.stream === "pages",
 	);
 	assert.ok(state && state.type === "STATE");
-	return state.cursor as { delivered_edits: Record<string, string> };
+	return state.cursor as {
+		delivered_edits: Record<string, string>;
+		last_edited_time: string | null;
+	};
 }
 
 function gapsOf(messages: readonly EmittedMessage[]) {

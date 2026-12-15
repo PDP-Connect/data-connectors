@@ -587,14 +587,17 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 		}
 		if (validateRecord(streamName, record).ok) {
 			covered += 1;
+			// Tally the edit time before the unchanged early exit: a page
+			// delivered earlier still moves the diagnostic watermark once an
+			// older page it was waiting behind reads.
+			if (item.last_edited_time) {
+				validEditTimes.push(item.last_edited_time);
+			}
 			if (unchanged && stamp) {
 				nextDelivered.set(item.id, stamp);
 				continue;
 			}
 			if (selected && stamp) nextDelivered.set(item.id, stamp);
-			if (item.last_edited_time) {
-				validEditTimes.push(item.last_edited_time);
-			}
 		} else if (
 			item.last_edited_time &&
 			(!earliestRejected || item.last_edited_time < earliestRejected)
