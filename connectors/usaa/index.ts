@@ -790,7 +790,31 @@ function failureDiagnostic(
 }
 
 /**
- * Emit one `statements` record per index row. A hydrated row gets a
+ * One row per statement id, in first-seen order. When the index lists an id
+ * twice, the copy this run downloaded wins over a failed one, so the record,
+ * the carried pointers and the coverage verdict all describe the same copy.
+ */
+function coalesceStatementRows(
+	indexRows: readonly IndexRow[],
+	hydrationResults: Map<number, HydrationResult>,
+): IndexRow[] {
+	const winners = new Map<string, IndexRow>();
+	for (const row of indexRows) {
+		const kept = winners.get(row.id);
+		if (
+			!kept ||
+			(!hydrationSuccess(hydrationResults.get(kept.rowIndex)) &&
+				hydrationSuccess(hydrationResults.get(row.rowIndex)))
+		) {
+			winners.set(row.id, row);
+		}
+	}
+	return [...winners.values()];
+}
+
+/**
+ * Emit one `statements` record per distinct statement id (repeated ids are
+ * coalesced, see `coalesceStatementRows`). A hydrated row gets a
  * populated `pdf_path` / `pdf_sha256` / `document_url`. A failed hydration
  * falls back to an index-only row so the client never loses the fact that
  * the statement exists — and, if the statement was previously hydrated,
@@ -805,8 +829,8 @@ function failureDiagnostic(
  * by the hydration path remains the authoritative per-run record.
  *
  * Invariants (tested in integration.test.ts + statements-fingerprint.test.ts):
- *   - same number of records emitted as rows in, regardless of
- *     hydration success (carry-forward/null fallback, not drop),
+ *   - one record per distinct statement id, regardless of hydration
+ *     success (carry-forward/null fallback, not drop),
  *   - hydrated rows set pdf_path + pdf_sha256 + document_url; a
  *     never-hydrated failed row leaves all three null; a previously-
  *     hydrated failed row carries the prior pointers forward,
@@ -826,7 +850,7 @@ export async function emitStatementRecords(
 	// statement-coverage.ts. Collected here because this loop already resolves
 	// both for every row; emitted once after the loop (below).
 	const coverageRows: StatementCoverageRow[] = [];
-	for (const row of indexRows) {
+	for (const row of coalesceStatementRows(indexRows, hydrationResults)) {
 		const ok = hydrationSuccess(hydrationResults.get(row.rowIndex));
 		// On success use this run's fresh pointers; on failure carry the prior
 		// hydrated pointers forward if the statement was previously hydrated,
