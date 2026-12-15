@@ -1,44 +1,45 @@
 #!/usr/bin/env node
+
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import { isMainModule } from "@pdpp/connector-protocol";
 /** Browser-first YouTube Collection Profile. The owner signs in in PDPP's browser. */
 import type { Request, Response } from "playwright";
-import { isMainModule } from "@pdpp/connector-protocol";
 import { manualBrowserLogin } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
-	buildFullScanCoverageMessage,
 	type BrowserCollectContext,
+	buildFullScanCoverageMessage,
 	type EnsureSessionArgs,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	type BrowserVideo,
 	CHANNEL_TITLE_SELECTOR,
+	type HistoryVideoPage,
+	openSwitchAccount,
 	readChannelAbout,
 	readChannelPage,
-	openSwitchAccount,
 	readGoogleAccountEmail,
 	readOwnAccount,
 	readPlaylistHeader,
 	readPlaylistLinks,
 	readSubscriptions,
 	readVideos,
-	type HistoryVideoPage,
 } from "./browser-dom.ts";
 import {
 	enumerationEnded,
-	listEndGap,
-	type ListEndGap,
-	readHistoryResponseEvidence,
-	type ListEnd,
-	type ListKind,
-	type ListEndRequest,
 	type HistoryResponseEvidence,
+	type ListEnd,
+	type ListEndGap,
+	type ListEndRequest,
+	type ListKind,
+	listEndGap,
+	readHistoryResponseEvidence,
 	readListEnd,
-	requirePlaylistListId,
 	readPageReadiness,
+	requirePlaylistListId,
 } from "./page-evidence.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -47,7 +48,6 @@ export { readPageReadiness } from "./page-evidence.ts";
 const HOME = "https://www.youtube.com/";
 const HISTORY_READ_BATCH_SIZE = 50;
 const HISTORY_MAX_SCROLL_ROUNDS = 400;
-const HISTORY_DEDUP_WINDOW = 500;
 const HISTORY_TIME_BUDGET_MS = 180_000;
 const HISTORY_SCROLL_WAIT_MS = 1_000;
 const PAGE_HYDRATION_WAIT_MS = 2_000;
@@ -123,8 +123,6 @@ function recordValue(value: unknown): Record<string, unknown> | null {
 }
 
 class HistoryResponseTracker {
-	private static readonly MAX_TRACKED_TOKENS = HISTORY_MAX_SCROLL_ROUNDS + 8;
-	private static readonly MAX_PRESEED_RESPONSES = 32;
 	private readonly page: BrowserCollectContext["page"];
 	private readonly tokens = new Set<string>();
 	private readonly requestedTokens = new Set<string>();
@@ -154,12 +152,7 @@ class HistoryResponseTracker {
 		if (!response.url().includes("/youtubei/v1/browse")) return;
 		const version = ++this.evidenceVersion;
 		if (!this.seeded) {
-			if (
-				this.preSeedResponses.length <
-				HistoryResponseTracker.MAX_PRESEED_RESPONSES
-			)
-				this.preSeedResponses.push({ response, version });
-			else this.preSeedOverflow = true;
+			this.preSeedResponses.push({ response, version });
 			return;
 		}
 		this.enqueue(response, version);
@@ -268,11 +261,7 @@ class HistoryResponseTracker {
 		const repeatedRequest =
 			requestedContinuation !== null &&
 			this.requestedTokens.has(requestedContinuation);
-		if (
-			requestedContinuation &&
-			this.requestedTokens.size < HistoryResponseTracker.MAX_TRACKED_TOKENS
-		)
-			this.requestedTokens.add(requestedContinuation);
+		if (requestedContinuation) this.requestedTokens.add(requestedContinuation);
 		if (response.status() < 200 || response.status() >= 300) {
 			this.non2xxResponseCount += 1;
 			this.latestResponse = {
@@ -311,11 +300,7 @@ class HistoryResponseTracker {
 			continuationItemCount: this.continuationItemCount,
 			repeatedContinuation: evidence.repeatedContinuation || repeatedRequest,
 		};
-		if (
-			evidence.nextContinuation &&
-			this.tokens.size < HistoryResponseTracker.MAX_TRACKED_TOKENS
-		)
-			this.tokens.add(evidence.nextContinuation);
+		if (evidence.nextContinuation) this.tokens.add(evidence.nextContinuation);
 	}
 }
 
@@ -1093,18 +1078,23 @@ async function readHistoryVideoList(
 	let parseGap = false;
 	let headAnchorIds: string[] = [];
 	let evidence: ExhaustionEvidence = { kind: "unproven", page: null };
-	// Connector memory holds at most 500 recent identities, 408 requestable
-	// and 408 requested tokens (each <= 4 KiB), 32 pre-seed response handles,
-	// and one 50-row parse batch. Each response scan visits at most 10,000
-	// nodes; traversal is capped at 180 seconds and 400 scroll rounds.
+	// Identities and continuation tokens are held for the whole run so a
+	// long history is neither re-emitted nor loses end evidence; one
+	// 50-row parse batch is read at a time. The 180-second and
+	// 400-new-scroll-round budgets yield resumably (see below).
+	// No eviction: an identity repeated after any number of distinct rows
+	// must not be re-emitted, and distinct watch dates stay distinct.
 	const rememberIdentity = (key: string): void => {
 		rowsSeen.add(key);
-		if (rowsSeen.size > HISTORY_DEDUP_WINDOW)
-			rowsSeen.delete(rowsSeen.values().next().value!);
 	};
 
+	// Budgets (time and scroll rounds) count from the resume anchor, not from
+	// page load: scrolling down over the already-copied prefix to reach it must
+	// not use up the budget, or a history longer than one budget could never
+	// be read past the point an earlier run reached.
+	let budgetStartedAt = startedAt;
 	while (true) {
-		const elapsed = performance.now() - startedAt;
+		const elapsed = performance.now() - budgetStartedAt;
 		remainingMs = HISTORY_TIME_BUDGET_MS - elapsed;
 		if (remainingMs <= 0) {
 			stopReason = "time-budget";
@@ -1161,12 +1151,24 @@ async function readHistoryVideoList(
 				stopReason = "empty-unproven";
 				break;
 			}
-			if (!parseGap && resumeAnchor && !resumeAnchorFound) {
+			// The saved boundary can be below the rows loaded so far: keep
+			// scrolling to it. It is missing only once the list ends or stops
+			// growing without it.
+			const anchorUnreachable =
+				!parseGap &&
+				resumeAnchor &&
+				!resumeAnchorFound &&
+				(unchangedRounds >= 2 ||
+					exhaustionEvidence(currentEnd, parsedCount, false).kind !==
+						"unproven");
+			if (anchorUnreachable) {
 				// The saved boundary was deleted or moved out of this traversal.
 				// Restart from the head and reconcile every visible row; never treat
 				// a missing anchor as permission to skip an unknown prefix.
 				resumeAnchor = null;
 				resumeAnchorFound = true;
+				budgetStartedAt = performance.now();
+				unchangedRounds = 0;
 				phase = "backfill";
 				offset = 0;
 				parsedCount = 0;
@@ -1190,14 +1192,17 @@ async function readHistoryVideoList(
 				stopReason = "source-end";
 				break;
 			}
-			if (scrollRounds >= HISTORY_MAX_SCROLL_ROUNDS) {
+			// Scrolls that only fast-forward over the already-copied prefix
+			// (before the resume anchor) do not consume the budget; otherwise
+			// a history needing >400 loads could never reach unread rows.
+			if (resumeAnchorFound && scrollRounds >= HISTORY_MAX_SCROLL_ROUNDS) {
 				stopReason = "scroll-budget";
 				break;
 			}
 			lastScrollGeometry = await scrollHistoryOnce(page, remainingMs);
 			const scrollPosition =
 				lastScrollGeometry.containerTop ?? lastScrollGeometry.windowScrollY;
-			scrollRounds += 1;
+			if (resumeAnchorFound) scrollRounds += 1;
 			await responseTracker.flush();
 			const afterScrollRaw: unknown = await page.evaluate(
 				readHistoryPageInBrowser,
@@ -1244,6 +1249,8 @@ async function readHistoryVideoList(
 				}
 				unchangedRounds += 1;
 				if (unchangedRounds >= 2) {
+					// Without the anchor, the top of the loop restarts from the head.
+					if (resumeAnchor && !resumeAnchorFound && !parseGap) continue;
 					stopReason = "stalled";
 					break;
 				}
@@ -1287,6 +1294,7 @@ async function readHistoryVideoList(
 			const matchingResumeAnchor = matchesResumeAnchor;
 			if (matchingResumeAnchor) {
 				resumeAnchorFound = true;
+				budgetStartedAt = performance.now();
 				phase = "backfill";
 			}
 			if (rowsSeen.has(key)) {
@@ -1375,7 +1383,9 @@ async function readHistoryVideoList(
 		dedupedCount,
 		lastAccounted,
 		checkpointAnchor:
-			stableEnd && responseTracker.trackingComplete && lastAccounted
+			lastAccounted &&
+			((stableEnd && responseTracker.trackingComplete) ||
+				partialCheckpointAllowed)
 				? identityForVideo(lastAccounted)
 				: null,
 		phase,
