@@ -35,6 +35,7 @@ import {
 	type LoginCredentialFields,
 	resolveLoginCredentials,
 } from "./login-credentials.ts";
+import { hideTypedValues } from "./typed-values.ts";
 
 /**
  * Where ChatGPT's sign-in pair lives in the runtime-resolved `credentials`
@@ -1296,7 +1297,7 @@ async function driveStoredCredentialAuthRepair({
 	});
 }
 
-export async function ensureChatGptSession({
+async function signInToChatGpt({
 	assist,
 	allowInteractiveAuthRepair,
 	capture,
@@ -1373,3 +1374,5 @@ export async function ensureChatGptSession({
 		sendInteraction,
 	});
 }
+
+export const ensureChatGptSession = hideTypedValues(signInToChatGpt);

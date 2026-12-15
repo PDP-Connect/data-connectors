@@ -42,6 +42,7 @@ import {
 	type LoginCredentialFields,
 	resolveLoginCredentials,
 } from "./login-credentials.ts";
+import { hideTypedValues } from "./typed-values.ts";
 
 const ORDERS_URL = "https://www.heb.com/my-account/your-orders";
 const SESSION_PROBE_WAIT_MS = 2000;
@@ -1238,7 +1239,7 @@ async function declinePasskeyEnrollmentThenSettle({
 	throw new Error(passkeyEnrollmentDeclineError("still_on_enrollment_page"));
 }
 
-export async function ensureHebSession({
+async function signInToHeb({
 	assist,
 	capture,
 	checkpoint,
@@ -1327,6 +1328,8 @@ export async function ensureHebSession({
 
 	throw new Error("heb_login_unexpected_ui");
 }
+
+export const ensureHebSession = hideTypedValues(signInToHeb);
 
 async function waitForUniqueVerificationCodeFormRoot(
 	page: Page,

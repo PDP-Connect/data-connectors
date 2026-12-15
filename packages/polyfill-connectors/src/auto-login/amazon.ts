@@ -36,6 +36,7 @@ import {
 	type LoginCredentialFields,
 	resolveLoginCredentials,
 } from "./login-credentials.ts";
+import { hideTypedValues } from "./typed-values.ts";
 
 /**
  * Where Amazon's sign-in pair lives in the runtime-resolved `credentials`
@@ -428,7 +429,7 @@ async function fillOrHandleChallenge({
 	}
 }
 
-export async function ensureAmazonSession({
+async function signInToAmazon({
 	assist,
 	capture,
 	checkpoint = noopCheckpoint,
@@ -605,3 +606,5 @@ export async function ensureAmazonSession({
 	}
 	throw new Error("amazon_login_incomplete_after_submit");
 }
+
+export const ensureAmazonSession = hideTypedValues(signInToAmazon);

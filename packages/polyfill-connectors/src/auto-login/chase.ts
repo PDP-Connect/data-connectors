@@ -47,6 +47,7 @@ import {
 	type LoginCredentialFields,
 	resolveLoginCredentials,
 } from "./login-credentials.ts";
+import { hideTypedValues } from "./typed-values.ts";
 
 const DASHBOARD_URL = "https://secure.chase.com/web/auth/dashboard";
 const LOGON_URL = "https://secure.chase.com/web/auth/";
@@ -582,7 +583,7 @@ async function submitChaseOtp({
 	return { loggedIn: true, page };
 }
 
-export async function ensureChaseSession({
+async function signInToChase({
 	assist,
 	completeAssistance,
 	context,
@@ -753,3 +754,5 @@ export async function ensureChaseSession({
 	}
 	return true;
 }
+
+export const ensureChaseSession = hideTypedValues(signInToChase);
