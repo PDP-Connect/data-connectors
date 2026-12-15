@@ -47,6 +47,7 @@ import {
 import {
 	type CollectContext,
 	emitDetailCoverage,
+	type NormalizeTerminalError,
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -61,6 +62,7 @@ import {
 	resolveGoogleOAuthCredentials,
 } from "../../packages/polyfill-connectors/src/google-oauth.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { google_calendarPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
@@ -83,6 +85,20 @@ function isCalendarBadRequest(error: unknown): boolean {
 }
 
 const REFRESH_TOKEN_ENV_VAR = "GOOGLE_CALENDAR_REFRESH_TOKEN";
+
+/**
+ * A revoked or expired Google grant ends the run with the re-authorize
+ * signal and one plain sentence, not a generic failure.
+ */
+export const normalizeGoogleCalendarTerminalError: NormalizeTerminalError =
+	plainStops("google_calendar", [
+		{
+			hint: "refresh_credentials",
+			match: /google_calendar_auth_failed|invalid_grant/i,
+			retryable: false,
+			sentence: "Your Google Calendar sign-in has expired, so sign in again.",
+		},
+	]);
 const MAX_PAGES_PER_CALENDAR = 200;
 
 const httpGovernor = createConnectorHttpGovernor({
@@ -538,6 +554,14 @@ export async function collectGoogleCalendar(
 			}
 		}
 		calendarsCursor.dropUnseenIds();
+		await emitDetailCoverage(ctx, {
+			stream: "calendars",
+			stateStream: "calendars",
+			requiredKeys: calendars.map((entry) => entry.id),
+			hydratedKeys: calendars.map((entry) => entry.id),
+			considered: calendars.length,
+			covered: calendars.length,
+		});
 		await ctx.emit({
 			type: "STATE",
 			stream: "calendars",
@@ -554,7 +578,6 @@ export async function collectGoogleCalendar(
 	};
 	const requiredCalendarIds = calendars.map((c) => c.id);
 	const coveredCalendarIds: string[] = [];
-	let malformedEvents = false;
 	let refusedEvents = false;
 	let rateLimitedEvents = false;
 	let hasEventsCheckpoint = false;
@@ -581,7 +604,6 @@ export async function collectGoogleCalendar(
 				cause instanceof CalendarEventsUnreadableError ||
 				unreadableSuccess(cause)
 			) {
-				malformedEvents = true;
 				await skipUnreadable(
 					ctx,
 					"events",
@@ -665,7 +687,9 @@ export async function collectGoogleCalendar(
 			cursor: nextEventsState,
 		});
 	}
-	if (malformedEvents || refusedEvents || rateLimitedEvents) return;
+	// A skipped calendar leaves events incomplete rather than looking
+	// complete: coverage is declared with the calendars actually read, and
+	// the skipped calendar keeps its prior position for the next run.
 	await emitDetailCoverage(ctx, {
 		stream: "events",
 		stateStream: "events",
@@ -692,5 +716,6 @@ if (isMainModule(import.meta.url)) {
 			],
 		},
 		collect: (ctx) => collectGoogleCalendar(ctx),
+		normalizeTerminalError: normalizeGoogleCalendarTerminalError,
 	});
 }
