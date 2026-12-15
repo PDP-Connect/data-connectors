@@ -430,25 +430,14 @@ function mergeWindows(windows: Window[]): Window[] {
 	return merged;
 }
 
-function resumeWindows(
+function savedWindows(
 	value: unknown,
-	accountStart: number,
-	now: number,
+	min: number,
+	max: number,
 ): Window[] | undefined {
-	const state = objectFields(value);
-	const pending = state?.history_pending;
-	const top = state?.history_top;
-	if (
-		!Array.isArray(pending) ||
-		pending.length === 0 ||
-		typeof top !== "number" ||
-		!Number.isSafeInteger(top) ||
-		top < accountStart ||
-		top > now
-	)
-		return undefined;
+	if (!Array.isArray(value)) return undefined;
 	const windows: Window[] = [];
-	for (const pair of pending) {
+	for (const pair of value) {
 		if (
 			!Array.isArray(pair) ||
 			pair.length !== 2 ||
@@ -456,46 +445,77 @@ function resumeWindows(
 			typeof pair[1] !== "number" ||
 			!Number.isSafeInteger(pair[0]) ||
 			!Number.isSafeInteger(pair[1]) ||
-			pair[0] < accountStart ||
-			pair[1] > top ||
+			pair[0] < min ||
+			pair[1] > max ||
 			pair[0] >= pair[1]
 		)
 			return undefined;
 		windows.push([pair[0], pair[1]]);
 	}
-	windows.push([Math.max(accountStart, top - OVERLAP_DAYS * DAY_MS), now]);
-	return windows;
+	return mergeWindows(windows);
 }
 
-function historyWindows(
+function historyPlan(
 	bootstrap: WhoopBootstrap,
 	state: Record<string, unknown>,
-	streams: readonly AggregateStream[],
+	stream: AggregateStream,
 	now: number,
-): { pending: Window[]; newestFirst: boolean } {
+) {
 	const accountStart = historyStart(bootstrap, null).getTime();
-	let resume = false;
-	const windows = streams.flatMap((stream): Window[] => {
-		const saved = resumeWindows(state[stream], accountStart, now);
-		if (saved) {
-			resume = true;
-			return saved;
-		}
-		const cursor = cursorThrough(state, stream);
-		const start =
-			cursor && Date.parse(cursor) <= now
-				? historyStart(bootstrap, cursor).getTime()
-				: accountStart;
-		return [[start, now]];
-	});
-	const pending = mergeWindows(windows);
-	const bounded =
-		pending.reduce(
-			(count, [start, end]) =>
-				count + Math.ceil((end - start) / (WINDOW_DAYS * DAY_MS)),
-			0,
-		) > MAX_WINDOWS;
-	return { pending, newestFirst: resume || bounded };
+	const saved = objectFields(state[stream]);
+	const top = saved?.history_top;
+	const validTop =
+		typeof top === "number" &&
+		Number.isSafeInteger(top) &&
+		top >= accountStart &&
+		top <= now;
+	const savedPending = validTop
+		? savedWindows(saved?.history_pending, accountStart, top)
+		: undefined;
+	const savedDebt =
+		validTop && saved?.history_debt !== undefined
+			? savedWindows(saved.history_debt, accountStart, top)
+			: [];
+	const through = cursorThrough(state, stream);
+	const start =
+		through && Date.parse(through) <= now
+			? historyStart(bootstrap, through).getTime()
+			: accountStart;
+	const pending: Window[] =
+		validTop && savedPending && savedDebt
+			? mergeWindows([
+					...savedPending,
+					[Math.max(accountStart, top - OVERLAP_DAYS * DAY_MS), now],
+				])
+			: [[start, now]];
+	return {
+		stream,
+		counts: newCounts(),
+		pending,
+		debt: savedDebt ?? [],
+		failed: [] as Window[],
+		unreadable: false,
+	};
+}
+
+function nextWindow(ranges: Window[], newest: boolean): Window | undefined {
+	const range = newest ? ranges.at(-1) : ranges[0];
+	if (!range) return undefined;
+	const span = WINDOW_DAYS * DAY_MS;
+	return newest
+		? [Math.max(range[0], range[1] - span), range[1]]
+		: [range[0], Math.min(range[1], range[0] + span)];
+}
+
+function takeWindow(ranges: Window[], window: Window, newest: boolean): void {
+	const range = newest ? ranges.at(-1) : ranges[0];
+	if (!range) return;
+	if (newest) range[1] = window[0];
+	else range[0] = window[1];
+	if (range[0] === range[1]) {
+		if (newest) ranges.pop();
+		else ranges.shift();
+	}
 }
 
 async function emitCoverage(
@@ -664,33 +684,52 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 	);
 	if (!streams.length) return;
 	const now = args.now.getTime();
-	const { pending, newestFirst } = historyWindows(
-		bootstrap,
-		args.state,
-		streams,
-		now,
+	const plans = streams.map((stream) =>
+		historyPlan(bootstrap, args.state, stream, now),
 	);
-	const byStream = new Map(streams.map((stream) => [stream, newCounts()]));
-	let unreadable = false;
-	for (
-		let windows = 0;
-		pending.length > 0 && windows < MAX_WINDOWS;
-		windows += 1
-	) {
-		const interval = newestFirst ? pending.at(-1) : pending[0];
-		if (!interval) break;
-		const span = WINDOW_DAYS * DAY_MS;
-		const start = newestFirst
-			? Math.max(interval[0], interval[1] - span)
-			: interval[0];
-		const end = newestFirst ? interval[1] : Math.min(interval[1], start + span);
+	const warmed = new Set<AggregateStream>();
+	let turn = 0;
+	for (let windows = 0; windows < MAX_WINDOWS; windows += 1) {
+		// Fresh ends run first on every stream. Alternate recovery debt and
+		// ordinary backlog afterwards; one broken window cannot pin either.
+		const order = [...plans.slice(turn), ...plans.slice(0, turn)];
+		const firstFresh = order.find(
+			(plan) => !warmed.has(plan.stream) && plan.pending.length > 0,
+		);
+		const debtFirst = !firstFresh && windows % 2 === 1;
+		const selected = firstFresh
+			? { plan: firstFresh, debt: false }
+			: debtFirst
+				? order.find((plan) => plan.debt.length > 0)
+					? { plan: order.find((plan) => plan.debt.length > 0), debt: true }
+					: { plan: order.find((plan) => plan.pending.length > 0), debt: false }
+				: order.find((plan) => plan.pending.length > 0)
+					? { plan: order.find((plan) => plan.pending.length > 0), debt: false }
+					: { plan: order.find((plan) => plan.debt.length > 0), debt: true };
+		if (!selected.plan) break;
+		turn = (plans.indexOf(selected.plan) + 1) % plans.length;
+		const bucket = selected.debt ? "debt" : "pending";
+		const window = nextWindow(selected.plan[bucket], !selected.debt);
+		if (!window) break;
+		const [start, end] = window;
+		// The API returns every aggregate in one response. Share a read when
+		// the exact same window is scheduled, but never share progress state.
+		const readers = plans.filter((plan) => {
+			const own = nextWindow(plan[bucket], !selected.debt);
+			return own !== undefined && own[0] === start && own[1] === end;
+		});
+		for (const plan of readers) {
+			takeWindow(plan[bucket], window, !selected.debt);
+			warmed.add(plan.stream);
+		}
 		let response: WhoopFetchResult | undefined;
-		let history: unknown;
+		let rows: unknown;
 		try {
 			response = await args.fetchPath(
 				cyclesPath(bootstrap.user.id, new Date(start), new Date(end)),
 			);
-			history = assertSourceResponse(response, "cycles/details");
+			const history = assertSourceResponse(response, "cycles/details");
+			rows = Array.isArray(history) ? history : objectFields(history)?.records;
 		} catch (error) {
 			if (
 				response?.status === 401 ||
@@ -699,37 +738,47 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 				(error instanceof Error && error.name === "AbortError")
 			)
 				throw error;
-			unreadable = true;
-			break;
 		}
-		const rows = Array.isArray(history)
-			? history
-			: objectFields(history)?.records;
-		if (!Array.isArray(rows)) {
-			unreadable = true;
-			break;
-		}
-		for (const raw of rows) {
-			for (const [stream, counts] of byStream) {
-				for (const data of projectAggregate(stream, raw, counts)) {
-					await emitCounted(args, stream, counts, data);
+		for (const plan of readers) {
+			if (!Array.isArray(rows)) {
+				plan.unreadable = true;
+				plan.failed.push(window);
+				continue;
+			}
+			const observation: Counts = {
+				ids: plan.counts.ids,
+				malformed: 0,
+				unknown: false,
+			};
+			for (const raw of rows) {
+				for (const record of projectAggregate(plan.stream, raw, observation)) {
+					await emitCounted(args, plan.stream, observation, record);
 				}
 			}
-		}
-		if (newestFirst) {
-			interval[1] = start;
-			if (interval[0] === interval[1]) pending.pop();
-		} else {
-			interval[0] = end;
-			if (interval[0] === interval[1]) pending.shift();
+			plan.counts.malformed += observation.malformed;
+			plan.counts.unknown ||= observation.unknown;
+			if (observation.unknown || observation.malformed > 0)
+				plan.failed.push(window);
 		}
 	}
 
-	const capped = !unreadable && pending.length > 0;
-	for (const [stream, counts] of byStream) {
+	for (const { stream, counts, pending, debt, failed, unreadable } of plans) {
+		const resumedDebt = mergeWindows([...debt, ...failed]);
+		const needsMore = pending.length > 0 || resumedDebt.length > 0;
 		const incompleteRecord = counts.unknown || counts.malformed > 0;
-		counts.unknown ||= unreadable || capped;
+		counts.unknown ||= unreadable || pending.length > 0 || debt.length > 0;
 		await emitCoverage(args, stream, counts);
+		await args.emit({
+			type: "STATE",
+			stream,
+			cursor: needsMore
+				? {
+						history_top: now,
+						history_pending: pending,
+						...(resumedDebt.length > 0 ? { history_debt: resumedDebt } : {}),
+					}
+				: { through: args.now.toISOString() },
+		});
 		if (unreadable) {
 			await skipCoverage(
 				args,
@@ -738,32 +787,21 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
 				"A WHOOP history window could not be read, so this stream will be retried.",
 			);
 		} else if (incompleteRecord) {
-			const count = counts.malformed;
 			await skipCoverage(
 				args,
 				stream,
 				"whoop_record_unreadable",
-				count && !counts.unknown
-					? `${count} WHOOP ${stream === "workouts" ? (count === 1 ? "workout" : "workouts") : count === 1 ? "record" : "records"} could not be read and will be retried.`
+				counts.malformed && !counts.unknown
+					? `${counts.malformed} WHOOP ${stream === "workouts" ? (counts.malformed === 1 ? "workout" : "workouts") : counts.malformed === 1 ? "record" : "records"} could not be read and will be retried.`
 					: "Some WHOOP records could not be read and will be retried.",
 			);
-		} else {
-			// A capped run saves the remaining ranges, not a completed-through
-			// watermark. The next pass reads the fresh top first, then the backlog.
-			await args.emit({
-				type: "STATE",
+		} else if (needsMore) {
+			await skipCoverage(
+				args,
 				stream,
-				cursor: capped
-					? { history_top: now, history_pending: pending }
-					: { through: args.now.toISOString() },
-			});
-			if (capped)
-				await skipCoverage(
-					args,
-					stream,
-					"whoop_history_budget",
-					"More WHOOP history remains and will be copied on the next sync.",
-				);
+				"whoop_history_budget",
+				"More WHOOP history remains and will be copied on the next sync.",
+			);
 		}
 	}
 }

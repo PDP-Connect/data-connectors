@@ -82,11 +82,13 @@ test("a newly selected aggregate starts at account history even beside a resumed
 		requested: new Set(["cycles", "sleeps"]),
 		state: { cycles: { through: "2026-03-01T00:00:00.000Z" } },
 	});
-	assert.equal(
-		new URL(source.calls[1] ?? "/", "https://example.invalid").searchParams.get(
-			"startTime",
+	assert.ok(
+		source.calls.some(
+			(path) =>
+				new URL(path, "https://example.invalid").searchParams.get(
+					"startTime",
+				) === accountStart,
 		),
-		accountStart,
 	);
 	assert.deepEqual(stateStreams, ["cycles", "sleeps"]);
 });
@@ -205,7 +207,16 @@ test("collectWhoop keeps valid workouts, reports one without an activity id, and
 	const stateStreams = harness.protocolMessages
 		.filter((message) => message.type === "STATE")
 		.map((message) => message.stream);
-	assert.equal(stateStreams.includes("workouts"), false);
+	assert.ok(
+		harness.protocolMessages.some(
+			(message) =>
+				message.type === "STATE" &&
+				message.stream === "workouts" &&
+				Array.isArray(
+					(message.cursor as { history_debt?: unknown }).history_debt,
+				),
+		),
+	);
 	assert.equal(stateStreams.includes("cycles"), true);
 });
 
@@ -249,7 +260,10 @@ test("collectWhoop leaves whitespace-only workout IDs retryable without rekeying
 	const stateStreams = harness.protocolMessages
 		.filter((message) => message.type === "STATE")
 		.map((message) => message.stream);
-	assert.deepEqual(new Set(stateStreams), new Set(["cycles", "recoveries"]));
+	assert.deepEqual(
+		new Set(stateStreams),
+		new Set(["cycles", "recoveries", "workouts"]),
+	);
 });
 
 for (const [label, result, pattern] of [
@@ -456,7 +470,7 @@ for (const stream of whoopStreams) {
 		expectRetry(harness, stream);
 		assert.equal(
 			harness.protocolMessages.some((message) => message.type === "STATE"),
-			false,
+			!accountStream,
 		);
 	});
 }
@@ -526,11 +540,15 @@ for (const [stream, corrupt] of [
 		assert.equal(result.considered, 1);
 		assert.equal(result.covered, 0);
 		expectRetry(harness, stream);
-		assert.equal(
+		assert.ok(
 			harness.protocolMessages.some(
-				(message) => message.type === "STATE" && message.stream === stream,
+				(message) =>
+					message.type === "STATE" &&
+					message.stream === stream &&
+					Array.isArray(
+						(message.cursor as { history_debt?: unknown }).history_debt,
+					),
 			),
-			false,
 		);
 		for (const other of historyStreams.filter((name) => name !== stream)) {
 			assert.equal(coverageFor(harness, other).covered, 1);
@@ -539,6 +557,65 @@ for (const [stream, corrupt] of [
 		}
 	});
 }
+
+test("a permanently unreadable old window preserves newer progress and is retired only after repair", async () => {
+	const state: Record<string, unknown> = {};
+	const oldest = Date.parse(syntheticHistoryBootstrap.account.created_at);
+	const newest = NOW.getTime();
+	const cycle = await scoredCycle();
+	let repaired = false;
+	async function run(at: Date) {
+		const harness = makeRecordingEmit(validateRecord);
+		const starts: number[] = [];
+		await collectWhoop({
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			now: at,
+			requested: new Set(["cycles"]),
+			state,
+			fetchPath: async (path) => {
+				if (path.startsWith("/users-service"))
+					return { status: 200, json: syntheticHistoryBootstrap };
+				const url = new URL(path, "https://example.invalid");
+				const start = Date.parse(url.searchParams.get("startTime") ?? "");
+				starts.push(start);
+				if (start === oldest && !repaired) return { status: 503, json: null };
+				return { status: 200, json: [cycle] };
+			},
+		});
+		for (const event of harness.protocolMessages) {
+			if (event.type === "STATE") state[event.stream] = event.cursor;
+		}
+		return { harness, starts };
+	}
+	const first = await run(NOW);
+	assert.ok(
+		(first.starts[0] ?? 0) > oldest,
+		"the newest window was attempted first",
+	);
+	assert.ok(first.starts.includes(oldest));
+	assert.equal(coverageFor(first.harness, "cycles").covered, 1);
+	expectRetry(first.harness, "cycles");
+	assert.equal(
+		(state.cycles as { history_debt: Array<[number, number]> })
+			.history_debt[0]?.[0],
+		oldest,
+	);
+	const second = await run(new Date(newest + 86_400_000));
+	expectRetry(second.harness, "cycles");
+	assert.ok(second.starts.includes(oldest));
+	repaired = true;
+	const third = await run(new Date(newest + 2 * 86_400_000));
+	assert.ok(third.starts.includes(oldest));
+	assert.deepEqual(state.cycles, {
+		through: new Date(newest + 2 * 86_400_000).toISOString(),
+	});
+	assert.ok(
+		third.harness.protocolMessages.every(
+			(message) => message.type !== "SKIP_RESULT",
+		),
+	);
+});
 
 test("the 41st WHOOP window is copied after fetching new days first", async () => {
 	const day = 86_400_000;
@@ -633,7 +710,14 @@ test("a bad WHOOP cycle ID leaves coverage incomplete and does not advance state
 	assert.equal(coverageFor(harness, "cycles").considered, 1);
 	assert.equal(coverageFor(harness, "cycles").covered, 0);
 	assert.ok(
-		harness.protocolMessages.every((message) => message.type !== "STATE"),
+		harness.protocolMessages.some(
+			(message) =>
+				message.type === "STATE" &&
+				message.stream === "cycles" &&
+				Array.isArray(
+					(message.cursor as { history_debt?: unknown }).history_debt,
+				),
+		),
 	);
 });
 
@@ -669,16 +753,21 @@ for (const [label, failedWindow, failure] of [
 			requested: new Set(["profile", "body", ...historyStreams]),
 			state: {},
 		});
-		assert.equal(windows, failedWindow);
+		assert.equal(
+			windows,
+			3,
+			"one unavailable window does not stop the other windows",
+		);
 		assert.deepEqual(
 			harness.emitted.map(({ stream }) => stream),
-			failedWindow === 1 ? ["profile", "body"] : ["profile", "body", "cycles"],
+			// The two readable windows each return the same cycle row.
+			["profile", "body", "cycles", "cycles"],
 		);
 		assert.deepEqual(
 			harness.protocolMessages.flatMap((message) =>
 				message.type === "STATE" ? [message.stream] : [],
 			),
-			["profile", "body"],
+			["profile", "body", ...historyStreams],
 		);
 		assert.deepEqual(
 			harness.protocolMessages.flatMap((message) =>
