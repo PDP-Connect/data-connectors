@@ -916,15 +916,37 @@ function parseFopoDetailItem(
 		.map((el) => normText(el))
 		.find((text) => ITEM_MONEY_RE.test(text));
 	const line_total = priceText?.match(ITEM_MONEY_RE)?.[1]?.trim() ?? null;
-	// The quantity and rate are read from their own line ("Qty: 1.5 lb @
-	// $3.00/lb"), never from the whole row: the title may show other amounts
-	// and units, and anything after the rate's unit belongs to the rate.
-	// It is the row line that holds neither the title nor the line total.
-	const qtyText =
-		[...row.querySelectorAll<HTMLElement>(".a-row.a-spacing-none")]
-			.filter((el) => !el.querySelector(".a-text-right, a[href]"))
-			.map((el) => normText(el))
-			.find((text) => text !== "") ?? "";
+	// The quantity and rate are read from the line that carries the "Qty"
+	// label, never from the whole row and never from "the first plain line":
+	// an unlinked title is also a plain line. A rate fragment on the line
+	// directly after it ("@ $3.00/lb") belongs to the quantity too; the title
+	// and the line total do not.
+	const plainLines = [
+		...row.querySelectorAll<HTMLElement>(".a-row.a-spacing-none"),
+	]
+		.filter((el) => !el.querySelector(".a-text-right, a[href]"))
+		.map((el) => normText(el))
+		.filter((text) => text !== "");
+	// With no "Qty" label, only a line that shows a per-weight rate (and is not
+	// the title) is read; a bare plain line is never taken for the quantity.
+	const labelledIndex = plainLines.findIndex((text) => FOPO_QTY_RE.test(text));
+	const qtyLineIndex =
+		labelledIndex >= 0
+			? labelledIndex
+			: plainLines.findIndex(
+					(text) => !text.includes(name) && ratesPerWeight(text).length > 0,
+				);
+	const qtyLine = qtyLineIndex >= 0 ? (plainLines[qtyLineIndex] ?? "") : "";
+	const nextLine =
+		qtyLineIndex >= 0 ? (plainLines[qtyLineIndex + 1] ?? "") : "";
+	const rateSubline =
+		nextLine !== "" &&
+		!FOPO_QTY_RE.test(nextLine) &&
+		!nextLine.includes(name) &&
+		ratesPerWeight(nextLine).length > 0
+			? nextLine
+			: "";
+	const qtyText = rateSubline ? `${qtyLine} ${rateSubline}` : qtyLine;
 	// The same amount-plus-unit collector as the other layouts, on that line:
 	// two rates leave the rate unknown, and a currency the line names that the
 	// store does not use leaves the rate (and the currency) unknown.
@@ -947,7 +969,10 @@ function parseFopoDetailItem(
 				priceText ?? null,
 				qtyText,
 			])
-		: pricesFromLineTotal(line_total, quantity, store, [priceText ?? null]);
+		: // A unit price needs a quantity the row actually shows.
+			pricesFromLineTotal(line_total, shownQty ?? 0, store, [
+				priceText ?? null,
+			]);
 
 	return {
 		asin: asinM?.[1] ?? null,

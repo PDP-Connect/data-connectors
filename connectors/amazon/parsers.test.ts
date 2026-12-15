@@ -1543,3 +1543,97 @@ test("fopo: another amount and unit in the item title does not hide the rate sho
 	assert.equal(item.price_per_weight_unit, "$3.00");
 	assert.equal(item.currency, "USD");
 });
+
+function peachesItem(html: string) {
+	const item = parseOrderDetailDom(html, storeNamed("amazon.com"))?.items[1];
+	assert.ok(item);
+	return item;
+}
+
+const FOPO_PEACHES_ROW = `<div class="a-row a-spacing-none">
+            <div class="a-column a-span10">
+              <span class="a-size-small">Fictional Bulk Peaches</span>
+            </div>
+            <div class="a-column a-span2 a-span-last">
+              <div class="a-section a-text-right">
+                <span class="a-size-small">$6.00</span>
+              </div>
+            </div>
+          </div>
+          <div class="a-row a-spacing-none">
+            <span class="a-size-small">Qty: 2</span>
+          </div>`;
+
+function fopoPeachesWith(rows: string): string {
+	const html = readFixture("order-detail-fopo-minimal.html");
+	assert.ok(html.includes(FOPO_PEACHES_ROW));
+	return html.replace(FOPO_PEACHES_ROW, rows);
+}
+
+test("fopo: an unlinked title row before the Qty line is never read as the quantity", () => {
+	const item = peachesItem(
+		fopoPeachesWith(`<div class="a-row a-spacing-none">
+            <div class="a-column a-span10">
+              <span class="a-size-small">Fictional Bulk Peaches</span>
+            </div>
+          </div>
+          <div class="a-row a-spacing-none">
+            <div class="a-column a-span2 a-span-last">
+              <div class="a-section a-text-right">
+                <span class="a-size-small">$6.00</span>
+              </div>
+            </div>
+          </div>
+          <div class="a-row a-spacing-none">
+            <span class="a-size-small">Qty: 2</span>
+          </div>`),
+	);
+	assert.equal(item.name, "Fictional Bulk Peaches");
+	assert.equal(item.quantity, 2);
+	assert.equal(item.line_total, "$6.00");
+	assert.equal(item.unit_price, "$3.00");
+});
+
+test("fopo: with no Qty line the quantity is unknown and no unit price is invented", () => {
+	const item = peachesItem(
+		fopoPeachesWith(`<div class="a-row a-spacing-none">
+            <div class="a-column a-span10">
+              <span class="a-size-small">Fictional Bulk Peaches</span>
+            </div>
+            <div class="a-column a-span2 a-span-last">
+              <div class="a-section a-text-right">
+                <span class="a-size-small">$6.00</span>
+              </div>
+            </div>
+          </div>
+          <div class="a-row a-spacing-none">
+            <span class="a-size-small">Fictional Bulk Peaches</span>
+          </div>`),
+	);
+	assert.equal(item.line_total, "$6.00");
+	assert.equal(item.unit_price, null);
+});
+
+test("fopo: a rate on its own subline under the Qty line is the rate", () => {
+	const item = peachesItem(
+		fopoPeachesWith(`<div class="a-row a-spacing-none">
+            <div class="a-column a-span10">
+              <span class="a-size-small">Fictional Bulk Peaches</span>
+            </div>
+            <div class="a-column a-span2 a-span-last">
+              <div class="a-section a-text-right">
+                <span class="a-size-small">$6.00</span>
+              </div>
+            </div>
+          </div>
+          <div class="a-row a-spacing-none">
+            <span class="a-size-small">Qty: 1.5 lb</span>
+          </div>
+          <div class="a-row a-spacing-none">
+            <span class="a-size-small">@ $4.00/lb</span>
+          </div>`),
+	);
+	assert.equal(item.weight_unit, "lb");
+	assert.equal(item.price_per_weight_unit, "$4.00");
+	assert.equal(item.line_total, "$6.00");
+});
