@@ -104,7 +104,18 @@ export interface ClaudeChildFileCursorV1 extends LocalJsonlPhysicalCursorV1 {
 	attachments_owed_from_bytes?: number;
 	jsonl_gaps?: ClaudeJsonlGap[];
 	current_session_id: string | null;
+	/**
+	 * Child streams whose records were not emitted for the lines before
+	 * `committed_offset_bytes` because a run advanced the offset without
+	 * requesting them. The first run that requests one re-reads the committed
+	 * lines for that stream alone. Absent: both streams are covered (the
+	 * format written before this field existed).
+	 */
+	unemitted_streams?: ClaudeChildStream[];
 }
+
+/** The streams whose records come from the lines one child cursor walks. */
+export type ClaudeChildStream = "messages" | "attachments";
 
 export interface ClaudeSessionFileCursorV1 extends LocalJsonlPhysicalCursorV1 {
 	session_ids?: string[];

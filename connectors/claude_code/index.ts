@@ -100,6 +100,7 @@ import {
 import { validateRecord } from "./schemas.ts";
 import type {
 	ClaudeChildFileCursorV1,
+	ClaudeChildStream,
 	ClaudeCodeState,
 	ClaudeJsonlGap,
 	ClaudeSessionFileCursorV1,
@@ -487,11 +488,6 @@ export interface LineEmitDeps {
 
 export interface ProcessJsonlLineArgs {
 	/**
-	 * When `true`, emit only `attachments` records. Used to retry attachment
-	 * bodies on lines whose messages an earlier run already emitted.
-	 */
-	attachmentsOnly?: boolean;
-	/**
 	 * When `true`, update `obs` (including `obs.messageCount`) but do not
 	 * emit message/attachment records. Used by the parent-first two-pass
 	 * orchestration: pass 1 builds session accumulators silently, pass 2
@@ -525,7 +521,6 @@ export interface ProcessJsonlLineArgs {
  * although capture is enabled, so the caller must not settle the line.
  */
 export async function processJsonlLine({
-	attachmentsOnly,
 	buildOnly,
 	deps,
 	obj,
@@ -543,7 +538,7 @@ export async function processJsonlLine({
 	if (buildOnly || !uuid) {
 		return false;
 	}
-	if (isMessage && !attachmentsOnly && deps.requested.has("messages")) {
+	if (isMessage && deps.requested.has("messages")) {
 		await deps.emitRecord(
 			"messages",
 			buildMessageRecord(obj, sessionId, uuid, obs.subagentSessionId),
@@ -1818,6 +1813,20 @@ function isOwedOffset(
 	);
 }
 
+const CHILD_STREAMS: readonly ClaudeChildStream[] = ["messages", "attachments"];
+
+/**
+ * Absent means both streams are covered. A value that is present but not a
+ * list of known stream names cannot say what was covered, so it owes both:
+ * one re-read costs duplicate upserts, a wrong "covered" loses records.
+ */
+function readUnemittedStreams(value: unknown): ClaudeChildStream[] {
+	if (value === undefined) return [];
+	if (!Array.isArray(value)) return [...CHILD_STREAMS];
+	const known = CHILD_STREAMS.filter((stream) => value.includes(stream));
+	return known.length === value.length ? known : [...CHILD_STREAMS];
+}
+
 function readChildFileCursors(
 	value: unknown,
 ): Record<string, ClaudeChildFileCursorV1> {
@@ -1832,12 +1841,20 @@ function readChildFileCursors(
 			hasValidJsonlGaps(cursor) &&
 			readStringOrNull(cursor.current_session_id) !== undefined
 		) {
-			const { attachments_owed_from_bytes: owedFrom, ...physical } = cursor;
+			const {
+				attachments_owed_from_bytes: owedFrom,
+				unemitted_streams: unemitted,
+				...physical
+			} = cursor;
+			const unemittedStreams = readUnemittedStreams(unemitted);
 			out[path] = {
 				...physical,
 				current_session_id: cursor.current_session_id as string | null,
 				...(isOwedOffset(owedFrom, cursor.committed_offset_bytes)
 					? { attachments_owed_from_bytes: owedFrom }
+					: {}),
+				...(unemittedStreams.length > 0
+					? { unemitted_streams: unemittedStreams }
 					: {}),
 			};
 		}
@@ -2311,18 +2328,28 @@ async function scanSessionSource(input: {
 }
 
 /**
- * Retry attachment records from lines `[from, to)` that an earlier run
- * committed although a body was not captured, without re-emitting messages.
- * Lines before `from` are parsed only to carry the session id forward.
- * Returns the offset of the first line whose attachment body is still owed.
+ * Emit records for `streams` only from lines `[from, to)` that an earlier
+ * run committed: attachments whose body was not captured, or a stream that
+ * run did not request. Records of other streams are not re-emitted. Lines
+ * before `from` are parsed only to carry the session id forward. Returns
+ * the offset of the first line whose attachment body is still owed.
  */
-async function replayCommittedAttachments(input: {
+async function replayCommittedLines(input: {
 	deps: LineEmitDeps;
 	from: number;
 	source: ClaudeJsonlSource;
+	streams: readonly ClaudeChildStream[];
 	subagentSessionId: string | null;
 	to: number;
 }): Promise<number | undefined> {
+	const deps: LineEmitDeps = {
+		...input.deps,
+		requested: new Map(
+			[...input.deps.requested].filter(([name]) =>
+				input.streams.includes(name as ClaudeChildStream),
+			),
+		),
+	};
 	const observation = makeJsonlObservations(
 		input.source.forcedSessionId,
 		input.subagentSessionId,
@@ -2343,8 +2370,7 @@ async function replayCommittedAttachments(input: {
 			observeJsonlFields(obj, observation, input.source.forcedSessionId);
 			if (byteOffset < input.from) return;
 			const owed = await processJsonlLine({
-				attachmentsOnly: true,
-				deps: input.deps,
+				deps,
 				obj,
 				obs: observation,
 			});
@@ -2388,17 +2414,44 @@ async function scanChildSource(input: {
 		requested: input.requested,
 	};
 	const emitAttachments = input.requested.has("attachments");
-	// A prior run committed these lines while an attachment body was owed.
-	// Retry the attachments first; the scan below handles new lines.
-	const priorOwedFrom = input.cursor?.attachments_owed_from_bytes;
-	let replayOwedFrom: number | undefined;
-	if (emitAttachments && input.cursor && priorOwedFrom !== undefined) {
-		replayOwedFrom = await replayCommittedAttachments({
+	// A prior run advanced this offset without requesting a stream that is
+	// requested now: its records for the committed lines were never emitted.
+	// Emit them first, for that stream alone; the scan below handles new
+	// lines for every requested stream.
+	const lateStreams = CHILD_STREAMS.filter(
+		(stream) =>
+			input.requested.has(stream) &&
+			input.cursor?.unemitted_streams?.includes(stream),
+	);
+	const committedTo = input.cursor?.committed_offset_bytes ?? 0;
+	if (lateStreams.includes("messages")) {
+		await replayCommittedLines({
 			deps,
-			from: priorOwedFrom,
+			from: 0,
 			source: input.source,
+			streams: ["messages"],
 			subagentSessionId,
-			to: input.cursor.committed_offset_bytes,
+			to: committedTo,
+		});
+	}
+	// Attachments owed from a prior run's uncaptured bodies are retried the
+	// same way, from their own offset, or from the start when the whole
+	// stream is late.
+	const priorOwedFrom = input.cursor?.attachments_owed_from_bytes;
+	const attachmentsFrom = lateStreams.includes("attachments")
+		? 0
+		: emitAttachments
+			? priorOwedFrom
+			: undefined;
+	let replayOwedFrom: number | undefined;
+	if (input.cursor && attachmentsFrom !== undefined) {
+		replayOwedFrom = await replayCommittedLines({
+			deps,
+			from: attachmentsFrom,
+			source: input.source,
+			streams: ["attachments"],
+			subagentSessionId,
+			to: committedTo,
 		});
 	}
 	let scanOwedFrom: number | undefined;
@@ -2427,8 +2480,23 @@ async function scanChildSource(input: {
 		: rebuilt
 			? undefined
 			: priorOwedFrom;
-	const { attachments_owed_from_bytes: _settled, ...physical } =
-		result.cursor as ClaudeChildFileCursorV1;
+	// A stream this run did not request has no records for any line the
+	// offset moved past, and keeps owing the ones an earlier run skipped.
+	const advanced =
+		!input.cursor ||
+		rebuilt ||
+		result.cursor.committed_offset_bytes !==
+			input.cursor.committed_offset_bytes;
+	const unemittedStreams = CHILD_STREAMS.filter(
+		(stream) =>
+			!input.requested.has(stream) &&
+			(advanced || input.cursor?.unemitted_streams?.includes(stream)),
+	);
+	const {
+		attachments_owed_from_bytes: _settled,
+		unemitted_streams: _covered,
+		...physical
+	} = result.cursor as ClaudeChildFileCursorV1;
 	return {
 		cursor: {
 			...physical,
@@ -2436,6 +2504,9 @@ async function scanChildSource(input: {
 			...(owedFrom === undefined
 				? {}
 				: { attachments_owed_from_bytes: owedFrom }),
+			...(unemittedStreams.length > 0
+				? { unemitted_streams: unemittedStreams }
+				: {}),
 		},
 	};
 }

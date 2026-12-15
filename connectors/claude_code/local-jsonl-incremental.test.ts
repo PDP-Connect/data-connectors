@@ -2399,3 +2399,138 @@ test("attachments-only runs from a v1 messages cursor stay incremental", async (
 		"the second attachments-only run from v1 emits nothing new",
 	);
 });
+
+async function appendText(path: string, text: string): Promise<void> {
+	await writeFile(path, `${await readFile(path, "utf8")}${text}`);
+}
+
+function recordIds(
+	records: Awaited<ReturnType<typeof run>>["records"],
+	stream: string,
+): string[] {
+	return records
+		.filter((r) => r.stream === stream)
+		.map((r) => String(r.data.id))
+		.sort();
+}
+
+test("messages turned on after an attachments-only run get every earlier message", async () => {
+	const source = await makeSource();
+	const attachmentsOnly = await run({ ...source, streams: ["attachments"] });
+	assert.equal(recordIds(attachmentsOnly.records, "messages").length, 0);
+
+	const both = await run({
+		...source,
+		state: attachmentsOnly.states,
+		streams: ["messages", "attachments"],
+	});
+	assert.deepEqual(
+		recordIds(both.records, "messages"),
+		[IDS["sub-1"], IDS["top-1"]].sort(),
+		"both lines the attachments-only run advanced past are emitted",
+	);
+
+	// Both streams are now covered: the next run reads nothing.
+	const steady = await run({
+		...source,
+		state: both.states,
+		streams: ["messages", "attachments"],
+	});
+	assert.equal(steady.records.length, 0);
+});
+
+test("messages stay owed across repeated attachments-only runs", async () => {
+	const source = await makeSource();
+	const first = await run({ ...source, streams: ["attachments"] });
+	const second = await run({
+		...source,
+		state: first.states,
+		streams: ["attachments"],
+	});
+	await appendText(
+		source.top,
+		`${transcriptLine("top-2", "2026-07-21T00:02:00Z")}\n`,
+	);
+	const third = await run({
+		...source,
+		state: second.states,
+		streams: ["attachments"],
+	});
+	const later = await run({
+		...source,
+		state: third.states,
+		streams: ["messages", "attachments"],
+	});
+	assert.deepEqual(
+		recordIds(later.records, "messages"),
+		[IDS["sub-1"], IDS["top-1"], IDS["top-2"]].sort(),
+	);
+});
+
+test("both streams requested twice read only the new lines the second time", async () => {
+	const source = await makeSource();
+	const streams = ["messages", "attachments"];
+	const first = await run({ ...source, streams });
+	assert.deepEqual(
+		recordIds(first.records, "messages"),
+		[IDS["sub-1"], IDS["top-1"]].sort(),
+	);
+	await appendText(
+		source.top,
+		`${transcriptLine("top-2", "2026-07-21T00:02:00Z")}\n`,
+	);
+	const second = await run({ ...source, state: first.states, streams });
+	assert.deepEqual(recordIds(second.records, "messages"), [IDS["top-2"]]);
+	const third = await run({ ...source, state: second.states, streams });
+	assert.equal(third.records.length, 0);
+});
+
+test("a stored cursor from before coverage was recorded is trusted for both streams", async () => {
+	const source = await makeSource();
+	const first = await run({ ...source, streams: ["messages", "attachments"] });
+	const messages = first.states.messages as {
+		file_cursors: Record<string, Record<string, unknown>>;
+	};
+	for (const cursor of Object.values(messages.file_cursors)) {
+		assert.equal(
+			cursor.unemitted_streams,
+			undefined,
+			"a cursor that covers both streams carries no extra field",
+		);
+	}
+	const again = await run({
+		...source,
+		state: first.states,
+		streams: ["messages", "attachments"],
+	});
+	assert.equal(again.records.length, 0);
+});
+
+test("attachments turned on after a messages-only run get every earlier attachment", async () => {
+	const source = await makeSource();
+	await writeFile(
+		source.top,
+		`${transcriptLine("top-1", "2026-07-21T00:00:00Z", {
+			message: {
+				content: [{ type: "tool_use", id: "tu-1", name: "Bash", input: {} }],
+			},
+		})}\n`,
+	);
+	const messagesOnly = await run({ ...source, streams: ["messages"] });
+	assert.equal(recordIds(messagesOnly.records, "attachments").length, 0);
+	const both = await run({
+		...source,
+		state: messagesOnly.states,
+		streams: ["messages", "attachments"],
+	});
+	assert.equal(
+		recordIds(both.records, "attachments").length,
+		1,
+		"the tool_use block the messages-only run advanced past is emitted",
+	);
+	assert.equal(
+		recordIds(both.records, "messages").length,
+		0,
+		"messages the earlier run already emitted are not emitted again",
+	);
+});
