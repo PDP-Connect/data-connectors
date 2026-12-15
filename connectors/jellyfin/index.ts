@@ -963,9 +963,13 @@ async function collectLibraries(
 
 /**
  * Paginate every item in a single library (Recursive=true, 500/page). There is
- * no cap on the number of pages: a library is as long as the server says, and
- * a run that cannot progress ends incomplete through the progress checks below
- * (an empty nonfinal page, a repeated page, a shrinking or malformed total).
+ * no cap on the number of pages: a library is as long as its first page says.
+ * The first page's `TotalRecordCount` is this run's bound, so a library that
+ * keeps growing while it is read still ends; the growth is reported as
+ * incomplete and the next run picks it up. A page whose items were all seen
+ * earlier in this listing (an A/B cycle) also ends incomplete. An empty
+ * nonfinal page, an identical consecutive page and a shrinking or malformed
+ * total fail the run.
  * `emittedItems` is shared across libraries so an item two libraries or views
  * both return keeps the first library's record, with any field that record left
  * null filled from the later view; it still counts toward each library's
@@ -980,6 +984,7 @@ async function collectItemsForLibrary(
 	considered: number;
 	covered: number;
 	unreadablePlaybackTimes: number;
+	endedIncomplete: boolean;
 }> {
 	const { emitRecord } = ctx;
 	let startIndex = 0;
@@ -987,6 +992,9 @@ async function collectItemsForLibrary(
 	let hasMore = true;
 	let pageCount = 0;
 	let priorTotal: number | undefined;
+	let bound: number | undefined;
+	let endedIncomplete = false;
+	const seenInListing = new Set<string>();
 	let lastPageFingerprint: string | undefined; // Full ordered-ID fingerprint of the previous page
 	// Repeated IDs can be emitted safely under stable IDs, but they cannot
 	// cover two distinct positions in the source's inventory.
@@ -994,7 +1002,7 @@ async function collectItemsForLibrary(
 	let unreadablePlaybackTimes = 0;
 
 	while (hasMore) {
-		const itemsPath = `Users/${conn.userId}/Items?ParentId=${libraryId}&Recursive=true&StartIndex=${startIndex}&Limit=${pageSize}`;
+		const itemsPath = `Users/${conn.userId}/Items?ParentId=${libraryId}&Recursive=true&Fields=ParentId&StartIndex=${startIndex}&Limit=${pageSize}`;
 		const itemsResp = await jellyfinRequest<{
 			Items: unknown[];
 			TotalRecordCount?: unknown;
@@ -1015,6 +1023,10 @@ async function collectItemsForLibrary(
 			priorTotal,
 		);
 		priorTotal = totalCount;
+		bound ??= totalCount;
+		if (totalCount > bound) {
+			endedIncomplete = true;
+		}
 
 		const pageItems = validatedItems.Items;
 
@@ -1030,6 +1042,20 @@ async function collectItemsForLibrary(
 			throw new Error(
 				`jellyfin_pagination_non_advancing: library ${libraryId} page ${pageCount} has same ordered item-ID sequence as page ${pageCount - 1}`,
 			);
+		}
+
+		const pageIds = pageItems.map((item) => (item as { Id?: unknown }).Id);
+		const cycled =
+			pageItems.length > 0 &&
+			pageIds.every((id) => typeof id === "string" && seenInListing.has(id));
+		for (const id of pageIds) {
+			if (typeof id === "string") {
+				seenInListing.add(id);
+			}
+		}
+		if (cycled) {
+			endedIncomplete = true;
+			break;
 		}
 
 		for (const item of pageItems) {
@@ -1062,25 +1088,26 @@ async function collectItemsForLibrary(
 
 		lastPageFingerprint = currentPageFingerprint;
 
-		if (pageItems.length === 0 && startIndex < totalCount) {
+		if (pageItems.length === 0 && startIndex < bound) {
 			throw new Error(
 				`jellyfin_pagination_non_advancing: library ${libraryId} returned an empty nonfinal page at offset ${startIndex}`,
 			);
 		}
 		startIndex += pageItems.length;
-		hasMore = startIndex < totalCount;
+		hasMore = startIndex < bound;
 		pageCount += 1;
 	}
 
-	// `priorTotal` holds the last validated `TotalRecordCount` — the source's own
-	// inventory size for this library, already load-bearing for the pagination
+	// `bound` is the first page's `TotalRecordCount` — the source's own
+	// inventory size for this library when the walk began, and the pagination
 	// stop above. A library that paginated at least once always has it; the
 	// `?? 0` only covers the unreachable no-page case (the loop runs at least
 	// once and throws when the field is missing).
 	return {
-		considered: priorTotal ?? 0,
+		considered: bound ?? 0,
 		covered: coveredIds.size,
 		unreadablePlaybackTimes,
+		endedIncomplete,
 	};
 }
 
@@ -1099,10 +1126,18 @@ async function collectItems(
 	let totalItemsCovered = 0;
 	let totalItemsConsidered = 0;
 	let unreadablePlaybackTimes = 0;
+	let anyEndedIncomplete = false;
 	// One emission per item id across every library and view in this run.
 	const emittedItems = new Map<string, RecordData | null>();
 
-	for (const view of views) {
+	// A fixed order, so an item two libraries disagree on is saved the same
+	// way whichever order the server lists them in.
+	const orderedViews = [...views].sort((a, b) =>
+		String((a as Record<string, unknown>).Id ?? "").localeCompare(
+			String((b as Record<string, unknown>).Id ?? ""),
+		),
+	);
+	for (const view of orderedViews) {
 		const libraryId = (view as Record<string, string>)?.Id;
 		if (!libraryId) {
 			continue;
@@ -1119,6 +1154,7 @@ async function collectItems(
 		totalItemsCovered += Math.min(library.covered, library.considered);
 		totalItemsConsidered += library.considered;
 		unreadablePlaybackTimes += library.unreadablePlaybackTimes;
+		anyEndedIncomplete ||= library.endedIncomplete;
 
 		(state.items as Record<string, Record<string, unknown>>)[libraryId] = {
 			last_fetched_at: now,
@@ -1131,13 +1167,13 @@ async function collectItems(
 			{ stream: "items" },
 		);
 	}
-	if (totalItemsCovered < totalItemsConsidered) {
+	if (anyEndedIncomplete || totalItemsCovered < totalItemsConsidered) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream: "items",
 			reason: "jellyfin_malformed_response",
 			message:
-				"Jellyfin returned fewer readable items than it reported. Try again.",
+				"Jellyfin changed its item list while it was being read, or returned fewer readable items than it reported. Try again.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	} else {
