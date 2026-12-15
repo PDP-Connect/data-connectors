@@ -1359,6 +1359,7 @@ function resolveOrderIdentity(order: ParsedOrder): string | null {
 export interface CollectShopifyArgs {
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	progress: BrowserCollectContext["progress"];
 	readCache: () => Promise<ApolloCache | null>;
 	readDomOrders?: () => Promise<ParsedOrder[] | DomOrderCoverage>;
@@ -1897,7 +1898,11 @@ export async function collectShopify(args: CollectShopifyArgs): Promise<void> {
 
 	await progress("Loading Shop order history", { stream: ORDERS_STREAM });
 	for (const record of pageBlocked ? [] : validRecords) {
-		if (cursor.shouldEmit(record)) await emitRecord(ORDERS_STREAM, record);
+		// The runtime withholds an order the grant leaves out. Do not fingerprint
+		// it, or a later sync that includes it would skip it as already sent.
+		const selected = args.isRecordSelected?.(ORDERS_STREAM, record) ?? true;
+		if (!selected || cursor.shouldEmit(record))
+			await emitRecord(ORDERS_STREAM, record);
 	}
 
 	await progress("Extracted Shop orders", {
@@ -2137,6 +2142,7 @@ export async function collect(
 	await collectShopify({
 		emit,
 		emitRecord,
+		isRecordSelected: ctx.isRecordSelected,
 		progress,
 		requested,
 		reportStreamFailure: ctx.reportStreamFailure,

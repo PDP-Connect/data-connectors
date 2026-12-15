@@ -884,16 +884,22 @@ async function fetchLibraries(
 
 async function collectLibraries(
 	views: readonly Record<string, unknown>[],
-	ctx: Pick<CollectContext, "emit" | "emitRecord" | "progress" | "state">,
+	ctx: Pick<
+		CollectContext,
+		"emit" | "emitRecord" | "isRecordSelected" | "progress" | "state"
+	>,
 	now: string,
 ): Promise<void> {
-	const { state, emitRecord, emit, progress } = ctx;
+	const { state, emitRecord, emit, isRecordSelected, progress } = ctx;
 
 	const libraryCursor = openLibraryCursor(state);
 
 	for (const view of views) {
 		const rec = libraryRecord(view);
-		if (libraryCursor.shouldEmit(rec)) {
+		// The runtime withholds a library the grant leaves out. Do not fingerprint
+		// it, or a later sync that includes it would skip it as already sent.
+		const selected = isRecordSelected?.("libraries", rec) ?? true;
+		if (!selected || libraryCursor.shouldEmit(rec)) {
 			await emitRecord("libraries", rec);
 		}
 	}
