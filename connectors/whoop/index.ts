@@ -8,6 +8,7 @@ import type { Page } from "playwright";
 import { manualBrowserLogin } from "../../packages/polyfill-connectors/src/browser-handoff.ts";
 import {
 	type BrowserCollectContext,
+	buildDetailCoverageMessage,
 	type EmittedMessage,
 	type EnsureSessionArgs,
 	type RecordData,
@@ -17,19 +18,19 @@ import {
 	bodyRecord,
 	cycleRecord,
 	parseBootstrapResponse,
-	parseCyclesResponse,
 	profileRecord,
 	recoveryRecord,
 	sleepRecords,
-	unidentifiedWorkoutCount,
 	workoutRecords,
 } from "./parsers.ts";
-import { validateRecord } from "./schemas.ts";
-import type {
-	WhoopBootstrap,
-	WhoopCycleRecord,
-	WhoopFetchResult,
-} from "./types.ts";
+import {
+	sourceCycleSchema,
+	sourceRecoverySchema,
+	sourceSleepSchema,
+	sourceWorkoutSchema,
+	validateRecord,
+} from "./schemas.ts";
+import type { WhoopBootstrap, WhoopFetchResult } from "./types.ts";
 
 const API_BASE = "https://api.prod.whoop.com";
 const APP_URL = "https://app.whoop.com";
@@ -385,20 +386,6 @@ function cursorThrough(
 		: null;
 }
 
-function earliestAggregateCursor(
-	state: Record<string, unknown>,
-	requested: ReadonlySet<string>,
-): string | null {
-	const values = AGGREGATE_STREAMS.filter((stream) =>
-		requested.has(stream),
-	).map((stream) => cursorThrough(state, stream));
-	if (values.some((value) => value === null)) return null;
-	const ordered = values
-		.filter((value): value is string => value !== null)
-		.sort((left, right) => left.localeCompare(right));
-	return ordered[0] ?? null;
-}
-
 function historyStart(bootstrap: WhoopBootstrap, cursor: string | null): Date {
 	if (cursor) {
 		return addDays(new Date(cursor), -OVERLAP_DAYS);
@@ -422,148 +409,362 @@ function cyclesPath(userId: number, start: Date, end: Date): string {
 	return `/core-details-bff/v0/cycles/details?${query.toString()}`;
 }
 
-async function emitAggregateRecord(
-	record: WhoopCycleRecord,
-	requested: ReadonlySet<string>,
-	emitRecord: CollectWhoopArgs["emitRecord"],
-): Promise<number> {
-	if (requested.has("cycles")) {
-		await emitRecord("cycles", cycleRecord(record));
+type AggregateStream = (typeof AGGREGATE_STREAMS)[number];
+type Window = [start: number, end: number];
+type Counts = { ids: Set<unknown>; malformed: number; unknown: boolean };
+
+function objectFields(value: unknown): Record<string, unknown> | undefined {
+	return value !== null && typeof value === "object" && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}
+
+function mergeWindows(windows: Window[]): Window[] {
+	const merged: Window[] = [];
+	for (const [start, end] of windows.sort((a, b) => a[0] - b[0])) {
+		if (start >= end) continue;
+		const last = merged.at(-1);
+		if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+		else merged.push([start, end]);
 	}
-	if (requested.has("recoveries")) {
-		const recovery = recoveryRecord(record);
-		if (recovery) {
-			await emitRecord("recoveries", recovery);
+	return merged;
+}
+
+function resumeWindows(
+	value: unknown,
+	accountStart: number,
+	now: number,
+): Window[] | undefined {
+	const state = objectFields(value);
+	const pending = state?.history_pending;
+	const top = state?.history_top;
+	if (
+		!Array.isArray(pending) ||
+		pending.length === 0 ||
+		typeof top !== "number" ||
+		!Number.isSafeInteger(top) ||
+		top < accountStart ||
+		top > now
+	)
+		return undefined;
+	const windows: Window[] = [];
+	for (const pair of pending) {
+		if (
+			!Array.isArray(pair) ||
+			pair.length !== 2 ||
+			typeof pair[0] !== "number" ||
+			typeof pair[1] !== "number" ||
+			!Number.isSafeInteger(pair[0]) ||
+			!Number.isSafeInteger(pair[1]) ||
+			pair[0] < accountStart ||
+			pair[1] > top ||
+			pair[0] >= pair[1]
+		)
+			return undefined;
+		windows.push([pair[0], pair[1]]);
+	}
+	windows.push([Math.max(accountStart, top - OVERLAP_DAYS * DAY_MS), now]);
+	return windows;
+}
+
+function historyWindows(
+	bootstrap: WhoopBootstrap,
+	state: Record<string, unknown>,
+	streams: readonly AggregateStream[],
+	now: number,
+): { pending: Window[]; newestFirst: boolean } {
+	const accountStart = historyStart(bootstrap, null).getTime();
+	let resume = false;
+	const windows = streams.flatMap((stream): Window[] => {
+		const saved = resumeWindows(state[stream], accountStart, now);
+		if (saved) {
+			resume = true;
+			return saved;
+		}
+		const cursor = cursorThrough(state, stream);
+		const start =
+			cursor && Date.parse(cursor) <= now
+				? historyStart(bootstrap, cursor).getTime()
+				: accountStart;
+		return [[start, now]];
+	});
+	const pending = mergeWindows(windows);
+	const bounded =
+		pending.reduce(
+			(count, [start, end]) =>
+				count + Math.ceil((end - start) / (WINDOW_DAYS * DAY_MS)),
+			0,
+		) > MAX_WINDOWS;
+	return { pending, newestFirst: resume || bounded };
+}
+
+async function emitCoverage(
+	args: CollectWhoopArgs,
+	stream: string,
+	counts: Counts,
+): Promise<void> {
+	await args.emit(
+		buildDetailCoverageMessage({
+			stream,
+			stateStream: stream,
+			covered: counts.ids.size,
+			...(counts.unknown
+				? {}
+				: { considered: counts.ids.size + counts.malformed }),
+			requiredKeys: [],
+			hydratedKeys: [],
+		}),
+	);
+}
+
+function skipCoverage(
+	args: CollectWhoopArgs,
+	stream: string,
+	reason: string,
+	message: string,
+): Promise<void> {
+	return args.emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason,
+		message,
+		recovery_hint: { action: "retry_by_runtime", retryable: true },
+	});
+}
+
+async function emitCounted(
+	args: CollectWhoopArgs,
+	stream: string,
+	counts: Counts,
+	data: RecordData,
+): Promise<void> {
+	if (!validateRecord(stream, data).ok) {
+		counts.malformed += 1;
+		return;
+	}
+	await args.emitRecord(stream, data);
+	counts.ids.add(data.id);
+}
+
+function newCounts(): Counts {
+	return { ids: new Set(), malformed: 0, unknown: false };
+}
+
+function projectAggregate(
+	stream: AggregateStream,
+	raw: unknown,
+	counts: Counts,
+): RecordData[] {
+	const row = objectFields(raw);
+	const id = objectFields(row?.cycle)?.id;
+	if (stream === "cycles") {
+		const cycle = sourceCycleSchema.safeParse(row?.cycle);
+		if (cycle.success) return [cycleRecord({ cycle: cycle.data, sleeps: [] })];
+		counts.malformed += 1;
+		return [];
+	}
+	if (!row) {
+		counts.unknown = true;
+		return [];
+	}
+	const cycle = typeof id === "number" && Number.isInteger(id) ? { id } : null;
+	if (stream === "recoveries") {
+		const parsed = sourceRecoverySchema.nullish().safeParse(row.recovery);
+		if (!parsed.success || (!cycle && parsed.data)) counts.malformed += 1;
+		if (!parsed.success || !parsed.data || !cycle) return [];
+		const record = recoveryRecord({ cycle, recovery: parsed.data, sleeps: [] });
+		return record ? [record] : [];
+	}
+	const entries = row[stream];
+	if (stream === "workouts" && entries === undefined) return [];
+	if (!Array.isArray(entries)) {
+		counts.unknown = true;
+		return [];
+	}
+	const records: RecordData[] = [];
+	for (const entry of entries) {
+		if (stream === "sleeps") {
+			const parsed = sourceSleepSchema.safeParse(entry);
+			if (!parsed.success || (!cycle && parsed.data)) counts.malformed += 1;
+			if (parsed.success && parsed.data && cycle) {
+				records.push(...sleepRecords({ cycle, sleeps: [parsed.data] }));
+			}
+		} else {
+			const parsed = sourceWorkoutSchema.safeParse(entry);
+			if (!parsed.success || !cycle) {
+				counts.malformed += 1;
+				continue;
+			}
+			const projected = workoutRecords({
+				cycle,
+				sleeps: [],
+				workouts: [parsed.data],
+			});
+			if (projected.length === 0) counts.malformed += 1;
+			else records.push(...projected);
 		}
 	}
-	if (requested.has("sleeps")) {
-		for (const sleep of sleepRecords(record)) {
-			await emitRecord("sleeps", sleep);
-		}
-	}
-	if (requested.has("workouts")) {
-		for (const workout of workoutRecords(record)) {
-			await emitRecord("workouts", workout);
-		}
-		return unidentifiedWorkoutCount(record);
-	}
-	return 0;
+	return records;
 }
 
 export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
-	const bootstrap = await fetchBootstrap(args.fetchPath);
-	if (args.requested.has("profile")) {
-		await args.emitRecord("profile", profileRecord(bootstrap));
-		await args.emit({
-			type: "STATE",
-			stream: "profile",
-			cursor: { observed_at: args.now.toISOString() },
-		});
-	}
-	if (args.requested.has("body")) {
-		await args.emitRecord("body", bodyRecord(bootstrap));
-		await args.emit({
-			type: "STATE",
-			stream: "body",
-			cursor: { observed_at: args.now.toISOString() },
-		});
-	}
-
-	const requestedAggregates = AGGREGATE_STREAMS.filter((stream) =>
-		args.requested.has(stream),
-	);
-	if (requestedAggregates.length === 0) {
-		return;
-	}
-
-	let start = historyStart(
-		bootstrap,
-		earliestAggregateCursor(args.state, args.requested),
-	);
-	let windows = 0;
-	let unidentifiedWorkouts = 0;
-	let historyIncomplete = false;
-	while (start < args.now) {
-		if (windows >= MAX_WINDOWS) {
-			throw new Error(
-				"whoop_incomplete_pagination: history exceeded bounded window guard",
+	let bootstrap: WhoopBootstrap;
+	try {
+		bootstrap = await fetchBootstrap(args.fetchPath);
+	} catch (error) {
+		// Preserve explicit sign-in repair, throttling and cancellation; do not
+		// mistake those for an empty account.
+		if (
+			error instanceof Error &&
+			(error.name === "AbortError" ||
+				/^whoop_(?:owner_repair_required|rate_limited):/u.test(error.message))
+		)
+			throw error;
+		for (const stream of args.requested) {
+			const counts = newCounts();
+			counts.unknown = true;
+			await emitCoverage(args, stream, counts);
+			await skipCoverage(
+				args,
+				stream,
+				"whoop_account_unreadable",
+				"WHOOP account data could not be read, so this stream will be retried.",
 			);
 		}
-		const end = new Date(
-			Math.min(addDays(start, WINDOW_DAYS).getTime(), args.now.getTime()),
+		throw error;
+	}
+	for (const stream of ["profile", "body"] as const) {
+		if (!args.requested.has(stream)) continue;
+		const counts = newCounts();
+		await emitCounted(
+			args,
+			stream,
+			counts,
+			stream === "profile" ? profileRecord(bootstrap) : bodyRecord(bootstrap),
 		);
-		const path = cyclesPath(bootstrap.user.id, start, end);
+		await emitCoverage(args, stream, counts);
+		if (counts.malformed) {
+			await skipCoverage(
+				args,
+				stream,
+				"whoop_record_unreadable",
+				"One WHOOP record could not be read, so this stream will be retried.",
+			);
+			continue;
+		}
+		await args.emit({
+			type: "STATE",
+			stream,
+			cursor: { observed_at: args.now.toISOString() },
+		});
+	}
+
+	const streams = AGGREGATE_STREAMS.filter((stream) =>
+		args.requested.has(stream),
+	);
+	if (!streams.length) return;
+	const now = args.now.getTime();
+	const { pending, newestFirst } = historyWindows(
+		bootstrap,
+		args.state,
+		streams,
+		now,
+	);
+	const byStream = new Map(streams.map((stream) => [stream, newCounts()]));
+	let unreadable = false;
+	for (
+		let windows = 0;
+		pending.length > 0 && windows < MAX_WINDOWS;
+		windows += 1
+	) {
+		const interval = newestFirst ? pending.at(-1) : pending[0];
+		if (!interval) break;
+		const span = WINDOW_DAYS * DAY_MS;
+		const start = newestFirst
+			? Math.max(interval[0], interval[1] - span)
+			: interval[0];
+		const end = newestFirst ? interval[1] : Math.min(interval[1], start + span);
 		let response: WhoopFetchResult | undefined;
 		let history: unknown;
 		try {
-			response = await args.fetchPath(path);
+			response = await args.fetchPath(
+				cyclesPath(bootstrap.user.id, new Date(start), new Date(end)),
+			);
 			history = assertSourceResponse(response, "cycles/details");
 		} catch (error) {
-			// Auth and account-wide throttling still stop the run.
 			if (
 				response?.status === 401 ||
 				response?.status === 403 ||
 				response?.status === 429 ||
 				(error instanceof Error && error.name === "AbortError")
-			) {
-				throw error;
-			}
-			historyIncomplete = true;
-			break;
-		}
-		// A missing response envelope is retryable. Validate records strictly
-		// once WHOOP returns a history list.
-		if (
-			!Array.isArray(history) &&
-			!(
-				typeof history === "object" &&
-				history !== null &&
-				"records" in history &&
-				Array.isArray(history.records)
 			)
-		) {
-			historyIncomplete = true;
+				throw error;
+			unreadable = true;
 			break;
 		}
-		for (const record of parseCyclesResponse(history)) {
-			unidentifiedWorkouts += await emitAggregateRecord(
-				record,
-				args.requested,
-				args.emitRecord,
-			);
+		const rows = Array.isArray(history)
+			? history
+			: objectFields(history)?.records;
+		if (!Array.isArray(rows)) {
+			unreadable = true;
+			break;
 		}
-		start = end;
-		windows += 1;
+		for (const raw of rows) {
+			for (const [stream, counts] of byStream) {
+				for (const data of projectAggregate(stream, raw, counts)) {
+					await emitCounted(args, stream, counts, data);
+				}
+			}
+		}
+		if (newestFirst) {
+			interval[1] = start;
+			if (interval[0] === interval[1]) pending.pop();
+		} else {
+			interval[0] = end;
+			if (interval[0] === interval[1]) pending.shift();
+		}
 	}
 
-	if (unidentifiedWorkouts > 0) {
-		await args.emit({
-			type: "SKIP_RESULT",
-			stream: "workouts",
-			reason: "workout_missing_activity_id",
-			message: `WHOOP returned ${unidentifiedWorkouts} ${unidentifiedWorkouts === 1 ? "workout" : "workouts"} without an activity id, so ${unidentifiedWorkouts === 1 ? "it was" : "they were"} not collected. Sync again to retry.`,
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
-	}
-	for (const stream of requestedAggregates) {
-		if (!historyIncomplete && stream === "workouts" && unidentifiedWorkouts > 0)
-			continue;
-		await args.emit(
-			historyIncomplete
-				? {
-						type: "SKIP_RESULT",
-						stream,
-						reason: "whoop_history_unreadable",
-						message:
-							"WHOOP history could not be read completely. The next run will try again.",
-						recovery_hint: { action: "retry_by_runtime", retryable: true },
-					}
-				: {
-						type: "STATE",
-						stream,
-						cursor: { through: args.now.toISOString() },
-					},
-		);
+	const capped = !unreadable && pending.length > 0;
+	for (const [stream, counts] of byStream) {
+		const incompleteRecord = counts.unknown || counts.malformed > 0;
+		counts.unknown ||= unreadable || capped;
+		await emitCoverage(args, stream, counts);
+		if (unreadable) {
+			await skipCoverage(
+				args,
+				stream,
+				"whoop_history_unreadable",
+				"A WHOOP history window could not be read, so this stream will be retried.",
+			);
+		} else if (incompleteRecord) {
+			const count = counts.malformed;
+			await skipCoverage(
+				args,
+				stream,
+				"whoop_record_unreadable",
+				count && !counts.unknown
+					? `${count} WHOOP ${stream === "workouts" ? (count === 1 ? "workout" : "workouts") : count === 1 ? "record" : "records"} could not be read and will be retried.`
+					: "Some WHOOP records could not be read and will be retried.",
+			);
+		} else {
+			// A capped run saves the remaining ranges, not a completed-through
+			// watermark. The next pass reads the fresh top first, then the backlog.
+			await args.emit({
+				type: "STATE",
+				stream,
+				cursor: capped
+					? { history_top: now, history_pending: pending }
+					: { through: args.now.toISOString() },
+			});
+			if (capped)
+				await skipCoverage(
+					args,
+					stream,
+					"whoop_history_budget",
+					"More WHOOP history remains and will be copied on the next sync.",
+				);
+		}
 	}
 }
 

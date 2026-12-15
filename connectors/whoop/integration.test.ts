@@ -241,7 +241,7 @@ test("collectWhoop leaves whitespace-only workout IDs retryable without rekeying
 		(message) => message.type === "SKIP_RESULT",
 	);
 	assert.equal(skip?.stream, "workouts");
-	assert.match(String(skip?.message), /2 workouts/);
+	assert.match(String(skip?.message), /2 WHOOP workouts/u);
 	assert.deepEqual(skip?.recovery_hint, {
 		action: "retry_by_runtime",
 		retryable: true,
@@ -362,22 +362,276 @@ const syntheticHistoryBootstrap = {
 };
 const historyStreams = ["cycles", "recoveries", "sleeps", "workouts"];
 
-test("collectWhoop rejects a bad cycle ID in a recognized history envelope without STATE", async () => {
+const whoopStreams = ["profile", "body", ...historyStreams];
+
+function coverageFor(
+	harness: ReturnType<typeof makeRecordingEmit>,
+	stream: string,
+) {
+	const message = harness.protocolMessages.find(
+		(message) =>
+			message.type === "DETAIL_COVERAGE" && message.stream === stream,
+	);
+	assert.ok(message?.type === "DETAIL_COVERAGE");
+	return message;
+}
+
+function expectRetry(
+	harness: ReturnType<typeof makeRecordingEmit>,
+	stream: string,
+) {
+	const message = harness.protocolMessages.find(
+		(message) => message.type === "SKIP_RESULT" && message.stream === stream,
+	);
+	assert.ok(message?.type === "SKIP_RESULT");
+	assert.deepEqual(message.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+	assert.match(message.message ?? "", /WHOOP.*\.$/u);
+}
+
+test("clean WHOOP coverage balances all six streams and preserves fixture identities", async () => {
+	const harness = makeRecordingEmit(validateRecord);
+	const bootstrap = await fixture("bootstrap.json");
+	await collectWhoop({
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		fetchPath: scriptedFetch(bootstrap, await fixture("cycles.json")).fetch,
+		now: NOW,
+		requested: new Set(whoopStreams),
+		state: {},
+	});
+	const ids = [
+		["41002"],
+		["41002"],
+		["1629599351", "1629599352"],
+		["1629599351"],
+		["b1e5d3a2-7c9f-4e21-8a6d-3f0c1b2a9d84"],
+		["3f2a9c1e-6b4d-4a1a-9e2f-7c8d1a5b9e60"],
+	];
+	for (const [index, stream] of whoopStreams.entries()) {
+		const expected = ids[index];
+		assert.ok(expected);
+		assert.deepEqual(
+			emittedData(harness, stream).map((row) => row.id),
+			expected,
+		);
+		const result = coverageFor(harness, stream);
+		assert.equal(result.covered, expected.length);
+		assert.equal(result.considered, expected.length);
+	}
+	assert.equal(
+		harness.protocolMessages.filter((message) => message.type === "STATE")
+			.length,
+		6,
+	);
+	assert.equal(
+		harness.protocolMessages.some((message) => message.type === "SKIP_RESULT"),
+		false,
+	);
+});
+
+for (const stream of whoopStreams) {
+	test(`WHOOP ${stream} reports an unreadable response without inventing a denominator`, async () => {
+		const harness = makeRecordingEmit(validateRecord);
+		const accountStream = stream === "profile" || stream === "body";
+		const bootstrap = await fixture("bootstrap.json");
+		const collect = collectWhoop({
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			fetchPath: async (path) =>
+				path.startsWith("/users-service") && !accountStream
+					? { status: 200, json: bootstrap }
+					: { status: 503, json: null },
+			now: NOW,
+			requested: new Set([stream]),
+			state: {},
+		});
+		if (accountStream) await assert.rejects(collect, /whoop_http_503/u);
+		else await collect;
+		const result = coverageFor(harness, stream);
+		assert.equal(result.covered, 0);
+		assert.equal(result.considered, undefined);
+		expectRetry(harness, stream);
+		assert.equal(
+			harness.protocolMessages.some((message) => message.type === "STATE"),
+			false,
+		);
+	});
+}
+
+for (const [stream, field, bad] of [
+	["profile", "user", { first_name: 42 }],
+	["body", "profile", { weight: "bad" }],
+] as const) {
+	test(`malformed WHOOP ${stream} fields in the bootstrap fixture are reported`, async () => {
+		const bootstrap = (await fixture("bootstrap.json")) as Record<
+			string,
+			Record<string, unknown>
+		>;
+		const harness = makeRecordingEmit(validateRecord);
+		await assert.rejects(
+			collectWhoop({
+				emit: harness.emit,
+				emitRecord: harness.emitRecord,
+				fetchPath: scriptedFetch(
+					{ ...bootstrap, [field]: { ...bootstrap[field], ...bad } },
+					[],
+				).fetch,
+				now: NOW,
+				requested: new Set([stream]),
+				state: {},
+			}),
+		);
+		assert.equal(coverageFor(harness, stream).covered, 0);
+		assert.deepEqual(emittedData(harness, stream), []);
+		expectRetry(harness, stream);
+	});
+}
+
+for (const [stream, corrupt] of [
+	[
+		"cycles",
+		(row: Awaited<ReturnType<typeof scoredCycle>>) => ({
+			...row,
+			cycle: { ...row.cycle, day_kilojoules: "bad" },
+		}),
+	],
+	[
+		"recoveries",
+		(row: Awaited<ReturnType<typeof scoredCycle>>) => ({
+			...row,
+			recovery: { ...row.recovery, hrv_rmssd: "bad" },
+		}),
+	],
+	[
+		"sleeps",
+		(row: Awaited<ReturnType<typeof scoredCycle>>) => ({
+			...row,
+			sleeps: row.sleeps.map((entry) => ({ ...entry, wake_duration: "bad" })),
+		}),
+	],
+	[
+		"workouts",
+		(row: Awaited<ReturnType<typeof scoredCycle>>) => ({
+			...row,
+			workouts: row.workouts.map((entry) => ({ ...entry, kilojoules: "bad" })),
+		}),
+	],
+] as const) {
+	test(`a malformed WHOOP ${stream} record is counted without dropping other streams`, async () => {
+		const harness = await collectCycle(corrupt(await scoredCycle()));
+		const result = coverageFor(harness, stream);
+		assert.equal(result.considered, 1);
+		assert.equal(result.covered, 0);
+		expectRetry(harness, stream);
+		assert.equal(
+			harness.protocolMessages.some(
+				(message) => message.type === "STATE" && message.stream === stream,
+			),
+			false,
+		);
+		for (const other of historyStreams.filter((name) => name !== stream)) {
+			assert.equal(coverageFor(harness, other).covered, 1);
+			assert.equal(coverageFor(harness, other).considered, 1);
+			assert.equal(emittedData(harness, other).length, 1);
+		}
+	});
+}
+
+test("the 41st WHOOP window is copied after fetching new days first", async () => {
+	const day = 86_400_000;
+	const now = new Date(Date.parse("2026-08-13T00:00:00.000Z"));
+	const accountStart = now.getTime() - 8_001 * day;
+	const streams = new Set(historyStreams);
+	const bootstrap = {
+		...syntheticHistoryBootstrap,
+		account: {
+			...syntheticHistoryBootstrap.account,
+			created_at: new Date(accountStart).toISOString(),
+		},
+	};
+	const source = await scoredCycle();
+	const state: Record<string, unknown> = {};
+	async function run(at: Date) {
+		const harness = makeRecordingEmit(validateRecord);
+		const windows: Array<[number, number]> = [];
+		await collectWhoop({
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			fetchPath: async (path) => {
+				if (path.startsWith("/users-service"))
+					return { status: 200, json: bootstrap };
+				const query = new URL(path, "https://example.invalid").searchParams;
+				const start = Date.parse(query.get("startTime") ?? "");
+				const end = Date.parse(query.get("endTime") ?? "");
+				windows.push([start, end]);
+				return {
+					status: 200,
+					json:
+						start === accountStart || end === now.getTime() + day
+							? [source]
+							: [],
+				};
+			},
+			now: at,
+			requested: streams,
+			state,
+		});
+		for (const message of harness.protocolMessages) {
+			if (message.type === "STATE") state[message.stream] = message.cursor;
+		}
+		return { harness, windows };
+	}
+	const first = await run(now);
+	assert.equal(first.windows.length, 40);
+	assert.equal(first.windows.at(-1)?.[0], accountStart + day);
+	for (const stream of historyStreams) {
+		expectRetry(first.harness, stream);
+		assert.equal(coverageFor(first.harness, stream).considered, undefined);
+		assert.deepEqual(state[stream], {
+			history_top: now.getTime(),
+			history_pending: [[accountStart, accountStart + day]],
+		});
+	}
+
+	const next = new Date(now.getTime() + day);
+	const second = await run(next);
+	assert.deepEqual(second.windows, [
+		[now.getTime() - 7 * day, next.getTime()],
+		[accountStart, accountStart + day],
+	]);
+	for (const stream of historyStreams) {
+		// The fixture is repeated deliberately: overlap must not inflate counts.
+		assert.equal(coverageFor(second.harness, stream).covered, 1);
+		assert.equal(coverageFor(second.harness, stream).considered, 1);
+		assert.deepEqual(state[stream], { through: next.toISOString() });
+	}
+	assert.equal(
+		second.harness.protocolMessages.some(
+			(message) => message.type === "SKIP_RESULT",
+		),
+		false,
+	);
+});
+
+test("a bad WHOOP cycle ID leaves coverage incomplete and does not advance state", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	const source = scriptedFetch(syntheticHistoryBootstrap, {
 		records: [{ cycle: { id: "drift" }, sleeps: [] }],
 	});
-	await assert.rejects(
-		collectWhoop({
-			emit: harness.emit,
-			emitRecord: harness.emitRecord,
-			fetchPath: source.fetch,
-			now: NOW,
-			requested: new Set(["cycles"]),
-			state: {},
-		}),
-		{ name: "ZodError" },
-	);
+	await collectWhoop({
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		fetchPath: source.fetch,
+		now: NOW,
+		requested: new Set(["cycles"]),
+		state: {},
+	});
+	expectRetry(harness, "cycles");
+	assert.equal(coverageFor(harness, "cycles").considered, 1);
+	assert.equal(coverageFor(harness, "cycles").covered, 0);
 	assert.ok(
 		harness.protocolMessages.every((message) => message.type !== "STATE"),
 	);
@@ -388,7 +642,11 @@ for (const [label, failedWindow, failure] of [
 	["invalid JSON", 1, { status: 200, json: null, invalidJson: true }],
 	["schema drift", 1, { status: 200, json: { unexpected: true } }],
 	["network response", 1, { status: 0, json: null }],
-	["transport failure after a usable window", 2, new Error("synthetic transport failure")],
+	[
+		"transport failure after a usable window",
+		2,
+		new Error("synthetic transport failure"),
+	],
 ] as const) {
 	test(`WHOOP history ${label} leaves profile and body complete`, async () => {
 		const harness = makeRecordingEmit(validateRecord);
@@ -1133,30 +1391,27 @@ test("a pending sleep is not emitted, whether its metrics are zero or look score
 	assert.deepEqual(emittedData(harness, "sleeps"), []);
 });
 
-test("a pending recovery with a wrongly typed metric still fails the parse", async () => {
+test("wrongly typed pending WHOOP metrics leave the affected stream retryable", async () => {
 	const source = await scoredCycle();
-	await assert.rejects(
-		collectCycle({
-			...source,
-			recovery: { ...source.recovery, state: "pending", hrv_rmssd: "0.05" },
-		}),
-		/hrv_rmssd/u,
-	);
-});
+	const recovery = await collectCycle({
+		...source,
+		recovery: { ...source.recovery, state: "pending", hrv_rmssd: "0.05" },
+	});
+	expectRetry(recovery, "recoveries");
+	assert.equal(coverageFor(recovery, "recoveries").considered, 1);
+	assert.deepEqual(emittedData(recovery, "recoveries"), []);
 
-test("a pending sleep with a wrongly typed metric still fails the parse", async () => {
-	const source = await scoredCycle();
-	await assert.rejects(
-		collectCycle({
-			...source,
-			sleeps: source.sleeps.map((sleep) => ({
-				...sleep,
-				state: "pending",
-				wake_duration: "1478304",
-			})),
-		}),
-		/wake_duration/u,
-	);
+	const sleep = await collectCycle({
+		...source,
+		sleeps: source.sleeps.map((sleep) => ({
+			...sleep,
+			state: "pending",
+			wake_duration: "1478304",
+		})),
+	});
+	expectRetry(sleep, "sleeps");
+	assert.equal(coverageFor(sleep, "sleeps").considered, 1);
+	assert.deepEqual(emittedData(sleep, "sleeps"), []);
 });
 
 test("a pending recovery deferred on one run is emitted by the next run inside the overlap", async () => {
