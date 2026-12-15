@@ -1,0 +1,47 @@
+{
+	"files": {
+		"projects/-tmp-legacy/11111111-1111-4111-8111-111111111111.jsonl": "{\"message\":{\"content\":\"hello\"},\"isSidechain\":false,\"sessionId\":\"11111111-1111-4111-8111-111111111111\",\"timestamp\":\"2026-07-21T00:00:00.000Z\",\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000001\"}\n{\"type\":\"attachment\",\"attachment\":{\"type\":\"todo_reminder\",\"content\":[],\"itemCount\":0},\"sessionId\":\"11111111-1111-4111-8111-111111111111\",\"timestamp\":\"2026-07-21T00:00:30.000Z\",\"uuid\":\"00000000-0000-4000-8000-000000000002\"}\n{\"message\":{\"content\":\"hello\"},\"isSidechain\":false,\"sessionId\":\"11111111-1111-4111-8111-111111111111\",\"timestamp\":\"2026-07-21T00:01:00.000Z\",\"type\":\"user\",\"uuid\":\"00000000-0000-4000-8000-000000000003\"}\n"
+	},
+	"attachments": {
+		"messages": {
+			"file_cursors": {
+				"<ROOT>/projects/-tmp-legacy/11111111-1111-4111-8111-111111111111.jsonl": {
+					"committed_offset_bytes": 627,
+					"committed_line_count": 3,
+					"committed_prefix_sha256": "fabbabc491f39618cbcb7972cc001933431e6ab80c15ac92cf0ae9de4e89dca3",
+					"observed_mtime_ms": 1700000000000,
+					"observed_size_bytes": 627,
+					"jsonl_gaps": [],
+					"current_session_id": "11111111-1111-4111-8111-111111111111"
+				}
+			},
+			"source_gaps": {},
+			"file_mtimes": {
+				"<ROOT>/projects/-tmp-legacy/11111111-1111-4111-8111-111111111111.jsonl": 1700000000000
+			},
+			"fetched_at": "2026-12-15T02:33:22.029Z",
+			"local_jsonl_cursor_version": 2
+		}
+	},
+	"messages": {
+		"messages": {
+			"file_cursors": {
+				"<ROOT>/projects/-tmp-legacy/11111111-1111-4111-8111-111111111111.jsonl": {
+					"committed_offset_bytes": 627,
+					"committed_line_count": 3,
+					"committed_prefix_sha256": "fabbabc491f39618cbcb7972cc001933431e6ab80c15ac92cf0ae9de4e89dca3",
+					"observed_mtime_ms": 1700000000000,
+					"observed_size_bytes": 627,
+					"jsonl_gaps": [],
+					"current_session_id": "11111111-1111-4111-8111-111111111111"
+				}
+			},
+			"source_gaps": {},
+			"file_mtimes": {
+				"<ROOT>/projects/-tmp-legacy/11111111-1111-4111-8111-111111111111.jsonl": 1700000000000
+			},
+			"fetched_at": "2026-12-15T02:33:22.238Z",
+			"local_jsonl_cursor_version": 2
+		}
+	}
+}
