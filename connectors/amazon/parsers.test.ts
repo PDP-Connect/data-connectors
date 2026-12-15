@@ -1455,3 +1455,54 @@ test("an ISO code and a symbol that disagree with the store leave the currency u
 		null,
 	);
 });
+
+function fopoWithRateText(rateSpans: string): string {
+	return readFixture("order-detail-fopo-minimal.html").replace(
+		'<span class="a-size-small">$3.00/lb</span>',
+		rateSpans,
+	);
+}
+
+test("fopo: two per-weight amounts after the quantity leave the rate unknown", () => {
+	const item = firstItem(
+		fopoWithRateText(
+			'<span class="a-size-small">$3.00/lb</span> <span class="a-size-small">@</span> <span class="a-size-small">$2.00/lb</span>',
+		),
+	);
+	assert.equal(item.weight_unit, "lb");
+	assert.equal(item.price_per_weight_unit, null);
+});
+
+test("fopo: an amount with an ISO code before its symbol is still the rate", () => {
+	const item = firstItem(
+		fopoWithRateText('<span class="a-size-small">USD $3.00/lb</span>'),
+	);
+	assert.equal(item.weight_unit, "lb");
+	assert.equal(item.price_per_weight_unit, "USD $3.00");
+	assert.equal(item.currency, "USD");
+	assert.equal(
+		firstItem(readFixture("order-detail-fopo-minimal.html"))
+			.price_per_weight_unit,
+		"$3.00",
+	);
+});
+
+test("ufpo: a conflicting code shown after the price leaves the currency and the unit price unknown", () => {
+	const withTotal = (total: string) =>
+		parseOrderDetailDom(
+			readFixture("order-detail-ufpo-minimal.html").replace(
+				'<span id="B02UFPO002-item-total-price">$6.00</span>',
+				`<span id="B02UFPO002-item-total-price">${total}</span>`,
+			),
+			storeNamed("amazon.com"),
+		)?.items[1];
+	const conflict = withTotal("USD $6.00 EUR");
+	assert.equal(conflict?.currency, null);
+	assert.equal(conflict?.unit_price, null);
+	assert.equal(itemRecord(conflict as DetailItem).unit_price_cents, null);
+	for (const total of ["USD $6.00", "$6.00"]) {
+		const ok = withTotal(total);
+		assert.equal(ok?.currency, "USD", total);
+		assert.equal(ok?.unit_price?.endsWith("$3.00"), true, total);
+	}
+});

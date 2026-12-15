@@ -401,8 +401,6 @@ const DOLLAR_RE =
 	/((?:[A-Z]{1,3}\s?)?(?:[$£€₹]|R\$)\s?\d[\d.,\s\u00a0\u202f]*[.,]\d{2}|\d[\d.,\s\u00a0\u202f]*[.,]\d{2}\s?€)/;
 const INT_RE = /^\d+$/;
 const FOPO_BR_RE = /<br\s*\/?>/i;
-// "@ $3.00/lb": a price per weight only when the page names the weight unit.
-const FOPO_AT_RATE_RE = /@\s*(\$[\d,]+\.\d{2})\s*\/\s*(lb|oz|kg|g)\b/i;
 const FOPO_CARD_TAIL_PREFIX_RE = /^\*/;
 const HTML_TAG_RE = /<[^>]*>/g;
 const FOPO_QTY_RE = /\bQty:\s*(\d+(?:[.,]\d+)?)(?:\s*(lb|oz|kg|g)\b)?/i;
@@ -590,12 +588,15 @@ const SYMBOL_CURRENCIES: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
 	[/\bUS\$/, ["USD"]],
 	[/\$/, ["USD", "CAD", "AUD", "MXN"]],
 ];
-const CURRENCY_CODE_RE = /\b(USD|CAD|GBP|EUR|AUD|JPY|INR|MXN|BRL)\b/;
+const CURRENCY_CODE_RE = /\b(USD|CAD|GBP|EUR|AUD|JPY|INR|MXN|BRL)\b/g;
+// Every symbol occurrence, longest spelling first so "US$" is not read as "$".
+const CURRENCY_SYMBOL_RE =
+	/\b(?:CDN|CA|C)\$|\b(?:AU|A)\$|\bMX\$|\bUS\$|R\$|[￥¥円£€₹]|\$/g;
 
-/** The currencies a shown amount's symbol can mean, or null when it has none. */
-function currenciesOfSymbol(text: string): readonly string[] | null {
+/** The currencies one shown symbol can mean. */
+function currenciesOfSymbol(symbol: string): readonly string[] | null {
 	for (const [pattern, currencies] of SYMBOL_CURRENCIES) {
-		if (pattern.test(text)) return currencies;
+		if (pattern.test(symbol)) return currencies;
 	}
 	return null;
 }
@@ -624,12 +625,14 @@ function resolveCurrency(
 ): string | null {
 	for (const text of shown) {
 		if (!text) continue;
-		// Every marker must agree with the store: an ISO code and a symbol
-		// that name different currencies prove nothing about the charge.
-		const code = text.match(CURRENCY_CODE_RE)?.[1];
-		if (code && code !== store.currency) return null;
-		const symbol = currenciesOfSymbol(text);
-		if (symbol && !symbol.includes(store.currency)) return null;
+		// Every marker shown must agree with the store: codes and symbols that
+		// name different currencies prove nothing about the charge.
+		for (const [, code] of text.matchAll(CURRENCY_CODE_RE)) {
+			if (code !== store.currency) return null;
+		}
+		for (const [symbol] of text.matchAll(CURRENCY_SYMBOL_RE)) {
+			if (!currenciesOfSymbol(symbol)?.includes(store.currency)) return null;
+		}
 	}
 	return store.currency;
 }
@@ -703,8 +706,9 @@ function pricesFromLineTotal(
 	line_total: string | null,
 	quantity: number,
 	store: AmazonStore,
+	shown: ReadonlyArray<string | null> = [],
 ): ItemPrices {
-	const currency = resolveCurrency(store, [line_total]);
+	const currency = resolveCurrency(store, [line_total, ...shown]);
 	const lineMinor = parseMinorUnits(line_total, currency);
 	const unit_price =
 		line_total &&
@@ -722,8 +726,9 @@ function pricesFromUnitPrice(
 	unit_price: string | null,
 	quantity: number,
 	store: AmazonStore,
+	shown: ReadonlyArray<string | null> = [],
 ): ItemPrices {
-	const currency = resolveCurrency(store, [unit_price]);
+	const currency = resolveCurrency(store, [unit_price, ...shown]);
 	const unitMinor = parseMinorUnits(unit_price, currency);
 	const line_total =
 		unit_price && currency && unitMinor !== null && quantity > 0
@@ -743,6 +748,7 @@ function pricesFromWeight(
 	weight_quantity: number | null,
 	weight_unit: string | null,
 	store: AmazonStore,
+	shown: ReadonlyArray<string | null> = [],
 ): ItemPrices {
 	return {
 		unit_price: null,
@@ -750,7 +756,11 @@ function pricesFromWeight(
 		price_per_weight_unit,
 		weight_quantity: weight_unit ? weight_quantity : null,
 		weight_unit: weight_unit?.toLowerCase() ?? null,
-		currency: resolveCurrency(store, [line_total, price_per_weight_unit]),
+		currency: resolveCurrency(store, [
+			line_total,
+			price_per_weight_unit,
+			...shown,
+		]),
 	};
 }
 
@@ -790,8 +800,10 @@ function parseDetailItem(
 	let shownPrice: string | null = null;
 	let shownWeightUnit: string | null = null;
 	let shownRate: string | null = null;
+	let priceCellText: string | null = null;
 	if (priceEl) {
 		const pt = normText(priceEl);
+		priceCellText = pt;
 		const pm = pt.match(ITEM_MONEY_RE);
 		shownPrice = pm?.[1] ? pm[1].trim() : null;
 		const rates = ratesPerWeight(pt);
@@ -814,8 +826,9 @@ function parseDetailItem(
 				parseWeightNumber(qtyOverlayText),
 				shownWeightUnit,
 				store,
+				[priceCellText],
 			)
-		: pricesFromUnitPrice(shownPrice, quantity, store);
+		: pricesFromUnitPrice(shownPrice, quantity, store, [priceCellText]);
 
 	const img = scanRoot.querySelector<HTMLElement>(
 		'[data-component="itemImage"] img, [data-component="purchasedItemsLeftGrid"] img',
@@ -904,24 +917,24 @@ function parseFopoDetailItem(
 		.find((text) => ITEM_MONEY_RE.test(text));
 	const line_total = priceText?.match(ITEM_MONEY_RE)?.[1]?.trim() ?? null;
 	const rowText = normText(row);
-	const rateMatch = rowText.match(FOPO_AT_RATE_RE);
+	// The same amount-plus-unit collector as the other layouts, on the text the
+	// row shows: two rates leave the rate unknown.
+	const rates = ratesPerWeight(rowText);
+	const shownRate = rates.length === 1 ? (rates[0]?.money ?? null) : null;
 	const qtyMatch = rowText.match(FOPO_QTY_RE);
 	// A quantity is only a number the row shows; an absent one is unknown,
 	// not one.
 	const shownQty = qtyMatch?.[1] ? parseWeightNumber(qtyMatch[1]) : null;
-	const weightUnit = qtyMatch?.[2] ?? rateMatch?.[2] ?? null;
+	const weightUnit = qtyMatch?.[2] ?? rates[0]?.unit ?? null;
 	const weighed =
 		weightUnit !== null || (shownQty !== null && !Number.isInteger(shownQty));
 	const quantity = !weighed && shownQty !== null && shownQty > 0 ? shownQty : 1;
 	const prices = weighed
-		? pricesFromWeight(
-				line_total,
-				rateMatch?.[1]?.trim() ?? null,
-				shownQty,
-				weightUnit,
-				store,
-			)
-		: pricesFromLineTotal(line_total, quantity, store);
+		? pricesFromWeight(line_total, shownRate, shownQty, weightUnit, store, [
+				priceText ?? null,
+				...rates.map((rate) => rate.money),
+			])
+		: pricesFromLineTotal(line_total, quantity, store, [priceText ?? null]);
 
 	return {
 		asin: asinM?.[1] ?? null,
@@ -1009,8 +1022,15 @@ function parseUfpoDetailItem(
 	const pricePerWeight =
 		weightRates.length === 1 ? (weightRates[0]?.money ?? null) : null;
 	const prices = weighed
-		? pricesFromWeight(line_total, pricePerWeight, shownQty, weightUnit, store)
-		: pricesFromLineTotal(line_total, quantity, store);
+		? pricesFromWeight(
+				line_total,
+				pricePerWeight,
+				shownQty,
+				weightUnit,
+				store,
+				[totalText, weightText],
+			)
+		: pricesFromLineTotal(line_total, quantity, store, [totalText]);
 	const itemStatus = normText(row.querySelector(".ufpo-item-status"));
 
 	return {
