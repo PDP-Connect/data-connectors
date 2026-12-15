@@ -1506,3 +1506,40 @@ test("ufpo: a conflicting code shown after the price leaves the currency and the
 		assert.equal(ok?.unit_price?.endsWith("$3.00"), true, total);
 	}
 });
+
+test("fopo: a currency code after the unit in the quantity text leaves the rate and the currency unknown", () => {
+	const item = firstItem(
+		fopoWithRateText(
+			'<span class="a-size-small">$3.00/lb</span> <span class="a-size-small">EUR</span>',
+		),
+	);
+	assert.equal(item.weight_unit, "lb");
+	assert.equal(item.price_per_weight_unit, null);
+	assert.equal(item.currency, null);
+	assert.equal(itemRecord(item).line_total_cents, null);
+});
+
+test('fopo: "Qty: 1.5 lb @ $3.00/lb EUR" in one span leaves the rate and the currency unknown on a US store', () => {
+	const item = firstItem(
+		readFixture("order-detail-fopo-minimal.html").replace(
+			/<span class="a-size-small">Qty: 1\.5 lb<\/span>\s*<span class="a-size-small">@<\/span>\s*<span class="a-size-small">\$3\.00\/lb<\/span>/,
+			'<span class="a-size-small">Qty: 1.5 lb @ $3.00/lb EUR</span>',
+		),
+	);
+	assert.equal(item.weight_quantity, 1.5);
+	assert.equal(item.price_per_weight_unit, null);
+	assert.equal(item.currency, null);
+});
+
+test("fopo: another amount and unit in the item title does not hide the rate shown with the quantity", () => {
+	const item = firstItem(
+		readFixture("order-detail-fopo-minimal.html").replace(
+			"Fictional Market Apples",
+			"Fictional Market Apples $2.00/kg bag",
+		),
+	);
+	assert.equal(item.weight_quantity, 1.5);
+	assert.equal(item.weight_unit, "lb");
+	assert.equal(item.price_per_weight_unit, "$3.00");
+	assert.equal(item.currency, "USD");
+});

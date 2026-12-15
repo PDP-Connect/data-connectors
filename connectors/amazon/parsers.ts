@@ -916,12 +916,25 @@ function parseFopoDetailItem(
 		.map((el) => normText(el))
 		.find((text) => ITEM_MONEY_RE.test(text));
 	const line_total = priceText?.match(ITEM_MONEY_RE)?.[1]?.trim() ?? null;
-	const rowText = normText(row);
-	// The same amount-plus-unit collector as the other layouts, on the text the
-	// row shows: two rates leave the rate unknown.
-	const rates = ratesPerWeight(rowText);
-	const shownRate = rates.length === 1 ? (rates[0]?.money ?? null) : null;
-	const qtyMatch = rowText.match(FOPO_QTY_RE);
+	// The quantity and rate are read from their own line ("Qty: 1.5 lb @
+	// $3.00/lb"), never from the whole row: the title may show other amounts
+	// and units, and anything after the rate's unit belongs to the rate.
+	// It is the row line that holds neither the title nor the line total.
+	const qtyText =
+		[...row.querySelectorAll<HTMLElement>(".a-row.a-spacing-none")]
+			.filter((el) => !el.querySelector(".a-text-right, a[href]"))
+			.map((el) => normText(el))
+			.find((text) => text !== "") ?? "";
+	// The same amount-plus-unit collector as the other layouts, on that line:
+	// two rates leave the rate unknown, and a currency the line names that the
+	// store does not use leaves the rate (and the currency) unknown.
+	const rates = ratesPerWeight(qtyText);
+	const qtyCurrency = resolveCurrency(store, [qtyText]);
+	const shownRate =
+		rates.length === 1 && qtyCurrency !== null
+			? (rates[0]?.money ?? null)
+			: null;
+	const qtyMatch = qtyText.match(FOPO_QTY_RE);
 	// A quantity is only a number the row shows; an absent one is unknown,
 	// not one.
 	const shownQty = qtyMatch?.[1] ? parseWeightNumber(qtyMatch[1]) : null;
@@ -932,7 +945,7 @@ function parseFopoDetailItem(
 	const prices = weighed
 		? pricesFromWeight(line_total, shownRate, shownQty, weightUnit, store, [
 				priceText ?? null,
-				...rates.map((rate) => rate.money),
+				qtyText,
 			])
 		: pricesFromLineTotal(line_total, quantity, store, [priceText ?? null]);
 
