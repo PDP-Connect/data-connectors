@@ -510,19 +510,15 @@ export interface DayCursor {
 	floor: string;
 	history_from: string;
 	next_day: string;
-	/**
-	 * An older window that had an unreadable row and was held back once: it is read again, and
-	 * if the row is still unreadable the walk moves past it (the bad row is counted, not looped on).
-	 */
-	retry?: { from: string; to: string };
+	/** Older windows whose rows were not all readable, even after the main walk moved below. */
+	history_debt?: HistoryDebt[];
 }
+type HistoryDebt = { from: string; to: string };
 type Range = { since?: string; until?: string };
 
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const isDay = (value: unknown): value is string =>
-	typeof value === "string" &&
-	DAY_RE.test(value) &&
-	new Date(`${value}T00:00:00Z`).toISOString().startsWith(value);
+	typeof value === "string" && DAY_RE.test(value) && utcDay(value) === value;
 
 export const addDays = (day: string, n: number): string =>
 	new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS)
@@ -551,13 +547,29 @@ export function readCursor(value: unknown): DayCursor | null {
 	}
 	if (v !== CURSOR_VERSION || !isDay(history_from)) return null;
 	if (history_from < floor || history_from > next_day) return null;
-	const held = (value as { retry?: { from?: unknown; to?: unknown } }).retry;
-	const retry =
-		held && isDay(held.from) && isDay(held.to) && held.from <= held.to
-			? { retry: { from: held.from, to: held.to } }
-			: {};
-	return { v: CURSOR_VERSION, floor, history_from, next_day, ...retry };
+	const { history_debt, retry } = value as Record<string, unknown>;
+	if (history_debt !== undefined && !Array.isArray(history_debt)) return null;
+	const windows = [
+		...(history_debt ?? []),
+		...(retry === undefined ? [] : [retry]),
+	];
+	const debt = new Map<string, HistoryDebt>();
+	for (const window of windows) {
+		if (!window || typeof window !== "object") return null;
+		const { from, to } = window as Record<string, unknown>;
+		if (!isDay(from) || !isDay(to) || from > to) return null;
+		debt.set(debtKey({ from, to }), { from, to });
+	}
+	return {
+		v: CURSOR_VERSION,
+		floor,
+		history_from,
+		next_day,
+		...(debt.size > 0 ? { history_debt: [...debt.values()] } : {}),
+	};
 }
+
+const debtKey = ({ from, to }: HistoryDebt): string => `${from}/${to}`;
 
 /** One window of a plan, and which part of the delivered interval reading it extends. */
 export interface PlanWindow {
@@ -912,11 +924,31 @@ async function collectDays(
 	let readTo: string | null = null;
 	let historyFrom = plan.history_from;
 	let nextDay = plan.kept;
-	let retry = plan.kept !== undefined ? previousCursor?.retry : undefined;
+	// A scoped re-read may not prove the rest of an old window. Only plan a
+	// saved window when this run can read it whole; retain all other debt.
+	const debt = new Map<string, HistoryDebt>(
+		stream !== "activities" && ctx.collectionMode !== "full_refresh"
+			? (previousCursor?.history_debt ?? []).map((w) => [debtKey(w), w])
+			: [],
+	);
+	const planned = new Set(
+		plan.windows.filter((w) => w.kind === "history").map(debtKey),
+	);
+	const retries = [...debt.values()]
+		.filter(
+			(w) =>
+				w.from >= plan.floor && w.to <= plan.to && !planned.has(debtKey(w)),
+		)
+		.map((w) => ({ ...w, kind: "debt" as const }));
+	const windows = [
+		...plan.windows.filter((w) => w.kind !== "history"),
+		...retries,
+		...plan.windows.filter((w) => w.kind === "history"),
+	];
 	const recentFrom = plan.windows.find((w) => w.kind === "recent")?.from;
 	const gapPending = plan.windows.some((w) => w.kind === "gap");
 	const seen = new Set<string>();
-	for (const window of plan.windows) {
+	for (const window of windows) {
 		const read = await readWindow(ctx, stream, window, p, run);
 		if (!read.ok) {
 			failure = read;
@@ -952,31 +984,21 @@ async function collectDays(
 				readable -= 1;
 			}
 		}
+		if (window.kind === "history" || window.kind === "debt") {
+			const key = debtKey(window);
+			if (unreadable > unreadableBefore) {
+				debt.set(key, { from: window.from, to: window.to });
+			} else {
+				debt.delete(key);
+			}
+			if (window.kind === "history") historyFrom = window.from;
+			continue;
+		}
 		if (read.built.length > 0 && readable === 0) {
 			failure = SHAPELESS(`Every ${stream} row of one window`);
 			break;
 		}
-		// An empty window advances the walk like any other; only a failed or cut window stops
-		// it, leaving the cursor at that window's first unread day for the next run.
-		if (
-			window.kind === "history" &&
-			unreadable > unreadableBefore &&
-			!(retry && retry.from === window.from && retry.to === window.to)
-		) {
-			// An older window with an unreadable row: keep history_from above it and read it
-			// once more next run. A second read that still finds the row bad moves on.
-			retry = { from: window.from, to: window.to };
-			failure = {
-				ok: false,
-				reason: "collection_interrupted",
-				message: "Some rows of one older window could not be read yet.",
-			};
-			break;
-		}
-		if (window.kind === "history") {
-			historyFrom = window.from;
-			if (retry && window.from <= retry.from) retry = undefined;
-		} else if (window.kind === "gap") {
+		if (window.kind === "gap") {
 			nextDay = addDays(window.to, 1);
 			if (recentFrom !== undefined && nextDay >= recentFrom) {
 				// The gap is closed and the newest days were already read this run.
@@ -989,6 +1011,13 @@ async function collectDays(
 		}
 		readTo = window.to;
 	}
+	if (debt.size > 0 && failure === null) {
+		failure = {
+			ok: false,
+			reason: "collection_interrupted",
+			message: "Some older COROS records still need to be read.",
+		};
+	}
 	await finishStream(ctx, stream, unreadable, failure);
 	if (stream !== "activities") {
 		// A failure above already skipped the stream, so it stays incomplete until a later
@@ -999,7 +1028,7 @@ async function collectDays(
 				floor: plan.floor,
 				history_from: historyFrom,
 				next_day: nextDay,
-				...(retry ? { retry } : {}),
+				...(debt.size > 0 ? { history_debt: [...debt.values()] } : {}),
 			};
 			await ctx.emit({ type: "STATE", stream, cursor });
 		}

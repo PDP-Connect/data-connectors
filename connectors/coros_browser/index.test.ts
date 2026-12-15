@@ -1140,23 +1140,20 @@ function oldWindowWithBadRow() {
 	return data;
 }
 
-test("collect: an older window with one unreadable row is read again before history moves past it", async () => {
+const savedDaily = (messages: Parameters<typeof statesOf>[0]) =>
+	statesOf(messages).daily_metrics as DayCursor;
+const owedSeptember = { from: "2026-08-20", to: "2026-09-16" };
+
+test("collect: one malformed history read is owed and repaired on the next run", async () => {
 	const data = oldWindowWithBadRow();
 	const { page } = fakePage(corosApi(data));
 	const first = context(page, { daily_metrics: undefined });
 	await collectCorosBrowser(first.ctx, FAST, NOW);
 	assert.ok(idsOf(first.records, "daily_metrics").includes("2026-09-01"));
-	assert.deepEqual(skipsOf(first.messages), [
-		[
-			"daily_metrics",
-			"collection_interrupted",
-			{ action: "retry_by_runtime", retryable: true },
-		],
-	]);
-	const saved = statesOf(first.messages).daily_metrics as DayCursor;
-	assert.equal(saved.history_from, "2026-09-17");
+	assert.equal(skipsOf(first.messages)[0]?.[1], "collection_interrupted");
+	assert.deepEqual(savedDaily(first.messages).history_debt, [owedSeptember]);
+	assert.equal(savedDaily(first.messages).history_from, "2016-01-01");
 
-	// The bad row is corrected: the next run reads that window again and finishes.
 	const template = data.days[0] as Record<string, unknown>;
 	data.days[data.days.length - 1] = { ...template, happenDay: "20260902" };
 	const second = context(
@@ -1167,32 +1164,100 @@ test("collect: an older window with one unreadable row is read again before hist
 	await collectCorosBrowser(second.ctx, FAST, NOW);
 	assert.ok(idsOf(second.records, "daily_metrics").includes("2026-09-02"));
 	assert.deepEqual(skipsOf(second.messages), []);
-	assert.equal(
-		(statesOf(second.messages).daily_metrics as DayCursor).history_from,
-		"2016-01-01",
-	);
+	assert.equal(savedDaily(second.messages).history_debt, undefined);
 });
 
-test("collect: an older window whose row stays unreadable is released after one more read", async () => {
+test("collect: a second malformed history read cannot retire the debt", async () => {
 	const data = oldWindowWithBadRow();
 	const { page } = fakePage(corosApi(data));
 	const first = context(page, { daily_metrics: undefined });
 	await collectCorosBrowser(first.ctx, FAST, NOW);
-	assert.equal(skipsOf(first.messages).length, 1);
 	const second = context(
 		page,
 		{ daily_metrics: undefined },
 		statesOf(first.messages),
 	);
 	await collectCorosBrowser(second.ctx, FAST, NOW);
-	assert.deepEqual(skipsOf(second.messages), []);
-	assert.ok(
-		second.messages.some((m) => m.type === "PROGRESS" && m.count === 1),
+	assert.equal(skipsOf(second.messages)[0]?.[1], "collection_interrupted");
+	assert.deepEqual(savedDaily(second.messages).history_debt, [owedSeptember]);
+
+	data.days[data.days.length - 1] = {
+		...(data.days[0] as Record<string, unknown>),
+		happenDay: "20260902",
+	};
+	const third = context(
+		page,
+		{ daily_metrics: undefined },
+		statesOf(second.messages),
 	);
-	assert.equal(
-		(statesOf(second.messages).daily_metrics as DayCursor).history_from,
-		"2016-01-01",
+	await collectCorosBrowser(third.ctx, FAST, NOW);
+	assert.ok(idsOf(third.records, "daily_metrics").includes("2026-09-02"));
+	assert.deepEqual(skipsOf(third.messages), []);
+	assert.equal(savedDaily(third.messages).history_debt, undefined);
+});
+
+test("collect: independent bad history windows, including the floor, remain owed", async () => {
+	const data = oldWindowWithBadRow();
+	data.days.push({
+		...(data.days[0] as Record<string, unknown>),
+		happenDay: "20160101.5",
+	});
+	const { page } = fakePage(corosApi(data));
+	const first = context(page, { daily_metrics: undefined });
+	await collectCorosBrowser(first.ctx, FAST, NOW);
+	const saved = savedDaily(first.messages);
+	assert.equal(saved.history_from, "2016-01-01");
+	assert.deepEqual(
+		saved.history_debt?.map((w) => w.from),
+		[owedSeptember.from, "2016-01-01"],
 	);
+	assert.equal(skipsOf(first.messages)[0]?.[1], "collection_interrupted");
+	data.days[data.days.length - 2] = {
+		...(data.days[0] as Record<string, unknown>),
+		happenDay: "20260902",
+	};
+	const second = context(
+		page,
+		{ daily_metrics: undefined },
+		statesOf(first.messages),
+	);
+	await collectCorosBrowser(second.ctx, FAST, NOW);
+	assert.deepEqual(
+		savedDaily(second.messages).history_debt?.map((w) => w.from),
+		["2016-01-01"],
+	);
+	assert.equal(skipsOf(second.messages)[0]?.[1], "collection_interrupted");
+});
+
+test("collect: budget cuts and recent rereads do not retire debt", async () => {
+	const data = oldWindowWithBadRow();
+	const { page } = fakePage(corosApi(data));
+	const state = {
+		daily_metrics: {
+			v: 2,
+			floor: "2016-01-01",
+			history_from: "2016-01-01",
+			next_day: "2026-11-12",
+			history_debt: [owedSeptember],
+		},
+	};
+	const first = context(page, { daily_metrics: undefined }, state);
+	await collectCorosBrowser(first.ctx, { ...FAST, maxRequestsPerRun: 2 }, NOW);
+	assert.deepEqual(savedDaily(first.messages).history_debt, [owedSeptember]);
+	assert.equal(skipsOf(first.messages)[0]?.[1], "source_limit_reached");
+});
+
+test("collect: v1 migration starts without debt and can add an owed history window", async () => {
+	const v1 = { v: 1, floor: "2026-09-17", next_day: "2026-11-12" };
+	assert.equal(readCursor(v1)?.history_debt, undefined);
+	const { page } = fakePage(corosApi(oldWindowWithBadRow()));
+	const first = context(
+		page,
+		{ daily_metrics: undefined },
+		{ daily_metrics: v1 },
+	);
+	await collectCorosBrowser(first.ctx, FAST, NOW);
+	assert.deepEqual(savedDaily(first.messages).history_debt, [owedSeptember]);
 });
 
 test("collect: planned workouts walk the full past plan history", async () => {
