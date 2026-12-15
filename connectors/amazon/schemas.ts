@@ -139,7 +139,7 @@ export const orderItemSchema = z.object({
 	line_total_cents: centsSchema,
 	price_per_weight_unit: currencyStringSchema,
 	price_per_weight_unit_cents: centsSchema,
-	weight_quantity: z.number().positive().max(9999).nullable(),
+	weight_quantity: z.number().positive().nullable(),
 	weight_unit: z.enum(["lb", "oz", "kg", "g"]).nullable(),
 	currency: z
 		.string()
