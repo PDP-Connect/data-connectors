@@ -15,7 +15,7 @@ case "$verb" in
     # The connectors are not a server. The runner requires `up` for a throwaway kit, so this one
     # reports an empty environment and answers the health check until the runner stops its process group.
     printf '{}' > "${PDPP_ENV_FILE:?}"
-    exec python3 -m http.server "${PDPP_PORT_APP:?}" --bind 127.0.0.1 --directory "$PDPP_STATE_DIR"
+    exec python3 -m http.server "${PDPP_LISTEN_APP:?}" --bind 127.0.0.1 --directory "$PDPP_STATE_DIR"
     ;;
   collect)
     : "${PDPP_STATE_DIR:?}" "${PDPP_PEER_UPSTREAM_URL:?}"
