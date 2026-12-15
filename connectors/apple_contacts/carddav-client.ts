@@ -29,6 +29,14 @@ export interface AddressBookInfo {
 	url: string;
 }
 
+/** A contact resource the server enumerated but this run could not read.
+ *  Named (by href) so the caller can report a durable, retryable gap and
+ *  hold its checkpoint behind it instead of losing the contact silently. */
+export interface ContactGap {
+	href: string;
+	reason: string;
+}
+
 export interface VCardResource {
 	etag?: string;
 	href: string;
@@ -48,6 +56,11 @@ export interface SyncCollectionResult {
 	 * populated address book reports as empty.
 	 */
 	hrefsMissingBodies: string[];
+	/** Enumerated members that could not be read (member failure, or a
+	 *  single response block past the per-block memory guard). Siblings are
+	 *  still delivered; when this is non-empty no replacement sync token is
+	 *  returned, so nothing past a gap is marked done. */
+	gaps: ContactGap[];
 	resources: VCardResource[];
 	supportsSyncCollection: boolean;
 	syncToken?: string;
@@ -76,7 +89,7 @@ function originOf(url: string): string {
 	return new URL(url).origin;
 }
 
-async function davRequest(
+async function davRequestRaw(
 	fetchImpl: DiscoveryFetch,
 	url: string,
 	method: string,
@@ -84,7 +97,11 @@ async function davRequest(
 	extraHeaders: Record<string, string>,
 	body: string,
 	trustedOrigins: string[],
-): Promise<{ finalUrl: string; status: number; text: string }> {
+): Promise<{
+	finalUrl: string;
+	status: number;
+	response: DiscoveryFetchResponse;
+}> {
 	let currentUrl = url;
 	for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
 		const res: DiscoveryFetchResponse = await fetchImpl(currentUrl, {
@@ -119,15 +136,178 @@ async function davRequest(
 			currentUrl = nextUrl;
 			continue;
 		}
-		const outcome = await readBoundedText(res, MAX_RESPONSE_BYTES);
-		if (outcome.kind !== "ok") {
-			throw new CardDavStructuralError(
-				`carddav_response_too_large: ${describeBoundedReadRejection(outcome)}`,
-			);
-		}
-		return { finalUrl: currentUrl, status: res.status, text: outcome.text };
+		return { finalUrl: currentUrl, status: res.status, response: res };
 	}
 	throw new CardDavStructuralError(`carddav_too_many_redirects: ${url}`);
+}
+
+async function davRequest(
+	fetchImpl: DiscoveryFetch,
+	url: string,
+	method: string,
+	authHeader: string,
+	extraHeaders: Record<string, string>,
+	body: string,
+	trustedOrigins: string[],
+): Promise<{ finalUrl: string; status: number; text: string }> {
+	const res = await davRequestRaw(
+		fetchImpl,
+		url,
+		method,
+		authHeader,
+		extraHeaders,
+		body,
+		trustedOrigins,
+	);
+	const outcome = await readBoundedText(res.response, MAX_RESPONSE_BYTES);
+	if (outcome.kind !== "ok") {
+		throw new CardDavStructuralError(
+			`carddav_response_too_large: ${describeBoundedReadRejection(outcome)}`,
+		);
+	}
+	return { finalUrl: res.finalUrl, status: res.status, text: outcome.text };
+}
+
+type MultistatusEntry =
+	| { kind: "block"; block: string }
+	| { kind: "gap"; href: string | null; reason: string };
+
+const RESPONSE_OPEN_RE = /<((?:[A-Za-z_][\w.-]*:)?response)(?:\s[^<>]*)?>/i;
+/** Tail kept unprocessed so a tag split across stream chunks still matches. */
+const TAG_TAIL_CHARS = 1024;
+
+/**
+ * Stream a multistatus body, handing each `<response>` block to `handle` as
+ * soon as its close tag arrives, and return the small "skeleton" outside the
+ * blocks (root element, sync-token, responsedescription) for validation.
+ * The whole body is never buffered: a large address book whose enumeration
+ * exceeds MAX_RESPONSE_BYTES in total still copies every contact. The byte
+ * cap survives as a per-block memory guard — one block past it (a huge
+ * embedded photo, say) is discarded to its close tag and reported as a gap
+ * naming its href, while its siblings keep flowing. The skeleton is held to
+ * the same cap, so a body with no response blocks cannot grow unbounded.
+ */
+async function streamMultistatus(
+	response: DiscoveryFetchResponse,
+	handle: (entry: MultistatusEntry) => void,
+): Promise<string> {
+	if (!response.body) {
+		return "";
+	}
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder();
+	let buffer = "";
+	let skeleton = "";
+	let blockTag: string | null = null;
+	let block = "";
+	let blockHead = "";
+	let blockOversize = false;
+
+	const emitBlock = (): void => {
+		if (blockOversize) {
+			handle({
+				kind: "gap",
+				href: extractTag(blockHead, "href"),
+				reason: "response_too_large",
+			});
+		} else {
+			handle({ kind: "block", block });
+		}
+		block = "";
+		blockHead = "";
+		blockOversize = false;
+		blockTag = null;
+	};
+
+	const drain = (final: boolean): void => {
+		for (;;) {
+			if (blockTag === null) {
+				const open = RESPONSE_OPEN_RE.exec(buffer);
+				if (!open) {
+					const keep = final ? 0 : Math.min(TAG_TAIL_CHARS, buffer.length);
+					skeleton += buffer.slice(0, buffer.length - keep);
+					buffer = buffer.slice(buffer.length - keep);
+					if (skeleton.length > MAX_RESPONSE_BYTES) {
+						throw new CardDavStructuralError(
+							"carddav_response_too_large: multistatus skeleton exceeds cap",
+						);
+					}
+					return;
+				}
+				skeleton += buffer.slice(0, open.index);
+				buffer = buffer.slice(open.index + open[0].length);
+				blockTag = open[1] ?? "response";
+				continue;
+			}
+			const closeRe = new RegExp(
+				`</${blockTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*>`,
+				"i",
+			);
+			const close = closeRe.exec(buffer);
+			if (!close) {
+				const keep = final ? 0 : Math.min(TAG_TAIL_CHARS, buffer.length);
+				const taken = buffer.slice(0, buffer.length - keep);
+				buffer = buffer.slice(buffer.length - keep);
+				if (!blockOversize) {
+					block += taken;
+					if (block.length > MAX_RESPONSE_BYTES) {
+						// Memory guard, not a data gate for the book: keep only
+						// the head (it carries the href) and discard the rest
+						// of this one block.
+						blockHead = block.slice(0, 65536);
+						block = "";
+						blockOversize = true;
+					}
+				}
+				if (final && blockTag !== null) {
+					// Body ended inside a response block: that one contact is
+					// unreadable, its already-delivered siblings are not.
+					const head = blockOversize ? blockHead : block;
+					handle({
+						kind: "gap",
+						href: extractTag(head, "href"),
+						reason: "response_truncated",
+					});
+					block = "";
+					blockHead = "";
+					blockOversize = false;
+					blockTag = null;
+				}
+				return;
+			}
+			if (!blockOversize) {
+				block += buffer.slice(0, close.index);
+				if (block.length > MAX_RESPONSE_BYTES) {
+					blockHead = block.slice(0, 65536);
+					block = "";
+					blockOversize = true;
+				}
+			}
+			buffer = buffer.slice(close.index + close[0].length);
+			emitBlock();
+		}
+	};
+
+	try {
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) {
+				break;
+			}
+			buffer += decoder.decode(value, { stream: true });
+			drain(false);
+		}
+		buffer += decoder.decode();
+		drain(true);
+	} finally {
+		reader.releaseLock();
+		await response.body.cancel().catch((): undefined => undefined);
+	}
+	return skeleton;
+}
+
+async function cancelBody(response: DiscoveryFetchResponse): Promise<void> {
+	await response.body?.cancel().catch((): undefined => undefined);
 }
 
 function extractAllHrefBlocks(xml: string): string[] {
@@ -330,7 +510,7 @@ export async function syncCollectionReport(args: {
 }): Promise<SyncCollectionResult> {
 	const { authHeader, bookUrl, fetchImpl, priorSyncToken, trustedOrigins } =
 		args;
-	const res = await davRequest(
+	const res = await davRequestRaw(
 		fetchImpl,
 		bookUrl,
 		"REPORT",
@@ -340,85 +520,112 @@ export async function syncCollectionReport(args: {
 		trustedOrigins,
 	);
 	if (res.status === 405 || res.status === 501 || res.status === 415) {
+		await cancelBody(res.response);
 		return {
 			resources: [],
 			deletedHrefs: [],
 			hrefsMissingBodies: [],
+			gaps: [],
 			supportsSyncCollection: false,
 			truncated: false,
 		};
 	}
 	if (res.status === 507) {
+		await cancelBody(res.response);
 		// A stale token permits one retry. A 507 without a prior token
 		// cannot prove inventory, so use the addressbook-query fallback.
 		return {
 			resources: [],
 			deletedHrefs: [],
 			hrefsMissingBodies: [],
+			gaps: [],
 			supportsSyncCollection: priorSyncToken !== "",
 			truncated: false,
 			...(priorSyncToken ? { syncToken: "" } : {}),
 		};
 	}
 	if (res.status < 200 || res.status >= 300) {
+		await cancelBody(res.response);
 		throw new Error(
 			`carddav_sync_collection_failed: status=${String(res.status)}`,
 		);
 	}
-	const newSyncToken = extractTag(res.text, "sync-token");
-	if (!newSyncToken) {
-		return {
-			resources: [],
-			deletedHrefs: [],
-			hrefsMissingBodies: [],
-			supportsSyncCollection: false,
-			truncated: false,
-		};
-	}
 	const resources: VCardResource[] = [];
 	const deletedHrefs: string[] = [];
 	const hrefsMissingBodies: string[] = [];
-	for (const block of extractAllHrefBlocks(res.text)) {
+	const gaps: ContactGap[] = [];
+	// Streamed: each member is processed as its block completes, so an
+	// enumeration larger than the old whole-body cap still delivers every
+	// readable contact.
+	const skeleton = await streamMultistatus(res.response, (entry) => {
+		if (entry.kind === "gap") {
+			gaps.push({
+				href: entry.href
+					? new URL(entry.href, res.finalUrl).toString()
+					: res.finalUrl,
+				reason: entry.reason,
+			});
+			return;
+		}
+		const block = entry.block;
 		const href = extractTag(block, "href");
 		if (!href) {
-			continue;
+			return;
 		}
 		const { status, vcardText, etag } = contactResponseOf(block);
 		if (status === 404) {
 			deletedHrefs.push(new URL(href, res.finalUrl).toString());
-			continue;
-		}
-		if (status !== null && (status < 200 || status >= 300)) {
-			// Do not return the replacement token for an incomplete delta.
-			throw new Error(
-				`carddav_sync_collection_failed: member status=${String(status)}`,
-			);
+			return;
 		}
 		const absoluteHref = new URL(href, res.finalUrl).toString();
+		if (status !== null && (status < 200 || status >= 300)) {
+			// One unreadable member must not lose its valid siblings: name
+			// it as a gap and withhold the replacement token below, so the
+			// next sync retries it instead of marking it done.
+			gaps.push({
+				href: absoluteHref,
+				reason: `member_status_${String(status)}`,
+			});
+			return;
+		}
 		// The collection's own href appears in the multistatus alongside its
 		// members (iCloud reports the collection with its own getetag). It is not
 		// a contact resource, so it must not be queued for a body fetch.
 		if (isSameCollection(absoluteHref, res.finalUrl)) {
-			continue;
+			return;
 		}
 		if (!vcardText) {
 			// Enumerated member with no inlined body: record it for the multiget
 			// follow-up rather than dropping it.
 			hrefsMissingBodies.push(absoluteHref);
-			continue;
+			return;
 		}
 		resources.push({
 			href: absoluteHref,
 			...(etag ? { etag } : {}),
 			vcardText: decodeXmlEntities(vcardText),
 		});
+	});
+	const newSyncToken = extractTag(skeleton, "sync-token");
+	if (!newSyncToken) {
+		return {
+			resources: [],
+			deletedHrefs: [],
+			hrefsMissingBodies: [],
+			gaps: [],
+			supportsSyncCollection: false,
+			truncated: false,
+		};
 	}
 	return {
 		resources,
 		deletedHrefs,
 		hrefsMissingBodies,
+		gaps,
 		supportsSyncCollection: true,
-		syncToken: newSyncToken,
+		// With a gap outstanding the replacement token would mark the
+		// unread contact done; withholding it keeps the prior checkpoint.
+		...(gaps.length === 0 ? { syncToken: newSyncToken } : {}),
 		truncated: false,
 	};
 }
@@ -440,7 +647,8 @@ const TRAILING_SLASH_RE = /\/+$/;
  * members in a sync-collection response without inlining `address-data`.
  *
  * Requests are chunked so a large change set cannot produce a single
- * unbounded request or response body.
+ * unbounded request or response body, and a rejected or oversize batch is
+ * re-split down to singletons (see fetchBatch).
  */
 export async function addressbookMultiget(args: {
 	authHeader: string;
@@ -448,46 +656,117 @@ export async function addressbookMultiget(args: {
 	fetchImpl: DiscoveryFetch;
 	hrefs: readonly string[];
 	trustedOrigins: string[];
-}): Promise<VCardResource[]> {
+}): Promise<{ resources: VCardResource[]; gaps: ContactGap[] }> {
 	const { authHeader, bookUrl, fetchImpl, hrefs, trustedOrigins } = args;
-	if (hrefs.length === 0) {
-		return [];
-	}
 	const resources: VCardResource[] = [];
-	for (let start = 0; start < hrefs.length; start += MULTIGET_CHUNK_SIZE) {
-		const chunk = hrefs.slice(start, start + MULTIGET_CHUNK_SIZE);
-		const res = await davRequest(
-			fetchImpl,
-			bookUrl,
-			"REPORT",
-			authHeader,
-			{ Depth: "1" },
-			MULTIGET_BODY(chunk),
-			trustedOrigins,
-		);
-		if (res.status < 200 || res.status >= 300) {
-			throw new Error(
-				`carddav_addressbook_multiget_failed: status=${String(res.status)}`,
+	const gaps: ContactGap[] = [];
+
+	// Fetch one batch. A batch the server rejects (one malformed vCard can
+	// fail the whole multiget) or whose response is oversize is split in
+	// half and retried, down to one resource per fetch, so valid siblings
+	// are never lost with the bad one. Only a resource that still fails on
+	// its own becomes a named, retryable gap. Auth failures and structural
+	// redirect failures are not per-resource problems and still throw.
+	const fetchBatch = async (batch: readonly string[]): Promise<void> => {
+		let res: Awaited<ReturnType<typeof davRequest>>;
+		try {
+			res = await davRequest(
+				fetchImpl,
+				bookUrl,
+				"REPORT",
+				authHeader,
+				{ Depth: "1" },
+				MULTIGET_BODY(batch),
+				trustedOrigins,
 			);
+		} catch (err) {
+			const tooLarge =
+				err instanceof CardDavStructuralError &&
+				err.message.startsWith("carddav_response_too_large");
+			if (!tooLarge) {
+				throw err;
+			}
+			if (batch.length > 1) {
+				const mid = Math.ceil(batch.length / 2);
+				await fetchBatch(batch.slice(0, mid));
+				await fetchBatch(batch.slice(mid));
+				return;
+			}
+			gaps.push({ href: batch[0] as string, reason: "response_too_large" });
+			return;
 		}
+		if (res.status < 200 || res.status >= 300) {
+			if (res.status === 401 || res.status === 403) {
+				throw new Error(
+					`carddav_addressbook_multiget_failed: status=${String(res.status)}`,
+				);
+			}
+			if (batch.length > 1) {
+				const mid = Math.ceil(batch.length / 2);
+				await fetchBatch(batch.slice(0, mid));
+				await fetchBatch(batch.slice(mid));
+				return;
+			}
+			gaps.push({
+				href: batch[0] as string,
+				reason: `member_status_${String(res.status)}`,
+			});
+			return;
+		}
+		const byHref = new Map<string, VCardResource>();
+		const seenHrefs = new Set<string>();
 		for (const block of extractAllHrefBlocks(res.text)) {
 			const href = extractTag(block, "href");
-			const { vcardText, etag } = contactResponseOf(block);
-			if (!(href && vcardText)) {
+			if (!href) {
 				continue;
 			}
-			resources.push({
-				href: new URL(href, res.finalUrl).toString(),
+			const absoluteHref = new URL(href, res.finalUrl).toString();
+			seenHrefs.add(absoluteHref);
+			const { vcardText, etag } = contactResponseOf(block);
+			if (!vcardText) {
+				continue;
+			}
+			byHref.set(absoluteHref, {
+				href: absoluteHref,
 				...(etag ? { etag } : {}),
 				vcardText: decodeXmlEntities(vcardText),
 			});
 		}
+		for (const href of batch) {
+			const absoluteHref = new URL(href, res.finalUrl).toString();
+			const resource = byHref.get(absoluteHref);
+			if (resource) {
+				resources.push(resource);
+			} else if (batch.length > 1) {
+				// Present-but-unreadable (or absent) inside a batch: isolate
+				// it with a singleton fetch before calling it a gap, in case
+				// the batch response itself was the problem.
+				await fetchBatch([href]);
+			} else {
+				gaps.push({
+					href,
+					reason: seenHrefs.has(absoluteHref)
+						? "member_unreadable"
+						: "missing_from_response",
+				});
+			}
+		}
+	};
+
+	for (let start = 0; start < hrefs.length; start += MULTIGET_CHUNK_SIZE) {
+		await fetchBatch(hrefs.slice(start, start + MULTIGET_CHUNK_SIZE));
 	}
-	return resources;
+	return { resources, gaps };
 }
 
-function addressbookSnapshotBlocks(xml: string): string[] {
-	const document = xml.trim().replace(/^<\?xml\s[^?]*\?>\s*/, "");
+/**
+ * Validate the streamed skeleton of an addressbook-query multistatus: the
+ * root element must be a DAV multistatus, and anything outside the response
+ * blocks other than one trailing DAV responsedescription is rejected, so a
+ * successful non-DAV body is never read as an empty book.
+ */
+function validateAddressbookSkeleton(skeleton: string): void {
+	const document = skeleton.trim().replace(/^<\?xml\s[^?]*\?>\s*/, "");
 	const root =
 		/^<((?:[A-Za-z_][\w.-]*:)?multistatus)(\s[^<>]*)?(?:\/>|>([\s\S]*)<\/\1\s*>)$/.exec(
 			document,
@@ -507,17 +786,8 @@ function addressbookSnapshotBlocks(xml: string): string[] {
 	if (!root || rootNamespaces.get(namespace) !== "DAV:") {
 		throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
 	}
-	const blocks: string[] = [];
 	const body = (root[3] ?? "").replace(/<!--[\s\S]*?-->/g, "");
-	const unmatched = body
-		.replace(
-			/<((?:[A-Za-z_][\w.-]*:)?response)(?:\s[^<>]*)?>([\s\S]*?)<\/\1\s*>/g,
-			(_full, _tag: string, block: string) => {
-				blocks.push(block);
-				return "";
-			},
-		)
-		.trim();
+	const unmatched = body.trim();
 	if (unmatched) {
 		// A multistatus may end with a single DAV response description.
 		const description =
@@ -534,24 +804,26 @@ function addressbookSnapshotBlocks(xml: string): string[] {
 			);
 		}
 	}
-	return blocks;
 }
 
-/** Bounded full snapshot via `addressbook-query` (RFC 6352 §8.6) — the
- *  fallback path when sync-collection is unsupported. "Bounded" here means
- *  the caller (index.ts) applies the fingerprint cursor to the full result;
- *  this function itself does not paginate because CardDAV has no
- *  standardized paging mechanism (unlike CalDAV time-range limits) — an
- *  owner's address book is expected to be small enough (hundreds to low
- *  thousands of contacts) for one full multistatus response. */
+/** Full snapshot via `addressbook-query` (RFC 6352 §8.6) — the fallback
+ *  path when sync-collection is unsupported. The response is streamed
+ *  block by block (see streamMultistatus), so a large book is not rejected
+ *  for its total size; the caller (index.ts) applies the fingerprint
+ *  cursor to the result. CardDAV has no standardized paging mechanism
+ *  (unlike CalDAV time-range limits), so this remains one REPORT. */
 export async function addressbookQueryAll(args: {
 	authHeader: string;
 	bookUrl: string;
 	fetchImpl: DiscoveryFetch;
 	trustedOrigins: string[];
-}): Promise<{ resources: VCardResource[]; unreadable: number }> {
+}): Promise<{
+	resources: VCardResource[];
+	unreadable: number;
+	gaps: ContactGap[];
+}> {
 	const { authHeader, bookUrl, fetchImpl, trustedOrigins } = args;
-	const res = await davRequest(
+	const res = await davRequestRaw(
 		fetchImpl,
 		bookUrl,
 		"REPORT",
@@ -561,32 +833,57 @@ export async function addressbookQueryAll(args: {
 		trustedOrigins,
 	);
 	if (res.status < 200 || res.status >= 300) {
+		await cancelBody(res.response);
 		throw new Error(
 			`carddav_addressbook_query_failed: status=${String(res.status)}`,
 		);
 	}
 	const resources: VCardResource[] = [];
+	const gaps: ContactGap[] = [];
 	let unreadable = 0;
-	for (const block of addressbookSnapshotBlocks(res.text)) {
+	// Streamed like sync-collection: total size past the old whole-body
+	// cap no longer loses the book; one oversize block is a named gap.
+	const skeleton = await streamMultistatus(res.response, (entry) => {
+		if (entry.kind === "gap") {
+			unreadable += 1;
+			gaps.push({
+				href: entry.href
+					? new URL(entry.href, res.finalUrl).toString()
+					: res.finalUrl,
+				reason: entry.reason,
+			});
+			return;
+		}
+		const block = entry.block;
 		const href = extractTag(block, "href");
 		if (!href) {
 			unreadable += 1;
-			continue;
+			return;
 		}
 		const absoluteHref = new URL(href, res.finalUrl).toString();
-		if (isSameCollection(absoluteHref, res.finalUrl)) continue;
-		const { vcardText, etag } = contactResponseOf(block);
+		if (isSameCollection(absoluteHref, res.finalUrl)) return;
+		const { status, vcardText, etag } = contactResponseOf(block);
 		if (!vcardText) {
 			unreadable += 1;
-			continue;
+			if (status !== 404) {
+				gaps.push({
+					href: absoluteHref,
+					reason:
+						status !== null && (status < 200 || status >= 300)
+							? `member_status_${String(status)}`
+							: "member_unreadable",
+				});
+			}
+			return;
 		}
 		resources.push({
 			href: absoluteHref,
 			...(etag ? { etag } : {}),
 			vcardText: decodeXmlEntities(vcardText),
 		});
-	}
-	return { resources, unreadable };
+	});
+	validateAddressbookSkeleton(skeleton);
+	return { resources, unreadable, gaps };
 }
 
 const NUMERIC_XML_ENTITY_RE = /&#(?:x([0-9a-fA-F]+)|([0-9]+));/g;
