@@ -988,10 +988,10 @@ async function collectItemsForLibrary(
 	let hasMore = true;
 	let pageCount = 0;
 	let bound: number | undefined;
-	// The total the first page reported. A lower total later in the walk
-	// shortens the walk but never the denominator: the items it can no longer
-	// vouch for stay counted as not covered.
-	let firstTotal: number | undefined;
+	// Report the largest inventory the server actually declared. Shrink may
+	// shorten the walk but does not erase the unseen part of the original count;
+	// growth shows the extra items that this bounded walk did not cover.
+	let highestReportedTotal = 0;
 	let endedIncomplete = false;
 	let shrank = false;
 	const seenInListing = new Set<string>();
@@ -1022,7 +1022,7 @@ async function collectItemsForLibrary(
 			validatedItems.TotalRecordCount,
 		);
 		bound ??= totalCount;
-		firstTotal ??= totalCount;
+		highestReportedTotal = Math.max(highestReportedTotal, totalCount);
 		if (totalCount > bound) {
 			// Growth never extends the walk; the extra rows are for the next run.
 			endedIncomplete = true;
@@ -1110,14 +1110,11 @@ async function collectItemsForLibrary(
 		pageCount += 1;
 	}
 
-	// `considered` is the first page's `TotalRecordCount`: the source's own
-	// inventory size for this library when the walk began. A library that
-	// paginated at least once always has it; the `?? 0` only covers the
-	// unreachable no-page case (the loop runs at least once and throws when the
-	// field is missing).
+	// Covered records are measured within the walk's chosen boundary, not a
+	// later reported expansion or entries that shifted past a shrink.
 	return {
-		considered: firstTotal ?? 0,
-		covered: coveredIds.size,
+		considered: highestReportedTotal,
+		covered: Math.min(coveredIds.size, bound ?? 0),
 		unreadablePlaybackTimes,
 		endedIncomplete,
 	};
@@ -1185,7 +1182,7 @@ async function collectItems(
 			stream: "items",
 			reason: "jellyfin_malformed_response",
 			message:
-				"Jellyfin changed its item list while it was being read, or returned fewer readable items than it reported. Try again.",
+				"Jellyfin changed its list or returned fewer readable items, so this sync will retry.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	} else {

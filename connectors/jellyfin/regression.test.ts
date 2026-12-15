@@ -548,6 +548,16 @@ test("a total that grows with every page ends at the first page's bound and is r
 		assert.equal(records.length, 2);
 		const { state, skip } = itemsStateOrSkip(messages);
 		assert.equal(state, false, "growth must not earn a checkpoint");
+		const coverage = messages.find(
+			(m) => m.type === "DETAIL_COVERAGE" && m.stream === "items",
+		);
+		assert.ok(coverage?.type === "DETAIL_COVERAGE");
+		assert.equal(
+			coverage.considered,
+			3,
+			"the reported expansion stays in the total",
+		);
+		assert.equal(coverage.covered, 2, "only the bounded walk is covered");
 		assert.ok(skip?.type === "SKIP_RESULT");
 		assert.deepEqual(skip.recovery_hint, {
 			action: "retry_by_runtime",
@@ -556,6 +566,21 @@ test("a total that grows with every page ends at the first page's bound and is r
 	} finally {
 		await server.stop();
 	}
+});
+
+test("a stable full Jellyfin walk covers the full reported inventory", async () => {
+	const items = [
+		{ Id: "a", Name: "a" },
+		{ Id: "b", Name: "b" },
+	];
+	const run = await runItemsWalk((offset) => ({
+		items: items.slice(offset, offset + 1),
+		total: items.length,
+	}));
+	assert.equal(run.threw, undefined);
+	assert.equal(run.state, true);
+	assert.equal(run.skip, undefined);
+	assert.deepEqual(run.coverage, { considered: 2, covered: 2 });
 });
 
 test("pages that alternate between two item sets end incomplete and retryable", async () => {
