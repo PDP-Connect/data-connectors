@@ -496,15 +496,20 @@ test("garmin_browser: sign-in and collection keep one headless Patchright page",
 				NOW,
 			);
 
-			// Day streams defer their history after ninety forward days; range
-			// streams exhaust theirs in this run.
+			// No stream can finish its walk back to the 2008 floor in one run:
+			// day streams defer their history after ninety forward days, and
+			// range streams stop at maxWindowsPerRun windows. Each reports the
+			// limit instead of claiming a complete history.
 			assert.deepEqual(
 				h.protocolMessages
 					.filter((m) => m.type === "SKIP_RESULT")
 					.map((m) => [m.stream, m.reason]),
 				[
 					["daily_summaries", "source_limit_reached"],
+					["sleep", "source_limit_reached"],
+					["hrv", "source_limit_reached"],
 					["training_status", "source_limit_reached"],
+					["activities", "source_limit_reached"],
 					["heart_rate", "source_limit_reached"],
 				],
 			);
