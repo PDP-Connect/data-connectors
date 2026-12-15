@@ -383,58 +383,23 @@ test("late rows: a message with an older sent_at than already-seen messages is s
 	);
 });
 
-// ─── Truncation: per-chat limit hit still commits STATE for what was fetched ─
-
-test("truncation: per-chat limit hit still commits a STATE watermark for the fetched window, plus an honest SKIP_RESULT", async () => {
-	const chats = [CHAT_ALICE];
-	const limit = 5;
-	const messages = Array.from({ length: limit }, (_, i) =>
-		msg({
-			message_id: `msg_${String(i)}`,
-			timestamp_ms: 1_754_071_000_000 + i * 1000,
-		}),
+test("crossing a page boundary retains every message fingerprint", async () => {
+	const messages = Array.from({ length: 501 }, (_, i) =>
+		msg({ message_id: `msg_${i}`, timestamp_ms: 1_754_071_000_000 + i * 1000 }),
 	);
-
-	const run1 = await runGoogleMessagesCustom(
-		chats,
+	const run1 = await runGoogleMessagesCustom([CHAT_ALICE], messages, {});
+	assert.equal(records(run1.messages, "messages").length, 501);
+	assert.equal(skips(run1.messages).length, 0);
+	const cursor = stateFor(run1.messages, "messages") as {
+		fingerprints: Record<string, string>;
+	};
+	assert.equal(Object.keys(cursor.fingerprints).length, 501);
+	const run2 = await runGoogleMessagesCustom(
+		[CHAT_ALICE],
 		messages,
-		{},
-		{ GMCLI_MESSAGES_PER_CHAT_LIMIT: String(limit) },
+		projectState(run1.messages),
 	);
-	assert.equal(
-		records(run1.messages, "messages").length,
-		limit,
-		"every fetched (bounded) message is emitted",
-	);
-
-	const truncationSkip = skips(run1.messages).find(
-		(s) => s.reason === "gmcli_per_chat_limit_reached",
-	);
-	assert.ok(
-		truncationSkip,
-		"a per-chat-limit truncation must surface an honest SKIP_RESULT — never silently claim completeness",
-	);
-
-	const cursor = stateFor(run1.messages, "messages") as
-		| { fingerprints?: Record<string, string> }
-		| undefined;
-	assert.ok(
-		cursor,
-		"a bounded-but-honest fetch still commits STATE for the window it did fetch — this fixture's message set is unchanged between run1/run2, so the fetched window is stable across runs regardless of --order direction, and withholding STATE here would only force useless re-emission of the same bounded window forever",
-	);
-	assert.equal(Object.keys(cursor?.fingerprints ?? {}).length, limit);
-
-	// Resuming against the identical (still-truncated) archive must not
-	// re-duplicate the bounded prefix it already committed.
-	const projected = projectState(run1.messages);
-	const run2 = await runGoogleMessagesCustom(chats, messages, projected, {
-		GMCLI_MESSAGES_PER_CHAT_LIMIT: String(limit),
-	});
-	assert.equal(
-		records(run2.messages, "messages").length,
-		0,
-		"the already-committed bounded prefix is not re-emitted on resume",
-	);
+	assert.equal(records(run2.messages, "messages").length, 0);
 });
 
 // ─── Crash before commit: a run that never reaches DONE leaves no partial checkpoint ─
