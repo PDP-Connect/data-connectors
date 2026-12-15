@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.43",
+				"version": "0.2.44",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -272,13 +272,48 @@
 									"type": ["string", "null"]
 								},
 								"unit_price": {
-									"type": ["string", "null"]
+									"type": ["string", "null"],
+									"description": "Price of one counted unit, as shown or derived exactly from the line total; null when the page gives no way to derive it without guessing, and for items sold by weight."
 								},
 								"unit_price_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
 								},
+								"line_total": {
+									"type": ["string", "null"],
+									"description": "Amount paid for the whole line, as shown or implied by unit price times quantity; null when unknown."
+								},
+								"line_total_cents": {
+									"x_pdpp_role": "amount",
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
+									"type": ["integer", "null"]
+								},
+								"price_per_weight_unit": {
+									"type": ["string", "null"],
+									"description": "Price per weight_unit for items sold by weight; null otherwise."
+								},
+								"price_per_weight_unit_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
+									"type": ["integer", "null"]
+								},
+								"weight_quantity": {
+									"type": ["number", "null"],
+									"description": "Weight bought (for example 1.5) for items sold by weight; null otherwise."
+								},
+								"weight_unit": {
+									"type": ["string", "null"],
+									"description": "Unit weight_quantity is in: lb, oz, kg or g; null otherwise."
+								},
+								"currency": {
+									"type": ["string", "null"],
+									"description": "ISO 4217 currency of the item prices, from the Amazon store; null when unknown."
+								},
 								"quantity": {
-									"type": "integer"
+									"type": "integer",
+									"description": "Counted units bought. An item sold by weight is one unit; its weight is in weight_quantity and weight_unit."
 								},
 								"seller": {
 									"type": ["string", "null"],
@@ -320,6 +355,7 @@
 							"range_filters": {
 								"order_date": ["gte", "gt", "lte", "lt"],
 								"unit_price_cents": ["gte", "gt", "lte", "lt"],
+								"line_total_cents": ["gte", "gt", "lte", "lt"],
 								"quantity": ["gte", "gt", "lte", "lt"]
 							},
 							"aggregations": {
