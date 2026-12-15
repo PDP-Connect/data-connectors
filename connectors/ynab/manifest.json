@@ -9,7 +9,7 @@
 	},
 	"connector_key": "ynab",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-	"version": "0.3.40",
+	"version": "0.3.43",
 	"display_name": "YNAB",
 	"brand": {
 		"icon": "icon.svg",
@@ -70,7 +70,7 @@
 		}
 	},
 	"reason_display_messages": {
-		"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets. Try syncing again to finish."
+		"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets, so try syncing again to finish"
 	},
 	"streams": [
 		{
@@ -312,6 +312,7 @@
 		},
 		{
 			"name": "account_stats",
+			"required": true,
 			"description": "Daily balance snapshot for each account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
 			"display": {
 				"label": "Your daily account balances",
@@ -326,6 +327,11 @@
 					},
 					"account_id": {
 						"type": "string"
+					},
+					"account_name": {
+						"type": ["string", "null"],
+						"description": "Name of the account at the time of the snapshot, from the same run's account list. Null when YNAB returned no name.",
+						"x_pdpp_role": "primary-title"
 					},
 					"budget_id": {
 						"type": "string"
@@ -672,6 +678,7 @@
 		},
 		{
 			"name": "transactions",
+			"required": true,
 			"description": "Transactions across all selected budgets and accounts. Amounts in YNAB milliunits (1000 milliunits = 1 currency unit).",
 			"display": {
 				"label": "Your transactions",
@@ -692,7 +699,7 @@
 					},
 					"account_name": {
 						"type": ["string", "null"],
-						"x_pdpp_role": "primary-title"
+						"x_pdpp_role": "secondary"
 					},
 					"account_type": {
 						"type": ["string", "null"]
@@ -711,7 +718,8 @@
 						"type": ["string", "null"]
 					},
 					"payee_name": {
-						"type": ["string", "null"]
+						"type": ["string", "null"],
+						"x_pdpp_role": "primary-title"
 					},
 					"category_id": {
 						"type": ["string", "null"]
@@ -720,8 +728,7 @@
 						"type": ["string", "null"]
 					},
 					"memo": {
-						"type": ["string", "null"],
-						"x_pdpp_role": "secondary"
+						"type": ["string", "null"]
 					},
 					"cleared": {
 						"type": "string"
@@ -952,13 +959,14 @@
 					},
 					"account_name": {
 						"type": ["string", "null"],
-						"x_pdpp_role": "primary-title"
+						"x_pdpp_role": "secondary"
 					},
 					"payee_id": {
 						"type": ["string", "null"]
 					},
 					"payee_name": {
-						"type": ["string", "null"]
+						"type": ["string", "null"],
+						"x_pdpp_role": "primary-title"
 					},
 					"category_id": {
 						"type": ["string", "null"]
@@ -967,8 +975,7 @@
 						"type": ["string", "null"]
 					},
 					"memo": {
-						"type": ["string", "null"],
-						"x_pdpp_role": "secondary"
+						"type": ["string", "null"]
 					},
 					"transfer_account_id": {
 						"type": ["string", "null"]

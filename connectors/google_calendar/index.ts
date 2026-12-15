@@ -20,9 +20,19 @@
  *   {
  *     calendars: { fingerprints: { [calendarId]: sha1 } },
  *     events: {
- *       [calendarId]: { sync_token?: string, fingerprints: { [eventId]: sha1 } }
+ *       [calendarId]: {
+ *         sync_token?: string,
+ *         synced_since?: string,
+ *         fingerprints: { [eventId]: sha1 }
+ *       }
  *     }
  *   }
+ *
+ * A sync token reports only later changes, so events a `since` limit held back
+ * would never be listed again. `synced_since` is the limit the saved position
+ * was read under; a sync with an earlier limit, or none, also reads the
+ * calendar in full once. `until` needs no such record: the runtime saves no
+ * STATE for a run that held back an event at or after it.
  *
  * Auth: GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET (shared Google app
  * registration) + GOOGLE_CALENDAR_REFRESH_TOKEN (this connector's own consent
@@ -52,6 +62,7 @@ import {
 } from "../../packages/polyfill-connectors/src/google-oauth.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { google_calendarPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
+import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	CalendarApiError,
 	type CalendarEvent,
@@ -112,6 +123,7 @@ async function requestCalendar<T>(send: () => Promise<T>): Promise<T> {
 interface EventsCalendarState {
 	readonly fingerprints?: Record<string, string>;
 	readonly sync_token?: string;
+	readonly synced_since?: string;
 	readonly next_page_token?: string;
 }
 
@@ -245,7 +257,11 @@ async function pageThroughEvents(args: {
 			);
 			for (const event of page.events) {
 				const record = eventRecord(calendarId, event);
-				if (cursor.shouldEmit(record)) {
+				// The runtime withholds an event the grant leaves out. Do not
+				// fingerprint it, or a later sync that includes it would skip it as
+				// already sent.
+				const selected = ctx.isRecordSelected?.("events", record) ?? true;
+				if (!selected || cursor.shouldEmit(record)) {
 					await ctx.emitRecord("events", record);
 				}
 			}
@@ -261,7 +277,7 @@ async function pageThroughEvents(args: {
 	};
 }
 
-async function syncCalendarEvents(args: {
+interface SyncCalendarEventsArgs {
 	readonly calendarId: string;
 	readonly client: CalendarClientLike;
 	readonly ctx: CollectContext;
@@ -269,7 +285,11 @@ async function syncCalendarEvents(args: {
 	readonly maxPages: number;
 	readonly priorSyncToken: string | undefined;
 	readonly priorPageToken: string | undefined;
-}): Promise<EventsSyncResult> {
+}
+
+async function syncCalendarEvents(
+	args: SyncCalendarEventsArgs,
+): Promise<EventsSyncResult> {
 	const { calendarId, client, ctx, cursor, maxPages, priorSyncToken } = args;
 	try {
 		const result = await pageThroughEvents({
@@ -328,6 +348,37 @@ async function syncCalendarEvents(args: {
 	}
 }
 
+/** True when this sync's `since` admits events the saved position's did not. */
+function startsEarlier(
+	since: string | undefined,
+	syncedSince: string | undefined,
+): boolean {
+	return (
+		syncedSince !== undefined &&
+		(since === undefined || isOutsideTimeRange({ since: syncedSince }, since))
+	);
+}
+
+/**
+ * Catch up a calendar whose saved position was read under a later `since`. The
+ * saved changes are read first because a full listing omits deleted events.
+ */
+async function syncWidenedCalendarEvents(
+	args: SyncCalendarEventsArgs,
+): Promise<EventsSyncResult> {
+	if (args.priorSyncToken) {
+		const changes = await syncCalendarEvents(args);
+		// An expired token already forced the full listing. A cut-off read of the
+		// changes resumes next sync, before the full listing starts.
+		if (changes.fullResync || changes.truncated) return changes;
+	}
+	return syncCalendarEvents({
+		...args,
+		priorSyncToken: undefined,
+		priorPageToken: undefined,
+	});
+}
+
 async function persistCalendarEventsResult(args: {
 	readonly ctx: CollectContext;
 	readonly calendarId: string;
@@ -335,8 +386,17 @@ async function persistCalendarEventsResult(args: {
 	readonly maxPages: number;
 	readonly nextEventsState: Record<string, EventsCalendarState>;
 	readonly result: EventsSyncResult;
+	readonly syncedSince: string | undefined;
 }): Promise<boolean> {
-	const { ctx, calendarId, cursor, maxPages, nextEventsState, result } = args;
+	const {
+		ctx,
+		calendarId,
+		cursor,
+		maxPages,
+		nextEventsState,
+		result,
+		syncedSince,
+	} = args;
 	if (result.fullResync) {
 		cursor.dropUnseenIds();
 	}
@@ -359,6 +419,7 @@ async function persistCalendarEventsResult(args: {
 	nextEventsState[calendarId] = {
 		...(result.nextSyncToken ? { sync_token: result.nextSyncToken } : {}),
 		...(result.nextPageToken ? { next_page_token: result.nextPageToken } : {}),
+		...(syncedSince ? { synced_since: syncedSince } : {}),
 		fingerprints: cursor.toState(),
 	};
 	return !result.truncated;
@@ -497,6 +558,7 @@ export async function collectGoogleCalendar(
 	let refusedEvents = false;
 	let rateLimitedEvents = false;
 	let hasEventsCheckpoint = false;
+	const since = ctx.requested.get("events")?.time_range?.since;
 
 	for (const entry of calendars) {
 		const priorCalendarState = state.events?.[entry.id];
@@ -504,7 +566,9 @@ export async function collectGoogleCalendar(
 			excludeFromFingerprint: [...EVENT_FINGERPRINT_EXCLUDE],
 		});
 		await ctx.progress("Syncing Google Calendar events", { stream: "events" });
-		const result = await syncCalendarEvents({
+		const widened = startsEarlier(since, priorCalendarState?.synced_since);
+		const syncEvents = widened ? syncWidenedCalendarEvents : syncCalendarEvents;
+		const result = await syncEvents({
 			calendarId: entry.id,
 			client,
 			ctx,
@@ -561,6 +625,12 @@ export async function collectGoogleCalendar(
 				maxPages: maxPagesPerCalendar,
 				nextEventsState,
 				result,
+				// A widened sync cut off while still reading changes has not started
+				// its full listing, so the next sync must still see the old limit.
+				syncedSince:
+					widened && result.truncated && result.nextSyncToken
+						? priorCalendarState?.synced_since
+						: since,
 			})
 		) {
 			coveredCalendarIds.push(entry.id);

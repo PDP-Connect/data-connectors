@@ -55,11 +55,13 @@ import {
 	type DetailGapMessage,
 	type DetailGapStartEntry,
 	describeUnexpectedFailure,
+	type NormalizeTerminalError,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	type FingerprintCursor,
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import type { ReferenceBlobUploadFn } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import {
 	makeReferenceBlobUploader as makeSharedReferenceBlobUploader,
@@ -137,6 +139,64 @@ const EMAIL_SPLIT_RE = /^(.*)@([^@]+)$/;
 const FETCH_HEADER_BATCH_PROGRESS = 1000;
 const SNIPPET_FETCH_MAX_BYTES = 4096;
 const ERROR_MSG_TAIL = 400;
+
+/**
+ * A stopped Gmail sync gives DataConnect a reason it knows (a recovery hint)
+ * and one plain sentence. The IMAP server's own words, the thrown text, go to
+ * the run log. This connector emits its own DONE, so every terminal path below
+ * goes through this one function.
+ */
+export const normalizeGmailTerminalError: NormalizeTerminalError = plainStops(
+	"gmail",
+	[
+		{
+			hint: "refresh_credentials",
+			match:
+				/no Gmail app password provided|no Gmail address provided|gmail_credentials_missing/i,
+			retryable: false,
+			sentence: "Enter your Gmail address and app password.",
+		},
+		{
+			hint: "manual_action_required",
+			match: /IMAP (?:access )?is disabled|IMAP.{0,20}not enabled|enable IMAP/i,
+			retryable: false,
+			sentence: "Turn on IMAP access in your Gmail settings.",
+		},
+		{
+			hint: "refresh_credentials",
+			match:
+				/AUTHENTICATIONFAILED|invalid credentials|application-specific password|authentication failed|\[AUTH\]/i,
+			retryable: false,
+			sentence: "Gmail did not accept the app password, so add a new one.",
+		},
+		{
+			hint: "manual_action_required",
+			match: /could not find \[Gmail\]\/All Mail mailbox/,
+			retryable: false,
+			sentence: "Show All Mail in your Gmail IMAP folder settings.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match: /THROTTLED|too many simultaneous connections|rate limit/i,
+			sentence:
+				"Gmail asked DataConnect to slow down, and the next sync will try again.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match: /[\s\S]*/u,
+			sentence: "Gmail did not respond, and the next sync will try again.",
+			whenRetryable: true,
+		},
+	],
+);
+
+/** The `DONE.error` for a stopped sync: plain words and a reason DataConnect knows. */
+function stoppedError(
+	message: string,
+	retryable: boolean,
+): ReturnType<NormalizeTerminalError> {
+	return normalizeGmailTerminalError({ message, retryable });
+}
 const DEFAULT_CRED_TIMEOUT_S = 1800;
 const DEFAULT_GMAIL_CONNECTOR_ID = "https://registry.pdpp.dev/connectors/gmail";
 const HYDRATION_ERROR_MAX_CHARS = 240;
@@ -270,7 +330,7 @@ function fail(m: string, retryable = false): void {
 		type: "DONE",
 		status: "failed",
 		records_emitted: 0,
-		error: { message: m, retryable },
+		error: stoppedError(m, retryable),
 	}).catch((): undefined => undefined);
 	flushAndExit(1);
 }
@@ -5492,7 +5552,7 @@ function handleMainRejection(e: unknown): void {
 		type: "DONE",
 		status: "failed",
 		records_emitted: 0,
-		error: { message: msg, retryable },
+		error: stoppedError(msg, retryable),
 	}).catch((): undefined => undefined);
 	flushAndExit(1);
 }

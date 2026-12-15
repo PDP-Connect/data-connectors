@@ -118,7 +118,7 @@
 			"id": "chase",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "preview"
+			"tier": "supported"
 		},
 		{
 			"dir": "chatgpt",
@@ -261,7 +261,7 @@
 			"id": "github",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "preview"
+			"tier": "supported"
 		},
 		{
 			"dir": "github_browser",
@@ -351,7 +351,7 @@
 			"id": "google-maps",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "preview"
+			"tier": "supported"
 		},
 		{
 			"dir": "google_maps_data_portability",
@@ -854,7 +854,7 @@
 			"id": "strava",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "preview"
+			"tier": "supported"
 		},
 		{
 			"dir": "strava_browser",
@@ -919,7 +919,7 @@
 			"id": "uber",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "preview"
+			"tier": "supported"
 		},
 		{
 			"dir": "usaa",
@@ -986,7 +986,7 @@
 			"id": "whatsapp",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "preview"
+			"tier": "supported"
 		},
 		{
 			"dir": "whatsapp_web",
@@ -1033,7 +1033,7 @@
 			"id": "whoop",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "preview"
+			"tier": "supported"
 		},
 		{
 			"dir": "whoop_browser",

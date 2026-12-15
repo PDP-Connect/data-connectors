@@ -283,7 +283,7 @@ test("static submission-pilot findings are mandatory gaps without executing fixt
 });
 
 test("conformance reports the manifest's lifecycle tier", () => {
-	const step = checkManifest("reddit");
+	const step = checkManifest("google_maps");
 	assert.equal(step.verdict, "PASS");
 	assert.match(step.detail, /lifecycle tier "supported"/);
 	const report = JSON.parse(
@@ -293,7 +293,7 @@ test("conformance reports the manifest's lifecycle tier", () => {
 				"--import",
 				"tsx",
 				"packages/polyfill-connectors/scripts/conformance.ts",
-				"reddit",
+				"google_maps",
 				"--json",
 				"--static",
 			],

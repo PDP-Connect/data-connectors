@@ -35,12 +35,14 @@ import {
 	type CollectContext,
 	type EmittedMessage,
 	emitDetailCoverage,
+	type NormalizeTerminalError,
 	nowIso,
 	type ProgressExtra,
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { steamPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -421,6 +423,19 @@ function profileRecord(summary: SteamPlayerSummary): RecordData {
 	};
 }
 
+/**
+ * Steam reports the last session as Unix seconds and uses 0 for a game that
+ * was never played. The consent-time field must be an RFC 3339 string, so the
+ * epoch value is also published as `last_played_at`; null means no recorded play.
+ */
+export function lastPlayedAt(rtime: number | null | undefined): string | null {
+	if (typeof rtime !== "number" || !Number.isFinite(rtime) || rtime <= 0) {
+		return null;
+	}
+	const date = new Date(rtime * 1000);
+	return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
 function ownedGameRecord(game: SteamOwnedGame, steamid: string): RecordData {
 	return {
 		id: `${steamid}:${game.appid}`,
@@ -435,6 +450,7 @@ function ownedGameRecord(game: SteamOwnedGame, steamid: string): RecordData {
 		img_logo_url: game.img_logo_url ?? null,
 		has_community_visible_stats: game.has_community_visible_stats ?? null,
 		rtime_last_played: game.rtime_last_played ?? null,
+		last_played_at: lastPlayedAt(game.rtime_last_played),
 		content_descriptorids: game.content_descriptorids ?? null,
 	};
 }
@@ -456,6 +472,7 @@ function recentlyPlayedRecord(
 		img_icon_url: game.img_icon_url ?? null,
 		img_logo_url: game.img_logo_url ?? null,
 		rtime_last_played: game.rtime_last_played ?? null,
+		last_played_at: lastPlayedAt(game.rtime_last_played),
 	};
 }
 
@@ -492,6 +509,7 @@ function steamLevelRecord(steamid: string, level: unknown): RecordData {
 interface StreamDeps {
 	emit: (msg: EmittedMessage) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	isRecordSelected: CollectContext["isRecordSelected"];
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>;
 }
 
@@ -507,26 +525,36 @@ export interface SteamSnapshotCoverage {
  * is still covered because the source returned it and the cursor confirmed
  * that its prior state is identical. Invalid records remain a real coverage
  * shortfall instead of being counted from the raw API length.
+ *
+ * A record the grant's time range or resources leave out is handed to the
+ * runtime, which holds it back, without being counted or fingerprinted. A
+ * fingerprint would mark it as sent, and a later sync that includes it would
+ * skip it.
  */
 export async function emitSteamSnapshotRecords(
 	stream: string,
 	records: readonly RecordData[],
 	cursor: ReturnType<typeof openFingerprintCursor>,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
+	isRecordSelected?: CollectContext["isRecordSelected"],
 ): Promise<SteamSnapshotCoverage> {
+	let considered = 0;
 	let covered = 0;
 	let emitted = 0;
 	for (const record of records) {
+		const selected = isRecordSelected?.(stream, record) ?? true;
+		if (selected) considered += 1;
 		if (!validateRecord(stream, record).ok) {
 			continue;
 		}
-		covered += 1;
-		if (cursor.shouldEmit(record)) {
-			await emitRecord(stream, record);
+		if (selected) {
+			covered += 1;
+			if (!cursor.shouldEmit(record)) continue;
 			emitted += 1;
 		}
+		await emitRecord(stream, record);
 	}
-	return { considered: records.length, covered, emitted };
+	return { considered, covered, emitted };
 }
 
 async function collectProfile(
@@ -628,6 +656,7 @@ async function collectOwnedGames(
 		games.map((game) => ownedGameRecord(game, steamid)),
 		gamesCursor,
 		deps.emitRecord,
+		deps.isRecordSelected,
 	);
 	gamesCursor.dropUnseenIds();
 	newState.owned_games = {
@@ -647,9 +676,10 @@ async function collectOwnedGames(
 			stateStream: "owned_games",
 			requiredKeys: [],
 			hydratedKeys: [],
-			// Source-declared total, not the served array length: if Steam says it
-			// owns N games and served fewer, this reads partial rather than complete.
-			considered: declaredTotal,
+			// Games inside the grant plus any Steam declared but did not serve: if
+			// Steam says it owns N games and served fewer, this reads partial
+			// rather than complete.
+			considered: coverage.considered + (declaredTotal - games.length),
 			covered: coverage.covered,
 		},
 	);
@@ -711,6 +741,7 @@ async function collectRecentlyPlayed(
 		recentGames.map((game) => recentlyPlayedRecord(game, steamid)),
 		recentCursor,
 		deps.emitRecord,
+		deps.isRecordSelected,
 	);
 	recentCursor.dropUnseenIds();
 	newState.recently_played_games = {
@@ -730,8 +761,8 @@ async function collectRecentlyPlayed(
 			stateStream: "recently_played_games",
 			requiredKeys: [],
 			hydratedKeys: [],
-			// Source-declared total, not the served array length.
-			considered: declaredTotal,
+			// Games inside the grant plus any Steam declared but did not serve.
+			considered: coverage.considered + (declaredTotal - recentGames.length),
 			covered: coverage.covered,
 		},
 	);
@@ -856,6 +887,7 @@ async function collectFriends(
 			},
 		},
 		deps.emitRecord,
+		deps.isRecordSelected,
 	);
 	if (incomplete.size === 0) {
 		friendsCursor.dropUnseenIds();
@@ -970,10 +1002,17 @@ export async function steamCollect({
 	credentials,
 	emit,
 	emitRecord,
+	isRecordSelected,
 	progress,
 }: Pick<
 	CollectContext,
-	"state" | "requested" | "credentials" | "emit" | "emitRecord" | "progress"
+	| "state"
+	| "requested"
+	| "credentials"
+	| "emit"
+	| "emitRecord"
+	| "isRecordSelected"
+	| "progress"
 >): Promise<void> {
 	const apiKey = credentials.STEAM_API_KEY;
 	if (!apiKey) {
@@ -994,7 +1033,12 @@ export async function steamCollect({
 	const steamid = await resolveSteamId(apiKey, rawSteamId);
 
 	const newState: Record<string, unknown> = JSON.parse(JSON.stringify(state));
-	const deps: StreamDeps = { emit, emitRecord, progress };
+	const deps: StreamDeps = {
+		emit,
+		emitRecord,
+		isRecordSelected,
+		progress,
+	};
 
 	await progress("Fetching Steam profile", { stream: "profile" });
 
@@ -1015,9 +1059,48 @@ export async function steamCollect({
 	}
 }
 
+/**
+ * A stopped Steam sync gives DataConnect a reason it knows (a recovery hint)
+ * and one plain sentence. The thrown text goes to the run log.
+ */
+export const normalizeSteamTerminalError: NormalizeTerminalError = plainStops(
+	"steam",
+	[
+		{
+			hint: "refresh_credentials",
+			match: /steam_auth_failed/,
+			sentence: "Steam did not accept the API key, so add a new one.",
+		},
+		{
+			hint: "manual_action_required",
+			match: /steam_forbidden_auth_or_visibility/,
+			sentence:
+				"Steam refused this request, so check the API key and that your game details are public.",
+		},
+		{
+			hint: "manual_action_required",
+			match:
+				/steam_setup_invalid|steam_setup_incomplete|steam_vanity_url_not_found|steam_profile_identity_not_found/,
+			sentence: "Enter a SteamID64 or custom Steam profile name.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match:
+				/steam_rate_limited|steam_http_5\d\d|fetch failed|ECONN|ETIMEDOUT|retryable status \d+/i,
+			sentence: "Steam did not respond, and the next sync will try again.",
+		},
+		{
+			hint: "retry_on_connector_upgrade",
+			match: /steam_response_malformed/,
+			sentence: "Steam sent an answer this connector cannot read.",
+		},
+	],
+);
+
 if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "steam",
+		normalizeTerminalError: normalizeSteamTerminalError,
 		retryablePattern: STEAM_RETRYABLE_PATTERN,
 		auth: { kind: "env", required: [["STEAM_API_KEY"]] },
 		validateRecord,

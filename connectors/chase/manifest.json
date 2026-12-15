@@ -69,7 +69,7 @@
 			"rationale": "Chase requires OTP and short-lived browser sessions; never run a bank refresh in the background."
 		},
 		"public_listing": {
-			"tier": "preview"
+			"tier": "supported"
 		}
 	},
 	"streams": [

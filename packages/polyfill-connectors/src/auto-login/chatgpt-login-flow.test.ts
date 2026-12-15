@@ -193,9 +193,9 @@ test("ensureChatGptSession continues when the operator completes login during th
 		// Owner-facing copy is the standardized sign-in handoff message
 		// (repair-owner-action-handoff); the Cloudflare specifics now travel as
 		// maintainer diagnostics, not owner interaction copy.
-		assert.match(
-			requests[0]?.message ?? "",
-			/could not finish sign-in automatically/u,
+		assert.equal(
+			requests[0]?.message,
+			"Sign in to ChatGPT in the secure browser to continue.",
 		);
 	});
 });

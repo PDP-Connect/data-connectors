@@ -82,7 +82,7 @@
 			"rationale": "WhatsApp data comes from a manual chat export; refresh requires a new export."
 		},
 		"public_listing": {
-			"tier": "preview"
+			"tier": "supported"
 		},
 		"record_identity": {
 			"generation": 1

@@ -9,8 +9,8 @@
 	},
 	"connector_key": "anthropic-live",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-	"version": "0.4.3",
-	"display_name": "Claude (Live Session)",
+	"version": "0.4.4",
+	"display_name": "Claude",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#D97757"

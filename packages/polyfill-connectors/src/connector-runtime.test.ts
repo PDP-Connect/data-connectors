@@ -1630,11 +1630,14 @@ test("ChatGPT's real normalizeChatGptTerminalError (which destructures only mess
 		normalizeTerminalError: normalizeChatGptTerminalError,
 	});
 	assert.equal(result.code, "browser_surface_attach_exhausted");
+	// #824: ChatGPT now shows one plain sentence; the raw message goes to the
+	// run log, so the person never sees the internal wrapping.
 	assert.match(
 		result.message,
-		/runtime_exception/,
-		"ChatGPT's own message wrapping is preserved",
+		/^ChatGPT could not finish this sync/,
+		"ChatGPT's plain stop sentence replaces the raw message",
 	);
+	assert.doesNotMatch(result.message, /runtime_exception|Protocol error/);
 });
 
 // ─── createConnectorFailure: the one shared constructor for a typed, ───────
