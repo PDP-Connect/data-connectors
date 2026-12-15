@@ -10,7 +10,6 @@ import {
 	looksLikeWhatsAppChatExport,
 	scanWhatsAppChatIdentity,
 	scanWhatsAppChatIdentityStream,
-	splitWhatsAppChatLines,
 	type WhatsAppChatSummary,
 	WhatsAppMessageLimitExceededError,
 	WhatsAppZipPolicyRejection,
@@ -253,7 +252,7 @@ export function validateWhatsAppChatExportArtifact(
 	try {
 		summary = scanWhatsAppChatIdentity(
 			artifact.chatFileName,
-			splitWhatsAppChatLines(artifact.text),
+			artifact.chatLines(),
 		);
 	} catch (err) {
 		if (err instanceof WhatsAppMessageLimitExceededError) {
@@ -294,8 +293,8 @@ export interface WhatsAppChatExportFileValidationOptions {
  * artifact's bytes are never buffered whole. `fileSize` is used directly for
  * the size-limit check (no read needed), zip archives are read via
  * extractWhatsAppChatArtifactFromFile (bounded-zip-archive.ts's file-backed
- * reader; the chat-text entry it locates is bounded to MAX_CHAT_TEXT_BYTES
- * before being parsed), and plain .txt exports are parsed directly from a
+ * reader; the chat-text entry it locates is decoded line by line in
+ * chunks, with no chat-text size gate), and plain .txt exports are parsed directly from a
  * streamed line source (readline over createReadStream) via
  * parseWhatsAppChatFileStream — the message list is built in ONE pass either
  * way, never parsed twice. `fd`/`fileName` are caller-owned; this function
@@ -366,7 +365,7 @@ function parseZipArtifactSummary(
 	try {
 		const summary = scanWhatsAppChatIdentity(
 			artifact.chatFileName,
-			splitWhatsAppChatLines(artifact.text),
+			artifact.chatLines(),
 		);
 		return {
 			format: artifact.format,
