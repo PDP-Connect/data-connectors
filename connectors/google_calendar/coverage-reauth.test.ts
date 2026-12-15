@@ -303,3 +303,31 @@ test("a transport error reaching the token endpoint is retryable, not an expired
 	assert.notEqual(hint, "refresh_credentials");
 	assert.equal(terminal.retryable, true);
 });
+
+test("a long invalid_grant answer (over 500 characters) is still the sign-in-again signal", async () => {
+	const { hint, terminal } = await refreshFailure(
+		json(
+			{
+				error: "invalid_grant",
+				error_description: `Token has been expired or revoked. ${"x".repeat(700)}`,
+			},
+			400,
+		),
+	);
+	assert.equal(hint, "refresh_credentials");
+	assert.match(terminal.message, /sign in again/);
+});
+
+test("a token answer that is not JSON is the app-error path, not a sign-in", async () => {
+	const { hint, terminal } = await refreshFailure(() =>
+		Promise.resolve(
+			new Response("<html>Bad request</html>".padEnd(900, " "), {
+				headers: { "Content-Type": "text/html" },
+				status: 400,
+			}),
+		),
+	);
+	assert.notEqual(hint, "refresh_credentials");
+	assert.equal(terminal.retryable, false);
+	assert.doesNotMatch(terminal.message, /sign in again/);
+});

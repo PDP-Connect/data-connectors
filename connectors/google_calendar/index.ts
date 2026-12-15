@@ -115,7 +115,14 @@ export const normalizeGoogleCalendarTerminalError: NormalizeTerminalError =
 		},
 	]);
 
-/** The OAuth `error` code in a token-endpoint answer, when it carries one. */
+const LEADING_OAUTH_ERROR_RE = /"error"\s*:\s*"([a-z_]+)"/;
+
+/**
+ * The OAuth `error` code in a token-endpoint answer, when it carries one. The
+ * shared helper keeps only the first 500 characters of the answer, so a long
+ * `error_description` can cut the JSON short; the code comes first in Google's
+ * answers, so a cut answer is read for its `error` field directly.
+ */
 function oauthErrorCode(error: GoogleOAuthError): string | null {
 	try {
 		const parsed: unknown = JSON.parse(error.bodySnippet);
@@ -125,7 +132,7 @@ function oauthErrorCode(error: GoogleOAuthError): string | null {
 				: undefined;
 		return typeof code === "string" ? code : null;
 	} catch {
-		return null;
+		return LEADING_OAUTH_ERROR_RE.exec(error.bodySnippet)?.[1] ?? null;
 	}
 }
 
