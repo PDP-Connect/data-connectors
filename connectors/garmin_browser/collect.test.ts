@@ -3083,7 +3083,7 @@ test("collect: a grant that drops both its bounds walks history below its floor,
 		daily_summaries: {
 			next_day: "2026-11-02",
 			floor: "2026-08-17",
-			history: { to: "2026-08-16" },
+			history: { to: "2026-08-16", next: "2026-08-12" },
 		},
 		// Activities: a chunk holding September's records, then empty chunks down to the floor.
 		activities: {
@@ -5147,4 +5147,147 @@ test("heart_rate coverage: a read that fails, one cut short by the per-run day l
 	);
 	assert.ok(messagesOf(capped, "STATE").length === 1);
 	assert.deepEqual(coverageOf(capped), []);
+});
+
+// ── An until-only grant older than the default floor; a history chunk cut part way ──────────────
+/** A heart-rate day dated `day`, with the fixture's values. */
+const heartRateOn = (day: string): unknown => ({
+	...(fixtureData().heartRate["2026-09-16"] as Record<string, unknown>),
+	calendarDate: day,
+});
+
+test("collect: an until-only grant that ends before the default start reads the granted days and does not claim empty coverage", async () => {
+	const fake = fakeGarmin(
+		site((data) => {
+			data.heartRate["2020-12-20"] = heartRateOn("2020-12-20");
+		}),
+	);
+	const h = await collect(fake, {
+		streams: ["heart_rate"],
+		ranges: { heart_rate: { until: "2021-01-01T00:00:00.000Z" } },
+	});
+	const read = pathsOf(fake, "heart_rate").map(dayOf);
+	assert.ok(read.length > 0, "the granted days are asked for");
+	assert.ok(
+		read.every((day) => day <= "2020-12-31"),
+		"nothing past the grant's last day is read",
+	);
+	assert.ok(read.includes("2020-12-20"));
+	assert.deepEqual(idsOf(h, "heart_rate"), ["2020-12-20"]);
+	const coverage = messagesOf(h, "DETAIL_COVERAGE").filter(
+		(message) => message.stream === "heart_rate",
+	);
+	assert.equal(
+		coverage.some((message) => message.considered === 0),
+		false,
+		"no complete-empty coverage for days that were not read",
+	);
+	const state = statesOf(h).heart_rate as {
+		next_day: string;
+		floor: string;
+	};
+	assert.ok(state.floor < "2021-01-01", "the floor follows the history read");
+	assert.ok(
+		state.next_day >= state.floor,
+		"the days above the grant stay unread, for a wider grant",
+	);
+});
+
+test("collect: a range stream's until-only grant that ends before the default start reads the granted window", async () => {
+	const fake = fakeGarmin();
+	const h = await collect(fake, {
+		streams: ["sleep"],
+		ranges: { sleep: { until: "2021-01-01T00:00:00.000Z" } },
+	});
+	const windows = pathsOf(fake, "sleep");
+	assert.ok(windows.length > 0, "the granted days are asked for");
+	assert.ok(
+		// A night that starts before the until can be filed a day after it.
+		windows.every((path) => (path.split("/").at(-1) ?? "") <= "2021-01-02"),
+		"nothing past the last day the grant's records can be filed under is read",
+	);
+	assert.equal(
+		messagesOf(h, "DETAIL_COVERAGE").some((m) => m.considered === 0),
+		false,
+	);
+});
+
+/** A heart-rate cursor mid-way through its history walk, with the whole chunk below its floor still to read. */
+const WALKING = { next_day: "2026-09-22", floor: FLOOR };
+const CHUNK = daysFrom("2026-05-27", "2026-06-23");
+/** The forward overlap a run reads first: a week to TODAY. */
+const OVERLAP = daysFrom("2026-09-15", TODAY);
+
+test("collect: a daily history chunk cut by pacing resumes at its first unread day, and the floor moves only when the chunk is whole", async () => {
+	const pacing = { maxDaysPerRun: OVERLAP.length + 10 };
+	const first = await collect(fakeGarmin(), {
+		state: { heart_rate: WALKING },
+		streams: ["heart_rate"],
+		pacing,
+	});
+	assert.deepEqual(statesOf(first).heart_rate, {
+		...WALKING,
+		history: { to: "2026-06-23", next: "2026-06-06" },
+	});
+	const second = fakeGarmin();
+	const secondRun = await collect(second, {
+		state: { heart_rate: statesOf(first).heart_rate },
+		streams: ["heart_rate"],
+		pacing,
+	});
+	assert.deepEqual(pathsOf(second, "heart_rate").map(dayOf), [
+		...OVERLAP,
+		...CHUNK.slice(10, 20),
+	]);
+	// A cut chunk never loops: a few runs reach its end, and only then does the floor move.
+	let state = statesOf(secondRun).heart_rate;
+	const seen = new Set(CHUNK.slice(0, 20));
+	for (let run = 0; run < 3 && (state as { floor: string }).floor === FLOOR; ) {
+		const fake = fakeGarmin();
+		const h = await collect(fake, {
+			state: { heart_rate: state },
+			streams: ["heart_rate"],
+			pacing,
+		});
+		for (const day of pathsOf(fake, "heart_rate").map(dayOf)) {
+			if (day < FLOOR) {
+				assert.equal(seen.has(day), false, `${day} is not read twice`);
+				seen.add(day);
+			}
+		}
+		state = statesOf(h).heart_rate;
+		run += 1;
+	}
+	assert.equal((state as { floor: string }).floor, "2026-05-27");
+	assert.equal(
+		(state as { history?: { to: string } }).history?.to,
+		"2026-05-26",
+		"the walk goes on below the chunk",
+	);
+});
+
+test("collect: a daily history chunk that fails on day N resumes at day N, not at the chunk's start", async () => {
+	const failing = except(
+		site(),
+		(path) => path === `${HEART_RATE}2026-06-01`,
+		response(500, "boom"),
+	);
+	const first = await collect(fakeGarmin(failing), {
+		state: { heart_rate: WALKING },
+		streams: ["heart_rate"],
+	});
+	assert.deepEqual(
+		(statesOf(first).heart_rate as { history?: unknown }).history,
+		{ to: "2026-06-23", next: "2026-06-01" },
+	);
+	const fake = fakeGarmin();
+	await collect(fake, {
+		state: { heart_rate: statesOf(first).heart_rate },
+		streams: ["heart_rate"],
+	});
+	const history = pathsOf(fake, "heart_rate")
+		.map(dayOf)
+		.filter((day) => day < FLOOR);
+	assert.equal(history[0], "2026-06-01");
+	assert.equal(history.includes("2026-05-27"), false);
 });

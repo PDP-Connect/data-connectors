@@ -271,7 +271,12 @@ test(
 		// Each cursor covers only what its grant let it read; sleep and activities read a day early and
 		// keep their grant's start.
 		assertCursors(run, {
-			daily_summaries: { next_day: "2026-09-16", floor: "2026-06-24" },
+			// 84 forward days, then the six days of the history chunk the cap left part way.
+			daily_summaries: {
+				next_day: "2026-09-16",
+				floor: "2026-06-24",
+				history: { to: "2026-06-23", next: "2026-06-02" },
+			},
 			sleep: {
 				next_day: "2026-09-22",
 				floor: "2026-09-14",
@@ -365,7 +370,8 @@ test(
 						: {
 								next_day: "2026-09-22",
 								floor: "2026-04-29",
-								history: { to: "2026-04-28" },
+								// The third chunk was read to its second-to-last day when the cap hit.
+								history: { to: "2026-04-28", next: "2026-04-28" },
 							},
 				]),
 			),

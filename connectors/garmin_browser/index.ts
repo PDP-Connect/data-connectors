@@ -508,7 +508,8 @@ async function fetchJson(
  * starts inside them has been delivered, or its day is kept in `retry`. Each is absent for an open
  * end.
  * `history` is the full-history walk below the floor: `to` is the last day of the next chunk to
- * read; absent before the walk starts. Empty chunks do not end it. `history_exhausted` says the
+ * read, `next` the first day of that chunk not yet read when a run stopped part way through it
+ * (the floor and `to` move only when the chunk is whole); absent before the walk starts. Empty chunks do not end it. `history_exhausted` says the
  * walk reached HISTORY_FLOOR, so the stream holds all the history Garmin can: later runs read only the forward overlap and new days. A cursor saved before the walk existed
  * has neither, so its next open-grant run starts the walk below its floor.
  * `backfill.until_at` is the earliest until the history below the floor was read under, absent
@@ -522,7 +523,7 @@ export interface DayCursor {
 	until_at?: string;
 	reread?: string;
 	backfill?: { since: string; next_day: string; until_at?: string };
-	history?: { to: string };
+	history?: { to: string; next?: string };
 	history_exhausted?: true;
 	retry?: Window[];
 	retry_next?: string;
@@ -537,7 +538,13 @@ type Segment =
 			since: string;
 			until_at?: string;
 	  }
-	| { kind: "history"; from: string; to: string }
+	| {
+			kind: "history";
+			from: string;
+			to: string;
+			/** The chunk's first day, when `from` resumes part way through it. */
+			chunk?: string;
+	  }
 	| { kind: "retry"; from: string; to: string };
 /**
  * A grant in days: `since` inclusive, `until` exclusive. A stream consented by instant also carries
@@ -691,9 +698,13 @@ export function readCursor(value: unknown): DayCursor {
 		cursor.history_exhausted = true;
 	} else if (typeof history === "object" && history !== null) {
 		// A cursor saved when empty chunks ended the walk also carries `empty`: it is ignored.
-		const { to } = history as Record<string, unknown>;
+		const { to, next } = history as Record<string, unknown>;
 		if (isDay(to) && to < floor && to >= HISTORY_FLOOR) {
 			cursor.history = { to };
+			// A resume point inside the chunk that ends at `to`; anywhere else, the chunk reads whole.
+			if (isDay(next) && next > historyChunkStart(to) && next <= to) {
+				cursor.history.next = next;
+			}
 		}
 	}
 	return cursor;
@@ -922,7 +933,13 @@ export function planDays(
 	grant: DayRange,
 	fullRefresh: boolean,
 	overlap: number,
-): { cursor: DayCursor; segments: Segment[]; held: Window[] } {
+): {
+	cursor: DayCursor;
+	segments: Segment[];
+	held: Window[];
+	/** The history walk is owed days this grant's until keeps it from reaching: a run proves no coverage. */
+	historyHeld?: true;
+} {
 	const { since, until } = grant;
 	const last = until && addDays(until, -1) < today ? addDays(until, -1) : today;
 	const tomorrow = addDays(today, 1);
@@ -934,7 +951,12 @@ export function planDays(
 		!prev.floor ||
 		prev.floor > tomorrow ||
 		(since !== undefined && since > prev.next_day);
-	const start = since ?? addDays(today, 1 - INITIAL_DAYS);
+	// A grant that ends before the default start holds no day of it: starting there would read
+	// nothing, so the read starts at the grant's end and the history below it is the grant's days.
+	const defaultStart = addDays(today, 1 - INITIAL_DAYS);
+	const start =
+		since ??
+		(until !== undefined && until < defaultStart ? until : defaultStart);
 	const cursor: DayCursor = fresh
 		? { next_day: start, floor: start }
 		: structuredClone(prev);
@@ -955,6 +977,7 @@ export function planDays(
 	else cursor.until_at = grant.until_at;
 	const floor = cursor.floor as string;
 	const segments: Segment[] = [];
+	let historyHeld = false;
 	let from = fresh ? floor : addDays(cursor.next_day as string, -overlap);
 	// A re-read a narrower start cut short goes on from where it was cut, once a grant reaches it.
 	const owed = cursor.reread;
@@ -1015,7 +1038,20 @@ export function planDays(
 			cursor.history_exhausted = true;
 			delete cursor.history;
 		} else if (to <= last) {
-			segments.push({ kind: "history", from: historyChunkStart(to), to });
+			const chunk = historyChunkStart(to);
+			// A chunk a run left part way resumes at its first unread day.
+			const resume =
+				cursor.history?.to === to ? cursor.history.next : undefined;
+			const from =
+				resume !== undefined && resume > chunk && resume <= to ? resume : chunk;
+			segments.push({
+				kind: "history",
+				from,
+				to,
+				...(from === chunk ? {} : { chunk }),
+			});
+		} else {
+			historyHeld = true;
 		}
 	}
 	// Last, the days to read again: inside the grant, not read above, and from where the last run
@@ -1037,7 +1073,12 @@ export function planDays(
 		grant.until_at === undefined
 			? []
 			: [heldBy(grant.until_at, grant.filed_after ?? 0)];
-	return { cursor, segments, held };
+	return {
+		cursor,
+		segments,
+		held,
+		...(historyHeld ? { historyHeld: true as const } : {}),
+	};
 }
 
 /**
@@ -1084,8 +1125,11 @@ function advance(cursor: DayCursor, segment: Segment, day: string): void {
 		return;
 	}
 	// A history chunk moves the floor only when it completes whole (finishHistoryChunk): a
-	// chunk cut short by pacing or a failure is read again whole on the next run.
-	if (segment.kind === "history") return;
+	// chunk cut short by pacing or a failure keeps the first day it has not read.
+	if (segment.kind === "history") {
+		cursor.history = { to: segment.to, next: addDays(day, 1) };
+		return;
+	}
 	if (segment.kind === "forward") {
 		// Only a contiguous read moves either.
 		if (day === cursor.reread) cursor.reread = addDays(day, 1);
@@ -1115,7 +1159,7 @@ function historyChunkStart(to: string): string {
 }
 
 /**
- * A history chunk read in full: the floor drops to its first day, and the next older chunk is
+ * A history chunk read in full (from its first day, or from the resume point of a cut run): the floor drops to its first day, and the next older chunk is
  * returned to read in the same run while pacing lasts. The chunk that starts at HISTORY_FLOOR
  * exhausts the walk, empty or not, and no chunk follows. A chunk that fails or is deferred never reaches here, so its days are
  * read again and the stream stays incomplete and retryable.
@@ -1124,13 +1168,14 @@ function finishHistoryChunk(
 	cursor: DayCursor,
 	segment: Extract<Segment, { kind: "history" }>,
 ): Segment | null {
-	cursor.floor = segment.from;
-	if (segment.from <= HISTORY_FLOOR) {
+	const start = segment.chunk ?? segment.from;
+	cursor.floor = start;
+	if (start <= HISTORY_FLOOR) {
 		cursor.history_exhausted = true;
 		delete cursor.history;
 		return null;
 	}
-	const to = addDays(segment.from, -1);
+	const to = addDays(start, -1);
 	cursor.history = { to };
 	return { kind: "history", from: historyChunkStart(to), to };
 }
@@ -1661,8 +1706,9 @@ export async function collectGarminBrowser(
 				message: `${dropped} day(s) of unreadable records could not be kept for another try.`,
 			});
 		}
-		// Only after the stream read every day it planned: a failed, deferred or capped read proves no boundary.
-		if (COVERAGE_STREAMS.has(stream) && walk.complete) {
+		// Only after the stream read every day it planned, and none of the history walk is held out of
+		// reach by the grant's until: a failed, deferred or capped read proves no boundary.
+		if (COVERAGE_STREAMS.has(stream) && walk.complete && !plan.historyHeld) {
 			await ctx.emit(
 				buildDetailCoverageMessage({
 					stream,
