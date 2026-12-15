@@ -988,6 +988,10 @@ async function collectItemsForLibrary(
 	let hasMore = true;
 	let pageCount = 0;
 	let bound: number | undefined;
+	// The total the first page reported. A lower total later in the walk
+	// shortens the walk but never the denominator: the items it can no longer
+	// vouch for stay counted as not covered.
+	let firstTotal: number | undefined;
 	let endedIncomplete = false;
 	let shrank = false;
 	const seenInListing = new Set<string>();
@@ -1018,6 +1022,7 @@ async function collectItemsForLibrary(
 			validatedItems.TotalRecordCount,
 		);
 		bound ??= totalCount;
+		firstTotal ??= totalCount;
 		if (totalCount > bound) {
 			// Growth never extends the walk; the extra rows are for the next run.
 			endedIncomplete = true;
@@ -1105,13 +1110,13 @@ async function collectItemsForLibrary(
 		pageCount += 1;
 	}
 
-	// `bound` is the first page's `TotalRecordCount` — the source's own
-	// inventory size for this library when the walk began, and the pagination
-	// stop above. A library that paginated at least once always has it; the
-	// `?? 0` only covers the unreachable no-page case (the loop runs at least
-	// once and throws when the field is missing).
+	// `considered` is the first page's `TotalRecordCount`: the source's own
+	// inventory size for this library when the walk began. A library that
+	// paginated at least once always has it; the `?? 0` only covers the
+	// unreachable no-page case (the loop runs at least once and throws when the
+	// field is missing).
 	return {
-		considered: bound ?? 0,
+		considered: firstTotal ?? 0,
 		covered: coveredIds.size,
 		unreadablePlaybackTimes,
 		endedIncomplete,

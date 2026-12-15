@@ -665,7 +665,17 @@ async function runItemsWalk(
 		await collect(ctx).catch((e) => {
 			threw = String((e as Error).message ?? e);
 		});
-		return { threw, ...itemsStateOrSkip(messages) };
+		const coverage = messages.find(
+			(m) => m.type === "DETAIL_COVERAGE" && m.stream === "items",
+		);
+		return {
+			threw,
+			coverage:
+				coverage?.type === "DETAIL_COVERAGE"
+					? { considered: coverage.considered, covered: coverage.covered }
+					: undefined,
+			...itemsStateOrSkip(messages),
+		};
 	} finally {
 		await server.stop();
 	}
@@ -699,6 +709,9 @@ for (const [name, deleted] of [
 			action: "retry_by_runtime",
 			retryable: true,
 		});
+		// The first page said 3 items; a shrunken total never lowers that
+		// denominator, so two items read of three reported is not complete.
+		assert.deepEqual(run.coverage, { considered: 3, covered: 2 });
 	});
 }
 
