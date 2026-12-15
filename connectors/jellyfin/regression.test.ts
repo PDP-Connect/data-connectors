@@ -314,8 +314,8 @@ test("regression: distinct pages that happen to share a first item ID must still
 		const itemRecords = records.filter((r) => r.stream === "items");
 		assert.equal(
 			itemRecords.length,
-			1000,
-			`Should emit all 1000 items, got ${itemRecords.length}`,
+			999,
+			`Should emit each distinct item once (the shared first item is one item), got ${itemRecords.length}`,
 		);
 		const coverage = messages.find(
 			(
@@ -363,7 +363,7 @@ test("a short library keeps items partial even when another returns extra IDs", 
 		await collect(ctx);
 		assert.deepEqual(
 			records.map(({ data }) => data.id),
-			["a", "a", "b", "c"],
+			["a", "b", "c"],
 		);
 		assert.ok(
 			messages.every(

@@ -896,3 +896,205 @@ test("item projection emits an image path only when a primary tag exists", () =>
 		"/Items/fixture-item/Images/Primary?tag=fixture-tag",
 	);
 });
+
+test("e2e: items copies every episode, season, album and track, once each, across pages", async () => {
+	// A TV library holding one series with 2 seasons of 3 episodes, a music
+	// library holding a folder with one album of 4 tracks, and a second view
+	// of the TV library returning the same series again. The fake server
+	// mirrors Jellyfin's Items semantics: without Recursive=true only the
+	// direct children of ParentId come back, so a top-level-only read emits
+	// just the series and the music folder and this test fails. Pages are
+	// capped at 2 items however large Limit is, so every library's results
+	// span several StartIndex pages.
+	interface FakeItem {
+		AlbumId?: string;
+		Id: string;
+		Name: string;
+		ParentId: string;
+		SeasonId?: string;
+		SeriesId?: string;
+		Type: string;
+	}
+	const episode = (n: number, season: number): FakeItem => ({
+		Id: `episode-${n}`,
+		Name: `Episode ${n}`,
+		ParentId: `season-${season}`,
+		SeasonId: `season-${season}`,
+		SeriesId: "series-1",
+		Type: "Episode",
+	});
+	const track = (n: number): FakeItem => ({
+		AlbumId: "album-1",
+		Id: `track-${n}`,
+		Name: `Track ${n}`,
+		ParentId: "album-1",
+		Type: "Audio",
+	});
+	const items: FakeItem[] = [
+		{ Id: "series-1", Name: "Series", ParentId: "lib-tv", Type: "Series" },
+		{
+			Id: "season-1",
+			Name: "Season 1",
+			ParentId: "series-1",
+			SeriesId: "series-1",
+			Type: "Season",
+		},
+		{
+			Id: "season-2",
+			Name: "Season 2",
+			ParentId: "series-1",
+			SeriesId: "series-1",
+			Type: "Season",
+		},
+		episode(1, 1),
+		episode(2, 1),
+		episode(3, 1),
+		episode(4, 2),
+		episode(5, 2),
+		episode(6, 2),
+		{ Id: "folder-1", Name: "Music", ParentId: "lib-music", Type: "Folder" },
+		{
+			Id: "album-1",
+			Name: "Album",
+			ParentId: "folder-1",
+			Type: "MusicAlbum",
+		},
+		track(1),
+		track(2),
+		track(3),
+		track(4),
+	];
+	const childrenOf = (parentId: string): FakeItem[] =>
+		parentId === "lib-tv-again"
+			? items.filter((item) => item.Id === "series-1")
+			: items.filter((item) => item.ParentId === parentId);
+	const descendantsOf = (parentId: string): FakeItem[] => {
+		const found: FakeItem[] = [];
+		const queue = childrenOf(parentId);
+		while (queue.length > 0) {
+			const item = queue.shift() as FakeItem;
+			if (found.some((seen) => seen.Id === item.Id)) {
+				continue;
+			}
+			found.push(item);
+			queue.push(...childrenOf(item.Id));
+		}
+		return found;
+	};
+	const itemRequests: string[] = [];
+	const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+		const path = req.url || "";
+		const json = (body: unknown) => {
+			res.writeHead(200, { "Content-Type": "application/json" });
+			res.end(JSON.stringify(body));
+		};
+		if (path === "/System/Info") {
+			json({ Id: "test", ServerName: "Test", Version: "10.11.11" });
+			return;
+		}
+		if (path === "/Users") {
+			json([{ Id: "test-user-123", Name: "TestUser" }]);
+			return;
+		}
+		if (path === "/Users/test-user-123/Views") {
+			json({
+				Items: [
+					{ Id: "lib-tv", Name: "TV", CollectionType: "tvshows" },
+					{ Id: "lib-music", Name: "Music", CollectionType: "music" },
+					{ Id: "lib-tv-again", Name: "TV again", CollectionType: "tvshows" },
+				],
+			});
+			return;
+		}
+		if (path.includes("/Users/test-user-123/Items")) {
+			itemRequests.push(path);
+			const url = new URL(path, "http://localhost");
+			const parentId = url.searchParams.get("ParentId") || "";
+			const startIndex = Number.parseInt(
+				url.searchParams.get("StartIndex") || "0",
+				10,
+			);
+			const matching =
+				url.searchParams.get("Recursive") === "true"
+					? descendantsOf(parentId)
+					: childrenOf(parentId);
+			json({
+				Items: matching.slice(startIndex, startIndex + 2),
+				TotalRecordCount: matching.length,
+			});
+			return;
+		}
+		res.writeHead(404);
+		res.end("Not found");
+	});
+	const baseUrl: string = await new Promise((resolve, reject) => {
+		server.listen(0, "127.0.0.1", () => {
+			const address = server.address() as { port: number };
+			resolve(`http://127.0.0.1:${address.port}`);
+		});
+		server.on("error", reject);
+	});
+
+	try {
+		const { ctx, messages, records } = makeContext({
+			credentials: { base_url: baseUrl, secret: "test-key" },
+			streams: [{ name: "items" }],
+		});
+		await collect(ctx);
+
+		const emitted = records
+			.filter((r) => r.stream === "items")
+			.map((r) => r.data);
+		const byId = new Map(emitted.map((item) => [item.id, item]));
+		assert.equal(
+			emitted.length,
+			byId.size,
+			"each item is emitted exactly once, even when two views return it",
+		);
+		assert.deepEqual(
+			[...byId.keys()].sort(),
+			items.map((item) => item.Id).sort(),
+			"every series, season, episode, folder, album and track is copied",
+		);
+		// Results span pages: 9 TV items + 6 music items + 9 repeated TV items
+		// at 2 per page cannot fit in one request per library.
+		assert.ok(
+			itemRequests.length > 3,
+			`expected paged Items requests, got ${itemRequests.length}`,
+		);
+
+		assert.equal(byId.get("series-1")?.parent_id, "lib-tv");
+		assert.equal(byId.get("season-1")?.series_id, "series-1");
+		assert.equal(byId.get("season-1")?.parent_id, "series-1");
+		assert.equal(byId.get("season-1")?.season_id, null);
+		assert.equal(byId.get("episode-1")?.series_id, "series-1");
+		assert.equal(byId.get("episode-1")?.season_id, "season-1");
+		assert.equal(byId.get("episode-1")?.parent_id, "season-1");
+		assert.equal(byId.get("episode-1")?.album_id, null);
+		assert.equal(byId.get("episode-6")?.season_id, "season-2");
+		assert.equal(byId.get("album-1")?.parent_id, "folder-1");
+		assert.equal(byId.get("track-1")?.album_id, "album-1");
+		assert.equal(byId.get("track-1")?.parent_id, "album-1");
+		assert.equal(byId.get("track-1")?.series_id, null);
+		assert.equal(byId.get("track-4")?.type, "Audio");
+
+		// The repeated view's items are already copied, not missing: coverage
+		// still accounts for every item each library reported, and the stream
+		// is not left incomplete.
+		const coverage = messages.find(
+			(
+				message,
+			): message is Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }> =>
+				message.type === "DETAIL_COVERAGE" && message.stream === "items",
+		);
+		assert.ok(coverage, "expected items DETAIL_COVERAGE");
+		assert.equal(coverage.considered, 24);
+		assert.equal(coverage.covered, 24);
+		assert.ok(
+			!messages.some((m) => m.type === "SKIP_RESULT" && m.stream === "items"),
+			"a complete recursive copy is not reported incomplete",
+		);
+	} finally {
+		await new Promise((resolve) => server.close(() => resolve(undefined)));
+	}
+});

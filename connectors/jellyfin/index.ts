@@ -24,7 +24,8 @@
  * Emits RECORD/STATE/DONE messages over stdout; reads START from stdin.
  *
  * Streams:
- *   libraries (Views, full inventory), items (paginated full inventory per run)
+ *   libraries (Views, full inventory), items (recursive full inventory per
+ *     run: series, seasons, episodes, albums and tracks, not only top level)
  *
  * State shape:
  *   {
@@ -46,7 +47,8 @@
  *     key has no such context and 400s here — see jellyfin/jellyfin#14559 —
  *     but a user-scoped token might succeed)
  *   GET /Users/{userId}/Views — libraries
- *   GET /Users/{userId}/Items — paginated items (StartIndex, Limit=500 max)
+ *   GET /Users/{userId}/Items — recursive paginated items (Recursive=true,
+ *     StartIndex, Limit=500 max)
  *
  * Playback metadata (core API, no plugin):
  *   LastPlayedDate (single timestamp, nullable), PlayCount (integer), Played (boolean).
@@ -641,6 +643,15 @@ function normalizePlaybackState(
 }
 
 /**
+ * A parent link Jellyfin reports on an item (ParentId, SeriesId, SeasonId,
+ * AlbumId), or null when it is absent or not a usable id — absence is
+ * preserved honestly rather than filled with a guessed parent.
+ */
+function parentLinkId(value: unknown): string | null {
+	return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+/**
  * Build an items record from a Jellyfin Item with UserData and library_id.
  */
 export function itemRecord(
@@ -693,6 +704,10 @@ export function itemRecord(
 		release_date: normalizeReleaseDate(item.PremiereDate),
 		provider_ids: providerIds,
 		production_year: (item.ProductionYear ?? null) as number | null,
+		parent_id: parentLinkId(item.ParentId),
+		series_id: parentLinkId(item.SeriesId),
+		season_id: parentLinkId(item.SeasonId),
+		album_id: parentLinkId(item.AlbumId),
 	};
 }
 
@@ -923,11 +938,12 @@ async function collectLibraries(
 	});
 }
 
-/** Paginate a single library's items (500/page), guarding against non-advancing and runaway pagination. */
+/** Paginate every item in a single library (Recursive=true, 500/page), guarding against non-advancing and runaway pagination. `seenItemIds` is shared across libraries so an item two libraries or views both return is emitted once, under the first library that returned it; it still counts toward each library's reported total. */
 async function collectItemsForLibrary(
 	conn: JellyfinConn,
 	libraryId: string,
 	ctx: Pick<CollectContext, "emitRecord">,
+	seenItemIds: Set<string>,
 ): Promise<{
 	considered: number;
 	covered: number;
@@ -953,7 +969,7 @@ async function collectItemsForLibrary(
 			);
 		}
 
-		const itemsPath = `Users/${conn.userId}/Items?ParentId=${libraryId}&StartIndex=${startIndex}&Limit=${pageSize}`;
+		const itemsPath = `Users/${conn.userId}/Items?ParentId=${libraryId}&Recursive=true&StartIndex=${startIndex}&Limit=${pageSize}`;
 		const itemsResp = await jellyfinRequest<{
 			Items: unknown[];
 			TotalRecordCount?: unknown;
@@ -993,7 +1009,13 @@ async function collectItemsForLibrary(
 
 		for (const item of pageItems) {
 			const rec = itemRecord(item as Record<string, unknown>, libraryId);
+			const alreadyEmitted =
+				typeof rec.id === "string" && seenItemIds.has(rec.id);
+			if (typeof rec.id === "string") {
+				seenItemIds.add(rec.id);
+			}
 			if (
+				!alreadyEmitted &&
 				item.UserData?.LastPlayedDate != null &&
 				rec.last_played_date === null
 			) {
@@ -1002,7 +1024,9 @@ async function collectItemsForLibrary(
 			if (typeof rec.id === "string" && validateRecord("items", rec).ok) {
 				coveredIds.add(rec.id);
 			}
-			await emitRecord("items", rec);
+			if (!alreadyEmitted) {
+				await emitRecord("items", rec);
+			}
 		}
 
 		lastPageFingerprint = currentPageFingerprint;
@@ -1044,6 +1068,8 @@ async function collectItems(
 	let totalItemsCovered = 0;
 	let totalItemsConsidered = 0;
 	let unreadablePlaybackTimes = 0;
+	// One emission per item id across every library and view in this run.
+	const seenItemIds = new Set<string>();
 
 	for (const view of views) {
 		const libraryId = (view as Record<string, string>)?.Id;
@@ -1052,7 +1078,12 @@ async function collectItems(
 		}
 
 		await progress("Fetching items from library", { stream: "items" });
-		const library = await collectItemsForLibrary(conn, libraryId, ctx);
+		const library = await collectItemsForLibrary(
+			conn,
+			libraryId,
+			ctx,
+			seenItemIds,
+		);
 		// Extra IDs from this library cannot cover positions in another library.
 		totalItemsCovered += Math.min(library.covered, library.considered);
 		totalItemsConsidered += library.considered;
@@ -1084,8 +1115,10 @@ async function collectItems(
 	// The denominator is the sum of each library's source-reported
 	// `TotalRecordCount`, measured at the pagination site and independent of what
 	// was emitted. `items` has no unchanged-suppression lane — every paged item is
-	// emitted. Coverage counts distinct schema-valid IDs up to each library's
-	// reported total. A short library keeps the stream partial.
+	// emitted once, deduplicated across libraries and views. Coverage counts
+	// distinct schema-valid IDs up to each library's reported total, so an item
+	// a second view returns again still covers that view's total. A short
+	// library keeps the stream partial.
 	await emit(
 		buildDetailCoverageMessage({
 			stream: "items",
