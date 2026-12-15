@@ -201,6 +201,8 @@ interface ListPass {
 	items: UsageListItem[];
 	pages: number;
 	outcome: ListOutcome;
+	/** First page not read contiguously; the resume point when incomplete. */
+	nextPage: number;
 }
 
 /**
@@ -213,11 +215,18 @@ export async function walkConversationList(
 	deps: StreamDeps,
 	hooks: UsageStreamHooks,
 	limit: Limiter,
-	opts: { archived: boolean; workers?: number },
+	opts: {
+		archived: boolean;
+		workers?: number | undefined;
+		startPage?: number;
+		maxPages?: number;
+	},
 ): Promise<ListPass> {
+	const startPage = opts.startPage ?? 0;
+	const pageLimit = startPage + (opts.maxPages ?? LIST_MAX_PAGES);
 	const pages = new Map<number, ConversationListPage>();
 	const failures = new Map<number, ListOutcome>();
-	let next = 0;
+	let next = startPage;
 	let endAt = Number.POSITIVE_INFINITY;
 	let wallClockStop = false;
 	const firstFailure = (): number =>
@@ -225,7 +234,7 @@ export async function walkConversationList(
 	const worker = async (): Promise<void> => {
 		for (;;) {
 			const i = next;
-			if (i > endAt || i >= firstFailure() || i >= LIST_MAX_PAGES) return;
+			if (i > endAt || i >= firstFailure() || i >= pageLimit) return;
 			if (deps.runBudget?.reason() === "max_wall_clock") {
 				wallClockStop = true;
 				return;
@@ -239,7 +248,7 @@ export async function walkConversationList(
 			if (!page) {
 				failures.set(
 					i,
-					i === 0 && isUnavailable(r)
+					i === 0 && startPage === 0 && isUnavailable(r)
 						? "not_available"
 						: r.kind === "error" && r.cls === "deferred"
 							? "deferred"
@@ -258,7 +267,11 @@ export async function walkConversationList(
 	);
 	const failedAt = firstFailure();
 	const ordered: ConversationListPage[] = [];
-	for (let i = 0; i <= Math.min(endAt, failedAt - 1, LIST_MAX_PAGES - 1); i++) {
+	for (
+		let i = startPage;
+		i <= Math.min(endAt, failedAt - 1, pageLimit - 1);
+		i++
+	) {
 		const page = pages.get(i);
 		if (!page) break;
 		ordered.push(page);
@@ -273,14 +286,21 @@ export async function walkConversationList(
 	}
 	const items = [...byId.values()];
 	const outcome: ListOutcome =
-		failedAt <= endAt
+		// No failure leaves failedAt at Infinity, which would equal an unset
+		// endAt and read a walk that hit its page limit as a failure.
+		failures.size > 0 && failedAt <= endAt
 			? (failures.get(failedAt) ?? "failed")
 			: endAt !== Number.POSITIVE_INFINITY
 				? "complete"
 				: wallClockStop
 					? "deferred"
 					: "capped";
-	return { items, pages: pages.size, outcome };
+	return {
+		items,
+		pages: pages.size,
+		outcome,
+		nextPage: startPage + ordered.length,
+	};
 }
 
 interface ProjectPass {
@@ -414,13 +434,26 @@ export async function walkProjectConversations(
 	};
 }
 
+type SharedOutcome = "complete" | "not_available" | "capped" | "failed";
+
+interface SharedPass {
+	/** Null only when the listing is not served, so the count is unknown. */
+	ids: Set<string> | null;
+	outcome: SharedOutcome;
+	/** First page not read; the resume point when incomplete. */
+	nextPage: number;
+}
+
 async function readSharedIds(
 	deps: StreamDeps,
 	hooks: UsageStreamHooks,
 	limit: Limiter,
-): Promise<Set<string> | null> {
+	opts: { startPage?: number; maxPages?: number } = {},
+): Promise<SharedPass> {
+	const startPage = opts.startPage ?? 0;
+	const pageLimit = startPage + (opts.maxPages ?? SHARED_MAX_PAGES);
 	const ids = new Set<string>();
-	for (let page = 0; page < SHARED_MAX_PAGES; page += 1) {
+	for (let page = startPage; page < pageLimit; page += 1) {
 		const r = await limit(() =>
 			fetchProjected(
 				deps,
@@ -429,11 +462,12 @@ async function readSharedIds(
 				"shared_conversation_ids",
 			),
 		);
-		if (r.kind === "status" && r.status === 404) return ids;
-		if (r.kind !== "ok") return null;
+		if (page === 0 && startPage === 0 && isUnavailable(r))
+			return { ids: null, outcome: "not_available", nextPage: page };
+		if (r.kind !== "ok") return { ids, outcome: "failed", nextPage: page };
 		const j = r.json as { items?: unknown; total?: unknown } | null;
 		const items = Array.isArray(j?.items) ? j.items : null;
-		if (!items) return null;
+		if (!items) return { ids, outcome: "failed", nextPage: page };
 		for (const item of items) {
 			const id = (item as { conversation_id?: unknown } | null)
 				?.conversation_id;
@@ -444,10 +478,11 @@ async function readSharedIds(
 			items.length < SHARED_PAGE_LIMIT ||
 			(total !== null && (page + 1) * SHARED_PAGE_LIMIT >= total)
 		)
-			return ids;
+			return { ids, outcome: "complete", nextPage: page + 1 };
 	}
-	// More shares than the page cap: the flag would under-report.
-	return null;
+	// Past this run's page limit the rest is not dropped: the caller persists
+	// these ids and the next page, and the next run continues from there.
+	return { ids, outcome: "capped", nextPage: pageLimit };
 }
 
 // ─── Detail ───────────────────────────────────────────────────────────
@@ -793,7 +828,8 @@ async function runAccountProfile(
 			type: "SKIP_RESULT",
 			stream: "account_profile",
 			reason: "http_error",
-			message: "The account profile was read in part, but memory settings could not be read",
+			message:
+				"The account profile was read in part, but memory settings could not be read",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 		return;
@@ -828,6 +864,199 @@ function listSkipReason(
 	}
 }
 
+// ─── Resume across runs ────────────────────────────────────────────────
+// A listing longer than one run's page limit is never silently cut and
+// never restarted from zero forever: the items read so far and the first
+// unread page persist in the usage_summary STATE cursor, the next run
+// re-reads the head page for new items, then continues the tail, and the
+// summary stays withheld (reported incomplete) until every listing reaches
+// its terminal page. Items are the text-free list projection only.
+
+interface ListResume {
+	nextPage: number;
+	items: UsageListItem[];
+}
+
+interface UsageResume {
+	main?: ListResume | undefined;
+	archived?: ListResume | undefined;
+	shared?: { nextPage: number; ids: string[] };
+}
+
+const numOrNull = (v: unknown): number | null =>
+	typeof v === "number" && Number.isFinite(v) ? v : null;
+const boolOrNull = (v: unknown): boolean | null =>
+	typeof v === "boolean" ? v : null;
+const strOrNull = (v: unknown): string | null =>
+	typeof v === "string" ? v : null;
+
+function readListResume(raw: unknown): ListResume | undefined {
+	if (!isRecord(raw)) return undefined;
+	const nextPage = raw.next_page;
+	if (
+		typeof nextPage !== "number" ||
+		!Number.isSafeInteger(nextPage) ||
+		nextPage <= 0 ||
+		!Array.isArray(raw.items)
+	)
+		return undefined;
+	const items: UsageListItem[] = [];
+	for (const it of raw.items) {
+		if (!isRecord(it) || typeof it.id !== "string") return undefined;
+		items.push({
+			id: it.id,
+			create_time: numOrNull(it.create_time),
+			update_time: numOrNull(it.update_time),
+			latest_assistant_turn_at: numOrNull(it.latest_assistant_turn_at),
+			is_pinned: boolOrNull(it.is_pinned),
+			gizmo_id: strOrNull(it.gizmo_id),
+			template_id: strOrNull(it.template_id),
+			is_archived: boolOrNull(it.is_archived),
+			is_temporary_chat: boolOrNull(it.is_temporary_chat),
+			is_do_not_remember: boolOrNull(it.is_do_not_remember),
+			is_automation: boolOrNull(it.is_automation),
+			in_workspace: boolOrNull(it.in_workspace),
+		});
+	}
+	return { nextPage, items };
+}
+
+function readUsageResume(state: CollectContext["state"]): UsageResume {
+	const cursor = state.usage_summary;
+	if (!isRecord(cursor) || !isRecord(cursor.usage_resume)) return {};
+	const raw = cursor.usage_resume;
+	const resume: UsageResume = {
+		main: readListResume(raw.main),
+		archived: readListResume(raw.archived),
+	};
+	const shared = raw.shared;
+	if (
+		isRecord(shared) &&
+		typeof shared.next_page === "number" &&
+		Number.isSafeInteger(shared.next_page) &&
+		shared.next_page > 0 &&
+		Array.isArray(shared.ids) &&
+		shared.ids.every((id) => typeof id === "string")
+	)
+		resume.shared = {
+			nextPage: shared.next_page,
+			ids: shared.ids as string[],
+		};
+	return resume;
+}
+
+function usageResumeState(resume: UsageResume): Record<string, unknown> {
+	const list = (r: ListResume) => ({ next_page: r.nextPage, items: r.items });
+	return {
+		...(resume.main ? { main: list(resume.main) } : {}),
+		...(resume.archived ? { archived: list(resume.archived) } : {}),
+		...(resume.shared
+			? {
+					shared: {
+						next_page: resume.shared.nextPage,
+						ids: resume.shared.ids,
+					},
+				}
+			: {}),
+	};
+}
+
+function mergeItems(
+	...groups: ReadonlyArray<readonly UsageListItem[]>
+): UsageListItem[] {
+	const byId = new Map<string, UsageListItem>();
+	for (const group of groups)
+		for (const item of group) {
+			const seen = byId.get(item.id);
+			byId.set(item.id, seen ? mergeListItems(seen, item) : item);
+		}
+	return [...byId.values()];
+}
+
+/** One listing, resuming a prior run's tail after re-reading the head. */
+async function walkListResumed(
+	deps: StreamDeps,
+	hooks: UsageStreamHooks,
+	limit: Limiter,
+	archived: boolean,
+	resume: ListResume | undefined,
+): Promise<ListPass> {
+	const workers = archived ? 1 : undefined;
+	if (!resume)
+		return walkConversationList(deps, hooks, limit, { archived, workers });
+	const head = await walkConversationList(deps, hooks, limit, {
+		archived,
+		workers: 1,
+		maxPages: 1,
+	});
+	// The whole listing now fits on the head page; accumulated items are gone.
+	if (head.outcome === "complete") return head;
+	if (head.outcome !== "capped")
+		return {
+			items: mergeItems(resume.items, head.items),
+			pages: head.pages,
+			outcome: head.outcome,
+			nextPage: resume.nextPage,
+		};
+	const tail = await walkConversationList(deps, hooks, limit, {
+		archived,
+		workers,
+		startPage: resume.nextPage,
+	});
+	return {
+		items: mergeItems(resume.items, head.items, tail.items),
+		pages: head.pages + tail.pages,
+		outcome: tail.outcome,
+		nextPage: tail.nextPage,
+	};
+}
+
+async function readSharedResumed(
+	deps: StreamDeps,
+	hooks: UsageStreamHooks,
+	limit: Limiter,
+	resume: UsageResume["shared"],
+): Promise<SharedPass> {
+	if (!resume) return readSharedIds(deps, hooks, limit);
+	const head = await readSharedIds(deps, hooks, limit, { maxPages: 1 });
+	if (head.outcome === "complete" || head.outcome === "not_available")
+		return head;
+	if (head.outcome === "failed")
+		return {
+			ids: new Set([...resume.ids, ...(head.ids ?? [])]),
+			outcome: "failed",
+			nextPage: resume.nextPage,
+		};
+	const tail = await readSharedIds(deps, hooks, limit, {
+		startPage: resume.nextPage,
+	});
+	return {
+		ids: new Set([...resume.ids, ...(head.ids ?? []), ...(tail.ids ?? [])]),
+		outcome: tail.outcome,
+		nextPage: tail.nextPage,
+	};
+}
+
+/** STATE preserving fingerprints (no prune) plus any resume still owed. */
+async function emitResumeState(
+	deps: StreamDeps,
+	state: CollectContext["state"],
+	resume: UsageResume,
+): Promise<void> {
+	const cursor = openFingerprintCursor(state.usage_summary);
+	await deps.emit({
+		type: "STATE",
+		stream: "usage_summary",
+		cursor: {
+			fetched_at: deps.emittedAt ?? nowIso(),
+			fingerprints: cursor.toState(),
+			...(Object.keys(resume).length > 0
+				? { usage_resume: usageResumeState(resume) }
+				: {}),
+		},
+	});
+}
+
 async function runUsageSummary(
 	deps: StreamDeps,
 	state: CollectContext["state"],
@@ -843,32 +1072,72 @@ async function runUsageSummary(
 	});
 
 	// 1. Lists, project lists and shares, sharing one in-flight limit.
+	// A prior run's unfinished listing resumes from its persisted page after
+	// a head re-read, so new items are seen and the tail is not starved.
 	const limit = createLimiter(REQUESTS_IN_FLIGHT);
-	const [main, archived, sharedIds, projectPass] = await Promise.all([
-		walkConversationList(deps, hooks, limit, { archived: false }),
-		walkConversationList(deps, hooks, limit, { archived: true, workers: 1 }),
-		readSharedIds(deps, hooks, limit),
+	const priorResume = stateless ? {} : readUsageResume(state);
+	const [main, archived, shared, projectPass] = await Promise.all([
+		walkListResumed(deps, hooks, limit, false, priorResume.main),
+		walkListResumed(deps, hooks, limit, true, priorResume.archived),
+		readSharedResumed(deps, hooks, limit, priorResume.shared),
 		sidebar.then((s) => walkProjectConversations(deps, hooks, limit, s)),
 	]);
 	const archivedRead = archived.outcome === "complete";
-	// A truncated list proves nothing about the account as a whole, so the
-	// summary is withheld rather than built from part of it.
-	if (
-		main.outcome !== "complete" ||
-		!(archivedRead || archived.outcome === "not_available")
-	) {
+	const mainDone = main.outcome === "complete";
+	const archivedDone = archivedRead || archived.outcome === "not_available";
+	const sharedDone =
+		shared.outcome === "complete" || shared.outcome === "not_available";
+	// A truncated listing proves nothing about the account as a whole, so the
+	// summary is withheld and reported incomplete; what was read persists as
+	// a resume point instead of being dropped or silently certified.
+	if (!mainDone || !archivedDone || !sharedDone) {
+		if (!stateless) {
+			const resume: UsageResume = {
+				...(mainDone
+					? {}
+					: { main: { nextPage: main.nextPage, items: main.items } }),
+				...(archivedDone
+					? {}
+					: {
+							archived: {
+								nextPage: archived.nextPage,
+								items: archived.items,
+							},
+						}),
+				...(sharedDone
+					? {}
+					: {
+							shared: {
+								nextPage: shared.nextPage,
+								ids: [...(shared.ids ?? [])],
+							},
+						}),
+			};
+			await emitResumeState(deps, state, resume);
+		}
+		// With a resume point saved, this is a deferral the runtime retries,
+		// which is the only skip form the phone host keeps a checkpoint
+		// behind. A stateless run cannot save one, so it keeps the older
+		// reasons.
 		await deps.emit({
 			type: "SKIP_RESULT",
 			stream: "usage_summary",
-			reason: listSkipReason(
-				main.outcome !== "complete" ? main.outcome : archived.outcome,
-			),
+			reason: stateless
+				? listSkipReason(
+						!mainDone
+							? main.outcome
+							: !archivedDone
+								? archived.outcome
+								: "failed",
+					)
+				: "usage_list_deferred",
 			message:
-				"The conversation list was not read completely, so no summary was built this run",
+				"Your conversation list was not read completely, so this summary will finish on a later sync.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 		return;
 	}
+	const sharedIds = shared.ids;
 	// Listings overlap; merge copies of one conversation field by field.
 	const byId = new Map<string, UsageListItem>();
 	for (const c of [...main.items, ...archived.items]) {
@@ -908,7 +1177,9 @@ async function runUsageSummary(
 		};
 	});
 
-	const listingComplete = projectPass.failed === 0 &&
+	const listingComplete =
+		sharedDone &&
+		projectPass.failed === 0 &&
 		!projectPass.truncated &&
 		(projectPass.sidebar === "ok" || projectPass.sidebar === "not_available");
 	const summary = buildUsageSummaryRecord({
@@ -936,7 +1207,9 @@ async function runUsageSummary(
 		),
 	});
 	if (!listingComplete) {
-		// Keep the partial observation, but do not checkpoint or certify a full scan.
+		// Keep the partial observation, but do not checkpoint or certify a full
+		// scan. The listings themselves finished, so any resume is cleared.
+		if (!stateless) await emitResumeState(deps, state, {});
 		await deps.emitRecord("usage_summary", summary);
 		return;
 	}

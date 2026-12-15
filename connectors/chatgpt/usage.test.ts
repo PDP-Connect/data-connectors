@@ -161,6 +161,8 @@ interface SiteOptions {
 	projectEcho?: boolean;
 	/** /shared_conversations answers 500 (is_shared becomes null). */
 	sharesDown?: boolean;
+	/** Shared conversation ids, paged by offset like the real listing. */
+	shared?: string[];
 }
 
 function listRoute(opts: SiteOptions): Route {
@@ -216,20 +218,21 @@ function siteRoutes(opts: SiteOptions = {}): Record<string, Route> {
 				? json(detailFor(id))
 				: json({ detail: "CANARY not found" }, 404);
 		},
-		"/shared_conversations": () =>
-			opts.sharesDown
-				? json({ detail: "down" }, 500)
-				: json({
-						items: [
-							{
-								id: "share-CANARY",
-								conversation_id: CANARY_ID,
-								title: "CANARY share title",
-								share_url: "https://chatgpt.com/share/CANARY",
-							},
-						],
-						total: 1,
-					}),
+		"/shared_conversations": (_init, url) => {
+			if (opts.sharesDown) return json({ detail: "down" }, 500);
+			const offset = Number(url.searchParams.get("offset") ?? 0);
+			const limit = Number(url.searchParams.get("limit") ?? 100);
+			const ids = opts.shared ?? [CANARY_ID];
+			return json({
+				items: ids.slice(offset, offset + limit).map((id) => ({
+					id: "share-CANARY",
+					conversation_id: id,
+					title: "CANARY share title",
+					share_url: "https://chatgpt.com/share/CANARY",
+				})),
+				total: ids.length,
+			});
+		},
 		"/me": () => json(ENDPOINTS.me),
 		"/accounts/check/v4-2023-04-27": () => json(ACCOUNTS_CHECK),
 		"/settings/beta_features": () => json(ENDPOINTS.beta_features),
@@ -1249,13 +1252,117 @@ test("a failed list page withholds the summary and marks it partial", async () =
 			(m as { stream?: string }).stream,
 			(m as { reason?: string }).reason,
 		]),
-		[["usage_summary", "conversation_list_unstable"]],
+		[["usage_summary", "usage_list_deferred"]],
 	);
-	// No STATE is written for a withheld summary.
+	// The withheld summary persists a resume point at the failed page, so
+	// the next run continues there instead of restarting or dropping it.
+	const states = harness.protocolMessages.filter((m) => m.type === "STATE");
+	assert.equal(states.length, 1);
+	const cursor = (states[0] as { cursor?: Record<string, unknown> }).cursor;
+	const resume = sub(cursor, "usage_resume");
+	assert.equal(sub(resume, "main").next_page, 1);
+});
+
+/** The usage_summary STATE cursor a run emitted, for feeding the next run. */
+function usageStateCursor(
+	h: ReturnType<typeof makeRecordingEmit>,
+): Record<string, unknown> {
+	const states = h.protocolMessages.filter(
+		(m) => m.type === "STATE" && m.stream === "usage_summary",
+	);
+	const cursor = (states.at(-1) as { cursor?: unknown } | undefined)?.cursor;
+	assert.ok(typeof cursor === "object" && cursor !== null, "STATE cursor");
+	return cursor as Record<string, unknown>;
+}
+
+test("a usage list past one run's page limit resumes and finishes next run", async () => {
+	process.env[CHATGPT_USAGE_DETAIL_ENV] = "none";
+	const first = runHarness(["usage_summary"], {
+		site: { conversations: many(30_100) },
+	});
+	await first.run();
+	// Reported incomplete, never silently cut or certified complete.
+	assert.equal(records(first.harness, "usage_summary").length, 0);
+	const skips = first.harness.protocolMessages.filter(
+		(m) => m.type === "SKIP_RESULT",
+	);
+	assert.deepEqual(
+		skips.map((m) => (m as { reason?: string }).reason),
+		["usage_list_deferred"],
+	);
 	assert.equal(
-		harness.protocolMessages.filter((m) => m.type === "STATE").length,
+		first.harness.protocolMessages.filter(
+			(m) => m.type === "DETAIL_COVERAGE",
+		).length,
 		0,
 	);
+	const resume = sub(usageStateCursor(first.harness), "usage_resume");
+	assert.equal(sub(resume, "main").next_page, 300);
+	assert.equal((sub(resume, "main").items as unknown[]).length, 30_000);
+
+	// A new conversation arrives at the head between runs; the second run
+	// re-reads the head, continues the tail past 30,000, and completes.
+	const second = runHarness(["usage_summary"], {
+		site: {
+			conversations: [
+				rawListItem(0, { id: rawConvId(40_000) }),
+				...many(30_100),
+			],
+		},
+		state: { usage_summary: usageStateCursor(first.harness) },
+	});
+	await second.run();
+	const [summary] = records(second.harness, "usage_summary");
+	assert.ok(summary);
+	assert.equal(sub(summary, "totals").conversations, 30_101);
+	assert.equal(sub(summary, "coverage").listing_complete, true);
+	assert.equal(usageStateCursor(second.harness).usage_resume, undefined);
+	assert.equal(
+		second.harness.protocolMessages.filter(
+			(m) => m.type === "DETAIL_COVERAGE",
+		).length,
+		1,
+	);
+});
+
+test("shared conversations past one run's page limit resume and finish next run", async () => {
+	process.env[CHATGPT_USAGE_DETAIL_ENV] = "none";
+	const shared = Array.from({ length: 5_100 }, (_, i) => rawConvId(i));
+	const first = runHarness(["usage_summary"], {
+		site: { conversations: many(5_100), shared },
+	});
+	await first.run();
+	// Incomplete and uncertified while shares remain unread: no summary
+	// claiming a full scan with the shared count unknown.
+	assert.equal(records(first.harness, "usage_summary").length, 0);
+	assert.equal(
+		first.harness.protocolMessages.filter(
+			(m) => m.type === "DETAIL_COVERAGE",
+		).length,
+		0,
+	);
+	const resume = sub(usageStateCursor(first.harness), "usage_resume");
+	assert.equal(sub(resume, "shared").next_page, 50);
+	assert.equal((sub(resume, "shared").ids as unknown[]).length, 5_000);
+
+	// A new shared conversation arrives between runs.
+	const second = runHarness(["usage_summary"], {
+		site: {
+			conversations: [
+				rawListItem(0, { id: rawConvId(6_000) }),
+				...many(5_100),
+			],
+			shared: [rawConvId(6_000), ...shared],
+		},
+		state: { usage_summary: usageStateCursor(first.harness) },
+	});
+	await second.run();
+	const [summary] = records(second.harness, "usage_summary");
+	assert.ok(summary);
+	assert.equal(sub(summary, "totals").conversations, 5_101);
+	assert.equal(sub(summary, "totals").shared, 5_101);
+	assert.equal(sub(summary, "coverage").listing_complete, true);
+	assert.equal(usageStateCursor(second.harness).usage_resume, undefined);
 });
 
 test("an unserved batch endpoint falls back to single reads", async () => {
