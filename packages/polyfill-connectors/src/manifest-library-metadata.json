@@ -902,6 +902,7 @@
 				"records_unreadable": "Some activities in your Strava list couldn't be read and were skipped — everything else was collected normally.",
 				"sign_in_required": "Strava needs you to sign in again before this can continue.",
 				"source_limit_reached": "This run reached a source limit. The next run will retry the remaining activity work.",
+				"strava_browser_details_deferred": "Strava activity summaries are saved, but some activities' details are still being collected. The next run continues with them.",
 				"source_unreadable": "Strava answered with a page this connector doesn't recognise, so nothing more was read. Strava may have changed its site — please report this rather than retrying."
 			}
 		}
