@@ -6,6 +6,7 @@ import {
 	chmod,
 	mkdir,
 	mkdtemp,
+	open,
 	readFile,
 	rename,
 	rm,
@@ -25,6 +26,7 @@ import type { EmittedMessage } from "../../packages/polyfill-connectors/src/conn
 import { resolveExecutionRoot } from "../../packages/polyfill-connectors/src/execution-root.ts";
 import { scanLocalJsonl } from "../../packages/polyfill-connectors/src/local-jsonl-cursor.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { makeLocalJsonlTelemetry, scanChildSource } from "./index.ts";
 
 const tempDirs: string[] = [];
 const ENTRYPOINT = connectorEntrypoint("claude_code");
@@ -513,7 +515,7 @@ test("M17: matching legacy mtimes establish rich state without transcript replay
 	assert.equal(
 		(migrated.states.messages as { local_jsonl_cursor_version: number })
 			.local_jsonl_cursor_version,
-		2,
+		3,
 	);
 });
 
@@ -598,7 +600,7 @@ test("M17 live legacy shape: 11,378 mtime entries baseline matching sources whil
 		};
 		assert.equal(
 			cursor.local_jsonl_cursor_version,
-			stream === "messages" ? 2 : 1,
+			stream === "messages" ? 3 : 1,
 			`${stream} writes its current cursor version`,
 		);
 		assert.equal(
@@ -1039,7 +1041,7 @@ test("legacy baseline migration writes bounded private rich state", async () => 
 		file_cursors?: Record<string, unknown>;
 		session_aggregates?: Record<string, unknown>;
 	};
-	assert.equal(childCursor.local_jsonl_cursor_version, 2);
+	assert.equal(childCursor.local_jsonl_cursor_version, 3);
 	assert.equal(Object.keys(childCursor.file_cursors ?? {}).length, 2);
 	assert.equal(
 		Object.keys(sessionCursor.session_aggregates ?? {}).length,
@@ -1354,7 +1356,7 @@ test("M24: Claude mtime touch queues no transcript records while advancing its d
 		assert.equal(
 			(persistedState.messages as { local_jsonl_cursor_version?: number })
 				.local_jsonl_cursor_version,
-			2,
+			3,
 			"first migration commits the current child cursor",
 		);
 		assert.equal(
@@ -2321,7 +2323,7 @@ test("messages cursor v1 (before prose) forces one full re-read that emits prose
 	assert.equal(
 		(rerun.states.messages as { local_jsonl_cursor_version: number })
 			.local_jsonl_cursor_version,
-		2,
+		3,
 	);
 
 	// After the re-read the new cursor is steady again.
@@ -2398,4 +2400,424 @@ test("attachments-only runs from a v1 messages cursor stay incremental", async (
 		0,
 		"the second attachments-only run from v1 emits nothing new",
 	);
+});
+
+async function appendText(path: string, text: string): Promise<void> {
+	await writeFile(path, `${await readFile(path, "utf8")}${text}`);
+}
+
+function recordIds(
+	records: Awaited<ReturnType<typeof run>>["records"],
+	stream: string,
+): string[] {
+	return records
+		.filter((r) => r.stream === stream)
+		.map((r) => String(r.data.id))
+		.sort();
+}
+
+test("messages turned on after an attachments-only run get every earlier message", async () => {
+	const source = await makeSource();
+	const attachmentsOnly = await run({ ...source, streams: ["attachments"] });
+	assert.equal(recordIds(attachmentsOnly.records, "messages").length, 0);
+
+	const both = await run({
+		...source,
+		state: attachmentsOnly.states,
+		streams: ["messages", "attachments"],
+	});
+	assert.deepEqual(
+		recordIds(both.records, "messages"),
+		[IDS["sub-1"], IDS["top-1"]].sort(),
+		"both lines the attachments-only run advanced past are emitted",
+	);
+
+	// Both streams are now covered: the next run reads nothing.
+	const steady = await run({
+		...source,
+		state: both.states,
+		streams: ["messages", "attachments"],
+	});
+	assert.equal(steady.records.length, 0);
+});
+
+test("messages stay owed across repeated attachments-only runs", async () => {
+	const source = await makeSource();
+	const first = await run({ ...source, streams: ["attachments"] });
+	const second = await run({
+		...source,
+		state: first.states,
+		streams: ["attachments"],
+	});
+	await appendText(
+		source.top,
+		`${transcriptLine("top-2", "2026-07-21T00:02:00Z")}\n`,
+	);
+	const third = await run({
+		...source,
+		state: second.states,
+		streams: ["attachments"],
+	});
+	const later = await run({
+		...source,
+		state: third.states,
+		streams: ["messages", "attachments"],
+	});
+	assert.deepEqual(
+		recordIds(later.records, "messages"),
+		[IDS["sub-1"], IDS["top-1"], IDS["top-2"]].sort(),
+	);
+});
+
+test("both streams requested twice read only the new lines the second time", async () => {
+	const source = await makeSource();
+	const streams = ["messages", "attachments"];
+	const first = await run({ ...source, streams });
+	assert.deepEqual(
+		recordIds(first.records, "messages"),
+		[IDS["sub-1"], IDS["top-1"]].sort(),
+	);
+	await appendText(
+		source.top,
+		`${transcriptLine("top-2", "2026-07-21T00:02:00Z")}\n`,
+	);
+	const second = await run({ ...source, state: first.states, streams });
+	assert.deepEqual(recordIds(second.records, "messages"), [IDS["top-2"]]);
+	const third = await run({ ...source, state: second.states, streams });
+	assert.equal(third.records.length, 0);
+});
+
+test("a cursor that covers both streams says so explicitly and triggers no re-read", async () => {
+	const source = await makeSource();
+	const first = await run({ ...source, streams: ["messages", "attachments"] });
+	for (const cursor of childCursors(first.states))
+		assert.deepEqual(cursor.unemitted_streams, []);
+	const again = await run({
+		...source,
+		state: first.states,
+		streams: ["messages", "attachments"],
+	});
+	assert.equal(again.records.length, 0);
+});
+
+test("attachments turned on after a messages-only run get every earlier attachment", async () => {
+	const source = await makeSource();
+	await writeFile(
+		source.top,
+		`${transcriptLine("top-1", "2026-07-21T00:00:00Z", {
+			message: {
+				content: [{ type: "tool_use", id: "tu-1", name: "Bash", input: {} }],
+			},
+		})}\n`,
+	);
+	const messagesOnly = await run({ ...source, streams: ["messages"] });
+	assert.equal(recordIds(messagesOnly.records, "attachments").length, 0);
+	const both = await run({
+		...source,
+		state: messagesOnly.states,
+		streams: ["messages", "attachments"],
+	});
+	assert.equal(
+		recordIds(both.records, "attachments").length,
+		1,
+		"the tool_use block the messages-only run advanced past is emitted",
+	);
+	assert.equal(
+		recordIds(both.records, "messages").length,
+		0,
+		"messages the earlier run already emitted are not emitted again",
+	);
+});
+
+// ── Legacy child cursors and replay ordering ────────────────────────────
+//
+// `fixtures/legacy-cursors-v2.json` holds cursors serialized by the connector
+// as it shipped before coverage was recorded (version 2, no `unemitted_streams`):
+// one from an attachments-only run and one from a messages-only run over the
+// same three-line transcript. They were produced by running that earlier
+// connector, not by this code.
+
+const LEGACY_FIXTURE = join(
+	import.meta.dirname,
+	"fixtures",
+	"legacy-cursors-v2.json",
+);
+const LEGACY_MTIME_SECONDS = 1_700_000_000;
+const LEGACY_MESSAGE_IDS = [
+	"00000000-0000-4000-8000-000000000001",
+	"00000000-0000-4000-8000-000000000003",
+];
+const LEGACY_ATTACHMENT_IDS = ["00000000-0000-4000-8000-000000000002"];
+
+async function materializeLegacy(direction: "attachments" | "messages") {
+	const fixture = JSON.parse(await readFile(LEGACY_FIXTURE, "utf8")) as {
+		files: Record<string, string>;
+	} & Record<string, unknown>;
+	const root = await createTempDir("pdpp-claude-legacy-");
+	let top = "";
+	for (const [relativePath, text] of Object.entries(fixture.files)) {
+		top = join(root, relativePath);
+		await mkdir(dirname(top), { recursive: true });
+		await writeFile(top, text);
+		await utimes(top, LEGACY_MTIME_SECONDS, LEGACY_MTIME_SECONDS);
+	}
+	const state = JSON.parse(
+		JSON.stringify(fixture[direction]).split("<ROOT>").join(root),
+	) as Record<string, unknown>;
+	return { claudeHome: root, projects: join(root, "projects"), state, top };
+}
+
+function childCursors(states: Record<string, unknown>) {
+	return Object.values(
+		(
+			states.messages as {
+				file_cursors: Record<string, { unemitted_streams?: string[] }>;
+			}
+		).file_cursors,
+	);
+}
+
+function stateVersion(states: Record<string, unknown>): number {
+	return (states.messages as { local_jsonl_cursor_version: number })
+		.local_jsonl_cursor_version;
+}
+
+test("a cursor stored by an attachments-only run gives messages turned on later every earlier message", async () => {
+	const legacy = await materializeLegacy("attachments");
+	const both = await run({
+		...legacy,
+		streams: ["messages", "attachments"],
+	});
+	for (const id of LEGACY_MESSAGE_IDS)
+		assert.ok(
+			recordIds(both.records, "messages").includes(id),
+			`message ${id} was never emitted by the attachments-only run`,
+		);
+	const steady = await run({
+		...legacy,
+		state: both.states,
+		streams: ["messages", "attachments"],
+	});
+	assert.equal(steady.records.length, 0, "the debt is paid once");
+	assert.equal(stateVersion(both.states), 3);
+	for (const cursor of childCursors(both.states))
+		assert.deepEqual(
+			cursor.unemitted_streams,
+			[],
+			"coverage is written explicitly, including when nothing is owed",
+		);
+});
+
+test("a cursor stored by a messages-only run gives attachments turned on later every earlier attachment", async () => {
+	const legacy = await materializeLegacy("messages");
+	const both = await run({
+		...legacy,
+		streams: ["messages", "attachments"],
+	});
+	for (const id of LEGACY_ATTACHMENT_IDS)
+		assert.ok(
+			recordIds(both.records, "attachments").includes(id),
+			`attachment ${id} was never emitted by the messages-only run`,
+		);
+	const steady = await run({
+		...legacy,
+		state: both.states,
+		streams: ["messages", "attachments"],
+	});
+	assert.equal(steady.records.length, 0, "the debt is paid once");
+	for (const cursor of childCursors(both.states))
+		assert.deepEqual(cursor.unemitted_streams, []);
+});
+
+test("an old cursor keeps the stream it cannot vouch for owed when only the other stream runs", async () => {
+	const legacy = await materializeLegacy("attachments");
+	const attachmentsAgain = await run({ ...legacy, streams: ["attachments"] });
+	assert.equal(stateVersion(attachmentsAgain.states), 3);
+	for (const cursor of childCursors(attachmentsAgain.states))
+		assert.deepEqual(cursor.unemitted_streams, ["messages"]);
+	const steady = await run({
+		...legacy,
+		state: attachmentsAgain.states,
+		streams: ["attachments"],
+	});
+	assert.equal(steady.records.length, 0, "attachments are replayed only once");
+	const both = await run({
+		...legacy,
+		state: steady.states,
+		streams: ["messages", "attachments"],
+	});
+	assert.deepEqual(recordIds(both.records, "messages"), [
+		...LEGACY_MESSAGE_IDS,
+	]);
+	assert.equal(recordIds(both.records, "attachments").length, 0);
+});
+
+for (const [label, replacement] of [
+	[
+		"longer than before",
+		[1, 2, 3, 4].map((n) =>
+			transcriptLine(
+				`aaaaaaaa-aaaa-4aaa-8aaa-00000000000${n}`,
+				`2026-07-22T00:0${n}:00Z`,
+				{ padding: "y".repeat(400) },
+			),
+		),
+	],
+	[
+		"shorter than the old committed offset",
+		[
+			transcriptLine(
+				"bbbbbbbb-bbbb-4bbb-8bbb-000000000001",
+				"2026-07-22T00:00:00Z",
+			),
+		],
+	],
+] as const) {
+	test(`a transcript replaced while messages are turned on is rebuilt once (${label})`, async () => {
+		const legacy = await materializeLegacy("attachments");
+		// Also state that messages are owed, the way a run that recorded
+		// coverage would, so the order of replay and identity checks matters.
+		for (const cursor of childCursors(legacy.state))
+			cursor.unemitted_streams = ["messages"];
+		await writeFile(legacy.top, `${replacement.join("\n")}\n`);
+		const both = await run({
+			...legacy,
+			streams: ["messages", "attachments"],
+		});
+		const ids = both.records
+			.filter((r) => r.stream === "messages")
+			.map((r) => String(r.data.id));
+		assert.equal(ids.length, replacement.length);
+		assert.equal(
+			new Set(ids).size,
+			ids.length,
+			"every replacement message is emitted exactly once",
+		);
+		for (const id of LEGACY_MESSAGE_IDS)
+			assert.equal(ids.includes(id), false, "nothing from the old file");
+	});
+}
+
+async function countReadBytesAtOrAfter(
+	boundary: number,
+	action: () => Promise<void>,
+): Promise<number> {
+	const probe = await open(LEGACY_FIXTURE, "r");
+	const proto = Object.getPrototypeOf(probe) as {
+		read: (...args: unknown[]) => Promise<{ bytesRead: number }>;
+	};
+	await probe.close();
+	const original = proto.read;
+	let bytes = 0;
+	proto.read = async function (this: unknown, ...args: unknown[]) {
+		const result = await original.apply(this, args);
+		const position = args[3];
+		if (typeof position === "number" && position >= boundary)
+			bytes += result.bytesRead;
+		return result;
+	};
+	try {
+		await action();
+	} finally {
+		proto.read = original;
+	}
+	return bytes;
+}
+
+async function legacyChildInput(
+	requested: string[],
+	owed: Array<"messages" | "attachments">,
+) {
+	const legacy = await materializeLegacy("attachments");
+	const cursor = Object.values(
+		(legacy.state.messages as { file_cursors: Record<string, object> })
+			.file_cursors,
+	)[0] as { committed_offset_bytes: number };
+	const records: Array<{ stream: string; id: string }> = [];
+	return {
+		legacy,
+		oldOffset: cursor.committed_offset_bytes,
+		input: {
+			cursor: { ...cursor, unemitted_streams: owed } as never,
+			emitRecord: (stream: string, data: Record<string, unknown>) => {
+				records.push({ id: String(data.id), stream });
+				return Promise.resolve();
+			},
+			emitRecords: true,
+			requested: new Map(
+				requested.map((name) => [name, { name }] as const),
+			) as never,
+			source: {
+				forcedSessionId: null,
+				path: legacy.top,
+				projectDir: dirname(legacy.top),
+			},
+			telemetry: makeLocalJsonlTelemetry(),
+		},
+		records,
+	};
+}
+
+test("replaying owed history reads nothing past the old committed offset", async () => {
+	// The scan that follows a replay verifies and parses the appended suffix
+	// itself. The replay must add no read of those bytes: the same suffix costs
+	// the same bytes whether or not history is owed.
+	const bytesBeyondOldOffset = async (owed: Array<"messages">) => {
+		const { input, legacy, oldOffset } = await legacyChildInput(
+			["messages", "attachments"],
+			owed,
+		);
+		const suffix = Array.from({ length: 2_000 }, (_, i) =>
+			transcriptLine(
+				`cccccccc-cccc-4ccc-8ccc-${String(i).padStart(12, "0")}`,
+				"2026-07-23T00:00:00Z",
+				{ padding: "z".repeat(150) },
+			),
+		).join("\n");
+		await appendText(legacy.top, `${suffix}\n`);
+		assert.ok(Buffer.byteLength(suffix) > 300_000);
+		return await countReadBytesAtOrAfter(oldOffset, async () => {
+			await scanChildSource(input);
+		});
+	};
+	const withDebt = await bytesBeyondOldOffset(["messages"]);
+	const withoutDebt = await bytesBeyondOldOffset([]);
+	assert.ok(withoutDebt > 0);
+	assert.equal(withDebt, withoutDebt);
+});
+
+test("a replay that cannot finish keeps the owed streams owed", async () => {
+	const first = await legacyChildInput(["messages"], ["messages"]);
+	let calls = 0;
+	await assert.rejects(
+		scanChildSource({
+			...first.input,
+			emitRecord: () => {
+				calls += 1;
+				return Promise.reject(new Error("transport closed"));
+			},
+		}),
+		/transport closed/,
+	);
+	assert.equal(calls, 1, "the failure stopped the replay");
+
+	// The source changed under the replay: the replay must refuse to settle.
+	const raced = await legacyChildInput(["messages"], ["messages"]);
+	await assert.rejects(
+		scanChildSource({
+			...raced.input,
+			emitRecord: async () => {
+				const text = await readFile(raced.legacy.top, "utf8");
+				await writeFile(raced.legacy.top, text.replace("hello", "jello"));
+			},
+		}),
+	);
+
+	// Retrying with the same prior cursor still owes, and then pays, the debt.
+	const retry = await legacyChildInput(["messages"], ["messages"]);
+	const result = await scanChildSource(retry.input);
+	assert.deepEqual(retry.records.map((r) => r.id).sort(), [
+		...LEGACY_MESSAGE_IDS,
+	]);
+	assert.deepEqual(result.cursor.unemitted_streams, []);
 });
