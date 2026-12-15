@@ -1,0 +1,23 @@
+{
+  "contract": "pdpp-conformance-controls/3",
+  "kind": "declaration",
+  "schemaVersion": 3,
+  "coreRevision": "v0.1.0",
+  "product": {
+    "name": "pdp-connect-data-connectors",
+    "version": "0.1.34",
+    "publisher": "PDP-Connect",
+    "repository": "https://github.com/PDP-Connect/data-connectors"
+  },
+  "roles": ["source-declaration", "collection-runtime"],
+  "items": {
+    "processing-permissions": {
+      "answer": false,
+      "source": "https://github.com/PDP-Connect/data-connectors/blob/main/README.md"
+    },
+    "extension-profiles": {
+      "answer": false,
+      "source": "https://github.com/PDP-Connect/data-connectors/blob/main/README.md"
+    }
+  }
+}

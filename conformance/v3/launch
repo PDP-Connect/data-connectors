@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Launcher for the PDPP conformance suite (contract section 6.4). Verbs: prepare, up (idle placeholder), collect, release.
+# It runs one connector (ical) on the suite's inputs. It starts no product process of its own.
+set -euo pipefail
+kit=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$kit/../.." && pwd)
+verb=${1:-}
+[[ $# -gt 0 ]] && shift
+case "$verb" in
+  prepare)
+    # Dependencies come from the repository root; prepare may fetch (section 6.7).
+    [[ -d "$repo/node_modules/@pdpp" ]] || (cd "$repo" && npm ci --ignore-scripts)
+    ;;
+  up)
+    # The connectors are not a server. The runner requires `up` for a throwaway kit, so this one
+    # reports an empty environment and answers the health check until the runner stops its process group.
+    printf '{}' > "${PDPP_ENV_FILE:?}"
+    exec python3 -m http.server "${PDPP_PORT_APP:?}" --bind 127.0.0.1 --directory "$PDPP_STATE_DIR"
+    ;;
+  collect)
+    : "${PDPP_STATE_DIR:?}" "${PDPP_PEER_UPSTREAM_URL:?}"
+    mkdir -p "$PDPP_STATE_DIR/ical-import"
+    export ICAL_IMPORT_DIR="$PDPP_STATE_DIR/ical-import"
+    export ICAL_SUBSCRIPTION_URL="${PDPP_PEER_UPSTREAM_URL%/}/calendar.ics"
+    # Collection Profile START; the records go to stdout as RECORD envelopes.
+    printf '%s\n' '{"type":"START","scope":{"streams":[{"name":"events"}]}}' |
+      exec node "$repo/connectors/ical/index.ts"
+    ;;
+  release|down) ;;
+  *) exit 3 ;;
+esac
