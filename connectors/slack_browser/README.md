@@ -23,6 +23,11 @@ A conversation's first read copies its full history, as far back as Slack
 serves it; a later read starts from its own checkpoint without a default
 catch-up limit (`SLACK_MAX_BACKFILL_DAYS=0`). An owner may choose a positive
 max-backfill window; workspace retention limits what Slack can serve.
+A run asked for a time range reads and emits only messages and replies inside
+it, on both ends: every history and thread-reply request carries the range as
+`oldest` and `latest`, and the same bounds are checked again at emission and
+before a checkpoint moves. A saved resume point from an earlier, wider grant is
+read only inside the range; the part outside it stays owed for a wider grant.
 
 ## Streams
 

@@ -82,8 +82,11 @@ function server(
 		if (method === "conversations.replies") {
 			const all = replies()[params.ts ?? ""] ?? [];
 			const after = params.oldest === undefined ? 0 : Number(params.oldest);
+			const before =
+				params.latest === undefined ? Infinity : Number(params.latest);
 			const rest = all.filter(
-				(m) => Number(m.ts) > after || m.ts === params.ts,
+				(m) =>
+					(Number(m.ts) > after && Number(m.ts) < before) || m.ts === params.ts,
 			);
 			const parentOnly = params.oldest !== undefined;
 			const pool = parentOnly ? rest.filter((m) => m.ts !== params.ts) : rest;
@@ -103,7 +106,7 @@ async function runOnce(
 	state: Record<string, unknown>,
 	answer: (call: ApiCall) => unknown,
 	pageCaps: { history?: number; thread?: number },
-	timeRange?: { since?: string },
+	timeRange?: { since?: string; until?: string },
 ) {
 	const h = harness(["messages"], {
 		state,
@@ -347,4 +350,129 @@ test("a catch-up head that hits the cap twice on a checkpointed channel does not
 		new Set([...fresh, OLD[4]].map(id)),
 		"every new message is read",
 	);
+});
+
+const channelState = (h: { state(stream: string): unknown }) =>
+	h.state("messages") as {
+		channel_last_ts?: Record<string, string>;
+		history_continuations?: Record<string, { latest: string; oldest: number }>;
+		replies_checked_ts?: number;
+		thread_continuations?: Record<string, Record<string, string>>;
+	};
+
+test("a resumed history read stays under a grant whose until narrows, and the unread part waits for a wider grant", async () => {
+	const MID = stamp(Math.floor((Number(OLD[2]) + Number(OLD[3])) / 2));
+	const store = [...OLD, MID].map((ts) => message(ts));
+	// Wide grant: stops after the two newest messages.
+	const first = await runOnce(
+		{},
+		server(() => store),
+		{ history: 2 },
+	);
+	assert.deepEqual(first.ids, [OLD[4], OLD[3]].map(id));
+	const cursor = first.h.state("messages");
+
+	// The grant's until narrows to just above OLD[2].
+	const until = iso(Number(OLD[2]) + DAY);
+	const untilSec = Date.parse(until) / 1000;
+	const narrowed = await runOnce(
+		{ messages: cursor },
+		server(() => store),
+		{},
+		{ until },
+	);
+	assert.deepEqual(
+		narrowed.ids.sort(),
+		[OLD[2], OLD[1], OLD[0]].map(id).sort(),
+	);
+	for (const call of narrowed.api.calls) {
+		if (!call.method.startsWith("conversations.")) continue;
+		assert.ok(
+			call.params.latest !== undefined &&
+				Number(call.params.latest) <= untilSec,
+			`${call.method} asked for ${call.params.latest ?? "no latest"}`,
+		);
+	}
+	const after = channelState(narrowed.h);
+	for (const ts of Object.values(after.channel_last_ts ?? {})) {
+		assert.ok(Number(ts) < untilSec, "the cursor stays inside until");
+	}
+	assert.ok((after.replies_checked_ts ?? Infinity) <= untilSec);
+	// What lies between the new until and the stop point is still owed.
+	assert.equal(Object.values(after.history_continuations ?? {}).length, 1);
+
+	// A wider grant later reads it.
+	const wide = await runOnce(
+		{ messages: narrowed.h.state("messages") },
+		server(() => store),
+		{},
+	);
+	assert.ok(wide.ids.includes(id(MID)));
+});
+
+test("a thread continuation stays under a grant whose until narrows, and the later replies wait for a wider grant", async () => {
+	const parent = message(OLD[4], {
+		reply_count: 4,
+		latest_reply: stamp(M5 + 4),
+		thread_ts: OLD[4],
+	});
+	const REPLIES = [1, 2, 3, 4].map((n) =>
+		message(stamp(M5 + n), { thread_ts: OLD[4] }),
+	);
+	const replies = { [OLD[4] as string]: [parent, ...REPLIES] };
+	const answer = server(
+		() => [parent],
+		() => replies,
+	);
+	const first = await runOnce({}, answer, { thread: 2 });
+	const cursor = first.h.state("messages");
+	assert.ok(cursor);
+
+	const until = iso(M5 + 3);
+	const untilSec = Date.parse(until) / 1000;
+	const narrowed = await runOnce({ messages: cursor }, answer, {}, { until });
+	// The head walk re-reads the parent; the replies stop short of until.
+	assert.deepEqual(
+		narrowed.ids.sort(),
+		[OLD[4], REPLIES[1]?.ts].map(id).sort(),
+	);
+	for (const call of narrowed.api.calls) {
+		if (call.method !== "conversations.replies") continue;
+		assert.ok(
+			call.params.latest !== undefined &&
+				Number(call.params.latest) <= untilSec,
+			`replies asked for ${call.params.latest ?? "no latest"}`,
+		);
+	}
+	const after = channelState(narrowed.h);
+	assert.ok((after.replies_checked_ts ?? Infinity) <= untilSec);
+	const owed = Object.values(after.thread_continuations ?? {})[0] ?? {};
+	assert.ok(Number(owed[OLD[4] as string]) <= untilSec);
+
+	const wide = await runOnce(
+		{ messages: narrowed.h.state("messages") },
+		answer,
+		{},
+	);
+	for (const reply of [REPLIES[2], REPLIES[3]]) {
+		assert.ok(wide.ids.includes(id(reply?.ts)), "the later replies are read");
+	}
+});
+
+test("nothing after the grant's until is emitted or checkpointed even if Slack ignores the bound", async () => {
+	const store = OLD.map((ts) => message(ts));
+	const inner = server(() => store);
+	// A stand-in that drops `latest`, as if Slack served past the bound.
+	const ignoring = (call: ApiCall): unknown => {
+		const { latest: _latest, ...params } = call.params;
+		return inner({ ...call, params });
+	};
+	const until = iso(Number(OLD[3]) - DAY);
+	const untilSec = Date.parse(until) / 1000;
+	const run = await runOnce({}, ignoring, {}, { until });
+	assert.deepEqual(run.ids.sort(), [OLD[2], OLD[1], OLD[0]].map(id).sort());
+	const after = channelState(run.h);
+	for (const ts of Object.values(after.channel_last_ts ?? {})) {
+		assert.ok(Number(ts) < untilSec);
+	}
 });
