@@ -9,6 +9,9 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { describeUnexpectedFailure } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { DEFAULT_RETRYABLE_PATTERN } from "../../packages/polyfill-connectors/src/session-establish.ts";
+import { TerminalError } from "../../packages/polyfill-connectors/src/terminal-error.ts";
 import type { CalendarListEntry, EventsPage } from "./api.ts";
 import { CalendarEventsUnreadableError } from "./api.ts";
 import {
@@ -203,4 +206,100 @@ test("invalid_grant on refresh gives the re-authorize signal", async () => {
 	} finally {
 		globalThis.fetch = originalFetch;
 	}
+});
+
+/** How a refresh failure reaches the owner: the runtime's own retry rule, then the connector's plain words. */
+async function refreshFailure(respond: () => Promise<Response>) {
+	const originalFetch = globalThis.fetch;
+	globalThis.fetch = respond as typeof fetch;
+	try {
+		const { ctx } = makeContext();
+		const failure = await collectGoogleCalendar(ctx, {
+			env: ENV,
+			clientFactory: () => {
+				throw new Error("client must not be constructed");
+			},
+		}).then(
+			() => null,
+			(error: unknown) => error,
+		);
+		assert.ok(failure instanceof Error);
+		const terminal = normalizeGoogleCalendarTerminalError({
+			message: describeUnexpectedFailure(failure),
+			retryable:
+				failure instanceof TerminalError
+					? failure.retryable
+					: DEFAULT_RETRYABLE_PATTERN.test(describeUnexpectedFailure(failure)),
+			...(failure instanceof TerminalError && failure.code
+				? { code: failure.code }
+				: {}),
+		});
+		const hint =
+			typeof terminal.recovery_hint === "string"
+				? terminal.recovery_hint
+				: terminal.recovery_hint?.action;
+		return { hint, terminal };
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+}
+
+const json = (body: unknown, status: number) => () =>
+	Promise.resolve(
+		new Response(JSON.stringify(body), {
+			headers: { "Content-Type": "application/json" },
+			status,
+		}),
+	);
+
+test("invalid_grant is the sign-in-again signal at 401 as well as 400", async () => {
+	const { hint, terminal } = await refreshFailure(
+		json({ error: "invalid_grant", error_description: "Token revoked" }, 401),
+	);
+	assert.equal(hint, "refresh_credentials");
+	assert.equal(terminal.retryable, false);
+	assert.match(terminal.message, /sign in again/);
+});
+
+for (const [name, status, body] of [
+	["invalid_client at 401", 401, { error: "invalid_client" }],
+	["invalid_request at 400", 400, { error: "invalid_request" }],
+	["unauthorized_client at 400", 400, { error: "unauthorized_client" }],
+] as const) {
+	test(`${name} on refresh stops the run but is not an expired sign-in`, async () => {
+		const { hint, terminal } = await refreshFailure(json(body, status));
+		assert.notEqual(hint, "refresh_credentials");
+		assert.equal(terminal.retryable, false);
+		assert.doesNotMatch(terminal.message, /sign in again/);
+	});
+}
+
+test("a refresh answer that names no error is not taken for an expired sign-in", async () => {
+	const { hint, terminal } = await refreshFailure(() =>
+		Promise.resolve(new Response("Bad Request", { status: 400 })),
+	);
+	assert.notEqual(hint, "refresh_credentials");
+	assert.doesNotMatch(terminal.message, /sign in again/);
+});
+
+test("a 503 from the token endpoint is retryable, not an expired sign-in", async () => {
+	const { hint, terminal } = await refreshFailure(
+		json({ error: "backend_error" }, 503),
+	);
+	assert.notEqual(hint, "refresh_credentials");
+	assert.equal(terminal.retryable, true);
+});
+
+test("a transport error reaching the token endpoint is retryable, not an expired sign-in", async () => {
+	const { hint, terminal } = await refreshFailure(() =>
+		Promise.reject(
+			new TypeError("fetch failed", {
+				cause: Object.assign(new Error("read ECONNRESET"), {
+					code: "ECONNRESET",
+				}),
+			}),
+		),
+	);
+	assert.notEqual(hint, "refresh_credentials");
+	assert.equal(terminal.retryable, true);
 });

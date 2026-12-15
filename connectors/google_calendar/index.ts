@@ -46,6 +46,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
 	type CollectContext,
+	createConnectorFailure,
 	emitDetailCoverage,
 	type NormalizeTerminalError,
 	type RecordData,
@@ -57,7 +58,7 @@ import {
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type GoogleAccessToken,
-	isGoogleOAuthGrantInvalid,
+	GoogleOAuthError,
 	refreshGoogleAccessToken,
 	resolveGoogleOAuthCredentials,
 } from "../../packages/polyfill-connectors/src/google-oauth.ts";
@@ -98,7 +99,77 @@ export const normalizeGoogleCalendarTerminalError: NormalizeTerminalError =
 			retryable: false,
 			sentence: "Your Google Calendar sign-in has expired, so sign in again.",
 		},
+		{
+			hint: "not_retriable",
+			match: /google_calendar_oauth_client_rejected/i,
+			retryable: false,
+			sentence:
+				"Google did not accept this connector's app settings, so its setup needs fixing.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match: /google_calendar_token_unavailable/i,
+			retryable: true,
+			sentence:
+				"Google could not be reached to renew your sign-in, so this run will be tried again.",
+		},
 	]);
+
+/** The OAuth `error` code in a token-endpoint answer, when it carries one. */
+function oauthErrorCode(error: GoogleOAuthError): string | null {
+	try {
+		const parsed: unknown = JSON.parse(error.bodySnippet);
+		const code =
+			typeof parsed === "object" && parsed !== null
+				? (parsed as { error?: unknown }).error
+				: undefined;
+		return typeof code === "string" ? code : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * What a failed access-token refresh means. Only an `invalid_grant` answer
+ * says the owner's grant is dead, so only it asks them to sign in again (the
+ * shared helper calls every 400/401 a dead grant). A rejected app
+ * registration stops the run without blaming the owner's sign-in; a 5xx, a
+ * rate limit or a transport failure is worth trying again next run.
+ */
+function refreshFailure(error: unknown): unknown {
+	if (error instanceof GoogleOAuthError) {
+		if (
+			(error.status === 400 || error.status === 401) &&
+			oauthErrorCode(error) === "invalid_grant"
+		) {
+			return new Error("google_calendar_auth_failed", { cause: error });
+		}
+		if (error.status >= 500 || error.status === 429) {
+			return createConnectorFailure(
+				"google_calendar_token_unavailable",
+				`google_oauth_token_error: ${error.status}`,
+				{ cause: error, retryable: true },
+			);
+		}
+		if (error.status >= 400) {
+			return createConnectorFailure(
+				"google_calendar_oauth_client_rejected",
+				`google_oauth_token_error: ${error.status}`,
+				{ cause: error, retryable: false },
+			);
+		}
+		return error;
+	}
+	// fetch rejects with a TypeError when the request never got an answer.
+	if (error instanceof TypeError) {
+		return createConnectorFailure(
+			"google_calendar_token_unavailable",
+			"google_oauth_token_request_failed",
+			{ cause: error, retryable: true },
+		);
+	}
+	return error;
+}
 const MAX_PAGES_PER_CALENDAR = 200;
 
 const httpGovernor = createConnectorHttpGovernor({
@@ -505,10 +576,7 @@ export async function collectGoogleCalendar(
 			try {
 				return await refreshGoogleAccessToken(credentials);
 			} catch (error) {
-				if (isGoogleOAuthGrantInvalid(error)) {
-					throw new Error("google_calendar_auth_failed", { cause: error });
-				}
-				throw error;
+				throw refreshFailure(error);
 			}
 		});
 
