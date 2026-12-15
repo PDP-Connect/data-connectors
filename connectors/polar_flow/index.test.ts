@@ -1090,6 +1090,36 @@ test("a session whose summary 404s keeps its list fields, the summary's null", a
 	);
 });
 
+test("an account with a recent week of data finishes in one run when the grant starts a month back, and not without a grant", async () => {
+	const streams = [
+		"training_sessions",
+		"daily_activity",
+		"sleep",
+		"nightly_recharge",
+	];
+	// No grant: the walk runs from 2011 and spends each stream's window budget on
+	// years that hold nothing (Polar shows no account start), so it stops partway.
+	const open = context(site(), streams);
+	await collectPolarFlow(open.ctx, { sleep: instant }, NOW);
+	assert.ok(
+		skipsOf(open.out).some((skip) => skip.reason === "source_limit_reached"),
+	);
+	// A grant that starts a month back reads the whole week in one run.
+	const since = "2026-10-06";
+	const granted = context(
+		site(),
+		streams,
+		{},
+		Object.fromEntries(streams.map((stream) => [stream, { since }])),
+	);
+	await collectPolarFlow(granted.ctx, { sleep: instant }, NOW);
+	assert.deepEqual(skipsOf(granted.out), []);
+	assert.deepEqual(
+		streams.map((stream) => recordsOf(granted.out, stream).length),
+		[2, 2, 2, 2],
+	);
+});
+
 test("a run that reaches its window limit says so and saves where it stopped", async () => {
 	const s = site();
 	const { ctx, out } = context(

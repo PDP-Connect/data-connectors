@@ -100,6 +100,19 @@ function thirtyDayScopes(scopes, now = Date.now()) {
 	return scopes.map((name) => ({ name, time_range }));
 }
 
+/**
+ * The gate's grant. A case whose fake account holds only a recent week names `recentWindowDays`:
+ * the grant then starts that many days back, so the run reads the account's whole history, as it
+ * would for an account that short. Without it a connector that walks all history from the
+ * start of the service (Polar Flow from 2011) spends its per-run budget on years the fake
+ * account has no data for and reports a partial run, as it should for a real long history.
+ */
+function gateScopes(c, now = Date.now()) {
+	if (c.recentWindowDays === undefined) return c.scopes;
+	const since = new Date(now - c.recentWindowDays * 86_400_000).toISOString();
+	return c.scopes.map((name) => ({ name, time_range: { since } }));
+}
+
 function scopeEntries(scopes, timeRanges) {
 	return scopes.map((name) => ({
 		name,
@@ -222,7 +235,7 @@ for (const name of pageShimConnectors(
 		};
 
 		await t.test("signed in: every scope", async () => {
-			const r = await run({ scopes: c.scopes });
+			const r = await run({ scopes: gateScopes(c) });
 			assertComplete(r);
 			assert.equal(r.calls.showBrowser, undefined, "must not ask for login");
 			// The phone's stream sync stores only a scope's `records` array: a
@@ -243,10 +256,10 @@ for (const name of pageShimConnectors(
 		});
 
 		await t.test("thin host: every scope streams and matches the one-message result", async () => {
-			const legacy = await run({ scopes: c.scopes });
+			const legacy = await run({ scopes: gateScopes(c) });
 			assertComplete(legacy);
 			const r = await run({
-				scopes: c.scopes,
+				scopes: gateScopes(c),
 				resultStreaming: true,
 				resultSpoolDirectory: join(out, `${name}-thin-host`),
 			});
@@ -299,7 +312,7 @@ for (const name of pageShimConnectors(
 		});
 
 		await t.test("signed out, then sign-in: every scope", async () => {
-			const r = await run({ scopes: c.scopes, loginAfterMs: 5000 });
+			const r = await run({ scopes: gateScopes(c), loginAfterMs: 5000 });
 			assertComplete(r);
 			assert.equal(r.calls.showBrowser, 1);
 			assert.equal(r.calls.promptUser, 1);
