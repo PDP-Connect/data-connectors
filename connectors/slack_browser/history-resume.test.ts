@@ -103,8 +103,12 @@ async function runOnce(
 	state: Record<string, unknown>,
 	answer: (call: ApiCall) => unknown,
 	pageCaps: { history?: number; thread?: number },
+	timeRange?: { since?: string },
 ) {
-	const h = harness(["messages"], { state });
+	const h = harness(["messages"], {
+		state,
+		...(timeRange ? { timeRange } : {}),
+	});
 	const api = fakeApi(answer);
 	await collectSlackBrowser(
 		h.ctx,
@@ -208,4 +212,139 @@ test("a thread longer than the reply page cap resumes after the last reply read"
 	);
 	assert.equal(second.coverage?.covered, 1);
 	assert.deepEqual(second.h.gaps(), []);
+});
+
+const iso = (seconds: number) => new Date(seconds * 1000).toISOString();
+
+test("a history continuation is cut to the grant's current window, and dropped when it falls outside", async () => {
+	const store = OLD.map((ts) => message(ts));
+	const cap = { history: 2 };
+	// Wide grant: the run stops after the two newest messages.
+	const first = await runOnce(
+		{},
+		server(() => store),
+		cap,
+	);
+	assert.deepEqual(first.ids, [OLD[4], OLD[3]].map(id));
+	const cursor = first.h.state("messages");
+	assert.ok(cursor);
+
+	// The grant narrows to start between OLD[1] and OLD[2]: only OLD[2] is
+	// still readable below the stop.
+	const since = iso(Number(OLD[2]) - DAY);
+	const narrowed = await runOnce(
+		{ messages: cursor },
+		server(() => store),
+		cap,
+		{ since },
+	);
+	const sinceSec = Date.parse(since) / 1000;
+	for (const emitted of narrowed.ids) {
+		assert.ok(
+			Number(emitted.split(":")[1]) >= sinceSec,
+			`${emitted} is outside the narrowed window`,
+		);
+	}
+	assert.ok(narrowed.ids.includes(id(OLD[2])));
+	assert.ok(!narrowed.ids.includes(id(OLD[1])));
+	assert.ok(!narrowed.ids.includes(id(OLD[0])));
+
+	// The grant narrows past the stop point: the continuation is dropped.
+	const later = await runOnce(
+		{ messages: cursor },
+		server(() => store),
+		cap,
+		{ since: iso(Number(OLD[3]) + DAY) },
+	);
+	assert.deepEqual(
+		later.ids.filter((emitted) => emitted !== id(OLD[4])),
+		[],
+		"nothing below the narrowed window is read",
+	);
+	assert.deepEqual(later.coverage?.gap_keys ?? [], []);
+	assert.equal(
+		Object.hasOwn(later.h.state("messages") ?? {}, "history_continuations"),
+		false,
+	);
+});
+
+test("a thread continuation reads only the replies inside the grant's current window", async () => {
+	const parent = message(OLD[4], {
+		reply_count: 4,
+		latest_reply: stamp(M5 + 4),
+		thread_ts: OLD[4],
+	});
+	const REPLIES = [1, 2, 3, 4].map((n) =>
+		message(stamp(M5 + n), { thread_ts: OLD[4] }),
+	);
+	const replies = { [OLD[4] as string]: [parent, ...REPLIES] };
+	const answer = server(
+		() => [parent],
+		() => replies,
+	);
+	const first = await runOnce({}, answer, { thread: 2 });
+	const cursor = first.h.state("messages");
+	assert.ok(cursor);
+	assert.deepEqual(first.ids.sort(), [OLD[4], REPLIES[0]?.ts].map(id).sort());
+
+	// The grant narrows to start after the second reply.
+	const narrowed = await runOnce(
+		{ messages: cursor },
+		answer,
+		{},
+		{
+			since: iso(M5 + 3),
+		},
+	);
+	assert.deepEqual(
+		narrowed.ids.sort(),
+		[REPLIES[2]?.ts, REPLIES[3]?.ts].map(id).sort(),
+		"replies before the narrowed start are not read or emitted",
+	);
+});
+
+test("a catch-up head that hits the cap twice on a checkpointed channel does not request the same head again", async () => {
+	const store = OLD.map((ts) => message(ts));
+	// Run 1 reads everything there is and checkpoints the channel at OLD[4].
+	const settled = await runOnce(
+		{},
+		server(() => store),
+		{},
+	);
+	let cursor = settled.h.state("messages");
+	assert.ok(cursor);
+
+	// Six new messages arrive, ten days apart: more than a two-page cap.
+	const fresh = [1, 2, 3, 4, 5, 6].map((n) => stamp(M5 + n * 10 * DAY));
+	for (const ts of fresh) store.push(message(ts));
+	const cap = { history: 2 };
+	const seen: string[][] = [];
+	let gapKeys: Array<string | number> = [];
+	for (let run = 0; run < 6; run += 1) {
+		const next = await runOnce(
+			{ messages: cursor },
+			server(() => store),
+			cap,
+		);
+		seen.push(next.ids);
+		gapKeys = next.coverage?.gap_keys ?? [];
+		cursor = next.h.state("messages") ?? cursor;
+		if (gapKeys.length === 0) break;
+	}
+	assert.deepEqual(
+		seen[0],
+		[fresh[5], fresh[4]].map(id),
+		"the first catch-up run reads the two newest",
+	);
+	assert.ok(
+		!seen[1]?.includes(id(fresh[4])),
+		"the second run does not request the head the first run already read",
+	);
+	assert.ok(seen[1]?.includes(id(fresh[3])), "the second run makes progress");
+	assert.deepEqual(gapKeys, [], "the channel stabilizes");
+	assert.deepEqual(
+		new Set(seen.flat()),
+		new Set([...fresh, OLD[4]].map(id)),
+		"every new message is read",
+	);
 });

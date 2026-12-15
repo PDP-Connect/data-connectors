@@ -663,9 +663,16 @@ function conversationWindow(
 ): ConversationWindow {
 	// A read that stopped at the page cap has read everything above its
 	// resume point: new messages are looked for from its top, as from a cursor.
-	const last =
-		plan.channelLastTs[conversationId] ??
+	// The head opens from the highest watermark fully read: the checkpoint or
+	// the top of a stopped read, whichever is newer. The stopped read's own
+	// floor stays with its continuation as the durable tail boundary.
+	const checkpoint = plan.channelLastTs[conversationId];
+	const stoppedTop =
 		plan.historyContinuations[continuationKey(team, conversationId)]?.top;
+	const last =
+		checkpoint !== undefined && stoppedTop !== undefined
+			? newestTs(checkpoint, stoppedTop)
+			: (checkpoint ?? stoppedTop);
 	if (last === undefined) {
 		// A widened walk is a catch-up from a stored cursor, so the owner's
 		// max backfill bounds it; a first read is bounded by the floor only.
@@ -1130,14 +1137,26 @@ async function walkConversation(
 	const last = plan.channelLastTs[conversation.id];
 	const { headOldest, repliesSince } = window;
 	const key = continuationKey(team, conversation.id);
-	const continuation = plan.historyContinuations[key];
+	// A continuation was saved under an earlier grant. It is read only inside
+	// this run's authorized window: its floor is raised to the window's start,
+	// and a debt that now lies entirely below that start is dropped.
+	const saved = plan.historyContinuations[key];
+	const continuation = narrowToWindow(saved, plan.floorSec);
+	if (saved !== undefined && continuation === undefined) {
+		delete plan.historyContinuations[key];
+	}
 	const fetchedThreads = new Set<string>();
 	const threadCaps = new Map<string, string>();
 	// Threads an earlier run stopped reading at their page cap finish first,
 	// from the last reply read; the head walk then does not start them over.
 	const owedThreads = plan.threadContinuations[key] ?? {};
-	for (const [parentTs, afterTs] of Object.entries(owedThreads)) {
+	for (const [parentTs, savedAfterTs] of Object.entries(owedThreads)) {
 		fetchedThreads.add(parentTs);
+		// Replies before the current window's start are outside the grant.
+		const afterTs =
+			plan.floorSec > slackTsSeconds(savedAfterTs)
+				? String(plan.floorSec)
+				: savedAfterTs;
 		const capped = await emitThread(
 			run,
 			team,
@@ -1171,7 +1190,7 @@ async function walkConversation(
 		plan.historyContinuations[key] = {
 			latest: head.stoppedAt,
 			oldest: continuation?.oldest ?? headOldest,
-			top: newestTs(head.newestTs, continuation?.top),
+			top: newestTs(head.newestTs, continuation?.top ?? saved?.top),
 		};
 		saveThreadCaps(plan, key, threadCaps);
 		throw new SlackApiError(
@@ -1212,6 +1231,9 @@ async function walkConversation(
 		}
 		delete plan.historyContinuations[key];
 		newest = newestTs(newest, continuation.top);
+	} else if (saved !== undefined) {
+		// The dropped debt's newest message was read before it was saved.
+		newest = newestTs(newest, saved.top);
 	}
 	let boundHit = false;
 	if (threadsByChannel !== null) {
@@ -1274,6 +1296,20 @@ async function walkConversation(
 		);
 	}
 	return { boundHit };
+}
+
+/**
+ * A saved history continuation cut to the current window: its floor is never
+ * below the window's start, and null when nothing of it is left inside.
+ */
+function narrowToWindow(
+	saved: HistoryContinuation | undefined,
+	windowStartSec: number,
+): HistoryContinuation | undefined {
+	if (saved === undefined) return undefined;
+	const oldest = Math.max(saved.oldest, windowStartSec);
+	if (oldest >= slackTsSeconds(saved.latest)) return undefined;
+	return { ...saved, oldest };
 }
 
 /** The newer of two ts values; either may be missing. */
