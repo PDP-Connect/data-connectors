@@ -429,4 +429,21 @@ export const messagesCursorSchema = z.object({
 	format: z.literal(1),
 	/** When the run that wrote this cursor started, in Unix seconds: thread replies before it were looked for. */
 	replies_checked_ts: z.number().optional(),
+	/**
+	 * Conversations whose history a run stopped reading at its page cap, by
+	 * `<team>/<conversation>`: `latest` is the oldest message reached (the next
+	 * run resumes below it), `oldest` the floor of that walk, `top` the newest
+	 * message read. The new-message watermark (channel_last_ts) does not move
+	 * until the conversation is read down to its floor.
+	 */
+	history_continuations: z
+		.record(
+			z.string(),
+			z.object({ latest: z.string(), oldest: z.number(), top: z.string() }),
+		)
+		.optional(),
+	/** Threads a run stopped reading at its page cap: `<team>/<conversation>` to parent ts to the last reply read. */
+	thread_continuations: z
+		.record(z.string(), z.record(z.string(), z.string()))
+		.optional(),
 });

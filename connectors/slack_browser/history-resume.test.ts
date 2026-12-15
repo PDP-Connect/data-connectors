@@ -1,0 +1,211 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+// A conversation whose history (or one thread) is longer than a run's page
+// cap must finish over several runs: the run that hits the cap records where
+// it stopped, the next run resumes older history from there and still reads
+// new messages from the top.
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import { collectSlackBrowser } from "./collector.ts";
+import {
+	type ApiCall,
+	DEFAULT_OPTIONS,
+	FIXTURE_NOW,
+	fakeApi,
+	fixture,
+	harness,
+	TEAM,
+} from "./test-support.ts";
+
+const CHANNEL = "C0123456789";
+const channelList = fixture("users.conversations") as {
+	channels: Array<{ id: string }>;
+};
+const template = (
+	fixture(`conversations.history-${CHANNEL}-p1`) as {
+		messages: Array<Record<string, unknown>>;
+	}
+).messages[0] as Record<string, unknown>;
+
+const DAY = 86_400;
+// Oldest first: m1..m5 thirty days apart, then m6 a few days after m5.
+const M5 = 1_790_000_000;
+const stamp = (seconds: number) => `${seconds}.000100`;
+const OLD = [1, 2, 3, 4, 5].map((n) => stamp(M5 - (5 - n) * 30 * DAY));
+const NEW = stamp(M5 + 4 * DAY);
+
+function message(ts: string | undefined, extra: Record<string, unknown> = {}) {
+	return {
+		type: template.type,
+		user: template.user,
+		team: template.team,
+		text: `Synthetic ${ts}`,
+		ts,
+		...extra,
+	};
+}
+
+/** A channel that serves history newest first, one message a page, the way Slack pages it. */
+function server(
+	messages: () => Array<Record<string, unknown>>,
+	replies: () => Record<string, Array<Record<string, unknown>>> = () => ({}),
+) {
+	return (call: ApiCall): unknown => {
+		const { method, params } = call;
+		if (method === "users.conversations") {
+			return {
+				ok: true,
+				channels: channelList.channels.filter((c) => c.id === CHANNEL),
+			};
+		}
+		const page = params.cursor === undefined ? 0 : Number(params.cursor);
+		if (method === "conversations.history") {
+			if (params.limit === "1") {
+				return { ok: true, messages: [], has_more: false };
+			}
+			const oldest = params.oldest === undefined ? 0 : Number(params.oldest);
+			const latest =
+				params.latest === undefined ? Infinity : Number(params.latest);
+			const inRange = messages()
+				.filter((m) => Number(m.ts) > oldest && Number(m.ts) < latest)
+				.sort((a, b) => Number(b.ts) - Number(a.ts));
+			const hasMore = page + 1 < inRange.length;
+			return {
+				ok: true,
+				messages: inRange.slice(page, page + 1),
+				has_more: hasMore,
+				response_metadata: { next_cursor: hasMore ? String(page + 1) : "" },
+			};
+		}
+		if (method === "conversations.replies") {
+			const all = replies()[params.ts ?? ""] ?? [];
+			const after = params.oldest === undefined ? 0 : Number(params.oldest);
+			const rest = all.filter(
+				(m) => Number(m.ts) > after || m.ts === params.ts,
+			);
+			const parentOnly = params.oldest !== undefined;
+			const pool = parentOnly ? rest.filter((m) => m.ts !== params.ts) : rest;
+			const hasMore = page + 1 < pool.length;
+			return {
+				ok: true,
+				messages: pool.slice(page, page + 1),
+				has_more: hasMore,
+				response_metadata: { next_cursor: hasMore ? String(page + 1) : "" },
+			};
+		}
+		return undefined;
+	};
+}
+
+async function runOnce(
+	state: Record<string, unknown>,
+	answer: (call: ApiCall) => unknown,
+	pageCaps: { history?: number; thread?: number },
+) {
+	const h = harness(["messages"], { state });
+	const api = fakeApi(answer);
+	await collectSlackBrowser(
+		h.ctx,
+		{ api, concurrency: 1, now: () => FIXTURE_NOW, pageCaps },
+		[TEAM],
+		{ ...DEFAULT_OPTIONS, lookbackDays: 0 },
+	);
+	const coverage = h.coverage().find((entry) => entry.stream === "messages");
+	return {
+		h,
+		api,
+		ids: h.of("messages").map((m) => String(m.id)),
+		coverage,
+	};
+}
+
+const id = (ts: string | undefined) => `${CHANNEL}:${ts}`;
+
+test("history longer than the page cap resumes next run, and a message that arrives in between is read too", async () => {
+	const store = OLD.map((ts) => message(ts));
+	const cap = { history: 3 };
+	const first = await runOnce(
+		{},
+		server(() => store),
+		cap,
+	);
+	assert.deepEqual(
+		first.ids,
+		[OLD[4], OLD[3], OLD[2]].map(id),
+		"the first run reads cap pages, newest first",
+	);
+	assert.equal(first.coverage?.covered, 0);
+	assert.deepEqual(first.coverage?.gap_keys, [CHANNEL]);
+	const cursor = first.h.state("messages");
+	assert.ok(cursor, "the capped run still checkpoints");
+	assert.deepEqual(
+		cursor.channel_last_ts,
+		{},
+		"the new-message watermark does not advance",
+	);
+
+	store.push(message(NEW));
+	const second = await runOnce(
+		{ messages: cursor },
+		server(() => store),
+		cap,
+	);
+	assert.deepEqual(
+		[...second.ids].sort(),
+		[NEW, OLD[4], OLD[1], OLD[0]].map(id).sort(),
+		"the new message and the older tail arrive; the prefix is not read again",
+	);
+	assert.equal(second.coverage?.covered, 1);
+	assert.deepEqual(second.coverage?.gap_keys ?? [], []);
+	assert.deepEqual(second.h.gaps(), []);
+	assert.deepEqual(second.h.state("messages")?.channel_last_ts, {
+		[CHANNEL]: NEW,
+	});
+	assert.equal(
+		Object.hasOwn(second.h.state("messages") ?? {}, "history_continuations"),
+		false,
+		"a finished conversation carries no continuation",
+	);
+	assert.deepEqual(
+		new Set([...first.ids, ...second.ids]),
+		new Set([...OLD, NEW].map(id)),
+	);
+});
+
+test("a thread longer than the reply page cap resumes after the last reply read", async () => {
+	const parent = message(OLD[4], {
+		reply_count: 4,
+		latest_reply: stamp(M5 + 4),
+		thread_ts: OLD[4],
+	});
+	const REPLIES = [1, 2, 3, 4].map((n) =>
+		message(stamp(M5 + n), { thread_ts: OLD[4] }),
+	);
+	const replies = { [OLD[4] as string]: [parent, ...REPLIES] };
+	const answer = server(
+		() => [parent],
+		() => replies,
+	);
+	// The first page of replies carries the parent, so three pages read two replies.
+	const cap = { thread: 3 };
+	const first = await runOnce({}, answer, cap);
+	assert.deepEqual(
+		first.ids.sort(),
+		[OLD[4], REPLIES[0]?.ts, REPLIES[1]?.ts].map(id).sort(),
+	);
+	assert.equal(first.coverage?.covered, 0);
+	assert.deepEqual(first.coverage?.gap_keys, [CHANNEL]);
+	const cursor = first.h.state("messages");
+	assert.ok(cursor);
+
+	const second = await runOnce({ messages: cursor }, answer, cap);
+	assert.deepEqual(
+		second.ids.sort(),
+		[OLD[4], REPLIES[2]?.ts, REPLIES[3]?.ts].map(id).sort(),
+		"the parent is read again as a message; of the replies, only those after the last one read",
+	);
+	assert.equal(second.coverage?.covered, 1);
+	assert.deepEqual(second.h.gaps(), []);
+});
