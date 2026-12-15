@@ -18,6 +18,7 @@ import type { EmittedMessage } from "@pdpp/connector-protocol";
 import { createConnectorHttpGovernor } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
 	buildDetailCoverageMessage,
+	buildDetailGap,
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -100,13 +101,25 @@ interface NotionSearchBody {
 	start_cursor?: string;
 }
 
+interface NotionRequestInit {
+	body?: NotionSearchBody;
+	method: "GET" | "POST";
+}
+
+/**
+ * One Notion API request through the connector's governor (pacing + retry
+ * rules are the governor's; search and block reads share them). Throws
+ * `notion_auth_failed` on 401 and `notion_http_<status>: …` on any other
+ * non-2xx, so callers can tell a per-page refusal (403) from a run-level
+ * auth or rate-limit failure.
+ */
 async function ntn(
 	path: string,
 	token: string,
-	body: NotionSearchBody,
+	init: NotionRequestInit,
 	progress?: (message: string, extra?: ProgressExtra) => Promise<void>,
 	extra?: ProgressExtra,
-): Promise<NotionSearchResponse> {
+): Promise<unknown> {
 	let raw: { body: string; status: number };
 	try {
 		const r = await httpGovernor.request<
@@ -115,13 +128,13 @@ async function ntn(
 		>(
 			async () => {
 				const res = await fetch(`${API}${path}`, {
-					method: "POST",
+					method: init.method,
 					headers: {
 						Authorization: `Bearer ${token}`,
 						"Notion-Version": NOTION_VERSION,
 						"Content-Type": "application/json",
 					},
-					body: JSON.stringify(body),
+					...(init.body ? { body: JSON.stringify(init.body) } : {}),
 				});
 				const retryAfter = res.headers.get("retry-after");
 				return {
@@ -137,7 +150,7 @@ async function ntn(
 		raw = r.value;
 	} catch (error) {
 		if (error instanceof Error && error.message === "notion_rate_limited") {
-			await progress?.("Notion search rate limited", {
+			await progress?.("Notion request rate limited", {
 				...extra,
 				phase: "rate_limit",
 				rate_limit_pressure: 1,
@@ -153,7 +166,7 @@ async function ntn(
 			`notion_http_${String(raw.status)}: ${raw.body.slice(0, 200)}`,
 		);
 	}
-	return JSON.parse(raw.body) as NotionSearchResponse;
+	return JSON.parse(raw.body) as unknown;
 }
 
 function extractTitle(obj: NotionObject): string | null {
@@ -215,7 +228,13 @@ async function searchAll(
 			cursor_present: Boolean(cursor),
 		};
 		await progress("Fetching Notion search page", pageExtra);
-		const json = await ntn("/search", token, body, progress, pageExtra);
+		const json = (await ntn(
+			"/search",
+			token,
+			{ method: "POST", body },
+			progress,
+			pageExtra,
+		)) as NotionSearchResponse;
 		if (
 			!json ||
 			!Array.isArray(json.results) ||
@@ -254,6 +273,156 @@ async function searchAll(
 	return results;
 }
 
+interface NotionRichTextPart {
+	plain_text?: string;
+}
+
+interface NotionBlockPayload {
+	caption?: NotionRichTextPart[];
+	cells?: NotionRichTextPart[][];
+	expression?: string;
+	rich_text?: NotionRichTextPart[];
+	title?: string;
+}
+
+interface NotionBlock {
+	has_children?: boolean;
+	id: string;
+	type: string;
+	[blockType: string]: unknown;
+}
+
+interface NotionBlockChildrenResponse {
+	has_more?: boolean;
+	next_cursor?: string | null;
+	results: NotionBlock[];
+}
+
+function richText(parts: NotionRichTextPart[] | undefined): string {
+	return Array.isArray(parts)
+		? parts.map((part) => part.plain_text || "").join("")
+		: "";
+}
+
+/**
+ * The plain-text lines one block contributes, in reading order. Most block
+ * types carry `rich_text`; media and code blocks add a `caption`, table rows
+ * carry `cells`, child pages/databases a `title`, equations an `expression`.
+ * Blocks with no text (dividers, images without captions, …) contribute no
+ * line. Forbidden control characters are dropped so one stray byte cannot
+ * make the whole page record fail safe-text validation.
+ */
+function blockTextLines(block: NotionBlock): string[] {
+	const payload = block[block.type] as NotionBlockPayload | undefined;
+	if (!payload || typeof payload !== "object") {
+		return [];
+	}
+	const lines: string[] = [];
+	if (Array.isArray(payload.cells)) {
+		lines.push(payload.cells.map((cell) => richText(cell)).join(" | "));
+	}
+	lines.push(richText(payload.rich_text));
+	if (typeof payload.title === "string") {
+		lines.push(payload.title);
+	}
+	if (typeof payload.expression === "string") {
+		lines.push(payload.expression);
+	}
+	lines.push(richText(payload.caption));
+	return lines
+		.map((line) =>
+			[...line]
+				.filter((ch) => {
+					const code = ch.codePointAt(0) ?? 0;
+					return !(
+						code <= 0x08 ||
+						code === 0x0b ||
+						code === 0x0c ||
+						(code >= 0x0e && code <= 0x1f) ||
+						(code >= 0x7f && code <= 0x9f)
+					);
+				})
+				.join(""),
+		)
+		.filter((line) => line.length > 0);
+}
+
+/**
+ * Read every block under `blockId` as plain text in reading order: each
+ * block's own text, then its children's, depth-first (toggles, lists,
+ * columns and synced blocks nest this way). Full cursor paging at every
+ * level; a pagination contradiction throws rather than silently truncating
+ * the page. Child pages and child databases are separate records in their
+ * own right, so their titles are kept but their contents are not inlined
+ * here. A visited set guards against a synced-block cycle.
+ */
+async function readBlockText(
+	token: string,
+	blockId: string,
+	progress: (message: string, extra?: ProgressExtra) => Promise<void>,
+	visited: Set<string>,
+): Promise<string[]> {
+	const lines: string[] = [];
+	let cursor: string | undefined;
+	for (;;) {
+		const query = new URLSearchParams({ page_size: String(PAGE_SIZE) });
+		if (cursor) {
+			query.set("start_cursor", cursor);
+		}
+		const json = (await ntn(
+			`/blocks/${encodeURIComponent(blockId)}/children?${query.toString()}`,
+			token,
+			{ method: "GET" },
+			progress,
+			{ stream: "pages", phase: "blocks", cursor_present: Boolean(cursor) },
+		)) as NotionBlockChildrenResponse;
+		if (
+			!json ||
+			!Array.isArray(json.results) ||
+			typeof json.has_more !== "boolean"
+		) {
+			throw new Error("notion_block_page_invalid");
+		}
+		for (const block of json.results) {
+			lines.push(...blockTextLines(block));
+			if (
+				block.has_children &&
+				block.type !== "child_page" &&
+				block.type !== "child_database" &&
+				!visited.has(block.id)
+			) {
+				visited.add(block.id);
+				lines.push(
+					...(await readBlockText(token, block.id, progress, visited)),
+				);
+			}
+		}
+		const nextCursor = json.next_cursor;
+		if (json.has_more !== true) {
+			if (typeof nextCursor === "string" && nextCursor.trim().length > 0) {
+				throw new Error("notion_pagination_contradiction");
+			}
+			break;
+		}
+		if (typeof nextCursor !== "string" || nextCursor.trim().length === 0) {
+			throw new Error("notion_pagination_contradiction");
+		}
+		cursor = nextCursor;
+		await politeDelay(POLITE_DELAY_MS);
+	}
+	return lines;
+}
+
+/** A page's full text, or a throw the caller turns into a per-page gap. */
+async function readPageText(
+	token: string,
+	pageId: string,
+	progress: (message: string, extra?: ProgressExtra) => Promise<void>,
+): Promise<string> {
+	const lines = await readBlockText(token, pageId, progress, new Set([pageId]));
+	return lines.join("\n");
+}
+
 function toPageRecord(p: NotionObject): Record<string, unknown> {
 	return {
 		id: p.id,
@@ -267,6 +436,10 @@ function toPageRecord(p: NotionObject): Record<string, unknown> {
 		last_edited_time: p.last_edited_time ?? null,
 		created_by_id: p.created_by?.id ?? null,
 		last_edited_by_id: p.last_edited_by?.id ?? null,
+		// Filled by runStream from the page's blocks; null means "not read"
+		// (unreadable, archived, or not yet hydrated), never an empty page —
+		// a page read successfully with no text blocks carries "".
+		body_text: null,
 	};
 }
 
@@ -336,15 +509,53 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 	// it was enumerated. Tallied from the same `validateRecord` verdict the
 	// runtime's emitRecord applies.
 	let covered = 0;
+	const gapKeys: string[] = [];
 	for (const item of items) {
 		const record = toRecord(item);
 		const selected = isRecordSelected?.(streamName, record) ?? true;
+		// The stamp hashes the pre-hydration record (body_text: null), so it
+		// changes exactly when the search-visible page — including
+		// last_edited_time — changes. An unchanged page is suppressed below
+		// with no block requests; a changed page re-reads its blocks.
 		const stamp = item.last_edited_time
 			? createHash("sha256").update(JSON.stringify(record)).digest("base64url")
 			: undefined;
-		if (validateRecord(streamName, record).ok) {
+		const unchanged = Boolean(
+			selected && stamp && delivered.get(item.id) === stamp,
+		);
+		let gapError: { class: string; httpStatus?: number } | undefined;
+		if (
+			streamName === "pages" &&
+			selected &&
+			!unchanged &&
+			item.archived !== true &&
+			validateRecord(streamName, record).ok
+		) {
+			try {
+				record.body_text = await readPageText(token, item.id, progress);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				// Auth and rate-limit failures are run-level, not per-page:
+				// surface them instead of gapping every remaining page.
+				if (
+					message === "notion_auth_failed" ||
+					message === "notion_rate_limited"
+				) {
+					throw error;
+				}
+				// One unreadable page: body_text stays null (never "" for
+				// unread), the page is not covered, its stamp is not stored
+				// (so the next run retries it), and the run continues.
+				const http = /^notion_http_(\d+):/.exec(message);
+				gapError = http
+					? { class: `notion_http_${http[1]}`, httpStatus: Number(http[1]) }
+					: { class: "block_read_failed" };
+				gapKeys.push(item.id);
+			}
+		}
+		if (validateRecord(streamName, record).ok && !gapError) {
 			covered += 1;
-			if (selected && stamp && delivered.get(item.id) === stamp) {
+			if (unchanged && stamp) {
 				nextDelivered.set(item.id, stamp);
 				continue;
 			}
@@ -359,6 +570,17 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 			earliestRejected = item.last_edited_time;
 		}
 		await emitRecord(streamName, record);
+		if (gapError) {
+			await emit(
+				buildDetailGap({
+					stream: streamName,
+					recordKey: item.id,
+					reason: "temporary_unavailable",
+					locator: { kind: "notion.page_blocks", page_id: item.id },
+					error: gapError,
+				}),
+			);
+		}
 	}
 	// Search order must not let a newer valid row leap over an older rejected
 	// row. Suppression itself no longer relies on this diagnostic watermark.
@@ -402,6 +624,7 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 			hydratedKeys: [],
 			considered: items.length,
 			covered,
+			gapKeys,
 		}),
 	);
 	await emit({

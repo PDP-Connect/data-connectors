@@ -114,7 +114,10 @@ async function runRealNotionConnector(
 		wrapperPath,
 		`
 const mode = ${JSON.stringify(mode)};
-globalThis.fetch = async (_input, init) => {
+globalThis.fetch = async (input, init) => {
+  if (String(input).includes("/blocks/")) {
+    return new Response(JSON.stringify({ results: [], has_more: false, next_cursor: null }), { status: 200, headers: { "content-type": "application/json" } });
+  }
   if (mode === "provider_failure") {
     return new Response(JSON.stringify({ message: "bounded mock provider failure" }), { status: 503 });
   }
@@ -342,6 +345,7 @@ const fictionalSummary = {
 	archived: null,
 	created_time: null,
 	last_edited_time: "2026-10-01T12:00:00.000Z",
+	body_text: null,
 };
 
 test("Notion page validation identifies a malformed edit timestamp", async () => {
@@ -378,5 +382,271 @@ test("Notion database validation identifies a scalar property-name list", async 
 	assert.deepEqual(
 		result.issues.map((issue) => issue.path),
 		["property_names"],
+	);
+});
+
+// --- Page body text (blocks) acceptance -------------------------------------
+// Fake Notion API: search returns the given pages; GET
+// /blocks/{id}/children returns the scenario's canned block pages per block
+// id (successive requests walk the array, so cursor paging is exercised), or
+// an HTTP status. Every block request URL is appended to a log file the test
+// reads back, so "no block requests" is asserted from evidence, not absence
+// of output.
+
+interface BlockPage {
+	has_more: boolean;
+	next_cursor: string | null;
+	results: unknown[];
+}
+
+type BlockScenario = Record<string, BlockPage[] | { status: number }>;
+
+function notionPage(id: string, title: string, edited: string) {
+	return {
+		id,
+		object: "page",
+		parent: { type: "workspace", workspace: true },
+		properties: { Name: { type: "title", title: [{ plain_text: title }] } },
+		url: `https://www.notion.so/${id.replaceAll("-", "")}`,
+		archived: false,
+		created_time: "2026-08-12T00:00:00.000Z",
+		last_edited_time: edited,
+		created_by: { id: ACTOR_ID },
+		last_edited_by: { id: ACTOR_ID },
+	};
+}
+
+function textBlock(
+	id: string,
+	type: string,
+	text: string,
+	hasChildren = false,
+) {
+	return {
+		id,
+		object: "block",
+		type,
+		has_children: hasChildren,
+		[type]: { rich_text: [{ type: "text", plain_text: text }] },
+	};
+}
+
+async function runNotionPagesScenario(
+	pages: unknown[],
+	blocks: BlockScenario,
+	state: Record<string, unknown> = {},
+) {
+	const harnessDir = await mkdtemp(join(tmpdir(), "pdpp-notion-blocks-"));
+	const wrapperPath = join(harnessDir, "notion-wrapper.mjs");
+	const logPath = join(harnessDir, "block-requests.log");
+	await writeFile(logPath, "", "utf8");
+	await writeFile(
+		wrapperPath,
+		`
+import { appendFileSync } from "node:fs";
+const pages = ${JSON.stringify(pages)};
+const blocks = ${JSON.stringify(blocks)};
+const counts = {};
+globalThis.fetch = async (input, init) => {
+  const url = String(input);
+  const blockMatch = url.match(/\\/blocks\\/([^/]+)\\/children/);
+  if (blockMatch) {
+    appendFileSync(${JSON.stringify(logPath)}, url + "\\n");
+    const id = decodeURIComponent(blockMatch[1]);
+    const entry = blocks[id];
+    if (!entry) {
+      return new Response(JSON.stringify({ message: "unknown block id" }), { status: 404 });
+    }
+    if (!Array.isArray(entry)) {
+      return new Response(JSON.stringify({ message: "bounded block failure" }), { status: entry.status });
+    }
+    const index = counts[id] ?? 0;
+    counts[id] = index + 1;
+    const page = entry[index];
+    if (!page) {
+      return new Response(JSON.stringify({ message: "block page out of range" }), { status: 500 });
+    }
+    return new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json" } });
+  }
+  const body = JSON.parse(init?.body ?? "{}");
+  const isPage = body.filter?.value === "page";
+  return new Response(JSON.stringify({
+    has_more: false,
+    next_cursor: null,
+    results: isPage ? pages : [],
+  }), { status: 200, headers: { "content-type": "application/json" } });
+};
+await import(${JSON.stringify(pathToFileURL(ENTRYPOINT).href)});
+`,
+		"utf8",
+	);
+	try {
+		const result = await runConnectorProtocolSubprocess({
+			cwd: PACKAGE_ROOT,
+			entrypoint: wrapperPath,
+			env: { NOTION_API_TOKEN: "bounded-test-token" },
+			start: { scope: { streams: [{ name: "pages" }] }, state, type: "START" },
+		});
+		const { readFile } = await import("node:fs/promises");
+		const log = await readFile(logPath, "utf8");
+		return {
+			...result,
+			blockRequests: log.split("\n").filter(Boolean),
+		};
+	} finally {
+		await rm(harnessDir, { force: true, recursive: true });
+	}
+}
+
+function pageRecords(messages: readonly EmittedMessage[]) {
+	return messages.flatMap((m) =>
+		m.type === "RECORD" && m.stream === "pages" ? [m.data] : [],
+	);
+}
+
+const TOGGLE_ID = "55555555-5555-4555-8555-555555555555";
+
+function richPageScenario() {
+	const pages = [notionPage(PAGE_ID, "Rich page", "2026-08-12T01:00:00.000Z")];
+	const blocks: BlockScenario = {
+		[PAGE_ID]: [
+			{
+				has_more: false,
+				next_cursor: null,
+				results: [
+					textBlock("b1", "heading_1", "Heading"),
+					textBlock("b2", "paragraph", "First paragraph."),
+					textBlock(TOGGLE_ID, "toggle", "Toggle label", true),
+					textBlock("b3", "paragraph", "Second paragraph."),
+				],
+			},
+		],
+		// The toggle's children span two block pages.
+		[TOGGLE_ID]: [
+			{
+				has_more: true,
+				next_cursor: "toggle-cursor-2",
+				results: [textBlock("b4", "paragraph", "Inside toggle one.")],
+			},
+			{
+				has_more: false,
+				next_cursor: null,
+				results: [textBlock("b5", "paragraph", "Inside toggle two.")],
+			},
+		],
+	};
+	return { pages, blocks };
+}
+
+test("a page carries its block text in reading order, descending into toggles across block pages", async () => {
+	const { pages, blocks } = richPageScenario();
+	const result = await runNotionPagesScenario(pages, blocks);
+	assert.equal(result.code, 0);
+	const records = pageRecords(result.messages);
+	assert.equal(records.length, 1);
+	assert.equal(
+		records[0]?.body_text,
+		[
+			"Heading",
+			"First paragraph.",
+			"Toggle label",
+			"Inside toggle one.",
+			"Inside toggle two.",
+			"Second paragraph.",
+		].join("\n"),
+	);
+	// Full cursor paging: the toggle children were read in two requests, the
+	// second carrying the cursor the first returned.
+	const toggleRequests = result.blockRequests.filter((u) =>
+		u.includes(`/blocks/${TOGGLE_ID}/children`),
+	);
+	assert.equal(toggleRequests.length, 2);
+	assert.ok(toggleRequests[1]?.includes("start_cursor=toggle-cursor-2"));
+	const coverage = result.messages.find(
+		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "pages",
+	);
+	assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
+	assert.equal(coverage.considered, 1);
+	assert.equal(coverage.covered, 1);
+});
+
+test("a second run with no edits makes no block requests", async () => {
+	const { pages, blocks } = richPageScenario();
+	const first = await runNotionPagesScenario(pages, blocks);
+	assert.equal(first.code, 0);
+	assert.ok(first.blockRequests.length > 0);
+	const state = first.messages.find(
+		(m) => m.type === "STATE" && m.stream === "pages",
+	);
+	assert.ok(state && state.type === "STATE");
+	const second = await runNotionPagesScenario(pages, blocks, {
+		pages: state.cursor,
+	});
+	assert.equal(second.code, 0);
+	assert.deepEqual(second.blockRequests, []);
+	// Unchanged page is suppressed, yet the stream still reads fully covered.
+	assert.deepEqual(pageRecords(second.messages), []);
+	const coverage = second.messages.find(
+		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "pages",
+	);
+	assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
+	assert.equal(coverage.considered, 1);
+	assert.equal(coverage.covered, 1);
+});
+
+test("a 403 on one page's blocks leaves its text null and the stream incomplete while other pages keep their text", async () => {
+	const otherId = "44444444-4444-4444-8444-444444444444";
+	const pages = [
+		notionPage(PAGE_ID, "Forbidden page", "2026-08-12T01:00:00.000Z"),
+		notionPage(otherId, "Readable page", "2026-08-12T02:00:00.000Z"),
+	];
+	const blocks: BlockScenario = {
+		[PAGE_ID]: { status: 403 },
+		[otherId]: [
+			{
+				has_more: false,
+				next_cursor: null,
+				results: [textBlock("b9", "paragraph", "Readable body.")],
+			},
+		],
+	};
+	const result = await runNotionPagesScenario(pages, blocks);
+	assert.equal(
+		result.code,
+		0,
+		"one page's block failure does not fail the run",
+	);
+	const records = pageRecords(result.messages);
+	assert.equal(records.length, 2);
+	const forbidden = records.find((r) => r.id === PAGE_ID);
+	const readable = records.find((r) => r.id === otherId);
+	assert.equal(forbidden?.body_text, null);
+	assert.equal(readable?.body_text, "Readable body.");
+	const coverage = result.messages.find(
+		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "pages",
+	);
+	assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
+	assert.equal(coverage.considered, 2);
+	assert.equal(coverage.covered, 1, "unread page is not covered");
+	assert.deepEqual(coverage.gap_keys, [PAGE_ID]);
+	const gap = result.messages.find((m) => m.type === "DETAIL_GAP");
+	assert.ok(gap && gap.type === "DETAIL_GAP");
+	assert.equal(gap.record_key, PAGE_ID);
+	// The failed page is retried next run even though nothing was edited:
+	// its edit stamp was not stored as read.
+	const state = result.messages.find(
+		(m) => m.type === "STATE" && m.stream === "pages",
+	);
+	assert.ok(state && state.type === "STATE");
+	const retry = await runNotionPagesScenario(pages, blocks, {
+		pages: state.cursor,
+	});
+	assert.ok(
+		retry.blockRequests.some((u) => u.includes(`/blocks/${PAGE_ID}/children`)),
+		"failed page's blocks are read again next run",
+	);
+	assert.ok(
+		!retry.blockRequests.some((u) => u.includes(`/blocks/${otherId}/children`)),
+		"readable unchanged page costs no block request",
 	);
 });
