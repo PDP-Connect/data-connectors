@@ -1920,7 +1920,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -7757,7 +7757,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.24",
+				"version": "0.3.25",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -13119,7 +13119,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.39",
+				"version": "0.2.40",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -15337,7 +15337,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.34",
+				"version": "0.1.35",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -20399,7 +20399,7 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-				"version": "0.1.34",
+				"version": "0.1.35",
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
