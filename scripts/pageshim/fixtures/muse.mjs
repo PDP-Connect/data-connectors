@@ -106,8 +106,18 @@ function mountGateway(data) {
 				return data.root;
 			case "fs.raw":
 				return new Blob([data.files[params.path]], { type: "text/markdown" });
-			case "fs.library":
-				return data.library;
+			case "fs.library": {
+				if (!data.librarySize) return data.library;
+				// A synthetic library of this many files, newest first, paged by offset.
+				const start = Number(params.offset ?? 0);
+				const end = Math.min(data.librarySize, start + Number(params.limit ?? 48));
+				const entries = [];
+				for (let i = start; i < end; i += 1) {
+					const n = data.librarySize - 1 - i;
+					entries.push({ name: `file-${n}.md`, path: `notes/file-${n}.md`, size: 10, modified_ms: 1792612228050 + n });
+				}
+				return { entries, total: data.librarySize, has_more: end < data.librarySize };
+			}
 			case "connectors.list":
 				return data.connectors;
 			default:
@@ -126,9 +136,14 @@ function mountGateway(data) {
 }
 
 let loggedIn = true;
+// Zero keeps the two fixed library files the other tests read.
+let librarySize = 0;
+export const useLibrarySize = (value) => {
+	librarySize = value;
+};
 const appPage = () =>
 	loggedIn
-		? html(`<div id="root">Muse</div><script>(${mountGateway.toString()})(${JSON.stringify(DATA)})</script>`)
+		? html(`<div id="root">Muse</div><script>(${mountGateway.toString()})(${JSON.stringify({ ...DATA, librarySize })})</script>`)
 		: html('<form action="https://auth.muse.ai/aymh/"><button>Continue with Meta</button></form>');
 
 export const museFixtures = {

@@ -376,6 +376,62 @@ test("oura_browser: a sign-in after 45 s outlives the 30 s bridge-call timeout",
 	assert.deepEqual(r.streamDone.exportSummary, c.exportSummary);
 });
 
+test("muse: a library past one run's page limit resumes on the next run", {
+	timeout: 180_000,
+}, async () => {
+	const fx = await import("./fixtures/muse.mjs");
+	const { pageshimCase: c } = fx;
+	// 24,010 files: past the 500 pages of 48 one run reads, so run 1 stops
+	// with a resume point and run 2 finishes the tail. The result is far past
+	// the one-message size limit, so it streams, as it does on a phone.
+	fx.useLibrarySize(24_010);
+	try {
+		const built = await buildPageshim({
+			connector: "muse",
+			outfile: join(out, "muse-library-resume.js"),
+		});
+		const run = (name, initialState) =>
+			runHarness({
+				bundle: built.outfile,
+				fixtures: c.fixtures,
+				scopes: ["muse.files"],
+				initialState,
+				resultStreaming: true,
+				resultSpoolDirectory: join(out, `muse-library-resume-${name}`),
+			});
+		const files = (r) =>
+			JSON.parse(readFileSync(r.streamScopeFiles["muse.files"], "utf8")).records;
+		const first = await run("first", {});
+		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+		assertCleanRun(first);
+		assert.equal(files(first).length, 24_000);
+		const saved = first.states["muse.files"];
+		assert.ok(saved, "the deferral keeps a checkpoint on the phone host");
+		assert.equal(saved.resume.cursor, 24_000);
+		assert.ok(
+			first.streamDone.errors.some((error) => error.errorClass === "partial"),
+			"the stream reports incomplete until the list is done",
+		);
+
+		// A new file lands at the head between runs.
+		fx.useLibrarySize(24_011);
+		const second = await run("second", first.states);
+		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+		assertCleanRun(second);
+		// The head page again (48 files, now led by the new one), then the 10
+		// files past the saved offset; the boundary file is not emitted twice
+		// from the tail. Records keep their ids, so a re-read head only upserts.
+		const tail = files(second);
+		assert.equal(tail.length, 58);
+		const union = new Set([...files(first), ...tail].map((record) => record.path));
+		assert.equal(union.size, 24_011);
+		assert.equal(second.states["muse.files"].resume, undefined);
+		assert.deepEqual(second.streamDone.errors ?? [], []);
+	} finally {
+		fx.useLibrarySize(0);
+	}
+});
+
 test("chatgpt: complete bounded walk is not marked partial just because STATE was emitted", {
 	timeout: 180_000,
 }, async () => {
