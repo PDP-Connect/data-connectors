@@ -72,38 +72,48 @@ export const PROBE_PATH = "/api/account/users/current/user";
 
 type RangeStream = Exclude<Stream, "profile">;
 
-/** Per stream: the days one request covers, the history a first run reads, the days re-read each run. */
+/**
+ * The oldest day a stream walks back to. 2011-01-01 is the connector's assumption for Polar
+ * Flow's launch: no account history is expected before it, so the walk stops there rather than
+ * asking Polar for empty years without end. A grant starting later stops at the grant instead.
+ */
+export const HISTORY_FLOOR = "2011-01-01";
+
+/**
+ * Per stream: the days one request covers, the recent days a first run reads before it starts on
+ * older history, the days re-read each run, and the windows one run may read in all.
+ */
 export interface StreamPlan {
 	windowDays: number;
-	initialDays: number;
+	recentDays: number;
 	overlapDays: number;
 	maxWindowsPerRun: number;
 }
 export const PLANS: Record<RangeStream, StreamPlan> = {
-	// The web app's training list asks for a month at a time; history is read two years back.
+	// The web app's training list asks for a month at a time.
 	training_sessions: {
 		windowDays: 31,
-		initialDays: 730,
+		recentDays: 730,
 		overlapDays: 14,
 		maxWindowsPerRun: 40,
 	},
 	// loadFour answers [day-2, day+1]: four days per request. Today is partial, so the last days are re-read.
 	daily_activity: {
 		windowDays: 4,
-		initialDays: 90,
+		recentDays: 90,
 		overlapDays: 3,
 		maxWindowsPerRun: 100,
 	},
 	// The sleep report answers 30 to 365 days per request.
 	sleep: {
 		windowDays: 365,
-		initialDays: 365,
+		recentDays: 365,
 		overlapDays: 7,
 		maxWindowsPerRun: 5,
 	},
 	nightly_recharge: {
 		windowDays: 28,
-		initialDays: 365,
+		recentDays: 365,
 		overlapDays: 7,
 		maxWindowsPerRun: 20,
 	},
@@ -127,12 +137,13 @@ export const PACING: Pacing = {
 	sleep: politeDelay,
 };
 /**
- * A first import reads up to two years of sessions, oldest first, each with a details answer of
- * about 500 KB an hour. Heart rate samples are read only for sessions of the last
- * HEART_RATE_RECENT_DAYS days: a remote run starts from scratch every time, so a budget spent on
- * the oldest sessions would leave the newest without samples on every run. The whole run must
- * also end inside the runtime's ceiling, so heart rate reads stop after HEART_RATE_BUDGET_MS; the
- * sessions after it are still delivered, without samples, and do not hold the cursor.
+ * A session's details answer is about 500 KB an hour, so heart rate samples are read only for
+ * sessions of the last HEART_RATE_RECENT_DAYS days: a remote run starts from scratch every time,
+ * so a budget spent on the oldest sessions would leave the newest without samples on every run.
+ * The whole run must also end inside the runtime's ceiling, so heart rate reads stop after
+ * HEART_RATE_BUDGET_MS. Sessions shipped without samples for either reason are never revisited
+ * for them: the cursor moves past their days (only the overlap is re-read), so the stream
+ * description says plainly that older sessions carry no samples, and why.
  */
 export const HEART_RATE_RECENT_DAYS = 90;
 export const HEART_RATE_BUDGET_MS = 4 * 60_000;
@@ -596,28 +607,49 @@ async function fetchJson(
 
 // ── Days and cursors ───────────────────────────────────────────────────────
 /**
- * Owner-local days, YYYY-MM-DD: `next_day` is the first day not yet read in full, `floor` where the
- * contiguous read began. Days from `floor` up to `next_day` have been read with every record in
- * them delivered.
+ * Owner-local days, YYYY-MM-DD: `next_day` is the first recent day not yet read in full, `floor`
+ * where the contiguous recent read began. Days from `floor` up to `next_day` have been read with
+ * every record in them delivered. While older history is still being walked back to
+ * `history_floor`, `history_day` is the first of those older days not yet read in full; the days
+ * from `history_floor` up to `history_day` have been read, and the gap from `history_day` to
+ * `floor` has not. When the walk reaches `floor` the two reads join: `floor` becomes
+ * `history_floor` and the history days go away. A cursor saved before the full-history walk has
+ * no history days; planDays starts the walk from its `floor`.
  */
 export interface DayCursor {
 	next_day?: string;
 	floor?: string;
-	/** The `next_day` a run left in place for an unreadable record; the next run retries it once. */
+	history_day?: string;
+	history_floor?: string;
+	/** The day a run left in place for an unreadable record; the next run retries it once. */
 	held_at?: string;
 }
-/** A cursor a run reads from: both days set. */
+/** A cursor a run reads from: both recent days set. */
 export interface Cursor {
 	next_day: string;
 	floor: string;
+	history_day?: string;
+	history_floor?: string;
 	held_at?: string;
 }
 
 export function readCursor(value: unknown): DayCursor {
 	if (typeof value !== "object" || value === null) return {};
-	const { next_day, floor, held_at } = value as Record<string, unknown>;
+	const { next_day, floor, history_day, history_floor, held_at } =
+		value as Record<string, unknown>;
 	if (!isDay(next_day) || !isDay(floor) || floor > next_day) return {};
-	return isDay(held_at) ? { next_day, floor, held_at } : { next_day, floor };
+	const cursor: DayCursor = { next_day, floor };
+	if (
+		isDay(history_day) &&
+		isDay(history_floor) &&
+		history_floor <= history_day &&
+		history_day < floor
+	) {
+		cursor.history_day = history_day;
+		cursor.history_floor = history_floor;
+	}
+	if (isDay(held_at)) cursor.held_at = held_at;
+	return cursor;
 }
 
 /** A grant in days: `since` inclusive, `until` exclusive. */
@@ -649,11 +681,22 @@ export function localDay(now: Date, offset: string | null): string {
 	return new Date(now.getTime() + minutes * 60_000).toISOString().slice(0, 10);
 }
 
+/** One stretch of days a run reads, and which cursor day its windows move. */
+export interface DaySegment extends Window {
+	kind: "recent" | "history";
+}
+
 /**
- * Pure: the cursor this run starts from and the days it reads. A first run, a full refresh, a
- * grant that starts before the floor or past the cursor, or a cursor ahead of the owner's today
- * reads afresh from the grant's start or `initialDays` back. Otherwise the run re-reads
- * `overlapDays` before `next_day` (Polar scores days late and devices sync late) and reads on.
+ * Pure: the cursor this run starts from and the stretches of days it reads, newest stretch
+ * first so the newest data is read on every run even while older history is still walking back.
+ * The recent stretch re-reads `overlapDays` before `next_day` (Polar scores days late and
+ * devices sync late) and reads on to today or the grant's `until`. The history stretch walks
+ * oldest first from `history_day` towards `floor`, back to HISTORY_FLOOR or the grant's `since`,
+ * whichever is later; empty windows are read like any other, so a quiet stretch of years never
+ * stops the walk. A first run, a full refresh, a grant starting past the cursor, or a cursor
+ * ahead of the owner's today starts afresh: the last `recentDays` of the granted range as the
+ * recent stretch, everything older as history. A grant that ends before `floor` reads its older
+ * days as the history stretch, even ones already read, without moving the recent cursor back.
  */
 export function planDays(
 	prev: DayCursor,
@@ -661,26 +704,79 @@ export function planDays(
 	grant: DayRange,
 	fullRefresh: boolean,
 	plan: StreamPlan,
-): { cursor: Cursor; from: string; to: string } {
+): { cursor: Cursor; segments: DaySegment[] } {
 	const { since, until } = grant;
+	const historyFloor =
+		since !== undefined && since > HISTORY_FLOOR ? since : HISTORY_FLOOR;
 	const last = until && addDays(until, -1) < today ? addDays(until, -1) : today;
-	const start = since ?? addDays(today, 1 - plan.initialDays);
 	const tomorrow = addDays(today, 1);
 	const { next_day: next, floor } = prev;
-	if (
+	const fresh =
 		fullRefresh ||
 		next === undefined ||
 		floor === undefined ||
 		floor > tomorrow ||
-		(since !== undefined && (since < floor || since > next))
-	) {
-		return { cursor: { next_day: start, floor: start }, from: start, to: last };
+		(since !== undefined && since > next);
+	let cursor: Cursor;
+	if (fresh) {
+		const recentFrom = addDays(last, 1 - plan.recentDays);
+		const start = recentFrom > historyFloor ? recentFrom : historyFloor;
+		cursor = { next_day: start, floor: start };
+		if (historyFloor < start) {
+			cursor.history_day = historyFloor;
+			cursor.history_floor = historyFloor;
+		}
+	} else {
+		cursor = {
+			next_day: next > tomorrow ? tomorrow : next,
+			floor,
+			...(prev.history_day !== undefined && prev.history_floor !== undefined
+				? {
+						history_day: prev.history_day,
+						history_floor: prev.history_floor,
+					}
+				: {}),
+		};
+		// Start the walk back when the grant (or no grant) asks for days before the recent read
+		// began. A saved walk resumes at its `history_day`; it restarts only when the grant now
+		// reaches before the walk's own floor, or begins after the day the walk had reached (those
+		// earlier days are not asked for). A grant starting at or after `floor` asks for no older
+		// days, so an unfinished walk is left saved for a later, wider run.
+		if (historyFloor < floor) {
+			if (
+				cursor.history_day === undefined ||
+				cursor.history_floor === undefined ||
+				historyFloor < cursor.history_floor ||
+				historyFloor > cursor.history_day
+			) {
+				cursor.history_day = historyFloor;
+				cursor.history_floor = historyFloor;
+			}
+		}
 	}
-	const cursor: Cursor = { next_day: next > tomorrow ? tomorrow : next, floor };
-	let from = addDays(cursor.next_day, -plan.overlapDays);
-	if (from < floor) from = floor;
-	if (since !== undefined && from < since) from = since;
-	return { cursor, from, to: last };
+	const segments: DaySegment[] = [];
+	if (last >= cursor.floor) {
+		let from = addDays(cursor.next_day, -plan.overlapDays);
+		if (from < cursor.floor) from = cursor.floor;
+		if (since !== undefined && from < since) from = since;
+		if (from <= last) segments.push({ kind: "recent", from, to: last });
+	}
+	if (cursor.history_day !== undefined) {
+		const historyTo =
+			addDays(cursor.floor, -1) < last ? addDays(cursor.floor, -1) : last;
+		// A grant ending before `floor` re-reads its days from its own start; otherwise the
+		// walk resumes where it stopped. Either way it never reads past the grant.
+		const from =
+			last < cursor.floor && historyFloor < cursor.history_day
+				? historyFloor
+				: cursor.history_day > historyFloor
+					? cursor.history_day
+					: historyFloor;
+		if (from <= historyTo) {
+			segments.push({ kind: "history", from, to: historyTo });
+		}
+	}
+	return { cursor, segments };
 }
 
 /** The windows from `from` to `to`, oldest first, each at most `size` days. */
@@ -1014,23 +1110,27 @@ interface Walk {
 	deferred: boolean;
 	progressed: number;
 	unreadable: number;
+	/** The cursor day an unreadable record held, for the one retry on the next run. */
+	heldAt?: string;
 }
 
 /**
- * Reads a stream's windows oldest first, at most maxWindowsPerRun. A window read in full moves
- * `next_day` past it, until the first window holding an unreadable record: from there the cursor
- * stays, so the next run reads that window again, while this run still delivers what reads. The
- * hold is retried once: with `release` (the previous run held at this same `next_day`), an
- * unreadable record no longer holds the cursor, so one record Polar keeps serving in a shape the
- * connector cannot read does not pin the stream for good. `held_at` records a hold for that.
+ * Reads a stream's stretches in order, each oldest first, at most maxWindowsPerRun windows in
+ * all; windows past that are deferred, so the stream stays incomplete until the history walk
+ * reaches its floor. A cursor day moves only over a window actually read in full and contiguous
+ * with it, until the first window holding an unreadable record in that stretch: from there that
+ * stretch's day stays, so the next run reads the window again, while this run still delivers
+ * what reads and the other stretch still moves. A hold is retried once: with the stretch's
+ * release (the previous run held at this same day), an unreadable record no longer holds it, so
+ * one record Polar keeps serving in a shape the connector cannot read does not pin the stream.
+ * `held_at` records a hold for that.
  */
 async function walkStream(
 	run: Run,
 	stream: RangeStream,
 	cursor: Cursor,
-	from: string,
-	to: string,
-	release: boolean,
+	segments: DaySegment[],
+	release: Record<DaySegment["kind"], boolean>,
 ): Promise<Walk> {
 	const plan = PLANS[stream];
 	const walk: Walk = {
@@ -1039,30 +1139,61 @@ async function walkStream(
 		progressed: 0,
 		unreadable: 0,
 	};
-	let held = false;
-	for (const w of windows(from, to, plan.windowDays)) {
-		if (walk.progressed >= plan.maxWindowsPerRun) {
-			walk.deferred = true;
-			return walk;
-		}
-		const read = await readWindow(run, stream, w);
-		walk.unreadable += read.unreadable;
-		if (read.failure) {
-			walk.failure = read.failure;
-			return walk;
-		}
-		walk.progressed += 1;
-		if (read.unreadable > 0 && !release) held = true;
-		if (!held && w.to >= cursor.next_day) {
-			cursor.next_day = addDays(w.to, 1);
+	const held: Record<DaySegment["kind"], boolean> = {
+		recent: false,
+		history: false,
+	};
+	for (const segment of segments) {
+		for (const w of windows(segment.from, segment.to, plan.windowDays)) {
+			if (walk.progressed >= plan.maxWindowsPerRun) {
+				walk.deferred = true;
+				return walk;
+			}
+			const read = await readWindow(run, stream, w);
+			walk.unreadable += read.unreadable;
+			if (read.failure) {
+				walk.failure = read.failure;
+				return walk;
+			}
+			walk.progressed += 1;
+			if (read.unreadable > 0 && !release[segment.kind]) {
+				const heldDay =
+					segment.kind === "recent" ? cursor.next_day : cursor.history_day;
+				if (
+					!held[segment.kind] &&
+					walk.heldAt === undefined &&
+					heldDay !== undefined
+				) {
+					walk.heldAt = heldDay;
+				}
+				held[segment.kind] = true;
+			}
+			if (held[segment.kind]) continue;
+			if (segment.kind === "recent") {
+				if (w.from <= cursor.next_day && w.to >= cursor.next_day) {
+					cursor.next_day = addDays(w.to, 1);
+				}
+			} else if (
+				cursor.history_day !== undefined &&
+				w.from <= cursor.history_day &&
+				w.to >= cursor.history_day
+			) {
+				cursor.history_day = addDays(w.to, 1);
+				if (cursor.history_day >= cursor.floor) {
+					// The walk met the recent read: one contiguous read from the history floor.
+					cursor.floor = cursor.history_floor ?? cursor.floor;
+					delete cursor.history_day;
+					delete cursor.history_floor;
+				}
+			}
 		}
 	}
 	return walk;
 }
 
 /** After a walk: a hold remembers its day, anything else clears it. */
-function markHold(cursor: Cursor, walk: Walk, release: boolean): void {
-	if (walk.unreadable > 0 && !release) cursor.held_at = cursor.next_day;
+function markHold(cursor: Cursor, walk: Walk): void {
+	if (walk.heldAt !== undefined) cursor.held_at = walk.heldAt;
 	else delete cursor.held_at;
 }
 
@@ -1185,19 +1316,23 @@ export async function collectPolarFlow(
 			ctx.collectionMode === "full_refresh",
 			PLANS[stream],
 		);
-		const release =
-			prev.held_at !== undefined && prev.held_at === planned.cursor.next_day;
+		const release = {
+			recent:
+				prev.held_at !== undefined && prev.held_at === planned.cursor.next_day,
+			history:
+				prev.held_at !== undefined &&
+				prev.held_at === planned.cursor.history_day,
+		};
 		const walk = stop
 			? empty
 			: await walkStream(
 					run,
 					stream,
 					planned.cursor,
-					planned.from,
-					planned.to,
+					planned.segments,
 					release,
 				);
-		if (!stop) markHold(planned.cursor, walk, release);
+		if (!stop) markHold(planned.cursor, walk);
 		if (stream === "training_sessions") await reportHeartRate(run);
 		await finish(ctx, stream, walk, planned.cursor, issues[stream]);
 		if (walk.failure?.reason === "sign_in_required") stop = walk.failure;

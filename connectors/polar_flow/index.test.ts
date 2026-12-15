@@ -548,7 +548,7 @@ test("windows cut a span oldest first, the last one short", () => {
 // ── Days and cursors ───────────────────────────────────────────────────────
 const PLAN = {
 	windowDays: 4,
-	initialDays: 90,
+	recentDays: 90,
 	overlapDays: 3,
 	maxWindowsPerRun: 100,
 };
@@ -591,16 +591,43 @@ test("an offset beyond +14:00 falls back to UTC", () => {
 	);
 });
 
-test("a first run reads initialDays up to today", () => {
+test("a first run reads the recent days first, then walks history back to 2011", () => {
 	const p = planDays({}, "2026-11-05", {}, false, PLAN);
 	assert.deepEqual(p, {
-		cursor: { next_day: "2026-08-08", floor: "2026-08-08" },
-		from: "2026-08-08",
-		to: "2026-11-05",
+		cursor: {
+			next_day: "2026-08-08",
+			floor: "2026-08-08",
+			history_day: "2011-01-01",
+			history_floor: "2011-01-01",
+		},
+		segments: [
+			{ kind: "recent", from: "2026-08-08", to: "2026-11-05" },
+			{ kind: "history", from: "2011-01-01", to: "2026-08-07" },
+		],
 	});
 });
 
-test("a later run re-reads overlapDays before next_day and reads on", () => {
+test("a later run re-reads overlapDays before next_day, then resumes the history walk", () => {
+	const p = planDays(
+		{
+			next_day: "2026-11-01",
+			floor: "2026-08-08",
+			history_day: "2015-06-01",
+			history_floor: "2011-01-01",
+		},
+		"2026-11-05",
+		{},
+		false,
+		PLAN,
+	);
+	assert.deepEqual(p.segments, [
+		{ kind: "recent", from: "2026-10-29", to: "2026-11-05" },
+		{ kind: "history", from: "2015-06-01", to: "2026-08-07" },
+	]);
+	assert.equal(p.cursor.history_day, "2015-06-01");
+});
+
+test("a cursor saved before the full-history walk starts the walk from its floor", () => {
 	const p = planDays(
 		{ next_day: "2026-11-01", floor: "2026-08-08" },
 		"2026-11-05",
@@ -608,20 +635,26 @@ test("a later run re-reads overlapDays before next_day and reads on", () => {
 		false,
 		PLAN,
 	);
-	assert.deepEqual(p, {
-		cursor: { next_day: "2026-11-01", floor: "2026-08-08" },
-		from: "2026-10-29",
-		to: "2026-11-05",
+	assert.deepEqual(p.segments[1], {
+		kind: "history",
+		from: "2011-01-01",
+		to: "2026-08-07",
 	});
 });
 
-test("a grant starting before the floor, a full refresh, or a cursor in the future reads afresh", () => {
+test("a grant starting before the floor walks back to the grant, not past it", () => {
 	const prev = { next_day: "2026-11-01", floor: "2026-08-08" };
+	const p = planDays(prev, "2026-11-05", { since: "2026-01-01" }, false, PLAN);
+	assert.deepEqual(p.segments, [
+		{ kind: "recent", from: "2026-10-29", to: "2026-11-05" },
+		{ kind: "history", from: "2026-01-01", to: "2026-08-07" },
+	]);
+	assert.equal(p.cursor.floor, "2026-08-08");
+	// A full refresh and a cursor in the future read the recent days afresh, then history.
 	assert.equal(
-		planDays(prev, "2026-11-05", { since: "2026-01-01" }, false, PLAN).from,
-		"2026-01-01",
+		planDays(prev, "2026-11-05", {}, true, PLAN).segments[0]?.from,
+		"2026-08-08",
 	);
-	assert.equal(planDays(prev, "2026-11-05", {}, true, PLAN).from, "2026-08-08");
 	assert.equal(
 		planDays(
 			{ next_day: "2027-01-01", floor: "2026-12-30" },
@@ -629,12 +662,12 @@ test("a grant starting before the floor, a full refresh, or a cursor in the futu
 			{},
 			false,
 			PLAN,
-		).from,
+		).segments[0]?.from,
 		"2026-08-08",
 	);
 });
 
-test("a grant's until ends the read the day before it", () => {
+test("a grant's until ends the read the day before it, older days included", () => {
 	const p = planDays(
 		{},
 		"2026-11-05",
@@ -642,8 +675,23 @@ test("a grant's until ends the read the day before it", () => {
 		false,
 		PLAN,
 	);
-	assert.equal(p.from, "2026-10-01");
-	assert.equal(p.to, "2026-10-14");
+	assert.deepEqual(p.segments, [
+		{ kind: "recent", from: "2026-10-01", to: "2026-10-14" },
+	]);
+	// A grant ending before the floor reads its granted older days and leaves the
+	// recent cursor where it was.
+	const older = planDays(
+		{ next_day: "2026-11-06", floor: "2026-11-04" },
+		"2026-11-05",
+		{ since: "2026-11-01", until: "2026-11-04" },
+		false,
+		PLAN,
+	);
+	assert.deepEqual(older.segments, [
+		{ kind: "history", from: "2026-11-01", to: "2026-11-03" },
+	]);
+	assert.equal(older.cursor.next_day, "2026-11-06");
+	assert.equal(older.cursor.floor, "2026-11-04");
 });
 
 test("readCursor keeps only a cursor whose days parse and run forward", () => {
@@ -663,6 +711,30 @@ test("readCursor keeps only a cursor whose days parse and run forward", () => {
 		{},
 	);
 	assert.deepEqual(readCursor("nope"), {});
+	assert.deepEqual(
+		readCursor({
+			next_day: "2026-11-01",
+			floor: "2026-10-01",
+			history_day: "2015-01-01",
+			history_floor: "2011-01-01",
+		}),
+		{
+			next_day: "2026-11-01",
+			floor: "2026-10-01",
+			history_day: "2015-01-01",
+			history_floor: "2011-01-01",
+		},
+	);
+	// History days that do not run forward to the floor are dropped, not trusted.
+	assert.deepEqual(
+		readCursor({
+			next_day: "2026-11-01",
+			floor: "2026-10-01",
+			history_day: "2026-10-01",
+			history_floor: "2011-01-01",
+		}),
+		{ next_day: "2026-11-01", floor: "2026-10-01" },
+	);
 });
 
 // ── Collect ────────────────────────────────────────────────────────────────
@@ -670,7 +742,12 @@ test("collects every stream from the fixtures, with a cursor at the owner's tomo
 	const s = site();
 	const { ctx, out } = context(s, ALL);
 	await collectPolarFlow(ctx, { sleep: instant }, NOW);
-	assert.deepEqual(skipsOf(out), []);
+	// The newest days ship on the first run, but the walk back to 2011 takes more
+	// than one run, so every range stream says it is not complete yet.
+	assert.deepEqual(
+		skipsOf(out).map((m) => [m.stream, m.reason]),
+		ALL.slice(1).map((stream) => [stream, "source_limit_reached"]),
+	);
 
 	const [profile] = recordsOf(out, "profile");
 	assert.equal(profile?.id, "11111111");
@@ -731,9 +808,12 @@ test("collects every stream from the fixtures, with a cursor at the owner's tomo
 		],
 	);
 	for (const stream of ALL.slice(1)) {
-		assert.equal(
-			(stateOf(out, stream) as { next_day?: string } | undefined)?.next_day,
-			"2026-11-06",
+		const state = stateOf(out, stream) as
+			| { next_day?: string; history_day?: string }
+			| undefined;
+		assert.equal(state?.next_day, "2026-11-06", stream);
+		assert.ok(
+			state?.history_day !== undefined && state.history_day > "2011-01-01",
 			stream,
 		);
 	}
@@ -749,9 +829,12 @@ test("collects every stream from the fixtures, with a cursor at the owner's tomo
 
 test("a later run reads from overlap days before the saved cursor", async () => {
 	const s = site();
-	const { ctx } = context(s, ["daily_activity"], {
-		daily_activity: { next_day: "2026-11-05", floor: "2026-08-08" },
-	});
+	const { ctx } = context(
+		s,
+		["daily_activity"],
+		{ daily_activity: { next_day: "2026-11-05", floor: "2026-08-08" } },
+		{ daily_activity: { since: "2026-08-08" } },
+	);
 	await collectPolarFlow(ctx, { sleep: instant }, NOW);
 	const days = s.fetches
 		.filter((f) => f.url.startsWith("/api/activity-timeline/loadFour"))
@@ -842,7 +925,9 @@ test("a hold is retried once: the next run at the same day moves the cursor past
 			held_at: "2026-11-01",
 		},
 	};
-	const { ctx, out } = context(site({ data }), ["training_sessions"], held);
+	const { ctx, out } = context(site({ data }), ["training_sessions"], held, {
+		training_sessions: { since: "2026-10-01" },
+	});
 	await collectPolarFlow(ctx, { sleep: instant }, NOW);
 	assert.equal(recordsOf(out, "training_sessions").length, 1);
 	assert.deepEqual(stateOf(out, "training_sessions"), {
@@ -853,9 +938,12 @@ test("a hold is retried once: the next run at the same day moves the cursor past
 	assert.equal(skipsOf(out)[0]?.reason, "source_unreadable");
 
 	// A hold from an earlier day is a new hold, not a retry.
-	const other = context(site({ data }), ["training_sessions"], {
-		training_sessions: { ...held.training_sessions, held_at: "2026-10-15" },
-	});
+	const other = context(
+		site({ data }),
+		["training_sessions"],
+		{ training_sessions: { ...held.training_sessions, held_at: "2026-10-15" } },
+		{ training_sessions: { since: "2026-10-01" } },
+	);
 	await collectPolarFlow(other.ctx, { sleep: instant }, NOW);
 	assert.deepEqual(stateOf(other.out, "training_sessions"), {
 		next_day: "2026-11-01",
@@ -865,13 +953,18 @@ test("a hold is retried once: the next run at the same day moves the cursor past
 });
 
 test("a clean run clears an old hold", async () => {
-	const { ctx, out } = context(site(), ["training_sessions"], {
-		training_sessions: {
-			next_day: "2026-11-01",
-			floor: "2026-10-01",
-			held_at: "2026-11-01",
+	const { ctx, out } = context(
+		site(),
+		["training_sessions"],
+		{
+			training_sessions: {
+				next_day: "2026-11-01",
+				floor: "2026-10-01",
+				held_at: "2026-11-01",
+			},
 		},
-	});
+		{ training_sessions: { since: "2026-10-01" } },
+	);
 	await collectPolarFlow(ctx, { sleep: instant }, NOW);
 	assert.deepEqual(stateOf(out, "training_sessions"), {
 		next_day: "2026-11-06",
@@ -1010,10 +1103,13 @@ test("a run that reaches its window limit says so and saves where it stopped", a
 	await collectPolarFlow(ctx, { sleep: instant }, NOW);
 	const [skip] = skipsOf(out);
 	assert.equal(skip?.reason, "source_limit_reached");
-	// 100 windows of 4 days from 2025-01-01.
+	// The newest 90 days first (23 windows of 4 days), then 77 history windows of
+	// 4 days from 2025-01-01: the walk resumes at 2025-11-05 next run.
 	assert.deepEqual(stateOf(out, "daily_activity"), {
-		next_day: "2026-02-05",
-		floor: "2025-01-01",
+		next_day: "2026-11-06",
+		floor: "2026-08-08",
+		history_day: "2025-11-05",
+		history_floor: "2025-01-01",
 	});
 });
 
@@ -1069,6 +1165,109 @@ test("a sleep answer that is not a list stops the stream as unreadable, without 
 	const [skip] = skipsOf(out);
 	assert.equal(skip?.reason, "source_unreadable");
 	assert.equal(stateOf(out, "sleep"), undefined);
+});
+
+test("empty history windows do not stop the walk, and it joins the recent read", async () => {
+	const s = site();
+	const { ctx, out } = context(
+		s,
+		["daily_activity"],
+		{
+			daily_activity: {
+				next_day: "2026-11-06",
+				floor: "2026-11-01",
+				history_day: "2026-09-01",
+				history_floor: "2026-09-01",
+			},
+		},
+		{ daily_activity: { since: "2026-09-01" } },
+	);
+	await collectPolarFlow(ctx, { sleep: instant }, NOW);
+	assert.deepEqual(skipsOf(out), []);
+	// September and October hold no fixture days; the walk reads through them and
+	// the cursor becomes one contiguous read from 2026-09-01.
+	assert.deepEqual(stateOf(out, "daily_activity"), {
+		next_day: "2026-11-06",
+		floor: "2026-09-01",
+	});
+});
+
+test("a grant ending before the floor reads its older days without moving the recent cursor back", async () => {
+	const s = site();
+	const { ctx, out } = context(
+		s,
+		["training_sessions"],
+		{ training_sessions: { next_day: "2026-11-06", floor: "2026-11-04" } },
+		{ training_sessions: { since: "2026-11-01", until: "2026-11-04" } },
+	);
+	await collectPolarFlow(ctx, { sleep: instant }, NOW);
+	assert.deepEqual(
+		recordsOf(out, "training_sessions").map((r) => r.id),
+		["8349588454"],
+	);
+	assert.deepEqual(stateOf(out, "training_sessions"), {
+		next_day: "2026-11-06",
+		floor: "2026-11-01",
+	});
+});
+
+test("a run cut at its window limit continues next run, and a new day arriving between runs is still read", async () => {
+	const s = site();
+	const ranges = { daily_activity: { since: "2025-01-01" } };
+	const first = context(s, ["daily_activity"], {}, ranges);
+	await collectPolarFlow(first.ctx, { sleep: instant }, NOW);
+	const saved = stateOf(first.out, "daily_activity");
+	assert.equal((saved as { history_day?: string }).history_day, "2025-11-05");
+	const day = (d: string) => ({
+		...(s.data.activity["2026-11-05"] as Record<string, unknown>),
+		d,
+	});
+	// A day inside the history not yet read, and the newest day, both arrive between runs.
+	s.data.activity["2025-12-02"] = day("2025-12-02");
+	s.data.activity["2026-11-06"] = day("2026-11-06");
+	s.fetches.length = 0;
+	const second = context(
+		s,
+		["daily_activity"],
+		{ daily_activity: saved },
+		ranges,
+	);
+	await collectPolarFlow(second.ctx, { sleep: instant }, NOW);
+	const asked = s.fetches
+		.map((f) => /[?&]day=(\d{4}-\d{2}-\d{2})/.exec(f.url)?.[1])
+		.filter((d): d is string => d !== undefined)
+		.sort();
+	// The walk resumes where it stopped: nothing before 2025-11-03 is asked again.
+	assert.ok(asked.length > 0);
+	assert.ok(asked[0] !== undefined && asked[0] >= "2025-11-03");
+	assert.ok(asked.some((d) => d >= "2025-12-01" && d <= "2025-12-05"));
+	assert.ok(asked.some((d) => d >= "2026-11-05"));
+	// And it still moves on: the next window of history has been read.
+	const next = stateOf(second.out, "daily_activity") as {
+		history_day?: string;
+	};
+	assert.ok((next.history_day ?? "9999") > "2025-11-05");
+});
+
+test("a grant starting after the day a saved walk reached is not stuck behind it", () => {
+	const p = planDays(
+		{
+			next_day: "2026-11-01",
+			floor: "2026-08-08",
+			history_day: "2020-01-01",
+			history_floor: "2011-01-01",
+		},
+		"2026-11-05",
+		{ since: "2023-01-01" },
+		false,
+		PLAN,
+	);
+	assert.equal(p.cursor.history_day, "2023-01-01");
+	assert.deepEqual(p.segments[1], {
+		kind: "history",
+		from: "2023-01-01",
+		to: "2026-08-07",
+	});
 });
 
 // ── Probes and sign-in ─────────────────────────────────────────────────────
