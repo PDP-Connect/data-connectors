@@ -17,10 +17,11 @@ import { validateRecord } from "./schemas.ts";
 import { ensureOuraApiAccess, type OuraApiAccess, probeOuraPortalSession, probeOuraSignInInProgress, readOuraCachedAccess } from "./api-access.ts";
 
 const API = "https://api.ouraring.com/v2/usercollection";
-// Include today in the initial 90-day snapshot.
-const INITIAL_LOOKBACK_DAYS = 89;
-const MUTABLE_OVERLAP_DAYS = 2;
+// The first Oura ring shipped in 2015; this is the connector’s assumption, not a provider limit.
+const HISTORY_START = "2015-01-01";
 const CHUNK_DAYS = 30;
+// Oura finishes recent days after the fact, so this many days before today are read on every run.
+const MUTABLE_OVERLAP_DAYS = 2;
 
 interface DailySleep {
   contributors?: Record<string, unknown>;
@@ -183,10 +184,8 @@ function requestedUtcDay(value: string | undefined): string | undefined {
   return Number.isNaN(timestamp) ? undefined : new Date(timestamp).toISOString().slice(0, 10);
 }
 
-export function initialStartDate(now = new Date()): string {
-  const start = new Date(now);
-  start.setUTCDate(start.getUTCDate() - INITIAL_LOOKBACK_DAYS);
-  return start.toISOString().slice(0, 10);
+export function initialStartDate(): string {
+  return HISTORY_START;
 }
 
 function addDays(value: string, days: number): string {
@@ -200,8 +199,11 @@ interface OuraCursor {
   account?: string;
   api_v2?: true;
   next_day?: string;
-  refresh_from?: string;
   requested_since?: string | null;
+  requested_until?: string | null;
+  history_end?: string;
+  history_next?: string;
+  forward_next?: string;
 }
 
 function isUtcDay(value: unknown): value is string {
@@ -212,9 +214,9 @@ function isUtcDay(value: unknown): value is string {
 async function fetchWindow(
   ctx: BrowserCollectContext, token: string, stream: string,
   startDate: string, endDate: string
-): Promise<{ data: OuraDailyData; failedWindows: Array<{ start: string; end: string; failures: CoverageFailure[] }> }> {
+): Promise<{ data: OuraDailyData; nextDay: string; failures: CoverageFailure[] }> {
   const data: OuraDailyData = {};
-  const failedWindows: Array<{ start: string; end: string; failures: CoverageFailure[] }> = [];
+
   let start = day(startDate);
   const end = day(endDate);
   const endpoints = stream === "sleep" ? ["daily_sleep", "sleep"] :
@@ -251,11 +253,11 @@ async function fetchWindow(
         connectorDiagnostic("oura_browser", "collection_failed", { stream, endpoint, from, to, failure: "transport" });
       }
     }
-    if (failures.size) failedWindows.push({ start: from, end: to, failures: [...failures] });
+    if (failures.size) return { data, nextDay: from, failures: [...failures] };
     start = new Date(chunkEnd);
     start.setUTCDate(start.getUTCDate() + 1);
   }
-  return { data, failedWindows };
+  return { data, nextDay: addDays(endDate, 1), failures: [] };
 }
 
 // One record per id: Oura repeats chunk-boundary days; keep the copy with more filled fields, ties keep the first.
@@ -396,45 +398,67 @@ export async function collectOuraBrowser(ctx: BrowserCollectContext, cachedAcces
       ? (untilTimestamp % 86_400_000 === 0 ? addDays(until, -1) : until)
       : today;
     const endDate = untilEnd < today ? untilEnd : today;
-    // An explicit range is collected as one inventory, even when it spans more
-    // than 90 days. A partial range cannot advance STATE, so a fixed cap here
-    // would replay the same prefix forever.
-    const overlapStart = addDays(today, -MUTABLE_OVERLAP_DAYS);
-    const rawNextDay = previous?.next_day;
-    const savedNextDay = isUtcDay(rawNextDay) ? rawNextDay : undefined;
-    let startDate = requestedSince ?? savedNextDay ?? initialStartDate(day(endDate));
-    if (!requestedSince && previous) {
-      if (overlapStart < startDate) startDate = overlapStart;
-      if (isUtcDay(previous.refresh_from) && previous.refresh_from < startDate)
-        startDate = previous.refresh_from;
+    const startDate = requestedSince && requestedSince > HISTORY_START ? requestedSince : HISTORY_START;
+    if (startDate > endDate) continue;
+    const stateSince = ctx.requested.get(stream)?.time_range?.since ?? null;
+    const stateUntil = rawUntil ?? null;
+    // Legacy cursors prove only the old snapshot, not full history. Restart from the assumption once.
+    const saved = previous?.requested_since === stateSince && previous.requested_until === stateUntil &&
+      isUtcDay(previous.history_end) && isUtcDay(previous.history_next) && isUtcDay(previous.forward_next) &&
+      previous.history_end >= addDays(startDate, -1) && previous.history_end <= endDate &&
+      previous.history_next >= startDate && previous.history_next <= addDays(previous.history_end, 1) &&
+      previous.forward_next > previous.history_end
+      ? { historyEnd: previous.history_end, historyNext: previous.history_next, forwardNext: previous.forward_next }
+      : null;
+    // An open range reads its newest day on a separate track even when older history is interrupted.
+    const historyEnd = saved?.historyEnd ?? (until && untilEnd <= today ? endDate : addDays(endDate, -1));
+    const historyStart = saved?.historyNext ?? startDate;
+    const forwardStart = saved?.forwardNext ?? addDays(historyEnd, 1);
+    // Oura revises recent days after the ring syncs them (scores change), so the newest
+    // proved days are read again on every run. Days an unfinished history walk has not
+    // reached are left to that walk.
+    const historyOpen = historyStart <= historyEnd;
+    const refreshFromDay = addDays(today, -MUTABLE_OVERLAP_DAYS);
+    const refreshFloor = historyOpen ? addDays(historyEnd, 1) : startDate;
+    const batches = [
+      { from: historyStart, to: historyEnd },
+      { from: forwardStart, to: endDate },
+      { from: refreshFromDay > refreshFloor ? refreshFromDay : refreshFloor,
+        to: addDays(forwardStart, -1) < endDate ? addDays(forwardStart, -1) : endDate },
+    ];
+    const dayAfterHistory = addDays(historyEnd, 1);
+    let historyNext = historyStart;
+    let forwardNext = forwardStart;
+    const failures = new Set<CoverageFailure>();
+    const records: RecordData[] = [];
+    for (const [index, { from, to }] of batches.entries()) {
+      if (from > to) continue;
+      // Each track progresses only through windows every endpoint confirmed.
+      const result = await fetchWindow(ctx, access.accessToken, stream, from, to);
+      // The reread of proved days (index 2) proves nothing new, so it moves no cursor.
+      if (index === 0) historyNext = result.nextDay;
+      else if (index === 1) forwardNext = result.nextDay;
+      for (const failure of result.failures) failures.add(failure);
+      const data = result.data;
+      const scores = stream === "sleep" ? dailyScoreByDay(data.daily_sleeps ?? []) : null;
+      const batchRecords = scores
+        ? [...(data.sleeps ?? []).map(row => sleepRecord(row, scores.get(row.day) ?? undefined)), ...(data.daily_sleeps ?? []).map(dailyScoreRecord)]
+        : stream === "readiness" ? (data.daily_readinesses ?? []).map(readinessRecord) : (data.daily_activities ?? []).map(activityRecord);
+      for (const record of batchRecords) {
+        if (typeof record.day === "string" && record.day >= from && record.day <= to) records.push(record);
+      }
     }
-    if (startDate > endDate) {
-      if (previous && savedNextDay && savedNextDay > endDate &&
-        (!requestedSince || previous.requested_since === requestedSince))
-        await ctx.emit({ type: "STATE", stream, cursor: previous });
-      continue;
+    for (const record of oneRecordPerId(records)) await ctx.emitRecord(stream, record);
+    const cursor: OuraCursor = {
+      account: access.account, api_v2: true, requested_since: stateSince, requested_until: stateUntil,
+      history_end: historyEnd, history_next: historyNext, forward_next: forwardNext,
+      next_day: historyNext < dayAfterHistory ? historyNext : forwardNext,
+    };
+    // Save only proved progress. A cursor is not a completeness claim while the SKIP_RESULT remains.
+    if (failures.size === 0 || historyNext > historyStart || forwardNext > forwardStart) {
+      await ctx.emit({ type: "STATE", stream, cursor });
     }
-    const result = await fetchWindow(ctx, access.accessToken, stream, startDate, endDate);
-    const data = result.data;
-    let records: RecordData[];
-    if (stream === "sleep") {
-      const scores = dailyScoreByDay(data.daily_sleeps ?? []);
-      records = [
-        ...(data.sleeps ?? []).map((row) => sleepRecord(row, scores.get(row.day) ?? undefined)),
-        ...(data.daily_sleeps ?? []).map(dailyScoreRecord),
-      ];
-    } else if (stream === "readiness") {
-      records = (data.daily_readinesses ?? []).map(readinessRecord);
-    } else {
-      records = (data.daily_activities ?? []).map(activityRecord);
-    }
-    for (const record of oneRecordPerId(records)) {
-      const recordDay = record.day;
-      if (typeof recordDay !== "string" || recordDay < startDate || recordDay > endDate) continue;
-      await ctx.emitRecord(stream, record);
-    }
-    if (result.failedWindows.length > 0) {
-      const failures = new Set(result.failedWindows.flatMap(window => window.failures));
+    if (failures.size > 0) {
       const onlySignIn = failures.size === 1 && failures.has("sign_in_required");
       const onlyAccess = failures.size === 1 && failures.has("access_denied");
       const recoveryHint = () => onlySignIn ? { action: "refresh_credentials" as const, retryable: false }
@@ -453,18 +477,7 @@ export async function collectOuraBrowser(ctx: BrowserCollectContext, cachedAcces
       // Desktop needs its runtime failure latch set before DONE; PageShim
       // derives Partial directly from the inventory skip above.
       if (ctx.browserSurface) await ctx.reportStreamFailure?.(stream, message, { retryable: recoveryHint().retryable, recoveryHint: recoveryHint() });
-      continue;
     }
-    await ctx.emit({
-      type: "STATE", stream,
-      cursor: {
-        account: access.account,
-        api_v2: true,
-        next_day: addDays(endDate, 1),
-        refresh_from: requestedSince ?? (overlapStart < startDate ? startDate : overlapStart),
-        requested_since: requestedSince ?? null,
-      },
-    });
   }
 }
 
