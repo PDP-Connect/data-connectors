@@ -20,10 +20,11 @@ const API = "https://api.ouraring.com/v2/usercollection";
 // The first Oura ring shipped in 2015; this is the connector’s assumption, not a provider limit.
 const HISTORY_START = "2015-01-01";
 const CHUNK_DAYS = 30;
-// Older history is read until this many 30-day chunks that returned rows have been read in a run
-// (about two years of data), so every run reaches STATE even if the host stops it early; the
-// next run continues from the saved checkpoint. Chunks with no rows cost one request each and
-// do not count, so a short history, or the empty years before an account began, never use it up.
+// Older history is read until this many API requests have been made in a run, shared by
+// the requested streams, so every run reaches STATE even if the host stops it
+// early; the next run continues from the saved checkpoint. Every request counts, with rows or
+// without, so the empty years before an account began cannot loop for ever. New days and the
+// two-day refresh are read outside this budget.
 const HISTORY_REQUESTS_PER_RUN = 48;
 interface RequestBudget { remaining: number }
 // Oura finishes recent days after the fact, so this many days before today are read on every run.
@@ -488,8 +489,12 @@ export async function collectOuraBrowser(
           : onlyAccess ? "Check your Oura account permissions to finish this sync."
           : failures.has("run_budget") ? "Some older Oura records still need to be read."
           : "Oura did not finish reading this date range.";
+          // A run that only ran out of its history budget is a planned stop: the cursor above is proved
+          // progress and the next run continues from it. The `_deferred` reason is what lets the phone
+          // host keep that cursor; every other cause stays an unproven enumeration and drops it.
+          const budgetOnly = failures.size === 1 && failures.has("run_budget");
           await ctx.emit({
-            type: "SKIP_RESULT", stream, reason: "inventory_not_proven_complete",
+            type: "SKIP_RESULT", stream, reason: budgetOnly ? "oura_browser_window_deferred" : "inventory_not_proven_complete",
             message,
             diagnostics: { failures: [...failures].sort() },
             recovery_hint: recoveryHint(),

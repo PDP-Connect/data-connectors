@@ -439,6 +439,44 @@ test("a long empty history saves a bounded checkpoint and resumes on the next ru
   assert.ok(second.calls.every(call => call.start !== "2015-01-01"));
 });
 
+test("a run that only runs out of its history budget says so with a deferred reason the phone host keeps state for", async t => {
+  t.mock.method(Date, "now", () => Date.parse("2026-09-23T12:00:00Z"));
+  const h = harness({ streams: ["readiness"], openRange: true, answers: () => ({ data: [], next_token: null }) });
+  await collectOuraBrowser(h.ctx, ACCESS, 3);
+  const skips = h.messages.filter(message => message.type === "SKIP_RESULT");
+  assert.equal(skips.length, 1);
+  const skip = skips[0] as Extract<EmittedMessage, { type: "SKIP_RESULT" }>;
+  assert.equal(skip.reason, "oura_browser_window_deferred");
+  assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
+  // PageShim keeps the checkpoint only for a `_deferred` skip with no uncovered-inventory counts.
+  assert.deepEqual(Object.keys(skip.diagnostics ?? {}), ["failures"]);
+  assert.equal(h.messages.filter(message => message.type === "STATE").length, 1);
+});
+
+test("a budget stop on the desktop host still sets the stream failure latch", async t => {
+  t.mock.method(Date, "now", () => Date.parse("2026-09-23T12:00:00Z"));
+  const h = harness({ streams: ["readiness"], openRange: true, answers: () => ({ data: [], next_token: null }) });
+  const failures: Array<{ stream: string; retryable: unknown }> = [];
+  const ctx = Object.assign(Object.create(h.ctx) as BrowserCollectContext, {
+    browserSurface: "desktop" as never,
+    reportStreamFailure: async (stream: string, _message: string, options?: { retryable?: boolean }) => { failures.push({ stream, retryable: options?.retryable }); },
+  });
+  await collectOuraBrowser(ctx, ACCESS, 3);
+  assert.deepEqual(failures, [{ stream: "readiness", retryable: true }]);
+  assert.equal(h.messages.filter(message => message.type === "STATE").length, 1);
+});
+
+test("a budget stop together with a real read failure stays an unproven enumeration", async t => {
+  t.mock.method(Date, "now", () => Date.parse("2026-09-23T12:00:00Z"));
+  // Sleep reads two endpoints per chunk: the first succeeds, the second hits the budget after a 500 on activity.
+  const h = harness({ streams: ["sleep", "activity"], openRange: true,
+    answers: endpoint => endpoint === "daily_activity" ? { status: 500 } : { data: [], next_token: null } });
+  await collectOuraBrowser(h.ctx, ACCESS, 3);
+  const reasons = Object.fromEntries(h.messages.flatMap(message => message.type === "SKIP_RESULT" ? [[message.stream, message.reason]] : []));
+  assert.equal(reasons.activity, "inventory_not_proven_complete");
+  assert.equal(reasons.sleep, "oura_browser_window_deferred");
+});
+
 test("new days of all streams are read before the shared history request budget", async t => {
   const current = "2026-09-23";
   t.mock.method(Date, "now", () => Date.parse(`${current}T12:00:00Z`));
