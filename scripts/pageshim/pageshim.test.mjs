@@ -3859,7 +3859,9 @@ test("oura_browser: an unproven API v2 page upserts read rows without STATE on b
   };
   for (const resultStreaming of [false, true]) {
     const r = await runHarness({ bundle: built.outfile, fixtures: { ...c.fixtures, resolve },
-      scopes: ["oura.sleep"], resultStreaming,
+      // The walk starts at the oldest day and stops at the first chunk it cannot prove, so the
+      // grant must cover the fixture's day for rows to be read before that stop.
+      scopes: [{ name: "oura.sleep", time_range: { since: "2026-09-01", until: "2026-10-01" } }], resultStreaming,
       resultSpoolDirectory: join(out, "oura-v2-partial-" + resultStreaming) });
     assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
     const result = resultStreaming ? r.streamDone : r.result;

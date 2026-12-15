@@ -20,6 +20,11 @@ const API = "https://api.ouraring.com/v2/usercollection";
 // The first Oura ring shipped in 2015; this is the connector’s assumption, not a provider limit.
 const HISTORY_START = "2015-01-01";
 const CHUNK_DAYS = 30;
+// Older history is read until this many 30-day chunks that returned rows have been read in a run
+// (about two years of data), so every run reaches STATE even if the host stops it early; the
+// next run continues from the saved checkpoint. Chunks with no rows cost one request each and
+// do not count, so a short history, or the empty years before an account began, never use it up.
+const HISTORY_CHUNKS_PER_RUN = 24;
 // Oura finishes recent days after the fact, so this many days before today are read on every run.
 const MUTABLE_OVERLAP_DAYS = 2;
 
@@ -114,7 +119,7 @@ export async function ensureOuraSession(args: EnsureSessionArgs): Promise<void> 
   });
 }
 
-type CoverageFailure = "sign_in_required" | "access_denied" | "incomplete" | "transport" | "invalid_json";
+type CoverageFailure = "sign_in_required" | "access_denied" | "incomplete" | "transport" | "invalid_json" | "run_budget";
 
 interface CollectionResult<T> {
   rows: T[];
@@ -213,7 +218,7 @@ function isUtcDay(value: unknown): value is string {
 
 async function fetchWindow(
   ctx: BrowserCollectContext, token: string, stream: string,
-  startDate: string, endDate: string
+  startDate: string, endDate: string, maxChunks = Number.POSITIVE_INFINITY
 ): Promise<{ data: OuraDailyData; nextDay: string; failures: CoverageFailure[] }> {
   const data: OuraDailyData = {};
 
@@ -221,7 +226,12 @@ async function fetchWindow(
   const end = day(endDate);
   const endpoints = stream === "sleep" ? ["daily_sleep", "sleep"] :
     stream === "readiness" ? ["daily_readiness"] : ["daily_activity"];
+  const rowCount = () => (data.daily_sleeps?.length ?? 0) + (data.sleeps?.length ?? 0) +
+    (data.daily_readinesses?.length ?? 0) + (data.daily_activities?.length ?? 0);
+  let populatedChunks = 0;
   while (start <= end) {
+    if (populatedChunks >= maxChunks) return { data, nextDay: start.toISOString().slice(0, 10), failures: ["run_budget"] };
+    const rowsBefore = rowCount();
     const chunkEnd = new Date(start);
     chunkEnd.setUTCDate(chunkEnd.getUTCDate() + CHUNK_DAYS - 1);
     if (chunkEnd > end) chunkEnd.setTime(end.getTime());
@@ -254,6 +264,7 @@ async function fetchWindow(
       }
     }
     if (failures.size) return { data, nextDay: from, failures: [...failures] };
+    if (rowCount() > rowsBefore) populatedChunks += 1;
     start = new Date(chunkEnd);
     start.setUTCDate(start.getUTCDate() + 1);
   }
@@ -381,7 +392,9 @@ function dailyScoreByDay(scores: DailySleep[]): Map<string, DailySleep | null> {
   return byDay;
 }
 
-export async function collectOuraBrowser(ctx: BrowserCollectContext, cachedAccess?: OuraApiAccess): Promise<void> {
+export async function collectOuraBrowser(
+  ctx: BrowserCollectContext, cachedAccess?: OuraApiAccess, historyChunksPerRun = HISTORY_CHUNKS_PER_RUN
+): Promise<void> {
   const access = cachedAccess ?? await readOuraCachedAccess(ctx.page);
   const today = new Date(Date.now()).toISOString().slice(0, 10);
   for (const stream of ["sleep", "readiness", "activity"] as const) {
@@ -434,7 +447,8 @@ export async function collectOuraBrowser(ctx: BrowserCollectContext, cachedAcces
     for (const [index, { from, to }] of batches.entries()) {
       if (from > to) continue;
       // Each track progresses only through windows every endpoint confirmed.
-      const result = await fetchWindow(ctx, access.accessToken, stream, from, to);
+      const result = await fetchWindow(
+        ctx, access.accessToken, stream, from, to, index === 0 ? historyChunksPerRun : undefined);
       // The reread of proved days (index 2) proves nothing new, so it moves no cursor.
       if (index === 0) historyNext = result.nextDay;
       else if (index === 1) forwardNext = result.nextDay;
