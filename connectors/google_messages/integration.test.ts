@@ -201,19 +201,14 @@ test("schema drift: malformed messages output produces a typed error, not a sile
 	assert.equal(records(result.messages, "messages").length, 0);
 });
 
-test("per-chat limit reached: SKIP_RESULT reason gmcli_per_chat_limit_reached, records still emitted", async () => {
-	const result = await runGoogleMessages(["messages"], {
+test("a full page still reads the older messages and reports coverage", async () => {
+	const { messages } = await runGoogleMessages(["messages"], {
 		GMCLI_BIN: FAKE_GMCLI,
 		FAKE_GMCLI_MODE: "full_page",
-		GMCLI_MESSAGES_PER_CHAT_LIMIT: "10",
 	});
-	const messages = records(result.messages, "messages");
-	assert.equal(messages.length, 10);
-	const skip = skips(result.messages).find(
-		(s) => s.reason === "gmcli_per_chat_limit_reached",
-	);
-	assert.ok(skip, "expected a gmcli_per_chat_limit_reached SKIP_RESULT");
-	assert.match(skip?.message ?? "", /per-chat message limit/);
+	assert.equal(records(messages, "messages").length, 505);
+	assert.equal(skips(messages).length, 0);
+	assert.equal(detailCoverage(messages, "messages")?.covered, 505);
 });
 
 test("non-JSON gmcli output produces a typed error", async () => {

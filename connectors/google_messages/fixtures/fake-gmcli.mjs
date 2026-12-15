@@ -164,14 +164,18 @@ function customChatsForThisInvocation() {
 	return JSON.stringify(sorted.slice(0, limit));
 }
 
-function customMessagesForThisInvocation() {
-	const pool = JSON.parse(
-		process.env.FAKE_GMCLI_MESSAGES_JSON ?? MESSAGES_HEALTHY,
-	);
+function queryMessages(pool) {
 	const conv = convFromArgs();
 	const order = orderFromArgs();
 	const limit = limitFromArgs();
-	const filtered = conv ? pool.filter((m) => m.conversation_id === conv) : pool;
+	const bound = (flag, fallback) => {
+		const index = args.indexOf(flag);
+		return index < 0 ? fallback : Date.parse(args[index + 1]);
+	};
+	const since = bound("--since", Number.NEGATIVE_INFINITY);
+	const until = bound("--until", Number.POSITIVE_INFINITY);
+	const filtered = pool.filter((m) => (!conv || m.conversation_id === conv) &&
+		m.timestamp_ms >= since && m.timestamp_ms <= until);
 	const sign = order === "desc" ? -1 : 1;
 	const sorted = [...filtered].sort((a, b) => {
 		if (a.timestamp_ms !== b.timestamp_ms) {
@@ -183,9 +187,8 @@ function customMessagesForThisInvocation() {
 }
 
 function fullPageMessages() {
-	const limit = limitFromArgs();
-	return JSON.stringify(
-		Array.from({ length: limit }, (_, i) => ({
+	return queryMessages(
+		Array.from({ length: 505 }, (_, i) => ({
 			message_id: `msg_${String(i).padStart(4, "0")}`,
 			conversation_id: "chat_alice",
 			source_platform: "rcs",
@@ -235,7 +238,7 @@ if (isMessagesList) {
 	} else if (mode === "full_page") {
 		process.stdout.write(fullPageMessages());
 	} else if (mode === "custom") {
-		process.stdout.write(customMessagesForThisInvocation());
+		process.stdout.write(queryMessages(JSON.parse(process.env.FAKE_GMCLI_MESSAGES_JSON ?? MESSAGES_HEALTHY)));
 	} else {
 		process.stdout.write(MESSAGES_HEALTHY);
 	}
