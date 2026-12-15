@@ -34,6 +34,30 @@ const text = (name: string): string =>
 const NOW = "2026-09-20T13:30:00.000Z";
 /** The account's zone is Pacific/Auckland: at NOW the owner's day is the 21st, so a first run reads 24 June to 21 September. */
 const FULL = { next_day: "2026-09-22", floor: "2026-06-24" };
+/** A range stream whose history walk reached the 2008-01-01 floor. */
+const EXHAUSTED = {
+	next_day: "2026-09-22",
+	floor: "2008-01-01",
+	history_exhausted: true,
+};
+/**
+ * A range stream's first run walks history for the rest of its 40 windows: 4 forward, then 36
+ * 28-day chunks (1008 days) below the floor. The walk is far from the 2008 floor, so it resumes.
+ */
+const WALKING = {
+	next_day: "2026-09-22",
+	floor: "2023-09-20",
+	history: { to: "2023-09-19" },
+};
+/** First-run cursor per stream: day streams spend their 90 days forward and defer history; range streams are mid-walk. */
+const FIRST: Record<Stream, object> = {
+	daily_summaries: FULL,
+	sleep: WALKING,
+	hrv: WALKING,
+	training_status: FULL,
+	activities: WALKING,
+	heart_rate: FULL,
+};
 const IDS: Record<Stream, string[]> = {
 	daily_summaries: ["2026-09-16"],
 	// Nights by the day the owner woke: the first began at 12:40Z on the 14th, the second at 11:55Z on the 15th.
@@ -149,15 +173,31 @@ test(
 );
 
 test(
-	"garmin_browser: a clean run reports nothing unreadable and skips nothing",
+	"garmin_browser: a clean first run reports nothing unreadable; every stream's history walk is still to finish",
 	SUBPROCESS,
 	async () => {
-		assert.deepEqual(noiseOf(await full()), []);
+		// Day streams spend the run's 90 days on the forward read, so the history chunk below the
+		// floor is deferred (retryable); range streams spend their 40 windows and resume the walk.
+		assert.deepEqual(
+			noiseOf(await full()).map((m) => [
+				m.type,
+				streamOf(m),
+				(m as { reason?: string }).reason,
+			]),
+			[
+				["SKIP_RESULT", "daily_summaries", "source_limit_reached"],
+				["SKIP_RESULT", "sleep", "source_limit_reached"],
+				["SKIP_RESULT", "hrv", "source_limit_reached"],
+				["SKIP_RESULT", "training_status", "source_limit_reached"],
+				["SKIP_RESULT", "activities", "source_limit_reached"],
+				["SKIP_RESULT", "heart_rate", "source_limit_reached"],
+			],
+		);
 	},
 );
 
 test(
-	"garmin_browser: one STATE per stream, after that stream's last RECORD, from ninety days back to the owner's today",
+	"garmin_browser: one STATE per stream, after that stream's last RECORD, ninety days forward and history below",
 	SUBPROCESS,
 	async () => {
 		const run = await full();
@@ -171,10 +211,7 @@ test(
 			assert.ok(lastRecord >= 0, `${stream}: has records`);
 			assert.ok(state > lastRecord, `${stream}: STATE after its records`);
 		}
-		assertCursors(
-			run,
-			Object.fromEntries(STREAMS.map((stream) => [stream, FULL])),
-		);
+		assertCursors(run, FIRST);
 	},
 );
 
@@ -185,7 +222,7 @@ test(
 		const run = await start([{ name: "sleep" }, { name: "hrv" }]);
 		assertSucceeded(run);
 		assert.deepEqual(countsOf(run), { sleep: 2, hrv: 3 });
-		assertCursors(run, { sleep: FULL, hrv: FULL });
+		assertCursors(run, { sleep: WALKING, hrv: WALKING });
 		for (const m of run.messages) {
 			const stream = streamOf(m);
 			if (stream !== undefined)
@@ -218,12 +255,28 @@ test(
 		assert.deepEqual(idsIn(run, "hrv"), ["2026-09-15", "2026-09-16"]);
 		assert.deepEqual(idsIn(run, "training_status"), IDS.training_status);
 		assert.deepEqual(idsIn(run, "activities"), ["41000102"]);
-		// A record outside its grant is dropped, not counted unreadable.
-		assert.deepEqual(noiseOf(run), []);
+		// A record outside its grant is dropped, not counted unreadable. The two day streams
+		// without a since defer their history walk: pacing is spent on the forward read.
+		assert.deepEqual(
+			noiseOf(run).map((m) => [
+				m.type,
+				streamOf(m),
+				(m as { reason?: string }).reason,
+			]),
+			[
+				["SKIP_RESULT", "daily_summaries", "source_limit_reached"],
+				["SKIP_RESULT", "training_status", "source_limit_reached"],
+			],
+		);
 		// Each cursor covers only what its grant let it read; sleep and activities read a day early and
 		// keep their grant's start.
 		assertCursors(run, {
-			daily_summaries: { next_day: "2026-09-16", floor: "2026-06-24" },
+			// 84 forward days, then the six days of the history chunk the cap left part way.
+			daily_summaries: {
+				next_day: "2026-09-16",
+				floor: "2026-06-24",
+				history: { to: "2026-06-23", next: "2026-06-02" },
+			},
 			sleep: {
 				next_day: "2026-09-22",
 				floor: "2026-09-14",
@@ -281,10 +334,18 @@ test(
 	SUBPROCESS,
 	async () => {
 		const first = await full();
-		const state = Object.fromEntries(
+		const saved = Object.fromEntries(
 			statesOf(first).map((m) => [m.stream, m.cursor]),
 		);
-		assert.deepEqual(Object.keys(state), [...STREAMS]);
+		assert.deepEqual(Object.keys(saved), [...STREAMS]);
+		// The range streams' history walks were far from done: seed them finished, so this
+		// run is about the re-read, not the walk.
+		const state = {
+			...saved,
+			sleep: EXHAUSTED,
+			hrv: EXHAUSTED,
+			activities: EXHAUSTED,
+		};
 		const run = await start(everyStream(), { state });
 		assertSucceeded(run);
 		// The daily streams re-read from the 15th, the range streams from 24 August: between them they
@@ -297,9 +358,23 @@ test(
 			activities: 2,
 			heart_rate: 1,
 		});
+		// Day streams spend 7 overlap days plus 83 history days: two empty 28-day chunks land
+		// (floor 29 April) and the third is deferred; range streams keep their exhausted cursor.
 		assertCursors(
 			run,
-			Object.fromEntries(STREAMS.map((stream) => [stream, FULL])),
+			Object.fromEntries(
+				STREAMS.map((stream) => [
+					stream,
+					stream === "sleep" || stream === "hrv" || stream === "activities"
+						? EXHAUSTED
+						: {
+								next_day: "2026-09-22",
+								floor: "2026-04-29",
+								// The third chunk was read to its second-to-last day when the cap hit.
+								history: { to: "2026-04-28", next: "2026-04-28" },
+							},
+				]),
+			),
 		);
 	},
 );
@@ -322,11 +397,13 @@ test(
 				state: {
 					daily_summaries: {
 						...FULL,
+						history_exhausted: true,
 						retry: [{ from: "2026-01-01", to: "2026-06-01" }],
 						retry_next: "2026-03-01",
 					},
 					hrv: {
 						...FULL,
+						history_exhausted: true,
 						retry: [
 							{ from: "2026-08-01", to: "2026-08-01" },
 							{ from: "2026-09-14", to: "2026-09-14" },
@@ -334,6 +411,7 @@ test(
 					},
 					activities: {
 						...FULL,
+						history_exhausted: true,
 						retry: [{ from: "2026-09-14", to: "2026-09-14" }],
 					},
 				},
@@ -347,6 +425,7 @@ test(
 			// After the overlap week, 83 kept days: 1 March to 22 May, each read cleanly and let go.
 			daily_summaries: {
 				...FULL,
+				history_exhausted: true,
 				retry: [
 					{ from: "2026-01-01", to: "2026-02-28" },
 					{ from: "2026-05-23", to: "2026-06-01" },
@@ -356,10 +435,11 @@ test(
 			// Its start cut the re-read from 24 August: those days are owed a read.
 			hrv: {
 				...FULL,
+				history_exhausted: true,
 				reread: "2026-08-24",
 				retry: [{ from: "2026-08-01", to: "2026-08-01" }],
 			},
-			activities: FULL,
+			activities: { ...FULL, history_exhausted: true },
 		});
 	},
 );
@@ -382,10 +462,7 @@ test(
 			countsOf(run),
 			Object.fromEntries(STREAMS.map((stream) => [stream, IDS[stream].length])),
 		);
-		assertCursors(
-			run,
-			Object.fromEntries(STREAMS.map((stream) => [stream, FULL])),
-		);
+		assertCursors(run, FIRST);
 	},
 );
 
