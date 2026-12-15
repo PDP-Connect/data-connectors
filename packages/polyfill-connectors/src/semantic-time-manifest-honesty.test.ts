@@ -184,9 +184,11 @@ test("every declared consent_time_field is a top-level date or date-time field",
 	// PDPP Core 5.3-5 (rule 5.R875-1), fleet-wide rather than audited-only: a
 	// time-limited grant compares its boundary against this field as a date,
 	// so an epoch integer (Steam's friend_since, before friend_since_at) makes
-	// the boundary meaningless. The publish-time validator in
-	// packages/connector-installer-core/source-declaration.mjs enforces the
-	// same rule; this test fails earlier, in the manifest-honesty suite.
+	// the boundary meaningless. Connectors publish only from main, and this
+	// suite gates every change to main, so a manifest that breaks the rule
+	// cannot publish. (The installer-core source-declaration validator is
+	// hashed into every connector's artifact; adding the rule there would
+	// force a release of every connector, so it waits for the next one.)
 	const violations: string[] = [];
 	for (const connector of readdirSync(CONNECTORS_DIR).sort()) {
 		if (!existsSync(join(CONNECTORS_DIR, connector, "manifest.json"))) {

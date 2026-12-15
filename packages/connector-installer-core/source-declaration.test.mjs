@@ -294,45 +294,6 @@ describe("validateSourceDeclaration — negative", () => {
     assert.equal(result.ok, false);
     assert.ok(result.errors.some((error) => error.includes("source.declaration.invalid_expand_limits")));
   });
-
-  it("rejects an integer consent_time_field (an epoch is not a date)", () => {
-    const declaration = buildSourceDeclaration([validProfile]);
-    declaration.streams[0].consent_time_field = "epoch_seconds";
-    declaration.streams[0].schema.properties.epoch_seconds = { type: "integer" };
-    const result = validateSourceDeclaration(declaration);
-    assert.equal(result.ok, false);
-    assert.ok(
-      result.errors.some(
-        (error) => error.includes("consent_time_field") && error.includes("epoch integer is not eligible"),
-      ),
-      result.errors.join("; "),
-    );
-  });
-
-  it("rejects a consent_time_field that is missing or not top-level", () => {
-    for (const field of ["not_a_real_field", "nested.day"]) {
-      const declaration = buildSourceDeclaration([validProfile]);
-      declaration.streams[0].consent_time_field = field;
-      const result = validateSourceDeclaration(declaration);
-      assert.equal(result.ok, false, field);
-      assert.ok(
-        result.errors.some((error) => error.includes("is not a top-level schema field")),
-        result.errors.join("; "),
-      );
-    }
-  });
-
-  it("accepts date and date-time consent_time_fields", () => {
-    for (const format of ["date", "date-time"]) {
-      const declaration = buildSourceDeclaration([validProfile]);
-      declaration.streams[0].schema.properties.day = {
-        type: ["string", "null"],
-        format,
-      };
-      const result = validateSourceDeclaration(declaration);
-      assert.equal(result.ok, true, `${format}: ${result.errors.join("; ")}`);
-    }
-  });
 });
 
 
