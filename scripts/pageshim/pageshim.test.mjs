@@ -3716,6 +3716,68 @@ test("discord_browser: saved STATE stops each server at the collected messages",
 	assert.equal(second.result["discord.profile"].records.length, 1);
 });
 
+test("discord_browser: a run that stops at its server limit resumes from the saved queue on PageShim", {
+	timeout: 180_000,
+}, async () => {
+	const { pageshimCase: c, apiRequests, configure, reset } = await import(
+		"./fixtures/discord_browser.mjs"
+	);
+	reset();
+	// Two fixture servers and 28 more: five more than one run searches (25).
+	configure({ extraGuilds: 28 });
+	try {
+		const built = await buildPageshim({
+			connector: "discord_browser",
+			outfile: join(out, "discord_browser-resume.js"),
+		});
+		const run = (initialState) => {
+			apiRequests.length = 0;
+			return runHarness({
+				bundle: built.outfile,
+				fixtures: c.fixtures,
+				scopes: c.scopes,
+				initialState,
+				timerScale: 0.01,
+				gotoDelayMs: 100,
+				resultStreaming: true,
+				resultSpoolDirectory: join(out, `discord_browser-resume-${initialState ? "two" : "one"}`),
+			});
+		};
+		const searched = () =>
+			apiRequests
+				.map((line) => /^GET \/guilds\/(\d+)\/messages\/search/.exec(line)?.[1])
+				.filter(Boolean)
+				.filter((id, index, all) => all.indexOf(id) === index);
+		const first = await run(undefined);
+		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+		const firstSearched = searched();
+		assert.equal(firstSearched.length, 25);
+		const messagesError = first.streamDone.errors.find((e) => e.scope === "discord.messages");
+		assert.equal(messagesError?.code, "discord_run_limit_deferred");
+		assert.deepEqual(messagesError.recovery_hint, { action: "retry_by_runtime", retryable: true });
+		const cursor = first.states["discord.messages"];
+		assert.ok(cursor, "the limit stop must keep the server queue on the phone host");
+		assert.equal(cursor.queue.length, 30);
+		const second = await run(first.states);
+		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+		const secondSearched = searched();
+		assert.deepEqual(
+			secondSearched.slice(0, 5),
+			cursor.queue.filter((id) => !firstSearched.includes(id)),
+			"run 2 must start with the servers run 1 never reached",
+		);
+		assert.ok(
+			secondSearched.slice(0, 5).every((id) => !firstSearched.includes(id)),
+			"run 2 must not search run 1's servers first",
+		);
+		const after = second.states["discord.messages"];
+		assert.ok(after, "run 2 saves the queue it advanced");
+		assert.notDeepEqual(after.queue, cursor.queue);
+	} finally {
+		reset();
+	}
+});
+
 test("discord_browser: an idle client ends the run with nothing read", {
 	timeout: 180_000,
 }, async () => {

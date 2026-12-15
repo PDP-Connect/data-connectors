@@ -173,11 +173,14 @@ type DiscordPage = Pick<Page, "evaluate" | "goto">;
 
 export interface DiscordCollectOptions {
 	/**
-	 * How to report work a run leaves for the next one without failing: the
-	 * message or server limit, and servers whose search was refused or not
-	 * ready. "skip_result" (default) emits SKIP_RESULT with a retry hint.
-	 * "progress" is for a host that discards a stream's STATE when the stream
-	 * has a SKIP_RESULT: there the queue would never advance.
+	 * How to report servers whose search was refused or not ready, which a
+	 * later run tries again. "skip_result" (default) emits SKIP_RESULT with a
+	 * retry hint. "progress" is for a host that discards a stream's STATE when
+	 * the stream has a SKIP_RESULT that is not a deferred one.
+	 *
+	 * The message and server limit is always a SKIP_RESULT named
+	 * `discord_run_limit_deferred` with a retry-by-runtime hint. That is the
+	 * form such a host keeps STATE for, so the queue advances there too.
 	 */
 	deferredWork?: "progress" | "skip_result";
 	/** Test seams. Production uses the constants above and the real clock. */
@@ -1049,7 +1052,7 @@ async function emitStop(
 			await ctx.emit({
 				type: "SKIP_RESULT",
 				stream,
-				reason: "discord_run_limit_reached",
+				reason: "discord_run_limit_deferred",
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 				message:
 					"This run reached its request limit. The next run continues where this one stopped.",
@@ -1091,7 +1094,7 @@ async function emitDeferred(
 	kind: "limit" | "servers_skipped",
 	message: string,
 ): Promise<void> {
-	if (options.deferredWork === "progress") {
+	if (kind === "servers_skipped" && options.deferredWork === "progress") {
 		await ctx.emit({ type: "PROGRESS", stream: MESSAGES, message });
 		return;
 	}
@@ -1099,7 +1102,7 @@ async function emitDeferred(
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream: MESSAGES,
-			reason: "discord_run_limit_reached",
+			reason: "discord_run_limit_deferred",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 			message,
 		});

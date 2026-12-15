@@ -18,7 +18,8 @@ const dir = new URL(
 );
 const fx = (n) => readFileSync(new URL(n, dir), "utf8");
 const user = JSON.parse(fx("user-me.json"));
-const guilds = JSON.parse(fx("guilds.json")).slice(0, 2);
+const baseGuilds = JSON.parse(fx("guilds.json")).slice(0, 2);
+let guilds = baseGuilds;
 const connections = fx("connections.json");
 const searchTemplate = JSON.parse(fx("search-messages.json"));
 const searchEmpty = fx("search-empty.json");
@@ -120,14 +121,29 @@ const behaviour = {
 	clientSendsRequests: true,
 	/** Requests answered normally before the session expires (401). */
 	expireAfterRequests: Number.POSITIVE_INFINITY,
+	/** Guilds beyond the two fixture ones; they all answer a search with no messages. */
+	extraGuilds: 0,
 };
 /** Every API request the page made: `METHOD path?query`. */
 export const apiRequests = [];
 let answered = 0;
-export const configure = (next) => Object.assign(behaviour, next);
+export const configure = (next) => {
+	Object.assign(behaviour, next);
+	guilds = [
+		...baseGuilds,
+		...Array.from({ length: behaviour.extraGuilds }, (_, index) => ({
+			...baseGuilds[0],
+			id: String(1_500_000_000_000_000_000n + BigInt(index) * 1_000_000n),
+			name: `Synthetic Extra Server ${index + 1}`,
+			owner: false,
+		})),
+	];
+};
 export const reset = () => {
 	behaviour.clientSendsRequests = true;
 	behaviour.expireAfterRequests = Number.POSITIVE_INFINITY;
+	behaviour.extraGuilds = 0;
+	guilds = baseGuilds;
 	apiRequests.length = 0;
 	answered = 0;
 };

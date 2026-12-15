@@ -904,7 +904,7 @@ test("a search index that is not ready is waited for once, then skipped", async 
 		h.skips().map((skip) => [skip.stream, skip.reason]),
 		[
 			["messages", "discord_servers_skipped"],
-			["messages", "discord_run_limit_reached"],
+			["messages", "discord_run_limit_deferred"],
 		],
 	);
 	// The skipped server has no coverage, so it still counts as waiting.
@@ -937,7 +937,7 @@ test("a server that refuses the search is skipped; three in a row end the run", 
 	assert.equal(first.of("messages").length, 2);
 	assert.deepEqual(
 		first.skips().map((skip) => skip.reason),
-		["discord_servers_skipped", "discord_run_limit_reached"],
+		["discord_servers_skipped", "discord_run_limit_deferred"],
 	);
 
 	const ids = [SERVER_A, SERVER_B, SERVER_C, "1300000000000000006"];
@@ -1488,7 +1488,7 @@ test("the default request budget stops a 10,500-message server before the search
 	assert.ok(h.of("messages").length < MAX_MESSAGES_PER_RUN);
 	assert.deepEqual(
 		h.skips().map((skip) => skip.reason),
-		["discord_run_limit_reached"],
+		["discord_run_limit_deferred"],
 	);
 	// Coverage stays incomplete: a partial cursor records the resume gap
 	// instead of claiming the whole range, so the next run continues there.
@@ -1605,7 +1605,7 @@ test("an interrupted walk resumes where it stopped and completes across runs", a
 	assert.equal(first.of("messages").length, 40);
 	assert.deepEqual(
 		first.skips().map((skip) => skip.reason),
-		["discord_run_limit_reached"],
+		["discord_run_limit_deferred"],
 	);
 	const afterFirst = first.cursor("messages") as {
 		servers: Record<
@@ -1665,7 +1665,7 @@ test("the message limit leaves a resume gap; a later run completes it", async ()
 		first.skips().map((skip) => [skip.reason, skip.recovery_hint]),
 		[
 			[
-				"discord_run_limit_reached",
+				"discord_run_limit_deferred",
 				{ action: "retry_by_runtime", retryable: true },
 			],
 		],
@@ -1765,7 +1765,7 @@ test("at most 25 servers are searched in a run; the queue carries the rest", asy
 	assert.equal(first.of("messages").length, MAX_SERVERS_PER_RUN);
 	assert.deepEqual(
 		first.skips().map((skip) => skip.reason),
-		["discord_run_limit_reached"],
+		["discord_run_limit_deferred"],
 	);
 	const state = first.cursor("messages") as { queue: string[] };
 	assert.deepEqual(state.queue, [...ids.slice(25), ...ids.slice(0, 25)]);
@@ -1905,22 +1905,68 @@ test("a server over budget moves to the back so every other is read first", asyn
 	assert.equal(aAfterFourth?.resume, undefined);
 });
 
-test("a host that drops STATE on a skip gets deferred work as progress", async () => {
+test("the message limit is a deferred skip the phone host keeps STATE for, in either mode", async () => {
+	const check = async (
+		deferredWork: "progress" | "skip_result" | undefined,
+	) => {
+		const fake = fakeDiscord({
+			respond: discordApi({ [SERVER_A]: messagesBy(OWNER, 30) }),
+		});
+		const h = harness(fake, ["messages"]);
+		await collectDiscordBrowser(
+			h.ctx,
+			fast([], { maxMessages: 10, ...(deferredWork ? { deferredWork } : {}) }),
+		);
+		assert.equal(h.of("messages").length, 10);
+		// PageShim keeps a skipped stream's STATE only for a skip whose reason ends in
+		// `_deferred`, hinted retry_by_runtime, with no uncovered-inventory counts.
+		assert.deepEqual(
+			h.skips().map((skip) => [skip.reason, skip.recovery_hint]),
+			[
+				[
+					"discord_run_limit_deferred",
+					{ action: "retry_by_runtime", retryable: true },
+				],
+			],
+		);
+		assert.deepEqual(
+			h.messages.filter((m) => m.type === "SKIP_RESULT" && "diagnostics" in m),
+			[],
+		);
+		assert.ok(h.cursor("messages"));
+		assertUserFacingProgress(h.messages);
+	};
+	await Promise.all(
+		([undefined, "progress", "skip_result"] as const).map(check),
+	);
+});
+
+test("a host that drops STATE on other skips gets refused servers as progress", async () => {
+	const refuse = (path: string) =>
+		path.startsWith(`/guilds/${SERVER_A}/`)
+			? { status: 403, body: fixture("missing-access.json") }
+			: undefined;
 	const fake = fakeDiscord({
-		respond: discordApi({ [SERVER_A]: messagesBy(OWNER, 30) }),
+		respond: discordApi(
+			{ [SERVER_A]: messagesBy(OWNER, 1), [SERVER_B]: messagesBy(OWNER, 2) },
+			refuse,
+		),
 	});
 	const h = harness(fake, ["messages"]);
-	await collectDiscordBrowser(
-		h.ctx,
-		fast([], { maxMessages: 10, deferredWork: "progress" }),
+	await collectDiscordBrowser(h.ctx, fast([], { deferredWork: "progress" }));
+	assert.equal(h.of("messages").length, 2);
+	// The refused server also stays queued, which is the deferred skip's own case.
+	assert.deepEqual(
+		h.skips().map((skip) => skip.reason),
+		["discord_run_limit_deferred"],
 	);
-	assert.equal(h.of("messages").length, 10);
-	assert.deepEqual(h.skips(), []);
 	assert.ok(
 		h.messages.some(
 			(m) =>
 				m.type === "PROGRESS" &&
-				/reached its limit/.test(String((m as { message?: string }).message)),
+				/could not be searched/.test(
+					String((m as { message?: string }).message),
+				),
 		),
 	);
 	assert.ok(h.cursor("messages"));
@@ -1937,7 +1983,7 @@ test("the request limit ends a run even when the other limits do not", async () 
 	assert.equal(h.of("messages").length, 75);
 	assert.deepEqual(
 		h.skips().map((skip) => skip.reason),
-		["discord_run_limit_reached"],
+		["discord_run_limit_deferred"],
 	);
 });
 
