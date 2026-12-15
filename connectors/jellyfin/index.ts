@@ -501,7 +501,8 @@ async function authenticateByName(
 /**
  * Validate TotalRecordCount: must be finite nonnegative integer.
  * Fail closed on missing/malformed values. Movement between pages is judged
- * by the caller: a library can legitimately shrink while it is being read.
+ * by the caller: a library can shrink while it is being read, which ends the
+ * walk incomplete (see collectItemsForLibrary).
  */
 function validateTotalRecordCount(value: unknown): number {
 	if (typeof value !== "number") {
@@ -962,9 +963,9 @@ async function collectLibraries(
  * The first page's `TotalRecordCount` is this run's bound, so a library that
  * keeps growing while it is read still ends; the growth is reported as
  * incomplete and the next run picks it up. A page whose items were all seen
- * earlier in this listing (an A/B cycle) also ends incomplete. An empty
- * nonfinal page, an identical consecutive page and a shrinking or malformed
- * total fail the run.
+ * earlier in this listing (an A/B cycle) and a lower total (a delete could
+ * hide an unread item) also end incomplete. An empty nonfinal page and a
+ * malformed total fail the run; an identical consecutive page ends incomplete.
  * `emittedItems` is shared across libraries so an item two libraries or views
  * both return keeps the first library's record, with any field that record left
  * null filled from the later view; it still counts toward each library's
@@ -1021,10 +1022,14 @@ async function collectItemsForLibrary(
 			// Growth never extends the walk; the extra rows are for the next run.
 			endedIncomplete = true;
 		} else if (totalCount < bound) {
-			// A library that shrinks mid-run is a smaller library: the lower total
-			// is the bound, and coverage below decides if every row was read.
+			// A lower total cannot prove the rest was read: deleting an item
+			// already read moves an unread one behind the offset, and the replies
+			// look the same as deleting an unread one. What was emitted stays;
+			// this page is read, then the library ends incomplete with no
+			// checkpoint and the next run reads it against a fresh total.
 			bound = totalCount;
 			shrank = true;
+			endedIncomplete = true;
 		}
 
 		const pageItems = validatedItems.Items;
@@ -1087,12 +1092,10 @@ async function collectItemsForLibrary(
 
 		lastPageFingerprint = currentPageFingerprint;
 
+		if (shrank) {
+			break;
+		}
 		if (pageItems.length === 0 && startIndex < bound) {
-			if (shrank) {
-				// Rows moved up after a delete: part of the library was not read.
-				endedIncomplete = true;
-				break;
-			}
 			throw new Error(
 				`jellyfin_pagination_non_advancing: library ${libraryId} returned an empty nonfinal page at offset ${startIndex}`,
 			);

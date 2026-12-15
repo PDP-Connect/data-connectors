@@ -756,7 +756,7 @@ test("adversarial: malformed TotalRecordCount (string) fails closed", async () =
 	}
 });
 
-test("a TotalRecordCount that decreases mid-walk is a shrinking library, not a failure", async () => {
+test("a TotalRecordCount that decreases mid-walk ends the library incomplete and retryable, not a failure", async () => {
 	const server = new FakeJellyfinServer();
 	server.setResponseMode("decreasing_total");
 	const baseUrl = await server.start();
@@ -767,11 +767,22 @@ test("a TotalRecordCount that decreases mid-walk is a shrinking library, not a f
 			streams: [{ name: "items" }],
 		});
 
-		// 1000 reported, then 600: all 1000 rows read cover the lower bound.
+		// 1000 reported, then 600: a lower total cannot prove that every item
+		// still listed was read, so no checkpoint is written and the run retries.
 		await collect(ctx);
-		assert.ok(
+		assert.equal(
 			messages.some((m) => m.type === "STATE" && m.stream === "items"),
-			"the lower total covered by the rows read is a normal completion",
+			false,
+			"a lower total never checkpoints items",
+		);
+		assert.ok(
+			messages.some(
+				(m) =>
+					m.type === "SKIP_RESULT" &&
+					m.stream === "items" &&
+					typeof m.recovery_hint === "object" &&
+					m.recovery_hint.retryable === true,
+			),
 		);
 	} finally {
 		await server.stop();

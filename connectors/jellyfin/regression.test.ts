@@ -674,15 +674,33 @@ async function runItemsWalk(
 const A = { Id: "A", Name: "A" };
 const B = { Id: "B", Name: "B" };
 
-test("a library that shrinks after its last row was read completes normally", async () => {
-	// A and B are read, then C is deleted: the lower total is the new bound.
-	const run = await runItemsWalk((offset) =>
-		offset === 0 ? { items: [A, B], total: 3 } : { items: [], total: 2 },
-	);
-	assert.equal(run.threw, undefined);
-	assert.equal(run.state, true);
-	assert.equal(run.skip, undefined);
-});
+for (const [name, deleted] of [
+	["an item not yet read is deleted", "C"],
+	["an item already read is deleted", "A"],
+] as const) {
+	test(`${name} while the library is read: the walk ends incomplete and retryable with no checkpoint`, async () => {
+		// A server lists [A, B, C]; after the first page the item named here is
+		// deleted. The replies are the same either way: [] at offset 2 with a
+		// total of 2. Deleting A moves the unread C to offset 1, behind the
+		// offset, so a lower total cannot prove that C was read.
+		let inventory = [A, B, { Id: "C", Name: "C" }];
+		const run = await runItemsWalk((offset) => {
+			const items = inventory.slice(offset, offset + 2);
+			const reply = { items, total: inventory.length };
+			if (offset === 0) {
+				inventory = inventory.filter((item) => item.Id !== deleted);
+			}
+			return reply;
+		});
+		assert.equal(run.threw, undefined);
+		assert.equal(run.state, false);
+		assert.ok(run.skip?.type === "SKIP_RESULT");
+		assert.deepEqual(run.skip.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
+	});
+}
 
 test("a library that shrinks and leaves a real gap ends incomplete and retryable with no checkpoint", async () => {
 	const run = await runItemsWalk((offset) =>
