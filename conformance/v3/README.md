@@ -1,6 +1,6 @@
 # Conformance kit, contract `/3`
 
-This kit lets the PDPP conformance suite run one connector, `ical`, and judge what it collects. It supplies files only; the suite owns cases, peers and verdicts.
+This kit gives the PDPP conformance suite the 60 published connector declarations to check, and runs one connector, `ical`, so the suite can judge what it collects. It supplies files only; the suite owns cases, peers and verdicts.
 
 ## Role
 
@@ -9,7 +9,7 @@ This kit lets the PDPP conformance suite run one connector, `ical`, and judge wh
 ## Files
 
 - `declaration.json`: roles, product, and the two capability answers (no processing permissions, no extension profiles).
-- `parameters.json`: pins, the `ical` published declaration (OCI blob `ghcr.io/pdp-connect/connector/ical`, digest pinned), one collect run.
+- `parameters.json`: pins, the 60 published source declarations (OCI blobs under `ghcr.io/pdp-connect/connector/<name>`, each pinned by digest; the list came from the measured scoreboard in #860), and one collect run (`ical`).
 - `launch`: verbs `prepare` (install dependencies at the repository root if missing), `collect` (start `connectors/ical/index.ts` with the Collection Profile START message, reading its calendar from the suite's upstream peer at `/calendar.ics`), `up` and `release`.
 - `fixtures/ical-basic/calendar.ics`: the recorded response, a synthetic one-event calendar.
 
