@@ -16,6 +16,7 @@ import {
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	classifySteamHttpResponse,
+	friendSinceAt,
 	isSteamId64,
 	lastPlayedAt,
 	resolveRawSteamIdFromCredentials,
@@ -226,6 +227,7 @@ test("steam friends schema - validates friend record", () => {
 		owner_steamid: "76561198012345678",
 		relationship: "friend",
 		friend_since: 1_234_567_890,
+		friend_since_at: "2009-02-13T23:31:30.000Z",
 		persona_name: "SomeFriend",
 		avatar_url: "https://avatars.cloudflare.steamstatic.com/...",
 		profile_url: "https://steamcommunity.com/profiles/76561198087654321/",
@@ -242,6 +244,7 @@ test("steam friends schema - validates friend record with null persona fields", 
 		owner_steamid: "76561198012345678",
 		relationship: "friend",
 		friend_since: 1_234_567_890,
+		friend_since_at: "2009-02-13T23:31:30.000Z",
 		persona_name: null,
 		avatar_url: null,
 		profile_url: null,
@@ -1088,6 +1091,16 @@ test("steam lastPlayedAt - epoch seconds become RFC 3339, never-played and absen
 	assert.equal(lastPlayedAt(-1), null);
 	assert.equal(lastPlayedAt(Number.NaN), null);
 	assert.equal(lastPlayedAt(1e18), null);
+});
+
+test("steam friendSinceAt - epoch seconds become RFC 3339, 0 and absent become null", () => {
+	assert.equal(friendSinceAt(1_234_567_890), "2009-02-13T23:31:30.000Z");
+	assert.equal(friendSinceAt(0), null);
+	assert.equal(friendSinceAt(null), null);
+	assert.equal(friendSinceAt(undefined), null);
+	assert.equal(friendSinceAt(-1), null);
+	assert.equal(friendSinceAt(Number.NaN), null);
+	assert.equal(friendSinceAt(1e18), null);
 });
 
 test("steam owned_games schema - last_played_at must be an RFC 3339 string or null", () => {

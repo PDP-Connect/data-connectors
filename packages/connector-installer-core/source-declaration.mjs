@@ -184,6 +184,47 @@ export function profileDeclarationErrors(profile, declaration) {
   return errors;
 }
 
+// PDPP Core 5.3-5 (rule 5.R875-1): a stream's consent_time_field must name a
+// top-level field with format date or date-time. An epoch integer is not
+// eligible: a producer with only such a value emits an RFC 3339 sibling
+// field, declares that one, and keeps the original. The generated contract
+// validator only checks that the named field exists, so this publish-time
+// check lives here, beside it, rather than in the generated file.
+function consentTimeFieldErrors(declaration) {
+  const errors = [];
+  for (const stream of declaration.streams ?? []) {
+    const field = stream.consent_time_field;
+    if (field === undefined) {
+      continue;
+    }
+    const properties = stream.schema?.properties;
+    const property =
+      properties && typeof properties === "object" && !Array.isArray(properties)
+        ? properties[field]
+        : undefined;
+    if (!property || typeof property !== "object") {
+      errors.push(
+        `stream "${stream.name}" consent_time_field "${field}" is not a top-level schema field; ` +
+          "it must name a top-level field with format date or date-time (PDPP Core 5.3-5)",
+      );
+      continue;
+    }
+    const types = Array.isArray(property.type) ? property.type : [property.type];
+    if (
+      (property.format !== "date" && property.format !== "date-time") ||
+      (property.type !== undefined && !types.includes("string"))
+    ) {
+      errors.push(
+        `stream "${stream.name}" consent_time_field "${field}" must be a top-level field ` +
+          `with format date or date-time (PDPP Core 5.3-5), not type ${JSON.stringify(property.type)} ` +
+          `with format ${JSON.stringify(property.format)}; an epoch integer is not eligible — ` +
+          "emit an RFC 3339 sibling field, declare that one, and keep the original",
+      );
+    }
+  }
+  return errors;
+}
+
 // Configured as the PDPP reference contract's own SourceDeclaration tests
 // configure ajv (`reference-contract/test/source-contract.test.ts`): draft
 // 2020-12, non-strict, standard formats.
@@ -205,6 +246,7 @@ export function validateSourceDeclaration(declaration) {
   // Semantic checks assume the schema-required shape (streams is an array of
   // objects, etc.), so they only run once the schema itself is satisfied.
   if (errors.length === 0) {
+    errors.push(...consentTimeFieldErrors(declaration));
     const semantics = validateSourceDeclarationSemantics(declaration);
     if (!semantics.ok) {
       errors.push(

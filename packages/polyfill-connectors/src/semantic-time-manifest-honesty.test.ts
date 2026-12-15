@@ -21,7 +21,8 @@
 // complete answer for those — not a gap to paper over.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 import test from "node:test";
 
@@ -29,8 +30,14 @@ interface ManifestStream {
 	consent_time_field?: string;
 	cursor_field?: string;
 	name?: string;
+	query?: {
+		range_filters?: Record<string, string[]>;
+	};
 	schema?: {
-		properties?: Record<string, unknown>;
+		properties?: Record<
+			string,
+			{ format?: string; type?: string | string[] } | undefined
+		>;
 	};
 }
 
@@ -38,7 +45,10 @@ interface ConnectorManifest {
 	streams?: ManifestStream[];
 }
 
-import { manifestPath as MANIFEST_PATH } from "./connector-paths.ts";
+import {
+	connectorsDir as CONNECTORS_DIR,
+	manifestPath as MANIFEST_PATH,
+} from "./connector-paths.ts";
 
 // Streams that correspond to NO moment in the owner's life. Each entry records
 // why, because "we couldn't find a date" and "there is no date" are different
@@ -168,6 +178,67 @@ test("steam owned_games is positioned by when the OWNER last played, not the gam
 		assert.deepEqual(properties?.last_played_at?.type, ["string", "null"]);
 		assert.equal(properties?.last_played_at?.format, "date-time");
 	}
+});
+
+test("every declared consent_time_field is a top-level date or date-time field", () => {
+	// PDPP Core 5.3-5 (rule 5.R875-1), fleet-wide rather than audited-only: a
+	// time-limited grant compares its boundary against this field as a date,
+	// so an epoch integer (Steam's friend_since, before friend_since_at) makes
+	// the boundary meaningless. The publish-time validator in
+	// packages/connector-installer-core/source-declaration.mjs enforces the
+	// same rule; this test fails earlier, in the manifest-honesty suite.
+	const violations: string[] = [];
+	for (const connector of readdirSync(CONNECTORS_DIR).sort()) {
+		if (!existsSync(join(CONNECTORS_DIR, connector, "manifest.json"))) {
+			continue;
+		}
+		for (const stream of readManifest(connector).streams ?? []) {
+			const field = stream.consent_time_field;
+			if (!field) {
+				continue;
+			}
+			const id = `${connector}/${stream.name}`;
+			const property = stream.schema?.properties?.[field];
+			if (!property) {
+				violations.push(
+					`${id}: consent_time_field "${field}" is missing or not top-level`,
+				);
+				continue;
+			}
+			const types = Array.isArray(property.type)
+				? property.type
+				: [property.type];
+			if (
+				(property.format !== "date" && property.format !== "date-time") ||
+				(property.type !== undefined && !types.includes("string"))
+			) {
+				violations.push(
+					`${id}: consent_time_field "${field}" is type ${JSON.stringify(property.type)} ` +
+						`with format ${JSON.stringify(property.format)}, not a date or date-time; ` +
+						"emit an RFC 3339 sibling, declare that one, and keep the original",
+				);
+			}
+		}
+	}
+	assert.deepEqual(violations, []);
+});
+
+test("steam friends is positioned by friend_since_at, the RFC 3339 sibling of the epoch", () => {
+	const friends = readManifest("steam").streams?.find(
+		(s) => s.name === "friends",
+	);
+	assert.equal(friends?.consent_time_field, "friend_since_at");
+	assert.deepEqual(friends?.query?.range_filters?.friend_since_at, [
+		"gte",
+		"gt",
+		"lte",
+		"lt",
+	]);
+	const properties = friends?.schema?.properties;
+	assert.deepEqual(properties?.friend_since_at?.type, ["string", "null"]);
+	assert.equal(properties?.friend_since_at?.format, "date-time");
+	// The original epoch field stays, for consumers that already read it.
+	assert.ok(properties && "friend_since" in properties);
 });
 
 test("gmail message_bodies is positioned by its parent message's received time", () => {

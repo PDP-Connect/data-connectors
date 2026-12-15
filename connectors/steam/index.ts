@@ -109,7 +109,7 @@ interface SteamRecentlyPlayed {
 }
 
 interface SteamFriend {
-	friend_since: number;
+	friend_since?: number | null;
 	relationship: string;
 	steamid: string;
 }
@@ -428,12 +428,33 @@ function profileRecord(summary: SteamPlayerSummary): RecordData {
  * was never played. The consent-time field must be an RFC 3339 string, so the
  * epoch value is also published as `last_played_at`; null means no recorded play.
  */
-export function lastPlayedAt(rtime: number | null | undefined): string | null {
-	if (typeof rtime !== "number" || !Number.isFinite(rtime) || rtime <= 0) {
+function epochSecondsToRfc3339(
+	epochSeconds: number | null | undefined,
+): string | null {
+	if (
+		typeof epochSeconds !== "number" ||
+		!Number.isFinite(epochSeconds) ||
+		epochSeconds <= 0
+	) {
 		return null;
 	}
-	const date = new Date(rtime * 1000);
+	const date = new Date(epochSeconds * 1000);
 	return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+export function lastPlayedAt(rtime: number | null | undefined): string | null {
+	return epochSecondsToRfc3339(rtime);
+}
+
+/**
+ * Steam reports when a friendship began as Unix seconds in `friend_since`.
+ * The consent-time field must be an RFC 3339 string, so the epoch value is
+ * also published as `friend_since_at`; null means Steam sent 0 or no value.
+ */
+export function friendSinceAt(
+	friendSince: number | null | undefined,
+): string | null {
+	return epochSecondsToRfc3339(friendSince);
 }
 
 function ownedGameRecord(game: SteamOwnedGame, steamid: string): RecordData {
@@ -486,7 +507,8 @@ function friendRecord(
 		steamid: friend.steamid,
 		owner_steamid: steamid,
 		relationship: friend.relationship,
-		friend_since: friend.friend_since,
+		friend_since: friend.friend_since ?? null,
+		friend_since_at: friendSinceAt(friend.friend_since),
 		persona_name: persona?.personaname ?? null,
 		avatar_url: persona?.avatarfull ?? persona?.avatar ?? null,
 		profile_url: persona?.profileurl ?? null,
