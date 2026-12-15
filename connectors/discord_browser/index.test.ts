@@ -2166,6 +2166,129 @@ for (const maxIdMode of ["inclusive", "exclusive"] as const) {
 	}
 }
 
+test("a request cut after two skip-only pages retains the whole handled prefix", async () => {
+	const ascending = tiedMessages(51, 51, "ascending");
+	const listing = [ascending.at(50) as RawMessage, ...ascending.slice(0, 50)];
+	const normal = discordApi({ [SERVER_A]: listing });
+	const first = harness(fakeDiscord({ respond: normal }), ["messages"]);
+	await collectDiscordBrowser(first.ctx, fast([], { maxMessages: 50 }));
+	assert.equal(first.of("messages").length, 50);
+
+	// Model an empty head recheck separately from the unchanged gap pages.
+	const respond: Responder = (path, call) =>
+		path.includes("/messages/search") &&
+		!new URL(path, ORIGIN).searchParams.has("max_id")
+			? ok({ total_results: 0, messages: [] })
+			: normal(path, call);
+	const second = harness(fakeDiscord({ respond }), ["messages"], {
+		messages: first.cursor("messages"),
+	});
+	await collectDiscordBrowser(second.ctx, fast([], { maxRequests: 5 }));
+	assert.equal(second.of("messages").length, 0);
+	const handled = (cursor: unknown) =>
+		(
+			cursor as {
+				servers: Record<string, { resume: Array<{ handled_ids?: string[] }> }>;
+			}
+		).servers[SERVER_A]?.resume[0]?.handled_ids;
+	assert.equal(handled(first.cursor("messages"))?.length, 50);
+	assert.deepEqual(
+		handled(second.cursor("messages")),
+		handled(first.cursor("messages")),
+	);
+
+	const third = harness(fakeDiscord({ respond }), ["messages"], {
+		messages: second.cursor("messages"),
+	});
+	await collectDiscordBrowser(third.ctx, fast());
+	assert.deepEqual(
+		third.of("messages").map((row) => row.id),
+		[listing[50]?.id],
+	);
+	assert.deepEqual(third.skips(), []);
+});
+
+test("a lower tied hit on the second page does not hide a higher tied hit", async () => {
+	const tied = tiedMessages(3, 3, "ascending");
+	const [lower, previous, higher] = tied as [
+		RawMessage,
+		RawMessage,
+		RawMessage,
+	];
+	const old = messagesBy(OWNER, 1, NOW - 2 * DAY_MS)[0] as RawMessage;
+	const first = harness(
+		fakeDiscord({
+			respond: discordApi({ [SERVER_A]: [previous, lower, old] }),
+		}),
+		["messages"],
+	);
+	await collectDiscordBrowser(first.ctx, fast([], { maxMessages: 1 }));
+	const fresh = messagesBy(OWNER, 25, NOW - 60_000);
+	const listing = [...fresh, lower, higher, previous, old];
+	const second = harness(
+		fakeDiscord({
+			respond: discordApi({ [SERVER_A]: listing }),
+		}),
+		["messages"],
+		{ messages: first.cursor("messages") },
+	);
+	await collectDiscordBrowser(second.ctx, fast([], { maxRequests: 4 }));
+	assert.deepEqual(
+		second
+			.of("messages")
+			.map((row) => String(row.id))
+			.sort(),
+		[...fresh, higher].map((row) => row.id).sort(),
+	);
+	const third = harness(
+		fakeDiscord({
+			respond: discordApi({ [SERVER_A]: listing }),
+		}),
+		["messages"],
+		{ messages: second.cursor("messages") },
+	);
+	await collectDiscordBrowser(third.ctx, fast());
+	assert.deepEqual(
+		third
+			.of("messages")
+			.map((row) => String(row.id))
+			.sort(),
+		[lower.id, old.id].sort(),
+	);
+});
+
+test("handled ids outside the saved millisecond force a safe server re-read", async () => {
+	const listing = adjacentMessages(3);
+	const newest = listing[0] as RawMessage;
+	const fake = fakeDiscord({ respond: discordApi({ [SERVER_A]: listing }) });
+	const h = harness(fake, ["messages"], {
+		messages: {
+			servers: {
+				[SERVER_A]: {
+					newest_id: newest.id,
+					floor_ms: 0,
+					until_ms: null,
+					resume: [
+						{
+							max_id: bucketEnd(newest),
+							after_id: null,
+							handled_ids: [
+								(messagesBy(OWNER, 1, NOW - 3 * DAY_MS)[0] as RawMessage).id,
+							],
+						},
+					],
+				},
+			},
+		},
+	});
+	await collectDiscordBrowser(h.ctx, fast());
+	assert.deepEqual(
+		h.of("messages").map((row) => row.id),
+		listing.map((row) => row.id),
+	);
+	assert.equal(searches(fake).length, 1);
+});
+
 test("the search request itself is bounded to the since and until window", async () => {
 	const listing = messagesBy(OWNER, 90, NOW - DAY_MS, DAY_MS);
 	const fake = fakeDiscord({ respond: discordApi({ [SERVER_A]: listing }) });

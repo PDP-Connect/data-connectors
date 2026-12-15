@@ -139,6 +139,9 @@ const REQUEST_TIMEOUT_MS = 20_000;
 // Advance search by the raw positions explained by each response, not a fixed page size.
 /** Discord refuses a search offset past this. */
 const MAX_SEARCH_OFFSET = 9975;
+// A resume bucket can contain only the results reachable by Discord search.
+const MAX_RESUME_BUCKET_IDS = MAX_SEARCH_OFFSET + 25;
+const MAX_SAVED_RESUME_GAPS = MAX_RESUME_BUCKET_IDS;
 /** How long the app may take to show its signed-in or signed-out view. */
 const APP_VIEW_TIMEOUT_MS = 15_000;
 const POLL_INTERVAL_MS = 500;
@@ -641,10 +644,25 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			? (prior.resume ?? [])
 			: [];
 	// Read newer messages first, then each unread range left by earlier runs.
-	const segments: ResumeGap[] = [
-		{ max_id: null, after_id: resume.length > 0 ? priorNewest : null },
+	// Each preceding head segment owns ids above its lower watermark,
+	// including higher ids in the same millisecond as that watermark.
+	// Partition the pending ranges so a head re-read and a gap cannot both
+	// emit a newly visible tied id, even if either segment is cut again.
+	let ceiling: bigint | null = null;
+	const segments = [
+		{
+			max_id: null,
+			after_id: resume.length > 0 || covered ? priorNewest : null,
+		},
 		...resume,
-	];
+	].map((gap): ResumeGap => {
+		const clipped = clipResumeGap(gap, ceiling);
+		if (gap.after_id !== null) {
+			const boundary = BigInt(gap.after_id) + 1n;
+			if (ceiling === null || boundary < ceiling) ceiling = boundary;
+		}
+		return clipped;
+	});
 	let newestEmitted: string | null = null;
 	let sawUnreadable = false;
 
@@ -702,18 +720,20 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 		// message tied with the last one is never left above the bound.
 		let skip = new Set(segment.handled_ids ?? []);
 		let groupMs: number | null =
-			skip.size > 0 && anchor !== null ? idMs(anchor) - 1 : null;
+			skip.size > 0 && anchor !== null ? bucketBelow(anchor) : null;
 		let groupIds = new Set(skip);
 		let progressed = false;
+		const ceiling = segment.max_id === null ? null : BigInt(segment.max_id);
 		const cutGap = (): ResumeGap => {
-			if (groupMs === null || !progressed) {
-				return { max_id: anchor, after_id: segment.after_id };
-			}
-			return {
-				max_id: String(snowflakeAt(groupMs + 1)),
-				after_id: segment.after_id,
-				...(groupIds.size > 0 ? { handled_ids: [...groupIds] } : {}),
-			};
+			if (groupMs === null || !progressed) return segment;
+			return clipResumeGap(
+				{
+					max_id: String(snowflakeAt(groupMs + 1)),
+					after_id: segment.after_id,
+					...(groupIds.size > 0 ? { handled_ids: [...groupIds] } : {}),
+				},
+				ceiling,
+			);
 		};
 		let oldestSeen: string | null = null;
 		let segmentDone = false;
@@ -772,12 +792,12 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 					segmentDone = true;
 					break;
 				}
-				if (
-					segment.after_id !== null &&
-					compareSnowflakes(hit.id, segment.after_id) <= 0
-				) {
-					segmentDone = true;
-					break;
+				if (segment.after_id !== null) {
+					if (hitMs < idMs(segment.after_id)) {
+						segmentDone = true;
+						break;
+					}
+					if (compareSnowflakes(hit.id, segment.after_id) <= 0) continue;
 				}
 				if (
 					seg === 0 &&
@@ -786,8 +806,11 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 					compareSnowflakes(hit.id, priorNewest) <= 0
 				) {
 					if (covered) {
-						segmentDone = true;
-						break;
+						if (hitMs < idMs(priorNewest)) {
+							segmentDone = true;
+							break;
+						}
+						continue;
 					}
 					if (cursorCollected(prior, hit.timestampMs)) continue;
 				}
@@ -815,7 +838,7 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 				if (oldestSeen === null || groupMs === null) {
 					return { kind: "skipped", refused: false };
 				}
-				anchor = String(snowflakeAt(groupMs + 1));
+				anchor = cutGap().max_id;
 				skip = new Set(groupIds);
 				offset = 0;
 			} else {
@@ -831,6 +854,29 @@ const DISCORD_EPOCH_MS = 1_420_070_400_000n;
 /** The millisecond a snowflake was created. */
 function idMs(id: string): number {
 	return Number((BigInt(id) >> 22n) + DISCORD_EPOCH_MS);
+}
+
+/** The timestamp of the last admissible id below an exclusive anchor. */
+function bucketBelow(anchor: string): number {
+	return idMs(String(BigInt(anchor) - 1n));
+}
+
+function clipResumeGap(gap: ResumeGap, ceiling: bigint | null): ResumeGap {
+	if (
+		ceiling === null ||
+		(gap.max_id !== null && BigInt(gap.max_id) <= ceiling)
+	)
+		return gap;
+	const maxId = String(ceiling);
+	const bucket = bucketBelow(maxId);
+	const handled = gap.handled_ids?.filter(
+		(id) => BigInt(id) < ceiling && idMs(id) === bucket,
+	);
+	return {
+		max_id: maxId,
+		after_id: gap.after_id,
+		...(handled && handled.length > 0 ? { handled_ids: handled } : {}),
+	};
 }
 
 /** The smallest snowflake created at `ms`. */
@@ -899,7 +945,10 @@ function readMessagesState(value: unknown): Required<MessagesState> {
 			const resumeRaw = (cursor as ServerCursor).resume;
 			const resume: ResumeGap[] = [];
 			let resumeOk = resumeRaw === undefined;
-			if (Array.isArray(resumeRaw)) {
+			if (
+				Array.isArray(resumeRaw) &&
+				resumeRaw.length <= MAX_SAVED_RESUME_GAPS
+			) {
 				resumeOk = true;
 				for (const gap of resumeRaw) {
 					if (!gap || typeof gap !== "object") {
@@ -913,7 +962,18 @@ function readMessagesState(value: unknown): Required<MessagesState> {
 					const handledOk =
 						handled === undefined ||
 						(Array.isArray(handled) &&
-							handled.every((id) => snowflake(id) !== null));
+							handled.length <= MAX_RESUME_BUCKET_IDS &&
+							(handled.length === 0 ||
+								(maxOk &&
+									gap.max_id !== null &&
+									handled.every((id) => {
+										const validId = snowflake(id);
+										return (
+											validId !== null &&
+											compareSnowflakes(validId, gap.max_id as string) < 0 &&
+											idMs(validId) === bucketBelow(gap.max_id as string)
+										);
+									}))));
 					if (!maxOk || !afterOk || !handledOk) {
 						resumeOk = false;
 						break;
