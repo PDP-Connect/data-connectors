@@ -222,7 +222,7 @@ test("regression: two distinct full pages of equal size must succeed (normal pag
 	}
 });
 
-test("regression: repeated identical page must fail (pagination doesn't advance)", async () => {
+test("regression: repeated identical page ends incomplete and retryable", async () => {
 	const server = await startPagedServer(() => ({
 		// Always return the SAME 100 items regardless of StartIndex; claims a huge total.
 		items: Array.from({ length: 100 }, (_, i) => ({
@@ -234,24 +234,20 @@ test("regression: repeated identical page must fail (pagination doesn't advance)
 	const baseUrl = await server.url;
 
 	try {
-		let threwError = false;
-		let errorMsg = "";
-
-		const { ctx } = makeContext({
+		const { ctx, messages } = makeContext({
 			credentials: { base_url: baseUrl, secret: "test-key" },
 			streams: [{ name: "items" }],
 		});
 
-		await collect(ctx).catch((e) => {
-			threwError = true;
-			errorMsg = (e as any).message || String(e);
-		});
+		await collect(ctx);
 
-		assert.ok(threwError, "Must fail when pagination returns identical pages");
-		assert.ok(
-			errorMsg.includes("non_advancing"),
-			`Expected non-advancing error, got: ${errorMsg}`,
-		);
+		const { state, skip } = itemsStateOrSkip(messages);
+		assert.equal(state, false);
+		assert.ok(skip?.type === "SKIP_RESULT");
+		assert.deepEqual(skip.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
 	} finally {
 		await server.stop();
 	}
@@ -651,4 +647,63 @@ test("the item listing asks for ParentId, which a server only sends on request",
 	} finally {
 		await server.stop();
 	}
+});
+
+async function runItemsWalk(
+	page: (offset: number) => {
+		items: { Id: string; Name: string }[];
+		total: number;
+	},
+) {
+	const server = await startPagedServer((offset) => page(offset));
+	try {
+		const { ctx, messages } = makeContext({
+			credentials: { base_url: await server.url, secret: "synthetic-test-key" },
+			streams: [{ name: "items" }],
+		});
+		let threw: string | undefined;
+		await collect(ctx).catch((e) => {
+			threw = String((e as Error).message ?? e);
+		});
+		return { threw, ...itemsStateOrSkip(messages) };
+	} finally {
+		await server.stop();
+	}
+}
+
+const A = { Id: "A", Name: "A" };
+const B = { Id: "B", Name: "B" };
+
+test("a library that shrinks after its last row was read completes normally", async () => {
+	// A and B are read, then C is deleted: the lower total is the new bound.
+	const run = await runItemsWalk((offset) =>
+		offset === 0 ? { items: [A, B], total: 3 } : { items: [], total: 2 },
+	);
+	assert.equal(run.threw, undefined);
+	assert.equal(run.state, true);
+	assert.equal(run.skip, undefined);
+});
+
+test("a library that shrinks and leaves a real gap ends incomplete and retryable with no checkpoint", async () => {
+	const run = await runItemsWalk((offset) =>
+		offset === 0 ? { items: [A, B], total: 4 } : { items: [], total: 3 },
+	);
+	assert.equal(run.threw, undefined);
+	assert.equal(run.state, false);
+	assert.ok(run.skip?.type === "SKIP_RESULT");
+	assert.deepEqual(run.skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+});
+
+test("an identical page at the next offset ends incomplete and retryable with no checkpoint", async () => {
+	const run = await runItemsWalk(() => ({ items: [A, B], total: 3 }));
+	assert.equal(run.threw, undefined);
+	assert.equal(run.state, false);
+	assert.ok(run.skip?.type === "SKIP_RESULT");
+	assert.deepEqual(run.skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
 });

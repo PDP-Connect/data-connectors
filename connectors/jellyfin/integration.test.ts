@@ -756,24 +756,23 @@ test("adversarial: malformed TotalRecordCount (string) fails closed", async () =
 	}
 });
 
-test("adversarial: decreasing TotalRecordCount fails closed", async () => {
+test("a TotalRecordCount that decreases mid-walk is a shrinking library, not a failure", async () => {
 	const server = new FakeJellyfinServer();
 	server.setResponseMode("decreasing_total");
 	const baseUrl = await server.start();
 
 	try {
-		let threwError = false;
-
-		const { ctx } = makeContext({
+		const { ctx, messages } = makeContext({
 			credentials: { base_url: baseUrl, secret: "test-key" },
 			streams: [{ name: "items" }],
 		});
 
-		await collect(ctx).catch(() => {
-			threwError = true;
-		});
-
-		assert.ok(threwError, "Should fail closed on decreasing TotalRecordCount");
+		// 1000 reported, then 600: all 1000 rows read cover the lower bound.
+		await collect(ctx);
+		assert.ok(
+			messages.some((m) => m.type === "STATE" && m.stream === "items"),
+			"the lower total covered by the rows read is a normal completion",
+		);
 	} finally {
 		await server.stop();
 	}

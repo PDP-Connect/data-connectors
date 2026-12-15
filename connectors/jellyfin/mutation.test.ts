@@ -224,34 +224,32 @@ test("mutation: streaming byte cap catches oversized body without Content-Length
 	}
 });
 
-test("mutation: repeated-page detection catches non-advancing pagination", async () => {
+test("mutation: repeated-page detection ends the walk incomplete and retryable", async () => {
 	const server = new TestServer();
 	const baseUrl = await server.start();
 
 	try {
 		server.setMode("repeated_page");
 
-		let threwError = false;
-		let errorMsg = "";
-
-		const { ctx } = makeContext({
+		const { ctx, messages } = makeContext({
 			credentials: { base_url: baseUrl, secret: "test-key" },
 			streams: [{ name: "items" }],
 		});
 
-		await collect(ctx).catch((e) => {
-			threwError = true;
-			errorMsg = (e as any).message || String(e);
-		});
+		await collect(ctx);
 
 		assert.ok(
-			threwError,
-			"Repeated-page guard must reject non-advancing pagination",
+			!messages.some((m) => m.type === "STATE" && m.stream === "items"),
+			"a repeated page must not write an items checkpoint",
 		);
-		assert.ok(
-			errorMsg.includes("non_advancing"),
-			`Expected non-advancing error, got: ${errorMsg}`,
+		const skip = messages.find(
+			(m) => m.type === "SKIP_RESULT" && m.stream === "items",
 		);
+		assert.ok(skip?.type === "SKIP_RESULT");
+		assert.deepEqual(skip.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
 	} finally {
 		await server.stop();
 	}

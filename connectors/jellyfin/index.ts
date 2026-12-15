@@ -500,9 +500,10 @@ async function authenticateByName(
 
 /**
  * Validate TotalRecordCount: must be finite nonnegative integer.
- * Fail closed on missing/malformed/decreasing values.
+ * Fail closed on missing/malformed values. Movement between pages is judged
+ * by the caller: a library can legitimately shrink while it is being read.
  */
-function validateTotalRecordCount(value: unknown, priorTotal?: number): number {
+function validateTotalRecordCount(value: unknown): number {
 	if (typeof value !== "number") {
 		throw new Error("jellyfin_total_record_count_not_number");
 	}
@@ -514,12 +515,6 @@ function validateTotalRecordCount(value: unknown, priorTotal?: number): number {
 	}
 	if (Number.isInteger(value) === false) {
 		throw new Error("jellyfin_total_record_count_not_integer");
-	}
-	// Detect decreasing counts (indicates malformed response or server bug)
-	if (priorTotal !== undefined && value < priorTotal) {
-		throw new Error(
-			`jellyfin_total_record_count_decreased: ${value} < ${priorTotal}`,
-		);
 	}
 	return value;
 }
@@ -991,9 +986,9 @@ async function collectItemsForLibrary(
 	const pageSize = 500;
 	let hasMore = true;
 	let pageCount = 0;
-	let priorTotal: number | undefined;
 	let bound: number | undefined;
 	let endedIncomplete = false;
+	let shrank = false;
 	const seenInListing = new Set<string>();
 	let lastPageFingerprint: string | undefined; // Full ordered-ID fingerprint of the previous page
 	// Repeated IDs can be emitted safely under stable IDs, but they cannot
@@ -1020,12 +1015,16 @@ async function collectItemsForLibrary(
 		}
 		const totalCount = validateTotalRecordCount(
 			validatedItems.TotalRecordCount,
-			priorTotal,
 		);
-		priorTotal = totalCount;
 		bound ??= totalCount;
 		if (totalCount > bound) {
+			// Growth never extends the walk; the extra rows are for the next run.
 			endedIncomplete = true;
+		} else if (totalCount < bound) {
+			// A library that shrinks mid-run is a smaller library: the lower total
+			// is the bound, and coverage below decides if every row was read.
+			bound = totalCount;
+			shrank = true;
 		}
 
 		const pageItems = validatedItems.Items;
@@ -1039,9 +1038,9 @@ async function collectItemsForLibrary(
 			pageItems.length > 0 &&
 			currentPageFingerprint === lastPageFingerprint
 		) {
-			throw new Error(
-				`jellyfin_pagination_non_advancing: library ${libraryId} page ${pageCount} has same ordered item-ID sequence as page ${pageCount - 1}`,
-			);
+			// The same rows again cannot cover new positions: stop, retry later.
+			endedIncomplete = true;
+			break;
 		}
 
 		const pageIds = pageItems.map((item) => (item as { Id?: unknown }).Id);
@@ -1089,6 +1088,11 @@ async function collectItemsForLibrary(
 		lastPageFingerprint = currentPageFingerprint;
 
 		if (pageItems.length === 0 && startIndex < bound) {
+			if (shrank) {
+				// Rows moved up after a delete: part of the library was not read.
+				endedIncomplete = true;
+				break;
+			}
 			throw new Error(
 				`jellyfin_pagination_non_advancing: library ${libraryId} returned an empty nonfinal page at offset ${startIndex}`,
 			);
