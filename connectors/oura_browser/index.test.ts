@@ -116,8 +116,8 @@ test("repeated page tokens retain read rows but cannot complete inventory", asyn
 
 for (const [status, action, note] of [
   [401, "refresh_credentials", /Sign in to Oura again/],
-  [403, "not_retriable", /Oura denied access/],
-  [503, "retry_by_runtime", /did not prove complete coverage/],
+  [403, "not_retriable", /Check your Oura account permissions/],
+  [503, "retry_by_runtime", /Oura did not finish reading this date range/],
 ] as const) {
   test(`page-two HTTP ${status} retains page-one rows without STATE`, async () => {
     const h = harness({ streams: ["readiness"], answers: (_endpoint, token) =>
@@ -137,7 +137,7 @@ test("mixed access and temporary failures keep retryable partial coverage", asyn
     ({ status: endpoint === "daily_sleep" ? 403 : 503 }) });
   await collectOuraBrowser(h.ctx, ACCESS, UNBOUNDED);
   const refusal = h.messages.find((message) => message.type === "SKIP_RESULT");
-  assert.match(refusal?.message ?? "", /sign-in or access refusals/);
+  assert.match(refusal?.message ?? "", /Oura did not finish reading this date range/);
   assert.deepEqual(refusal?.recovery_hint, { action:"retry_by_runtime", retryable:true });
   assert.equal(h.messages.some((message) => message.type === "STATE"), false);
 });
@@ -170,7 +170,8 @@ for (const [label, stored, start] of [
     const h = harness({ streams: ["readiness"], openRange: true, state: { readiness: stored },
       answers: () => ({ data: [], next_token: null }) });
     await collectOuraBrowser(h.ctx, ACCESS, UNBOUNDED);
-    assert.equal(h.calls[0]?.start, start);
+    assert.equal(h.calls[0]?.start, today, "new days are read before history");
+    assert.equal(h.calls[1]?.start, start);
     noSkip(h);
     const state = h.messages.find((message) => message.type === "STATE") as { cursor?: { account?: string } } | undefined;
     assert.equal(state?.cursor?.account, "account-a");
@@ -345,7 +346,8 @@ test("an unbounded full refresh ignores a same-account cursor and requests the f
     state: { readiness: { ...cursor, account: ACCESS.account } },
     answers: () => ({ data: [], next_token: null }) });
   await collectOuraBrowser({ ...h.ctx, collectionMode: "full_refresh" }, ACCESS, UNBOUNDED);
-  assert.equal(h.calls[0]?.start, initialStartDate());
+  assert.equal(h.calls[0]?.start, today);
+  assert.equal(h.calls[1]?.start, initialStartDate());
   assert.ok(h.calls.length > 3);
   noSkip(h);
   const nextDay = new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
@@ -369,7 +371,8 @@ test("first open sync passes a year-long empty history gap and finds the oldest 
   const old = { ...replay.daily_readiness[0], id: id(901), day: "2015-02-03" };
   const h = harness({ streams: ["readiness"], openRange: true, answers: inclusiveWindow([old]) });
   await collectOuraBrowser(h.ctx, ACCESS, UNBOUNDED);
-  assert.equal(h.calls[0]?.start, "2015-01-01");
+  assert.equal(h.calls[0]?.start, "2016-09-23");
+  assert.equal(h.calls[1]?.start, "2015-01-01");
   assert.ok(h.calls.some(call => call.start?.startsWith("2016-")));
   assert.ok(h.calls.some(call => call.start === "2016-09-23"));
   assert.deepEqual(h.records.map(record => record.data.id), [id(901)]);
@@ -383,12 +386,13 @@ test("an interrupted walk resumes its unread window and still collects new days"
     start === "2015-01-31" ? { status: 503 } : { data: [], next_token: null } });
   await collectOuraBrowser(cut.ctx, ACCESS, UNBOUNDED);
   assert.ok(cut.messages.some(message => message.type === "SKIP_RESULT"));
-  assert.deepEqual(cut.calls.map(call => call.start), ["2015-01-01", "2015-01-31", "2017-09-23"]);
+  assert.deepEqual(cut.calls.map(call => call.start), ["2017-09-23", "2015-01-01", "2015-01-31"]);
   now = Date.parse("2017-09-24T12:00:00Z");
   const resume = harness({ streams: ["readiness"], openRange: true, state: savedReadiness(cut),
     answers: () => ({ data: [], next_token: null }) });
   await collectOuraBrowser(resume.ctx, ACCESS, UNBOUNDED);
-  assert.equal(resume.calls[0]?.start, "2015-01-31");
+  assert.equal(resume.calls[0]?.start, "2017-09-24");
+  assert.ok(resume.calls.some(call => call.start === "2015-01-31"));
   assert.ok(!resume.calls.some(call => call.start === "2015-01-01"));
   assert.ok(resume.calls.some(call => call.start === "2017-09-24"));
   noSkip(resume);
@@ -414,16 +418,40 @@ test("a first run on a long history saves STATE after its chunk budget and the n
   now = Date.parse("2026-09-24T12:00:00Z");
   const second = harness({ streams: ["readiness"], openRange: true, answers, state: savedReadiness(first) });
   await collectOuraBrowser(second.ctx, ACCESS);
-  assert.equal(second.calls[0]?.start, saved.history_next);
+  assert.equal(second.calls[0]?.start, "2026-09-24");
+  assert.ok(second.calls.some(call => call.start === saved.history_next));
   assert.ok(!second.calls.some(call => call.start === "2015-01-01"));
 });
 
-test("a long empty history finishes in one run: empty chunks do not use the budget", async t => {
+test("a long empty history saves a bounded checkpoint and resumes on the next run", async t => {
   t.mock.method(Date, "now", () => Date.parse("2026-09-23T12:00:00Z"));
-  const h = harness({ streams: ["readiness"], openRange: true, answers: () => ({ data: [], next_token: null }) });
-  await collectOuraBrowser(h.ctx, ACCESS);
-  noSkip(h);
-  assert.ok(h.calls.length > 100);
+  const answers = () => ({ data: [], next_token: null });
+  const first = harness({ streams: ["readiness"], openRange: true, answers });
+  await collectOuraBrowser(first.ctx, ACCESS, 3);
+  assert.equal(first.calls[0]?.start, "2026-09-23");
+  assert.equal(first.calls.length, 4);
+  const saved = savedReadiness(first).readiness as { history_next: string };
+  assert.equal(saved.history_next, "2015-04-01");
+  assert.ok(first.messages.some(message => message.type === "SKIP_RESULT"));
+  const second = harness({ streams: ["readiness"], openRange: true, answers, state: savedReadiness(first) });
+  await collectOuraBrowser(second.ctx, ACCESS, 3);
+  assert.equal(second.calls.find(call => String(call.start).startsWith("2015-"))?.start, saved.history_next);
+  assert.ok(second.calls.every(call => call.start !== "2015-01-01"));
+});
+
+test("new days of all streams are read before the shared history request budget", async t => {
+  const current = "2026-09-23";
+  t.mock.method(Date, "now", () => Date.parse(`${current}T12:00:00Z`));
+  const h = harness({ streams: ["sleep", "readiness", "activity"], openRange: true,
+    answers: () => ({ data: [], next_token: null }) });
+  await collectOuraBrowser(h.ctx, ACCESS, 7);
+  assert.deepEqual(h.calls.slice(0, 4).map(call => [call.endpoint, call.start]),
+    ["daily_sleep", "sleep", "daily_readiness", "daily_activity"].map(endpoint => [endpoint, current]));
+  assert.equal(h.calls.length, 11, "seven requests in history, shared over all endpoints");
+  for (const stream of ["sleep", "readiness", "activity"]) {
+    assert.ok(h.messages.some(m => m.type === "STATE" && m.stream === stream));
+    assert.ok(h.messages.some(m => m.type === "SKIP_RESULT" && m.stream === stream));
+  }
 });
 
 test("an until-only grant in 2015 reads its days and keeps the exclusive end", async () => {

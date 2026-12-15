@@ -43,6 +43,6 @@ test("an invalid saved Oura day restarts the inventory before advancing state", 
 		},
 		Number.POSITIVE_INFINITY,
 	);
-	assert.equal(starts[0], initialStartDate());
+	assert.equal(starts[1], initialStartDate());
 	assert.deepEqual(events, ["STATE"]);
 });
