@@ -476,3 +476,157 @@ test("nothing after the grant's until is emitted or checkpointed even if Slack i
 		assert.ok(Number(ts) < untilSec);
 	}
 });
+
+// ─── Owed intervals and exact grant boundaries ───────────────────────────
+
+const BASE = M5 - 90 * DAY;
+/** A message `days` days after BASE; `exact` puts it on the whole second. */
+const at = (days: number, fraction = "000100") =>
+	`${BASE + days * DAY}.${fraction}`;
+
+test("a narrowed grant whose tail hits the cap keeps the part above its until owed, and a wider grant reads it once", async () => {
+	// Days 30 and 20 are read first (page cap 2): the stop point is day 20, the top day 30.
+	const days = [30, 20, 15, 10, 8, 5, 3, 1];
+	const exactlyAtUntil = at(10, "000000");
+	const store = days.map((d) => message(d === 10 ? exactlyAtUntil : at(d)));
+	const first = await runOnce(
+		{},
+		server(() => store),
+		{ history: 2 },
+	);
+	assert.deepEqual(first.ids, [at(30), at(20)].map(id));
+
+	// The until narrows to day 10 and the tail below it hits the cap at day 5.
+	const until = iso(BASE + 10 * DAY);
+	const second = await runOnce(
+		{ messages: first.h.state("messages") },
+		server(() => store),
+		{ history: 2 },
+		{ until },
+	);
+	assert.deepEqual(second.ids, [at(8), at(5)].map(id));
+
+	// A wide grant reads what is owed: everything from day 10 up to day 20
+	// (the message exactly at the old until included) and the rest below day 5.
+	const third = await runOnce(
+		{ messages: second.h.state("messages") },
+		server(() => store),
+		{},
+	);
+	const all = [...first.ids, ...second.ids, ...third.ids];
+	for (const ts of store.map((m) => m.ts)) {
+		assert.equal(
+			all.filter((value) => value === id(ts)).length >= 1,
+			true,
+			`${ts} was never delivered`,
+		);
+	}
+	assert.equal(
+		all.filter((value) => value === id(at(15))).length,
+		1,
+		"a message above the old until, beyond the head lookback, arrives once",
+	);
+	assert.equal(
+		all.filter((value) => value === id(exactlyAtUntil)).length,
+		1,
+		"a message exactly at the old until arrives once",
+	);
+	assert.deepEqual(
+		Object.values(channelState(third.h).history_continuations ?? {}),
+		[],
+	);
+});
+
+test("a narrowed grant whose tail completes still reads a message exactly at the old until later", async () => {
+	const exactlyAtUntil = at(10, "000000");
+	const store = [30, 20, 15, 10, 8, 5].map((d) =>
+		message(d === 10 ? exactlyAtUntil : at(d)),
+	);
+	const first = await runOnce(
+		{},
+		server(() => store),
+		{ history: 2 },
+	);
+	const second = await runOnce(
+		{ messages: first.h.state("messages") },
+		server(() => store),
+		{},
+		{ until: iso(BASE + 10 * DAY) },
+	);
+	assert.deepEqual(second.ids.sort(), [at(8), at(5)].map(id).sort());
+	const third = await runOnce(
+		{ messages: second.h.state("messages") },
+		server(() => store),
+		{},
+	);
+	assert.ok(third.ids.includes(id(exactlyAtUntil)));
+	assert.ok(third.ids.includes(id(at(15))));
+});
+
+test("a grant starting inside a second never emits an earlier message of that second", async () => {
+	const sinceSec = BASE + 5 * DAY + 0.5;
+	const store = [
+		message(`${BASE + 5 * DAY}.250000`),
+		message(`${BASE + 5 * DAY}.500000`),
+		message(`${BASE + 5 * DAY}.750000`),
+		message(at(9)),
+	];
+	const run = await runOnce(
+		{},
+		server(() => store),
+		{},
+		{ since: new Date(sinceSec * 1000).toISOString() },
+	);
+	assert.deepEqual(
+		run.ids.sort(),
+		[`${BASE + 5 * DAY}.500000`, `${BASE + 5 * DAY}.750000`, at(9)]
+			.map(id)
+			.sort(),
+		"a row exactly at since is kept and an earlier one in the same second is not",
+	);
+	const cursor = channelState(run.h);
+	assert.ok(
+		Object.values(cursor.channel_last_ts ?? {}).every(
+			(ts) => Number(ts) >= sinceSec,
+		),
+	);
+});
+
+test("a message exactly at a whole-second since is read", async () => {
+	const exact = `${BASE + 5 * DAY}.000000`;
+	const store = [message(exact), message(at(9)), message(at(2))];
+	const run = await runOnce(
+		{},
+		server(() => store),
+		{},
+		{ since: iso(BASE + 5 * DAY) },
+	);
+	assert.deepEqual(run.ids.sort(), [exact, at(9)].map(id).sort());
+});
+
+test("a thread reply exactly at since is read", async () => {
+	const parentTs = at(9);
+	const exact = `${BASE + 5 * DAY}.000000`;
+	const parent = message(parentTs, {
+		reply_count: 2,
+		latest_reply: at(9, "500000"),
+		thread_ts: parentTs,
+	});
+	const replies = {
+		[parentTs]: [
+			parent,
+			message(exact, { thread_ts: parentTs }),
+			message(at(9, "500000"), { thread_ts: parentTs }),
+		],
+	};
+	const run = await runOnce(
+		{},
+		server(
+			() => [parent],
+			() => replies,
+		),
+		{},
+		{ since: iso(BASE + 5 * DAY) },
+	);
+	assert.ok(run.ids.includes(id(exact)));
+});

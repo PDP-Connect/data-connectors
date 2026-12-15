@@ -168,13 +168,33 @@ test("a message and its details are emitted once when two teams see the same cha
 	);
 	// The fixture exposes the same history independently to both teams.
 	const channel = "C0123456789";
-	assert.equal(historyCalls(api, channel).length, 2 * historyCalls(singleApi, channel).length);
-	for (const stream of ["messages", "message_attachments", "reactions", "files"]) {
+	assert.equal(
+		historyCalls(api, channel).length,
+		2 * historyCalls(singleApi, channel).length,
+	);
+	for (const stream of [
+		"messages",
+		"message_attachments",
+		"reactions",
+		"files",
+	]) {
 		assert.ok(single.of(stream).length > 0, stream);
-		assert.deepEqual(shared.of(stream).map((row) => row.id), single.of(stream).map((row) => row.id), stream);
+		assert.deepEqual(
+			shared.of(stream).map((row) => row.id),
+			single.of(stream).map((row) => row.id),
+			stream,
+		);
 	}
-	assert.ok(shared.of("messages").some((record) => record.id === "C0123456789:1790450000.000200"));
-	assert.ok(shared.of("messages").some((record) => record.id === "C0123456789:1790400000.000100"));
+	assert.ok(
+		shared
+			.of("messages")
+			.some((record) => record.id === "C0123456789:1790450000.000200"),
+	);
+	assert.ok(
+		shared
+			.of("messages")
+			.some((record) => record.id === "C0123456789:1790400000.000100"),
+	);
 });
 
 test("a first run reads the window, active threads, and the directory, then checkpoints", async () => {
@@ -654,7 +674,8 @@ test("a requested start later than the lookback floor wins", async () => {
 	const api = await run(h);
 	assert.equal(
 		historyCalls(api, "C0123456789")[0]?.params.oldest,
-		"1790294400",
+		// One microsecond below the grant's start, so a message exactly at the start is kept.
+		"1790294399.999999",
 	);
 });
 
@@ -700,7 +721,8 @@ test("a requested time range leaves the records before it unemitted", async () =
 	const api = await run(h, historyFilteredByOldest("C0987654321"));
 	assert.equal(
 		historyCalls(api, "C0987654321")[0]?.params.oldest,
-		"1790294400",
+		// One microsecond below the grant's start, so a message exactly at the start is kept.
+		"1790294399.999999",
 	);
 	assert.ok(
 		h.of("messages").some((m) => m.id === "C0987654321:1790460000.001100"),
@@ -956,8 +978,15 @@ for (const [method, channel] of [
 		const [gap] = h.gaps();
 		assert.equal(gap?.record_key, channel);
 		assert.equal(gap?.reason, "temporary_unavailable");
-		const cursor = h.state("messages")?.channel_last_ts as Record<string, string>;
-		assert.equal(cursor[channel], undefined, "the unread tail must stay eligible");
+		const cursor = h.state("messages")?.channel_last_ts as Record<
+			string,
+			string
+		>;
+		assert.equal(
+			cursor[channel],
+			undefined,
+			"the unread tail must stay eligible",
+		);
 	});
 }
 
@@ -1921,7 +1950,7 @@ test("the catch-up is clamped only by the max backfill and the requested start",
 	const sinceApi = await run(since, fakeApi(), { maxBackfillDays: 0 });
 	assert.equal(
 		historyCalls(sinceApi, "C0123456789")[0]?.params.oldest,
-		String(Date.parse("2026-09-18T00:00:00Z") / 1000),
+		(Date.parse("2026-09-18T00:00:00Z") / 1000 - 0.000001).toFixed(6),
 	);
 });
 
@@ -2223,7 +2252,10 @@ test("a failed users page leaves users incomplete", async () => {
 		return new SlackApiError("users.list", "ratelimited", true, 429);
 	});
 	await run(h, api);
-	assert.equal(h.coverage().some((c) => c.stream === "users"), false);
+	assert.equal(
+		h.coverage().some((c) => c.stream === "users"),
+		false,
+	);
 	assert.equal(h.state("users"), undefined);
 	assert.ok(h.skips().some((s) => s.stream === "users"));
 });
@@ -2239,15 +2271,13 @@ test("a failed channels page leaves channels incomplete", async () => {
 				response_metadata: { next_cursor: "page-2" },
 			};
 		}
-		return new SlackApiError(
-			"users.conversations",
-			"ratelimited",
-			true,
-			429,
-		);
+		return new SlackApiError("users.conversations", "ratelimited", true, 429);
 	});
 	await run(h, api);
-	assert.equal(h.coverage().some((c) => c.stream === "channels"), false);
+	assert.equal(
+		h.coverage().some((c) => c.stream === "channels"),
+		false,
+	);
 	assert.equal(h.state("channels"), undefined);
 	assert.ok(h.skips().some((s) => s.stream === "channels"));
 });
@@ -2259,7 +2289,10 @@ test("skipping channels leaves channels incomplete, not a complete subset", asyn
 		h.of("channels").map((c) => c.id),
 		["C0123456789"],
 	);
-	assert.equal(h.coverage().some((c) => c.stream === "channels"), false);
+	assert.equal(
+		h.coverage().some((c) => c.stream === "channels"),
+		false,
+	);
 	assert.equal(h.state("channels"), undefined);
 });
 
@@ -2272,7 +2305,10 @@ test("a failed team.info leaves workspace incomplete", async () => {
 	);
 	await run(h, api);
 	assert.equal(h.of("workspace").length, 1, "record still emits");
-	assert.equal(h.coverage().some((c) => c.stream === "workspace"), false);
+	assert.equal(
+		h.coverage().some((c) => c.stream === "workspace"),
+		false,
+	);
 	assert.equal(h.state("workspace"), undefined);
 });
 

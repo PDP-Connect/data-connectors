@@ -282,8 +282,12 @@ interface MessagesPlan {
 	/** The oldest the owner's max backfill lets a read from a cursor start; 0 for no limit. */
 	backfillFloorSec: number;
 	channelLastTs: Record<string, string>;
-	/** History reads that stopped at the page cap, by `<team>/<conversation>`. */
-	historyContinuations: Record<string, HistoryContinuation>;
+	/**
+	 * History left unread, by `<team>/<conversation>`: a read that stopped at the
+	 * page cap, or the part of one that lies above a narrowed grant's until.
+	 * Disjoint intervals, each owed in full.
+	 */
+	historyContinuations: Record<string, HistoryContinuation[]>;
 	/** Thread reads that stopped at the page cap: parent ts to the last reply read, by `<team>/<conversation>`. */
 	threadContinuations: Record<string, Record<string, string>>;
 	/** Where a conversation's first read starts; 0 for its whole history. */
@@ -637,7 +641,9 @@ function planMessages(run: Run): MessagesPlan {
 			: 0;
 	const since = run.ctx.requested.get("messages")?.time_range?.since;
 	const parsedSince =
-		since === undefined ? Number.NaN : Math.floor(Date.parse(since) / 1000);
+		// Exact, not rounded down: a message earlier in the same second as the
+		// grant's start is outside the grant.
+		since === undefined ? Number.NaN : Date.parse(since) / 1000;
 	const sinceSec = Number.isFinite(parsedSince) ? parsedSince : 0;
 	const until = run.ctx.requested.get("messages")?.time_range?.until;
 	const parsedUntil =
@@ -663,7 +669,14 @@ function planMessages(run: Run): MessagesPlan {
 		channelLastTs: covers ? { ...stored.channel_last_ts } : {},
 		floorSec,
 		historyContinuations: covers
-			? structuredClone(stored.history_continuations ?? {})
+			? Object.fromEntries(
+					Object.entries(stored.history_continuations ?? {}).map(
+						([key, value]) => [
+							key,
+							structuredClone(Array.isArray(value) ? value : [value]),
+						],
+					),
+				)
 			: {},
 		threadContinuations: covers
 			? structuredClone(stored.thread_continuations ?? {})
@@ -702,8 +715,12 @@ function conversationWindow(
 	// the top of a stopped read, whichever is newer. The stopped read's own
 	// floor stays with its continuation as the durable tail boundary.
 	const checkpoint = plan.channelLastTs[conversationId];
-	const stoppedTop =
-		plan.historyContinuations[continuationKey(team, conversationId)]?.top;
+	const stoppedTop = (
+		plan.historyContinuations[continuationKey(team, conversationId)] ?? []
+	).reduce<string | undefined>(
+		(top, debt) => (top === undefined ? debt.top : newestTs(top, debt.top)),
+		undefined,
+	);
 	const last =
 		checkpoint !== undefined && stoppedTop !== undefined
 			? newestTs(checkpoint, stoppedTop)
@@ -957,7 +974,7 @@ async function emitThread(
 		if (afterTs !== undefined) {
 			params.oldest = afterTs;
 		} else if (run.grant.sinceSec > 0) {
-			params.oldest = String(run.grant.sinceSec);
+			params.oldest = oldestParam(run.grant.sinceSec);
 		}
 		if (run.grant.untilSec !== null) {
 			params.latest = String(run.grant.untilSec);
@@ -1028,17 +1045,31 @@ async function emitThread(
 	return lastReplyTs;
 }
 
+/**
+ * Slack leaves out a message exactly at `oldest`. Asking one microsecond lower
+ * (the smallest ts step) keeps a message exactly at the window's start.
+ */
+function oldestParam(oldest: number): string {
+	return (oldest - 0.000001).toFixed(6);
+}
+
 function historyParams(
 	channelId: string,
 	window: HistoryWindow,
 	cursor: string,
+	grantSinceSec: number,
 ): Record<string, string> {
 	const params: Record<string, string> = {
 		channel: channelId,
 		limit: HISTORY_PAGE_LIMIT,
 	};
 	if (window.oldest > 0) {
-		params.oldest = String(window.oldest);
+		// The grant's start is inclusive, so a window that begins there asks one
+		// step lower; every other start is a read-again overlap or a saved bound.
+		params.oldest =
+			window.oldest === grantSinceSec
+				? oldestParam(window.oldest)
+				: String(window.oldest);
 	}
 	if (window.latest !== null) {
 		params.latest = String(window.latest);
@@ -1090,7 +1121,7 @@ async function walkHistory(
 			await run.api.call(
 				team.id,
 				"conversations.history",
-				historyParams(conversation.id, window, cursor),
+				historyParams(conversation.id, window, cursor, run.grant.sinceSec),
 			),
 		);
 		markPageSeen("conversations.history", answer.messages ?? [], seenPages);
@@ -1172,12 +1203,18 @@ async function hasHistoryBefore(
 	conversationId: string,
 	beforeSec: number,
 ): Promise<boolean> {
+	// Only the grant's own window counts: nothing at or after its until, and
+	// nothing before its start, makes a conversation partial.
+	const { sinceSec, untilSec } = run.grant;
+	const latest = untilSec === null ? beforeSec : Math.min(beforeSec, untilSec);
+	if (latest <= sinceSec) return false;
 	const answer = parseAnswer(
 		historySchema,
 		"conversations.history",
 		await run.api.call(team.id, "conversations.history", {
 			channel: conversationId,
-			latest: String(beforeSec),
+			latest: String(latest),
+			...(sinceSec > 0 ? { oldest: oldestParam(sinceSec) } : {}),
 			limit: "1",
 		}),
 	);
@@ -1203,9 +1240,11 @@ async function walkConversation(
 	// A continuation was saved under an earlier grant. It is read only inside
 	// this run's authorized window: its floor is raised to the window's start,
 	// and a debt that now lies entirely below that start is dropped.
-	const saved = plan.historyContinuations[key];
-	const continuation = narrowToWindow(saved, plan.floorSec);
-	if (saved !== undefined && continuation === undefined) {
+	const saved = plan.historyContinuations[key] ?? [];
+	const debts = saved
+		.flatMap((debt) => narrowToWindow(debt, plan.floorSec) ?? [])
+		.sort((a, b) => compareSlackTs(b.latest, a.latest));
+	if (saved.length > 0 && debts.length === 0) {
 		delete plan.historyContinuations[key];
 	}
 	const fetchedThreads = new Set<string>();
@@ -1222,7 +1261,9 @@ async function walkConversation(
 		// Replies before the current window's start are outside the grant.
 		const afterTs =
 			plan.floorSec > slackTsSeconds(savedAfterTs)
-				? String(plan.floorSec)
+				? plan.floorSec === plan.grant.sinceSec
+					? oldestParam(plan.floorSec)
+					: String(plan.floorSec)
 				: savedAfterTs;
 		if (untilSec !== null && slackTsSeconds(afterTs) >= untilSec) {
 			owedBeyondUntil[parentTs] = savedAfterTs;
@@ -1260,11 +1301,14 @@ async function walkConversation(
 		// Even the head of the conversation did not fit in the page cap. What
 		// was read stays read; the next run resumes below it and, because the
 		// old resume point (if any) lies further down, still reaches it.
-		plan.historyContinuations[key] = {
-			latest: head.stoppedAt,
-			oldest: continuation?.oldest ?? headOldest,
-			top: newestTs(head.newestTs, continuation?.top ?? saved?.top),
-		};
+		plan.historyContinuations[key] = mergeDebts([
+			{
+				latest: head.stoppedAt,
+				oldest: headOldest,
+				top: newestTs(head.newestTs, undefined),
+			},
+			...debts,
+		]);
 		saveThreadCaps(plan, key, threadCaps, owedBeyondUntil);
 		throw new SlackApiError(
 			"conversations.history",
@@ -1273,47 +1317,72 @@ async function walkConversation(
 			null,
 		);
 	}
-	if (continuation !== undefined) {
-		// The head is read; the older history an earlier run left is read
-		// from where that run stopped, down to the floor it was walking to.
+	// The head is read; the older history earlier runs left is read from where
+	// they stopped, each interval down to the floor it was walking to. Whatever
+	// stays unread is kept as its own interval, never folded into another.
+	const owed: HistoryContinuation[] = [];
+	let tailCapped = false;
+	for (const debt of debts) {
+		if (tailCapped) {
+			owed.push(debt);
+			continue;
+		}
 		const tail = await walkHistory(
 			run,
 			team,
 			conversation,
 			{
-				activeSince: continuation.oldest,
-				latest: capLatest(continuation.latest, untilSec),
-				oldest: continuation.oldest,
+				activeSince: debt.oldest,
+				latest: capLatest(debt.latest, untilSec),
+				oldest: debt.oldest,
 				threadsOnly: false,
 			},
 			fetchedThreads,
 			threadCaps,
 		);
+		// What lies between the grant's until and the top of this interval was
+		// not read: it stays owed for a wider grant, starting exactly at the
+		// until (the grant's end is exclusive, so a message at it is not read
+		// yet), and the cursor does not take on this interval's newest message.
+		const aboveUntil =
+			untilSec !== null && untilSec < slackTsSeconds(debt.latest);
+		if (aboveUntil) {
+			owed.push({
+				...debt,
+				oldest: debt.oldest >= untilSec ? debt.oldest : untilSec - 0.000001,
+			});
+		}
 		if (tail.stoppedAt !== null) {
-			plan.historyContinuations[key] = {
-				...continuation,
-				latest: tail.stoppedAt,
-			};
-			saveThreadCaps(plan, key, threadCaps, owedBeyondUntil);
-			throw new SlackApiError(
-				"conversations.history",
-				PAGE_CAP_REASON,
-				true,
-				null,
-			);
+			owed.push({ ...debt, latest: tail.stoppedAt });
+			tailCapped = true;
+		} else if (!aboveUntil) {
+			newest = withinGrant(plan.grant, newest, debt.top);
 		}
-		if (untilSec !== null && untilSec < slackTsSeconds(continuation.latest)) {
-			// What lies between the grant's until and where the earlier run
-			// stopped was not read: it stays owed for a wider grant, and the
-			// cursor does not take on the newest message of that earlier read.
-			plan.historyContinuations[key] = { ...continuation, oldest: untilSec };
-		} else {
-			delete plan.historyContinuations[key];
-			newest = withinGrant(plan.grant, newest, continuation.top);
+	}
+	if (tailCapped) {
+		plan.historyContinuations[key] = mergeDebts(owed);
+		saveThreadCaps(plan, key, threadCaps, owedBeyondUntil);
+		throw new SlackApiError(
+			"conversations.history",
+			PAGE_CAP_REASON,
+			true,
+			null,
+		);
+	}
+	if (owed.length > 0) {
+		plan.historyContinuations[key] = mergeDebts(owed);
+	} else {
+		delete plan.historyContinuations[key];
+	}
+	// The dropped debts' newest message was read before they were saved.
+	for (const debt of saved) {
+		if (
+			!debts.some(
+				(kept) => kept.top === debt.top && kept.latest === debt.latest,
+			)
+		) {
+			newest = withinGrant(plan.grant, newest, debt.top);
 		}
-	} else if (saved !== undefined) {
-		// The dropped debt's newest message was read before it was saved.
-		newest = withinGrant(plan.grant, newest, saved.top);
 	}
 	let boundHit = false;
 	if (threadsByChannel !== null) {
@@ -1390,6 +1459,30 @@ function narrowToWindow(
 	const oldest = Math.max(saved.oldest, windowStartSec);
 	if (oldest >= slackTsSeconds(saved.latest)) return undefined;
 	return { ...saved, oldest };
+}
+
+/**
+ * Owed intervals as a disjoint, ordered list: those that overlap or touch
+ * become one, so a conversation never carries two debts for the same span.
+ */
+function mergeDebts(
+	debts: readonly HistoryContinuation[],
+): HistoryContinuation[] {
+	const ordered = [...debts].sort((a, b) => a.oldest - b.oldest);
+	const merged: HistoryContinuation[] = [];
+	for (const debt of ordered) {
+		const last = merged.at(-1);
+		if (last !== undefined && debt.oldest <= slackTsSeconds(last.latest)) {
+			merged[merged.length - 1] = {
+				latest: newestTs(last.latest, debt.latest),
+				oldest: last.oldest,
+				top: newestTs(last.top, debt.top),
+			};
+		} else {
+			merged.push({ ...debt });
+		}
+	}
+	return merged;
 }
 
 /** `newest`, or the newer of it and `carried` when `carried` lies inside the grant. */
@@ -2081,7 +2174,16 @@ async function finish(
 				format: 1,
 				replies_checked_ts: plan.runSec,
 				...(Object.keys(plan.historyContinuations).length > 0
-					? { history_continuations: plan.historyContinuations }
+					? {
+							history_continuations: Object.fromEntries(
+								Object.entries(plan.historyContinuations).map(
+									([key, debts]) => [
+										key,
+										debts.length === 1 ? debts[0] : debts,
+									],
+								),
+							),
+						}
 					: {}),
 				...(Object.keys(plan.threadContinuations).length > 0
 					? { thread_continuations: plan.threadContinuations }

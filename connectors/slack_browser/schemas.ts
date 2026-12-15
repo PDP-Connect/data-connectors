@@ -268,7 +268,6 @@ export const SCHEMAS: Record<string, z.ZodTypeAny> = {
 
 export const validateRecord = makeValidateRecord(SCHEMAS);
 
-
 // ─── Web API answers ────────────────────────────────────────────────────
 
 /** What every Web API method answers with, on top of its own payload. */
@@ -422,6 +421,12 @@ export const searchMessagesSchema = envelopeSchema.extend({
 		.optional(),
 });
 
+const historyContinuationSchema = z.object({
+	latest: z.string(),
+	oldest: z.number(),
+	top: z.string(),
+});
+
 /** The `messages` stream's checkpoint, as this profile writes it. */
 export const messagesCursorSchema = z.object({
 	channel_last_ts: z.record(z.string(), z.string()),
@@ -439,7 +444,12 @@ export const messagesCursorSchema = z.object({
 	history_continuations: z
 		.record(
 			z.string(),
-			z.object({ latest: z.string(), oldest: z.number(), top: z.string() }),
+			z.union([
+				historyContinuationSchema,
+				// More than one owed interval: a walk narrowed by a grant's until can
+				// leave a part above it and a part below where it stopped.
+				z.array(historyContinuationSchema).min(1),
+			]),
 		)
 		.optional(),
 	/** Threads a run stopped reading at its page cap: `<team>/<conversation>` to parent ts to the last reply read. */
