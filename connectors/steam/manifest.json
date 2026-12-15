@@ -9,7 +9,7 @@
 	},
 	"connector_key": "steam",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-	"version": "0.1.36",
+	"version": "0.1.37",
 	"display_name": "Steam",
 	"brand": {
 		"icon": "icon.svg",
@@ -309,10 +309,15 @@
 			"semantics": "mutable_state",
 			"primary_key": ["id"],
 			"selection": { "fields": true, "resources": true },
-			"consent_time_field": "friend_since",
+			"consent_time_field": "friend_since_at",
 			"required": false,
 			"coverage_strategy": "full_inventory",
 			"freshness_strategy": "scheduled_window",
+			"query": {
+				"range_filters": {
+					"friend_since_at": ["gte", "gt", "lte", "lt"]
+				}
+			},
 			"schema": {
 				"type": "object",
 				"properties": {
@@ -333,7 +338,12 @@
 					"friend_since": {
 						"x_pdpp_role": "event-time",
 						"type": "integer",
-						"description": "Unix epoch seconds, as returned by Steam's GetFriendList. Not named *_at because it is raw epoch seconds, not ISO-8601 (see the profile stream's timecreated/lastlogoff for the same convention)."
+						"description": "Unix epoch seconds, as returned by Steam's GetFriendList. Raw epoch seconds; friend_since_at carries the same moment as an RFC 3339 time."
+					},
+					"friend_since_at": {
+						"type": ["string", "null"],
+						"format": "date-time",
+						"description": "When the friendship began, as an RFC 3339 time derived from friend_since. Null when Steam sends no value or 0."
 					},
 					"persona_name": {
 						"type": ["string", "null"],
