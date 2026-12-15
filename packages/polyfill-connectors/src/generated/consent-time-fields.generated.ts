@@ -372,7 +372,7 @@ export const CONSENT_TIME_FIELDS: Readonly<
 		top_tracks: null,
 	},
 	steam: {
-		friends: null,
+		friends: { field: "friend_since_at", format: "date-time" },
 		owned_games: { field: "last_played_at", format: "date-time" },
 		profile: null,
 		recently_played_games: null,
