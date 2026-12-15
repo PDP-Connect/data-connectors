@@ -348,22 +348,27 @@ function blockTextLines(block: NotionBlock): string[] {
 }
 
 /**
- * Read every block under `blockId` as plain text in reading order: each
- * block's own text, then its children's, depth-first (toggles, lists,
- * columns and synced blocks nest this way). Full cursor paging at every
- * level; a pagination contradiction throws rather than silently truncating
- * the page. Child pages and child databases are separate records in their
- * own right, so their titles are kept but their contents are not inlined
- * here. A visited set guards against a synced-block cycle.
+ * Append every block under `blockId` to `lines` as plain text in reading
+ * order: each block's own text, then its children's, depth-first (toggles,
+ * lists, columns and synced blocks nest this way). Full cursor paging at
+ * every level; a pagination contradiction, or a listing that hands back a
+ * cursor it already used (A to A, A to B to A), throws instead of looping or
+ * silently truncating the page. Child pages and child databases are separate
+ * records in their own right, so their titles are kept but their contents are
+ * not inlined here. A visited set guards against a synced-block cycle. Lines
+ * go into one shared array by iteration, never spread into a call, so a valid
+ * tree of any size stays under the engine's argument-count ceiling.
  */
 async function readBlockText(
 	token: string,
 	blockId: string,
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>,
 	visited: Set<string>,
-): Promise<string[]> {
-	const lines: string[] = [];
+	lines: string[],
+): Promise<void> {
 	let cursor: string | undefined;
+	// Per listing: the same cursor value is legitimate in two different lists.
+	const usedCursors = new Set<string>();
 	for (;;) {
 		const query = new URLSearchParams({ page_size: String(PAGE_SIZE) });
 		if (cursor) {
@@ -384,7 +389,9 @@ async function readBlockText(
 			throw new Error("notion_block_page_invalid");
 		}
 		for (const block of json.results) {
-			lines.push(...blockTextLines(block));
+			for (const line of blockTextLines(block)) {
+				lines.push(line);
+			}
 			if (
 				block.has_children &&
 				block.type !== "child_page" &&
@@ -392,9 +399,7 @@ async function readBlockText(
 				!visited.has(block.id)
 			) {
 				visited.add(block.id);
-				lines.push(
-					...(await readBlockText(token, block.id, progress, visited)),
-				);
+				await readBlockText(token, block.id, progress, visited, lines);
 			}
 		}
 		const nextCursor = json.next_cursor;
@@ -407,10 +412,13 @@ async function readBlockText(
 		if (typeof nextCursor !== "string" || nextCursor.trim().length === 0) {
 			throw new Error("notion_pagination_contradiction");
 		}
+		if (usedCursors.has(nextCursor)) {
+			throw new Error("notion_pagination_cycle");
+		}
+		usedCursors.add(nextCursor);
 		cursor = nextCursor;
 		await politeDelay(POLITE_DELAY_MS);
 	}
-	return lines;
 }
 
 /** A page's full text, or a throw the caller turns into a per-page gap. */
@@ -419,7 +427,8 @@ async function readPageText(
 	pageId: string,
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>,
 ): Promise<string> {
-	const lines = await readBlockText(token, pageId, progress, new Set([pageId]));
+	const lines: string[] = [];
+	await readBlockText(token, pageId, progress, new Set([pageId]), lines);
 	return lines.join("\n");
 }
 
@@ -436,9 +445,10 @@ function toPageRecord(p: NotionObject): Record<string, unknown> {
 		last_edited_time: p.last_edited_time ?? null,
 		created_by_id: p.created_by?.id ?? null,
 		last_edited_by_id: p.last_edited_by?.id ?? null,
-		// Filled by runStream from the page's blocks; null means "not read"
-		// (unreadable, archived, or not yet hydrated), never an empty page —
-		// a page read successfully with no text blocks carries "".
+		// Filled by runStream from the page's blocks. null means no text was
+		// read for this row (an archived page); a page whose blocks failed to
+		// read emits no row at all. A page read successfully with no text
+		// blocks carries "".
 		body_text: null,
 	};
 }
@@ -543,17 +553,39 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 				) {
 					throw error;
 				}
-				// One unreadable page: body_text stays null (never "" for
-				// unread), the page is not covered, its stamp is not stored
-				// (so the next run retries it), and the run continues.
+				// One unreadable page: no row is emitted, because a row with no
+				// text would replace whatever text a store already holds for the
+				// page. The page is not covered and its stamp is not stored (so
+				// the next run retries it), and the run continues.
 				const http = /^notion_http_(\d+):/.exec(message);
 				gapError = http
 					? { class: `notion_http_${http[1]}`, httpStatus: Number(http[1]) }
-					: { class: "block_read_failed" };
+					: message === "notion_pagination_cycle"
+						? { class: "block_pagination_cycle" }
+						: { class: "block_read_failed" };
 				gapKeys.push(item.id);
 			}
 		}
-		if (validateRecord(streamName, record).ok && !gapError) {
+		if (gapError) {
+			// Like a rejected row, an unread page holds the watermark back.
+			if (
+				item.last_edited_time &&
+				(!earliestRejected || item.last_edited_time < earliestRejected)
+			) {
+				earliestRejected = item.last_edited_time;
+			}
+			await emit(
+				buildDetailGap({
+					stream: streamName,
+					recordKey: item.id,
+					reason: "temporary_unavailable",
+					locator: { kind: "notion.page_blocks", page_id: item.id },
+					error: gapError,
+				}),
+			);
+			continue;
+		}
+		if (validateRecord(streamName, record).ok) {
 			covered += 1;
 			if (unchanged && stamp) {
 				nextDelivered.set(item.id, stamp);
@@ -570,17 +602,6 @@ async function runStream(args: RunStreamArgs): Promise<void> {
 			earliestRejected = item.last_edited_time;
 		}
 		await emitRecord(streamName, record);
-		if (gapError) {
-			await emit(
-				buildDetailGap({
-					stream: streamName,
-					recordKey: item.id,
-					reason: "temporary_unavailable",
-					locator: { kind: "notion.page_blocks", page_id: item.id },
-					error: gapError,
-				}),
-			);
-		}
 	}
 	// Search order must not let a newer valid row leap over an older rejected
 	// row. Suppression itself no longer relies on this diagnostic watermark.

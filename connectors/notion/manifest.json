@@ -116,7 +116,7 @@
 					},
 					"body_text": {
 						"type": ["string", "null"],
-						"description": "Plain text of the page's blocks in reading order; null when the blocks could not be read."
+						"description": "Plain text of the page's blocks in reading order; empty for a page with no text; null for an archived page, whose blocks are not read."
 					}
 				},
 				"required": ["id"]

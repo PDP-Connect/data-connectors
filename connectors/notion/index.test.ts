@@ -399,7 +399,17 @@ interface BlockPage {
 	results: unknown[];
 }
 
-type BlockScenario = Record<string, BlockPage[] | { status: number }>;
+type BlockScenario = Record<
+	string,
+	| BlockPage[]
+	| { status: number }
+	// Endless listing: every request returns another page, its cursor taken
+	// in turn from this list (so ["A", "A"] repeats A, ["A", "B"] cycles).
+	| { cycle: string[] }
+	// One block page of this many paragraphs, to size a valid tree past any
+	// engine argument-count ceiling without a huge fixture.
+	| { generate: number }
+>;
 
 function notionPage(id: string, title: string, edited: string) {
 	return {
@@ -457,11 +467,28 @@ globalThis.fetch = async (input, init) => {
     if (!entry) {
       return new Response(JSON.stringify({ message: "unknown block id" }), { status: 404 });
     }
+    const index = counts[id] ?? 0;
+    counts[id] = index + 1;
+    if (!Array.isArray(entry) && entry.generate !== undefined) {
+      const results = Array.from({ length: entry.generate }, (_, i) => ({
+        id: "generated-" + i, object: "block", type: "paragraph", has_children: false,
+        paragraph: { rich_text: [{ type: "text", plain_text: "line " + i }] },
+      }));
+      return new Response(JSON.stringify({ has_more: false, next_cursor: null, results }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (!Array.isArray(entry) && entry.cycle) {
+      if (index >= 40) {
+        return new Response(JSON.stringify({ message: "listing never ended" }), { status: 500 });
+      }
+      return new Response(JSON.stringify({
+        has_more: true,
+        next_cursor: entry.cycle[index % entry.cycle.length],
+        results: [{ id: "c" + index, object: "block", type: "paragraph", has_children: false, paragraph: { rich_text: [{ type: "text", plain_text: "cycle " + index }] } }],
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
     if (!Array.isArray(entry)) {
       return new Response(JSON.stringify({ message: "bounded block failure" }), { status: entry.status });
     }
-    const index = counts[id] ?? 0;
-    counts[id] = index + 1;
     const page = entry[index];
     if (!page) {
       return new Response(JSON.stringify({ message: "block page out of range" }), { status: 500 });
@@ -594,7 +621,7 @@ test("a second run with no edits makes no block requests", async () => {
 	assert.equal(coverage.covered, 1);
 });
 
-test("a 403 on one page's blocks leaves its text null and the stream incomplete while other pages keep their text", async () => {
+test("a 403 on one page's blocks emits no row for it and leaves the stream incomplete while other pages keep their text", async () => {
 	const otherId = "44444444-4444-4444-8444-444444444444";
 	const pages = [
 		notionPage(PAGE_ID, "Forbidden page", "2026-08-12T01:00:00.000Z"),
@@ -617,10 +644,13 @@ test("a 403 on one page's blocks leaves its text null and the stream incomplete 
 		"one page's block failure does not fail the run",
 	);
 	const records = pageRecords(result.messages);
-	assert.equal(records.length, 2);
-	const forbidden = records.find((r) => r.id === PAGE_ID);
+	assert.equal(
+		records.find((r) => r.id === PAGE_ID),
+		undefined,
+		"an unread page must not overwrite whatever text is already stored",
+	);
+	assert.equal(records.length, 1);
 	const readable = records.find((r) => r.id === otherId);
-	assert.equal(forbidden?.body_text, null);
 	assert.equal(readable?.body_text, "Readable body.");
 	const coverage = result.messages.find(
 		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "pages",
@@ -649,4 +679,137 @@ test("a 403 on one page's blocks leaves its text null and the stream incomplete 
 		!retry.blockRequests.some((u) => u.includes(`/blocks/${otherId}/children`)),
 		"readable unchanged page costs no block request",
 	);
+});
+
+function stateOf(messages: readonly EmittedMessage[]) {
+	const state = messages.find(
+		(m) => m.type === "STATE" && m.stream === "pages",
+	);
+	assert.ok(state && state.type === "STATE");
+	return state.cursor as { delivered_edits: Record<string, string> };
+}
+
+function gapsOf(messages: readonly EmittedMessage[]) {
+	return messages.flatMap((m) => (m.type === "DETAIL_GAP" ? [m] : []));
+}
+
+test("a failed read after an edit keeps the stored text, reports the gap, and the retry replaces it", async () => {
+	const oldBody = [
+		{
+			has_more: false,
+			next_cursor: null,
+			results: [textBlock("b1", "paragraph", "Old body.")],
+		},
+	];
+	const first = await runNotionPagesScenario(
+		[notionPage(PAGE_ID, "Plan", "2026-08-12T01:00:00.000Z")],
+		{ [PAGE_ID]: oldBody },
+	);
+	assert.equal(pageRecords(first.messages)[0]?.body_text, "Old body.");
+
+	// The page is edited, then one block request fails.
+	const edited = [notionPage(PAGE_ID, "Plan", "2026-08-13T01:00:00.000Z")];
+	const failed = await runNotionPagesScenario(
+		edited,
+		{ [PAGE_ID]: { status: 403 } },
+		{ pages: stateOf(first.messages) },
+	);
+	assert.equal(failed.code, 0);
+	assert.deepEqual(
+		pageRecords(failed.messages),
+		[],
+		"no replacement row: the old body stays searchable",
+	);
+	const gaps = gapsOf(failed.messages);
+	assert.equal(gaps.length, 1);
+	assert.equal(gaps[0]?.record_key, PAGE_ID);
+	assert.equal(
+		stateOf(failed.messages).delivered_edits[PAGE_ID],
+		undefined,
+		"the edit is not checkpointed, so the next run retries",
+	);
+
+	const retry = await runNotionPagesScenario(
+		edited,
+		{
+			[PAGE_ID]: [
+				{
+					has_more: false,
+					next_cursor: null,
+					results: [textBlock("b1", "paragraph", "New body.")],
+				},
+			],
+		},
+		{ pages: stateOf(failed.messages) },
+	);
+	assert.equal(pageRecords(retry.messages)[0]?.body_text, "New body.");
+	assert.deepEqual(gapsOf(retry.messages), []);
+});
+
+test("a page that is read successfully and is now empty replaces its old text with an empty string", async () => {
+	const first = await runNotionPagesScenario(
+		[notionPage(PAGE_ID, "Plan", "2026-08-12T01:00:00.000Z")],
+		{
+			[PAGE_ID]: [
+				{
+					has_more: false,
+					next_cursor: null,
+					results: [textBlock("b1", "paragraph", "Old body.")],
+				},
+			],
+		},
+	);
+	const second = await runNotionPagesScenario(
+		[notionPage(PAGE_ID, "Plan", "2026-08-13T01:00:00.000Z")],
+		{ [PAGE_ID]: [{ has_more: false, next_cursor: null, results: [] }] },
+		{ pages: stateOf(first.messages) },
+	);
+	assert.equal(pageRecords(second.messages)[0]?.body_text, "");
+	assert.deepEqual(gapsOf(second.messages), []);
+});
+
+for (const [label, cycle] of [
+	["a cursor repeated at once (A to A)", ["A", "A"]],
+	["a cursor that returns after another (A to B to A)", ["A", "B", "A"]],
+] as const) {
+	test(`a block listing with ${label} stops with a retryable gap`, async () => {
+		const result = await runNotionPagesScenario(
+			[notionPage(PAGE_ID, "Loop", "2026-08-12T01:00:00.000Z")],
+			{ [PAGE_ID]: { cycle: [...cycle] } },
+		);
+		assert.equal(result.code, 0);
+		assert.ok(
+			result.blockRequests.length <= 4,
+			`listing was requested ${result.blockRequests.length} times`,
+		);
+		assert.deepEqual(pageRecords(result.messages), []);
+		const gaps = gapsOf(result.messages);
+		assert.equal(gaps.length, 1);
+		assert.equal(gaps[0]?.retryable, true);
+		assert.equal(gaps[0]?.detail?.class, "block_pagination_cycle");
+		assert.equal(stateOf(result.messages).delivered_edits[PAGE_ID], undefined);
+	});
+}
+
+test("a valid page with a very large child listing is read without an argument-count ceiling", async () => {
+	const toggleId = "66666666-6666-4666-8666-666666666666";
+	const count = 300_000;
+	const result = await runNotionPagesScenario(
+		[notionPage(PAGE_ID, "Big", "2026-08-12T01:00:00.000Z")],
+		{
+			[PAGE_ID]: [
+				{
+					has_more: false,
+					next_cursor: null,
+					results: [textBlock(toggleId, "toggle", "Top", true)],
+				},
+			],
+			[toggleId]: { generate: count },
+		},
+	);
+	assert.equal(result.code, 0);
+	assert.deepEqual(gapsOf(result.messages), []);
+	const body = String(pageRecords(result.messages)[0]?.body_text);
+	assert.equal(body.split("\n").length, count + 1);
+	assert.ok(body.endsWith(`line ${count - 1}`));
 });
