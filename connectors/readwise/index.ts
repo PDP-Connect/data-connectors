@@ -9,7 +9,12 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { bookRecord, createExportReader, highlightRecord } from "./api.ts";
+import {
+	bookRecord,
+	createExportReader,
+	highlightRecord,
+	type ReadwiseBook,
+} from "./api.ts";
 import { validateRecord } from "./schemas.ts";
 
 const STREAMS = ["books", "highlights"] as const;
@@ -84,17 +89,24 @@ export async function collectReadwise(
 		if (accepted) count.covered += 1;
 	};
 
+	// Books emit as each one parses out of the page stream; the checkpoint
+	// below is still written only after every page has fully arrived, so a
+	// page that fails part-way never advances the saved cursor and its
+	// records are simply re-emitted, under the same ids, on the next run.
+	const emitBook = async (book: ReadwiseBook): Promise<void> => {
+		if (ctx.requested.has("books")) {
+			await emitSelected("books", bookRecord(book));
+		}
+		if (ctx.requested.has("highlights")) {
+			for (const highlight of book.highlights ?? []) {
+				await emitSelected("highlights", highlightRecord(highlight, book));
+			}
+		}
+	};
 	do {
-		const page = await readPage(token, cursor, updatedAfter);
+		const page = await readPage(token, cursor, updatedAfter, emitBook);
 		for (const book of page.results) {
-			if (ctx.requested.has("books")) {
-				await emitSelected("books", bookRecord(book));
-			}
-			if (ctx.requested.has("highlights")) {
-				for (const highlight of book.highlights ?? []) {
-					await emitSelected("highlights", highlightRecord(highlight, book));
-				}
-			}
+			await emitBook(book);
 		}
 		await ctx.progress(
 			`Collected ${counts.books.covered} books and ${counts.highlights.covered} highlights`,
