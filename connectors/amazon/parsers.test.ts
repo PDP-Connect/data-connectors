@@ -1405,3 +1405,53 @@ test("a weight of ten thousand grams is a valid item", () => {
 	};
 	assert.equal(validateRecord("order_items", rec).ok, true);
 });
+
+function ufpoWithCells(quantity: string, weightCellText: string): string {
+	return readFixture("order-detail-ufpo-minimal.html")
+		.replace(
+			'<div class="a-column a-span1 a-text-center" role="gridcell" tabindex="0">1</div>',
+			`<div class="a-column a-span1 a-text-center" role="gridcell" tabindex="0">${quantity}</div>`,
+		)
+		.replace(
+			'<span id="B01UFPO001-item-priced-by-quantity">$3.00</span>',
+			`<span id="B01UFPO001-item-priced-by-quantity">${weightCellText}</span>`,
+		);
+}
+
+test("ufpo: the rate is the amount joined to its per-weight unit, not another amount in the cell", () => {
+	const item = firstItem(ufpoWithCells("1.5 kg", "Savings $1.00; $4.00/kg"));
+	assert.equal(item.weight_unit, "kg");
+	assert.equal(item.price_per_weight_unit, "$4.00");
+	const two = firstItem(ufpoWithCells("1.5 kg", "$4.00/kg or $2.00/lb"));
+	assert.equal(
+		two.price_per_weight_unit,
+		null,
+		"two rates leave the rate unknown",
+	);
+	const none = firstItem(ufpoWithCells("1.5 kg", "Savings $1.00 per kg"));
+	assert.equal(none.price_per_weight_unit, null);
+});
+
+test("a regular detail row with two amounts takes the one joined to its unit as the rate", () => {
+	const item = firstItem(
+		regularDetailWithPrice("Savings $1.00; $4.00/kg", "1.5"),
+	);
+	assert.equal(item.weight_unit, "kg");
+	assert.equal(item.price_per_weight_unit, "$4.00");
+	const two = firstItem(regularDetailWithPrice("$4.00/kg $2.00/lb", "1.5"));
+	assert.equal(two.price_per_weight_unit, null);
+});
+
+test("an ISO code and a symbol that disagree with the store leave the currency unknown", () => {
+	const item = firstItem(regularDetailWithPrice("USD €1.00 USD €1.00"));
+	assert.equal(item.currency, null);
+	assert.equal(itemRecord(item).unit_price_cents, null);
+	assert.equal(
+		firstItem(regularDetailWithPrice("USD $1.00 USD $1.00")).currency,
+		"USD",
+	);
+	assert.equal(
+		firstItem(regularDetailWithPrice("EUR $1.00 EUR $1.00")).currency,
+		null,
+	);
+});

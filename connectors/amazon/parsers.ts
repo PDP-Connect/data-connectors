@@ -409,12 +409,16 @@ const FOPO_QTY_RE = /\bQty:\s*(\d+(?:[.,]\d+)?)(?:\s*(lb|oz|kg|g)\b)?/i;
 const WEIGHT_NUMBER_RE = /\d+(?:[.,]\d+)*/;
 const WEIGHT_UNIT_WORD_RE = /\b(lb|oz|kg|g)\b/i;
 const YEN_NUMBER_RE = /\d+(?:,\d{3})*/;
-const WEIGHT_UNIT_RE = /\/\s*(lb|oz|kg|g)\b/i;
 const MONEY_NUMBER_RE = /\d[\d.,\s\u00a0\u202f]*[.,]\d{2}/;
 // Item prices: every shape DOLLAR_RE reads, plus whole-yen amounts, which
 // carry no decimals ("￥1,234", "JPY 1234", "1,234円").
 const ITEM_MONEY_RE =
 	/((?:[A-Z]{1,3}\s?)?(?:[$£€₹]|R\$)\s?\d[\d.,\s\u00a0\u202f]*[.,]\d{2}|\d[\d.,\s\u00a0\u202f]*[.,]\d{2}\s?€|(?:[￥¥]|JPY)\s?\d+(?:,\d{3})*|\d+(?:,\d{3})*\s?円)/;
+// A price per weight: one amount joined to its /lb, /oz, /kg or /g.
+const RATE_PER_WEIGHT_RE = new RegExp(
+	`${ITEM_MONEY_RE.source}\\s*\\/\\s*(lb|oz|kg|g)\\b`,
+	"gi",
+);
 const UFPO_ITEM_ROW_ID_RE = /^([A-Z0-9]{10})-item-grid-row$/;
 const UFPO_TOTAL_LABEL_RE = /^(?:order\s+)?total\s*:?$/i;
 
@@ -588,14 +592,26 @@ const SYMBOL_CURRENCIES: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
 ];
 const CURRENCY_CODE_RE = /\b(USD|CAD|GBP|EUR|AUD|JPY|INR|MXN|BRL)\b/;
 
-/** The currencies a shown amount can be in, or null when it names none. */
-function currenciesShownIn(text: string): readonly string[] | null {
-	const code = text.match(CURRENCY_CODE_RE)?.[1];
-	if (code) return [code];
+/** The currencies a shown amount's symbol can mean, or null when it has none. */
+function currenciesOfSymbol(text: string): readonly string[] | null {
 	for (const [pattern, currencies] of SYMBOL_CURRENCIES) {
 		if (pattern.test(text)) return currencies;
 	}
 	return null;
+}
+
+/**
+ * The amounts in `text` that are joined to a per-weight unit ("$4.00/kg"),
+ * each with its unit. An amount with no unit beside it is not a rate.
+ */
+function ratesPerWeight(
+	text: string,
+): ReadonlyArray<{ money: string; unit: string }> {
+	return [...text.matchAll(RATE_PER_WEIGHT_RE)].flatMap((match) => {
+		const money = match[1]?.trim();
+		const unit = match[2];
+		return money && unit ? [{ money, unit }] : [];
+	});
 }
 
 /**
@@ -607,8 +623,13 @@ function resolveCurrency(
 	shown: ReadonlyArray<string | null>,
 ): string | null {
 	for (const text of shown) {
-		const currencies = text ? currenciesShownIn(text) : null;
-		if (currencies && !currencies.includes(store.currency)) return null;
+		if (!text) continue;
+		// Every marker must agree with the store: an ISO code and a symbol
+		// that name different currencies prove nothing about the charge.
+		const code = text.match(CURRENCY_CODE_RE)?.[1];
+		if (code && code !== store.currency) return null;
+		const symbol = currenciesOfSymbol(text);
+		if (symbol && !symbol.includes(store.currency)) return null;
 	}
 	return store.currency;
 }
@@ -768,11 +789,15 @@ function parseDetailItem(
 	);
 	let shownPrice: string | null = null;
 	let shownWeightUnit: string | null = null;
+	let shownRate: string | null = null;
 	if (priceEl) {
 		const pt = normText(priceEl);
 		const pm = pt.match(ITEM_MONEY_RE);
 		shownPrice = pm?.[1] ? pm[1].trim() : null;
-		shownWeightUnit = pt.match(WEIGHT_UNIT_RE)?.[1] ?? null;
+		const rates = ratesPerWeight(pt);
+		shownWeightUnit = rates[0]?.unit ?? null;
+		// Two rates cannot both be the price per weight.
+		shownRate = rates.length === 1 ? (rates[0]?.money ?? null) : null;
 	}
 
 	const qtyOverlayEl = scanRoot.querySelector<HTMLElement>(
@@ -785,7 +810,7 @@ function parseDetailItem(
 	const prices = weighed
 		? pricesFromWeight(
 				null,
-				shownPrice,
+				shownRate,
 				parseWeightNumber(qtyOverlayText),
 				shownWeightUnit,
 				store,
@@ -969,9 +994,10 @@ function parseUfpoDetailItem(
 	const quantityText = normText(cells[1]);
 	const shownQty = parseWeightNumber(quantityText);
 	const weightText = normText(cells[2]);
+	const weightRates = ratesPerWeight(weightText);
 	const weightUnit =
 		quantityText.match(WEIGHT_UNIT_WORD_RE)?.[1] ??
-		weightText.match(WEIGHT_UNIT_RE)?.[1] ??
+		weightRates[0]?.unit ??
 		null;
 	const weighed =
 		weightUnit !== null || (shownQty !== null && !Number.isInteger(shownQty));
@@ -980,9 +1006,8 @@ function parseUfpoDetailItem(
 	const totalText = normText(cells.at(-1));
 	const line_total = totalText.match(ITEM_MONEY_RE)?.[1]?.trim() ?? null;
 	// An amount beside the weight is a rate only with a per-weight suffix.
-	const pricePerWeight = WEIGHT_UNIT_RE.test(weightText)
-		? (weightText.match(ITEM_MONEY_RE)?.[1]?.trim() ?? null)
-		: null;
+	const pricePerWeight =
+		weightRates.length === 1 ? (weightRates[0]?.money ?? null) : null;
 	const prices = weighed
 		? pricesFromWeight(line_total, pricePerWeight, shownQty, weightUnit, store)
 		: pricesFromLineTotal(line_total, quantity, store);

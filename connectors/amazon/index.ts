@@ -116,8 +116,11 @@ export interface OrdersStateShape {
  * for every order except one whose list card reads as Whole Foods or
  * grocery: that order is read once more into its existing record ids. State
  * does not record which page shape an order came from, so the list card is
- * what identifies it, and `reopenYearsForItemPriceReplay` makes the walk
- * list the older years again (without re-reading their ordinary orders).
+ * what identifies it. The list page carries no detail link or store badge,
+ * so a grocery order whose card shows none of the cues in `GROCERY_CARD_RE`
+ * keeps its earlier prices until that order changes.
+ * `reopenYearsForItemPriceReplay` makes the walk list the older years again
+ * (without re-reading their ordinary orders).
  */
 export const ITEM_PRICE_EPOCH = 1;
 const ITEM_PRICE_EVIDENCE_PREFIX = `p${ITEM_PRICE_EPOCH}:`;
