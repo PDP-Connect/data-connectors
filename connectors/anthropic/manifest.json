@@ -9,9 +9,9 @@
 	},
 	"connector_key": "anthropic",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-	"version": "0.2.87",
+	"version": "0.2.88",
 	"protocol_capabilities": ["BLOB"],
-	"display_name": "Claude (Anthropic)",
+	"display_name": "Claude",
 	"brand": {
 		"icon": "icon.svg",
 		"background_color": "#D97757"
@@ -51,7 +51,8 @@
 			"rationale": "Claude.ai conversations are browser-scraped behind a login wall; background polling risks lockouts."
 		},
 		"public_listing": {
-			"tier": "preview"
+			"tier": "development",
+			"rationale": "Imports your conversations from a Claude data export instead of reading them from your signed-in account."
 		}
 	},
 	"streams": [

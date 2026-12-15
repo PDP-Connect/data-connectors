@@ -431,9 +431,9 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.87",
+				"version": "0.2.88",
 				"protocol_capabilities": ["BLOB"],
-				"display_name": "Claude (Anthropic)",
+				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#D97757"
@@ -478,7 +478,8 @@
 						"rationale": "Claude.ai conversations are browser-scraped behind a login wall; background polling risks lockouts."
 					},
 					"public_listing": {
-						"tier": "preview"
+						"tier": "development",
+						"rationale": "Imports your conversations from a Claude data export instead of reading them from your signed-in account."
 					}
 				},
 				"streams": [
@@ -1919,7 +1920,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -1979,7 +1980,7 @@
 						"rationale": "Apple does not publish a CardDAV rate limit. Contacts change infrequently for most owners; a 6-hour cadence is conservative given the undocumented ceiling, and sync-collection (when supported) makes repeat runs cheap regardless of cadence."
 					},
 					"public_listing": {
-						"tier": "preview"
+						"tier": "supported"
 					}
 				},
 				"streams": [
@@ -6656,7 +6657,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.41",
+				"version": "0.3.42",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -6702,7 +6703,7 @@
 						"rationale": "Claude Code session logs live on local disk; re-reading them is cheap and has no platform cost."
 					},
 					"public_listing": {
-						"tier": "supported"
+						"tier": "preview"
 					}
 				},
 				"streams": [
@@ -7756,7 +7757,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.24",
+				"version": "0.3.25",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -7809,7 +7810,7 @@
 						"rationale": "Codex CLI session state lives on local disk; re-reading it is cheap."
 					},
 					"public_listing": {
-						"tier": "supported"
+						"tier": "preview"
 					}
 				},
 				"streams": [
@@ -13118,7 +13119,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.39",
+				"version": "0.2.40",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -13186,7 +13187,7 @@
 						"rationale": "Gmail uses durable IMAP credentials and tolerates frequent background polling."
 					},
 					"public_listing": {
-						"tier": "preview"
+						"tier": "supported"
 					}
 				},
 				"streams": [
@@ -13194,8 +13195,8 @@
 						"name": "messages",
 						"description": "Individual messages in All Mail. Derived from Gmail's X-GM-MSGID.",
 						"display": {
-							"label": "Your messages",
-							"detail": "Email metadata and envelopes: sender, recipients, subject, date, labels, flags, attachment presence, short snippet. Full bodies live in the separate email-text stream, and attachment file bytes live behind attachment blob references."
+							"label": "Your email details (sender, subject, date)",
+							"detail": "Email details without the email text: sender, recipients, subject, date, labels, flags, whether there is an attachment, and a short snippet. The full text of each email is in the separate stream called The text of your emails, and attachment files are kept apart from it."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -15336,7 +15337,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.34",
+				"version": "0.1.35",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -15389,7 +15390,7 @@
 						"rationale": "GroupMe API rate limits are undocumented; conservative pacing (10s+ between requests) keeps well below observed abuse thresholds. Static access token is reused across runs; no refresh authorization needed."
 					},
 					"public_listing": {
-						"tier": "development"
+						"tier": "supported"
 					}
 				},
 				"streams": [
@@ -15555,8 +15556,8 @@
 						"name": "direct_messages",
 						"description": "Direct messages between the authenticated user and other GroupMe users.",
 						"display": {
-							"label": "Your GroupMe direct messages",
-							"detail": "Conversation ID, last message, recipient name/ID, avatar, and most recent message timestamp."
+							"label": "Your GroupMe direct chats",
+							"detail": "The list of your direct chats: who each chat is with (name, ID, avatar), the last message in it, and when that message was sent. The full message history is in direct chat messages."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -17930,7 +17931,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.33",
+				"version": "0.2.34",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -18013,10 +18014,10 @@
 						"rate_limit_sensitivity": "low",
 						"bot_detection_sensitivity": "low",
 						"background_safe": true,
-						"rationale": "Jellyfin is a self-hosted API-key connector with no public rate limits and no interactive login, so unattended refresh is mechanically safe. Core API provides LastPlayedDate and PlayCount as aggregate state (not per-session history); items are fetched as a full inventory snapshot each run because the core API exposes no true incremental cursor. Version and credentialed-deployment compatibility remain unproven, which public_listing.tier:preview records — auto-enrollment gates on tier, not on refresh mode. PlaybackReporting plugin is optional and marks v2 scope expansion; core v1 scope is limited to aggregate playback metadata."
+						"rationale": "Jellyfin is a self-hosted API-key connector with no public rate limits and no interactive login, so unattended refresh is mechanically safe. Core API provides LastPlayedDate and PlayCount as aggregate state (not per-session history); items are fetched as a full inventory snapshot each run because the core API exposes no true incremental cursor. Version and credentialed-deployment compatibility remain unproven; public_listing.tier:supported rests on its unattended run history, not on that proof — auto-enrollment gates on tier, not on refresh mode. PlaybackReporting plugin is optional and marks v2 scope expansion; core v1 scope is limited to aggregate playback metadata."
 					},
 					"public_listing": {
-						"tier": "preview"
+						"tier": "supported"
 					}
 				},
 				"streams": [
@@ -18061,10 +18062,10 @@
 					},
 					{
 						"name": "items",
-						"description": "Items (content) across all Jellyfin libraries. Includes movies, TV episodes, music tracks, photos, etc. One record per item with current playback state (LastPlayedDate, PlayCount, and Played when UserData is available; null means unavailable). Does not include session-level watch history—use PlaybackReporting plugin for that if available on your instance.",
+						"description": "The top-level entries of each Jellyfin library: films, series, books and folders. Not their contents: a series is one record without its episodes, and a music folder is one record without its tracks. One record per entry with current playback state (LastPlayedDate, PlayCount, and Played when UserData is available; null means unavailable). Does not include session-level watch history—use PlaybackReporting plugin for that if available on your instance.",
 						"display": {
-							"label": "Your Jellyfin items",
-							"detail": "Item names, types, library, playback state (LastPlayedDate, PlayCount, Played when available), genres, release date, and external provider IDs (IMDb, TVDB, TMDB). Includes a relative cover-art URL when Jellyfin provides a primary-image tag; this connector does not upload media blobs."
+							"label": "Your Jellyfin films and series",
+							"detail": "Each film, series, book and folder at the top of your libraries, not the episodes or tracks inside them. Names, types, library, playback state (LastPlayedDate, PlayCount, Played when available), genres, release date, and external provider IDs (IMDb, TVDB, TMDB). Includes a relative cover-art URL when Jellyfin provides a primary-image tag; this connector does not upload media blobs."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -20398,7 +20399,7 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-				"version": "0.1.34",
+				"version": "0.1.35",
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
@@ -20459,8 +20460,8 @@
 						"name": "pages",
 						"description": "Notion pages and database items accessible to the integration.",
 						"display": {
-							"label": "Your Notion pages",
-							"detail": "Page title, parent, archived flag, created/edited timestamps, URL. Block content (rich text) is fetched per-page separately."
+							"label": "Your Notion page titles and dates",
+							"detail": "Page title, parent, archived flag, created and last-edited dates, and URL. This does not include the text written on the pages."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -20534,8 +20535,8 @@
 						"name": "databases",
 						"description": "Notion databases.",
 						"display": {
-							"label": "Your Notion databases",
-							"detail": "Database titles, parent, property schema."
+							"label": "Your Notion database names and columns",
+							"detail": "Database name, parent, archived flag, created and last-edited dates, URL, and the names of its columns."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -27360,7 +27361,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.36",
+				"version": "0.1.37",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -27424,7 +27425,7 @@
 						"rationale": "Steam Web API is an API-key connector with no interactive login, so unattended refresh is mechanically safe. Steam does not publish rate limits; the connector policy is a 250ms per-request floor, honoring Retry-After when supplied, and preserving 429/throttled transient failures for recovery, with 403 treated as an authorization or visibility failure. One-hour polling is conservative to avoid community-reported multi-hour lockouts. Repeated live runs are still outstanding, which public_listing.tier:preview records — auto-enrollment gates on tier, not on refresh mode."
 					},
 					"public_listing": {
-						"tier": "preview"
+						"tier": "supported"
 					}
 				},
 				"streams": [
