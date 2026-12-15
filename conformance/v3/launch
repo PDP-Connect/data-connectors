@@ -8,8 +8,15 @@ verb=${1:-}
 [[ $# -gt 0 ]] && shift
 case "$verb" in
   prepare)
+    # The tested product is the checkout containing this kit, not the kit's historical baseline SHA.
+    built_commit="$(git -C "$repo" rev-parse --verify HEAD)"
+    git -C "$repo" diff --quiet "$built_commit" -- . ':(exclude)conformance/v3/**' ||
+      { printf 'product files differ from %s\n' "$built_commit" >&2; exit 1; }
+    [[ -z "$(git -C "$repo" ls-files --others --exclude-standard -- . ':(exclude)conformance/v3/**')" ]] ||
+      { printf 'untracked product files are present\n' >&2; exit 1; }
     # Dependencies come from the repository root; prepare may fetch (section 6.7).
     [[ -d "$repo/node_modules/@pdpp" ]] || (cd "$repo" && npm ci --ignore-scripts)
+    printf '{"built":{"product":"%s"}}\n' "$built_commit"
     ;;
   up)
     # The connectors are not a server. The runner requires `up` for a throwaway kit, so this one

@@ -11,24 +11,28 @@ This kit gives the PDPP conformance suite the 60 published connector declaration
 - `declaration.json`: roles, product, and the two capability answers (no processing permissions, no extension profiles).
 - `parameters.json`: pins, the 60 published source declarations (OCI blobs under `ghcr.io/pdp-connect/connector/<name>`, each pinned by digest; the list came from the measured scoreboard in #860), and one collect run (`ical`).
 - `launch`: verbs `prepare` (install dependencies at the repository root if missing), `collect` (start `connectors/ical/index.ts` with the Collection Profile START message, reading its calendar from the suite's upstream peer at `/calendar.ics`), `up` and `release`.
-- `fixtures/ical-basic/calendar.ics`: the recorded response, a synthetic one-event calendar.
+- `fixtures/ical-basic/calendar.ics`: four synthetic events: the original UTC event, a zoned recurring event with a folded description, its moved override, and a true all-day event.
 
-`up` is a placeholder. Connectors are not a server, but the runner on suite commit `e12bad607e` refuses a throwaway kit with no `up`, and the schema then requires `listeners` and `addresses`. The launcher serves an empty directory on one allocated port to answer the health check.
+`up` is a compatibility placeholder that answers the suite's health check. It is not a collector and a successful health check is not collection evidence.
 
 ## Run
 
 From a suite checkout at the commit in `parameters.json` (`pins.suite`), with its dependencies installed:
 
 ```sh
-node --import tsx src/run/main.ts run --product /path/to/data-connectors/conformance/v3 \
-  --executor suite --out /path/to/new-empty-dir
+product=/path/to/data-connectors
+product_sha=$(git -C "$product" rev-parse HEAD)
+node --import tsx src/run/main.ts run --product "$product/conformance/v3" \
+  --pin "product=$product_sha" --executor suite --out /path/to/new-empty-dir
 ```
 
-Run under `nice -n 19`. The launcher needs `node` on the suite's fixed `PATH`, and a repository `node_modules` (`prepare` runs `npm ci --ignore-scripts` if absent).
+Run under `nice -n 19`. The launcher needs `node` and `git` on its fixed `PATH`, and repository dependencies (`prepare` runs `npm ci --ignore-scripts` if absent). `prepare` refuses modified or untracked product files and reports the actual checkout SHA as its final stdout line, `{"built":{"product":"…"}}`. The kit's historical product pin is not a claim about a later checkout.
 
 ## What a run shows today
 
-See the pull request. The product starts and answers its health check; the suite then stops before any collect run, because its own target for a kit is built for a server (`src/targets/kit-target.ts`) and the trunk has no collect executor. Nothing here was changed to hide that.
+The older run reported in the pull request reached the placeholder health check but did not execute `collect`. The current suite pin and this expanded fixture need an exact run receipt before a collection claim can be made. Checking 60 published source declarations does not mean 60 connector binaries ran.
+
+The fixture can populate every declared `events` field across its four events. The override supplies `RECURRENCE-ID`, but the current connector reads it as another event with the same UID and a different DTSTART. This fixture does not establish recurrence expansion or stable occurrence identity.
 
 ## Older kit
 
