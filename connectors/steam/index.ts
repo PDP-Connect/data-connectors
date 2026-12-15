@@ -424,9 +424,8 @@ function profileRecord(summary: SteamPlayerSummary): RecordData {
 }
 
 /**
- * Steam reports the last session as Unix seconds and uses 0 for a game that
- * was never played. The consent-time field must be an RFC 3339 string, so the
- * epoch value is also published as `last_played_at`; null means no recorded play.
+ * Unix seconds as an RFC 3339 string; null for 0 (Steam's "never"), anything
+ * not a positive finite number, and a year outside 0000-9999.
  */
 function epochSecondsToRfc3339(
 	epochSeconds: number | null | undefined,
@@ -439,9 +438,18 @@ function epochSecondsToRfc3339(
 		return null;
 	}
 	const date = new Date(epochSeconds * 1000);
-	return Number.isNaN(date.getTime()) ? null : date.toISOString();
+	// RFC 3339 has a four-digit year. A Date past 9999 serializes as
+	// "+010000-01-01T00:00:00.000Z", which is not one, so it has no date.
+	return Number.isNaN(date.getTime()) || date.getUTCFullYear() > 9999
+		? null
+		: date.toISOString();
 }
 
+/**
+ * Steam reports the last session as Unix seconds and uses 0 for a game that
+ * was never played. The consent-time field must be an RFC 3339 string, so the
+ * epoch value is also published as `last_played_at`; null means no recorded play.
+ */
 export function lastPlayedAt(rtime: number | null | undefined): string | null {
 	return epochSecondsToRfc3339(rtime);
 }
