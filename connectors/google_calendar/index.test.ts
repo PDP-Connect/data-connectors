@@ -931,7 +931,7 @@ for (const blank of [true, false]) {
 	});
 }
 
-test("an invalid event continuation emits a skip without publishing state or coverage", async () => {
+test("an invalid event continuation emits a skip, no state, and incomplete coverage", async () => {
 	const client = new GoogleCalendarClient({
 		accessToken: "fixture",
 		fetch: async (url) =>
@@ -955,12 +955,15 @@ test("an invalid event continuation emits a skip without publishing state or cov
 		),
 	);
 	assert.equal(lastStateCursor(run.messages, "events"), undefined);
-	assert.ok(
-		!run.messages.some((message) => message.type === "DETAIL_COVERAGE"),
+	const eventsCoverage = run.messages.find(
+		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "events",
 	);
+	assert.ok(eventsCoverage && eventsCoverage.type === "DETAIL_COVERAGE");
+	assert.equal(eventsCoverage.considered, 1);
+	assert.equal(eventsCoverage.covered, 0);
 });
 
-test("an expired-token fallback preserves prior fingerprints and gives no coverage when completion is missing", async () => {
+test("an expired-token fallback preserves prior fingerprints and marks coverage incomplete when completion is missing", async () => {
 	const client = new GoogleCalendarClient({
 		accessToken: "fixture",
 		fetch: async (url) => {
@@ -995,9 +998,12 @@ test("an expired-token fallback preserves prior fingerprints and gives no covera
 		primary,
 		secondary: { sync_token: "confirmed-empty", fingerprints: {} },
 	});
-	assert.ok(
-		!run.messages.some((message) => message.type === "DETAIL_COVERAGE"),
+	const eventsCoverage = run.messages.find(
+		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "events",
 	);
+	assert.ok(eventsCoverage && eventsCoverage.type === "DETAIL_COVERAGE");
+	assert.equal(eventsCoverage.considered, 2);
+	assert.equal(eventsCoverage.covered, 1);
 });
 
 test("a repeated calendar list continuation stops before publishing state", async () => {
@@ -1080,7 +1086,12 @@ test("a refusal in the middle of calendar event reads keeps each calendar at its
 	for (const id of ["fixture-first", "fixture-last"]) {
 		assert.equal(cursor?.[id]?.sync_token, "synthetic-next");
 	}
-	assert.ok(!run.messages.some((m) => m.type === "DETAIL_COVERAGE"));
+	const eventsCoverage = run.messages.find(
+		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "events",
+	);
+	assert.ok(eventsCoverage && eventsCoverage.type === "DETAIL_COVERAGE");
+	assert.equal(eventsCoverage.considered, 3);
+	assert.equal(eventsCoverage.covered, 2);
 	assert.deepEqual(
 		run.messages.flatMap((m) =>
 			m.type === "SKIP_RESULT" ? [[m.stream, m.reason, m.recovery_hint]] : [],
