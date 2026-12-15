@@ -569,7 +569,9 @@ test("garmin_browser: sign-in and collection keep one headless Patchright page",
 					"/gc-api/usersummary-service/usersummary/daily?calendarDate=2026-09-21",
 				],
 			);
-			assert.equal(reads.length, 1 + 4 + 6 + 17 + 17 + 90 + 17 + 90);
+			// Range streams (sleep, hrv, activities) now spend all forty windows of
+			// maxWindowsPerRun walking toward the 2008 floor.
+			assert.equal(reads.length, 1 + 4 + 6 + 40 + 40 + 90 + 40 + 90);
 			for (const r of reads) {
 				assert.equal(r.method, "GET", r.path);
 				assert.equal(r.session, true, r.path);
