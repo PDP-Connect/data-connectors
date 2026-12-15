@@ -350,7 +350,7 @@ test("unreadable localStorage answers a 401 without a request", async () => {
 	assert.deepEqual(s.fetches, []);
 });
 
-test("the request goes to the API host plus the path, with the page's credentials, asking for JSON", async () => {
+test("the request goes to the API host plus the path, with the token and no cookies, asking for JSON", async () => {
 	const path =
 		"/core-details-bff/v0/cycles/details?apiVersion=7&id=41001&limit=64";
 	const s = site({ api: async () => answer(200, '{"records":[]}') });
@@ -358,7 +358,9 @@ test("the request goes to the API host plus the path, with the page's credential
 	assert.equal(s.fetches.length, 1);
 	const [call] = s.fetches;
 	assert.equal(call?.url, `${API}${path}`);
-	assert.equal(call?.init.credentials, "include");
+	// WHOOP's cookies take the headers past what its cycles service accepts (HTTP 431, which the
+	// browser reports as a CORS failure); the web app itself sends only the bearer token.
+	assert.equal(call?.init.credentials, "omit");
 	assert.equal(call?.init.method ?? "GET", "GET");
 	assert.equal(
 		new Headers(call?.init.headers).get("accept"),

@@ -132,7 +132,7 @@ export async function pageFetch(
 				const timer = setTimeout(() => controller.abort(), 30_000);
 				try {
 					const res = await fetch(`${apiBase}${path}`, {
-						credentials: "include",
+						credentials: "omit",
 						headers: {
 							accept: "application/json",
 							authorization: `bearer ${token}`,
@@ -376,6 +376,35 @@ export function classify(r: PageFetch, now = Date.now()): Outcome {
 	};
 }
 
+/** How many more times a read is made when the page threw it away mid-navigation. */
+export const NAVIGATION_RETRIES = 3;
+export const NAVIGATION_SETTLE_MS = 1500;
+
+/**
+ * A collection read, made again when the page dropped it (a navigation under way, as WHOOP renews
+ * its session on a saved sign-in): a pause for the page to land, then the same read, a few times at
+ * most. Collection only: the readiness probes poll the page the owner is typing into, and never wait.
+ */
+async function settledRead(
+	page: Pick<Page, "evaluate" | "goto">,
+	path: string,
+	p: Pacing,
+	read: typeof readOnOrigin,
+): Promise<PageFetch> {
+	let r = await read(page, path);
+	for (
+		let retry = 0;
+		retry < NAVIGATION_RETRIES &&
+		r.kind === "network_error" &&
+		(r.message === "evaluate_failed" || r.message === "no_result");
+		retry += 1
+	) {
+		await p.sleep(NAVIGATION_SETTLE_MS);
+		r = await read(page, path);
+	}
+	return r;
+}
+
 async function fetchJson(
 	page: Pick<Page, "evaluate" | "goto">,
 	path: string,
@@ -383,7 +412,7 @@ async function fetchJson(
 	read: typeof readOnOrigin = pageFetch,
 ): Promise<Outcome> {
 	for (let attempt = 0; ; attempt += 1) {
-		const outcome = classify(await read(page, path));
+		const outcome = classify(await settledRead(page, path, p, read));
 		if (outcome.ok || outcome.retryAfterMs === undefined) return outcome;
 		if (
 			attempt >= RATE_LIMIT_RETRIES ||
