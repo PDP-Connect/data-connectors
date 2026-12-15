@@ -110,7 +110,7 @@ function makeCtx(
 
 // ─── collectOrderNodes: pagination shape ─────────────────────────────────
 
-test("collectOrderNodes: single page, no scroll continuation when the scroll yields nothing new", async () => {
+test("collectOrderNodes: single page ends complete on an explicit empty page", async () => {
 	const page = fakePage();
 	const firstBody = graphqlEnvelope([
 		makeOrderNode("order-1"),
@@ -126,7 +126,7 @@ test("collectOrderNodes: single page, no scroll continuation when the scroll yie
 			await action();
 			return waitCalls === 1
 				? { kind: "body", body: firstBody }
-				: { kind: "none" };
+				: { kind: "body", body: graphqlEnvelope([]) };
 		},
 	});
 	assert.equal(result.nodes.length, 2);
@@ -134,7 +134,7 @@ test("collectOrderNodes: single page, no scroll continuation when the scroll yie
 	assert.equal(
 		waitCalls,
 		2,
-		"one initial load + one scroll that found nothing",
+		"one initial load + one scroll that returned the empty terminal page",
 	);
 });
 
@@ -144,7 +144,7 @@ test("collectOrderNodes: dedupes overlapping orderUuid across pages", async () =
 		graphqlEnvelope([makeOrderNode("order-1"), makeOrderNode("order-2")]),
 		// Scroll refetch overlaps order-2, adds order-3.
 		graphqlEnvelope([makeOrderNode("order-2"), makeOrderNode("order-3")]),
-		null,
+		graphqlEnvelope([]),
 	];
 	let call = 0;
 	const result = await collectOrderNodes({
@@ -155,7 +155,7 @@ test("collectOrderNodes: dedupes overlapping orderUuid across pages", async () =
 			await action();
 			const body = pageBodies[call];
 			call += 1;
-			return body == null ? { kind: "none" } : { kind: "body", body };
+			return { kind: "body", body };
 		},
 	});
 	assert.deepEqual(
@@ -189,7 +189,7 @@ test("collectOrderNodes: walks 45 unique pages before an observed empty result",
 	assert.equal(result.nodes.length, 45);
 });
 
-test("collectOrderNodes: no response observed at all returns zero nodes, not truncated", async () => {
+test("collectOrderNodes: no response observed at all returns zero nodes, incomplete", async () => {
 	const page = fakePage();
 	const result = await collectOrderNodes({
 		page,
@@ -201,7 +201,9 @@ test("collectOrderNodes: no response observed at all returns zero nodes, not tru
 		},
 	});
 	assert.equal(result.nodes.length, 0);
-	assert.equal(result.truncated, false);
+	assert.equal(result.truncated, true);
+	assert.equal(result.incompletePage, 0);
+	assert.equal(result.boundaryOrderId, null);
 });
 
 type OrdersResponse = Awaited<ReturnType<typeof waitForOrdersResponse>>;
@@ -248,7 +250,7 @@ test("collectOrderNodes: isolated duplicate pages do not stop or accumulate acro
 		responseWith("synthetic-2"),
 		responseWith("synthetic-2"),
 		responseWith("synthetic-3"),
-		{ kind: "none" },
+		responseWith(),
 	]);
 	assert.deepEqual(
 		result.nodes.map((node) => node.orderUuid),
@@ -259,16 +261,19 @@ test("collectOrderNodes: isolated duplicate pages do not stop or accumulate acro
 	assert.equal(scrolls, 5);
 });
 
-test("collectOrderNodes: two consecutive zero-add pages end cleanly", async () => {
-	const { result, calls } = await walkResponses([
+test("collectOrderNodes: two consecutive zero-add pages do not end the walk", async () => {
+	const { result } = await walkResponses([
 		responseWith("synthetic-1"),
 		responseWith("synthetic-1"),
 		responseWith("synthetic-1"),
-		responseWith("unreachable"),
+		responseWith("older"),
+		responseWith(),
 	]);
-	assert.equal(result.nodes.length, 1);
+	assert.deepEqual(
+		result.nodes.map((node) => node.orderUuid),
+		["synthetic-1", "older"],
+	);
 	assert.equal(result.truncated, false);
-	assert.equal(calls, 3);
 });
 
 function capturePage(
@@ -390,7 +395,11 @@ for (const failure of ["timeout", "503"] as const) {
 				{
 					reason: "doordash_orders_response_unreadable",
 					recovery_hint: { action: "retry_by_runtime", retryable: true },
-					diagnostics: { page_index: 0, total_seen: 0 },
+					diagnostics: {
+						page_index: 0,
+						total_seen: 0,
+						boundary_order_id: null,
+					},
 				},
 			],
 		);
@@ -499,18 +508,18 @@ async function runCollectAllStreamsWithNodes(
 	// browserless test; instead, call the two pure halves collectAllStreams
 	// composes (collectOrderNodes + the record loop) by exercising
 	// collectAllStreams through a page stub that fakes `waitForResponse`.
+	let served = false;
 	(page as unknown as { waitForResponse: unknown }).waitForResponse = async (
 		predicate: (res: { url: () => string }) => boolean,
 	) => {
 		void predicate;
-		let resolved = false;
 		return {
 			ok: () => true,
 			json: async () => {
-				if (resolved) {
-					return null;
+				if (served) {
+					return graphqlEnvelope([]);
 				}
-				resolved = true;
+				served = true;
 				return graphqlEnvelope(nodes);
 			},
 		};
@@ -642,7 +651,7 @@ test("collectAllStreams: order missing orderUuid is a record-level diagnostic, n
 	} finally {
 		setConnectorDiagnosticSink(undefined);
 	}
-	// The mock page serves the same bad node on every page, so the line repeats.
+	// The mock page serves the bad node once, then an empty terminal page.
 	assert.ok(diagnostics.length >= 1);
 	for (const line of diagnostics) {
 		assert.equal(
@@ -734,7 +743,11 @@ for (const errorPage of [0, 1]) {
 				stream,
 				reason: "doordash_orders_response_unreadable",
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
-				diagnostics: { page_index: errorPage, total_seen: 2 },
+				diagnostics: {
+					page_index: errorPage,
+					total_seen: 2,
+					boundary_order_id: "older",
+				},
 			})),
 		);
 		assert.equal(
@@ -788,4 +801,102 @@ test("a scroll that sends an orders request without a response leaves history in
 	assert.equal(result.nodes.length, 2);
 	assert.equal(result.incompletePage, 2);
 	assert.equal(observeRequest, undefined);
+});
+
+// ─── Slow or repeated pages never end history ────────────────────────────
+
+const itemNames = (nodes: DoorDashOrderNode[]) =>
+	nodes.flatMap((node) =>
+		(node.orderItems ?? []).map((item) => `${node.orderUuid}:${item.name}`),
+	);
+
+test("first idle scroll response does not drop older orders", async () => {
+	const { result } = await walkResponses([
+		responseWith("newest"),
+		{ kind: "none" },
+		responseWith("older"),
+		responseWith(),
+	]);
+	assert.deepEqual(
+		result.nodes.map((node) => node.orderUuid),
+		["newest", "older"],
+	);
+	assert.deepEqual(itemNames(result.nodes), [
+		"newest:Tonkotsu Original",
+		"older:Tonkotsu Original",
+	]);
+	assert.equal(result.truncated, false);
+	assert.equal(result.incompletePage, null);
+});
+
+test("two repeated pages then a valid next page keeps every order", async () => {
+	const { result } = await walkResponses([
+		responseWith("newest"),
+		responseWith("newest"),
+		responseWith("newest"),
+		responseWith("older"),
+		responseWith(),
+	]);
+	assert.deepEqual(
+		result.nodes.map((node) => node.orderUuid),
+		["newest", "older"],
+	);
+	assert.deepEqual(itemNames(result.nodes), [
+		"newest:Tonkotsu Original",
+		"older:Tonkotsu Original",
+	]);
+	assert.equal(result.truncated, false);
+});
+
+test("a delayed valid page after idle scrolls is still read", async () => {
+	const { result } = await walkResponses([
+		responseWith("newest"),
+		{ kind: "none" },
+		{ kind: "none" },
+		responseWith("older"),
+		responseWith(),
+	]);
+	assert.deepEqual(
+		result.nodes.map((node) => node.orderUuid),
+		["newest", "older"],
+	);
+	assert.equal(result.truncated, false);
+	assert.equal(result.boundaryOrderId, "older");
+});
+
+test("explicit empty terminal page turns a partial walk complete", async () => {
+	const partial = await walkResponses([
+		responseWith("newest", "middle"),
+		{ kind: "none" },
+		{ kind: "none" },
+		{ kind: "none" },
+		{ kind: "none" },
+		{ kind: "none" },
+		responseWith("unreached"),
+	]);
+	assert.deepEqual(
+		partial.result.nodes.map((node) => node.orderUuid),
+		["newest", "middle"],
+	);
+	assert.equal(partial.result.truncated, true);
+	assert.equal(partial.result.boundaryOrderId, "middle");
+
+	// The next sync re-reads from the newest orders, passes the saved
+	// boundary, and only the explicit empty page certifies completion.
+	const resumed = await walkResponses([
+		responseWith("newest", "middle"),
+		responseWith("oldest"),
+		responseWith(),
+	]);
+	assert.deepEqual(
+		resumed.result.nodes.map((node) => node.orderUuid),
+		["newest", "middle", "oldest"],
+	);
+	assert.deepEqual(itemNames(resumed.result.nodes), [
+		"newest:Tonkotsu Original",
+		"middle:Tonkotsu Original",
+		"oldest:Tonkotsu Original",
+	]);
+	assert.equal(resumed.result.truncated, false);
+	assert.equal(resumed.result.incompletePage, null);
 });

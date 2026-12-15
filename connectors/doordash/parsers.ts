@@ -226,15 +226,23 @@ function looksLikeOrderList(
 export type ParsedDoorDashOrders = DoorDashOrderNode[] & {
 	readonly rawLength: number;
 	readonly invalidMembers: number;
+	/** True only when the response carried an explicit empty orders list:
+	 * DoorDash's own end-of-history signal, distinct from a missing or
+	 * unparseable list. */
+	readonly explicitEmpty: boolean;
 };
 
-function withOrderCounts(rows: readonly unknown[]): ParsedDoorDashOrders {
+function withOrderCounts(
+	rows: readonly unknown[],
+	explicitEmpty = false,
+): ParsedDoorDashOrders {
 	const orders = rows.filter(
 		(row): row is DoorDashOrderNode => isRecord(row) && orderId(row) !== null,
 	);
 	return Object.defineProperties(orders, {
 		rawLength: { value: rows.length },
 		invalidMembers: { value: rows.length - orders.length },
+		explicitEmpty: { value: explicitEmpty },
 	}) as ParsedDoorDashOrders;
 }
 
@@ -247,7 +255,10 @@ export function findOrderNodesInResponse(
 	const matched = findOrderList(body, depth, recoverLaterSibling, (rows) => {
 		fallback ??= rows;
 	});
-	return matched ?? (fallback ? withOrderCounts(fallback) : null);
+	return (
+		matched ??
+		(fallback ? withOrderCounts(fallback, fallback.length === 0) : null)
+	);
 }
 
 function findOrderList(
@@ -288,7 +299,7 @@ function findOrderList(
 		}
 		for (const key of Object.keys(body)) {
 			const value = body[key];
-			if (key === "orders" && Array.isArray(value) && value.length > 0) {
+			if (key === "orders" && Array.isArray(value)) {
 				noteFallback(value);
 			}
 			const found = findOrderList(
