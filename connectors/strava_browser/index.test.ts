@@ -569,6 +569,7 @@ test("incremental discovery emits new summaries and stops at a known boundary", 
 			"90000000004",
 		],
 		pending_detail_ids: [],
+		pending_detail_order: "oldest_first",
 		list_complete: true,
 		requested_since: null,
 	});
@@ -652,14 +653,15 @@ test("detail work resumes from the pending queue without repeating summaries", a
 	await withStrava(listFetcher(), () =>
 		collectStravaBrowser(first.ctx, { ...FAST, maxDetails: 2 }),
 	);
+	// Oldest owed first: the two oldest activities get details first.
 	assert.deepEqual(
 		first.of("activities").map((record) => record.id),
-		["90000000005", "90000000004"],
+		["90000000001", "90000000002"],
 	);
 	assert.equal(first.skips().length, 0);
 	assert.deepEqual(
 		(first.cursor() as { pending_detail_ids: string[] }).pending_detail_ids,
-		["90000000003", "90000000002", "90000000001"],
+		["90000000003", "90000000004", "90000000005"],
 	);
 
 	const second = harness(BOTH, {
@@ -670,7 +672,111 @@ test("detail work resumes from the pending queue without repeating summaries", a
 	);
 	assert.deepEqual(
 		second.of("activities").map((record) => record.id),
-		["90000000003", "90000000002", "90000000001"],
+		["90000000003", "90000000004", "90000000005"],
+	);
+});
+
+test("101 activities finish their details across two runs, oldest owed first, with a new activity between", async () => {
+	const id = (n: number) => String(91000000000 + n);
+	// A completed inventory of 101 summaries, all still owed details.
+	const first = harness(BOTH, {
+		activities: {
+			known_ids: Array.from({ length: 101 }, (_, i) => id(101 - i)),
+			pending_detail_ids: Array.from({ length: 101 }, (_, i) => id(i + 1)),
+			pending_detail_order: "oldest_first",
+			list_complete: true,
+			requested_since: null,
+		},
+	});
+	const firstLines = await captureDiagnostics(() =>
+		withStrava(listFetcher(syntheticActivityPages(101)), () =>
+			collectStravaBrowser(first.ctx, FAST),
+		),
+	);
+	const firstDetailIds = first.of("activities").map((record) => record.id);
+	assert.deepEqual(
+		firstDetailIds,
+		Array.from({ length: 100 }, (_, i) => id(i + 1)),
+	);
+	assert.deepEqual(
+		(first.cursor() as { pending_detail_ids: string[] }).pending_detail_ids,
+		[id(101)],
+	);
+	const firstCoverage = coverageOf(firstLines);
+	assert.equal(firstCoverage.status, "partial");
+	assert.equal(firstCoverage.details_pending, 1);
+
+	// A new activity arrives at the top before the next run: its summary is
+	// read, but it does not jump ahead of the activity already owed.
+	const second = harness(BOTH, { activities: first.cursor() });
+	const secondLines = await captureDiagnostics(() =>
+		withStrava(listFetcher(syntheticActivityPages(102)), () =>
+			collectStravaBrowser(second.ctx, FAST),
+		),
+	);
+	assert.deepEqual(
+		second.of("activities").map((record) => record.id),
+		[id(102), id(101), id(102)],
+	);
+	assert.deepEqual(
+		(second.cursor() as { pending_detail_ids: string[] }).pending_detail_ids,
+		[],
+	);
+	assert.equal(coverageOf(secondLines).status, "complete");
+	// No repeats and no gaps across the cut between runs.
+	assert.equal(new Set([...firstDetailIds, id(101)]).size, 101);
+});
+
+test("an old cursor with no detail queue backfills its known activities oldest first", async () => {
+	const h = harness(BOTH, {
+		activities: {
+			known_ids: [
+				"90000000005",
+				"90000000004",
+				"90000000003",
+				"90000000002",
+				"90000000001",
+			],
+			list_complete: true,
+			requested_since: null,
+		},
+	});
+	await withStrava(listFetcher(), () => collectStravaBrowser(h.ctx, FAST));
+	assert.deepEqual(
+		h.of("activities").map((record) => record.id),
+		["90000000001", "90000000002", "90000000003", "90000000004", "90000000005"],
+	);
+	assert.deepEqual(
+		(h.cursor() as { pending_detail_ids: string[] }).pending_detail_ids,
+		[],
+	);
+});
+
+test("a legacy newest-first detail queue is taken oldest first", async () => {
+	const h = harness(BOTH, {
+		activities: {
+			known_ids: [
+				"90000000005",
+				"90000000004",
+				"90000000003",
+				"90000000002",
+				"90000000001",
+			],
+			pending_detail_ids: [
+				"90000000005",
+				"90000000004",
+				"90000000003",
+				"90000000002",
+				"90000000001",
+			],
+			list_complete: true,
+			requested_since: null,
+		},
+	});
+	await withStrava(listFetcher(), () => collectStravaBrowser(h.ctx, FAST));
+	assert.deepEqual(
+		h.of("activities").map((record) => record.id),
+		["90000000001", "90000000002", "90000000003", "90000000004", "90000000005"],
 	);
 });
 
@@ -848,7 +954,7 @@ test("a new activity arriving during backfill emits its summary and joins the qu
 	);
 });
 
-test("a complete run reports redacted coverage and requested time bounds", async () => {
+test("a run with details still owed reports partial, redacted coverage and requested time bounds", async () => {
 	const h = harness(
 		["activities"],
 		{},
@@ -858,7 +964,9 @@ test("a complete run reports redacted coverage and requested time bounds", async
 		withStrava(listFetcher(), () => collectStravaBrowser(h.ctx, FAST)),
 	);
 	const coverage = coverageOf(lines);
-	assert.equal(coverage.status, "complete");
+	// The inventory summaries are saved but their details are still owed.
+	assert.equal(coverage.status, "partial");
+	assert.equal(coverage.details_pending, 5);
 	assert.equal(coverage.pages_read, 2);
 	assert.equal(coverage.unreadable, 0);
 	assert.equal(coverage.window_requested_from, "2026-09-01");

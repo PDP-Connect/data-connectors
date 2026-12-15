@@ -19,7 +19,8 @@
  *
  * The first run inventories the full activity list and emits each summary.
  * Later runs discover new activities at the front of the list and backfill
- * the resumable detail queue at MAX_DETAILS_PER_RUN per run.
+ * the resumable detail queue at MAX_DETAILS_PER_RUN per run, oldest owed
+ * first. The stream stays incomplete while any details are still owed.
  *
  * Stream: activities.
  */
@@ -62,6 +63,10 @@ const LIST_HEADERS = {
 };
 const ACTIVITIES_STREAM = "activities";
 const PER_PAGE = 20;
+/** Per-run detail budget, not a cap: activities past it stay owed in the
+ * cursor and later runs fetch them, so a bounded run (detail pages are
+ * fetched one at a time with pauses, and Strava rate limits are retried
+ * below) never loses the rest. */
 export const MAX_DETAILS_PER_RUN = 100;
 export const PAGE_DELAY_MS = 1000;
 export const ACTIVITY_DELAY_MS = 1500;
@@ -140,8 +145,11 @@ export interface StravaCollectOptions {
 interface ActivitiesState {
 	/** IDs whose summary records are already in the Desktop snapshot. */
 	known_ids?: string[];
-	/** Summary records still waiting for their detail fields, newest first. */
+	/** Summary records still waiting for their detail fields, oldest first. */
 	pending_detail_ids?: string[];
+	/** Marks pending_detail_ids as oldest-first; absent means a legacy
+	 * newest-first queue (or, with no queue at all, a pre-queue cursor). */
+	pending_detail_order?: "oldest_first";
 	/** Set after a complete initial inventory; detail work starts next run. */
 	list_complete?: boolean;
 	/** Earliest requested full-date represented by known_ids, when range-limited. */
@@ -711,11 +719,21 @@ export async function collectStravaBrowser(
 			? stored.known_ids.filter((id): id is string => typeof id === "string")
 			: [],
 	);
-	const priorPendingIds = Array.isArray(stored.pending_detail_ids)
+	const storedPendingIds = Array.isArray(stored.pending_detail_ids)
 		? stored.pending_detail_ids.filter(
 				(id): id is string => typeof id === "string",
 			)
-		: [];
+		: null;
+	// Oldest owed first. A legacy queue was stored newest first, so reverse
+	// it once; a cursor from before the queue existed has no queue at all,
+	// and its known summaries may never have had details, so owe them all
+	// (known_ids was stored newest first). An explicit empty queue owes none.
+	const priorPendingIds =
+		storedPendingIds === null
+			? [...priorKnownIds].reverse()
+			: stored.pending_detail_order === "oldest_first"
+				? storedPendingIds
+				: [...storedPendingIds].reverse();
 	const rangeExpanded =
 		stored.requested_since != null &&
 		// True when the new since is an earlier day than the stored one. A
@@ -869,9 +887,14 @@ export async function collectStravaBrowser(
 			...(parsed.total > 0 ? { total: parsed.total } : {}),
 		});
 		if (failure) break;
+		// Owed work keeps its place ahead of anything newly listed; new
+		// activities join behind it, oldest of the new batch first.
 		const pendingBeforeDetails = fullRefresh
-			? [...listed.map(({ record }) => record.id), ...priorPendingIds]
-			: [...newlyListed.map(({ record }) => record.id), ...priorPendingIds];
+			? [...priorPendingIds, ...listed.map(({ record }) => record.id).reverse()]
+			: [
+					...priorPendingIds,
+					...newlyListed.map(({ record }) => record.id).reverse(),
+				];
 		const detailTargets = [...new Set(pendingBeforeDetails)].slice(
 			0,
 			maxDetails,
@@ -910,8 +933,11 @@ export async function collectStravaBrowser(
 	}
 
 	let pendingIds = fullRefresh
-		? [...listed.map(({ record }) => record.id), ...priorPendingIds]
-		: [...newlyListed.map(({ record }) => record.id), ...priorPendingIds];
+		? [...priorPendingIds, ...listed.map(({ record }) => record.id).reverse()]
+		: [
+				...priorPendingIds,
+				...newlyListed.map(({ record }) => record.id).reverse(),
+			];
 	pendingIds = [...new Set(pendingIds)];
 	const knownIds = new Set(priorKnownIds);
 	for (const { record } of listed) knownIds.add(record.id);
@@ -961,10 +987,9 @@ export async function collectStravaBrowser(
 			latest = later(latest, instant);
 		}
 	}
-	pendingIds = pendingIds.filter(
-		(id) => !completedDetails.has(id) && !deferredDetails.includes(id),
-	);
-	pendingIds.push(...deferredDetails);
+	// Deferred details keep their place in the queue, so the oldest owed
+	// activity is retried first next run instead of going to the back.
+	pendingIds = pendingIds.filter((id) => !completedDetails.has(id));
 
 	if (failure || unreadable > 0) {
 		await ctx.emit({
@@ -1001,7 +1026,10 @@ export async function collectStravaBrowser(
 		await ctx.reportStreamFailure?.(ACTIVITIES_STREAM, message);
 	}
 
-	const coveragePartial = !listComplete || Boolean(failure);
+	// Details still owed are unfinished collection, however complete the
+	// list walk was: never report complete while the queue is non-empty.
+	const coveragePartial =
+		!listComplete || Boolean(failure) || pendingIds.length > 0;
 	// An incomplete widening has not earned the new coverage boundary.
 	const requestedSince =
 		rangeExpanded && (!listFinished || coveragePartial)
@@ -1010,6 +1038,7 @@ export async function collectStravaBrowser(
 	const cursor: ActivitiesState = {
 		known_ids: [...knownIds],
 		pending_detail_ids: pendingIds,
+		pending_detail_order: "oldest_first",
 		list_complete: listComplete,
 		requested_since: requestedSince,
 	};
