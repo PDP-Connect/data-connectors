@@ -474,7 +474,7 @@ test("photos stream matches a truncated supplemental-metadata sidecar by prefix"
 	}
 });
 
-test("photos stream skips oversized files without dropping the record", async () => {
+test("photos stream keeps an original above the old local threshold instead of skipping it", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-oversized-"));
 	try {
 		const photosDir = join(importRoot, "Photos", "Photos from 2024");
@@ -486,9 +486,13 @@ test("photos stream skips oversized files without dropping the record", async ()
 		});
 
 		assert.equal(photos.length, 1);
-		assert.equal(photos[0]?.hydration_status, "skipped_too_large");
+		assert.equal(photos[0]?.hydration_status, "unavailable");
 		assert.equal(photos[0]?.blob_ref, null);
-		assert.equal(photos[0]?.content_sha256, null);
+		assert.equal(
+			photos[0]?.content_sha256,
+			createHash("sha256").update(TINY_JPEG_A).digest("hex"),
+		);
+		assert.equal(photos[0]?.size_bytes, TINY_JPEG_A.byteLength);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}
@@ -826,6 +830,90 @@ test("photos stream reports once per run that bytes were not uploaded when the r
 		assert.ok(
 			!JSON.stringify(messages).includes("legacy-owner-secret"),
 			"token value leaked into the protocol stream",
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("photos above the old local threshold finish uploading, a size refusal is its own gap, and the next run recovers one stable record", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-large-"));
+	try {
+		const photosDir = join(importRoot, "Photos");
+		await mkdir(photosDir, { recursive: true });
+		const bytes = Buffer.alloc(64, 0x68);
+		await writeFile(join(photosDir, "big.jpg"), bytes);
+		const env = {
+			PDPP_GOOGLE_TAKEOUT_MAX_PHOTO_BYTES: "8",
+			PDPP_BLOB_UPLOAD_TOKEN: "test-token",
+		};
+		let cursor: Record<string, unknown> | undefined;
+		let refusedId: unknown;
+		await withBlobServer(
+			async () => ({ body: { error: "too large" }, status: 413 }),
+			async (baseUrl) => {
+				const { messages, photos } = await runPhotosImport(importRoot, {
+					...env,
+					PDPP_RS_URL: baseUrl,
+				});
+				assert.equal(photos.length, 1);
+				refusedId = photos[0]?.id;
+				assert.equal(
+					photos[0]?.content_sha256,
+					createHash("sha256").update(bytes).digest("hex"),
+				);
+				assert.equal(photos[0]?.hydration_status, "failed");
+				const gaps = skipResults(messages);
+				assert.equal(gaps.length, 1);
+				assert.equal(gaps[0]?.reason, "photo_blob_upload_too_large");
+				assert.deepEqual(gaps[0]?.diagnostics, {
+					record_ids: [refusedId],
+					size_refused_count: 1,
+				});
+				const state = messages.find(
+					(message) => message.type === "STATE" && message.stream === "photos",
+				);
+				assert.ok(state?.type === "STATE");
+				cursor = state.cursor as Record<string, unknown>;
+				assert.deepEqual(cursor.pending_photo_ids, [refusedId]);
+			},
+		);
+		await withBlobServer(
+			async (req) => {
+				const body = await readRequestBody(req);
+				const sha256 = createHash("sha256").update(body).digest("hex");
+				return {
+					body: {
+						blob_id: `blob_sha256_${sha256}`,
+						mime_type: "image/jpeg",
+						object: "blob",
+						sha256,
+						size_bytes: body.byteLength,
+					},
+					status: 200,
+				};
+			},
+			async (baseUrl) => {
+				const result = await runTakeoutImport(
+					importRoot,
+					["photos"],
+					{ ...env, PDPP_RS_URL: baseUrl },
+					{ photos: cursor },
+				);
+				const photos = records(result.messages, "photos");
+				assert.equal(photos.length, 1);
+				assert.equal(photos[0]?.id, refusedId);
+				assert.equal(photos[0]?.hydration_status, "hydrated");
+				assert.equal(photos[0]?.size_bytes, bytes.byteLength);
+				const state = result.messages.find(
+					(message) => message.type === "STATE" && message.stream === "photos",
+				);
+				assert.ok(state?.type === "STATE");
+				assert.equal(
+					(state.cursor as Record<string, unknown>).pending_photo_ids,
+					undefined,
+				);
+			},
 		);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });

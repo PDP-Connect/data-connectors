@@ -53,12 +53,10 @@
  * people/face tags, edit history) — only what Photos.app's "Export
  * Unmodified Originals" plus file-level inspection can honestly provide.
  *
- * BLOB HYDRATION: media bytes are read, sha256-hashed, and (when the
- * runtime has blob-upload bindings configured) uploaded through
- * src/photo-local-media-hydration.ts — the same photo hydration module
- * google_takeout's photos stream uses, so size-cap enforcement, MIME
- * detection, hydration-status vocabulary, and the reference-blob-uploader
- * call are implemented exactly once, not duplicated per connector. A
+ * BLOB HYDRATION: originals are streamed in bounded chunks — hashed,
+ * then uploaded through the reference blob uploader when the runtime has
+ * blob-upload bindings configured — with no local size threshold, so a
+ * large photo or video finishes uploading or is named as a gap. A
  * record's `id` is derived from its content_sha256 alone (see
  * buildPhotoRecord in parsers.ts), so the same photo present in two
  * different Photos.app exports — or re-exported after this connector
@@ -66,7 +64,8 @@
  * being duplicated.
  */
 
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, existsSync } from "node:fs";
 import { opendir, readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
@@ -74,8 +73,16 @@ import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/sr
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { resolveMaxMediaBytes } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
-import { hydratePhotoMediaBytes } from "../../packages/polyfill-connectors/src/photo-local-media-hydration.ts";
+import {
+	contentTypeForFileName,
+	type MediaHydrationResult,
+	sanitizeHydrationError,
+} from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
+import {
+	makeReferenceBlobUploader,
+	ReferenceBlobUploadFailure,
+	runtimeBlobUploadAvailable,
+} from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import {
 	advanceCursor,
 	buildPhotoRecord,
@@ -85,7 +92,6 @@ import { validateRecord } from "./schemas.ts";
 import type { ApplePhotosState, DiscoveredFile } from "./types.ts";
 
 const CONNECTOR_ID = "https://registry.pdpp.dev/connectors/apple-photos";
-const MAX_PHOTO_BYTES_ENV = "PDPP_APPLE_PHOTOS_MAX_PHOTO_BYTES";
 
 // Progress cadence — emit a PROGRESS every N files so operators see motion
 // on large libraries.
@@ -134,6 +140,7 @@ type CoverageReason =
 	| "export_dir_empty"
 	| "export_dir_missing"
 	| "blob_upload_incomplete"
+	| "blob_upload_too_large"
 	| "blob_upload_needs_attention"
 	| "file_read_incomplete"
 	| "unsupported_extensions";
@@ -145,6 +152,7 @@ async function emitCoverageProgress(
 		filesSkipped?: number;
 		retryableUploads?: number;
 		rejectedUploads?: number;
+		sizeRefusedUploads?: number;
 		unreadableFiles?: number;
 		reason: CoverageReason;
 		status: "collected" | "missing" | "partial";
@@ -168,6 +176,7 @@ async function emitCoverageProgress(
 			input.retryableUploads ?? 0,
 			input.rejectedUploads ?? 0,
 			input.unreadableFiles ?? 0,
+			input.sizeRefusedUploads ?? 0,
 		),
 	});
 }
@@ -179,6 +188,7 @@ function coverageMessage(
 	retryableUploads: number,
 	rejectedUploads: number,
 	unreadableFiles: number,
+	sizeRefusedUploads: number,
 ): string {
 	if (reason === "export_dir_missing") {
 		return "No photo export folder found";
@@ -203,7 +213,11 @@ function coverageMessage(
 		unreadableFiles > 0
 			? `; ${unreadableFiles} ${unreadableFiles === 1 ? "photo" : "photos"} couldn't be read`
 			: "";
-	return found + skips + uploads + rejections + reads;
+	const tooLarge =
+		sizeRefusedUploads > 0
+			? `; ${sizeRefusedUploads} ${sizeRefusedUploads === 1 ? "original is" : "originals are"} larger than this service accepts yet`
+			: "";
+	return found + skips + uploads + rejections + reads + tooLarge;
 }
 
 const FILE_LOCAL_STAT_ERRORS = new Set(["ENOENT", "EACCES", "EPERM"]);
@@ -271,6 +285,108 @@ async function* walkDir(
 	}
 }
 
+interface PhotoOriginalHydration extends MediaHydrationResult {
+	retryable?: true;
+	sizeRefused?: true;
+}
+
+/**
+ * Stream one original photo or video to the blob endpoint with bounded
+ * memory, however large it is: a first pass hashes the file in 1 MiB
+ * chunks (so the record id, derived from the content hash, is unchanged),
+ * a second pass streams the same chunks to the uploader, which hashes as
+ * it sends. There is no local size threshold to strand a large original.
+ * A 413 from the deployment is reported as its own size refusal, distinct
+ * from other upload failures, so the caller can name it and save the item
+ * for the next run.
+ */
+async function hydratePhotoOriginal(args: {
+	connectorId: string;
+	fileName: string;
+	filePath: string;
+}): Promise<PhotoOriginalHydration> {
+	try {
+		const hash = createHash("sha256");
+		let sizeBytes = 0;
+		for await (const chunk of createReadStream(args.filePath, {
+			highWaterMark: 1024 * 1024,
+		})) {
+			const bytes = chunk as Buffer;
+			hash.update(bytes);
+			sizeBytes += bytes.byteLength;
+		}
+		const contentSha256 = hash.digest("hex");
+		const rsUrl = process.env.PDPP_RS_URL || process.env.RS_URL;
+		const uploadToken = process.env.PDPP_BLOB_UPLOAD_TOKEN;
+		let retryableHttp = false;
+		let sizeRefused = false;
+		try {
+			const uploader =
+				runtimeBlobUploadAvailable(process.env) && rsUrl && uploadToken
+					? makeReferenceBlobUploader({
+							connectorInstanceId:
+								process.env.PDPP_CONNECTOR_INSTANCE_ID || null,
+							fetchFn: async (input, init) => {
+								const response = await fetch(input, init);
+								sizeRefused = response.status === 413;
+								retryableHttp =
+									response.status === 408 || response.status === 429;
+								return response;
+							},
+							uploadToken,
+							rsUrl,
+						})
+					: null;
+			const blobRef = uploader
+				? await uploader({
+						connectorId: args.connectorId,
+						content: createReadStream(args.filePath, {
+							highWaterMark: 1024 * 1024,
+						}),
+						mimeType: contentTypeForFileName(args.fileName),
+						recordKey: contentSha256,
+						stream: "photos",
+					})
+				: null;
+			return {
+				blobRef,
+				contentSha256,
+				hydrationError: null,
+				hydrationStatus: blobRef ? "hydrated" : "unavailable",
+				sizeBytes,
+			};
+		} catch (err) {
+			const retryable =
+				sizeRefused ||
+				(err instanceof ReferenceBlobUploadFailure &&
+					(err.kind === "transport" ||
+						err.kind === "http_5xx" ||
+						(err.kind === "http_4xx" && retryableHttp)));
+			return {
+				blobRef: null,
+				contentSha256,
+				hydrationError: sanitizeHydrationError(
+					err instanceof Error ? err.message : String(err),
+				),
+				hydrationStatus: "failed",
+				...(retryable ? { retryable: true as const } : {}),
+				...(sizeRefused ? { sizeRefused: true as const } : {}),
+				sizeBytes,
+			};
+		}
+	} catch (err) {
+		return {
+			blobRef: null,
+			contentSha256: null,
+			hydrationError: sanitizeHydrationError(
+				err instanceof Error ? err.message : String(err),
+			),
+			hydrationStatus: "failed",
+			sizeBytes: null,
+		};
+	}
+}
+
 runConnector({
 	name: "apple_photos",
 	validateRecord,
@@ -322,10 +438,10 @@ runConnector({
 		let fileCount = 0;
 		let retryableUploads = 0;
 		let rejectedUploads = 0;
+		const sizeRefusedIds: string[] = [];
 		const unreadableStats = { count: 0 };
 		let unreadableFiles = 0;
 		const unsupported = new Map<string, number>();
-		const maxBytes = resolveMaxMediaBytes(MAX_PHOTO_BYTES_ENV);
 
 		const reportBlobUploadGap = makeBlobUploadGapReporter({
 			connector: "apple_photos",
@@ -342,22 +458,22 @@ runConnector({
 		for await (const file of walkDir(dir, unsupported, unreadableStats)) {
 			fileCount += 1;
 			const filename = basename(file.path);
-			const hydration = await hydratePhotoMediaBytes({
+			const hydration = await hydratePhotoOriginal({
 				connectorId: CONNECTOR_ID,
 				fileName: filename,
 				filePath: file.path,
-				maxBytes,
-				stream: "photos",
 			});
 			if (hydration.hydrationStatus === "unavailable") {
 				await reportBlobUploadGap();
 			}
-			if (hydration.hydrationStatus === "failed") {
+			const record = buildPhotoRecord(file, filename, hydration);
+			if (hydration.sizeRefused) {
+				sizeRefusedIds.push(record.id);
+			} else if (hydration.hydrationStatus === "failed") {
 				if (hydration.contentSha256 === null) unreadableFiles += 1;
 				else if (hydration.retryable) retryableUploads += 1;
 				else rejectedUploads += 1;
 			}
-			const record = buildPhotoRecord(file, filename, hydration);
 			latest = advanceCursor(latest, file.mtimeIso);
 			await emitRecord("photos", { ...record });
 
@@ -378,6 +494,21 @@ runConnector({
 			pass: "emit",
 			phase: "emit",
 		});
+		const pendingPhotoIds = [...new Set(sizeRefusedIds)].sort();
+		if (pendingPhotoIds.length > 0) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "photos",
+				reason: "photo_blob_upload_too_large",
+				message:
+					"Some photos or videos are larger than this service accepts, so their originals were not uploaded yet.",
+				diagnostics: {
+					record_ids: pendingPhotoIds,
+					size_refused_count: pendingPhotoIds.length,
+				},
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			});
+		}
 		if (retryableUploads > 0) {
 			await emit({
 				type: "SKIP_RESULT",
@@ -412,7 +543,11 @@ runConnector({
 			});
 		}
 		const hasHydrationGaps =
-			retryableUploads + rejectedUploads + unreadableFiles > 0;
+			retryableUploads +
+				rejectedUploads +
+				unreadableFiles +
+				pendingPhotoIds.length >
+			0;
 		const count = [...unsupported.values()].reduce((sum, n) => sum + n, 0);
 		if (count > 0) {
 			const details = [...unsupported.keys()]
@@ -430,26 +565,39 @@ runConnector({
 			filesSkipped: count,
 			retryableUploads,
 			rejectedUploads,
+			sizeRefusedUploads: pendingPhotoIds.length,
 			unreadableFiles,
 			reason:
 				rejectedUploads > 0
 					? "blob_upload_needs_attention"
-					: unreadableFiles > 0
-						? "file_read_incomplete"
-						: retryableUploads > 0
-							? "blob_upload_incomplete"
-							: count > 0
-								? "unsupported_extensions"
-								: "collected",
+					: pendingPhotoIds.length > 0
+						? "blob_upload_too_large"
+						: unreadableFiles > 0
+							? "file_read_incomplete"
+							: retryableUploads > 0
+								? "blob_upload_incomplete"
+								: count > 0
+									? "unsupported_extensions"
+									: "collected",
 			status: hasHydrationGaps || count > 0 ? "partial" : "collected",
 		});
 
-		if (hasHydrationGaps) return;
+		// Other gaps hold the checkpoint so the next run retries. A size
+		// refusal is saved instead: the checkpoint carries the refused
+		// record ids as pending, and because every run re-reads the whole
+		// export snapshot those originals are retried next run and drop
+		// off the list once they upload.
+		if (hasHydrationGaps && pendingPhotoIds.length === 0) return;
 
 		await emit({
 			type: "STATE",
 			stream: "photos",
-			cursor: { last_modified: latest },
+			cursor: {
+				last_modified: latest,
+				...(pendingPhotoIds.length > 0
+					? { pending_photo_ids: pendingPhotoIds }
+					: {}),
+			},
 		});
 	},
 });

@@ -4010,7 +4010,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.38",
+				"version": "0.1.39",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -15033,7 +15033,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
