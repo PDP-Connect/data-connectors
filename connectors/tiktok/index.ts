@@ -2702,7 +2702,7 @@ export async function collectTikTok(
 					read: head.walk.read,
 					total: null,
 					unreadable: head.walk.unreadable,
-					failedFields: head.walk.failedFields,
+					failedFields: head.walk.failedFields ?? [],
 				});
 				await emitDeferred(
 					stream,

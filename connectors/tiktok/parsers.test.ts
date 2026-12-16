@@ -3253,7 +3253,10 @@ test("resume: an unreadable likes entry before the page cap fails instead of def
 		...LIKED,
 		hasMore: true,
 		cursor: "1781900000000",
-		itemList: [{ ...i1, id: "21" }, { id: "not-a-number", createTime: 1 }],
+		itemList: [
+			{ ...i1, id: "21" },
+			{ id: "not-a-number", createTime: 1 },
+		],
 	};
 	const first = fakePage((call) =>
 		call.path === "/api/favorite/item_list/" ? ok(page1) : standardAnswer(call),
