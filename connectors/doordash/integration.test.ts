@@ -765,15 +765,24 @@ test("an unrecognized successful page stays incomplete after an explicit empty p
 		{ body: { data: { unexpected: [] } } },
 		{ body: graphqlEnvelope([]) },
 	]);
-	await collectAllStreams(makeCtx(harness, [...streams], page), async () => undefined);
+	await collectAllStreams(
+		makeCtx(harness, [...streams], page),
+		async () => undefined,
+	);
 	assert.deepEqual(
-		harness.emitted.filter((row) => row.stream === "orders").map((row) => row.data.id),
+		harness.emitted
+			.filter((row) => row.stream === "orders")
+			.map((row) => row.data.id),
 		["visible"],
 	);
 	assert.deepEqual(
 		harness.protocolMessages
 			.filter((message) => message.type === "SKIP_RESULT")
-			.map(({ stream, reason, diagnostics }) => [stream, reason, diagnostics?.page_index]),
+			.map(({ stream, reason, diagnostics }) => [
+				stream,
+				reason,
+				(diagnostics as { page_index?: number } | undefined)?.page_index,
+			]),
 		streams.map((stream) => [stream, "doordash_orders_response_unreadable", 1]),
 	);
 	assert.equal(

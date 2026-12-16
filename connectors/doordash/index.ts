@@ -263,10 +263,14 @@ export async function collectOrderNodes(args: {
 	const initialPayload =
 		initialBody.kind === "body" ? initialBody.body : undefined;
 	const initialPartial = reportsGraphqlErrors(initialPayload);
-	const initialOrders = initialBody.kind === "body"
-		? parseOrdersResponse(initialPayload, initialPartial)
-		: undefined;
-	const initialUnreadable = initialBody.kind === "unreadable" || initialPartial || initialOrders?.recognized === false;
+	const initialOrders =
+		initialBody.kind === "body"
+			? parseOrdersResponse(initialPayload, initialPartial)
+			: undefined;
+	const initialUnreadable =
+		initialBody.kind === "unreadable" ||
+		initialPartial ||
+		initialOrders?.recognized === false;
 	const initialMissing = initialBody.kind === "none";
 	if (initialOrders) {
 		invalidMembers += initialOrders.invalidMembers;
