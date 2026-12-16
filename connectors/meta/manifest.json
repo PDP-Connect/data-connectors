@@ -13,7 +13,7 @@
 	"display_name": "Instagram (Meta)",
 	"brand": {
 		"icon": "icon.svg",
-		"background_color": "#E1306C"
+		"background_color": "#FF0069"
 	},
 	"runtime_requirements": {
 		"bindings": {
