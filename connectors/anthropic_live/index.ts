@@ -61,8 +61,10 @@
  *     runs from a saved resume position (offset plus the last conversation
  *     listed before it, so a shifted list is detected); each run reports
  *     deferred until the whole list has been read, instead of skipping its
- *     oldest conversations. Conversations that arrive during a drain wait
- *     for the next drain.
+ *     oldest conversations. A run resuming a drain first reads a bounded
+ *     pass from the head of the list, so a conversation that arrived or
+ *     changed during the drain is read on that run, before the older
+ *     history continues; a run that is not resuming makes no extra request.
  *   - The list is paged by offset. A list of more than one page is read
  *     again until two reads agree, at most LIST_PASSES reads; then the run
  *     fails, retryable, with no checkpoint (see listConversations). An owner
@@ -1094,8 +1096,10 @@ interface ListedConversation extends ListKey {
  * a list that shifted between runs is detected and re-aligned rather than
  * skipped. `segment_read_through` is the last conversation of the current
  * segment actually read (null for a fresh segment). `drain_through` is the
- * newest conversation when the drain started; it never moves during the
- * drain, so conversations arriving mid-drain are read by the next drain.
+ * newest conversation the drain has covered: it starts as the head when
+ * the drain started and moves only when a resumed run's bounded head pass
+ * reaches it contiguously and every newer conversation in that pass was
+ * read, so a gap at the head is never checkpointed past.
  */
 interface ListResume {
 	offset: number;
@@ -1707,6 +1711,10 @@ export async function runConversationStreams(
 		segmentNextOffset: number;
 		segmentBoundary: ListKey | null;
 		segmentStart: number;
+		/** Newer-than-`drain_through` conversations read first this run,
+		 *  and the head they cover when the head pass was contiguous. */
+		headCount: number;
+		headThrough: ListKey | null;
 	} | null = null;
 	// Anchored before the list read: the budget covers the conversation phase.
 	const budget = new RunBudget({ maxWallClockMs: maxRunWallClockMs() });
@@ -1781,6 +1789,7 @@ export async function runConversationStreams(
 						: null;
 			}
 		}
+		const resumedDrain = shared !== null;
 		const segmentStart = shared?.offset ?? 0;
 		const segment = await listSegment(
 			ctx,
@@ -1811,6 +1820,43 @@ export async function runConversationStreams(
 			}
 		}
 		if (drainActive && shared !== null) {
+			// A resumed drain (not one starting now, whose segment already
+			// is the head) also reads a bounded pass from the head, down
+			// to `drain_through`, so new or updated conversations arrive
+			// on this run instead of after the history finishes. The
+			// historical position above is untouched by this pass.
+			let headItems: ListedConversation[] = [];
+			let headThrough: ListKey | null = null;
+			if (resumedDrain) {
+				const head = await listSegment(
+					ctx,
+					orgPath,
+					shared.drain_through.update_time,
+					0,
+				);
+				const newer = head.items.filter(
+					(item) => compareKeys(item, shared.drain_through) > 0,
+				);
+				const contiguous =
+					head.complete ||
+					head.items.some(
+						(item) => compareKeys(item, shared.drain_through) <= 0,
+					);
+				if (contiguous && newer.length > 0) {
+					const newest = newer.reduce((best, item) =>
+						compareKeys(item, best) > 0 ? item : best,
+					);
+					headThrough = {
+						update_time: newest.update_time,
+						id: newest.id,
+					};
+				}
+				// Newest first, so a per-run cap or budget still reads the
+				// newest arrival before the older history.
+				headItems = newer
+					.filter((item) => plans.some((plan) => needs(plan, item)))
+					.sort((a, b) => compareKeys(b, a));
+			}
 			drain = {
 				resume: shared,
 				participating,
@@ -1818,6 +1864,8 @@ export async function runConversationStreams(
 				segmentNextOffset: segment.nextOffset,
 				segmentBoundary: segment.boundary,
 				segmentStart,
+				headCount: headItems.length,
+				headThrough,
 			};
 			for (const plan of plans) {
 				if (participating.has(plan.stream)) {
@@ -1825,7 +1873,7 @@ export async function runConversationStreams(
 				}
 			}
 			const { drain_through, segment_read_through } = shared;
-			changed = segment.items
+			const historical = segment.items
 				.filter(
 					(item) =>
 						plans.some((plan) => needs(plan, item)) &&
@@ -1834,6 +1882,7 @@ export async function runConversationStreams(
 							compareKeys(item, segment_read_through) > 0),
 				)
 				.sort(compareKeys);
+			changed = [...headItems, ...historical];
 		} else {
 			// The whole list fits in one segment again: any stale resume
 			// position is cleared and the normal cursors govern.
@@ -1926,11 +1975,17 @@ export async function runConversationStreams(
 			if (drain) {
 				// Mid-drain, read_through must not advance: this segment is
 				// newer than the unseen older history, so advancing would
-				// skip it. Segment progress is checkpointed instead.
-				drain.resume.segment_read_through = {
-					update_time: item.update_time,
-					id: item.id,
-				};
+				// skip it. Segment progress is checkpointed instead. A
+				// head-pass conversation is not segment progress: it must
+				// not move the historical position, and `drain_through`
+				// moves only once the whole head pass was read (below),
+				// so stopping mid-head re-reads it rather than skipping.
+				if (compareKeys(item, drain.resume.drain_through) <= 0) {
+					drain.resume.segment_read_through = {
+						update_time: item.update_time,
+						id: item.id,
+					};
+				}
 				for (const plan of plans) {
 					if (drain.participating.has(plan.stream)) {
 						plan.listResume = { ...drain.resume };
@@ -1992,6 +2047,12 @@ export async function runConversationStreams(
 
 	if (drain) {
 		const { resume, participating } = drain;
+		// Head items come first in `changed`, so this many read means the
+		// whole contiguous head pass was read and its head is covered.
+		const coveredThrough =
+			drain.headThrough !== null && readCount >= drain.headCount
+				? drain.headThrough
+				: resume.drain_through;
 		const syncResume = (next: ListResume) => {
 			for (const plan of plans) {
 				if (participating.has(plan.stream)) plan.listResume = { ...next };
@@ -2000,7 +2061,11 @@ export async function runConversationStreams(
 		if (changed.length > readCount) {
 			// The detail budget stopped mid-segment: resume this segment,
 			// past the last conversation actually read.
-			syncResume({ ...resume, offset: drain.segmentStart });
+			syncResume({
+				...resume,
+				offset: drain.segmentStart,
+				drain_through: coveredThrough,
+			});
 			for (const plan of plans) {
 				await skip(
 					ctx,
@@ -2016,7 +2081,7 @@ export async function runConversationStreams(
 				offset: drain.segmentNextOffset,
 				boundary: drain.segmentBoundary ?? resume.boundary,
 				segment_read_through: null,
-				drain_through: resume.drain_through,
+				drain_through: coveredThrough,
 			});
 			for (const plan of plans) {
 				await skip(
@@ -2028,17 +2093,17 @@ export async function runConversationStreams(
 				);
 			}
 		} else {
-			// Drain complete: participating streams advance to the head the
-			// drain started from. emitted_through never advances here, so
+			// Drain complete: participating streams advance to the newest
+			// head the drain covered. emitted_through never advances here, so
 			// messages read during the drain may be emitted again later.
 			for (const plan of plans) {
 				if (!participating.has(plan.stream)) continue;
 				plan.listResume = null;
 				if (
 					plan.readThrough === null ||
-					compareKeys(resume.drain_through, plan.readThrough) > 0
+					compareKeys(coveredThrough, plan.readThrough) > 0
 				) {
-					plan.readThrough = { ...resume.drain_through };
+					plan.readThrough = { ...coveredThrough };
 				}
 			}
 		}
