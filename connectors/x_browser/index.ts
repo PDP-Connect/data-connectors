@@ -1970,7 +1970,8 @@ function nextCursor(
 			(outcome.end === "reached_known" && stored.complete);
 		history[view] = {
 			resume_after_id: outcome.resumeAfterId ?? stored.resumeAfterId,
-			complete: reachedEnd && outcome.failure === null && outcome.unreadable === 0,
+			complete:
+				reachedEnd && outcome.failure === null && outcome.unreadable === 0,
 		};
 	}
 	if (stream === POSTS_STREAM) {
@@ -2079,7 +2080,10 @@ async function finishStream(
 			message: BUDGET_STOP_MESSAGE,
 		};
 	}
-	if ((failure === null || failure.reason === "run_budget_reached") && counts.unreadable) {
+	if (
+		(failure === null || failure.reason === "run_budget_reached") &&
+		counts.unreadable
+	) {
 		failure = {
 			reason: "records_unreadable",
 			message: `${counts.unreadable} of your ${stream} had no usable id, author or date and ${counts.unreadable === 1 ? "was" : "were"} skipped.`,
