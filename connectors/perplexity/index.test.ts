@@ -3127,10 +3127,37 @@ test("resume: a list longer than the budget drains over two runs with a new thre
 			.filter((r) => r.stream === "conversations")
 			.map((r) => r.data.id);
 		assert.equal(firstIds.length, 40);
-		assert.ok(first.failures.length > 0, "incomplete list stays incomplete");
+		// The budget stop is a deferred skip, not a stream failure, so the
+		// saved position is checkpointed on every host (the phone host can
+		// discard it after a failure) and the next run continues there.
+		assert.deepEqual(first.failures, []);
+		const deferred = first.messages.filter(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				(message as { reason?: string }).reason === "collection_deferred",
+		);
+		assert.deepEqual(
+			deferred.map((message) => message.stream).sort(),
+			["conversations", "messages"],
+		);
+		for (const skip of deferred) {
+			assert.deepEqual(
+				(skip as { recovery_hint?: unknown }).recovery_hint,
+				{ action: "retry_by_runtime", retryable: true },
+			);
+		}
+		const manifest = JSON.parse(
+			readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
+		) as { reason_display_messages: Record<string, string> };
+		assert.equal(
+			typeof manifest.reason_display_messages.collection_deferred,
+			"string",
+		);
 		const cursor = stateCursor(first.messages, "messages");
+		// The resume points at the boundary thread itself, so the next
+		// segment can verify it before trusting the jump.
 		assert.deepEqual(cursor.list_resume, {
-			offset: 40,
+			offset: 39,
 			boundary_id: threadId(40),
 		});
 		ids = [999, ...ids];
@@ -3207,7 +3234,7 @@ test("resume: a thread with more entries than the budget completes over two runs
 		const resume = (cursor.thread_resume as Record<string, { offset: number }>)[
 			threadId(1)
 		];
-		assert.equal(resume?.offset, 20);
+		assert.equal(resume?.offset, 19);
 		assert.equal(
 			(cursor.synced as Record<string, unknown>)[threadId(1)],
 			undefined,
@@ -3221,7 +3248,9 @@ test("resume: a thread with more entries than the budget completes over two runs
 		const secondMsgs = second.records
 			.filter((r) => r.stream === "messages")
 			.map((r) => r.data.id);
-		assert.equal(secondMsgs.length, 10);
+		// The boundary entry is re-read for verification; its two messages
+		// repeat by id and de-duplicate downstream.
+		assert.equal(secondMsgs.length, 12);
 		assert.equal(
 			new Set([...firstMsgs, ...secondMsgs]).size,
 			50,
@@ -3251,5 +3280,199 @@ test("resume: a repeating list page is still an error, not a resume loop", async
 			/repeating the same page/,
 		);
 		assert.ok(listRequests <= 3, `bounded requests, got ${listRequests}`);
+	});
+});
+
+test("resume: a library that shrank under the saved position restarts the drain instead of skipping", async () => {
+	let ids = Array.from({ length: 45 }, (_, i) => i + 1);
+	const serve: typeof fetch = async (input, init) => {
+		const url = new URL(String(input), HOME);
+		if (url.pathname === "/api/auth/session")
+			return Response.json({ user: { id: "synthetic-owner" } });
+		if (url.pathname === "/rest/thread/list_ask_threads") {
+			const offset = (JSON.parse(String(init?.body)) as { offset: number })
+				.offset;
+			return Response.json(
+				ids
+					.slice(offset, offset + PAGE_SIZE)
+					.map((n, i) => threadItem(n, offset + i < ids.length - 1)),
+			);
+		}
+		const slug = url.pathname.split("/").pop() ?? "";
+		return new Response(threadDetail(Number(slug.slice(-12))), {
+			status: 200,
+			headers: { "content-type": "application/json" },
+		});
+	};
+	await withBrowser(serve, async () => {
+		const first = harness(ALL_STREAMS, page());
+		await collectPerplexity(first.ctx, { threadDelayMs: 0, listPageBudget: 2 });
+		const cursor = stateCursor(first.messages, "messages");
+		assert.deepEqual(cursor.list_resume, {
+			offset: 39,
+			boundary_id: threadId(40),
+		});
+		// The fifteen oldest-read threads are deleted between runs: the
+		// saved offset now lands past the end of the shorter library, so
+		// the boundary thread is not on the jumped-to page. The drain
+		// must restart from the head, not complete over head plus empty.
+		ids = ids.slice(15);
+		const second = harness(ALL_STREAMS, page(), { messages: cursor });
+		await collectPerplexity(second.ctx, {
+			threadDelayMs: 0,
+			listPageBudget: 2,
+		});
+		const secondIds = second.records
+			.filter((r) => r.stream === "conversations")
+			.map((r) => r.data.id);
+		assert.equal(secondIds.length, 20);
+		assert.deepEqual(second.failures, []);
+		const secondCursor = stateCursor(second.messages, "messages");
+		assert.deepEqual(secondCursor.list_resume, {
+			offset: 19,
+			boundary_id: threadId(35),
+		});
+		// The restarted drain then finishes: every remaining thread is
+		// covered across the second and third runs and the resume clears.
+		const third = harness(ALL_STREAMS, page(), { messages: secondCursor });
+		await collectPerplexity(third.ctx, {
+			threadDelayMs: 0,
+			listPageBudget: 2,
+		});
+		const thirdIds = third.records
+			.filter((r) => r.stream === "conversations")
+			.map((r) => r.data.id);
+		assert.equal(new Set([...secondIds, ...thirdIds]).size, 30);
+		assert.equal(
+			stateCursor(third.messages, "messages").list_resume,
+			undefined,
+		);
+		assert.deepEqual(third.failures, []);
+	});
+});
+
+test("resume: a thread that shrank under the saved entry position restarts instead of skipping entries", async () => {
+	const totalEntries = 25;
+	let entryNumbers = Array.from({ length: totalEntries }, (_, i) => i + 1);
+	const entry = (i: number) => ({
+		uuid: entryId(100 + i),
+		status: "COMPLETED",
+		context_uuid: threadId(1),
+		query_str: `Synthetic question ${i}?`,
+		entry_created_datetime: entryStamp(i),
+		entry_updated_datetime: entryStamp(i),
+		display_model: "sonar",
+		blocks: [
+			{
+				intended_usage: "ask_text",
+				markdown_block: { answer: `Synthetic answer ${i}.` },
+			},
+		],
+	});
+	const serve: typeof fetch = async (input) => {
+		const url = new URL(String(input), HOME);
+		if (url.pathname === "/api/auth/session")
+			return Response.json({ user: { id: "synthetic-owner" } });
+		if (url.pathname === "/rest/thread/list_ask_threads") {
+			// The list still reports the same count and update time, so the
+			// saved entry position is trusted unless its boundary is checked.
+			return Response.json([
+				{ ...threadItem(1, false), query_count: totalEntries },
+			]);
+		}
+		const offset = Number(url.searchParams.get("offset") ?? 0);
+		const limit = Number(url.searchParams.get("limit") ?? 10);
+		const entries = entryNumbers
+			.slice(offset, offset + limit)
+			.map((i) => entry(i));
+		return Response.json({
+			status: "COMPLETED",
+			entries,
+			has_next_page: offset + entries.length < entryNumbers.length,
+		});
+	};
+	await withBrowser(serve, async () => {
+		const first = harness(ALL_STREAMS, page());
+		await collectPerplexity(first.ctx, {
+			threadDelayMs: 0,
+			threadPageBudget: 2,
+		});
+		const cursor = stateCursor(first.messages, "messages");
+		// The first five entries are deleted between runs; the saved
+		// offset now lands on the last entry and its boundary entry is
+		// not on that page, so the thread restarts from its first entry
+		// rather than skipping the entries that shifted above the offset.
+		entryNumbers = entryNumbers.slice(5);
+		const second = harness(ALL_STREAMS, page(), { messages: cursor });
+		await collectPerplexity(second.ctx, {
+			threadDelayMs: 0,
+			threadPageBudget: 2,
+		});
+		const secondMsgs = second.records
+			.filter((r) => r.stream === "messages")
+			.map((r) => r.data.id);
+		assert.ok(
+			secondMsgs.some((id) => String(id).includes(entryId(106))),
+			"restarted thread re-reads the shifted entries",
+		);
+		const secondCursor = stateCursor(second.messages, "messages");
+		const third = harness(ALL_STREAMS, page(), { messages: secondCursor });
+		await collectPerplexity(third.ctx, {
+			threadDelayMs: 0,
+			threadPageBudget: 2,
+		});
+		const done = stateCursor(third.messages, "messages");
+		assert.equal(done.thread_resume, undefined);
+		assert.ok((done.synced as Record<string, unknown>)[threadId(1)]);
+	});
+});
+
+test("resume: an unreadable list row over budget still saves the resume position", async () => {
+	const ids = Array.from({ length: 45 }, (_, i) => i + 1);
+	const serve: typeof fetch = async (input, init) => {
+		const url = new URL(String(input), HOME);
+		if (url.pathname === "/api/auth/session")
+			return Response.json({ user: { id: "synthetic-owner" } });
+		if (url.pathname === "/rest/thread/list_ask_threads") {
+			const offset = (JSON.parse(String(init?.body)) as { offset: number })
+				.offset;
+			return Response.json(
+				ids.slice(offset, offset + PAGE_SIZE).map((n, i) => {
+					const item = threadItem(n, offset + i < ids.length - 1);
+					return n === 5
+						? { ...item, context_uuid: undefined, uuid: undefined }
+						: item;
+				}),
+			);
+		}
+		const slug = url.pathname.split("/").pop() ?? "";
+		return new Response(threadDetail(Number(slug.slice(-12))), {
+			status: 200,
+			headers: { "content-type": "application/json" },
+		});
+	};
+	await withBrowser(serve, async () => {
+		const first = harness(ALL_STREAMS, page());
+		await collectPerplexity(first.ctx, { threadDelayMs: 0, listPageBudget: 2 });
+		// The streams still fail for the unreadable row, but the budget
+		// checkpoint is kept so the tail is reached on the next run.
+		assert.equal(first.failures.length, 2);
+		const cursor = stateCursor(first.messages, "messages");
+		assert.deepEqual(cursor.list_resume, {
+			offset: 39,
+			boundary_id: threadId(40),
+		});
+		const second = harness(ALL_STREAMS, page(), { messages: cursor });
+		await collectPerplexity(second.ctx, {
+			threadDelayMs: 0,
+			listPageBudget: 2,
+		});
+		const secondIds = second.records
+			.filter((r) => r.stream === "conversations")
+			.map((r) => r.data.id);
+		for (const n of [41, 42, 43, 44, 45]) {
+			assert.ok(secondIds.includes(threadId(n)), `tail thread ${n} reached`);
+		}
+		assert.ok(second.failures.length > 0, "unreadable row still fails");
 	});
 });
