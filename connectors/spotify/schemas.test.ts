@@ -203,7 +203,7 @@ test("saved_tracks schema accepts a compilation with album artists distinct from
 	assert.ok(result.success, JSON.stringify(result.error?.issues));
 });
 
-test("saved_tracks schema preserves a row with no URI identity or save date", () => {
+test("saved_tracks schema rejects a row with no URI identity (primary key must be a string)", () => {
 	const result = savedTracksSchema.safeParse({
 		...SAVED_TRACK_RECORD,
 		id: null,
@@ -211,7 +211,7 @@ test("saved_tracks schema preserves a row with no URI identity or save date", ()
 		added_at: null,
 		uri: "",
 	});
-	assert.ok(result.success, JSON.stringify(result.error?.issues));
+	assert.equal(result.success, false);
 });
 
 test("top_artists schema accepts a record whose genres field is absent", () => {

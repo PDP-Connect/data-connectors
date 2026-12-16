@@ -135,7 +135,18 @@ export const orderItemSchema = z.object({
 	url: z.url().nullable(),
 	unit_price: currencyStringSchema,
 	unit_price_cents: centsSchema,
-	quantity: z.number().positive().max(999),
+	line_total: currencyStringSchema,
+	line_total_cents: centsSchema,
+	price_per_weight_unit: currencyStringSchema,
+	price_per_weight_unit_cents: centsSchema,
+	weight_quantity: z.number().positive().nullable(),
+	weight_unit: z.enum(["lb", "oz", "kg", "g"]).nullable(),
+	currency: z
+		.string()
+		.regex(/^[A-Z]{3}$/, "currency must be an ISO 4217 code")
+		.nullable(),
+	// Counted units only (a weighed item is 1); weight lives in weight_quantity.
+	quantity: z.number().int().positive().max(999),
 	seller: z.string().min(1).max(120).nullable(),
 	item_image_url: z.string().nullable(),
 	returned: z.boolean(),
