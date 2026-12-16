@@ -1782,8 +1782,16 @@ test("at most 25 servers are searched in a run; the queue carries the rest", asy
 		ids.slice(25),
 	);
 	assert.equal(second.of("messages").length, 5);
-	// Every server has now been searched, so the rotation is not a shortfall.
-	assert.deepEqual(second.skips(), []);
+	// Five known servers were not reached this run, so it is not complete even
+	// though every server now has a cursor; rotation reads them next.
+	assert.deepEqual(
+		second.skips().map((skip) => skip.reason),
+		["discord_run_limit_deferred"],
+	);
+	assert.deepEqual(
+		(second.cursor("messages") as { queue: string[] }).queue.slice(0, 5),
+		ids.slice(20, 25),
+	);
 });
 
 test("a server over budget moves to the back so every other is read first", async () => {

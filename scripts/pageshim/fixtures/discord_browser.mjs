@@ -180,7 +180,8 @@ function api(url, request) {
 			url.searchParams.get("offset") !== "0"
 		)
 			return json(searchEmpty);
-		if (search[1] === behaviour.newMessageGuild) return json(recentSearchPage(3_600_000));
+		if (search[1] === behaviour.newMessageGuild)
+			return json(recentSearchPage(3_600_000));
 		return json(search[1] === guilds[0].id ? recentSearchPage() : searchEmpty);
 	}
 	return json({ message: "404: Not Found", code: 0 }, 404);

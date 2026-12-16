@@ -1911,14 +1911,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/discord_browser/index.test.ts",
-			line: 2125,
+			line: 2133,
 			column: 5,
 			category: "test_assertion_sequencing",
 			note: "Each run continues from the previous run's cursor, so the runs are sequential by design.",
 		},
 		{
 			path: "connectors/discord_browser/index.test.ts",
-			line: 2196,
+			line: 2204,
 			column: 6,
 			category: "test_assertion_sequencing",
 			note: "Each run continues from the previous run's cursor, so the runs are sequential by design.",
