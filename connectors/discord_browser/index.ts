@@ -1378,7 +1378,7 @@ export async function collectDiscordBrowser(
 		...searched,
 	];
 	const waiting = queue.filter(
-		(id) => cursors[id] === undefined || (cursors[id]?.resume?.length ?? 0) > 0,
+		(id) => !searchedSet.has(id) || cursors[id] === undefined || (cursors[id]?.resume?.length ?? 0) > 0,
 	).length;
 
 	if (stop) {

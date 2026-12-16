@@ -3730,6 +3730,7 @@ test("discord_browser: a run that stops at its server limit resumes from the sav
 			connector: "discord_browser",
 			outfile: join(out, "discord_browser-resume.js"),
 		});
+		let runNumber = 0;
 		const run = (initialState) => {
 			apiRequests.length = 0;
 			return runHarness({
@@ -3740,7 +3741,7 @@ test("discord_browser: a run that stops at its server limit resumes from the sav
 				timerScale: 0.01,
 				gotoDelayMs: 100,
 				resultStreaming: true,
-				resultSpoolDirectory: join(out, `discord_browser-resume-${initialState ? "two" : "one"}`),
+				resultSpoolDirectory: join(out, `discord_browser-resume-${++runNumber}`),
 			});
 		};
 		const searched = () =>
@@ -3773,6 +3774,27 @@ test("discord_browser: a run that stops at its server limit resumes from the sav
 		const after = second.states["discord.messages"];
 		assert.ok(after, "run 2 saves the queue it advanced");
 		assert.notDeepEqual(after.queue, cursor.queue);
+		assert.equal(Object.keys(after.servers).length, 30, "the two initial runs must establish every server cursor");
+
+		// A later sync is still partial if a *previously* covered server is skipped now.
+		const changedServer = after.queue.at(-1);
+		assert.ok(changedServer);
+		configure({ newMessageGuild: changedServer });
+		const third = await run(second.states);
+		assert.deepEqual(third.ret, { ok: true }, third.log.slice(-20).join("\n"));
+		const thirdSearched = searched();
+		assert.equal(thirdSearched.length, 25);
+		assert.equal(thirdSearched.includes(changedServer), false);
+		const deferred = third.streamDone.errors.find((e) => e.scope === "discord.messages");
+		assert.equal(deferred?.code, "discord_run_limit_deferred");
+		assert.deepEqual(deferred.recovery_hint, { action: "retry_by_runtime", retryable: true });
+		const deferredCursor = third.states["discord.messages"];
+		assert.ok(deferredCursor);
+		assert.deepEqual(deferredCursor.servers[changedServer], after.servers[changedServer]);
+		const fourth = await run(third.states);
+		assert.deepEqual(fourth.ret, { ok: true }, fourth.log.slice(-20).join("\n"));
+		assert.ok(searched().slice(0, 5).includes(changedServer));
+		assert.notDeepEqual(fourth.states["discord.messages"]?.servers[changedServer], after.servers[changedServer]);
 	} finally {
 		reset();
 	}
