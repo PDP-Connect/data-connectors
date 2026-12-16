@@ -24,6 +24,8 @@ export interface AmazonStore {
 	name: string;
 	/** Lowercase ISO alpha-2 of the store's home country. */
 	country: string;
+	/** ISO 4217 currency the store prices in (`USD`, `CAD`, `EUR`, ...). */
+	currency: string;
 	/** `openid.assoc_handle` of the store's own sign-in page. */
 	assocHandle: string;
 	/** The store's signed-in token cookie: `at-main` on amazon.com, `at-acb<xx>` elsewhere. */
@@ -35,6 +37,7 @@ export interface AmazonStore {
 function store(
 	id: string,
 	country: string,
+	currency: string,
 	assocHandle: string,
 	authCookie: string,
 	postal: RegExp,
@@ -46,6 +49,7 @@ function store(
 		origin: `https://${host}`,
 		name: `amazon.${id}`,
 		country,
+		currency,
 		assocHandle,
 		authCookie,
 		postal,
@@ -66,18 +70,18 @@ const IN_PIN_RE = /\b(\d{3})\s?(\d{3})\b/;
 const BR_CEP_RE = /\b(\d{5})-?(\d{3})\b/;
 
 export const AMAZON_STORES: readonly AmazonStore[] = Object.freeze([
-	store("com", "us", "usflex", "at-main", US_ZIP_RE),
-	store("ca", "ca", "caflex", "at-acbca", CA_POSTAL_RE),
-	store("co.uk", "gb", "gbflex", "at-acbuk", UK_POSTCODE_RE),
-	store("de", "de", "deflex", "at-acbde", FIVE_DIGIT_RE),
-	store("fr", "fr", "frflex", "at-acbfr", FIVE_DIGIT_RE),
-	store("it", "it", "itflex", "at-acbit", FIVE_DIGIT_RE),
-	store("es", "es", "esflex", "at-acbes", FIVE_DIGIT_RE),
-	store("com.au", "au", "auflex", "at-acbau", AU_POSTCODE_RE),
-	store("co.jp", "jp", "jpflex", "at-acbjp", JP_POSTAL_RE),
-	store("in", "in", "inflex", "at-acbin", IN_PIN_RE),
-	store("com.mx", "mx", "mxflex", "at-acbmx", FIVE_DIGIT_RE),
-	store("com.br", "br", "brflex", "at-acbbr", BR_CEP_RE),
+	store("com", "us", "USD", "usflex", "at-main", US_ZIP_RE),
+	store("ca", "ca", "CAD", "caflex", "at-acbca", CA_POSTAL_RE),
+	store("co.uk", "gb", "GBP", "gbflex", "at-acbuk", UK_POSTCODE_RE),
+	store("de", "de", "EUR", "deflex", "at-acbde", FIVE_DIGIT_RE),
+	store("fr", "fr", "EUR", "frflex", "at-acbfr", FIVE_DIGIT_RE),
+	store("it", "it", "EUR", "itflex", "at-acbit", FIVE_DIGIT_RE),
+	store("es", "es", "EUR", "esflex", "at-acbes", FIVE_DIGIT_RE),
+	store("com.au", "au", "AUD", "auflex", "at-acbau", AU_POSTCODE_RE),
+	store("co.jp", "jp", "JPY", "jpflex", "at-acbjp", JP_POSTAL_RE),
+	store("in", "in", "INR", "inflex", "at-acbin", IN_PIN_RE),
+	store("com.mx", "mx", "MXN", "mxflex", "at-acbmx", FIVE_DIGIT_RE),
+	store("com.br", "br", "BRL", "brflex", "at-acbbr", BR_CEP_RE),
 ]);
 
 // biome-ignore lint/style/noNonNullAssertion: the table above is a literal whose first row is amazon.com.

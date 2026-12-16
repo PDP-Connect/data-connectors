@@ -207,17 +207,21 @@ function baseItem(
 	overrides: Partial<Record<string, unknown>>,
 ): Record<string, unknown> {
 	return {
+		album_id: null,
 		genres: [],
 		id: "item-1",
 		image_url: null,
 		last_played_date: null,
 		library_id: "lib-1",
 		name: "Test Item",
+		parent_id: null,
 		play_count: 0,
 		played: false,
 		production_year: null,
 		provider_ids: null,
 		release_date: null,
+		season_id: null,
+		series_id: null,
 		type: "Movie",
 		...overrides,
 	};

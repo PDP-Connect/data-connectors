@@ -35,9 +35,8 @@
  *     (not a scattered Date.now() read),
  *   - ladder-exhausted SKIP_RESULT carries the last diagnostic (so
  *     the owner can see the failing phase without re-running),
- *   - duplicate index rows dedupe to one record per rowIndex (the
- *     hydration map keys by rowIndex, so a row emitted twice with the
- *     same result emits the same record — verified as non-regression).
+ *   - a statement id listed twice emits one record (coalesced in the
+ *     emit path; winner rules in statements-duplicate-ids.test.ts).
  * Regressing any of these is a real data-integrity bug.
  */
 
@@ -623,14 +622,12 @@ test("buildIndexRows: blank account reference normalizes to null", () => {
 	assert.equal(rows[0]?.account_id, null);
 });
 
-// ─── Invariant 5: dedup — repeated hydration map key yields one emit per row ─
+// ─── Invariant 5: dedup — a repeated statement id yields one emit ─
 
-test("emitStatementRecords: duplicate rowIndex in indexRows emits once per row entry (no hidden dedupe)", async () => {
-	// The helper is faithful to its input — if the same indexRow is passed twice,
-	// it emits twice. Dedup happens at the index-row build layer (via hashId),
-	// not the emit layer. This test pins that contract: regressing it would
-	// either introduce a surprising dedup in the emit path or silently drop
-	// a second occurrence.
+test("emitStatementRecords: the same statement id listed twice emits one record", async () => {
+	// Repeated ids are coalesced in the emit path so the record, the carried
+	// pointers and the coverage verdict describe one copy. The winning-copy
+	// rules are pinned in statements-duplicate-ids.test.ts.
 	const { deps, emitted } = makeHarness();
 	const row = makeIndexRow();
 	const hydration = new Map<number, HydrationResult>([[0, makeHydrationOk()]]);
@@ -641,16 +638,7 @@ test("emitStatementRecords: duplicate rowIndex in indexRows emits once per row e
 	};
 	await emitStatementRecords(deps, [row, row], hydration, summary);
 	const stmts = emitted.filter((r) => r.stream === "statements");
-	assert.equal(
-		stmts.length,
-		2,
-		"each indexRow entry produces one emit; dedup is upstream",
-	);
-	assert.equal(
-		stmts[0]?.data.id,
-		stmts[1]?.data.id,
-		"both emits share the same hashId",
-	);
+	assert.equal(stmts.length, 1, "one emit per distinct statement id");
 });
 
 // ─── Invariant 7: backfill ladder exhausted → SKIP_RESULT shape ──────────

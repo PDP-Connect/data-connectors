@@ -164,14 +164,18 @@ function customChatsForThisInvocation() {
 	return JSON.stringify(sorted.slice(0, limit));
 }
 
-function customMessagesForThisInvocation() {
-	const pool = JSON.parse(
-		process.env.FAKE_GMCLI_MESSAGES_JSON ?? MESSAGES_HEALTHY,
-	);
+function queryMessages(pool) {
 	const conv = convFromArgs();
 	const order = orderFromArgs();
 	const limit = limitFromArgs();
-	const filtered = conv ? pool.filter((m) => m.conversation_id === conv) : pool;
+	const bound = (flag, fallback) => {
+		const index = args.indexOf(flag);
+		return index < 0 ? fallback : Date.parse(args[index + 1]);
+	};
+	const since = bound("--since", Number.NEGATIVE_INFINITY);
+	const until = bound("--until", Number.POSITIVE_INFINITY);
+	const filtered = pool.filter((m) => (!conv || m.conversation_id === conv) &&
+		m.timestamp_ms >= since && m.timestamp_ms <= until);
 	const sign = order === "desc" ? -1 : 1;
 	const sorted = [...filtered].sort((a, b) => {
 		if (a.timestamp_ms !== b.timestamp_ms) {
@@ -183,9 +187,8 @@ function customMessagesForThisInvocation() {
 }
 
 function fullPageMessages() {
-	const limit = limitFromArgs();
-	return JSON.stringify(
-		Array.from({ length: limit }, (_, i) => ({
+	return queryMessages(
+		Array.from({ length: 505 }, (_, i) => ({
 			message_id: `msg_${String(i).padStart(4, "0")}`,
 			conversation_id: "chat_alice",
 			source_platform: "rcs",
@@ -230,12 +233,34 @@ if (isChatsList) {
 }
 
 if (isMessagesList) {
-	if (mode === "malformed_messages") {
+	if (mode === "split_utf8") {
+		const payload = Buffer.from(queryMessages(
+			Array.from({ length: 400 }, (_, i) => ({
+				message_id: `split_${String(i)}`,
+				conversation_id: "chat_alice",
+				body: i === 200 ? "Hello 🙂 世界" : "x".repeat(100),
+				timestamp_ms: 1_754_071_452_000 + i * 1000,
+				is_from_me: false,
+			})),
+		));
+		const emoji = payload.indexOf(Buffer.from("🙂")) + 1;
+		const cjk = payload.indexOf(Buffer.from("世")) + 1;
+		// Flush each byte fragment before sending the rest so the parent
+		// observes ordinary child stdout reads split inside both code points.
+		const write = (chunk) => new Promise((resolve, reject) => {
+			process.stdout.write(chunk, (error) => error ? reject(error) : resolve());
+		});
+		await write(payload.subarray(0, emoji));
+		await new Promise((resolve) => setTimeout(resolve, 75));
+		await write(payload.subarray(emoji, cjk));
+		await new Promise((resolve) => setTimeout(resolve, 75));
+		await write(payload.subarray(cjk));
+	} else if (mode === "malformed_messages") {
 		process.stdout.write(MESSAGES_MALFORMED);
 	} else if (mode === "full_page") {
 		process.stdout.write(fullPageMessages());
 	} else if (mode === "custom") {
-		process.stdout.write(customMessagesForThisInvocation());
+		process.stdout.write(queryMessages(JSON.parse(process.env.FAKE_GMCLI_MESSAGES_JSON ?? MESSAGES_HEALTHY)));
 	} else {
 		process.stdout.write(MESSAGES_HEALTHY);
 	}
