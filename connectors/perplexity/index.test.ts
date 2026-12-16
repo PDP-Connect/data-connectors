@@ -3096,3 +3096,160 @@ test("since: unkeyed list rows older than the cutoff neither fail the streams no
 		assert.ok(stateCursor(h.messages, "messages"));
 	});
 });
+
+test("resume: a list longer than the budget drains over two runs with a new thread between them", async () => {
+	let ids = Array.from({ length: 45 }, (_, i) => i + 1);
+	let listRequests = 0;
+	const serve: typeof fetch = async (input, init) => {
+		const url = new URL(String(input), HOME);
+		if (url.pathname === "/api/auth/session")
+			return Response.json({ user: { id: "synthetic-owner" } });
+		if (url.pathname === "/rest/thread/list_ask_threads") {
+			listRequests += 1;
+			const offset = (JSON.parse(String(init?.body)) as { offset: number })
+				.offset;
+			return Response.json(
+				ids
+					.slice(offset, offset + PAGE_SIZE)
+					.map((n, i) => threadItem(n, offset + i < ids.length - 1)),
+			);
+		}
+		const slug = url.pathname.split("/").pop() ?? "";
+		return new Response(threadDetail(Number(slug.slice(-12))), {
+			status: 200,
+			headers: { "content-type": "application/json" },
+		});
+	};
+	await withBrowser(serve, async () => {
+		const first = harness(ALL_STREAMS, page());
+		await collectPerplexity(first.ctx, { threadDelayMs: 0, listPageBudget: 2 });
+		const firstIds = first.records
+			.filter((r) => r.stream === "conversations")
+			.map((r) => r.data.id);
+		assert.equal(firstIds.length, 40);
+		assert.ok(first.failures.length > 0, "incomplete list stays incomplete");
+		const cursor = stateCursor(first.messages, "messages");
+		assert.deepEqual(cursor.list_resume, {
+			offset: 40,
+			boundary_id: threadId(40),
+		});
+		ids = [999, ...ids];
+		const second = harness(ALL_STREAMS, page(), { messages: cursor });
+		await collectPerplexity(second.ctx, {
+			threadDelayMs: 0,
+			listPageBudget: 2,
+		});
+		const secondIds = second.records
+			.filter((r) => r.stream === "conversations")
+			.map((r) => r.data.id);
+		assert.ok(
+			secondIds.includes(threadId(999)),
+			"head re-read picks up the new thread",
+		);
+		assert.equal(new Set([...firstIds, ...secondIds]).size, 46);
+		assert.equal(
+			stateCursor(second.messages, "messages").list_resume,
+			undefined,
+		);
+		assert.deepEqual(second.failures, []);
+	});
+});
+
+test("resume: a thread with more entries than the budget completes over two runs", async () => {
+	const totalEntries = 25;
+	const entry = (i: number) => ({
+		uuid: entryId(100 + i),
+		status: "COMPLETED",
+		context_uuid: threadId(1),
+		query_str: `Synthetic question ${i}?`,
+		entry_created_datetime: entryStamp(i),
+		entry_updated_datetime: entryStamp(i),
+		display_model: "sonar",
+		blocks: [
+			{
+				intended_usage: "ask_text",
+				markdown_block: { answer: `Synthetic answer ${i}.` },
+			},
+		],
+	});
+	const serve: typeof fetch = async (input) => {
+		const url = new URL(String(input), HOME);
+		if (url.pathname === "/api/auth/session")
+			return Response.json({ user: { id: "synthetic-owner" } });
+		if (url.pathname === "/rest/thread/list_ask_threads") {
+			return Response.json([
+				{ ...threadItem(1, false), query_count: totalEntries },
+			]);
+		}
+		const offset = Number(url.searchParams.get("offset") ?? 0);
+		const limit = Number(url.searchParams.get("limit") ?? 10);
+		const entries = Array.from(
+			{ length: Math.min(limit, totalEntries - offset) },
+			(_, i) => entry(offset + i + 1),
+		);
+		return Response.json({
+			status: "COMPLETED",
+			entries,
+			has_next_page: offset + entries.length < totalEntries,
+		});
+	};
+	await withBrowser(serve, async () => {
+		const first = harness(ALL_STREAMS, page());
+		await collectPerplexity(first.ctx, {
+			threadDelayMs: 0,
+			threadPageBudget: 2,
+		});
+		const firstMsgs = first.records
+			.filter((r) => r.stream === "messages")
+			.map((r) => r.data.id);
+		assert.equal(firstMsgs.length, 40);
+		const cursor = stateCursor(first.messages, "messages");
+		const resume = (cursor.thread_resume as Record<string, { offset: number }>)[
+			threadId(1)
+		];
+		assert.equal(resume?.offset, 20);
+		assert.equal(
+			(cursor.synced as Record<string, unknown>)[threadId(1)],
+			undefined,
+			"not synced until terminal",
+		);
+		const second = harness(ALL_STREAMS, page(), { messages: cursor });
+		await collectPerplexity(second.ctx, {
+			threadDelayMs: 0,
+			threadPageBudget: 2,
+		});
+		const secondMsgs = second.records
+			.filter((r) => r.stream === "messages")
+			.map((r) => r.data.id);
+		assert.equal(secondMsgs.length, 10);
+		assert.equal(
+			new Set([...firstMsgs, ...secondMsgs]).size,
+			50,
+			"no duplicates across the boundary",
+		);
+		const done = stateCursor(second.messages, "messages");
+		assert.equal(done.thread_resume, undefined);
+		assert.ok((done.synced as Record<string, unknown>)[threadId(1)]);
+	});
+});
+
+test("resume: a repeating list page is still an error, not a resume loop", async () => {
+	let listRequests = 0;
+	const serve: typeof fetch = async (input) => {
+		const url = new URL(String(input), HOME);
+		if (url.pathname === "/api/auth/session")
+			return Response.json({ user: { id: "synthetic-owner" } });
+		listRequests += 1;
+		return Response.json(
+			Array.from({ length: PAGE_SIZE }, (_, i) => threadItem(i + 1, true)),
+		);
+	};
+	await withBrowser(serve, async () => {
+		const h = harness(ALL_STREAMS, page());
+		await assert.rejects(
+			collectPerplexity(h.ctx, { threadDelayMs: 0, listPageBudget: 50 }),
+			/repeating the same page/,
+		);
+		assert.ok(listRequests <= 3, `bounded requests, got ${listRequests}`);
+	});
+});
