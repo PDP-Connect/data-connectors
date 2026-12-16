@@ -341,15 +341,12 @@ async function walkSearchPages(
 	options: { maxPages?: number; resume?: SearchResume | null } = {},
 ): Promise<void> {
 	const maxPages = options.maxPages ?? MAX_SEARCH_PAGES;
-	const resume = options.resume ?? null;
 	const seen = new Set<string>();
 	let previousRowSignature: string | null = null;
-	// A resumed walk re-reads the head first, so orders placed since the
-	// saved position was taken are still copied, then continues at the
-	// saved page. Deduplication by order id keeps the overlap (new orders
-	// shift later rows onto later pages) from copying any order twice,
-	// and the shift only ever moves unread rows later, never past the
-	// saved page, so none are skipped.
+	// A saved page number is only the position in the previous view. Orders
+	// can be removed as well as added, so neither a head read nor the final
+	// page proves that a skipped middle was covered. Start at the head and
+	// read each page in order. Stored fingerprints still deduplicate output.
 	let pageNum = 1;
 	let pagesRead = 0;
 	while (true) {
@@ -421,16 +418,14 @@ async function walkSearchPages(
 		if (selectedPage !== null && selectedPage > pageNum)
 			throw servedOtherPage();
 		if (hasNextPage && pagesRead >= maxPages) {
-			// The per-run page budget is spent with pages still behind it:
-			// save where to continue instead of re-walking this prefix on
-			// every later run. The search is still reported incomplete.
+			// This run could not cover all pages. Keep the observed boundary for
+			// diagnostics, not as authority to skip unread pages on the next run.
 			const stopped = new OrderEnumerationUnprovenError(
 				"Whole Foods order search exceeded the page limit before reaching the end",
 			);
 			stopped.searchResume = {
-				boundary_order_id:
-					stubs.at(-1)?.orderId ?? resume?.boundary_order_id ?? null,
-				next_page: pageNum === 1 && resume ? resume.next_page : pageNum + 1,
+				boundary_order_id: stubs.at(-1)?.orderId ?? null,
+				next_page: pageNum + 1,
 			};
 			throw stopped;
 		}
@@ -445,10 +440,8 @@ async function walkSearchPages(
 			}
 			break;
 		}
-		const jumpingToResume =
-			pageNum === 1 && resume !== null && resume.next_page > 2;
-		previousRowSignature = jumpingToResume ? null : rowSignature;
-		pageNum = pageNum === 1 && resume ? resume.next_page : pageNum + 1;
+		previousRowSignature = rowSignature;
+		pageNum += 1;
 		await politeDelay(POLITE_DELAY_MS);
 	}
 }
@@ -1301,9 +1294,8 @@ async function collectOrders(
 			}
 		}
 		if (error.searchResume) {
-			// Save where the order search continues next run. This is a
-			// position only, never a completion: every requested stream
-			// was still reported incomplete above.
+			// Preserve the last observed boundary for compatibility. It is not
+			// permission to skip pages, and the streams are still incomplete.
 			await ctx.emit({
 				type: "STATE",
 				stream: "orders",
@@ -1313,8 +1305,8 @@ async function collectOrders(
 				},
 			});
 		} else if (priorResume && searchReachedEnd) {
-			// The resumed search reached the end, so the saved position is
-			// spent; clear it instead of re-walking the tail every run.
+			// The current walk reached the source's own end after reading from
+			// the head. The old positional marker is no longer needed.
 			await ctx.emit({
 				type: "STATE",
 				stream: "orders",

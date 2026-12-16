@@ -3529,7 +3529,7 @@ test("N7: a malformed detail is that order's failure; the next readable order is
 	}
 });
 
-test("order search stopped at its page budget resumes over two runs with a new order between them", async () => {
+test("order search revalidates the head and middle after a capped walk", async () => {
 	const a = "111-1111111-1111111";
 	const b = "222-2222222-2222222";
 	const c = "333-3333333-3333333";
@@ -3559,8 +3559,8 @@ test("order search stopped at its page budget resumes over two runs with a new o
 		stoppedError.partialStubs.map((s) => s.orderId),
 		[a, b],
 	);
-	// A new order arrives before the next run: the head is re-read, then
-	// the walk continues at the saved page to the terminal page.
+	// A new order arrives. Read every current page, including the old prefix;
+	// the collection's existing fingerprints handle already-emitted orders.
 	const secondRunPages = [
 		searchPage(1, [[fresh, "B012345678"]], true),
 		searchPage(2, [[a, "B012345678"]], true),
@@ -3575,15 +3575,38 @@ test("order search stopped at its page budget resumes over two runs with a new o
 	assert.equal(searchResume, null);
 	assert.deepEqual(
 		stubs.map((s) => s.orderId),
-		[fresh, c, d],
+		[fresh, a, c, d],
 	);
 	const copied = [
 		...stoppedError.partialStubs.map((s) => s.orderId),
 		...stubs.map((s) => s.orderId),
 	];
-	assert.deepEqual([...copied].sort(), [a, b, c, d, fresh].sort());
-	assert.equal(new Set(copied).size, copied.length);
+	assert.deepEqual([...new Set(copied)].sort(), [a, b, c, d, fresh].sort());
 });
+
+test("a saved page does not omit middle orders after search results shift", async () => {
+	const first = "111-0000000-0000000";
+	const middle = "222-0000000-0000000";
+	const tail = "333-0000000-0000000";
+	const newFirst = "444-0000000-0000000";
+	const newSecond = "555-0000000-0000000";
+	const legacyResume = { boundary_order_id: first, next_page: 3 };
+	for (const orders of [
+		[first, middle, tail], // A deletion pulled the first unread order onto page two.
+		[newFirst, newSecond, first, middle, tail], // New orders now span more than the first page.
+	]) {
+		const pages = orders.map((id, index) =>
+			searchPage(index + 1, [[id, "B012345678"]], index + 1 < orders.length),
+		);
+		const result = await discoverOrderStubs(pagedSearch(pages), noProgress, {
+			maxPages: pages.length,
+			resume: legacyResume,
+		});
+		assert.deepEqual(result.stubs.map((stub) => stub.orderId), orders);
+		assert.equal(result.searchResume, null);
+	}
+});
+
 
 test("a nutrition panel at tile 9 resolves on the resumed run", async () => {
 	const tiles: Record<string, string> = {};
