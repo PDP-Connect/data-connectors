@@ -280,7 +280,7 @@ interface ThreadContinuation {
 	/** Resume after this reply (the last one read, or a bound just below the first owed). */
 	after: string;
 	/** Exclusive upper bound of this owed interval; absent for no bound. */
-	latest?: string;
+	latest?: string | undefined;
 }
 
 interface MessagesPlan {
