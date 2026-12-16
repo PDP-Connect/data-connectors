@@ -2065,7 +2065,6 @@ describe("read ownership regressions", () => {
 	});
 });
 
-
 describe("resumable list walks", () => {
 	const cursorOf = (h: Harness): Record<string, unknown> =>
 		(stateFor(h, "friends") as { cursor: Record<string, unknown> }).cursor;
@@ -2080,7 +2079,7 @@ describe("resumable list walks", () => {
 			friendsPage(0, { end_cursor: "cursor-1", has_next_page: true });
 		const h = harness({
 			streams: ["friends"],
-			state: args.state,
+			state: args.state ?? {},
 			pages: {
 				[ME]: meSnapshot,
 				[FRIENDS_URL]: {
@@ -2155,9 +2154,7 @@ describe("resumable list walks", () => {
 			head: headWithNew(),
 			state: { friends: cursorOf(second) },
 			replies: [
-				response(
-					friendsPage(3000, { end_cursor: null, has_next_page: false }),
-				),
+				response(friendsPage(3000, { end_cursor: null, has_next_page: false })),
 			],
 		});
 		assert.deepEqual(third.failures, []);
@@ -2179,14 +2176,25 @@ describe("resumable list walks", () => {
 	it("saves the new contiguous prefix if the old anchor is beyond one budget", async () => {
 		const first = await runFriends({
 			budget: 2,
-			replies: [response(friendsPage(1000, { end_cursor: "cursor-2", has_next_page: true }))],
+			replies: [
+				response(
+					friendsPage(1000, { end_cursor: "cursor-2", has_next_page: true }),
+				),
+			],
 		});
-		const head = friendsPage(4000, { end_cursor: "new-1", has_next_page: true });
+		const head = friendsPage(4000, {
+			end_cursor: "new-1",
+			has_next_page: true,
+		});
 		const second = await runFriends({
 			budget: 2,
 			head,
 			state: { friends: cursorOf(first) },
-			replies: [response(friendsPage(3000, { end_cursor: "new-2", has_next_page: true }))],
+			replies: [
+				response(
+					friendsPage(3000, { end_cursor: "new-2", has_next_page: true }),
+				),
+			],
 		});
 		assert.equal(cursorOf(second).next_cursor, "new-2");
 		assert.ok(second.emitted.some(({ type }) => type === "SKIP_RESULT"));
@@ -2194,7 +2202,11 @@ describe("resumable list walks", () => {
 			budget: 2,
 			head,
 			state: { friends: cursorOf(second) },
-			replies: [response(friendsPage(2000, { end_cursor: "new-3", has_next_page: true }))],
+			replies: [
+				response(
+					friendsPage(2000, { end_cursor: "new-3", has_next_page: true }),
+				),
+			],
 		});
 		assert.deepEqual(third.failures, []);
 		assert.equal(JSON.parse(third.calls[0]?.variables ?? "{}").cursor, "new-2");
@@ -2222,9 +2234,7 @@ describe("resumable list walks", () => {
 				response(
 					friendsPage(1000, { end_cursor: "cursor-2", has_next_page: true }),
 				),
-				response(
-					friendsPage(2000, { end_cursor: null, has_next_page: false }),
-				),
+				response(friendsPage(2000, { end_cursor: null, has_next_page: false })),
 			],
 		});
 		assert.deepEqual(second.failures, []);
@@ -2239,7 +2249,7 @@ describe("resumable list walks", () => {
 	});
 
 	it("still works from an old empty STATE and ignores another account's checkpoint", async () => {
-		for (const state of [
+		const states = [
 			{ friends: {} },
 			{
 				friends: {
@@ -2251,21 +2261,27 @@ describe("resumable list walks", () => {
 					incomplete: true,
 				},
 			},
-		]) {
-			const h = await runFriends({
-				budget: 10,
-				state,
-				replies: [
-					response(
-						friendsPage(1000, { end_cursor: null, has_next_page: false }),
-					),
-				],
-			});
-			assert.deepEqual(h.failures, []);
-			assert.equal(JSON.parse(h.calls[0]?.variables ?? "{}").cursor, "cursor-1");
-			assert.deepEqual(cursorOf(h), {});
-			assert.equal(h.records.length, 6);
-		}
+		];
+		await Promise.all(
+			states.map(async (state) => {
+				const h = await runFriends({
+					budget: 10,
+					state,
+					replies: [
+						response(
+							friendsPage(1000, { end_cursor: null, has_next_page: false }),
+						),
+					],
+				});
+				assert.deepEqual(h.failures, []);
+				assert.equal(
+					JSON.parse(h.calls[0]?.variables ?? "{}").cursor,
+					"cursor-1",
+				);
+				assert.deepEqual(cursorOf(h), {});
+				assert.equal(h.records.length, 6);
+			}),
+		);
 	});
 });
 

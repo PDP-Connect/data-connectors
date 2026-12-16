@@ -29,6 +29,7 @@ import {
 	collectFacebook,
 	type FacebookServices,
 	type GraphqlCall,
+	PAGE_DEADLINES,
 	type PageGraphqlResult,
 	type PageSnapshot,
 	PUSHED_BOUND_SLACK_SECONDS,
@@ -786,7 +787,12 @@ describe("a long list is read to its end", () => {
 			const items = itemsOf(LONG_LIST);
 			// The cursor earlier versions saved on a completed run.
 			const first = longRun(stream, items, { [stream]: {} });
-			await collectFacebook(first.ctx, first.services);
+			await collectFacebook(
+				first.ctx,
+				first.services,
+				PAGE_DEADLINES,
+				LONG_LIST + 10,
+			);
 			assert.deepEqual(first.failures, []);
 			const oldest = itemId(1);
 			assert.ok(
@@ -804,7 +810,12 @@ describe("a long list is read to its end", () => {
 			const second = longRun(stream, [newest, ...items], {
 				[stream]: stateOf(first, stream)?.cursor,
 			});
-			await collectFacebook(second.ctx, second.services);
+			await collectFacebook(
+				second.ctx,
+				second.services,
+				PAGE_DEADLINES,
+				LONG_LIST + 10,
+			);
 			assert.deepEqual(second.failures, []);
 			assert.equal(delivered(second, stream).length, LONG_LIST + 1);
 			assert.ok(delivered(second, stream).includes(newest.id));
@@ -991,7 +1002,13 @@ describe("manifest says what the code does", () => {
 			new URL("./collect.ts", import.meta.url),
 			"utf8",
 		);
-		assert.equal(/ctx\.state\b/.test(source), false);
+		// STATE is read only as a page-budget resume checkpoint, never as an
+		// incremental cursor for new records.
+		for (const match of source.matchAll(/ctx\.state\b/g))
+			assert.match(
+				source.slice(Math.max(0, match.index - 16), match.index),
+				/checkpoint: run\.$/,
+			);
 		for (const stream of manifest.streams) {
 			assert.equal(stream.incremental, false, stream.name);
 			assert.equal(stream.cursor_field, undefined, stream.name);

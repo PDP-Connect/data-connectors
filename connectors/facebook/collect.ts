@@ -363,7 +363,7 @@ interface WalkPlan {
 	/** Raw STATE cursor saved by an earlier run, if any. */
 	checkpoint?: unknown;
 	/** Pages this run may read; defaults to PAGES_PER_RUN. */
-	pagesPerRun?: number;
+	pagesPerRun?: number | undefined;
 	/** Identity of this walk's grant, binding a checkpoint to its scope. */
 	scopeKey: string;
 	/** Skip the server-rendered first page and start at the query's own first page. */
@@ -568,7 +568,7 @@ export async function walkList(
 	let newestId: string | null = null;
 	// With no checkpoint there is no tail to resume: the head is the walk.
 	let metSaved = saved === null;
-	let phase: "head" | "tail" | "restart" = "head";
+	let phase = "head" as "head" | "tail" | "restart";
 	let tailCursorPending = false;
 	let skippedPriorPrefix = false;
 
@@ -674,15 +674,13 @@ export async function walkList(
 			// known re-read rather than a page that adds nothing new.
 			state.cursor = null;
 		}
-		if (pagesUsed >= budget && state.cursor)
-			return incomplete(state.cursor);
+		if (pagesUsed >= budget && state.cursor) return incomplete(state.cursor);
 	}
 
 	const operation = await resolveOperation(services, plan.spec, plan.stream);
 	const match = samePagesMatcher(plan, first);
 	for (let page = 0; ; page += 1) {
-		if (pagesUsed >= budget && state.cursor)
-			return incomplete(state.cursor);
+		if (pagesUsed >= budget && state.cursor) return incomplete(state.cursor);
 		await pause(services, REQUEST_DELAY_MS);
 		const variables = buildVariables({
 			cursor: state.cursor,
@@ -696,8 +694,13 @@ export async function walkList(
 			template: operation.template,
 		});
 		let payload: MergedPayload;
+		let connection: FoundConnection | null;
 		try {
 			payload = await requestPage(services, operation, variables);
+			connection = pickConnection(payload.data, match, plan.spec.prefer);
+			// An error-only reply to a saved cursor is a rejected cursor.
+			if (!connection && phase === "tail" && tailCursorPending)
+				throw missingConnectionError(payload, operation.friendlyName);
 		} catch (error) {
 			if (phase === "tail" && tailCursorPending && !isRunEndingError(error)) {
 				// Facebook rejected the saved cursor (it can expire between
@@ -719,7 +722,6 @@ export async function walkList(
 		}
 		skippedPriorPrefix ||= tailCursorPending;
 		tailCursorPending = false;
-		const connection = pickConnection(payload.data, match, plan.spec.prefer);
 		if (!connection)
 			throw missingConnectionError(payload, operation.friendlyName);
 		assertItemsReadable(plan, payload, connection);
@@ -735,7 +737,7 @@ export async function walkList(
 
 interface StreamRun {
 	ctx: CollectorContext;
-	pagesPerRun?: number;
+	pagesPerRun?: number | undefined;
 	services: FacebookServices;
 	snapshot: PageSnapshot;
 	viewer: Viewer;
@@ -794,7 +796,9 @@ function streamGrant(ctx: CollectorContext, stream: string): StreamGrant {
 	const scope = ctx.requested.get(stream);
 	const resources = scope?.resources;
 	return {
-		fields: Array.isArray(scope?.fields) ? [...scope.fields].map(String).sort() : null,
+		fields: Array.isArray(scope?.fields)
+			? [...scope.fields].map(String).sort()
+			: null,
 		resources:
 			Array.isArray(resources) && resources.length > 0
 				? new Set(resources.map(String))
@@ -886,7 +890,8 @@ async function emitListState(
 			type: "SKIP_RESULT",
 			stream,
 			reason: "facebook_list_deferred",
-			message: "I saved part of this Facebook list and will pick up where I left off.",
+			message:
+				"I saved part of this Facebook list and will pick up where I left off.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	}
