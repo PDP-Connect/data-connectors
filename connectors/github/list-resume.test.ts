@@ -234,9 +234,12 @@ test("repository reconciliation reads an inserted middle row even when saved end
 			pushed_at: `2026-01-0${id}T00:00:00Z`,
 		}));
 		return new Response(JSON.stringify(values), {
-			headers: page < rows.length
-				? { link: `<https://api.github.com${base}&page=${page + 1}>; rel="next"` }
-				: {},
+			headers:
+				page < rows.length
+					? {
+							link: `<https://api.github.com${base}&page=${page + 1}>; rel="next"`,
+						}
+					: {},
 		});
 	});
 	const h = makeCtx(["repositories"], { repositories: cursor });
@@ -244,7 +247,9 @@ test("repository reconciliation reads an inserted middle row even when saved end
 	assert.deepEqual(pages, [1, 2, 3, 4]);
 	assert.ok(h.records.some((record) => record.data.id === "6"));
 	assert.deepEqual(h.skips, []);
-	assert.deepEqual(h.states[0]?.cursor, { last_pushed_at: "2026-01-09T00:00:00Z" });
+	assert.deepEqual(h.states[0]?.cursor, {
+		last_pushed_at: "2026-01-09T00:00:00Z",
+	});
 });
 
 test("a missing old boundary does not prevent a complete new repository scan", async (t: TestContext) => {
