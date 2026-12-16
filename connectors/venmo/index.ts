@@ -160,11 +160,15 @@ function normalizeFriendsIntervals(
 		}))
 		.sort((a, b) => a.start_offset - b.start_offset);
 	const merged: FriendsSavedInterval[] = [];
+	// Touching intervals stay separate: a bounded head gap ending where
+	// the open-ended tail begins must not merge into it, or the merged
+	// interval resumes near the gap start every run and the tail never
+	// advances past the head refresh.
 	for (const interval of sorted) {
 		const last = merged.at(-1);
 		if (
 			last &&
-			(last.end_offset === null || interval.start_offset <= last.end_offset)
+			(last.end_offset === null || interval.start_offset < last.end_offset)
 		) {
 			if (last.end_offset !== null) {
 				last.end_offset =
@@ -603,7 +607,11 @@ export async function fetchAllFriends(
 			};
 		}
 		intervals = saved.map((interval) => ({ ...interval }));
-		if (!head.exhausted && !noProgress) {
+		// Only an open-ended tail gets a new head gap. A bounded first
+		// interval is already such a gap; recreating one in front of it
+		// on every run (the head refresh cannot reach its start) would
+		// reset its progress and keep the stream incomplete forever.
+		if (!head.exhausted && !noProgress && firstSaved.end_offset === null) {
 			// New friends outran the head refresh: save the unread stretch
 			// between the head and the first saved position as a gap, the
 			// same way transactions save a head gap.

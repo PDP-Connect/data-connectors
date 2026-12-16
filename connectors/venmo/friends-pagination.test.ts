@@ -204,8 +204,12 @@ describe("fetchAllFriends saved-position resume", () => {
 		);
 		assert.equal(result.truncated, true);
 		assert.equal(result.no_progress, false);
+		// The head gap stays separate from the tail instead of merging
+		// into it, so the tail advances to 7 in this run and the gap
+		// is walked after it.
 		assert.deepEqual(result.saved_intervals, [
-			{ start_offset: 6, end_offset: null, overlap: 2 },
+			{ start_offset: 2, end_offset: 4, overlap: 2 },
+			{ start_offset: 7, end_offset: null, overlap: 1 },
 		]);
 	});
 
@@ -235,5 +239,54 @@ describe("fetchAllFriends saved-position resume", () => {
 		assert.equal(result.truncated, false);
 		assert.equal(result.no_progress, false);
 		assert.deepEqual(result.saved_intervals, []);
+	});
+
+	it("advances and completes over consecutive same-budget runs", async () => {
+		// Production-like ratios at small scale: page size 2, budget 8
+		// pages per run (head refresh 2, tail 6), 40 friends. On the
+		// base the head gap merged with the tail, run 2 resumed near
+		// the head refresh and saved start_offset 14 (behind run 1's
+		// 16), and every later run repeated that fixed point.
+		const pages: Record<number, string[]> = {};
+		for (let offset = 0; offset < 40; offset += 2) {
+			pages[offset] = [`f${offset}`, `f${offset + 1}`];
+		}
+		pages[40] = [];
+		const { fetchPath } = fakeFriendsFetch(pages);
+		const seen = new Set<string>();
+		let savedIntervals:
+			| { start_offset: number; end_offset: number | null; overlap: number }[]
+			| undefined;
+		let firstSavedStart = -1;
+		let completed = false;
+		for (let run = 0; run < 6 && !completed; run += 1) {
+			const result = await fetchAllFriends(
+				fetchPath,
+				"owner-1",
+				noopProgress,
+				noDelay,
+				{ maxPages: 8, savedIntervals },
+			);
+			for (const friend of result.friends) seen.add(friend.id);
+			if (!result.truncated) {
+				completed = true;
+				assert.deepEqual(result.saved_intervals, []);
+				break;
+			}
+			const tailStart = Math.max(
+				...result.saved_intervals.map((interval) => interval.start_offset),
+			);
+			if (run === 0) {
+				firstSavedStart = tailStart;
+			} else if (run === 1) {
+				assert.ok(
+					tailStart > firstSavedStart,
+					"second same-budget run advances the tail",
+				);
+			}
+			savedIntervals = result.saved_intervals;
+		}
+		assert.equal(completed, true, "same-budget runs eventually complete");
+		assert.equal(seen.size, 40, "every friend is read across the runs");
 	});
 });
