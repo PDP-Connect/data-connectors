@@ -100,3 +100,51 @@ export const pageshimCase = {
 		details: { conversations: 0, messages: 0 },
 	},
 };
+
+// A library longer than one run's list budget (500 pages of 20), newest
+// first, so a run stops at the budget and the next one continues. Each
+// thread has a distinct id and a later list position is an older thread.
+const pad = (n) => String(n).padStart(12, "0");
+const longThread = (position) => {
+	const n = position + 1;
+	const stamp = new Date(
+		Date.UTC(2026, 9, 1) - position * 60_000,
+	).toISOString();
+	return {
+		uuid: `aaaaaaaa-0000-4000-8000-${pad(n)}`,
+		context_uuid: `cccccccc-0000-4000-8000-${pad(n)}`,
+		slug: `bbbbbbbb-0000-4000-8000-${pad(n)}`,
+		title: `Synthetic thread ${n}`,
+		mode: "copilot",
+		display_model: "sonar",
+		query_count: 1,
+		last_query_datetime: `${stamp.slice(0, 23)}000`,
+		thread_access: 1,
+		total_threads: 99,
+		status: "COMPLETED",
+		read_write_token: `kkkkkkkk-0000-4000-8000-${pad(n)}`,
+	};
+};
+
+export const LONG_LIBRARY_SIZE = 10_030;
+
+export function longLibraryFixtures(size = LONG_LIBRARY_SIZE) {
+	return {
+		hosts: perplexityFixtures.hosts,
+		loginUrl: perplexityFixtures.loginUrl,
+		homeUrl: perplexityFixtures.homeUrl,
+		setLoggedIn,
+		resolve(raw, request = {}) {
+			const url = new URL(raw);
+			if (url.pathname === "/rest/thread/list_ask_threads") {
+				const { limit, offset } = JSON.parse(request.postData ?? "{}");
+				const page = [];
+				for (let at = offset; at < Math.min(offset + limit, size); at++) {
+					page.push({ ...longThread(at), has_next_page: at + 1 < size });
+				}
+				return json(page);
+			}
+			return resolveFixture(raw);
+		},
+	};
+}

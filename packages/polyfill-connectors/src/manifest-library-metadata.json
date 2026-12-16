@@ -697,6 +697,7 @@
 		"manifest": {
 			"connector_key": "perplexity",
 			"reason_display_messages": {
+				"collection_deferred": "Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
 				"covered_in_full": "All Perplexity threads in the selected time range have already been collected.",
 				"collection_interrupted": "Perplexity stopped answering partway through, so some threads are missing. The next run continues from where this one stopped.",
 				"nothing_in_range": "There are no Perplexity threads in the selected time range.",

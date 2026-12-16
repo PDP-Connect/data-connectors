@@ -850,7 +850,8 @@ async function walkList(
 				// that thread is re-read and de-duplicated by id. A
 				// one-thread segment cannot point before itself.
 				resume: {
-					offset: boundary !== "" && nextOffset > 1 ? nextOffset - 1 : nextOffset,
+					offset:
+						boundary !== "" && nextOffset > 1 ? nextOffset - 1 : nextOffset,
 					boundary_id: boundary,
 				},
 			};

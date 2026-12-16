@@ -3099,13 +3099,11 @@ test("since: unkeyed list rows older than the cutoff neither fail the streams no
 
 test("resume: a list longer than the budget drains over two runs with a new thread between them", async () => {
 	let ids = Array.from({ length: 45 }, (_, i) => i + 1);
-	let listRequests = 0;
 	const serve: typeof fetch = async (input, init) => {
 		const url = new URL(String(input), HOME);
 		if (url.pathname === "/api/auth/session")
 			return Response.json({ user: { id: "synthetic-owner" } });
 		if (url.pathname === "/rest/thread/list_ask_threads") {
-			listRequests += 1;
 			const offset = (JSON.parse(String(init?.body)) as { offset: number })
 				.offset;
 			return Response.json(
@@ -3137,14 +3135,14 @@ test("resume: a list longer than the budget drains over two runs with a new thre
 				(message as { reason?: string }).reason === "collection_deferred",
 		);
 		assert.deepEqual(
-			deferred.map((message) => message.stream).sort(),
+			deferred.map((message) => (message as { stream?: string }).stream).sort(),
 			["conversations", "messages"],
 		);
 		for (const skip of deferred) {
-			assert.deepEqual(
-				(skip as { recovery_hint?: unknown }).recovery_hint,
-				{ action: "retry_by_runtime", retryable: true },
-			);
+			assert.deepEqual((skip as { recovery_hint?: unknown }).recovery_hint, {
+				action: "retry_by_runtime",
+				retryable: true,
+			});
 		}
 		const manifest = JSON.parse(
 			readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
@@ -3398,11 +3396,12 @@ test("resume: a thread that shrank under the saved entry position restarts inste
 			threadPageBudget: 2,
 		});
 		const cursor = stateCursor(first.messages, "messages");
-		// The first five entries are deleted between runs; the saved
-		// offset now lands on the last entry and its boundary entry is
-		// not on that page, so the thread restarts from its first entry
+		// The first five entries are deleted and five new ones arrive
+		// between runs, so the count the list reports is unchanged but the
+		// saved offset now lands past entries never read. Its boundary entry
+		// is not on that page, so the thread restarts from its first entry
 		// rather than skipping the entries that shifted above the offset.
-		entryNumbers = entryNumbers.slice(5);
+		entryNumbers = [...entryNumbers.slice(5), 26, 27, 28, 29, 30];
 		const second = harness(ALL_STREAMS, page(), { messages: cursor });
 		await collectPerplexity(second.ctx, {
 			threadDelayMs: 0,
@@ -3421,6 +3420,16 @@ test("resume: a thread that shrank under the saved entry position restarts inste
 			threadDelayMs: 0,
 			threadPageBudget: 2,
 		});
+		const seenInLaterRuns = [second, third]
+			.flatMap((run) => run.records)
+			.filter((r) => r.stream === "messages")
+			.map((r) => String(r.data.id));
+		for (const n of [21, 22, 23, 24, 25]) {
+			assert.ok(
+				seenInLaterRuns.some((id) => id.includes(entryId(100 + n))),
+				`entry ${String(n)}, unread before the shift, is not skipped`,
+			);
+		}
 		const done = stateCursor(third.messages, "messages");
 		assert.equal(done.thread_resume, undefined);
 		assert.ok((done.synced as Record<string, unknown>)[threadId(1)]);
