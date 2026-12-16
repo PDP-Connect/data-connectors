@@ -452,8 +452,29 @@ export const messagesCursorSchema = z.object({
 			]),
 		)
 		.optional(),
-	/** Threads a run stopped reading at its page cap: `<team>/<conversation>` to parent ts to the last reply read. */
+	/**
+	 * Thread replies still owed: `<team>/<conversation>` to parent ts to the
+	 * last reply read, or to disjoint owed intervals (`after` the last reply
+	 * read, before `latest` when set) when a temporary scope clipped a fetch
+	 * and left the parts outside it owed separately.
+	 */
 	thread_continuations: z
-		.record(z.string(), z.record(z.string(), z.string()))
+		.record(
+			z.string(),
+			z.record(
+				z.string(),
+				z.union([
+					z.string(),
+					z
+						.array(
+							z.object({
+								after: z.string(),
+								latest: z.string().optional(),
+							}),
+						)
+						.min(1),
+				]),
+			),
+		)
 		.optional(),
 });

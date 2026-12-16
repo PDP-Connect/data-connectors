@@ -369,6 +369,68 @@ test("a thread continuation reads only the replies inside the grant's current wi
 	);
 });
 
+test("a thread reply owed below a narrowed start is recovered when the original floor is restored", async () => {
+	const parent = message(OLD[4], {
+		reply_count: 4,
+		latest_reply: stamp(M5 + 4),
+		thread_ts: OLD[4],
+	});
+	const REPLIES = [1, 2, 3, 4].map((n) =>
+		message(stamp(M5 + n), { thread_ts: OLD[4] }),
+	);
+	// A much newer message moves the cursor far past the thread, so a later
+	// run can only reach the owed reply through its saved continuation, not
+	// by scanning the head or the month below it again.
+	const newer = message(stamp(M5 + 90 * DAY));
+	const replies = { [OLD[4] as string]: [parent, ...REPLIES] };
+	const answer = server(
+		() => [parent, newer],
+		() => replies,
+	);
+	// A broad run caps inside the thread, owing the replies after the first.
+	const first = await runOnce({}, answer, { thread: 2 });
+	const cursor = first.h.state("messages");
+	assert.ok(cursor);
+	assert.ok(first.ids.includes(id(REPLIES[0]?.ts)));
+	assert.ok(!first.ids.includes(id(REPLIES[1]?.ts)));
+
+	// The grant narrows to start above the second, still-owed reply: the
+	// covered suffix is read, nothing out of scope is emitted, and the
+	// reply below the start stays owed rather than being settled.
+	const narrowed = await runOnce({ messages: cursor }, answer, {}, {
+		since: iso(M5 + 3),
+	});
+	assert.deepEqual(
+		narrowed.ids.sort(),
+		[newer.ts, REPLIES[2]?.ts, REPLIES[3]?.ts].map(id).sort(),
+		"only the replies inside the narrowed window are emitted",
+	);
+	assert.ok(
+		narrowed.h.state("messages")?.thread_continuations,
+		"the reply below the narrowed start stays owed",
+	);
+
+	// Restoring the original floor recovers that same reply, once.
+	const wide = await runOnce(
+		{ messages: narrowed.h.state("messages") },
+		answer,
+		{},
+	);
+	assert.ok(
+		wide.ids.includes(id(REPLIES[1]?.ts)),
+		"the owed reply below the narrowed start is recovered",
+	);
+	const delivered = [...first.ids, ...narrowed.ids, ...wide.ids].filter(
+		(value) => value === id(REPLIES[1]?.ts),
+	);
+	assert.equal(delivered.length, 1);
+	assert.equal(
+		Object.hasOwn(wide.h.state("messages") ?? {}, "thread_continuations"),
+		false,
+		"a finished thread carries no continuation",
+	);
+});
+
 test("a catch-up head that hits the cap twice on a checkpointed channel does not request the same head again", async () => {
 	const store = OLD.map((ts) => message(ts));
 	// Run 1 reads everything there is and checkpoints the channel at OLD[4].
@@ -420,7 +482,10 @@ const channelState = (h: { state(stream: string): unknown }) =>
 		channel_last_ts?: Record<string, string>;
 		history_continuations?: Record<string, { latest: string; oldest: number }>;
 		replies_checked_ts?: number;
-		thread_continuations?: Record<string, Record<string, string>>;
+		thread_continuations?: Record<
+			string,
+			Record<string, string | Array<{ after: string; latest?: string }>>
+		>;
 	};
 
 test("a resumed history read stays under a grant whose until narrows, and the unread part waits for a wider grant", async () => {

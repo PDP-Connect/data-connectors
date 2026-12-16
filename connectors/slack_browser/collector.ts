@@ -276,6 +276,13 @@ function capLatest(
 	return slackTsSeconds(String(latest)) <= untilSec ? latest : untilSec;
 }
 
+interface ThreadContinuation {
+	/** Resume after this reply (the last one read, or a bound just below the first owed). */
+	after: string;
+	/** Exclusive upper bound of this owed interval; absent for no bound. */
+	latest?: string;
+}
+
 interface MessagesPlan {
 	/** The grant's own bounds: every read and every emitted message stays inside. */
 	grant: GrantWindow;
@@ -288,8 +295,14 @@ interface MessagesPlan {
 	 * Disjoint intervals, each owed in full.
 	 */
 	historyContinuations: Record<string, HistoryContinuation[]>;
-	/** Thread reads that stopped at the page cap: parent ts to the last reply read, by `<team>/<conversation>`. */
-	threadContinuations: Record<string, Record<string, string>>;
+	/**
+	 * Thread replies still owed, by `<team>/<conversation>` and parent ts:
+	 * disjoint intervals, each owed in full. An interval is the replies after
+	 * `after` and, when `latest` is set, before it. A temporary scope can
+	 * clip a fetch to a covered suffix, leaving the part below its start and
+	 * the part above its end as separate intervals.
+	 */
+	threadContinuations: Record<string, Record<string, ThreadContinuation[]>>;
 	/** Where a conversation's first read starts; 0 for its whole history. */
 	floorSec: number;
 	nextFloorSec: number;
@@ -679,7 +692,23 @@ function planMessages(run: Run): MessagesPlan {
 				)
 			: {},
 		threadContinuations: covers
-			? structuredClone(stored.thread_continuations ?? {})
+			? Object.fromEntries(
+					Object.entries(stored.thread_continuations ?? {}).map(
+						([key, parents]) => [
+							key,
+							Object.fromEntries(
+								Object.entries(parents).map(([parentTs, owed]) => [
+									parentTs,
+									mergeThreadDebts(
+										typeof owed === "string"
+											? [{ after: owed }]
+											: structuredClone(owed),
+									),
+								]),
+							),
+						],
+					),
+				)
 			: {},
 		// A widened walk clamped by the max backfill must not claim the
 		// floor it never reached.
@@ -959,6 +988,7 @@ async function emitThread(
 	parentTs: string,
 	includeParent: boolean,
 	afterTs?: string,
+	latestTs?: string,
 ): Promise<string | null> {
 	let cursor = "";
 	let lastReplyTs = afterTs ?? null;
@@ -976,8 +1006,14 @@ async function emitThread(
 		} else if (run.grant.sinceSec > 0) {
 			params.oldest = oldestParam(run.grant.sinceSec);
 		}
-		if (run.grant.untilSec !== null) {
-			params.latest = String(run.grant.untilSec);
+		const latest =
+			latestTs === undefined
+				? run.grant.untilSec
+				: run.grant.untilSec === null
+					? Number(latestTs)
+					: Math.min(run.grant.untilSec, Number(latestTs));
+		if (latest !== null) {
+			params.latest = String(latest);
 		}
 		if (cursor !== "") {
 			params.cursor = cursor;
@@ -1012,6 +1048,13 @@ async function emitThread(
 		markPageSeen("conversations.replies", answer.messages ?? [], seenPages);
 		for (const reply of answer.messages ?? []) {
 			if (!inGrant(run.grant, reply.ts)) {
+				continue;
+			}
+			if (
+				latestTs !== undefined &&
+				reply.ts !== parentTs &&
+				compareSlackTs(reply.ts, latestTs) >= 0
+			) {
 				continue;
 			}
 			if (reply.ts !== parentTs || (includeParent && pageNo === 0)) {
@@ -1100,7 +1143,7 @@ async function walkHistory(
 	conversation: SlackConversationObject,
 	window: HistoryWindow,
 	fetchedThreads: Set<string>,
-	threadCaps: Map<string, string>,
+	threadCaps: Map<string, ThreadContinuation[]>,
 ): Promise<HistoryWalk> {
 	let cursor = "";
 	let newestTs: string | null = null;
@@ -1146,7 +1189,7 @@ async function walkHistory(
 					false,
 				);
 				if (capped !== null) {
-					threadCaps.set(message.ts, capped);
+					threadCaps.set(message.ts, [{ after: capped }]);
 				}
 			}
 			if (
@@ -1249,39 +1292,92 @@ async function walkConversation(
 		.flatMap((debt) => narrowToWindow(debt, plan.floorSec) ?? [])
 		.sort((a, b) => compareSlackTs(b.latest, a.latest));
 	const fetchedThreads = new Set<string>();
-	const threadCaps = new Map<string, string>();
+	const threadCaps = new Map<string, ThreadContinuation[]>();
 	// Threads an earlier run stopped reading at their page cap finish first,
 	// from the last reply read; the head walk then does not start them over.
 	const owedThreads = plan.threadContinuations[key] ?? {};
-	// Replies at or after the grant's until are not read this run: they stay
-	// owed for a wider grant without making this conversation partial.
-	const owedBeyondUntil: Record<string, string> = {};
+	// Replies a temporary scope clips out of an owed interval stay owed as
+	// their own intervals, below its start or above its end, without making
+	// this conversation partial. Completing the covered suffix alone never
+	// settles the parts outside it.
+	const preservedThreadDebts: Record<string, ThreadContinuation[]> = {};
 	const untilSec = plan.grant.untilSec;
-	for (const [parentTs, savedAfterTs] of Object.entries(owedThreads)) {
+	for (const [parentTs, debts] of Object.entries(owedThreads)) {
 		fetchedThreads.add(parentTs);
-		// Replies before the current window's start are outside the grant.
-		const afterTs =
-			plan.floorSec > slackTsSeconds(savedAfterTs)
-				? plan.floorSec === plan.grant.sinceSec
-					? oldestParam(plan.floorSec)
-					: String(plan.floorSec)
-				: savedAfterTs;
-		if (untilSec !== null && slackTsSeconds(afterTs) >= untilSec) {
-			owedBeyondUntil[parentTs] = savedAfterTs;
-			continue;
+		const remaining: ThreadContinuation[] = [];
+		for (const debt of debts) {
+			const debtLatestSec =
+				debt.latest === undefined ? null : slackTsSeconds(debt.latest);
+			if (debtLatestSec !== null && debtLatestSec <= plan.floorSec) {
+				remaining.push(debt);
+				continue;
+			}
+			if (untilSec !== null && slackTsSeconds(debt.after) >= untilSec) {
+				remaining.push(debt);
+				continue;
+			}
+			// The part below the current start: when the start is the grant's
+			// own, a reply exactly there is read now; otherwise the fetch asks
+			// strictly above the start, so a reply exactly there stays owed.
+			if (slackTsSeconds(debt.after) < plan.floorSec) {
+				const lowerLatest =
+					plan.floorSec === plan.grant.sinceSec
+						? String(plan.floorSec)
+						: (plan.floorSec + 0.000001).toFixed(6);
+				remaining.push({
+					after: debt.after,
+					latest:
+						debt.latest !== undefined &&
+						compareSlackTs(debt.latest, lowerLatest) < 0
+							? debt.latest
+							: lowerLatest,
+				});
+			}
+			const afterTs =
+				plan.floorSec > slackTsSeconds(debt.after)
+					? plan.floorSec === plan.grant.sinceSec
+						? oldestParam(plan.floorSec)
+						: String(plan.floorSec)
+					: debt.after;
+			const fetchLatest =
+				debt.latest !== undefined &&
+				(untilSec === null || slackTsSeconds(debt.latest) <= untilSec)
+					? debt.latest
+					: untilSec === null
+						? undefined
+						: String(untilSec);
+			const capped = await emitThread(
+				run,
+				team,
+				conversation.id,
+				parentTs,
+				false,
+				afterTs,
+				fetchLatest,
+			);
+			if (capped !== null) {
+				threadCaps.set(parentTs, [
+					...(threadCaps.get(parentTs) ?? []),
+					{
+						after: capped,
+						...(debt.latest === undefined ? {} : { latest: debt.latest }),
+					},
+				]);
+			} else if (
+				untilSec !== null &&
+				(debtLatestSec === null || debtLatestSec > untilSec)
+			) {
+				// The part above the grant's end was not read: it stays owed
+				// for a wider grant, starting just below the end so a reply
+				// exactly there is read then.
+				remaining.push({
+					after: (untilSec - 0.000001).toFixed(6),
+					...(debt.latest === undefined ? {} : { latest: debt.latest }),
+				});
+			}
 		}
-		const capped = await emitThread(
-			run,
-			team,
-			conversation.id,
-			parentTs,
-			false,
-			afterTs,
-		);
-		if (capped !== null) {
-			threadCaps.set(parentTs, capped);
-		} else if (untilSec !== null) {
-			owedBeyondUntil[parentTs] = String(untilSec - 0.000001);
+		if (remaining.length > 0) {
+			preservedThreadDebts[parentTs] = mergeThreadDebts(remaining);
 		}
 	}
 	const head = await walkHistory(
@@ -1310,7 +1406,7 @@ async function walkConversation(
 			},
 			...saved,
 		]);
-		saveThreadCaps(plan, key, threadCaps, owedBeyondUntil);
+		saveThreadCaps(plan, key, threadCaps, preservedThreadDebts);
 		throw new SlackApiError(
 			"conversations.history",
 			PAGE_CAP_REASON,
@@ -1362,7 +1458,7 @@ async function walkConversation(
 	}
 	if (tailCapped) {
 		plan.historyContinuations[key] = mergeDebts(owed);
-		saveThreadCaps(plan, key, threadCaps, owedBeyondUntil);
+		saveThreadCaps(plan, key, threadCaps, preservedThreadDebts);
 		throw new SlackApiError(
 			"conversations.history",
 			PAGE_CAP_REASON,
@@ -1401,7 +1497,7 @@ async function walkConversation(
 				true,
 			);
 			if (capped !== null) {
-				threadCaps.set(parentTs, capped);
+				threadCaps.set(parentTs, [{ after: capped }]);
 			}
 		}
 	} else if (headOldest > 0) {
@@ -1434,7 +1530,7 @@ async function walkConversation(
 	) {
 		plan.channelLastTs[conversation.id] = newest;
 	}
-	saveThreadCaps(plan, key, threadCaps, owedBeyondUntil);
+	saveThreadCaps(plan, key, threadCaps, preservedThreadDebts);
 	if (threadCaps.size > 0) {
 		// The messages are read and the cursor moved; the long threads finish
 		// next run from where they stopped. Until then the conversation is partial.
@@ -1502,14 +1598,58 @@ function newestTs(a: string | null, b: string | undefined): string {
 	return compareSlackTs(a, b) >= 0 ? a : b;
 }
 
+/**
+ * Owed thread intervals as a disjoint, ordered list: overlapping or
+ * touching ones become one.
+ */
+function mergeThreadDebts(
+	debts: readonly ThreadContinuation[],
+): ThreadContinuation[] {
+	const ordered = debts
+		.filter(
+			(debt) =>
+				debt.latest === undefined || compareSlackTs(debt.after, debt.latest) < 0,
+		)
+		.sort((a, b) => compareSlackTs(a.after, b.after));
+	const merged: ThreadContinuation[] = [];
+	for (const debt of ordered) {
+		const last = merged.at(-1);
+		if (
+			last !== undefined &&
+			(last.latest === undefined || compareSlackTs(debt.after, last.latest) <= 0)
+		) {
+			if (last.latest !== undefined) {
+				if (debt.latest === undefined) {
+					delete last.latest;
+				} else if (compareSlackTs(debt.latest, last.latest) > 0) {
+					last.latest = debt.latest;
+				}
+			}
+		} else {
+			merged.push({ ...debt });
+		}
+	}
+	return merged;
+}
+
 /** Remember which threads of a conversation still owe replies, and forget the ones that finished. */
 function saveThreadCaps(
 	plan: MessagesPlan,
 	key: string,
-	threadCaps: Map<string, string>,
-	owedBeyondUntil: Record<string, string> = {},
+	threadCaps: Map<string, ThreadContinuation[]>,
+	preserved: Record<string, ThreadContinuation[]> = {},
 ): void {
-	const owed = { ...owedBeyondUntil, ...Object.fromEntries(threadCaps) };
+	const owed: Record<string, ThreadContinuation[]> = {};
+	for (const parentTs of new Set([
+		...Object.keys(preserved),
+		...threadCaps.keys(),
+	])) {
+		const debts = mergeThreadDebts([
+			...(preserved[parentTs] ?? []),
+			...(threadCaps.get(parentTs) ?? []),
+		]);
+		if (debts.length > 0) owed[parentTs] = debts;
+	}
 	if (Object.keys(owed).length === 0) {
 		delete plan.threadContinuations[key];
 		return;
@@ -2187,7 +2327,26 @@ async function finish(
 						}
 					: {}),
 				...(Object.keys(plan.threadContinuations).length > 0
-					? { thread_continuations: plan.threadContinuations }
+					? {
+							thread_continuations: Object.fromEntries(
+								Object.entries(plan.threadContinuations).map(
+									([key, parents]) => [
+										key,
+										Object.fromEntries(
+											Object.entries(parents).map(([parentTs, debts]) => {
+												const only = debts.length === 1 ? debts[0] : undefined;
+												return [
+													parentTs,
+													only !== undefined && only.latest === undefined
+														? only.after
+														: debts,
+												];
+											}),
+										),
+									],
+								),
+							),
+						}
 					: {}),
 			},
 		});
