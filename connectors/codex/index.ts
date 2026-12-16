@@ -1075,10 +1075,12 @@ export class PendingCallStore {
 	/** Every unresolved call in registration order (spilled oldest first). */
 	*values(): IterableIterator<PendingCall> {
 		if (this.#db !== null) {
-			const rows = this.#db
+			// Stream the spilled rows: loading them all at once would put every
+			// call past the memory bound back in memory. Callers read only and
+			// do not change the store while iterating.
+			for (const row of this.#db
 				.prepare("SELECT record FROM pending ORDER BY seq")
-				.all() as Array<{ record: string }>;
-			for (const row of rows) {
+				.iterate() as IterableIterator<{ record: string }>) {
 				yield JSON.parse(row.record) as PendingCall;
 			}
 		}
