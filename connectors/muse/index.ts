@@ -1031,7 +1031,8 @@ const PER_ITEM_RPC_CODES: ReadonlySet<string> = new Set(["not_found"]);
 
 type HistoryOutcome =
 	| { kind: "hydrated"; revision: number | null }
-	| { kind: "gap"; errorClass: string; message: string; resume?: ResumeCursor };
+	| { kind: "deferred"; errorClass: string; message: string; resume: ResumeCursor }
+	| { kind: "gap"; errorClass: string; message: string };
 
 /**
  * Read one chat's messages and emit them; say whether the chat is complete.
@@ -1191,10 +1192,10 @@ async function hydrateChat(
 			}
 		}
 		if (pageIndex + 1 >= budget && smallest !== null) {
-			// Budget stop: checkpoint where the walk continues. The chat
-			// stays a gap until a later run reaches its oldest message.
+			// Persist only an otherwise clean history read stopped at its page budget.
+			if (notFinal > 0 || unsafe > 0 || revisionMoved) return finish();
 			return {
-				kind: "gap",
+				kind: "deferred",
 				errorClass: "muse_history_page_cap",
 				message: `chat history is longer than ${budget} pages`,
 				resume:
@@ -1372,7 +1373,8 @@ async function hydrateChats(
 	pending: ReadonlyMap<string, readonly PendingGap[]> = new Map(),
 	beforeChat?: (sessionId: string) => Promise<ParentOutcome>,
 	budgets: MusePageBudgets = {},
-	historyResume: Record<string, ResumeCursor> = {},
+	historyResume: Record<string, ResumeCursor>,
+	deferred: Set<string>,
 ): Promise<Map<string, number | null>> {
 	// Pushed down: a chat is read back only as far as the messages window.
 	const sinceMs = boundMs(requestedWindow(ctx, MESSAGES).since);
@@ -1407,11 +1409,14 @@ async function hydrateChats(
 			pageBudget(budgets.history, MAX_HISTORY_PAGES),
 			partialScope ? null : (historyResume[sessionId] ?? null),
 		);
-		if (!partialScope) {
-			if (outcome.kind === "gap" && outcome.resume)
-				historyResume[sessionId] = outcome.resume;
-			else if (outcome.kind === "hydrated") delete historyResume[sessionId];
+		if (!partialScope && outcome.kind === "deferred") {
+			// The phone host withholds a checkpoint if this run emits a detail gap.
+			// A clean budget stop is a deferral, not an unreadable chat.
+			historyResume[sessionId] = outcome.resume;
+			deferred.add(sessionId);
+			continue;
 		}
+		if (!partialScope) delete historyResume[sessionId];
 		const pendingHere = pending.has(sessionId);
 		if (outcome.kind === "hydrated" && !(partialScope && pendingHere)) {
 			hydrated.push(sessionId);
@@ -1441,13 +1446,15 @@ async function hydrateChats(
 	}
 	if (blocked.length > 0) throw new ParentsBlocked(blocked);
 
-	await emitDetailCoverage(ctx, {
-		stream: MESSAGES,
-		stateStream: CONVERSATIONS,
-		requiredKeys: required,
-		hydratedKeys: hydrated,
-		gapKeys: gaps,
-	});
+	if (deferred.size === 0) {
+		await emitDetailCoverage(ctx, {
+			stream: MESSAGES,
+			stateStream: CONVERSATIONS,
+			requiredKeys: required,
+			hydratedKeys: hydrated,
+			gapKeys: gaps,
+		});
+	}
 	if (gaps.length > 0) {
 		connectorDiagnostic("muse", "message_gaps", { count: gaps.length });
 	}
@@ -1503,6 +1510,7 @@ export async function runChatStreams(
 	const pending = wantMessages
 		? pendingMessageGaps(ctx)
 		: new Map<string, PendingGap[]>();
+	const historyDeferred = new Set<string>();
 	const historyResume: Record<string, ResumeCursor> = {
 		...(ctx.collectionMode === "full_refresh"
 			? {}
@@ -1554,6 +1562,7 @@ export async function runChatStreams(
 				(id) => parentFromSessionsGet(ctx, gateway, tally, id, counts),
 				budgets,
 				historyResume,
+				historyDeferred,
 			);
 			if (JSON.stringify(historyResume) !== historyResumeBefore) {
 				await ctx.emit({
@@ -1568,6 +1577,9 @@ export async function runChatStreams(
 							: {}),
 					},
 				});
+			}
+			if (historyDeferred.size > 0) {
+				await deferStreams(ctx, [CONVERSATIONS, MESSAGES], "Some chat messages still need to be copied.");
 			}
 		} catch (error) {
 			// A blocked parent fails messages (no coverage, gaps stay pending);
@@ -1673,6 +1685,7 @@ export async function runChatStreams(
 						: parentFromSessionsGet(ctx, gateway, tally, id, counts),
 				budgets,
 				historyResume,
+				historyDeferred,
 			);
 		} catch (error) {
 			if (
@@ -1783,7 +1796,9 @@ export async function runChatStreams(
 		// Pages copied on earlier runs are not listed again; their marks stand.
 		for (const [id, mark] of Object.entries(prior)) marks[id] ??= mark;
 	}
-	await ctx.emit(buildFullScanCoverageMessage(CONVERSATIONS, listed.length));
+	if (historyDeferred.size === 0) {
+		await ctx.emit(buildFullScanCoverageMessage(CONVERSATIONS, listed.length));
+	}
 	await ctx.emit({
 		type: "STATE",
 		stream: CONVERSATIONS,
@@ -1795,6 +1810,9 @@ export async function runChatStreams(
 				: {}),
 		},
 	});
+	if (historyDeferred.size > 0) {
+		await deferStreams(ctx, [CONVERSATIONS, MESSAGES], "Some chat messages still need to be copied.");
+	}
 }
 
 /** At most this many named chats are fetched one by one instead of listing every chat. */
@@ -2356,24 +2374,12 @@ interface LibraryWalk {
 	total: number | null;
 }
 
-/**
- * One offset walk of the recents library. The head page is always re-read
- * for new files; with a resume cursor the walk then jumps to the
- * checkpointed offset, the boundary path seeded as seen so a shifted page
- * cannot re-emit it. Stopping at the page budget returns the partial walk
- * with the offset to continue from instead of throwing.
- */
-async function walkLibrary(
-	gateway: MuseGateway,
-	budget: number,
-	resume: ResumeCursor | null,
-): Promise<LibraryWalk> {
+/** Read the current offset listing from its head. A stored offset is not a snapshot across runs. */
+async function walkLibrary(gateway: MuseGateway, budget: number): Promise<LibraryWalk> {
 	const entries: MuseLibraryEntry[] = [];
 	const seen = new Set<string>();
-	if (resume !== null) seen.add(resume.boundary_id);
 	let total: number | null = null;
 	let offset = 0;
-	let jumped = resume === null;
 	for (let pageIndex = 0; ; pageIndex++) {
 		const page = parseLibrary(
 			await call(gateway, "fs.library", {
@@ -2399,9 +2405,7 @@ async function walkLibrary(
 			);
 		}
 		if (!page.hasMore) {
-			// A resumed walk only lists this run's pages, so its count
-			// cannot be checked against the library total.
-			if (resume === null && total !== null && total !== entries.length) {
+			if (total !== null && total !== entries.length) {
 				throw new StreamFailure(
 					`Muse's file library reported ${total} files but listed ${entries.length}; it changed while it was read, and nothing was checkpointed.`,
 				);
@@ -2420,20 +2424,10 @@ async function walkLibrary(
 				entries,
 				pages: pageIndex + 1,
 				complete: false,
-				resumeOffset: jumped
-					? offset + page.entries.length
-					: (resume?.cursor as number),
-				boundary: jumped
-					? (entries.at(-1)?.path ?? "")
-					: (resume?.boundary_id ?? ""),
+				resumeOffset: offset + page.entries.length,
+				boundary: entries.at(-1)?.path ?? "",
 				total,
 			};
-		}
-		if (!jumped && resume !== null) {
-			// Head re-read done; continue from the checkpoint offset.
-			offset = resume.cursor as number;
-			jumped = true;
-			continue;
 		}
 		offset += page.entries.length;
 	}
@@ -2457,24 +2451,13 @@ export async function runFiles(
 	await ctx.progress("Reading the file library", { stream: FILES });
 	try {
 		const budget = pageBudget(budgets.library, MAX_LIBRARY_PAGES);
-		const stored =
-			ctx.collectionMode === "full_refresh" ? null : ctx.state[FILES];
-		const parsed =
-			typeof stored === "object" && stored !== null
-				? parseResumeCursor((stored as Record<string, unknown>).resume)
-				: null;
-		const resume =
-			parsed !== null && typeof parsed.cursor === "number" ? parsed : null;
-		// The library is ordered by recency and paged by offset, so a file
-		// changed during a walk can shift the pages under it. A one-page walk
-		// is one answer; a longer one counts only when the next complete walk
-		// lists the same files. A resumed walk cannot be confirmed that way
-		// (earlier pages were copied on earlier runs), so it stands alone.
+		// A deletion or reorder can move a file above an old offset. Always recheck
+		// from the head: a longer list is complete only when two complete walks agree.
 		let accepted: LibraryWalk | null = null;
 		let previous: string | null = null;
 		for (let attempt = 0; attempt < LIBRARY_WALKS; attempt++) {
-			const walk = await walkLibrary(gateway, budget, resume);
-			if (!walk.complete || resume !== null || walk.pages === 1) {
+			const walk = await walkLibrary(gateway, budget);
+			if (!walk.complete || walk.pages === 1) {
 				accepted = walk;
 				break;
 			}
@@ -2522,18 +2505,11 @@ export async function runFiles(
 			await deferStreams(
 				ctx,
 				[FILES],
-				"Some files have not been copied yet and will continue on the next sync.",
+				"Some files could not be read, so the file library is still incomplete.",
 			);
 			return;
 		}
-		await closeFullInventory(
-			ctx,
-			tally,
-			FILES,
-			resume !== null
-				? (accepted.total ?? accepted.entries.length)
-				: accepted.entries.length,
-		);
+		await closeFullInventory(ctx, tally, FILES, accepted.entries.length);
 	} catch (error) {
 		await failStreams(ctx, [FILES], error);
 	}

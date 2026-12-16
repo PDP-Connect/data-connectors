@@ -94,8 +94,21 @@ function mountGateway(data) {
 		switch (method) {
 			case "sessions.list":
 				return { sessions: params && params.view === "archived" ? [] : data.sessions };
-			case "chat.history":
-				return { channel: "all", chat_events: data.history[params.session_id] || [], has_more: false, transcript_revision: 1 };
+			case "chat.history": {
+				const events = data.history[params.session_id] || [];
+				if (!data.historySize || params.session_id !== data.sessions[1].session_id) {
+					return { channel: "all", chat_events: events, has_more: false, transcript_revision: 1 };
+				}
+				// Short but continuing source pages exercise the real budget with small records.
+				const seq = Math.min(data.historySize, Number(params.before_seq ?? data.historySize + 1) - 1);
+				const message_id = `00000000-0000-4000-8000-${String(10_000 + seq).padStart(12, "0")}`;
+				return {
+					channel: "all",
+					chat_events: seq > 0 ? [{ ...events[0], message_id, seq }] : [],
+					has_more: seq > 1,
+					transcript_revision: data.historySize,
+				};
+			}
 			case "activity.list":
 				return params && params.before ? { days: [] } : data.activity;
 			case "goals.list":
@@ -141,9 +154,13 @@ let librarySize = 0;
 export const useLibrarySize = (value) => {
 	librarySize = value;
 };
+let historySize = 0;
+export const useHistorySize = (value) => {
+	historySize = value;
+};
 const appPage = () =>
 	loggedIn
-		? html(`<div id="root">Muse</div><script>(${mountGateway.toString()})(${JSON.stringify({ ...DATA, librarySize })})</script>`)
+		? html(`<div id="root">Muse</div><script>(${mountGateway.toString()})(${JSON.stringify({ ...DATA, librarySize, historySize })})</script>`)
 		: html('<form action="https://auth.muse.ai/aymh/"><button>Continue with Meta</button></form>');
 
 export const museFixtures = {

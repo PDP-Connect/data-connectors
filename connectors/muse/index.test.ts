@@ -3403,7 +3403,7 @@ test("resume: goals budget stop checkpoints, next run re-reads head and drains",
 	assert.equal(second.states("goals")[0]?.resume, undefined);
 });
 
-test("resume: library budget stop checkpoints offset, next run re-reads head and drains", async () => {
+test("a capped library defers until a complete current walk can be verified", async () => {
 	const lib = fixture("library-recents");
 	const template = (lib.entries as Json[])[0] ?? {};
 	let all = Array.from({ length: LIBRARY_LIMIT + 2 }, (_, i) => ({
@@ -3451,15 +3451,46 @@ test("resume: library budget stop checkpoints offset, next run re-reads head and
 	});
 	await collectMuseWith(second.ctx, gateway, { library: 10 });
 	assert.deepEqual(second.failures, []);
-	// Head first, then the checkpointed offset (whose first entry is now
-	// the boundary file, deduplicated).
-	assert.deepEqual(offsets, [0, LIBRARY_LIMIT]);
+	// A multi-page listing needs two complete current walks to agree.
+	assert.deepEqual(offsets, [0, LIBRARY_LIMIT, 0, LIBRARY_LIMIT]);
 	const paths = [...first.records("files"), ...second.records("files")].map(
 		(r) => String(r.path),
 	);
 	assert.equal(new Set(paths).size, LIBRARY_LIMIT + 3);
 	assert.ok(paths.includes("notes/file-new.md"));
 	assert.equal(second.states("files")[0]?.resume, undefined);
+});
+
+test("a saved file offset cannot hide a file shifted into the skipped middle", async () => {
+	const old = fixture("library-recents");
+	const template = (old.entries as Json[])[0] ?? {};
+	const entries = Array.from({ length: 2 * LIBRARY_LIMIT + 2 }, (_, i) => ({
+		...template,
+		name: `file-${i}.md`,
+		path: `notes/file-${i}.md`,
+	})).filter((_, i) => i !== LIBRARY_LIMIT + 1);
+	const initial = {
+		files: { version: 1, resume: { cursor: 2 * LIBRARY_LIMIT, boundary_id: `notes/file-${2 * LIBRARY_LIMIT - 1}.md` } },
+	};
+	for (const extra of [0, 1]) {
+		const { gateway } = fakeGateway({
+			"fs.library": (p) => {
+				const offset = Number(p.offset);
+				const page = entries.slice(offset, offset + Number(p.limit));
+				return { entries: page, total: entries.length + extra, has_more: offset + page.length < entries.length };
+			},
+		});
+		const h = harness({ streams: ["files"], state: initial });
+		await collectMuseWith(h.ctx, gateway, { library: 10 });
+		if (extra === 0) {
+			assert.equal(h.records("files").length, entries.length);
+			assert.ok(h.records("files").some((file) => file.path === `notes/file-${2 * LIBRARY_LIMIT}.md`));
+			assert.equal(h.states("files")[0]?.resume, undefined);
+		} else {
+			assert.ok(h.failures.length > 0);
+			assert.deepEqual(h.states("files"), []);
+		}
+	}
 });
 
 test("resume: sessions budget stop checkpoints, next run re-reads head and drains", async () => {
@@ -3521,7 +3552,13 @@ test("resume: history budget stop checkpoints, next run re-reads head and drains
 	});
 	const first = harness({ streams: ["conversations", "messages"] });
 	await collectMuseWith(first.ctx, gateway, { history: 1 });
-	assert.equal(first.of("DETAIL_GAP", "messages").length, 1);
+	assert.equal(first.of("DETAIL_GAP", "messages").length, 0);
+	assert.equal(first.of("DETAIL_COVERAGE", "messages").length, 0);
+	for (const stream of ["conversations", "messages"]) {
+		const [deferred] = first.of("SKIP_RESULT", stream).map(({ m }) => m);
+		assert.equal(deferred?.reason, "page_budget_deferred");
+		assert.deepEqual(deferred?.recovery_hint, { action: "retry_by_runtime", retryable: true });
+	}
 	const historyResume = first.states("conversations")[0]
 		?.history_resume as Json;
 	assert.deepEqual(historyResume[SIDE_CHAT], {

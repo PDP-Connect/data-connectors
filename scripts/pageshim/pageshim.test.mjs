@@ -376,14 +376,13 @@ test("oura_browser: a sign-in after 45 s outlives the 30 s bridge-call timeout",
 	assert.deepEqual(r.streamDone.exportSummary, c.exportSummary);
 });
 
-test("muse: a library past one run's page limit resumes on the next run", {
+test("muse: a capped library stays incomplete on the phone until a fresh walk fits", {
 	timeout: 180_000,
 }, async () => {
 	const fx = await import("./fixtures/muse.mjs");
 	const { pageshimCase: c } = fx;
-	// 24,010 files: past the 500 pages of 48 one run reads, so run 1 stops
-	// with a resume point and run 2 finishes the tail. The result is far past
-	// the one-message size limit, so it streams, as it does on a phone.
+	// The first listing exceeds the existing page budget. This streams the
+	// partial records, as a phone does, without reporting full coverage.
 	fx.useLibrarySize(24_010);
 	try {
 		const built = await buildPageshim({
@@ -413,22 +412,63 @@ test("muse: a library past one run's page limit resumes on the next run", {
 			"the stream reports incomplete until the list is done",
 		);
 
-		// A new file lands at the head between runs.
-		fx.useLibrarySize(24_011);
+		// Only a complete current view can finish, even with an old saved offset.
+		fx.useLibrarySize(100);
 		const second = await run("second", first.states);
 		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
 		assertCleanRun(second);
-		// The head page again (48 files, now led by the new one), then the 10
-		// files past the saved offset; the boundary file is not emitted twice
-		// from the tail. Records keep their ids, so a re-read head only upserts.
-		const tail = files(second);
-		assert.equal(tail.length, 58);
-		const union = new Set([...files(first), ...tail].map((record) => record.path));
-		assert.equal(union.size, 24_011);
+		const current = files(second);
+		assert.equal(current.length, 100);
+		assert.equal(new Set(current.map((record) => record.path)).size, 100);
 		assert.equal(second.states["muse.files"].resume, undefined);
 		assert.deepEqual(second.streamDone.errors ?? [], []);
 	} finally {
 		fx.useLibrarySize(0);
+	}
+});
+
+test("muse: a clean history budget stop keeps its cursor on the phone", {
+	timeout: 180_000,
+}, async () => {
+	const fx = await import("./fixtures/muse.mjs");
+	const side = "00000000-0000-4000-8000-000000000002";
+	fx.useHistorySize(2_001);
+	try {
+		const built = await buildPageshim({
+			connector: "muse",
+			outfile: join(out, "muse-history-deferred.js"),
+		});
+		const run = (name, initialState) => runHarness({
+			bundle: built.outfile,
+			fixtures: fx.pageshimCase.fixtures,
+			scopes: ["muse.conversations", "muse.messages"],
+			initialState,
+			resultStreaming: true,
+			resultSpoolDirectory: join(out, `muse-history-deferred-${name}`),
+		});
+		const sideMessages = (r) =>
+			JSON.parse(readFileSync(r.streamScopeFiles["muse.messages"], "utf8")).records
+				.filter((record) => record.session_id === side).map((record) => record.id);
+		const first = await run("first", {});
+		assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+		assertCleanRun(first);
+		assert.ok(first.streamDone.errors.some((error) => error.errorClass === "partial"));
+		const resume = first.states["muse.conversations"]?.history_resume?.[side];
+		assert.equal(resume?.cursor, 2, "the phone stores the last read history sequence");
+		assert.equal(sideMessages(first).length, 2_000);
+
+		fx.useHistorySize(2_002);
+		const second = await run("second", first.states);
+		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+		assertCleanRun(second);
+		assert.deepEqual(second.streamDone.errors ?? [], []);
+		assert.equal(second.states["muse.conversations"].history_resume, undefined);
+		const tail = sideMessages(second);
+		assert.ok(tail.some((id) => id.endsWith("000000010001")), "reads the oldest source page");
+		assert.ok(tail.some((id) => id.endsWith("000000012002")), "also reads the newly arrived head");
+		assert.equal(new Set([...sideMessages(first), ...tail]).size, 2_002);
+	} finally {
+		fx.useHistorySize(0);
 	}
 });
 
