@@ -405,12 +405,11 @@ test("chatgpt: complete bounded walk is not marked partial just because STATE wa
 	}
 });
 
-test("chatgpt: a usage list past one run's page limit resumes on the next run", {
+test("chatgpt: the phone defers a capped usage listing without retaining its old offsets", {
 	timeout: 180_000,
 }, async () => {
 	const fx = await import("./fixtures/chatgpt.mjs");
-	// 5,100 shared links: past the 5,000 one run reads, so run 1 must stop
-	// with a resume point and run 2 must finish the tail.
+	// The first list exceeds the existing per-run shared-link budget.
 	fx.useSharedCount(5_100);
 	try {
 		const built = await buildPageshim({
@@ -430,25 +429,23 @@ test("chatgpt: a usage list past one run's page limit resumes on the next run", 
 		assert.equal(first.result["chatgpt.usage_summary"], undefined, "no summary from a partial list");
 		const saved = first.states["chatgpt.usage_summary"];
 		assert.ok(saved, "the deferral keeps a checkpoint on the phone host");
-		assert.equal(saved.usage_resume.shared.next_page, 50);
-		assert.equal(saved.usage_resume.shared.ids.length, 5_000);
+		assert.equal(saved.usage_resume, undefined);
 		assert.ok(
 			first.result.errors.some((error) => error.errorClass === "partial"),
 			"the stream reports incomplete until the list is done",
 		);
 
-		// A new share lands at the head between runs.
-		fx.useSharedCount(5_101);
+		// A smaller current list is read in full on the next run.
+		fx.useSharedCount(4_901);
 		fx.requestedPaths.length = 0;
 		const second = await run(first.states);
 		assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
 		assertCleanRun(second);
-		// Run 2 re-reads the head page for the new share, then continues at the
-		// saved page instead of walking pages 1 to 49 again.
+		// All current pages are checked, not just a head and a saved tail.
 		const sharedReads = fx.requestedPaths.filter(
 			(path) => path === "/backend-api/shared_conversations",
 		).length;
-		assert.equal(sharedReads, 3, "head page, then saved pages 50 and 51");
+		assert.equal(sharedReads, 50, "the fresh list is read from its first page");
 		const [summary] = second.result["chatgpt.usage_summary"].records;
 		assert.equal(summary.coverage.listing_complete, true);
 		assert.equal(second.states["chatgpt.usage_summary"].usage_resume, undefined);

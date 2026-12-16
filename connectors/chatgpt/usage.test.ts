@@ -1254,13 +1254,8 @@ test("a failed list page withholds the summary and marks it partial", async () =
 		]),
 		[["usage_summary", "usage_list_deferred"]],
 	);
-	// The withheld summary persists a resume point at the failed page, so
-	// the next run continues there instead of restarting or dropping it.
-	const states = harness.protocolMessages.filter((m) => m.type === "STATE");
-	assert.equal(states.length, 1);
-	const cursor = (states[0] as { cursor?: Record<string, unknown> }).cursor;
-	const resume = sub(cursor, "usage_resume");
-	assert.equal(sub(resume, "main").next_page, 1);
+	// A retry preserves the last trusted state, not a partial ordinal prefix.
+	assert.equal(usageStateCursor(harness).usage_resume, undefined);
 });
 
 /** The usage_summary STATE cursor a run emitted, for feeding the next run. */
@@ -1275,7 +1270,7 @@ function usageStateCursor(
 	return cursor as Record<string, unknown>;
 }
 
-test("a usage list past one run's page limit resumes and finishes next run", async () => {
+test("a capped usage list remains incomplete until a fresh walk covers it", async () => {
 	process.env[CHATGPT_USAGE_DETAIL_ENV] = "none";
 	const first = runHarness(["usage_summary"], {
 		site: { conversations: many(30_100) },
@@ -1296,17 +1291,14 @@ test("a usage list past one run's page limit resumes and finishes next run", asy
 		).length,
 		0,
 	);
-	const resume = sub(usageStateCursor(first.harness), "usage_resume");
-	assert.equal(sub(resume, "main").next_page, 300);
-	assert.equal((sub(resume, "main").items as unknown[]).length, 30_000);
+	assert.equal(usageStateCursor(first.harness).usage_resume, undefined);
 
-	// A new conversation arrives at the head between runs; the second run
-	// re-reads the head, continues the tail past 30,000, and completes.
+	// A smaller current list can finish entirely within the existing budget.
 	const second = runHarness(["usage_summary"], {
 		site: {
 			conversations: [
 				rawListItem(0, { id: rawConvId(40_000) }),
-				...many(30_100),
+				...many(29_800),
 			],
 		},
 		state: { usage_summary: usageStateCursor(first.harness) },
@@ -1314,7 +1306,7 @@ test("a usage list past one run's page limit resumes and finishes next run", asy
 	await second.run();
 	const [summary] = records(second.harness, "usage_summary");
 	assert.ok(summary);
-	assert.equal(sub(summary, "totals").conversations, 30_101);
+	assert.equal(sub(summary, "totals").conversations, 29_801);
 	assert.equal(sub(summary, "coverage").listing_complete, true);
 	assert.equal(usageStateCursor(second.harness).usage_resume, undefined);
 	assert.equal(
@@ -1325,7 +1317,29 @@ test("a usage list past one run's page limit resumes and finishes next run", asy
 	);
 });
 
-test("shared conversations past one run's page limit resume and finish next run", async () => {
+test("a deleted middle conversation in a legacy resume contributes no stale usage", async () => {
+	process.env[CHATGPT_USAGE_DETAIL_ENV] = "none";
+	const before = many(401);
+	const removed = 150;
+	const after = before.filter((_, index) => index !== removed);
+	const savedPrefix = before.slice(0, 300).map((row, index) => ({
+		id: row.id,
+		is_temporary_chat: index === removed,
+	}));
+	const next = runHarness(["usage_summary"], {
+		site: { conversations: after },
+		state: { usage_summary: { usage_resume: { main: { next_page: 3, items: savedPrefix } } } },
+	});
+	await next.run();
+	const [summary] = records(next.harness, "usage_summary");
+	assert.ok(summary);
+	assert.equal(sub(summary, "totals").conversations, 400);
+	assert.equal(sub(summary, "totals").temporary_conversations, 0);
+	assert.equal(sub(summary, "coverage").listing_complete, true);
+	assert.equal(usageStateCursor(next.harness).usage_resume, undefined);
+});
+
+test("a capped shared list remains incomplete until it fits a fresh walk", async () => {
 	process.env[CHATGPT_USAGE_DETAIL_ENV] = "none";
 	const shared = Array.from({ length: 5_100 }, (_, i) => rawConvId(i));
 	const first = runHarness(["usage_summary"], {
@@ -1341,18 +1355,16 @@ test("shared conversations past one run's page limit resume and finish next run"
 		).length,
 		0,
 	);
-	const resume = sub(usageStateCursor(first.harness), "usage_resume");
-	assert.equal(sub(resume, "shared").next_page, 50);
-	assert.equal((sub(resume, "shared").ids as unknown[]).length, 5_000);
+	assert.equal(usageStateCursor(first.harness).usage_resume, undefined);
 
-	// A new shared conversation arrives between runs.
+	// The current shared list has shrunk enough to finish within its budget.
 	const second = runHarness(["usage_summary"], {
 		site: {
 			conversations: [
 				rawListItem(0, { id: rawConvId(6_000) }),
 				...many(5_100),
 			],
-			shared: [rawConvId(6_000), ...shared],
+			shared: [rawConvId(6_000), ...shared.slice(0, 4_900)],
 		},
 		state: { usage_summary: usageStateCursor(first.harness) },
 	});
@@ -1360,7 +1372,7 @@ test("shared conversations past one run's page limit resume and finish next run"
 	const [summary] = records(second.harness, "usage_summary");
 	assert.ok(summary);
 	assert.equal(sub(summary, "totals").conversations, 5_101);
-	assert.equal(sub(summary, "totals").shared, 5_101);
+	assert.equal(sub(summary, "totals").shared, 4_901);
 	assert.equal(sub(summary, "coverage").listing_complete, true);
 	assert.equal(usageStateCursor(second.harness).usage_resume, undefined);
 });
