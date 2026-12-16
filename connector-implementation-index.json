@@ -20256,6 +20256,7 @@
 					}
 				},
 				"reason_display_messages": {
+					"page_budget_deferred": "Part of this Muse list is not copied yet, and the rest will come on the next sync.",
 					"scope_not_supported": "Muse messages can only be imported together with their conversations. Select both to import your messages."
 				}
 			}
