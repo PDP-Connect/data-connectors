@@ -200,10 +200,9 @@ export interface BrowserData {
 	/** Isolated streams that failed in the page; their rows are dropped. */
 	streamFailures?: Partial<Record<SpotifyIsolatedStream, SpotifyStreamFailure>>;
 	/**
-	 * Ranked lists read to Spotify's own total in every time window (a total
-	 * of at most 100, every row returned). Nothing lies beyond the request
-	 * bound, so the list is complete, not capped; with a total of 0 it
-	 * exports as "collected, none".
+	 * Ranked lists read to Spotify's own total in every time window, every row
+	 * returned. The list is complete; with a total of 0 it exports as
+	 * "collected, none".
 	 */
 	topProvenComplete?: Partial<Record<"top_artists" | "top_tracks", { rows: number; total: number }>>;
 	diagnostics?: SpotifyCollectorDiagnostics;
@@ -2891,7 +2890,6 @@ export const spotifyPageCollector = async (
 
 		if (wanted.has("top_artists") || wanted.has("top_tracks")) {
 			const pageSize = 50;
-			const maxItems = 100;
 			for (const stream of ["top_artists", "top_tracks"] as const) {
 				if (!wanted.has(stream) || result.streamFailures?.[stream]) continue;
 				const pages = stream === "top_artists" ? result.top_artist_pages : result.top_track_pages;
@@ -2902,8 +2900,10 @@ export const spotifyPageCollector = async (
 					const seenPages = new Set<string>();
 					let offset = 0;
 					let expectedTotal: number | null = null;
-					while (offset < maxItems) {
-						const limit = Math.min(pageSize, maxItems - offset);
+					// Page until Spotify's own total: that total, not a local
+					// bound, is the end of the ranking.
+					while (true) {
+						const limit = pageSize;
 						const data = await gql("userTopContent", {
 							includeTopArtists: stream === "top_artists",
 							topArtistsInput: { offset, limit, sortBy: "AFFINITY", timeRange },
@@ -2930,7 +2930,7 @@ export const spotifyPageCollector = async (
 						seenPages.add(signature);
 						pages.push({ timeRange, payload: data });
 						const nextOffset = offset + items.length;
-						if (nextOffset >= total || nextOffset >= maxItems) break;
+						if (nextOffset >= total) break;
 						if (items.length === 0) {
 							throw new Error(`spotify_top_content_${stream}_pagination_stalled`);
 						}
@@ -3220,9 +3220,14 @@ async function collectSpotifyWebDataObserved(
 				counts.covered += parsed.rows.length;
 				const key = stream === "top_artists" ? "topArtists" : "topTracks";
 				// parseTopRows has already proven the total is the same on every
-				// page. A total above the 100-row bound leaves rows unread.
+				// page. The window is complete only when every row it reported was read.
 				const windowTotal = readPath(payloads[0], "data", "me", "profile", key, "totalCount");
-				if (typeof windowTotal !== "number" || parsed.considered !== windowTotal) {
+				if (
+					typeof windowTotal !== "number" ||
+					parsed.considered !== windowTotal ||
+					parsed.rows.length !== windowTotal ||
+					parsed.withheld !== 0
+				) {
 					windowsComplete = false;
 				} else {
 					total += windowTotal;
@@ -3232,7 +3237,7 @@ async function collectSpotifyWebDataObserved(
 			evaluated.sourceCounts[stream] = counts;
 			if (windowsComplete) {
 				evaluated.topProvenComplete ??= {};
-				evaluated.topProvenComplete[stream] = { rows: counts.considered, total };
+				evaluated.topProvenComplete[stream] = { rows: counts.covered, total };
 			}
 		} catch (error) {
 			evaluated[stream] = [];
@@ -3302,7 +3307,12 @@ async function reportIsolatedStreamFailure(
 	emit: (msg: EmittedMessage) => Promise<void>,
 	reportStreamFailure: BrowserCollectContext["reportStreamFailure"],
 ): Promise<void> {
-	const retryable = spotifyRetryablePattern.test(failure.code);
+	// A ranking Spotify refused (401/403/GraphQL errors) or cut short
+	// without reaching its total is partial, not final: retry it later.
+	const rankingPartial =
+		(stream === "top_artists" || stream === "top_tracks") &&
+		/^spotify_(graphql_userTopContent_(?:401|403|errors)|top_content_top_(?:artists|tracks)_(?:pagination_stalled|pagination_no_progress|count_changed|count_unverified|malformed|invalid_page_size))$/.test(failure.code);
+	const retryable = rankingPartial || spotifyRetryablePattern.test(failure.code);
 	const what: Record<SpotifyIsolatedStream, string> = {
 		profile: "your profile",
 		playlists: "your playlists",
@@ -3776,10 +3786,9 @@ export async function spotifyCollect({
 				message: "Spotify did not provide a request-bound terminal boundary; no checkpoint was saved.",
 				recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
 			});
-		} else if (data.topProvenComplete?.[stream]) {
-			// Every window was read to Spotify's own total (at most 100): no
-			// row is beyond the request bound, so the ranking is complete,
-			// whether it holds 0 rows or 40. The checkpoint is what lets
+		} else if (data.topProvenComplete?.[stream] && counts.covered === counts.considered) {
+			// Every window was read to Spotify's own total, whatever it is, so
+			// the ranking is complete, whether it holds 0 rows or 400. The checkpoint is what lets
 			// PageShim and RSS export it as collected instead of degraded (or,
 			// when empty, omitted). Until 0.1.58 only a total of 0 counted, so
 			// every short ranking was reported capped and the run partial.
@@ -3802,9 +3811,9 @@ export async function spotifyCollect({
 			await emit({
 				type: "SKIP_RESULT",
 				stream,
-				reason: "spotify_ranked_list_capped",
-				message: "The connector requests at most 100 ranking rows per time window; rows beyond that bound are unobserved, so no full-scan state was saved.",
-				recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
+				reason: "spotify_ranked_list_partial_deferred",
+				message: "Spotify did not return the whole ranking this time, so it will be read again.",
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
 			});
 		}
 	}
