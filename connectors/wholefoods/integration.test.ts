@@ -3591,10 +3591,7 @@ test("a saved page does not omit middle orders after search results shift", asyn
 	const newFirst = "444-0000000-0000000";
 	const newSecond = "555-0000000-0000000";
 	const legacyResume = { boundary_order_id: first, next_page: 3 };
-	for (const orders of [
-		[first, middle, tail], // A deletion pulled the first unread order onto page two.
-		[newFirst, newSecond, first, middle, tail], // New orders now span more than the first page.
-	]) {
+	const readsEveryPageInOrder = async (orders: string[]) => {
 		const pages = orders.map((id, index) =>
 			searchPage(index + 1, [[id, "B012345678"]], index + 1 < orders.length),
 		);
@@ -3602,11 +3599,17 @@ test("a saved page does not omit middle orders after search results shift", asyn
 			maxPages: pages.length,
 			resume: legacyResume,
 		});
-		assert.deepEqual(result.stubs.map((stub) => stub.orderId), orders);
+		assert.deepEqual(
+			result.stubs.map((stub) => stub.orderId),
+			orders,
+		);
 		assert.equal(result.searchResume, null);
-	}
+	};
+	// A deletion pulled the first unread order onto page two.
+	await readsEveryPageInOrder([first, middle, tail]);
+	// New orders now span more than the first page.
+	await readsEveryPageInOrder([newFirst, newSecond, first, middle, tail]);
 });
-
 
 test("a nutrition panel at tile 9 resolves on the resumed run", async () => {
 	const tiles: Record<string, string> = {};
