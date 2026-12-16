@@ -532,6 +532,8 @@ export interface WalkResult {
 	edges: number;
 	/** True only on the source's end signal or a fully read grant. */
 	complete: boolean;
+	/** This invocation did not skip a prefix read in an earlier run. */
+	fullScan: boolean;
 }
 
 /**
@@ -568,6 +570,7 @@ export async function walkList(
 	let metSaved = saved === null;
 	let phase: "head" | "tail" | "restart" = "head";
 	let tailCursorPending = false;
+	let skippedPriorPrefix = false;
 
 	const checkpointCursor = (
 		nextCursor: string,
@@ -581,24 +584,21 @@ export async function walkList(
 		incomplete: true,
 	});
 	const incomplete = (nextCursor: string): WalkResult => {
-		// Budget spent in the head before meeting the saved newest id: keep
-		// the old checkpoint untouched, so the tail anchor is not lost; the
-		// head records already emitted are this run's progress and the next
-		// run reads the head again.
-		const cursor =
-			phase === "head" && saved && !metSaved
-				? checkpointCursor(saved.nextCursor, saved.newestId)
-				: checkpointCursor(nextCursor, newestId);
+		// If the old head anchor is beyond this budget or gone, the newly
+		// read contiguous prefix is the safe frontier. Do not walk it over
+		// and over or treat the old tail cursor as proof of the gap.
+		const cursor = checkpointCursor(nextCursor, newestId);
 		connectorDiagnostic(SOURCE, "list_incomplete", {
 			stream: plan.stream,
 			pages: pagesUsed,
 		});
-		return { edges: state.edges, complete: false, cursor };
+		return { edges: state.edges, complete: false, fullScan: false, cursor };
 	};
 	const complete = (): WalkResult => ({
 		edges: state.edges,
 		complete: true,
 		cursor: {},
+		fullScan: !skippedPriorPrefix,
 	});
 
 	/** Handle one page; returns a result when the walk ends on it. */
@@ -717,6 +717,7 @@ export async function walkList(
 			}
 			throw error;
 		}
+		skippedPriorPrefix ||= tailCursorPending;
 		tailCursorPending = false;
 		const connection = pickConnection(payload.data, match, plan.spec.prefer);
 		if (!connection)
@@ -760,6 +761,7 @@ function firstSeen(handled: Set<string>, key: string | null): boolean {
 // ─── The grant's window and resources ───────────────────────────────────
 
 interface StreamGrant {
+	fields: readonly string[] | null;
 	/** Requested record ids, or null for every record. */
 	resources: ReadonlySet<string> | null;
 	sinceSeconds: number | null;
@@ -781,6 +783,7 @@ function scopeKey(
 	return JSON.stringify([
 		stream,
 		grant.resources ? [...grant.resources].sort() : null,
+		grant.fields,
 		grant.sinceSeconds,
 		grant.untilSeconds,
 		extra,
@@ -791,6 +794,7 @@ function streamGrant(ctx: CollectorContext, stream: string): StreamGrant {
 	const scope = ctx.requested.get(stream);
 	const resources = scope?.resources;
 	return {
+		fields: Array.isArray(scope?.fields) ? [...scope.fields].map(String).sort() : null,
 		resources:
 			Array.isArray(resources) && resources.length > 0
 				? new Set(resources.map(String))
@@ -869,6 +873,24 @@ function rejectedError(stream: string, rejected: number): Error {
 		ERROR_CLASSES.shape,
 		`${stream}: ${rejected} record(s) did not match the stream's schema and were not saved`,
 	);
+}
+
+/** A bounded page walk remains incomplete while the next cursor is usable. */
+async function emitListState(
+	ctx: CollectorContext,
+	stream: string,
+	cursor: Record<string, unknown>,
+): Promise<void> {
+	if (cursor.incomplete === true) {
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "facebook_list_deferred",
+			message: "I saved part of this Facebook list and will pick up where I left off.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+	}
+	await ctx.emit({ type: "STATE", stream, cursor });
 }
 
 async function collectProfile(run: StreamRun): Promise<void> {
@@ -995,11 +1017,7 @@ async function collectPosts(run: StreamRun): Promise<void> {
 			`posts: ${unreadable} timeline item(s) could not be read`,
 		);
 	if (rejected > 0) throw rejectedError("posts", rejected);
-	await run.ctx.emit({
-		type: "STATE",
-		stream: "posts",
-		cursor: trusted.cursor,
-	});
+	await emitListState(run.ctx, "posts", trusted.cursor);
 }
 
 async function collectInventory(
@@ -1051,9 +1069,9 @@ async function collectInventory(
 	if (rejected > 0) throw rejectedError(stream, rejected);
 	// A walk for chosen ids may end early, and a budget-stopped walk has not
 	// seen the whole list, so neither is a full inventory scan.
-	if (grant.resources === null && walked.complete)
+	if (grant.resources === null && walked.complete && walked.fullScan)
 		await run.ctx.emit(buildFullScanCoverageMessage(stream, seen.size));
-	await run.ctx.emit({ type: "STATE", stream, cursor: walked.cursor });
+	await emitListState(run.ctx, stream, walked.cursor);
 }
 
 /**
@@ -1108,7 +1126,7 @@ async function collectActivity(
 			`${stream}: ${unreadable} entry(ies) could not be read`,
 		);
 	if (rejected > 0) throw rejectedError(stream, rejected);
-	await run.ctx.emit({ type: "STATE", stream, cursor: walked.cursor });
+	await emitListState(run.ctx, stream, walked.cursor);
 }
 
 // ─── Run ────────────────────────────────────────────────────────────────

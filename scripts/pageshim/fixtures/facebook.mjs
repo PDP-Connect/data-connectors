@@ -254,6 +254,20 @@ export function resolveFixture(raw, request) {
 	return signedInPage({});
 }
 
+/** Drive the fixture's synthetic POST from a connector service without a browser. */
+export function resolveFixtureGraphql(call) {
+	return resolveFixture(`${ORIGIN}/api/graphql/`, {
+		method: "POST",
+		postData: new URLSearchParams({
+			doc_id: call.docId,
+			fb_api_req_friendly_name: call.friendlyName,
+			fb_dtsg: DTSG,
+			av: VIEWER,
+			variables: call.variables,
+		}).toString(),
+	});
+}
+
 export const facebookFixtures = {
 	hosts: /^https:\/\/www\.facebook\.com\//,
 	loginUrl: `${ORIGIN}/login/`,

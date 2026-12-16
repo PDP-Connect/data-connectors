@@ -2166,7 +2166,7 @@ describe("resumable list walks", () => {
 			"cursor-3",
 		);
 		assert.deepEqual(cursorOf(third), {});
-		assert.ok(third.emitted.some((entry) => entry.type === "DETAIL_COVERAGE"));
+		assert.ok(!third.emitted.some((entry) => entry.type === "DETAIL_COVERAGE"));
 		const ids = new Set(
 			[...first.records, ...second.records, ...third.records].map(
 				(record) => record.data.id,
@@ -2174,6 +2174,32 @@ describe("resumable list walks", () => {
 		);
 		// Every page of the list was copied, including the new head friend.
 		assert.equal(ids.size, 13);
+	});
+
+	it("saves the new contiguous prefix if the old anchor is beyond one budget", async () => {
+		const first = await runFriends({
+			budget: 2,
+			replies: [response(friendsPage(1000, { end_cursor: "cursor-2", has_next_page: true }))],
+		});
+		const head = friendsPage(4000, { end_cursor: "new-1", has_next_page: true });
+		const second = await runFriends({
+			budget: 2,
+			head,
+			state: { friends: cursorOf(first) },
+			replies: [response(friendsPage(3000, { end_cursor: "new-2", has_next_page: true }))],
+		});
+		assert.equal(cursorOf(second).next_cursor, "new-2");
+		assert.ok(second.emitted.some(({ type }) => type === "SKIP_RESULT"));
+		const third = await runFriends({
+			budget: 2,
+			head,
+			state: { friends: cursorOf(second) },
+			replies: [response(friendsPage(2000, { end_cursor: "new-3", has_next_page: true }))],
+		});
+		assert.deepEqual(third.failures, []);
+		assert.equal(JSON.parse(third.calls[0]?.variables ?? "{}").cursor, "new-2");
+		assert.equal(cursorOf(third).next_cursor, "new-3");
+		assert.ok(!third.emitted.some(({ type }) => type === "DETAIL_COVERAGE"));
 	});
 
 	it("restarts the tail from the head when Facebook rejects the saved cursor", async () => {
