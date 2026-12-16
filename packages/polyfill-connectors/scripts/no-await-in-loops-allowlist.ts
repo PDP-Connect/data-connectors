@@ -791,7 +791,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/apple_contacts/carddav-client.ts",
-			line: 757,
+			line: 765,
 			column: 3,
 			category: "provider_pacing_backpressure",
 			note: "addressbookMultiget(): sequential bounded chunks so one change set cannot issue an unbounded parallel fan-out at the provider",
@@ -805,7 +805,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/apple_contacts/carddav-client.ts",
-			line: 744,
+			line: 752,
 			column: 5,
 			category: "dependent_pagination",
 			note: "addressbookMultiget(): a singleton retry runs only after its batch response is read",
