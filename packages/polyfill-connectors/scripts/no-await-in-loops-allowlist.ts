@@ -1197,14 +1197,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/chatgpt/usage-stream.ts",
-			line: 1074,
+			line: 1062,
 			column: 28,
 			category: "ordered_protocol_emission",
 			note: "emitGated(): emit usage records in order (stateless host).",
 		},
 		{
 			path: "connectors/chatgpt/usage-stream.ts",
-			line: 1079,
+			line: 1067,
 			column: 29,
 			category: "ordered_protocol_emission",
 			note: "emitGated(): emit usage records in order behind the fingerprint gate.",

@@ -845,25 +845,6 @@ async function runAccountProfile(
 
 // ─── usage_summary ────────────────────────────────────────────────────
 
-function listSkipReason(
-	outcome: ListOutcome,
-):
-	| "pagination_cap_truncated"
-	| "parse_error"
-	| "upstream_pressure"
-	| "conversation_list_unstable" {
-	switch (outcome) {
-		case "capped":
-			return "pagination_cap_truncated";
-		case "parse_error":
-			return "parse_error";
-		case "deferred":
-			return "upstream_pressure";
-		default:
-			return "conversation_list_unstable";
-	}
-}
-
 /** Discard legacy ordinal resumes without pruning the last trusted fingerprints. */
 async function preserveUsageState(
 	deps: StreamDeps,
@@ -915,20 +896,27 @@ async function runUsageSummary(
 	// Never publish an account summary from an incomplete required listing.
 	if (!mainDone || !archivedDone || !sharedDone) {
 		if (!stateless) await preserveUsageState(deps, state);
+		const stoppedListOutcome: ListOutcome = !mainDone
+			? main.outcome
+			: !archivedDone
+				? archived.outcome
+				: "failed";
 		// The phone host can preserve trusted fingerprints behind a retryable
 		// deferral; the untrusted ordinal prefix is not carried forward.
 		await deps.emit({
 			type: "SKIP_RESULT",
 			stream: "usage_summary",
-			reason: stateless
-				? listSkipReason(
-						!mainDone
-							? main.outcome
-							: !archivedDone
-								? archived.outcome
-								: "failed",
-					)
-				: "usage_list_deferred",
+			// One literal per branch, so every emitted reason code is a plain
+			// string the display-message check can resolve.
+			reason: !stateless
+				? "usage_list_deferred"
+				: stoppedListOutcome === "capped"
+					? "pagination_cap_truncated"
+					: stoppedListOutcome === "parse_error"
+						? "parse_error"
+						: stoppedListOutcome === "deferred"
+							? "upstream_pressure"
+							: "conversation_list_unstable",
 			message:
 				"Some conversations could not be read, so the usage summary was not updated.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
