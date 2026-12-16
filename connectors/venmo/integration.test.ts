@@ -1001,14 +1001,15 @@ test("a rejected backfill record keeps its position for a later retry", async ()
 	);
 });
 
-test("friends page-budget message discloses the recurring capped window", () => {
+test("friends page-budget message says the rest continues on the next sync", () => {
 	const manifest = JSON.parse(
 		readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
 	) as { reason_display_messages: Record<string, string> };
 	const message = manifest.reason_display_messages.friends_deferred_page_budget;
 	assert.ok(message);
-	assert.match(message, /older friends may remain uncollected/i);
-	assert.doesNotMatch(message, /next run picks up where this one stopped/i);
+	assert.match(message, /still being collected/i);
+	assert.match(message, /continue on the next sync/i);
+	assert.doesNotMatch(message, /same capped window/i);
 });
 
 // Legacy bare `before_id` state must not bypass the head refresh. The
@@ -1390,7 +1391,7 @@ test("fetchAllFriends: a short non-empty page does not terminate the walk", asyn
 	);
 });
 
-test("collectAllStreams: a capped Venmo friends walk is partial and holds its fingerprint checkpoint", async () => {
+test("collectAllStreams: a capped Venmo friends walk is partial and saves its position", async () => {
 	// Each page holds different friends: a repeated page ends the walk early.
 	const page = Array.from({ length: 200 }, (_, i) => ({
 		id: String(30_000 + i),
@@ -1431,7 +1432,27 @@ test("collectAllStreams: a capped Venmo friends walk is partial and holds its fi
 		(m) => m.type === "STATE" && m.stream === "friends",
 	);
 	assert.ok(state && state.type === "STATE");
-	assert.deepEqual(state.cursor, { fingerprints: { prior: "fingerprint" } });
+	// Friends read before the budget ran out stay checkpointed (not re-emitted
+	// next sync), prior fingerprints are carried, and the unread tail is saved
+	// as a position to resume from.
+	const cursor = state.cursor as {
+		fingerprints: Record<string, string>;
+		version: number;
+		friends_intervals: unknown;
+	};
+	assert.equal(cursor.fingerprints.prior, "fingerprint");
+	assert.equal(
+		Object.keys(cursor.fingerprints).length,
+		MAX_FRIENDS_PAGES * page.length + 1,
+	);
+	assert.equal(cursor.version, 2);
+	assert.deepEqual(cursor.friends_intervals, [
+		{
+			start_offset: MAX_FRIENDS_PAGES * page.length,
+			end_offset: null,
+			overlap: page.length,
+		},
+	]);
 });
 
 test("collectAllStreams: a capped Venmo transactions walk advances the head date and saves backfill", async () => {
