@@ -1815,10 +1815,18 @@ export async function collectTikTok(
 			const seenIds = new Set<string>();
 			let head: WalkResult;
 			try {
-				head = await walkItemList(api, path, base, maxPages, collect, undefined, {
-					seenIds,
-					stopAtIds: new Set(prior.headIds),
-				});
+				head = await walkItemList(
+					api,
+					path,
+					base,
+					maxPages,
+					collect,
+					undefined,
+					{
+						seenIds,
+						stopAtIds: new Set(prior.headIds),
+					},
+				);
 			} catch (error) {
 				if (!(error instanceof ListDeferred)) throw error;
 				assertDeferredReadable(error);
@@ -1845,7 +1853,14 @@ export async function collectTikTok(
 			if (head.total !== null) total = Math.max(total ?? 0, head.total);
 			if (!head.stopped) {
 				// Head reached hasMore:false: whole list read, clear position.
-				return { confirmed: false, entries: head.entries, items, total, deferred: null, resumed: false };
+				return {
+					confirmed: false,
+					entries: head.entries,
+					items,
+					total,
+					deferred: null,
+					resumed: false,
+				};
 			}
 			const headIds = head.headIds ?? prior.headIds;
 			const remaining = maxPages - head.pages;
@@ -1856,16 +1871,36 @@ export async function collectTikTok(
 					items,
 					total,
 					resumed: true,
-					deferred: collectionPosition(collection, prior.cursor, headIds, prior.boundaryIds),
+					deferred: collectionPosition(
+						collection,
+						prior.cursor,
+						headIds,
+						prior.boundaryIds,
+					),
 				};
 			}
 			try {
-				const deep = await walkItemList(api, path, base, remaining, collect, undefined, {
-					seenIds,
-					startCursor: prior.cursor,
-				});
+				const deep = await walkItemList(
+					api,
+					path,
+					base,
+					remaining,
+					collect,
+					undefined,
+					{
+						seenIds,
+						startCursor: prior.cursor,
+					},
+				);
 				assertComplete(COLLECTION_ITEMS, { ...deep, total: null });
-				return { confirmed: false, entries: head.entries + deep.entries, items, total, deferred: null, resumed: true };
+				return {
+					confirmed: false,
+					entries: head.entries + deep.entries,
+					items,
+					total,
+					deferred: null,
+					resumed: true,
+				};
 			} catch (error) {
 				if (error instanceof ListDeferred) {
 					assertDeferredReadable(error);
@@ -1879,7 +1914,9 @@ export async function collectTikTok(
 							collection,
 							error.nextCursor,
 							headIds,
-							error.boundaryIds.length > 0 ? error.boundaryIds : prior.boundaryIds,
+							error.boundaryIds.length > 0
+								? error.boundaryIds
+								: prior.boundaryIds,
 						),
 					};
 				}
@@ -1890,11 +1927,26 @@ export async function collectTikTok(
 				// Rejected saved cursor: restart only this collection
 				// from the top once; other collections' entries untouched.
 				try {
-					const again = await walkItemList(api, path, base, remaining, collect, undefined, {
-						seenIds: new Set<string>(),
-					});
+					const again = await walkItemList(
+						api,
+						path,
+						base,
+						remaining,
+						collect,
+						undefined,
+						{
+							seenIds: new Set<string>(),
+						},
+					);
 					assertComplete(COLLECTION_ITEMS, { ...again, total: null });
-					return { confirmed: false, entries: again.entries, items, total, deferred: null, resumed: true };
+					return {
+						confirmed: false,
+						entries: again.entries,
+						items,
+						total,
+						deferred: null,
+						resumed: true,
+					};
 				} catch (restartError) {
 					if (!(restartError instanceof ListDeferred)) throw restartError;
 					assertDeferredReadable(restartError);
@@ -1953,9 +2005,23 @@ export async function collectTikTok(
 			const short = total !== null && items.length < total;
 			const entries = walk.entries;
 			if (walk.pages <= 1 && !short)
-				return { confirmed: false, entries, items, total, deferred: null, resumed: false };
+				return {
+					confirmed: false,
+					entries,
+					items,
+					total,
+					deferred: null,
+					resumed: false,
+				};
 			if (previous !== null && sameIds(previous, ids))
-				return { confirmed: true, entries, items, total, deferred: null, resumed: false };
+				return {
+					confirmed: true,
+					entries,
+					items,
+					total,
+					deferred: null,
+					resumed: false,
+				};
 			previous = ids;
 		}
 		throw new TikTokStop(
@@ -2188,12 +2254,16 @@ export async function collectTikTok(
 				const outcome = await hydrateCollection(collection, prior);
 				items += outcome.count;
 				if (outcome.deferred) {
-					// Deferred is not hydrated and not a DETAIL_GAP: it
-					// counts uncovered in coverage, keeps its resume
-					// entry, and the stream ends deferred below.
+					// Deferred is not hydrated and not a DETAIL_GAP. It is
+					// left out of the coverage's required keys too: a
+					// coverage that lists it as uncovered makes the phone
+					// host drop the checkpoint, and the resume entry below
+					// is the only thing that lets the next run continue.
+					// The stream ends deferred (a partial, retryable skip),
+					// which is what keeps it from being called complete.
 					resumeMap.set(collection.collectionId, outcome.deferred);
 					deferredKeys.push(collection.collectionId);
-					gapKeys.push(collection.collectionId);
+					requiredKeys.splice(requiredKeys.indexOf(collection.collectionId), 1);
 					return;
 				}
 				resumeMap.delete(collection.collectionId);
@@ -2220,7 +2290,12 @@ export async function collectTikTok(
 				await recoverGaps(id);
 				return;
 			}
-			if (requiredKeys.includes(id) || !extraTarget) return;
+			if (
+				requiredKeys.includes(id) ||
+				deferredKeys.includes(id) ||
+				!extraTarget
+			)
+				return;
 			const collection = await extraTarget(id);
 			if (collection instanceof TikTokStop) {
 				requiredKeys.push(id);
