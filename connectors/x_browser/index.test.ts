@@ -86,7 +86,7 @@ const manifest = JSON.parse(
 );
 
 test("run budget copy describes saved progress without promising the rest on a later run", () => {
-	const message = manifest.reason_display_messages.run_budget_reached;
+	const message = manifest.reason_display_messages.run_budget_deferred;
 	assert.doesNotMatch(message, /for the rest|tomorrow/i);
 	assert.match(message, /saved/i);
 });
@@ -1024,9 +1024,39 @@ test("a first run reads the profile, posts, bookmarks and likes the app loads", 
 			],
 			reply_head_ids: ["1990000000000000204", "1990000000000000202"],
 			requested_since: null,
+			requested_until: null,
+			history: {
+				originals: {
+					resume_after_id: "1990000000000000102",
+					complete: true,
+				},
+				replies: {
+					// The last post this walk collected, in the page's own order:
+					// the reply thread's module lists 202 then 204.
+					resume_after_id: "1990000000000000204",
+					complete: true,
+				},
+			},
 		},
-		bookmarks: { head_ids: BOOKMARK_IDS, requested_since: null },
-		likes: { head_ids: LIKE_IDS, requested_since: null },
+		bookmarks: {
+			head_ids: BOOKMARK_IDS,
+			requested_since: null,
+			requested_until: null,
+			history: {
+				bookmarks: {
+					resume_after_id: BOOKMARK_IDS.at(-1),
+					complete: true,
+				},
+			},
+		},
+		likes: {
+			head_ids: LIKE_IDS,
+			requested_since: null,
+			requested_until: null,
+			history: {
+				likes: { resume_after_id: LIKE_IDS.at(-1), complete: true },
+			},
+		},
 	});
 	assertUserFacingProgress(h.messages);
 	assert.equal(h.lastProgress(), "Finished reading X: 14 saved");
@@ -1300,7 +1330,20 @@ test("HTTP 500 in the posts view keeps the profile and independent History strea
 	assert.deepEqual(h.ids("bookmarks"), BOOKMARK_IDS);
 	assert.deepEqual(h.ids("likes"), LIKE_IDS);
 	assert.deepEqual(h.skips(), { posts: "collection_interrupted" });
-	assert.deepEqual(Object.keys(h.states()).sort(), ["bookmarks", "likes"]);
+	// The posts list saved replies before the originals view failed, so its
+	// STATE is kept, with the failed view still marked incomplete.
+	assert.deepEqual(Object.keys(h.states()).sort(), [
+		"bookmarks",
+		"likes",
+		"posts",
+	]);
+	const postsHistory = (
+		h.states()["posts"] as {
+			history: Record<string, { complete: boolean }>;
+		}
+	).history;
+	assert.equal(postsHistory["originals"]?.complete, false);
+	assert.equal(postsHistory["replies"]?.complete, true);
 	const skip = h.messages.find(
 		(m) => m.type === "SKIP_RESULT" && m.stream === "posts",
 	);
@@ -2163,28 +2206,120 @@ test("a view the app never loads is reported, not read as empty", async () => {
 	assert.deepEqual(h.states(), {});
 });
 
-test("a list that stops loading before its end is partial and keeps its old cursor", async () => {
+test("a list that stops loading before its end is partial and keeps a resume anchor", async () => {
 	const app = new FakeWebApp({ scrollLoads: false });
 	const h = harness(app, ["likes"]);
 	await collectXBrowser(h.ctx, FAST);
 	assert.deepEqual(h.ids("likes"), LIKE_IDS.slice(0, 3));
 	assert.deepEqual(h.skips(), { likes: "list_end_unconfirmed" });
-	assert.deepEqual(h.states(), {});
+	const cursor = h.states()["likes"] as {
+		history: { likes: { resume_after_id: string; complete: boolean } };
+	};
+	assert.equal(cursor.history.likes.resume_after_id, LIKE_IDS[2]);
+	assert.equal(cursor.history.likes.complete, false);
 	// It tried a bounded number of scroll steps, then stopped.
 	assert.equal(app.scrolls, 3);
 });
 
-test("a view stops at its cap and the stream is complete to that bound", async () => {
+test("a view stops at its cap and the stream stays partial with a resume anchor", async () => {
 	const app = new FakeWebApp();
 	const h = harness(app, ["likes"]);
 	await collectXBrowser(h.ctx, { ...FAST, viewPostCaps: { likes: 3 } });
 	assert.deepEqual(h.ids("likes"), LIKE_IDS.slice(0, 3));
-	assert.deepEqual(h.skips(), {});
+	assert.deepEqual(h.skips(), { likes: "run_budget_deferred" });
 	assert.deepEqual(h.states(), {
-		likes: { head_ids: LIKE_IDS.slice(0, 3), requested_since: null },
+		likes: {
+			head_ids: LIKE_IDS.slice(0, 3),
+			requested_since: null,
+			requested_until: null,
+			history: {
+				likes: { resume_after_id: LIKE_IDS[2], complete: false },
+			},
+		},
 	});
 	assert.equal(app.scrolls, 0);
 	assert.deepEqual(requestLog(app).slice(-2), ["Bookmarks", "Likes"]);
+});
+
+test("cap+1 across two runs, with a new post between them, has no repeats or gaps", async () => {
+	const cap = 3;
+	const first = harness(new FakeWebApp(), ["likes"]);
+	await collectXBrowser(first.ctx, { ...FAST, viewPostCaps: { likes: cap } });
+	assert.deepEqual(first.ids("likes"), LIKE_IDS.slice(0, cap));
+	assert.deepEqual(first.skips(), { likes: "run_budget_deferred" });
+
+	// One new like arrives at the top before the next run.
+	const pages = fixturePages();
+	const likes = JSON.parse(pages["Likes"]?.[""] ?? "");
+	const entries =
+		likes.data.user.result.timeline.timeline.instructions[0].entries;
+	const added = structuredClone(entries[0]);
+	added.entryId = "tweet-1990000000000000999";
+	added.sortIndex = "2000000000000000999";
+	added.content.itemContent.tweet_results.result.rest_id =
+		"1990000000000000999";
+	added.content.itemContent.tweet_results.result.legacy.id_str =
+		"1990000000000000999";
+	entries.unshift(added);
+	(pages["Likes"] as Record<string, string>)[""] = JSON.stringify(likes);
+
+	const second = harness(new FakeWebApp({ pages }), ["likes"], {
+		state: first.states(),
+	});
+	await collectXBrowser(second.ctx, {
+		...FAST,
+		viewPostCaps: { likes: cap },
+	});
+	// The new post and the ones past the cap, nothing already collected.
+	assert.deepEqual(second.ids("likes"), [
+		"1990000000000000999",
+		...LIKE_IDS.slice(cap),
+	]);
+	// That page also spent the budget, so one more run confirms the end:
+	// it emits nothing and only then reports the history complete.
+	assert.deepEqual(second.skips(), { likes: "run_budget_deferred" });
+	const third = harness(new FakeWebApp({ pages }), ["likes"], {
+		state: second.states(),
+	});
+	await collectXBrowser(third.ctx, { ...FAST, viewPostCaps: { likes: cap } });
+	assert.deepEqual(third.ids("likes"), []);
+	assert.deepEqual(third.skips(), {});
+	const cursor = third.states()["likes"] as {
+		history: { likes: { complete: boolean } };
+	};
+	assert.equal(cursor.history.likes.complete, true);
+});
+
+test("an old head-only cursor backfills older posts", async () => {
+	const h = harness(new FakeWebApp(), ["likes"], {
+		state: {
+			likes: { head_ids: LIKE_IDS.slice(0, 2), requested_since: null },
+		},
+	});
+	await collectXBrowser(h.ctx, FAST);
+	assert.deepEqual(h.ids("likes"), LIKE_IDS.slice(2));
+	assert.deepEqual(h.skips(), {});
+});
+
+test("an until-only grant reads its granted older posts", async () => {
+	// Only two fixture posts are older than 2026-10-01: the pinned post
+	// (2024) and the reply dated 2026-09-30. Every newer post is skipped, and
+	// the walk still goes on to those two instead of stopping at the newest.
+	const none = harness(new FakeWebApp(), ["posts"], {
+		timeRanges: { posts: { until: "2026-10-01T00:00:00Z" } },
+	});
+	await collectXBrowser(none.ctx, FAST);
+	assert.deepEqual(none.ids("posts"), [
+		"1890000000000000090",
+		"1990000000000000204",
+	]);
+	const h = harness(new FakeWebApp(), ["posts"], {
+		timeRanges: { posts: { until: "2026-10-07T00:00:00Z" } },
+	});
+	await collectXBrowser(h.ctx, FAST);
+	assert.ok(h.ids("posts").length > 0);
+	const cursor = h.states()["posts"] as { requested_until: string };
+	assert.equal(cursor.requested_until, "2026-10-07T00:00:00.000Z");
 });
 
 test("the run's own post budget stops it before the next view", async () => {
@@ -2194,7 +2329,7 @@ test("the run's own post budget stops it before the next view", async () => {
 	await collectXBrowser(h.ctx, { ...FAST, maxPostsPerRun: 6 });
 	assert.deepEqual(h.ids("posts"), POST_IDS.slice(0, 5));
 	assert.deepEqual(h.skips(), {
-		posts: "run_budget_reached",
+		posts: "run_budget_deferred",
 		bookmarks: "run_stopped_early",
 		likes: "run_stopped_early",
 	});
@@ -2223,7 +2358,7 @@ test("the run's budget stops the walk before the next action, not after the view
 	assert.deepEqual(h.ids("likes"), []);
 	assert.deepEqual(app.clicks, ["/i/history"]);
 	assert.ok(!requestLog(app).includes("Likes"));
-	assert.deepEqual(h.skips(), { likes: "run_budget_reached" });
+	assert.deepEqual(h.skips(), { likes: "run_budget_deferred" });
 });
 
 test("a home timeline the app loads on the way counts against the run's budget", async () => {
@@ -2241,7 +2376,7 @@ test("a home timeline the app loads on the way counts against the run's budget",
 	await collectXBrowser(h.ctx, { ...FAST, maxPostsPerRun: 3 });
 	assert.deepEqual(app.clicks, ["/i/history"]);
 	assert.ok(!requestLog(app).includes("Likes"));
-	assert.deepEqual(h.skips(), { likes: "run_budget_reached" });
+	assert.deepEqual(h.skips(), { likes: "run_budget_deferred" });
 });
 
 test("an unreadable like leaves the cursor unchanged, so a later run reads it again", async () => {
@@ -2304,12 +2439,20 @@ test("a posts time range stops the walk at the first older post; likes and bookm
 		"2026-10-03T00:00:00.000Z",
 	);
 
-	// A later run with no range reads past the stored head: older posts were
-	// never collected under the range.
+	// A later run with no range reads past the stored head: the older posts
+	// the range left out are collected now, and what the first run already
+	// saved is not read into the output again.
 	const wider = new FakeWebApp();
 	const h2 = harness(wider, ["posts"], { state: h.states() });
 	await collectXBrowser(h2.ctx, FAST);
-	assert.deepEqual(h2.ids("posts"), POST_IDS);
+	assert.deepEqual(h2.ids("posts"), [
+		"1990000000000000102",
+		"1990000000000000204",
+	]);
+	assert.deepEqual(
+		[...new Set([...h.ids("posts"), ...h2.ids("posts")])].sort(),
+		[...POST_IDS].sort(),
+	);
 });
 
 test("only the profile: the profile page is opened and nothing is scrolled", async () => {

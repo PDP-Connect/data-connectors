@@ -445,7 +445,9 @@ const SKIP_REASON: Record<FailureReason, string> = {
 	collection_interrupted: "collection_interrupted",
 	list_end_unconfirmed: "list_end_unconfirmed",
 	records_unreadable: "records_unreadable",
-	run_budget_reached: "run_budget_reached",
+	// Ends in _deferred with retry_by_runtime so the phone host keeps the
+	// resume STATE this stop saves (scripts/pageshim/collection-outcome.ts).
+	run_budget_reached: "run_budget_deferred",
 	run_stopped_early: "run_stopped_early",
 	sign_in_required: "sign_in_required",
 	source_rate_limited: "source_rate_limited",
@@ -460,7 +462,7 @@ const RECOVERY_ACTION: Record<FailureReason, string> = {
 	collection_interrupted: "manual_action_required",
 	list_end_unconfirmed: "retry_on_connector_upgrade",
 	records_unreadable: "retry_on_connector_upgrade",
-	run_budget_reached: "manual_action_required",
+	run_budget_reached: "retry_by_runtime",
 	run_stopped_early: "manual_action_required",
 	sign_in_required: "manual_action_required",
 	source_rate_limited: "upstream_unblock",
@@ -602,11 +604,30 @@ export interface XCollectOptions {
  * For posts the head is split by view, so a run of replies cannot evict the
  * originals checkpoint.
  */
+const historySchema = z.object({
+	resume_after_id: z.string().nullable().optional(),
+	complete: z.boolean().optional(),
+});
 const cursorSchema = z.object({
 	head_ids: z.array(z.string()).optional(),
 	reply_head_ids: z.array(z.string()).optional(),
 	requested_since: z.string().nullable().optional(),
+	requested_until: z.string().nullable().optional(),
+	// Per-view backfill state. Absent (a cursor from before resumable
+	// budgets) means history may be unread: complete defaults to false.
+	history: z
+		.object({
+			originals: historySchema.optional(),
+			replies: historySchema.optional(),
+			bookmarks: historySchema.optional(),
+			likes: historySchema.optional(),
+		})
+		.optional(),
 });
+interface ViewHistory {
+	resumeAfterId: string | null;
+	complete: boolean;
+}
 type StreamCursor = z.infer<typeof cursorSchema>;
 
 const observedSchema = z.object({
@@ -791,6 +812,10 @@ interface StreamPlan {
 	readonly stored: ReadonlyMap<ViewName, readonly string[]>;
 	/** An ISO instant; posts created before it end the walk. */
 	readonly since: string | null;
+	/** An ISO instant; posts created after it are skipped, walk continues. */
+	readonly until: string | null;
+	/** Stored per-view backfill state (complete:false when unknown). */
+	readonly history: ReadonlyMap<ViewName, ViewHistory>;
 }
 
 /** The ids this run saved for one view, created on first use. */
@@ -819,6 +844,13 @@ const VIEW_END_CODE: Readonly<Record<ViewEnd, string>> = {
 };
 
 interface ViewOutcome {
+	/** Passed the stored resume anchor, so older posts may be emitted. */
+	anchorPassed: boolean;
+	/** Oldest post this view has reached for resume purposes. */
+	resumeAfterId: string | null;
+	/** Met a stored head id: everything below it was read before. */
+	sawKnown: boolean;
+	view: ViewName | null;
 	end: ViewEnd | null;
 	failure: Failure | null;
 	otherAuthors: number;
@@ -1169,10 +1201,28 @@ async function takeItem(
 		outcome.otherAuthors += 1;
 		return null;
 	}
+	const history = plan.history.get(view.name) ?? {
+		resumeAfterId: null,
+		complete: false,
+	};
 	// The pinned post sits above the timeline whatever its age, so it says
 	// nothing about where the already-collected posts begin.
-	if (!(pinned || plan.fullWalk) && plan.known.has(post.id)) {
-		return scope === "module" ? null : "reached_known";
+	if (!pinned && !plan.fullWalk && plan.known.has(post.id)) {
+		outcome.sawKnown = true;
+		if (history.complete) {
+			return scope === "module" ? null : "reached_known";
+		}
+		// History is incomplete: suppress what was already collected and
+		// keep scrolling toward the resume anchor instead of stopping.
+		if (post.id === history.resumeAfterId) {
+			outcome.anchorPassed = true;
+		}
+		return null;
+	}
+	if (!pinned && plan.until !== null && post.created_at > plan.until) {
+		// Newer than the granted range: skip it and keep scrolling to the
+		// older posts the grant covers (an until-only grant reads those).
+		return null;
 	}
 	if (!pinned && plan.since !== null && post.created_at < plan.since) {
 		// Inside a module an out-of-range member is skipped rather than ending
@@ -1184,10 +1234,46 @@ async function takeItem(
 	if (plan.emitted.has(post.id) || pinnedAndCollected) {
 		return null;
 	}
+	if (!pinned && !plan.fullWalk && !history.complete) {
+		if (post.id === history.resumeAfterId) {
+			outcome.anchorPassed = true;
+			return null;
+		}
+		if (history.resumeAfterId !== null && !outcome.anchorPassed) {
+			// Between the stored head and the anchor everything was
+			// collected by an earlier run. Only a post newer than every
+			// stored head id (posts views; ids grow with time) or one met
+			// before any known head in a non-chronological view is new.
+			const storedHead = plan.stored.get(view.name) ?? [];
+			const newerThanHead =
+				(view.name === "originals" || view.name === "replies") &&
+				storedHead.length > 0 &&
+				storedHead.every((id) => byIdDescending(post.id, id) < 0);
+			if (outcome.sawKnown || !newerThanHead) {
+				if (
+					view.name !== "originals" &&
+					view.name !== "replies" &&
+					!outcome.sawKnown
+				) {
+					// Likes/bookmarks: new entries sit above the known head.
+				} else {
+					return null;
+				}
+			}
+		}
+	}
 	plan.emitted.add(post.id);
 	viewIds(plan, view.name).push(post.id);
 	await run.ctx.emitRecord(view.stream, postData(post));
 	outcome.saved += 1;
+	if (
+		!pinned &&
+		(plan.fullWalk || history.resumeAfterId === null || outcome.anchorPassed)
+	) {
+		// The anchor only moves down through posts this walk is collecting
+		// for the first time, never through the suppressed known region.
+		outcome.resumeAfterId = post.id;
+	}
 	return null;
 }
 
@@ -1244,7 +1330,8 @@ async function takeTimelinePage(
 			if (newestOwner !== undefined) {
 				if (
 					!(newestOwner.pinned || plan.fullWalk) &&
-					plan.known.has(newestOwner.post.id)
+					plan.known.has(newestOwner.post.id) &&
+					(plan.history.get(view.name)?.complete ?? false)
 				) {
 					outcome.end = "reached_known";
 					break;
@@ -1283,10 +1370,13 @@ async function takeTimelinePage(
 	if (parsed.postResults === 0 || fresh === 0 || parsed.bottomCursor === null) {
 		// A page of cursors only, or of posts already seen: the list has ended.
 		outcome.end = "exhausted";
-	} else if (outcome.postResults >= run.viewCaps[view.name]) {
-		// The view's own cap is the stream's stated bound. A run stopped on the
-		// shared budget instead leaves the view open, so its cursor does not
-		// move past what the budget stopped it from reading.
+	} else if (outcome.saved >= run.viewCaps[view.name]) {
+		// The view cap is a resumable budget of newly collected posts:
+		// re-reading already-collected posts on the way to the resume
+		// anchor does not spend it, or a deep anchor could never be
+		// reached. Tradeoff: those re-reads still count against the
+		// owner's allowance at X, which the shared run budget bounds.
+		// cap_reached is partial (see finishStream), never complete.
 		outcome.end = "cap_reached";
 	}
 }
@@ -1625,8 +1715,12 @@ async function openView(
 	return null;
 }
 
-function emptyOutcome(): ViewOutcome {
+function emptyOutcome(view: ViewName | null = null): ViewOutcome {
 	return {
+		anchorPassed: false,
+		resumeAfterId: null,
+		sawKnown: false,
+		view,
 		end: null,
 		failure: null,
 		otherAuthors: 0,
@@ -1650,7 +1744,7 @@ async function readView(
 	handle: string | null,
 	plan: StreamPlan | null,
 ): Promise<ViewOutcome> {
-	const outcome = emptyOutcome();
+	const outcome = emptyOutcome(view.name);
 	const steps = view.steps(handle);
 	if (steps === null) {
 		await reportLayout(run);
@@ -1763,6 +1857,7 @@ function planStream(
 	}
 	const range = request.time_range;
 	const since = instant(range?.since);
+	const until = instant(range?.until);
 	if (range !== undefined) {
 		const boundsAreInstants =
 			(range.since === undefined || since !== null) &&
@@ -1785,20 +1880,40 @@ function planStream(
 	const known = new Set([...storedByView.values()].flat());
 	const storedSince =
 		typeof cursor.requested_since === "string" ? cursor.requested_since : null;
-	// The stored head was collected under a later `since` than this run's, so
-	// posts older than it were never read.
+	const storedUntil =
+		typeof cursor.requested_until === "string" ? cursor.requested_until : null;
+	// The stored head was collected under a narrower range than this run's,
+	// so posts outside it were never read and history is incomplete again.
 	const rangeExpanded =
-		storedSince !== null && (since === null || since < storedSince);
+		(storedSince !== null && (since === null || since < storedSince)) ||
+		(storedUntil !== null && (until === null || until > storedUntil));
+	const history = new Map<ViewName, ViewHistory>();
+	for (const view of storedByView.keys()) {
+		const storedHistory = cursor.history?.[view];
+		const anchor =
+			typeof storedHistory?.resume_after_id === "string" &&
+			NUMERIC_ID_RE.test(storedHistory.resume_after_id)
+				? storedHistory.resume_after_id
+				: null;
+		history.set(view, {
+			resumeAfterId: anchor,
+			// No stored history (old head-only cursor) or a wider range
+			// than the stored one: older posts may be unread, backfill.
+			complete:
+				storedHistory?.complete === true &&
+				!rangeExpanded &&
+				ctx.collectionMode !== "full_refresh",
+		});
+	}
 	return {
 		emitted: new Set(),
-		fullWalk:
-			ctx.collectionMode === "full_refresh" ||
-			known.size === 0 ||
-			rangeExpanded,
+		fullWalk: ctx.collectionMode === "full_refresh" || known.size === 0,
+		history,
 		known,
 		newIds: new Map(),
 		stored: storedByView,
 		since,
+		until,
 	};
 }
 
@@ -1829,17 +1944,49 @@ function headIds(plan: StreamPlan, view: ViewName): string[] {
 	return merged.slice(0, HEAD_IDS_KEPT);
 }
 
-function nextCursor(stream: PostStream, plan: StreamPlan): StreamCursor {
+function nextCursor(
+	stream: PostStream,
+	plan: StreamPlan,
+	outcomes: readonly ViewOutcome[],
+): StreamCursor {
+	const history: NonNullable<StreamCursor["history"]> = {};
+	for (const view of plan.stored.keys()) {
+		const stored = plan.history.get(view) ?? {
+			resumeAfterId: null,
+			complete: false,
+		};
+		const outcome = outcomes.find((o) => o.view === view);
+		if (outcome === undefined) {
+			// Not read this run: keep its backfill state untouched.
+			history[view] = {
+				resume_after_id: stored.resumeAfterId,
+				complete: stored.complete,
+			};
+			continue;
+		}
+		const reachedEnd =
+			outcome.end === "exhausted" ||
+			outcome.end === "older_than_range" ||
+			(outcome.end === "reached_known" && stored.complete);
+		history[view] = {
+			resume_after_id: outcome.resumeAfterId ?? stored.resumeAfterId,
+			complete: reachedEnd && outcome.failure === null,
+		};
+	}
 	if (stream === POSTS_STREAM) {
 		return {
 			head_ids: headIds(plan, "originals"),
 			reply_head_ids: headIds(plan, "replies"),
 			requested_since: plan.since,
+			requested_until: plan.until,
+			history,
 		};
 	}
 	return {
 		head_ids: headIds(plan, stream),
 		requested_since: plan.since,
+		requested_until: plan.until,
+		history,
 	};
 }
 
@@ -1855,7 +2002,7 @@ async function emitSkip(
 		reason: SKIP_REASON[failure.reason],
 		recovery_hint: {
 			action: RECOVERY_ACTION[failure.reason],
-			retryable: failure.retryable ?? false,
+			retryable: failure.retryable ?? failure.reason === "run_budget_reached",
 		},
 		message: failure.message,
 		diagnostics,
@@ -1921,6 +2068,17 @@ async function finishStream(
 				? run.stop
 				: runStoppedEarly(run, stream);
 	}
+	if (
+		failure === null &&
+		outcomes.some((outcome) => outcome.end === "cap_reached")
+	) {
+		// A budget stop with history left is partial, never complete: the
+		// cursor below carries the resume anchor for the next run.
+		failure = {
+			reason: "run_budget_reached",
+			message: BUDGET_STOP_MESSAGE,
+		};
+	}
 	if (failure === null && counts.unreadable) {
 		failure = {
 			reason: "records_unreadable",
@@ -1949,14 +2107,23 @@ async function finishStream(
 	if (failure !== null) {
 		await emitSkip(run.ctx, stream, failure, counts);
 	}
-	// A stream that fell short in any way keeps its old cursor, so the next
-	// run reads from the top again instead of stopping above what this run
-	// missed.
-	if (failure === null) {
+	// STATE is emitted on a budget/scroll/page-read stop that saved
+	// progress, not only on success: it carries the new head ids and the
+	// per-view resume anchor, so the next run reads new posts at the top,
+	// suppresses the already-collected region, and continues below the
+	// anchor. Without it a cut run could never resume. Other failures
+	// (sign-in, rate limit, unreadable records) keep the old cursor.
+	const resumableStop =
+		failure !== null &&
+		(counts.saved ?? 0) > 0 &&
+		(failure.reason === "run_budget_reached" ||
+			failure.reason === "list_end_unconfirmed" ||
+			failure.reason === "collection_interrupted");
+	if (failure === null || resumableStop) {
 		await run.ctx.emit({
 			type: "STATE",
 			stream,
-			cursor: nextCursor(stream, plan),
+			cursor: nextCursor(stream, plan, outcomes),
 		});
 	}
 	return counts.saved ?? 0;

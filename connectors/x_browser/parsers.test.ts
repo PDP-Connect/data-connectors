@@ -407,3 +407,17 @@ test("a repost is kind repost and names the reposted post", () => {
 		assert.equal(parsed.items[0]?.post.reposted_post_id, "1980000000000000302");
 	}
 });
+
+test("a post longer than the old text cap is not cut", () => {
+	const body = JSON.parse(fixture("likes-page-1.json"));
+	const entries =
+		body.data.user.result.timeline.timeline.instructions[0].entries;
+	const longText = "x".repeat(31_000);
+	entries[0].content.itemContent.tweet_results.result.legacy.full_text =
+		longText;
+	const parsed = parseTimelineBody("Likes", JSON.stringify(body));
+	assert.equal(parsed.ok, true);
+	if (parsed.ok) {
+		assert.equal(parsed.items[0]?.post.text, longText);
+	}
+});
