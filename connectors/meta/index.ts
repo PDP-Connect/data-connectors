@@ -189,6 +189,29 @@ const ACCOUNTS_CENTER_ORIGIN = "https://accountscenter.instagram.com";
 const SESSION_COOKIE_RE = /sessionid|ds_user_id/;
 const NAVIGATION_ATTEMPTS = 3;
 const POSTS_MAX_PAGES = 100;
+
+/** Saved per-stream resume position: the provider cursor of the last page a
+ * budget-stopped run read. Old saved state ({}) and any malformed value mean
+ * no resume, so the stream simply starts from the head as before. */
+export function parseResumeCursor(state: unknown): string | null {
+	if (!state || typeof state !== "object") return null;
+	const cursor = (state as { resume_cursor?: unknown }).resume_cursor;
+	return typeof cursor === "string" && cursor.length > 0 ? cursor : null;
+}
+
+/** Ids of the newest rows the stopped run saw at the head of a list. A
+ * resumed run may skip straight to its saved position only when the head
+ * page still shows one of them: that proves no more than a page of new rows
+ * arrived since, so the pages in between are unchanged. */
+export function parseResumeHeadIds(state: unknown): string[] {
+	if (!state || typeof state !== "object") return [];
+	const ids = (state as { head_ids?: unknown }).head_ids;
+	return Array.isArray(ids)
+		? ids.filter((id): id is string => typeof id === "string" && id.length > 0)
+		: [];
+}
+
+const RESUME_HEAD_IDS = 5;
 const ADS_REQUIRED_SURFACES = [
 	"advertisers",
 	"ad_topics",
@@ -987,13 +1010,25 @@ export async function fetchAllPosts(
 	delay: (ms: number) => Promise<void> = politeDelay,
 	postsClock: PostsClock = realPostsClock,
 	expectedUserId?: string,
+	resumeCursor: string | null = null,
 ): Promise<{
 	edges: InstagramTimelineEdge[];
 	sourceEdgeCount: number;
 	sourceEnd: boolean;
 	truncated: boolean;
 	ownerBound: boolean;
+	nextCursor: string | null;
+	resumed: boolean;
 }> {
+	// The page budget counts the head page (new posts are read first every
+	// sync) plus pages past the saved frontier. Pages re-scrolled to reach
+	// that frontier are not budgeted but share the walk's overall page limit
+	// (twice the budget on a resumed run), so a history deeper than that
+	// limit stays incomplete rather than claiming progress it cannot make.
+	let budgetedPages = 0;
+	let frontierReached = resumeCursor === null;
+	let budgetStopped = false;
+	let nextCursor: string | null = null;
 	const edges: InstagramTimelineEdge[] = [];
 	const postIndexes = new Map<string, number>();
 	const readableVersions = new Map<string, InstagramTimelineEdge>();
@@ -1385,6 +1420,17 @@ export async function fetchAllPosts(
 					);
 				}
 				expectedContinuationCursor = pageInfo?.end_cursor ?? null;
+				if (pageInfo?.has_next_page === true) {
+					if (pageNumber === 1 || frontierReached) budgetedPages += 1;
+					if (!frontierReached && expectedContinuationCursor === resumeCursor) {
+						frontierReached = true;
+					}
+					if (budgetedPages >= POSTS_MAX_PAGES) {
+						budgetStopped = true;
+						nextCursor = expectedContinuationCursor;
+						return false;
+					}
+				}
 				if (pageInfo?.has_next_page === false ||
 					(pageInfo?.has_next_page == null && pageInfo?.end_cursor === null)) {
 					sawTerminalPage = true;
@@ -1397,7 +1443,7 @@ export async function fetchAllPosts(
 				await delay(1500);
 				return true;
 			},
-			maxPages: POSTS_MAX_PAGES,
+			maxPages: resumeCursor === null ? POSTS_MAX_PAGES : POSTS_MAX_PAGES * 2,
 		});
 	} catch (error) {
 		legacyCaptureController.abort();
@@ -1441,7 +1487,7 @@ export async function fetchAllPosts(
 			edges,
 		);
 	}
-	return { edges, sourceEdgeCount, sourceEnd: sawTerminalPage, truncated: walk.truncated, ownerBound };
+	return { edges, sourceEdgeCount, sourceEnd: sawTerminalPage, truncated: walk.truncated || budgetStopped, ownerBound, nextCursor: budgetStopped ? nextCursor : null, resumed: resumeCursor !== null };
 }
 
 // ─── Following (paginated friendships listing) ─────────────────────────────
@@ -1456,9 +1502,14 @@ export async function fetchAllFollowing(
 	) => Promise<void>,
 	delay: (ms: number) => Promise<void> = politeDelay,
 	username = "",
-): Promise<{ sourceEnd: boolean; truncated: boolean; users: InstagramFollowingUser[]; ownerBound: boolean; ownerConflict: boolean }> {
+	resumeCursor: string | null = null,
+	resumeHeadIds: readonly string[] = [],
+): Promise<{ sourceEnd: boolean; truncated: boolean; users: InstagramFollowingUser[]; ownerBound: boolean; ownerConflict: boolean; nextCursor: string | null; resumed: boolean; headIds: string[] }> {
 	const users: InstagramFollowingUser[] = [];
 	let maxId: string | null = null;
+	let lastNextMaxId: string | null = null;
+	let seeked = false;
+	let headIds: string[] = [];
 	let sourceEnd = false;
 	let ownerBound = true;
 	let ownerConflict = false;
@@ -1512,6 +1563,12 @@ export async function fetchAllFollowing(
 			}
 			// Preserve the readable subset of this page as well as earlier pages.
 			users.push(...pageUsers);
+			if (pageNumber === 1) {
+				headIds = pageUsers
+					.map((user) => followingRecord(user)?.id)
+					.filter((id): id is string => typeof id === "string" && id.length > 0)
+					.slice(0, RESUME_HEAD_IDS);
+			}
 			if (unreadable) {
 				throw new Error("meta_following_unreadable_row: a mapped following row was unreadable");
 			}
@@ -1524,7 +1581,26 @@ export async function fetchAllFollowing(
 			if (!json?.next_max_id) {
 				return false;
 			}
+			lastNextMaxId = json.next_max_id;
+			// The head page is always read first (new follows arrive there).
+			// Seek straight to the saved position instead of re-walking the
+			// pages earlier syncs read only when the head page still shows a
+			// row the stopped run saw at the head; otherwise more than a page
+			// of new rows may sit in between, so walk on page by page.
 			maxId = json.next_max_id;
+			if (pageNumber === 1 && resumeCursor !== null) {
+				if (resumeCursor === json.next_max_id) {
+					seeked = true;
+				} else if (
+					pageUsers.some((user) => {
+						const id = followingRecord(user)?.id;
+						return id !== undefined && resumeHeadIds.includes(id);
+					})
+				) {
+					seeked = true;
+					maxId = resumeCursor;
+				}
+			}
 			await delay(800);
 			return true;
 		},
@@ -1536,7 +1612,7 @@ export async function fetchAllFollowing(
 			: error;
 	});
 
-	return { sourceEnd, truncated: walk.truncated, users: dedupeFollowingByUsername(users), ownerBound, ownerConflict };
+	return { sourceEnd, truncated: walk.truncated, users: dedupeFollowingByUsername(users), ownerBound, ownerConflict, nextCursor: walk.truncated ? lastNextMaxId : null, resumed: seeked, headIds };
 }
 
 // ─── Ads (Accounts Center DOM scrape) ──────────────────────────────────────
@@ -2574,7 +2650,16 @@ type EmittedMessage = Parameters<BrowserCollectContext["emit"]>[0];
 
 function fullInventoryCoverage(
 	stream: string, read: number, complete: boolean, why: string,
+	deferredCursor: string | null = null,
 ): EmittedMessage[] {
+	if (!complete && deferredCursor !== null) return [{
+		type: "SKIP_RESULT",
+		stream,
+		reason: "inventory_resume_deferred",
+		message: `More ${stream} history will be read on the next sync.`,
+		recovery_hint: { action: "retry_by_runtime", retryable: true },
+		diagnostics: { items_read: read, reason: why },
+	}];
 	if (!complete) return [{
 		type: "SKIP_RESULT",
 		stream,
@@ -2592,9 +2677,14 @@ function fullInventoryCoverage(
 async function emitInventoryResult(
 	ctx: BrowserCollectContext, stream: string, read: number, complete: boolean,
 	why = "the source gave no exact total matching the items read and no end signal",
+	deferredCursor: string | null = null,
+	deferredExtra: Record<string, unknown> = {},
 ): Promise<void> {
-	for (const message of fullInventoryCoverage(stream, read, complete, why)) await ctx.emit(message);
+	for (const message of fullInventoryCoverage(stream, read, complete, why, deferredCursor)) await ctx.emit(message);
 	if (complete) await ctx.emit({ type: "STATE", stream, cursor: {} });
+	else if (deferredCursor !== null) {
+		await ctx.emit({ type: "STATE", stream, cursor: { resume_cursor: deferredCursor, ...deferredExtra } });
+	}
 }
 
 // ─── Collect ────────────────────────────────────────────────────────────
@@ -2692,15 +2782,15 @@ export async function collectAllStreams(
 	const authentication = {blocked: false};
 	authenticationEvidence.set(page, authentication);
 	const mobileOwner = mobile ? await fetchWebInfoUser(page) : null;
-	const pending: Array<{stream: string; read: number; complete: boolean; why?: string; failedRead?: string}> = [];
+	const pending: Array<{stream: string; read: number; complete: boolean; why?: string; failedRead?: string; deferredCursor?: string; deferredExtra?: Record<string, unknown>}> = [];
 	const checkAuthentication = async (): Promise<void> => {
 		const url = mobile ? await page.evaluate(() => location.href) : page.url();
 		observeAuthentication(page, null, 200, url);
 		authentication.blocked ||= await page.evaluate(pageShowsLoginOrChallengeControls).catch(() => false) === true;
 	};
-	const queueInventoryResult = async (_ctx: BrowserCollectContext, stream: string, read: number, complete: boolean, why?: string, failedRead?: string | null): Promise<void> => {
+	const queueInventoryResult = async (_ctx: BrowserCollectContext, stream: string, read: number, complete: boolean, why?: string, failedRead?: string | null, deferredCursor?: string | null, deferredExtra?: Record<string, unknown>): Promise<void> => {
 		await checkAuthentication();
-		pending.push({stream, read, complete, ...(why ? {why} : {}), ...(failedRead ? {failedRead} : {})});
+		pending.push({stream, read, complete, ...(why ? {why} : {}), ...(failedRead ? {failedRead} : {}), ...(deferredCursor ? {deferredCursor} : {}), ...(deferredCursor && deferredExtra ? {deferredExtra} : {})});
 	};
 	const onNavigation = (frame: Frame): void => { if (frame === page.mainFrame()) observeAuthentication(page, null, 200, frame.url()); };
 	const responseReads = new Set<Promise<void>>();
@@ -2787,23 +2877,31 @@ export async function collectAllStreams(
 			let readable = true;
 			let ownerBound = false;
 			let postsFailedRead: string | null = null;
+			let postsNextCursor: string | null = null;
+			let postsResumed = false;
 			try {
 				if (mobile) throw new Error("PageShim lacks passive GraphQL request/response capture; page-minted posts doc_id, variables and anti-bot parameters are not available");
-				const result = await fetchAllPosts(page, identity.username, capture, progress, delay, postsClock, identity.id);
+				const result = await fetchAllPosts(page, identity.username, capture, progress, delay, postsClock, identity.id, parseResumeCursor(ctx.state?.posts));
 				edges = result.edges;
 				ownerBound = result.ownerBound;
 				sourceEnd = result.sourceEnd;
+				postsNextCursor = result.nextCursor;
+				postsResumed = result.resumed;
 			} catch (error) {
 				readable = false;
 				if (!mobile) postsFailedRead = failedWalkRead(error);
 				if (error instanceof PartialWalkFailure) edges = [...error.partial];
 			}
 			const emitted = await emitPostRecords(ctx, edges);
-			const postsComplete = readable && ownerBound && sourceInventoryComplete(edges.length, observedPostCount, sourceEnd);
+			// A resumed run that reaches the end has covered the head, the saved
+			// frontier and the tail across syncs, so its own read count need not
+			// equal the source total (earlier syncs read the middle).
+			const postsComplete = readable && ownerBound && (sourceInventoryComplete(edges.length, observedPostCount, sourceEnd) ||
+				(postsResumed && sourceEnd && (observedPostCount === null || edges.length <= observedPostCount)));
 			const postsWhy = mobile
 				? "PageShim lacks passive GraphQL request/response capture; page-minted posts doc_id, variables and anti-bot parameters are not available"
 				: readable ? undefined : "the posts read failed before the source's end";
-			if (wantsPosts) await queueInventoryResult(ctx, "posts", emitted.posts, postsComplete && emitted.postsReadable, postsWhy, postsFailedRead);
+			if (wantsPosts) await queueInventoryResult(ctx, "posts", emitted.posts, postsComplete && emitted.postsReadable, postsWhy, postsFailedRead, readable && !postsComplete ? postsNextCursor : null);
 			if (wantsPostLikes) {
 				await queueInventoryResult(ctx, "post_likes", emitted.likes,
 					postsComplete && emitted.likesReadable && edges.every(postLikesAreComplete), postsWhy, postsFailedRead);
@@ -2818,21 +2916,30 @@ export async function collectAllStreams(
 			let sourceEnd = false;
 			let readable = true;
 			let followingFailedRead: string | null = null;
+			let followingNextCursor: string | null = null;
+			let followingResumed = false;
+			let followingHeadIds: string[] = [];
 			try {
-				const result = await fetchAllFollowing(page, identity.id, capture, progress, delay, identity.username);
+				const result = await fetchAllFollowing(page, identity.id, capture, progress, delay, identity.username, parseResumeCursor(ctx.state?.following), parseResumeHeadIds(ctx.state?.following));
 				users = result.users;
 				ownerBound = result.ownerBound;
 				ownerConflict = result.ownerConflict;
 				sourceEnd = result.sourceEnd;
+				followingNextCursor = result.nextCursor;
+				followingResumed = result.resumed;
+				followingHeadIds = result.headIds;
 			} catch (error) {
 				readable = false;
 				followingFailedRead = failedWalkRead(error);
 				if (error instanceof PartialWalkFailure) users = [...error.partial];
 			}
 			await emitFollowingRecords(ctx, users);
-			await queueInventoryResult(ctx, "following", users.length,
-				readable && !ownerConflict && sourceInventoryComplete(users.length, observedFollowingCount, sourceEnd && ownerBound),
-				readable ? undefined : "the following read failed before the source's end", followingFailedRead);
+			const followingComplete = readable && !ownerConflict && (sourceInventoryComplete(users.length, observedFollowingCount, sourceEnd && ownerBound) ||
+				(followingResumed && sourceEnd && ownerBound && (observedFollowingCount === null || users.length <= observedFollowingCount)));
+			await queueInventoryResult(ctx, "following", users.length, followingComplete,
+				readable ? undefined : "the following read failed before the source's end", followingFailedRead,
+				readable && !followingComplete ? followingNextCursor : null,
+				followingHeadIds.length > 0 ? { head_ids: followingHeadIds } : undefined);
 		}
 
 		if (wantsAds) {
@@ -2923,7 +3030,7 @@ export async function collectAllStreams(
 					{ items_read: result.read, source_reason: result.failedRead });
 				continue;
 			}
-			await emitInventoryResult(ctx, result.stream, result.read, result.complete, result.why);
+			await emitInventoryResult(ctx, result.stream, result.read, result.complete, result.why, result.deferredCursor ?? null, result.deferredExtra ?? {});
 		}
 	} finally {
 		if (!mobile) {
