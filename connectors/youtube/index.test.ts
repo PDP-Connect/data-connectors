@@ -603,6 +603,35 @@ test("history resumes after the last seen video checkpoint", async () => {
 	assert.equal(secondState.complete, true);
 });
 
+test("finding the history anchor does not start a second clock", async (t) => {
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	const videos = [0, 1, 2, 3].map((i) => ({
+		...VIDEO,
+		video_id: `video${i}`,
+		video_url: `https://www.youtube.com/watch?v=video${i}`,
+	}));
+	const ids: unknown[] = [];
+	const messages: Record<string, unknown>[] = [];
+	await collectYoutubeBrowser({
+		page: historyFixturePage(videos) as never,
+		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
+		state: { watch_history: { last_seen_video_id: "video1", position: 1 } },
+		emitRecord: async (_stream, data) => {
+			ids.push(data.video_id);
+			if (data.video_id === "video0") now = 179_500;
+			if (data.video_id === "video1") now = 180_100;
+		},
+		emit: async (message) => { messages.push(message as Record<string, unknown>); },
+		reportStreamFailure: async () => undefined,
+		progress: async () => undefined,
+	});
+	assert.deepEqual(ids, ["video0", "video1"]);
+	const cursor = messages.find((message) => message.type === "STATE")?.cursor as Record<string, unknown>;
+	assert.equal(cursor.complete, false);
+	assert.equal(cursor.stop_reason, "time-budget");
+});
+
 test("history checkpoints an accounted prefix but reports a pending continuation", async () => {
 	const videos = Array.from({ length: 41 }, (_, i) => ({
 		...VIDEO,
@@ -3589,4 +3618,59 @@ test("zero readable history rows do not write STATE or report end after an earli
 	assert.equal(result.failures.length, 1);
 	assert.ok(result.progress.some((line) =>
 		line.includes("watch history incomplete (empty-unproven; 0 rows parsed, 0 repeated rows)")));
+});
+
+test("history needing cap+1 scroll loads resumes across runs with a new watch between them", async () => {
+	const videos = historyVideos(403);
+	const first = await runHistory(growingHistoryPage(videos, { loaded: 1, perScroll: 1 }));
+	assert.equal(first.records.length, 401);
+	assert.equal(first.failures.length, 1);
+	assert.equal(first.states.length, 1);
+	assert.equal(first.states[0]?.complete, false);
+	assert.equal(first.states[0]?.stop_reason, "scroll-budget");
+	assert.equal(first.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video400"));
+	const added = { ...VIDEO, video_id: "new-watch", video_url: "https://www.youtube.com/watch?v=new-watch" };
+	const updated = [added, ...videos];
+	const second = await runHistory(
+		growingHistoryPage(updated, { loaded: 1, perScroll: 1 }),
+		{ watch_history: first.states[0] },
+	);
+	assert.deepEqual(second.failures, []);
+	assert.equal(second.records[0]?.video_id, "new-watch");
+	assert.ok(second.records.some((record) => record.video_id === "video402"));
+	assert.equal(second.states.length, 1);
+	assert.equal(second.states[0]?.complete, true);
+	assert.equal(second.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video402"));
+});
+
+test("repeated watches on different days are kept and an exact repeat after 500 rows is not re-emitted", async () => {
+	const repeat = { ...VIDEO, video_id: "repeat", video_url: "https://www.youtube.com/watch?v=repeat", watched_date_label: "Today" };
+	const videos = [repeat, ...historyVideos(501), repeat, { ...repeat, watched_date_label: "Yesterday" }];
+	const { records, states, failures } = await runHistory(historyFixturePage(videos));
+	assert.deepEqual(failures, []);
+	assert.deepEqual(
+		records.filter((record) => record.video_id === "repeat").map((record) => record.watched_date_label),
+		["Today", "Yesterday"],
+	);
+	assert.equal(states[0]?.complete, true);
+});
+
+test("an old bare last_seen_video_id cursor backfills older history across the scroll budget", async () => {
+	const videos = historyVideos(406);
+	const first = await runHistory(
+		growingHistoryPage(videos, { loaded: 1, perScroll: 1 }),
+		{ watch_history: { last_seen_video_id: "video2" } },
+	);
+	// Two scrolls reach the old cursor's video; 400 more use the budget.
+	assert.equal(first.failures.length, 1);
+	assert.equal(first.states[0]?.complete, false);
+	assert.equal(first.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video402"));
+	const second = await runHistory(
+		growingHistoryPage(videos, { loaded: 1, perScroll: 1 }),
+		{ watch_history: first.states[0] },
+	);
+	assert.deepEqual(second.failures, []);
+	assert.ok(second.records.some((record) => record.video_id === "video405"));
+	assert.equal(second.states[0]?.complete, true);
+	assert.equal(second.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video405"));
 });

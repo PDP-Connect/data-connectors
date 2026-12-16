@@ -34691,7 +34691,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.67",
+				"version": "0.2.68",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",
