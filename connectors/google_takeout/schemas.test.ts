@@ -361,3 +361,135 @@ test("photoEventTimeMs ignores an out-of-range sidecar timestamp in favor of cre
 		1_700_000_000_000,
 	);
 });
+
+// Long-text boundary tests: every field below used to carry a
+// library-chosen maximum in schemas.ts. For each former limit, a value of
+// limit-1, limit and limit+1 multibyte characters must validate and
+// round-trip unchanged. Each test fails on the base at limit+1.
+const longText = (length: number): string => "é".repeat(length);
+const longUrl = (length: number): string => {
+	const prefix = "https://example.com/";
+	return prefix + "é".repeat(length - prefix.length);
+};
+
+function assertLongTextRoundTrips<T extends Record<string, unknown>>(
+	schema: { safeParse: (value: unknown) => { success: boolean; data?: T } },
+	base: T,
+	field: string,
+	formerLimit: number,
+	makeValue: (length: number) => string = longText,
+): void {
+	for (const length of [formerLimit - 1, formerLimit, formerLimit + 1]) {
+		const value = makeValue(length);
+		assert.equal([...value].length, length);
+		const result = schema.safeParse({ ...base, [field]: value });
+		assert.ok(result.success, `${field} at ${length} characters`);
+		assert.equal(result.data?.[field], value);
+	}
+}
+
+const locationBase = {
+	id: "a".repeat(24),
+	timestamp: "2024-06-05T13:45:22.000Z",
+	latitude: 37.7749,
+	longitude: -122.4194,
+	accuracy_meters: 12,
+	activity_type: null,
+	velocity_mps: null,
+	altitude_m: null,
+};
+const watchBase = {
+	id: "b".repeat(24),
+	watched_at: "2024-06-05T13:45:22.000Z",
+	video_url: null,
+	video_title: null,
+	channel_name: null,
+	channel_url: null,
+};
+const searchBase = {
+	id: "c".repeat(24),
+	timestamp: "2024-06-05T13:45:22.000Z",
+	query: "" as never,
+	product: null,
+};
+const photoBase = {
+	id: "d".repeat(24),
+	filename: "IMG_1234.jpg",
+	event_time: "2024-06-05T13:45:22.000Z",
+	title: null,
+	description: null,
+	latitude: null,
+	longitude: null,
+	altitude: null,
+	blob_ref: null,
+	content_sha256: null,
+	size_bytes: null,
+	hydration_status: "unavailable",
+	hydration_error: null,
+};
+
+test("location_history keeps an activity_type past the former 80-character maximum", () => {
+	assertLongTextRoundTrips(
+		locationHistorySchema,
+		locationBase,
+		"activity_type",
+		80,
+	);
+});
+
+test("youtube_watch_history keeps titles, channel names and URLs past their former maxima", () => {
+	assertLongTextRoundTrips(
+		youtubeWatchHistorySchema,
+		watchBase,
+		"video_title",
+		2000,
+	);
+	assertLongTextRoundTrips(
+		youtubeWatchHistorySchema,
+		watchBase,
+		"channel_name",
+		500,
+	);
+	assertLongTextRoundTrips(
+		youtubeWatchHistorySchema,
+		watchBase,
+		"video_url",
+		4096,
+		longUrl,
+	);
+	assertLongTextRoundTrips(
+		youtubeWatchHistorySchema,
+		watchBase,
+		"channel_url",
+		4096,
+		longUrl,
+	);
+});
+
+test("search_history keeps queries and product names past their former maxima", () => {
+	assertLongTextRoundTrips(searchHistorySchema, searchBase, "query", 4000);
+	assertLongTextRoundTrips(searchHistorySchema, searchBase, "product", 200);
+});
+
+test("photos keeps filenames, titles, descriptions and errors past their former maxima", () => {
+	assertLongTextRoundTrips(photosSchema, photoBase, "filename", 4096);
+	assertLongTextRoundTrips(photosSchema, photoBase, "title", 2000);
+	assertLongTextRoundTrips(photosSchema, photoBase, "description", 4000);
+	assertLongTextRoundTrips(photosSchema, photoBase, "hydration_error", 240);
+});
+
+test("a provider-style search entry with a very long query is saved in full, and a wrong-typed query is still rejected", () => {
+	const query = longText(4001);
+	const rec = buildSearchRecord({
+		time: "2024-06-05T13:45:22Z",
+		title: `Searched for ${query}`,
+		header: "Search",
+	});
+	assert.ok(rec);
+	assert.equal(rec.query, query);
+	assert.equal(validateRecord("search_history", { ...rec }).ok, true);
+	assert.equal(
+		validateRecord("search_history", { ...rec, query: 42 }).ok,
+		false,
+	);
+});

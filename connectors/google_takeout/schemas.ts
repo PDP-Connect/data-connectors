@@ -47,6 +47,12 @@ const longitudeSchema = z.number().min(-180).max(180).nullable();
 // accuracy/velocity/altitude are raw Google numerics — float-capable.
 const sensorNumberSchema = z.number().nullable();
 
+// No length maxima on text, URL or filename fields: no platform or standard
+// limit was found for these Takeout values, and a library-chosen cap made a
+// longer real record fail validation and go unsaved. Full values are kept
+// as exported; a record that still cannot be represented is reported as a
+// retryable gap by index.ts, which then does not advance the cursor.
+
 /**
  * location_history: one point per Google Maps Timeline record.
  * Cursor: timestamp (ISO).
@@ -57,7 +63,7 @@ export const locationHistorySchema = z.object({
 	latitude: latitudeSchema,
 	longitude: longitudeSchema,
 	accuracy_meters: sensorNumberSchema,
-	activity_type: pdppSafeText.max(80).nullable(),
+	activity_type: pdppSafeText.nullable(),
 	velocity_mps: sensorNumberSchema,
 	altitude_m: sensorNumberSchema,
 });
@@ -69,10 +75,10 @@ export const locationHistorySchema = z.object({
 export const youtubeWatchHistorySchema = z.object({
 	id: recordIdSchema,
 	watched_at: isoTimestampSchema,
-	video_url: z.url().max(4096).nullable(),
-	video_title: pdppSafeText.max(2000).nullable(),
-	channel_name: pdppSafeText.max(500).nullable(),
-	channel_url: z.url().max(4096).nullable(),
+	video_url: z.url().nullable(),
+	video_title: pdppSafeText.nullable(),
+	channel_name: pdppSafeText.nullable(),
+	channel_url: z.url().nullable(),
 });
 
 /**
@@ -84,8 +90,8 @@ export const youtubeWatchHistorySchema = z.object({
 export const searchHistorySchema = z.object({
 	id: recordIdSchema,
 	timestamp: isoTimestampSchema,
-	query: pdppSafeText.max(4000),
-	product: pdppSafeText.max(200).nullable(),
+	query: pdppSafeText,
+	product: pdppSafeText.nullable(),
 });
 
 /**
@@ -107,10 +113,10 @@ const blobRefSchema = z.object({
 const HYDRATION_STATUS_RE = /^(failed|hydrated|skipped_too_large|unavailable)$/;
 export const photosSchema = z.object({
 	id: recordIdSchema,
-	filename: z.string().max(4096),
+	filename: z.string(),
 	event_time: isoTimestampSchema,
-	title: pdppSafeText.max(2000).nullable(),
-	description: pdppSafeText.max(4000).nullable(),
+	title: pdppSafeText.nullable(),
+	description: pdppSafeText.nullable(),
 	latitude: latitudeSchema,
 	longitude: longitudeSchema,
 	altitude: sensorNumberSchema,
@@ -118,7 +124,7 @@ export const photosSchema = z.object({
 	content_sha256: z.string().nullable(),
 	size_bytes: z.number().nullable(),
 	hydration_status: z.string().regex(HYDRATION_STATUS_RE),
-	hydration_error: pdppSafeText.max(240).nullable(),
+	hydration_error: pdppSafeText.nullable(),
 });
 
 /**
