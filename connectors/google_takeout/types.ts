@@ -39,6 +39,8 @@ export interface SearchHistoryEntry {
 
 export interface StreamTimestampState {
 	last_timestamp?: string;
+	/** Photos only: record ids whose originals the service refused for size; retried next run. */
+	pending_photo_ids?: string[];
 }
 
 export interface PhotoMetadataFile {

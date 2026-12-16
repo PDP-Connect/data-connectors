@@ -28,7 +28,8 @@
  * seen, for continuity with saved state; nothing reads it to skip entries.
  */
 
-import { existsSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, existsSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -37,10 +38,15 @@ import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/conn
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
-	resolveMaxMediaBytes,
+	contentTypeForFileName,
+	type MediaHydrationResult,
 	sanitizeHydrationError,
 } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
-import { hydratePhotoMediaBytes } from "../../packages/polyfill-connectors/src/photo-local-media-hydration.ts";
+import {
+	makeReferenceBlobUploader,
+	ReferenceBlobUploadFailure,
+	runtimeBlobUploadAvailable,
+} from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import {
 	buildLocationRecord,
 	buildPhotoRecord,
@@ -69,14 +75,6 @@ const PHOTO_EXTENSIONS_RE =
 	/\.(jpg|jpeg|png|gif|bmp|webp|mp4|mov|mts|m4v|3gp|3g2|wmv|avi|mkv|flv|webm)$/i;
 const SIDECAR_JSON_SUFFIX_RE = /\.json$/i;
 
-// Same cap family as gmail's DEFAULT_MAX_ATTACHMENT_BYTES: bound local-file
-// reads so one oversized export item can't blow memory or dominate a run.
-const MAX_PHOTO_BYTES_ENV = "PDPP_GOOGLE_TAKEOUT_MAX_PHOTO_BYTES";
-
-function maxPhotoBytes(env: NodeJS.ProcessEnv = process.env): number {
-	return resolveMaxMediaBytes(MAX_PHOTO_BYTES_ENV, env);
-}
-
 const STREAM_LABELS: Record<string, string> = {
 	location_history: "location history entries",
 	photos: "photos",
@@ -97,6 +95,7 @@ async function emitCoverageProgress(
 			| "records_not_found"
 			| "photo_event_time_missing"
 			| "photo_blob_upload_incomplete"
+			| "photo_blob_upload_too_large"
 			| "photo_blob_upload_needs_attention"
 			| "photo_file_read_incomplete";
 		status: "collected" | "missing" | "partial";
@@ -446,22 +445,127 @@ async function resolvePhotoEventTimeMs(
 	}
 }
 
+interface PhotoOriginalHydration extends MediaHydrationResult {
+	retryable?: true;
+	sizeRefused?: true;
+}
+
+/**
+ * Stream one original photo or video to the blob endpoint with bounded
+ * memory, however large it is: a first pass hashes the file in 1 MiB
+ * chunks (so the record id, derived from the content hash, is unchanged),
+ * a second pass streams the same chunks to the uploader, which hashes as
+ * it sends. There is no local size threshold to strand a large original.
+ * A 413 from the deployment is reported as its own size refusal, distinct
+ * from other upload failures, so the caller can name it and save the item
+ * for the next run.
+ */
+async function hydratePhotoOriginal(args: {
+	connectorId: string;
+	fileName: string;
+	filePath: string;
+}): Promise<PhotoOriginalHydration> {
+	try {
+		// A file that vanished or cannot be statted is an unreadable file (an
+		// incomplete scan), not an upload failure.
+		await stat(args.filePath);
+		const hash = createHash("sha256");
+		let sizeBytes = 0;
+		for await (const chunk of createReadStream(args.filePath, {
+			highWaterMark: 1024 * 1024,
+		})) {
+			const bytes = chunk as Buffer;
+			hash.update(bytes);
+			sizeBytes += bytes.byteLength;
+		}
+		const contentSha256 = hash.digest("hex");
+		const rsUrl = process.env.PDPP_RS_URL || process.env.RS_URL;
+		const uploadToken = process.env.PDPP_BLOB_UPLOAD_TOKEN;
+		let retryableHttp = false;
+		let sizeRefused = false;
+		try {
+			const uploader =
+				runtimeBlobUploadAvailable(process.env) && rsUrl && uploadToken
+					? makeReferenceBlobUploader({
+							connectorInstanceId:
+								process.env.PDPP_CONNECTOR_INSTANCE_ID || null,
+							fetchFn: async (input, init) => {
+								const response = await fetch(input, init);
+								sizeRefused = response.status === 413;
+								retryableHttp =
+									response.status === 408 || response.status === 429;
+								return response;
+							},
+							uploadToken,
+							rsUrl,
+						})
+					: null;
+			const blobRef = uploader
+				? await uploader({
+						connectorId: args.connectorId,
+						content: createReadStream(args.filePath, {
+							highWaterMark: 1024 * 1024,
+						}),
+						mimeType: contentTypeForFileName(args.fileName),
+						recordKey: contentSha256,
+						stream: "photos",
+					})
+				: null;
+			return {
+				blobRef,
+				contentSha256,
+				hydrationError: null,
+				hydrationStatus: blobRef ? "hydrated" : "unavailable",
+				sizeBytes,
+			};
+		} catch (err) {
+			const retryable =
+				sizeRefused ||
+				(err instanceof ReferenceBlobUploadFailure &&
+					(err.kind === "transport" ||
+						err.kind === "http_5xx" ||
+						(err.kind === "http_4xx" && retryableHttp)));
+			return {
+				blobRef: null,
+				contentSha256,
+				hydrationError: sanitizeHydrationError(
+					err instanceof Error ? err.message : String(err),
+				),
+				hydrationStatus: "failed",
+				...(retryable ? { retryable: true as const } : {}),
+				...(sizeRefused ? { sizeRefused: true as const } : {}),
+				sizeBytes,
+			};
+		}
+	} catch (err) {
+		return {
+			blobRef: null,
+			contentSha256: null,
+			hydrationError: sanitizeHydrationError(
+				err instanceof Error ? err.message : String(err),
+			),
+			hydrationStatus: "failed",
+			sizeBytes: null,
+		};
+	}
+}
+
 /**
  * Build one photos record for a discovered media file: locate its sidecar
  * (best-effort, tolerant of missing/mismatched-suffix sidecars), resolve
- * event time, and hydrate bytes to a blob within the size cap. Null when the
+ * event time, and stream the original bytes to a blob, however large. Null when the
  * file has no resolvable event time (see resolvePhotoEventTimeMs).
  */
 async function buildPhotoRecordForFile(
 	file: DiscoveredPhotoFile,
 	jsonFilenamesByDir: Map<string, string[]>,
-	maxBytes: number,
 	reportBlobUploadGap: () => Promise<void>,
 ): Promise<
 	| {
 			record: PhotoRecord;
 			retryableUpload: boolean;
 			ownerActionUpload: boolean;
+			sizeRefused: boolean;
 	  }
 	| "unreadable"
 	| null
@@ -472,12 +576,10 @@ async function buildPhotoRecordForFile(
 		return tsMs;
 	}
 	const ts = new Date(tsMs).toISOString();
-	const hydration = await hydratePhotoMediaBytes({
+	const hydration = await hydratePhotoOriginal({
 		connectorId: "https://registry.pdpp.dev/connectors/google-takeout",
 		fileName: file.name,
 		filePath: join(file.dir, file.name),
-		maxBytes,
-		stream: "photos",
 	});
 	// A valid sidecar can bypass a timestamp stat. If the media disappears
 	// before the hydration read, this is still an incomplete scan.
@@ -498,9 +600,13 @@ async function buildPhotoRecordForFile(
 		metadata,
 	);
 	return {
-		retryableUpload: hydration.retryable === true,
+		retryableUpload:
+			hydration.retryable === true && hydration.sizeRefused !== true,
 		ownerActionUpload:
-			hydration.hydrationStatus === "failed" && hydration.retryable !== true,
+			hydration.hydrationStatus === "failed" &&
+			hydration.retryable !== true &&
+			hydration.sizeRefused !== true,
+		sizeRefused: hydration.sizeRefused === true,
 		record: {
 			...base,
 			blob_ref: hydration.blobRef,
@@ -517,13 +623,13 @@ async function emitPhotos(
 	mediaEntries: DiscoveredPhotoFile[],
 	jsonFilenamesByDir: Map<string, string[]>,
 	savedLatest: string | undefined,
-	maxBytes: number,
 ): Promise<{
 	latest: string | undefined;
 	processedItems: number;
 	missingTimeCount: number;
 	retryableUploads: number;
 	ownerActionUploads: number;
+	sizeRefusedIds: string[];
 	unreadableFiles: number;
 }> {
 	const { emit, emitRecord } = ctx;
@@ -533,6 +639,7 @@ async function emitPhotos(
 	let missingTimeCount = 0;
 	let retryableUploads = 0;
 	let ownerActionUploads = 0;
+	const sizeRefusedIds: string[] = [];
 	let unreadableFiles = 0;
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "google_takeout",
@@ -545,7 +652,6 @@ async function emitPhotos(
 		const result = await buildPhotoRecordForFile(
 			file,
 			jsonFilenamesByDir,
-			maxBytes,
 			reportBlobUploadGap,
 		);
 		if (result === "unreadable") {
@@ -557,9 +663,10 @@ async function emitPhotos(
 			continue;
 		}
 
-		const { record, retryableUpload, ownerActionUpload } = result;
+		const { record, retryableUpload, ownerActionUpload, sizeRefused } = result;
 		if (retryableUpload) retryableUploads += 1;
 		if (ownerActionUpload) ownerActionUploads += 1;
+		if (sizeRefused) sizeRefusedIds.push(record.id);
 		await emitRecord(stream, { ...record });
 
 		if (processedItems % 10_000 === 0) {
@@ -589,6 +696,7 @@ async function emitPhotos(
 		missingTimeCount,
 		retryableUploads,
 		ownerActionUploads,
+		sizeRefusedIds,
 		unreadableFiles,
 	};
 }
@@ -681,7 +789,6 @@ async function collectPhotos(
 	}
 
 	const savedLatest = streamState?.last_timestamp;
-	const maxBytes = maxPhotoBytes();
 
 	let discovered: Awaited<ReturnType<typeof discoverPhotoFiles>>;
 	try {
@@ -705,14 +812,24 @@ async function collectPhotos(
 		missingTimeCount,
 		retryableUploads,
 		ownerActionUploads,
+		sizeRefusedIds,
 		unreadableFiles,
-	} = await emitPhotos(
-		ctx,
-		mediaEntries,
-		jsonFilenamesByDir,
-		savedLatest,
-		maxBytes,
-	);
+	} = await emitPhotos(ctx, mediaEntries, jsonFilenamesByDir, savedLatest);
+	const pendingPhotoIds = [...new Set(sizeRefusedIds)].sort();
+	if (pendingPhotoIds.length > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "photo_blob_upload_too_large",
+			message:
+				"Some photos or videos are larger than this service accepts, so their originals were not uploaded yet.",
+			diagnostics: {
+				record_ids: pendingPhotoIds,
+				size_refused_count: pendingPhotoIds.length,
+			},
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
+	}
 	if (retryableUploads > 0) {
 		await emit({
 			type: "SKIP_RESULT",
@@ -749,13 +866,15 @@ async function collectPhotos(
 	const reason =
 		unreadableFiles > 0
 			? "photo_file_read_incomplete"
-			: retryableUploads > 0
-				? "photo_blob_upload_incomplete"
-				: ownerActionUploads > 0
-					? "photo_blob_upload_needs_attention"
-					: missingTimeCount > 0
-						? "photo_event_time_missing"
-						: "collected";
+			: pendingPhotoIds.length > 0
+				? "photo_blob_upload_too_large"
+				: retryableUploads > 0
+					? "photo_blob_upload_incomplete"
+					: ownerActionUploads > 0
+						? "photo_blob_upload_needs_attention"
+						: missingTimeCount > 0
+							? "photo_event_time_missing"
+							: "collected";
 	const partial = reason !== "collected";
 	await emitCoverageProgress(emit, {
 		items: mediaEntries.length - missingTimeCount - unreadableFiles,
@@ -764,8 +883,27 @@ async function collectPhotos(
 		stream,
 		unsupportedFiles: unsupportedCount,
 	});
-	if (!partial) {
-		await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
+	// Other gaps hold the checkpoint so the next run retries. A size
+	// refusal is saved instead: the checkpoint carries the refused record
+	// ids as pending, and because every run re-reads the whole archive
+	// snapshot those originals are retried next run and drop off the list
+	// once they upload.
+	const otherGapHoldsCheckpoint =
+		unreadableFiles > 0 ||
+		retryableUploads > 0 ||
+		ownerActionUploads > 0 ||
+		missingTimeCount > 0;
+	if (!partial || (pendingPhotoIds.length > 0 && !otherGapHoldsCheckpoint)) {
+		await emit({
+			type: "STATE",
+			stream,
+			cursor: {
+				last_timestamp: latest,
+				...(pendingPhotoIds.length > 0
+					? { pending_photo_ids: pendingPhotoIds }
+					: {}),
+			},
+		});
 	}
 }
 
