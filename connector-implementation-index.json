@@ -21743,7 +21743,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.12",
+				"version": "0.1.13",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -21778,7 +21778,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "medium",
 						"background_safe": false,
-						"rationale": "Collection reads the profile, training sessions, daily activity, sleep and Nightly Recharge that flow.polar.com loads for the owner's own signed-in session, from inside that page; the sleep report comes from sleep-api.flow.polar.com, which accepts the same session from that page. Every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Polar's own sign-in page. The first run reads from the start of the grant or, without one, the last two years of training sessions, the last 90 days of daily activity and the last year of sleep and Nightly Recharge, oldest first. Each later run re-reads the last days before where the last one stopped (two weeks of sessions, three days of activity, a week of sleep and Nightly Recharge, which devices may sync late) and continues to today. A day whose record did not read cleanly is reported and read once more on the next run. One run reads at most 40 months of sessions, 400 days of activity, 5 years of sleep and 20 four-week windows of Nightly Recharge; the next run continues from there. Requests go one at a time with pauses."
+						"rationale": "Collection reads the profile, training sessions, daily activity, sleep and Nightly Recharge that flow.polar.com loads for the owner's own signed-in session, from inside that page; the sleep report comes from sleep-api.flow.polar.com, which accepts the same session from that page. Every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Polar's own sign-in page. Each run first reads the newest days, then walks older history back to the start of the grant or, without one, to 2011, oldest first, until the whole history has been copied; a run that reaches its limit before then says the stream is not complete yet and the next run continues the walk. Each later run also re-reads the last days before where the recent read stopped (two weeks of sessions, three days of activity, a week of sleep and Nightly Recharge, which devices may sync late) and continues to today. A day whose record did not read cleanly is reported and read once more on the next run. One run reads at most 40 months of sessions, 400 days of activity, 5 years of sleep and 20 four-week windows of Nightly Recharge across the newest days and the older history together; the next run continues from there. Requests go one at a time with pauses."
 					},
 					"public_listing": {
 						"tier": "development"
@@ -21951,7 +21951,7 @@
 					{
 						"name": "training_sessions",
 						"required": false,
-						"description": "Training sessions in Polar Flow, from a watch, a sensor or entered by hand: the sport, when each started on the owner's local clock, its duration, distance, calories, average and highest heart rate, training load, the device that recorded it, its name, the owner's note, and its heart rate sample by sample (every second on a recorded session). GPS routes, the other samples (speed, power, altitude, cadence), laps and zones are not read.",
+						"description": "Training sessions in Polar Flow, from a watch, a sensor or entered by hand: the sport, when each started on the owner's local clock, its duration, distance, calories, average and highest heart rate, training load, the device that recorded it, its name, the owner's note, and its heart rate sample by sample (every second on a recorded session). Heart rate sample by sample is included only for sessions from the last 90 days because reading it for every older session would make each sync too slow, so older sessions are saved without it. GPS routes, the other samples (speed, power, altitude, cadence), laps and zones are not read.",
 						"display": {
 							"label": "Your Polar training sessions",
 							"detail": "Sport, start time, duration, distance, calories, training load and second-by-second heart rate for each session. No routes or locations."
