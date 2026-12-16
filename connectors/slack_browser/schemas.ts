@@ -268,7 +268,6 @@ export const SCHEMAS: Record<string, z.ZodTypeAny> = {
 
 export const validateRecord = makeValidateRecord(SCHEMAS);
 
-
 // ─── Web API answers ────────────────────────────────────────────────────
 
 /** What every Web API method answers with, on top of its own payload. */
@@ -422,6 +421,12 @@ export const searchMessagesSchema = envelopeSchema.extend({
 		.optional(),
 });
 
+const historyContinuationSchema = z.object({
+	latest: z.string(),
+	oldest: z.number(),
+	top: z.string(),
+});
+
 /** The `messages` stream's checkpoint, as this profile writes it. */
 export const messagesCursorSchema = z.object({
 	channel_last_ts: z.record(z.string(), z.string()),
@@ -429,4 +434,47 @@ export const messagesCursorSchema = z.object({
 	format: z.literal(1),
 	/** When the run that wrote this cursor started, in Unix seconds: thread replies before it were looked for. */
 	replies_checked_ts: z.number().optional(),
+	/**
+	 * Conversations whose history a run stopped reading at its page cap, by
+	 * `<team>/<conversation>`: `latest` is the oldest message reached (the next
+	 * run resumes below it), `oldest` the floor of that walk, `top` the newest
+	 * message read. The new-message watermark (channel_last_ts) does not move
+	 * until the conversation is read down to its floor.
+	 */
+	history_continuations: z
+		.record(
+			z.string(),
+			z.union([
+				historyContinuationSchema,
+				// More than one owed interval: a walk narrowed by a grant's until can
+				// leave a part above it and a part below where it stopped.
+				z.array(historyContinuationSchema).min(1),
+			]),
+		)
+		.optional(),
+	/**
+	 * Thread replies still owed: `<team>/<conversation>` to parent ts to the
+	 * last reply read, or to disjoint owed intervals (`after` the last reply
+	 * read, before `latest` when set) when a temporary scope clipped a fetch
+	 * and left the parts outside it owed separately.
+	 */
+	thread_continuations: z
+		.record(
+			z.string(),
+			z.record(
+				z.string(),
+				z.union([
+					z.string(),
+					z
+						.array(
+							z.object({
+								after: z.string(),
+								latest: z.string().optional(),
+							}),
+						)
+						.min(1),
+				]),
+			),
+		)
+		.optional(),
 });
