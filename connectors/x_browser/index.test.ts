@@ -2379,6 +2379,19 @@ test("a home timeline the app loads on the way counts against the run's budget",
 	assert.deepEqual(h.skips(), { likes: "run_budget_deferred" });
 });
 
+test("an unreadable like outranks a view budget stop and keeps the prior checkpoint", async () => {
+	const pages = fixturePages();
+	const likes = JSON.parse(pages["Likes"]?.[""] ?? "");
+	likes.data.user.result.timeline.timeline.instructions[0].entries[1].content.itemContent.tweet_results.result.legacy.created_at =
+		"not a date";
+	(pages["Likes"] as Record<string, string>)[""] = JSON.stringify(likes);
+	const h = harness(new FakeWebApp({ pages }), ["likes"]);
+	await collectXBrowser(h.ctx, { ...FAST, viewPostCaps: { likes: 2 } });
+	assert.ok(h.ids("likes").length > 0);
+	assert.deepEqual(h.skips(), { likes: "records_unreadable" });
+	assert.deepEqual(h.states(), {});
+});
+
 test("an unreadable like leaves the cursor unchanged, so a later run reads it again", async () => {
 	const broken = fixturePages();
 	const likes = JSON.parse(broken["Likes"]?.[""] ?? "");
