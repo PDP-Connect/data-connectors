@@ -930,7 +930,7 @@ async function runUsageSummary(
 					)
 				: "usage_list_deferred",
 			message:
-				"Some conversations could not be read, so the usage summary was not updated."
+				"Some conversations could not be read, so the usage summary was not updated.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 		return;
