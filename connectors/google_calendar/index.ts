@@ -46,7 +46,9 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
 	type CollectContext,
+	createConnectorFailure,
 	emitDetailCoverage,
+	type NormalizeTerminalError,
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -56,11 +58,12 @@ import {
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type GoogleAccessToken,
-	isGoogleOAuthGrantInvalid,
+	GoogleOAuthError,
 	refreshGoogleAccessToken,
 	resolveGoogleOAuthCredentials,
 } from "../../packages/polyfill-connectors/src/google-oauth.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { google_calendarPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
@@ -83,6 +86,97 @@ function isCalendarBadRequest(error: unknown): boolean {
 }
 
 const REFRESH_TOKEN_ENV_VAR = "GOOGLE_CALENDAR_REFRESH_TOKEN";
+
+/**
+ * A revoked or expired Google grant ends the run with the re-authorize
+ * signal and one plain sentence, not a generic failure.
+ */
+export const normalizeGoogleCalendarTerminalError: NormalizeTerminalError =
+	plainStops("google_calendar", [
+		{
+			hint: "refresh_credentials",
+			match: /google_calendar_auth_failed|invalid_grant/i,
+			retryable: false,
+			sentence: "Your Google Calendar sign-in has expired, so sign in again.",
+		},
+		{
+			hint: "not_retriable",
+			match: /google_calendar_oauth_client_rejected/i,
+			retryable: false,
+			sentence:
+				"Google did not accept this connector's app settings, so its setup needs fixing.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match: /google_calendar_token_unavailable/i,
+			retryable: true,
+			sentence:
+				"Google could not be reached to renew your sign-in, so this run will be tried again.",
+		},
+	]);
+
+const LEADING_OAUTH_ERROR_RE = /"error"\s*:\s*"([a-z_]+)"/;
+
+/**
+ * The OAuth `error` code in a token-endpoint answer, when it carries one. The
+ * shared helper keeps only the first 500 characters of the answer, so a long
+ * `error_description` can cut the JSON short; the code comes first in Google's
+ * answers, so a cut answer is read for its `error` field directly.
+ */
+function oauthErrorCode(error: GoogleOAuthError): string | null {
+	try {
+		const parsed: unknown = JSON.parse(error.bodySnippet);
+		const code =
+			typeof parsed === "object" && parsed !== null
+				? (parsed as { error?: unknown }).error
+				: undefined;
+		return typeof code === "string" ? code : null;
+	} catch {
+		return LEADING_OAUTH_ERROR_RE.exec(error.bodySnippet)?.[1] ?? null;
+	}
+}
+
+/**
+ * What a failed access-token refresh means. Only an `invalid_grant` answer
+ * says the owner's grant is dead, so only it asks them to sign in again (the
+ * shared helper calls every 400/401 a dead grant). A rejected app
+ * registration stops the run without blaming the owner's sign-in; a 5xx, a
+ * rate limit or a transport failure is worth trying again next run.
+ */
+function refreshFailure(error: unknown): unknown {
+	if (error instanceof GoogleOAuthError) {
+		if (
+			(error.status === 400 || error.status === 401) &&
+			oauthErrorCode(error) === "invalid_grant"
+		) {
+			return new Error("google_calendar_auth_failed", { cause: error });
+		}
+		if (error.status >= 500 || error.status === 429) {
+			return createConnectorFailure(
+				"google_calendar_token_unavailable",
+				`google_oauth_token_error: ${error.status}`,
+				{ cause: error, retryable: true },
+			);
+		}
+		if (error.status >= 400) {
+			return createConnectorFailure(
+				"google_calendar_oauth_client_rejected",
+				`google_oauth_token_error: ${error.status}`,
+				{ cause: error, retryable: false },
+			);
+		}
+		return error;
+	}
+	// fetch rejects with a TypeError when the request never got an answer.
+	if (error instanceof TypeError) {
+		return createConnectorFailure(
+			"google_calendar_token_unavailable",
+			"google_oauth_token_request_failed",
+			{ cause: error, retryable: true },
+		);
+	}
+	return error;
+}
 const MAX_PAGES_PER_CALENDAR = 200;
 
 const httpGovernor = createConnectorHttpGovernor({
@@ -489,10 +583,7 @@ export async function collectGoogleCalendar(
 			try {
 				return await refreshGoogleAccessToken(credentials);
 			} catch (error) {
-				if (isGoogleOAuthGrantInvalid(error)) {
-					throw new Error("google_calendar_auth_failed", { cause: error });
-				}
-				throw error;
+				throw refreshFailure(error);
 			}
 		});
 
@@ -538,6 +629,14 @@ export async function collectGoogleCalendar(
 			}
 		}
 		calendarsCursor.dropUnseenIds();
+		await emitDetailCoverage(ctx, {
+			stream: "calendars",
+			stateStream: "calendars",
+			requiredKeys: calendars.map((entry) => entry.id),
+			hydratedKeys: calendars.map((entry) => entry.id),
+			considered: calendars.length,
+			covered: calendars.length,
+		});
 		await ctx.emit({
 			type: "STATE",
 			stream: "calendars",
@@ -554,7 +653,6 @@ export async function collectGoogleCalendar(
 	};
 	const requiredCalendarIds = calendars.map((c) => c.id);
 	const coveredCalendarIds: string[] = [];
-	let malformedEvents = false;
 	let refusedEvents = false;
 	let rateLimitedEvents = false;
 	let hasEventsCheckpoint = false;
@@ -581,7 +679,6 @@ export async function collectGoogleCalendar(
 				cause instanceof CalendarEventsUnreadableError ||
 				unreadableSuccess(cause)
 			) {
-				malformedEvents = true;
 				await skipUnreadable(
 					ctx,
 					"events",
@@ -665,7 +762,9 @@ export async function collectGoogleCalendar(
 			cursor: nextEventsState,
 		});
 	}
-	if (malformedEvents || refusedEvents || rateLimitedEvents) return;
+	// A skipped calendar leaves events incomplete rather than looking
+	// complete: coverage is declared with the calendars actually read, and
+	// the skipped calendar keeps its prior position for the next run.
 	await emitDetailCoverage(ctx, {
 		stream: "events",
 		stateStream: "events",
@@ -692,5 +791,6 @@ if (isMainModule(import.meta.url)) {
 			],
 		},
 		collect: (ctx) => collectGoogleCalendar(ctx),
+		normalizeTerminalError: normalizeGoogleCalendarTerminalError,
 	});
 }
