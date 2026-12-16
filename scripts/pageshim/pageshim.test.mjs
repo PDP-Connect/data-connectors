@@ -2183,6 +2183,7 @@ test("anthropic: host-merged eight-part export", {
 						},
 					},
 					resultStreaming,
+					keepsUncoveredStreams: true,
 					resultSpoolDirectory: spool,
 				});
 				assert.deepEqual(run.ret, { ok: true }, run.log.slice(-20).join("\n"));
@@ -2263,6 +2264,7 @@ test("anthropic: host-merged eight-part export", {
 				reason: "timeout",
 			}],
 			resultStreaming: true,
+			keepsUncoveredStreams: true,
 			resultSpoolDirectory: spool,
 		});
 

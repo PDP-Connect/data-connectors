@@ -202,6 +202,21 @@ function hostAcceptsStreamedResults(page: ShimPage): boolean {
 	}
 }
 
+// A host that reads result:done.covered drops a stream left out of it unless it
+// says it keeps that stream's records. Vana Mobile 2.1.27 (Personal Server
+// 1.50.24) drops them, so a run with no whole-stream attestation saved nothing.
+// A host opts in with a page member that returns true synchronously. Any other
+// host gets no covered list and settles every stream the run finished, as
+// before covered existed.
+function hostKeepsUncoveredStreams(page: ShimPage): boolean {
+	try {
+		const keeps = (page as { keepsUncoveredStreams?: unknown }).keepsUncoveredStreams;
+		return typeof keeps === "function" && keeps.call(page) === true;
+	} catch {
+		return false;
+	}
+}
+
 function boundedPageEvaluate(shim: ShimPage) {
 	let nextId = 0;
 	return async (code: string): Promise<unknown> => {
@@ -695,6 +710,7 @@ async function runOnPageShim(
 	const streamedStreams = new Set<string>();
 	// A thin host accepts streamed results only (mobile-host-v1 amendment A6).
 	const streamingHost = hostAcceptsStreamedResults(pageShim);
+	const reportsCovered = hostKeepsUncoveredStreams(pageShim);
 	const streamConfig =
 		connector.streamScopeRecords && streamingHost
 			? connector.streamScopeRecords
@@ -1212,7 +1228,7 @@ async function runOnPageShim(
 				scopeCount,
 				exportSummary,
 				errors,
-				covered,
+				...(reportsCovered ? { covered } : {}),
 				wholeStreamEvidence,
 			});
 		const completionStatus = (summary: { count: number; label: string }) =>
