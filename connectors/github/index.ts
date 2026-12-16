@@ -687,7 +687,7 @@ class ResumedGithubList {
 	private readonly stream: string;
 	private readonly head: string;
 
-	constructor(ctx: StreamCtx, stream: string, head: string) {
+	constructor(ctx: StreamCtx, stream: string, head: string, reconcilePrefix = false) {
 		this.ctx = ctx;
 		this.stream = stream;
 		this.head = head;
@@ -709,7 +709,9 @@ class ResumedGithubList {
 			candidate.headIds.every((id) => typeof id === "string" && id.length > 0)
 				? candidate
 				: null;
-		this.phase = this.prior ? "head" : "scan";
+		// A repository can become visible anywhere in pushed-at order; two
+		// matching endpoints cannot prove that the pages between are unchanged.
+		this.phase = this.prior && !reconcilePrefix ? "head" : "scan";
 	}
 	private readonly scope: string;
 
@@ -992,11 +994,17 @@ export async function collectRepositories(ctx: StreamCtx): Promise<void> {
 	let path: string | null =
 		"/user/repos?per_page=100&sort=pushed&direction=desc";
 	const repoState = ctx.state.repositories as
-		| { last_pushed_at?: string }
+		| {
+			last_pushed_at?: string;
+			list_resume?: ListResumeState;
+			list_reconciliation_pending?: boolean;
+		}
 		| undefined;
 	const priorPushed = repoState?.last_pushed_at;
 	let latestPushed: string | null | undefined = priorPushed;
-	const walk = new ResumedGithubList(ctx, "repositories", path);
+	const walk = new ResumedGithubList(ctx, "repositories", path, true);
+	const reconcilePrefix =
+		repoState?.list_reconciliation_pending === true || repoState?.list_resume !== undefined;
 	let stop = false;
 	let pageIndex = 0;
 	let totalSeen = 0;
@@ -1034,7 +1042,7 @@ export async function collectRepositories(ctx: StreamCtx): Promise<void> {
 		const result = await emitRepositoriesPage(
 			ctx,
 			items,
-			walk.resuming ? undefined : priorPushed,
+			reconcilePrefix ? undefined : priorPushed,
 			latestPushed,
 		);
 		latestPushed = result.latest;
@@ -1047,7 +1055,7 @@ export async function collectRepositories(ctx: StreamCtx): Promise<void> {
 		);
 		pageIndex += 1;
 	}
-	if (await walk.checkpoint({ last_pushed_at: priorPushed ?? null })) return;
+	if (await walk.checkpoint({ last_pushed_at: priorPushed ?? null, list_reconciliation_pending: true })) return;
 	// The run evaluated `totalEvaluated` repositories against the incremental
 	// cursor within its boundary. Declare that as `considered`; every evaluated
 	// item was either emitted (new) or is the stop match confirming the rest of

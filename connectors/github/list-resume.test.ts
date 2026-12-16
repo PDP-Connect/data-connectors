@@ -149,7 +149,7 @@ test("pinned repositories read more than ten languages and flag an unproved tail
 	assert.equal(second.coverages[0]?.covered, 0);
 });
 
-test("a capped repo scan refreshes the head, follows its shifted boundary, then reaches the terminal page", async (t: TestContext) => {
+test("a capped repo scan rechecks the prefix before advancing its watermark", async (t: TestContext) => {
 	__setMaxGithubListPages(1);
 	t.after(() => __setMaxGithubListPages(200));
 	const root =
@@ -192,6 +192,7 @@ test("a capped repo scan refreshes the head, follows its shifted boundary, then 
 	};
 	assert.ok(cursor.list_resume?.next.endsWith("page=2"));
 	assert.equal(cursor.last_pushed_at, null);
+	__setMaxGithubListPages(2);
 	inserted = true;
 	pages.length = 0;
 	const second = makeCtx(["repositories"], { repositories: cursor });
@@ -208,7 +209,45 @@ test("a capped repo scan refreshes the head, follows its shifted boundary, then 
 	);
 });
 
-test("an unlocated saved repository boundary does not claim complete history", async (t: TestContext) => {
+test("repository reconciliation reads an inserted middle row even when saved endpoints overlap", async (t: TestContext) => {
+	const base = "/user/repos?per_page=100&sort=pushed&direction=desc";
+	const cursor = {
+		last_pushed_at: "2026-01-08T00:00:00Z",
+		list_resume: {
+			head: base,
+			scope: "[null,null]",
+			page: `${base}&page=3`,
+			next: `${base}&page=4`,
+			last: "3",
+			headIds: ["9", "8"],
+		},
+	};
+	const pages: number[] = [];
+	const rows = [[9, 8], [7, 6], [5, 3], [1]];
+	mockFetch(t, async (input) => {
+		const page = Number(new URL(String(input)).searchParams.get("page") ?? 1);
+		pages.push(page);
+		const values = (rows[page - 1] ?? []).map((id) => ({
+			id,
+			name: `fixture-${id}`,
+			full_name: `fixture/repo-${id}`,
+			pushed_at: `2026-01-0${id}T00:00:00Z`,
+		}));
+		return new Response(JSON.stringify(values), {
+			headers: page < rows.length
+				? { link: `<https://api.github.com${base}&page=${page + 1}>; rel="next"` }
+				: {},
+		});
+	});
+	const h = makeCtx(["repositories"], { repositories: cursor });
+	await collectRepositories(h.ctx);
+	assert.deepEqual(pages, [1, 2, 3, 4]);
+	assert.ok(h.records.some((record) => record.data.id === "6"));
+	assert.deepEqual(h.skips, []);
+	assert.deepEqual(h.states[0]?.cursor, { last_pushed_at: "2026-01-09T00:00:00Z" });
+});
+
+test("a missing old boundary does not prevent a complete new repository scan", async (t: TestContext) => {
 	const base = "/user/repos?per_page=100&sort=pushed&direction=desc";
 	const cursor = {
 		last_pushed_at: null,
@@ -239,13 +278,13 @@ test("an unlocated saved repository boundary does not claim complete history", a
 	});
 	const h = makeCtx(["repositories"], { repositories: cursor });
 	await collectRepositories(h.ctx);
-	assert.equal(h.skips[0]?.reason, "github_pagination_cap_exceeded");
+	assert.deepEqual(h.skips, []);
 	assert.equal(
 		Object.hasOwn(h.states[0]?.cursor as object, "list_resume"),
 		false,
 	);
 	assert.equal(
 		(h.states[0]!.cursor as { last_pushed_at: unknown }).last_pushed_at,
-		null,
+		"2026-01-07T00:00:00Z",
 	);
 });
