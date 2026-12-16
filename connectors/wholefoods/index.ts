@@ -92,12 +92,14 @@ import type {
 const NAV_TIMEOUT_MS = 30_000;
 const NAV_SETTLE_MS = 2500;
 const POLITE_DELAY_MS = 800;
-// Search pages hold about 10 item rows. A live account (2026-09-28) had 70
-// pages, so 50 failed it. 250 pages (~2,500 item rows) gives 3.5x headroom.
-// That live walk took ~5.3 s per page (load+settle+delay), so 250 pages take
-// ~22 minutes. Desktop kills a run after 15 minutes without a message, so the
-// walk sends one progress message per page.
-const MAX_SEARCH_PAGES = 250;
+// Search pages hold about 10 item rows and a live walk took ~5.3 s per page
+// (load+settle+delay). Desktop kills a run after 15 minutes without a
+// message, so the walk sends one progress message per page. There is no
+// page cap: the search URL supports only a page number, so a saved page
+// position cannot prove a skipped prefix was covered (orders can be added
+// or removed), and any finite cap would leave a longer history permanently
+// unread past the cap. The walk therefore continues until the source's own
+// end signal; an explicit maxPages remains only as a test seam.
 
 const AMAZON_ORDER_HISTORY_URL = "https://www.amazon.com/gp/css/homepage.html";
 const AMAZON_SEARCH_BASE =
@@ -340,7 +342,7 @@ async function walkSearchPages(
 	stubs: OrderStub[],
 	options: { maxPages?: number; resume?: SearchResume | null } = {},
 ): Promise<void> {
-	const maxPages = options.maxPages ?? MAX_SEARCH_PAGES;
+	const maxPages = options.maxPages ?? Number.POSITIVE_INFINITY;
 	const seen = new Set<string>();
 	let previousRowSignature: string | null = null;
 	// A saved page number is only the position in the previous view. Orders

@@ -1389,16 +1389,19 @@ test("collectOrders fails every requested stream when a terminal page skips ahea
 	);
 });
 
-test("collectOrders keeps the orders it read when the page cap is reached", async () => {
-	const pages = Array.from({ length: 250 }, (_, i) =>
+test("collectOrders reads past the former 250-page cap to the source end", async () => {
+	// One page beyond the old per-run cap, with the source's disabled-Next
+	// end signal on page 251: the tail order must be copied, not stranded
+	// behind a diagnostic marker no later run could safely use.
+	const pages = Array.from({ length: 251 }, (_, i) =>
 		searchPage(
 			i + 1,
 			[[`${String(i + 1).padStart(3, "0")}-0000000-0000000`, "B012345678"]],
-			true,
+			i < 250,
 		),
 	);
 	const realSetTimeout = globalThis.setTimeout;
-	// The pacing delays are real time; this test walks 250 pages and 250 details.
+	// The pacing delays are real time; this test walks 251 pages and details.
 	globalThis.setTimeout = ((fn: () => void) => {
 		fn();
 		return 0;
@@ -1412,30 +1415,26 @@ test("collectOrders keeps the orders it read when the page cap is reached", asyn
 	} finally {
 		globalThis.setTimeout = realSetTimeout;
 	}
+	// The search reached its end, so no page-limit failure and no saved
+	// resume marker. The streams still report incomplete for the separate
+	// reason that no owner-bound inventory total exists.
 	assert.deepEqual(failedStreams(run.failures), [
 		["orders", true],
 		["order_items", true],
 	]);
-	assert.match(run.failures[0]?.message ?? "", /page limit/);
-	// The capped walk saves where it stopped, and only that: the streams
-	// above are still reported incomplete.
-	assert.deepEqual(stateStreams(run.harness), ["orders"]);
-	const saved = run.harness.protocolMessages.find(
-		(m) => m.type === "STATE",
-	) as unknown as {
-		cursor: { search_resume: { boundary_order_id: string; next_page: number } };
-	};
-	assert.deepEqual(saved.cursor.search_resume, {
-		boundary_order_id: "250-0000000-0000000",
-		next_page: 251,
-	});
-	assert.equal(
-		run.harness.emitted.filter((r) => r.stream === "orders").length,
-		250,
+	assert.match(
+		run.failures[0]?.message ?? "",
+		/no owner-bound source inventory total/,
 	);
+	assert.deepEqual(stateStreams(run.harness), []);
+	const orderIds = run.harness.emitted
+		.filter((r) => r.stream === "orders")
+		.map((r) => r.data.id);
+	assert.equal(orderIds.length, 251);
+	assert.equal(orderIds.at(-1), "251-0000000-0000000");
 	assert.equal(
 		run.harness.emitted.filter((r) => r.stream === "order_items").length,
-		250,
+		251,
 	);
 });
 
