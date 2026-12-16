@@ -5017,3 +5017,46 @@ test("chatgpt: a phone run saves its checkpoints and the next run resumes from t
 		"nothing changed since the saved checkpoint, so nothing is collected again",
 	);
 });
+
+test("tiktok: a videos list longer than one run keeps its checkpoint and the next run resumes below it", {
+	timeout: 300_000,
+}, async () => {
+	const fx = await import("./fixtures/tiktok.mjs");
+	const built = await buildPageshim({
+		connector: "tiktok",
+		outfile: join(out, "tiktok-videos-resume.js"),
+	});
+	const ids = (scope) => (scope?.records ?? []).map((record) => record.id);
+	const first = await runHarness({
+		bundle: built.outfile,
+		fixtures: fx.tiktokLongVideosFixtures,
+		scopes: ["tiktok.videos"],
+		timerScale: 0.01,
+	});
+	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+	assert.equal(ids(first.result["tiktok.videos"]).length, 200);
+	// The cut is a partial list, and its checkpoint is kept because the stop
+	// is a _deferred retry_by_runtime skip.
+	assert.deepEqual(first.result.errors.map((e) => e.scope), ["tiktok.videos"]);
+	assert.equal(first.result.errors[0].errorClass, "partial");
+	assert.deepEqual(Object.keys(first.states), ["tiktok.videos"]);
+	const second = await runHarness({
+		bundle: built.outfile,
+		fixtures: fx.tiktokLongVideosFixtures,
+		scopes: ["tiktok.videos"],
+		initialState: first.states,
+		timerScale: 0.01,
+	});
+	assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+	// Run 2 reads the newest page first (its video keeps its stable id), then
+	// continues below run 1's last page: nothing else repeats, nothing is
+	// skipped.
+	const all = ids(first.result["tiktok.videos"]);
+	const more = ids(second.result["tiktok.videos"]);
+	const newest = all[0];
+	const tail = [];
+	for (let i = 200; i < fx.LONG_VIDEOS_PAGES; i += 1) tail.push(String(700000 + i));
+	assert.deepEqual(more, [newest, ...tail]);
+	assert.ok(!all.includes(tail[0]) && all.length === 200);
+	assert.deepEqual(second.result.errors, []);
+});
