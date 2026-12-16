@@ -263,12 +263,14 @@ export async function collectOrderNodes(args: {
 	const initialPayload =
 		initialBody.kind === "body" ? initialBody.body : undefined;
 	const initialPartial = reportsGraphqlErrors(initialPayload);
-	const initialUnreadable = initialBody.kind === "unreadable" || initialPartial;
+	const initialOrders = initialBody.kind === "body"
+		? parseOrdersResponse(initialPayload, initialPartial)
+		: undefined;
+	const initialUnreadable = initialBody.kind === "unreadable" || initialPartial || initialOrders?.recognized === false;
 	const initialMissing = initialBody.kind === "none";
-	if (initialBody.kind === "body") {
-		const orders = parseOrdersResponse(initialPayload, initialPartial);
-		invalidMembers += orders.invalidMembers;
-		addNodes(orders);
+	if (initialOrders) {
+		invalidMembers += initialOrders.invalidMembers;
+		addNodes(initialOrders);
 	}
 	await progress?.("Fetched DoorDash orders page", {
 		phase: "page",
@@ -281,9 +283,7 @@ export async function collectOrderNodes(args: {
 	// An explicit empty first page is DoorDash saying there is no history;
 	// anything else must be walked until an explicit empty page ends it.
 	const initialExplicitEmpty =
-		initialBody.kind === "body" &&
-		!initialPartial &&
-		parseOrdersResponse(initialPayload).explicitEmpty;
+		!initialPartial && initialOrders?.explicitEmpty === true;
 	for (let pageNumber = 1; !initialExplicitEmpty; pageNumber += 1) {
 		const body = await waitForResponseFn(page, async () => {
 			await scrollFn(page);
@@ -319,6 +319,11 @@ export async function collectOrderNodes(args: {
 		if (partial) {
 			incompletePage ??= initialMissing ? 0 : pageNumber;
 			break;
+		}
+		// A successful HTTP response of the wrong shape is an observed gap,
+		// not a repeat. Keep it even if a later page explicitly ends the list.
+		if (!orders.recognized) {
+			incompletePage ??= initialMissing ? 0 : pageNumber;
 		}
 		// The only complete ending: DoorDash itself returned an empty list.
 		if (orders.explicitEmpty) break;

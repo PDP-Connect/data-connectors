@@ -226,6 +226,8 @@ function looksLikeOrderList(
 export type ParsedDoorDashOrders = DoorDashOrderNode[] & {
 	readonly rawLength: number;
 	readonly invalidMembers: number;
+	/** A list of orders was identified, even if it contributed no new orders. */
+	readonly recognized: boolean;
 	/** True only when the response carried an explicit empty orders list:
 	 * DoorDash's own end-of-history signal, distinct from a missing or
 	 * unparseable list. */
@@ -235,6 +237,7 @@ export type ParsedDoorDashOrders = DoorDashOrderNode[] & {
 function withOrderCounts(
 	rows: readonly unknown[],
 	explicitEmpty = false,
+	recognized = true,
 ): ParsedDoorDashOrders {
 	const orders = rows.filter(
 		(row): row is DoorDashOrderNode => isRecord(row) && orderId(row) !== null,
@@ -243,6 +246,7 @@ function withOrderCounts(
 		rawLength: { value: rows.length },
 		invalidMembers: { value: rows.length - orders.length },
 		explicitEmpty: { value: explicitEmpty },
+		recognized: { value: recognized },
 	}) as ParsedDoorDashOrders;
 }
 
@@ -317,9 +321,8 @@ function findOrderList(
 }
 
 /** Parse one `getConsumerOrdersWithDetails`-shaped GraphQL response body
- *  into order nodes. Returns `[]` (not null) when nothing matches, so
- *  callers can distinguish "fetched, zero orders" from "response shape
- *  didn't parse" only via the raw body they still hold. */
+ *  into order nodes. An unmatched response is an unrecognized empty array,
+ *  not an explicit empty orders page. */
 export function parseOrdersResponse(
 	body: unknown,
 	recoverLaterSibling = false,
@@ -327,6 +330,6 @@ export function parseOrdersResponse(
 	const data = isRecord(body) && "data" in body ? body.data : body;
 	return (
 		findOrderNodesInResponse(data, 0, recoverLaterSibling) ??
-		withOrderCounts([])
+		withOrderCounts([], false, false)
 	);
 }
