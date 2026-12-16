@@ -902,10 +902,7 @@ test("a search index that is not ready is waited for once, then skipped", async 
 	assert.equal(h.of("messages").length, 2);
 	assert.deepEqual(
 		h.skips().map((skip) => [skip.stream, skip.reason]),
-		[
-			["messages", "discord_servers_skipped"],
-			["messages", "discord_run_limit_deferred"],
-		],
+		[["messages", "discord_run_limit_deferred"]],
 	);
 	// The skipped server has no coverage, so it still counts as waiting.
 	assert.equal(
@@ -937,7 +934,7 @@ test("a server that refuses the search is skipped; three in a row end the run", 
 	assert.equal(first.of("messages").length, 2);
 	assert.deepEqual(
 		first.skips().map((skip) => skip.reason),
-		["discord_servers_skipped", "discord_run_limit_deferred"],
+		["discord_run_limit_deferred"],
 	);
 
 	const ids = [SERVER_A, SERVER_B, SERVER_C, "1300000000000000006"];
@@ -1949,7 +1946,7 @@ test("the message limit is a deferred skip the phone host keeps STATE for, in ei
 	);
 });
 
-test("a host that drops STATE on other skips gets refused servers as progress", async () => {
+test("a host that drops STATE on other skips gets refused servers as a deferred skip", async () => {
 	const refuse = (path: string) =>
 		path.startsWith(`/guilds/${SERVER_A}/`)
 			? { status: 403, body: fixture("missing-access.json") }
@@ -1968,17 +1965,79 @@ test("a host that drops STATE on other skips gets refused servers as progress", 
 		h.skips().map((skip) => skip.reason),
 		["discord_run_limit_deferred"],
 	);
-	assert.ok(
-		h.messages.some(
-			(m) =>
-				m.type === "PROGRESS" &&
-				/could not be searched/.test(
-					String((m as { message?: string }).message),
-				),
-		),
-	);
+	assert.match(h.skips()[0]?.message ?? "", /could not be searched/);
+	assert.deepEqual(h.skips()[0]?.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
 	assert.ok(h.cursor("messages"));
 	assertUserFacingProgress(h.messages);
+});
+
+test("a known complete server that does not answer keeps a phone run incomplete until it yields its new message", async () => {
+	const oldA = messagesBy(OWNER, 1, NOW - 2 * DAY_MS);
+	const oldB = messagesBy(OWNER, 1, NOW - 2 * DAY_MS - 60_000);
+	const fresh = messagesBy(OWNER, 1, NOW - DAY_MS);
+	const phone = fast([], { deferredWork: "progress" });
+	const firstFake = fakeDiscord({
+		respond: discordApi({ [SERVER_A]: oldA, [SERVER_B]: oldB }),
+	});
+	const first = harness(firstFake, ["messages"]);
+	await collectDiscordBrowser(first.ctx, phone);
+	assert.deepEqual(first.skips(), []);
+	assert.equal(first.of("messages").length, 2);
+
+	// Server A is known and complete, but its search index is not ready; B
+	// answers and has nothing new. The run must still end deferred, with
+	// STATE kept and A's prior cursor preserved, not complete.
+	const secondFake = fakeDiscord({
+		respond: discordApi(
+			{ [SERVER_A]: [...fresh, ...oldA], [SERVER_B]: oldB },
+			(path) =>
+				path.startsWith(`/guilds/${SERVER_A}/`)
+					? { status: 202, body: fixture("search-index-not-ready.json") }
+					: undefined,
+		),
+	});
+	const second = harness(secondFake, ["messages"], {
+		messages: first.cursor("messages"),
+	});
+	await collectDiscordBrowser(second.ctx, phone);
+	assert.equal(second.of("messages").length, 0);
+	assert.deepEqual(
+		second.skips().map((skip) => [skip.reason, skip.recovery_hint]),
+		[
+			[
+				"discord_run_limit_deferred",
+				{ action: "retry_by_runtime", retryable: true },
+			],
+		],
+	);
+	assert.match(second.skips()[0]?.message ?? "", /could not be searched/);
+	assert.ok(second.cursor("messages"));
+	assert.deepEqual(
+		(second.cursor("messages") as { servers: Record<string, unknown> })
+			.servers[SERVER_A],
+		(first.cursor("messages") as { servers: Record<string, unknown> })
+			.servers[SERVER_A],
+	);
+	assertUserFacingProgress(second.messages);
+
+	const thirdFake = fakeDiscord({
+		respond: discordApi({
+			[SERVER_A]: [...fresh, ...oldA],
+			[SERVER_B]: oldB,
+		}),
+	});
+	const third = harness(thirdFake, ["messages"], {
+		messages: second.cursor("messages"),
+	});
+	await collectDiscordBrowser(third.ctx, phone);
+	assert.deepEqual(
+		third.of("messages").map((record) => String(record.id)),
+		[fresh[0]?.id],
+	);
+	assert.deepEqual(third.skips(), []);
 });
 
 test("the request limit ends a run even when the other limits do not", async () => {

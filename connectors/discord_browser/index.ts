@@ -173,14 +173,12 @@ type DiscordPage = Pick<Page, "evaluate" | "goto">;
 
 export interface DiscordCollectOptions {
 	/**
-	 * How to report servers whose search was refused or not ready, which a
-	 * later run tries again. "skip_result" (default) emits SKIP_RESULT with a
-	 * retry hint. "progress" is for a host that discards a stream's STATE when
-	 * the stream has a SKIP_RESULT that is not a deferred one.
-	 *
-	 * The message and server limit is always a SKIP_RESULT named
-	 * `discord_run_limit_deferred` with a retry-by-runtime hint. That is the
-	 * form such a host keeps STATE for, so the queue advances there too.
+	 * Accepted for hosts that pass it. Work left for a later run — a limit, a
+	 * server whose search was refused or not ready, or a saved gap — is always
+	 * one SKIP_RESULT named `discord_run_limit_deferred` with a
+	 * retry-by-runtime hint. That is the form a host that discards a skipped
+	 * stream's STATE keeps STATE for, so a run with unread servers never
+	 * reports complete there either.
 	 */
 	deferredWork?: "progress" | "skip_result";
 	/** Test seams. Production uses the constants above and the real clock. */
@@ -1090,28 +1088,12 @@ async function emitStop(
 /** Report work left for a later run that is not a failure of this one. */
 async function emitDeferred(
 	ctx: DiscordCollectContext,
-	options: DiscordCollectOptions,
-	kind: "limit" | "servers_skipped",
 	message: string,
 ): Promise<void> {
-	if (kind === "servers_skipped" && options.deferredWork === "progress") {
-		await ctx.emit({ type: "PROGRESS", stream: MESSAGES, message });
-		return;
-	}
-	if (kind === "limit") {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: MESSAGES,
-			reason: "discord_run_limit_deferred",
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-			message,
-		});
-		return;
-	}
 	await ctx.emit({
 		type: "SKIP_RESULT",
 		stream: MESSAGES,
-		reason: "discord_servers_skipped",
+		reason: "discord_run_limit_deferred",
 		recovery_hint: { action: "retry_by_runtime", retryable: true },
 		message,
 	});
@@ -1309,6 +1291,7 @@ export async function collectDiscordBrowser(
 	const searched: string[] = [];
 	let saved = 0;
 	let skippedServers = 0;
+	const skippedIds = new Set<string>();
 	let refusals = 0;
 	let limitReached = false;
 	let stop: RunStop | null = null;
@@ -1360,6 +1343,7 @@ export async function collectDiscordBrowser(
 		}
 		if (outcome.kind === "skipped") {
 			skippedServers += 1;
+			skippedIds.add(serverId);
 			refusals = outcome.refused ? refusals + 1 : 0;
 			if (refusals >= MAX_CONSECUTIVE_SERVER_REFUSALS) {
 				stop = "verification_required";
@@ -1377,8 +1361,12 @@ export async function collectDiscordBrowser(
 		...queue.filter((id) => !searchedSet.has(id)),
 		...searched,
 	];
+	// A skipped server is still waiting even when an older complete cursor
+	// survives: its newest messages were not read this run, so the run must
+	// end deferred rather than complete.
 	const waiting = queue.filter(
 		(id) =>
+			skippedIds.has(id) ||
 			!searchedSet.has(id) ||
 			cursors[id] === undefined ||
 			(cursors[id]?.resume?.length ?? 0) > 0,
@@ -1386,25 +1374,20 @@ export async function collectDiscordBrowser(
 
 	if (stop) {
 		await stopRun(stop);
-	} else {
-		if (skippedServers > 0) {
-			await emitDeferred(
-				ctx,
-				options,
-				"servers_skipped",
-				`${plural(skippedServers, "server", "servers")} could not be searched this time. A later run tries again.`,
-			);
-		}
-		if (limitReached || waiting > 0) {
-			await emitDeferred(
-				ctx,
-				options,
-				"limit",
-				waiting > 0
-					? `This run saved ${plural(saved, "message", "messages")} and reached its limit. ${plural(waiting, "server is", "servers are")} left for the next run.`
-					: `This run saved ${plural(saved, "message", "messages")} and reached its limit. The next run continues where this one stopped.`,
-			);
-		}
+	} else if (limitReached || waiting > 0) {
+		const unattempted = queue.length - searched.length;
+		await emitDeferred(
+			ctx,
+			limitReached || unattempted > 0
+				? waiting > 0
+					? `This run saved ${plural(saved, "message", "messages")} and reached its limit, so ${plural(waiting, "server is", "servers are")} left for the next run.`
+					: `This run saved ${plural(saved, "message", "messages")} and reached its limit, so the next run continues where this one stopped.`
+				: skippedServers > 0
+					? waiting > skippedServers
+						? `${plural(skippedServers, "server", "servers")} could not be searched this time and ${plural(waiting, "server is", "servers are")} left for the next run.`
+						: `${plural(skippedServers, "server", "servers")} could not be searched this time, so a later run tries again.`
+					: `${plural(waiting, "server", "servers")} ${waiting === 1 ? "still has" : "still have"} messages left to search in the next run.`,
+		);
 	}
 
 	connectorDiagnostic("discord_browser", "coverage", {
