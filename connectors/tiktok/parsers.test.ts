@@ -3370,3 +3370,122 @@ test("resume: videos cap+1 across two runs, new item at the top read first", asy
 	assert.ok(state2 && "cursor" in state2);
 	assert.equal("resume" in (state2.cursor as Record<string, unknown>), false);
 });
+
+test("resume: a collection stopped by the page cap defers per-collection, the other completes, and run two resumes it", async () => {
+	const [i1, i2] = COLLECTION_ITEMS.itemList as Json[];
+	const pageA1 = { ...COLLECTION_ITEMS, hasMore: true, cursor: "cA" };
+	const first = fakePage((call) => {
+		if (call.path !== "/api/collection/item_list/") return standardAnswer(call);
+		return ok(call.params.collectionId === COLLECTION_A ? pageA1 : COLLECTION_ITEMS);
+	});
+	const h1 = harness(BOTH, first.page);
+	await collectTikTok(h1.ctx, { ...noDelay, maxPages: 1 });
+	assert.deepEqual(h1.failures, []);
+	assert.deepEqual(
+		h1.records.filter((r) => r.stream === "collection_items").map((r) => r.data.id),
+		[`${COLLECTION_A}:300001`, `${COLLECTION_A}:300002`, `${COLLECTION_B}:300001`, `${COLLECTION_B}:300002`],
+	);
+	const coverage1 = asRecord(h1.messages.find((m) => m.type === "DETAIL_COVERAGE"));
+	assert.deepEqual(coverage1.hydrated_keys, [COLLECTION_B]);
+	assert.deepEqual(coverage1.gap_keys, [COLLECTION_A]);
+	assert.equal(h1.messages.some((m) => m.type === "DETAIL_GAP"), false);
+	const state1 = h1.messages.find((m) => m.type === "STATE" && m.stream === "collection_items");
+	assert.ok(state1 && "cursor" in state1);
+	const cursor1 = state1.cursor as { collections: number; items: number; resume: { collections: Record<string, Record<string, unknown>> } };
+	assert.equal(cursor1.collections, 1);
+	assert.deepEqual(Object.keys(cursor1.resume.collections), [COLLECTION_A]);
+	assert.equal(cursor1.resume.collections[COLLECTION_A]?.cursor, "cA");
+	assert.equal(cursor1.resume.collections[COLLECTION_A]?.list, "collection_items");
+	assert.equal(cursor1.resume.collections[COLLECTION_A]?.collection, COLLECTION_A);
+	assert.deepEqual(cursor1.resume.collections[COLLECTION_A]?.headIds, ["300001", "300002"]);
+	const skip1 = h1.messages.find((m) => m.type === "SKIP_RESULT");
+	assert.ok(skip1 && "reason" in skip1);
+	assert.equal(skip1.reason, "tiktok_list_deferred");
+	assert.deepEqual(asRecord(skip1).recovery_hint, { action: "retry_by_runtime", retryable: true });
+
+	// Phone host keeps the checkpoint (with resume.collections) behind the skip.
+	const phone1 = await phoneOutcome("collection_items", h1.messages);
+	assert.equal(phone1.partial, true);
+	const checkpoint = phone1.streams[0]?.checkpoint?.cursor as typeof cursor1;
+	assert.equal(checkpoint?.resume?.collections?.[COLLECTION_A]?.cursor, "cA");
+
+	// Run two: new head item first, then the saved deep page; B re-reads whole.
+	const headA = {
+		...COLLECTION_ITEMS,
+		hasMore: true,
+		cursor: "cHead",
+		itemList: [{ ...i1, id: "300010" }, { ...i1, id: "300001" }, { ...i2, id: "300002" }],
+	};
+	const deepA = { ...COLLECTION_ITEMS, hasMore: false, cursor: "cEnd", itemList: [{ ...i1, id: "300009" }] };
+	const second = fakePage((call) => {
+		if (call.path !== "/api/collection/item_list/") return standardAnswer(call);
+		if (call.params.collectionId !== COLLECTION_A) return ok(COLLECTION_ITEMS);
+		return ok(call.params.cursor === "cA" ? deepA : headA);
+	});
+	const h2 = harness(BOTH, second.page, { collection_items: checkpoint });
+	await collectTikTok(h2.ctx, noDelay);
+	assert.deepEqual(h2.failures, []);
+	const idsA = h2.records.filter((r) => r.data.collection_id === COLLECTION_A).map((r) => r.data.video_id);
+	assert.ok(idsA.includes("300010"), idsA.join(","));
+	assert.ok(idsA.includes("300009"), idsA.join(","));
+	assert.equal(new Set(idsA).size, idsA.length);
+	assert.ok(second.calls.some((c) => c.params.collectionId === COLLECTION_A && c.params.cursor === "cA"));
+	const coverage2 = asRecord(h2.messages.find((m) => m.type === "DETAIL_COVERAGE"));
+	assert.deepEqual(coverage2.hydrated_keys, [COLLECTION_A, COLLECTION_B]);
+	const state2 = h2.messages.filter((m) => m.type === "STATE" && m.stream === "collection_items").at(-1);
+	assert.ok(state2 && "cursor" in state2);
+	assert.equal("resume" in (state2.cursor as Record<string, unknown>), false);
+	const phone2 = await phoneOutcome("collection_items", h2.messages);
+	assert.equal(phone2.partial, false);
+});
+
+test("resume: a rejected collection cursor restarts only that collection; other saved entries are kept, wrong-account entries ignored", async () => {
+	const [i1, i2] = COLLECTION_ITEMS.itemList as Json[];
+	const headA = { ...COLLECTION_ITEMS, hasMore: true, cursor: "cHead" };
+	const deepA = { ...COLLECTION_ITEMS, hasMore: false, cursor: "cEnd", itemList: [{ ...i1, id: "300009" }] };
+	const fake = fakePage((call) => {
+		if (call.path !== "/api/collection/item_list/") return standardAnswer(call);
+		if (call.params.collectionId !== COLLECTION_A) return ok(COLLECTION_ITEMS);
+		if (call.params.cursor === "bad")
+			return ok({ ...COLLECTION_ITEMS, statusCode: 10202, status_code: 10202, itemList: [] });
+		return ok(call.params.cursor === "0" ? headA : deepA);
+	});
+	const untouched = {
+		v: 1, account: "100007", list: "collection_items",
+		collection: "7400000000000000999", cursor: "cKeep",
+		headIds: ["300001"], boundaryIds: ["300002"],
+	};
+	const h = harness(BOTH, fake.page, {
+		collection_items: {
+			collections: 0,
+			items: 0,
+			resume: {
+				collections: {
+					[COLLECTION_A]: {
+						v: 1, account: "100007", list: "collection_items",
+						collection: COLLECTION_A, cursor: "bad",
+						headIds: ["300001", "300002"], boundaryIds: ["300002"],
+					},
+					[COLLECTION_B]: {
+						v: 1, account: "999999", list: "collection_items",
+						collection: COLLECTION_B, cursor: "cWrong",
+						headIds: ["300001"], boundaryIds: [],
+					},
+					"7400000000000000999": untouched,
+				},
+			},
+		},
+	});
+	await collectTikTok(h.ctx, noDelay);
+	assert.deepEqual(h.failures, []);
+	assert.equal(fake.calls.some((c) => c.params.cursor === "cWrong"), false);
+	const idsA = h.records.filter((r) => r.data.collection_id === COLLECTION_A).map((r) => r.data.video_id);
+	assert.ok(idsA.includes("300009"), idsA.join(","));
+	assert.equal(new Set(idsA).size, idsA.length);
+	const state = h.messages.filter((m) => m.type === "STATE" && m.stream === "collection_items").at(-1);
+	assert.ok(state && "cursor" in state);
+	const cursor = state.cursor as { resume: { collections: Record<string, unknown> } };
+	assert.deepEqual(Object.keys(cursor.resume.collections), ["7400000000000000999"]);
+	assert.deepEqual(cursor.resume.collections["7400000000000000999"], untouched);
+	void i2;
+});
