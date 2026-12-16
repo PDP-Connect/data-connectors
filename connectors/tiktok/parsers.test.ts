@@ -3246,3 +3246,38 @@ test("phone host: a followers list stopped by its budget keeps its checkpoint, a
 	const run2 = await phoneOutcome("followers", h2.messages);
 	assert.equal(run2.partial, false);
 });
+
+test("resume: an unreadable likes entry before the page cap fails instead of deferring past it", async () => {
+	const [i1] = LIKED.itemList as Json[];
+	const page1 = {
+		...LIKED,
+		hasMore: true,
+		cursor: "1781900000000",
+		itemList: [{ ...i1, id: "21" }, { id: "not-a-number", createTime: 1 }],
+	};
+	const first = fakePage((call) =>
+		call.path === "/api/favorite/item_list/" ? ok(page1) : standardAnswer(call),
+	);
+	const h1 = harness(["likes"], first.page);
+	await collectTikTok(h1.ctx, { ...noDelay, maxPages: 1 });
+	assert.deepEqual(
+		h1.failures.map((f) => f.stream),
+		["likes"],
+		"the unreadable entry fails the stream",
+	);
+	assert.equal(
+		h1.messages.some((m) => m.type === "SKIP_RESULT"),
+		false,
+		"no deferred skip past the unreadable entry",
+	);
+	assert.equal(
+		h1.messages.some(
+			(m) =>
+				m.type === "STATE" &&
+				"cursor" in m &&
+				"resume" in (m.cursor as Record<string, unknown>),
+		),
+		false,
+		"no resume position advancing past the unreadable entry",
+	);
+});

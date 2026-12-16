@@ -1012,6 +1012,10 @@ export class ListDeferred extends Error {
 	readonly read: number;
 	readonly total: number | null;
 	readonly pages: number;
+	/** Entries read before the stop that could not be read; deferring past
+	 * them would skip them for good, so callers fail instead of deferring. */
+	readonly unreadable: number;
+	readonly failedFields: string[];
 	constructor(
 		nextCursor: string,
 		headIds: string[],
@@ -1019,6 +1023,8 @@ export class ListDeferred extends Error {
 		read: number,
 		total: number | null,
 		pages: number,
+		unreadable = 0,
+		failedFields: string[] = [],
 	) {
 		super("tiktok_list_deferred");
 		this.name = "ListDeferred";
@@ -1028,6 +1034,8 @@ export class ListDeferred extends Error {
 		this.read = read;
 		this.total = total;
 		this.pages = pages;
+		this.unreadable = unreadable;
+		this.failedFields = failedFields;
 	}
 }
 
@@ -1094,6 +1102,8 @@ async function walkItemList(
 					read,
 					total,
 					pages,
+					unreadable,
+					[...failedFields],
 				);
 			throw new TikTokStop(
 				"incomplete",
@@ -1121,6 +1131,8 @@ async function walkItemList(
 					read,
 					total,
 					pages,
+					unreadable,
+					[...failedFields],
 				);
 			}
 			throw error;
@@ -1232,6 +1244,7 @@ async function walkUserList(
 					read,
 					total,
 					pages,
+					unreadable,
 				);
 			throw new TikTokStop(
 				"incomplete",
@@ -1261,6 +1274,7 @@ async function walkUserList(
 					read,
 					total,
 					pages,
+					unreadable,
 				);
 			}
 			throw error;
@@ -2684,6 +2698,12 @@ export async function collectTikTok(
 			const headIds = head.walk.headIds ?? prior.headIds;
 			const remaining = maxPages - head.walk.pages;
 			if (remaining <= 0) {
+				assertComplete(stream, {
+					read: head.walk.read,
+					total: null,
+					unreadable: head.walk.unreadable,
+					failedFields: head.walk.failedFields,
+				});
 				await emitDeferred(
 					stream,
 					head.walk.read,
@@ -2700,6 +2720,12 @@ export async function collectTikTok(
 				});
 			} catch (error) {
 				if (error instanceof ListDeferred) {
+					assertComplete(stream, {
+						read: head.walk.read + error.read,
+						total: null,
+						unreadable: head.walk.unreadable + error.unreadable,
+						failedFields: error.failedFields,
+					});
 					assertSafe(stream);
 					await emitDeferred(
 						stream,
@@ -2729,6 +2755,12 @@ export async function collectTikTok(
 					});
 				} catch (restartError) {
 					if (!(restartError instanceof ListDeferred)) throw restartError;
+					assertComplete(stream, {
+						read: restartError.read,
+						total: null,
+						unreadable: restartError.unreadable,
+						failedFields: restartError.failedFields,
+					});
 					assertSafe(stream);
 					await emitDeferred(
 						stream,
@@ -2770,6 +2802,12 @@ export async function collectTikTok(
 			// a stable re-read): save the next unread cursor. Zero pages
 			// read (budget-starved before this list started) keeps the
 			// prior position whole.
+			assertComplete(stream, {
+				read: error.read,
+				total: null,
+				unreadable: error.unreadable,
+				failedFields: error.failedFields,
+			});
 			assertSafe(stream);
 			await emitDeferred(
 				stream,
@@ -2849,6 +2887,11 @@ export async function collectTikTok(
 			const headIds = head.headIds ?? prior.headIds;
 			const remaining = maxPages - head.pages;
 			if (remaining <= 0) {
+				assertComplete(stream, {
+					read: head.read,
+					total: null,
+					unreadable: head.unreadable,
+				});
 				await emitDeferred(
 					stream,
 					head.read,
@@ -2869,6 +2912,11 @@ export async function collectTikTok(
 				);
 			} catch (error) {
 				if (error instanceof ListDeferred) {
+					assertComplete(stream, {
+						read: head.read + error.read,
+						total: null,
+						unreadable: head.unreadable + error.unreadable,
+					});
 					assertSafe(stream);
 					await emitDeferred(
 						stream,
@@ -2907,6 +2955,11 @@ export async function collectTikTok(
 					);
 				} catch (restartError) {
 					if (!(restartError instanceof ListDeferred)) throw restartError;
+					assertComplete(stream, {
+						read: restartError.read,
+						total: null,
+						unreadable: restartError.unreadable,
+					});
 					assertSafe(stream);
 					await emitDeferred(
 						stream,
@@ -2951,6 +3004,11 @@ export async function collectTikTok(
 			// Cap/budget in the head walk (or a first unscoped walk): save
 			// the next unread cursor. Zero pages read (budget-starved
 			// before this list started) keeps the prior position whole.
+			assertComplete(stream, {
+				read: error.read,
+				total: null,
+				unreadable: error.unreadable,
+			});
 			assertSafe(stream);
 			await emitDeferred(
 				stream,
