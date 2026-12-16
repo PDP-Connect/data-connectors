@@ -568,16 +568,24 @@ export async function syncCollectionReport(args: {
 			return;
 		}
 		const block = entry.block;
-		const href = extractTag(block, "href");
+		const href = extractTag(block, "href")?.trim();
 		if (!href) {
+			// The book URL identifies where to retry, not an invented contact.
+			gaps.push({ href: res.finalUrl, reason: "member_missing_href" });
+			return;
+		}
+		let absoluteHref: string;
+		try {
+			absoluteHref = new URL(href, res.finalUrl).toString();
+		} catch {
+			gaps.push({ href: res.finalUrl, reason: "member_invalid_href" });
 			return;
 		}
 		const { status, vcardText, etag } = contactResponseOf(block);
 		if (status === 404) {
-			deletedHrefs.push(new URL(href, res.finalUrl).toString());
+			deletedHrefs.push(absoluteHref);
 			return;
 		}
-		const absoluteHref = new URL(href, res.finalUrl).toString();
 		if (status !== null && (status < 200 || status >= 300)) {
 			// One unreadable member must not lose its valid siblings: name
 			// it as a gap and withhold the replacement token below, so the

@@ -903,6 +903,36 @@ test("syncCollectionReport: an enumeration over 8 MiB streams every contact", as
 	assert.equal(result.syncToken, "next-token");
 });
 
+for (const [brokenHref, reason] of [
+	["", "member_missing_href"],
+	["<D:href>http://[</D:href>", "member_invalid_href"],
+] as const) {
+	test(`syncCollectionReport: ${reason} preserves readable siblings without advancing the token`, async () => {
+		const bookUrl = "https://carddav.example.test/book/";
+		const card = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Fixture Person\r\nEND:VCARD\r\n";
+		const member = (href: string) =>
+			`<D:response>${href}<D:propstat><D:prop><C:address-data>${card}</C:address-data></D:prop>` +
+			"<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>";
+		const xml =
+			'<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">' +
+			member("<D:href>/book/a.vcf</D:href>") +
+			member(brokenHref) +
+			member("<D:href>/book/b.vcf</D:href>") +
+			"<D:sync-token>replacement-token</D:sync-token></D:multistatus>";
+		const result = await syncCollectionReport({
+			authHeader: "Basic fixture",
+			bookUrl,
+			fetchImpl: async () => new Response(xml, { status: 207 }),
+			priorSyncToken: "old-token",
+			trustedOrigins: [new URL(bookUrl).origin],
+		});
+		assert.equal(result.supportsSyncCollection, true);
+		assert.deepEqual(result.resources.map(({ href }) => href), [bookUrl + "a.vcf", bookUrl + "b.vcf"]);
+		assert.deepEqual(result.gaps, [{ href: bookUrl, reason }]);
+		assert.equal(result.syncToken, undefined, "the connector must retain its previous checkpoint");
+	});
+}
+
 test("addressbookMultiget: an oversize batch is re-split until each contact fits", async () => {
 	// The two-contact response passes the body cap; each singleton fits.
 	// On the base the batch rejected carddav_response_too_large and both
