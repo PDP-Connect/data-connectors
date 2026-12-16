@@ -736,3 +736,40 @@ test("a size-refused original recovers on the next run as one stable record", as
 		await rm(dir, { force: true, recursive: true });
 	}
 });
+
+test("a size refusal does not release the checkpoint while another upload failed", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-refused-mixed-"));
+	try {
+		await writeFile(join(dir, "a-big.jpg"), Buffer.alloc(64, 0x61));
+		await writeFile(join(dir, "b-flaky.jpg"), Buffer.alloc(64, 0x62));
+		let calls = 0;
+		await withBlobServer(
+			async () => {
+				calls += 1;
+				return calls === 1
+					? { body: { error: "too large" }, status: 413 }
+					: { body: { error: "busy" }, status: 500 };
+			},
+			async (baseUrl) => {
+				const { messages } = await runApplePhotos(dir, {
+					PDPP_BLOB_UPLOAD_TOKEN: "test-token",
+					PDPP_RS_URL: baseUrl,
+				});
+				const reasons = messages
+					.filter((message) => message.type === "SKIP_RESULT")
+					.map((message) => (message as { reason?: string }).reason);
+				assert.ok(reasons.includes("photo_blob_upload_too_large"));
+				assert.ok(reasons.includes("photo_blob_upload_incomplete"));
+				assert.ok(
+					!messages.some(
+						(message) =>
+							message.type === "STATE" && message.stream === "photos",
+					),
+					"the failed upload holds the checkpoint",
+				);
+			},
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});

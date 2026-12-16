@@ -587,7 +587,7 @@ runConnector({
 		// record ids as pending, and because every run re-reads the whole
 		// export snapshot those originals are retried next run and drop
 		// off the list once they upload.
-		if (hasHydrationGaps && pendingPhotoIds.length === 0) return;
+		if (retryableUploads + rejectedUploads + unreadableFiles > 0) return;
 
 		await emit({
 			type: "STATE",

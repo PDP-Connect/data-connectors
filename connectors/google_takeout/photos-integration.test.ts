@@ -919,3 +919,51 @@ test("photos above the old local threshold finish uploading, a size refusal is i
 		await rm(importRoot, { force: true, recursive: true });
 	}
 });
+
+test("a size refusal does not release the checkpoint while another photo is still unread", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-refused-invalid-"));
+	try {
+		const photosDir = join(root, "Photos");
+		await mkdir(photosDir);
+		const invalidPath = join(photosDir, "invalid.jpg");
+		await writeFile(invalidPath, TINY_JPEG_A);
+		await writeFile(join(photosDir, "valid.jpg"), TINY_JPEG_B);
+		const preload = join(root, "invalid-mtime.mjs");
+		await writeFile(
+			preload,
+			`
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+const originalStat = fs.stat;
+fs.stat = async (file, ...args) => {
+	const value = await originalStat(file, ...args);
+	if (file === ${JSON.stringify(invalidPath)}) value.mtimeMs = 253_402_300_800_000;
+	return value;
+};
+syncBuiltinESMExports();
+`,
+		);
+		await withBlobServer(
+			async () => ({ body: { error: "too large" }, status: 413 }),
+			async (baseUrl) => {
+				const { messages } = await runPhotosImport(root, {
+					NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+					PDPP_BLOB_UPLOAD_TOKEN: "test-token",
+					PDPP_RS_URL: baseUrl,
+				});
+				const reasons = skipResults(messages).map((skip) => skip.reason);
+				assert.ok(reasons.includes("photo_blob_upload_too_large"));
+				assert.ok(reasons.includes("photo_event_time_missing"));
+				assert.ok(
+					!messages.some(
+						(message) =>
+							message.type === "STATE" && message.stream === "photos",
+					),
+					"another unread photo holds the checkpoint",
+				);
+			},
+		);
+	} finally {
+		await rm(root, { force: true, recursive: true });
+	}
+});

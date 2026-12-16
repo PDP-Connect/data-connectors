@@ -888,7 +888,12 @@ async function collectPhotos(
 	// ids as pending, and because every run re-reads the whole archive
 	// snapshot those originals are retried next run and drop off the list
 	// once they upload.
-	if (!partial || pendingPhotoIds.length > 0) {
+	const otherGapHoldsCheckpoint =
+		unreadableFiles > 0 ||
+		retryableUploads > 0 ||
+		ownerActionUploads > 0 ||
+		missingTimeCount > 0;
+	if (!partial || (pendingPhotoIds.length > 0 && !otherGapHoldsCheckpoint)) {
 		await emit({
 			type: "STATE",
 			stream,
