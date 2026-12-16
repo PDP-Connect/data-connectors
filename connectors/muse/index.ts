@@ -1031,7 +1031,12 @@ const PER_ITEM_RPC_CODES: ReadonlySet<string> = new Set(["not_found"]);
 
 type HistoryOutcome =
 	| { kind: "hydrated"; revision: number | null }
-	| { kind: "deferred"; errorClass: string; message: string; resume: ResumeCursor }
+	| {
+			kind: "deferred";
+			errorClass: string;
+			message: string;
+			resume: ResumeCursor;
+	  }
 	| { kind: "gap"; errorClass: string; message: string };
 
 /**
@@ -1373,8 +1378,8 @@ async function hydrateChats(
 	pending: ReadonlyMap<string, readonly PendingGap[]> = new Map(),
 	beforeChat?: (sessionId: string) => Promise<ParentOutcome>,
 	budgets: MusePageBudgets = {},
-	historyResume: Record<string, ResumeCursor>,
-	deferred: Set<string>,
+	historyResume: Record<string, ResumeCursor> = {},
+	deferred: Set<string> = new Set(),
 ): Promise<Map<string, number | null>> {
 	// Pushed down: a chat is read back only as far as the messages window.
 	const sinceMs = boundMs(requestedWindow(ctx, MESSAGES).since);
@@ -1579,7 +1584,11 @@ export async function runChatStreams(
 				});
 			}
 			if (historyDeferred.size > 0) {
-				await deferStreams(ctx, [CONVERSATIONS, MESSAGES], "Some chat messages still need to be copied.");
+				await deferStreams(
+					ctx,
+					[CONVERSATIONS, MESSAGES],
+					"Some chat messages still need to be copied.",
+				);
 			}
 		} catch (error) {
 			// A blocked parent fails messages (no coverage, gaps stay pending);
@@ -1811,7 +1820,11 @@ export async function runChatStreams(
 		},
 	});
 	if (historyDeferred.size > 0) {
-		await deferStreams(ctx, [CONVERSATIONS, MESSAGES], "Some chat messages still need to be copied.");
+		await deferStreams(
+			ctx,
+			[CONVERSATIONS, MESSAGES],
+			"Some chat messages still need to be copied.",
+		);
 	}
 }
 
@@ -2375,7 +2388,10 @@ interface LibraryWalk {
 }
 
 /** Read the current offset listing from its head. A stored offset is not a snapshot across runs. */
-async function walkLibrary(gateway: MuseGateway, budget: number): Promise<LibraryWalk> {
+async function walkLibrary(
+	gateway: MuseGateway,
+	budget: number,
+): Promise<LibraryWalk> {
 	const entries: MuseLibraryEntry[] = [];
 	const seen = new Set<string>();
 	let total: number | null = null;

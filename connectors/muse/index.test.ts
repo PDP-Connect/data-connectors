@@ -3470,27 +3470,43 @@ test("a saved file offset cannot hide a file shifted into the skipped middle", a
 		path: `notes/file-${i}.md`,
 	})).filter((_, i) => i !== LIBRARY_LIMIT + 1);
 	const initial = {
-		files: { version: 1, resume: { cursor: 2 * LIBRARY_LIMIT, boundary_id: `notes/file-${2 * LIBRARY_LIMIT - 1}.md` } },
+		files: {
+			version: 1,
+			resume: {
+				cursor: 2 * LIBRARY_LIMIT,
+				boundary_id: `notes/file-${2 * LIBRARY_LIMIT - 1}.md`,
+			},
+		},
 	};
-	for (const extra of [0, 1]) {
+	const runWith = async (extra: number) => {
 		const { gateway } = fakeGateway({
 			"fs.library": (p) => {
 				const offset = Number(p.offset);
 				const page = entries.slice(offset, offset + Number(p.limit));
-				return { entries: page, total: entries.length + extra, has_more: offset + page.length < entries.length };
+				return {
+					entries: page,
+					total: entries.length + extra,
+					has_more: offset + page.length < entries.length,
+				};
 			},
 		});
 		const h = harness({ streams: ["files"], state: initial });
 		await collectMuseWith(h.ctx, gateway, { library: 10 });
 		if (extra === 0) {
 			assert.equal(h.records("files").length, entries.length);
-			assert.ok(h.records("files").some((file) => file.path === `notes/file-${2 * LIBRARY_LIMIT}.md`));
+			assert.ok(
+				h
+					.records("files")
+					.some((file) => file.path === `notes/file-${2 * LIBRARY_LIMIT}.md`),
+			);
 			assert.equal(h.states("files")[0]?.resume, undefined);
 		} else {
 			assert.ok(h.failures.length > 0);
 			assert.deepEqual(h.states("files"), []);
 		}
-	}
+	};
+	await runWith(0);
+	await runWith(1);
 });
 
 test("resume: sessions budget stop checkpoints, next run re-reads head and drains", async () => {
@@ -3557,7 +3573,10 @@ test("resume: history budget stop checkpoints, next run re-reads head and drains
 	for (const stream of ["conversations", "messages"]) {
 		const [deferred] = first.of("SKIP_RESULT", stream).map(({ m }) => m);
 		assert.equal(deferred?.reason, "page_budget_deferred");
-		assert.deepEqual(deferred?.recovery_hint, { action: "retry_by_runtime", retryable: true });
+		assert.deepEqual(deferred?.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
 	}
 	const historyResume = first.states("conversations")[0]
 		?.history_resume as Json;
