@@ -320,10 +320,7 @@ test("a capped repository sweep advances its window, catches a newly visible mid
 	const emitted = new Set<string>();
 	let completed = false;
 	for (let run = 0; run < 16 && !completed; run += 1) {
-		const h = makeCtx(
-			["repositories"],
-			cursor ? { repositories: cursor } : {},
-		);
+		const h = makeCtx(["repositories"], cursor ? { repositories: cursor } : {});
 		await collectRepositories(h.ctx);
 		for (const record of h.records) emitted.add(String(record.data.id));
 		cursor = h.states[0]?.cursor as Record<string, unknown>;

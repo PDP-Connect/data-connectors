@@ -722,7 +722,9 @@ class ResumedGithubList {
 			candidate.last.length > 0 &&
 			Array.isArray(candidate.headIds) &&
 			candidate.headIds.length > 0 &&
-			candidate.headIds.every((id) => typeof id === "string" && id.length > 0) &&
+			candidate.headIds.every(
+				(id) => typeof id === "string" && id.length > 0,
+			) &&
 			// A reconciled sweep can only carry forward a position whose
 			// collected ids are recorded; older saved positions restart.
 			(!reconcilePrefix ||
@@ -744,11 +746,7 @@ class ResumedGithubList {
 		// in the already-read prefix shifts the window and breaks that
 		// count, which restarts the sweep from the head instead of
 		// completing over it.
-		this.phase = this.prior
-			? reconcilePrefix
-				? "window"
-				: "head"
-			: "scan";
+		this.phase = this.prior ? (reconcilePrefix ? "window" : "head") : "scan";
 		this.startPath =
 			this.phase === "window" && this.prior ? this.prior.page : head;
 		if (this.phase === "window" && this.prior) {
@@ -867,7 +865,7 @@ class ResumedGithubList {
 									pageSize: this.pageSize || ids.length,
 								}
 							: {}),
-						}
+					}
 				: null;
 		return next;
 	}
@@ -1073,8 +1071,7 @@ export async function collectRepositories(ctx: StreamCtx): Promise<void> {
 		stream: "repositories",
 		phase: "start",
 	});
-	const headPath =
-		"/user/repos?per_page=100&sort=pushed&direction=desc";
+	const headPath = "/user/repos?per_page=100&sort=pushed&direction=desc";
 	const repoState = ctx.state.repositories as
 		| {
 				last_pushed_at?: string;
