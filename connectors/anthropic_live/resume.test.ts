@@ -192,17 +192,171 @@ test("an unreadable list entry fails the streams without a checkpoint", async ()
 	assert.equal(h.failures.length, 2);
 });
 
-test("a list longer than the page ceiling fails rather than checkpointing past unseen history", async () => {
-	const convs = Array.from({ length: 20_001 }, (_, i) => {
+/** n conversations one second apart from 2026-01-01; id i+1 is i seconds in. */
+function overCeiling(n: number): Conv[] {
+	return Array.from({ length: n }, (_, i) => {
 		const c = conv(i + 1, 0);
 		c.updated_at = new Date(Date.UTC(2026, 0, 1) + i * 1000).toISOString();
 		return c;
 	});
-	const h = harness(convs, { streams: ["conversations"] });
+}
+
+const ceilingTime = (id: number) =>
+	new Date(Date.UTC(2026, 0, 1) + (id - 1) * 1000).toISOString();
+
+/** STATE as a run that drained the newest segment would have saved it. */
+function drainedSegmentState() {
+	return {
+		conversations: {
+			version: 3,
+			organization_id: ORG,
+			scope: { since: null, until: null, resources: null, fields: null },
+			read_through: null,
+			list_resume: {
+				offset: 20_000,
+				boundary: { update_time: ceilingTime(2), id: uuid(2) },
+				segment_read_through: null,
+				drain_through: { update_time: ceilingTime(20_001), id: uuid(20_001) },
+			},
+		},
+	};
+}
+
+test("a list longer than the page ceiling drains over two runs", async () => {
+	const convs = overCeiling(20_001);
+	const first = harness(convs, { streams: ["conversations"] });
+	await collectAnthropicLive(first.ctx);
+	assert.deepEqual(first.failures, []);
+	assert.equal(first.ids("conversations").length, 20_000);
+	assert.equal(first.skips()[0]?.reason, "anthropic_live_list_deferred");
+	assert.deepEqual(
+		(first.skips()[0] as unknown as { recovery_hint: unknown }).recovery_hint,
+		{ action: "retry_by_runtime", retryable: true },
+	);
+	const saved = first.states("conversations").at(-1);
+	assert.equal(saved?.read_through, null);
+	assert.deepEqual(saved?.list_resume, {
+		offset: 20_000,
+		boundary: { update_time: ceilingTime(2), id: uuid(2) },
+		segment_read_through: null,
+		drain_through: { update_time: ceilingTime(20_001), id: uuid(20_001) },
+	});
+
+	const second = harness(convs, {
+		streams: ["conversations"],
+		state: first.nextState(),
+	});
+	await collectAnthropicLive(second.ctx);
+	assert.deepEqual(second.failures, []);
+	assert.deepEqual(second.ids("conversations"), [uuid(1)]);
+	assert.deepEqual(second.skips(), []);
+	const done = second.states("conversations").at(-1);
+	assert.equal(done?.list_resume, undefined);
+	assert.deepEqual(done?.read_through, {
+		update_time: ceilingTime(20_001),
+		id: uuid(20_001),
+	});
+});
+
+test("a per-run cap inside a list segment resumes past the conversations read", async () => {
+	const convs = overCeiling(20_001);
+	const first = harness(convs, { streams: ["conversations"] });
+	await withEnv({ [CAP_ENV]: String(TEST_CAP) }, () =>
+		collectAnthropicLive(first.ctx),
+	);
+	assert.equal(first.ids("conversations").length, TEST_CAP);
+	assert.equal(first.skips()[0]?.reason, "anthropic_live_list_deferred");
+	const saved = first.states("conversations").at(-1)?.list_resume as {
+		offset: number;
+		segment_read_through: { id: string } | null;
+	};
+	assert.equal(saved.offset, 0);
+	assert.equal(saved.segment_read_through?.id, uuid(201));
+
+	const second = harness(convs, {
+		streams: ["conversations"],
+		state: first.nextState(),
+	});
+	await withEnv({ [CAP_ENV]: String(TEST_CAP) }, () =>
+		collectAnthropicLive(second.ctx),
+	);
+	const firstIds = new Set(first.ids("conversations"));
+	assert.equal(second.ids("conversations").length, TEST_CAP);
+	assert.deepEqual(
+		second.ids("conversations").filter((id) => firstIds.has(id)),
+		[],
+	);
+	const resumed = second.states("conversations").at(-1)?.list_resume as {
+		segment_read_through: { id: string } | null;
+	};
+	assert.equal(resumed.segment_read_through?.id, uuid(401));
+});
+
+test("a conversation added at the head mid-drain is neither skipped nor lost", async () => {
+	// Run 1 saved drainedSegmentState(); a newer conversation has since
+	// shifted every list position by one.
+	const convs = overCeiling(20_002);
+	const resumed = harness(convs, {
+		streams: ["conversations"],
+		state: drainedSegmentState(),
+	});
+	await collectAnthropicLive(resumed.ctx);
+	assert.deepEqual(resumed.failures, []);
+	// The boundary re-aligns and the bounded head pass reads the arrival
+	// on this resumed run, before the oldest history; it is not delayed
+	// to a post-drain run.
+	assert.deepEqual(resumed.ids("conversations"), [
+		uuid(20_002),
+		uuid(1),
+		uuid(2),
+	]);
+	assert.equal(resumed.states("conversations").at(-1)?.list_resume, undefined);
+	assert.deepEqual(resumed.states("conversations").at(-1)?.read_through, {
+		update_time: ceilingTime(20_002),
+		id: uuid(20_002),
+	});
+
+	const next = harness(convs, {
+		streams: ["conversations"],
+		state: resumed.nextState(),
+	});
+	await collectAnthropicLive(next.ctx);
+	assert.deepEqual(next.ids("conversations"), []);
+});
+
+test("a conversation updated at the head mid-drain arrives on the resumed run", async () => {
+	// Run 1 saved drainedSegmentState(); the oldest conversation has since
+	// been updated, moving it above the drain head.
+	const convs = overCeiling(20_001);
+	const oldest = convs[0];
+	assert.ok(oldest);
+	oldest.updated_at = ceilingTime(20_002);
+	const resumed = harness(convs, {
+		streams: ["conversations"],
+		state: drainedSegmentState(),
+	});
+	await collectAnthropicLive(resumed.ctx);
+	assert.deepEqual(resumed.failures, []);
+	assert.deepEqual(resumed.ids("conversations"), [uuid(1), uuid(2)]);
+	assert.equal(resumed.states("conversations").at(-1)?.list_resume, undefined);
+	assert.deepEqual(resumed.states("conversations").at(-1)?.read_through, {
+		update_time: ceilingTime(20_002),
+		id: uuid(1),
+	});
+});
+
+test("a full refresh resumes a list drain instead of restarting it", async () => {
+	const convs = overCeiling(20_001);
+	const h = harness(convs, {
+		streams: ["conversations"],
+		state: drainedSegmentState(),
+		collectionMode: "full_refresh",
+	});
 	await collectAnthropicLive(h.ctx);
-	assert.deepEqual(h.of("conversations"), []);
-	assert.deepEqual(h.states("conversations"), []);
-	assert.deepEqual(h.failures, [{ stream: "conversations", retryable: false }]);
+	assert.deepEqual(h.failures, []);
+	assert.ok(h.calls.some((call) => call.includes("offset=20000")));
+	assert.deepEqual(h.ids("conversations"), [uuid(1)]);
+	assert.equal(h.states("conversations").at(-1)?.list_resume, undefined);
 });
 
 test("each stream applies its own window: a conversation window never narrows messages", async () => {
