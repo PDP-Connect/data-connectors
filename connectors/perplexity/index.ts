@@ -533,6 +533,7 @@ async function fetchThreadEntries(
 	expected: number | null,
 	budget: number = MAX_THREAD_PAGES,
 	startOffset: number = 0,
+	savedBoundaryEntryId: string | null = null,
 ): Promise<{
 	entries: unknown[];
 	nextOffset: number | null;
@@ -540,14 +541,36 @@ async function fetchThreadEntries(
 }> {
 	const entries: unknown[] = [];
 	const seen = new Set<string>();
-	let offset = startOffset;
+	let start = startOffset;
+	let offset = start;
 	let boundaryEntryId: string | null = null;
+	// The saved offset points at the boundary entry (the last one the
+	// earlier segment read). If that entry is not on the first page read
+	// from the offset, the thread shrank or shifted under the saved
+	// position and jumping there would skip entries unseen: restart the
+	// thread from its first entry instead. The mismatched page still
+	// counts toward the budget.
+	let verifying = start > 0 && savedBoundaryEntryId !== null;
 	for (let pageIndex = 0; ; pageIndex += 1) {
 		const parsed = parseThreadDetailPage(
 			await fetchThreadPage(page, slug, offset),
 		);
 		if (!parsed.ok) {
 			throw new Error(`perplexity_thread_unreadable: ${parsed.message}`);
+		}
+		if (verifying) {
+			verifying = false;
+			const onPage = parsed.page.entries.some(
+				(entry) => entryUuid(entry) === savedBoundaryEntryId,
+			);
+			if (!onPage) {
+				entries.length = 0;
+				seen.clear();
+				boundaryEntryId = null;
+				start = 0;
+				offset = 0;
+				continue;
+			}
 		}
 		let added = 0;
 		for (const entry of parsed.page.entries) {
@@ -572,12 +595,21 @@ async function fetchThreadEntries(
 		}
 		offset += parsed.page.entries.length;
 		if (pageIndex + 1 >= budget) {
-			return { entries, nextOffset: offset, boundaryEntryId };
+			// Point the resume at the boundary entry itself, so the next
+			// segment can verify it is still there before trusting the
+			// jump (see above); that entry is re-read and de-duplicated
+			// by id. A one-entry segment cannot point before itself.
+			return {
+				entries,
+				nextOffset:
+					boundaryEntryId !== null && offset > 1 ? offset - 1 : offset,
+				boundaryEntryId,
+			};
 		}
 	}
-	if (expected !== null && startOffset + entries.length < expected) {
+	if (expected !== null && start + entries.length < expected) {
 		throw new Error(
-			`perplexity_thread_incomplete: the list reports ${String(expected)} entries, the thread returned ${String(startOffset + entries.length)}`,
+			`perplexity_thread_incomplete: the list reports ${String(expected)} entries, the thread returned ${String(start + entries.length)}`,
 		);
 	}
 	return { entries, nextOffset: null, boundaryEntryId };
@@ -675,7 +707,20 @@ async function walkList(
 	let ordered = cutoff !== null;
 	let previous: string | null = null;
 	let oldPages = 0;
-	let jumped = resume === undefined;
+	let resumePos = resume;
+	let jumped = resumePos === undefined;
+	// The saved offset points at the boundary thread (the last one the
+	// earlier segment read). Before trusting the jump, that thread must
+	// be on the jumped-to page or already seen in the re-read head; if
+	// it is neither, the library shrank or shifted under the saved
+	// position and jumping would skip threads unseen (or land past the
+	// end and claim coverage for the head alone), so the drain restarts
+	// from the head instead. The mismatched page still counts toward
+	// the budget, and the restarted walk saves a fresh resume position
+	// if the budget runs out again. A resume saved before this check
+	// existed points one past its boundary, so it mismatches once and
+	// restarts the drain safely.
+	let verifying = resumePos !== undefined && resumePos.boundary_id !== "";
 	for (let pageIndex = 0; ; pageIndex += 1) {
 		await ctx.progress(
 			`Reading your Perplexity library (threads ${String(offset + 1)} onward)`,
@@ -684,6 +729,30 @@ async function walkList(
 		const parsed = parseThreadListPage(await fetchListPage(ctx.page, offset));
 		if (!parsed.ok) {
 			throw new Error(`perplexity_source_unreadable: ${parsed.message}`);
+		}
+		if (
+			verifying &&
+			resumePos !== undefined &&
+			pageIndex > 0 &&
+			offset === resumePos.offset
+		) {
+			verifying = false;
+			const boundaryId = resumePos.boundary_id;
+			const onPage = parsed.page.items.some(
+				(item) => parseListedThread(item)?.id === boundaryId,
+			);
+			if (!onPage && !seen.has(boundaryId)) {
+				threads.length = 0;
+				seen.clear();
+				unreadable.length = 0;
+				ordered = cutoff !== null;
+				previous = null;
+				oldPages = 0;
+				offset = 0;
+				resumePos = undefined;
+				jumped = true;
+				continue;
+			}
 		}
 		let pageOld = true;
 		let added = 0;
@@ -737,31 +806,53 @@ async function walkList(
 			added === 0 &&
 			parsed.page.items.length > 0 &&
 			pageIndex > 0 &&
-			offset !== resume?.offset
+			offset !== resumePos?.offset
 		) {
 			throw new Error(
 				"perplexity_source_unreadable: the thread list kept repeating the same page",
 			);
 		}
 		// Re-read the head first for new threads, then jump to the saved
-		// position; the seen set drops the boundary thread if the list
-		// shifted under the jump, so nothing is lost or duplicated in-run.
+		// position; the boundary thread is verified on the jumped-to
+		// page (above) and the seen set drops it if the head re-read
+		// already covered it, so nothing is lost or duplicated in-run.
 		let nextOffset = offset + parsed.page.items.length;
-		if (!jumped && resume !== undefined && resume.offset > nextOffset) {
-			nextOffset = resume.offset;
+		let pendingJump = false;
+		if (!jumped && resumePos !== undefined && resumePos.offset > nextOffset) {
+			nextOffset = resumePos.offset;
 			jumped = true;
+			pendingJump = true;
 		} else if (!jumped) {
 			jumped = true;
 		}
 		if (pageIndex + 1 >= budget) {
+			if (pendingJump && resumePos !== undefined) {
+				// The budget ran out on the head re-read, before the jump:
+				// keep the saved position as it was rather than pairing
+				// its offset with the head's boundary thread.
+				return {
+					threads,
+					unreadable,
+					pages: pageIndex + 1,
+					truncated: false,
+					resume: resumePos,
+				};
+			}
 			const boundary =
-				threads[threads.length - 1]?.id ?? resume?.boundary_id ?? "";
+				threads[threads.length - 1]?.id ?? resumePos?.boundary_id ?? "";
 			return {
 				threads,
 				unreadable,
 				pages: pageIndex + 1,
 				truncated: false,
-				resume: { offset: nextOffset, boundary_id: boundary },
+				// Point the resume at the boundary thread itself, so the
+				// next segment can verify it before trusting the jump;
+				// that thread is re-read and de-duplicated by id. A
+				// one-thread segment cannot point before itself.
+				resume: {
+					offset: boundary !== "" && nextOffset > 1 ? nextOffset - 1 : nextOffset,
+					boundary_id: boundary,
+				},
 			};
 		}
 		offset = nextOffset;
@@ -1358,6 +1449,7 @@ async function readThread(
 	expected: number | null,
 	budget: number = MAX_THREAD_PAGES,
 	startOffset: number = 0,
+	savedBoundaryEntryId: string | null = null,
 ): Promise<ThreadRead> {
 	let fetched: Awaited<ReturnType<typeof fetchThreadEntries>>;
 	try {
@@ -1367,6 +1459,7 @@ async function readThread(
 			expected,
 			budget,
 			startOffset,
+			savedBoundaryEntryId,
 		);
 	} catch (error) {
 		const message = errorMessage(error);
@@ -1431,6 +1524,7 @@ function threadLocator(locator: unknown): {
 	slug: string;
 	expected: number | null | undefined;
 	entryOffset: number;
+	boundaryEntryId: string | null;
 } | null {
 	if (
 		typeof locator !== "object" ||
@@ -1460,7 +1554,12 @@ function threadLocator(locator: unknown): {
 		record.entry_offset > 0
 			? record.entry_offset
 			: 0;
-	return { slug: record.slug, expected, entryOffset };
+	const boundaryEntryId =
+		typeof record.boundary_entry_id === "string" &&
+		record.boundary_entry_id.length > 0
+			? record.boundary_entry_id
+			: null;
+	return { slug: record.slug, expected, entryOffset, boundaryEntryId };
 }
 
 type GapEntry = BrowserCollectContext["detailGaps"][number];
@@ -1540,6 +1639,7 @@ async function recoverDetailGapsOnly(
 				locator.expected,
 				MAX_THREAD_PAGES,
 				locator.entryOffset,
+				locator.entryOffset > 0 ? locator.boundaryEntryId : null,
 			);
 			await politeDelay(threadDelayMs);
 			// An answer still being written keeps the gap pending. An entry this
@@ -1734,9 +1834,12 @@ export async function collectPerplexity(
 		return;
 	}
 	// A list row that cannot be keyed is a thread neither stream can account
-	// for: both requested streams fail, and neither claims coverage or saves
-	// a checkpoint, while every readable thread is still collected. Only a
-	// connector that can read the row can account for it.
+	// for: both requested streams fail and neither claims coverage, while
+	// every readable thread is still collected. Only a connector that can
+	// read the row can account for it. A budget stop still saves its
+	// resume position below, so an over-budget library with an unreadable
+	// row in the read prefix keeps draining instead of re-reading the same
+	// prefix forever; the streams still fail for the row itself.
 	const inventoryWhole = unreadableThreads === 0;
 	if (!inventoryWhole) {
 		for (const stream of ["conversations", "messages"] as const) {
@@ -1744,7 +1847,7 @@ export async function collectPerplexity(
 				await failStream(
 					ctx,
 					stream,
-					`${String(unreadableThreads)} Perplexity thread(s) could not be read from the library list and were skipped. ${wantsMessages ? "This run will attempt to read the remaining threads" : "This run will keep readable conversations"} but will save no checkpoint.`,
+					`${String(unreadableThreads)} Perplexity thread(s) could not be read from the library list and were skipped. ${wantsMessages ? "This run will attempt to read the remaining threads" : "This run will keep readable conversations"}${walk.resume !== undefined ? " and will save where it stopped so the next run continues there" : " but will save no checkpoint"}.`,
 					RETRY_ON_CONNECTOR_UPGRADE,
 				);
 			}
@@ -1825,6 +1928,7 @@ export async function collectPerplexity(
 				thread.entryCount,
 				options.threadPageBudget ?? MAX_THREAD_PAGES,
 				startOffset,
+				startOffset > 0 ? (saved?.boundary_entry_id ?? null) : null,
 			);
 			await politeDelay(threadDelayMs);
 		}
@@ -1993,15 +2097,16 @@ export async function collectPerplexity(
 
 	// 3. Prove the boundaries, then checkpoint. Reaching here means the list
 	// walk ended on its own proof (its end, or the time range's cutoff) and
-	// stayed stable; a list with a row that could not be keyed was reported
-	// above and is not checkpointed.
-	if (!inventoryWhole) {
-		return;
-	}
+	// stayed stable. A budget stop is handled before the unreadable-row
+	// return, so its resume position is saved (without claiming coverage)
+	// even when a row in the read prefix could not be keyed; a list with
+	// such a row and no budget stop was reported above and is not
+	// checkpointed.
 	if (walk.resume !== undefined) {
 		// Budget reached with more list to read: keep what was remembered
-		// about threads past the resume point, save the position before
-		// failing so the next run continues there, and claim no coverage.
+		// about threads past the resume point, save the position, report
+		// the stop as deferred so the checkpoint is kept on every host,
+		// and claim no coverage.
 		const listedIds = new Set(listed.map((thread) => thread.id));
 		for (const [id, kept] of stored) {
 			if (!listedIds.has(id) && synced[id] === undefined) synced[id] = kept;
@@ -2018,16 +2123,25 @@ export async function collectPerplexity(
 					: {}),
 			} satisfies MessagesCursor,
 		});
+		// A deferred skip (reason ending in _deferred, retryable by the
+		// runtime), not a stream failure: on the phone host a failure can
+		// block or discard the checkpoint above, which would repeat the
+		// same prefix instead of draining the library over several runs.
 		for (const stream of ["conversations", "messages"] as const) {
 			if (ctx.requested.has(stream)) {
-				await failStream(
-					ctx,
+				await ctx.emit({
+					type: "SKIP_RESULT",
 					stream,
-					"Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
-					RETRY_BY_RUNTIME,
-				);
+					reason: "collection_deferred",
+					message:
+						"Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
+					recovery_hint: { ...RETRY_BY_RUNTIME },
+				});
 			}
 		}
+		return;
+	}
+	if (!inventoryWhole) {
 		return;
 	}
 	if (wantsConversations) {
