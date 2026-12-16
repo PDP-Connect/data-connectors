@@ -86,6 +86,49 @@ function streamLabel(stream: string): string {
 	return STREAM_LABELS[stream] ?? "items";
 }
 
+/**
+ * A record that fails schema validation is not emitted and must not be
+ * silently passed over: count it as a retryable gap, report it once per
+ * stream, and hold the STATE cursor where it was so the next import of the
+ * archive tries the record again instead of the checkpoint moving past it.
+ * (Every stream re-emits the whole archive on every run, so holding the
+ * cursor loses nothing that was saved.)
+ */
+interface RecordGap {
+	count: number;
+}
+
+function recordIsRepresentable(
+	stream: string,
+	record: Record<string, unknown>,
+	gap: RecordGap,
+): boolean {
+	if (validateRecord(stream, { ...record }).ok) {
+		return true;
+	}
+	gap.count += 1;
+	return false;
+}
+
+async function reportRecordGap(
+	emit: CollectContext["emit"],
+	stream: string,
+	gap: RecordGap,
+): Promise<void> {
+	if (gap.count === 0) {
+		return;
+	}
+	await emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason: "record_not_saved_retryable",
+		message:
+			"Some items in your export could not be saved yet and will be tried again on the next import.",
+		diagnostics: { unsaved_record_count: gap.count },
+		recovery_hint: { action: "retry_by_runtime", retryable: true },
+	});
+}
+
 async function emitCoverageProgress(
 	emit: CollectContext["emit"],
 	input: {
@@ -227,6 +270,7 @@ async function collectLocationHistory(
 		return;
 	}
 	let latest: string | undefined = streamState?.last_timestamp;
+	const gap: RecordGap = { count: 0 };
 	diagnoseEmitStart(stream, json.locations.length);
 	let itemOrdinal = 0;
 	let unreadable = 0;
@@ -239,7 +283,11 @@ async function collectLocationHistory(
 			continue;
 		}
 		const ts = new Date(tsUnixMs).toISOString();
-		await emitRecord(stream, { ...buildLocationRecord(loc, ts) });
+		const record = buildLocationRecord(loc, ts);
+		if (!recordIsRepresentable(stream, { ...record }, gap)) {
+			continue;
+		}
+		await emitRecord(stream, { ...record });
 		if (itemOrdinal % 10_000 === 0) {
 			await emitImportStep(emit, stream, itemOrdinal, json.locations.length);
 		}
@@ -261,7 +309,10 @@ async function collectLocationHistory(
 			message: `Google Takeout contained ${unreadable} unreadable location record(s) with no usable timestamp`,
 		});
 	}
-	await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
+	await reportRecordGap(emit, stream, gap);
+	if (gap.count === 0) {
+		await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
+	}
 }
 
 async function collectYoutubeWatchHistory(
@@ -300,12 +351,16 @@ async function collectYoutubeWatchHistory(
 		stream,
 	});
 	let latest: string | undefined = streamState?.last_timestamp;
+	const gap: RecordGap = { count: 0 };
 	diagnoseEmitStart(stream, json.length);
 	let itemOrdinal = 0;
 	for (const e of json) {
 		itemOrdinal += 1;
 		const record = buildWatchHistoryRecord(e);
 		if (!record) {
+			continue;
+		}
+		if (!recordIsRepresentable(stream, { ...record }, gap)) {
 			continue;
 		}
 		await emitRecord(stream, { ...record });
@@ -316,7 +371,10 @@ async function collectYoutubeWatchHistory(
 			latest = record.watched_at;
 		}
 	}
-	await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
+	await reportRecordGap(emit, stream, gap);
+	if (gap.count === 0) {
+		await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
+	}
 }
 
 async function collectSearchHistory(
@@ -365,12 +423,16 @@ async function collectSearchHistory(
 		});
 	}
 	let latest: string | undefined = streamState?.last_timestamp;
+	const gap: RecordGap = { count: 0 };
 	diagnoseEmitStart(stream, searches.length);
 	let itemOrdinal = 0;
 	for (const e of searches) {
 		itemOrdinal += 1;
 		const record = buildSearchRecord(e);
 		if (!record) {
+			continue;
+		}
+		if (!recordIsRepresentable(stream, { ...record }, gap)) {
 			continue;
 		}
 		await emitRecord(stream, { ...record });
@@ -381,7 +443,10 @@ async function collectSearchHistory(
 			latest = record.timestamp;
 		}
 	}
-	await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
+	await reportRecordGap(emit, stream, gap);
+	if (gap.count === 0) {
+		await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
+	}
 }
 
 interface DiscoveredPhotoFile {
@@ -631,6 +696,7 @@ async function emitPhotos(
 	ownerActionUploads: number;
 	sizeRefusedIds: string[];
 	unreadableFiles: number;
+	unsavedRecords: number;
 }> {
 	const { emit, emitRecord } = ctx;
 	const stream = "photos";
@@ -641,6 +707,7 @@ async function emitPhotos(
 	let ownerActionUploads = 0;
 	const sizeRefusedIds: string[] = [];
 	let unreadableFiles = 0;
+	const gap: RecordGap = { count: 0 };
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "google_takeout",
 		emit,
@@ -666,6 +733,9 @@ async function emitPhotos(
 		const { record, retryableUpload, ownerActionUpload, sizeRefused } = result;
 		if (retryableUpload) retryableUploads += 1;
 		if (ownerActionUpload) ownerActionUploads += 1;
+		if (!recordIsRepresentable(stream, { ...record }, gap)) {
+			continue;
+		}
 		if (sizeRefused) sizeRefusedIds.push(record.id);
 		await emitRecord(stream, { ...record });
 
@@ -690,6 +760,7 @@ async function emitPhotos(
 			},
 		});
 	}
+	await reportRecordGap(emit, stream, gap);
 	return {
 		latest,
 		processedItems,
@@ -698,6 +769,7 @@ async function emitPhotos(
 		ownerActionUploads,
 		sizeRefusedIds,
 		unreadableFiles,
+		unsavedRecords: gap.count,
 	};
 }
 
@@ -814,6 +886,7 @@ async function collectPhotos(
 		ownerActionUploads,
 		sizeRefusedIds,
 		unreadableFiles,
+		unsavedRecords,
 	} = await emitPhotos(ctx, mediaEntries, jsonFilenamesByDir, savedLatest);
 	const pendingPhotoIds = [...new Set(sizeRefusedIds)].sort();
 	if (pendingPhotoIds.length > 0) {
@@ -875,9 +948,10 @@ async function collectPhotos(
 						: missingTimeCount > 0
 							? "photo_event_time_missing"
 							: "collected";
-	const partial = reason !== "collected";
+	const partial = reason !== "collected" || unsavedRecords > 0;
 	await emitCoverageProgress(emit, {
-		items: mediaEntries.length - missingTimeCount - unreadableFiles,
+		items:
+			mediaEntries.length - missingTimeCount - unreadableFiles - unsavedRecords,
 		reason,
 		status: partial ? "partial" : "collected",
 		stream,
@@ -892,7 +966,8 @@ async function collectPhotos(
 		unreadableFiles > 0 ||
 		retryableUploads > 0 ||
 		ownerActionUploads > 0 ||
-		missingTimeCount > 0;
+		missingTimeCount > 0 ||
+		unsavedRecords > 0;
 	if (!partial || (pendingPhotoIds.length > 0 && !otherGapHoldsCheckpoint)) {
 		await emit({
 			type: "STATE",
