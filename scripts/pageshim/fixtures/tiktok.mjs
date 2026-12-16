@@ -200,6 +200,38 @@ export const tiktokFixtures = {
 	},
 };
 
+/**
+ * The same page, but the person's videos list is longer than one run reads
+ * (the connector reads 200 pages of a list per run): 205 pages of one video.
+ */
+export const LONG_VIDEOS_PAGES = 205;
+const longVideosPage = (index) =>
+	itemPage(
+		renumber(posts.itemList.slice(0, 1), 700000 + index),
+		index < LONG_VIDEOS_PAGES - 1,
+		String(1781900000000 - (index + 1) * 1000),
+	);
+export const tiktokLongVideosFixtures = {
+	...tiktokFixtures,
+	resolve(raw) {
+		const url = new URL(raw);
+		if (url.pathname === "/api/post/item_list/") {
+			const q = url.searchParams;
+			if (q.get("aid") === "1988" && q.get("secUid") === SEC_UID) {
+				apiRequests.push(`${url.pathname}${url.search}`);
+				const cursor = q.get("cursor");
+				const index =
+					cursor === "0"
+						? 0
+						: Math.round((1781900000000 - Number(cursor)) / 1000);
+				if (index >= 0 && index < LONG_VIDEOS_PAGES)
+					return json(longVideosPage(index));
+			}
+		}
+		return resolveFixture(raw);
+	},
+};
+
 const STREAMS = [
 	"profile",
 	"videos",

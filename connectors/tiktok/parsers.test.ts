@@ -3284,3 +3284,89 @@ test("resume: an unreadable likes entry before the page cap fails instead of def
 		"no resume position advancing past the unreadable entry",
 	);
 });
+
+test("resume: videos cap+1 across two runs, new item at the top read first", async () => {
+	const [i1, i2, i3] = POSTS.itemList as Json[];
+	const page1 = {
+		...POSTS,
+		hasMore: true,
+		cursor: "1781900000000",
+		itemList: [
+			{ ...i1, id: "21" },
+			{ ...i2, id: "20" },
+			{ ...i3, id: "22" },
+		],
+	};
+	const first = fakePage((call) =>
+		call.path === "/api/post/item_list/" ? ok(page1) : standardAnswer(call),
+	);
+	const h1 = harness(["videos"], first.page);
+	await collectTikTok(h1.ctx, { ...noDelay, maxPages: 1 });
+	assert.deepEqual(h1.failures, []);
+	assert.deepEqual(
+		h1.records.map((r) => r.data.id),
+		["21", "20", "22"],
+	);
+	const state1 = h1.messages.find((m) => m.type === "STATE");
+	assert.ok(state1 && "cursor" in state1);
+	const cursor1 = state1.cursor as {
+		count: number;
+		resume: Record<string, unknown>;
+	};
+	assert.equal(cursor1.count, 3);
+	assert.equal(cursor1.resume.v, 1);
+	assert.equal(cursor1.resume.account, "100007");
+	assert.equal(cursor1.resume.list, "videos");
+	assert.equal(cursor1.resume.collection, null);
+	assert.equal(cursor1.resume.cursor, "1781900000000");
+	assert.deepEqual(cursor1.resume.headIds, ["21", "20", "22"]);
+	const skip1 = h1.messages.at(-1);
+	assert.equal(skip1?.type, "SKIP_RESULT");
+	assert.ok(skip1 && "reason" in skip1);
+	assert.equal(skip1.reason, "tiktok_list_deferred");
+	assert.ok(skip1 && "recovery_hint" in skip1);
+	assert.deepEqual(skip1.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+
+	// Second run: a new head item, then the deep page the first run saved.
+	const head = {
+		...POSTS,
+		hasMore: true,
+		cursor: "1781950000000",
+		itemList: [
+			{ ...i1, id: "24" },
+			{ ...i2, id: "21" },
+			{ ...i3, id: "20" },
+		],
+	};
+	const deep = {
+		...POSTS,
+		hasMore: false,
+		cursor: "1781800000000",
+		itemList: [{ ...i1, id: "23" }],
+	};
+	const second = fakePage((call) =>
+		call.path === "/api/post/item_list/"
+			? ok(call.params.cursor === "1781900000000" ? deep : head)
+			: standardAnswer(call),
+	);
+	const h2 = harness(["videos"], second.page, { videos: cursor1 });
+	await collectTikTok(h2.ctx, noDelay);
+	assert.deepEqual(h2.failures, []);
+	const ids2 = h2.records.map((r) => r.data.id);
+	assert.ok(ids2.includes("24"), ids2.join(","));
+	assert.ok(ids2.includes("23"), ids2.join(","));
+	assert.equal(new Set(ids2).size, ids2.length);
+	assert.ok(
+		second.calls.some(
+			(c) =>
+				c.path === "/api/post/item_list/" &&
+				c.params.cursor === "1781900000000",
+		),
+	);
+	const state2 = h2.messages.filter((m) => m.type === "STATE").at(-1);
+	assert.ok(state2 && "cursor" in state2);
+	assert.equal("resume" in (state2.cursor as Record<string, unknown>), false);
+});

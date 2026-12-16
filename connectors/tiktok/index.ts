@@ -2411,50 +2411,7 @@ export async function collectTikTok(
 	};
 
 	const run: Record<Stream, () => Promise<void>> = {
-		[VIDEOS]: async () => {
-			const named = resourceTracker(VIDEOS);
-			const since = pushableSince(VIDEOS);
-			/** Posting time of the last unpinned video handed on. */
-			let previous: number | null = null;
-			/** Whether every unpinned video so far came newest first. */
-			let newestFirst = true;
-			const walk = await walkItemList(
-				api,
-				"/api/post/item_list/",
-				ownList,
-				maxPages,
-				async (item) => {
-					if (ownFirstItem === null && isOwnerItem(item)) ownFirstItem = item;
-					named?.see(item.id);
-					if (item.isPinnedItem !== true) {
-						if (previous !== null && item.createTime > previous)
-							newestFirst = false;
-						previous = item.createTime;
-					}
-					await emitBuilt(VIDEOS, () => buildVideoRecord(item, notes));
-				},
-				(page) =>
-					named?.done() === true ||
-					(since !== null && newestFirst && pageBeforeSince(page, since)),
-			);
-			if (walk.stopped)
-				connectorDiagnostic("tiktok", "list_stopped_in_scope", {
-					stream: VIDEOS,
-					pages: walk.pages,
-				});
-			assertComplete(VIDEOS, walk);
-			assertSafe(VIDEOS);
-			// A proved-empty list, or a usable own video, settles the profile
-			// counts; listed videos without the counts, or a walk the scope
-			// ended early without one, leave it to findOwnItem.
-			ownFirstItemRead =
-				ownFirstItem !== null || (walk.read === 0 && !walk.stopped);
-			await ctx.emit({
-				type: "STATE",
-				stream: VIDEOS,
-				cursor: { count: walk.read },
-			});
-		},
+		[VIDEOS]: () => walkVideos(),
 		[PROFILE]: async () => {
 			const settings = parseSettings(await api.get("/api/user/settings/", {}));
 			if (!settings.ok) {
@@ -2548,6 +2505,7 @@ export async function collectTikTok(
 	 */
 	const deferBudgetStarved = async (stream: Stream): Promise<boolean> => {
 		if (
+			stream !== VIDEOS &&
 			stream !== LIKES &&
 			stream !== FAVORITES &&
 			stream !== FOLLOWING &&
@@ -2555,6 +2513,9 @@ export async function collectTikTok(
 		)
 			return false;
 		if (resourceTracker(stream)) return false;
+		// A since-scoped videos walk neither reads nor advances the
+		// saved full-list position, so it cannot defer behind it.
+		if (stream === VIDEOS && pushableSince(VIDEOS) !== null) return false;
 		const prior = savedResume(stream);
 		if (!prior) return false;
 		try {
@@ -2822,6 +2783,227 @@ export async function collectTikTok(
 					? prior
 					: resumePosition(
 							stream,
+							error.nextCursor,
+							error.headIds.length > 0 ? error.headIds : (prior?.headIds ?? []),
+							error.boundaryIds.length > 0
+								? error.boundaryIds
+								: (prior?.boundaryIds ?? []),
+						),
+			);
+		}
+	}
+
+	async function walkVideos(): Promise<void> {
+		// Mirrors walkSaved for the videos list: an unscoped walk resumes
+		// its own saved position (fresh head first, then the saved deep
+		// cursor; never another list's cursor), while a resource- or
+		// since-scoped walk neither reads nor advances that position
+		// and keeps its original single-walk behaviour.
+		const named = resourceTracker(VIDEOS);
+		const since = pushableSince(VIDEOS);
+		/** Posting time of the last unpinned video handed on. */
+		let previous: number | null = null;
+		/** Whether every unpinned video so far came newest first. */
+		let newestFirst = true;
+		const emitted = new Set<string>();
+		const onItem = async (item: Item): Promise<void> => {
+			if (ownFirstItem === null && isOwnerItem(item)) ownFirstItem = item;
+			named?.see(item.id);
+			if (emitted.has(item.id)) return;
+			emitted.add(item.id);
+			if (item.isPinnedItem !== true) {
+				if (previous !== null && item.createTime > previous)
+					newestFirst = false;
+				previous = item.createTime;
+			}
+			await emitBuilt(VIDEOS, () => buildVideoRecord(item, notes));
+		};
+		const markOwn = (read: number, stopped: boolean): void => {
+			// A proved-empty list, or a usable own video, settles the
+			// profile counts; otherwise findOwnItem settles them.
+			ownFirstItemRead = ownFirstItem !== null || (read === 0 && !stopped);
+		};
+		if (named || since !== null) {
+			const walk = await walkItemList(
+				api,
+				"/api/post/item_list/",
+				ownList,
+				maxPages,
+				onItem,
+				(page) =>
+					named?.done() === true ||
+					(since !== null && newestFirst && pageBeforeSince(page, since)),
+			);
+			if (walk.stopped)
+				connectorDiagnostic("tiktok", "list_stopped_in_scope", {
+					stream: VIDEOS,
+					pages: walk.pages,
+				});
+			assertComplete(VIDEOS, walk);
+			assertSafe(VIDEOS);
+			markOwn(walk.read, walk.stopped);
+			await ctx.emit({
+				type: "STATE",
+				stream: VIDEOS,
+				cursor: { count: walk.read },
+			});
+			return;
+		}
+		const prior = savedResume(VIDEOS);
+		const readOnce = async (opts?: {
+			seenIds?: Set<string>;
+			stopAtIds?: ReadonlySet<string>;
+			startCursor?: string;
+			pages?: number;
+		}): Promise<WalkResult> => {
+			const walk = await walkItemList(
+				api,
+				"/api/post/item_list/",
+				ownList,
+				opts?.pages ?? maxPages,
+				onItem,
+				undefined,
+				{
+					seenIds: opts?.seenIds ?? new Set<string>(),
+					stopAtIds: opts?.stopAtIds,
+					startCursor: opts?.startCursor,
+				},
+			);
+			// Unreadable entries fail the stream whatever the count says.
+			assertComplete(VIDEOS, { ...walk, total: null });
+			return walk;
+		};
+		const finishState = async (count: number): Promise<void> => {
+			assertSafe(VIDEOS);
+			markOwn(count, false);
+			await ctx.emit({
+				type: "STATE",
+				stream: VIDEOS,
+				cursor: { count },
+			});
+		};
+		try {
+			if (!prior) {
+				const walk = await readOnce();
+				assertComplete(VIDEOS, walk);
+				await finishState(walk.read);
+				return;
+			}
+			// Fresh head first, then the saved deep cursor (walkSaved).
+			const seenIds = new Set<string>();
+			const head = await readOnce({
+				seenIds,
+				stopAtIds: new Set(prior.headIds),
+			});
+			assertSafe(VIDEOS);
+			if (!head.stopped) {
+				assertComplete(VIDEOS, head);
+				await finishState(head.read);
+				return;
+			}
+			const headIds = head.headIds ?? prior.headIds;
+			const remaining = maxPages - head.pages;
+			if (remaining <= 0) {
+				markOwn(head.read, true);
+				await emitDeferred(
+					VIDEOS,
+					head.read,
+					resumePosition(VIDEOS, prior.cursor, headIds, prior.boundaryIds),
+				);
+				return;
+			}
+			let deep: WalkResult;
+			try {
+				deep = await readOnce({
+					seenIds,
+					startCursor: prior.cursor,
+					pages: remaining,
+				});
+			} catch (error) {
+				if (error instanceof ListDeferred) {
+					assertComplete(VIDEOS, {
+						read: head.read + error.read,
+						total: null,
+						unreadable: head.unreadable + error.unreadable,
+						failedFields: error.failedFields,
+					});
+					assertSafe(VIDEOS);
+					markOwn(head.read + error.read, true);
+					await emitDeferred(
+						VIDEOS,
+						head.read + error.read,
+						resumePosition(
+							VIDEOS,
+							error.nextCursor,
+							headIds,
+							error.boundaryIds.length > 0
+								? error.boundaryIds
+								: prior.boundaryIds,
+						),
+					);
+					return;
+				}
+				if (!isRejectedCursor(error)) throw error;
+				// Rejected saved cursor: restart only the videos list
+				// from the top, once, with the remaining page budget.
+				try {
+					deep = await readOnce({
+						seenIds: new Set<string>(),
+						pages: remaining,
+					});
+				} catch (restartError) {
+					if (!(restartError instanceof ListDeferred)) throw restartError;
+					assertComplete(VIDEOS, {
+						read: restartError.read,
+						total: null,
+						unreadable: restartError.unreadable,
+						failedFields: restartError.failedFields,
+					});
+					assertSafe(VIDEOS);
+					markOwn(restartError.read, true);
+					await emitDeferred(
+						VIDEOS,
+						restartError.read,
+						resumePosition(
+							VIDEOS,
+							restartError.nextCursor,
+							restartError.headIds.length > 0 ? restartError.headIds : headIds,
+							restartError.boundaryIds,
+						),
+					);
+					return;
+				}
+				assertComplete(VIDEOS, deep);
+				await finishState(deep.read);
+				return;
+			}
+			// No total check: earlier runs read the middle of the list.
+			assertComplete(VIDEOS, {
+				read: head.read + deep.read,
+				total: null,
+				unreadable: head.unreadable + deep.unreadable,
+			});
+			await finishState(head.read + deep.read);
+		} catch (error) {
+			if (!(error instanceof ListDeferred)) throw error;
+			// Cap/budget in the head or first walk: save the next unread
+			// cursor; zero pages read keeps the prior position whole.
+			// Unreadable entries fail here rather than deferring past them.
+			assertComplete(VIDEOS, {
+				read: error.read,
+				total: null,
+				unreadable: error.unreadable,
+				failedFields: error.failedFields,
+			});
+			assertSafe(VIDEOS);
+			markOwn(error.read, true);
+			await emitDeferred(
+				VIDEOS,
+				error.read,
+				error.pages === 0 && prior
+					? prior
+					: resumePosition(
+							VIDEOS,
 							error.nextCursor,
 							error.headIds.length > 0 ? error.headIds : (prior?.headIds ?? []),
 							error.boundaryIds.length > 0
