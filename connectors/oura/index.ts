@@ -39,7 +39,12 @@ import { ouraPacingProfile } from "../../packages/polyfill-connectors/src/provid
 import { validateRecord } from "./schemas.ts";
 
 const API = "https://api.ouraring.com/v2/usercollection";
-const MAX_PAGES = 100;
+// Per-run page budget for each paged walk, not a limit on how much history
+// a person can collect: when a walk stops at the budget with pages still
+// unread, the unread page's token is saved in the stream cursor and the
+// next sync resumes from it (after reading new data first), for as many
+// syncs as the history needs.
+const PAGES_PER_RUN = 100;
 const RETRYABLE_ERROR_PATTERN = /rate_limited|ECONN|fetch failed/i;
 
 // Single per-provider send governor + retry layer (shared convergence
@@ -193,10 +198,13 @@ async function oura<T>(
 }
 
 /**
- * Page one Oura collection. Exhausting the page ceiling and receiving no
- * `next_token` used to produce a byte-identical return value, so a capped walk
- * read as a finished one. `truncated` is the distinction the caller needs to
- * withhold its cursor and disclose the deferred tail.
+ * Page one Oura collection, starting either at the newest page or at a
+ * saved `initialNextToken` from an earlier run that stopped at its page
+ * budget. Exhausting the budget and receiving no `next_token` used to
+ * produce a byte-identical return value, so a capped walk read as a
+ * finished one. `truncated` plus the returned `nextToken` are what the
+ * caller saves in the stream cursor so the next sync resumes exactly
+ * where this walk stopped instead of re-reading the same prefix.
  */
 async function fetchAll<T>(
 	governor: OuraHttpGovernor,
@@ -204,9 +212,15 @@ async function fetchAll<T>(
 	token: string,
 	startDate: string | null,
 	maxPages: number,
-): Promise<{ rows: T[]; truncated: boolean }> {
+	initialNextToken?: string,
+): Promise<{
+	rows: T[];
+	truncated: boolean;
+	nextToken: string | null;
+	pagesFetched: number;
+}> {
 	const all: T[] = [];
-	let nextToken: string | undefined;
+	let nextToken: string | undefined = initialNextToken;
 	const walk = await walkPagesWithCeiling({
 		maxPages,
 		fetchPage: async () => {
@@ -219,14 +233,197 @@ async function fetchAll<T>(
 			}
 			const json = await oura<T>(governor, endpoint, token, params);
 			if (!Array.isArray(json?.data)) {
-				throw new Error(`oura_invalid_page: ${endpoint} response must contain a data array`);
+				throw new Error(
+					`oura_invalid_page: ${endpoint} response must contain a data array`,
+				);
 			}
 			all.push(...json.data);
 			nextToken = json.next_token || undefined;
 			return Boolean(nextToken);
 		},
 	});
-	return { rows: all, truncated: walk.truncated };
+	return {
+		rows: all,
+		truncated: walk.truncated,
+		// A truncated walk's nextToken is the first unread page; an exhausted
+		// walk has nothing left to resume.
+		nextToken: walk.truncated ? (nextToken ?? null) : null,
+		pagesFetched: walk.pagesFetched,
+	};
+}
+
+/**
+ * One unread tail of a paged walk: the first page a budget-stopped run did
+ * not read, with the `start_date` that walk was using so the saved token is
+ * replayed against the same query. Entries live in the stream's STATE
+ * cursor next to `last_day`; a stream with entries still saved is
+ * incomplete, and the entries are cleared only by a walk that reaches the
+ * end of that tail. Record ids are unchanged across runs, so re-emitting a
+ * boundary day on resume creates no duplicates downstream.
+ */
+interface OuraResumeEntry {
+	endpoint: string;
+	next_token: string;
+	start_date: string | null;
+}
+
+interface OuraStreamCursor {
+	last_day?: string | null;
+	resume?: unknown;
+}
+
+/** Read the saved unread tails for a stream, ignoring anything malformed
+ *  rather than replaying a token the connector did not save. */
+function resumeEntries(
+	state: Record<string, unknown>,
+	stream: string,
+): OuraResumeEntry[] {
+	const cursor = state[stream] as OuraStreamCursor | undefined;
+	if (!Array.isArray(cursor?.resume)) {
+		return [];
+	}
+	const entries: OuraResumeEntry[] = [];
+	for (const entry of cursor.resume) {
+		if (typeof entry !== "object" || entry === null) {
+			continue;
+		}
+		const {
+			endpoint,
+			next_token: nextToken,
+			start_date: startDate,
+		} = entry as Record<string, unknown>;
+		if (
+			typeof endpoint === "string" &&
+			typeof nextToken === "string" &&
+			nextToken.length > 0 &&
+			(typeof startDate === "string" || startDate === null)
+		) {
+			entries.push({
+				endpoint,
+				next_token: nextToken,
+				start_date: startDate,
+			});
+		}
+	}
+	return entries;
+}
+
+/** The STATE cursor for a stream: `last_day` always, plus the unread tails
+ *  while any history is still owed. An exhausted stream's cursor is exactly
+ *  the shape it had before resume existed. */
+function streamCursor(
+	lastDay: string | null,
+	resume: readonly OuraResumeEntry[],
+): { last_day: string | null; resume?: OuraResumeEntry[] } {
+	return resume.length > 0
+		? { last_day: lastDay, resume: [...resume] }
+		: { last_day: lastDay };
+}
+
+interface EndpointWalk<T> {
+	resume: OuraResumeEntry[];
+	rows: T[];
+}
+
+/**
+ * Spend a run's page budget on one endpoint: new data first, then the
+ * unread tails saved by earlier runs, oldest saved tail last. The fresh
+ * walk is capped one page short of the budget while a tail is waiting (for
+ * any budget of at least two pages), so a long history always makes
+ * progress on its tail each sync instead of new data starving it. A fresh
+ * walk that itself stops at the budget saves its own tail ahead of the
+ * older ones, and the stream stays incomplete until every tail is read to
+ * its end.
+ */
+async function walkEndpoint<T>(args: {
+	endpoint: string;
+	governor: OuraHttpGovernor;
+	maxPages: number;
+	pending: readonly OuraResumeEntry[];
+	/** False only when a tail is saved but no day has been seen yet, so new
+	 *  data cannot be told apart from the saved tail's own walk. */
+	readFresh: boolean;
+	startDate: string | null;
+	token: string;
+}): Promise<EndpointWalk<T>> {
+	const { endpoint, governor, maxPages, pending, readFresh, startDate, token } =
+		args;
+	const rows: T[] = [];
+	const resume: OuraResumeEntry[] = [];
+	let budget = maxPages;
+
+	if (readFresh) {
+		const freshBudget =
+			pending.length > 0 && maxPages > 1 ? maxPages - 1 : maxPages;
+		const fresh = await fetchAll<T>(
+			governor,
+			endpoint,
+			token,
+			startDate,
+			freshBudget,
+		);
+		rows.push(...fresh.rows);
+		budget -= fresh.pagesFetched;
+		if (fresh.truncated && fresh.nextToken) {
+			resume.push({
+				endpoint,
+				next_token: fresh.nextToken,
+				start_date: startDate,
+			});
+		}
+	}
+
+	const resumed = await resumePending<T>({
+		endpoint,
+		governor,
+		budget,
+		pending,
+		token,
+	});
+	rows.push(...resumed.rows);
+	resume.push(...resumed.resume);
+	return { rows, resume };
+}
+
+/** Resume saved tails in order until the budget runs out; tails the budget
+ *  never reaches stay saved untouched for the next sync. */
+async function resumePending<T>(args: {
+	budget: number;
+	endpoint: string;
+	governor: OuraHttpGovernor;
+	pending: readonly OuraResumeEntry[];
+	token: string;
+}): Promise<EndpointWalk<T>> {
+	const { budget, endpoint, governor, pending, token } = args;
+	const [head, ...rest] = pending;
+	if (!head || budget < 1) {
+		return { rows: [], resume: [...pending] };
+	}
+	const fetched = await fetchAll<T>(
+		governor,
+		endpoint,
+		token,
+		head.start_date,
+		budget,
+		head.next_token,
+	);
+	if (fetched.truncated) {
+		return {
+			rows: fetched.rows,
+			resume: [
+				{ ...head, next_token: fetched.nextToken ?? head.next_token },
+				...rest,
+			],
+		};
+	}
+	const tail = await resumePending<T>({
+		budget: budget - fetched.pagesFetched,
+		endpoint,
+		governor,
+		pending: rest,
+		token,
+	});
+	return { rows: [...fetched.rows, ...tail.rows], resume: tail.resume };
 }
 
 /**
@@ -305,8 +502,8 @@ interface RunStreamArgs<T extends OuraRow> {
 	emit: CollectContext["emit"];
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	governor: OuraHttpGovernor;
-	/** Page ceiling actually enforced by this walk. Injectable so a test can
-	 *  reach the capped exit with a two-page fixture instead of 100 real pages. */
+	/** Per-run page budget for this walk. Injectable so a test can reach
+	 *  the budget-stopped exit with a two-page fixture instead of 100 real pages. */
 	maxPages: number;
 	progress: (message: string, extra?: { stream?: string }) => Promise<void>;
 	reportStreamFailure: CollectContext["reportStreamFailure"];
@@ -324,9 +521,10 @@ function sinceFor(
 	const priorDay = streamState?.last_day;
 	const scopeReq = requested.get(stream);
 	const rawScopeSince = scopeReq?.time_range?.since;
-	const scopeSince = rawScopeSince && !Number.isNaN(Date.parse(rawScopeSince))
-		? new Date(Date.parse(rawScopeSince)).toISOString().slice(0, 10)
-		: undefined;
+	const scopeSince =
+		rawScopeSince && !Number.isNaN(Date.parse(rawScopeSince))
+			? new Date(Date.parse(rawScopeSince)).toISOString().slice(0, 10)
+			: undefined;
 	return priorDay || scopeSince || null;
 }
 
@@ -384,9 +582,22 @@ async function runStream<T extends OuraRow>(
 	const { streamName, endpoint, toRecord } = config;
 	await progress(`Fetching ${streamName}`, { stream: streamName });
 	const startDate = sinceFor(state, requested, streamName);
-	let fetched: Awaited<ReturnType<typeof fetchAll<T>>>;
+	const streamState = state[streamName] as OuraStreamCursor | undefined;
+	const priorDay: string | null = streamState?.last_day || null;
+	const pending = resumeEntries(state, streamName).filter(
+		(entry) => entry.endpoint === endpoint,
+	);
+	let walked: EndpointWalk<T>;
 	try {
-		fetched = await fetchAll<T>(governor, endpoint, token, startDate, maxPages);
+		walked = await walkEndpoint<T>({
+			endpoint,
+			governor,
+			maxPages,
+			pending,
+			readFresh: pending.length === 0 || priorDay !== null,
+			startDate,
+			token,
+		});
 	} catch (error) {
 		await reportUnreadStream(
 			args,
@@ -396,9 +607,7 @@ async function runStream<T extends OuraRow>(
 		);
 		return;
 	}
-	const { rows, truncated } = fetched;
-	const streamState = state[streamName] as { last_day?: string } | undefined;
-	const priorDay: string | null = streamState?.last_day || null;
+	const { rows, resume } = walked;
 	let lastDay: string | null = priorDay;
 	for (const row of rows) {
 		await emitRecord(streamName, toRecord(row));
@@ -407,16 +616,17 @@ async function runStream<T extends OuraRow>(
 		}
 	}
 
-	if (truncated) {
+	if (resume.length > 0) {
+		// History is still owed: disclose the stream as incomplete and let the
+		// runtime retry it, with the unread tail saved in STATE below so the
+		// next sync resumes instead of re-reading this run's pages.
 		await emit({
 			type: "SKIP_RESULT",
 			stream: streamName,
 			reason: "older_pages_deferred_page_budget",
-			recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
-			// The ceiling reported here is the one actually enforced, not the module
-			// default — otherwise a lowered cap would disclose a limit the walk
-			// never applied.
-			message: `Oura ${streamName} stopped at the ${String(maxPages)}-page limit with more days still listed`,
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			message:
+				"Some of your older Oura history is still being collected and will continue on the next sync.",
 			diagnostics: {
 				page_limit: maxPages,
 				total_seen: rows.length,
@@ -428,10 +638,10 @@ async function runStream<T extends OuraRow>(
 	await emit({
 		type: "STATE",
 		stream: streamName,
-		// `last_day` is the next run's `start_date`. Advancing it after a capped
-		// walk would skip past days this run never read, so a truncated walk holds
-		// the day it started from and re-reads the same prefix next time.
-		cursor: { last_day: truncated ? priorDay : lastDay },
+		// `last_day` is the next run's `start_date` for new data. It may advance
+		// past unread older pages only because those pages' tokens are saved in
+		// `resume`; without them, advancing would skip days never read.
+		cursor: streamCursor(lastDay, resume),
 	});
 }
 
@@ -462,16 +672,37 @@ async function collectSleep(
 	const streamName = "sleep";
 	await progress(`Fetching ${streamName}`, { stream: streamName });
 	const startDate = sinceFor(state, requested, streamName);
+	const streamState = state[streamName] as OuraStreamCursor | undefined;
+	const priorDay: string | null = streamState?.last_day || null;
+	const pending = resumeEntries(state, streamName);
+	const sessionPending = pending.filter((entry) => entry.endpoint === "sleep");
+	const dailyPending = pending.filter(
+		(entry) => entry.endpoint === "daily_sleep",
+	);
+	// Each endpoint reads new data first, then resumes its own saved tail.
+	// With a tail saved but no day seen yet, neither endpoint can tell new
+	// data from the tail's own walk, so both go straight to resuming.
+	const readFresh = pending.length === 0 || priorDay !== null;
 
 	const [sessionWalk, dailyWalk] = await Promise.allSettled([
-		fetchAll<OuraSleepSession>(governor, "sleep", token, startDate, maxPages),
-		fetchAll<OuraDailySleep>(
+		walkEndpoint<OuraSleepSession>({
+			endpoint: "sleep",
 			governor,
-			"daily_sleep",
-			token,
-			startDate,
 			maxPages,
-		),
+			pending: sessionPending,
+			readFresh,
+			startDate,
+			token,
+		}),
+		walkEndpoint<OuraDailySleep>({
+			endpoint: "daily_sleep",
+			governor,
+			maxPages,
+			pending: dailyPending,
+			readFresh,
+			startDate,
+			token,
+		}),
 	]);
 	// Both requests are already in flight. Do not let one stream-local
 	// failure hide an account-wide result from the other sleep resource.
@@ -499,35 +730,18 @@ async function collectSleep(
 	}
 	const sessions = sessionWalk.value;
 	const dailySleep = dailyWalk.value;
-	const truncated = sessions.truncated || dailySleep.truncated;
-	const streamState = state[streamName] as { last_day?: string } | undefined;
-	const priorDay: string | null = streamState?.last_day || null;
-	if (truncated) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream: streamName,
-			reason: "older_pages_deferred_page_budget",
-			recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
-			message: `Oura ${streamName} stopped at the ${String(maxPages)}-page limit with more days still listed`,
-			diagnostics: {
-				page_limit: maxPages,
-				total_seen: sessions.rows.length,
-				unread_pages: 1,
-			},
-		});
-		await emit({
-			type: "STATE",
-			stream: streamName,
-			cursor: { last_day: priorDay },
-		});
-		return;
-	}
+	const resume = [...sessions.resume, ...dailySleep.resume];
 
 	const dailySleepByDay = new Map<string, OuraDailySleep>();
 	for (const d of dailySleep.rows) {
 		dailySleepByDay.set(d.day, d);
 	}
 
+	// Emit what this run read, joined by day, even while a tail is still
+	// owed: the saved tokens move past these pages, so holding the records
+	// back would lose them. A session whose daily score sits in a tail the
+	// budget has not reached yet is emitted with a null score rather than
+	// dropped; its id is stable, so nothing duplicates when the tail lands.
 	let lastDay: string | null = priorDay;
 	for (const row of sessions.rows) {
 		await emitRecord(
@@ -539,18 +753,34 @@ async function collectSleep(
 		}
 	}
 
+	if (resume.length > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream: streamName,
+			reason: "older_pages_deferred_page_budget",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			message:
+				"Some of your older Oura history is still being collected and will continue on the next sync.",
+			diagnostics: {
+				page_limit: maxPages,
+				total_seen: sessions.rows.length,
+				unread_pages: 1,
+			},
+		});
+	}
+
 	await emit({
 		type: "STATE",
 		stream: streamName,
-		cursor: { last_day: lastDay },
+		cursor: streamCursor(lastDay, resume),
 	});
 }
 
 export interface OuraCollectOptions {
 	/** @see OuraHttpGovernor */
 	readonly httpGovernor?: OuraHttpGovernor;
-	/** Page ceiling actually enforced by each stream's walk. Injectable so a
-	 *  test can reach the capped exit with a two-page fixture. */
+	/** Per-run page budget for each stream's walk. Injectable so a test can
+	 *  reach the budget-stopped exit with a two-page fixture. */
 	readonly maxPages?: number;
 }
 
@@ -559,7 +789,7 @@ export async function collectOura(
 	options: OuraCollectOptions = {},
 ): Promise<void> {
 	const { state, requested, credentials, emit, emitRecord, progress } = ctx;
-	const maxPages = options.maxPages ?? MAX_PAGES;
+	const maxPages = options.maxPages ?? PAGES_PER_RUN;
 	const governor = options.httpGovernor ?? httpGovernor;
 	const token = credentials.OURA_PERSONAL_ACCESS_TOKEN;
 	if (!token) {
