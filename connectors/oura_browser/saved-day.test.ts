@@ -9,7 +9,6 @@ import { collectOuraBrowser, initialStartDate } from "./index.ts";
 test("an invalid saved Oura day restarts the inventory before advancing state", async () => {
 	const starts: string[] = [];
 	const events: string[] = [];
-	const now = Date.now();
 	const ctx = {
 		page: {
 			context: () => ({
@@ -36,10 +35,14 @@ test("an invalid saved Oura day restarts the inventory before advancing state", 
 			events.push(type);
 		},
 	} as unknown as BrowserCollectContext;
-	await collectOuraBrowser(ctx, {
-		accessToken: "fixture",
-		account: "synthetic",
-	});
-	assert.equal(starts[0], initialStartDate(new Date(now)));
+	await collectOuraBrowser(
+		ctx,
+		{
+			accessToken: "fixture",
+			account: "synthetic",
+		},
+		Number.POSITIVE_INFINITY,
+	);
+	assert.equal(starts[1], initialStartDate());
 	assert.deepEqual(events, ["STATE"]);
 });
