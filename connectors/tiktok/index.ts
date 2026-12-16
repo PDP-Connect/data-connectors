@@ -2527,7 +2527,13 @@ export async function collectTikTok(
 		resume: TikTokResumePosition,
 	): Promise<void> => {
 		await ctx.emit({ type: "STATE", stream, cursor: { count, resume } });
-		await ctx.emit({ type: "SKIP_RESULT", stream, ...TIKTOK_LIST_DEFERRED });
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "tiktok_list_deferred",
+			message: TIKTOK_LIST_DEFERRED.message,
+			recovery_hint: TIKTOK_LIST_DEFERRED.recovery_hint,
+		});
 		finished.add(stream);
 	};
 	/**
