@@ -3287,3 +3287,79 @@ test("counts an Episode playlist row as uncovered and withholds the full-scan ST
 		);
 	}
 });
+
+const topBundle = () => `${bundleFor()};new a.b("userTopContent","query","${"e".repeat(64)}")`;
+function topPage(variables: Record<string, unknown> | undefined, total: number, pageItems?: (offset: number, limit: number) => number[]) {
+	const artists = variables?.includeTopArtists === true;
+	const input = (artists ? variables?.topArtistsInput : variables?.topTracksInput) as { offset: number; limit: number; timeRange: string };
+	const type = artists ? "artist" : "track";
+	const indexes = pageItems ? pageItems(input.offset, input.limit)
+		: Array.from({ length: Math.max(0, Math.min(input.limit, total - input.offset)) }, (_, i) => input.offset + i);
+	return { data: { me: { profile: { [artists ? "topArtists" : "topTracks"]: {
+		totalCount: total,
+		items: indexes.map((i) => ({
+			id: `${type}${i}`, uri: `spotify:${type}:${type}${i}`, name: `Fixture ${i}`,
+			artists: { items: [] }, albumOfTrack: { name: "Fixture album" },
+		})),
+	} } } } };
+}
+
+test("rankings page to Spotify's total (99, 100 and 101) in each window", async () => {
+	const readsTotal = async (total: number) => {
+		const result = await collectSavedTracks(
+			(_o, _i, operation, variables) => {
+				assert.equal(operation, "userTopContent");
+				return topPage(variables, total);
+			},
+			{ requested: ["top_artists", "top_tracks"], bundle: topBundle },
+		);
+		for (const stream of ["top_artists", "top_tracks"]) {
+			const records = result.emittedRecords.filter((r) => r.stream === stream);
+			assert.equal(records.length, total * 2, `${stream} total ${total}`);
+			for (const time_range of ["short_term", "long_term"]) {
+				const ids = records.filter((r) => r.data.time_range === time_range).map((r) => r.data.id);
+				assert.equal(ids.length, total);
+				assert.equal(ids.at(-1), `${stream === "top_artists" ? "artist" : "track"}${total - 1}`);
+			}
+			assert.ok(result.messages.some((m) => m.type === "STATE" && m.stream === stream), `${stream} STATE`);
+			assert.ok(!result.messages.some((m) => m.type === "SKIP_RESULT" && m.stream === stream), `${stream} no skip`);
+		}
+	};
+	await readsTotal(99);
+	await readsTotal(100);
+	await readsTotal(101);
+});
+
+test("a short non-terminal ranking page continues, and an empty page before the total is a retryable partial", async () => {
+	const short = await collectSavedTracks(
+		(_o, _i, _op, variables) => topPage(variables, 60, (offset, limit) =>
+			offset === 0 ? Array.from({ length: 10 }, (_, i) => i)
+				: Array.from({ length: Math.min(limit, 60 - offset) }, (_, i) => offset + i)),
+		{ requested: ["top_artists"], bundle: topBundle },
+	);
+	assert.equal(short.emittedRecords.filter((r) => r.stream === "top_artists").length, 120);
+	assert.ok(short.messages.some((m) => m.type === "STATE" && m.stream === "top_artists"));
+	const stalled = await collectSavedTracks(
+		(_o, _i, _op, variables) => topPage(variables, 60, (offset, limit) =>
+			offset === 0 ? Array.from({ length: limit }, (_, i) => i) : []),
+		{ requested: ["top_artists", "top_tracks"], bundle: topBundle },
+	);
+	const skip = stalled.messages.find((m) => m.type === "SKIP_RESULT" && m.stream === "top_artists");
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
+	assert.ok(!stalled.messages.some((m) => m.type === "STATE" && m.stream === "top_artists"));
+});
+
+test("a provider denial of a ranking is a retryable partial, other rankings still complete", async () => {
+	const result = await collectSavedTracks(
+		(_o, _i, _op, variables) => variables?.includeTopArtists === true
+			? new Response("", { status: 403 }) : topPage(variables, 1),
+		{ requested: ["top_artists", "top_tracks"], bundle: topBundle },
+	);
+	const skip = result.messages.find((m) => m.type === "SKIP_RESULT" && m.stream === "top_artists");
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
+	assert.ok(!result.messages.some((m) => m.type === "STATE" && m.stream === "top_artists"));
+	assert.ok(!result.emittedRecords.some((r) => r.stream === "top_artists"));
+	assert.ok(result.messages.some((m) => m.type === "STATE" && m.stream === "top_tracks"));
+});
