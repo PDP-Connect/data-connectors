@@ -134,7 +134,11 @@ async function syncUntilSettled(
 		sync.state = h.nextState();
 		const deferred = h
 			.skips()
-			.some((s) => s.reason === "anthropic_live_backlog_deferred");
+			.some(
+				(s) =>
+					s.reason === "anthropic_live_backlog_deferred" ||
+					s.reason === "anthropic_live_list_deferred",
+			);
 		if (h.failures.length === 0 && !deferred && !mutated) return sync;
 	}
 	assert.fail("the connector did not settle");
@@ -156,6 +160,7 @@ function assertSmallCursor(cursor: Record<string, unknown>): void {
 				"scope",
 				"read_through",
 				"emitted_through",
+				"list_resume",
 			].includes(k),
 		),
 	);
