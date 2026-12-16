@@ -293,3 +293,51 @@ test("a missing old boundary does not prevent a complete new repository scan", a
 		"2026-01-07T00:00:00Z",
 	);
 });
+
+test("a capped repository sweep advances its window, catches a newly visible middle row, and eventually completes", async (t: TestContext) => {
+	__setMaxGithubListPages(2);
+	t.after(() => __setMaxGithubListPages(200));
+	const base = "/user/repos?per_page=100&sort=pushed&direction=desc";
+	let rows = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+	mockFetch(t, async (input) => {
+		const page = Number(new URL(String(input)).searchParams.get("page") ?? 1);
+		const values = rows.slice((page - 1) * 2, page * 2).map((id) => ({
+			id,
+			name: `fixture-${id}`,
+			full_name: `fixture/repo-${id}`,
+			pushed_at: "2026-01-15T00:00:00Z",
+		}));
+		return new Response(JSON.stringify(values), {
+			headers:
+				page * 2 < rows.length
+					? {
+							link: `<https://api.github.com${base}&page=${page + 1}>; rel="next"`,
+						}
+					: {},
+		});
+	});
+	let cursor: Record<string, unknown> | undefined;
+	const emitted = new Set<string>();
+	let completed = false;
+	for (let run = 0; run < 16 && !completed; run += 1) {
+		const h = makeCtx(
+			["repositories"],
+			cursor ? { repositories: cursor } : {},
+		);
+		await collectRepositories(h.ctx);
+		for (const record of h.records) emitted.add(String(record.data.id));
+		cursor = h.states[0]?.cursor as Record<string, unknown>;
+		if (run === 0) {
+			// A repository becomes visible in the already-read prefix.
+			rows = [10, 99, 9, 8, 7, 6, 5, 4, 3, 2, 1];
+		}
+		completed = h.skips.length === 0;
+		if (!completed) {
+			assert.equal(cursor.last_pushed_at, null);
+		}
+	}
+	assert.equal(completed, true);
+	assert.ok(emitted.has("99"));
+	assert.ok(emitted.has("1"));
+	assert.equal(Object.hasOwn(cursor as object, "list_resume"), false);
+});

@@ -638,6 +638,11 @@ type ListResumeState = {
 	next: string;
 	last: string;
 	headIds: string[];
+	// Reconciled streams only: distinct ids collected by the sweep so far,
+	// and the full-page size, so the terminal page can verify the count
+	// against the provider's own page geometry.
+	seenIds?: string[];
+	pageSize?: number;
 };
 
 function listItemId(id: unknown): string {
@@ -675,12 +680,17 @@ function sameListEndpoint(
 }
 
 class ResumedGithubList {
-	private phase: "head" | "overlap" | "lookahead" | "scan";
+	private phase: "head" | "overlap" | "lookahead" | "scan" | "window";
 	private seen = new Set<string>();
 	private scanPages = 0;
 	private lastPage: ListResumeState | null = null;
 	private readonly prior: ListResumeState | null;
 	private headIds: string[] = [];
+	private readonly reconcile: boolean;
+	private allIds = new Set<string>();
+	private pageSize = 0;
+	private windowLookahead = false;
+	readonly startPath: string;
 	incomplete = false;
 
 	private readonly ctx: StreamCtx;
@@ -702,7 +712,8 @@ class ResumedGithubList {
 			| { list_resume?: ListResumeState }
 			| undefined;
 		const candidate = state?.list_resume;
-		this.prior =
+		this.reconcile = reconcilePrefix;
+		const candidateUsable =
 			candidate?.head === head &&
 			candidate.scope === this.scope &&
 			sameListEndpoint(head, candidate.page) &&
@@ -711,12 +722,40 @@ class ResumedGithubList {
 			candidate.last.length > 0 &&
 			Array.isArray(candidate.headIds) &&
 			candidate.headIds.length > 0 &&
-			candidate.headIds.every((id) => typeof id === "string" && id.length > 0)
-				? candidate
-				: null;
+			candidate.headIds.every((id) => typeof id === "string" && id.length > 0) &&
+			// A reconciled sweep can only carry forward a position whose
+			// collected ids are recorded; older saved positions restart.
+			(!reconcilePrefix ||
+				(Array.isArray(candidate.seenIds) &&
+					candidate.seenIds.length > 0 &&
+					candidate.seenIds.every(
+						(id) => typeof id === "string" && id.length > 0,
+					) &&
+					typeof candidate.pageSize === "number" &&
+					candidate.pageSize > 0));
+		this.prior = candidateUsable && candidate ? candidate : null;
 		// A repository can become visible anywhere in pushed-at order; two
-		// matching endpoints cannot prove that the pages between are unchanged.
-		this.phase = this.prior && !reconcilePrefix ? "head" : "scan";
+		// matching endpoints cannot prove that the pages between are unchanged,
+		// so a reconciled stream never leaps over its prefix. Instead each
+		// bounded run re-reads the saved overlap page, verifies its anchor,
+		// and advances the window by up to the page cap; the sweep only
+		// completes when the distinct ids collected across every run match
+		// the total implied by the terminal page. A row that became visible
+		// in the already-read prefix shifts the window and breaks that
+		// count, which restarts the sweep from the head instead of
+		// completing over it.
+		this.phase = this.prior
+			? reconcilePrefix
+				? "window"
+				: "head"
+			: "scan";
+		this.startPath =
+			this.phase === "window" && this.prior ? this.prior.page : head;
+		if (this.phase === "window" && this.prior) {
+			this.headIds = this.prior.headIds;
+			this.allIds = new Set(this.prior.seenIds ?? []);
+			this.pageSize = this.prior.pageSize ?? 0;
+		}
 	}
 	private readonly scope: string;
 
@@ -749,7 +788,25 @@ class ResumedGithubList {
 	advance(page: string, next: string | null, ids: string[]): string | null {
 		const keys = ids.filter(Boolean);
 		if (page === this.head) this.headIds = keys;
-		if (this.phase !== "scan" && this.prior) {
+		if (this.reconcile) {
+			if (next && this.pageSize === 0) this.pageSize = ids.length;
+			for (const key of keys) this.allIds.add(key);
+		}
+		if (this.phase === "window" && this.prior) {
+			this.scanPages += 1;
+			if (!keys.includes(this.prior.last)) {
+				// A shift can push the saved anchor across one page boundary.
+				if (!this.windowLookahead && next) {
+					this.windowLookahead = true;
+					this.lastPage = this.prior;
+					return next;
+				}
+				this.incomplete = true;
+				this.lastPage = null;
+				return null;
+			}
+			this.phase = "scan";
+		} else if (this.phase !== "scan" && this.prior) {
 			if (this.phase === "head") {
 				// If the fresh head does not overlap, a whole page of inserts or
 				// a reordered listing may hide changes in the old prefix.
@@ -777,6 +834,20 @@ class ResumedGithubList {
 		} else {
 			this.scanPages += 1;
 		}
+		if (this.reconcile && this.prior && !next) {
+			const pageNumber = Number(
+				new URL(page, BASE).searchParams.get("page") ?? 1,
+			);
+			const total =
+				(pageNumber - 1) * (this.pageSize || ids.length) + ids.length;
+			if (this.allIds.size !== total) {
+				// The prefix changed under the sweep; restart from the head
+				// on a later run rather than completing over the change.
+				this.incomplete = true;
+				this.lastPage = null;
+				return null;
+			}
+		}
 		const last = keys.at(-1);
 		this.lastPage =
 			next &&
@@ -790,7 +861,13 @@ class ResumedGithubList {
 						next,
 						last,
 						headIds: this.headIds,
-					}
+						...(this.reconcile
+							? {
+									seenIds: [...this.allIds],
+									pageSize: this.pageSize || ids.length,
+								}
+							: {}),
+						}
 				: null;
 		return next;
 	}
@@ -996,7 +1073,7 @@ export async function collectRepositories(ctx: StreamCtx): Promise<void> {
 		stream: "repositories",
 		phase: "start",
 	});
-	let path: string | null =
+	const headPath =
 		"/user/repos?per_page=100&sort=pushed&direction=desc";
 	const repoState = ctx.state.repositories as
 		| {
@@ -1007,7 +1084,8 @@ export async function collectRepositories(ctx: StreamCtx): Promise<void> {
 		| undefined;
 	const priorPushed = repoState?.last_pushed_at;
 	let latestPushed: string | null | undefined = priorPushed;
-	const walk = new ResumedGithubList(ctx, "repositories", path, true);
+	const walk = new ResumedGithubList(ctx, "repositories", headPath, true);
+	let path: string | null = walk.startPath;
 	const reconcilePrefix =
 		repoState?.list_reconciliation_pending === true ||
 		repoState?.list_resume !== undefined;
