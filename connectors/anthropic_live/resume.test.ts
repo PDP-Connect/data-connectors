@@ -305,7 +305,11 @@ test("a conversation added at the head mid-drain is neither skipped nor lost", a
 	// The boundary re-aligns and the bounded head pass reads the arrival
 	// on this resumed run, before the oldest history; it is not delayed
 	// to a post-drain run.
-	assert.deepEqual(resumed.ids("conversations"), [uuid(20_002), uuid(1), uuid(2)]);
+	assert.deepEqual(resumed.ids("conversations"), [
+		uuid(20_002),
+		uuid(1),
+		uuid(2),
+	]);
 	assert.equal(resumed.states("conversations").at(-1)?.list_resume, undefined);
 	assert.deepEqual(resumed.states("conversations").at(-1)?.read_through, {
 		update_time: ceilingTime(20_002),
@@ -324,7 +328,9 @@ test("a conversation updated at the head mid-drain arrives on the resumed run", 
 	// Run 1 saved drainedSegmentState(); the oldest conversation has since
 	// been updated, moving it above the drain head.
 	const convs = overCeiling(20_001);
-	convs[0]!.updated_at = ceilingTime(20_002);
+	const oldest = convs[0];
+	assert.ok(oldest);
+	oldest.updated_at = ceilingTime(20_002);
 	const resumed = harness(convs, {
 		streams: ["conversations"],
 		state: drainedSegmentState(),
