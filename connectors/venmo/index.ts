@@ -624,12 +624,24 @@ export async function fetchAllFriends(
 		}
 		// Advance saved positions oldest-tail first, so a burst at the head
 		// cannot starve the unread tail forever.
+		// The offset range the previous walk in this loop read in one
+		// unbroken run; a bounded gap that range already covers is done.
+		let readRange: { from: number; to: number } | null = null;
 		for (
 			let index = intervals.length - 1;
 			index >= 0 && pagesFetched < budget && !noProgress;
 			index -= 1
 		) {
 			const interval = intervals[index] as FriendsSavedInterval;
+			if (
+				readRange &&
+				interval.end_offset !== null &&
+				readRange.from <= interval.start_offset &&
+				readRange.to >= interval.end_offset
+			) {
+				intervals.splice(index, 1);
+				continue;
+			}
 			const resumeOffset = Math.max(
 				0,
 				interval.start_offset - interval.overlap,
@@ -640,6 +652,7 @@ export async function fetchAllFriends(
 				budget - pagesFetched,
 				true,
 			);
+			readRange = { from: resumeOffset, to: walked.nextOffset };
 			if (walked.terminal) {
 				// The terminal empty page closes this interval and anything
 				// saved past it.
