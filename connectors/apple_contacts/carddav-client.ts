@@ -89,6 +89,25 @@ function originOf(url: string): string {
 	return new URL(url).origin;
 }
 
+/** Resolve one enumerated member href, or null when it is missing or
+ *  cannot be parsed. Every collection path uses this so one malformed
+ *  member becomes a named gap instead of rejecting the whole REPORT and
+ *  losing its readable siblings. */
+function resolveMemberHref(
+	href: string | null | undefined,
+	baseUrl: string,
+): string | null {
+	const trimmed = href?.trim();
+	if (!trimmed) {
+		return null;
+	}
+	try {
+		return new URL(trimmed, baseUrl).toString();
+	} catch {
+		return null;
+	}
+}
+
 async function davRequestRaw(
 	fetchImpl: DiscoveryFetch,
 	url: string,
@@ -180,8 +199,10 @@ const TAG_TAIL_CHARS = 1024;
  * Stream a multistatus body, handing each `<response>` block to `handle` as
  * soon as its close tag arrives, and return the small "skeleton" outside the
  * blocks (root element, sync-token, responsedescription) for validation.
- * The whole body is never buffered: a large address book whose enumeration
- * exceeds MAX_RESPONSE_BYTES in total still copies every contact. The byte
+ * The parser's own buffer stays bounded (callers still accumulate the
+ * resources they keep until the REPORT returns): a large address book
+ * whose enumeration exceeds MAX_RESPONSE_BYTES in total still copies
+ * every contact. The byte
  * cap survives as a per-block memory guard — one block past it (a huge
  * embedded photo, say) is discarded to its close tag and reported as a gap
  * naming its href, while its siblings keep flowing. The skeleton is held to
@@ -559,26 +580,24 @@ export async function syncCollectionReport(args: {
 	// readable contact.
 	const skeleton = await streamMultistatus(res.response, (entry) => {
 		if (entry.kind === "gap") {
+			// An oversize/truncated member whose extracted identity is
+			// missing or unresolvable is still just a gap: name the book
+			// (where to retry), never reject the readable siblings.
 			gaps.push({
-				href: entry.href
-					? new URL(entry.href, res.finalUrl).toString()
-					: res.finalUrl,
+				href: resolveMemberHref(entry.href, res.finalUrl) ?? res.finalUrl,
 				reason: entry.reason,
 			});
 			return;
 		}
 		const block = entry.block;
 		const href = extractTag(block, "href")?.trim();
-		if (!href) {
+		const absoluteHref = resolveMemberHref(href, res.finalUrl);
+		if (!absoluteHref) {
 			// The book URL identifies where to retry, not an invented contact.
-			gaps.push({ href: res.finalUrl, reason: "member_missing_href" });
-			return;
-		}
-		let absoluteHref: string;
-		try {
-			absoluteHref = new URL(href, res.finalUrl).toString();
-		} catch {
-			gaps.push({ href: res.finalUrl, reason: "member_invalid_href" });
+			gaps.push({
+				href: res.finalUrl,
+				reason: href ? "member_invalid_href" : "member_missing_href",
+			});
 			return;
 		}
 		const { status, vcardText, etag } = contactResponseOf(block);
@@ -724,11 +743,16 @@ export async function addressbookMultiget(args: {
 		const byHref = new Map<string, VCardResource>();
 		const seenHrefs = new Set<string>();
 		for (const block of extractAllHrefBlocks(res.text)) {
-			const href = extractTag(block, "href");
-			if (!href) {
+			// Skip a response member whose identity cannot be resolved:
+			// readable siblings still copy, and any expected href left
+			// absent follows the singleton/gap path below.
+			const absoluteHref = resolveMemberHref(
+				extractTag(block, "href"),
+				res.finalUrl,
+			);
+			if (!absoluteHref) {
 				continue;
 			}
-			const absoluteHref = new URL(href, res.finalUrl).toString();
 			seenHrefs.add(absoluteHref);
 			const { vcardText, etag } = contactResponseOf(block);
 			if (!vcardText) {
@@ -741,7 +765,11 @@ export async function addressbookMultiget(args: {
 			});
 		}
 		for (const href of batch) {
-			const absoluteHref = new URL(href, res.finalUrl).toString();
+			const absoluteHref = resolveMemberHref(href, res.finalUrl);
+			if (!absoluteHref) {
+				gaps.push({ href, reason: "member_invalid_href" });
+				continue;
+			}
 			const resource = byHref.get(absoluteHref);
 			if (resource) {
 				resources.push(resource);
@@ -855,20 +883,22 @@ export async function addressbookQueryAll(args: {
 		if (entry.kind === "gap") {
 			unreadable += 1;
 			gaps.push({
-				href: entry.href
-					? new URL(entry.href, res.finalUrl).toString()
-					: res.finalUrl,
+				href: resolveMemberHref(entry.href, res.finalUrl) ?? res.finalUrl,
 				reason: entry.reason,
 			});
 			return;
 		}
 		const block = entry.block;
-		const href = extractTag(block, "href");
-		if (!href) {
+		const href = extractTag(block, "href")?.trim();
+		const absoluteHref = resolveMemberHref(href, res.finalUrl);
+		if (!absoluteHref) {
 			unreadable += 1;
+			gaps.push({
+				href: res.finalUrl,
+				reason: href ? "member_invalid_href" : "member_missing_href",
+			});
 			return;
 		}
-		const absoluteHref = new URL(href, res.finalUrl).toString();
 		if (isSameCollection(absoluteHref, res.finalUrl)) return;
 		const { status, vcardText, etag } = contactResponseOf(block);
 		if (!vcardText) {

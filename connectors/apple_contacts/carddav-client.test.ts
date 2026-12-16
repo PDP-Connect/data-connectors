@@ -1012,3 +1012,107 @@ test("addressbookMultiget: a malformed resource in the middle loses no siblings"
 		{ href: bookUrl + "bad.vcf", reason: "member_status_500" },
 	]);
 });
+
+test("addressbookQueryAll: a malformed middle href is a book-scoped gap, siblings copy", async () => {
+	// Full fallback (no sync-collection): on the base, resolving
+	// http://[ threw and neither readable sibling was delivered.
+	const bookUrl = "https://carddav.example.test/book/";
+	const card = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Fixture Person\r\nEND:VCARD\r\n";
+	const member = (href: string) =>
+		`<D:response><D:href>${href}</D:href><D:propstat><D:prop><C:address-data>${card}</C:address-data></D:prop>` +
+		"<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>";
+	const xml =
+		'<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">' +
+		member("/book/a.vcf") +
+		member("http://[") +
+		member("/book/b.vcf") +
+		"</D:multistatus>";
+	const result = await addressbookQueryAll({
+		authHeader: "Basic fixture",
+		bookUrl,
+		fetchImpl: async () => new Response(xml, { status: 207 }),
+		trustedOrigins: [new URL(bookUrl).origin],
+	});
+	assert.deepEqual(
+		result.resources.map(({ href }) => href),
+		[bookUrl + "a.vcf", bookUrl + "b.vcf"],
+	);
+	assert.equal(result.unreadable, 1);
+	assert.deepEqual(result.gaps, [
+		{ href: bookUrl, reason: "member_invalid_href" },
+	]);
+});
+
+test("addressbookMultiget: a malformed middle response href loses no siblings", async () => {
+	// The batch answer names a and c readably but puts an unresolvable
+	// href where b belongs; b then takes the singleton path and, still
+	// unresolvable there, becomes a named gap. On the base, resolving
+	// http://[ in the response loop threw before a/c were delivered.
+	const bookUrl = "https://contacts.example.test/card/";
+	const hrefs = ["a", "b", "c"].map((name) => bookUrl + name + ".vcf");
+	const member = (href: string, name: string) =>
+		`<D:response><D:href>${href}</D:href><D:propstat><D:prop><C:address-data>BEGIN:VCARD\r\nUID:${name}\r\nFN:${name}\r\nEND:VCARD</C:address-data></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`;
+	const requestSizes: number[] = [];
+	const result = await addressbookMultiget({
+		bookUrl,
+		authHeader: AUTH_HEADER,
+		fetchImpl: async (_url, init) => {
+			const requested = [
+				...(init.body ?? "").matchAll(/<D:href>([^<]+)<\/D:href>/g),
+			].map((m) => m[1] as string);
+			requestSizes.push(requested.length);
+			const blocks =
+				requested.length > 1
+					? member("/card/a.vcf", "a") +
+						member("http://[", "b") +
+						member("/card/c.vcf", "c")
+					: member("http://[", "b");
+			return syntheticResponse(
+				207,
+				{},
+				`<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">${blocks}</D:multistatus>`,
+			);
+		},
+		trustedOrigins: ["https://contacts.example.test"],
+		hrefs,
+	});
+	assert.deepEqual(requestSizes, [3, 1]);
+	assert.deepEqual(
+		result.resources.map(({ href }) => href),
+		[bookUrl + "a.vcf", bookUrl + "c.vcf"],
+	);
+	assert.deepEqual(result.gaps, [
+		{ href: bookUrl + "b.vcf", reason: "missing_from_response" },
+	]);
+});
+
+test("syncCollectionReport: an oversize member with a malformed href is a book-scoped gap", async () => {
+	// The oversize block's extracted identity is unresolvable; on the
+	// base, resolving it in the gap branch threw and lost both siblings.
+	const bookUrl = "https://carddav.example.test/book/";
+	const card = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Fixture Person\r\nEND:VCARD\r\n";
+	const member = (href: string, body: string) =>
+		`<D:response><D:href>${href}</D:href><D:propstat><D:prop><C:address-data>${body}</C:address-data></D:prop>` +
+		"<D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>";
+	const xml =
+		'<D:multistatus xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">' +
+		member("/book/a.vcf", card) +
+		member("http://[", "x".repeat(MAX_RESPONSE_BYTES + 1024)) +
+		member("/book/b.vcf", card) +
+		"<D:sync-token>replacement-token</D:sync-token></D:multistatus>";
+	const result = await syncCollectionReport({
+		authHeader: "Basic fixture",
+		bookUrl,
+		fetchImpl: async () => chunkedResponse(207, xml),
+		priorSyncToken: "old-token",
+		trustedOrigins: [new URL(bookUrl).origin],
+	});
+	assert.deepEqual(
+		result.resources.map(({ href }) => href),
+		[bookUrl + "a.vcf", bookUrl + "b.vcf"],
+	);
+	assert.deepEqual(result.gaps, [
+		{ href: bookUrl, reason: "response_too_large" },
+	]);
+	assert.equal(result.syncToken, undefined);
+});
