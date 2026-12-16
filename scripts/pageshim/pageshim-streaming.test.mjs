@@ -37,7 +37,7 @@ const assertCleanRun = (run) =>
 		"runtime used no missing shim members or Node stubs",
 	);
 
-async function runCoverageOutcome(messages, { resultStreaming = true, streamRecords = true, ...hostOptions } = {}) {
+async function runCoverageOutcome(messages, { resultStreaming = true, streamRecords = true, keepsUncoveredStreams = true, ...hostOptions } = {}) {
 	await mkdir(root, { recursive: true });
 	const bundle = join(root, "outcome.js");
 	await buildPageshim({
@@ -53,7 +53,7 @@ async function runCoverageOutcome(messages, { resultStreaming = true, streamReco
 	});
 	return runHarness({ bundle, fixtures, scopes: ["chatgpt.conversations"],
 		initialState: { "chatgpt.conversations": { checkpoint: "previous" } },
-		resultStreaming, resultSpoolDirectory: join(root, `outcome-${resultStreaming}-${streamRecords}`), ...hostOptions });
+		resultStreaming, keepsUncoveredStreams, resultSpoolDirectory: join(root, `outcome-${resultStreaming}-${streamRecords}-${keepsUncoveredStreams}`), ...hostOptions });
 }
 
 for (const scopeMode of ["bounded", "resources", "unbounded"]) {
@@ -75,7 +75,7 @@ for (const scopeMode of ["bounded", "resources", "unbounded"]) {
 		});
 		const scope = "chatgpt.conversations";
 		const run = await runHarness({
-			bundle, fixtures, scopes: [scope], resultStreaming: true,
+			bundle, fixtures, scopes: [scope], resultStreaming: true, keepsUncoveredStreams: true,
 			resultSpoolDirectory: join(root, `replacement-spool-${scopeMode}`),
 		});
 		assertCleanRun(run);
@@ -1247,7 +1247,7 @@ for (const fullRefresh of [true, false]) {
 			outfile: bundle,
 		});
 		const scopes = ["watch_history", "likes", "playlist_items", "playlists", "subscriptions", "watch_later"].map(stream => `youtube.${stream}`);
-		const run = await runHarness({ bundle, fixtures, scopes, resultStreaming: true,
+		const run = await runHarness({ bundle, fixtures, scopes, resultStreaming: true, keepsUncoveredStreams: true,
 			initialState: fullRefresh ? {} : { "youtube.watch_history": { after: "w0" } },
 			resultSpoolDirectory: join(root, `done-evidence-spool-${fullRefresh}`) });
 		assertCleanRun(run);
@@ -1262,6 +1262,28 @@ for (const fullRefresh of [true, false]) {
 		assert.deepEqual(done.errors.map(error => error.scope).sort(), ["youtube.playlists", "youtube.subscriptions"]);
 	});
 }
+
+test("a host that drops streams left out of covered gets no covered list, and keeps the evidence", { timeout: 60_000 }, async () => {
+	await mkdir(root, { recursive: true });
+	const bundle = join(root, "done-evidence-shipped-phone.js");
+	await buildPageshim({
+		connector: "youtube",
+		entryPoint: new URL("./test-fixtures/done-evidence-runtime.ts", import.meta.url).pathname,
+		outfile: bundle,
+	});
+	const scopes = ["watch_history", "likes", "playlist_items", "playlists", "subscriptions", "watch_later"].map(stream => `youtube.${stream}`);
+	const run = await runHarness({ bundle, fixtures, scopes, resultStreaming: true, initialState: {},
+		resultSpoolDirectory: join(root, "done-evidence-spool-shipped-phone") });
+	assertCleanRun(run);
+	assert.equal(run.data.error, undefined);
+	const done = run.streamDone;
+	assert.equal(Object.hasOwn(done, "covered"), false, "covered is sent only to a host that keeps uncovered streams");
+	assert.deepEqual(done.wholeStreamEvidence, {
+		"youtube.playlist_items": { state_stream: "playlist_items", considered: 2, covered: 2, required_keys: [], hydrated_keys: [] },
+		"youtube.watch_later": { state_stream: "watch_later", considered: 0, covered: 0, required_keys: [], hydrated_keys: [] },
+	});
+	assert.deepEqual(done.errors.map(error => error.scope).sort(), ["youtube.playlists", "youtube.subscriptions"]);
+});
 
 const completeConversations = {
 	type: "DETAIL_COVERAGE", stream: "conversations", state_stream: "conversations",
@@ -1337,6 +1359,7 @@ test("Claude request bookkeeping survives a collection skip without proving cove
 			initialState: prior,
 			supportsStateArgument,
 			resultStreaming: true,
+			keepsUncoveredStreams: true,
 			resultSpoolDirectory: join(root, `claude-export-request-${supportsStateArgument}`),
 			fixtureReady: true,
 			timerScale: 0.02,
