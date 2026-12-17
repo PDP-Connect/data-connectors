@@ -115,6 +115,17 @@ const HOME_PATH = "/home";
 export const MAX_POSTS_PER_RUN = 400;
 
 /**
+ * Already-collected posts one run may re-read past the saved known-walk
+ * checkpoint while walking toward the resume anchor. Re-reads do not spend
+ * MAX_POSTS_PER_RUN (that budget is for posts not yet collected, or a known
+ * region larger than it could never be crossed), so they are bounded
+ * separately here; a run that spends this bound saves how far it got and
+ * the next run continues lower. Re-reads up to the saved checkpoint do not
+ * spend this bound either, which is what lets the checkpoint advance.
+ */
+export const MAX_KNOWN_REREADS_PER_RUN = 400;
+
+/**
  * Posts read from one view before that view stops. A view stops after the
  * response that reaches its cap, so it can pass the cap by at most one
  * response. Together the caps equal MAX_POSTS_PER_RUN.
@@ -607,6 +618,14 @@ export interface XCollectOptions {
 const historySchema = z.object({
 	resume_after_id: z.string().nullable().optional(),
 	complete: z.boolean().optional(),
+	// X's own bottom pagination cursor from the last page this view read,
+	// kept (bounded) so a later run can tell where the walk reached. The
+	// observer cannot replay it (it captures no request template), so the
+	// walk below is the resume path and a stale cursor is simply replaced.
+	bottom_cursor: z.string().max(512).nullable().optional(),
+	// Furthest already-collected post a run reached without passing the
+	// resume anchor. The next run's known re-read bound starts below it.
+	known_walk_after_id: z.string().nullable().optional(),
 });
 const cursorSchema = z.object({
 	head_ids: z.array(z.string()).optional(),
@@ -627,6 +646,8 @@ const cursorSchema = z.object({
 interface ViewHistory {
 	resumeAfterId: string | null;
 	complete: boolean;
+	bottomCursor: string | null;
+	knownWalkAfterId: string | null;
 }
 type StreamCursor = z.infer<typeof cursorSchema>;
 
@@ -846,6 +867,16 @@ const VIEW_END_CODE: Readonly<Record<ViewEnd, string>> = {
 interface ViewOutcome {
 	/** Passed the stored resume anchor, so older posts may be emitted. */
 	anchorPassed: boolean;
+	/** Bottom cursor of the last page read, for the saved history. */
+	bottomCursor: string | null;
+	/** Furthest suppressed known post reached before the anchor. */
+	furthestKnownId: string | null;
+	/** Passed the stored known-walk checkpoint. */
+	passedKnownWalk: boolean;
+	/** Suppressed known posts below that checkpoint (separate bound). */
+	knownPastCheckpoint: number;
+	/** Pages of suppressed known posts: they do not spend scroll steps. */
+	knownPages: number;
 	/** Oldest post this view has reached for resume purposes. */
 	resumeAfterId: string | null;
 	/** Met a stored head id: everything below it was read before. */
@@ -881,6 +912,8 @@ interface Run {
 	/** Wanted responses drained but not yet read by the current view. */
 	readonly pending: Observed[];
 	postsSeen: number;
+	/** Suppressed already-collected posts: credited out of the run budget. */
+	knownSuppressed: number;
 	profile: ProfileRecord | null;
 	profileFailure: Failure | null;
 	stop: { readonly message: string; readonly reason: StopReason } | null;
@@ -899,6 +932,16 @@ function stopRun(run: Run, reason: StopReason, message: string): void {
 	if (run.activeStream !== null) {
 		run.uncleanStreams.add(run.activeStream);
 	}
+}
+
+/**
+ * Posts counting against MAX_POSTS_PER_RUN: everything X sent except
+ * already-collected posts this run suppressed on its way to the resume
+ * anchor. Without the credit a known region near the budget would spend
+ * every run re-reading and never reach new older posts.
+ */
+function budgetPosts(run: Run): number {
+	return run.postsSeen - run.knownSuppressed;
 }
 
 /** Wait a random time inside the action delay range. */
@@ -1065,7 +1108,7 @@ async function drain(run: Run): Promise<Drained> {
 		if (run.stop !== null) {
 			break;
 		}
-		if (run.postsSeen >= run.maxPosts) {
+		if (budgetPosts(run) >= run.maxPosts) {
 			stopRun(run, "run_budget_reached", BUDGET_STOP_MESSAGE);
 			break;
 		}
@@ -1183,6 +1226,31 @@ function isOwnerItem(view: View, run: Run, item: TimelineItem): boolean {
 type ItemScope = "entry" | "module";
 
 /**
+ * Credit one suppressed already-collected post out of the new-post budget
+ * and record how far the known walk got. Posts at or above the stored
+ * known-walk checkpoint are free against the separate known bound too;
+ * posts below it spend that bound, so each run advances the checkpoint by
+ * at most MAX_KNOWN_REREADS_PER_RUN and still ends.
+ */
+function creditKnown(
+	run: Run,
+	history: ViewHistory,
+	outcome: ViewOutcome,
+	postId: string,
+): void {
+	run.knownSuppressed += 1;
+	if (history.complete || outcome.anchorPassed) {
+		return;
+	}
+	outcome.furthestKnownId = postId;
+	if (postId === history.knownWalkAfterId) {
+		outcome.passedKnownWalk = true;
+	} else if (history.knownWalkAfterId === null || outcome.passedKnownWalk) {
+		outcome.knownPastCheckpoint += 1;
+	}
+}
+
+/**
  * Read one item into the view's stream, or say why the walk stops there. A
  * known post ends the walk, except inside a conversation module: there the
  * module's newest owner post sets the boundary and every member is read first.
@@ -1204,16 +1272,20 @@ async function takeItem(
 	const history = plan.history.get(view.name) ?? {
 		resumeAfterId: null,
 		complete: false,
+		bottomCursor: null,
+		knownWalkAfterId: null,
 	};
 	// The pinned post sits above the timeline whatever its age, so it says
 	// nothing about where the already-collected posts begin.
 	if (!pinned && !plan.fullWalk && plan.known.has(post.id)) {
 		outcome.sawKnown = true;
 		if (history.complete) {
+			creditKnown(run, history, outcome, post.id);
 			return scope === "module" ? null : "reached_known";
 		}
 		// History is incomplete: suppress what was already collected and
 		// keep scrolling toward the resume anchor instead of stopping.
+		creditKnown(run, history, outcome, post.id);
 		if (post.id === history.resumeAfterId) {
 			outcome.anchorPassed = true;
 		}
@@ -1232,10 +1304,12 @@ async function takeItem(
 	const pinnedAndCollected =
 		pinned && !plan.fullWalk && plan.known.has(post.id);
 	if (plan.emitted.has(post.id) || pinnedAndCollected) {
+		creditKnown(run, history, outcome, post.id);
 		return null;
 	}
 	if (!pinned && !plan.fullWalk && !history.complete) {
 		if (post.id === history.resumeAfterId) {
+			creditKnown(run, history, outcome, post.id);
 			outcome.anchorPassed = true;
 			return null;
 		}
@@ -1257,6 +1331,7 @@ async function takeItem(
 				) {
 					// Likes/bookmarks: new entries sit above the known head.
 				} else {
+					creditKnown(run, history, outcome, post.id);
 					return null;
 				}
 			}
@@ -1305,7 +1380,10 @@ async function takeTimelinePage(
 		}
 		return;
 	}
+	const savedBeforePage = outcome.saved;
+	const knownBeforePage = run.knownSuppressed;
 	outcome.pages += 1;
+	outcome.bottomCursor = parsed.bottomCursor;
 	outcome.postResults += parsed.postResults;
 	outcome.unavailable += parsed.unavailable;
 	outcome.unreadable += parsed.unreadable;
@@ -1358,6 +1436,12 @@ async function takeTimelinePage(
 			break;
 		}
 	}
+	if (
+		outcome.saved === savedBeforePage &&
+		run.knownSuppressed > knownBeforePage
+	) {
+		outcome.knownPages += 1;
+	}
 	await run.ctx.emit({
 		type: "PROGRESS",
 		stream: view.stream,
@@ -1370,12 +1454,18 @@ async function takeTimelinePage(
 	if (parsed.postResults === 0 || fresh === 0 || parsed.bottomCursor === null) {
 		// A page of cursors only, or of posts already seen: the list has ended.
 		outcome.end = "exhausted";
-	} else if (outcome.saved >= run.viewCaps[view.name]) {
+	} else if (
+		outcome.saved >= run.viewCaps[view.name] ||
+		outcome.knownPastCheckpoint >= MAX_KNOWN_REREADS_PER_RUN
+	) {
 		// The view cap is a resumable budget of newly collected posts:
 		// re-reading already-collected posts on the way to the resume
 		// anchor does not spend it, or a deep anchor could never be
 		// reached. Tradeoff: those re-reads still count against the
 		// owner's allowance at X, which the shared run budget bounds.
+		// The known bound above is the same resumable stop: the saved
+		// known-walk checkpoint is lower than last run's, so the next run
+		// starts its bound below it and reaches further.
 		// cap_reached is partial (see finishStream), never complete.
 		outcome.end = "cap_reached";
 	}
@@ -1718,6 +1808,11 @@ async function openView(
 function emptyOutcome(view: ViewName | null = null): ViewOutcome {
 	return {
 		anchorPassed: false,
+		bottomCursor: null,
+		furthestKnownId: null,
+		passedKnownWalk: false,
+		knownPastCheckpoint: 0,
+		knownPages: 0,
 		resumeAfterId: null,
 		sawKnown: false,
 		view,
@@ -1809,7 +1904,10 @@ async function readView(
 		}
 		idleAtBottom =
 			outcome.pages === pagesBefore && drained.atBottom ? idleAtBottom + 1 : 0;
-		if (idleAtBottom > MAX_IDLE_STEPS_AT_BOTTOM || step >= run.maxScrollSteps) {
+		if (
+			idleAtBottom > MAX_IDLE_STEPS_AT_BOTTOM ||
+			step >= run.maxScrollSteps + outcome.knownPages
+		) {
 			outcome.failure = {
 				reason: "list_end_unconfirmed",
 				message: `X stopped loading more ${view.label} before the list ended, so older ${view.label} may be missing.`,
@@ -1895,8 +1993,19 @@ function planStream(
 			NUMERIC_ID_RE.test(storedHistory.resume_after_id)
 				? storedHistory.resume_after_id
 				: null;
+		const knownWalk =
+			typeof storedHistory?.known_walk_after_id === "string" &&
+			NUMERIC_ID_RE.test(storedHistory.known_walk_after_id)
+				? storedHistory.known_walk_after_id
+				: null;
 		history.set(view, {
 			resumeAfterId: anchor,
+			bottomCursor:
+				typeof storedHistory?.bottom_cursor === "string" &&
+				storedHistory.bottom_cursor.length <= 512
+					? storedHistory.bottom_cursor
+					: null,
+			knownWalkAfterId: knownWalk,
 			// No stored history (old head-only cursor) or a wider range
 			// than the stored one: older posts may be unread, backfill.
 			complete:
@@ -1954,6 +2063,8 @@ function nextCursor(
 		const stored = plan.history.get(view) ?? {
 			resumeAfterId: null,
 			complete: false,
+			bottomCursor: null,
+			knownWalkAfterId: null,
 		};
 		const outcome = outcomes.find((o) => o.view === view);
 		if (outcome === undefined) {
@@ -1961,6 +2072,12 @@ function nextCursor(
 			history[view] = {
 				resume_after_id: stored.resumeAfterId,
 				complete: stored.complete,
+				...(stored.bottomCursor === null
+					? {}
+					: { bottom_cursor: stored.bottomCursor }),
+				...(stored.knownWalkAfterId === null
+					? {}
+					: { known_walk_after_id: stored.knownWalkAfterId }),
 			};
 			continue;
 		}
@@ -1968,10 +2085,31 @@ function nextCursor(
 			outcome.end === "exhausted" ||
 			outcome.end === "older_than_range" ||
 			(outcome.end === "reached_known" && stored.complete);
+		const bottomCursor =
+			reachedEnd && outcome.failure === null
+				? null
+				: (outcome.bottomCursor ?? stored.bottomCursor);
+		// Never move the checkpoint back up: a run cut short above the
+		// stored checkpoint keeps the deeper one.
+		const knownWalkAfterId =
+			(reachedEnd && outcome.failure === null) || outcome.anchorPassed
+				? null
+				: outcome.furthestKnownId !== null &&
+						(stored.knownWalkAfterId === null || outcome.passedKnownWalk)
+					? outcome.furthestKnownId
+					: stored.knownWalkAfterId;
 		history[view] = {
 			resume_after_id: outcome.resumeAfterId ?? stored.resumeAfterId,
 			complete:
 				reachedEnd && outcome.failure === null && outcome.unreadable === 0,
+			// Bounded resume state: one bottom cursor and one known-walk
+			// checkpoint per view, cleared once the anchor is passed or the
+			// history completes. A rejected or expired saved cursor needs
+			// no handling: the walk never trusts it, it only replaces it.
+			...(bottomCursor === null ? {} : { bottom_cursor: bottomCursor }),
+			...(knownWalkAfterId === null
+				? {}
+				: { known_walk_after_id: knownWalkAfterId }),
 		};
 	}
 	if (stream === POSTS_STREAM) {
@@ -2124,7 +2262,25 @@ async function finishStream(
 		(failure.reason === "run_budget_reached" ||
 			failure.reason === "list_end_unconfirmed" ||
 			failure.reason === "collection_interrupted");
-	if (failure === null || resumableStop) {
+	// A run that saved nothing new but walked the known region lower than
+	// the stored checkpoint must still save that checkpoint, or the next
+	// run repeats the same re-read. Unreadable records block it: they must
+	// be re-read, not walked past.
+	const checkpointAdvanced =
+		failure?.reason === "run_budget_reached" &&
+		(counts.unreadable ?? 0) === 0 &&
+		outcomes.some((outcome) => {
+			if (outcome.view === null || outcome.furthestKnownId === null) {
+				return false;
+			}
+			const storedWalk =
+				plan.history.get(outcome.view)?.knownWalkAfterId ?? null;
+			return (
+				(storedWalk === null || outcome.passedKnownWalk) &&
+				storedWalk !== outcome.furthestKnownId
+			);
+		});
+	if (failure === null || resumableStop || checkpointAdvanced) {
 		await run.ctx.emit({
 			type: "STATE",
 			stream,
@@ -2272,6 +2428,7 @@ export async function collectXBrowser(
 		pageReadFailures: 0,
 		pending: [],
 		postsSeen: 0,
+		knownSuppressed: 0,
 		profile: null,
 		profileFailure: null,
 		stop: null,
@@ -2319,7 +2476,7 @@ export async function collectXBrowser(
 		if (plan === null && !profileOnly) {
 			continue;
 		}
-		if (run.stop !== null || run.postsSeen >= run.maxPosts) {
+		if (run.stop !== null || budgetPosts(run) >= run.maxPosts) {
 			break;
 		}
 		await ctx.emit({
@@ -2347,7 +2504,7 @@ export async function collectXBrowser(
 			]);
 		}
 	}
-	if (run.stop === null && run.postsSeen >= run.maxPosts) {
+	if (run.stop === null && budgetPosts(run) >= run.maxPosts) {
 		// The run's allowance is spent; streams not yet read wait for the next run.
 		stopRun(run, "run_budget_reached", BUDGET_STOP_MESSAGE);
 	}
