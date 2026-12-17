@@ -4123,14 +4123,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/oura/index.ts",
-			line: 613,
+			line: 668,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "runStream(): emitRecord(): Collection Profile protocol emission requiring in-order delivery",
 		},
 		{
 			path: "connectors/oura/index.ts",
-			line: 747,
+			line: 826,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "collectSleep(): emitRecord(): Collection Profile protocol emission requiring in-order delivery",

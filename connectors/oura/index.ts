@@ -270,6 +270,7 @@ interface OuraResumeEntry {
 interface OuraStreamCursor {
 	last_day?: string | null;
 	resume?: unknown;
+	sleep_join?: unknown;
 }
 
 /** Read the saved unread tails for a stream, ignoring anything malformed
@@ -308,16 +309,70 @@ function resumeEntries(
 	return entries;
 }
 
+/**
+ * One side of sleep's join read before the other side's tail arrived: daily
+ * scores whose sessions may still sit in the unread session tail, and
+ * sessions whose score may still sit in the unread daily_sleep tail. The
+ * two resources need different numbers of pages (naps make sessions
+ * outnumber daily documents), so one tail routinely finishes a sync or
+ * more before the other; without carrying the unmatched side in the
+ * cursor, the finished side's rows are discarded and the later tail joins
+ * against nothing, leaving those nights' scores permanently null.
+ */
+interface OuraSleepJoin {
+	daily_sleep?: OuraDailySleep[];
+	sessions?: OuraSleepSession[];
+}
+
+/** Read the saved unmatched join rows, ignoring anything malformed. */
+function sleepJoinEntries(state: Record<string, unknown>): {
+	daily_sleep: OuraDailySleep[];
+	sessions: OuraSleepSession[];
+} {
+	const cursor = state.sleep as OuraStreamCursor | undefined;
+	const join = cursor?.sleep_join;
+	if (typeof join !== "object" || join === null) {
+		return { daily_sleep: [], sessions: [] };
+	}
+	const { daily_sleep: daily, sessions } = join as Record<string, unknown>;
+	const rows = <T extends { day: string; id: string }>(value: unknown): T[] =>
+		Array.isArray(value)
+			? value.filter(
+					(entry): entry is T =>
+						typeof entry === "object" &&
+						entry !== null &&
+						typeof (entry as Record<string, unknown>).id === "string" &&
+						typeof (entry as Record<string, unknown>).day === "string",
+				)
+			: [];
+	return {
+		daily_sleep: rows<OuraDailySleep>(daily),
+		sessions: rows<OuraSleepSession>(sessions),
+	};
+}
+
 /** The STATE cursor for a stream: `last_day` always, plus the unread tails
- *  while any history is still owed. An exhausted stream's cursor is exactly
- *  the shape it had before resume existed. */
+ *  (and, for sleep, the unmatched join rows) while any history is still
+ *  owed. An exhausted stream's cursor is exactly the shape it had before
+ *  resume existed. */
 function streamCursor(
 	lastDay: string | null,
 	resume: readonly OuraResumeEntry[],
-): { last_day: string | null; resume?: OuraResumeEntry[] } {
-	return resume.length > 0
-		? { last_day: lastDay, resume: [...resume] }
-		: { last_day: lastDay };
+	sleepJoin?: OuraSleepJoin,
+): {
+	last_day: string | null;
+	resume?: OuraResumeEntry[];
+	sleep_join?: OuraSleepJoin;
+} {
+	return {
+		last_day: lastDay,
+		...(resume.length > 0 ? { resume: [...resume] } : {}),
+		...(sleepJoin &&
+		((sleepJoin.daily_sleep?.length ?? 0) > 0 ||
+			(sleepJoin.sessions?.length ?? 0) > 0)
+			? { sleep_join: sleepJoin }
+			: {}),
+	};
 }
 
 interface EndpointWalk<T> {
@@ -679,6 +734,7 @@ async function collectSleep(
 	const dailyPending = pending.filter(
 		(entry) => entry.endpoint === "daily_sleep",
 	);
+	const savedJoin = sleepJoinEntries(state);
 	// Each endpoint reads new data first, then resumes its own saved tail.
 	// With a tail saved but no day seen yet, neither endpoint can tell new
 	// data from the tail's own walk, so both go straight to resuming.
@@ -732,26 +788,48 @@ async function collectSleep(
 	const dailySleep = dailyWalk.value;
 	const resume = [...sessions.resume, ...dailySleep.resume];
 
+	// Join against this run's rows plus the unmatched rows saved by earlier
+	// runs: the two tails finish in different syncs whenever the resources
+	// need different numbers of pages, and neither side is re-read once its
+	// tail exhausts (the fresh walk starts at last_day), so a score or a
+	// session read in an earlier sync only survives in the cursor.
 	const dailySleepByDay = new Map<string, OuraDailySleep>();
-	for (const d of dailySleep.rows) {
+	for (const d of [...savedJoin.daily_sleep, ...dailySleep.rows]) {
 		dailySleepByDay.set(d.day, d);
 	}
+	const sessionsById = new Map<string, OuraSleepSession>();
+	for (const row of [...savedJoin.sessions, ...sessions.rows]) {
+		sessionsById.set(row.id, row);
+	}
 
-	// Emit what this run read, joined by day, even while a tail is still
-	// owed: the saved tokens move past these pages, so holding the records
-	// back would lose them. A session whose daily score sits in a tail the
-	// budget has not reached yet is emitted with a null score rather than
-	// dropped; its id is stable, so nothing duplicates when the tail lands.
+	// Emit a session once it is joined, or once the daily walk is complete
+	// and its day provably has no daily document. While a daily tail is
+	// still owed, an unmatched session is held in the cursor instead of
+	// emitted with a null score its tail would have filled. Daily rows are
+	// likewise carried while a session tail is owed — all of them, since a
+	// later nap session for an already-joined day still needs that day's
+	// score. A held row is dropped only when the other side's tail has
+	// exhausted, which is also when the cursor returns to { last_day }.
+	const dailyOwed = dailySleep.resume.length > 0;
+	const sessionsOwed = sessions.resume.length > 0;
+	const heldSessions: OuraSleepSession[] = [];
 	let lastDay: string | null = priorDay;
-	for (const row of sessions.rows) {
-		await emitRecord(
-			streamName,
-			sleepRecord(row, dailySleepByDay.get(row.day)),
-		);
+	for (const row of sessionsById.values()) {
 		if (row.day && (!lastDay || row.day > lastDay)) {
 			lastDay = row.day;
 		}
+		const daily = dailySleepByDay.get(row.day);
+		if (!daily && dailyOwed) {
+			heldSessions.push(row);
+			continue;
+		}
+		await emitRecord(streamName, sleepRecord(row, daily));
 	}
+	const heldDaily = sessionsOwed ? [...dailySleepByDay.values()] : [];
+	const sleepJoin: OuraSleepJoin = {
+		...(heldDaily.length > 0 ? { daily_sleep: heldDaily } : {}),
+		...(heldSessions.length > 0 ? { sessions: heldSessions } : {}),
+	};
 
 	if (resume.length > 0) {
 		await emit({
@@ -772,7 +850,7 @@ async function collectSleep(
 	await emit({
 		type: "STATE",
 		stream: streamName,
-		cursor: streamCursor(lastDay, resume),
+		cursor: streamCursor(lastDay, resume, sleepJoin),
 	});
 }
 

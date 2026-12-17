@@ -561,7 +561,7 @@ test("sleep tolerates a day with a session but no matching daily_sleep document"
 	assert.deepEqual(record.contributors, {});
 });
 
-test("sleep emits what it read and saves the tail when its daily_sleep helper walk stops at the budget", async () => {
+test("sleep holds an unmatched session and saves the tail when its daily_sleep helper walk stops at the budget", async () => {
 	const { ctx, messages, records } = makeContext({
 		state: { sleep: { last_day: "2026-07-01" } },
 		streams: [{ name: "sleep" }],
@@ -594,10 +594,10 @@ test("sleep emits what it read and saves the tail when its daily_sleep helper wa
 		() => collectOura(ctx, { httpGovernor: unpacedGovernor(), maxPages: 1 }),
 	);
 
-	assert.equal(
-		records.length,
-		2,
-		"records already read are emitted; the saved token moves past them, so holding them back would lose them",
+	assert.deepEqual(
+		records.map((record) => [record.data.id, record.data.sleep_score]),
+		[["s1", 80]],
+		"the joined session is emitted; s2, whose score may sit in the unread daily tail, is held in the cursor instead of emitted with a null score",
 	);
 	assert.ok(
 		truncationSkip(messages, "sleep"),
@@ -614,8 +614,11 @@ test("sleep emits what it read and saves the tail when its daily_sleep helper wa
 					start_date: "2026-07-01",
 				},
 			],
+			sleep_join: {
+				sessions: [{ id: "s2", day: "2026-08-06" }],
+			},
 		},
-		"only the helper resource's unread tail is saved for the next sync",
+		"only the helper resource's unread tail is saved, plus the session still waiting for its score",
 	);
 });
 
@@ -914,6 +917,12 @@ test("sleep resumes both joined resources from their saved tokens and ends compl
 			{ endpoint: "sleep", next_token: "tok-s1", start_date: null },
 			{ endpoint: "daily_sleep", next_token: "tok-d1", start_date: null },
 		],
+		sleep_join: {
+			daily_sleep: [
+				{ id: "ds3", day: "2026-08-03", score: 83 },
+				{ id: "ds2", day: "2026-08-02", score: 82 },
+			],
+		},
 	});
 
 	const second = makeContext({
@@ -964,6 +973,181 @@ test("sleep resumes both joined resources from their saved tokens and ends compl
 			["s1", 81],
 		],
 		"resumed sessions join against the resumed daily scores by day",
+	);
+	assert.equal(truncationSkip(second.messages, "sleep"), undefined);
+	assert.deepEqual(lastStateCursor(second.messages, "sleep"), {
+		last_day: "2026-08-04",
+	});
+});
+
+test("sleep keeps daily scores read before the longer session tail finishes", async () => {
+	// Asymmetric pages, daily_sleep first: daily exhausts in run 1 while
+	// sessions still owe a tail. The scores for the unread sessions must
+	// survive in the cursor; the fresh daily walk in run 2 starts at
+	// last_day and never re-reads those days.
+	const first = makeContext({ streams: [{ name: "sleep" }] });
+	await withOuraEndpointPages(
+		{
+			sleep: [
+				{ data: [{ id: "s3", day: "2026-08-03" }], next_token: "tok-s2" },
+				{ data: [{ id: "s2", day: "2026-08-02" }], next_token: "tok-s1" },
+			],
+			daily_sleep: [
+				{
+					data: [
+						{ id: "ds3", day: "2026-08-03", score: 83 },
+						{ id: "ds2", day: "2026-08-02", score: 82 },
+					],
+					next_token: "tok-d1",
+				},
+				{
+					data: [{ id: "ds1", day: "2026-08-01", score: 81 }],
+					next_token: null,
+				},
+			],
+		},
+		() =>
+			collectOura(first.ctx, {
+				httpGovernor: unpacedGovernor(),
+				maxPages: 2,
+			}),
+	);
+	assert.deepEqual(
+		first.records.map((record) => [record.data.id, record.data.sleep_score]),
+		[
+			["s3", 83],
+			["s2", 82],
+		],
+	);
+	const cursor = lastStateCursor(first.messages, "sleep") as {
+		sleep_join?: { daily_sleep?: Array<{ id: string }> };
+	};
+	assert.deepEqual(
+		cursor.sleep_join?.daily_sleep?.map((row) => row.id),
+		["ds3", "ds2", "ds1"],
+		"daily scores are carried while the session tail is still owed",
+	);
+
+	const second = makeContext({
+		state: { sleep: cursor },
+		streams: [{ name: "sleep" }],
+	});
+	await withOuraEndpointPages(
+		{
+			sleep: [
+				{ data: [{ id: "s4", day: "2026-08-04" }], next_token: null },
+				{ data: [{ id: "s1", day: "2026-08-01" }], next_token: null },
+			],
+			daily_sleep: [
+				{
+					data: [{ id: "ds4", day: "2026-08-04", score: 84 }],
+					next_token: null,
+				},
+			],
+		},
+		() =>
+			collectOura(second.ctx, {
+				httpGovernor: unpacedGovernor(),
+				maxPages: 2,
+			}),
+	);
+	assert.deepEqual(
+		second.records.map((record) => [record.data.id, record.data.sleep_score]),
+		[
+			["s4", 84],
+			["s1", 81],
+		],
+		"the resumed session joins against the score carried from run 1, not null",
+	);
+	assert.equal(truncationSkip(second.messages, "sleep"), undefined);
+	assert.deepEqual(lastStateCursor(second.messages, "sleep"), {
+		last_day: "2026-08-04",
+	});
+});
+
+test("sleep holds sessions read before the longer daily_sleep tail finishes", async () => {
+	// Asymmetric pages, sessions first: sessions exhaust in run 1 while
+	// daily_sleep still owes a tail. The unmatched session must be held,
+	// not emitted with a null score the tail would have filled.
+	const first = makeContext({ streams: [{ name: "sleep" }] });
+	await withOuraEndpointPages(
+		{
+			sleep: [
+				{ data: [{ id: "s3", day: "2026-08-03" }], next_token: "tok-s2" },
+				{
+					data: [
+						{ id: "s2", day: "2026-08-02" },
+						{ id: "s1", day: "2026-08-01" },
+					],
+					next_token: null,
+				},
+			],
+			daily_sleep: [
+				{
+					data: [{ id: "ds3", day: "2026-08-03", score: 83 }],
+					next_token: "tok-d2",
+				},
+				{
+					data: [{ id: "ds2", day: "2026-08-02", score: 82 }],
+					next_token: "tok-d1",
+				},
+			],
+		},
+		() =>
+			collectOura(first.ctx, {
+				httpGovernor: unpacedGovernor(),
+				maxPages: 2,
+			}),
+	);
+	assert.deepEqual(
+		first.records.map((record) => [record.data.id, record.data.sleep_score]),
+		[
+			["s3", 83],
+			["s2", 82],
+		],
+		"s1 is held for its score instead of emitted with sleep_score null",
+	);
+	const cursor = lastStateCursor(first.messages, "sleep") as {
+		sleep_join?: { sessions?: Array<{ id: string }> };
+	};
+	assert.deepEqual(
+		cursor.sleep_join?.sessions?.map((row) => row.id),
+		["s1"],
+	);
+
+	const second = makeContext({
+		state: { sleep: cursor },
+		streams: [{ name: "sleep" }],
+	});
+	await withOuraEndpointPages(
+		{
+			sleep: [{ data: [{ id: "s4", day: "2026-08-04" }], next_token: null }],
+			daily_sleep: [
+				{
+					data: [{ id: "ds4", day: "2026-08-04", score: 84 }],
+					next_token: null,
+				},
+				{
+					data: [{ id: "ds1", day: "2026-08-01", score: 81 }],
+					next_token: null,
+				},
+			],
+		},
+		() =>
+			collectOura(second.ctx, {
+				httpGovernor: unpacedGovernor(),
+				maxPages: 2,
+			}),
+	);
+	assert.deepEqual(
+		second.records
+			.map((record) => [record.data.id, record.data.sleep_score])
+			.sort(),
+		[
+			["s1", 81],
+			["s4", 84],
+		],
+		"the held session is emitted once its score arrives in the daily tail",
 	);
 	assert.equal(truncationSkip(second.messages, "sleep"), undefined);
 	assert.deepEqual(lastStateCursor(second.messages, "sleep"), {
