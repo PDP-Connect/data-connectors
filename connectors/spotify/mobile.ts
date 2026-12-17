@@ -1,7 +1,7 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-import { spotifyCollect, spotifyPageCollector, type BrowserData } from "./index.ts";
+import { spotifyCollect, spotifyPageCollector, type BrowserData, type RecentCursor } from "./index.ts";
 
 type Context = Parameters<typeof spotifyCollect>[0];
 type Page = Context["page"];
@@ -75,6 +75,7 @@ function install(
 	collector: typeof spotifyPageCollector,
 	requested: string[],
 	key: string,
+	previousRecent?: RecentCursor,
 ): boolean {
 	type Pending = {
 		input: RequestInfo | URL;
@@ -129,7 +130,7 @@ function install(
 		},
 	};
 	(globalThis as unknown as Record<string, unknown>)[key] = job;
-	void collector(requested, queuedFetch).then(
+	void collector(requested, queuedFetch, {}, previousRecent).then(
 		(data) => { if (!disposed) result = JSON.stringify(data); },
 		(error) => { failure = error instanceof Error ? error.message : String(error); },
 	);
@@ -183,10 +184,10 @@ async function settleSpotifyPlayer(page: Page): Promise<void> {
 	if (atPlayer !== true) await page.goto(SPOTIFY_PLAYER_URL, { waitUntil: "domcontentloaded" });
 }
 
-export async function collectSpotifyMobileData(page: Page, streams: string[]): Promise<BrowserData> {
+export async function collectSpotifyMobileData(page: Page, streams: string[], previousRecent?: RecentCursor): Promise<BrowserData> {
 	for (let attempt = 1; ; attempt += 1) {
 		try {
-			return await collectSpotifyMobileDocument(page, streams);
+			return await collectSpotifyMobileDocument(page, streams, previousRecent);
 		} catch (error) {
 			if (!isLostDocument(error) || attempt >= DOCUMENT_ATTEMPTS) throw error;
 		}
@@ -194,12 +195,12 @@ export async function collectSpotifyMobileData(page: Page, streams: string[]): P
 	}
 }
 
-async function collectSpotifyMobileDocument(page: Page, streams: string[]): Promise<BrowserData> {
+async function collectSpotifyMobileDocument(page: Page, streams: string[], previousRecent?: RecentCursor): Promise<BrowserData> {
 	const key = "__pdppSpotify_" + Date.now() + "_" + Math.random().toString(36).slice(2);
 	// Lexically bind esbuild's named-function helper without modifying globals.
 	const source = "(() => { const __name = (target) => target; return (" +
 		install.toString() + ")((" + spotifyPageCollector.toString() + ")," +
-		JSON.stringify(streams) + "," + JSON.stringify(key) + "); })()";
+		JSON.stringify(streams) + "," + JSON.stringify(key) + "," + (JSON.stringify(previousRecent) ?? "undefined") + "); })()";
 	if (source.length > 65_536) throw new Error("spotify_mobile_evaluate_source_too_large");
 	try {
 		if (await page.evaluate(source) !== true) throw new Error("spotify_mobile_install_failed");

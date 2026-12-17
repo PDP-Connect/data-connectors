@@ -4557,6 +4557,39 @@ test("meta: rejected streamed completion never commits following STATE", {timeou
  assert.notEqual(r.streamResult.completed, true);
 });
 
+test("spotify: PageShim retains deferred listening history and resumes after a newer play", { timeout: 300_000 }, async () => {
+	const { spotifyFixtures } = await import("./fixtures/spotify.mjs");
+	const built = await buildPageshim({ connector: "spotify", outfile: join(out, "spotify-recent-resume.js") });
+	const scope = "spotify.recently_played_contexts";
+	const item = (index) => ({ uri: "spotify:playlist:recent" + (index + 1),
+		lastPlayedTime: 1790812800000 - index * 1000, lastPlayedTrackUri: "spotify:track:recent" + (index + 1) });
+	const plays = Array.from({ length: 1050 }, (_, index) => item(index));
+	let offsets = [];
+	const fixtures = { ...spotifyFixtures, resolve(raw, request) {
+		const url = new URL(raw);
+		if (!url.pathname.includes("/recently-played/")) return spotifyFixtures.resolve(raw, request);
+		const offset = Number(url.searchParams.get("offset"));
+		offsets.push(offset);
+		const limit = Number(url.searchParams.get("limit"));
+		return { status: 200, contentType: "application/json", body: JSON.stringify({ playContexts: plays.slice(offset, offset + limit) }) };
+	} };
+	const run = (initialState) => runHarness({ bundle: built.outfile, fixtures, scopes: [scope], initialState, resultStreaming: true, gotoDelayMs: 0 });
+	const first = await run({});
+	assertCleanRun(first);
+	assert.ok(first.states[scope]?.continuation, "the first partial sync saved its continuation");
+	assert.match(first.data.status, /^Partial:/);
+	plays.unshift(item(-1));
+	offsets = [];
+	const second = await run(first.states);
+	assertCleanRun(second);
+	assert.equal(offsets[0], 0);
+	assert.ok(offsets[1] > 900);
+	assert.equal(second.states[scope]?.completion?.terminal, "short_page");
+	assert.equal(second.states[scope]?.continuation, undefined);
+	assert.ok(second.streamDone.exportSummary.details.recently_played_contexts > 50, "the new front and older tail were both exported");
+});
+
+
 test("spotify: seven mobile streams read to their end export clean and checkpointed on both hosts", { timeout: 180_000 }, async () => {
 	const { pageshimCase: c } = await import("./fixtures/spotify.mjs");
 	const built = await buildPageshim({ connector: "spotify", outfile: join(out, "spotify-seven-streams.js") });

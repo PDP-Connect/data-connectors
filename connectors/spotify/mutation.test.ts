@@ -1522,7 +1522,7 @@ test("a history that fills its last page ends at Spotify's past-the-end 404 and 
 	assert.ok(diagnostics.some((line) => line.includes("recently_played_end") && line.includes("not_found_past_end")));
 });
 
-test("a recent list cut off by the 20-page cap neither checkpoints nor attests the whole stream", async () => {
+test("a recent list cut off by the 20-page cap checkpoints but does not attest the whole stream", async () => {
 	const offsets: string[] = [];
 	const result = await collectWithInPageFetch(["recently_played_contexts"], profileAndTopFixture, undefined, {
 		// Every page is full, so Spotify never ends the list.
@@ -1544,14 +1544,14 @@ test("a recent list cut off by the 20-page cap neither checkpoints nor attests t
 	assert.equal(offsets.length, 20);
 	assert.equal(
 		result.messages.some((m) => m.type === "STATE" && m.stream === "recently_played_contexts"),
-		false,
+		true,
 	);
 	assert.ok(
 		result.messages.some(
 			(m) =>
 				m.type === "SKIP_RESULT" &&
 				m.stream === "recently_played_contexts" &&
-				m.reason === "spotify_recent_context_boundary_unverified",
+				m.reason === "spotify_recently_played_deferred",
 		),
 	);
 	assert.deepEqual(

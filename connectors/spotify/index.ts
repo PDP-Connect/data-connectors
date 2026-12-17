@@ -94,7 +94,7 @@ export interface SpotifyCollectorDiagnostics {
 	/** How the recently-played pager ended. */
 	recentlyPlayed?: {
 		pages: number;
-		endedBy: "short_page" | "not_found_past_end" | "not_found_at_start" | "page_cap" | "failed";
+		endedBy: "short_page" | "not_found_past_end" | "not_found_at_start" | "retention_boundary" | "page_cap" | "failed";
 	};
 }
 
@@ -156,7 +156,10 @@ interface SpotifyProfile {
 	uri?: string;
 }
 
+export type RecentCursor = { version: 1; head: string; tail: string; tailOffset: number };
+
 export interface BrowserData {
+	recentContinuation?: RecentCursor;
 	playlistRevisionUnproven?: boolean;
 	/**
 	 * Library rows the connector cannot map (folders and row types it does not
@@ -791,6 +794,7 @@ export const spotifyPageCollector = async (
 	requested: string[],
 	fetch: typeof globalThis.fetch = globalThis.fetch,
 	seededHashes: Record<string, string> = {},
+	previousRecent?: RecentCursor,
 ): Promise<BrowserData> => {
 		const wanted = new Set(requested);
 		const result: BrowserData = {
@@ -2775,8 +2779,16 @@ export const spotifyPageCollector = async (
 			const maxPages = 20;
 			const pageSignatures = new Set<string>();
 			const identities = new Set<string>();
-			let offset = 0;
-			let terminal = false;
+			const uris = new Set<string>();
+			const pair = (item: unknown) => {
+				const row = item as Record<string, unknown> | null;
+				return typeof row?.uri === "string" && Number.isSafeInteger(row.lastPlayedTime)
+					? `${JSON.stringify([row.uri, row.lastPlayedTime])}` : null;
+			};
+			let offset = 0, head = "", tail = "", tailOffset = 0;
+			let terminal = false, sawTail = false, sought = false;
+			let prefixOffset: number | null = null;
+			let shift: number | null = null;
 			for (let pageNumber = 0; pageNumber < maxPages; pageNumber += 1) {
 				const params = new URLSearchParams({
 					format: "json",
@@ -2809,9 +2821,11 @@ export const spotifyPageCollector = async (
 					// history. A 404 with a body is not that answer and fails the
 					// stream, as does a 403 (owner mismatch).
 					if (response.status === 404 && body.trim() === "") {
+						if (prefixOffset !== null) { offset = prefixOffset; prefixOffset = null; continue; }
 						diagnostics.recentlyPlayed = {
 							pages: pageNumber,
-							endedBy: offset > 0 ? "not_found_past_end" : "not_found_at_start",
+							endedBy: previousRecent && !sawTail ? "retention_boundary" :
+								offset > 0 ? "not_found_past_end" : "not_found_at_start",
 						};
 						terminal = true;
 						break;
@@ -2836,32 +2850,52 @@ export const spotifyPageCollector = async (
 					throw new Error("spotify_recently_played_malformed");
 				}
 				const signature = pageSignature(contexts);
-				if (contexts.length > 0 && pageSignatures.has(signature)) {
-					throw new Error("spotify_recently_played_pagination_no_progress");
+				const pairs = contexts.map(pair);
+				const headAt = previousRecent ? pairs.indexOf(previousRecent.head) : -1;
+				const tailAt = previousRecent ? pairs.indexOf(previousRecent.tail) : -1;
+				const probing = prefixOffset !== null;
+				if (probing && tailAt === -1) {
+					offset = prefixOffset!;
+					prefixOffset = null;
+					continue;
 				}
+				prefixOffset = null;
+				if (contexts.length > 0 && pageSignatures.has(signature)) break;
 				pageSignatures.add(signature);
-				for (const item of contexts) {
-					const uri = (item as Record<string, unknown> | null)?.uri;
-					const time = (item as Record<string, unknown> | null)?.lastPlayedTime;
-					if (typeof uri === "string" && Number.isSafeInteger(time)) {
-						const identity = `${uri}\\u0000${String(time)}`;
-						if (identities.has(identity)) {
-							throw new Error("spotify_recently_played_repeated_identity");
-						}
-						identities.add(identity);
-					}
+				if (headAt >= 0 && !probing) shift = offset + headAt;
+				if (tailAt >= 0) { sawTail = true; if (probing) { tail = pairs[tailAt]!; tailOffset = offset + tailAt; } }
+				const unique = [];
+				for (let index = probing ? tailAt + 1 : 0; index < contexts.length; index++) {
+					const item = contexts[index];
+					const identity = pairs[index];
+					if (identity == null) { unique.push(item); continue; }
+					head ||= identity;
+					tail = identity;
+					tailOffset = offset + index;
+					if (identities.has(identity)) continue;
+					identities.add(identity);
+					const uri = (item as { uri: string }).uri;
+					if (uris.has(uri)) continue;
+					uris.add(uri);
+					unique.push(item);
 				}
-				result.recent_context_pages.push(payload);
+				result.recent_context_pages.push({ playContexts: unique });
 				if (contexts.length < pageSize) {
-					diagnostics.recentlyPlayed = { pages: pageNumber + 1, endedBy: "short_page" };
+					diagnostics.recentlyPlayed = { pages: pageNumber + 1,
+						endedBy: previousRecent && !sawTail ? "retention_boundary" : "short_page" };
 					terminal = true;
 					break;
 				}
-				const nextOffset = offset + contexts.length;
-				if (nextOffset <= offset) {
-					throw new Error("spotify_recently_played_pagination_no_progress");
+				offset += contexts.length;
+				if (previousRecent && !sought && !sawTail && shift !== null) {
+					const probe = previousRecent.tailOffset + shift - Math.floor(pageSize / 2);
+					if (Number.isSafeInteger(probe) && probe > offset) {
+						// A hint only: never skip a prefix unless the previously emitted tail is observed again.
+						prefixOffset = offset;
+						offset = probe;
+						sought = true;
+					}
 				}
-				offset = nextOffset;
 			}
 			result.sourceCounts.recently_played_contexts = {
 				considered: identities.size,
@@ -2869,7 +2903,7 @@ export const spotifyPageCollector = async (
 			};
 			if (!terminal) {
 				diagnostics.recentlyPlayed = { pages: maxPages, endedBy: "page_cap" };
-				result.sourceCounts.recently_played_contexts.covered = 0;
+				if (head && tail) result.recentContinuation = { version: 1, head, tail, tailOffset };
 			}
 			} catch (error) {
 				if (profileAttributesPending && profileAttributesRunWide(error)) throw error;
@@ -2963,10 +2997,12 @@ export function spotifyPageEvaluateSource(
 		requested: string[],
 		fetch?: typeof globalThis.fetch,
 		seededHashes?: Record<string, string>,
+		previousRecent?: RecentCursor,
 	) => Promise<BrowserData> = spotifyPageCollector,
 	seededHashes: Record<string, string> = {},
+	previousRecent?: RecentCursor,
 ): string {
-	return `(async () => {\nconst __name = (target) => target;\nreturn (${collector.toString()})(${JSON.stringify(requested)}, undefined, ${JSON.stringify(seededHashes)});\n})()`;
+	return `(async () => {\nconst __name = (target) => target;\nreturn (${collector.toString()})(${JSON.stringify(requested)}, undefined, ${JSON.stringify(seededHashes)}, ${JSON.stringify(previousRecent) ?? "undefined"});\n})()`;
 }
 
 const PATHFINDER_URL = /^https:\/\/api-partner\.spotify\.com\/pathfinder\/v\d+\/query/;
@@ -3087,13 +3123,14 @@ function logCollectorDiagnostics(data: BrowserData | null, attempt: number): voi
 async function collectSpotifyWebData(
 	page: BrowserCollectContext["page"],
 	requestedStreams: string[],
-	evaluateData?: (page: BrowserCollectContext["page"], streams: string[]) => Promise<BrowserData>,
+	evaluateData?: (page: BrowserCollectContext["page"], streams: string[], previousRecent?: RecentCursor) => Promise<BrowserData>,
+	previousRecent?: RecentCursor,
 ): Promise<BrowserCollectResult> {
 	const observer = evaluateData
 		? { hashes: {} as Record<string, string>, stop: () => undefined }
 		: observePlayerHashes(page);
 	try {
-		return await collectSpotifyWebDataObserved(page, requestedStreams, observer.hashes, evaluateData);
+		return await collectSpotifyWebDataObserved(page, requestedStreams, observer.hashes, evaluateData, previousRecent);
 	} finally {
 		observer.stop();
 	}
@@ -3103,7 +3140,8 @@ async function collectSpotifyWebDataObserved(
 	page: BrowserCollectContext["page"],
 	requestedStreams: string[],
 	playerHashes: Record<string, string>,
-	evaluateData?: (page: BrowserCollectContext["page"], streams: string[]) => Promise<BrowserData>,
+	evaluateData?: (page: BrowserCollectContext["page"], streams: string[], previousRecent?: RecentCursor) => Promise<BrowserData>,
+	previousRecent?: RecentCursor,
 ): Promise<BrowserCollectResult> {
 	await openSpotify(page);
 	let attempt = 0;
@@ -3111,9 +3149,9 @@ async function collectSpotifyWebDataObserved(
 	const evaluate = async (streams: string[] = requestedStreams): Promise<BrowserData> => {
 		attempt += 1;
 		const data = evaluateData
-			? await evaluateData(page, streams)
+			? await evaluateData(page, streams, previousRecent)
 			: ((await page.evaluate(
-					spotifyPageEvaluateSource(streams, spotifyPageCollector, { ...playerHashes }),
+					spotifyPageEvaluateSource(streams, spotifyPageCollector, { ...playerHashes }, previousRecent),
 				)) as BrowserData);
 		logCollectorDiagnostics(data, attempt);
 		return data;
@@ -3341,12 +3379,13 @@ export async function spotifyCollect({
 	page,
 	progress,
 	reportStreamFailure: hostReportStreamFailure,
+	state,
 	requested,
 }: Pick<
 	BrowserCollectContext,
 	"emit" | "emitRecord" | "page" | "progress" | "requested"
 > &
-	Partial<Pick<BrowserCollectContext, "reportStreamFailure">>, evaluateData?: (page: BrowserCollectContext["page"], streams: string[]) => Promise<BrowserData>): Promise<void> {
+	Partial<Pick<BrowserCollectContext, "reportStreamFailure" | "state">>, evaluateData?: (page: BrowserCollectContext["page"], streams: string[], previousRecent?: RecentCursor) => Promise<BrowserData>): Promise<void> {
 	const requestedNames = [...requested.keys()];
 	// Every requested stream must end with a record, a checkpoint or a skip
 	// receipt. A host rejects a run that says nothing about a requested scope
@@ -3387,7 +3426,11 @@ export async function spotifyCollect({
 	const playlistGroup = ["playlists", "playlist_items"] as const;
 
 	await progress("Fetching Spotify data");
-	const data = await collectSpotifyWebData(page, requestedNames, evaluateData);
+	const savedRecent = (state?.recently_played_contexts as { continuation?: RecentCursor } | undefined)?.continuation;
+	const previousRecent = savedRecent?.version === 1 && typeof savedRecent.head === "string" &&
+		typeof savedRecent.tail === "string" && Number.isSafeInteger(savedRecent.tailOffset) && savedRecent.tailOffset >= 0
+		? savedRecent : undefined;
+	const data = await collectSpotifyWebData(page, requestedNames, evaluateData, previousRecent);
 	data.streamFailures ??= {};
 	const failures = data.streamFailures;
 	if (data.playlistRevisionUnproven) {
@@ -3717,7 +3760,8 @@ export async function spotifyCollect({
 			stream === "recently_played_contexts"
 				? recent?.endedBy === "short_page" ||
 					recent?.endedBy === "not_found_past_end" ||
-					recent?.endedBy === "not_found_at_start"
+					recent?.endedBy === "not_found_at_start" ||
+					recent?.endedBy === "retention_boundary"
 				: data.topProvenComplete?.[stream] !== undefined;
 		// Plain counts, never a whole-stream claim: these are checkpoint_window
 		// streams. Spotify trims the recent list and caps each ranking, so a row
@@ -3766,6 +3810,16 @@ export async function spotifyCollect({
 							terminal: recent.endedBy,
 						},
 					},
+				});
+				continue;
+			}
+			if (recent?.endedBy === "page_cap" && data.recentContinuation && counts.covered === counts.considered) {
+				// Keep the bounded checkpoint even though history is incomplete.
+				await emit({ type: "STATE", stream, cursor: { continuation: data.recentContinuation } });
+				await emit({
+					type: "SKIP_RESULT", stream, reason: "spotify_recently_played_deferred",
+					message: "More Spotify listening history will be collected on the next sync.",
+					recovery_hint: { action: "retry_by_runtime", retryable: true },
 				});
 				continue;
 			}
