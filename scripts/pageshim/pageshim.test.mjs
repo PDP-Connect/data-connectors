@@ -4572,6 +4572,28 @@ test("meta: rejected streamed completion never commits following STATE", {timeou
  assert.notEqual(r.streamResult.completed, true);
 });
 
+test("polar_flow: PageShim keeps the heart-rate budget checkpoint and fills it on the next run", { timeout: 180_000 }, async () => {
+	const { pageshimCase: c } = await import("./fixtures/polar_flow.mjs");
+	const built = await buildPageshim({
+		connector: "polar_flow",
+		outfile: join(out, "polar-heart-rate-budget.js"),
+		entryPoint: fileURLToPath(new URL("./test-fixtures/polar-heart-rate-budget.ts", import.meta.url)),
+	});
+	const scope = "polar_flow.training_sessions";
+	const scopes = gateScopes({ ...c, scopes: [scope] });
+	const run = (initialState) => runHarness({ bundle: built.outfile, fixtures: c.fixtures, scopes, initialState, gotoDelayMs: 0 });
+	const first = await run({});
+	assertCleanRun(first);
+	assert.match(first.data.status, /^Partial:/);
+	assert.equal(first.states[scope]?.heart_rate_pending?.length, 1);
+	const second = await run(first.states);
+	assertCleanRun(second);
+	assert.equal(second.states[scope]?.heart_rate_pending, undefined);
+	const rows = second.result[scope].records.filter((record) => Array.isArray(record.heart_rate_samples));
+	assert.equal(rows.length, 1);
+});
+
+
 test("spotify: seven mobile streams read to their end export clean and checkpointed on both hosts", { timeout: 180_000 }, async () => {
 	const { pageshimCase: c } = await import("./fixtures/spotify.mjs");
 	const built = await buildPageshim({ connector: "spotify", outfile: join(out, "spotify-seven-streams.js") });

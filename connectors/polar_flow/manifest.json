@@ -9,7 +9,7 @@
 	},
 	"connector_key": "polar-flow",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-	"version": "0.1.13",
+	"version": "0.1.14",
 	"display_name": "Polar Flow",
 	"brand": {
 		"icon": "icon.svg",
@@ -217,7 +217,7 @@
 		{
 			"name": "training_sessions",
 			"required": false,
-			"description": "Training sessions in Polar Flow, from a watch, a sensor or entered by hand: the sport, when each started on the owner's local clock, its duration, distance, calories, average and highest heart rate, training load, the device that recorded it, its name, the owner's note, and its heart rate sample by sample (every second on a recorded session). Heart rate sample by sample is included only for sessions from the last 90 days because reading it for every older session would make each sync too slow, so older sessions are saved without it. GPS routes, the other samples (speed, power, altitude, cadence), laps and zones are not read.",
+			"description": "Training sessions in Polar Flow, from a watch, a sensor or entered by hand: the sport, when each started on the owner's local clock, its duration, distance, calories, average and highest heart rate, training load, the device that recorded it, its name, the owner's note, and its heart rate sample by sample (every second on a recorded session). More heart rate samples are collected on later syncs when the history takes longer to read. GPS routes, the other samples (speed, power, altitude, cadence), laps and zones are not read.",
 			"display": {
 				"label": "Your Polar training sessions",
 				"detail": "Sport, start time, duration, distance, calories, training load and second-by-second heart rate for each session. No routes or locations."
@@ -786,6 +786,7 @@
 		}
 	],
 	"reason_display_messages": {
+		"polar_flow_heart_rate_deferred": "Polar Flow will collect the remaining heart rate samples on a later sync.",
 		"collection_interrupted": "Polar Flow stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
 		"sign_in_required": "Polar Flow needs you to sign in again before this can continue.",
 		"source_limit_reached": "This run read as much Polar Flow history as one run allows. The next run continues from where this one stopped.",
