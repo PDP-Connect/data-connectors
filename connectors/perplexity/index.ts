@@ -109,6 +109,7 @@ const MAX_THREAD_PAGES = 200;
 interface ListResume {
 	offset: number;
 	boundary_id: string;
+	unreadable_prefix?: true;
 }
 interface ThreadResume {
 	offset: number;
@@ -1107,7 +1108,13 @@ function readListResume(value: unknown): ListResume | undefined {
 		Number.isSafeInteger(value.offset) &&
 		value.offset > 0 &&
 		typeof value.boundary_id === "string"
-		? { offset: value.offset, boundary_id: value.boundary_id }
+		? {
+				offset: value.offset,
+				boundary_id: value.boundary_id,
+				...(value.unreadable_prefix === true
+					? { unreadable_prefix: true as const }
+					: {}),
+			}
 		: undefined;
 }
 function readThreadResume(value: unknown): Record<string, ThreadResume> {
@@ -1834,21 +1841,24 @@ export async function collectPerplexity(
 		}
 		return;
 	}
-	// A list row that cannot be keyed is a thread neither stream can account
-	// for: both requested streams fail and neither claims coverage, while
-	// every readable thread is still collected. Only a connector that can
-	// read the row can account for it. A budget stop still saves its
-	// resume position below, so an over-budget library with an unreadable
-	// row in the read prefix keeps draining instead of re-reading the same
-	// prefix forever; the streams still fail for the row itself.
-	const inventoryWhole = unreadableThreads === 0;
-	if (!inventoryWhole) {
+	// Desktop carries detailGaps even when empty; PageShim omits it and a
+	// terminal stream failure there blocks any deferred checkpoint.
+	const phoneHost = !Array.isArray(ctx.detailGaps);
+	const unreadablePrefix =
+		phoneHost && storedEarly.listResume?.unreadable_prefix === true;
+	const inventoryWhole = unreadableThreads === 0 && !unreadablePrefix;
+	if (
+		!inventoryWhole &&
+		!(phoneHost && (walk.resume !== undefined || unreadablePrefix))
+	) {
 		for (const stream of ["conversations", "messages"] as const) {
 			if (ctx.requested.has(stream)) {
 				await failStream(
 					ctx,
 					stream,
-					`${String(unreadableThreads)} Perplexity thread(s) could not be read from the library list and were skipped. ${wantsMessages ? "This run will attempt to read the remaining threads" : "This run will keep readable conversations"}${walk.resume !== undefined ? " and will save where it stopped so the next run continues there" : " but will save no checkpoint"}.`,
+					unreadableThreads === 0
+						? "An unreadable Perplexity thread from an earlier part of your library still makes this sync incomplete."
+						: `${String(unreadableThreads)} Perplexity thread(s) could not be read from the library list and were skipped. ${wantsMessages ? "This run will attempt to read the remaining threads" : "This run will keep readable conversations"}${walk.resume !== undefined ? " and will save where it stopped so the next run continues there" : " but will save no checkpoint"}.`,
 					RETRY_ON_CONNECTOR_UPGRADE,
 				);
 			}
@@ -2103,7 +2113,7 @@ export async function collectPerplexity(
 	// even when a row in the read prefix could not be keyed; a list with
 	// such a row and no budget stop was reported above and is not
 	// checkpointed.
-	if (walk.resume !== undefined) {
+	if (walk.resume !== undefined || unreadablePrefix) {
 		// Budget reached with more list to read: keep what was remembered
 		// about threads past the resume point, save the position, report
 		// the stop as deferred so the checkpoint is kept on every host,
@@ -2118,7 +2128,16 @@ export async function collectPerplexity(
 			cursor: {
 				v: SYNC_STATE_VERSION,
 				synced,
-				list_resume: walk.resume,
+				...(walk.resume !== undefined
+					? {
+							list_resume: {
+								...walk.resume,
+								...(phoneHost && !inventoryWhole
+									? { unreadable_prefix: true as const }
+									: {}),
+							},
+						}
+					: {}),
 				...(Object.keys(threadResume).length > 0
 					? { thread_resume: threadResume }
 					: {}),
@@ -2135,7 +2154,11 @@ export async function collectPerplexity(
 					stream,
 					reason: "collection_deferred",
 					message:
-						"Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
+						walk.resume === undefined
+							? "An unreadable Perplexity thread still needs attention, so the next sync will check your library again."
+							: phoneHost && !inventoryWhole
+								? "Your Perplexity library has an unreadable thread, and the next sync will continue from where this one stopped."
+								: "Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
 					recovery_hint: { ...RETRY_BY_RUNTIME },
 				});
 			}

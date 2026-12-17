@@ -54,10 +54,21 @@ const detail = (n) => ({
 				{
 					intended_usage: "web_results",
 					web_result_block: {
-						web_results: [{ name: `Synthetic source ${n}`, url: `https://example.com/synthetic-${n}` }],
+						web_results: [
+							{
+								name: `Synthetic source ${n}`,
+								url: `https://example.com/synthetic-${n}`,
+							},
+						],
 					},
 				},
-				{ intended_usage: "ask_text", markdown_block: { answer: `Synthetic answer ${n}.`, progress: "DONE" } },
+				{
+					intended_usage: "ask_text",
+					markdown_block: {
+						answer: `Synthetic answer ${n}.`,
+						progress: "DONE",
+					},
+				},
 			],
 		},
 	],
@@ -66,14 +77,23 @@ const detail = (n) => ({
 export function resolveFixture(raw) {
 	const url = new URL(raw);
 	if (url.pathname === "/api/auth/session") {
-		return json(loggedIn ? { user: { id: "synthetic-owner" }, expires: "2026-12-31T00:00:00Z" } : {});
+		return json(
+			loggedIn
+				? { user: { id: "synthetic-owner" }, expires: "2026-12-31T00:00:00Z" }
+				: {},
+		);
 	}
 	if (url.pathname === "/rest/thread/list_ask_threads") {
 		return loggedIn ? json(threads) : json({ error: "unauthorized" }, 401);
 	}
-	const thread = /^\/rest\/thread\/bbbbbbbb-0000-4000-8000-00000000000(\d)$/.exec(url.pathname);
+	const thread =
+		/^\/rest\/thread\/bbbbbbbb-0000-4000-8000-00000000000(\d)$/.exec(
+			url.pathname,
+		);
 	if (thread) {
-		return loggedIn ? json(detail(Number(thread[1]))) : json({ error: "unauthorized" }, 401);
+		return loggedIn
+			? json(detail(Number(thread[1])))
+			: json({ error: "unauthorized" }, 401);
 	}
 	return html();
 }
@@ -128,7 +148,10 @@ const longThread = (position) => {
 
 export const LONG_LIBRARY_SIZE = 10_030;
 
-export function longLibraryFixtures(size = LONG_LIBRARY_SIZE) {
+export function longLibraryFixtures(
+	size = LONG_LIBRARY_SIZE,
+	{ unreadableAt } = {},
+) {
 	return {
 		hosts: perplexityFixtures.hosts,
 		loginUrl: perplexityFixtures.loginUrl,
@@ -140,7 +163,12 @@ export function longLibraryFixtures(size = LONG_LIBRARY_SIZE) {
 				const { limit, offset } = JSON.parse(request.postData ?? "{}");
 				const page = [];
 				for (let at = offset; at < Math.min(offset + limit, size); at++) {
-					page.push({ ...longThread(at), has_next_page: at + 1 < size });
+					const thread = longThread(at);
+					const item =
+						at === unreadableAt
+							? { last_query_datetime: thread.last_query_datetime }
+							: thread;
+					page.push({ ...item, has_next_page: at + 1 < size });
 				}
 				return json(page);
 			}

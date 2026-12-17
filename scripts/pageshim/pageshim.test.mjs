@@ -5059,3 +5059,54 @@ test("perplexity: a library longer than one run's budget defers, then the next r
 	assert.equal(second.streamDone.exportSummary.details.conversations, 20 + 1 + (fx.LONG_LIBRARY_SIZE - 10_000));
 	assert.equal(second.states["perplexity.conversations"].list_resume, undefined, "a finished drain clears the resume position");
 });
+
+test("perplexity: an unreadable row before a budget stop keeps the phone checkpoint but not coverage", {
+	timeout: 300_000,
+}, async () => {
+	const fx = await import("./fixtures/perplexity.mjs");
+	const built = await buildPageshim({
+		connector: "perplexity",
+		outfile: join(out, "perplexity-unreadable-deferred.js"),
+	});
+	// The unreadable row is beyond the first page, which run two re-reads.
+	const fixtures = fx.longLibraryFixtures(fx.LONG_LIBRARY_SIZE, {
+		unreadableAt: 37,
+	});
+	const scope = "perplexity.conversations";
+	const run = (options = {}) =>
+		runHarness({
+			bundle: built.outfile,
+			fixtures,
+			scopes: [scope],
+			resultStreaming: true,
+			...options,
+		});
+	const first = await run();
+	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+	assert.deepEqual(
+		first.streamDone.errors.map((e) => e.code),
+		["collection_deferred"],
+	);
+	assert.match(first.streamDone.errors[0].reason, /unreadable thread/);
+	assert.equal(first.states[scope].list_resume.offset, 9999);
+	assert.equal(first.states[scope].list_resume.unreadable_prefix, true);
+	const second = await run({ initialState: first.states });
+	assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+	assert.equal(
+		second.streamDone.exportSummary.details.conversations,
+		21 + fx.LONG_LIBRARY_SIZE - 10_000,
+	);
+	assert.deepEqual(
+		second.streamDone.errors.map((e) => e.code),
+		["collection_deferred"],
+	);
+	assert.match(
+		second.streamDone.errors[0].reason,
+		/unreadable Perplexity thread/,
+	);
+	assert.equal(
+		second.states[scope].list_resume,
+		undefined,
+		"the next sync retries the unreadable prefix instead of staying at the tail",
+	);
+});
