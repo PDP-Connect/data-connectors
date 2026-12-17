@@ -45,6 +45,7 @@ async function runCoverageOutcome(messages, { resultStreaming = true, streamReco
 		entryPoint: new URL("./test-fixtures/coverage-runtime.ts", import.meta.url).pathname,
 		outfile: bundle,
 		extraDefines: {
+			PAGESHIM_FULL_INVENTORY_STREAMS: JSON.stringify(["conversations"]),
 			PAGESHIM_COVERAGE_MESSAGES: JSON.stringify(messages),
 			PAGESHIM_COVERAGE_THROW: "false",
 			PAGESHIM_COVERAGE_RECORD: "true",
@@ -65,6 +66,7 @@ for (const scopeMode of ["bounded", "resources", "unbounded"]) {
 			entryPoint: new URL("./test-fixtures/coverage-runtime.ts", import.meta.url).pathname,
 			outfile: bundle,
 			extraDefines: {
+				PAGESHIM_FULL_INVENTORY_STREAMS: JSON.stringify(["conversations"]),
 				PAGESHIM_COVERAGE_MESSAGES: "[]",
 				PAGESHIM_COVERAGE_THROW: "false",
 				PAGESHIM_COVERAGE_RECORD: "false",
@@ -1256,7 +1258,6 @@ for (const fullRefresh of [true, false]) {
 		assert.deepEqual([...done.covered].sort(), ["playlist_items", "watch_later"]);
 		assert.deepEqual(done.wholeStreamEvidence, {
 			"youtube.playlist_items": { state_stream: "playlist_items", considered: 2, covered: 2, required_keys: [], hydrated_keys: [] },
-			"youtube.watch_later": { state_stream: "watch_later", considered: 0, covered: 0, required_keys: [], hydrated_keys: [] },
 		});
 		assert.deepEqual(JSON.parse(await readFile(run.streamScopeFiles["youtube.watch_later"], "utf8")), { records: [] });
 		assert.deepEqual(done.errors.map(error => error.scope).sort(), ["youtube.playlists", "youtube.subscriptions"]);
@@ -1280,7 +1281,6 @@ test("a host that drops streams left out of covered gets no covered list, and ke
 	assert.equal(Object.hasOwn(done, "covered"), false, "covered is sent only to a host that keeps uncovered streams");
 	assert.deepEqual(done.wholeStreamEvidence, {
 		"youtube.playlist_items": { state_stream: "playlist_items", considered: 2, covered: 2, required_keys: [], hydrated_keys: [] },
-		"youtube.watch_later": { state_stream: "watch_later", considered: 0, covered: 0, required_keys: [], hydrated_keys: [] },
 	});
 	assert.deepEqual(done.errors.map(error => error.scope).sort(), ["youtube.playlists", "youtube.subscriptions"]);
 });
