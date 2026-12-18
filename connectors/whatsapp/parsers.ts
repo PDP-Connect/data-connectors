@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { createHash } from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
 import {
 	hasZipLocalFileSignature,
 	readZipEntries,
@@ -44,17 +45,23 @@ function whatsappZipPolicy(): ZipReadPolicy {
 	};
 }
 
-// The chat .txt entry itself (as opposed to media attachments) is parsed as
-// one in-memory string — even a chat spanning a decade of daily messaging is
-// realistically tens of MB, nowhere near the multi-GiB media policy above.
-// Capping it far below maxEntryUncompressedBytes means a zip whose ".txt"
-// entry is itself huge (e.g. a decompression-bomb candidate disguised with a
-// .txt name, or genuinely corrupt metadata) does not get a multi-GB text
-// buffer materialized just to run the chat-format sniff against it.
-const MAX_CHAT_TEXT_BYTES = 200 * 1024 * 1024;
+// The chat .txt entry itself is decoded line by line in chunks (see
+// streamWhatsAppChatLinesFromBytes), so its size is not a gate: a chat over
+// the former 200 MiB text cap imports like any other. The only remaining
+// size bounds are the zip safety policy above (per-entry / total inflated
+// bytes), which already surface as a named WhatsAppZipPolicyRejection skip
+// rather than a silent gap. WHATSAPP_CHAT_TEXT_CHUNK_BYTES only sets the
+// decode chunk size (same override pattern as WHATSAPP_MAX_ARCHIVE_BYTES);
+// tests lower it so a small fixture spans many chunks, including a line and
+// a multi-byte character split across a chunk boundary.
+function resolveChatTextChunkBytes(): number {
+	const raw = process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES;
+	const parsed = raw ? Number.parseInt(raw, 10) : Number.NaN;
+	return Number.isFinite(parsed) && parsed > 0 ? parsed : 1024 * 1024;
+}
 
-// MAX_CHAT_TEXT_BYTES bounds the RAW TEXT size of a zip's chat entry, but a
-// genuinely large plain .txt upload (not zip-bounded at all) or a
+// Chat text is streamed line by line, but a genuinely large plain .txt
+// upload (not zip-bounded at all) or a
 // pathologically message-dense chat.txt can still build an unboundedly
 // large parsed message ARRAY -- the parse RESULT, not raw text, and a
 // completely separate memory cost. ~500 bytes/message measured for a
@@ -411,13 +418,43 @@ export function parseWhatsAppDateTime(
 	).toISOString();
 }
 
-/** Splits an already-in-memory chat-text string (e.g. a zip's bounded
- *  chat.txt entry, already read once) into lines for the sync scan/stream
- *  APIs below. Only ever used against text already known to be bounded
- *  (MAX_CHAT_TEXT_BYTES or smaller) -- never against a raw .txt upload,
- *  which uses the async file-streamed APIs instead. */
+/** Splits an already-in-memory chat-text string into lines for the sync
+ *  scan/stream APIs below. Zip chat entries and plain buffers go through
+ *  streamWhatsAppChatLinesFromBytes instead, so no whole-text string or
+ *  line array is materialized for them. */
 export function splitWhatsAppChatLines(content: string): string[] {
 	return content.split(WHATSAPP_LINE_SPLIT_RE);
+}
+
+/**
+ * Yields chat lines by decoding `bytes` in chunks, never materializing the
+ * whole text or a line array. Yields exactly the sequence
+ * splitWhatsAppChatLines(bytes.toString("utf8")) would: split on "\n",
+ * strip a "\r" only when it precedes that "\n", and always yield the final
+ * segment (empty after a trailing newline, and a lone trailing "\r" kept).
+ * Record ids therefore do not change for chats that import today. The
+ * inflated entry Buffer itself is still bounded by the zip safety policy
+ * above; what streaming removes is the extra whole-string/line-array copy
+ * and the former size gate on the chat text.
+ */
+export function* streamWhatsAppChatLinesFromBytes(
+	bytes: Buffer,
+): Iterable<string> {
+	const chunkBytes = resolveChatTextChunkBytes();
+	const decoder = new StringDecoder("utf8");
+	let pending = "";
+	for (let offset = 0; offset < bytes.length; offset += chunkBytes) {
+		pending += decoder.write(bytes.subarray(offset, offset + chunkBytes));
+		let newline = pending.indexOf("\n");
+		while (newline !== -1) {
+			const line = pending.slice(0, newline);
+			yield line.endsWith("\r") ? line.slice(0, -1) : line;
+			pending = pending.slice(newline + 1);
+			newline = pending.indexOf("\n");
+		}
+	}
+	pending += decoder.end();
+	yield pending;
 }
 
 export function whatsappChatTitleFromFilename(filename: string): string {
@@ -446,7 +483,9 @@ export interface ExtractedWhatsAppChatArtifact {
 	 * true attachment count.
 	 */
 	skippedMediaCount: number;
-	text: string;
+	/** Fresh line source per call (pass 1 / pass 2 each call it once);
+	 *  lines are decoded in chunks, so chat size is not a gate. */
+	chatLines: () => Iterable<string>;
 }
 
 function isProbablyMediaEntry(name: string): boolean {
@@ -505,39 +544,45 @@ function findChatTextEntry(
 	mediaFiles: ParsedWhatsAppAttachment[],
 ): ExtractedWhatsAppChatArtifact | null {
 	const textEntries = entries.filter((entry) => TXT_EXT_RE.test(entry.name));
-	let chat: { name: string; text: string } | null = null;
+	let chat: { bytes: Buffer; name: string } | null = null;
 	for (const entry of textEntries) {
-		if (entry.uncompressedSize > MAX_CHAT_TEXT_BYTES) {
-			// Declared size is untrusted for bomb defense (see
-			// bounded-zip-archive.ts), but here it is only a fast-skip for an
-			// implausible chat-text entry -- if it's a lying declaration, data()
-			// below would still be bounded by the shared archive policy and would
-			// simply fail this candidate the normal way.
-			continue;
-		}
-		let text: string;
+		// No chat-text size gate: an entry of any size the zip safety policy
+		// admitted is decoded line by line below. An entry past that policy
+		// never reaches here -- readZipEntries* throws, converted to the
+		// named WhatsAppZipPolicyRejection skip by extractEntriesOrNull.
+		let bytes: Buffer;
 		try {
-			text = entry.data().toString("utf8");
+			bytes = entry.data();
 		} catch {
 			continue;
 		}
-		if (!looksLikeWhatsAppChatExport(text)) continue;
+		// Probe lazily, line by line, stopping at the first export-shaped
+		// line instead of sniffing a whole-text string.
+		let recognized = false;
+		for (const line of streamWhatsAppChatLinesFromBytes(bytes)) {
+			if (looksLikeWhatsAppChatExport(line)) {
+				recognized = true;
+				break;
+			}
+		}
+		if (!recognized) continue;
 		if (chat) {
 			throw new Error(
 				"Unsupported WhatsApp export layout: upload one chat per ZIP.",
 			);
 		}
-		chat = { name: basename(entry.name), text };
+		chat = { bytes, name: basename(entry.name) };
 	}
 	if (!chat) return null;
+	const { bytes, name } = chat;
 	return {
-		chatFileName: chat.name,
+		chatFileName: name,
 		format: "whatsapp_chat_export_zip",
 		mediaFileCount: mediaFiles.length,
 		mediaFiles,
 		// Skips from the lazy media readers are counted during attachment emission.
 		skippedMediaCount: 0,
-		text: chat.text,
+		chatLines: () => streamWhatsAppChatLinesFromBytes(bytes),
 	};
 }
 
@@ -592,17 +637,19 @@ export function extractWhatsAppChatArtifact(
 	if (ZIP_EXT_RE.test(filename) || hasZipLocalFileSignature(bytes)) {
 		return extractFromZip(bytes);
 	}
-	const text = bytes.toString("utf8");
-	return looksLikeWhatsAppChatExport(text)
-		? {
+	for (const line of streamWhatsAppChatLinesFromBytes(bytes)) {
+		if (looksLikeWhatsAppChatExport(line)) {
+			return {
 				chatFileName: filename,
 				format: "whatsapp_chat_export",
 				mediaFileCount: 0,
 				mediaFiles: [],
 				skippedMediaCount: 0,
-				text,
-			}
-		: null;
+				chatLines: () => streamWhatsAppChatLinesFromBytes(bytes),
+			};
+		}
+	}
+	return null;
 }
 
 /**

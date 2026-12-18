@@ -15,6 +15,7 @@ import {
 	parseWhatsAppDateTime,
 	scanWhatsAppChatIdentity,
 	splitWhatsAppChatLines,
+	streamWhatsAppChatLinesFromBytes,
 	streamWhatsAppChatMessages,
 	streamWhatsAppChatMessagesAsync,
 	type WhatsAppChatSummary,
@@ -605,6 +606,36 @@ test("bounded-memory oracle: streamWhatsAppChatMessagesAsync awaits each emissio
 			delete process.env.WHATSAPP_MAX_MESSAGE_COUNT;
 		} else {
 			process.env.WHATSAPP_MAX_MESSAGE_COUNT = originalCap;
+		}
+	}
+});
+
+test("streamWhatsAppChatLinesFromBytes matches splitWhatsAppChatLines across tiny chunks", () => {
+	// Lowered chunk seam: with 8-byte chunks every line, CRLF pair, and
+	// multi-byte character below spans chunk boundaries, the same shape a
+	// >200 MiB chat entry has at the default chunk size. On the base this
+	// export does not exist and an oversized zip chat entry was silently
+	// skipped instead of streamed.
+	const original = process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES;
+	process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES = "8";
+	try {
+		const content =
+			"[6/5/24, 9:15:22 AM] Alice: caf\u00e9 \u{1f600} first\r\n" +
+			"continuation line\n" +
+			"[6/5/24, 9:16:00 AM] Bob: last\r";
+		assert.deepEqual(
+			[...streamWhatsAppChatLinesFromBytes(Buffer.from(content, "utf8"))],
+			splitWhatsAppChatLines(content),
+		);
+		assert.deepEqual(
+			[...streamWhatsAppChatLinesFromBytes(Buffer.alloc(0))],
+			[""],
+		);
+	} finally {
+		if (original === undefined) {
+			delete process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES;
+		} else {
+			process.env.WHATSAPP_CHAT_TEXT_CHUNK_BYTES = original;
 		}
 	}
 });
