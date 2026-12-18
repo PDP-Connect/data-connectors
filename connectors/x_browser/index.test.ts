@@ -2797,6 +2797,20 @@ test("known region over the run budget: checkpoint advances, next run collects o
 	assert.equal(secondCursor.history.likes["bottom_cursor"], undefined);
 });
 
+test("re-reading pages before either a deep or missing known checkpoint spends a shared limit", async () => {
+	const known = Array.from({ length: 1_000 }, (_, i) => `19900000000000${2000 + i}`);
+	for (const checkpoint of [known[900], "1970000000000000001"]) {
+		const app = new FakeWebApp({ pages: deepLikePages([...known, ...DEEP_OLDER]) });
+		const state = deepLikesState({ known_walk_after_id: checkpoint, resume_after_id: known.at(-1) });
+		state.likes.head_ids = [known[0]!];
+		const h = harness(app, ["likes"], { state });
+		await collectXBrowser(h.ctx, FAST);
+		assert.ok(app.scrolls <= 160, `the shared 800-post bound stops 5-post pages (scrolls: ${app.scrolls})`);
+		assert.ok(h.skips().likes, "the bounded walk does not claim completion");
+		assert.deepEqual(h.ids("likes"), []);
+	}
+});
+
 test("a stale saved bottom cursor falls back to the anchor walk and progresses", async () => {
 	const pages = deepLikePages([...DEEP_KNOWN, ...DEEP_OLDER]);
 	const h = harness(new FakeWebApp({ pages }), ["likes"], {

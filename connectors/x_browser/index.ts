@@ -115,13 +115,9 @@ const HOME_PATH = "/home";
 export const MAX_POSTS_PER_RUN = 400;
 
 /**
- * Already-collected posts one run may re-read past the saved known-walk
- * checkpoint while walking toward the resume anchor. Re-reads do not spend
- * MAX_POSTS_PER_RUN (that budget is for posts not yet collected, or a known
- * region larger than it could never be crossed), so they are bounded
- * separately here; a run that spends this bound saves how far it got and
- * the next run continues lower. Re-reads up to the saved checkpoint do not
- * spend this bound either, which is what lets the checkpoint advance.
+ * Also bound all reads already charged by X, including re-reads above the checkpoint.
+ * The new-post and known-walk budgets still guide progress inside this shared ceiling.
+ * A page that arrives at the ceiling may take the total over it; no further scroll is issued.
  */
 export const MAX_KNOWN_REREADS_PER_RUN = 400;
 
@@ -944,6 +940,11 @@ function budgetPosts(run: Run): number {
 	return run.postsSeen - run.knownSuppressed;
 }
 
+function postBudgetReached(run: Run): boolean {
+	return budgetPosts(run) >= run.maxPosts || run.postsSeen >= run.maxPosts + MAX_KNOWN_REREADS_PER_RUN;
+}
+
+
 /** Wait a random time inside the action delay range. */
 function pause(run: Run): Promise<void> {
 	const [min, max] = run.delayRange;
@@ -1108,8 +1109,11 @@ async function drain(run: Run): Promise<Drained> {
 		if (run.stop !== null) {
 			break;
 		}
-		if (budgetPosts(run) >= run.maxPosts) {
-			stopRun(run, "run_budget_reached", BUDGET_STOP_MESSAGE);
+		if (postBudgetReached(run)) {
+			const capped = run.postsSeen >= run.maxPosts + MAX_KNOWN_REREADS_PER_RUN;
+			stopRun(run, "run_budget_reached", capped
+				? "X stopped at the reading limit before all of this history could be checked."
+				: BUDGET_STOP_MESSAGE);
 			break;
 		}
 		if (reading.remaining === 0) {
@@ -1906,7 +1910,7 @@ async function readView(
 			outcome.pages === pagesBefore && drained.atBottom ? idleAtBottom + 1 : 0;
 		if (
 			idleAtBottom > MAX_IDLE_STEPS_AT_BOTTOM ||
-			step >= run.maxScrollSteps + outcome.knownPages
+			step >= run.maxScrollSteps + Math.min(outcome.knownPages, MAX_KNOWN_REREADS_PER_RUN)
 		) {
 			outcome.failure = {
 				reason: "list_end_unconfirmed",
@@ -2476,7 +2480,7 @@ export async function collectXBrowser(
 		if (plan === null && !profileOnly) {
 			continue;
 		}
-		if (run.stop !== null || budgetPosts(run) >= run.maxPosts) {
+		if (run.stop !== null || postBudgetReached(run)) {
 			break;
 		}
 		await ctx.emit({
@@ -2504,7 +2508,7 @@ export async function collectXBrowser(
 			]);
 		}
 	}
-	if (run.stop === null && budgetPosts(run) >= run.maxPosts) {
+	if (run.stop === null && postBudgetReached(run)) {
 		// The run's allowance is spent; streams not yet read wait for the next run.
 		stopRun(run, "run_budget_reached", BUDGET_STOP_MESSAGE);
 	}
