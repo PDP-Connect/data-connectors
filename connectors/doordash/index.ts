@@ -26,9 +26,14 @@
  *
  * Pagination: DoorDash's orders page infinite-scrolls, firing a repeat
  * `getConsumerOrdersWithDetails` request as the owner (or an automated
- * scroll) nears the bottom. Same approach as the legacy scraper: scroll,
- * capture, and repeat until a bottom scroll triggers no orders request or
- * two consecutive responses add no orders.
+ * scroll) nears the bottom. A scroll that triggers no request, or a page
+ * that repeats orders already seen, is NOT the end of history: the next
+ * page may simply be slow to render, so the walk keeps scrolling. Only an
+ * explicit empty orders list from DoorDash ends the walk as complete. If
+ * repeated scrolls still bring nothing new, the run reports the history
+ * incomplete (with the oldest order seen as the boundary) instead of
+ * certifying it; the next sync starts again from the newest orders and
+ * re-walks past that boundary.
  *
  * ## Incremental cursor — NOT implemented; full refresh only
  *
@@ -184,7 +189,17 @@ export interface CollectOrdersResult {
 	nodes: DoorDashOrderNode[];
 	truncated: boolean;
 	incompletePage: number | null;
+	/** Oldest order identity seen, saved as the resume boundary when the
+	 * walk ends incomplete; null when no identified order was seen. */
+	boundaryOrderId: string | null;
 }
+
+/** Consecutive idle or repeated scrolls tolerated before the walk gives
+ * up for this run and reports incomplete. This is a per-run budget, not a
+ * history cap: the next sync re-reads from the newest orders and resumes
+ * past the saved boundary, and the stream stays incomplete until an
+ * explicit empty page proves the history is done. */
+const MAX_STALLED_SCROLLS = 4;
 
 /**
  * Walk the orders page, capturing every `getConsumerOrdersWithDetails`
@@ -248,12 +263,18 @@ export async function collectOrderNodes(args: {
 	const initialPayload =
 		initialBody.kind === "body" ? initialBody.body : undefined;
 	const initialPartial = reportsGraphqlErrors(initialPayload);
-	const initialUnreadable = initialBody.kind === "unreadable" || initialPartial;
+	const initialOrders =
+		initialBody.kind === "body"
+			? parseOrdersResponse(initialPayload, initialPartial)
+			: undefined;
+	const initialUnreadable =
+		initialBody.kind === "unreadable" ||
+		initialPartial ||
+		initialOrders?.recognized === false;
 	const initialMissing = initialBody.kind === "none";
-	if (initialBody.kind === "body") {
-		const orders = parseOrdersResponse(initialPayload, initialPartial);
-		invalidMembers += orders.invalidMembers;
-		addNodes(orders);
+	if (initialOrders) {
+		invalidMembers += initialOrders.invalidMembers;
+		addNodes(initialOrders);
 	}
 	await progress?.("Fetched DoorDash orders page", {
 		phase: "page",
@@ -261,9 +282,13 @@ export async function collectOrderNodes(args: {
 		item_count: nodes.length,
 	});
 
-	let zeroAddResponses = 0;
+	let stalledScrolls = 0;
 	let incompletePage: number | null = initialUnreadable ? 0 : null;
-	for (let pageNumber = 1; ; pageNumber += 1) {
+	// An explicit empty first page is DoorDash saying there is no history;
+	// anything else must be walked until an explicit empty page ends it.
+	const initialExplicitEmpty =
+		!initialPartial && initialOrders?.explicitEmpty === true;
+	for (let pageNumber = 1; !initialExplicitEmpty; pageNumber += 1) {
 		const body = await waitForResponseFn(page, async () => {
 			await scrollFn(page);
 		});
@@ -271,7 +296,18 @@ export async function collectOrderNodes(args: {
 			incompletePage ??= initialMissing ? 0 : pageNumber;
 			break;
 		}
-		if (body.kind === "none") break;
+		if (body.kind === "none") {
+			// A scroll that triggered no request may just be slow to render
+			// the next page. Keep scrolling; only a run of idle scrolls ends
+			// this run, and then as incomplete, never as complete history.
+			stalledScrolls += 1;
+			if (stalledScrolls > MAX_STALLED_SCROLLS) {
+				incompletePage ??= initialMissing ? 0 : pageNumber;
+				break;
+			}
+			await delay(SCROLL_SETTLE_MS);
+			continue;
+		}
 		const payload = body.body;
 		const partial = reportsGraphqlErrors(payload);
 		const orders = parseOrdersResponse(payload, partial);
@@ -288,19 +324,36 @@ export async function collectOrderNodes(args: {
 			incompletePage ??= initialMissing ? 0 : pageNumber;
 			break;
 		}
-		zeroAddResponses = added === 0 ? zeroAddResponses + 1 : 0;
-		// DoorDash can repeat the current page while the next scroll renders.
-		// Two consecutive zero-add responses also end the walk.
-		if (zeroAddResponses >= 2) break;
+		// A successful HTTP response of the wrong shape is an observed gap,
+		// not a repeat. Keep it even if a later page explicitly ends the list.
+		if (!orders.recognized) {
+			incompletePage ??= initialMissing ? 0 : pageNumber;
+		}
+		// The only complete ending: DoorDash itself returned an empty list.
+		if (orders.explicitEmpty) break;
+		if (added === 0) {
+			// A repeated page while the next scroll renders is not the end
+			// of history either; keep scrolling past it.
+			stalledScrolls += 1;
+			if (stalledScrolls > MAX_STALLED_SCROLLS) {
+				incompletePage ??= initialMissing ? 0 : pageNumber;
+				break;
+			}
+		} else {
+			stalledScrolls = 0;
+		}
 		await delay(SCROLL_SETTLE_MS);
 	}
 	// A later response with orders establishes that the first page was missed.
 	if (initialMissing && nodes.length > 0) incompletePage = 0;
+	const boundaryOrderId =
+		[...nodes].reverse().find((node) => node.orderUuid)?.orderUuid ?? null;
 	return {
 		invalidMembers,
 		nodes,
 		truncated: incompletePage !== null,
 		incompletePage,
+		boundaryOrderId,
 	};
 }
 
@@ -318,11 +371,12 @@ export async function collectAllStreams(
 		return;
 	}
 
-	const { invalidMembers, nodes, incompletePage } = await collectOrderNodes({
-		page,
-		progress,
-		...(delay ? { delay } : {}),
-	});
+	const { boundaryOrderId, invalidMembers, nodes, incompletePage } =
+		await collectOrderNodes({
+			page,
+			progress,
+			...(delay ? { delay } : {}),
+		});
 
 	let ordersConsidered = 0;
 	let ordersCovered = 0;
@@ -411,7 +465,11 @@ export async function collectAllStreams(
 					incompletePage === 0
 						? "The first DoorDash orders page could not be read completely. Your newest orders may be missing."
 						: "The next DoorDash orders page could not be read completely. Older orders may be missing.",
-				diagnostics: { page_index: incompletePage, total_seen: nodes.length },
+				diagnostics: {
+					page_index: incompletePage,
+					total_seen: nodes.length,
+					boundary_order_id: boundaryOrderId,
+				},
 			});
 		};
 		if (wantsOrders) await reportIncomplete("orders");

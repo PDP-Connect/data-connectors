@@ -226,15 +226,27 @@ function looksLikeOrderList(
 export type ParsedDoorDashOrders = DoorDashOrderNode[] & {
 	readonly rawLength: number;
 	readonly invalidMembers: number;
+	/** A list of orders was identified, even if it contributed no new orders. */
+	readonly recognized: boolean;
+	/** True only when the response carried an explicit empty orders list:
+	 * DoorDash's own end-of-history signal, distinct from a missing or
+	 * unparseable list. */
+	readonly explicitEmpty: boolean;
 };
 
-function withOrderCounts(rows: readonly unknown[]): ParsedDoorDashOrders {
+function withOrderCounts(
+	rows: readonly unknown[],
+	explicitEmpty = false,
+	recognized = true,
+): ParsedDoorDashOrders {
 	const orders = rows.filter(
 		(row): row is DoorDashOrderNode => isRecord(row) && orderId(row) !== null,
 	);
 	return Object.defineProperties(orders, {
 		rawLength: { value: rows.length },
 		invalidMembers: { value: rows.length - orders.length },
+		explicitEmpty: { value: explicitEmpty },
+		recognized: { value: recognized },
 	}) as ParsedDoorDashOrders;
 }
 
@@ -247,7 +259,10 @@ export function findOrderNodesInResponse(
 	const matched = findOrderList(body, depth, recoverLaterSibling, (rows) => {
 		fallback ??= rows;
 	});
-	return matched ?? (fallback ? withOrderCounts(fallback) : null);
+	return (
+		matched ??
+		(fallback ? withOrderCounts(fallback, fallback.length === 0) : null)
+	);
 }
 
 function findOrderList(
@@ -288,7 +303,7 @@ function findOrderList(
 		}
 		for (const key of Object.keys(body)) {
 			const value = body[key];
-			if (key === "orders" && Array.isArray(value) && value.length > 0) {
+			if (key === "orders" && Array.isArray(value)) {
 				noteFallback(value);
 			}
 			const found = findOrderList(
@@ -306,9 +321,8 @@ function findOrderList(
 }
 
 /** Parse one `getConsumerOrdersWithDetails`-shaped GraphQL response body
- *  into order nodes. Returns `[]` (not null) when nothing matches, so
- *  callers can distinguish "fetched, zero orders" from "response shape
- *  didn't parse" only via the raw body they still hold. */
+ *  into order nodes. An unmatched response is an unrecognized empty array,
+ *  not an explicit empty orders page. */
 export function parseOrdersResponse(
 	body: unknown,
 	recoverLaterSibling = false,
@@ -316,6 +330,6 @@ export function parseOrdersResponse(
 	const data = isRecord(body) && "data" in body ? body.data : body;
 	return (
 		findOrderNodesInResponse(data, 0, recoverLaterSibling) ??
-		withOrderCounts([])
+		withOrderCounts([], false, false)
 	);
 }
