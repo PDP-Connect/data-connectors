@@ -227,6 +227,8 @@ function fixturePages(): Pages {
 
 interface AppRequest {
 	cursor: string;
+	/** Headers the request carried, as the page set them. */
+	headers: Record<string, string>;
 	operation: string;
 	userId: string | null;
 }
@@ -264,6 +266,7 @@ interface AppOptions {
 interface FakeXhr {
 	open: (method: string, url: string) => void;
 	send: () => void;
+	setRequestHeader: (name: string, value: string) => void;
 }
 
 /** A synthetic control the layout diagnostic sees. */
@@ -383,6 +386,7 @@ class FakeWebApp {
 		const answer = (xhr: Xhr) => this.answer(xhr);
 		class Xhr {
 			private readonly listeners: Array<() => void> = [];
+			readonly headers: Record<string, string> = {};
 			responseText = "";
 			responseType = "";
 			status = 0;
@@ -401,6 +405,9 @@ class FakeWebApp {
 			}
 			open(_method: string, requestUrl: string): void {
 				this.url = requestUrl;
+			}
+			setRequestHeader(name: string, value: string): void {
+				this.headers[name] = value;
 			}
 			send(): void {
 				answer(this);
@@ -763,17 +770,21 @@ class FakeWebApp {
 			"GET",
 			`/i/api/graphql/Qid${this.requests.length}x/${operation}?variables=${encodeURIComponent(JSON.stringify(variables))}&features=%7B%7D`,
 		);
+		// The app signs each request; a replay must carry the same header.
+		xhr.setRequestHeader("x-client-transaction-id", "synthetic-signature");
 		xhr.send();
 	}
 
 	private answer(xhr: {
 		finish: (status: number, body: string) => void;
+		headers: Record<string, string>;
 		url: string;
 	}): void {
 		const url = new URL(xhr.url, ORIGIN);
 		const operation = url.pathname.split("/").at(-1) ?? "";
 		const variables = JSON.parse(url.searchParams.get("variables") ?? "{}");
 		const request: AppRequest = {
+			headers: { ...xhr.headers },
 			operation,
 			cursor: typeof variables.cursor === "string" ? variables.cursor : "",
 			userId: typeof variables.userId === "string" ? variables.userId : null,
@@ -786,7 +797,14 @@ class FakeWebApp {
 			body: pages[operation]?.[request.cursor] ?? '{"data":{"viewer":{}}}',
 		};
 		const timeline = this.timeline;
-		if (timeline !== null && timeline.operation === operation) {
+		// Only the app's own next page advances its timeline. A replayed
+		// saved cursor asks for a page the app is not showing, so it leaves
+		// the app's scroll position and next cursor untouched.
+		if (
+			timeline !== null &&
+			timeline.operation === operation &&
+			request.cursor === timeline.cursor
+		) {
 			const entries: Array<{
 				content?: { cursorType?: string; entryType?: string; value?: string };
 			}> = [];
@@ -2797,29 +2815,109 @@ test("known region over the run budget: checkpoint advances, next run collects o
 	assert.equal(secondCursor.history.likes["bottom_cursor"], undefined);
 });
 
-test("re-reading pages before either a deep or missing known checkpoint spends a shared limit", async () => {
-	const known = Array.from({ length: 1_000 }, (_, i) => `19900000000000${2000 + i}`);
-	for (const checkpoint of [known[900], "1970000000000000001"]) {
-		const app = new FakeWebApp({ pages: deepLikePages([...known, ...DEEP_OLDER]) });
-		const state = deepLikesState({ known_walk_after_id: checkpoint, resume_after_id: known.at(-1) });
-		state.likes.head_ids = [known[0]!];
-		const h = harness(app, ["likes"], { state });
-		await collectXBrowser(h.ctx, FAST);
-		assert.ok(app.scrolls <= 160, `the shared 800-post bound stops 5-post pages (scrolls: ${app.scrolls})`);
-		assert.ok(h.skips().likes, "the bounded walk does not claim completion");
-		assert.deepEqual(h.ids("likes"), []);
-	}
+test("a checkpoint deeper than the run ceiling still collects older posts by replaying the saved bottom cursor", async () => {
+	// 1,000 known likes: the known-walk checkpoint at known[900] sits deeper
+	// than the 800-post shared ceiling, so re-walking from the top can never
+	// pass it. The saved bottom cursor (just below known[900]) is replayed
+	// after the top page instead, with no scroll re-walk of the known region
+	// above it; known posts it meets down to the anchor are still suppressed.
+	const known = Array.from(
+		{ length: 1_000 },
+		(_, i) => `19900000000000${2000 + i}`,
+	);
+	const app = new FakeWebApp({
+		pages: deepLikePages([...known, ...DEEP_OLDER]),
+	});
+	const state = deepLikesState({
+		bottom_cursor: "deep-bottom-180",
+		known_walk_after_id: known[900],
+		resume_after_id: known.at(-1),
+	});
+	state.likes.head_ids = [known[0]!];
+	const h = harness(app, ["likes"], { state });
+	await collectXBrowser(h.ctx, FAST);
+	assert.deepEqual(h.ids("likes"), DEEP_OLDER);
+	assert.deepEqual(h.skips(), {});
+	assert.equal(app.scrolls, 0, "the known region is not re-walked");
+	assert.deepEqual(
+		requestLog(app).filter((r) => r.startsWith("Likes")),
+		[
+			"Likes",
+			...Array.from({ length: 21 }, (_, i) => `Likes@deep-bottom-${180 + i}`),
+		],
+	);
+	const cursor = h.states()["likes"] as {
+		history: { likes: Record<string, unknown> };
+	};
+	assert.equal(cursor.history.likes["complete"], true);
+	assert.equal(cursor.history.likes["bottom_cursor"], undefined);
+});
+
+test("new top posts are read before the saved-cursor replay of older posts", async () => {
+	const newTop = "1990000000000000999";
+	const app = new FakeWebApp({
+		pages: deepLikePages([newTop, ...DEEP_KNOWN, ...DEEP_OLDER]),
+	});
+	const h = harness(app, ["likes"], {
+		state: deepLikesState({
+			bottom_cursor: "deep-bottom-89",
+			known_walk_after_id: DEEP_KNOWN.at(-1),
+		}),
+	});
+	await collectXBrowser(h.ctx, FAST);
+	assert.deepEqual(h.ids("likes"), [newTop, ...DEEP_OLDER]);
+	assert.deepEqual(h.skips(), {});
+	assert.equal(app.scrolls, 0);
+	const likes = app.requests.filter((r) => r.operation === "Likes");
+	assert.equal(likes[0]?.cursor, "", "the top page is read first");
+	assert.equal(
+		likes[1]?.cursor,
+		"deep-bottom-89",
+		"then the older walk replays",
+	);
+	// The replay carries the app's own request header, captured in the page.
+	assert.equal(
+		likes[1]?.headers["x-client-transaction-id"],
+		"synthetic-signature",
+	);
 });
 
 test("a stale saved bottom cursor falls back to the anchor walk and progresses", async () => {
 	const pages = deepLikePages([...DEEP_KNOWN, ...DEEP_OLDER]);
-	const h = harness(new FakeWebApp({ pages }), ["likes"], {
+	const app = new FakeWebApp({
+		pages,
+		respond: ({ cursor, operation }) =>
+			operation === "Likes" && cursor === "stale-expired-cursor"
+				? { status: 403, body: '{"errors":[{"code":353}]}' }
+				: undefined,
+	});
+	const h = harness(app, ["likes"], {
 		state: deepLikesState({
 			bottom_cursor: "stale-expired-cursor",
 			known_walk_after_id: DEEP_KNOWN.at(-1),
 		}),
 	});
-	await collectXBrowser(h.ctx, FAST);
+	const lines = await captureDiagnostics(() => collectXBrowser(h.ctx, FAST));
 	assert.deepEqual(h.ids("likes"), DEEP_OLDER);
 	assert.deepEqual(h.skips(), {});
+	// The saved cursor was tried once, rejected, and the fallback is visible
+	// in the coverage counts rather than silent.
+	assert.equal(
+		app.requests.filter((r) => r.cursor === "stale-expired-cursor").length,
+		1,
+	);
+	const counts = lines
+		.filter((line) =>
+			line.startsWith("[x_browser-diagnostic] coverage_counts "),
+		)
+		.map((line) => JSON.parse(line.slice(line.indexOf("{"))));
+	assert.ok(
+		counts.some((c) => c.rf === 1),
+		"the fallback is recorded",
+	);
+	const cursor = h.states()["likes"] as {
+		history: { likes: Record<string, unknown> };
+	};
+	assert.equal(cursor.history.likes["complete"], true);
+	assert.equal(cursor.history.likes["bottom_cursor"], undefined);
 });
