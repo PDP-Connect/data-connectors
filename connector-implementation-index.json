@@ -20450,7 +20450,7 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-				"version": "0.1.34",
+				"version": "0.1.35",
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
@@ -20509,10 +20509,10 @@
 				"streams": [
 					{
 						"name": "pages",
-						"description": "Notion pages and database items accessible to the integration.",
+						"description": "Notion pages and database items accessible to the integration, including each page's block text.",
 						"display": {
 							"label": "Your Notion pages",
-							"detail": "Page title, parent, archived flag, created/edited timestamps, URL. Block content (rich text) is fetched per-page separately."
+							"detail": "Page titles and text, parent, archived flag, created/edited timestamps and URL."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -20554,6 +20554,10 @@
 								},
 								"last_edited_by_id": {
 									"type": ["string", "null"]
+								},
+								"body_text": {
+									"type": ["string", "null"],
+									"description": "Plain text of the page's blocks in reading order; empty for a page with no text; null for an archived page, whose blocks are not read."
 								}
 							},
 							"required": ["id"]
@@ -20568,8 +20572,8 @@
 						"incremental": true,
 						"query": {
 							"search": {
-								"lexical_fields": ["title"],
-								"semantic_fields": ["title"]
+								"lexical_fields": ["title", "body_text"],
+								"semantic_fields": ["title", "body_text"]
 							},
 							"range_filters": {
 								"created_time": ["gte", "gt", "lte", "lt"]
@@ -20579,6 +20583,7 @@
 								"group_by_time": ["created_time"]
 							}
 						},
+						"required": true,
 						"coverage_strategy": "full_inventory",
 						"freshness_strategy": "scheduled_window"
 					},
