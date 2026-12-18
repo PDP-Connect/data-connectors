@@ -614,6 +614,12 @@ export interface XCollectOptions {
  */
 const historySchema = z.object({
 	resume_after_id: z.string().nullable().optional(),
+	// The collected post immediately above the resume anchor. Likes and
+	// bookmarks are ordered by when the person acted, not by post id, so
+	// this bounded second anchor is how a later run can tell the resume
+	// anchor was passed if that post was unliked or unbookmarked: the
+	// first post below the backup anchor is older history.
+	backup_anchor_id: z.string().nullable().optional(),
 	complete: z.boolean().optional(),
 	// X's own bottom pagination cursor from the deepest page this view read,
 	// kept (bounded) so a later run can continue the older walk from there
@@ -643,6 +649,7 @@ const cursorSchema = z.object({
 });
 interface ViewHistory {
 	resumeAfterId: string | null;
+	backupAnchorId: string | null;
 	complete: boolean;
 	bottomCursor: string | null;
 	knownWalkAfterId: string | null;
@@ -869,6 +876,12 @@ const VIEW_END_CODE: Readonly<Record<ViewEnd, string>> = {
 interface ViewOutcome {
 	/** Passed the stored resume anchor, so older posts may be emitted. */
 	anchorPassed: boolean;
+	/** Post immediately above the resume anchor this run leaves behind. */
+	backupAnchorId: string | null;
+	/** Met the stored backup anchor: the next post is below it. */
+	backupAnchorMet: boolean;
+	/** Last owner post read in this view, for the backup anchor. */
+	previousPostId: string | null;
 	/** Bottom cursor of the last page read, for the saved history. */
 	bottomCursor: string | null;
 	/** Furthest suppressed known post reached before the anchor. */
@@ -1315,10 +1328,17 @@ async function takeItem(
 	}
 	const history = plan.history.get(view.name) ?? {
 		resumeAfterId: null,
+		backupAnchorId: null,
 		complete: false,
 		bottomCursor: null,
 		knownWalkAfterId: null,
 	};
+	// The pinned post sits above the timeline whatever its age, so it is
+	// never the post above another post in walk order.
+	const previousPostId = pinned ? null : outcome.previousPostId;
+	if (!pinned) {
+		outcome.previousPostId = post.id;
+	}
 	// The pinned post sits above the timeline whatever its age, so it says
 	// nothing about where the already-collected posts begin.
 	if (!pinned && !plan.fullWalk && plan.known.has(post.id)) {
@@ -1330,8 +1350,14 @@ async function takeItem(
 		// History is incomplete: suppress what was already collected and
 		// keep scrolling toward the resume anchor instead of stopping.
 		creditKnown(run, history, outcome, post.id);
+		if (post.id === history.backupAnchorId) {
+			outcome.backupAnchorMet = true;
+		}
 		if (post.id === history.resumeAfterId) {
 			outcome.anchorPassed = true;
+			if (previousPostId !== null) {
+				outcome.backupAnchorId = previousPostId;
+			}
 		}
 		return null;
 	}
@@ -1355,28 +1381,53 @@ async function takeItem(
 		if (post.id === history.resumeAfterId) {
 			creditKnown(run, history, outcome, post.id);
 			outcome.anchorPassed = true;
+			if (previousPostId !== null) {
+				outcome.backupAnchorId = previousPostId;
+			}
+			return null;
+		}
+		if (post.id === history.backupAnchorId && !outcome.anchorPassed) {
+			// Already collected, and the resume anchor sat immediately
+			// below it when the backup was recorded.
+			creditKnown(run, history, outcome, post.id);
+			outcome.backupAnchorMet = true;
 			return null;
 		}
 		if (history.resumeAfterId !== null && !outcome.anchorPassed) {
-			// Between the stored head and the anchor everything was
-			// collected by an earlier run. Only a post newer than every
-			// stored head id (posts views; ids grow with time) or one met
-			// before any known head in a non-chronological view is new.
-			const storedHead = plan.stored.get(view.name) ?? [];
-			const newerThanHead =
+			// The anchor post may be gone (deleted, unliked or
+			// unbookmarked) while the checkpoint was still above it.
+			// Posts views are in post-id order, so any post with a
+			// numerically lower id than the anchor is below it. Likes
+			// and bookmarks are in action order, so there the first
+			// post below the backup anchor proves passage instead: a
+			// new like or bookmark lands at the top, never between the
+			// backup anchor and where the resume anchor sat.
+			const passedById =
 				(view.name === "originals" || view.name === "replies") &&
-				storedHead.length > 0 &&
-				storedHead.every((id) => byIdDescending(post.id, id) < 0);
-			if (outcome.sawKnown || !newerThanHead) {
-				if (
-					view.name !== "originals" &&
-					view.name !== "replies" &&
-					!outcome.sawKnown
-				) {
-					// Likes/bookmarks: new entries sit above the known head.
-				} else {
-					creditKnown(run, history, outcome, post.id);
-					return null;
+				byIdDescending(post.id, history.resumeAfterId) > 0;
+			if (outcome.backupAnchorMet || passedById) {
+				outcome.anchorPassed = true;
+			} else {
+				// Between the stored head and the anchor everything was
+				// collected by an earlier run. Only a post newer than every
+				// stored head id (posts views; ids grow with time) or one met
+				// before any known head in a non-chronological view is new.
+				const storedHead = plan.stored.get(view.name) ?? [];
+				const newerThanHead =
+					(view.name === "originals" || view.name === "replies") &&
+					storedHead.length > 0 &&
+					storedHead.every((id) => byIdDescending(post.id, id) < 0);
+				if (outcome.sawKnown || !newerThanHead) {
+					if (
+						view.name !== "originals" &&
+						view.name !== "replies" &&
+						!outcome.sawKnown
+					) {
+						// Likes/bookmarks: new entries sit above the known head.
+					} else {
+						creditKnown(run, history, outcome, post.id);
+						return null;
+					}
 				}
 			}
 		}
@@ -1391,6 +1442,10 @@ async function takeItem(
 	) {
 		// The anchor only moves down through posts this walk is collecting
 		// for the first time, never through the suppressed known region.
+		// The post above the new anchor is its backup anchor.
+		if (previousPostId !== null && previousPostId !== post.id) {
+			outcome.backupAnchorId = previousPostId;
+		}
 		outcome.resumeAfterId = post.id;
 	}
 	return null;
@@ -1447,7 +1502,12 @@ async function takeTimelinePage(
 			stored === undefined ||
 			stored.resumeAfterId === null ||
 			stored.knownWalkAfterId === null ||
-			stored.knownWalkAfterId === stored.resumeAfterId
+			stored.knownWalkAfterId === stored.resumeAfterId ||
+			// The checkpoint reached the backup anchor, so the saved cursor
+			// sits where the resume anchor was: below it is older history
+			// even if the anchor post itself is gone.
+			(stored.backupAnchorId !== null &&
+				stored.knownWalkAfterId === stored.backupAnchorId)
 		) {
 			outcome.anchorPassed = true;
 		}
@@ -1885,6 +1945,9 @@ async function openView(
 function emptyOutcome(view: ViewName | null = null): ViewOutcome {
 	return {
 		anchorPassed: false,
+		backupAnchorId: null,
+		backupAnchorMet: false,
+		previousPostId: null,
 		bottomCursor: null,
 		furthestKnownId: null,
 		passedKnownWalk: false,
@@ -2122,8 +2185,15 @@ function planStream(
 			NUMERIC_ID_RE.test(storedHistory.known_walk_after_id)
 				? storedHistory.known_walk_after_id
 				: null;
+		const backupAnchor =
+			typeof storedHistory?.backup_anchor_id === "string" &&
+			NUMERIC_ID_RE.test(storedHistory.backup_anchor_id) &&
+			storedHistory.backup_anchor_id !== anchor
+				? storedHistory.backup_anchor_id
+				: null;
 		history.set(view, {
 			resumeAfterId: anchor,
+			backupAnchorId: backupAnchor,
 			bottomCursor:
 				typeof storedHistory?.bottom_cursor === "string" &&
 				storedHistory.bottom_cursor.length <= 512
@@ -2186,6 +2256,7 @@ function nextCursor(
 	for (const view of plan.stored.keys()) {
 		const stored = plan.history.get(view) ?? {
 			resumeAfterId: null,
+			backupAnchorId: null,
 			complete: false,
 			bottomCursor: null,
 			knownWalkAfterId: null,
@@ -2195,6 +2266,9 @@ function nextCursor(
 			// Not read this run: keep its backfill state untouched.
 			history[view] = {
 				resume_after_id: stored.resumeAfterId,
+				...(stored.backupAnchorId === null
+					? {}
+					: { backup_anchor_id: stored.backupAnchorId }),
 				complete: stored.complete,
 				...(stored.bottomCursor === null
 					? {}
@@ -2226,16 +2300,57 @@ function nextCursor(
 		// Never move the checkpoint back up: a run cut short above the
 		// stored checkpoint keeps the deeper one.
 		const knownWalkAfterId =
-			(reachedEnd && outcome.failure === null) || outcome.anchorPassed
+			(reachedEnd && outcome.failure === null) ||
+			outcome.anchorPassed ||
+			// With no stored anchor every post this run read was new, so
+			// there is no known region to resume past; a checkpoint here
+			// would read as "anchor not reached" next to the anchor this
+			// run sets, and the replay would never pass it.
+			stored.resumeAfterId === null
 				? null
 				: outcome.furthestKnownId !== null &&
 						(stored.knownWalkAfterId === null || outcome.passedKnownWalk)
 					? outcome.furthestKnownId
 					: stored.knownWalkAfterId;
+		// A stored anchor that was neither met nor passed (deleted,
+		// unliked or unbookmarked above the checkpoint) must never read
+		// as complete: older history below it is still unread.
+		const anchorUnpassed =
+			!plan.fullWalk &&
+			!stored.complete &&
+			stored.resumeAfterId !== null &&
+			!outcome.anchorPassed;
+		const complete =
+			reachedEnd &&
+			outcome.failure === null &&
+			outcome.unreadable === 0 &&
+			!anchorUnpassed;
+		// The walk reached the end of the list without meeting the anchor,
+		// so the anchor post is gone. With no backup anchor to pass it by
+		// (a cursor saved before backup anchors), drop the dead anchor:
+		// the next run re-reads the known region as new, records a backup
+		// anchor as it goes, and collects the older posts below where the
+		// anchor sat instead of staying incomplete forever.
+		const anchorMissing =
+			anchorUnpassed &&
+			outcome.end === "exhausted" &&
+			outcome.failure === null &&
+			outcome.unreadable === 0 &&
+			plan.since === null &&
+			plan.until === null;
+		const resumeAfterId = anchorMissing
+			? null
+			: (outcome.resumeAfterId ?? stored.resumeAfterId);
+		const backupAnchorId =
+			complete || resumeAfterId === null
+				? null
+				: (outcome.backupAnchorId ?? stored.backupAnchorId);
 		history[view] = {
-			resume_after_id: outcome.resumeAfterId ?? stored.resumeAfterId,
-			complete:
-				reachedEnd && outcome.failure === null && outcome.unreadable === 0,
+			resume_after_id: resumeAfterId,
+			...(backupAnchorId === null || backupAnchorId === resumeAfterId
+				? {}
+				: { backup_anchor_id: backupAnchorId }),
+			complete,
 			// Bounded resume state: one bottom cursor and one known-walk
 			// checkpoint per view, cleared once the history completes. The
 			// bottom cursor is the deepest page read, replayed next run; a

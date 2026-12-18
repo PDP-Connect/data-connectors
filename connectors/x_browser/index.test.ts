@@ -2253,6 +2253,7 @@ test("a view stops at its cap and the stream stays partial with a resume anchor"
 			history: {
 				likes: {
 					resume_after_id: LIKE_IDS[2],
+					backup_anchor_id: LIKE_IDS[1],
 					complete: false,
 					bottom_cursor: "synthetic-likes-bottom-1",
 				},
@@ -2920,4 +2921,102 @@ test("a stale saved bottom cursor falls back to the anchor walk and progresses",
 	};
 	assert.equal(cursor.history.likes["complete"], true);
 	assert.equal(cursor.history.likes["bottom_cursor"], undefined);
+});
+
+test("a deleted posts resume anchor is passed by post id and older posts are collected", async () => {
+	// The resume anchor (a post id above every fixture original) was
+	// deleted while history was still incomplete. Posts are in id order, so
+	// the first post below it that is not already collected is older
+	// history and is read, not suppressed.
+	const h = harness(new FakeWebApp(), ["posts"], {
+		state: {
+			posts: {
+				head_ids: ["1990000000000000105"],
+				reply_head_ids: [],
+				requested_since: null,
+				requested_until: null,
+				history: {
+					originals: {
+						resume_after_id: "1990000000000000203",
+						complete: false,
+					},
+					replies: { resume_after_id: null, complete: true },
+				},
+			},
+		},
+	});
+	await collectXBrowser(h.ctx, FAST);
+	for (const id of [
+		"1990000000000000104",
+		"1990000000000000103",
+		"1990000000000000102",
+	]) {
+		assert.ok(h.ids("posts").includes(id));
+	}
+	assert.ok(!h.ids("posts").includes("1990000000000000105"));
+	const cursor = h.states()["posts"] as {
+		history: { originals: Record<string, unknown> };
+	};
+	assert.equal(cursor.history.originals["complete"], true);
+	assert.equal(
+		cursor.history.originals["resume_after_id"],
+		"1990000000000000102",
+	);
+});
+
+test("an unliked likes resume anchor is passed by its backup anchor and older likes are collected", async () => {
+	// The anchor (the deepest known like) was unliked while the
+	// known-walk checkpoint was still above it, so replay never meets
+	// it. Likes are in action order, not id order: passage is proven by
+	// the backup anchor recorded immediately above the anchor, and the
+	// first post below it is older history.
+	const app = new FakeWebApp({
+		pages: deepLikePages([...DEEP_KNOWN.slice(0, -1), ...DEEP_OLDER]),
+	});
+	const h = harness(app, ["likes"], {
+		state: deepLikesState({
+			bottom_cursor: "deep-bottom-80",
+			known_walk_after_id: DEEP_KNOWN[400],
+			backup_anchor_id: DEEP_KNOWN.at(-2),
+		}),
+	});
+	await collectXBrowser(h.ctx, FAST);
+	assert.deepEqual(h.ids("likes"), DEEP_OLDER);
+	assert.deepEqual(h.skips(), {});
+	const cursor = h.states()["likes"] as {
+		history: { likes: Record<string, unknown> };
+	};
+	assert.equal(cursor.history.likes["complete"], true);
+	assert.equal(cursor.history.likes["resume_after_id"], DEEP_OLDER.at(-1));
+});
+
+test("a missing likes anchor with no backup anchor never completes early and later runs collect older", async () => {
+	// A cursor saved before backup anchors: the anchor was unliked above
+	// the checkpoint and nothing proves passage, so the view must stay
+	// incomplete (never complete with older history unread), drop the
+	// dead anchor, and collect the older likes on later runs.
+	const pages = deepLikePages([...DEEP_KNOWN.slice(0, -1), ...DEEP_OLDER]);
+	let state = deepLikesState({
+		bottom_cursor: "deep-bottom-80",
+		known_walk_after_id: DEEP_KNOWN[400],
+	});
+	const collected: unknown[] = [];
+	let complete = false;
+	for (let run = 0; run < 12 && !complete; run += 1) {
+		const h = harness(new FakeWebApp({ pages }), ["likes"], { state });
+		await collectXBrowser(h.ctx, FAST);
+		collected.push(...h.ids("likes"));
+		const cursor = h.states()["likes"] as {
+			history: { likes: Record<string, unknown> };
+		};
+		complete = cursor.history.likes["complete"] === true;
+		if (run === 0) {
+			assert.deepEqual(h.ids("likes"), []);
+			assert.equal(complete, false);
+			assert.equal(cursor.history.likes["resume_after_id"], null);
+		}
+		state = h.states() as typeof state;
+	}
+	assert.ok(DEEP_OLDER.every((id) => collected.includes(id)));
+	assert.equal(complete, true);
 });
