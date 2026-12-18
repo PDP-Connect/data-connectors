@@ -729,6 +729,7 @@
 		"manifest": {
 			"connector_key": "polar-flow",
 			"reason_display_messages": {
+				"polar_flow_heart_rate_deferred": "Polar Flow will collect the remaining heart rate samples on a later sync.",
 				"collection_interrupted": "Polar Flow stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
 				"sign_in_required": "Polar Flow needs you to sign in again before this can continue.",
 				"source_limit_reached": "This run read as much Polar Flow history as one run allows. The next run continues from where this one stopped.",

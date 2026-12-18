@@ -436,30 +436,106 @@ test("details in a shape the connector cannot read ship the session without samp
 	);
 });
 
-test("past the heart rate budget, sessions ship without samples and no details are asked", async () => {
-	const s = site();
-	const { ctx, out } = context(
-		s,
+test("a heart-rate budget stop saves older debt and the next run emits its samples once", async () => {
+	const firstSite = site();
+	const ranges = { training_sessions: { since: "2026-11-01" } };
+	const first = context(firstSite, ["training_sessions"], {}, ranges);
+	await collectPolarFlow(
+		first.ctx,
+		{ sleep: instant, heartRateBudgetMs: 0 },
+		NOW,
+	);
+	const saved = stateOf(first.out, "training_sessions") as
+		| { heart_rate_pending?: Array<{ id: number; day: string }> }
+		| undefined;
+	assert.equal(saved?.heart_rate_pending?.length, 1);
+	assert.equal(
+		firstSite.fetches.filter((f) => f.url.endsWith("/details")).length,
+		0,
+	);
+	assert.ok(
+		!recordsOf(first.out, "training_sessions").some(
+			(row) => row.id === "8349588454",
+		),
+		"a budget stop must not replace an earlier sample series with null",
+	);
+	assert.equal(
+		skipsOf(first.out).find(
+			(m) => m.reason === "polar_flow_heart_rate_deferred",
+		)?.type,
+		"SKIP_RESULT",
+	);
+
+	const secondSite = site();
+	const second = context(
+		secondSite,
 		["training_sessions"],
-		{},
-		{ training_sessions: { since: "2026-11-01" } },
+		{ training_sessions: saved },
+		ranges,
 	);
-	await collectPolarFlow(ctx, { sleep: instant, heartRateBudgetMs: 0 }, NOW);
-	const rows = recordsOf(out, "training_sessions");
-	assert.equal(rows.length, 2);
-	assert.equal(rows[0]?.max_heart_rate_bpm, 176);
-	assert.equal(rows[0]?.heart_rate_samples, null);
-	assert.equal(s.fetches.filter((f) => f.url.endsWith("/details")).length, 0);
-	assert.deepEqual(skipsOf(out), []);
-	const progress = out.messages.find(
-		(m) =>
-			m.type === "PROGRESS" &&
-			String(m.message).includes("time for heart rate ran out"),
+	await collectPolarFlow(
+		second.ctx,
+		{ sleep: instant },
+		new Date("2027-02-03T12:00:00.000Z"),
 	);
-	assert.equal(progress?.count, 1);
+	const record = recordsOf(second.out, "training_sessions").filter(
+		(row) => row.id === "8349588454",
+	);
+	assert.equal(record.length, 1);
+	assert.ok(Array.isArray(record[0]?.heart_rate_samples));
+	assert.equal(
+		secondSite.fetches.filter((f) => f.url.endsWith("/details")).length,
+		1,
+	);
+	assert.equal(
+		skipsOf(second.out).some(
+			(m) => m.reason === "polar_flow_heart_rate_deferred",
+		),
+		false,
+	);
 });
 
-test("sessions older than the recent heart rate days ship without samples and no details are asked", async () => {
+test("a legacy partial history walk replays its older heart-rate prefix", async () => {
+	const legacy = {
+		next_day: "2027-02-04",
+		floor: "2027-01-30",
+		history_day: "2026-11-15",
+		history_floor: "2026-10-01",
+	};
+	const s = site();
+	const { ctx, out } = context(s, ["training_sessions"], { training_sessions: legacy }, {
+		training_sessions: { since: "2026-10-01" },
+	});
+	await collectPolarFlow(ctx, { sleep: instant }, new Date("2027-02-03T12:00:00Z"));
+	const old = recordsOf(out, "training_sessions").find((r) => r.id === "8349588454");
+	assert.ok(Array.isArray(old?.heart_rate_samples));
+	assert.equal(readCursor(stateOf(out, "training_sessions")).heart_rate_version, 1);
+});
+
+test("a combined training calendar and sample stop saves progress for the next sync", async () => {
+	const firstSite = site();
+	const first = context(firstSite, ["training_sessions"]);
+	await collectPolarFlow(first.ctx, { sleep: instant, heartRateBudgetMs: 0 }, NOW);
+	assert.equal(firstSite.fetches.filter((f) => f.url === "/api/training/history").length, 40);
+	const saved = readCursor(stateOf(first.out, "training_sessions"));
+	assert.ok(saved.history_day && saved.history_day > "2011-01-01");
+	assert.deepEqual(saved.heart_rate_pending, [{ id: 8349588454, day: "2026-11-03" }]);
+	assert.deepEqual(
+		skipsOf(first.out).map((m) => [m.reason, m.recovery_hint]),
+		[["polar_flow_heart_rate_deferred", { action: "retry_by_runtime", retryable: true }]],
+	);
+
+	const second = context(site(), ["training_sessions"], { training_sessions: saved });
+	await collectPolarFlow(second.ctx, { sleep: instant }, new Date("2027-02-03T12:00:00Z"));
+	const next = readCursor(stateOf(second.out, "training_sessions"));
+	assert.ok(next.history_day && next.history_day > saved.history_day);
+	assert.equal(next.heart_rate_pending, undefined);
+	const old = recordsOf(second.out, "training_sessions").find((r) => r.id === "8349588454");
+	assert.ok(Array.isArray(old?.heart_rate_samples));
+	assert.deepEqual(skipsOf(second.out).map((m) => m.reason), ["polar_flow_heart_rate_deferred"]);
+});
+
+test("sessions more than 90 days old still get their recorded heart rate samples", async () => {
 	const s = site();
 	const { ctx, out } = context(
 		s,
@@ -475,13 +551,8 @@ test("sessions older than the recent heart rate days ship without samples and no
 	);
 	const rows = recordsOf(out, "training_sessions");
 	assert.equal(rows.length, 2);
-	assert.equal(rows[0]?.heart_rate_samples, null);
-	assert.equal(s.fetches.filter((f) => f.url.endsWith("/details")).length, 0);
-	const progress = out.messages.find(
-		(m) =>
-			m.type === "PROGRESS" && String(m.message).includes("older than 90 days"),
-	);
-	assert.equal(progress?.count, 1);
+	assert.ok(Array.isArray(rows[0]?.heart_rate_samples));
+	assert.equal(s.fetches.filter((f) => f.url.endsWith("/details")).length, 1);
 });
 
 test("an empty details answer is a session without samples, not a bad shape", async () => {
@@ -746,7 +817,10 @@ test("collects every stream from the fixtures, with a cursor at the owner's tomo
 	// than one run, so every range stream says it is not complete yet.
 	assert.deepEqual(
 		skipsOf(out).map((m) => [m.stream, m.reason]),
-		ALL.slice(1).map((stream) => [stream, "source_limit_reached"]),
+		ALL.slice(1).map((stream) => [
+			stream,
+			stream === "training_sessions" ? "polar_flow_heart_rate_deferred" : "source_limit_reached",
+		]),
 	);
 
 	const [profile] = recordsOf(out, "profile");
@@ -895,6 +969,7 @@ test("an unreadable session holds the cursor at its window, reports it, and the 
 			next_day: "2026-11-01",
 			floor: "2026-10-01",
 			held_at: "2026-11-01",
+			heart_rate_version: 1,
 		});
 		// Not a clean success: the stream says records were dropped, naming fields, not values.
 		const [skip] = skipsOf(out);
@@ -933,6 +1008,7 @@ test("a hold is retried once: the next run at the same day moves the cursor past
 	assert.deepEqual(stateOf(out, "training_sessions"), {
 		next_day: "2026-11-06",
 		floor: "2026-10-01",
+		heart_rate_version: 1,
 	});
 	// Still reported, so the drop is visible, but no longer pinning the stream.
 	assert.equal(skipsOf(out)[0]?.reason, "source_unreadable");
@@ -949,6 +1025,7 @@ test("a hold is retried once: the next run at the same day moves the cursor past
 		next_day: "2026-11-01",
 		floor: "2026-10-01",
 		held_at: "2026-11-01",
+		heart_rate_version: 1,
 	});
 });
 
@@ -969,6 +1046,7 @@ test("a clean run clears an old hold", async () => {
 	assert.deepEqual(stateOf(out, "training_sessions"), {
 		next_day: "2026-11-06",
 		floor: "2026-10-01",
+		heart_rate_version: 1,
 	});
 	assert.deepEqual(skipsOf(out), []);
 });
@@ -1238,6 +1316,7 @@ test("a grant ending before the floor reads its older days without moving the re
 	assert.deepEqual(stateOf(out, "training_sessions"), {
 		next_day: "2026-11-06",
 		floor: "2026-11-01",
+		heart_rate_version: 1,
 	});
 });
 
