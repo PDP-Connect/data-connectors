@@ -35,6 +35,7 @@ import {
 	channelsSchema,
 	dmReadStatesSchema,
 	filesSchema,
+	messagesSchema,
 	remindersSchema,
 	starsSchema,
 	userGroupsSchema,
@@ -312,6 +313,103 @@ test("buildMessageRecord: pulls counts + thread + reactions from blob", () => {
 	assert.deepEqual(rec.pinned_to, ["C1"]);
 	assert.equal(rec.metadata_event_type, "app_posted");
 	assert.equal(rec.edited_ts, "1713999991.000000");
+});
+
+function displayTextRecord(blob: unknown, text: string | null = null) {
+	const row = {
+		...messageRowFromFixture(),
+		TXT: text,
+		DATA: JSON.stringify(blob),
+	};
+	return buildMessageRecord(parseMessageRow(row, "2026-04-22T00:00:00.000Z"));
+}
+
+test("message display text reads Slack rich-text blocks, context and mentions in order", () => {
+	const { bot } = JSON.parse(readFixture("message-display-text.json"));
+	const record = displayTextRecord(bot);
+	assert.equal(record.text, "");
+	assert.equal(
+		record.display_text,
+		[
+			"Deploy ready",
+			"Ask <@U123> in <#C123> and open the checklist :rocket:",
+			"Run tests",
+			"Publish report",
+			"Quality checked",
+			"Review open",
+			"Updated at noon",
+		].join("\n"),
+	);
+	assert.ok(messagesSchema.safeParse(record).success);
+});
+
+test("message display text reads attachment prose, de-duplicates it and drops URL-only noise", () => {
+	const { unfurl } = JSON.parse(readFixture("message-display-text.json"));
+	assert.equal(
+		displayTextRecord(unfurl).display_text,
+		"Shared article\nA useful guide\nIt explains deployments.\nOnly readable fallback",
+	);
+	assert.equal(
+		displayTextRecord({
+			attachments: [{ fallback: "<https://example.invalid/media>" }],
+		}).display_text,
+		null,
+	);
+});
+
+test("message display text is null when its words already appear in text", () => {
+	const { duplicate } = JSON.parse(readFixture("message-display-text.json"));
+	assert.equal(displayTextRecord(duplicate).display_text, null);
+	assert.equal(displayTextRecord({}, "A normal message").display_text, null);
+	assert.equal(
+		displayTextRecord(
+			{
+				blocks: [
+					{
+						type: "section",
+						text: { type: "plain_text", text: "Extra detail" },
+					},
+				],
+			},
+			"A normal message",
+		).display_text,
+		"Extra detail",
+	);
+});
+
+test("message display text ignores top-level Slack formatting when comparing the words", () => {
+	const blocks = [
+		{ type: "header", text: { type: "plain_text", text: "Release ready" } },
+	];
+	assert.equal(
+		displayTextRecord({ blocks }, "*Release ready*").display_text,
+		null,
+	);
+});
+
+test("message display text preserves bare rich links, is safe and truncates at a whole word", () => {
+	const record = displayTextRecord({
+		blocks: [
+			{
+				type: "rich_text",
+				elements: [
+					{
+						type: "rich_text_section",
+						elements: [
+							{ type: "link", url: "https://example.invalid/detail" },
+							{ type: "text", text: `\u0000 ${"whole ".repeat(900)}` },
+						],
+					},
+				],
+			},
+		],
+	});
+	assert.equal(typeof record.display_text, "string");
+	const display = String(record.display_text);
+	assert.ok(display.startsWith("https://example.invalid/detail whole"));
+	assert.ok(display.length <= 4000);
+	assert.match(display, / whole$/);
+	assert.ok(messagesSchema.safeParse(record).success);
 });
 
 function messageRecordWithReactions(reactions: unknown) {

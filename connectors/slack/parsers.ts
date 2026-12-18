@@ -7,6 +7,7 @@
 // in index.ts.
 
 import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { slackDisplayText } from "./message-display-text.ts";
 import type { DmReadState } from "./slack-api.ts";
 import type {
 	CanvasRow,
@@ -363,7 +364,8 @@ function messageContentCounts(parsed: ParsedMessage): Record<string, unknown> {
 }
 
 export function buildMessageRecord(parsed: ParsedMessage): RecordData {
-	const { blob: d, row: r, channelId, messageId, sentAt, ts } = parsed;
+	const { attachments, blob: d, row: r, channelId, messageId, sentAt, ts } = parsed;
+	const text = r.TXT ?? d.text ?? null;
 	return {
 		id: messageId,
 		channel_id: channelId,
@@ -374,7 +376,8 @@ export function buildMessageRecord(parsed: ParsedMessage): RecordData {
 		ts,
 		sent_at: sentAt,
 		...messageThreadFields(parsed),
-		text: r.TXT ?? d.text ?? null,
+		text,
+		display_text: slackDisplayText(text, d.blocks, attachments),
 		edited_ts: d.edited?.ts || null,
 		edited_by: d.edited?.user || null,
 		...messageContentCounts(parsed),
