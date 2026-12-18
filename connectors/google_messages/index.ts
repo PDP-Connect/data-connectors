@@ -513,10 +513,22 @@ async function fetchChatMessages(
 	return [...messages.values()];
 }
 
-/** Fetch all local archive conversations, then read each message range. */
-export async function fetchAndParseGmcliMessages(
-	invoke: GmcliInvoker = runGmcli,
-	range: ArchiveScope = {},
+/**
+ * Read conversations one at a time, handing each conversation's messages
+ * to `onConversation` (and awaiting it) before querying the next one, so
+ * peak memory is bounded by the largest single conversation rather than
+ * the whole archive. A conversation is fetched in full before the
+ * callback runs: if its query fails, no records or state for that
+ * conversation have been emitted, while earlier conversations' emissions
+ * stand. Errors from the callback itself propagate to the caller.
+ */
+export async function streamGmcliConversations(
+	invoke: GmcliInvoker,
+	range: ArchiveScope,
+	onConversation: (
+		chat: ParsedGmcliChat,
+		messages: ParsedGmcliMessage[],
+	) => Promise<void>,
 ): Promise<GmcliFetchOutcome> {
 	let chats: ParsedGmcliChat[] = [];
 	for (let limit = INITIAL_CHAT_PROBE; ; limit = growLimit(limit)) {
@@ -544,18 +556,35 @@ export async function fetchAndParseGmcliMessages(
 		if (chats.length < limit) break;
 	}
 
-	const parsed: ParsedGmcliMessage[] = [];
 	for (const chat of sortChatsByRecency(chats)) {
+		let messages: ParsedGmcliMessage[];
 		try {
-			const result = await fetchChatMessages(invoke, chat, range);
-			for (const row of result) parsed.push(row);
+			messages = await fetchChatMessages(invoke, chat, range);
 		} catch (err) {
 			return {
 				reason: "gmcli_query_failed",
 				message: err instanceof Error ? err.message : String(err),
 			};
 		}
+		await onConversation(chat, messages);
 	}
+	return {};
+}
+
+/** Fetch all local archive conversations, then read each message range. */
+export async function fetchAndParseGmcliMessages(
+	invoke: GmcliInvoker = runGmcli,
+	range: ArchiveScope = {},
+): Promise<GmcliFetchOutcome> {
+	const parsed: ParsedGmcliMessage[] = [];
+	const outcome = await streamGmcliConversations(
+		invoke,
+		range,
+		async (_chat, messages) => {
+			for (const row of messages) parsed.push(row);
+		},
+	);
+	if (outcome.reason) return outcome;
 	return { parsed };
 }
 
@@ -597,7 +626,51 @@ export async function collect(
 		});
 		return;
 	}
-	const outcome = await fetchAndParseGmcliMessages(invoke, scope);
+	// Stream conversation by conversation: each conversation's records
+	// are emitted, then a STATE covering exactly the records emitted so
+	// far, before the next conversation is even queried. The cursor is
+	// seeded from the prior STATE and only ever grows (carry-forward, no
+	// pruning), so each per-conversation STATE is a superset of the last
+	// and the runtime's last-wins projection keeps the furthest progress.
+	// If conversation N fails, conversations before N keep their records
+	// and saved progress, N emits nothing, and the next run resumes by
+	// re-reading the archive with those fingerprints already saved.
+	const cursor = openFingerprintCursor(state.messages);
+	let considered = 0;
+	let covered = 0;
+	let emitted = 0;
+	const outcome = await streamGmcliConversations(
+		invoke,
+		scope,
+		async (_chat, messages) => {
+			considered += messages.length;
+			let chatEmitted = 0;
+			for (const message of messages) {
+				const record = { ...message };
+				if (!validateRecord("messages", record).ok) {
+					continue;
+				}
+				covered += 1;
+				if (cursor.shouldEmit(record)) {
+					await emitRecord("messages", record);
+					emitted += 1;
+					chatEmitted += 1;
+				}
+			}
+			// Records always precede the STATE that covers them. A
+			// conversation with nothing new needs no STATE: the prior
+			// checkpoint already covers its unchanged records, and
+			// skipping it avoids re-serializing the whole fingerprint
+			// map for every unchanged conversation.
+			if (chatEmitted > 0) {
+				await emit({
+					type: "STATE",
+					stream: "messages",
+					cursor: { fingerprints: cursor.toState() },
+				});
+			}
+		},
+	);
 
 	if (outcome.reason) {
 		// outcome.reason/outcome.message are flat fields on GmcliFetchOutcome
@@ -620,10 +693,7 @@ export async function collect(
 		return;
 	}
 
-	const parsed = outcome.parsed ?? [];
-	// The fingerprint suppresses unchanged rows, including a shared timestamp
-	// bucket re-read at a page boundary.
-	const cursor = openFingerprintCursor(state.messages);
+	const parsed = { length: considered };
 
 	connectorDiagnostic("google_messages", "emit_started", {
 		phase: "emit",
@@ -637,19 +707,6 @@ export async function collect(
 	// drops a record that fails its shape check, so a message the validator
 	// rejects was weighed but never accounted for — counting it would let a
 	// schema drift that discards every message still report full coverage.
-	let covered = 0;
-	let emitted = 0;
-	for (const message of parsed) {
-		const record = { ...message };
-		if (!validateRecord("messages", record).ok) {
-			continue;
-		}
-		covered += 1;
-		if (cursor.shouldEmit(record)) {
-			await emitRecord("messages", record);
-			emitted += 1;
-		}
-	}
 	connectorDiagnostic("google_messages", "emit_finished", {
 		phase: "emit",
 		pass: "emit",
