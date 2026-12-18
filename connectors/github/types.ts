@@ -169,7 +169,11 @@ export interface GitHubPinnedRepoNode {
 	description?: string | null;
 	forkCount?: number | null;
 	id?: string;
-	languages?: { nodes?: Array<{ name?: string } | null> } | null;
+	languages?: {
+		nodes?: Array<{ name?: string } | null>;
+		totalCount?: number;
+		pageInfo?: { hasNextPage?: boolean };
+	} | null;
 	name?: string;
 	nameWithOwner?: string;
 	stargazerCount?: number | null;
