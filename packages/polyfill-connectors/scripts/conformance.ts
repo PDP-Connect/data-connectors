@@ -211,6 +211,18 @@ function checkPilotFixture(connector: string): Step {
 	};
 }
 
+/** The mock-mutation step when the checker produced no result at all. */
+export function mockMutationNoResultStep(connector: string): Step {
+	return {
+		advisory: true,
+		detail: "no result",
+		mockMutationInconclusive: true,
+		name: "mock mutation",
+		nextAction: `run \`node --import tsx scripts/mock-mutation-check.ts --connector=${connector}\` directly to see why it produced no result for this connector`,
+		verdict: "UNKNOWN",
+	};
+}
+
 function checkMockMutation(connector: string): Step {
 	try {
 		const out = execFileSync(
@@ -227,13 +239,7 @@ function checkMockMutation(connector: string): Step {
 		const parsed = JSON.parse(out) as ConnectorMutationResult[];
 		const [first] = parsed;
 		if (!first) {
-			return {
-				advisory: true,
-				detail: "no result",
-				mockMutationInconclusive: true,
-				name: "mock mutation",
-				verdict: "UNKNOWN",
-			};
+			return mockMutationNoResultStep(connector);
 		}
 		const { verdict } = first;
 		const inconclusive = first.inconclusive.length > 0;
