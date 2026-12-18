@@ -495,6 +495,46 @@ test("a heart-rate budget stop saves older debt and the next run emits its sampl
 	);
 });
 
+test("a legacy partial history walk replays its older heart-rate prefix", async () => {
+	const legacy = {
+		next_day: "2027-02-04",
+		floor: "2027-01-30",
+		history_day: "2026-11-15",
+		history_floor: "2026-10-01",
+	};
+	const s = site();
+	const { ctx, out } = context(s, ["training_sessions"], { training_sessions: legacy }, {
+		training_sessions: { since: "2026-10-01" },
+	});
+	await collectPolarFlow(ctx, { sleep: instant }, new Date("2027-02-03T12:00:00Z"));
+	const old = recordsOf(out, "training_sessions").find((r) => r.id === "8349588454");
+	assert.ok(Array.isArray(old?.heart_rate_samples));
+	assert.equal(readCursor(stateOf(out, "training_sessions")).heart_rate_version, 1);
+});
+
+test("a combined training calendar and sample stop saves progress for the next sync", async () => {
+	const firstSite = site();
+	const first = context(firstSite, ["training_sessions"]);
+	await collectPolarFlow(first.ctx, { sleep: instant, heartRateBudgetMs: 0 }, NOW);
+	assert.equal(firstSite.fetches.filter((f) => f.url === "/api/training/history").length, 40);
+	const saved = readCursor(stateOf(first.out, "training_sessions"));
+	assert.ok(saved.history_day && saved.history_day > "2011-01-01");
+	assert.deepEqual(saved.heart_rate_pending, [{ id: 8349588454, day: "2026-11-03" }]);
+	assert.deepEqual(
+		skipsOf(first.out).map((m) => [m.reason, m.recovery_hint]),
+		[["polar_flow_heart_rate_deferred", { action: "retry_by_runtime", retryable: true }]],
+	);
+
+	const second = context(site(), ["training_sessions"], { training_sessions: saved });
+	await collectPolarFlow(second.ctx, { sleep: instant }, new Date("2027-02-03T12:00:00Z"));
+	const next = readCursor(stateOf(second.out, "training_sessions"));
+	assert.ok(next.history_day && next.history_day > saved.history_day);
+	assert.equal(next.heart_rate_pending, undefined);
+	const old = recordsOf(second.out, "training_sessions").find((r) => r.id === "8349588454");
+	assert.ok(Array.isArray(old?.heart_rate_samples));
+	assert.deepEqual(skipsOf(second.out).map((m) => m.reason), ["polar_flow_heart_rate_deferred"]);
+});
+
 test("sessions more than 90 days old still get their recorded heart rate samples", async () => {
 	const s = site();
 	const { ctx, out } = context(
@@ -777,7 +817,10 @@ test("collects every stream from the fixtures, with a cursor at the owner's tomo
 	// than one run, so every range stream says it is not complete yet.
 	assert.deepEqual(
 		skipsOf(out).map((m) => [m.stream, m.reason]),
-		ALL.slice(1).map((stream) => [stream, "source_limit_reached"]),
+		ALL.slice(1).map((stream) => [
+			stream,
+			stream === "training_sessions" ? "polar_flow_heart_rate_deferred" : "source_limit_reached",
+		]),
 	);
 
 	const [profile] = recordsOf(out, "profile");

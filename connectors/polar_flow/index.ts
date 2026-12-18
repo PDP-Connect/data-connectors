@@ -1290,11 +1290,12 @@ async function finish(
 			message: `${walk.unreadable} record(s) unreadable.`,
 		});
 	}
+	const deferredTraining = stream === "training_sessions" && walk.deferred;
 	const reason: Reason | null = walk.failure
 		? walk.failure.reason
 		: walk.unreadable > 0
 			? "source_unreadable"
-			: walk.deferred
+			: walk.deferred && !deferredTraining
 				? "source_limit_reached"
 				: null;
 	if (reason) {
@@ -1319,13 +1320,18 @@ async function finish(
 				: {}),
 		});
 	}
-	if (samplesPending && !walk.failure && walk.unreadable === 0) {
+	if (
+		(deferredTraining || samplesPending) &&
+		!walk.failure &&
+		walk.unreadable === 0
+	) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream,
 			reason: "polar_flow_heart_rate_deferred",
-			message:
-				"Polar Flow will collect the remaining heart rate samples on a later sync.",
+			message: deferredTraining
+				? "Polar Flow will continue collecting training history on a later sync."
+				: "Polar Flow will collect the remaining heart rate samples on a later sync.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	}
@@ -1400,17 +1406,18 @@ export async function collectPolarFlow(
 				(prev.heart_rate_pending ?? []).map((entry) => [entry.id, entry]),
 			);
 		}
+		// Legacy cursors may have skipped samples in either their recent read or
+		// the prefix of an unfinished history walk. Schedule both ranges again.
+		const rescanTraining =
+			stream === "training_sessions" &&
+			prev.heart_rate_version === undefined &&
+			prev.floor !== undefined &&
+			(prev.history_day !== undefined || prev.floor < addDays(today, -89));
 		const planned = planDays(
 			prev,
 			today,
 			range,
-			ctx.collectionMode === "full_refresh" ||
-				(stream === "training_sessions" &&
-					prev.heart_rate_version === undefined &&
-					prev.floor !== undefined &&
-					prev.floor < addDays(today, -89) &&
-					prev.history_day === undefined &&
-					(range.until === undefined || range.until > prev.floor)),
+			ctx.collectionMode === "full_refresh" || rescanTraining,
 			PLANS[stream],
 		);
 		const release = {
@@ -1431,18 +1438,32 @@ export async function collectPolarFlow(
 				);
 		if (!stop) markHold(planned.cursor, walk);
 		let samplesPending = false;
+		let saved = planned.cursor;
 		if (stream === "training_sessions") {
 			await reportHeartRate(run);
-			planned.cursor.heart_rate_version = 1;
+			const incompleteRescan =
+				rescanTraining &&
+				(walk.failure || walk.unreadable > 0 || planned.segments.length === 0);
+			if (
+				incompleteRescan &&
+				prev.floor !== undefined &&
+				prev.next_day !== undefined
+			) {
+				// Keep the old position until the replacement schedule can be saved.
+				saved = { ...prev, floor: prev.floor, next_day: prev.next_day };
+			} else if (!incompleteRescan) {
+				saved.heart_rate_version = 1;
+			}
 			const pending = [...run.heartRatePending.values()];
-			if (pending.length > 0) planned.cursor.heart_rate_pending = pending;
+			if (pending.length > 0) saved.heart_rate_pending = pending;
+			else delete saved.heart_rate_pending;
 			samplesPending = pending.some(({ day }) => inHeartRateGrant(run, day));
 		}
 		await finish(
 			ctx,
 			stream,
 			walk,
-			planned.cursor,
+			saved,
 			issues[stream],
 			samplesPending,
 		);
