@@ -1,0 +1,5114 @@
+{
+ "declaration/amazon:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/amazon:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/amazon:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/amazon:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/amazon:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/amazon:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/amazon:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/amazon:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/amazon:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/amazon:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/amazon:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/amazon:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/amazon:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/amazon:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/amazon:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/amazon:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/amazon:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/amazon:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/amazon:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/amazon:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/amazon:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/anthropic-live:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/anthropic-live:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/anthropic-live:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/anthropic-live:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/anthropic-live:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/anthropic-live:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/anthropic-live:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/anthropic-live:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/anthropic-live:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/anthropic-live:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/anthropic-live:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/anthropic-live:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/anthropic-live:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/anthropic-live:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/anthropic-live:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/anthropic-live:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/anthropic-live:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/anthropic-live:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/anthropic-live:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/anthropic-live:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/anthropic-live:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/anthropic:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/anthropic:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/anthropic:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/anthropic:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/anthropic:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/anthropic:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/anthropic:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/anthropic:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/anthropic:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/anthropic:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/anthropic:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/anthropic:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/anthropic:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/anthropic:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/anthropic:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/anthropic:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/anthropic:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/anthropic:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/anthropic:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/anthropic:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/anthropic:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/apple-contacts:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/apple-contacts:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/apple-contacts:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/apple-contacts:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/apple-contacts:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/apple-contacts:5.3-5": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-1200"
+ },
+ "declaration/apple-contacts:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/apple-contacts:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/apple-contacts:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/apple-contacts:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/apple-contacts:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/apple-contacts:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/apple-contacts:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/apple-contacts:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/apple-contacts:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/apple-contacts:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/apple-contacts:5.R875-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-1200"
+ },
+ "declaration/apple-contacts:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/apple-contacts:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/apple-contacts:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/apple-contacts:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/apple-health:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/apple-health:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/apple-health:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/apple-health:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/apple-health:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/apple-health:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/apple-health:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/apple-health:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/apple-health:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/apple-health:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/apple-health:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/apple-health:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/apple-health:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/apple-health:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/apple-health:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/apple-health:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/apple-health:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/apple-health:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/apple-health:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/apple-health:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/apple-health:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/character-ai:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/character-ai:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/character-ai:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/character-ai:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/character-ai:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/character-ai:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/character-ai:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/character-ai:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/character-ai:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/character-ai:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/character-ai:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/character-ai:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/character-ai:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/character-ai:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/character-ai:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/character-ai:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/character-ai:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/character-ai:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/character-ai:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/character-ai:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/character-ai:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/chase:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/chase:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/chase:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/chase:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/chase:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/chase:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/chase:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/chase:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/chase:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/chase:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/chase:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/chase:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/chase:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/chase:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/chase:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/chase:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/chase:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/chase:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/chase:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/chase:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/chase:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/chatgpt:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/chatgpt:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/chatgpt:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/chatgpt:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/chatgpt:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/chatgpt:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/chatgpt:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/chatgpt:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/chatgpt:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/chatgpt:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/chatgpt:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/chatgpt:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/chatgpt:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/chatgpt:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/chatgpt:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/chatgpt:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/chatgpt:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/chatgpt:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/chatgpt:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/chatgpt:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/chatgpt:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/claude-code:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/claude-code:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/claude-code:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/claude-code:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/claude-code:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/claude-code:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/claude-code:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/claude-code:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/claude-code:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/claude-code:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/claude-code:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/claude-code:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/claude-code:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/claude-code:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/claude-code:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/claude-code:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/claude-code:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/claude-code:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/claude-code:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/claude-code:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/claude-code:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/codex:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/codex:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/codex:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/codex:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/codex:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/codex:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/codex:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/codex:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/codex:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/codex:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/codex:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/codex:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/codex:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/codex:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/codex:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/codex:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/codex:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/codex:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/codex:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/codex:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/codex:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/coros-browser:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/coros-browser:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/coros-browser:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/coros-browser:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/coros-browser:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/coros-browser:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/coros-browser:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/coros-browser:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/coros-browser:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/coros-browser:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/coros-browser:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/coros-browser:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/coros-browser:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/coros-browser:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/coros-browser:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/coros-browser:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/coros-browser:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/coros-browser:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/coros-browser:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/coros-browser:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/coros-browser:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/discord-browser:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/discord-browser:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/discord-browser:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/discord-browser:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/discord-browser:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/discord-browser:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/discord-browser:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/discord-browser:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/discord-browser:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/discord-browser:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/discord-browser:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/discord-browser:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/discord-browser:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/discord-browser:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/discord-browser:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/discord-browser:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/discord-browser:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/discord-browser:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/discord-browser:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/discord-browser:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/discord-browser:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/doordash:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/doordash:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/doordash:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/doordash:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/doordash:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/doordash:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/doordash:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/doordash:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/doordash:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/doordash:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/doordash:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/doordash:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/doordash:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/doordash:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/doordash:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/doordash:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/doordash:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/doordash:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/doordash:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/doordash:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/doordash:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/facebook:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/facebook:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/facebook:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/facebook:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/facebook:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/facebook:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/facebook:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/facebook:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/facebook:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/facebook:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/facebook:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/facebook:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/facebook:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/facebook:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/facebook:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/facebook:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/facebook:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/facebook:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/facebook:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/facebook:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/facebook:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/fitbit:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/fitbit:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/fitbit:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/fitbit:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/fitbit:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/fitbit:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/fitbit:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/fitbit:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/fitbit:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/fitbit:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/fitbit:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/fitbit:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/fitbit:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/fitbit:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/fitbit:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/fitbit:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/fitbit:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/fitbit:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/fitbit:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/fitbit:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/fitbit:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/garmin-browser:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/garmin-browser:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/garmin-browser:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/garmin-browser:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/garmin-browser:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/garmin-browser:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/garmin-browser:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/garmin-browser:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/garmin-browser:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/garmin-browser:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/garmin-browser:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/garmin-browser:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/garmin-browser:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/garmin-browser:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/garmin-browser:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/garmin-browser:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/garmin-browser:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/garmin-browser:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/garmin-browser:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/garmin-browser:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/garmin-browser:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/github-browser:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/github-browser:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/github-browser:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/github-browser:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/github-browser:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/github-browser:5.3-5": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-1200"
+ },
+ "declaration/github-browser:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/github-browser:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/github-browser:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/github-browser:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/github-browser:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/github-browser:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/github-browser:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/github-browser:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/github-browser:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/github-browser:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/github-browser:5.R875-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-1200"
+ },
+ "declaration/github-browser:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/github-browser:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/github-browser:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/github-browser:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/gmail:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/gmail:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/gmail:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/gmail:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/gmail:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/gmail:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/gmail:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/gmail:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/gmail:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/gmail:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/gmail:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/gmail:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/gmail:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/gmail:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/gmail:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/gmail:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/gmail:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/gmail:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/gmail:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/gmail:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/gmail:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/google-calendar:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-calendar:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-calendar:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/google-calendar:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/google-calendar:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-calendar:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-calendar:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/google-calendar:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-calendar:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-calendar:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-calendar:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-calendar:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/google-calendar:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/google-calendar:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/google-calendar:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-calendar:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/google-calendar:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-calendar:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/google-calendar:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/google-calendar:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/google-calendar:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/google-contacts:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-contacts:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-contacts:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/google-contacts:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/google-contacts:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-contacts:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-contacts:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/google-contacts:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-contacts:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-contacts:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-contacts:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-contacts:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/google-contacts:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/google-contacts:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/google-contacts:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-contacts:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/google-contacts:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-contacts:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/google-contacts:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/google-contacts:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/google-contacts:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/google-maps:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-maps:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-maps:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/google-maps:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/google-maps:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-maps:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-maps:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/google-maps:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-maps:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-maps:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-maps:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-maps:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/google-maps:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/google-maps:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/google-maps:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-maps:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/google-maps:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-maps:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/google-maps:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/google-maps:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/google-maps:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/google-takeout:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-takeout:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-takeout:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/google-takeout:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/google-takeout:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-takeout:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-takeout:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/google-takeout:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-takeout:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-takeout:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-takeout:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/google-takeout:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/google-takeout:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/google-takeout:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/google-takeout:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-takeout:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/google-takeout:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/google-takeout:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/google-takeout:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/google-takeout:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/google-takeout:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/groupme:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/groupme:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/groupme:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/groupme:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/groupme:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/groupme:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/groupme:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/groupme:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/groupme:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/groupme:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/groupme:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/groupme:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/groupme:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/groupme:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/groupme:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/groupme:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/groupme:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/groupme:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/groupme:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/groupme:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/groupme:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/heb:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/heb:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/heb:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/heb:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/heb:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/heb:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/heb:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/heb:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/heb:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/heb:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/heb:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/heb:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/heb:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/heb:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/heb:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/heb:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/heb:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/heb:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/heb:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/heb:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/heb:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/ical:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/ical:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/ical:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/ical:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/ical:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/ical:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/ical:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/ical:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/ical:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/ical:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/ical:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/ical:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/ical:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/ical:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/ical:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/ical:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/ical:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/ical:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/ical:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/ical:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/ical:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/icloud-notes:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/icloud-notes:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/icloud-notes:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/icloud-notes:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/icloud-notes:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/icloud-notes:5.3-5": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-1200"
+ },
+ "declaration/icloud-notes:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/icloud-notes:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/icloud-notes:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/icloud-notes:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/icloud-notes:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/icloud-notes:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/icloud-notes:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/icloud-notes:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/icloud-notes:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/icloud-notes:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/icloud-notes:5.R875-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-1200"
+ },
+ "declaration/icloud-notes:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/icloud-notes:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/icloud-notes:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/icloud-notes:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/imessage:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/imessage:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/imessage:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/imessage:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/imessage:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/imessage:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/imessage:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/imessage:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/imessage:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/imessage:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/imessage:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/imessage:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/imessage:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/imessage:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/imessage:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/imessage:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/imessage:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/imessage:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/imessage:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/imessage:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/imessage:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/instinct:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/instinct:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/instinct:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/instinct:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/instinct:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/instinct:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/instinct:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/instinct:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/instinct:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/instinct:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/instinct:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/instinct:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/instinct:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/instinct:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/instinct:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/instinct:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/instinct:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/instinct:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/instinct:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/instinct:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/instinct:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/jellyfin:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/jellyfin:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/jellyfin:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/jellyfin:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/jellyfin:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/jellyfin:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/jellyfin:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/jellyfin:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/jellyfin:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/jellyfin:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/jellyfin:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/jellyfin:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/jellyfin:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/jellyfin:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/jellyfin:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/jellyfin:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/jellyfin:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/jellyfin:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/jellyfin:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/jellyfin:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/jellyfin:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/linkedin:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/linkedin:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/linkedin:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/linkedin:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/linkedin:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/linkedin:5.3-5": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-1200"
+ },
+ "declaration/linkedin:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/linkedin:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/linkedin:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/linkedin:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/linkedin:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/linkedin:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/linkedin:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/linkedin:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/linkedin:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/linkedin:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/linkedin:5.R875-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-1200"
+ },
+ "declaration/linkedin:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/linkedin:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/linkedin:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/linkedin:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/meta:4.6-3": {
+  "verdict": "fail",
+  "reason": "violation"
+ },
+ "declaration/meta:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/meta:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/meta:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/meta:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/meta:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/meta:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/meta:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/meta:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/meta:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/meta:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/meta:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/meta:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/meta:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/meta:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/meta:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/meta:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/meta:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/meta:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/meta:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/meta:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/mountain-project:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/mountain-project:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/mountain-project:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/mountain-project:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/mountain-project:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/mountain-project:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/mountain-project:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/mountain-project:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/mountain-project:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/mountain-project:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/mountain-project:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/mountain-project:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/mountain-project:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/mountain-project:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/mountain-project:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/mountain-project:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/mountain-project:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/mountain-project:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/mountain-project:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/mountain-project:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/mountain-project:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/muse:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/muse:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/muse:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/muse:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/muse:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/muse:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/muse:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/muse:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/muse:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/muse:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/muse:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/muse:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/muse:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/muse:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/muse:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/muse:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/muse:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/muse:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/muse:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/muse:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/muse:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/netflix-export:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/netflix-export:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/netflix-export:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/netflix-export:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/netflix-export:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/netflix-export:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/netflix-export:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/netflix-export:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/netflix-export:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/netflix-export:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/netflix-export:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/netflix-export:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/netflix-export:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/netflix-export:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/netflix-export:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/netflix-export:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/netflix-export:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/netflix-export:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/netflix-export:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/netflix-export:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/netflix-export:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/notion:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/notion:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/notion:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/notion:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/notion:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/notion:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/notion:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/notion:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/notion:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/notion:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/notion:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/notion:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/notion:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/notion:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/notion:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/notion:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/notion:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/notion:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/notion:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/notion:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/notion:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/oura-browser:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/oura-browser:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/oura-browser:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/oura-browser:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/oura-browser:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/oura-browser:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/oura-browser:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/oura-browser:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/oura-browser:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/oura-browser:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/oura-browser:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/oura-browser:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/oura-browser:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/oura-browser:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/oura-browser:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/oura-browser:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/oura-browser:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/oura-browser:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/oura-browser:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/oura-browser:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/oura-browser:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/oura:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/oura:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/oura:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/oura:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/oura:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/oura:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/oura:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/oura:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/oura:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/oura:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/oura:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/oura:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/oura:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/oura:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/oura:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/oura:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/oura:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/oura:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/oura:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/oura:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/oura:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/perplexity:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/perplexity:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/perplexity:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/perplexity:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/perplexity:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/perplexity:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/perplexity:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/perplexity:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/perplexity:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/perplexity:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/perplexity:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/perplexity:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/perplexity:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/perplexity:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/perplexity:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/perplexity:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/perplexity:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/perplexity:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/perplexity:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/perplexity:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/perplexity:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/polar-flow:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/polar-flow:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/polar-flow:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/polar-flow:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/polar-flow:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/polar-flow:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/polar-flow:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/polar-flow:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/polar-flow:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/polar-flow:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/polar-flow:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/polar-flow:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/polar-flow:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/polar-flow:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/polar-flow:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/polar-flow:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/polar-flow:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/polar-flow:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/polar-flow:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/polar-flow:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/polar-flow:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/readwise:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/readwise:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/readwise:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/readwise:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/readwise:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/readwise:5.3-5": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-1200"
+ },
+ "declaration/readwise:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/readwise:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/readwise:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/readwise:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/readwise:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/readwise:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/readwise:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/readwise:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/readwise:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/readwise:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/readwise:5.R875-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-1200"
+ },
+ "declaration/readwise:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/readwise:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/readwise:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/readwise:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/reddit:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/reddit:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/reddit:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/reddit:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/reddit:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/reddit:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/reddit:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/reddit:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/reddit:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/reddit:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/reddit:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/reddit:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/reddit:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/reddit:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/reddit:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/reddit:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/reddit:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/reddit:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/reddit:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/reddit:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/reddit:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/shopify:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/shopify:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/shopify:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/shopify:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/shopify:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/shopify:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/shopify:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/shopify:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/shopify:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/shopify:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/shopify:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/shopify:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/shopify:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/shopify:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/shopify:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/shopify:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/shopify:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/shopify:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/shopify:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/shopify:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/shopify:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/slack-browser:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/slack-browser:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/slack-browser:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/slack-browser:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/slack-browser:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/slack-browser:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/slack-browser:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/slack-browser:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/slack-browser:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/slack-browser:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/slack-browser:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/slack-browser:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/slack-browser:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/slack-browser:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/slack-browser:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/slack-browser:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/slack-browser:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/slack-browser:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/slack-browser:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/slack-browser:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/slack-browser:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/spotify:4.6-3": {
+  "verdict": "fail",
+  "reason": "violation"
+ },
+ "declaration/spotify:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/spotify:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/spotify:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/spotify:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/spotify:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/spotify:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/spotify:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/spotify:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/spotify:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/spotify:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/spotify:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/spotify:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/spotify:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/spotify:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/spotify:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/spotify:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/spotify:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/spotify:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/spotify:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/spotify:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/steam:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/steam:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/steam:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/steam:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/steam:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/steam:5.3-5": {
+  "verdict": "fail",
+  "reason": "violation"
+ },
+ "declaration/steam:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/steam:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/steam:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/steam:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/steam:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/steam:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/steam:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/steam:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/steam:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/steam:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/steam:5.R875-1": {
+  "verdict": "fail",
+  "reason": "violation"
+ },
+ "declaration/steam:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/steam:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/steam:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/steam:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/strava-browser:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/strava-browser:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/strava-browser:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/strava-browser:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/strava-browser:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/strava-browser:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/strava-browser:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/strava-browser:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/strava-browser:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/strava-browser:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/strava-browser:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/strava-browser:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/strava-browser:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/strava-browser:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/strava-browser:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/strava-browser:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/strava-browser:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/strava-browser:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/strava-browser:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/strava-browser:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/strava-browser:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/strava:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/strava:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/strava:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/strava:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/strava:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/strava:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/strava:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/strava:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/strava:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/strava:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/strava:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/strava:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/strava:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/strava:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/strava:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/strava:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/strava:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/strava:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/strava:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/strava:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/strava:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/tiktok:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/tiktok:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/tiktok:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/tiktok:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/tiktok:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/tiktok:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/tiktok:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/tiktok:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/tiktok:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/tiktok:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/tiktok:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/tiktok:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/tiktok:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/tiktok:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/tiktok:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/tiktok:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/tiktok:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/tiktok:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/tiktok:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/tiktok:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/tiktok:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/twitter-archive:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/twitter-archive:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/twitter-archive:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/twitter-archive:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/twitter-archive:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/twitter-archive:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/twitter-archive:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/twitter-archive:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/twitter-archive:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/twitter-archive:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/twitter-archive:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/twitter-archive:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/twitter-archive:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/twitter-archive:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/twitter-archive:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/twitter-archive:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/twitter-archive:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/twitter-archive:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/twitter-archive:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/twitter-archive:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/twitter-archive:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/uber:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/uber:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/uber:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/uber:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/uber:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/uber:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/uber:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/uber:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/uber:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/uber:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/uber:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/uber:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/uber:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/uber:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/uber:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/uber:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/uber:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/uber:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/uber:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/uber:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/uber:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/usaa:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/usaa:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/usaa:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/usaa:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/usaa:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/usaa:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/usaa:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/usaa:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/usaa:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/usaa:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/usaa:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/usaa:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/usaa:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/usaa:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/usaa:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/usaa:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/usaa:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/usaa:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/usaa:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/usaa:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/usaa:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/venmo:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/venmo:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/venmo:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/venmo:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/venmo:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/venmo:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/venmo:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/venmo:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/venmo:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/venmo:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/venmo:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/venmo:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/venmo:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/venmo:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/venmo:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/venmo:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/venmo:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/venmo:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/venmo:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/venmo:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/venmo:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/whatsapp-web:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whatsapp-web:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whatsapp-web:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/whatsapp-web:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/whatsapp-web:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whatsapp-web:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whatsapp-web:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/whatsapp-web:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whatsapp-web:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whatsapp-web:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whatsapp-web:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whatsapp-web:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/whatsapp-web:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/whatsapp-web:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/whatsapp-web:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whatsapp-web:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/whatsapp-web:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whatsapp-web:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/whatsapp-web:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/whatsapp-web:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/whatsapp-web:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/whatsapp:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whatsapp:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whatsapp:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/whatsapp:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/whatsapp:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whatsapp:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whatsapp:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/whatsapp:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whatsapp:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whatsapp:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whatsapp:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whatsapp:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/whatsapp:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/whatsapp:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/whatsapp:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whatsapp:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/whatsapp:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whatsapp:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/whatsapp:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/whatsapp:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/whatsapp:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/wholefoods:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/wholefoods:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/wholefoods:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/wholefoods:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/wholefoods:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/wholefoods:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/wholefoods:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/wholefoods:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/wholefoods:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/wholefoods:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/wholefoods:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/wholefoods:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/wholefoods:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/wholefoods:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/wholefoods:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/wholefoods:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/wholefoods:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/wholefoods:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/wholefoods:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/wholefoods:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/wholefoods:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/whoop-browser:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whoop-browser:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whoop-browser:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/whoop-browser:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/whoop-browser:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whoop-browser:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whoop-browser:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/whoop-browser:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whoop-browser:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whoop-browser:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whoop-browser:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whoop-browser:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/whoop-browser:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/whoop-browser:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/whoop-browser:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whoop-browser:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/whoop-browser:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whoop-browser:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/whoop-browser:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/whoop-browser:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/whoop-browser:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/whoop:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whoop:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whoop:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/whoop:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/whoop:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whoop:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whoop:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/whoop:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whoop:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whoop:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whoop:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/whoop:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/whoop:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/whoop:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/whoop:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whoop:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/whoop:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/whoop:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/whoop:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/whoop:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/whoop:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/x-browser:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/x-browser:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/x-browser:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/x-browser:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/x-browser:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/x-browser:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/x-browser:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/x-browser:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/x-browser:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/x-browser:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/x-browser:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/x-browser:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/x-browser:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/x-browser:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/x-browser:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/x-browser:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/x-browser:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/x-browser:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/x-browser:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/x-browser:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/x-browser:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/ynab:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/ynab:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/ynab:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/ynab:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/ynab:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/ynab:5.3-5": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/ynab:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/ynab:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/ynab:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/ynab:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/ynab:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/ynab:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/ynab:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/ynab:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/ynab:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/ynab:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/ynab:5.R875-1": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/ynab:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/ynab:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/ynab:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/ynab:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "declaration/youtube:4.6-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/youtube:4.6-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/youtube:5.3-10": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/youtube:5.3-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-781"
+ },
+ "declaration/youtube:5.3-3": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/youtube:5.3-5": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-1200"
+ },
+ "declaration/youtube:5.4-4-sd": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-817"
+ },
+ "declaration/youtube:5.5-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/youtube:5.5-2": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/youtube:5.5-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/youtube:5.5-6": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-858"
+ },
+ "declaration/youtube:5.6-4": {
+  "verdict": "not-run",
+  "reason": "control:observedPeriodRecords"
+ },
+ "declaration/youtube:5.R798-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/youtube:5.R798-3": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-798"
+ },
+ "declaration/youtube:5.R798-4": {
+  "verdict": "pass",
+  "reason": "captured declaration"
+ },
+ "declaration/youtube:5.R868-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/youtube:5.R875-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-1200"
+ },
+ "declaration/youtube:5.R936-1": {
+  "verdict": "not-applicable",
+  "reason": "capability:core-936"
+ },
+ "declaration/youtube:6.17-1": {
+  "verdict": "not-run",
+  "reason": "input:artifact:source-declaration"
+ },
+ "declaration/youtube:S12-predicate-based-grant-scoping-4": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "declaration/youtube:S12-predicate-based-grant-scoping-4-m": {
+  "verdict": "not-run",
+  "reason": "control:observedDerivedDeclarations"
+ },
+ "runtime/claude-code:4.2-2a": {
+  "verdict": "not-run",
+  "reason": "control:families.resources"
+ },
+ "runtime/claude-code:4.6-1a": {
+  "verdict": "not-run",
+  "reason": "input:artifact:collection-runtime"
+ },
+ "runtime/claude-code:4.6-2": {
+  "verdict": "pass",
+  "reason": "captured runtime output"
+ },
+ "runtime/claude-code:4.6-5a": {
+  "verdict": "not-run",
+  "reason": "input:artifact:collection-runtime"
+ },
+ "runtime/claude-code:4.6-9a": {
+  "verdict": "pass",
+  "reason": "captured runtime output"
+ },
+ "runtime/claude-code:S10-credential-handling-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "runtime/ical:4.2-2a": {
+  "verdict": "not-run",
+  "reason": "control:families.resources"
+ },
+ "runtime/ical:4.6-1a": {
+  "verdict": "not-run",
+  "reason": "input:artifact:collection-runtime"
+ },
+ "runtime/ical:4.6-2": {
+  "verdict": "pass",
+  "reason": "captured runtime output"
+ },
+ "runtime/ical:4.6-5a": {
+  "verdict": "not-run",
+  "reason": "input:artifact:collection-runtime"
+ },
+ "runtime/ical:4.6-9a": {
+  "verdict": "pass",
+  "reason": "captured runtime output"
+ },
+ "runtime/ical:S10-credential-handling-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ },
+ "runtime/twitter-archive:4.2-2a": {
+  "verdict": "not-run",
+  "reason": "control:families.resources"
+ },
+ "runtime/twitter-archive:4.6-1a": {
+  "verdict": "not-run",
+  "reason": "input:artifact:collection-runtime"
+ },
+ "runtime/twitter-archive:4.6-2": {
+  "verdict": "pass",
+  "reason": "captured runtime output"
+ },
+ "runtime/twitter-archive:4.6-5a": {
+  "verdict": "not-run",
+  "reason": "input:artifact:collection-runtime"
+ },
+ "runtime/twitter-archive:4.6-9a": {
+  "verdict": "pass",
+  "reason": "captured runtime output"
+ },
+ "runtime/twitter-archive:S10-credential-handling-1": {
+  "verdict": "not-run",
+  "reason": "input:statement-list"
+ }
+}
