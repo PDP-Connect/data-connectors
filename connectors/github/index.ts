@@ -298,6 +298,7 @@ async function gh<T>(
 ): Promise<GhResult<T>> {
 	let raw: GhRawResponse;
 	let lastResponse: GhRawResponse | undefined;
+	await spaceSearchRequest(ctx, path);
 	try {
 		const r = await ctx.httpGovernor.request<GhRawResponse, GhRawResponse>(
 			async (): Promise<GhRawResponse> => {
@@ -585,6 +586,27 @@ export interface StreamCtx {
 	 * was not collected (warm-start simply does not persist this run).
 	 */
 	userCursor?: Record<string, unknown>;
+	/** Wall-clock ms of this run's last `/search/*` request (search pacing). */
+	lastSearchAt?: number;
+}
+
+// GitHub allows 30 search requests a minute, half the governor's ceiling.
+let searchMinIntervalMs = 2000;
+
+/** Test-only: zero the search spacing so tests do not sleep. */
+export function __setSearchMinIntervalMs(ms: number): void {
+	searchMinIntervalMs = ms;
+}
+
+async function spaceSearchRequest(ctx: StreamCtx, path: string): Promise<void> {
+	if (!path.startsWith("/search/")) {
+		return;
+	}
+	const wait = (ctx.lastSearchAt ?? 0) + searchMinIntervalMs - Date.now();
+	if (wait > 0) {
+		await new Promise<void>((resolve) => setTimeout(resolve, wait));
+	}
+	ctx.lastSearchAt = Date.now();
 }
 
 async function failGithubPagination(
@@ -1073,13 +1095,100 @@ async function emitIssuesPage(
 	return latest;
 }
 
+/** Bump to force every account through one more full read of issues and PRs. */
+const FULL_READ_VERSION = 1;
+
+interface AuthoredSearchState {
+	full_read_v?: number;
+	last_updated_at?: string;
+}
+
+/**
+ * True once a full (cursor-free) read of the stream has finished. State from
+ * before the marker existed may have been written by a read bounded to recent
+ * activity, so it cannot vouch for older history.
+ */
+function fullReadDone(state: AuthoredSearchState | undefined): boolean {
+	return state?.full_read_v === FULL_READ_VERSION;
+}
+
+/**
+ * The STATE cursor for issues and pull requests. A read bounded by a scope
+ * `time_range.since` did not cover history, so it must not stamp the full-read
+ * marker: it carries the prior marker and legacy cursor forward unchanged.
+ */
+function authoredCursor(
+	state: AuthoredSearchState | undefined,
+	latest: string | null | undefined,
+	priorUpdated: string | undefined,
+	scopeSince: string | undefined,
+): Record<string, unknown> {
+	if (scopeSince) {
+		// A scope since newer than the stored cursor leaves a gap between them,
+		// so the cursor must not move past it. At or before the cursor, the read
+		// covered everything after the cursor and may advance it.
+		const stored = state?.last_updated_at;
+		const covered =
+			fullReadDone(state) &&
+			Boolean(stored) &&
+			Date.parse(scopeSince) <= Date.parse(stored ?? "");
+		return {
+			last_updated_at:
+				(covered ? latest || priorUpdated : null) || stored || null,
+			...(state?.full_read_v === undefined
+				? {}
+				: { full_read_v: state.full_read_v }),
+		};
+	}
+	return {
+		last_updated_at: latest || priorUpdated || null,
+		full_read_v: FULL_READ_VERSION,
+	};
+}
+
+/**
+ * Emit one page of issues found by `/search/issues` that `/issues` did not
+ * already return. `seen` carries the ids emitted so far this run.
+ */
+async function emitSearchedIssuesPage(
+	ctx: StreamCtx,
+	seen: Set<string>,
+	items: GitHubIssue[],
+	sinceParam: string | null,
+	until: string | null,
+	latestIn: string | null | undefined,
+): Promise<PrPageResult> {
+	let latest = latestIn;
+	let emitted = 0;
+	let evaluated = 0;
+	for (const it of items) {
+		if (isBeforeSince(it.updated_at, sinceParam)) {
+			return { detailFailed: 0, emitted, evaluated, latest, stop: true };
+		}
+		const id = String(it.id);
+		if (seen.has(id)) {
+			continue;
+		}
+		evaluated += 1;
+		if (isAtOrAfterUntil(it.created_at, until)) {
+			continue;
+		}
+		seen.add(id);
+		await ctx.emitRecord("issues", issueRecord(it));
+		emitted += 1;
+		latest = cursorBeforeUntil(laterIso(latest, it.updated_at), until, latest);
+	}
+	return { detailFailed: 0, emitted, evaluated, latest, stop: false };
+}
+
 export async function collectIssues(ctx: StreamCtx): Promise<void> {
 	await ctx.progress("Fetching issues", { stream: "issues", phase: "start" });
 	const req = ctx.requested.get("issues");
-	const issuesState = ctx.state.issues as
-		| { last_updated_at?: string }
-		| undefined;
-	const priorUpdated = issuesState?.last_updated_at;
+	const issuesState = ctx.state.issues as AuthoredSearchState | undefined;
+	// Until one full read has finished, a stored cursor must not shrink the read.
+	const priorUpdated = fullReadDone(issuesState)
+		? issuesState?.last_updated_at
+		: undefined;
 	// Prefer explicit scope time_range.since over stored cursor (narrower wins).
 	const explicitSince = req?.time_range?.since;
 	const sinceParam = explicitSince || priorUpdated || null;
@@ -1107,6 +1216,7 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 	let path: string | null = `/issues?${qs.join("&")}`;
 	let pageIndex = 0;
 	let totalSeen = 0;
+	const seen = new Set<string>();
 	const visitedPaths = new Set<string>();
 	while (path) {
 		await guardGithubPagination(ctx, "issues", path, pageIndex, visitedPaths);
@@ -1129,24 +1239,64 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 			total_seen: totalSeen,
 			cursor_present: Boolean(page.nextUrl),
 		});
+		for (const it of items) {
+			seen.add(String(it.id));
+		}
 		latestUpdated = await emitIssuesPage(ctx, items, until, latestUpdated);
 		path = page.nextUrl;
 		pageIndex += 1;
 	}
-	// `totalSeen` is every issue the run enumerated AND evaluated in its
+
+	// `/issues` covers only repositories the owner owns, belongs to or is a
+	// member of. Issues the owner opened in anyone else's repository come from
+	// the search API, split by date until each part fits under its result cap.
+	const { data: me } = await gh<GitHubUser>(ctx, "/user");
+	const searched = await drainSearchWindows(
+		ctx,
+		{
+			kind: "issue",
+			label: "authored issues",
+			stream: "issues",
+			emitPage: (items, since, untilParam, latest) =>
+				emitSearchedIssuesPage(ctx, seen, items, since, untilParam, latest),
+		},
+		me.login,
+		{
+			roots: resolvePrSearchWindows(sinceParam, me.created_at),
+			sinceParam,
+			until,
+		},
+		latestUpdated,
+	);
+	latestUpdated = searched.latest;
+	if (searched.capTruncatedWindows > 0) {
+		await failSearchCapGap(
+			ctx,
+			"issues",
+			"issue_search_cap_truncated",
+			"issues",
+			searched,
+		);
+	}
+	// `totalSeen` is every issue `/issues` enumerated and evaluated in its
 	// `[since, until]` boundary (every fetched page is walked in full by
-	// `emitIssuesPage`, so nothing is left unvisited). `until`-filtered items are
+	// `emitIssuesPage`, so nothing is left unvisited); `searched.evaluated` adds
+	// the authored issues only search returned. `until`-filtered items are
 	// considered-but-not-emitted — but the run DID make an accounting decision for
 	// every one of them (emit, or correctly exclude as outside the requested
 	// window), so `covered` equals the same count. A steady-state run (nothing
-	// new since the cursor, no `until`) reads `complete`; a window genuinely
-	// capped by pagination truncation would surface via the run's own terminal
-	// evidence, not a considered/covered mismatch here.
-	await declareListConsidered(ctx, "issues", totalSeen, totalSeen);
+	// new since the cursor, no `until`) reads `complete`.
+	const considered = totalSeen + searched.evaluated;
+	await declareListConsidered(ctx, "issues", considered, considered);
 	await ctx.emit({
 		type: "STATE",
 		stream: "issues",
-		cursor: { last_updated_at: latestUpdated || priorUpdated || null },
+		cursor: authoredCursor(
+			issuesState,
+			latestUpdated,
+			priorUpdated,
+			explicitSince,
+		),
 	});
 }
 
@@ -1241,29 +1391,81 @@ async function fetchPullDetail(
 	}
 }
 
-interface PrSearchPathOptions {
-	/** Inclusive `created:` window (YYYY-MM-DD..YYYY-MM-DD) for cap partitioning. */
-	createdRange?: { from: string; to: string };
-	sinceParam?: string | null;
+type SearchKind = "pr" | "issue";
+type SearchField = "created" | "updated";
+
+/** Inclusive search range: `YYYY-MM-DD` dates or `YYYY-MM-DDTHH:MM:SSZ` times. */
+interface SearchWindow {
+	from: string;
+	to: string;
 }
 
-function buildPrSearchPath(
+interface SearchPathOptions {
+	/** Which date the window constrains. `created` is immutable (each item sits
+	 *  in exactly one window); `updated` is used by incremental runs. */
+	field?: SearchField;
+	sinceParam?: string | null;
+	window?: SearchWindow;
+}
+
+function buildSearchPath(
 	login: string,
-	options: PrSearchPathOptions = {},
+	kind: SearchKind,
+	options: SearchPathOptions = {},
 ): string {
-	const { sinceParam = null, createdRange } = options;
-	const qParts = ["type:pr", `author:${login}`];
-	if (sinceParam) {
+	const { sinceParam = null, window, field = "created" } = options;
+	const qParts = [`type:${kind}`, `author:${login}`];
+	if (window) {
+		qParts.push(`${field}:${window.from}..${window.to}`);
+	} else if (sinceParam) {
 		// Search API date-precision; strict `since` still applied per-item.
 		qParts.push(`updated:>=${new Date(sinceParam).toISOString().slice(0, 10)}`);
 	}
-	if (createdRange) {
-		// Immutable partitioning field: each PR falls in exactly one window, so
-		// windows can be drained independently and unioned without dedup.
-		qParts.push(`created:${createdRange.from}..${createdRange.to}`);
-	}
 	const q = encodeURIComponent(qParts.join(" "));
 	return `/search/issues?q=${q}&sort=updated&order=desc&per_page=100`;
+}
+
+const DATE_ONLY_LENGTH = 10;
+
+function windowBoundsMs(window: SearchWindow): [number, number] {
+	const fromMs = Date.parse(
+		window.from.length === DATE_ONLY_LENGTH
+			? `${window.from}T00:00:00Z`
+			: window.from,
+	);
+	const toMs = Date.parse(
+		window.to.length === DATE_ONLY_LENGTH
+			? `${window.to}T23:59:59Z`
+			: window.to,
+	);
+	return [fromMs, toMs];
+}
+
+function isoSeconds(ms: number): string {
+	return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+/**
+ * Split a window into two halves that together cover it exactly (second
+ * resolution, inclusive ends). Returns null for a one-second window, which
+ * cannot be split further. Year, month and day windows halve down to
+ * full-timestamp ranges, so the result is always finer than the input.
+ */
+export function bisectSearchWindow(
+	window: SearchWindow,
+): [SearchWindow, SearchWindow] | null {
+	const [fromMs, toMs] = windowBoundsMs(window);
+	if (
+		!(Number.isFinite(fromMs) && Number.isFinite(toMs)) ||
+		toMs - fromMs < 1000
+	) {
+		return null;
+	}
+	const midMs = fromMs + Math.floor((toMs - fromMs) / 2000) * 1000;
+	return [
+		{ from: isoSeconds(fromMs), to: isoSeconds(midMs) },
+		{ from: isoSeconds(midMs + 1000), to: isoSeconds(toMs) },
+	];
 }
 
 /**
@@ -1311,7 +1513,8 @@ interface PrPageResult {
 }
 
 interface PrWindowResult {
-	/** True when this window's reported total exceeded the search cap (gap). */
+	/** True when this window's reported total exceeded the search cap and it
+	 *  could not be split further (a gap). */
 	capTruncated: boolean;
 	detailFailed: number;
 	emitted: number;
@@ -1321,6 +1524,9 @@ interface PrWindowResult {
 	/** Raw search hits seen across this window's pages (before since/until filters). */
 	fetched: number;
 	latest: string | null | undefined;
+	/** True when the first page reported a total at or above the search cap and
+	 *  nothing was emitted: the caller must split the window and drain the parts. */
+	overflow: boolean;
 	/** Highest reported total_count seen for this window (for gap diagnostics). */
 	reportedTotal: number;
 }
@@ -1382,25 +1588,48 @@ async function emitPullRequestPage(
 	return { detailFailed, emitted, evaluated, latest, stop: false };
 }
 
-/**
- * Drain one search query (a single `since`-bounded query, or one `created:`
- * window) page by page until pagination ends or a per-item `since` cutoff
- * stops it. Detects the search-API cap: if the first page reports a
- * `total_count` above {@link PR_SEARCH_RESULT_CAP}, the window's oldest
- * results are unreachable and the run is honestly incomplete for that window.
- */
-async function drainPrSearchWindow(
-	ctx: StreamCtx,
-	login: string,
+type SearchPageEmitter = (
+	items: GitHubIssue[],
 	sinceParam: string | null,
 	until: string | null,
-	createdRange: { from: string; to: string } | undefined,
+	latest: string | null | undefined,
+) => Promise<PrPageResult>;
+
+interface SearchSpec {
+	emitPage: SearchPageEmitter;
+	kind: SearchKind;
+	label: string;
+	stream: "issues" | "pull_requests";
+}
+
+/**
+ * Drain one search query (a single `since`-bounded query, or one date window)
+ * page by page until pagination ends or a per-item `since` cutoff stops it.
+ * The search API stops at {@link PR_SEARCH_RESULT_CAP} results. When the first
+ * page reports a total at or above it and `canSplit` is true, nothing is
+ * emitted and `overflow` tells the caller to split the window. A window that
+ * cannot be split is drained as far as the API allows and reported
+ * `capTruncated` when its total is over the cap.
+ */
+async function drainSearchWindow(
+	ctx: StreamCtx,
+	spec: SearchSpec,
+	login: string,
+	query: {
+		canSplit: boolean;
+		field: SearchField;
+		sinceParam: string | null;
+		until: string | null;
+		window: SearchWindow | undefined;
+	},
 	latestIn: string | null | undefined,
 	pageIndexStart: number,
 ): Promise<PrWindowResult & { pageIndexEnd: number }> {
-	let path: string | null = buildPrSearchPath(login, {
+	const { sinceParam, until, window } = query;
+	let path: string | null = buildSearchPath(login, spec.kind, {
 		sinceParam,
-		...(createdRange ? { createdRange } : {}),
+		field: query.field,
+		...(window ? { window } : {}),
 	});
 	let stop = false;
 	let pageIndex = pageIndexStart;
@@ -1414,29 +1643,27 @@ async function drainPrSearchWindow(
 	while (path && !stop) {
 		await guardGithubPagination(
 			ctx,
-			"pull_requests",
+			spec.stream,
 			path,
 			pageIndex,
 			visitedPaths,
 		);
 		const pageExtra = {
-			stream: "pull_requests",
+			stream: spec.stream,
 			phase: "fetch",
 			page_index: pageIndex,
 			total_seen: fetchedCount,
 			cursor_present:
-				pageIndex > pageIndexStart ||
-				Boolean(sinceParam) ||
-				Boolean(createdRange),
+				pageIndex > pageIndexStart || Boolean(sinceParam) || Boolean(window),
 		};
-		await ctx.progress("Fetching GitHub pull requests page", pageExtra);
+		await ctx.progress(`Fetching GitHub ${spec.label} page`, pageExtra);
 		let page: GhResult<GitHubSearchResponse>;
 		try {
 			page = await gh<GitHubSearchResponse>(ctx, path, {}, pageExtra);
 		} catch (error) {
 			if (error instanceof SyntaxError) {
 				throw malformedGithubResponse(
-					"GitHub pull-request search returned invalid JSON in a 200 response; collection is incomplete",
+					`GitHub ${spec.label} search returned invalid JSON in a 200 response; collection is incomplete`,
 				);
 			}
 			throw error;
@@ -1444,21 +1671,45 @@ async function drainPrSearchWindow(
 		const search = parsePrSearchResponse(page.data);
 		const { items, total_count: totalCount } = search;
 		reportedTotal = Math.max(reportedTotal, totalCount);
-		const result = await emitPullRequestPage(
-			ctx,
-			items,
-			sinceParam,
-			until,
-			latest,
-		);
+		if (
+			pageIndex === pageIndexStart &&
+			query.canSplit &&
+			totalCount >= PR_SEARCH_RESULT_CAP
+		) {
+			return {
+				capTruncated: false,
+				detailFailed,
+				emitted,
+				evaluated,
+				fetched: fetchedCount,
+				latest,
+				overflow: true,
+				reportedTotal,
+				pageIndexEnd: pageIndex + 1,
+			};
+		}
+		if (page.data?.incomplete_results === true) {
+			// GitHub timed out part-way through this search: the page may omit
+			// matches. Fail only this stream, retryably, rather than checkpoint
+			// over the hole. (An over-cap page splits first, above: smaller
+			// windows are less likely to time out.)
+			throw unreadGithubResponse(
+				createConnectorFailure(
+					"github_search_incomplete_results",
+					`GitHub ${spec.label} search returned incomplete_results; collection is incomplete`,
+					{ retryable: true },
+				),
+			);
+		}
+		const result = await spec.emitPage(items, sinceParam, until, latest);
 		({ latest } = result);
 		({ stop } = result);
 		detailFailed += result.detailFailed;
 		emitted += result.emitted;
 		evaluated += result.evaluated;
 		fetchedCount += items.length;
-		await ctx.progress("Fetched GitHub pull requests page", {
-			stream: "pull_requests",
+		await ctx.progress(`Fetched GitHub ${spec.label} page`, {
+			stream: spec.stream,
 			phase: "page",
 			page_index: pageIndex,
 			item_count: items.length,
@@ -1476,10 +1727,166 @@ async function drainPrSearchWindow(
 		emitted,
 		evaluated,
 		fetched: fetchedCount,
+		overflow: false,
 		reportedTotal,
 		latest,
 		pageIndexEnd: pageIndex,
 	};
+}
+
+// Upper bound on search queries per stream per run. Splitting halves a window
+// each time, so a real account reaches a drainable window in a few dozen
+// queries; the bound only stops a pathological response from splitting forever.
+// Windows left when it is reached are drained as far as the API allows and
+// reported as a gap.
+const MAX_SEARCH_WINDOWS = 400;
+
+interface SearchTotals {
+	capTruncatedWindows: number;
+	detailFailed: number;
+	emitted: number;
+	evaluated: number;
+	fetched: number;
+	latest: string | null | undefined;
+	maxReportedTotal: number;
+}
+
+/**
+ * Drain a set of root search windows, splitting any window whose total reaches
+ * the search cap (year → … → single seconds) until every part can be read in
+ * full. `undefined` stands for the unbounded `updated:>=since` query of an
+ * incremental run; when that one overflows it is split over
+ * `[since, tomorrow]`.
+ */
+async function drainSearchWindows(
+	ctx: StreamCtx,
+	spec: SearchSpec,
+	login: string,
+	options: {
+		now?: Date;
+		roots: Array<SearchWindow | undefined>;
+		sinceParam: string | null;
+		until: string | null;
+	},
+	latestIn: string | null | undefined,
+): Promise<SearchTotals> {
+	const { sinceParam, until, roots } = options;
+	const now = options.now ?? new Date();
+	const field: SearchField = sinceParam ? "updated" : "created";
+	const totals: SearchTotals = {
+		capTruncatedWindows: 0,
+		detailFailed: 0,
+		emitted: 0,
+		evaluated: 0,
+		fetched: 0,
+		latest: latestIn,
+		maxReportedTotal: 0,
+	};
+	const pending: Array<SearchWindow | undefined> = [...roots].reverse();
+	let pageIndex = 0;
+	let queries = 0;
+	while (pending.length > 0) {
+		const window = pending.pop();
+		queries += 1;
+		const result = await drainSearchWindow(
+			ctx,
+			spec,
+			login,
+			{
+				canSplit: queries < MAX_SEARCH_WINDOWS,
+				field,
+				sinceParam,
+				until,
+				window,
+			},
+			totals.latest,
+			pageIndex,
+		);
+		pageIndex = result.pageIndexEnd;
+		totals.maxReportedTotal = Math.max(
+			totals.maxReportedTotal,
+			result.reportedTotal,
+		);
+		if (result.overflow) {
+			const whole: SearchWindow | undefined =
+				window ??
+				(sinceParam
+					? {
+							from: new Date(sinceParam).toISOString().slice(0, 10),
+							to: new Date(now.getTime() + 86_400_000)
+								.toISOString()
+								.slice(0, 10),
+						}
+					: undefined);
+			const halves = whole ? bisectSearchWindow(whole) : null;
+			if (halves) {
+				// Newest half first, matching the descending order of one query.
+				pending.push(halves[0], halves[1]);
+				continue;
+			}
+			// One second (or an unparseable range) holds the cap: drain what the
+			// API will give and report the rest as a gap.
+			const capped = await drainSearchWindow(
+				ctx,
+				spec,
+				login,
+				{ canSplit: false, field, sinceParam, until, window },
+				totals.latest,
+				pageIndex,
+			);
+			pageIndex = capped.pageIndexEnd;
+			addWindowResult(totals, capped);
+			if (capped.capTruncated) {
+				totals.capTruncatedWindows += 1;
+			}
+			continue;
+		}
+		addWindowResult(totals, result);
+		if (result.capTruncated) {
+			totals.capTruncatedWindows += 1;
+		}
+	}
+	return totals;
+}
+
+function addWindowResult(totals: SearchTotals, result: PrWindowResult): void {
+	totals.latest = result.latest;
+	totals.detailFailed += result.detailFailed;
+	totals.emitted += result.emitted;
+	totals.fetched += result.fetched;
+	totals.evaluated += result.evaluated;
+}
+
+/**
+ * Report a search that could not be drained in full: one bounded summary
+ * (counts only, no identifiers), then a retryable failure so no checkpoint is
+ * written over the gap.
+ */
+async function failSearchCapGap(
+	ctx: StreamCtx,
+	stream: "issues" | "pull_requests",
+	reason: string,
+	noun: string,
+	totals: SearchTotals,
+): Promise<never> {
+	const message =
+		`${String(totals.capTruncatedWindows)} search window(s) reported more than ${String(PR_SEARCH_RESULT_CAP)} ` +
+		`${noun}; GitHub's search API caps results so the oldest in those windows could not be collected`;
+	await ctx.emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason,
+		message,
+		diagnostics: {
+			cap_truncated_windows: totals.capTruncatedWindows,
+			result_cap: PR_SEARCH_RESULT_CAP,
+			max_reported_total: totals.maxReportedTotal,
+		},
+		recovery_hint: { action: "retry_by_runtime", retryable: true },
+	});
+	throw createConnectorFailure("github_pagination_gap", message, {
+		retryable: true,
+	});
 }
 
 export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
@@ -1488,118 +1895,87 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 		phase: "start",
 	});
 	const req = ctx.requested.get("pull_requests");
-	const prState = ctx.state.pull_requests as
-		| { last_updated_at?: string }
-		| undefined;
-	const priorUpdated = prState?.last_updated_at;
+	const prState = ctx.state.pull_requests as AuthoredSearchState | undefined;
+	// Until one full read has finished, a stored cursor must not shrink the read.
+	const priorUpdated = fullReadDone(prState)
+		? prState?.last_updated_at
+		: undefined;
 	const sinceParam = req?.time_range?.since || priorUpdated || null;
 	const until = req?.time_range?.until || null;
-	let latestUpdated: string | null | undefined = priorUpdated;
 
 	// Need the login to build the search query (and created_at to floor the
 	// full-resync windowing at the user's account-creation year).
 	const { data: me } = await gh<GitHubUser>(ctx, "/user");
 
-	// Full resync (no incremental `since`) is the cap-prone path: partition by
-	// immutable `created:` year so each window stays under the search cap.
-	// Incremental runs use one `updated:>=` query (rarely >1000 results).
-	const windows = resolvePrSearchWindows(sinceParam, me.created_at);
-
-	let detailFailedTotal = 0;
-	let emittedCount = 0;
-	let fetchedTotal = 0;
-	let evaluatedTotal = 0;
-	let capTruncatedWindows = 0;
-	let maxReportedTotal = 0;
-	let pageIndex = 0;
-	for (const createdRange of windows) {
-		const result = await drainPrSearchWindow(
-			ctx,
-			me.login,
-			sinceParam,
-			until,
-			createdRange,
-			latestUpdated,
-			pageIndex,
-		);
-		latestUpdated = result.latest;
-		detailFailedTotal += result.detailFailed;
-		emittedCount += result.emitted;
-		fetchedTotal += result.fetched;
-		evaluatedTotal += result.evaluated;
-		maxReportedTotal = Math.max(maxReportedTotal, result.reportedTotal);
-		if (result.capTruncated) {
-			capTruncatedWindows += 1;
-		}
-		pageIndex = result.pageIndexEnd;
-	}
+	// Full resync (no incremental `since`): partition by immutable `created:`
+	// year. Any window (or the incremental `updated:>=` query) whose total
+	// reaches the search cap is split further, so no PR is lost to the cap.
+	const roots = resolvePrSearchWindows(sinceParam, me.created_at);
+	const totals = await drainSearchWindows(
+		ctx,
+		{
+			kind: "pr",
+			label: "pull requests",
+			stream: "pull_requests",
+			emitPage: (items, since, untilParam, latest) =>
+				emitPullRequestPage(ctx, items, since, untilParam, latest),
+		},
+		me.login,
+		{ roots, sinceParam, until },
+		priorUpdated,
+	);
 
 	// Stream-level evidence that some PR records are degraded: the search summary
 	// was emitted but the per-PR detail fetch failed (merged_at, commit/diff
 	// stats, reviewers are absent on those records). One bounded summary per run
 	// (count only — no repo/PR identifiers). Records are NOT dropped, so this is
 	// a coverage-degradation marker, not a terminal skip of the items.
-	if (detailFailedTotal > 0) {
+	if (totals.detailFailed > 0) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream: "pull_requests",
 			reason: "pr_detail_fetch_failed",
-			message: `${String(detailFailedTotal)} of ${String(emittedCount)} pull request record(s) emitted without detail fields (per-PR detail fetch failed)`,
+			message: `${String(totals.detailFailed)} of ${String(totals.emitted)} pull request record(s) emitted without detail fields (per-PR detail fetch failed)`,
 			diagnostics: {
-				detail_failed: detailFailedTotal,
-				total_emitted: emittedCount,
-				total_seen: fetchedTotal,
+				detail_failed: totals.detailFailed,
+				total_emitted: totals.emitted,
+				total_seen: totals.fetched,
 			},
 		});
 	}
-	// Terminal-gap evidence: a window whose reported total exceeded the search
-	// cap could not be fully drained, so the oldest PRs in that window were never
-	// emitted. One bounded summary per run (counts only — no PR identifiers). The
-	// runtime forwards this to the run's known_gap so the projection is honestly
-	// incomplete rather than silently truncated.
-	if (capTruncatedWindows > 0) {
-		const message =
-			`${String(capTruncatedWindows)} search window(s) reported more than ${String(PR_SEARCH_RESULT_CAP)} ` +
-			"pull requests; GitHub's search API caps results so the oldest in those windows could not be collected";
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: "pull_requests",
-			reason: "pr_search_cap_truncated",
-			message,
-			diagnostics: {
-				cap_truncated_windows: capTruncatedWindows,
-				result_cap: PR_SEARCH_RESULT_CAP,
-				max_reported_total: maxReportedTotal,
-			},
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
-		throw createConnectorFailure("github_pagination_gap", message, {
-			retryable: true,
-		});
-	}
-
-	// Declare the enumerated inventory as `considered` ONLY when every window
-	// drained fully. A cap-truncated window could not see its oldest results, so
-	// the run's true denominator is unknowable — leave `considered` unknown and
-	// let the `pr_search_cap_truncated` terminal-gap above carry the incompleteness
-	// honestly rather than under-reporting a denominator that looks complete.
-	// `evaluatedTotal` (not `fetchedTotal`) excludes any page tail past a `since`
-	// stop match that the loop never visited (see `emitPullRequestPage`); every
-	// evaluated PR was either emitted (possibly detail-degraded, but not dropped)
-	// or is the stop match confirming the rest is already known, so `covered`
-	// equals the same count.
-	if (capTruncatedWindows === 0) {
-		await declareListConsidered(
+	// Terminal-gap evidence: a window that still reported more than the search
+	// cap after splitting down to its smallest part could not be fully drained.
+	if (totals.capTruncatedWindows > 0) {
+		await failSearchCapGap(
 			ctx,
 			"pull_requests",
-			evaluatedTotal,
-			evaluatedTotal,
+			"pr_search_cap_truncated",
+			"pull requests",
+			totals,
 		);
 	}
+
+	// Declare the enumerated inventory as `considered` only when every window
+	// drained fully (a gap leaves the denominator unknown and fails above).
+	// `evaluated` excludes any page tail past a `since` stop match that the loop
+	// never visited (see `emitPullRequestPage`); every evaluated PR was either
+	// emitted (possibly detail-degraded, but not dropped) or is the stop match
+	// confirming the rest is already known, so `covered` equals the same count.
+	await declareListConsidered(
+		ctx,
+		"pull_requests",
+		totals.evaluated,
+		totals.evaluated,
+	);
 	await ctx.emit({
 		type: "STATE",
 		stream: "pull_requests",
-		cursor: { last_updated_at: latestUpdated || priorUpdated || null },
+		cursor: authoredCursor(
+			prState,
+			totals.latest,
+			priorUpdated,
+			req?.time_range?.since,
+		),
 	});
 }
 
@@ -1615,7 +1991,7 @@ export function resolvePrSearchWindows(
 	sinceParam: string | null,
 	accountCreatedAt: string | null | undefined,
 	now: Date = new Date(),
-): Array<{ from: string; to: string } | undefined> {
+): Array<SearchWindow | undefined> {
 	if (sinceParam) {
 		return [undefined];
 	}

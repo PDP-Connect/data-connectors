@@ -5,6 +5,7 @@
 // they can be unit-tested in isolation (see parsers.test.ts). The HTTP
 // client and pagination loops live in index.ts.
 
+import { stripForbiddenControlChars } from "@pdpp/connector-protocol/safe-text-preview";
 import { parseHTML } from "linkedom";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import type {
@@ -40,6 +41,15 @@ export function parseNextLink(link: string | null): string | null {
 
 // ─── Small field helpers ────────────────────────────────────────────────
 
+/**
+ * Strip the control characters PDPP text fields forbid (U+0000, C0 other than
+ * tab/LF/CR, DEL, C1). A single stray one in an issue or PR body would
+ * otherwise reject the whole record on every run.
+ */
+export function safeText(value: string | null | undefined): string | null {
+	return typeof value === "string" ? stripForbiddenControlChars(value) : null;
+}
+
 export function labelNames(
 	labels: Array<string | GitHubLabelObj> | undefined,
 ): string[] {
@@ -49,9 +59,9 @@ export function labelNames(
 	const out: string[] = [];
 	for (const l of labels) {
 		if (typeof l === "string") {
-			out.push(l);
+			out.push(stripForbiddenControlChars(l));
 		} else if (l?.name) {
-			out.push(l.name);
+			out.push(stripForbiddenControlChars(l.name));
 		}
 	}
 	return out;
@@ -66,7 +76,7 @@ export function assigneeNames(
 	const out: string[] = [];
 	for (const a of assignees) {
 		if (a.login) {
-			out.push(a.login);
+			out.push(stripForbiddenControlChars(a.login));
 		}
 	}
 	return out;
@@ -93,7 +103,7 @@ export function repoFullFromUrl(url: string | null | undefined): string | null {
 }
 
 export function truncateBody(body: string | null | undefined): string | null {
-	return typeof body === "string" ? body : null;
+	return safeText(body);
 }
 
 // ─── Record builders ────────────────────────────────────────────────────
@@ -220,7 +230,7 @@ export function issueRecord(it: GitHubIssue): Record<string, unknown> {
 	return {
 		id: String(it.id),
 		number: it.number ?? null,
-		title: it.title ?? null,
+		title: safeText(it.title),
 		body: truncateBody(it.body),
 		state: it.state ?? null,
 		state_reason: it.state_reason ?? null,
@@ -228,7 +238,7 @@ export function issueRecord(it: GitHubIssue): Record<string, unknown> {
 		user_id: it.user?.id === undefined ? null : String(it.user.id),
 		assignees: assigneeNames(it.assignees),
 		labels: labelNames(it.labels),
-		milestone_title: it.milestone?.title ?? null,
+		milestone_title: safeText(it.milestone?.title),
 		repository_full_name:
 			it.repository?.full_name ?? repoFullFromUrl(it.repository_url),
 		repository_id:
@@ -253,7 +263,7 @@ function pullRequestCoreFields(it: GitHubIssue): Record<string, unknown> {
 	return {
 		id: String(it.id),
 		number: it.number ?? null,
-		title: it.title ?? null,
+		title: safeText(it.title),
 		body: truncateBody(it.body),
 		state: it.state ?? null,
 		state_reason: it.state_reason ?? null,
@@ -261,7 +271,7 @@ function pullRequestCoreFields(it: GitHubIssue): Record<string, unknown> {
 		user_id: it.user?.id === undefined ? null : String(it.user.id),
 		assignees: assigneeNames(it.assignees),
 		labels: labelNames(it.labels),
-		milestone_title: it.milestone?.title ?? null,
+		milestone_title: safeText(it.milestone?.title),
 		html_url: it.html_url ?? null,
 		comments: it.comments ?? null,
 		reactions_total_count: it.reactions?.total_count ?? null,

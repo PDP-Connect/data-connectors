@@ -6,7 +6,13 @@ import test from "node:test";
 import type {
 	EmittedMessage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { collectGithub, createGithubHttpGovernor } from "./index.ts";
+import {
+	__setSearchMinIntervalMs,
+	collectGithub,
+	createGithubHttpGovernor,
+} from "./index.ts";
+
+__setSearchMinIntervalMs(0);
 
 const day = "2026-05-01T00:00:00Z";
 
@@ -88,6 +94,10 @@ function healthy(path: string): Response {
 			]);
 		case "/issues":
 			return Response.json([{ id: 13, updated_at: day }]);
+		case "/user":
+			return Response.json({ id: 1, login: "fixture-owner" });
+		case "/search/issues":
+			return Response.json({ total_count: 0, items: [] });
 		case "/gists":
 			return Response.json([{ id: "fixture-gist", updated_at: day }]);
 		default:
@@ -111,6 +121,8 @@ test("exhausted repository 5xx leaves independent starred, issues and gists comp
 				"/user/repos",
 				"/user/starred",
 				"/issues",
+				"/user",
+				"/search/issues",
 				"/gists",
 			]);
 			assert.deepEqual(records, [

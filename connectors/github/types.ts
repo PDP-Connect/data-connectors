@@ -102,6 +102,7 @@ export interface GitHubIssue {
 }
 
 export interface GitHubSearchResponse {
+	incomplete_results?: boolean;
 	items?: GitHubIssue[];
 	total_count?: number;
 }
