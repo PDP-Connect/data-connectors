@@ -484,19 +484,22 @@ test("a since grant keeps a message exactly at its start", async () => {
 	);
 });
 
-test("a failed conversation read delivers nothing, saves no state and reports no coverage; the retry delivers everything", async () => {
+test("a failed conversation read keeps earlier conversations and their state, reports no coverage; the retry delivers only the rest", async () => {
 	const chats = [
 		chat({ conversation_id: "a", last_message_time_ms: T0 + 2000 }),
 		chat({ conversation_id: "b", last_message_time_ms: T0 + 1000 }),
 	];
 	const archive = [...rowsAt("a", [1000, 2000]), ...rowsAt("b", [0, 1000])];
 	const failed = await collectOnce(archiveInvoker(chats, archive, "b"));
-	assert.equal(records(failed, "messages").length, 0);
-	assert.equal(failed.filter((m) => m.type === "STATE").length, 0);
+	assert.equal(records(failed, "messages").length, 2);
+	assert.equal(failed.filter((m) => m.type === "STATE").length, 1);
 	assert.equal(failed.filter((m) => m.type === "DETAIL_COVERAGE").length, 0);
 	assert.equal(skips(failed).length, 1);
-	const retry = await collectOnce(archiveInvoker(chats, archive));
-	assert.equal(records(retry, "messages").length, 4);
+	const retry = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(failed),
+	);
+	assert.equal(records(retry, "messages").length, 2);
 	assert.equal(skips(retry).length, 0);
 });
 

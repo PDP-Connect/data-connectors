@@ -9,7 +9,7 @@
 	},
 	"connector_key": "google-messages",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-	"version": "0.1.4",
+	"version": "0.1.5",
 	"display_name": "Google Messages (via gmcli)",
 	"brand": {
 		"icon": "icon.svg",
@@ -119,8 +119,8 @@
 			},
 			"coverage_strategy": "snapshot_import_receipt",
 			"freshness_strategy": "device_heartbeat"
-			}
-		],
+		}
+	],
 	"reason_display_messages": {
 		"gmcli_not_installed": "The Google Messages helper tool isn't installed on this device",
 		"gmcli_not_paired": "Your Android device isn't paired with the Google Messages helper tool",
