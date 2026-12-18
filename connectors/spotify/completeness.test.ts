@@ -83,6 +83,8 @@ async function collectSavedTracks(
 		profileEnrichmentStatus?: number;
 		onFailure?: (result: FailedCollectionCapture) => void;
 		/** Set false to send fixtures exactly as written, with no absent field filled. */
+		recentPage?: (offset: number, limit: number) => Response;
+		state?: NonNullable<Parameters<typeof spotifyCollect>[0]["state"]>;
 		completeFixtures?: boolean;
 	} = {},
 ) {
@@ -177,6 +179,10 @@ async function collectSavedTracks(
 			chunkRequests.push(url);
 			return new Response(options.chunks[url], { status: 200 });
 		}
+		if (options.recentPage && url.includes("/recently-played/")) {
+			const params = new URL(url).searchParams;
+			return options.recentPage(Number(params.get("offset")), Number(params.get("limit")));
+		}
 		if (url.startsWith("https://spclient.wg.spotify.com/user-profile-view/")) {
 			return new Response(JSON.stringify(options.profileEnrichment ?? {}), {
 				status: options.profileEnrichmentStatus ?? 200,
@@ -222,6 +228,7 @@ async function collectSavedTracks(
 						(0, eval)(source) as Promise<unknown>,
 				} as never,
 				progress: () => Promise.resolve(),
+				...(options.state === undefined ? {} : { state: options.state }),
 				requested: new Map<string, StreamScope>(
 					(options.requested ?? ["saved_tracks"]).map((name) => [
 						name,
@@ -3209,6 +3216,74 @@ test("a terminal boundary rejects an impossible discarded count", () => {
 		);
 	}
 });
+const recentScope = "recently_played_contexts";
+const played = (index: number) => ({
+	uri: `spotify:playlist:recent${index + 1}`,
+	lastPlayedTime: 1_790_812_800_000 - index * 1000,
+	lastPlayedTrackUri: `spotify:track:recent${index + 1}`,
+});
+
+function collectRecent(
+	recentPage: (offset: number, limit: number) => Response,
+	cursor?: unknown,
+) {
+	return collectSavedTracks(
+		() => ({ data: { me: { profile: { username: "syntheticOwner" } } } }),
+		{
+			requested: [recentScope],
+			recentPage,
+			...(cursor === undefined ? {} : { state: { [recentScope]: cursor } as NonNullable<Parameters<typeof spotifyCollect>[0]["state"]> }),
+		},
+	);
+}
+
+test("a twenty-page recent sync defers with state, then resumes after a new top play and a terminal 404", async () => {
+	const plays = Array.from({ length: 1074 }, (_, index) => played(index));
+	const page = (offset: number, limit: number) =>
+		offset >= plays.length ? new Response(null, { status: 404 }) : Response.json({ playContexts: plays.slice(offset, offset + limit) });
+	const first = await collectRecent(page);
+	const saved = first.messages.find((message) => message.type === "STATE" && message.stream === recentScope);
+	assert.ok(saved?.type === "STATE");
+	assert.equal(first.emittedRecords.length, 1000);
+	assert.ok(first.messages.some((message) => message.type === "SKIP_RESULT" &&
+		message.reason === "spotify_recently_played_deferred" && typeof message.recovery_hint === "object" && message.recovery_hint?.retryable === true));
+	plays.unshift(played(-1));
+	const requestedOffsets: number[] = [];
+	const second = await collectRecent((offset, limit) => {
+		requestedOffsets.push(offset);
+		return page(offset, limit);
+	}, saved.cursor);
+	assert.equal(requestedOffsets[0], 0);
+	assert.ok((requestedOffsets[1] ?? 0) > 900, "the older frontier was sought, not the first twenty pages reread");
+	assert.equal(second.emittedRecords[0]?.data?.id, played(-1).uri);
+	assert.ok(second.emittedRecords.some((row) => row.data.id === played(1073).uri));
+	const ids = new Set([...first.emittedRecords, ...second.emittedRecords].map((row) => row.data.id));
+	assert.equal(ids.size, plays.length);
+	const final = second.messages.find((message) => message.type === "STATE" && message.stream === recentScope);
+	assert.ok(final?.type === "STATE");
+	assert.equal((final.cursor as { completion: { terminal: string } }).completion.terminal, "not_found_past_end");
+});
+
+test("a top insertion between recent pages does not drop rows already read", async () => {
+	const plays = Array.from({ length: 70 }, (_, index) => played(index));
+	const result = await collectRecent((offset, limit) => {
+		if (offset === 50) plays.unshift(played(-1));
+		return Response.json({ playContexts: plays.slice(offset, offset + limit) });
+	});
+	assert.deepEqual(result.emittedRecords.map((row) => row.data.id), plays.slice(1).map((row) => row.uri));
+	assert.ok(result.messages.some((message) => message.type === "STATE" && message.stream === recentScope));
+});
+
+test("an expired recent frontier is not confused with the worker budget", async () => {
+	const result = await collectRecent(() => Response.json({ playContexts: [played(-1)] }), {
+		continuation: { version: 1, head: "expired-head", tail: "expired-tail", tailOffset: 999 },
+	});
+	assert.equal(result.emittedRecords[0]?.data.id, played(-1).uri);
+	const final = result.messages.find((message) => message.type === "STATE" && message.stream === recentScope);
+	assert.ok(final?.type === "STATE");
+	assert.equal((final.cursor as { completion: { terminal: string } }).completion.terminal, "retention_boundary");
+});
+
 
 test("counts an Episode playlist row as uncovered and withholds the full-scan STATE", async () => {
 	for (const kind of ["Episode", "PodcastEpisode", "Track"]) {
