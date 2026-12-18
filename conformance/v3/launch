@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Launcher for the PDPP conformance suite (contract section 6.4). Verbs: prepare, up (health check only), collect, release (alias down).
+# It runs one connector (ical) on the suite's inputs. Its only process is the health responder that `up` starts.
+set -euo pipefail
+kit=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$kit/../.." && pwd)
+verb=${1:-}
+[[ $# -gt 0 ]] && shift
+lock_hash() {
+  node -e 'const c=require("node:crypto"),f=require("node:fs");process.stdout.write(c.createHash("sha256").update(f.readFileSync(process.argv[1])).digest("hex"))' "$repo/package-lock.json"
+}
+case "$verb" in
+  prepare)
+    # The tested product is the checkout containing this kit, kit included, not the kit's historical baseline SHA.
+    built_commit="$(git -C "$repo" rev-parse --verify HEAD)"
+    # An edited kit must be committed first.
+    git -C "$repo" diff --quiet "$built_commit" -- . ||
+      { printf 'product or kit files differ from %s\n' "$built_commit" >&2; exit 1; }
+    [[ -z "$(git -C "$repo" ls-files --others --exclude-standard -- .)" ]] ||
+      { printf 'untracked product or kit files are present\n' >&2; exit 1; }
+    # The subjects must be what the generator builds from the manifests and the digest record.
+    if ! check="$(node "$kit/generate-subjects.mjs" --check-equal 2>&1 >/dev/null)"; then
+      printf '%s\nparameters.json subjects differ from generate-subjects.mjs output\n' "$check" >&2; exit 1
+    fi
+    # Dependencies come from the repository root; prepare may fetch (section 6.7).
+    # npm ci runs again when node_modules was not installed from the current package-lock.json.
+    stamp="$repo/node_modules/.conformance-lock-sha256"
+    want="$(lock_hash)"
+    if [[ ! -d "$repo/node_modules/@pdpp" || "$(cat "$stamp" 2>/dev/null || true)" != "$want" ]]; then
+      (cd "$repo" && npm ci --ignore-scripts) >&2
+      printf '%s\n' "$want" > "$stamp"
+    fi
+    printf '{"built":{"product":"%s"}}\n' "$built_commit"
+    ;;
+  up)
+    # The connectors are not a server. The runner requires `up` for a throwaway kit, so this one reports an
+    # empty environment and answers the health check at `/` until `release` stops it. It serves no files.
+    : "${PDPP_STATE_DIR:?PDPP_STATE_DIR must be set}" "${PDPP_ENV_FILE:?}" "${PDPP_LISTEN_APP:?}"
+    mkdir -p "$PDPP_STATE_DIR"
+    printf '{}' > "$PDPP_ENV_FILE"
+    # exec keeps this PID, so the recorded PID is the responder's.
+    printf '%s\n' "$$" > "$PDPP_STATE_DIR/up.pid"
+    exec node -e '
+      const http = require("node:http");
+      const server = http.createServer((req, res) => {
+        const ok = (req.method === "GET" || req.method === "HEAD") && new URL(req.url, "http://x").pathname === "/";
+        res.writeHead(ok ? 200 : 404, { "content-type": "text/plain" });
+        res.end(ok ? "ok\n" : "");
+      });
+      server.listen(Number(process.argv[1]), "127.0.0.1");
+      for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => server.close(() => process.exit(0)));
+    ' "$PDPP_LISTEN_APP"
+    ;;
+  collect)
+    : "${PDPP_STATE_DIR:?}" "${PDPP_PEER_UPSTREAM_URL:?}"
+    mkdir -p "$PDPP_STATE_DIR/ical-import"
+    export ICAL_IMPORT_DIR="$PDPP_STATE_DIR/ical-import"
+    export ICAL_SUBSCRIPTION_URL="${PDPP_PEER_UPSTREAM_URL%/}/calendar.ics"
+    # Collection Profile START; the records go to stdout as RECORD envelopes.
+    # A here-string, not a pipe: exec replaces this shell, so a signal to this PID reaches node.
+    exec node "$repo/connectors/ical/index.ts" <<<'{"type":"START","scope":{"streams":[{"name":"events"}]}}'
+    ;;
+  release|down)
+    # Stop what `up` started, if it is still running.
+    [[ -n "${PDPP_STATE_DIR:-}" && -f "$PDPP_STATE_DIR/up.pid" ]] || exit 0
+    pidfile="$PDPP_STATE_DIR/up.pid"
+    pid="$(cat "$pidfile")"
+    if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+      kill -TERM "$pid" 2>/dev/null || true
+      for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+      kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null || true
+    fi
+    rm -f "$pidfile"
+    ;;
+  *) exit 3 ;;
+esac
