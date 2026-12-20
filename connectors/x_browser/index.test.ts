@@ -2990,6 +2990,33 @@ test("an unliked likes resume anchor is passed by its backup anchor and older li
 	assert.equal(cursor.history.likes["resume_after_id"], DEEP_OLDER.at(-1));
 });
 
+test("backfilling more than 50 older likes preserves the newest like on the next run", async () => {
+	const moreOlder = Array.from({ length: 65 }, (_, index) =>
+		String(1780000000000000000n - BigInt(index)),
+	);
+	const pages = deepLikePages([...DEEP_KNOWN, ...moreOlder]);
+	const first = harness(new FakeWebApp({ pages }), ["likes"], {
+		state: deepLikesState({
+			// Five likes per page: the checkpoint and cursor must both name
+			// the page ending at the deepest known like, not a page above it.
+			bottom_cursor: `deep-bottom-${DEEP_KNOWN.length / 5 - 1}`,
+			known_walk_after_id: DEEP_KNOWN.at(-1),
+		}),
+	});
+	await collectXBrowser(first.ctx, FAST);
+	assert.deepEqual(first.ids("likes"), moreOlder);
+	const saved = first.states() as ReturnType<typeof deepLikesState>;
+	assert.deepEqual(saved.likes.head_ids, [DEEP_KNOWN[0]]);
+	const nextApp = new FakeWebApp({ pages });
+	const next = harness(nextApp, ["likes"], { state: saved });
+	await collectXBrowser(next.ctx, FAST);
+	assert.deepEqual(next.ids("likes"), []);
+	assert.deepEqual(
+		requestLog(nextApp).filter((request) => request.startsWith("Likes")),
+		["Likes"],
+	);
+});
+
 test("a missing likes anchor with no backup anchor never completes early and later runs collect older", async () => {
 	// A cursor saved before backup anchors: the anchor was unliked above
 	// the checkpoint and nothing proves passage, so the view must stay
@@ -3014,6 +3041,7 @@ test("a missing likes anchor with no backup anchor never completes early and lat
 			assert.deepEqual(h.ids("likes"), []);
 			assert.equal(complete, false);
 			assert.equal(cursor.history.likes["resume_after_id"], null);
+			assert.deepEqual(h.skips(), { likes: "run_budget_deferred" });
 		}
 		state = h.states() as typeof state;
 	}
