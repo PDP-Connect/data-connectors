@@ -641,7 +641,8 @@ test("a list row that cannot be keyed fails both streams and checkpoints neither
 		// `total_threads` must not gate completeness: the walk proved its own
 		// end (the last item said has_next_page: false). The unkeyed row is a
 		// thread neither stream can account for, so both fail without a
-		// coverage claim or a checkpoint; the readable thread is still kept.
+		// coverage claim or a checkpoint (only the isolation attempt
+		// count is saved); the readable thread is still kept.
 		await collectPerplexity(h.ctx, { threadDelayMs: 0 });
 		assert.equal(
 			h.records.filter((r) => r.stream === "conversations").length,
@@ -654,11 +655,18 @@ test("a list row that cannot be keyed fails both streams and checkpoints neither
 		]);
 		assert.equal(
 			h.messages.some(
-				(m) =>
-					m.type === "STATE" ||
-					(m as { type: string }).type === "DETAIL_COVERAGE",
+				(m) => (m as { type: string }).type === "DETAIL_COVERAGE",
 			),
 			false,
+		);
+		// Neither stream checkpoints before the isolation threshold: the
+		// only STATE saved carries the attempt count over no remembered
+		// threads, so the readable thread is not checkpointed either.
+		const cursor = stateCursor(h.messages, "messages");
+		assert.deepEqual(cursor.synced, {});
+		assert.equal(
+			(cursor.unreadable_rows as { attempts: number }[])[0]?.attempts,
+			1,
 		);
 	});
 	// A messages-only run reports only the stream it was asked for.
@@ -2135,7 +2143,8 @@ test("a walk that saw an unkeyed row and one that shifted past it do not agree",
 	const ids = Array.from({ length: PAGE_SIZE + 2 }, (_, i) => i + 1);
 	// Walk 1 sees the unkeyed row on page 2; walk 2 shifts past it; walk 3
 	// and later see it again. Only walks 3 and 4 may agree, so the run must
-	// end with the unkeyed row reported and no checkpoint.
+	// end with the unkeyed row reported and no checkpoint beyond the
+	// isolation attempt count.
 	const library = scriptedLibrary({
 		listPage: (offset, walk) => {
 			const rows: unknown[] = listItems(ids, false);
@@ -2158,8 +2167,19 @@ test("a walk that saw an unkeyed row and one that shifted past it do not agree",
 			["conversations", "messages"],
 		);
 		assert.equal(
-			h.messages.some((m) => m.type === "STATE"),
+			h.messages.some(
+				(m) => (m as { type: string }).type === "DETAIL_COVERAGE",
+			),
 			false,
+		);
+		// The agreeing walks saw the unkeyed row, so nothing checkpoints
+		// before the isolation threshold: the saved STATE is the attempt
+		// count over no remembered threads.
+		const cursor = stateCursor(h.messages, "messages");
+		assert.deepEqual(cursor.synced, {});
+		assert.equal(
+			(cursor.unreadable_rows as { attempts: number }[])[0]?.attempts,
+			1,
 		);
 	});
 });
@@ -3580,9 +3600,14 @@ test("resume: an unreadable list row over budget still saves the resume position
 		// checkpoint is kept so the tail is reached on the next run.
 		assert.equal(first.failures.length, 2);
 		const cursor = stateCursor(first.messages, "messages");
+		// unreadable_prefix is the stated isolation behaviour: the tail
+		// segment must know an unreadable row sits in the prefix it is
+		// skipping, so it keeps the count and names the gap once isolated
+		// instead of claiming the whole library.
 		assert.deepEqual(cursor.list_resume, {
 			offset: 39,
 			boundary_id: threadId(40),
+			unreadable_prefix: true,
 		});
 		const second = harness(ALL_STREAMS, page(), { messages: cursor });
 		await collectPerplexity(second.ctx, {

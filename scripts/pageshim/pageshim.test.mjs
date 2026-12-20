@@ -23,12 +23,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { deflateRawSync } from "node:zlib";
 import { buildPageshim } from "./build.mjs";
+import { assertHashParity, assertPageOnlyAdmission, assertFingerprintBundle } from "./crypto-regressions.mjs";
 import { pageShimConnectors } from "./capabilities.mjs";
-import {
-	assertFingerprintBundle,
-	assertHashParity,
-	assertPageOnlyAdmission,
-} from "./crypto-regressions.mjs";
 import { desktopRecords } from "./fixtures/anthropic-desktop.mjs";
 import { runFixtureHarness as runHarness } from "./harness.mjs";
 
@@ -81,7 +77,11 @@ const PARTIAL_FIXTURE_SCOPES = {
 		"chatgpt.account_profile",
 		"chatgpt.usage_summary",
 	],
-	meta: ["instagram.posts", "instagram.post_likes", "instagram.ads"],
+	meta: [
+		"instagram.posts",
+		"instagram.post_likes",
+		"instagram.ads",
+	],
 };
 
 function assertCleanRun(run) {
@@ -187,34 +187,18 @@ for (const name of pageShimConnectors(
 					connector: name,
 					outfile: join(out, `${name}.js`),
 				});
-		await t.test(
-			"shared hash parity, page-only admission and bundle impact",
-			async () => {
-				assertHashParity();
-				assertPageOnlyAdmission();
-				const before = await buildPageshim({
-					connector: name,
-					outfile: join(out, name + "-before-crypto.js"),
-					cryptoHashShim: false,
-				});
-				const beforeHash = bundleSha256(before.outfile),
-					afterHash = bundleSha256(built.outfile);
-				console.log(
-					"PAGESHIM_CRYPTO_IMPACT " +
-						JSON.stringify({
-							connector: name,
-							before: beforeHash,
-							after: afterHash,
-							changed: beforeHash !== afterHash,
-						}),
-				);
-				if (name === "chatgpt")
-					await assertFingerprintBundle(
-						buildPageshim,
-						join(out, "fingerprint-crypto.js"),
-					);
-			},
-		);
+		await t.test("shared hash parity, page-only admission and bundle impact", async () => {
+			assertHashParity();
+			assertPageOnlyAdmission();
+			const before = await buildPageshim({
+				connector: name,
+				outfile: join(out, name + "-before-crypto.js"),
+				cryptoHashShim: false,
+			});
+			const beforeHash = bundleSha256(before.outfile), afterHash = bundleSha256(built.outfile);
+			console.log("PAGESHIM_CRYPTO_IMPACT " + JSON.stringify({connector:name,before:beforeHash,after:afterHash,changed:beforeHash!==afterHash}));
+			if (name === "chatgpt") await assertFingerprintBundle(buildPageshim, join(out, "fingerprint-crypto.js"));
+		});
 		const run = (o) =>
 			runHarness({ bundle: built.outfile, fixtures: c.fixtures, ...o });
 
@@ -258,76 +242,61 @@ for (const name of pageShimConnectors(
 						);
 		});
 
-		await t.test(
-			"thin host: every scope streams and matches the one-message result",
-			async () => {
-				const legacy = await run({ scopes: c.scopes });
-				assertComplete(legacy);
-				const r = await run({
-					scopes: c.scopes,
-					resultStreaming: true,
-					resultSpoolDirectory: join(out, `${name}-thin-host`),
-				});
-				assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-				assert.equal(r.data.error, undefined);
-				assertCleanRun(r);
-				assert.equal(
-					r.result,
-					null,
-					"a thin host never gets a one-message result",
-				);
-				assert.equal(r.streamResult.completed, true);
-				assert.equal(r.streamResult.scopeCount, c.scopes.length);
-				// fetchedAt is wall-clock time, so it differs between the two runs,
-				// as does any record field the case names as a per-run clock.
-				const volatile = c.volatileRecordFields ?? [];
-				const withoutFetchedAt = ({ fetchedAt, ...value }) =>
-					volatile.length === 0 || !Array.isArray(value.records)
-						? value
-						: {
-								...value,
-								records: value.records.map((record) =>
-									Object.fromEntries(
-										Object.entries(record).filter(
-											([key]) => !volatile.includes(key),
-										),
-									),
+		await t.test("thin host: every scope streams and matches the one-message result", async () => {
+			const legacy = await run({ scopes: c.scopes });
+			assertComplete(legacy);
+			const r = await run({
+				scopes: c.scopes,
+				resultStreaming: true,
+				resultSpoolDirectory: join(out, `${name}-thin-host`),
+			});
+			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+			assert.equal(r.data.error, undefined);
+			assertCleanRun(r);
+			assert.equal(r.result, null, "a thin host never gets a one-message result");
+			assert.equal(r.streamResult.completed, true);
+			assert.equal(r.streamResult.scopeCount, c.scopes.length);
+			// fetchedAt is wall-clock time, so it differs between the two runs,
+			// as does any record field the case names as a per-run clock.
+			const volatile = c.volatileRecordFields ?? [];
+			const withoutFetchedAt = ({ fetchedAt, ...value }) =>
+				volatile.length === 0 || !Array.isArray(value.records)
+					? value
+					: {
+							...value,
+							records: value.records.map((record) =>
+								Object.fromEntries(
+									Object.entries(record).filter(([key]) => !volatile.includes(key)),
 								),
-							};
-				for (const scope of c.scopes)
-					assert.deepEqual(
-						withoutFetchedAt(
-							JSON.parse(await readFile(r.streamScopeFiles[scope], "utf8")),
-						),
-						withoutFetchedAt(legacy.result[scope]),
-						scope,
-					);
+							),
+						};
+			for (const scope of c.scopes)
 				assert.deepEqual(
-					r.streamDone.exportSummary,
-					legacy.result.exportSummary,
+					withoutFetchedAt(
+						JSON.parse(await readFile(r.streamScopeFiles[scope], "utf8")),
+					),
+					withoutFetchedAt(legacy.result[scope]),
+					scope,
 				);
-				assert.deepEqual(r.streamDone.errors, legacy.result.errors);
-				assert.equal(r.data.status, legacy.data.status);
-			},
-		);
+			assert.deepEqual(r.streamDone.exportSummary, legacy.result.exportSummary);
+			assert.deepEqual(r.streamDone.errors, legacy.result.errors);
+			assert.equal(r.data.status, legacy.data.status);
+		});
 
-		await t.test(
-			"thin host: a fatal run reports its error without a result",
-			async () => {
-				const r = await run({
-					scopes: c.scopes,
-					loginAfterMs: Number.POSITIVE_INFINITY,
-					loginWaitMs: 3000,
-					resultStreaming: true,
-					resultSpoolDirectory: join(out, `${name}-thin-host-fatal`),
-				});
-				assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-				assertCleanRun(r);
-				assert.equal(r.result, null);
-				assert.equal(r.streamResult, null);
-				assert.match(r.data.error, /login/i);
-			},
-		);
+		await t.test("thin host: a fatal run reports its error without a result", async () => {
+			const r = await run({
+				scopes: c.scopes,
+				loginAfterMs: Number.POSITIVE_INFINITY,
+				loginWaitMs: 3000,
+				resultStreaming: true,
+				resultSpoolDirectory: join(out, `${name}-thin-host-fatal`),
+			});
+			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+			assertCleanRun(r);
+			assert.equal(r.result, null);
+			assert.equal(r.streamResult, null);
+			assert.match(r.data.error, /login/i);
+		});
 
 		await t.test("signed out, then sign-in: every scope", async () => {
 			const r = await run({ scopes: c.scopes, loginAfterMs: 5000 });
@@ -472,10 +441,7 @@ test("chatgpt: memories are accepted and emitted with conversation scopes", {
 		);
 		assert.equal(legacy.result["chatgpt.conversations"].records.length, 2);
 		assert.equal(legacy.result["chatgpt.messages"].records.length, 2);
-		assert.deepEqual(
-			legacy.result.exportSummary.details,
-			fx.chatgptDetails({ conversations: 2, messages: 2, memories: 1 }),
-		);
+		assert.deepEqual(legacy.result.exportSummary.details, fx.chatgptDetails({ conversations: 2, messages: 2, memories: 1 }));
 
 		const streamed = await runHarness({
 			bundle: built.outfile,
@@ -499,10 +465,7 @@ test("chatgpt: memories are accepted and emitted with conversation scopes", {
 			readFileSync(streamed.streamScopeFiles["chatgpt.memories"], "utf8"),
 		).records;
 		assert.deepEqual(memoryRecords, legacy.result["chatgpt.memories"].records);
-		assert.deepEqual(
-			streamed.streamDone.exportSummary.details,
-			fx.chatgptDetails({ conversations: 2, messages: 2, memories: 1 }),
-		);
+		assert.deepEqual(streamed.streamDone.exportSummary.details, fx.chatgptDetails({ conversations: 2, messages: 2, memories: 1 }));
 
 		const unsupported = await runHarness({
 			bundle: built.outfile,
@@ -534,10 +497,7 @@ test("chatgpt: memories are accepted and emitted with conversation scopes", {
 		assert.equal(memoriesOnly.result["chatgpt.conversations"], undefined);
 		assert.equal(memoriesOnly.result["chatgpt.messages"], undefined);
 		assert.equal(memoriesOnly.result["chatgpt.memories"].records.length, 1);
-		assert.deepEqual(
-			memoriesOnly.result.exportSummary.details,
-			fx.chatgptDetails({ memories: 1 }),
-		);
+		assert.deepEqual(memoriesOnly.result.exportSummary.details, fx.chatgptDetails({ memories: 1 }));
 	} finally {
 		rmSync(spool, { recursive: true, force: true });
 	}
@@ -582,10 +542,7 @@ test("chatgpt: account_plan is served as its own timeless scope", {
 		assert.deepEqual(planFields(plans[0]), expectedPlan);
 		assert.equal(legacy.result["chatgpt.conversations"].records.length, 2);
 		assert.equal(legacy.result["chatgpt.memories"], undefined);
-		assert.deepEqual(
-			legacy.result.exportSummary.details,
-			fx.chatgptDetails({ conversations: 2, messages: 2, account_plan: 1 }),
-		);
+		assert.deepEqual(legacy.result.exportSummary.details, fx.chatgptDetails({ conversations: 2, messages: 2, account_plan: 1 }));
 
 		const streamed = await runHarness({
 			bundle: built.outfile,
@@ -634,9 +591,7 @@ test("chatgpt: account_plan is served as its own timeless scope", {
 			fx.requestedPaths.includes("/backend-api/accounts/check/v4-2023-04-27"),
 		);
 		assert.ok(
-			!fx.requestedPaths.some((path) =>
-				path.startsWith("/backend-api/conversation"),
-			),
+			!fx.requestedPaths.some((path) => path.startsWith("/backend-api/conversation")),
 			"a plan-only run must not walk conversations",
 		);
 
@@ -697,9 +652,7 @@ test("chatgpt: every manifest stream yields schema-valid records on both hosts",
 	timeout: 180_000,
 }, async () => {
 	const fx = await import("./fixtures/chatgpt.mjs");
-	const { validateRecord } = await import(
-		"../../connectors/chatgpt/schemas.ts"
-	);
+	const { validateRecord } = await import("../../connectors/chatgpt/schemas.ts");
 	const built = await buildPageshim({
 		connector: "chatgpt",
 		outfile: join(out, "chatgpt-every-stream.js"),
@@ -712,11 +665,7 @@ test("chatgpt: every manifest stream yields schema-valid records on both hosts",
 			fixtures: fx.pageshimCase.fixtures,
 			scopes,
 		});
-		assert.deepEqual(
-			legacy.ret,
-			{ ok: true },
-			legacy.log.slice(-20).join("\n"),
-		);
+		assert.deepEqual(legacy.ret, { ok: true }, legacy.log.slice(-20).join("\n"));
 		assertCleanRun(legacy);
 		assert.deepEqual(legacy.result.errors, []);
 		assert.match(legacy.data.status, /^Complete!/);
@@ -727,11 +676,7 @@ test("chatgpt: every manifest stream yields schema-valid records on both hosts",
 			for (const record of records) {
 				const checked = validateRecord(stream, record);
 				assert.equal(checked.ok, true, `${scope} record fails its schema`);
-				assert.equal(
-					checked.anomalies,
-					undefined,
-					`${scope} record has shape anomalies`,
-				);
+				assert.equal(checked.anomalies, undefined, `${scope} record has shape anomalies`);
 			}
 		}
 		const streamed = await runHarness({
@@ -741,11 +686,7 @@ test("chatgpt: every manifest stream yields schema-valid records on both hosts",
 			resultStreaming: true,
 			resultSpoolDirectory: spool,
 		});
-		assert.deepEqual(
-			streamed.ret,
-			{ ok: true },
-			streamed.log.slice(-20).join("\n"),
-		);
+		assert.deepEqual(streamed.ret, { ok: true }, streamed.log.slice(-20).join("\n"));
 		assert.equal(streamed.streamResult?.completed, true);
 		assert.equal(streamed.streamResult.scopeCount, scopes.length);
 		assert.deepEqual(streamed.streamDone.errors, []);
@@ -844,10 +785,7 @@ test("chatgpt: one publishing bundle handles full, ranged, legacy, and invalid r
 		}
 		return response;
 	};
-	const fixtures = {
-		...fx.pageshimCase.fixtures,
-		resolve: fx.withConversationBatch(resolve),
-	};
+	const fixtures = { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) };
 	const built = await buildPageshim({
 		connector: "chatgpt",
 		outfile: join(out, "chatgpt-publishing-range.js"),
@@ -955,9 +893,7 @@ test("chatgpt: one publishing bundle handles full, ranged, legacy, and invalid r
 		);
 		assert.deepEqual(offsetBounds.result.errors, []);
 		assert.deepEqual(
-			offsetBounds.result["chatgpt.messages"].records.map(
-				(record) => record.id,
-			),
+			offsetBounds.result["chatgpt.messages"].records.map((record) => record.id),
 			["conv-3:msg-3-a"],
 		);
 
@@ -1043,12 +979,10 @@ test("chatgpt: a windowed conversations-only run keeps list items that carry onl
 			path === "/backend-api/conversations/search"
 		) {
 			const body = JSON.parse(response.body);
-			body.items = body.items.map(
-				({ create_time: _create, ...item }, index) => ({
-					...item,
-					update_time: now - (index < 2 ? index + 1 : 40 + index) * 86400,
-				}),
-			);
+			body.items = body.items.map(({ create_time: _create, ...item }, index) => ({
+				...item,
+				update_time: now - (index < 2 ? index + 1 : 40 + index) * 86400,
+			}));
 			response.body = JSON.stringify(body);
 		} else if (/^\/backend-api\/conversation\//.test(path)) {
 			// A conversations-only run reads each detail for its model counts, and
@@ -1061,10 +995,7 @@ test("chatgpt: a windowed conversations-only run keeps list items that carry onl
 	try {
 		r = await runHarness({
 			bundle: built.outfile,
-			fixtures: {
-				...fx.pageshimCase.fixtures,
-				resolve: fx.withConversationBatch(resolve),
-			},
+			fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 			scopes: thirtyDayScopes(["chatgpt.conversations"]),
 			resultStreaming: true,
 			resultSpoolDirectory: join(out, "chatgpt-update-time-only-stream"),
@@ -1119,10 +1050,7 @@ test("chatgpt: 30-day PageShim filters old details and keeps scanning mixed page
 	try {
 		r = await runHarness({
 			bundle: built.outfile,
-			fixtures: {
-				...fx.pageshimCase.fixtures,
-				resolve: fx.withConversationBatch(resolve),
-			},
+			fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 			scopes: thirtyDayScopes(fx.pageshimCase.scopes),
 			resultStreaming: true,
 			resultSpoolDirectory: join(out, "chatgpt-30d-stream"),
@@ -1207,10 +1135,7 @@ test("chatgpt: the published bundle streams a large 30-day result only when the 
 	const run = (name, resultStreaming) =>
 		runHarness({
 			bundle: built.outfile,
-			fixtures: {
-				...fx.pageshimCase.fixtures,
-				resolve: fx.withConversationBatch(resolve),
-			},
+			fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 			scopes: thirtyDayScopes(fx.pageshimCase.scopes, now),
 			env: {
 				PDPP_CHATGPT_PACING_INITIAL_INTERVAL_MS: "1",
@@ -1230,11 +1155,7 @@ test("chatgpt: the published bundle streams a large 30-day result only when the 
 	}
 
 	assertCleanRun(thinHost);
-	assert.deepEqual(
-		thinHost.ret,
-		{ ok: true },
-		thinHost.log.slice(-20).join("\n"),
-	);
+	assert.deepEqual(thinHost.ret, { ok: true }, thinHost.log.slice(-20).join("\n"));
 	assert.equal(thinHost.result, null);
 	assert.equal(thinHost.streamResult.mode, "stream");
 	assert.equal(thinHost.streamResult.completed, true);
@@ -1299,10 +1220,7 @@ test("chatgpt: 30-day bundle stops after three old pages without fetching old de
 	};
 	const run = await runHarness({
 		bundle: built.outfile,
-		fixtures: {
-			...fx.pageshimCase.fixtures,
-			resolve: fx.withConversationBatch(resolve),
-		},
+		fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 		scopes: thirtyDayScopes(fx.pageshimCase.scopes),
 		resultStreaming: true,
 		gotoDelayMs: 0,
@@ -1378,10 +1296,7 @@ test("chatgpt: 30-day walk keeps later in-window rows after older rows on unorde
 	try {
 		run = await runHarness({
 			bundle: built.outfile,
-			fixtures: {
-				...fx.pageshimCase.fixtures,
-				resolve: fx.withConversationBatch(resolve),
-			},
+			fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 			scopes: thirtyDayScopes(fx.pageshimCase.scopes),
 			initialState: {
 				"chatgpt.conversations": {
@@ -1475,10 +1390,7 @@ test("chatgpt: 30-day PageShim skips missing times and includes later window pag
 	try {
 		r = await runHarness({
 			bundle: built.outfile,
-			fixtures: {
-				...fx.pageshimCase.fixtures,
-				resolve: fx.withConversationBatch(resolve),
-			},
+			fixtures: { ...fx.pageshimCase.fixtures, resolve: fx.withConversationBatch(resolve) },
 			scopes: thirtyDayScopes(fx.pageshimCase.scopes),
 			resultStreaming: true,
 			resultSpoolDirectory: join(out, "chatgpt-30d-multipage-stream"),
@@ -1683,10 +1595,7 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 	assert.match(r.data.status, /^Partial:/);
 	assert.ok(validations > 0, "the credential was verified");
-	assert.ok(
-		failedCollectionReads > 0,
-		"inventory reads exercised the intended failure",
-	);
+	assert.ok(failedCollectionReads > 0, "inventory reads exercised the intended failure");
 	assert.deepEqual(
 		r.result.errors.map((e) => [e.scope, e.disposition]),
 		[
@@ -1928,9 +1837,7 @@ test("anthropic: export paths on the PageShim host", {
 			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 			assert.equal(r.streamResult?.completed, true);
 			assert.deepEqual(
-				r.streamDone.errors
-					.filter(({ code }) => code === "export_projects_missing")
-					.map(({ scope }) => scope),
+				r.streamDone.errors.filter(({ code }) => code === "export_projects_missing").map(({ scope }) => scope),
 				["claude.projects", "claude.project_documents"],
 			);
 			const streamed = Object.fromEntries(
@@ -1951,37 +1858,32 @@ test("anthropic: export paths on the PageShim host", {
 	});
 
 	// A skipped stream is not confirmed: it sends no scope at all.
-	await t.test(
-		"streamed result omits a skipped conversations scope",
-		async () => {
-			const streamBundle = await buildPageshim({
-				connector: "anthropic",
-				outfile: join(out, "anthropic-streamed-skipped.js"),
+	await t.test("streamed result omits a skipped conversations scope", async () => {
+		const streamBundle = await buildPageshim({
+			connector: "anthropic",
+			outfile: join(out, "anthropic-streamed-skipped.js"),
+		});
+		const spool = mkdtempSync(join(out, "anthropic-skipped-"));
+		fx.reset({ zip: fx.zipOf({ "conversations.json": {}, "projects/p.json": [] }) });
+		try {
+			const r = await runHarness({
+				bundle: streamBundle.outfile,
+				fixtures: c.fixtures,
+				scopes: c.scopes,
+				resultStreaming: true,
+				resultSpoolDirectory: spool,
 			});
-			const spool = mkdtempSync(join(out, "anthropic-skipped-"));
-			fx.reset({
-				zip: fx.zipOf({ "conversations.json": {}, "projects/p.json": [] }),
-			});
-			try {
-				const r = await runHarness({
-					bundle: streamBundle.outfile,
-					fixtures: c.fixtures,
-					scopes: c.scopes,
-					resultStreaming: true,
-					resultSpoolDirectory: spool,
-				});
-				assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-				assert.deepEqual(Object.keys(r.streamScopeFiles), [planScope]);
-				assert.deepEqual(
-					r.streamDone.errors.map(({ scope, code }) => [scope, code]),
-					exportScopes.map((scope) => [scope, "export_layout_unrecognized"]),
-				);
-				assert.equal(r.states?.["claude.conversations"]?.synced_at, undefined);
-			} finally {
-				rmSync(spool, { recursive: true, force: true });
-			}
-		},
-	);
+			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+			assert.deepEqual(Object.keys(r.streamScopeFiles), [planScope]);
+			assert.deepEqual(
+				r.streamDone.errors.map(({ scope, code }) => [scope, code]),
+				exportScopes.map((scope) => [scope, "export_layout_unrecognized"]),
+			);
+			assert.equal(r.states?.["claude.conversations"]?.synced_at, undefined);
+		} finally {
+			rmSync(spool, { recursive: true, force: true });
+		}
+	});
 
 	// Archives the desktop reader refuses. The shim must refuse them too.
 	const refused = {
@@ -2008,31 +1910,27 @@ test("anthropic: export paths on the PageShim host", {
 			assertFatalReason(await run({ zip }), /./);
 		});
 
-	await t.test(
-		"layout not recognized: save only the account plan",
-		async () => {
-			const r = await run({
-				zip: fx.zipOf({
-					"memories.json": [{ id: "m1" }],
-					"users.json": [{ uuid: "u1" }],
-				}),
-			});
-			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-			assertCleanRun(r);
-			assert.equal(r.data.error, undefined);
-			for (const scope of exportScopes)
-				assert.equal(r.result[scope], undefined);
-			assert.equal(r.result[planScope].records.length, 1);
-			assert.deepEqual(
-				r.result.errors.map((e) => [e.scope, e.code, e.disposition]),
-				exportScopes.map((s) => [s, "export_layout_unrecognized", "omitted"]),
-			);
-			assert.deepEqual(r.result.exportSummary, {
-				...c.emptyExportSummary,
-				details: { ...c.emptyExportSummary.details, account_plan: 1 },
-			});
-		},
-	);
+	await t.test("layout not recognized: save only the account plan", async () => {
+		const r = await run({
+			zip: fx.zipOf({
+				"memories.json": [{ id: "m1" }],
+				"users.json": [{ uuid: "u1" }],
+			}),
+		});
+		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+		assertCleanRun(r);
+		assert.equal(r.data.error, undefined);
+		for (const scope of exportScopes) assert.equal(r.result[scope], undefined);
+		assert.equal(r.result[planScope].records.length, 1);
+		assert.deepEqual(
+			r.result.errors.map((e) => [e.scope, e.code, e.disposition]),
+			exportScopes.map((s) => [s, "export_layout_unrecognized", "omitted"]),
+		);
+		assert.deepEqual(r.result.exportSummary, {
+			...c.emptyExportSummary,
+			details: { ...c.emptyExportSummary.details, account_plan: 1 },
+		});
+	});
 
 	for (const [label, value] of [
 		["object root", {}],
@@ -2070,15 +1968,12 @@ test("anthropic: export paths on the PageShim host", {
 		},
 	);
 
-	await t.test(
-		"spent nonce of a fresh export: the host error ends the run",
-		async () => {
-			const r = await run({ spentNonces: [fx.NONCE] });
-			assertFatalReason(r, /only issues each one once/);
-			assert.equal(r.calls.captureDownload, 1);
-			assert.deepEqual(fx.counts, { exportRequests: 1, mints: 1 });
-		},
-	);
+	await t.test("spent nonce of a fresh export: the host error ends the run", async () => {
+		const r = await run({ spentNonces: [fx.NONCE] });
+		assertFatalReason(r, /only issues each one once/);
+		assert.equal(r.calls.captureDownload, 1);
+		assert.deepEqual(fx.counts, { exportRequests: 1, mints: 1 });
+	});
 
 	// The iPhone failure: a run after a successful import resumed the spent
 	// nonce and ended with "Couldn't import your data".
@@ -2349,251 +2244,219 @@ test("anthropic: host-merged eight-part export", {
 		}
 	}
 
-	await t.test(
-		"a part timeout keeps readable records and leaves the merged export incomplete",
-		async () => {
-			const { projects: _missingPart, ...readableParts } = parts;
-			fx.reset({
-				zip: fx.zipOf(Object.assign({}, ...Object.values(readableParts))),
-			});
-			const synced_at = "2026-01-01T00:00:00.000Z";
-			const pending_export = {
-				organization_id: fx.ORG,
-				nonce: fx.NONCE,
-				requested_at: time,
-			};
-			const prior = { synced_at, pending_export };
-			const run = await runHarness({
-				bundle: built.outfile,
-				scopes: c.scopes,
-				fixtures: c.fixtures,
-				initialState: { "claude.conversations": prior },
-				archivePartialErrors: [
-					{
-						part: String(
-							manifest.data_files.findIndex(
-								({ category }) => category === "projects",
-							) + 1,
-						),
-						reason: "timeout",
-					},
-				],
-				resultStreaming: true,
-				keepsUncoveredStreams: true,
-				resultSpoolDirectory: spool,
-			});
+	await t.test("a part timeout keeps readable records and leaves the merged export incomplete", async () => {
+		const { projects: _missingPart, ...readableParts } = parts;
+		fx.reset({ zip: fx.zipOf(Object.assign({}, ...Object.values(readableParts))) });
+		const synced_at = "2026-01-01T00:00:00.000Z";
+		const pending_export = {
+			organization_id: fx.ORG,
+			nonce: fx.NONCE,
+			requested_at: time,
+		};
+		const prior = { synced_at, pending_export };
+		const run = await runHarness({
+			bundle: built.outfile,
+			scopes: c.scopes,
+			fixtures: c.fixtures,
+			initialState: { "claude.conversations": prior },
+			archivePartialErrors: [{
+				part: String(manifest.data_files.findIndex(({ category }) => category === "projects") + 1),
+				reason: "timeout",
+			}],
+			resultStreaming: true,
+			keepsUncoveredStreams: true,
+			resultSpoolDirectory: spool,
+		});
 
-			assertCleanRun(run);
-			assert.deepEqual(run.ret, { ok: true });
-			assert.equal(run.calls.captureDownload, 1);
-			assert.equal(run.calls.extractZipEntries, 1);
-			assert.ok(run.calls.readZipEntryChunk > 0);
-			assert.deepEqual(run.states["claude.conversations"], prior);
-			assert.deepEqual(run.stateMessages, []);
-			assert.ok(run.streamScopeFiles["claude.conversations"]);
-			assert.ok(run.streamScopeFiles["claude.messages"]);
-			assert.equal(run.streamScopeFiles["claude.projects"], undefined);
-			assert.equal(run.streamScopeFiles["claude.project_documents"], undefined);
-			assert.deepEqual(run.streamDone.covered, ["account_plan"]);
-			assert.deepEqual(
-				run.streamDone.errors.map(({ scope }) => scope).sort(),
-				c.scopes.filter((scope) => scope !== "claude.account_plan").sort(),
-			);
-			assert.ok(
-				run.streamDone.errors.every(
-					({ recovery_hint }) => recovery_hint?.retryable === true,
-				),
-			);
-		},
-	);
+		assertCleanRun(run);
+		assert.deepEqual(run.ret, { ok: true });
+		assert.equal(run.calls.captureDownload, 1);
+		assert.equal(run.calls.extractZipEntries, 1);
+		assert.ok(run.calls.readZipEntryChunk > 0);
+		assert.deepEqual(run.states["claude.conversations"], prior);
+		assert.deepEqual(run.stateMessages, []);
+		assert.ok(run.streamScopeFiles["claude.conversations"]);
+		assert.ok(run.streamScopeFiles["claude.messages"]);
+		assert.equal(run.streamScopeFiles["claude.projects"], undefined);
+		assert.equal(run.streamScopeFiles["claude.project_documents"], undefined);
+		assert.deepEqual(run.streamDone.covered, ["account_plan"]);
+		assert.deepEqual(run.streamDone.errors.map(({ scope }) => scope).sort(),
+			c.scopes.filter((scope) => scope !== "claude.account_plan").sort());
+		assert.ok(run.streamDone.errors.every(({ recovery_hint }) => recovery_hint?.retryable === true));
+	});
 });
 
 // resultStreaming models the thin host, which offers page.input.
 for (const resultStreaming of [false, true])
-	test(`anthropic: eight-part split export reads only supported parts through bounded chunks (${resultStreaming ? "streamed" : "one message"})`, {
-		timeout: 300_000,
-	}, async () => {
-		const fx = await import("./fixtures/anthropic.mjs");
-		const c = fx.pageshimCase;
-		const built = await buildPageshim({
-			connector: "anthropic",
-			outfile: join(
-				out,
-				`anthropic-multipart-chunks-${resultStreaming ? "streamed" : "one"}.js`,
-			),
-		});
-		// esbuild emits "use strict" when it finds a strict tsconfig.json above
-		// the checkout, as the served 0.2.20 bundle had. Run in strict mode so an
-		// undeclared assignment in a shim fails here too.
-		writeFileSync(
-			built.outfile,
-			`"use strict";\n${readFileSync(built.outfile, "utf8")}`,
-		);
-		const accountId = "multipart-fixture-account";
-		const partData = [
-			{
-				category: "conversations",
-				entry: [
-					"conversations.json",
-					[
-						{
-							uuid: "conv-multipart",
-							name: "multipart conversation",
-							updated_at: "2026-01-20T00:00:00.000Z",
-							chat_messages: [
-								{
-									uuid: "msg-multipart",
-									sender: "human",
-									created_at: "2026-01-20T00:00:00.000Z",
-									content: [{ type: "text", text: "part bytes" }],
-								},
-							],
-						},
-					],
-				],
-			},
-			{
-				category: "projects",
-				entry: [
-					"projects/project-multipart.json",
+test(`anthropic: eight-part split export reads only supported parts through bounded chunks (${resultStreaming ? "streamed" : "one message"})`, {
+	timeout: 300_000,
+}, async () => {
+	const fx = await import("./fixtures/anthropic.mjs");
+	const c = fx.pageshimCase;
+	const built = await buildPageshim({
+		connector: "anthropic",
+		outfile: join(
+			out,
+			`anthropic-multipart-chunks-${resultStreaming ? "streamed" : "one"}.js`,
+		),
+	});
+	// esbuild emits "use strict" when it finds a strict tsconfig.json above
+	// the checkout, as the served 0.2.20 bundle had. Run in strict mode so an
+	// undeclared assignment in a shim fails here too.
+	writeFileSync(
+		built.outfile,
+		`"use strict";\n${readFileSync(built.outfile, "utf8")}`,
+	);
+	const accountId = "multipart-fixture-account";
+	const partData = [
+		{
+			category: "conversations",
+			entry: [
+				"conversations.json",
+				[
 					{
-						uuid: "project-multipart",
-						name: "multipart project",
+						uuid: "conv-multipart",
+						name: "multipart conversation",
 						updated_at: "2026-01-20T00:00:00.000Z",
-						docs: [
+						chat_messages: [
 							{
-								uuid: "doc-multipart",
-								filename: "part.md",
-								content: "part bytes",
-								updated_at: "2026-01-20T00:00:00.000Z",
+								uuid: "msg-multipart",
+								sender: "human",
+								created_at: "2026-01-20T00:00:00.000Z",
+								content: [{ type: "text", text: "part bytes" }],
 							},
 						],
 					},
 				],
-			},
-			{
-				category: "light_metadata",
-				entry: ["users.json", [{ uuid: accountId, full_name: "Sample User" }]],
-			},
-		];
-		const manifest = JSON.parse(
-			readFileSync(
-				new URL(
-					"../../connectors/anthropic/__fixtures__/split-export/manifest-live-shape.json",
-					import.meta.url,
-				),
-				"utf8",
-			),
-		);
-		// The replay's fake host mints part-specific signed URLs by numeric token.
-		const entries = new Map(
-			partData.map(({ category, entry }) => [category, entry]),
-		);
-		const archives = new Map(
-			manifest.data_files.map((part, index) => {
-				const token = `part-${index + 1}`;
-				part.export_url = `https://claude.ai/export/${fx.ORG}/download/${token}`;
-				return [
-					token,
-					fx.zipOf([entries.get(part.category) ?? ["unconsumed.json", []]]),
-				];
-			}),
-		);
-		const shellFixtures = {
-			...c.fixtures,
-			resolve(raw) {
-				const url = new URL(raw);
-				if (url.pathname === "/api/account") {
-					return {
-						status: 200,
-						contentType: "application/json",
-						body: JSON.stringify({ uuid: accountId }),
-					};
-				}
-				if (
-					url.pathname ===
-					"/api/organizations/org-syn-0000-0000-0000-000000000001/export_data"
-				)
-					return {
-						status: 200,
-						contentType: "application/json",
-						body: JSON.stringify(manifest),
-					};
-				const mint = /\/export_signed_url\/part-(\d+)$/.exec(url.pathname);
-				if (mint)
-					return {
-						status: 200,
-						contentType: "application/json",
-						body: JSON.stringify({
-							signed_url: `https://storage.claude-export.test/part-${mint[1]}.zip`,
-						}),
-					};
-				const archive = /^\/part-(\d+)\.zip$/.exec(url.pathname);
-				if (url.hostname === "storage.claude-export.test" && archive)
-					return {
-						status: 200,
-						contentType: "application/zip",
-						body: archives.get(`part-${archive[1]}`),
-					};
-				return c.fixtures.resolve(raw);
-			},
-		};
-		const spool = mkdtempSync(join(out, "anthropic-multipart-result-"));
-		const run = await runHarness({
-			bundle: built.outfile,
-			fixtures: shellFixtures,
-			scopes: c.scopes,
-			resultStreaming,
-			resultSpoolDirectory: spool,
-		});
-		assert.deepEqual(run.ret, { ok: true }, run.log.slice(-20).join("\n"));
-		assertCleanRun(run);
-		assert.deepEqual(
-			resultStreaming ? run.streamDone.errors : run.result.errors,
-			[],
-		);
-		if (resultStreaming) {
-			assert.equal(run.streamResult?.completed, true, run.data.error);
-			run.result = Object.fromEntries(
-				Object.entries(run.streamScopeFiles).map(([scope, path]) => [
-					scope,
-					JSON.parse(readFileSync(path, "utf8")),
-				]),
-			);
-		}
-		rmSync(spool, { recursive: true, force: true });
-		assert.equal(run.calls.captureDownload, 3);
-		assert.equal(run.calls.extractZipEntries, 3);
-		assert.equal(run.result["claude.account_profile"]?.records?.length, 1);
-		assert.equal(run.result["claude.account_plan"]?.records?.length, 1);
-		assert.ok(
-			run.calls.readZipEntryChunk > 0,
-			"part JSON must be read through the shell chunk API",
-		);
-		assert.deepEqual(
-			run.result["claude.conversations"]?.records?.map((record) => record.id),
-			["conv-multipart"],
-			JSON.stringify({
-				result: run.result,
-				data: run.data,
-				log: run.log.slice(-20),
-			}),
-		);
-		assert.deepEqual(
-			run.result["claude.messages"]?.records?.map((record) => record.id),
-			["msg-multipart"],
-		);
-		assert.deepEqual(
-			run.result["claude.projects"]?.records?.map((record) => record.id),
-			["project-multipart"],
-		);
-		assert.deepEqual(
-			run.result["claude.project_documents"]?.records?.map(
-				(record) => record.id,
-			),
-			["doc-multipart"],
-		);
+			],
+		},
+		{
+			category: "projects",
+			entry: [
+				"projects/project-multipart.json",
+				{
+					uuid: "project-multipart",
+					name: "multipart project",
+					updated_at: "2026-01-20T00:00:00.000Z",
+					docs: [
+						{
+							uuid: "doc-multipart",
+							filename: "part.md",
+							content: "part bytes",
+							updated_at: "2026-01-20T00:00:00.000Z",
+						},
+					],
+				},
+			],
+		},
+		{
+			category: "light_metadata",
+			entry: ["users.json", [{ uuid: accountId, full_name: "Sample User" }]],
+		},
+	];
+	const manifest = JSON.parse(readFileSync(
+		new URL("../../connectors/anthropic/__fixtures__/split-export/manifest-live-shape.json", import.meta.url),
+		"utf8",
+	));
+	// The replay's fake host mints part-specific signed URLs by numeric token.
+	const entries = new Map(partData.map(({ category, entry }) => [category, entry]));
+	const archives = new Map(
+		manifest.data_files.map((part, index) => {
+			const token = `part-${index + 1}`;
+			part.export_url = `https://claude.ai/export/${fx.ORG}/download/${token}`;
+			return [token, fx.zipOf([entries.get(part.category) ?? ["unconsumed.json", []]])];
+		}),
+	);
+	const shellFixtures = {
+		...c.fixtures,
+		resolve(raw) {
+			const url = new URL(raw);
+			if (url.pathname === "/api/account") {
+				return {
+					status: 200,
+					contentType: "application/json",
+					body: JSON.stringify({ uuid: accountId }),
+				};
+			}
+			if (
+				url.pathname ===
+				"/api/organizations/org-syn-0000-0000-0000-000000000001/export_data"
+			)
+				return {
+					status: 200,
+					contentType: "application/json",
+					body: JSON.stringify(manifest),
+				};
+			const mint = /\/export_signed_url\/part-(\d+)$/.exec(url.pathname);
+			if (mint)
+				return {
+					status: 200,
+					contentType: "application/json",
+					body: JSON.stringify({
+						signed_url: `https://storage.claude-export.test/part-${mint[1]}.zip`,
+					}),
+				};
+			const archive = /^\/part-(\d+)\.zip$/.exec(url.pathname);
+			if (url.hostname === "storage.claude-export.test" && archive)
+				return {
+					status: 200,
+					contentType: "application/zip",
+					body: archives.get(`part-${archive[1]}`),
+				};
+			return c.fixtures.resolve(raw);
+		},
+	};
+	const spool = mkdtempSync(join(out, "anthropic-multipart-result-"));
+	const run = await runHarness({
+		bundle: built.outfile,
+		fixtures: shellFixtures,
+		scopes: c.scopes,
+		resultStreaming,
+		resultSpoolDirectory: spool,
 	});
+	assert.deepEqual(run.ret, { ok: true }, run.log.slice(-20).join("\n"));
+	assertCleanRun(run);
+	assert.deepEqual(resultStreaming ? run.streamDone.errors : run.result.errors, []);
+	if (resultStreaming) {
+		assert.equal(run.streamResult?.completed, true, run.data.error);
+		run.result = Object.fromEntries(
+			Object.entries(run.streamScopeFiles).map(([scope, path]) => [
+				scope,
+				JSON.parse(readFileSync(path, "utf8")),
+			]),
+		);
+	}
+	rmSync(spool, { recursive: true, force: true });
+	assert.equal(run.calls.captureDownload, 3);
+	assert.equal(run.calls.extractZipEntries, 3);
+	assert.equal(run.result["claude.account_profile"]?.records?.length, 1);
+	assert.equal(run.result["claude.account_plan"]?.records?.length, 1);
+	assert.ok(
+		run.calls.readZipEntryChunk > 0,
+		"part JSON must be read through the shell chunk API",
+	);
+	assert.deepEqual(
+		run.result["claude.conversations"]?.records?.map((record) => record.id),
+		["conv-multipart"],
+		JSON.stringify({
+			result: run.result,
+			data: run.data,
+			log: run.log.slice(-20),
+		}),
+	);
+	assert.deepEqual(
+		run.result["claude.messages"]?.records?.map((record) => record.id),
+		["msg-multipart"],
+	);
+	assert.deepEqual(
+		run.result["claude.projects"]?.records?.map((record) => record.id),
+		["project-multipart"],
+	);
+	assert.deepEqual(
+		run.result["claude.project_documents"]?.records?.map((record) => record.id),
+		["doc-multipart"],
+	);
+});
 
 test("anthropic: conversation range filters conversations and messages but retains streamed project inventory", {
 	timeout: 300_000,
@@ -2856,12 +2719,8 @@ test("anthropic: one publishing bundle handles full, ranged, legacy, and invalid
 		filtered.log.slice(-20).join("\\n"),
 	);
 	assert.deepEqual(filtered.result.errors, []);
-	assert.deepEqual(recordIds(filtered.result, "claude.conversations"), [
-		"conv-recent",
-	]);
-	assert.deepEqual(recordIds(filtered.result, "claude.messages"), [
-		"msg-recent",
-	]);
+	assert.deepEqual(recordIds(filtered.result, "claude.conversations"), ["conv-recent"]);
+	assert.deepEqual(recordIds(filtered.result, "claude.messages"), ["msg-recent"]);
 	assert.deepEqual(recordIds(filtered.result, "claude.projects"), [
 		"project-recent",
 		"project-old",
@@ -3091,11 +2950,7 @@ test("strava_browser: records and fail-closed paths on the PageShim host", {
 		],
 		[
 			"a list in a new shape",
-			{
-				status: 200,
-				contentType: "application/json",
-				body: '{"activities":[]}',
-			},
+			{ status: 200, contentType: "application/json", body: '{"activities":[]}' },
 			"source_unreadable",
 		],
 		[
@@ -3311,7 +3166,7 @@ test("strava_browser: every PageShim run delivers the whole activity list, even 
 	const first = await run({});
 	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
 	assertCleanRun(first);
-
+	
 	assert.equal(first.result["strava.activities"].records.length, 205);
 	assert.deepEqual(first.data.scopeCounts, {
 		"strava.activities": { found: 205, ok: true },
@@ -3373,16 +3228,8 @@ test("strava_browser: every PageShim run delivers the whole activity list, even 
 		assertCleanRun(next);
 		assert.deepEqual(next.result.errors, []);
 		const ids = next.result["strava.activities"].records.map((a) => a.id);
-		assert.equal(
-			ids.length,
-			205,
-			`the ${label} run must deliver every activity`,
-		);
-		assert.equal(
-			new Set(ids).size,
-			205,
-			`the ${label} run must not repeat an id`,
-		);
+		assert.equal(ids.length, 205, `the ${label} run must deliver every activity`);
+		assert.equal(new Set(ids).size, 205, `the ${label} run must not repeat an id`);
 		assert.deepEqual(
 			detailRequests,
 			[],
@@ -3574,244 +3421,197 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 	const ids = (scope) => (scope?.records ?? []).map((record) => record.id);
 	let states;
 
-	await t.test(
-		"a first run saves a cursor of post ids for each list",
-		async () => {
-			const { fixtures, requests } = observed();
-			const r = await runHarness({
-				bundle: built.outfile,
-				fixtures,
-				scopes: c.scopes,
-			});
-			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-			assertCleanRun(r);
-			assert.deepEqual(r.result.errors, []);
-			assert.deepEqual(r.result.exportSummary, c.exportSummary);
-			assert.deepEqual(Object.keys(r.result["x.posts"]), ["records"]);
-			assert.ok(
-				r.result["x.posts"].records.every(
-					(post) => post.author_handle === "sample_owner",
-				),
-				"only the owner's own posts are saved",
-			);
-			assert.deepEqual(ids(r.result["x.likes"]), [
-				"1990000000000000301",
-				"1980000000000000302",
-				"1990000000000000303",
-				"1970000000000000304",
-				"1960000000000000305",
-			]);
-			assert.deepEqual(Object.keys(r.states).sort(), [
-				"x.bookmarks",
-				"x.likes",
-				"x.posts",
-			]);
-			assert.deepEqual(r.states["x.bookmarks"], {
-				head_ids: ["1990000000000000401", "1950000000000000402"],
-				requested_since: null,
-			});
-			// Scrolling made the app ask for the later pages of likes.
-			assert.ok(requests.includes("Likes@synthetic-likes-bottom-1"));
-			assert.ok(requests.includes("Likes@synthetic-likes-bottom-2"));
-			assert.ok(
-				!r.log.some((line) => /19\d{17}|sample_owner/.test(line)),
-				"ids and handles must not appear in logs",
-			);
-			states = r.states;
-		},
-	);
+	await t.test("a first run saves a cursor of post ids for each list", async () => {
+		const { fixtures, requests } = observed();
+		const r = await runHarness({ bundle: built.outfile, fixtures, scopes: c.scopes });
+		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+		assertCleanRun(r);
+		assert.deepEqual(r.result.errors, []);
+		assert.deepEqual(r.result.exportSummary, c.exportSummary);
+		assert.deepEqual(Object.keys(r.result["x.posts"]), ["records"]);
+		assert.ok(
+			r.result["x.posts"].records.every(
+				(post) => post.author_handle === "sample_owner",
+			),
+			"only the owner's own posts are saved",
+		);
+		assert.deepEqual(ids(r.result["x.likes"]), [
+			"1990000000000000301",
+			"1980000000000000302",
+			"1990000000000000303",
+			"1970000000000000304",
+			"1960000000000000305",
+		]);
+		assert.deepEqual(Object.keys(r.states).sort(), [
+			"x.bookmarks",
+			"x.likes",
+			"x.posts",
+		]);
+		assert.deepEqual(r.states["x.bookmarks"], {
+			head_ids: ["1990000000000000401", "1950000000000000402"],
+			requested_since: null,
+		});
+		// Scrolling made the app ask for the later pages of likes.
+		assert.ok(requests.includes("Likes@synthetic-likes-bottom-1"));
+		assert.ok(requests.includes("Likes@synthetic-likes-bottom-2"));
+		assert.ok(
+			!r.log.some((line) => /19\d{17}|sample_owner/.test(line)),
+			"ids and handles must not appear in logs",
+		);
+		states = r.states;
+	});
 
-	await t.test(
-		"a later run stops at the first collected post and does not scroll",
-		async () => {
-			const { fixtures, requests } = observed();
-			const r = await runHarness({
-				bundle: built.outfile,
-				fixtures,
-				scopes: c.scopes,
-				initialState: states,
-			});
-			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-			assertCleanRun(r);
-			assert.deepEqual(r.result.errors, []);
-			// The profile is current state; no list has anything new.
-			assert.equal(r.result["x.profile"].records.length, 1);
-			for (const scope of ["x.posts", "x.likes", "x.bookmarks"])
-				assert.equal(r.result[scope], undefined, scope);
-			// The likes list is taller than the window, so only a scroll makes the
-			// app ask for its second page. The connector did not scroll.
+	await t.test("a later run stops at the first collected post and does not scroll", async () => {
+		const { fixtures, requests } = observed();
+		const r = await runHarness({
+			bundle: built.outfile,
+			fixtures,
+			scopes: c.scopes,
+			initialState: states,
+		});
+		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+		assertCleanRun(r);
+		assert.deepEqual(r.result.errors, []);
+		// The profile is current state; no list has anything new.
+		assert.equal(r.result["x.profile"].records.length, 1);
+		for (const scope of ["x.posts", "x.likes", "x.bookmarks"])
+			assert.equal(r.result[scope], undefined, scope);
+		// The likes list is taller than the window, so only a scroll makes the
+		// app ask for its second page. The connector did not scroll.
+		assert.deepEqual(
+			requests.filter((request) => request.startsWith("Likes")),
+			["Likes"],
+		);
+	});
+
+	await t.test("a later run on the thin host sends each unchanged list as an empty scope", async () => {
+		const { fixtures } = observed();
+		const r = await runHarness({
+			bundle: built.outfile,
+			fixtures,
+			scopes: c.scopes,
+			initialState: states,
+			resultStreaming: true,
+			resultSpoolDirectory: join(out, "x_browser-later-thin-host"),
+		});
+		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+		assertCleanRun(r);
+		assert.equal(r.streamResult.completed, true);
+		assert.deepEqual(r.streamDone.errors, []);
+		for (const scope of ["x.posts", "x.likes", "x.bookmarks"])
 			assert.deepEqual(
-				requests.filter((request) => request.startsWith("Likes")),
-				["Likes"],
+				JSON.parse(await readFile(r.streamScopeFiles[scope], "utf8")),
+				{ records: [] },
+				scope,
 			);
-		},
-	);
+	});
 
-	await t.test(
-		"a later run on the thin host sends each unchanged list as an empty scope",
-		async () => {
-			const { fixtures } = observed();
-			const r = await runHarness({
-				bundle: built.outfile,
-				fixtures,
-				scopes: c.scopes,
-				initialState: states,
-				resultStreaming: true,
-				resultSpoolDirectory: join(out, "x_browser-later-thin-host"),
-			});
-			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-			assertCleanRun(r);
-			assert.equal(r.streamResult.completed, true);
-			assert.deepEqual(r.streamDone.errors, []);
-			for (const scope of ["x.posts", "x.likes", "x.bookmarks"])
-				assert.deepEqual(
-					JSON.parse(await readFile(r.streamScopeFiles[scope], "utf8")),
-					{ records: [] },
-					scope,
-				);
-		},
-	);
+	await t.test("an old shell without initialState does not receive STATE", async () => {
+		const { fixtures } = observed();
+		const r = await runHarness({
+			bundle: built.outfile,
+			fixtures,
+			scopes: ["x.bookmarks"],
+			supportsStateArgument: false,
+		});
+		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+		assertCleanRun(r);
+		assert.equal(r.result["x.bookmarks"].records.length, 2);
+		assert.deepEqual(r.stateMessages, []);
+	});
 
-	await t.test(
-		"an old shell without initialState does not receive STATE",
-		async () => {
-			const { fixtures } = observed();
-			const r = await runHarness({
-				bundle: built.outfile,
-				fixtures,
-				scopes: ["x.bookmarks"],
-				supportsStateArgument: false,
-			});
-			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-			assertCleanRun(r);
-			assert.equal(r.result["x.bookmarks"].records.length, 2);
-			assert.deepEqual(r.stateMessages, []);
-		},
-	);
+	await t.test("HTTP 429 stops the run at once: partial, records kept, cursor not moved", async () => {
+		const { fixtures, requests } = observed({
+			graphql: ({ operation, cursor }) =>
+				operation === "Likes" && cursor === "synthetic-likes-bottom-1"
+					? {
+							status: 429,
+							contentType: "application/json",
+							body: '{"errors":[{"code":88,"message":"Synthetic: rate limit exceeded."}]}',
+						}
+					: undefined,
+		});
+		const r = await runHarness({ bundle: built.outfile, fixtures, scopes: c.scopes });
+		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+		assertCleanRun(r);
+		assert.equal(r.data.error, undefined);
+		assert.match(r.data.status, /^Partial: 12 items/);
+		// The first page of likes, read before X refused, is kept.
+		assert.equal(r.result["x.likes"].records.length, 3);
+		assert.equal(r.result["x.bookmarks"].records.length, 2);
+		assert.equal(r.result.errors.length, 1, JSON.stringify(r.result.errors));
+		const [error] = r.result.errors;
+		assert.equal(error.scope, "x.likes");
+		assert.equal(error.errorClass, "partial");
+		assert.equal(error.disposition, "degraded");
+		assert.match(error.reason, /HTTP 429/);
+		// The refused request is the last one: no retry, no further page.
+		assert.equal(requests.at(-1), "Likes@synthetic-likes-bottom-1");
+		assert.deepEqual(Object.keys(r.states).sort(), ["x.bookmarks", "x.posts"]);
+	});
 
-	await t.test(
-		"HTTP 429 stops the run at once: partial, records kept, cursor not moved",
-		async () => {
-			const { fixtures, requests } = observed({
-				graphql: ({ operation, cursor }) =>
-					operation === "Likes" && cursor === "synthetic-likes-bottom-1"
-						? {
-								status: 429,
-								contentType: "application/json",
-								body: '{"errors":[{"code":88,"message":"Synthetic: rate limit exceeded."}]}',
-							}
-						: undefined,
-			});
-			const r = await runHarness({
-				bundle: built.outfile,
-				fixtures,
-				scopes: c.scopes,
-			});
-			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-			assertCleanRun(r);
-			assert.equal(r.data.error, undefined);
-			assert.match(r.data.status, /^Partial: 12 items/);
-			// The first page of likes, read before X refused, is kept.
-			assert.equal(r.result["x.likes"].records.length, 3);
-			assert.equal(r.result["x.bookmarks"].records.length, 2);
-			assert.equal(r.result.errors.length, 1, JSON.stringify(r.result.errors));
-			const [error] = r.result.errors;
-			assert.equal(error.scope, "x.likes");
-			assert.equal(error.errorClass, "partial");
-			assert.equal(error.disposition, "degraded");
-			assert.match(error.reason, /HTTP 429/);
-			// The refused request is the last one: no retry, no further page.
-			assert.equal(requests.at(-1), "Likes@synthetic-likes-bottom-1");
-			assert.deepEqual(Object.keys(r.states).sort(), [
-				"x.bookmarks",
-				"x.posts",
-			]);
-		},
-	);
+	await t.test("an error body on the first list stops the run before the others", async () => {
+		const { fixtures, requests } = observed({
+			graphql: ({ operation }) =>
+				operation === "UserOriginalsTimeline"
+					? {
+							status: 200,
+							contentType: "application/json",
+							body: '{"errors":[{"code":88,"message":"Synthetic: rate limit exceeded."}]}',
+						}
+					: undefined,
+		});
+		const r = await runHarness({ bundle: built.outfile, fixtures, scopes: c.scopes });
+		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+		assertCleanRun(r);
+		assert.match(r.data.status, /^Partial: 0 items/);
+		assert.equal(r.result["x.profile"].records.length, 1);
+		assert.deepEqual(
+			r.result.errors.map((error) => [error.scope, error.disposition]),
+			[
+				["x.posts", "omitted"],
+				["x.bookmarks", "omitted"],
+				["x.likes", "omitted"],
+			],
+		);
+		assert.ok(!requests.some((request) => /^(Bookmarks|Likes|UserReplies)/.test(request)));
+		assert.deepEqual(r.states, {});
+	});
 
-	await t.test(
-		"an error body on the first list stops the run before the others",
-		async () => {
-			const { fixtures, requests } = observed({
-				graphql: ({ operation }) =>
-					operation === "UserOriginalsTimeline"
-						? {
-								status: 200,
-								contentType: "application/json",
-								body: '{"errors":[{"code":88,"message":"Synthetic: rate limit exceeded."}]}',
-							}
-						: undefined,
-			});
-			const r = await runHarness({
-				bundle: built.outfile,
-				fixtures,
-				scopes: c.scopes,
-			});
-			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-			assertCleanRun(r);
-			assert.match(r.data.status, /^Partial: 0 items/);
-			assert.equal(r.result["x.profile"].records.length, 1);
-			assert.deepEqual(
-				r.result.errors.map((error) => [error.scope, error.disposition]),
-				[
-					["x.posts", "omitted"],
-					["x.bookmarks", "omitted"],
-					["x.likes", "omitted"],
-				],
-			);
-			assert.ok(
-				!requests.some((request) =>
-					/^(Bookmarks|Likes|UserReplies)/.test(request),
-				),
-			);
-			assert.deepEqual(r.states, {});
-		},
-	);
+	await t.test("narrow layout: a link named Profile and the history fallback open each view", async () => {
+		const { fixtures } = observed({ sidebar: false });
+		const r = await runHarness({ bundle: built.outfile, fixtures, scopes: c.scopes });
+		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+		assertCleanRun(r);
+		assert.deepEqual(r.result.errors, []);
+		assert.deepEqual(r.result.exportSummary, c.exportSummary);
+	});
 
-	await t.test(
-		"narrow layout: a link named Profile and the history fallback open each view",
-		async () => {
-			const { fixtures } = observed({ sidebar: false });
-			const r = await runHarness({
-				bundle: built.outfile,
-				fixtures,
-				scopes: c.scopes,
-			});
-			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-			assertCleanRun(r);
-			assert.deepEqual(r.result.errors, []);
-			assert.deepEqual(r.result.exportSummary, c.exportSummary);
-		},
-	);
-
-	await t.test(
-		"a posts range keeps posts in range and reports the lists that cannot take one",
-		async () => {
-			const { fixtures, requests } = observed();
-			const time_range = { since: "2026-10-03T00:00:00Z" };
-			const r = await runHarness({
-				bundle: built.outfile,
-				fixtures,
-				scopes: [
-					{ name: "x.posts", time_range },
-					{ name: "x.likes", time_range },
-				],
-			});
-			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-			assertCleanRun(r);
-			assert.deepEqual(ids(r.result["x.posts"]), [
-				"1990000000000000105",
-				"1990000000000000104",
-				"1990000000000000103",
-				"1990000000000000202",
-			]);
-			assert.equal(r.result["x.likes"], undefined);
-			assert.equal(r.result.errors.length, 1, JSON.stringify(r.result.errors));
-			assert.equal(r.result.errors[0].scope, "x.likes");
-			// The likes list was never opened.
-			assert.ok(!requests.some((request) => request.startsWith("Likes")));
-		},
-	);
+	await t.test("a posts range keeps posts in range and reports the lists that cannot take one", async () => {
+		const { fixtures, requests } = observed();
+		const time_range = { since: "2026-10-03T00:00:00Z" };
+		const r = await runHarness({
+			bundle: built.outfile,
+			fixtures,
+			scopes: [
+				{ name: "x.posts", time_range },
+				{ name: "x.likes", time_range },
+			],
+		});
+		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+		assertCleanRun(r);
+		assert.deepEqual(ids(r.result["x.posts"]), [
+			"1990000000000000105",
+			"1990000000000000104",
+			"1990000000000000103",
+			"1990000000000000202",
+		]);
+		assert.equal(r.result["x.likes"], undefined);
+		assert.equal(r.result.errors.length, 1, JSON.stringify(r.result.errors));
+		assert.equal(r.result.errors[0].scope, "x.likes");
+		// The likes list was never opened.
+		assert.ok(!requests.some((request) => request.startsWith("Likes")));
+	});
 });
 
 test("discord_browser: the session token never crosses the bridge", {
@@ -3863,22 +3663,18 @@ test("discord_browser: the session token never crosses the bridge", {
 	// to Shop and back, are set aside; its settings PATCH is the client's own
 	// write, an accepted side effect per the product owner's 2026-10-09
 	// decision.
-	const clientOwn =
-		/^(PATCH \/users\/@me\/settings-proto\/1|GET \/collectibles-categories)$/;
+	const clientOwn = /^(PATCH \/users\/@me\/settings-proto\/1|GET \/collectibles-categories)$/;
 	assert.equal(apiRequests.filter((r) => clientOwn.test(r)).length, 4);
 	const guilds = run.result["discord.servers"].records.map((r) => r.id);
 	const owner = run.result["discord.profile"].records[0].id;
 	const search = (id) =>
 		`GET /guilds/${id}/messages/search?author_id=${owner}&sort_by=timestamp&sort_order=desc&offset=0`;
-	assert.deepEqual(
-		apiRequests.filter((r) => !clientOwn.test(r)),
-		[
-			"GET /users/@me",
-			"GET /users/@me/guilds",
-			"GET /users/@me/connections",
-			...guilds.map(search),
-		],
-	);
+	assert.deepEqual(apiRequests.filter((r) => !clientOwn.test(r)), [
+		"GET /users/@me",
+		"GET /users/@me/guilds",
+		"GET /users/@me/connections",
+		...guilds.map(search),
+	]);
 	assert.equal(run.calls.httpFetch, undefined, "no request from the host");
 });
 
@@ -3912,7 +3708,7 @@ test("discord_browser: saved STATE stops each server at the collected messages",
 		first.result["discord.messages"].records[0].id,
 	);
 	// STATE holds ids only.
-	assert.match(JSON.stringify(cursor), /^[[\]{}",:0-9a-z_]+$/);
+	assert.match(JSON.stringify(cursor), /^[\[\]{}",:0-9a-z_]+$/);
 
 	const second = await run(first.states);
 	assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
@@ -3925,12 +3721,9 @@ test("discord_browser: saved STATE stops each server at the collected messages",
 test("discord_browser: an idle client ends the run with nothing read", {
 	timeout: 180_000,
 }, async () => {
-	const {
-		pageshimCase: c,
-		apiRequests,
-		configure,
-		reset,
-	} = await import("./fixtures/discord_browser.mjs");
+	const { pageshimCase: c, apiRequests, configure, reset } = await import(
+		"./fixtures/discord_browser.mjs"
+	);
 	reset();
 	configure({ clientSendsRequests: false });
 	try {
@@ -3964,12 +3757,9 @@ test("discord_browser: an idle client ends the run with nothing read", {
 test("discord_browser: a session that expires part way ends the run", {
 	timeout: 180_000,
 }, async () => {
-	const {
-		pageshimCase: c,
-		apiRequests,
-		configure,
-		reset,
-	} = await import("./fixtures/discord_browser.mjs");
+	const { pageshimCase: c, apiRequests, configure, reset } = await import(
+		"./fixtures/discord_browser.mjs"
+	);
 	reset();
 	configure({ expireAfterRequests: 1 });
 	try {
@@ -3990,7 +3780,10 @@ test("discord_browser: a session that expires part way ends the run", {
 		assert.equal(run.result["discord.profile"].records.length, 1);
 		assert.deepEqual(
 			apiRequests.filter((r) => r.startsWith("GET /users/")),
-			["GET /users/@me", "GET /users/@me/guilds"],
+			[
+				"GET /users/@me",
+				"GET /users/@me/guilds",
+			],
 		);
 		assert.deepEqual(
 			run.result.errors.map((e) => [e.scope, e.errorClass]),
@@ -4005,244 +3798,123 @@ test("discord_browser: a session that expires part way ends the run", {
 	}
 });
 
-test("oura_browser: API v2 replay preserves the legacy fields on PageShim", {
-	timeout: 180_000,
-}, async () => {
-	const { pageshimCase: c } = await import("./fixtures/oura_browser.mjs");
-	const built = await buildPageshim({
-		connector: "oura_browser",
-		outfile: join(out, "oura-v2-parity.js"),
-	});
-	const r = await runHarness({
-		bundle: built.outfile,
-		fixtures: c.fixtures,
-		scopes: c.scopes,
-		clockNowMs: Date.parse("2026-10-16T12:00:00Z"),
-	});
-	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-	assert.deepEqual(r.result.errors, []);
-	assert.deepEqual(r.result.exportSummary, c.exportSummary);
-	assert.equal(
-		r.result["oura.sleep"].records.find(
-			(row) => row.record_type === "sleep_session",
-		).awake_time,
-		1200,
-	);
-	assert.equal(
-		r.result["oura.sleep"].records.find(
-			(row) => row.record_type === "daily_score",
-		).daily_sleep_timestamp,
-		"2026-09-23T08:15:00+00:00",
-	);
-	assert.equal(
-		r.result["oura.readiness"].records[0].timestamp,
-		"2026-09-23T08:15:00+00:00",
-	);
-	assert.equal(r.result["oura.activity"].records[0].inactivity_alerts, 2);
-	assert.deepEqual(Object.keys(r.states).sort(), c.scopes.slice().sort());
+test("oura_browser: API v2 replay preserves the legacy fields on PageShim", { timeout: 180_000 }, async () => {
+  const { pageshimCase: c } = await import("./fixtures/oura_browser.mjs");
+  const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-parity.js") });
+  const r = await runHarness({ bundle: built.outfile, fixtures: c.fixtures, scopes: c.scopes,
+    clockNowMs: Date.parse("2026-10-16T12:00:00Z") });
+  assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+  assert.deepEqual(r.result.errors, []);
+  assert.deepEqual(r.result.exportSummary, c.exportSummary);
+  assert.equal(r.result["oura.sleep"].records.find((row) => row.record_type === "sleep_session").awake_time, 1200);
+  assert.equal(r.result["oura.sleep"].records.find((row) => row.record_type === "daily_score").daily_sleep_timestamp, "2026-09-23T08:15:00+00:00");
+  assert.equal(r.result["oura.readiness"].records[0].timestamp, "2026-09-23T08:15:00+00:00");
+  assert.equal(r.result["oura.activity"].records[0].inactivity_alerts, 2);
+  assert.deepEqual(Object.keys(r.states).sort(), c.scopes.slice().sort());
 });
 
-test("oura_browser: cached API token works after the portal cookie expires", {
-	timeout: 180_000,
-}, async () => {
-	const { pageshimCase: c, cachedTokenWithoutCookieFixtures } = await import(
-		"./fixtures/oura_browser.mjs"
-	);
-	const built = await buildPageshim({
-		connector: "oura_browser",
-		outfile: join(out, "oura-v2-cached-token.js"),
-	});
-	const r = await runHarness({
-		bundle: built.outfile,
-		fixtures: cachedTokenWithoutCookieFixtures,
-		scopes: c.scopes,
-		loginAfterMs: Number.POSITIVE_INFINITY,
-		loginWaitMs: 100,
-	});
-	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-	assert.equal(
-		r.calls.showBrowser,
-		undefined,
-		"a valid cached token needs no sign-in",
-	);
-	assert.equal(r.data.error, undefined, r.log.slice(-20).join("\n"));
-	assert.deepEqual(r.result.errors, []);
-	assert.deepEqual(r.result.exportSummary, c.exportSummary);
+test("oura_browser: cached API token works after the portal cookie expires", { timeout: 180_000 }, async () => {
+  const { pageshimCase: c, cachedTokenWithoutCookieFixtures } = await import("./fixtures/oura_browser.mjs");
+  const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-cached-token.js") });
+  const r = await runHarness({ bundle: built.outfile, fixtures: cachedTokenWithoutCookieFixtures, scopes: c.scopes,
+    loginAfterMs: Number.POSITIVE_INFINITY, loginWaitMs: 100 });
+  assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+  assert.equal(r.calls.showBrowser, undefined, "a valid cached token needs no sign-in");
+  assert.equal(r.data.error, undefined, r.log.slice(-20).join("\n"));
+  assert.deepEqual(r.result.errors, []);
+  assert.deepEqual(r.result.exportSummary, c.exportSummary);
 });
 
-test("oura_browser: a signed-out cached grant outage does not open mobile login", {
-	timeout: 180_000,
-}, async () => {
-	const { pageshimCase: c, cachedTokenWithoutCookieFixtures } = await import(
-		"./fixtures/oura_browser.mjs"
-	);
-	const built = await buildPageshim({
-		connector: "oura_browser",
-		outfile: join(out, "oura-v2-cached-outage.js"),
-	});
-	const base = cachedTokenWithoutCookieFixtures;
-	const fixtures = {
-		...base,
-		resolve(raw) {
-			if (new URL(raw).origin === "https://api.ouraring.com")
-				return {
-					status: 503,
-					contentType: "application/json",
-					body: JSON.stringify({ error: "unavailable" }),
-				};
-			return base.resolve(raw);
-		},
-	};
-	const r = await runHarness({
-		bundle: built.outfile,
-		fixtures,
-		scopes: c.scopes,
-		loginAfterMs: Number.POSITIVE_INFINITY,
-		loginWaitMs: 100,
-	});
-	assert.equal(
-		r.calls.showBrowser,
-		undefined,
-		"an outage must not open interactive login",
-	);
-	assert.equal(
-		r.calls.promptUser,
-		undefined,
-		"an outage must not prompt for credentials",
-	);
-	assert.match(r.data.error ?? "", /oura_token_unverifiable/);
-	assert.equal(r.result?.errors[0]?.code, "oura_token_unverifiable");
-	assert.deepEqual(r.result?.errors[0]?.recovery_hint, {
-		action: "retry_by_runtime",
-		retryable: true,
-	});
-	assert.deepEqual(r.states, {});
+test("oura_browser: a signed-out cached grant outage does not open mobile login", { timeout: 180_000 }, async () => {
+  const { pageshimCase: c, cachedTokenWithoutCookieFixtures } = await import("./fixtures/oura_browser.mjs");
+  const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-cached-outage.js") });
+  const base = cachedTokenWithoutCookieFixtures;
+  const fixtures = {
+    ...base,
+    resolve(raw) {
+      if (new URL(raw).origin === "https://api.ouraring.com")
+        return { status: 503, contentType: "application/json", body: JSON.stringify({ error: "unavailable" }) };
+      return base.resolve(raw);
+    },
+  };
+  const r = await runHarness({ bundle: built.outfile, fixtures, scopes: c.scopes,
+    loginAfterMs: Number.POSITIVE_INFINITY, loginWaitMs: 100 });
+  assert.equal(r.calls.showBrowser, undefined, "an outage must not open interactive login");
+  assert.equal(r.calls.promptUser, undefined, "an outage must not prompt for credentials");
+  assert.match(r.data.error ?? "", /oura_token_unverifiable/);
+  assert.equal(r.result?.errors[0]?.code, "oura_token_unverifiable");
+  assert.deepEqual(r.result?.errors[0]?.recovery_hint, { action: "retry_by_runtime", retryable: true });
+  assert.deepEqual(r.states, {});
 });
 
-test("oura_browser: an unproven API v2 page upserts read rows without STATE on both hosts", {
-	timeout: 180_000,
-}, async () => {
-	const { pageshimCase: c, resolveFixture } = await import(
-		"./fixtures/oura_browser.mjs"
-	);
-	const built = await buildPageshim({
-		connector: "oura_browser",
-		outfile: join(out, "oura-v2-partial.js"),
-	});
-	const resolve = (raw) => {
-		const response = resolveFixture(raw);
-		if (new URL(raw).pathname.endsWith("/daily_sleep")) {
-			const body = JSON.parse(response.body);
-			delete body.next_token;
-			return { ...response, body: JSON.stringify(body) };
-		}
-		return response;
-	};
-	for (const resultStreaming of [false, true]) {
-		const r = await runHarness({
-			bundle: built.outfile,
-			fixtures: { ...c.fixtures, resolve },
-			scopes: ["oura.sleep"],
-			resultStreaming,
-			resultSpoolDirectory: join(out, "oura-v2-partial-" + resultStreaming),
-		});
-		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-		const result = resultStreaming ? r.streamDone : r.result;
-		assert.ok(result.exportSummary.count > 0);
-		assert.equal(result.errors[0].errorClass, "partial");
-		assert.match(result.errors[0].reason, /did not prove complete coverage/);
-		assert.deepEqual(r.stateMessages, []);
-		assert.deepEqual(r.states, {});
-		assert.match(r.data.status, /^Partial:/);
-	}
+test("oura_browser: an unproven API v2 page upserts read rows without STATE on both hosts", { timeout: 180_000 }, async () => {
+  const { pageshimCase: c, resolveFixture } = await import("./fixtures/oura_browser.mjs");
+  const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-partial.js") });
+  const resolve = (raw) => {
+    const response = resolveFixture(raw);
+    if (new URL(raw).pathname.endsWith("/daily_sleep")) {
+      const body = JSON.parse(response.body);
+      delete body.next_token;
+      return { ...response, body: JSON.stringify(body) };
+    }
+    return response;
+  };
+  for (const resultStreaming of [false, true]) {
+    const r = await runHarness({ bundle: built.outfile, fixtures: { ...c.fixtures, resolve },
+      scopes: ["oura.sleep"], resultStreaming,
+      resultSpoolDirectory: join(out, "oura-v2-partial-" + resultStreaming) });
+    assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+    const result = resultStreaming ? r.streamDone : r.result;
+    assert.ok(result.exportSummary.count > 0);
+    assert.equal(result.errors[0].errorClass, "partial");
+    assert.match(result.errors[0].reason, /did not prove complete coverage/);
+    assert.deepEqual(r.stateMessages, []);
+    assert.deepEqual(r.states, {});
+    assert.match(r.data.status, /^Partial:/);
+  }
 });
 
-test("oura_browser: explicit ranges beyond 90 days fetch to the exclusive end", {
-	timeout: 180_000,
-}, async () => {
-	const { pageshimCase: c, recordingDailyFixture } = await import(
-		"./fixtures/oura_browser.mjs"
-	);
-	const built = await buildPageshim({
-		connector: "oura_browser",
-		outfile: join(out, "oura-v2-range.js"),
-	});
-	const fixture = recordingDailyFixture();
-	const r = await runHarness({
-		bundle: built.outfile,
-		fixtures: { ...c.fixtures, resolve: fixture.resolve },
-		scopes: [
-			{
-				name: "oura.sleep",
-				time_range: { since: "2020-01-01", until: "2020-04-02" },
-			},
-		],
-	});
-	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-	assert.deepEqual(r.result.errors, []);
-	assert.equal(r.result["oura.sleep"].records.length, 92);
-	assert.ok(fixture.windows.some((window) => window.start === "2020-01-01"));
-	assert.equal(fixture.windows.at(-1).end, "2020-04-02");
-	assert.equal(r.states["oura.sleep"].next_day, "2020-04-02");
+test("oura_browser: explicit ranges beyond 90 days fetch to the exclusive end", { timeout: 180_000 }, async () => {
+  const { pageshimCase: c, recordingDailyFixture } = await import("./fixtures/oura_browser.mjs");
+  const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-range.js") });
+  const fixture = recordingDailyFixture();
+  const r = await runHarness({ bundle: built.outfile, fixtures: { ...c.fixtures, resolve: fixture.resolve },
+    scopes: [{ name: "oura.sleep", time_range: { since: "2020-01-01", until: "2020-04-02" } }] });
+  assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+  assert.deepEqual(r.result.errors, []);
+  assert.equal(r.result["oura.sleep"].records.length, 92);
+  assert.ok(fixture.windows.some((window) => window.start === "2020-01-01"));
+  assert.equal(fixture.windows.at(-1).end, "2020-04-02");
+  assert.equal(r.states["oura.sleep"].next_day, "2020-04-02");
 });
 
-test("icloud_notes: owner-bound profile, browser decompression and state replay", {
-	timeout: 120_000,
-}, async () => {
-	const { pageshimCase: c, bodyText } = await import(
-		"./fixtures/icloud_notes.mjs"
-	);
-	const manifest = JSON.parse(
-		readFileSync(
-			new URL("../../connectors/icloud_notes/manifest.json", import.meta.url),
-			"utf8",
-		),
-	);
-	assert.deepEqual(
-		c.scopes,
-		["profile", "notes", "folders"].map(
-			(stream) => `${manifest.mobile.pageshim.scope_prefix}.${stream}`,
-		),
-	);
-	const built = await buildPageshim({
-		connector: "icloud_notes",
-		outfile: join(out, "icloud_notes.js"),
-	});
+test("icloud_notes: owner-bound profile, browser decompression and state replay", { timeout: 120_000 }, async () => {
+	const { pageshimCase: c, bodyText } = await import("./fixtures/icloud_notes.mjs");
+	const manifest = JSON.parse(readFileSync(
+		new URL("../../connectors/icloud_notes/manifest.json", import.meta.url), "utf8",
+	));
+	assert.deepEqual(c.scopes, ["profile", "notes", "folders"].map(
+		(stream) => `${manifest.mobile.pageshim.scope_prefix}.${stream}`,
+	));
+	const built = await buildPageshim({ connector: "icloud_notes", outfile: join(out, "icloud_notes.js") });
 	const evaluateSizes = [];
-	const run = (options = {}) =>
-		runHarness({
-			bundle: built.outfile,
-			fixtures: c.fixtures,
-			scopes: c.scopes,
-			observeBridge: (method, args) => {
-				if (method === "evaluate") evaluateSizes.push(args[0].length);
-			},
-			gotoDelayMs: 0,
-			loginWaitMs: 1000,
-			...options,
-		});
+	const run = (options = {}) => runHarness({
+		bundle: built.outfile, fixtures: c.fixtures, scopes: c.scopes,
+		observeBridge: (method, args) => { if (method === "evaluate") evaluateSizes.push(args[0].length); },
+		gotoDelayMs: 0, loginWaitMs: 1000, ...options,
+	});
 	const first = await run();
 	assertCleanRun(first);
-	assert.equal(
-		first.data.error,
-		undefined,
-		JSON.stringify(first.result?.errors),
-	);
-
+	assert.equal(first.data.error, undefined, JSON.stringify(first.result?.errors));
+	
 	assert.deepEqual(first.result.requestedScopes, c.scopes);
-	assert.deepEqual(first.result["icloud_notes.profile"].records, [
-		{ id: "12345", user_name: "Synthetic Owner" },
-	]);
+	assert.deepEqual(first.result["icloud_notes.profile"].records, [{ id: "12345", user_name: "Synthetic Owner" }]);
 	assert.equal(first.result["icloud_notes.notes"].records.length, 3);
 	for (const row of first.result["icloud_notes.notes"].records) {
 		assert.equal(row.text_content, bodyText);
 		assert.equal(row.folder_name, "Work");
 	}
-	assert.equal(
-		first.calls.httpFetch,
-		undefined,
-		"CloudKit must use credentialed page fetch",
-	);
+	assert.equal(first.calls.httpFetch, undefined, "CloudKit must use credentialed page fetch");
 	assert.deepEqual(Object.keys(first.states).sort(), [...c.scopes].sort());
 	const replay = await run({ initialState: first.states });
 	assertCleanRun(replay);
@@ -4250,25 +3922,17 @@ test("icloud_notes: owner-bound profile, browser decompression and state replay"
 	assert.equal(replay.result.exportSummary.count, 0);
 	assert.deepEqual(replay.states, first.states);
 	const rejected = await run({ failResultWrite: true });
-	assert.deepEqual(
-		rejected.states,
-		{},
-		"unaccepted result must not commit STATE",
-	);
+	assert.deepEqual(rejected.states, {}, "unaccepted result must not commit STATE");
 	const oldHost = await run({ supportsStateArgument: false });
 	assertCleanRun(oldHost);
 	assert.deepEqual(oldHost.states, {});
 	assert.ok(evaluateSizes.length > 0 && Math.max(...evaluateSizes) <= 65_536);
 });
 
-test("icloud_notes: readiness location failures are bounded and recover on the PageShim host", {
-	timeout: 180_000,
-}, async (t) => {
+
+test("icloud_notes: readiness location failures are bounded and recover on the PageShim host", { timeout: 180_000 }, async (t) => {
 	const { pageshimCase: c } = await import("./fixtures/icloud_notes.mjs");
-	const built = await buildPageshim({
-		connector: "icloud_notes",
-		outfile: join(out, "icloud-location-base.js"),
-	});
+	const built = await buildPageshim({ connector: "icloud_notes", outfile: join(out, "icloud-location-base.js") });
 	const source = readFileSync(built.outfile, "utf8");
 	for (const locationRead of [1, 2, 3, 4]) {
 		for (const failure of ["pending", "destroyed", "navigation"]) {
@@ -4276,13 +3940,8 @@ test("icloud_notes: readiness location failures are bounded and recover on the P
 				// Inject only at the host bridge boundary, leaving the production
 				// collector and PageShim facade unchanged. The session probe owns
 				// the first two tagged reads; readiness starts with the third.
-				const bundle = join(
-					out,
-					`icloud-location-${locationRead}-${failure}.js`,
-				);
-				writeFileSync(
-					bundle,
-					`
+				const bundle = join(out, `icloud-location-${locationRead}-${failure}.js`);
+				writeFileSync(bundle, `
 const locationHost = page;
 let locationReads = 0;
 let readinessProbes = 0;
@@ -4312,145 +3971,67 @@ page = new Proxy(locationHost, {
 		};
 	},
 });
-` + source,
-				);
+` + source);
 				const started = Date.now();
 				const r = await runHarness({
-					bundle,
-					fixtures: c.fixtures,
-					scopes: c.scopes,
-					gotoDelayMs: 0,
-					loginWaitMs: 1000,
+					bundle, fixtures: c.fixtures, scopes: c.scopes,
+					gotoDelayMs: 0, loginWaitMs: 1000,
 					// Accelerate only the fixture's timers, not production constants.
 					timerScale: failure === "pending" ? 0.02 : 1,
 				});
 				assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 				assertCleanRun(r);
-				assert.ok(
-					r.data.locationFixtureReads >= locationRead,
-					"fault must hit readiness, after session probing",
-				);
+				assert.ok(r.data.locationFixtureReads >= locationRead, "fault must hit readiness, after session probing");
 				if (failure === "destroyed") {
 					assert.equal(r.data.error, undefined);
 					assert.deepEqual(r.result.errors, []);
 					assert.equal(r.result.exportSummary.count, 5);
-					assert.equal(
-						r.calls.goto,
-						locationRead === 4 ? 1 : 2,
-						"recover only after a fresh Notes route check",
-					);
+					assert.equal(r.calls.goto, locationRead === 4 ? 1 : 2, "recover only after a fresh Notes route check");
 				} else {
-					assert.match(
-						r.data.error,
-						failure === "pending"
-							? /icloud_readiness_exhausted/
-							: /icloud_wrong_page/,
-					);
+					assert.match(r.data.error, failure === "pending" ? /icloud_readiness_exhausted/ : /icloud_wrong_page/);
 					assert.deepEqual(r.states, {});
-					assert.equal(
-						r.calls.goto,
-						1,
-						"no recovery navigation without a readable Notes route",
-					);
+					assert.equal(r.calls.goto, 1, "no recovery navigation without a readable Notes route");
 					assert.equal(r.result.exportSummary.count, 0);
 					if (failure === "pending") {
-						assert.ok(
-							Date.now() - started < 20_000,
-							"never-settling locations must terminate within a bounded fixture",
-						);
+						assert.ok(Date.now() - started < 20_000, "never-settling locations must terminate within a bounded fixture");
 					}
 				}
 			});
 		}
 	}
 });
-test("icloud_notes: overlap outcomes and recovery survive the built collector host boundary", {
-	timeout: 120_000,
-}, async () => {
+test("icloud_notes: overlap outcomes and recovery survive the built collector host boundary", { timeout: 120_000 }, async () => {
 	const { pageshimCase: c } = await import("./fixtures/icloud_notes.mjs");
-	const built = await buildPageshim({
-		connector: "icloud_notes",
-		outfile: join(out, "icloud-overlap.js"),
-	});
+	const built = await buildPageshim({ connector: "icloud_notes", outfile: join(out, "icloud-overlap.js") });
 	for (const mode of ["identical", "conflicting", "duplicate-only"]) {
 		for (const resultStreaming of [false, true]) {
 			let noteCalls = 0;
-			const fixtures = {
-				...c.fixtures,
-				resolve(url, request) {
-					const response = c.fixtures.resolve(url, request);
-					if (
-						!url.includes("/records/query") ||
-						JSON.parse(request.postData).query.filterBy[0].fieldValue.value !==
-							"recents"
-					)
-						return response;
-					const rows = JSON.parse(response.body).records;
-					const overlap = structuredClone(rows[0]);
-					if (mode === "conflicting")
-						overlap.fields.TitleEncrypted.value =
-							Buffer.from("New revision").toString("base64");
-					noteCalls++;
-					const records =
-						noteCalls === 1
-							? [rows[0]]
-							: noteCalls === 2
-								? mode === "duplicate-only"
-									? [overlap]
-									: [overlap, rows[1]]
-								: [rows[2]];
-					return {
-						...response,
-						body: JSON.stringify({
-							records,
-							...(noteCalls < 3
-								? { continuationMarker: `page-${noteCalls + 1}` }
-								: {}),
-						}),
-					};
-				},
-			};
-			const run = await runHarness({
-				bundle: built.outfile,
-				fixtures,
-				scopes: c.scopes,
-				resultStreaming,
-				gotoDelayMs: 0,
-				loginWaitMs: 1000,
-				resultSpoolDirectory: join(
-					out,
-					`icloud-overlap-${mode}-${resultStreaming}`,
-				),
-			});
+			const fixtures = { ...c.fixtures, resolve(url, request) {
+				const response = c.fixtures.resolve(url, request);
+				if (!url.includes("/records/query") || JSON.parse(request.postData).query.filterBy[0].fieldValue.value !== "recents") return response;
+				const rows = JSON.parse(response.body).records;
+				const overlap = structuredClone(rows[0]);
+				if (mode === "conflicting") overlap.fields.TitleEncrypted.value = Buffer.from("New revision").toString("base64");
+				noteCalls++;
+				const records = noteCalls === 1 ? [rows[0]] : noteCalls === 2 ? mode === "duplicate-only" ? [overlap] : [overlap, rows[1]] : [rows[2]];
+				return { ...response, body: JSON.stringify({ records, ...(noteCalls < 3 ? { continuationMarker: `page-${noteCalls + 1}` } : {}) }) };
+			} };
+			const run = await runHarness({ bundle: built.outfile, fixtures, scopes: c.scopes, resultStreaming,
+				gotoDelayMs: 0, loginWaitMs: 1000, resultSpoolDirectory: join(out, `icloud-overlap-${mode}-${resultStreaming}`) });
 			assertCleanRun(run);
 			assert.equal(run.data.error, undefined);
 			assert.equal(noteCalls, mode === "identical" ? 3 : 2);
 			const done = resultStreaming ? run.streamDone : run.result;
-			const notes = resultStreaming
-				? JSON.parse(
-						readFileSync(run.streamScopeFiles["icloud_notes.notes"], "utf8"),
-					)
-				: run.result["icloud_notes.notes"];
-			assert.equal(
-				notes.records.length,
-				mode === "identical" ? 3 : mode === "conflicting" ? 2 : 1,
-			);
-			assert.match(
-				run.data.status,
-				mode === "identical" ? /^Complete!/ : /^Partial:/,
-			);
+			const notes = resultStreaming ? JSON.parse(readFileSync(run.streamScopeFiles["icloud_notes.notes"], "utf8")) : run.result["icloud_notes.notes"];
+			assert.equal(notes.records.length, mode === "identical" ? 3 : mode === "conflicting" ? 2 : 1);
+			assert.match(run.data.status, mode === "identical" ? /^Complete!/ : /^Partial:/);
 			if (mode === "identical") {
 				assert.deepEqual(done.errors, []);
 				assert.ok(run.states["icloud_notes.notes"]);
 			} else {
-				const error = done.errors.find(
-					(error) => error.scope === "icloud_notes.notes",
-				);
+				const error = done.errors.find(error => error.scope === "icloud_notes.notes");
 				assert.equal(error.code, "stream_collection_failed");
-				assert.deepEqual(error.recovery_hint, {
-					action: "retry_by_runtime",
-					retryable: true,
-				});
+				assert.deepEqual(error.recovery_hint, { action: "retry_by_runtime", retryable: true });
 				assert.equal(run.states["icloud_notes.notes"], undefined);
 			}
 			assert.ok(run.states["icloud_notes.folders"]);
@@ -4459,104 +4040,49 @@ test("icloud_notes: overlap outcomes and recovery survive the built collector ho
 	}
 });
 
-test("icloud_notes: failed continuation preserves readable rows and never checkpoints notes", {
-	timeout: 120_000,
-}, async () => {
+test("icloud_notes: failed continuation preserves readable rows and never checkpoints notes", { timeout: 120_000 }, async () => {
 	const { pageshimCase: c } = await import("./fixtures/icloud_notes.mjs");
-	const built = await buildPageshim({
-		connector: "icloud_notes",
-		outfile: join(out, "icloud_notes-partial.js"),
-	});
+	const built = await buildPageshim({ connector: "icloud_notes", outfile: join(out, "icloud_notes-partial.js") });
 	let noteCalls = 0;
-	const fixtures = {
-		...c.fixtures,
-		resolve(url, request) {
-			const response = c.fixtures.resolve(url, request);
-			if (!url.includes("/records/query")) return response;
-			const body = JSON.parse(request.postData);
-			if (body.query.filterBy[0].fieldValue.value !== "recents")
-				return response;
-			noteCalls++;
-			return noteCalls === 1
-				? {
-						...response,
-						body: JSON.stringify({
-							...JSON.parse(response.body),
-							continuationMarker: "next",
-						}),
-					}
-				: {
-						...response,
-						status: 500,
-						body: JSON.stringify({ error: "synthetic failure" }),
-					};
-		},
-	};
-	const r = await runHarness({
-		bundle: built.outfile,
-		fixtures,
-		scopes: c.scopes,
-		gotoDelayMs: 0,
-		loginWaitMs: 1000,
-	});
+	const fixtures = { ...c.fixtures, resolve(url, request) {
+		const response = c.fixtures.resolve(url, request);
+		if (!url.includes("/records/query")) return response;
+		const body = JSON.parse(request.postData);
+		if (body.query.filterBy[0].fieldValue.value !== "recents") return response;
+		noteCalls++;
+		return noteCalls === 1
+			? { ...response, body: JSON.stringify({ ...JSON.parse(response.body), continuationMarker: "next" }) }
+			: { ...response, status: 500, body: JSON.stringify({ error: "synthetic failure" }) };
+	} };
+	const r = await runHarness({ bundle: built.outfile, fixtures, scopes: c.scopes, gotoDelayMs: 0, loginWaitMs: 1000 });
 	assertCleanRun(r);
 	assert.equal(r.result["icloud_notes.notes"].records.length, 3);
-	assert.ok(
-		r.result.errors.some((error) => error.scope === "icloud_notes.notes"),
-	);
+	assert.ok(r.result.errors.some(error => error.scope === "icloud_notes.notes"));
 	assert.match(r.data.status, /^Partial:/);
 	assert.equal(r.states["icloud_notes.notes"], undefined);
 	assert.ok(r.states["icloud_notes.profile"]);
 	assert.ok(r.states["icloud_notes.folders"]);
 });
 
-test("icloud_notes: incomplete inventories retain recovery hints without checkpointing", {
-	timeout: 180_000,
-}, async () => {
+test("icloud_notes: incomplete inventories retain recovery hints without checkpointing", { timeout: 180_000 }, async () => {
 	const { pageshimCase: c } = await import("./fixtures/icloud_notes.mjs");
-	const built = await buildPageshim({
-		connector: "icloud_notes",
-		outfile: join(out, "icloud_notes-recovery.js"),
-	});
+	const built = await buildPageshim({ connector: "icloud_notes", outfile: join(out, "icloud_notes-recovery.js") });
 	for (const [status, action, retryable] of [
-		[429, "retry_by_runtime", true],
-		[503, "retry_by_runtime", true],
-		[401, "manual_action_required", false],
-		[403, "manual_action_required", false],
+		[429, "retry_by_runtime", true], [503, "retry_by_runtime", true],
+		[401, "manual_action_required", false], [403, "manual_action_required", false],
 		[200, "not_retriable", false],
 	]) {
 		for (const resultStreaming of [false, true]) {
-			const fixtures = {
-				...c.fixtures,
-				resolve(url, request) {
-					const response = c.fixtures.resolve(url, request);
-					if (!url.includes("/records/query")) return response;
-					const query = JSON.parse(request.postData);
-					if (query.query.filterBy[0].fieldValue.value !== "parentless")
-						return response;
-					return {
-						...response,
-						status,
-						body: JSON.stringify(
-							status === 200
-								? { records: [{ recordType: "Folder" }] }
-								: { error: "synthetic failure" },
-						),
-					};
-				},
-			};
-			const r = await runHarness({
-				bundle: built.outfile,
-				fixtures,
-				scopes: c.scopes,
-				gotoDelayMs: 0,
-				loginWaitMs: 1000,
-				resultStreaming,
-				resultSpoolDirectory: join(
-					out,
-					`icloud-recovery-${status}-${resultStreaming}`,
-				),
-			});
+			const fixtures = { ...c.fixtures, resolve(url, request) {
+				const response = c.fixtures.resolve(url, request);
+				if (!url.includes("/records/query")) return response;
+				const query = JSON.parse(request.postData);
+				if (query.query.filterBy[0].fieldValue.value !== "parentless") return response;
+				return { ...response, status, body: JSON.stringify(status === 200 ? { records: [{ recordType: "Folder" }] } : { error: "synthetic failure" }) };
+			} };
+			const r = await runHarness({ bundle: built.outfile, fixtures, scopes: c.scopes,
+				gotoDelayMs: 0, loginWaitMs: 1000, resultStreaming,
+				resultSpoolDirectory: join(out, `icloud-recovery-${status}-${resultStreaming}`) });
 			assertCleanRun(r);
 			assert.deepEqual(r.ret, { ok: true });
 			// The stacked portable-failure change makes rejected authentication a
@@ -4568,159 +4094,79 @@ test("icloud_notes: incomplete inventories retain recovery hints without checkpo
 				assert.deepEqual(r.stateMessages, []);
 				if (resultStreaming) assert.equal(r.streamDone, null);
 				else {
-					assert.deepEqual(
-						r.result.errors.map((error) => [
-							error.errorClass,
-							error.disposition,
-						]),
-						[["auth_failed", "fatal"]],
-					);
+					assert.deepEqual(r.result.errors.map(error => [error.errorClass, error.disposition]), [["auth_failed", "fatal"]]);
 					assert.equal(r.result.errors[0].code, "icloud_auth_failed");
-					assert.deepEqual(r.result.errors[0].recovery_hint, {
-						action,
-						retryable,
-					});
+					assert.deepEqual(r.result.errors[0].recovery_hint, { action, retryable });
 				}
 				continue;
 			}
 			const errors = resultStreaming ? r.streamDone.errors : r.result.errors;
 			for (const scope of ["icloud_notes.folders", "icloud_notes.notes"]) {
-				const error = errors.find((error) => error.scope === scope);
-				assert.equal(
-					error?.code,
-					"stream_collection_failed",
-					`${status}: ${scope}`,
-				);
-				assert.deepEqual(
-					error?.recovery_hint,
-					{ action, retryable },
-					`${status}: ${scope}`,
-				);
-				assert.equal(
-					r.states[scope],
-					undefined,
-					`${status}: no checkpoint for ${scope}`,
-				);
+				const error = errors.find(error => error.scope === scope);
+				assert.equal(error?.code, "stream_collection_failed", `${status}: ${scope}`);
+				assert.deepEqual(error?.recovery_hint, { action, retryable }, `${status}: ${scope}`);
+				assert.equal(r.states[scope], undefined, `${status}: no checkpoint for ${scope}`);
 			}
 		}
 	}
 });
 
-test("icloud_notes: thin host commits all streams only after accepted completion", {
-	timeout: 120_000,
-}, async () => {
-	const { pageshimCase: c } = await import("./fixtures/icloud_notes.mjs");
-	const built = await buildPageshim({
-		connector: "icloud_notes",
-		outfile: join(out, "icloud_notes-thin.js"),
-	});
-	const run = (options = {}) =>
-		runHarness({
-			bundle: built.outfile,
-			fixtures: c.fixtures,
-			scopes: c.scopes,
-			resultStreaming: true,
-			resultSpoolDirectory: join(out, "icloud-thin-" + Math.random()),
-			gotoDelayMs: 0,
-			loginWaitMs: 1000,
-			...options,
-		});
-	const first = await run();
-	assertCleanRun(first);
-	assert.equal(first.data.error, undefined);
-	assert.equal(first.streamResult.completed, true);
-	assert.deepEqual(first.streamDone.errors, []);
-	assert.equal(first.streamDone.exportSummary.count, 5);
-	assert.deepEqual(Object.keys(first.states).sort(), [...c.scopes].sort());
-	const replay = await run({ initialState: first.states });
-	assertCleanRun(replay);
-	assert.deepEqual(replay.streamDone.errors, []);
-	assert.equal(replay.streamDone.exportSummary.count, 0);
-	assert.deepEqual(replay.states, first.states);
-	for (const key of ["result:chunk", "result:done"]) {
-		const rejected = await run({
-			resultStreamFailure: {
-				key,
-				...(key === "result:chunk" ? { sequence: 0 } : {}),
-			},
-		});
-		assertCleanRun(rejected);
-		assert.ok(rejected.data.error);
-		assert.deepEqual(rejected.states, {});
-	}
+test("icloud_notes: thin host commits all streams only after accepted completion", { timeout: 120_000 }, async () => {
+ const { pageshimCase: c } = await import("./fixtures/icloud_notes.mjs");
+ const built = await buildPageshim({ connector: "icloud_notes", outfile: join(out, "icloud_notes-thin.js") });
+ const run = (options = {}) => runHarness({
+  bundle: built.outfile, fixtures: c.fixtures, scopes: c.scopes,
+  resultStreaming: true, resultSpoolDirectory: join(out, "icloud-thin-" + Math.random()),
+  gotoDelayMs: 0, loginWaitMs: 1000, ...options,
+ });
+ const first = await run();
+ assertCleanRun(first);
+ assert.equal(first.data.error, undefined);
+ assert.equal(first.streamResult.completed, true);
+ assert.deepEqual(first.streamDone.errors, []);
+ assert.equal(first.streamDone.exportSummary.count, 5);
+ assert.deepEqual(Object.keys(first.states).sort(), [...c.scopes].sort());
+ const replay = await run({ initialState: first.states });
+ assertCleanRun(replay);
+ assert.deepEqual(replay.streamDone.errors, []);
+ assert.equal(replay.streamDone.exportSummary.count, 0);
+ assert.deepEqual(replay.states, first.states);
+ for (const key of ["result:chunk", "result:done"]) {
+  const rejected = await run({ resultStreamFailure: { key, ...(key === "result:chunk" ? { sequence: 0 } : {}) } });
+  assertCleanRun(rejected);
+  assert.ok(rejected.data.error);
+  assert.deepEqual(rejected.states, {});
+ }
 });
 
-test("youtube: verified empty history commits STATE only on a state-capable host", {
-	timeout: 180_000,
-}, async () => {
+test("youtube: verified empty history commits STATE only on a state-capable host", { timeout: 180_000 }, async () => {
 	const { youtubeFixtures } = await import("./fixtures/youtube.mjs");
-	const built = await buildPageshim({
-		connector: "youtube",
-		outfile: join(out, "youtube-state.js"),
-	});
+	const built = await buildPageshim({ connector: "youtube", outfile: join(out, "youtube-state.js") });
 	for (const supportsStateArgument of [true, false]) {
-		const run = await runHarness({
-			bundle: built.outfile,
-			fixtures: youtubeFixtures,
-			scopes: ["youtube.watch_history"],
-			supportsStateArgument,
-			initialState: { "youtube.watch_history": { complete: false } },
-		});
+		const run = await runHarness({ bundle: built.outfile, fixtures: youtubeFixtures,
+			scopes: ["youtube.watch_history"], supportsStateArgument, initialState: { "youtube.watch_history": { complete: false } } });
 		assert.deepEqual(run.ret, { ok: true });
 		assertCleanRun(run);
 		assert.deepEqual(run.result.errors, []);
 		assert.deepEqual(run.result["youtube.watch_history"].records, []);
-		if (supportsStateArgument)
-			assert.equal(
-				run.states["youtube.watch_history"].evidence,
-				"youtube_page_data_empty",
-			);
-		else
-			assert.deepEqual(run.states, {
-				"youtube.watch_history": { complete: false },
-			});
+		if (supportsStateArgument) assert.equal(run.states["youtube.watch_history"].evidence, "youtube_page_data_empty");
+		else assert.deepEqual(run.states, { "youtube.watch_history": { complete: false } });
 	}
 });
 
-for (const kind of [
-	"login-wall",
-	"consent-wall",
-	"evidence-mid-read",
-	"session-mid-read",
-]) {
-	test(`youtube: empty history rejects ${kind} on both hosts`, {
-		timeout: 180_000,
-	}, async () => {
+for (const kind of ["login-wall", "consent-wall", "evidence-mid-read", "session-mid-read"]) {
+	test(`youtube: empty history rejects ${kind} on both hosts`, { timeout: 180_000 }, async () => {
 		const fx = await import("./fixtures/youtube.mjs");
-		const built = await buildPageshim({
-			connector: "youtube",
-			outfile: join(out, `youtube-loss-${kind}.js`),
-		});
+		const built = await buildPageshim({ connector: "youtube", outfile: join(out, `youtube-loss-${kind}.js`) });
 		for (const resultStreaming of [false, true]) {
 			const proofs = [];
 			const batches = [];
-			const prior = {
-				"youtube.watch_history": {
-					complete: true,
-					backfill_anchor_id: "prior",
-				},
-			};
-			const run = await runHarness({
-				bundle: built.outfile,
-				fixtures: {
-					...fx.youtubeFixtures,
-					resolve: (raw) =>
-						new URL(raw).pathname === "/feed/history"
-							? fx.historyEvidenceLossFixture(kind)
-							: fx.resolveFixture(raw),
-				},
-				scopes: ["youtube.watch_history"],
-				initialState: structuredClone(prior),
-				resultStreaming,
-				resultSpoolDirectory: join(
-					out,
-					`youtube-loss-${kind}-${resultStreaming}`,
-				),
+			const prior = { "youtube.watch_history": { complete: true, backfill_anchor_id: "prior" } };
+			const run = await runHarness({ bundle: built.outfile,
+				fixtures: { ...fx.youtubeFixtures, resolve: raw => new URL(raw).pathname === "/feed/history"
+					? fx.historyEvidenceLossFixture(kind) : fx.resolveFixture(raw) },
+				scopes: ["youtube.watch_history"], initialState: structuredClone(prior), resultStreaming,
+				resultSpoolDirectory: join(out, `youtube-loss-${kind}-${resultStreaming}`),
 				observeBridge(method, args, reply) {
 					if (method !== "evaluate" || reply?.type !== "value") return;
 					reply = reply.value;
@@ -4731,25 +4177,16 @@ for (const kind of [
 			});
 			assertCleanRun(run);
 			assert.deepEqual(run.ret, { ok: true });
-			assert.ok(
-				run.pageNavigations.includes("https://www.youtube.com/feed/history"),
-				"home authentication must succeed",
-			);
+			assert.ok(run.pageNavigations.includes("https://www.youtube.com/feed/history"), "home authentication must succeed");
 			const result = resultStreaming ? run.streamDone : run.result;
 			const file = run.streamScopeFiles["youtube.watch_history"];
-			const scope = resultStreaming
-				? file
-					? JSON.parse(await readFile(file, "utf8"))
-					: undefined
+			const scope = resultStreaming ? (file ? JSON.parse(await readFile(file, "utf8")) : undefined)
 				: run.result?.["youtube.watch_history"];
 			assert.deepEqual(scope?.records ?? [], []);
 			assert.equal(result?.exportSummary.count ?? 0, 0);
 			assert.deepEqual(run.stateMessages, []);
 			assert.deepEqual(run.states, prior);
-			assert.ok(
-				/^Partial:/.test(run.data.status ?? "") || Boolean(run.data.error),
-				"loss must not report completion",
-			);
+			assert.ok(/^Partial:/.test(run.data.status ?? "") || Boolean(run.data.error), "loss must not report completion");
 			if (kind.endsWith("mid-read")) {
 				// First proof is real and positive; the row read then invalidates it.
 				// Removing the final refresh/veto in pageshim.ts would emit STATE
@@ -4765,179 +4202,90 @@ for (const kind of [
 	});
 }
 
-test("youtube: avatar click exposes owner identity and own-channel about navigation on both hosts", {
-	timeout: 180_000,
-}, async () => {
+test("youtube: avatar click exposes owner identity and own-channel about navigation on both hosts", { timeout: 180_000 }, async () => {
 	const fx = await import("./fixtures/youtube.mjs");
-	const built = await buildPageshim({
-		connector: "youtube",
-		outfile: join(out, "youtube-owner-profile.js"),
-	});
-	for (const resultStreaming of [false, true])
-		for (const ownChannel of [false, true]) {
-			const run = await runHarness({
-				bundle: built.outfile,
-				fixtures: {
-					...fx.youtubeFixtures,
-					resolve: ownChannel ? fx.ownChannelFixture : fx.resolveFixture,
-				},
-				scopes: ["youtube.profile"],
-				resultStreaming,
-				resultSpoolDirectory: join(
-					out,
-					`youtube-profile-${resultStreaming}-${ownChannel}`,
-				),
-			});
-			assertCleanRun(run);
-			assert.deepEqual(run.ret, { ok: true });
-			assert.equal(run.data.error, undefined);
-			assert.match(run.data.status, /^Complete!/);
-			const result = resultStreaming ? run.streamDone : run.result;
-			assert.deepEqual(result.errors, []);
-			const scope = resultStreaming
-				? JSON.parse(
-						await readFile(run.streamScopeFiles["youtube.profile"], "utf8"),
-					)
-				: run.result["youtube.profile"];
-			assert.equal(scope.records.length, 1);
-			const owner = scope.records[0];
-			assert.equal(owner.email, "synthetic@example.test");
-			assert.equal(
-				owner.id,
-				ownChannel ? "UCsyntheticOwner" : "synthetic@example.test",
-			);
-			if (ownChannel) {
-				assert.deepEqual(
-					run.pageNavigations.filter((url) => url.includes("/@")),
-					[
-						"https://www.youtube.com/@synthetic-owner",
-						"https://www.youtube.com/@synthetic-owner/about",
-					],
-				);
-				assert.equal(owner.channel_id, "UCsyntheticOwner");
-				assert.equal(
-					owner.channel_url,
-					"https://www.youtube.com/@synthetic-owner",
-				);
-				assert.equal(owner.handle, "@synthetic-owner");
-				assert.equal(owner.title, "Synthetic owner");
-				assert.equal(owner.description, "Owner about-page description");
-				assert.equal(owner.joined_at, "Jan 2, 2020");
-				assert.equal(owner.country, "Canada");
-				assert.equal(owner.subscriber_count, 123);
-				assert.equal(owner.view_count, 456);
-				assert.equal(owner.video_count, 7);
-			} else {
-				assert.equal(owner.channel_url, null);
-				assert.equal(owner.channel_id, null);
-			}
+	const built = await buildPageshim({ connector: "youtube", outfile: join(out, "youtube-owner-profile.js") });
+	for (const resultStreaming of [false, true]) for (const ownChannel of [false, true]) {
+		const run = await runHarness({ bundle: built.outfile,
+			fixtures: { ...fx.youtubeFixtures, resolve: ownChannel ? fx.ownChannelFixture : fx.resolveFixture },
+			scopes: ["youtube.profile"], resultStreaming,
+			resultSpoolDirectory: join(out, `youtube-profile-${resultStreaming}-${ownChannel}`) });
+		assertCleanRun(run);
+		assert.deepEqual(run.ret, { ok: true });
+		assert.equal(run.data.error, undefined);
+		assert.match(run.data.status, /^Complete!/);
+		const result = resultStreaming ? run.streamDone : run.result;
+		assert.deepEqual(result.errors, []);
+		const scope = resultStreaming ? JSON.parse(await readFile(run.streamScopeFiles["youtube.profile"], "utf8"))
+			: run.result["youtube.profile"];
+		assert.equal(scope.records.length, 1);
+		const owner = scope.records[0];
+		assert.equal(owner.email, "synthetic@example.test");
+		assert.equal(owner.id, ownChannel ? "UCsyntheticOwner" : "synthetic@example.test");
+		if (ownChannel) {
+			assert.deepEqual(run.pageNavigations.filter(url => url.includes("/@")), [
+				"https://www.youtube.com/@synthetic-owner", "https://www.youtube.com/@synthetic-owner/about",
+			]);
+			assert.equal(owner.channel_id, "UCsyntheticOwner");
+			assert.equal(owner.channel_url, "https://www.youtube.com/@synthetic-owner");
+			assert.equal(owner.handle, "@synthetic-owner");
+			assert.equal(owner.title, "Synthetic owner");
+			assert.equal(owner.description, "Owner about-page description");
+			assert.equal(owner.joined_at, "Jan 2, 2020");
+			assert.equal(owner.country, "Canada");
+			assert.equal(owner.subscriber_count, 123);
+			assert.equal(owner.view_count, 456);
+			assert.equal(owner.video_count, 7);
+		} else {
+			assert.equal(owner.channel_url, null);
+			assert.equal(owner.channel_id, null);
 		}
+	}
 });
 
-for (const handlerOn of ["renderer", "anchor"])
-	test(`youtube: profile email comes from the Switch account view's own header on both hosts (handler on ${handlerOn})`, {
-		timeout: 180_000,
-	}, async () => {
-		const fx = await import("./fixtures/youtube.mjs");
-		const built = await buildPageshim({
-			connector: "youtube",
-			outfile: join(out, `youtube-switch-email-${handlerOn}.js`),
-		});
-		for (const resultStreaming of [false, true]) {
-			const run = await runHarness({
-				bundle: built.outfile,
-				fixtures: {
-					...fx.youtubeFixtures,
-					resolve: (raw) => fx.switchAccountEmailFixture(raw, handlerOn),
-				},
-				scopes: ["youtube.profile"],
-				resultStreaming,
-				resultSpoolDirectory: join(
-					out,
-					`youtube-switch-email-${handlerOn}-${resultStreaming}`,
-				),
-			});
-			assertCleanRun(run);
-			assert.deepEqual(run.ret, { ok: true });
-			const result = resultStreaming ? run.streamDone : run.result;
-			assert.deepEqual(result.errors, []);
-			const scope = resultStreaming
-				? JSON.parse(
-						await readFile(run.streamScopeFiles["youtube.profile"], "utf8"),
-					)
-				: run.result["youtube.profile"];
-			assert.equal(scope.records.length, 1);
-			assert.equal(scope.records[0].email, "synthetic@example.test");
-			assert.equal(scope.records[0].id, "UCsyntheticOwner");
-		}
-	});
-
-const historyIds = (prefix, count) =>
-	Array.from({ length: count }, (_, index) => prefix.repeat(10) + index);
-const historyRecordId = (id) =>
-	createHash("sha256")
-		.update("history|" + id)
-		.digest("hex")
-		.slice(0, 24);
-
-test("youtube: history walks browse continuations to YouTube's own end and commits STATE on both hosts", {
-	timeout: 180_000,
-}, async () => {
+for (const handlerOn of ["renderer", "anchor"]) test(`youtube: profile email comes from the Switch account view's own header on both hosts (handler on ${handlerOn})`, { timeout: 180_000 }, async () => {
 	const fx = await import("./fixtures/youtube.mjs");
-	const built = await buildPageshim({
-		connector: "youtube",
-		outfile: join(out, "youtube-history-walk.js"),
-	});
-	const [first, second, third] = [
-		historyIds("a", 3),
-		historyIds("b", 2),
-		historyIds("c", 1),
-	];
+	const built = await buildPageshim({ connector: "youtube", outfile: join(out, `youtube-switch-email-${handlerOn}.js`) });
+	for (const resultStreaming of [false, true]) {
+		const run = await runHarness({ bundle: built.outfile,
+			fixtures: { ...fx.youtubeFixtures, resolve: (raw) => fx.switchAccountEmailFixture(raw, handlerOn) },
+			scopes: ["youtube.profile"], resultStreaming,
+			resultSpoolDirectory: join(out, `youtube-switch-email-${handlerOn}-${resultStreaming}`) });
+		assertCleanRun(run);
+		assert.deepEqual(run.ret, { ok: true });
+		const result = resultStreaming ? run.streamDone : run.result;
+		assert.deepEqual(result.errors, []);
+		const scope = resultStreaming ? JSON.parse(await readFile(run.streamScopeFiles["youtube.profile"], "utf8"))
+			: run.result["youtube.profile"];
+		assert.equal(scope.records.length, 1);
+		assert.equal(scope.records[0].email, "synthetic@example.test");
+		assert.equal(scope.records[0].id, "UCsyntheticOwner");
+	}
+});
+
+const historyIds = (prefix, count) => Array.from({ length: count }, (_, index) => prefix.repeat(10) + index);
+const historyRecordId = (id) => createHash("sha256").update("history|" + id).digest("hex").slice(0, 24);
+
+test("youtube: history walks browse continuations to YouTube's own end and commits STATE on both hosts", { timeout: 180_000 }, async () => {
+	const fx = await import("./fixtures/youtube.mjs");
+	const built = await buildPageshim({ connector: "youtube", outfile: join(out, "youtube-history-walk.js") });
+	const [first, second, third] = [historyIds("a", 3), historyIds("b", 2), historyIds("c", 1)];
 	for (const resultStreaming of [false, true]) {
 		const requests = [];
-		const fixtures = fx.historyWalkFixtures({
-			first,
-			firstToken: "t1",
-			requests,
-			pages: {
-				t1: fx.historyBrowsePage(second, "t2"),
-				t2: fx.historyBrowsePage(third),
-			},
-		});
-		const run = await runHarness({
-			bundle: built.outfile,
-			fixtures,
-			scopes: ["youtube.watch_history"],
-			resultStreaming,
-			resultSpoolDirectory: join(
-				out,
-				`youtube-history-walk-${resultStreaming}`,
-			),
-		});
+		const fixtures = fx.historyWalkFixtures({ first, firstToken: "t1", requests,
+			pages: { t1: fx.historyBrowsePage(second, "t2"), t2: fx.historyBrowsePage(third) } });
+		const run = await runHarness({ bundle: built.outfile, fixtures, scopes: ["youtube.watch_history"], resultStreaming,
+			resultSpoolDirectory: join(out, `youtube-history-walk-${resultStreaming}`) });
 		assert.deepEqual(run.ret, { ok: true });
 		assertCleanRun(run);
 		const result = resultStreaming ? run.streamDone : run.result;
-		const scope = resultStreaming
-			? JSON.parse(
-					await readFile(run.streamScopeFiles["youtube.watch_history"], "utf8"),
-				)
-			: run.result["youtube.watch_history"];
+		const scope = resultStreaming ? JSON.parse(await readFile(run.streamScopeFiles["youtube.watch_history"], "utf8")) : run.result["youtube.watch_history"];
 		assert.deepEqual(result.errors, []);
 		assert.match(run.data.status, /^Complete!/);
-		assert.deepEqual(
-			scope.records.map((row) => row.video_id),
-			[...first, ...second, ...third],
-		);
+		assert.deepEqual(scope.records.map((row) => row.video_id), [...first, ...second, ...third]);
 		assert.equal(scope.records[0].id, historyRecordId(first[0]));
-		assert.deepEqual(
-			requests.map((request) => request.token),
-			["t1", "t2"],
-		);
-		for (const request of requests)
-			assert.match(
-				request.authorization ?? "",
-				/^SAPISIDHASH \d+_[0-9a-f]{40}$/,
-			);
+		assert.deepEqual(requests.map((request) => request.token), ["t1", "t2"]);
+		for (const request of requests) assert.match(request.authorization ?? "", /^SAPISIDHASH \d+_[0-9a-f]{40}$/);
 		const state = run.states["youtube.watch_history"];
 		assert.equal(state.complete, true);
 		assert.equal(state.evidence, "youtube_history_browse_end");
@@ -4948,88 +4296,25 @@ test("youtube: history walks browse continuations to YouTube's own end and commi
 
 for (const [kind, last] of [
 	["http-error", 500],
-	[
-		"signed-out",
-		{
-			...(await import("./fixtures/youtube.mjs")).historyBrowsePage(
-				historyIds("c", 1),
-			),
-			responseContext: { mainAppWebResponseContext: { loggedOut: true } },
-		},
-	],
-	[
-		"unparsed-row",
-		{
-			...(await import("./fixtures/youtube.mjs")).historyBrowsePage([]),
-			onResponseReceivedActions: [
-				{
-					appendContinuationItemsAction: {
-						continuationItems: [
-							{
-								itemSectionRenderer: {
-									contents: [
-										{
-											lockupViewModel: {
-												contentType: "LOCKUP_CONTENT_TYPE_VIDEO",
-											},
-										},
-									],
-								},
-							},
-						],
-					},
-				},
-			],
-		},
-	],
-	[
-		"repeated-token",
-		(await import("./fixtures/youtube.mjs")).historyBrowsePage(
-			historyIds("c", 1),
-			"t1",
-		),
-	],
+	["signed-out", { ...(await import("./fixtures/youtube.mjs")).historyBrowsePage(historyIds("c", 1)), responseContext: { mainAppWebResponseContext: { loggedOut: true } } }],
+	["unparsed-row", { ...(await import("./fixtures/youtube.mjs")).historyBrowsePage([]), onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: [
+		{ itemSectionRenderer: { contents: [{ lockupViewModel: { contentType: "LOCKUP_CONTENT_TYPE_VIDEO" } }] } }] } }] }],
+	["repeated-token", (await import("./fixtures/youtube.mjs")).historyBrowsePage(historyIds("c", 1), "t1")],
 ]) {
-	test(`youtube: history ${kind} keeps the rows read, without completion or checkpoint`, {
-		timeout: 180_000,
-	}, async () => {
+	test(`youtube: history ${kind} keeps the rows read, without completion or checkpoint`, { timeout: 180_000 }, async () => {
 		const fx = await import("./fixtures/youtube.mjs");
-		const built = await buildPageshim({
-			connector: "youtube",
-			outfile: join(out, `youtube-history-${kind}.js`),
-		});
+		const built = await buildPageshim({ connector: "youtube", outfile: join(out, `youtube-history-${kind}.js`) });
 		const [first, second] = [historyIds("a", 3), historyIds("b", 2)];
-		const prior = {
-			"youtube.watch_history": { complete: true, backfill_anchor_id: "prior" },
-		};
+		const prior = { "youtube.watch_history": { complete: true, backfill_anchor_id: "prior" } };
 		for (const resultStreaming of [false, true]) {
-			const fixtures = fx.historyWalkFixtures({
-				first,
-				firstToken: "t1",
-				pages: { t1: fx.historyBrowsePage(second, "t2"), t2: last },
-			});
-			const run = await runHarness({
-				bundle: built.outfile,
-				fixtures,
-				scopes: ["youtube.watch_history"],
-				resultStreaming,
-				resultSpoolDirectory: join(
-					out,
-					`youtube-history-${kind}-${resultStreaming}`,
-				),
-				initialState: structuredClone(prior),
-			});
+			const fixtures = fx.historyWalkFixtures({ first, firstToken: "t1",
+				pages: { t1: fx.historyBrowsePage(second, "t2"), t2: last } });
+			const run = await runHarness({ bundle: built.outfile, fixtures, scopes: ["youtube.watch_history"], resultStreaming,
+				resultSpoolDirectory: join(out, `youtube-history-${kind}-${resultStreaming}`), initialState: structuredClone(prior) });
 			assert.deepEqual(run.ret, { ok: true });
 			assertCleanRun(run);
 			const result = resultStreaming ? run.streamDone : run.result;
-			const scope = resultStreaming
-				? JSON.parse(
-						await readFile(
-							run.streamScopeFiles["youtube.watch_history"],
-							"utf8",
-						),
-					)
-				: run.result["youtube.watch_history"];
+			const scope = resultStreaming ? JSON.parse(await readFile(run.streamScopeFiles["youtube.watch_history"], "utf8")) : run.result["youtube.watch_history"];
 			const saved = scope.records.map((row) => row.video_id);
 			assert.deepEqual(saved.slice(0, 5), [...first, ...second]);
 			assert.equal(result.errors.length, 1);
@@ -5047,220 +4332,87 @@ for (const [kind, last] of [
 // that a later run has reached old history: each run walks to YouTube's end.
 for (const [kind, before, after] of [
 	// [A] complete; A deleted, B watched, A watched again the same day.
-	[
-		"deleted-and-rewatched",
-		{ first: ["aaaaaaaaaa0"] },
-		{
-			first: ["aaaaaaaaaa0"],
-			firstToken: "t1",
-			pages: { t1: ["bbbbbbbbbb0"] },
-		},
-	],
+	["deleted-and-rewatched", { first: ["aaaaaaaaaa0"] }, { first: ["aaaaaaaaaa0"], firstToken: "t1", pages: { t1: ["bbbbbbbbbb0"] } }],
 	// Three same-day repeat watches rebuild the saved three-row head.
-	[
-		"head-rebuilt-by-repeats",
-		{
-			first: historyIds("a", 3),
-			firstToken: "t1",
-			pages: { t1: historyIds("b", 1) },
-		},
-		{
-			first: historyIds("a", 3),
-			firstToken: "t1",
-			pages: { t1: historyIds("n", 2) },
-		},
-	],
+	["head-rebuilt-by-repeats", { first: historyIds("a", 3), firstToken: "t1", pages: { t1: historyIds("b", 1) } },
+		{ first: historyIds("a", 3), firstToken: "t1", pages: { t1: historyIds("n", 2) } }],
 	// The newest row was deleted and nothing was rewatched.
-	[
-		"head-deleted",
-		{ first: historyIds("a", 4) },
-		{
-			first: historyIds("a", 4).slice(1),
-			firstToken: "t1",
-			pages: { t1: historyIds("b", 1) },
-		},
-	],
+	["head-deleted", { first: historyIds("a", 4) }, { first: historyIds("a", 4).slice(1), firstToken: "t1", pages: { t1: historyIds("b", 1) } }],
 ]) {
-	test(`youtube: a history run after a complete walk still reads to YouTube's end (${kind})`, {
-		timeout: 180_000,
-	}, async () => {
+	test(`youtube: a history run after a complete walk still reads to YouTube's end (${kind})`, { timeout: 180_000 }, async () => {
 		const fx = await import("./fixtures/youtube.mjs");
-		const built = await buildPageshim({
-			connector: "youtube",
-			outfile: join(out, `youtube-history-again-${kind}.js`),
-		});
-		const fixturesFor = ({ first, firstToken, pages = {} }, requests = []) =>
-			fx.historyWalkFixtures({
-				first,
-				firstToken,
-				requests,
-				pages: Object.fromEntries(
-					Object.entries(pages).map(([token, ids]) => [
-						token,
-						fx.historyBrowsePage(ids),
-					]),
-				),
-			});
-		const complete = await runHarness({
-			bundle: built.outfile,
-			scopes: ["youtube.watch_history"],
-			fixtures: fixturesFor(before),
-		});
+		const built = await buildPageshim({ connector: "youtube", outfile: join(out, `youtube-history-again-${kind}.js`) });
+		const fixturesFor = ({ first, firstToken, pages = {} }, requests = []) => fx.historyWalkFixtures({ first, firstToken, requests,
+			pages: Object.fromEntries(Object.entries(pages).map(([token, ids]) => [token, fx.historyBrowsePage(ids)])) });
+		const complete = await runHarness({ bundle: built.outfile, scopes: ["youtube.watch_history"], fixtures: fixturesFor(before) });
 		assertCleanRun(complete);
 		assert.equal(complete.states["youtube.watch_history"].complete, true);
 		for (const resultStreaming of [false, true]) {
 			const requests = [];
-			const run = await runHarness({
-				bundle: built.outfile,
-				scopes: ["youtube.watch_history"],
-				resultStreaming,
-				resultSpoolDirectory: join(
-					out,
-					`youtube-history-again-${kind}-${resultStreaming}`,
-				),
-				initialState: structuredClone(complete.states),
-				fixtures: fixturesFor(after, requests),
-			});
+			const run = await runHarness({ bundle: built.outfile, scopes: ["youtube.watch_history"], resultStreaming,
+				resultSpoolDirectory: join(out, `youtube-history-again-${kind}-${resultStreaming}`),
+				initialState: structuredClone(complete.states), fixtures: fixturesFor(after, requests) });
 			assertCleanRun(run);
 			const result = resultStreaming ? run.streamDone : run.result;
-			const scope = resultStreaming
-				? JSON.parse(
-						await readFile(
-							run.streamScopeFiles["youtube.watch_history"],
-							"utf8",
-						),
-					)
-				: run.result["youtube.watch_history"];
+			const scope = resultStreaming ? JSON.parse(await readFile(run.streamScopeFiles["youtube.watch_history"], "utf8")) : run.result["youtube.watch_history"];
 			assert.deepEqual(result.errors, []);
 			assert.match(run.data.status, /^Complete!/);
-			assert.deepEqual(
-				requests.map((request) => request.token),
-				["t1"],
-			);
-			assert.deepEqual(
-				scope.records.map((row) => row.video_id),
-				[...after.first, ...after.pages.t1],
-			);
-			assert.equal(
-				run.states["youtube.watch_history"].evidence,
-				"youtube_history_browse_end",
-			);
+			assert.deepEqual(requests.map((request) => request.token), ["t1"]);
+			assert.deepEqual(scope.records.map((row) => row.video_id), [...after.first, ...after.pages.t1]);
+			assert.equal(run.states["youtube.watch_history"].evidence, "youtube_history_browse_end");
 		}
 	});
 }
 
-test("youtube: a complete history walk with no video rows saves no head rows from the prior cursor", {
-	timeout: 180_000,
-}, async () => {
+test("youtube: a complete history walk with no video rows saves no head rows from the prior cursor", { timeout: 180_000 }, async () => {
 	const fx = await import("./fixtures/youtube.mjs");
-	const built = await buildPageshim({
-		connector: "youtube",
-		outfile: join(out, "youtube-history-no-rows.js"),
-	});
-	const prior = {
-		"youtube.watch_history": {
-			version: 2,
-			complete: true,
-			head_anchor_ids: ["aaaaaaaaaa0|2026-01-01"],
-		},
-	};
-	const run = await runHarness({
-		bundle: built.outfile,
-		scopes: ["youtube.watch_history"],
-		initialState: structuredClone(prior),
-		fixtures: fx.historyWalkFixtures({
-			first: [],
-			firstToken: "t1",
-			pages: { t1: fx.historyBrowsePage([]) },
-		}),
-	});
+	const built = await buildPageshim({ connector: "youtube", outfile: join(out, "youtube-history-no-rows.js") });
+	const prior = { "youtube.watch_history": { version: 2, complete: true, head_anchor_ids: ["aaaaaaaaaa0|2026-01-01"] } };
+	const run = await runHarness({ bundle: built.outfile, scopes: ["youtube.watch_history"], initialState: structuredClone(prior),
+		fixtures: fx.historyWalkFixtures({ first: [], firstToken: "t1", pages: { t1: fx.historyBrowsePage([]) } }) });
 	assertCleanRun(run);
 	assert.deepEqual(run.result.errors, []);
-	assert.equal(
-		run.states["youtube.watch_history"].evidence,
-		"youtube_history_browse_end",
-	);
+	assert.equal(run.states["youtube.watch_history"].evidence, "youtube_history_browse_end");
 	assert.deepEqual(run.states["youtube.watch_history"].head_anchor_ids, []);
 });
 
-test("youtube: a history page with an unparsed entry beside the saved head rows writes no checkpoint", {
-	timeout: 180_000,
-}, async () => {
+test("youtube: a history page with an unparsed entry beside the saved head rows writes no checkpoint", { timeout: 180_000 }, async () => {
 	const fx = await import("./fixtures/youtube.mjs");
-	const built = await buildPageshim({
-		connector: "youtube",
-		outfile: join(out, "youtube-history-head-gap.js"),
-	});
+	const built = await buildPageshim({ connector: "youtube", outfile: join(out, "youtube-history-head-gap.js") });
 	const first = historyIds("a", 3);
-	const complete = await runHarness({
-		bundle: built.outfile,
-		scopes: ["youtube.watch_history"],
-		fixtures: fx.historyWalkFixtures({ first }),
-	});
+	const complete = await runHarness({ bundle: built.outfile, scopes: ["youtube.watch_history"],
+		fixtures: fx.historyWalkFixtures({ first }) });
 	assertCleanRun(complete);
 	assert.equal(complete.states["youtube.watch_history"].complete, true);
-	const unreadable = {
-		lockupViewModel: { contentType: "LOCKUP_CONTENT_TYPE_VIDEO" },
-	};
+	const unreadable = { lockupViewModel: { contentType: "LOCKUP_CONTENT_TYPE_VIDEO" } };
 	const page = fx.historyBrowsePage(first, null, "Today");
-	const section =
-		page.onResponseReceivedActions[0].appendContinuationItemsAction
-			.continuationItems[0].itemSectionRenderer;
+	const section = page.onResponseReceivedActions[0].appendContinuationItemsAction.continuationItems[0].itemSectionRenderer;
 	section.contents.unshift(unreadable);
 	for (const resultStreaming of [false, true]) {
-		const run = await runHarness({
-			bundle: built.outfile,
-			scopes: ["youtube.watch_history"],
-			resultStreaming,
-			resultSpoolDirectory: join(
-				out,
-				`youtube-history-head-gap-${resultStreaming}`,
-			),
+		const run = await runHarness({ bundle: built.outfile, scopes: ["youtube.watch_history"], resultStreaming,
+			resultSpoolDirectory: join(out, `youtube-history-head-gap-${resultStreaming}`),
 			initialState: structuredClone(complete.states),
-			fixtures: fx.historyWalkFixtures({
-				first: historyIds("n", 1),
-				firstToken: "t1",
-				pages: { t1: page },
-			}),
-		});
+			fixtures: fx.historyWalkFixtures({ first: historyIds("n", 1), firstToken: "t1", pages: { t1: page } }) });
 		assertCleanRun(run);
 		const result = resultStreaming ? run.streamDone : run.result;
 		assert.equal(result.errors.length, 1);
-		assert.match(
-			result.errors[0].reason,
-			/inventory_not_proven_complete: .*\(rows_unparsed\)/,
-		);
+		assert.match(result.errors[0].reason, /inventory_not_proven_complete: .*\(rows_unparsed\)/);
 		assert.match(run.data.status, /^Partial:/);
 		assert.deepEqual(run.stateMessages, []);
 		assert.deepEqual(run.states, complete.states);
 	}
 });
 
-test("youtube: incomplete subscriptions preserve observed rows and fail closed", {
-	timeout: 180_000,
-}, async () => {
+test("youtube: incomplete subscriptions preserve observed rows and fail closed", { timeout: 180_000 }, async () => {
 	const fx = await import("./fixtures/youtube.mjs");
-	const built = await buildPageshim({
-		connector: "youtube",
-		outfile: join(out, "youtube-subscriptions-partial.js"),
-	});
-	const fixtures = {
-		...fx.youtubeFixtures,
-		resolve: (raw) => {
-			const response = fx.resolveFixture(raw);
-			return new URL(raw).pathname === "/feed/channels"
-				? {
-						...response,
-						body: response.body.replace(/<script>[\s\S]*?<\/script>/, ""),
-					}
-				: response;
-		},
-	};
-	const run = await runHarness({
-		bundle: built.outfile,
-		fixtures,
-		scopes: ["youtube.subscriptions"],
-	});
+	const built = await buildPageshim({ connector: "youtube", outfile: join(out, "youtube-subscriptions-partial.js") });
+	const fixtures = { ...fx.youtubeFixtures, resolve: (raw) => {
+		const response = fx.resolveFixture(raw);
+		return new URL(raw).pathname === "/feed/channels"
+			? { ...response, body: response.body.replace(/<script>[\s\S]*?<\/script>/, "") }
+			: response;
+	} };
+	const run = await runHarness({ bundle: built.outfile, fixtures, scopes: ["youtube.subscriptions"] });
 	assert.deepEqual(run.ret, { ok: true });
 	assertCleanRun(run);
 	assert.equal(run.result["youtube.subscriptions"].records.length, 4);
@@ -5269,274 +4421,149 @@ test("youtube: incomplete subscriptions preserve observed rows and fail closed",
 	assert.deepEqual(run.states, {});
 });
 
-test("meta: independent streams preserve posts gaps, WebCrypto ids and accepted STATE on both hosts", {
-	timeout: 180_000,
-}, async () => {
-	const { createMetaFixtures } = await import("./fixtures/meta.mjs");
-	const built = await buildPageshim({
-		connector: "meta",
-		outfile: join(out, "meta-all.js"),
-	});
-	for (const resultStreaming of [false, true]) {
-		const codes = [];
-		const r = await runHarness({
-			bundle: built.outfile,
-			fixtures: createMetaFixtures(),
-			scopes: ["profile", "posts", "post_likes", "following", "ads"].map(
-				(s) => "instagram." + s,
-			),
-			initialState: { "instagram.posts": { old: true } },
-			resultStreaming,
-			resultSpoolDirectory: join(out, "meta-all-" + resultStreaming),
-			observeBridge: (method, args) => {
-				if (method === "evaluate") codes.push(args[0].length);
-			},
-		});
-		assertCleanRun(r);
-		assert.deepEqual(r.ret, { ok: true });
-		assert.equal(r.data.error, undefined);
-		assert.match(r.data.status, /^Partial:/);
-		const result = resultStreaming ? r.streamDone : r.result;
-		// The fixture's ads dialogs carry source totals that match their rows, so ads is complete.
-		assert.deepEqual(
-			result.errors.map((e) => e.scope),
-			["instagram.posts", "instagram.post_likes"],
-		);
-		assert.ok(result.errors.every((e) => /not proven complete/.test(e.reason)));
-		for (const error of result.errors) {
-			assert.match(error.reason, /passive GraphQL.*page-minted/);
-		}
-		assert.deepEqual(
-			r.stateMessages.map((m) => m.stream),
-			["instagram.following", "instagram.ads"],
-		);
-		assert.deepEqual(r.states["instagram.following"], {});
-		assert.deepEqual(r.states["instagram.ads"], {});
-		const scope = async (name) =>
-			resultStreaming
-				? JSON.parse(
-						await readFile(r.streamScopeFiles["instagram." + name], "utf8"),
-					)
-				: r.result["instagram." + name];
-		assert.equal((await scope("profile")).records.length, 1);
-		assert.equal((await scope("following")).records.length, 1);
-		const ads = (await scope("ads")).records;
-		assert.equal(ads.length, 3);
-		for (const row of ads)
-			assert.equal(
-				row.id,
-				createHash("sha256")
-					.update(row.kind + "|" + row.name)
-					.digest("hex")
-					.slice(0, 32),
-			);
-		assert.ok(codes.length > 0 && Math.max(...codes) <= 65_536);
-		if (resultStreaming) {
-			assert.equal(r.streamResult.completed, true);
-			assert.equal(r.streamScopeFiles["instagram.posts"], undefined);
-		} else assert.equal(r.result["instagram.posts"], undefined);
-	}
+test("meta: independent streams preserve posts gaps, WebCrypto ids and accepted STATE on both hosts", {timeout: 180_000}, async () => {
+ const {createMetaFixtures} = await import("./fixtures/meta.mjs");
+ const built = await buildPageshim({connector: "meta", outfile: join(out, "meta-all.js")});
+ for (const resultStreaming of [false, true]) {
+  const codes = [];
+  const r = await runHarness({bundle: built.outfile, fixtures: createMetaFixtures(),
+   scopes: ["profile", "posts", "post_likes", "following", "ads"].map(s => "instagram." + s),
+   initialState: {"instagram.posts": {old: true}}, resultStreaming,
+   resultSpoolDirectory: join(out, "meta-all-" + resultStreaming),
+   observeBridge: (method, args) => { if (method === "evaluate") codes.push(args[0].length); },
+  });
+  assertCleanRun(r);
+  assert.deepEqual(r.ret, {ok: true});
+  assert.equal(r.data.error, undefined);
+  assert.match(r.data.status, /^Partial:/);
+  const result = resultStreaming ? r.streamDone : r.result;
+  // The fixture's ads dialogs carry source totals that match their rows, so ads is complete.
+  assert.deepEqual(result.errors.map(e => e.scope), ["instagram.posts", "instagram.post_likes"]);
+  assert.ok(result.errors.every(e => /not proven complete/.test(e.reason)));
+  for (const error of result.errors) {
+   assert.match(error.reason, /passive GraphQL.*page-minted/);
+  }
+  assert.deepEqual(r.stateMessages.map(m => m.stream), ["instagram.following", "instagram.ads"]);
+  assert.deepEqual(r.states["instagram.following"], {});
+  assert.deepEqual(r.states["instagram.ads"], {});
+  const scope = async name => resultStreaming
+   ? JSON.parse(await readFile(r.streamScopeFiles["instagram." + name], "utf8"))
+   : r.result["instagram." + name];
+  assert.equal((await scope("profile")).records.length, 1);
+  assert.equal((await scope("following")).records.length, 1);
+  const ads = (await scope("ads")).records;
+  assert.equal(ads.length, 3);
+  for (const row of ads) assert.equal(row.id, createHash("sha256").update(row.kind + "|" + row.name).digest("hex").slice(0, 32));
+  assert.ok(codes.length > 0 && Math.max(...codes) <= 65_536);
+  if (resultStreaming) {
+   assert.equal(r.streamResult.completed, true);
+   assert.equal(r.streamScopeFiles["instagram.posts"], undefined);
+  } else assert.equal(r.result["instagram.posts"], undefined);
+ }
 });
 
-test("meta: following empty, contradictory, owner and partial-page evidence never fabricate completion", {
-	timeout: 180_000,
-}, async () => {
-	const { createMetaFixtures, owner } = await import("./fixtures/meta.mjs");
-	const built = await buildPageshim({
-		connector: "meta",
-		outfile: join(out, "meta-following-evidence.js"),
-	});
-	const row = { pk: "one", username: "one" };
-	const cases = [
-		{
-			name: "empty proven",
-			options: {
-				total: 0,
-				followingPages: [{ owner, users: [], has_more: false }],
-			},
-			count: 0,
-			complete: true,
-		},
-		{
-			name: "empty unknown",
-			options: {
-				profile: { following_count: null },
-				followingPages: [{ owner, users: [], has_more: false }],
-			},
-			count: 0,
-			complete: false,
-		},
-		{ name: "wrong total", options: { total: 2 }, count: 1, complete: false },
-		{
-			name: "foreign owner",
-			options: {
-				followingPages: [
-					{ owner: { id: "other" }, users: [row], has_more: false },
-				],
-			},
-			count: 0,
-			complete: false,
-		},
-		{
-			name: "partial page",
-			options: {
-				total: 2,
-				followingPages: [
-					{ owner, users: [row], has_more: true, next_max_id: "next" },
-					{ owner, users: [{ pk: "bad" }], has_more: false },
-				],
-			},
-			count: 1,
-			complete: false,
-		},
-	];
-	for (const c of cases) {
-		const r = await runHarness({
-			bundle: built.outfile,
-			fixtures: createMetaFixtures(c.options),
-			scopes: ["instagram.following"],
-			initialState: { "instagram.following": { old: true } },
-		});
-		assertCleanRun(r);
-		assert.equal(r.data.error, undefined, c.name);
-		assert.equal(
-			r.result["instagram.following"]?.records.length ?? 0,
-			c.count,
-			c.name,
-		);
-		assert.equal(r.stateMessages.length, c.complete ? 1 : 0, c.name);
-		assert.equal(r.result.errors.length, c.complete ? 0 : 1, c.name);
-		assert.match(
-			r.data.status,
-			c.complete ? /^Complete!/ : /^Partial:/,
-			c.name,
-		);
-		if (!c.complete)
-			assert.match(r.result.errors[0].reason, /not proven complete/, c.name);
-	}
+test("meta: following empty, contradictory, owner and partial-page evidence never fabricate completion", {timeout: 180_000}, async () => {
+ const {createMetaFixtures, owner} = await import("./fixtures/meta.mjs");
+ const built = await buildPageshim({connector: "meta", outfile: join(out, "meta-following-evidence.js")});
+ const row = {pk: "one", username: "one"};
+ const cases = [
+  {name: "empty proven", options: {total: 0, followingPages: [{owner, users: [], has_more: false}]}, count: 0, complete: true},
+  {name: "empty unknown", options: {profile: {following_count: null}, followingPages: [{owner, users: [], has_more: false}]}, count: 0, complete: false},
+  {name: "wrong total", options: {total: 2}, count: 1, complete: false},
+  {name: "foreign owner", options: {followingPages: [{owner: {id: "other"}, users: [row], has_more: false}]}, count: 0, complete: false},
+  {name: "partial page", options: {total: 2, followingPages: [
+   {owner, users: [row], has_more: true, next_max_id: "next"},
+   {owner, users: [{pk: "bad"}], has_more: false},
+  ]}, count: 1, complete: false},
+ ];
+ for (const c of cases) {
+  const r = await runHarness({bundle: built.outfile, fixtures: createMetaFixtures(c.options),
+   scopes: ["instagram.following"], initialState: {"instagram.following": {old: true}}});
+  assertCleanRun(r);
+  assert.equal(r.data.error, undefined, c.name);
+  assert.equal(r.result["instagram.following"]?.records.length ?? 0, c.count, c.name);
+  assert.equal(r.stateMessages.length, c.complete ? 1 : 0, c.name);
+  assert.equal(r.result.errors.length, c.complete ? 0 : 1, c.name);
+  assert.match(r.data.status, c.complete ? /^Complete!/ : /^Partial:/, c.name);
+  if (!c.complete) assert.match(r.result.errors[0].reason, /not proven complete/, c.name);
+ }
 });
 
-test("meta: late logout remains a terminal session failure on both hosts", {
-	timeout: 180_000,
-}, async () => {
-	const { createMetaFixtures } = await import("./fixtures/meta.mjs");
-	const built = await buildPageshim({
-		connector: "meta",
-		outfile: join(out, "meta-late-logout.js"),
-	});
-	for (const resultStreaming of [false, true]) {
-		const r = await runHarness({
-			bundle: built.outfile,
-			fixtures: createMetaFixtures({ logoutAtEnd: true }),
-			scopes: ["instagram.following"],
-			initialState: { "instagram.following": { old: true } },
-			resultStreaming,
-			resultSpoolDirectory: join(out, "meta-late-logout-" + resultStreaming),
-		});
-		assertCleanRun(r);
-		assert.equal(
-			r.data.error,
-			"meta_session_required: Instagram authentication was rejected or challenged during this run",
-		);
-		assert.deepEqual(r.stateMessages, []);
-		assert.deepEqual(r.states, { "instagram.following": { old: true } });
-		assert.doesNotMatch(r.data.status ?? "", /^(Complete!|Partial:)/);
-		assert.deepEqual(r.ret, { ok: true });
-		assert.equal(r.streamDone, null);
-		assert.equal(r.streamResult, null);
-		if (resultStreaming) {
-			assert.equal(r.result, null);
-		} else {
-			assert.deepEqual(r.result.errors, [
-				{
-					errorClass: "auth_failed",
-					reason:
-						"meta_session_required: Instagram authentication was rejected or challenged during this run",
-					disposition: "fatal",
-					phase: "collect",
-					code: "meta_session_required",
-					recovery_hint: { action: "manual_action_required", retryable: false },
-				},
-			]);
-			assert.equal(r.result["instagram.following"], undefined);
-			assert.equal(r.result.exportSummary.count, 0);
-		}
-	}
+
+test("meta: late logout remains a terminal session failure on both hosts", {timeout: 180_000}, async () => {
+ const {createMetaFixtures} = await import("./fixtures/meta.mjs");
+ const built = await buildPageshim({connector: "meta", outfile: join(out, "meta-late-logout.js")});
+ for (const resultStreaming of [false, true]) {
+  const r = await runHarness({bundle: built.outfile, fixtures: createMetaFixtures({logoutAtEnd: true}),
+   scopes: ["instagram.following"], initialState: {"instagram.following": {old: true}},
+   resultStreaming, resultSpoolDirectory: join(out, "meta-late-logout-" + resultStreaming)});
+  assertCleanRun(r);
+  assert.equal(r.data.error, "meta_session_required: Instagram authentication was rejected or challenged during this run");
+  assert.deepEqual(r.stateMessages, []);
+  assert.deepEqual(r.states, {"instagram.following": {old: true}});
+  assert.doesNotMatch(r.data.status ?? "", /^(Complete!|Partial:)/);
+  assert.deepEqual(r.ret, {ok: true});
+  assert.equal(r.streamDone, null);
+  assert.equal(r.streamResult, null);
+  if (resultStreaming) {
+   assert.equal(r.result, null);
+  } else {
+   assert.deepEqual(r.result.errors, [{
+    errorClass: "auth_failed",
+    reason: "meta_session_required: Instagram authentication was rejected or challenged during this run",
+    disposition: "fatal",
+    phase: "collect",
+    code: "meta_session_required",
+    recovery_hint: { action: "manual_action_required", retryable: false },
+   }]);
+   assert.equal(r.result["instagram.following"], undefined);
+   assert.equal(r.result.exportSummary.count, 0);
+  }
+ }
 });
 
-test("meta: missing profile fields remain a partial owner profile and legacy hosts never receive STATE", {
-	timeout: 180_000,
-}, async () => {
-	const { createMetaFixtures } = await import("./fixtures/meta.mjs");
-	const built = await buildPageshim({
-		connector: "meta",
-		outfile: join(out, "meta-profile-partial.js"),
-	});
-	for (const options of [
-		{ profileFailure: true },
-		{ profile: { id: "other" } },
-		{ profile: { media_count: null } },
-		{ profileEnvelope: { ok: false } },
-		{ profileEnvelope: { error_code: "partial" } },
-		{ profileEnvelope: { errors: ["unreadable"] } },
-		{ profileEnvelope: { extensions: { is_final: false } } },
-	]) {
-		const r = await runHarness({
-			bundle: built.outfile,
-			fixtures: createMetaFixtures(options),
-			scopes: ["instagram.profile", "instagram.following"],
-			supportsStateArgument: false,
-		});
-		assertCleanRun(r);
-		assert.equal(r.data.error, undefined);
-		assert.equal(r.result["instagram.profile"].records[0].id, "owner-1");
-		assert.ok(r.result.errors.some((e) => e.scope === "instagram.profile"));
-		assert.match(r.data.status, /^Partial:/);
-		assert.deepEqual(r.stateMessages, []);
-	}
+test("meta: missing profile fields remain a partial owner profile and legacy hosts never receive STATE", {timeout: 180_000}, async () => {
+ const {createMetaFixtures} = await import("./fixtures/meta.mjs");
+ const built = await buildPageshim({connector: "meta", outfile: join(out, "meta-profile-partial.js")});
+ for (const options of [
+  {profileFailure: true}, {profile: {id: "other"}}, {profile: {media_count: null}},
+  {profileEnvelope: {ok: false}}, {profileEnvelope: {error_code: "partial"}},
+  {profileEnvelope: {errors: ["unreadable"]}},
+  {profileEnvelope: {extensions: {is_final: false}}},
+ ]) {
+  const r = await runHarness({bundle: built.outfile, fixtures: createMetaFixtures(options),
+   scopes: ["instagram.profile", "instagram.following"], supportsStateArgument: false});
+  assertCleanRun(r);
+  assert.equal(r.data.error, undefined);
+  assert.equal(r.result["instagram.profile"].records[0].id, "owner-1");
+  assert.ok(r.result.errors.some(e => e.scope === "instagram.profile"));
+  assert.match(r.data.status, /^Partial:/);
+  assert.deepEqual(r.stateMessages, []);
+ }
 });
 
-test("meta: rejected streamed completion never commits following STATE", {
-	timeout: 60_000,
-}, async () => {
-	const { createMetaFixtures } = await import("./fixtures/meta.mjs");
-	const built = await buildPageshim({
-		connector: "meta",
-		outfile: join(out, "meta-rejected-state.js"),
-	});
-	const r = await runHarness({
-		bundle: built.outfile,
-		fixtures: createMetaFixtures(),
-		scopes: ["instagram.following"],
-		initialState: { "instagram.following": { old: true } },
-		resultStreaming: true,
-		resultSpoolDirectory: join(out, "meta-rejected-state"),
-		resultStreamFailure: { key: "result:done" },
-	});
-	assertCleanRun(r);
-	assert.ok(r.data.error);
-	assert.deepEqual(r.states, { "instagram.following": { old: true } });
-	assert.doesNotMatch(r.data.status ?? "", /^(Complete!|Partial:)/);
-	assert.notEqual(r.streamResult.completed, true);
+test("meta: rejected streamed completion never commits following STATE", {timeout: 60_000}, async () => {
+ const {createMetaFixtures} = await import("./fixtures/meta.mjs");
+ const built = await buildPageshim({connector: "meta", outfile: join(out, "meta-rejected-state.js")});
+ const r = await runHarness({bundle: built.outfile, fixtures: createMetaFixtures(),
+  scopes: ["instagram.following"], initialState: {"instagram.following": {old: true}},
+  resultStreaming: true, resultSpoolDirectory: join(out, "meta-rejected-state"),
+  resultStreamFailure: {key: "result:done"},
+ });
+ assertCleanRun(r);
+ assert.ok(r.data.error);
+ assert.deepEqual(r.states, {"instagram.following": {old: true}});
+ assert.doesNotMatch(r.data.status ?? "", /^(Complete!|Partial:)/);
+ assert.notEqual(r.streamResult.completed, true);
 });
 
-test("spotify: seven mobile streams read to their end export clean and checkpointed on both hosts", {
-	timeout: 180_000,
-}, async () => {
+test("spotify: seven mobile streams read to their end export clean and checkpointed on both hosts", { timeout: 180_000 }, async () => {
 	const { pageshimCase: c } = await import("./fixtures/spotify.mjs");
-	const built = await buildPageshim({
-		connector: "spotify",
-		outfile: join(out, "spotify-seven-streams.js"),
-	});
+	const built = await buildPageshim({ connector: "spotify", outfile: join(out, "spotify-seven-streams.js") });
 	for (const resultStreaming of [false, true]) {
-		const r = await runHarness({
-			bundle: built.outfile,
-			fixtures: c.fixtures,
-			scopes: c.scopes,
-			resultStreaming,
-			gotoDelayMs: 0,
-			resultSpoolDirectory: join(out, "spotify-seven-" + resultStreaming),
-		});
+		const r = await runHarness({ bundle: built.outfile, fixtures: c.fixtures,
+			scopes: c.scopes, resultStreaming, gotoDelayMs: 0,
+			resultSpoolDirectory: join(out, "spotify-seven-" + resultStreaming) });
 		assert.deepEqual(r.ret, { ok: true });
 		assertCleanRun(r);
 		assert.equal(r.data.error, undefined);
@@ -5546,15 +4573,9 @@ test("spotify: seven mobile streams read to their end export clean and checkpoin
 		assert.deepEqual(result.errors, []);
 		// Rankings read to Spotify's total and a recent list Spotify ended are
 		// complete; a total above the 100-row bound would still be capped.
-		assert.equal(
-			r.states["spotify.recently_played_contexts"].completion.terminal,
-			"short_page",
-		);
+		assert.equal(r.states["spotify.recently_played_contexts"].completion.terminal, "short_page");
 		for (const stream of ["top_artists", "top_tracks"]) {
-			assert.equal(
-				r.states["spotify." + stream].completion.rows,
-				r.states["spotify." + stream].completion.total,
-			);
+			assert.equal(r.states["spotify." + stream].completion.rows, r.states["spotify." + stream].completion.total);
 		}
 		assert.equal(r.states["spotify.saved_tracks"].completion.rows, 1);
 		if (resultStreaming) {
@@ -5566,10 +4587,8 @@ test("spotify: seven mobile streams read to their end export clean and checkpoin
 			// trims and the capped rankings) send plain counts and never attest,
 			// even though they checkpoint.
 			const windowed = /\.(recently_played_contexts|top_artists|top_tracks)$/;
-			assert.deepEqual(
-				Object.keys(r.streamDone.wholeStreamEvidence).sort(),
-				c.scopes.filter((scope) => !windowed.test(scope)).sort(),
-			);
+			assert.deepEqual(Object.keys(r.streamDone.wholeStreamEvidence).sort(),
+				c.scopes.filter((scope) => !windowed.test(scope)).sort());
 		}
 	}
 });
@@ -5579,409 +4598,191 @@ test("spotify: seven mobile streams read to their end export clean and checkpoin
 // omitted", 0.1.55). Each requested scope must be in the result or carry an
 // omitted error; a degraded one must also be in the result.
 function assertEveryScopeAccounted(result, scopes) {
-	const omitted = new Set(
-		result.errors
-			.filter((e) => e.disposition === "omitted")
-			.map((e) => e.scope),
-	);
-	const degraded = new Set(
-		result.errors
-			.filter((e) => e.disposition === "degraded")
-			.map((e) => e.scope),
-	);
+	const omitted = new Set(result.errors.filter((e) => e.disposition === "omitted").map((e) => e.scope));
+	const degraded = new Set(result.errors.filter((e) => e.disposition === "degraded").map((e) => e.scope));
 	for (const scope of scopes) {
 		const produced = Object.hasOwn(result, scope);
-		assert.ok(
-			produced || omitted.has(scope),
-			`${scope} neither produced nor omitted`,
-		);
-		assert.ok(
-			!(produced && omitted.has(scope)),
-			`${scope} both produced and omitted`,
-		);
-		if (degraded.has(scope))
-			assert.ok(produced, `${scope} degraded but absent`);
+		assert.ok(produced || omitted.has(scope), `${scope} neither produced nor omitted`);
+		assert.ok(!(produced && omitted.has(scope)), `${scope} both produced and omitted`);
+		if (degraded.has(scope)) assert.ok(produced, `${scope} degraded but absent`);
 	}
-	assert.equal(
-		result.errors.some((e) => e.disposition === "fatal"),
-		false,
-	);
+	assert.equal(result.errors.some((e) => e.disposition === "fatal"), false);
 }
 
-test("spotify: every requested scope is produced or omitted when the library, a playlist row or a stream fails", {
-	timeout: 300_000,
-}, async (t) => {
+test("spotify: every requested scope is produced or omitted when the library, a playlist row or a stream fails", { timeout: 300_000 }, async (t) => {
 	const fx = await import("./fixtures/spotify.mjs");
-	const built = await buildPageshim({
-		connector: "spotify",
-		outfile: join(out, "spotify-scope-outcomes.js"),
-	});
+	const built = await buildPageshim({ connector: "spotify", outfile: join(out, "spotify-scope-outcomes.js") });
 	const scopes = fx.pageshimCase.scopes;
-	const gqlOverride = (override) => ({
-		...fx.spotifyFixtures,
-		resolve(raw, request) {
-			const base = fx.resolveFixture(raw, request);
-			const url = new URL(raw);
-			if (url.hostname === "api-partner.spotify.com") {
-				const body = JSON.parse(request.postData ?? "{}");
-				const replaced = override(
-					body.operationName,
-					body.variables ?? {},
-					base,
-				);
-				if (replaced) return replaced;
-			}
-			if (url.pathname.includes("/recently-played/"))
-				return override("recently-played", {}, base) ?? base;
-			return base;
-		},
-	});
-	const json = (body, status = 200) => ({
-		status,
-		contentType: "application/json",
-		body: JSON.stringify(body),
-	});
-	await t.test(
-		"an account with no playlists, no history and no rankings exports every scope empty and clean",
-		async () => {
-			const fixtures = gqlOverride((operation, variables) => {
-				if (operation === "libraryV3")
-					return json({
-						data: {
-							me: {
-								libraryV3: {
-									offset: variables.offset,
-									totalCount: 1,
-									items: [
-										{
-											item: {
-												data: {
-													__typename: "LikedSongs",
-													uri: "spotify:collection:tracks",
-												},
-											},
-										},
-									],
-								},
-							},
-						},
-					});
-				if (operation === "fetchLibraryTracks")
-					return json({
-						data: {
-							me: {
-								library: {
-									tracks: {
-										offset: variables.offset,
-										totalCount: 0,
-										items: [],
-									},
-								},
-							},
-						},
-					});
-				if (operation === "userTopContent")
-					return json({
-						data: {
-							me: {
-								profile: {
-									topArtists: { totalCount: 0, items: [] },
-									topTracks: { totalCount: 0, items: [] },
-								},
-							},
-						},
-					});
-				// A fresh account: Spotify answers an empty 404 at offset 0.
-				if (operation === "recently-played")
-					return { status: 404, contentType: "application/json", body: "" };
-				return null;
-			});
-			for (const resultStreaming of [false, true]) {
-				const r = await runHarness({
-					bundle: built.outfile,
-					fixtures,
-					scopes,
-					resultStreaming,
-					gotoDelayMs: 0,
-					resultSpoolDirectory: join(out, "spotify-empty-" + resultStreaming),
-				});
-				assert.deepEqual(r.ret, { ok: true }, r.log.join("\n"));
-				assertCleanRun(r);
-				const result = resultStreaming ? { ...r.streamDone } : r.result;
-				if (!resultStreaming) {
-					assertEveryScopeAccounted(result, scopes);
-					assert.deepEqual(result["spotify.playlists"], { records: [] });
-					assert.deepEqual(result["spotify.playlist_items"], { records: [] });
-					assert.deepEqual(result["spotify.saved_tracks"], { records: [] });
-					// Total 0 in every window is a complete, empty ranking (0.1.57).
-					assert.deepEqual(result["spotify.top_artists"], { records: [] });
-					assert.deepEqual(result["spotify.top_tracks"], { records: [] });
-					// Spotify's empty 404 at offset 0 is the end of an empty history
-					// (0.1.58): steady per user on RSS prod, and seen on accounts with
-					// nothing else in them.
-					assert.deepEqual(result["spotify.recently_played_contexts"], {
-						records: [],
-					});
-					assert.deepEqual(result.errors, []);
-				} else {
-					assert.equal(r.streamResult.completed, true);
-					assert.equal(r.streamResult.scopeCount, 7);
-				}
-				assert.equal(
-					r.states["spotify.recently_played_contexts"].completion.terminal,
-					"not_found_at_start",
-				);
-				assert.equal(
-					r.states["spotify.playlists"].completion.operation,
-					"libraryV3",
-				);
-				assert.equal(r.states["spotify.playlist_items"].completion.rows, 1);
-			}
-		},
-	);
-	await t.test(
-		"a library that fails omits only the two playlist scopes",
-		async () => {
-			const fixtures = gqlOverride((operation) =>
-				operation === "libraryV3"
-					? json({ errors: [{ message: "synthetic library failure" }] })
-					: null,
-			);
-			const r = await runHarness({
-				bundle: built.outfile,
-				fixtures,
-				scopes,
-				gotoDelayMs: 0,
-			});
+	const gqlOverride = (override) => ({ ...fx.spotifyFixtures, resolve(raw, request) {
+		const base = fx.resolveFixture(raw, request);
+		const url = new URL(raw);
+		if (url.hostname === "api-partner.spotify.com") {
+			const body = JSON.parse(request.postData ?? "{}");
+			const replaced = override(body.operationName, body.variables ?? {}, base);
+			if (replaced) return replaced;
+		}
+		if (url.pathname.includes("/recently-played/")) return override("recently-played", {}, base) ?? base;
+		return base;
+	} });
+	const json = (body, status = 200) => ({ status, contentType: "application/json", body: JSON.stringify(body) });
+	await t.test("an account with no playlists, no history and no rankings exports every scope empty and clean", async () => {
+		const fixtures = gqlOverride((operation, variables) => {
+			if (operation === "libraryV3") return json({ data: { me: { libraryV3: { offset: variables.offset, totalCount: 1, items: [
+				{ item: { data: { __typename: "LikedSongs", uri: "spotify:collection:tracks" } } },
+			] } } } });
+			if (operation === "fetchLibraryTracks") return json({ data: { me: { library: { tracks: { offset: variables.offset, totalCount: 0, items: [] } } } } });
+			if (operation === "userTopContent") return json({ data: { me: { profile: { topArtists: { totalCount: 0, items: [] }, topTracks: { totalCount: 0, items: [] } } } } });
+			// A fresh account: Spotify answers an empty 404 at offset 0.
+			if (operation === "recently-played") return { status: 404, contentType: "application/json", body: "" };
+			return null;
+		});
+		for (const resultStreaming of [false, true]) {
+			const r = await runHarness({ bundle: built.outfile, fixtures, scopes, resultStreaming, gotoDelayMs: 0,
+				resultSpoolDirectory: join(out, "spotify-empty-" + resultStreaming) });
 			assert.deepEqual(r.ret, { ok: true }, r.log.join("\n"));
 			assertCleanRun(r);
-			assertEveryScopeAccounted(r.result, scopes);
-			for (const scope of ["spotify.playlists", "spotify.playlist_items"]) {
-				assert.equal(Object.hasOwn(r.result, scope), false);
-				assert.ok(
-					r.result.errors.some(
-						(e) =>
-							e.scope === scope &&
-							e.disposition === "omitted" &&
-							e.code === "stream_collection_failed",
-					),
-				);
+			const result = resultStreaming ? { ...r.streamDone } : r.result;
+			if (!resultStreaming) {
+				assertEveryScopeAccounted(result, scopes);
+				assert.deepEqual(result["spotify.playlists"], { records: [] });
+				assert.deepEqual(result["spotify.playlist_items"], { records: [] });
+				assert.deepEqual(result["spotify.saved_tracks"], { records: [] });
+				// Total 0 in every window is a complete, empty ranking (0.1.57).
+				assert.deepEqual(result["spotify.top_artists"], { records: [] });
+				assert.deepEqual(result["spotify.top_tracks"], { records: [] });
+				// Spotify's empty 404 at offset 0 is the end of an empty history
+				// (0.1.58): steady per user on RSS prod, and seen on accounts with
+				// nothing else in them.
+				assert.deepEqual(result["spotify.recently_played_contexts"], { records: [] });
+				assert.deepEqual(result.errors, []);
+			} else {
+				assert.equal(r.streamResult.completed, true);
+				assert.equal(r.streamResult.scopeCount, 7);
 			}
-			assert.equal(r.result["spotify.saved_tracks"].records.length, 1);
-			assert.equal(r.result["spotify.profile"].records.length, 1);
-		},
-	);
-	await t.test(
-		"a playlist row of an unknown type degrades playlist_items instead of failing the run",
-		async () => {
-			const fixtures = gqlOverride((operation, variables, base) => {
-				if (operation !== "fetchPlaylist") return null;
-				const payload = JSON.parse(base.body);
-				const content = payload.data.playlistV2.content;
-				content.items.unshift({
-					itemV2: {
-						data: { __typename: "SyntheticFutureRow", uri: "spotify:future:x" },
-					},
-				});
-				content.totalCount = content.items.length;
-				return json(payload);
-			});
-			const r = await runHarness({
-				bundle: built.outfile,
-				fixtures,
-				scopes,
-				gotoDelayMs: 0,
-			});
-			assert.deepEqual(r.ret, { ok: true }, r.log.join("\n"));
-			assertCleanRun(r);
-			assertEveryScopeAccounted(r.result, scopes);
-			assert.equal(r.result["spotify.playlist_items"].records.length, 1);
-			assert.equal(r.result["spotify.playlist_items"].records[0].position, 1);
-			// The connector's own reason and its non-retryable hint reach the
-			// result: only a connector upgrade reads that row type.
-			assert.ok(
-				r.result.errors.some(
-					(e) =>
-						e.scope === "spotify.playlist_items" &&
-						e.disposition === "degraded" &&
-						e.code === "spotify_playlist_rows_unsupported" &&
-						e.recovery_hint?.action === "retry_on_connector_upgrade" &&
-						e.recovery_hint?.retryable === false,
-				),
-			);
-			assert.equal(
-				r.result.errors.some(
-					(e) =>
-						e.code === "stream_collection_failed" ||
-						e.code === "inventory_not_proven_complete",
-				),
-				false,
-			);
-			assert.equal(r.result["spotify.playlists"].records.length, 1);
-			assert.equal(r.states["spotify.playlist_items"], undefined);
-		},
-	);
+			assert.equal(r.states["spotify.recently_played_contexts"].completion.terminal, "not_found_at_start");
+			assert.equal(r.states["spotify.playlists"].completion.operation, "libraryV3");
+			assert.equal(r.states["spotify.playlist_items"].completion.rows, 1);
+		}
+	});
+	await t.test("a library that fails omits only the two playlist scopes", async () => {
+		const fixtures = gqlOverride((operation) =>
+			operation === "libraryV3" ? json({ errors: [{ message: "synthetic library failure" }] }) : null);
+		const r = await runHarness({ bundle: built.outfile, fixtures, scopes, gotoDelayMs: 0 });
+		assert.deepEqual(r.ret, { ok: true }, r.log.join("\n"));
+		assertCleanRun(r);
+		assertEveryScopeAccounted(r.result, scopes);
+		for (const scope of ["spotify.playlists", "spotify.playlist_items"]) {
+			assert.equal(Object.hasOwn(r.result, scope), false);
+			assert.ok(r.result.errors.some((e) => e.scope === scope && e.disposition === "omitted" && e.code === "stream_collection_failed"));
+		}
+		assert.equal(r.result["spotify.saved_tracks"].records.length, 1);
+		assert.equal(r.result["spotify.profile"].records.length, 1);
+	});
+	await t.test("a playlist row of an unknown type degrades playlist_items instead of failing the run", async () => {
+		const fixtures = gqlOverride((operation, variables, base) => {
+			if (operation !== "fetchPlaylist") return null;
+			const payload = JSON.parse(base.body);
+			const content = payload.data.playlistV2.content;
+			content.items.unshift({ itemV2: { data: { __typename: "SyntheticFutureRow", uri: "spotify:future:x" } } });
+			content.totalCount = content.items.length;
+			return json(payload);
+		});
+		const r = await runHarness({ bundle: built.outfile, fixtures, scopes, gotoDelayMs: 0 });
+		assert.deepEqual(r.ret, { ok: true }, r.log.join("\n"));
+		assertCleanRun(r);
+		assertEveryScopeAccounted(r.result, scopes);
+		assert.equal(r.result["spotify.playlist_items"].records.length, 1);
+		assert.equal(r.result["spotify.playlist_items"].records[0].position, 1);
+		// The connector's own reason and its non-retryable hint reach the
+		// result: only a connector upgrade reads that row type.
+		assert.ok(r.result.errors.some((e) => e.scope === "spotify.playlist_items" && e.disposition === "degraded" &&
+			e.code === "spotify_playlist_rows_unsupported" &&
+			e.recovery_hint?.action === "retry_on_connector_upgrade" && e.recovery_hint?.retryable === false));
+		assert.equal(r.result.errors.some((e) => e.code === "stream_collection_failed" || e.code === "inventory_not_proven_complete"), false);
+		assert.equal(r.result["spotify.playlists"].records.length, 1);
+		assert.equal(r.states["spotify.playlist_items"], undefined);
+	});
 });
 
-test("spotify: bounded pagination, source gaps, and acknowledged STATE", {
-	timeout: 180_000,
-}, async (t) => {
+test("spotify: bounded pagination, source gaps, and acknowledged STATE", { timeout: 180_000 }, async (t) => {
 	const fx = await import("./fixtures/spotify.mjs");
-	const built = await buildPageshim({
-		connector: "spotify",
-		outfile: join(out, "spotify-state.js"),
-	});
+	const built = await buildPageshim({ connector: "spotify", outfile: join(out, "spotify-state.js") });
 	const scopes = ["spotify.saved_tracks"];
 	const scope = "spotify.saved_tracks";
-	const options = {
-		bundle: built.outfile,
-		fixtures: fx.spotifyFixtures,
-		scopes,
-		gotoDelayMs: 0,
-	};
-	await t.test(
-		"many source pages keep evaluate source bounded and preserve every row",
-		async () => {
-			const offsets = [];
-			const evaluateSizes = [];
-			const fixtures = {
-				...fx.spotifyFixtures,
-				resolve(raw, request) {
-					const base = fx.resolveFixture(raw, request);
-					if (!raw.includes("api-partner.spotify.com")) return base;
-					const body = JSON.parse(request.postData ?? "{}");
-					if (body.operationName !== "fetchLibraryTracks") return base;
-					const offset = body.variables.offset;
-					offsets.push(offset);
-					return {
-						...base,
-						body: JSON.stringify({
-							data: {
-								me: {
-									library: {
-										tracks: {
-											offset,
-											totalCount: 301,
-											items: Array.from(
-												{ length: Math.min(100, 301 - offset) },
-												(_, i) => fx.savedTrack("track" + (offset + i)),
-											),
-										},
-									},
-								},
-							},
-						}),
-					};
-				},
-			};
-			const r = await runHarness({
-				...options,
-				fixtures,
-				observeBridge(method, args) {
-					if (method === "evaluate") evaluateSizes.push(String(args[0]).length);
-				},
-			});
-			assert.deepEqual(r.ret, { ok: true }, r.log.join("\n"));
-			assertCleanRun(r);
-			assert.deepEqual(r.result.errors, []);
-			assert.equal(r.result[scope].records.length, 301);
-			assert.deepEqual(offsets, [0, 100, 200, 300]);
-			assert.ok(
-				evaluateSizes.every((size) => size <= 65_536),
-				String(Math.max(...evaluateSizes)),
-			);
-			assert.ok(r.calls.evaluate > offsets.length);
-			assert.equal(r.states[scope].completion.rows, 301);
-			assert.equal(r.states[scope].completion.pages, 4);
-		},
-	);
-	await t.test(
-		"initial state survives failed result acceptance and old hosts receive no STATE",
-		async () => {
-			const prior = {
-				full_scan_at: "2026-01-01T00:00:00.000Z",
-				marker: "synthetic-prior",
-			};
-			const failed = await runHarness({
-				...options,
-				initialState: { [scope]: prior },
-				failResultWrite: true,
-			});
-			assertCleanRun(failed);
-			assert.deepEqual(failed.states[scope], prior);
-			const old = await runHarness({
-				...options,
-				supportsStateArgument: false,
-			});
-			assertCleanRun(old);
-			assert.deepEqual(old.stateMessages, []);
-			assert.equal(old.result[scope].records.length, 1);
-			const streamed = await runHarness({
-				...options,
-				resultStreaming: true,
-				resultSpoolDirectory: join(out, "spotify-state-stream"),
-			});
-			assertCleanRun(streamed);
-			assert.equal(streamed.streamResult.completed, true);
-			assert.equal(streamed.states[scope].completion.rows, 1);
-		},
-	);
-	await t.test(
-		"an unavailable source row upserts covered rows, remains partial, and cannot advance STATE",
-		async () => {
-			const fixtures = {
-				...fx.spotifyFixtures,
-				resolve(raw, request) {
-					const response = fx.resolveFixture(raw, request);
-					if (!raw.includes("api-partner.spotify.com")) return response;
-					const body = JSON.parse(request.postData ?? "{}");
-					if (body.operationName !== "fetchLibraryTracks") return response;
-					const valid = fx.savedTrack("covered");
-					const invalid = fx.savedTrack("unavailable");
-					delete invalid.track.data.name;
-					return {
-						...response,
-						body: JSON.stringify({
-							data: {
-								me: {
-									library: {
-										tracks: {
-											offset: 0,
-											totalCount: 2,
-											items: [valid, invalid],
-										},
-									},
-								},
-							},
-						}),
-					};
-				},
-			};
-			const r = await runHarness({ ...options, fixtures });
-			assertCleanRun(r);
-			assert.equal(r.result[scope].records.length, 1);
-			assert.match(r.data.status, /^Partial:/);
-			assert.ok(
-				r.result.errors.some(
-					(error) => error.scope === scope && error.errorClass === "partial",
-				),
-			);
-			assert.equal(r.states[scope], undefined);
-		},
-	);
+	const options = { bundle: built.outfile, fixtures: fx.spotifyFixtures, scopes, gotoDelayMs: 0 };
+	await t.test("many source pages keep evaluate source bounded and preserve every row", async () => {
+		const offsets = [];
+		const evaluateSizes = [];
+		const fixtures = { ...fx.spotifyFixtures, resolve(raw, request) {
+			const base = fx.resolveFixture(raw, request);
+			if (!raw.includes("api-partner.spotify.com")) return base;
+			const body = JSON.parse(request.postData ?? "{}");
+			if (body.operationName !== "fetchLibraryTracks") return base;
+			const offset = body.variables.offset;
+			offsets.push(offset);
+			return { ...base, body: JSON.stringify({ data: { me: { library: { tracks: {
+				offset, totalCount: 301,
+				items: Array.from({ length: Math.min(100, 301 - offset) }, (_, i) => fx.savedTrack("track" + (offset + i))),
+			} } } } }) };
+		} };
+		const r = await runHarness({ ...options, fixtures, observeBridge(method, args) {
+			if (method === "evaluate") evaluateSizes.push(String(args[0]).length);
+		} });
+		assert.deepEqual(r.ret, { ok: true }, r.log.join("\n"));
+		assertCleanRun(r);
+		assert.deepEqual(r.result.errors, []);
+		assert.equal(r.result[scope].records.length, 301);
+		assert.deepEqual(offsets, [0, 100, 200, 300]);
+		assert.ok(evaluateSizes.every((size) => size <= 65_536), String(Math.max(...evaluateSizes)));
+		assert.ok(r.calls.evaluate > offsets.length);
+		assert.equal(r.states[scope].completion.rows, 301);
+		assert.equal(r.states[scope].completion.pages, 4);
+	});
+	await t.test("initial state survives failed result acceptance and old hosts receive no STATE", async () => {
+		const prior = { full_scan_at: "2026-01-01T00:00:00.000Z", marker: "synthetic-prior" };
+		const failed = await runHarness({ ...options, initialState: { [scope]: prior }, failResultWrite: true });
+		assertCleanRun(failed);
+		assert.deepEqual(failed.states[scope], prior);
+		const old = await runHarness({ ...options, supportsStateArgument: false });
+		assertCleanRun(old);
+		assert.deepEqual(old.stateMessages, []);
+		assert.equal(old.result[scope].records.length, 1);
+		const streamed = await runHarness({ ...options, resultStreaming: true,
+			resultSpoolDirectory: join(out, "spotify-state-stream") });
+		assertCleanRun(streamed);
+		assert.equal(streamed.streamResult.completed, true);
+		assert.equal(streamed.states[scope].completion.rows, 1);
+	});
+	await t.test("an unavailable source row upserts covered rows, remains partial, and cannot advance STATE", async () => {
+		const fixtures = { ...fx.spotifyFixtures, resolve(raw, request) {
+			const response = fx.resolveFixture(raw, request);
+			if (!raw.includes("api-partner.spotify.com")) return response;
+			const body = JSON.parse(request.postData ?? "{}");
+			if (body.operationName !== "fetchLibraryTracks") return response;
+			const valid = fx.savedTrack("covered");
+			const invalid = fx.savedTrack("unavailable");
+			delete invalid.track.data.name;
+			return { ...response, body: JSON.stringify({ data: { me: { library: { tracks: {
+				offset: 0, totalCount: 2, items: [valid, invalid],
+			} } } } }) };
+		} };
+		const r = await runHarness({ ...options, fixtures });
+		assertCleanRun(r);
+		assert.equal(r.result[scope].records.length, 1);
+		assert.match(r.data.status, /^Partial:/);
+		assert.ok(r.result.errors.some((error) => error.scope === scope && error.errorClass === "partial"));
+		assert.equal(r.states[scope], undefined);
+	});
 	await t.test("unbound pagination totals never commit STATE", async () => {
-		const fixtures = {
-			...fx.spotifyFixtures,
-			resolve(raw, request) {
-				const response = fx.resolveFixture(raw, request);
-				if (!raw.includes("api-partner.spotify.com")) return response;
-				const body = JSON.parse(request.postData ?? "{}");
-				if (body.operationName !== "fetchLibraryTracks") return response;
-				const payload = JSON.parse(response.body);
-				delete payload.data.me.library.tracks.totalCount;
-				return { ...response, body: JSON.stringify(payload) };
-			},
-		};
+		const fixtures = { ...fx.spotifyFixtures, resolve(raw, request) {
+			const response = fx.resolveFixture(raw, request);
+			if (!raw.includes("api-partner.spotify.com")) return response;
+			const body = JSON.parse(request.postData ?? "{}");
+			if (body.operationName !== "fetchLibraryTracks") return response;
+			const payload = JSON.parse(response.body);
+			delete payload.data.me.library.tracks.totalCount;
+			return { ...response, body: JSON.stringify(payload) };
+		} };
 		const r = await runHarness({ ...options, fixtures });
 		assertCleanRun(r);
 		assert.equal(r.states[scope], undefined);
@@ -5990,354 +4791,197 @@ test("spotify: bounded pagination, source gaps, and acknowledged STATE", {
 	});
 });
 
-test("linkedin: owner-bound inventories, same-origin CSRF and accepted STATE", {
-	timeout: 180_000,
-}, async (t) => {
-	const { createLinkedInFixtures, pageshimCase: c } = await import(
-		"./fixtures/linkedin.mjs"
-	);
-	const built = await buildPageshim({
-		connector: "linkedin",
-		outfile: join(out, "linkedin-evidence.js"),
-	});
-	const run = (fixtures, options = {}) =>
-		runHarness({
-			bundle: built.outfile,
-			fixtures,
-			scopes: c.scopes,
-			gotoDelayMs: 0,
-			timerScale: 0.01,
-			...options,
-		});
-	await t.test(
-		"complete six-stream inventory and bounded page calls",
-		async () => {
-			const fixtures = createLinkedInFixtures();
-			const calls = [];
-			const r = await run(fixtures, {
-				initialState: { "linkedin.profile": { prior: true } },
-				observeBridge: (method, args) => {
-					if (method === "evaluate") calls.push(String(args[0]));
-				},
-			});
-			assertCleanRun(r);
-			assert.deepEqual(r.result.errors, []);
-			assert.deepEqual(r.result.exportSummary, c.exportSummary);
-			assert.match(r.data.status, /^Complete!/);
-			assert.deepEqual(Object.keys(r.states).sort(), [...c.scopes].sort());
-			for (const scope of c.scopes) assert.ok(r.states[scope].full_scan_at);
-			assert.equal(r.result["linkedin.profile"].records[0].connection_count, 1);
-			assert.equal(
-				r.result["linkedin.connections"].records[0].id,
-				"urn:li:fsd_profile:conn-1",
-			);
-			assert.ok(calls.length > 0);
-			assert.ok(calls.every((code) => code.length <= 65_536));
-			assert.equal(r.calls.httpFetch, undefined);
-			assert.ok(fixtures.requests.length > 0);
-			assert.ok(
-				fixtures.requests.every((request) => request.csrf === "synthetic-csrf"),
-			);
-			// The only navigation is collect's feed visit; the probe is observational.
-			assert.deepEqual(r.pageNavigations, ["https://www.linkedin.com/feed/"]);
-		},
-	);
-	await t.test("old shells do not persist STATE", async () => {
-		const initialState = { "linkedin.profile": { prior: true } };
-		const r = await run(createLinkedInFixtures(), {
-			supportsStateArgument: false,
-			initialState,
-		});
-		assertCleanRun(r);
-		assert.deepEqual(r.result.errors, []);
-		assert.deepEqual(r.stateMessages, []);
-		assert.deepEqual(r.states, initialState);
-	});
-	await t.test(
-		"rejected streamed completion does not commit STATE",
-		async () => {
-			const initialState = { "linkedin.profile": { prior: true } };
-			const r = await run(createLinkedInFixtures(), {
-				initialState,
-				resultStreaming: true,
-				resultStreamFailure: { key: "result:done" },
-				resultSpoolDirectory: join(out, "linkedin-rejected-state"),
-			});
-			assertCleanRun(r);
-			assert.ok(r.data.error);
-			assert.deepEqual(r.states, initialState);
-		},
-	);
-	await t.test(
-		"owner-proven empty sections and connections remain complete",
-		async () => {
-			const fixtures = createLinkedInFixtures((url, body) => {
-				if (url.pathname.endsWith("connectionsSummary/"))
-					body.numConnections = 0;
-				if (url.pathname.endsWith("/connections")) {
-					body.elements = [];
-					body.paging.total = 0;
-				}
-				if (url.searchParams.has("memberIdentity")) {
-					for (const key of [
-						"profilePositionGroups",
-						"profileEducations",
-						"profileSkills",
-						"profileLanguages",
-					]) {
-						body.elements[0][key] = {
-							elements: [],
-							paging: { start: 0, total: 0 },
-						};
-					}
-				}
-				return body;
-			});
-			const r = await run(fixtures);
-			assertCleanRun(r);
-			assert.deepEqual(r.result.errors, []);
-			assert.equal(r.result.exportSummary.count, 1);
-			for (const scope of c.scopes.slice(1)) {
-				assert.deepEqual(r.result[scope].records, []);
-				assert.ok(r.states[scope].full_scan_at);
-			}
-		},
-	);
-	const cases = [
-		[
-			"summary owner mismatch",
-			"connections",
-			(url, body) => {
-				if (url.pathname.endsWith("connectionsSummary/"))
-					body.entityUrn = "urn:li:fsd_connectionsSummary:99";
-				return body;
-			},
-			1,
-		],
-		[
-			"summary total changes",
-			"connections",
-			(url, body, requests) => {
-				if (
-					url.pathname.endsWith("connectionsSummary/") &&
-					requests.filter((r) => r.path.endsWith("connectionsSummary/"))
-						.length > 1
-				)
-					body.numConnections = 2;
-				return body;
-			},
-			1,
-		],
-		[
-			"missing summary",
-			"connections",
-			(url, body) =>
-				url.pathname.endsWith("connectionsSummary/")
-					? { fixtureStatus: 404 }
-					: body,
-			1,
-		],
-		[
-			"paging total mismatch",
-			"connections",
-			(url, body) => {
-				if (url.pathname.endsWith("/connections")) body.paging.total = 2;
-				return body;
-			},
-			1,
-		],
-		[
-			"source-404 connection enrichment",
-			"connections",
-			(url, body) =>
-				url.searchParams.has("ids") ? { fixtureStatus: 404 } : body,
-			0,
-		],
-		// A skills first page short of its total keeps its rows (0.3.43); the rest
-		// of the list cannot be walked here, so nothing proves it complete.
-		[
-			"section total mismatch",
-			"skills",
-			(url, body) => {
-				if (url.searchParams.has("memberIdentity"))
-					body.elements[0].profileSkills.paging.total = 2;
-				return body;
-			},
-			1,
-		],
-		[
-			"section total mismatch",
-			"languages",
-			(url, body) => {
-				if (url.searchParams.has("memberIdentity"))
-					body.elements[0].profileLanguages.paging.total = 2;
-				return body;
-			},
-			0,
-		],
-		[
-			"profile owner mismatch",
-			"skills",
-			(url, body) => {
-				if (url.searchParams.has("memberIdentity"))
-					body.elements[0].entityUrn = "urn:li:fsd_profile:99";
-				return body;
-			},
-			1,
-		],
-	];
-	for (const [name, stream, transform, expectedRows] of cases) {
-		await t.test(name + " retains readable upserts without STATE", async () => {
-			const scope = "linkedin." + stream;
-			const initialState = { [scope]: { prior: true } };
-			const r = await run(createLinkedInFixtures(transform), {
-				scopes: [scope],
-				initialState,
-			});
-			assertCleanRun(r);
-			assert.match(r.data.status, /^Partial:/);
-			assert.equal(r.result[scope]?.records.length ?? 0, expectedRows);
-			assert.deepEqual(r.states, initialState);
-			assert.deepEqual(r.stateMessages, []);
-			assert.ok(
-				r.result.errors.some(
-					(e) => e.scope === scope && e.errorClass === "partial",
-				),
-			);
-		});
-	}
-	await t.test(
-		"a skills first page is completed by walking the owner's skills collection",
-		async () => {
-			// Seen live (2026-11-05): the decoration embedded 20 of 32 skills.
-			const skills = [1, 2, 3].map((n) => ({
-				entityUrn: `urn:li:fsd_skill:(12,${n})`,
-				name: `Skill ${n}`,
-			}));
-			const fixtures = createLinkedInFixtures((url, body) => {
-				if (url.searchParams.has("memberIdentity"))
-					body.elements[0].profileSkills = {
-						elements: skills.slice(0, 2),
-						paging: { start: 0, count: 2, total: 3 },
-					};
-				if (url.pathname === "/voyager/api/identity/dash/profileSkills") {
-					const start = Number(url.searchParams.get("start"));
-					return {
-						elements: skills.slice(start, start + 2),
-						paging: { start, count: 2, total: 3 },
-					};
-				}
-				return body;
-			});
-			const r = await run(fixtures, { scopes: ["linkedin.skills"] });
-			assertCleanRun(r);
-			assert.deepEqual(r.result.errors, []);
-			assert.deepEqual(
-				r.result["linkedin.skills"].records.map((record) => record.id),
-				skills.map((skill) => skill.entityUrn),
-			);
-			assert.ok(r.states["linkedin.skills"].full_scan_at);
-			assert.equal(
-				fixtures.requests.filter(
-					(request) =>
-						request.path === "/voyager/api/identity/dash/profileSkills",
-				).length,
-				2,
-			);
-		},
-	);
-	await t.test(
-		"successful JSON without owner identity cannot pass the probe",
-		async () => {
-			const fixtures = createLinkedInFixtures((url, body) =>
-				url.pathname === "/voyager/api/me" ? {} : body,
-			);
-			const r = await run(fixtures, { loginWaitMs: 50 });
-			assertCleanRun(r);
-			assert.equal(r.result.errors[0].errorClass, "auth_failed");
-			assert.equal(r.calls.showBrowser, 1);
-			assert.ok(
-				fixtures.requests.every(
-					(request) => request.path === "/voyager/api/me",
-				),
-			);
-			assert.deepEqual(r.stateMessages, []);
-		},
-	);
-	// A successful HTTP 200 JSON body with an `_error` key is profile data. These
-	// cases send the sentinel through the real harness and the fixture transform.
-	const SENTINEL = "SECRET_NOTE";
-	const exportedText = (r) =>
-		JSON.stringify([r.result, r.data, r.states, r.stateMessages]);
-	await t.test(
-		"successful JSON _error=SECRET_NOTE on a usable profile keeps the complete inventory",
-		async () => {
-			const fixtures = createLinkedInFixtures((url, body) => {
-				if (url.searchParams.has("decorationId")) body._error = SENTINEL;
-				return body;
-			});
-			const r = await run(fixtures);
-			assertCleanRun(r);
-			assert.deepEqual(r.result.errors, []);
-			assert.deepEqual(r.result.exportSummary, c.exportSummary);
-			assert.match(r.data.status, /^Complete!/);
-			assert.equal(r.result["linkedin.experience"].records.length, 1);
-			assert.equal(exportedText(r).includes(SENTINEL), false);
-		},
-	);
-	await t.test(
-		"successful JSON _error=SECRET_NOTE on an unreadable profile is a portable partial, not its text",
-		async () => {
-			const fixtures = createLinkedInFixtures((url, body) => {
-				if (url.searchParams.has("decorationId")) {
-					delete body.elements[0].profilePositionGroups;
-					body._error = SENTINEL;
-				}
-				return body;
-			});
-			const r = await run(fixtures, {
-				scopes: ["linkedin.experience", "linkedin.skills"],
-			});
-			assertCleanRun(r);
-			assert.match(r.data.status, /^Partial:/);
-			assert.equal(r.result["linkedin.experience"]?.records.length ?? 0, 0);
-			assert.equal(r.result["linkedin.skills"].records.length, 1);
-			assert.equal(r.result.errors.length, 1);
-			const [error] = r.result.errors;
-			assert.equal(error.scope, "linkedin.experience");
-			assert.equal(error.errorClass, "partial");
-			assert.equal(error.code, "stream_collection_failed");
-			assert.equal(
-				error.reason,
-				"LinkedIn enumeration is unproven; the profile section was unreadable",
-			);
-			assert.equal(exportedText(r).includes(SENTINEL), false);
-		},
-	);
-	await t.test(
-		"genuine HTTP 503 beside a successful basic JSON _error=SECRET_NOTE keeps its own cause",
-		async () => {
-			const fixtures = createLinkedInFixtures((url, body) => {
-				if (url.searchParams.has("decorationId")) return { fixtureStatus: 503 };
-				if (url.searchParams.has("memberIdentity"))
-					return {
-						_error: SENTINEL,
-						elements: [{ firstName: "Anon", lastName: "Member" }],
-					};
-				return body;
-			});
-			const r = await run(fixtures, { scopes: ["linkedin.experience"] });
-			assertCleanRun(r);
-			assert.match(r.data.status, /^Partial:/);
-			assert.equal(r.result.errors.length, 1);
-			const [error] = r.result.errors;
-			assert.equal(error.scope, "linkedin.experience");
-			assert.equal(error.errorClass, "partial");
-			assert.equal(error.code, "stream_collection_failed");
-			assert.equal(error.reason, "LinkedIn experience read failed: http_503");
-			assert.equal(exportedText(r).includes(SENTINEL), false);
-		},
-	);
+test("linkedin: owner-bound inventories, same-origin CSRF and accepted STATE", { timeout: 180_000 }, async (t) => {
+ const { createLinkedInFixtures, pageshimCase: c } = await import("./fixtures/linkedin.mjs");
+ const built = await buildPageshim({ connector: "linkedin", outfile: join(out, "linkedin-evidence.js") });
+ const run = (fixtures, options = {}) => runHarness({
+  bundle: built.outfile, fixtures, scopes: c.scopes, gotoDelayMs: 0, timerScale: 0.01,
+  ...options,
+ });
+ await t.test("complete six-stream inventory and bounded page calls", async () => {
+  const fixtures = createLinkedInFixtures();
+  const calls = [];
+  const r = await run(fixtures, { initialState: { "linkedin.profile": { prior: true } },
+   observeBridge: (method, args) => { if (method === "evaluate") calls.push(String(args[0])); } });
+  assertCleanRun(r);
+  assert.deepEqual(r.result.errors, []);
+  assert.deepEqual(r.result.exportSummary, c.exportSummary);
+  assert.match(r.data.status, /^Complete!/);
+  assert.deepEqual(Object.keys(r.states).sort(), [...c.scopes].sort());
+  for (const scope of c.scopes) assert.ok(r.states[scope].full_scan_at);
+  assert.equal(r.result["linkedin.profile"].records[0].connection_count, 1);
+  assert.equal(r.result["linkedin.connections"].records[0].id, "urn:li:fsd_profile:conn-1");
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every((code) => code.length <= 65_536));
+  assert.equal(r.calls.httpFetch, undefined);
+  assert.ok(fixtures.requests.length > 0);
+  assert.ok(fixtures.requests.every((request) => request.csrf === "synthetic-csrf"));
+  // The only navigation is collect's feed visit; the probe is observational.
+  assert.deepEqual(r.pageNavigations, ["https://www.linkedin.com/feed/"]);
+ });
+ await t.test("old shells do not persist STATE", async () => {
+  const initialState = { "linkedin.profile": { prior: true } };
+  const r = await run(createLinkedInFixtures(), { supportsStateArgument: false, initialState });
+  assertCleanRun(r);
+  assert.deepEqual(r.result.errors, []);
+  assert.deepEqual(r.stateMessages, []);
+  assert.deepEqual(r.states, initialState);
+ });
+ await t.test("rejected streamed completion does not commit STATE", async () => {
+  const initialState = { "linkedin.profile": { prior: true } };
+  const r = await run(createLinkedInFixtures(), {
+   initialState, resultStreaming: true, resultStreamFailure: { key: "result:done" },
+   resultSpoolDirectory: join(out, "linkedin-rejected-state"),
+  });
+  assertCleanRun(r);
+  assert.ok(r.data.error);
+  assert.deepEqual(r.states, initialState);
+ });
+ await t.test("owner-proven empty sections and connections remain complete", async () => {
+  const fixtures = createLinkedInFixtures((url, body) => {
+   if (url.pathname.endsWith("connectionsSummary/")) body.numConnections = 0;
+   if (url.pathname.endsWith("/connections")) { body.elements = []; body.paging.total = 0; }
+   if (url.searchParams.has("memberIdentity")) {
+    for (const key of ["profilePositionGroups", "profileEducations", "profileSkills", "profileLanguages"]) {
+     body.elements[0][key] = { elements: [], paging: { start: 0, total: 0 } };
+    }
+   }
+   return body;
+  });
+  const r = await run(fixtures);
+  assertCleanRun(r);
+  assert.deepEqual(r.result.errors, []);
+  assert.equal(r.result.exportSummary.count, 1);
+  for (const scope of c.scopes.slice(1)) {
+   assert.deepEqual(r.result[scope].records, []);
+   assert.ok(r.states[scope].full_scan_at);
+  }
+ });
+ const cases = [
+  ["summary owner mismatch", "connections", (url, body) => {
+   if (url.pathname.endsWith("connectionsSummary/")) body.entityUrn = "urn:li:fsd_connectionsSummary:99";
+   return body;
+  }, 1],
+  ["summary total changes", "connections", (url, body, requests) => {
+   if (url.pathname.endsWith("connectionsSummary/") && requests.filter((r) => r.path.endsWith("connectionsSummary/")).length > 1) body.numConnections = 2;
+   return body;
+  }, 1],
+  ["missing summary", "connections", (url, body) => url.pathname.endsWith("connectionsSummary/") ? { fixtureStatus: 404 } : body, 1],
+  ["paging total mismatch", "connections", (url, body) => {
+   if (url.pathname.endsWith("/connections")) body.paging.total = 2;
+   return body;
+  }, 1],
+  ["source-404 connection enrichment", "connections", (url, body) => url.searchParams.has("ids") ? { fixtureStatus: 404 } : body, 0],
+  // A skills first page short of its total keeps its rows (0.3.43); the rest
+  // of the list cannot be walked here, so nothing proves it complete.
+  ["section total mismatch", "skills", (url, body) => {
+   if (url.searchParams.has("memberIdentity")) body.elements[0].profileSkills.paging.total = 2;
+   return body;
+  }, 1],
+  ["section total mismatch", "languages", (url, body) => {
+   if (url.searchParams.has("memberIdentity")) body.elements[0].profileLanguages.paging.total = 2;
+   return body;
+  }, 0],
+  ["profile owner mismatch", "skills", (url, body) => {
+   if (url.searchParams.has("memberIdentity")) body.elements[0].entityUrn = "urn:li:fsd_profile:99";
+   return body;
+  }, 1],
+ ];
+ for (const [name, stream, transform, expectedRows] of cases) {
+  await t.test(name + " retains readable upserts without STATE", async () => {
+   const scope = "linkedin." + stream;
+   const initialState = { [scope]: { prior: true } };
+   const r = await run(createLinkedInFixtures(transform), { scopes: [scope], initialState });
+   assertCleanRun(r);
+   assert.match(r.data.status, /^Partial:/);
+   assert.equal(r.result[scope]?.records.length ?? 0, expectedRows);
+   assert.deepEqual(r.states, initialState);
+   assert.deepEqual(r.stateMessages, []);
+   assert.ok(r.result.errors.some((e) => e.scope === scope && e.errorClass === "partial"));
+  });
+ }
+ await t.test("a skills first page is completed by walking the owner's skills collection", async () => {
+  // Seen live (2026-11-05): the decoration embedded 20 of 32 skills.
+  const skills = [1, 2, 3].map((n) => ({ entityUrn: `urn:li:fsd_skill:(12,${n})`, name: `Skill ${n}` }));
+  const fixtures = createLinkedInFixtures((url, body) => {
+   if (url.searchParams.has("memberIdentity")) body.elements[0].profileSkills = { elements: skills.slice(0, 2), paging: { start: 0, count: 2, total: 3 } };
+   if (url.pathname === "/voyager/api/identity/dash/profileSkills") {
+    const start = Number(url.searchParams.get("start"));
+    return { elements: skills.slice(start, start + 2), paging: { start, count: 2, total: 3 } };
+   }
+   return body;
+  });
+  const r = await run(fixtures, { scopes: ["linkedin.skills"] });
+  assertCleanRun(r);
+  assert.deepEqual(r.result.errors, []);
+  assert.deepEqual(r.result["linkedin.skills"].records.map((record) => record.id), skills.map((skill) => skill.entityUrn));
+  assert.ok(r.states["linkedin.skills"].full_scan_at);
+  assert.equal(fixtures.requests.filter((request) => request.path === "/voyager/api/identity/dash/profileSkills").length, 2);
+ });
+ await t.test("successful JSON without owner identity cannot pass the probe", async () => {
+  const fixtures = createLinkedInFixtures((url, body) => url.pathname === "/voyager/api/me" ? {} : body);
+  const r = await run(fixtures, { loginWaitMs: 50 });
+  assertCleanRun(r);
+  assert.equal(r.result.errors[0].errorClass, "auth_failed");
+  assert.equal(r.calls.showBrowser, 1);
+  assert.ok(fixtures.requests.every((request) => request.path === "/voyager/api/me"));
+  assert.deepEqual(r.stateMessages, []);
+ });
+ // A successful HTTP 200 JSON body with an `_error` key is profile data. These
+ // cases send the sentinel through the real harness and the fixture transform.
+ const SENTINEL = "SECRET_NOTE";
+ const exportedText = (r) => JSON.stringify([r.result, r.data, r.states, r.stateMessages]);
+ await t.test("successful JSON _error=SECRET_NOTE on a usable profile keeps the complete inventory", async () => {
+  const fixtures = createLinkedInFixtures((url, body) => {
+   if (url.searchParams.has("decorationId")) body._error = SENTINEL;
+   return body;
+  });
+  const r = await run(fixtures);
+  assertCleanRun(r);
+  assert.deepEqual(r.result.errors, []);
+  assert.deepEqual(r.result.exportSummary, c.exportSummary);
+  assert.match(r.data.status, /^Complete!/);
+  assert.equal(r.result["linkedin.experience"].records.length, 1);
+  assert.equal(exportedText(r).includes(SENTINEL), false);
+ });
+ await t.test("successful JSON _error=SECRET_NOTE on an unreadable profile is a portable partial, not its text", async () => {
+  const fixtures = createLinkedInFixtures((url, body) => {
+   if (url.searchParams.has("decorationId")) {
+    delete body.elements[0].profilePositionGroups;
+    body._error = SENTINEL;
+   }
+   return body;
+  });
+  const r = await run(fixtures, { scopes: ["linkedin.experience", "linkedin.skills"] });
+  assertCleanRun(r);
+  assert.match(r.data.status, /^Partial:/);
+  assert.equal(r.result["linkedin.experience"]?.records.length ?? 0, 0);
+  assert.equal(r.result["linkedin.skills"].records.length, 1);
+  assert.equal(r.result.errors.length, 1);
+  const [error] = r.result.errors;
+  assert.equal(error.scope, "linkedin.experience");
+  assert.equal(error.errorClass, "partial");
+  assert.equal(error.code, "stream_collection_failed");
+  assert.equal(error.reason, "LinkedIn enumeration is unproven; the profile section was unreadable");
+  assert.equal(exportedText(r).includes(SENTINEL), false);
+ });
+ await t.test("genuine HTTP 503 beside a successful basic JSON _error=SECRET_NOTE keeps its own cause", async () => {
+  const fixtures = createLinkedInFixtures((url, body) => {
+   if (url.searchParams.has("decorationId")) return { fixtureStatus: 503 };
+   if (url.searchParams.has("memberIdentity")) return { _error: SENTINEL, elements: [{ firstName: "Anon", lastName: "Member" }] };
+   return body;
+  });
+  const r = await run(fixtures, { scopes: ["linkedin.experience"] });
+  assertCleanRun(r);
+  assert.match(r.data.status, /^Partial:/);
+  assert.equal(r.result.errors.length, 1);
+  const [error] = r.result.errors;
+  assert.equal(error.scope, "linkedin.experience");
+  assert.equal(error.errorClass, "partial");
+  assert.equal(error.code, "stream_collection_failed");
+  assert.equal(error.reason, "LinkedIn experience read failed: http_503");
+  assert.equal(exportedText(r).includes(SENTINEL), false);
+ });
 });
 
 test("chatgpt: a phone run saves its checkpoints and the next run resumes from them", {
@@ -6386,39 +5030,21 @@ test("perplexity: a library longer than one run's budget defers, then the next r
 	});
 	const fixtures = fx.longLibraryFixtures();
 	const scopes = ["perplexity.conversations"];
-	const first = await runHarness({
-		bundle: built.outfile,
-		fixtures,
-		scopes,
-		resultStreaming: true,
-	});
+	const first = await runHarness({ bundle: built.outfile, fixtures, scopes, resultStreaming: true });
 	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
-
+	
 	assert.equal(first.streamDone.exportSummary.details.conversations, 10_000);
 	assert.deepEqual(
-		first.streamDone.errors.map(({ scope, code, recovery_hint }) => ({
-			scope,
-			code,
-			recovery_hint,
-		})),
-		[
-			{
-				scope: "perplexity.conversations",
-				code: "collection_deferred",
-				recovery_hint: { action: "retry_by_runtime", retryable: true },
-			},
-		],
+		first.streamDone.errors.map(({ scope, code, recovery_hint }) => ({ scope, code, recovery_hint })),
+		[{
+			scope: "perplexity.conversations",
+			code: "collection_deferred",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		}],
 		"the list budget stop is a deferred skip the host retries, not a failure",
 	);
-	assert.equal(
-		first.streamDone.errors[0].reason,
-		"Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
-	);
-	assert.equal(
-		first.states["perplexity.conversations"].list_resume.offset,
-		9999,
-		"the host kept the resume position",
-	);
+	assert.equal(first.streamDone.errors[0].reason, "Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.");
+	assert.equal(first.states["perplexity.conversations"].list_resume.offset, 9999, "the host kept the resume position");
 	const second = await runHarness({
 		bundle: built.outfile,
 		fixtures,
@@ -6427,22 +5053,11 @@ test("perplexity: a library longer than one run's budget defers, then the next r
 		initialState: first.states,
 	});
 	assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
-	assert.deepEqual(
-		second.streamDone.errors,
-		[],
-		"the second run finishes the library",
-	);
+	assert.deepEqual(second.streamDone.errors, [], "the second run finishes the library");
 	// The newest page again, then the saved position to the end (the boundary
 	// thread is read once more to prove the library did not shift).
-	assert.equal(
-		second.streamDone.exportSummary.details.conversations,
-		20 + 1 + (fx.LONG_LIBRARY_SIZE - 10_000),
-	);
-	assert.equal(
-		second.states["perplexity.conversations"].list_resume,
-		undefined,
-		"a finished drain clears the resume position",
-	);
+	assert.equal(second.streamDone.exportSummary.details.conversations, 20 + 1 + (fx.LONG_LIBRARY_SIZE - 10_000));
+	assert.equal(second.states["perplexity.conversations"].list_resume, undefined, "a finished drain clears the resume position");
 });
 
 test("perplexity: an unreadable row before a budget stop keeps the phone checkpoint but not coverage", {
@@ -6493,8 +5108,7 @@ test("perplexity: an unreadable row before a budget stop keeps the phone checkpo
 		second.states[scope].list_resume,
 		undefined,
 		"the next sync retries the unreadable prefix instead of staying at the tail",
-	);
-	assert.deepEqual(
+	);	assert.deepEqual(
 		second.states[scope].unreadable_rows.map((row) => row.attempts),
 		[1],
 		"the tail sync does not count against the row it never saw",
@@ -6505,50 +5119,23 @@ test("perplexity: an unreadable row before a budget stop keeps the phone checkpo
 	let states = second.states;
 	for (const attempts of [2, 3]) {
 		const prefix = await run({ initialState: states });
-		assert.deepEqual(
-			prefix.ret,
-			{ ok: true },
-			prefix.log.slice(-20).join("\n"),
-		);
-		assert.deepEqual(
-			prefix.streamDone.errors.map((e) => e.code),
-			["collection_deferred"],
-		);
-		assert.deepEqual(
-			prefix.states[scope].unreadable_rows.map((row) => row.attempts),
-			[attempts],
-		);
+		assert.deepEqual(prefix.ret, { ok: true }, prefix.log.slice(-20).join("\n"));
+		assert.deepEqual(prefix.streamDone.errors.map((e) => e.code), ["collection_deferred"]);
+		assert.deepEqual(prefix.states[scope].unreadable_rows.map((row) => row.attempts), [attempts]);
 		assert.equal(prefix.states[scope].list_resume.offset, 9999);
 		const tail = await run({ initialState: prefix.states });
 		assert.deepEqual(tail.ret, { ok: true }, tail.log.slice(-20).join("\n"));
 		assert.equal(tail.states[scope].list_resume, undefined);
 		states = tail.states;
 		if (attempts < 3) {
-			assert.deepEqual(
-				tail.streamDone.errors.map((e) => e.code),
-				["collection_deferred"],
-			);
+			assert.deepEqual(tail.streamDone.errors.map((e) => e.code), ["collection_deferred"]);
 		} else {
 			assert.deepEqual(
-				tail.streamDone.errors.map(({ code, recovery_hint }) => ({
-					code,
-					recovery_hint,
-				})),
-				[
-					{
-						code: "records_unreadable",
-						recovery_hint: {
-							action: "retry_on_connector_upgrade",
-							retryable: true,
-						},
-					},
-				],
+				tail.streamDone.errors.map(({ code, recovery_hint }) => ({ code, recovery_hint })),
+				[{ code: "records_unreadable", recovery_hint: { action: "retry_on_connector_upgrade", retryable: true } }],
 				"the isolated row is a named gap, not another deferral",
 			);
-			assert.deepEqual(
-				tail.states[scope].unreadable_rows.map((row) => row.attempts),
-				[3],
-			);
+			assert.deepEqual(tail.states[scope].unreadable_rows.map((row) => row.attempts), [3]);
 		}
 	}
 });

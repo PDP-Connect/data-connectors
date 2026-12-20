@@ -1068,6 +1068,14 @@ const RETRY_ON_CONNECTOR_UPGRADE: RecoveryHint = {
 	action: "retry_on_connector_upgrade",
 	retryable: false,
 };
+/**
+ * An isolated row named as a gap: the rest of the library checkpoints, and
+ * the gap itself stays retryable so a newer connector can still recover it.
+ */
+const ISOLATED_ROW_HINT: RecoveryHint = {
+	action: "retry_on_connector_upgrade",
+	retryable: true,
+};
 
 /**
  * Report one stream as failed. A context without the runtime's reporter (a
@@ -2316,7 +2324,7 @@ export async function collectPerplexity(
 							stream,
 							reason: "records_unreadable",
 							message: isolatedRowMessage(row.key),
-							recovery_hint: { ...RETRY_ON_CONNECTOR_UPGRADE },
+							recovery_hint: { ...ISOLATED_ROW_HINT },
 						});
 					}
 				}
@@ -2346,24 +2354,20 @@ export async function collectPerplexity(
 		return;
 	}
 	if (!inventoryWhole) {
-		// No coverage, but the attempt count (and what was copied) is
-		// saved, or a permanently unreadable row would block every sync
-		// forever. On the phone host this ends in a deferred skip, not
-		// the failure above, so the checkpoint is kept there too.
-		if (truncated) {
-			const listedIds = new Set(listed.map((thread) => thread.id));
-			for (const [id, kept] of stored) {
-				if (!listedIds.has(id) && synced[id] === undefined) {
-					synced[id] = kept;
-				}
-			}
-		}
+		// No coverage and no checkpoint advancement until the isolation
+		// threshold: both streams already failed above (or, on the phone
+		// host, end in the deferred skip below so this STATE is kept).
+		// Only the attempt count is saved, over the previously remembered
+		// threads unchanged, or a permanently unreadable row could never
+		// reach the threshold and would block every sync forever. Threads
+		// read this run are re-read next run; once the row is isolated the
+		// normal checkpoint below saves them.
 		await ctx.emit({
 			type: "STATE",
 			stream: wantsMessages ? "messages" : "conversations",
 			cursor: {
 				v: SYNC_STATE_VERSION,
-				synced,
+				synced: Object.fromEntries(stored),
 				...(Object.keys(threadResume).length > 0
 					? { thread_resume: threadResume }
 					: {}),
@@ -2398,7 +2402,7 @@ export async function collectPerplexity(
 					stream,
 					reason: "records_unreadable",
 					message: isolatedRowMessage(row.key),
-					recovery_hint: { ...RETRY_ON_CONNECTOR_UPGRADE },
+					recovery_hint: { ...ISOLATED_ROW_HINT },
 				});
 			}
 		}
