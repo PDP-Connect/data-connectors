@@ -629,8 +629,8 @@ export async function collect(
 	// Stream conversation by conversation: each conversation's records
 	// are emitted, then a STATE covering exactly the records emitted so
 	// far, before the next conversation is even queried. The cursor is
-	// seeded from the prior STATE and only ever grows (carry-forward, no
-	// pruning), so each per-conversation STATE is a superset of the last
+	// seeded from the prior STATE and grows during the run (carry-forward;
+	// pruning happens only at the end of a full scan), so each per-conversation STATE is a superset of the last
 	// and the runtime's last-wins projection keeps the furthest progress.
 	// If conversation N fails, conversations before N keep their records
 	// and saved progress, N emits nothing, and the next run resumes by
@@ -728,6 +728,15 @@ export async function collect(
 	// interruption between here and that commit leaves the prior
 	// checkpoint (or none, on a first run) in place rather than a
 	// checkpoint claiming coverage this run never durably queued.
+	// Only a full, unbounded scan where every record validated proves an
+	// unseen id is gone; prune then so the saved map tracks live messages.
+	if (
+		selection.time_range?.since == null &&
+		selection.time_range?.until == null &&
+		covered === considered
+	) {
+		cursor.dropUnseenIds();
+	}
 	await emit({
 		type: "STATE",
 		stream: "messages",

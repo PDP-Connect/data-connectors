@@ -523,6 +523,70 @@ test("state saved while only the newest 500 messages were read still works: only
 		new Set(archive.slice(0, 100).map((row) => row.message_id)),
 	);
 });
+test("a full scan prunes deleted fingerprints and the reappearing message is not gated", async () => {
+	const chats = [chat({ conversation_id: "a" })];
+	const [kept, deleted] = rowsAt("a", [1000, 2000]) as [RawMessage, RawMessage];
+	const first = await collectOnce(archiveInvoker(chats, [kept, deleted]));
+	const pruned = await collectOnce(
+		archiveInvoker(chats, [kept]),
+		projectState(first),
+	);
+	const fingerprints = (
+		projectState(pruned).messages as { fingerprints: Record<string, string> }
+	).fingerprints;
+	assert.deepEqual(Object.keys(fingerprints), [kept.message_id]);
+	const after = await collectOnce(
+		archiveInvoker(chats, [kept, deleted]),
+		projectState(pruned),
+	);
+	assert.deepEqual(
+		idsOf(records(after, "messages")),
+		new Set([deleted.message_id]),
+	);
+});
+
+test("a failed conversation carries forward fingerprints even for earlier rows not seen this time", async () => {
+	const chats = [
+		chat({ conversation_id: "a", last_message_time_ms: T0 + 5000 }),
+		chat({ conversation_id: "b", last_message_time_ms: T0 + 4000 }),
+		chat({ conversation_id: "c", last_message_time_ms: T0 + 1000 }),
+	];
+	const earlier = [
+		...rowsAt("a", [1000, 2000]),
+		...rowsAt("b", [0]),
+		...rowsAt("c", [0]),
+	];
+	const first = await collectOnce(archiveInvoker(chats, earlier));
+	const next = msg({
+		conversation_id: "a",
+		message_id: "new-a",
+		timestamp_ms: T0 + 5000,
+	});
+	const another = msg({
+		conversation_id: "b",
+		message_id: "new-b",
+		timestamp_ms: T0 + 4000,
+	});
+	const failed = await collectOnce(
+		archiveInvoker(
+			chats,
+			[earlier[0], next, another, earlier[3]] as RawMessage[],
+			"c",
+		),
+		projectState(first),
+	);
+	const fingerprints = (
+		projectState(failed).messages as { fingerprints: Record<string, string> }
+	).fingerprints;
+	assert.deepEqual(
+		new Set(Object.keys(fingerprints)),
+		new Set([
+			...earlier.map((row) => row.message_id),
+			next.message_id,
+			another.message_id,
+		]),
+	);
+});
 
 test("the manifest no longer describes a per-conversation bound or the removed caps", () => {
 	const text = readFileSync(
