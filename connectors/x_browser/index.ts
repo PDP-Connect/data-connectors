@@ -1433,7 +1433,15 @@ async function takeItem(
 		}
 	}
 	plan.emitted.add(post.id);
-	viewIds(plan, view.name).push(post.id);
+	// Deep action-ordered backfill must not replace genuinely new head ids.
+	const actionOrdered = view.name === "likes" || view.name === "bookmarks";
+	if (
+		!actionOrdered ||
+		(plan.stored.get(view.name)?.length ?? 0) === 0 ||
+		(!outcome.sawKnown && !outcome.anchorPassed && outcome.replayPages === 0)
+	) {
+		viewIds(plan, view.name).push(post.id);
+	}
 	await run.ctx.emitRecord(view.stream, postData(post));
 	outcome.saved += 1;
 	if (
@@ -2247,6 +2255,23 @@ function headIds(plan: StreamPlan, view: ViewName): string[] {
 	return merged.slice(0, HEAD_IDS_KEPT);
 }
 
+function missingResumeAnchor(plan: StreamPlan, outcome: ViewOutcome): boolean {
+	const stored =
+		outcome.view === null ? undefined : plan.history.get(outcome.view);
+	return (
+		stored !== undefined &&
+		!plan.fullWalk &&
+		!stored.complete &&
+		stored.resumeAfterId !== null &&
+		!outcome.anchorPassed &&
+		outcome.end === "exhausted" &&
+		outcome.failure === null &&
+		outcome.unreadable === 0 &&
+		plan.since === null &&
+		plan.until === null
+	);
+}
+
 function nextCursor(
 	stream: PostStream,
 	plan: StreamPlan,
@@ -2331,13 +2356,7 @@ function nextCursor(
 		// the next run re-reads the known region as new, records a backup
 		// anchor as it goes, and collects the older posts below where the
 		// anchor sat instead of staying incomplete forever.
-		const anchorMissing =
-			anchorUnpassed &&
-			outcome.end === "exhausted" &&
-			outcome.failure === null &&
-			outcome.unreadable === 0 &&
-			plan.since === null &&
-			plan.until === null;
+		const anchorMissing = missingResumeAnchor(plan, outcome);
 		const resumeAfterId = anchorMissing
 			? null
 			: (outcome.resumeAfterId ?? stored.resumeAfterId);
@@ -2478,6 +2497,16 @@ async function finishStream(
 			message: `${counts.unreadable} of your ${stream} had no usable id, author or date and ${counts.unreadable === 1 ? "was" : "were"} skipped.`,
 		};
 	}
+	const clearingMissingAnchor =
+		failure === null &&
+		outcomes.some((outcome) => missingResumeAnchor(plan, outcome));
+	if (clearingMissingAnchor) {
+		failure = {
+			reason: "run_budget_reached",
+			message:
+				"Some older items still need to be copied, and the next sync will continue.",
+		};
+	}
 	// Short keys and a second line keep every field inside the phone host's
 	// budget; the README's diagnostics table names them.
 	const ends = viewEndCodes(outcomes);
@@ -2540,7 +2569,12 @@ async function finishStream(
 					storedWalk !== outcome.furthestKnownId
 				);
 			}));
-	if (failure === null || resumableStop || checkpointAdvanced) {
+	if (
+		failure === null ||
+		resumableStop ||
+		checkpointAdvanced ||
+		clearingMissingAnchor
+	) {
 		await run.ctx.emit({
 			type: "STATE",
 			stream,
