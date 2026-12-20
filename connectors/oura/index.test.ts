@@ -79,7 +79,7 @@ function withOuraPages<T>(
  * `daily_activity`).
  */
 function withOuraEndpointPages<T>(
-	pagesByEndpoint: Record<string, OuraPageFixture[]>,
+	pagesByEndpoint: Record<string, Array<OuraPageFixture | Response>>,
 	run: (requested: URL[]) => Promise<T>,
 	failureByEndpoint: Record<string, Error | Response> = {},
 ): Promise<T> {
@@ -100,6 +100,9 @@ function withOuraEndpointPages<T>(
 		const i = indexByEndpoint[endpoint] ?? 0;
 		indexByEndpoint[endpoint] = i + 1;
 		const page = queue[i] ?? { data: [] };
+		if (page instanceof Response) {
+			return Promise.resolve(page);
+		}
 		return Promise.resolve(new Response(JSON.stringify(page), { status: 200 }));
 	}) as typeof globalThis.fetch;
 	return run(requested).finally(() => {
@@ -918,10 +921,10 @@ test("sleep resumes both joined resources from their saved tokens and ends compl
 			{ endpoint: "daily_sleep", next_token: "tok-d1", start_date: null },
 		],
 		sleep_join: {
-			daily_sleep: [
-				{ id: "ds3", day: "2026-08-03", score: 83 },
-				{ id: "ds2", day: "2026-08-02", score: 82 },
-			],
+			// Only ds2 is held: the unread session tail is older than the
+			// oldest session read (2026-08-02), so it cannot contain a
+			// session for 2026-08-03 that would need ds3.
+			daily_sleep: [{ id: "ds2", day: "2026-08-02", score: 82 }],
 		},
 	});
 
@@ -1024,8 +1027,8 @@ test("sleep keeps daily scores read before the longer session tail finishes", as
 	};
 	assert.deepEqual(
 		cursor.sleep_join?.daily_sleep?.map((row) => row.id),
-		["ds3", "ds2", "ds1"],
-		"daily scores are carried while the session tail is still owed",
+		["ds2", "ds1"],
+		"daily scores for days the unread session tail can still contain are carried; ds3 is dropped because no unread session can fall on 2026-08-03",
 	);
 
 	const second = makeContext({
@@ -1251,4 +1254,256 @@ test("new data is read before the saved tail resumes", async () => {
 	assert.deepEqual(lastStateCursor(messages, "activity"), {
 		last_day: "2026-08-04",
 	});
+});
+
+test("a rejected saved token keeps fresh rows, restarts the tail from its start date, and finishes with no duplicates", async () => {
+	const first = makeContext();
+	await withOuraEndpointPages(
+		{
+			daily_activity: [
+				{ data: [{ id: "a3", day: "2026-08-03" }], next_token: "tok-a2" },
+				{ data: [{ id: "a2", day: "2026-08-02" }], next_token: "tok-a1" },
+				{ data: [{ id: "a1", day: "2026-08-01" }], next_token: null },
+			],
+		},
+		() =>
+			collectOura(first.ctx, {
+				httpGovernor: unpacedGovernor(),
+				maxPages: 2,
+			}),
+	);
+	const cursor = lastStateCursor(first.messages, "activity");
+	assert.deepEqual(cursor, {
+		last_day: "2026-08-03",
+		resume: [
+			{ endpoint: "daily_activity", next_token: "tok-a1", start_date: null },
+		],
+	});
+
+	// Run 2: the provider rejects the saved token with a validation
+	// error. The fresh row must still be emitted and the tail must be
+	// saved as a restart from its start date, not retried as-is forever.
+	const second = makeContext({ state: { activity: cursor } });
+	await withOuraEndpointPages(
+		{
+			daily_activity: [
+				{ data: [{ id: "a4", day: "2026-08-04" }], next_token: null },
+				new Response(JSON.stringify({ detail: "invalid next_token" }), {
+					status: 400,
+				}),
+			],
+		},
+		() =>
+			collectOura(second.ctx, {
+				httpGovernor: unpacedGovernor(),
+				maxPages: 2,
+			}),
+	);
+	assert.deepEqual(
+		second.records.map((record) => record.data.id),
+		["a4"],
+		"run 2 still emits the fresh walk's rows",
+	);
+	assert.ok(
+		truncationSkip(second.messages, "activity"),
+		"run 2 reports the stream incomplete until the restarted tail finishes",
+	);
+	const restartCursor = lastStateCursor(second.messages, "activity");
+	assert.deepEqual(restartCursor, {
+		last_day: "2026-08-04",
+		resume: [
+			{ endpoint: "daily_activity", next_token: null, start_date: null },
+		],
+	});
+
+	// Run 3: new data first, then the tail restarts from its saved start
+	// date with no token and reads through to the end.
+	const third = makeContext({ state: { activity: restartCursor } });
+	const requested = await withOuraEndpointPages(
+		{
+			daily_activity: [
+				{ data: [{ id: "a5", day: "2026-08-05" }], next_token: null },
+				{ data: [{ id: "a3", day: "2026-08-03" }], next_token: "tok-a2" },
+				{ data: [{ id: "a2", day: "2026-08-02" }], next_token: "tok-a1" },
+				{ data: [{ id: "a1", day: "2026-08-01" }], next_token: null },
+			],
+		},
+		async (urls) => {
+			await collectOura(third.ctx, {
+				httpGovernor: unpacedGovernor(),
+				maxPages: 4,
+			});
+			return urls;
+		},
+	);
+	assert.deepEqual(
+		requested.map((url) => url.searchParams.get("next_token")),
+		[null, null, "tok-a2", "tok-a1"],
+		"the restarted tail sends no saved token",
+	);
+	assert.equal(
+		truncationSkip(third.messages, "activity"),
+		undefined,
+		"run 3 reaches the end of the restarted tail",
+	);
+	assert.deepEqual(lastStateCursor(third.messages, "activity"), {
+		last_day: "2026-08-05",
+	});
+	const allIds = [...first.records, ...second.records, ...third.records].map(
+		(record) => record.data.id,
+	);
+	assert.deepEqual(
+		[...new Set(allIds)].sort(),
+		["a1", "a2", "a3", "a4", "a5"],
+		"every record arrives under its stable id, with no duplicates downstream",
+	);
+});
+
+test("an auth failure on resume still fails instead of restarting the tail", async () => {
+	// A saved token answered with 401 is an auth failure, not a rejected
+	// page position: the run fails and no STATE advances past the tail.
+	const tokenRun = makeContext({
+		state: {
+			activity: {
+				last_day: "2026-08-03",
+				resume: [
+					{
+						endpoint: "daily_activity",
+						next_token: "tok-a1",
+						start_date: null,
+					},
+				],
+			},
+		},
+	});
+	await assert.rejects(
+		withOuraEndpointPages(
+			{
+				daily_activity: [
+					{ data: [{ id: "a4", day: "2026-08-04" }], next_token: null },
+					new Response("", { status: 401 }),
+				],
+			},
+			() =>
+				collectOura(tokenRun.ctx, {
+					httpGovernor: unpacedGovernor(),
+					maxPages: 2,
+				}),
+		),
+		/oura_auth_failed/,
+	);
+	assert.deepEqual(tokenRun.records, []);
+	assert.equal(lastStateCursor(tokenRun.messages, "activity"), undefined);
+
+	// The same holds for a restart entry left by a rejected token: its
+	// walk is a real resume, so an auth failure there still fails rather
+	// than the entry being silently dropped as malformed.
+	const restartRun = makeContext({
+		state: {
+			activity: {
+				last_day: "2026-08-04",
+				resume: [
+					{
+						endpoint: "daily_activity",
+						next_token: null,
+						start_date: null,
+					},
+				],
+			},
+		},
+	});
+	await assert.rejects(
+		withOuraEndpointPages(
+			{
+				daily_activity: [
+					{ data: [{ id: "a5", day: "2026-08-05" }], next_token: null },
+					new Response("", { status: 401 }),
+				],
+			},
+			() =>
+				collectOura(restartRun.ctx, {
+					httpGovernor: unpacedGovernor(),
+					maxPages: 2,
+				}),
+		),
+		/oura_auth_failed/,
+	);
+	assert.deepEqual(restartRun.records, []);
+	assert.equal(lastStateCursor(restartRun.messages, "activity"), undefined);
+});
+
+test("held daily scores stay bounded across five runs with a long owed session tail", async () => {
+	const day = (d: number) => `2026-08-${String(d).padStart(2, "0")}`;
+	// Ten daily scores are held while the session tail still owes the
+	// older stretch; each run reads one fresh day and one tail page.
+	let cursor: unknown = {
+		last_day: day(10),
+		resume: [{ endpoint: "sleep", next_token: "tok-s9", start_date: null }],
+		sleep_join: {
+			daily_sleep: Array.from({ length: 10 }, (_, i) => ({
+				id: `ds${String(i + 1)}`,
+				day: day(i + 1),
+				score: 80 + i,
+			})),
+		},
+	};
+	const heldSizes: number[] = [];
+	for (let run = 1; run <= 5; run += 1) {
+		const freshDay = 10 + run;
+		const tailDay = 10 - run;
+		const { ctx, messages, records } = makeContext({
+			state: { sleep: cursor },
+			streams: [{ name: "sleep" }],
+		});
+		await withOuraEndpointPages(
+			{
+				sleep: [
+					{
+						data: [{ id: `s${String(freshDay)}`, day: day(freshDay) }],
+						next_token: null,
+					},
+					{
+						data: [{ id: `s${String(tailDay)}`, day: day(tailDay) }],
+						next_token: `tok-s${String(tailDay - 1)}`,
+					},
+				],
+				daily_sleep: [
+					{
+						data: [
+							{
+								id: `ds${String(freshDay)}`,
+								day: day(freshDay),
+								score: 90,
+							},
+						],
+						next_token: null,
+					},
+				],
+			},
+			() => collectOura(ctx, { httpGovernor: unpacedGovernor(), maxPages: 2 }),
+		);
+		assert.deepEqual(
+			records.map((record) => record.data.id),
+			[`s${String(freshDay)}`, `s${String(tailDay)}`],
+			"each run emits the fresh session and the resumed tail session, joined",
+		);
+		cursor = lastStateCursor(messages, "sleep");
+		const held = (
+			cursor as {
+				sleep_join?: { daily_sleep?: Array<{ id: string }> };
+			}
+		).sleep_join?.daily_sleep;
+		assert.ok(held, "daily scores are still held while the tail is owed");
+		assert.equal(
+			held.some((row) => row.id === `ds${String(freshDay)}`),
+			false,
+			"the fresh day's score is not added to the held rows",
+		);
+		heldSizes.push(held.length);
+	}
+	assert.deepEqual(
+		heldSizes,
+		[9, 8, 7, 6, 5],
+		"held daily scores shrink as the tail drains instead of growing with fresh days",
+	);
 });

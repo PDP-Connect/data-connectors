@@ -259,11 +259,14 @@ async function fetchAll<T>(
  * cursor next to `last_day`; a stream with entries still saved is
  * incomplete, and the entries are cleared only by a walk that reaches the
  * end of that tail. Record ids are unchanged across runs, so re-emitting a
- * boundary day on resume creates no duplicates downstream.
+ * boundary day on resume creates no duplicates downstream. A `next_token`
+ * of null is a restart entry: the provider rejected the saved token, so
+ * the tail is owed again from its saved `start_date` with no token, and
+ * the stream stays incomplete until that restarted walk reaches its end.
  */
 interface OuraResumeEntry {
 	endpoint: string;
-	next_token: string;
+	next_token: string | null;
 	start_date: string | null;
 }
 
@@ -295,8 +298,8 @@ function resumeEntries(
 		} = entry as Record<string, unknown>;
 		if (
 			typeof endpoint === "string" &&
-			typeof nextToken === "string" &&
-			nextToken.length > 0 &&
+			(nextToken === null ||
+				(typeof nextToken === "string" && nextToken.length > 0)) &&
 			(typeof startDate === "string" || startDate === null)
 		) {
 			entries.push({
@@ -440,8 +443,26 @@ async function walkEndpoint<T>(args: {
 	return { rows, resume };
 }
 
+/** A saved page position the provider no longer accepts. Only a request
+ *  validation failure (400/422) on a walk that carried the saved token
+ *  counts: auth (401, surfaced as `oura_auth_failed`), rate limiting,
+ *  server and network failures keep failing as before, so a transient
+ *  outage never discards a still-valid saved position. */
+function isRejectedResumeToken(error: unknown): boolean {
+	return (
+		error instanceof Error && /^oura_http_(?:400|422):/.test(error.message)
+	);
+}
+
 /** Resume saved tails in order until the budget runs out; tails the budget
- *  never reaches stay saved untouched for the next sync. */
+ *  never reaches stay saved untouched for the next sync. If the provider
+ *  rejects a saved token, that entry is replaced with a restart from its
+ *  saved `start_date` (no token) instead of throwing: the fresh walk's
+ *  rows already read this run are kept by the caller, the stream stays
+ *  incomplete, and the next sync re-reads that stretch from its start
+ *  rather than retrying the dead token forever. Rows read from the tail
+ *  before the rejection are not emitted; the restart re-reads them under
+ *  their stable ids. */
 async function resumePending<T>(args: {
 	budget: number;
 	endpoint: string;
@@ -454,14 +475,28 @@ async function resumePending<T>(args: {
 	if (!head || budget < 1) {
 		return { rows: [], resume: [...pending] };
 	}
-	const fetched = await fetchAll<T>(
-		governor,
-		endpoint,
-		token,
-		head.start_date,
-		budget,
-		head.next_token,
-	);
+	let fetched: Awaited<ReturnType<typeof fetchAll<T>>>;
+	try {
+		fetched = await fetchAll<T>(
+			governor,
+			endpoint,
+			token,
+			head.start_date,
+			budget,
+			head.next_token ?? undefined,
+		);
+	} catch (error) {
+		if (head.next_token !== null && isRejectedResumeToken(error)) {
+			return {
+				rows: [],
+				resume: [
+					{ endpoint, next_token: null, start_date: head.start_date },
+					...rest,
+				],
+			};
+		}
+		throw error;
+	}
 	if (fetched.truncated) {
 		return {
 			rows: fetched.rows,
@@ -806,9 +841,14 @@ async function collectSleep(
 	// and its day provably has no daily document. While a daily tail is
 	// still owed, an unmatched session is held in the cursor instead of
 	// emitted with a null score its tail would have filled. Daily rows are
-	// likewise carried while a session tail is owed — all of them, since a
-	// later nap session for an already-joined day still needs that day's
-	// score. A held row is dropped only when the other side's tail has
+	// likewise carried while a session tail is owed, but only for days the
+	// unread session tail can still contain: pages arrive newest first, so
+	// no session older than the oldest day read this run is still owed a
+	// score for a newer day, and a later nap for that oldest day is kept.
+	// Fresh days are therefore never added to the held rows, so the held
+	// set cannot grow with each sync while a long tail drains. When no
+	// session row was read at all, days before the prior `last_day` are
+	// the bound. A held row is dropped only when the other side's tail has
 	// exhausted, which is also when the cursor returns to { last_day }.
 	const dailyOwed = dailySleep.resume.length > 0;
 	const sessionsOwed = sessions.resume.length > 0;
@@ -825,7 +865,19 @@ async function collectSleep(
 		}
 		await emitRecord(streamName, sleepRecord(row, daily));
 	}
-	const heldDaily = sessionsOwed ? [...dailySleepByDay.values()] : [];
+	const oldestSessionDay = sessions.rows.reduce<string | null>(
+		(oldest, row) => (oldest === null || row.day < oldest ? row.day : oldest),
+		null,
+	);
+	const heldDaily = !sessionsOwed
+		? []
+		: oldestSessionDay !== null
+			? [...dailySleepByDay.values()].filter(
+					(row) => row.day <= oldestSessionDay,
+				)
+			: priorDay !== null
+				? [...dailySleepByDay.values()].filter((row) => row.day < priorDay)
+				: [...dailySleepByDay.values()];
 	const sleepJoin: OuraSleepJoin = {
 		...(heldDaily.length > 0 ? { daily_sleep: heldDaily } : {}),
 		...(heldSessions.length > 0 ? { sessions: heldSessions } : {}),
