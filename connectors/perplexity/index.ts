@@ -117,6 +117,22 @@ interface ThreadResume {
 	update_time: string | null;
 	entry_count: number | null;
 }
+/**
+ * One library row the list gave no key for, remembered across syncs by the
+ * only identity it carries: its list time (or its lack of one), with an
+ * occurrence count when several such rows share a time. After
+ * MAX_UNREADABLE_ROW_ATTEMPTS syncs have seen it unreadable it is isolated:
+ * reported by name as a gap and no longer blocks checkpointing the rest.
+ */
+interface UnreadableRow {
+	key: string;
+	attempts: number;
+}
+const MAX_UNREADABLE_ROW_ATTEMPTS = 3;
+/** Bounds on remembered resume/isolation state; a dropped entry is safe:
+ * a thread re-reads from its first entry, a row starts counting again. */
+const MAX_THREAD_RESUME_ENTRIES = 256;
+const MAX_UNREADABLE_ROWS = 64;
 /** Extra list walks allowed to see the library hold still. */
 const MAX_LIST_WALKS = 3;
 /**
@@ -203,6 +219,7 @@ interface MessagesCursor {
 	synced: Record<string, ThreadSync>;
 	list_resume?: ListResume;
 	thread_resume?: Record<string, ThreadResume>;
+	unreadable_rows?: UnreadableRow[];
 }
 
 // ─── session ─────────────────────────────────────────────────────────────
@@ -917,6 +934,72 @@ function unreadableInWindow(walk: ListWalk, cutoff: number | null): number {
 	return walk.unreadable.filter((time) => insideCutoff(time, cutoff)).length;
 }
 
+/**
+ * The identities of a walk's in-window unkeyed rows: each row's list time
+ * (or "no-time"), suffixed with its occurrence among rows sharing that time
+ * so two such rows count separately.
+ */
+function unreadableRowKeys(walk: ListWalk, cutoff: number | null): string[] {
+	const seen = new Map<string, number>();
+	const keys: string[] = [];
+	for (const time of walk.unreadable) {
+		if (!insideCutoff(time, cutoff)) continue;
+		const base = time ?? "no-time";
+		const occurrence = (seen.get(base) ?? 0) + 1;
+		seen.set(base, occurrence);
+		keys.push(occurrence === 1 ? base : `${base}#${String(occurrence)}`);
+	}
+	return keys;
+}
+
+/**
+ * Forget resume positions that can no longer be used, and bound the map:
+ * a listed thread with no slug can never be read by position, one whose
+ * update time or entry count moved on restarts from its first entry
+ * anyway, and on a walk that saw the whole list an unlisted thread has
+ * disappeared. An unlisted thread on a partial (budget or cutoff) walk
+ * keeps its position: the walk never reached it.
+ */
+function pruneThreadResume(
+	threadResume: Record<string, ThreadResume>,
+	listed: readonly ListedThread[],
+	completeWalk: boolean,
+): void {
+	const byId = new Map(listed.map((thread) => [thread.id, thread]));
+	for (const [id, saved] of Object.entries(threadResume)) {
+		const thread = byId.get(id);
+		if (thread === undefined) {
+			if (completeWalk) delete threadResume[id];
+		} else if (
+			thread.slug === null ||
+			(saved.update_time !== null && saved.update_time !== thread.updateTime) ||
+			(saved.entry_count !== null && saved.entry_count !== thread.entryCount)
+		) {
+			delete threadResume[id];
+		}
+	}
+	const ids = Object.keys(threadResume);
+	if (ids.length > MAX_THREAD_RESUME_ENTRIES) {
+		// Listed threads first (their positions are about to be used), then
+		// by id, so the bound drops the same entries on every host.
+		ids.sort((a, b) => {
+			const listedRank = Number(byId.has(b)) - Number(byId.has(a));
+			return listedRank !== 0 ? listedRank : a < b ? -1 : a > b ? 1 : 0;
+		});
+		for (const id of ids.slice(MAX_THREAD_RESUME_ENTRIES)) {
+			delete threadResume[id];
+		}
+	}
+}
+
+/** One plain sentence naming an isolated row by its last activity time. */
+function isolatedRowMessage(key: string): string {
+	const time = key.replace(/#\d+$/, "");
+	return time === "no-time"
+		? "One Perplexity thread with no readable date still could not be read after several tries, so it was skipped and everything else was collected; a newer version of this connector may read it."
+		: `One Perplexity thread last active at ${time} still could not be read after several tries, so it was skipped and everything else was collected; a newer version of this connector may read it.`;
+}
+
 function walkSignature(walk: ListWalk, cutoff: number | null): string {
 	// Unkeyed rows count too: a walk that saw one and a walk that missed it
 	// (shifted past it) must not agree, or the second could prove a list
@@ -1100,6 +1183,7 @@ interface StoredState {
 	readonly createTimes: Map<string, string>;
 	readonly listResume?: ListResume | undefined;
 	readonly threadResume: Record<string, ThreadResume>;
+	readonly unreadableRows: UnreadableRow[];
 }
 
 function readListResume(value: unknown): ListResume | undefined {
@@ -1120,7 +1204,10 @@ function readListResume(value: unknown): ListResume | undefined {
 function readThreadResume(value: unknown): Record<string, ThreadResume> {
 	const out: Record<string, ThreadResume> = {};
 	if (!isPlainObject(value)) return out;
-	for (const [id, v] of Object.entries(value)) {
+	for (const [id, v] of Object.entries(value).sort(([a], [b]) =>
+		a < b ? -1 : a > b ? 1 : 0,
+	)) {
+		if (Object.keys(out).length >= MAX_THREAD_RESUME_ENTRIES) break;
 		if (
 			isPlainObject(v) &&
 			typeof v.offset === "number" &&
@@ -1138,6 +1225,27 @@ function readThreadResume(value: unknown): Record<string, ThreadResume> {
 	}
 	return out;
 }
+function readUnreadableRows(value: unknown): UnreadableRow[] {
+	if (!Array.isArray(value)) return [];
+	const out: UnreadableRow[] = [];
+	for (const entry of value) {
+		if (
+			isPlainObject(entry) &&
+			typeof entry.key === "string" &&
+			typeof entry.attempts === "number" &&
+			Number.isSafeInteger(entry.attempts) &&
+			entry.attempts > 0 &&
+			!out.some((row) => row.key === entry.key)
+		) {
+			out.push({
+				key: entry.key,
+				attempts: Math.min(entry.attempts, MAX_UNREADABLE_ROW_ATTEMPTS),
+			});
+			if (out.length >= MAX_UNREADABLE_ROWS) break;
+		}
+	}
+	return out;
+}
 function storedState(ctx: BrowserCollectContext): StoredState {
 	const synced = new Map<string, ThreadSync>();
 	const createTimes = new Map<string, string>();
@@ -1149,10 +1257,21 @@ function storedState(ctx: BrowserCollectContext): StoredState {
 			isPlainObject(convCursor) ? convCursor.list_resume : undefined,
 		);
 	const threadResume = readThreadResume(
-		isPlainObject(cursor) ? cursor.thread_resume : undefined,
+		isPlainObject(cursor) && cursor.thread_resume !== undefined
+			? cursor.thread_resume
+			: isPlainObject(convCursor)
+				? convCursor.thread_resume
+				: undefined,
+	);
+	const unreadableRows = readUnreadableRows(
+		isPlainObject(cursor) && cursor.unreadable_rows !== undefined
+			? cursor.unreadable_rows
+			: isPlainObject(convCursor)
+				? convCursor.unreadable_rows
+				: undefined,
 	);
 	if (!isPlainObject(cursor) || !isPlainObject(cursor.synced)) {
-		return { synced, createTimes, listResume, threadResume };
+		return { synced, createTimes, listResume, threadResume, unreadableRows };
 	}
 	const current = cursor.v === SYNC_STATE_VERSION;
 	for (const [id, value] of Object.entries(cursor.synced)) {
@@ -1167,7 +1286,7 @@ function storedState(ctx: BrowserCollectContext): StoredState {
 			synced.set(id, sync);
 		}
 	}
-	return { synced, createTimes, listResume, threadResume };
+	return { synced, createTimes, listResume, threadResume, unreadableRows };
 }
 
 /** The remembered threads a run may skip on: none on a full refresh. */
@@ -1844,13 +1963,47 @@ export async function collectPerplexity(
 	// Desktop carries detailGaps even when empty; PageShim omits it and a
 	// terminal stream failure there blocks any deferred checkpoint.
 	const phoneHost = !Array.isArray(ctx.detailGaps);
-	const unreadablePrefix =
-		phoneHost && storedEarly.listResume?.unreadable_prefix === true;
-	const inventoryWhole = unreadableThreads === 0 && !unreadablePrefix;
-	if (
-		!inventoryWhole &&
-		!(phoneHost && (walk.resume !== undefined || unreadablePrefix))
-	) {
+	const unreadablePrefix = storedEarly.listResume?.unreadable_prefix === true;
+	// Count this sync against each unkeyed row it saw; a row seen for the
+	// MAX_UNREADABLE_ROW_ATTEMPTS-th time is isolated from this sync on.
+	// Rows a partial walk never reached keep their count; a row a complete
+	// walk no longer sees has disappeared (or become readable) and is
+	// forgotten. The tail segment after an unreadable prefix sees no such
+	// row, so it does not count: the prefix sync already did.
+	const seenRowKeys = unreadableRowKeys(walk, cutoff);
+	const completeWalk = walk.resume === undefined && !truncated;
+	const unreadableRows: UnreadableRow[] = [];
+	for (const storedRow of storedEarly.unreadableRows) {
+		if (seenRowKeys.includes(storedRow.key)) {
+			unreadableRows.push({
+				key: storedRow.key,
+				attempts: Math.min(storedRow.attempts + 1, MAX_UNREADABLE_ROW_ATTEMPTS),
+			});
+		} else if (!completeWalk || unreadablePrefix) {
+			unreadableRows.push(storedRow);
+		}
+	}
+	for (const key of seenRowKeys) {
+		if (!unreadableRows.some((row) => row.key === key)) {
+			unreadableRows.push({ key, attempts: 1 });
+		}
+	}
+	if (unreadableRows.length > MAX_UNREADABLE_ROWS) {
+		unreadableRows.splice(0, unreadableRows.length - MAX_UNREADABLE_ROWS);
+	}
+	const isolatedRows = unreadableRows.filter(
+		(row) => row.attempts >= MAX_UNREADABLE_ROW_ATTEMPTS,
+	);
+	const prefixIsolated =
+		unreadablePrefix &&
+		storedEarly.unreadableRows.length > 0 &&
+		storedEarly.unreadableRows.every(
+			(row) => row.attempts >= MAX_UNREADABLE_ROW_ATTEMPTS,
+		);
+	const inventoryWhole =
+		seenRowKeys.every((key) => isolatedRows.some((row) => row.key === key)) &&
+		(!unreadablePrefix || prefixIsolated);
+	if (!inventoryWhole && !phoneHost) {
 		for (const stream of ["conversations", "messages"] as const) {
 			if (ctx.requested.has(stream)) {
 				await failStream(
@@ -1858,7 +2011,7 @@ export async function collectPerplexity(
 					stream,
 					unreadableThreads === 0
 						? "An unreadable Perplexity thread from an earlier part of your library still makes this sync incomplete."
-						: `${String(unreadableThreads)} Perplexity thread(s) could not be read from the library list and were skipped. ${wantsMessages ? "This run will attempt to read the remaining threads" : "This run will keep readable conversations"}${walk.resume !== undefined ? " and will save where it stopped so the next run continues there" : " but will save no checkpoint"}.`,
+						: `${String(unreadableThreads)} Perplexity thread(s) could not be read from the library list and were skipped. ${wantsMessages ? "This run will attempt to read the remaining threads" : "This run will keep readable conversations"}${walk.resume !== undefined ? " and will save where it stopped so the next run continues there" : " and will save its progress so a later run can set this thread aside if it stays unreadable"}.`,
 					RETRY_ON_CONNECTOR_UPGRADE,
 				);
 			}
@@ -1914,6 +2067,7 @@ export async function collectPerplexity(
 			!pending.has(thread.id)
 		) {
 			synced[thread.id] = known;
+			delete threadResume[thread.id];
 			skippedUnchanged.push(thread.id);
 			if (wantsConversations) {
 				await ctx.emitRecord("conversations", {
@@ -2113,6 +2267,7 @@ export async function collectPerplexity(
 	// even when a row in the read prefix could not be keyed; a list with
 	// such a row and no budget stop was reported above and is not
 	// checkpointed.
+	pruneThreadResume(threadResume, listed, completeWalk && !unreadablePrefix);
 	if (walk.resume !== undefined || unreadablePrefix) {
 		// Budget reached with more list to read: keep what was remembered
 		// about threads past the resume point, save the position, report
@@ -2132,7 +2287,9 @@ export async function collectPerplexity(
 					? {
 							list_resume: {
 								...walk.resume,
-								...(phoneHost && !inventoryWhole
+								// Flag travels even once isolated, so the tail
+								// still names the gap and keeps the count.
+								...(seenRowKeys.length > 0
 									? { unreadable_prefix: true as const }
 									: {}),
 							},
@@ -2141,8 +2298,31 @@ export async function collectPerplexity(
 				...(Object.keys(threadResume).length > 0
 					? { thread_resume: threadResume }
 					: {}),
+				...(unreadableRows.length > 0
+					? { unreadable_rows: unreadableRows }
+					: {}),
 			} satisfies MessagesCursor,
 		});
+		if (walk.resume === undefined && inventoryWhole) {
+			// The unreadable prefix has been isolated: this tail is saved,
+			// the row is named as a gap, and the next sync walks the whole
+			// list once more, skipping everything already copied, instead
+			// of re-walking the history on every sync.
+			for (const stream of ["conversations", "messages"] as const) {
+				if (ctx.requested.has(stream)) {
+					for (const row of isolatedRows) {
+						await ctx.emit({
+							type: "SKIP_RESULT",
+							stream,
+							reason: "records_unreadable",
+							message: isolatedRowMessage(row.key),
+							recovery_hint: { ...RETRY_ON_CONNECTOR_UPGRADE },
+						});
+					}
+				}
+			}
+			return;
+		}
 		// A deferred skip (reason ending in _deferred, retryable by the
 		// runtime), not a stream failure: on the phone host a failure can
 		// block or discard the checkpoint above, which would repeat the
@@ -2166,7 +2346,62 @@ export async function collectPerplexity(
 		return;
 	}
 	if (!inventoryWhole) {
+		// No coverage, but the attempt count (and what was copied) is
+		// saved, or a permanently unreadable row would block every sync
+		// forever. On the phone host this ends in a deferred skip, not
+		// the failure above, so the checkpoint is kept there too.
+		if (truncated) {
+			const listedIds = new Set(listed.map((thread) => thread.id));
+			for (const [id, kept] of stored) {
+				if (!listedIds.has(id) && synced[id] === undefined) {
+					synced[id] = kept;
+				}
+			}
+		}
+		await ctx.emit({
+			type: "STATE",
+			stream: wantsMessages ? "messages" : "conversations",
+			cursor: {
+				v: SYNC_STATE_VERSION,
+				synced,
+				...(Object.keys(threadResume).length > 0
+					? { thread_resume: threadResume }
+					: {}),
+				...(unreadableRows.length > 0
+					? { unreadable_rows: unreadableRows }
+					: {}),
+			} satisfies MessagesCursor,
+		});
+		if (phoneHost) {
+			for (const stream of ["conversations", "messages"] as const) {
+				if (ctx.requested.has(stream)) {
+					await ctx.emit({
+						type: "SKIP_RESULT",
+						stream,
+						reason: "collection_deferred",
+						message:
+							"Your Perplexity library has an unreadable thread, and the next sync will check it again.",
+						recovery_hint: { ...RETRY_BY_RUNTIME },
+					});
+				}
+			}
+		}
 		return;
+	}
+	// Isolated rows are named as gaps on every sync that sees them, with
+	// the connector-upgrade hint, while the rest checkpoints normally.
+	for (const stream of ["conversations", "messages"] as const) {
+		if (ctx.requested.has(stream)) {
+			for (const row of isolatedRows) {
+				await ctx.emit({
+					type: "SKIP_RESULT",
+					stream,
+					reason: "records_unreadable",
+					message: isolatedRowMessage(row.key),
+					recovery_hint: { ...RETRY_ON_CONNECTOR_UPGRADE },
+				});
+			}
+		}
 	}
 	if (wantsConversations) {
 		await emitDetailCoverage(ctx, {
@@ -2226,13 +2461,25 @@ export async function collectPerplexity(
 				...(Object.keys(threadResume).length > 0
 					? { thread_resume: threadResume }
 					: {}),
+				...(unreadableRows.length > 0
+					? { unreadable_rows: unreadableRows }
+					: {}),
 			} satisfies MessagesCursor,
 		});
 	} else if (wantsConversations) {
 		await ctx.emit({
 			type: "STATE",
 			stream: "conversations",
-			cursor: { v: SYNC_STATE_VERSION, synced: {} } satisfies MessagesCursor,
+			cursor: {
+				v: SYNC_STATE_VERSION,
+				synced: {},
+				...(Object.keys(threadResume).length > 0
+					? { thread_resume: threadResume }
+					: {}),
+				...(unreadableRows.length > 0
+					? { unreadable_rows: unreadableRows }
+					: {}),
+			} satisfies MessagesCursor,
 		});
 	}
 }

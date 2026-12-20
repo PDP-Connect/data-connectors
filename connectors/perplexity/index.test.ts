@@ -836,17 +836,20 @@ test("an unreadable library row does not claim the remaining details succeeded",
 		for (const notice of notices) {
 			assert.doesNotMatch(notice, /everything else was collected normally/i);
 			assert.match(notice, /attempt to read the remaining threads/);
-			assert.match(notice, /no checkpoint/);
+			assert.match(notice, /save its progress/);
 		}
 		assert.ok(
 			h.messages.some((message) => String(message.type) === "DETAIL_GAP"),
 		);
 		assert.ok(
-			!h.messages.some(
-				(message) =>
-					message.type === "STATE" ||
-					String(message.type) === "DETAIL_COVERAGE",
+			!h.messages.some((message) => String(message.type) === "DETAIL_COVERAGE"),
+		);
+		const cursor = stateCursor(h.messages, "messages");
+		assert.deepEqual(
+			(cursor.unreadable_rows as { attempts: number }[]).map(
+				(row) => row.attempts,
 			),
+			[1],
 		);
 	});
 });
@@ -887,11 +890,11 @@ test("mixed unreadable inventory and details never claim the other rows were col
 			h.messages.some((message) => String(message.type) === "DETAIL_GAP"),
 		);
 		assert.ok(
-			!h.messages.some(
-				(message) =>
-					message.type === "STATE" ||
-					String(message.type) === "DETAIL_COVERAGE",
-			),
+			!h.messages.some((message) => String(message.type) === "DETAIL_COVERAGE"),
+		);
+		assert.equal(
+			(stateCursor(h.messages, "messages").unreadable_rows as unknown[]).length,
+			1,
 		);
 	});
 });
@@ -922,7 +925,117 @@ test("a conversations-only import describes readable conversations without promi
 			skip.message ?? "",
 			/attempt to read the remaining threads/i,
 		);
-		assert.ok(!h.messages.some((message) => message.type === "STATE"));
+		assert.equal(
+			(
+				stateCursor(h.messages, "conversations").unreadable_rows as {
+					attempts: number;
+				}[]
+			)[0]?.attempts,
+			1,
+		);
+	});
+});
+
+test("an unreadable row is isolated after three syncs and the fourth does not re-read the history", async () => {
+	const library = scriptedLibrary({
+		listPage: () => [
+			threadItem(1, true),
+			{ ...threadItem(2, false), context_uuid: undefined, uuid: undefined },
+		],
+	});
+	await withBrowser(library.serve, async () => {
+		let cursor: Record<string, unknown> | undefined;
+		for (const attempts of [1, 2]) {
+			const h = harness(
+				ALL_STREAMS,
+				page(),
+				cursor === undefined ? {} : { messages: cursor },
+			);
+			await collectPerplexity(h.ctx, { threadDelayMs: 0 });
+			cursor = stateCursor(h.messages, "messages");
+			assert.deepEqual(
+				(cursor.unreadable_rows as { attempts: number }[]).map(
+					(row) => row.attempts,
+				),
+				[attempts],
+			);
+			assert.ok(
+				!h.messages.some(
+					(message) => String(message.type) === "DETAIL_COVERAGE",
+				),
+			);
+		}
+		const third = harness(ALL_STREAMS, page(), { messages: cursor });
+		await collectPerplexity(third.ctx, { threadDelayMs: 0 });
+		cursor = stateCursor(third.messages, "messages");
+		const rows = cursor.unreadable_rows as { key: string; attempts: number }[];
+		assert.deepEqual(
+			rows.map((row) => row.attempts),
+			[3],
+		);
+		assert.equal(cursor.list_resume, undefined);
+		assert.equal(detailCoverage(third.messages, "messages").covered, 1);
+		const gap = third.messages.find(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				message.message?.includes(rows[0]?.key ?? "never"),
+		);
+		assert.ok(gap?.type === "SKIP_RESULT");
+		assert.equal(gap.reason, "records_unreadable");
+		assert.deepEqual(gap.recovery_hint, {
+			action: "retry_on_connector_upgrade",
+			retryable: true,
+		});
+		const readsBefore = threadReads(library.requests).length;
+		const fourth = harness(ALL_STREAMS, page(), { messages: cursor });
+		await collectPerplexity(fourth.ctx, { threadDelayMs: 0 });
+		assert.equal(
+			threadReads(library.requests).length,
+			readsBefore,
+			"the fourth sync skips the copied thread instead of re-walking",
+		);
+		assert.equal(
+			stateCursor(fourth.messages, "messages").list_resume,
+			undefined,
+		);
+		assert.ok(
+			fourth.messages.some(
+				(message) =>
+					message.type === "SKIP_RESULT" &&
+					message.message?.includes(rows[0]?.key ?? "never"),
+			),
+			"the gap is still named",
+		);
+	});
+});
+
+test("a finished or disappeared thread's resume entry is pruned from the next STATE", async () => {
+	const library = scriptedLibrary({
+		listPage: () => [threadItem(1, false)],
+	});
+	await withBrowser(library.serve, async () => {
+		const first = harness(ALL_STREAMS, page());
+		await collectPerplexity(first.ctx, { threadDelayMs: 0 });
+		const cursor = stateCursor(first.messages, "messages");
+		const resume = {
+			offset: 1,
+			update_time: null,
+			entry_count: null,
+		};
+		const second = harness(ALL_STREAMS, page(), {
+			messages: {
+				...cursor,
+				thread_resume: {
+					[threadId(1)]: resume,
+					[threadId(99)]: resume,
+				},
+			},
+		});
+		await collectPerplexity(second.ctx, { threadDelayMs: 0 });
+		assert.equal(
+			stateCursor(second.messages, "messages").thread_resume,
+			undefined,
+		);
 	});
 });
 
