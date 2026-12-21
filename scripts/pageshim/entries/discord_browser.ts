@@ -5,10 +5,11 @@
 //   - the sign-in check reads the page, so the app is opened once before it;
 //   - the host's saved STATE is passed in, because the `messages` cursor
 //     carries the queue of servers still to search;
-//   - work a run leaves for the next one (its message and server limits, a
-//     server whose search was refused) is reported as progress. The host
-//     keeps a scope's STATE only when the scope has no error, so reporting
-//     it as a skip would stop the queue from advancing.
+//   - a server whose search was refused is reported as progress. The host
+//     keeps a scope's STATE only when the scope has no error or only a
+//     deferred one, so any other skip would stop the queue from advancing.
+//     The message and server limit is such a deferred skip
+//     (`discord_run_limit_deferred`), so the run still reports Partial.
 //
 // Each scope is `{ records }`. A host range for discord.messages applies to
 // `timestamp`; the other streams have no time field, and the runtime reports
@@ -79,11 +80,8 @@ definePageShimEntry((page) => ({
 			Object.fromEntries(
 				STREAMS.map((stream) => [
 					stream,
-					(
-						scopes[`discord.${stream}`] as
-							| { records?: unknown[] }
-							| undefined
-					)?.records?.length ?? 0,
+					(scopes[`discord.${stream}`] as { records?: unknown[] } | undefined)
+						?.records?.length ?? 0,
 				]),
 			),
 		),
