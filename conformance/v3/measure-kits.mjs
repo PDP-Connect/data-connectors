@@ -19,6 +19,17 @@ export function tally(rows) {
   return result;
 }
 
+export function refusalLines(log) {
+  const out = [];
+  let block = false;
+  for (const line of log.split("\n")) {
+    if (/^Refused /u.test(line) || / is refused/u.test(line)) { out.push(line); block = /^Refused /u.test(line); continue; }
+    if (block && /^  - /u.test(line)) { out.push(line); continue; }
+    block = false;
+  }
+  return out.slice(0, 40);
+}
+
 function batch([kits, index, suite, scratch, output]) {
   const plan = read(join(kits, "plan.json"));
   const names = plan.batches[Number(index)];
@@ -73,7 +84,9 @@ function batch([kits, index, suite, scratch, output]) {
     const complete = receipt?.status === "complete" && receipt?.cleanup === true &&
       receipt?.product === product && receipt?.built === product &&
       receipt?.suite === read(join(kits, name, "parameters.json")).subject.pins.suite && counts !== undefined;
-    write(join(publicDir, "receipt.json"), { name, exit, complete, counts, roles, receipt });
+    // Only the suite's own refusal lines are public; the rest of the log stays on the runner.
+    const refused = exit === 64 ? refusalLines(readFileSync(join(scratch, name + ".log"), "utf8")) : undefined;
+    write(join(publicDir, "receipt.json"), { name, exit, complete, counts, roles, receipt, refused });
     status.push(exit <= 2 && !complete ? 70 : exit);
   }
   return priority(status);
@@ -97,6 +110,9 @@ function result([kits, parts]) {
     lines.push(`| ${name} | ${version} | ${code ?? "—"} | ${state}${row?.complete ? "" : " (no complete receipt)"} | ${row?.counts?.pass ?? "—"} | ${row?.counts?.fail ?? "—"} | ${row?.counts?.["not-run"] ?? "—"} | ${row?.receipt?.executor ?? "—"} |`);
     statuses.push(row && row.name === name && !(code <= 2 && !row.complete) ? code : 70);
   }
+  const refusals = plan.connectors.flatMap(({ name }) =>
+    (found(join(parts, "conformance-batch-" + batchOf.get(name), name, "receipt.json"))?.refused ?? []).map((line) => name + ": " + line));
+  if (refusals.length) lines.push("", "Suite refusals:", "", "```", ...refusals.slice(0, 200), "```");
   lines.push("", "No collect fixture: " + (plan.connectors.filter(({ collects }) => !collects).map(({ name }) => name).join(", ") || "none"));
   lines.push("", "Lagging published subjects: " + (plan.problems.missing.map(({ connector_key, version }) => connector_key + " (manifest " + version + ")").join(", ") || "none"));
   lines.push("", "Shared declaration digests: " + (plan.problems.shared.map(({ connector_keys, digest }) => connector_keys.join(" / ") + " (" + digest + ")").join("; ") || "none"));
