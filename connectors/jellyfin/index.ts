@@ -1182,7 +1182,7 @@ async function collectItems(
 			stream: "items",
 			reason: "jellyfin_malformed_response",
 			message:
-				"Jellyfin changed its list or returned fewer readable items, so this sync will retry.",
+				"Jellyfin changed its list or returned fewer readable items, so some items were not read.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	} else {
