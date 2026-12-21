@@ -756,24 +756,34 @@ test("adversarial: malformed TotalRecordCount (string) fails closed", async () =
 	}
 });
 
-test("adversarial: decreasing TotalRecordCount fails closed", async () => {
+test("a TotalRecordCount that decreases mid-walk ends the library incomplete and retryable, not a failure", async () => {
 	const server = new FakeJellyfinServer();
 	server.setResponseMode("decreasing_total");
 	const baseUrl = await server.start();
 
 	try {
-		let threwError = false;
-
-		const { ctx } = makeContext({
+		const { ctx, messages } = makeContext({
 			credentials: { base_url: baseUrl, secret: "test-key" },
 			streams: [{ name: "items" }],
 		});
 
-		await collect(ctx).catch(() => {
-			threwError = true;
-		});
-
-		assert.ok(threwError, "Should fail closed on decreasing TotalRecordCount");
+		// 1000 reported, then 600: a lower total cannot prove that every item
+		// still listed was read, so no checkpoint is written and the run retries.
+		await collect(ctx);
+		assert.equal(
+			messages.some((m) => m.type === "STATE" && m.stream === "items"),
+			false,
+			"a lower total never checkpoints items",
+		);
+		assert.ok(
+			messages.some(
+				(m) =>
+					m.type === "SKIP_RESULT" &&
+					m.stream === "items" &&
+					typeof m.recovery_hint === "object" &&
+					m.recovery_hint.retryable === true,
+			),
+		);
 	} finally {
 		await server.stop();
 	}
@@ -868,8 +878,8 @@ test("e2e: subpath-hosted server (base URL with a path segment) is reachable", a
 	}
 });
 
-// Note: max-page guard test deferred (would require 1000+ paced requests = 100+ seconds)
-// Guard is present in code, validates pageCount >= MAX_PAGES_PER_STREAM (1000)
+// There is no total-page ceiling; see the "old fixed page ceiling" test in
+// mutation.test.ts and the non-advancing-page tests for the guards that remain.
 
 test("item projection preserves string provider IDs without coercing other values", () => {
 	const item = {
@@ -895,4 +905,295 @@ test("item projection emits an image path only when a primary tag exists", () =>
 			.image_url,
 		"/Items/fixture-item/Images/Primary?tag=fixture-tag",
 	);
+});
+
+test("e2e: items copies every episode, season, album and track, once each, across pages", async () => {
+	// A TV library holding one series with 2 seasons of 3 episodes, a music
+	// library holding a folder with one album of 4 tracks, and a second view
+	// of the TV library returning the same series again. The fake server
+	// mirrors Jellyfin's Items semantics: without Recursive=true only the
+	// direct children of ParentId come back, so a top-level-only read emits
+	// just the series and the music folder and this test fails. Pages are
+	// capped at 2 items however large Limit is, so every library's results
+	// span several StartIndex pages.
+	interface FakeItem {
+		AlbumId?: string;
+		Id: string;
+		Name: string;
+		ParentId: string;
+		SeasonId?: string;
+		SeriesId?: string;
+		Type: string;
+	}
+	const episode = (n: number, season: number): FakeItem => ({
+		Id: `episode-${n}`,
+		Name: `Episode ${n}`,
+		ParentId: `season-${season}`,
+		SeasonId: `season-${season}`,
+		SeriesId: "series-1",
+		Type: "Episode",
+	});
+	const track = (n: number): FakeItem => ({
+		AlbumId: "album-1",
+		Id: `track-${n}`,
+		Name: `Track ${n}`,
+		ParentId: "album-1",
+		Type: "Audio",
+	});
+	const items: FakeItem[] = [
+		{ Id: "series-1", Name: "Series", ParentId: "lib-tv", Type: "Series" },
+		{
+			Id: "season-1",
+			Name: "Season 1",
+			ParentId: "series-1",
+			SeriesId: "series-1",
+			Type: "Season",
+		},
+		{
+			Id: "season-2",
+			Name: "Season 2",
+			ParentId: "series-1",
+			SeriesId: "series-1",
+			Type: "Season",
+		},
+		episode(1, 1),
+		episode(2, 1),
+		episode(3, 1),
+		episode(4, 2),
+		episode(5, 2),
+		episode(6, 2),
+		{ Id: "folder-1", Name: "Music", ParentId: "lib-music", Type: "Folder" },
+		{
+			Id: "album-1",
+			Name: "Album",
+			ParentId: "folder-1",
+			Type: "MusicAlbum",
+		},
+		track(1),
+		track(2),
+		track(3),
+		track(4),
+	];
+	const childrenOf = (parentId: string): FakeItem[] =>
+		parentId === "lib-tv-again"
+			? items.filter((item) => item.Id === "series-1")
+			: items.filter((item) => item.ParentId === parentId);
+	const descendantsOf = (parentId: string): FakeItem[] => {
+		const found: FakeItem[] = [];
+		const queue = childrenOf(parentId);
+		while (queue.length > 0) {
+			const item = queue.shift() as FakeItem;
+			if (found.some((seen) => seen.Id === item.Id)) {
+				continue;
+			}
+			found.push(item);
+			queue.push(...childrenOf(item.Id));
+		}
+		return found;
+	};
+	const itemRequests: string[] = [];
+	const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+		const path = req.url || "";
+		const json = (body: unknown) => {
+			res.writeHead(200, { "Content-Type": "application/json" });
+			res.end(JSON.stringify(body));
+		};
+		if (path === "/System/Info") {
+			json({ Id: "test", ServerName: "Test", Version: "10.11.11" });
+			return;
+		}
+		if (path === "/Users") {
+			json([{ Id: "test-user-123", Name: "TestUser" }]);
+			return;
+		}
+		if (path === "/Users/test-user-123/Views") {
+			json({
+				Items: [
+					{ Id: "lib-tv", Name: "TV", CollectionType: "tvshows" },
+					{ Id: "lib-music", Name: "Music", CollectionType: "music" },
+					{ Id: "lib-tv-again", Name: "TV again", CollectionType: "tvshows" },
+				],
+			});
+			return;
+		}
+		if (path.includes("/Users/test-user-123/Items")) {
+			itemRequests.push(path);
+			const url = new URL(path, "http://localhost");
+			const parentId = url.searchParams.get("ParentId") || "";
+			const startIndex = Number.parseInt(
+				url.searchParams.get("StartIndex") || "0",
+				10,
+			);
+			const matching =
+				url.searchParams.get("Recursive") === "true"
+					? descendantsOf(parentId)
+					: childrenOf(parentId);
+			json({
+				Items: matching.slice(startIndex, startIndex + 2),
+				TotalRecordCount: matching.length,
+			});
+			return;
+		}
+		res.writeHead(404);
+		res.end("Not found");
+	});
+	const baseUrl: string = await new Promise((resolve, reject) => {
+		server.listen(0, "127.0.0.1", () => {
+			const address = server.address() as { port: number };
+			resolve(`http://127.0.0.1:${address.port}`);
+		});
+		server.on("error", reject);
+	});
+
+	try {
+		const { ctx, messages, records } = makeContext({
+			credentials: { base_url: baseUrl, secret: "test-key" },
+			streams: [{ name: "items" }],
+		});
+		await collect(ctx);
+
+		const emitted = records
+			.filter((r) => r.stream === "items")
+			.map((r) => r.data);
+		const byId = new Map(emitted.map((item) => [item.id, item]));
+		assert.equal(
+			emitted.length,
+			byId.size,
+			"each item is emitted exactly once, even when two views return it",
+		);
+		assert.deepEqual(
+			[...byId.keys()].sort(),
+			items.map((item) => item.Id).sort(),
+			"every series, season, episode, folder, album and track is copied",
+		);
+		// Results span pages: 9 TV items + 6 music items + 9 repeated TV items
+		// at 2 per page cannot fit in one request per library.
+		assert.ok(
+			itemRequests.length > 3,
+			`expected paged Items requests, got ${itemRequests.length}`,
+		);
+
+		assert.equal(byId.get("series-1")?.parent_id, "lib-tv");
+		assert.equal(byId.get("season-1")?.series_id, "series-1");
+		assert.equal(byId.get("season-1")?.parent_id, "series-1");
+		assert.equal(byId.get("season-1")?.season_id, null);
+		assert.equal(byId.get("episode-1")?.series_id, "series-1");
+		assert.equal(byId.get("episode-1")?.season_id, "season-1");
+		assert.equal(byId.get("episode-1")?.parent_id, "season-1");
+		assert.equal(byId.get("episode-1")?.album_id, null);
+		assert.equal(byId.get("episode-6")?.season_id, "season-2");
+		assert.equal(byId.get("album-1")?.parent_id, "folder-1");
+		assert.equal(byId.get("track-1")?.album_id, "album-1");
+		assert.equal(byId.get("track-1")?.parent_id, "album-1");
+		assert.equal(byId.get("track-1")?.series_id, null);
+		assert.equal(byId.get("track-4")?.type, "Audio");
+
+		// The repeated view's items are already copied, not missing: coverage
+		// still accounts for every item each library reported, and the stream
+		// is not left incomplete.
+		const coverage = messages.find(
+			(
+				message,
+			): message is Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }> =>
+				message.type === "DETAIL_COVERAGE" && message.stream === "items",
+		);
+		assert.ok(coverage, "expected items DETAIL_COVERAGE");
+		assert.equal(coverage.considered, 24);
+		assert.equal(coverage.covered, 24);
+		assert.ok(
+			!messages.some((m) => m.type === "SKIP_RESULT" && m.stream === "items"),
+			"a complete recursive copy is not reported incomplete",
+		);
+	} finally {
+		await new Promise((resolve) => server.close(() => resolve(undefined)));
+	}
+});
+
+test("e2e: an item two views return keeps the first view's values and fills only what it left empty from a later view", async () => {
+	// View A returns the movie with no parent link and no playback data; view B
+	// returns the same movie with both, plus a conflicting parent. The saved
+	// movie keeps A's library, takes B's playback data where A had none, and
+	// does not let B overwrite anything A already knew.
+	const viewA = {
+		Id: "movie-1",
+		Name: "Movie",
+		ParentId: "folder-a",
+		Type: "Movie",
+	};
+	const viewB = {
+		Id: "movie-1",
+		Name: "Movie",
+		ParentId: "folder-b",
+		SeriesId: "series-b",
+		Type: "Movie",
+		UserData: {
+			LastPlayedDate: "2026-05-01T10:00:00Z",
+			PlayCount: 3,
+			Played: true,
+		},
+	};
+	const perLibrary: Record<string, unknown[]> = {
+		"lib-a": [viewA],
+		"lib-b": [viewB],
+	};
+	const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+		const path = req.url || "";
+		const json = (body: unknown) => {
+			res.writeHead(200, { "Content-Type": "application/json" });
+			res.end(JSON.stringify(body));
+		};
+		if (path === "/System/Info") {
+			json({ Id: "test", ServerName: "Test", Version: "10.11.11" });
+		} else if (path === "/Users") {
+			json([{ Id: "test-user-123", Name: "TestUser" }]);
+		} else if (path === "/Users/test-user-123/Views") {
+			json({
+				Items: [
+					{ Id: "lib-a", Name: "A", CollectionType: "movies" },
+					{ Id: "lib-b", Name: "B", CollectionType: "movies" },
+				],
+			});
+		} else if (path.includes("/Users/test-user-123/Items")) {
+			const parentId =
+				new URL(path, "http://localhost").searchParams.get("ParentId") || "";
+			const items = perLibrary[parentId] ?? [];
+			json({ Items: items, TotalRecordCount: items.length });
+		} else {
+			res.writeHead(404);
+			res.end("Not found");
+		}
+	});
+	const baseUrl: string = await new Promise((resolve, reject) => {
+		server.listen(0, "127.0.0.1", () =>
+			resolve(
+				`http://127.0.0.1:${(server.address() as { port: number }).port}`,
+			),
+		);
+		server.on("error", reject);
+	});
+	try {
+		const { ctx, messages, records } = makeContext({
+			credentials: { base_url: baseUrl, secret: "test-key" },
+			streams: [{ name: "items" }],
+		});
+		await collect(ctx);
+		const emitted = records
+			.filter((r) => r.stream === "items" && r.data.id === "movie-1")
+			.map((r) => r.data);
+		// The store keeps the last row per id.
+		const saved = emitted.at(-1);
+		assert.ok(saved);
+		assert.equal(saved.library_id, "lib-a", "the first view's library");
+		assert.equal(saved.parent_id, "folder-a", "a known value is not replaced");
+		assert.equal(saved.series_id, "series-b", "an empty link is filled");
+		assert.equal(saved.played, true);
+		assert.equal(saved.play_count, 3);
+		assert.equal(saved.last_played_date, "2026-05-01T10:00:00.000Z");
+		const coverage = messages.find((m) => m.type === "DETAIL_COVERAGE");
+		assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
+		assert.equal(coverage.considered, 2);
+		assert.equal(coverage.covered, 2);
+	} finally {
+		await new Promise((resolve) => server.close(() => resolve(undefined)));
+	}
 });

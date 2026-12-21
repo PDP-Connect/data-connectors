@@ -43,7 +43,6 @@ import {
 	type FingerprintCursor,
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
-import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import {
 	parseAccountProfile,
 	sourceReportsEmptyHistory,
@@ -94,7 +93,8 @@ export const HEB_HYDRATION_WAIT_MIN_MS = 1500;
 export const HEB_HYDRATION_WAIT_MAX_MS = 2500;
 // 400-500ms between order-history list pages.
 const LIST_PAGE_POLITE_DELAY_MS = 450;
-export const MAX_LIST_PAGES = 50;
+// No page cap: the order list is walked to the end H-E-B advertises, however
+// many pages that is, so older orders are never stranded behind a ceiling.
 // Bounded per-run detail budget (design doc "Collector plan" §3): blast-radius
 // stop, not an attempt at exhaustive backfill in one run.
 const MAX_DETAIL_ATTEMPTS_PER_RUN = 100;
@@ -2293,9 +2293,9 @@ export interface ForwardScanResult {
  * Walk the order-history list pages newest-first, processing every order and
  * tracking the newest order_date seen. Stops on a legitimate terminal page,
  * once a full page is entirely older than the resume boundary, once the
- * source's own pagination max is exhausted, or at the `MAX_LIST_PAGES`
- * ceiling. The returned `truncated` flag says which of those it was, so a
- * bounded prefix is never mistaken for a finished walk.
+ * source's own pagination max is exhausted. There is no page ceiling: a
+ * list longer than any fixed budget is still read to its oldest order, so
+ * `truncated` is never set by stopping the walk early.
  */
 export async function runForwardScan(
 	page: Page,
@@ -2312,20 +2312,13 @@ export async function runForwardScan(
 	// first order on page N+1) would otherwise be processed twice — double
 	// list/item records and two DETAIL_GAPs for one logical order (S5).
 	const seenOrderIds = new Set<string>();
-	// The pagination max H-E-B advertised on the last list page actually read.
-	// Retained past the loop so the ceiling exit can measure how much of the
-	// source's own advertised list this run never traversed.
-	let advertisedMaxPage: number | null = null;
 	let stoppedAtBoundary = false;
-	// Which of the loop's two exits fired. `runForwardScan` can stop because it
-	// reached the end of the list (honest completion: `pageNum > maxPage`, a
-	// terminal page, or a full page past the resume boundary) or because it hit
-	// the blast-radius ceiling. Those are NOT the same claim, and until this
-	// flag existed nothing downstream could tell them apart — a 50-page prefix
-	// of a 60-page list reported exactly the coverage of a finished walk.
-	const walk = await walkPagesWithCeiling({
-		maxPages: MAX_LIST_PAGES,
-		fetchPage: async (pageNum) => {
+	// Walk until the list itself ends (advertised max page, terminal page, or
+	// a full page past the resume boundary). No per-run page budget: capping
+	// the walk and restarting at the newest page next run would strand every
+	// order past the cap forever.
+	for (let pageNum = 1; ; pageNum += 1) {
+		const hasMorePages = await (async (): Promise<boolean> => {
 			const listPage = await loadListPage(
 				page,
 				pageNum,
@@ -2345,7 +2338,6 @@ export async function runForwardScan(
 			sourceReportedEmpty =
 				pageNum === 1 && listPage.sourceReportedEmpty === true;
 			pages.push(listPage.evidence);
-			advertisedMaxPage = maxPage;
 
 			await deps.progress(
 				`H-E-B list page ${pageNum}: found ${orders.length} orders`,
@@ -2389,18 +2381,12 @@ export async function runForwardScan(
 				});
 				return false;
 			}
-			if (pageNum >= MAX_LIST_PAGES) {
-				// The shared walker marks this as truncated because the provider still
-				// advertises another page after the permitted prefix.
-				return true;
-			}
 			await politeDelay(LIST_PAGE_POLITE_DELAY_MS);
 			return true;
-		},
-	});
-
-	if (walk.truncated) {
-		await reportListPageCeiling(deps, advertisedMaxPage);
+		})();
+		if (!hasMorePages) {
+			break;
+		}
 	}
 
 	const evidence = unprovenInventory(
@@ -2414,41 +2400,10 @@ export async function runForwardScan(
 		sourceReportedEmpty,
 		newestOrderDate,
 		stoppedAtBoundary,
-		truncated: walk.truncated,
+		truncated: false,
 		evidence,
 		pages,
 	};
-}
-
-/** The unobserved tail has unknown cardinality. Never mint synthetic orders
- * to inflate a denominator; retain valid rows and report the retryable gap. */
-export async function reportListPageCeiling(
-	deps: EmitDeps,
-	_advertisedMaxPage: number | null,
-): Promise<void> {
-	connectorDiagnostic("heb", "list_scan_page_limit", {
-		max_list_pages: MAX_LIST_PAGES,
-	});
-	await deps.progress(
-		`Stopped after ${String(MAX_LIST_PAGES)} pages of orders; older orders were not read`,
-		{ stream: "orders" },
-	);
-
-	// `order_items` hangs off the same list walk: the orders on the unread
-	// pages never had their details enumerated, so the unread tail is also owed
-	// by `order_items`. Count it as considered-not-covered there too.
-
-	// A page cap with no continuation is an unproven enumeration (Collection
-	// Profile 5.5): the held checkpoint makes the next run walk the same prefix
-	// and stop at the same cap, so a skip alone would let the stream finish
-	// looking bounded-but-fine. Fail every requested stream the cap affects and
-	// keep the records already emitted; the caller emits no finishing STATE.
-	const ceilingStreams = [
-		...(deps.wantsOrders ? ["orders"] : []),
-		...(deps.emitItems ? ["order_items"] : []),
-	];
-	for (const stream of ceilingStreams)
-		await emitInventoryIncomplete(deps, stream);
 }
 
 interface LoadedListPage {

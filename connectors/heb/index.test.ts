@@ -53,7 +53,6 @@ import {
 	fetchOrderDetail,
 	HEB_HYDRATION_WAIT_MAX_MS,
 	HEB_HYDRATION_WAIT_MIN_MS,
-	MAX_LIST_PAGES as HEB_MAX_LIST_PAGES,
 	HEB_ORDER_RETENTION_FLOOR_DAYS,
 	HEB_REPAIR_RETRY_DELAY_MAX_MS,
 	HEB_REPAIR_RETRY_DELAY_MIN_MS,
@@ -75,7 +74,6 @@ import {
 	recordDetailOutcome,
 	recoverPendingOrderItemDetailGaps,
 	recoverPendingOrderItemDetailGapsBeforeForwardRun,
-	reportListPageCeiling,
 	resolveOrderDetail,
 	runForwardScan,
 } from "./index.ts";
@@ -3439,21 +3437,20 @@ test("recordDetailOutcome: hydrated/gap each land in the right accumulator set",
 	assert.deepEqual(coverage.gap, ["ord-g"]);
 });
 
-// ─── Page-ceiling honesty (MAX_LIST_PAGES) ────────────────────────────────
+// ─── Long order lists (no page ceiling) ───────────────────────────────────
 //
-// `runForwardScan` has two distinct exits: an honest completion
-// (`pageNum > maxPage` — the walk reached the end H-E-B itself advertised)
-// and a blast-radius ceiling (`pageNum <= MAX_LIST_PAGES` going false). The
-// ceiling is a legitimate bound, but a run that stops there has NOT seen the
-// whole list, and H-E-B's own pagination nav says so. These tests pin that
-// the two exits are distinguishable in the owner-facing coverage evidence:
-// a truncated walk must never report `covered >= considered`, because
-// `covered < considered` is what `evaluateStreamCoherence` turns into
-// `boundary_shortfall` -> `partial` instead of `complete`.
+// `runForwardScan` walks newest-first until H-E-B's own pagination ends.
+// There is no per-run page cap: capping the walk and restarting at the
+// newest page each run would strand every order past the cap forever.
+// These tests pin that a list longer than the old 50-page ceiling is read
+// to its oldest order and only then reports complete coverage.
 
 /** Build a list-page stub advertising `maxPage` total pages, each holding one
  *  order, with dates descending so no boundary stop fires. */
-function makeCeilingPage(advertisedMaxPage: number): {
+function makeCeilingPage(
+	advertisedMaxPage: number,
+	idBase = 2_000_000_000,
+): {
 	page: Page;
 	pagesFetched: () => number[];
 } {
@@ -3461,14 +3458,17 @@ function makeCeilingPage(advertisedMaxPage: number): {
 	const fetched: number[] = [];
 	let currentPage = 1;
 	const htmlFor = (pageNum: number): string => {
-		// Descending dates: page 1 newest. Day-of-month stays in range for any
-		// page count used here (<= 60 pages -> 2026-06-XX .. 2026-07-XX).
-		const day = 60 - pageNum;
-		const month = day > 30 ? 7 : 6;
-		const dayOfMonth = day > 30 ? day - 30 : day;
-		const id = `HEB${String(2_000_000_000 + pageNum)}`;
+		// Descending dates: page 1 newest, one day older per page.
+		const date = new Date(Date.UTC(2026, 6, 14) - pageNum * 86_400_000);
+		const label = new Intl.DateTimeFormat("en-US", {
+			day: "numeric",
+			month: "long",
+			timeZone: "UTC",
+			year: "numeric",
+		}).format(date);
+		const id = `HEB${String(idBase + pageNum)}`;
 		return `<html><body><main>
-      <a href="/my-account/order-history/${id}">${month === 7 ? "July" : "June"} ${dayOfMonth}, 2026 $10.00, 1 items</a>
+      <a href="/my-account/order-history/${id}">${label} $10.00, 1 items</a>
       ${nav}
     </main></body></html>`;
 	};
@@ -3501,30 +3501,63 @@ function makeCeilingPage(advertisedMaxPage: number): {
 	return { page, pagesFetched: (): number[] => fetched };
 }
 
-test("runForwardScan: hitting MAX_LIST_PAGES does not report the orders stream complete", async () => {
-	// H-E-B advertises 60 pages; the connector's blast-radius ceiling is 50.
-	// The walk stops 10 pages short of what the provider itself says exists.
+test("runForwardScan: a list longer than 50 pages is read to its oldest order", async () => {
+	// Regression: the walk used to stop at a 50-page ceiling and restart at
+	// the newest page every run, so orders past page 50 were never reached.
 	const ordersCoverage = newOrdersCoverage();
 	const { deps } = makeRecordingDeps({ ordersCoverage, wantsItems: false });
 	const { page, pagesFetched } = makeCeilingPage(60);
+	let consideredAtPage51 = -1;
+	deps.progress = (message: string): Promise<void> => {
+		if (message.startsWith("H-E-B list page 51:")) {
+			consideredAtPage51 = ordersCoverage.considered.length;
+		}
+		return Promise.resolve();
+	};
 
-	await runForwardScan(page, deps, makeRunFlags(), null);
+	const scan = await runForwardScan(page, deps, makeRunFlags(), null);
 
-	assert.equal(
-		pagesFetched().length,
-		HEB_MAX_LIST_PAGES,
-		"the ceiling bounds the walk at MAX_LIST_PAGES pages",
-	);
-
-	assert.equal(ordersCoverage.considered.length, HEB_MAX_LIST_PAGES);
+	assert.equal(pagesFetched().length, 60, "every advertised page is fetched");
+	assert.equal(scan.truncated, false);
+	assert.equal(ordersCoverage.considered.length, 60);
 	assert.ok(
-		ordersCoverage.considered.every(
-			(id) => !id.startsWith("unread_list_page_"),
-		),
+		consideredAtPage51 >= 0 && consideredAtPage51 < 60,
+		"coverage is still incomplete before the walk reaches the end",
+	);
+	assert.ok(
+		ordersCoverage.covered.length >= ordersCoverage.considered.length,
+		"coverage is complete once the oldest page has been read",
+	);
+	assert.ok(
+		ordersCoverage.considered.includes("HEB2000000060"),
+		"the oldest order (page 60) is emitted",
 	);
 });
 
-test("runForwardScan: an honest completion (maxPage under the ceiling) still reports the orders stream complete", async () => {
+test("runForwardScan: a new order at the top is picked up on the next run", async () => {
+	const first = makeCeilingPage(60);
+	await runForwardScan(
+		first.page,
+		makeRecordingDeps({ wantsItems: false }).deps,
+		makeRunFlags(),
+		null,
+	);
+	// A new order lands at the top: page 1 now holds a different, newer id
+	// and the list grows to 61 pages.
+	const ordersCoverage = newOrdersCoverage();
+	const second = makeCeilingPage(61, 2_000_001_000);
+	const scan = await runForwardScan(
+		second.page,
+		makeRecordingDeps({ ordersCoverage, wantsItems: false }).deps,
+		makeRunFlags(),
+		null,
+	);
+	assert.equal(scan.truncated, false);
+	assert.ok(ordersCoverage.considered.includes("HEB2000001001"));
+	assert.ok(ordersCoverage.considered.includes("HEB2000001061"));
+});
+
+test("runForwardScan: an honest completion (short advertised list) still reports the orders stream complete", async () => {
 	// The guard against over-correcting: a walk that genuinely reached the end
 	// H-E-B advertised must still read complete (covered >= considered).
 	const ordersCoverage = newOrdersCoverage();
@@ -3546,7 +3579,7 @@ test("runForwardScan: an honest completion (maxPage under the ceiling) still rep
 	);
 });
 
-test("runForwardScan: the ceiling exit reports truncated, the honest exit does not", async () => {
+test("runForwardScan: neither a long list nor a short list reports truncated", async () => {
 	const overCeiling = makeCeilingPage(60);
 	const truncatedScan = await runForwardScan(
 		overCeiling.page,
@@ -3556,8 +3589,8 @@ test("runForwardScan: the ceiling exit reports truncated, the honest exit does n
 	);
 	assert.equal(
 		truncatedScan.truncated,
-		true,
-		"stopping at the page ceiling must report truncated",
+		false,
+		"a 60-page list is read to its end, not truncated at a ceiling",
 	);
 
 	const underCeiling = makeCeilingPage(3);
@@ -5080,29 +5113,6 @@ test("collectNutrition emits nothing when given zero targets", async () => {
 		protocolMessages.filter((m) => m.type === "SKIP_RESULT").length,
 		0,
 	);
-});
-
-test("reportListPageCeiling: the page-cap skip waits for a connector upgrade, because the held checkpoint makes the next run hit the same cap", async () => {
-	const { deps, protocolMessages } = makeRecordingDeps();
-	const progressTexts: string[] = [];
-	deps.progress = (message: string): Promise<void> => {
-		progressTexts.push(message);
-		return Promise.resolve();
-	};
-	await reportListPageCeiling(deps, HEB_MAX_LIST_PAGES + 3);
-	const skip = protocolMessages.find((m) => m.type === "SKIP_RESULT");
-	assert.equal(skip?.type, "SKIP_RESULT");
-	assert.equal(skip.reason, "inventory_not_proven_complete");
-	assertUserFacingProgress(
-		progressTexts.map((message) => ({ type: "PROGRESS", message })),
-	);
-	assert.deepEqual(progressTexts, [
-		`Stopped after ${String(HEB_MAX_LIST_PAGES)} pages of orders; older orders were not read`,
-	]);
-	assert.deepEqual(skip.recovery_hint, {
-		action: "retry_by_runtime",
-		retryable: true,
-	});
 });
 
 test("nutritionCoverageRecoveryHint retries only the causes a rerun can clear", () => {

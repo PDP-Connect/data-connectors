@@ -790,7 +790,31 @@ function failureDiagnostic(
 }
 
 /**
- * Emit one `statements` record per index row. A hydrated row gets a
+ * One row per statement id, in first-seen order. When the index lists an id
+ * twice, the copy this run downloaded wins over a failed one, so the record,
+ * the carried pointers and the coverage verdict all describe the same copy.
+ */
+function coalesceStatementRows(
+	indexRows: readonly IndexRow[],
+	hydrationResults: Map<number, HydrationResult>,
+): IndexRow[] {
+	const winners = new Map<string, IndexRow>();
+	for (const row of indexRows) {
+		const kept = winners.get(row.id);
+		if (
+			!kept ||
+			(!hydrationSuccess(hydrationResults.get(kept.rowIndex)) &&
+				hydrationSuccess(hydrationResults.get(row.rowIndex)))
+		) {
+			winners.set(row.id, row);
+		}
+	}
+	return [...winners.values()];
+}
+
+/**
+ * Emit one `statements` record per distinct statement id (repeated ids are
+ * coalesced, see `coalesceStatementRows`). A hydrated row gets a
  * populated `pdf_path` / `pdf_sha256` / `document_url`. A failed hydration
  * falls back to an index-only row so the client never loses the fact that
  * the statement exists — and, if the statement was previously hydrated,
@@ -805,8 +829,8 @@ function failureDiagnostic(
  * by the hydration path remains the authoritative per-run record.
  *
  * Invariants (tested in integration.test.ts + statements-fingerprint.test.ts):
- *   - same number of records emitted as rows in, regardless of
- *     hydration success (carry-forward/null fallback, not drop),
+ *   - one record per distinct statement id, regardless of hydration
+ *     success (carry-forward/null fallback, not drop),
  *   - hydrated rows set pdf_path + pdf_sha256 + document_url; a
  *     never-hydrated failed row leaves all three null; a previously-
  *     hydrated failed row carries the prior pointers forward,
@@ -826,7 +850,7 @@ export async function emitStatementRecords(
 	// statement-coverage.ts. Collected here because this loop already resolves
 	// both for every row; emitted once after the loop (below).
 	const coverageRows: StatementCoverageRow[] = [];
-	for (const row of indexRows) {
+	for (const row of coalesceStatementRows(indexRows, hydrationResults)) {
 		const ok = hydrationSuccess(hydrationResults.get(row.rowIndex));
 		// On success use this run's fresh pointers; on failure carry the prior
 		// hydrated pointers forward if the statement was previously hydrated,
@@ -855,6 +879,7 @@ export async function emitStatementRecords(
 			id: row.id,
 			isCandidate: shouldParseStatementTitle(row.title),
 			pointers,
+			downloadFailed: !ok,
 		});
 		const rec: StatementRecord = {
 			id: row.id,
@@ -2625,7 +2650,7 @@ export type AccountTransactionOutcome =
 			reason: DetailGapMessage["reason"];
 			errorClass: string;
 	  }
-	| { accountId: string; kind: "hydrated" | "no_activity" };
+	| { accountId: string; kind: "hydrated" | "no_activity" | "unaccounted" };
 
 /** Build the retryable DETAIL_GAP for a USAA transaction account whose CSV
  *  export failed this run — the ladder produced no download, or the CSV had
@@ -2797,8 +2822,9 @@ export async function recoverServedAccountTransactionGaps(
 /**
  * Emit the per-run DETAIL_COVERAGE for the account -> transactions detail
  * fan-out, mirroring chase's `emitTransactionsDetailCoverage`. `outcomes` is
- * built from the accounts this run actually attempted (session-dead
- * cutoffs are excluded), so it is a real, honest denominator:
+ * built from every account the dashboard listed: accounts the run could
+ * not reach after a session death are recorded `unaccounted`, so they stay
+ * in the denominator and the report reads incomplete:
  *   - `required_keys`: every transaction-eligible account attempted.
  *   - `hydrated_keys`: accounts reached, including source-limited
  *     no-activity ones (won't-backfill is coverage, never a broken signal).
@@ -2813,10 +2839,11 @@ export async function recoverServedAccountTransactionGaps(
  *     considered: 0 / covered: 0 with empty key sets rather than staying
  *     silent, so an account with no checking/savings/credit-card accounts
  *     stays measured instead of permanently unreported.
- *   - `false`: the session died before any account was attempted (or mid-run,
- *     before this stream's denominator was fully walked) — the denominator is
- *     genuinely unknown this run, so nothing is emitted rather than inventing
- *     a zero.
+ *   - `false`: the session died before the account loop finished. When
+ *     `outcomes` carries `unaccounted` accounts, coverage is emitted
+ *     incomplete (they are required but neither hydrated nor gapped).
+ *     Without any, the denominator is genuinely unknown this run, so nothing
+ *     is emitted rather than inventing a zero.
  * Only emitted when transactions was requested. `state_stream: "accounts"`
  * mirrors chase: the accounts cursor commit is gated on this stream's detail
  * coverage being honestly accounted for (hydrated or a same-run DETAIL_GAP),
@@ -2831,7 +2858,10 @@ export async function emitTransactionsDetailCoverage(
 	// session death) is never the true denominator, even when non-empty — so
 	// suppress unconditionally on `!enumerationComplete`, not only when
 	// `outcomes` happens to also be empty.
-	if (!enumerationComplete) {
+	if (
+		!enumerationComplete &&
+		!outcomes.some((outcome) => outcome.kind === "unaccounted")
+	) {
 		return;
 	}
 	await deps.emit(
@@ -3085,6 +3115,13 @@ export async function runTransactionsStream(
 				stream: "transactions",
 				message: `Session died mid-run; skipping remaining ${transactionAccounts.length - i} account(s)`,
 			});
+			for (const remaining of transactionAccounts.slice(i)) {
+				outcomes.push({
+					accountId:
+						remaining.account_id_raw || remaining.last_four || "unknown",
+					kind: "unaccounted",
+				});
+			}
 			break;
 		}
 		const accountKey = a.account_id_raw || a.last_four || "unknown";
@@ -3108,9 +3145,10 @@ export async function runTransactionsStream(
 			perAccState?.pending_export,
 		);
 		if (!result) {
-			// Session died mid-attempt: the account was never reached, so it is
-			// excluded from `outcomes` entirely (see AccountTransactionOutcome
-			// doc) rather than recorded as a gap.
+			// Session died mid-attempt: the account is in the known dashboard
+			// denominator but was not reached, so record it unaccounted; the
+			// next loop turn adds every remaining account the same way.
+			outcomes.push({ accountId: accountKey, kind: "unaccounted" });
 			continue;
 		}
 		outcomes.push(result.outcome);

@@ -240,6 +240,9 @@ async function hostMain({
 		...(methods.includes("setCover")
 			? { setCover: (state) => call("setCover", [state]) }
 			: {}),
+		...(methods.includes("keepsUncoveredStreams")
+			? { keepsUncoveredStreams: () => true }
+			: {}),
 	};
 	if (Object.keys(impl).join() !== methods.join())
 		throw new Error("harness shim drifted from SHIM_METHODS");
@@ -515,6 +518,7 @@ function untilAborted(promise, signal) {
  * @param {boolean} [o.resultStreaming] model the thin host: offer page.input and accept only streamed results
  * @param {Array<{part?: string, entry?: string, reason: string}>} [o.archivePartialErrors] failure evidence reported for a host-merged ZIP
  * @param {boolean} [o.coverSupport] offer the native provider cover bridge
+ * @param {boolean} [o.keepsUncoveredStreams] model a host that keeps the records of a stream result:done leaves out of covered
  * @param {boolean} [o.acceptLegacyResult] also accept a one-message result (default: only without resultStreaming)
  * @param {boolean} [o.fixtureReady] await fixture load instead of the host navigation delay
  * @param {number} [o.timerScale] scale browser timers for bounded synthetic fixtures
@@ -545,6 +549,7 @@ export async function runHarness({
 	env = {},
 	resultStreaming = false,
 	coverSupport = false,
+	keepsUncoveredStreams = false,
 	archivePartialErrors = [],
 	resultSpoolDirectory = join(
 		process.cwd(),
@@ -905,6 +910,7 @@ export async function runHarness({
 			methods: [
 				...(resultStreaming ? THIN_HOST_SHIM_METHODS : SHIM_METHODS),
 				...(coverSupport ? ["setCover"] : []),
+				...(keepsUncoveredStreams ? ["keepsUncoveredStreams"] : []),
 			],
 			loginWaitMs,
 			env,
