@@ -95,7 +95,7 @@ export const normalizeGoogleCalendarTerminalError: NormalizeTerminalError =
 	plainStops("google_calendar", [
 		{
 			hint: "refresh_credentials",
-			match: /google_calendar_auth_failed|invalid_grant/i,
+			match: /\bgoogle_calendar_auth_failed\b/i,
 			retryable: false,
 			sentence: "Your Google Calendar sign-in has expired, so sign in again.",
 		},
@@ -115,7 +115,7 @@ export const normalizeGoogleCalendarTerminalError: NormalizeTerminalError =
 		},
 	]);
 
-const LEADING_OAUTH_ERROR_RE = /"error"\s*:\s*"([a-z_]+)"/;
+const LEADING_OAUTH_ERROR_RE = /^\s*\{\s*"error"\s*:\s*"([a-z_]+)"(?=\s*[,}])/;
 
 /**
  * The OAuth `error` code in a token-endpoint answer, when it carries one. The
@@ -132,6 +132,7 @@ function oauthErrorCode(error: GoogleOAuthError): string | null {
 				: undefined;
 		return typeof code === "string" ? code : null;
 	} catch {
+		// The clipped prefix must begin with the object's own error property.
 		return LEADING_OAUTH_ERROR_RE.exec(error.bodySnippet)?.[1] ?? null;
 	}
 }
