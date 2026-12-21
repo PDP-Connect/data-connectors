@@ -57,7 +57,7 @@ test("parameters.json subjects equal the generator's output", () => {
 
 test(
 	"every subject has a recorded digest for its manifest version, and no two share one",
-	{ todo: "29 manifest versions have no recorded digest and 3 pairs share one; see README" },
+	{ todo: "3 pairs share one digest; see README" },
 	() => {
 		assert.deepEqual(repo.problems, { missing: [], unknown: [], invalid: [], shared: [] });
 	},

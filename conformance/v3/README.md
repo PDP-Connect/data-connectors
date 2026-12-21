@@ -26,10 +26,11 @@ This template generates one disposable kit per published connector. A generated 
 
 `generate-subjects.mjs --check` currently fails, and that failure is the record of what is out of date:
 
-- 29 subjects keep an older version because no digest is recorded for their manifest version: amazon, anthropic-live, apple-contacts, chase, chatgpt, claude-code, codex, doordash, garmin-browser, gmail, google-calendar, groupme, heb, jellyfin, meta, notion, oura, oura-browser, reddit, shopify, spotify, steam, strava, strava-browser, usaa, venmo, whatsapp, wholefoods, ynab.
+- Every subject uses its manifest version: each digest was read from the published artifact's `config.json` and checked against the hash of its `source-declaration.json` referrer blob.
 - 3 pairs share one digest: anthropic and anthropic-live, oura and oura-browser, strava and strava-browser. Each pair names one `source.id`, and `scripts/build-connector-oci-artifact.mjs` builds one declaration per source, so the shared bytes may be correct; the owner decides whether the suite should take one subject per source or per connector.
 
 To fix a lagging subject, add the published digest for the manifest version to `published-declarations.json` (the `source_declaration_digest` in the published artifact's `config.json`), then run `node conformance/v3/generate-subjects.mjs --write`.
+
 
 ## Launcher
 

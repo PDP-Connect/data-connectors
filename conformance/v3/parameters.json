@@ -50,12 +50,12 @@
     {
       "kind": "source-declaration",
       "name": "amazon",
-      "version": "0.2.41",
-      "url": "https://ghcr.io/v2/pdp-connect/connector/amazon/blobs/sha256:f5a397f10d49a81e53b6ef4a04159294da9a76d54d900708bc92799789c80e34",
-      "digest": "sha256:f5a397f10d49a81e53b6ef4a04159294da9a76d54d900708bc92799789c80e34",
+      "version": "0.2.44",
+      "url": "https://ghcr.io/v2/pdp-connect/connector/amazon/blobs/sha256:40a7bafa94842d8fc89ded1ec0b9ff878e8a9c5d5dd95cd1d2c2551d9e2ba6dc",
+      "digest": "sha256:40a7bafa94842d8fc89ded1ec0b9ff878e8a9c5d5dd95cd1d2c2551d9e2ba6dc",
       "about": {
         "name": "amazon",
-        "version": "0.2.41"
+        "version": "0.2.44"
       },
       "origin": "published"
     },
@@ -74,24 +74,24 @@
     {
       "kind": "source-declaration",
       "name": "anthropic-live",
-      "version": "0.4.3",
+      "version": "0.4.4",
       "url": "https://ghcr.io/v2/pdp-connect/connector/anthropic-live/blobs/sha256:c355d71a5741cbbdd7076640011f1609c0eab46c30347891267d2f9ef590ba2a",
       "digest": "sha256:c355d71a5741cbbdd7076640011f1609c0eab46c30347891267d2f9ef590ba2a",
       "about": {
         "name": "anthropic-live",
-        "version": "0.4.3"
+        "version": "0.4.4"
       },
       "origin": "published"
     },
     {
       "kind": "source-declaration",
       "name": "apple-contacts",
-      "version": "0.1.32",
+      "version": "0.1.33",
       "url": "https://ghcr.io/v2/pdp-connect/connector/apple-contacts/blobs/sha256:58341a3fa9964ea309998b0b33b254a5bd4a23062685d0f8ae077690653e20f1",
       "digest": "sha256:58341a3fa9964ea309998b0b33b254a5bd4a23062685d0f8ae077690653e20f1",
       "about": {
         "name": "apple-contacts",
-        "version": "0.1.32"
+        "version": "0.1.33"
       },
       "origin": "published"
     },
@@ -104,6 +104,18 @@
       "about": {
         "name": "apple-health",
         "version": "0.2.18"
+      },
+      "origin": "published"
+    },
+    {
+      "kind": "source-declaration",
+      "name": "apple-photos",
+      "version": "0.1.38",
+      "url": "https://ghcr.io/v2/pdp-connect/connector/apple-photos/blobs/sha256:d3c46a1919a0b76f3ce6e47a734128eb71af2dc04cadeb637cc5d6fdef0635f1",
+      "digest": "sha256:d3c46a1919a0b76f3ce6e47a734128eb71af2dc04cadeb637cc5d6fdef0635f1",
+      "about": {
+        "name": "apple-photos",
+        "version": "0.1.38"
       },
       "origin": "published"
     },
@@ -122,48 +134,48 @@
     {
       "kind": "source-declaration",
       "name": "chase",
-      "version": "0.2.36",
+      "version": "0.2.37",
       "url": "https://ghcr.io/v2/pdp-connect/connector/chase/blobs/sha256:0b924ec64ae0f368098602c9cf666da7b1ac0ab50d65ee62e01d41950e4f6622",
       "digest": "sha256:0b924ec64ae0f368098602c9cf666da7b1ac0ab50d65ee62e01d41950e4f6622",
       "about": {
         "name": "chase",
-        "version": "0.2.36"
+        "version": "0.2.37"
       },
       "origin": "published"
     },
     {
       "kind": "source-declaration",
       "name": "chatgpt",
-      "version": "0.3.35",
+      "version": "0.3.37",
       "url": "https://ghcr.io/v2/pdp-connect/connector/chatgpt/blobs/sha256:841303a3f0a5a8893c30a979171d02570dae609b2734698604b0a9da4d99bbcd",
       "digest": "sha256:841303a3f0a5a8893c30a979171d02570dae609b2734698604b0a9da4d99bbcd",
       "about": {
         "name": "chatgpt",
-        "version": "0.3.35"
+        "version": "0.3.37"
       },
       "origin": "published"
     },
     {
       "kind": "source-declaration",
       "name": "claude-code",
-      "version": "0.3.39",
-      "url": "https://ghcr.io/v2/pdp-connect/connector/claude-code/blobs/sha256:158ca43e9d49faeaab2c2cf39f02f8b3256dc52ae09f2f9e866fd4739e6f63fb",
-      "digest": "sha256:158ca43e9d49faeaab2c2cf39f02f8b3256dc52ae09f2f9e866fd4739e6f63fb",
+      "version": "0.3.41",
+      "url": "https://ghcr.io/v2/pdp-connect/connector/claude-code/blobs/sha256:e8bcfb0eb7cd74078c0a0d1a1ebc7890546a0cfc88ee1ec5ed2cf2e7dac8f060",
+      "digest": "sha256:e8bcfb0eb7cd74078c0a0d1a1ebc7890546a0cfc88ee1ec5ed2cf2e7dac8f060",
       "about": {
         "name": "claude-code",
-        "version": "0.3.39"
+        "version": "0.3.41"
       },
       "origin": "published"
     },
     {
       "kind": "source-declaration",
       "name": "codex",
-      "version": "0.3.23",
-      "url": "https://ghcr.io/v2/pdp-connect/connector/codex/blobs/sha256:2603388edd6db793c80e54ac35d734a99f4e33fa45a87c8552d584bdcd8062bc",
-      "digest": "sha256:2603388edd6db793c80e54ac35d734a99f4e33fa45a87c8552d584bdcd8062bc",
+      "version": "0.3.24",
+      "url": "https://ghcr.io/v2/pdp-connect/connector/codex/blobs/sha256:d888c5986bb41180e70ab90e48c86a9f7940bdf31ffd2da8db717f3bd1b39f26",
+      "digest": "sha256:d888c5986bb41180e70ab90e48c86a9f7940bdf31ffd2da8db717f3bd1b39f26",
       "about": {
         "name": "codex",
-        "version": "0.3.23"
+        "version": "0.3.24"
       },
       "origin": "published"
     },
@@ -194,12 +206,12 @@
     {
       "kind": "source-declaration",
       "name": "doordash",
-      "version": "0.2.40",
+      "version": "0.2.41",
       "url": "https://ghcr.io/v2/pdp-connect/connector/doordash/blobs/sha256:870fd96fd9070990e702fbed08cfe6a8f90da0469cff251debd6a0116f810a88",
       "digest": "sha256:870fd96fd9070990e702fbed08cfe6a8f90da0469cff251debd6a0116f810a88",
       "about": {
         "name": "doordash",
-        "version": "0.2.40"
+        "version": "0.2.41"
       },
       "origin": "published"
     },
@@ -230,12 +242,12 @@
     {
       "kind": "source-declaration",
       "name": "garmin-browser",
-      "version": "0.1.18",
-      "url": "https://ghcr.io/v2/pdp-connect/connector/garmin-browser/blobs/sha256:31d21c55866407dc2604b69f4f3db546d8ac1dfe83721cac369ad408a1b4318c",
-      "digest": "sha256:31d21c55866407dc2604b69f4f3db546d8ac1dfe83721cac369ad408a1b4318c",
+      "version": "0.1.20",
+      "url": "https://ghcr.io/v2/pdp-connect/connector/garmin-browser/blobs/sha256:69c8fe133d27ad55883b0c59e9579820ab323c9beda5d738947ce2374f382c8f",
+      "digest": "sha256:69c8fe133d27ad55883b0c59e9579820ab323c9beda5d738947ce2374f382c8f",
       "about": {
         "name": "garmin-browser",
-        "version": "0.1.18"
+        "version": "0.1.20"
       },
       "origin": "published"
     },
@@ -254,24 +266,24 @@
     {
       "kind": "source-declaration",
       "name": "gmail",
-      "version": "0.2.38",
+      "version": "0.2.39",
       "url": "https://ghcr.io/v2/pdp-connect/connector/gmail/blobs/sha256:712f4d82d066a10eae777ad538c7928f04b8c4f820b74e1b61ad8d4f09f4f816",
       "digest": "sha256:712f4d82d066a10eae777ad538c7928f04b8c4f820b74e1b61ad8d4f09f4f816",
       "about": {
         "name": "gmail",
-        "version": "0.2.38"
+        "version": "0.2.39"
       },
       "origin": "published"
     },
     {
       "kind": "source-declaration",
       "name": "google-calendar",
-      "version": "0.1.35",
+      "version": "0.1.37",
       "url": "https://ghcr.io/v2/pdp-connect/connector/google-calendar/blobs/sha256:5eb9fc8b51ca29a3239c8459fccbdd90eded8163d2b4c0165d888e8bef6065d5",
       "digest": "sha256:5eb9fc8b51ca29a3239c8459fccbdd90eded8163d2b4c0165d888e8bef6065d5",
       "about": {
         "name": "google-calendar",
-        "version": "0.1.35"
+        "version": "0.1.37"
       },
       "origin": "published"
     },
@@ -314,24 +326,24 @@
     {
       "kind": "source-declaration",
       "name": "groupme",
-      "version": "0.1.33",
+      "version": "0.1.34",
       "url": "https://ghcr.io/v2/pdp-connect/connector/groupme/blobs/sha256:d5d76a11a629976683fd231d915ee7529395942decad83013a548054df39bbbe",
       "digest": "sha256:d5d76a11a629976683fd231d915ee7529395942decad83013a548054df39bbbe",
       "about": {
         "name": "groupme",
-        "version": "0.1.33"
+        "version": "0.1.34"
       },
       "origin": "published"
     },
     {
       "kind": "source-declaration",
       "name": "heb",
-      "version": "0.6.40",
+      "version": "0.6.43",
       "url": "https://ghcr.io/v2/pdp-connect/connector/heb/blobs/sha256:46f6e0136cc0c36beeb11951d6e13db0d034f12da72e9046ea4c9f38aa1fd2cd",
       "digest": "sha256:46f6e0136cc0c36beeb11951d6e13db0d034f12da72e9046ea4c9f38aa1fd2cd",
       "about": {
         "name": "heb",
-        "version": "0.6.40"
+        "version": "0.6.43"
       },
       "origin": "published"
     },
@@ -386,12 +398,12 @@
     {
       "kind": "source-declaration",
       "name": "jellyfin",
-      "version": "0.2.31",
-      "url": "https://ghcr.io/v2/pdp-connect/connector/jellyfin/blobs/sha256:4d865691ca655ff5ab04bd87548fd3bee6be4de75a6d348272c8752346255e8e",
-      "digest": "sha256:4d865691ca655ff5ab04bd87548fd3bee6be4de75a6d348272c8752346255e8e",
+      "version": "0.2.34",
+      "url": "https://ghcr.io/v2/pdp-connect/connector/jellyfin/blobs/sha256:05a26108b09ad1f0f0f130c76584d871e8186dad85f8e86f8f51682d52c25154",
+      "digest": "sha256:05a26108b09ad1f0f0f130c76584d871e8186dad85f8e86f8f51682d52c25154",
       "about": {
         "name": "jellyfin",
-        "version": "0.2.31"
+        "version": "0.2.34"
       },
       "origin": "published"
     },
@@ -410,12 +422,12 @@
     {
       "kind": "source-declaration",
       "name": "meta",
-      "version": "0.4.52",
-      "url": "https://ghcr.io/v2/pdp-connect/connector/meta/blobs/sha256:bdc4a44df0fbc5278c5853dd555743c67ded61ca467f7ce45f6dddd99bafb181",
-      "digest": "sha256:bdc4a44df0fbc5278c5853dd555743c67ded61ca467f7ce45f6dddd99bafb181",
+      "version": "0.4.53",
+      "url": "https://ghcr.io/v2/pdp-connect/connector/meta/blobs/sha256:2265dbe62b49cd6697c10d809bd865ec03fff3d943c6589ee23e31042ec15ec1",
+      "digest": "sha256:2265dbe62b49cd6697c10d809bd865ec03fff3d943c6589ee23e31042ec15ec1",
       "about": {
         "name": "meta",
-        "version": "0.4.52"
+        "version": "0.4.53"
       },
       "origin": "published"
     },
@@ -458,36 +470,36 @@
     {
       "kind": "source-declaration",
       "name": "notion",
-      "version": "0.1.33",
+      "version": "0.1.34",
       "url": "https://ghcr.io/v2/pdp-connect/connector/notion/blobs/sha256:a326a9b82787da9ccc7a48a1ca3a7a013a96a86ab8cdc4697656fb877e089454",
       "digest": "sha256:a326a9b82787da9ccc7a48a1ca3a7a013a96a86ab8cdc4697656fb877e089454",
       "about": {
         "name": "notion",
-        "version": "0.1.33"
+        "version": "0.1.34"
       },
       "origin": "published"
     },
     {
       "kind": "source-declaration",
       "name": "oura",
-      "version": "0.1.36",
+      "version": "0.1.37",
       "url": "https://ghcr.io/v2/pdp-connect/connector/oura/blobs/sha256:64f0482ee6456ee72c9129cb4136f902c5be6d609adea5a5ea1efcc502f54a39",
       "digest": "sha256:64f0482ee6456ee72c9129cb4136f902c5be6d609adea5a5ea1efcc502f54a39",
       "about": {
         "name": "oura",
-        "version": "0.1.36"
+        "version": "0.1.37"
       },
       "origin": "published"
     },
     {
       "kind": "source-declaration",
       "name": "oura-browser",
-      "version": "0.1.63",
+      "version": "0.1.64",
       "url": "https://ghcr.io/v2/pdp-connect/connector/oura-browser/blobs/sha256:64f0482ee6456ee72c9129cb4136f902c5be6d609adea5a5ea1efcc502f54a39",
       "digest": "sha256:64f0482ee6456ee72c9129cb4136f902c5be6d609adea5a5ea1efcc502f54a39",
       "about": {
         "name": "oura-browser",
-        "version": "0.1.63"
+        "version": "0.1.64"
       },
       "origin": "published"
     },
@@ -530,24 +542,24 @@
     {
       "kind": "source-declaration",
       "name": "reddit",
-      "version": "0.4.20",
+      "version": "0.4.22",
       "url": "https://ghcr.io/v2/pdp-connect/connector/reddit/blobs/sha256:0167f298e448a96bbdb96815a0721f57e8673470156edab36ec0502e0a7cf4ba",
       "digest": "sha256:0167f298e448a96bbdb96815a0721f57e8673470156edab36ec0502e0a7cf4ba",
       "about": {
         "name": "reddit",
-        "version": "0.4.20"
+        "version": "0.4.22"
       },
       "origin": "published"
     },
     {
       "kind": "source-declaration",
       "name": "shopify",
-      "version": "0.2.50",
+      "version": "0.2.51",
       "url": "https://ghcr.io/v2/pdp-connect/connector/shopify/blobs/sha256:52768ed6b698491073b1f18f9e323ce55f6d4ba6d7cab5467a7fc445feffaead",
       "digest": "sha256:52768ed6b698491073b1f18f9e323ce55f6d4ba6d7cab5467a7fc445feffaead",
       "about": {
         "name": "shopify",
-        "version": "0.2.50"
+        "version": "0.2.51"
       },
       "origin": "published"
     },
@@ -566,48 +578,48 @@
     {
       "kind": "source-declaration",
       "name": "spotify",
-      "version": "0.1.70",
-      "url": "https://ghcr.io/v2/pdp-connect/connector/spotify/blobs/sha256:116a037edd096ffc7990b0af078f7fddfe81ad4f93da0d71740bba6a93bba534",
-      "digest": "sha256:116a037edd096ffc7990b0af078f7fddfe81ad4f93da0d71740bba6a93bba534",
+      "version": "0.1.71",
+      "url": "https://ghcr.io/v2/pdp-connect/connector/spotify/blobs/sha256:31855cc882f84ca68e0e48864d079d8dc014c1bde1fa6d76d8f9d4946bb4be1a",
+      "digest": "sha256:31855cc882f84ca68e0e48864d079d8dc014c1bde1fa6d76d8f9d4946bb4be1a",
       "about": {
         "name": "spotify",
-        "version": "0.1.70"
+        "version": "0.1.71"
       },
       "origin": "published"
     },
     {
       "kind": "source-declaration",
       "name": "steam",
-      "version": "0.1.34",
-      "url": "https://ghcr.io/v2/pdp-connect/connector/steam/blobs/sha256:c0023ddbab1b0c42550e208e05478fd3d1988038161151e855432de6dfed3460",
-      "digest": "sha256:c0023ddbab1b0c42550e208e05478fd3d1988038161151e855432de6dfed3460",
+      "version": "0.1.37",
+      "url": "https://ghcr.io/v2/pdp-connect/connector/steam/blobs/sha256:032323fb68cdbd41cd810e91a502c52252d21c253354f37f6e96c57e20ede697",
+      "digest": "sha256:032323fb68cdbd41cd810e91a502c52252d21c253354f37f6e96c57e20ede697",
       "about": {
         "name": "steam",
-        "version": "0.1.34"
+        "version": "0.1.37"
       },
       "origin": "published"
     },
     {
       "kind": "source-declaration",
       "name": "strava",
-      "version": "1.0.42",
+      "version": "1.0.43",
       "url": "https://ghcr.io/v2/pdp-connect/connector/strava/blobs/sha256:623453c316466daa5fe5adc49ced5ab9a0d78fb4462e95b291e3ed4cb0157bd6",
       "digest": "sha256:623453c316466daa5fe5adc49ced5ab9a0d78fb4462e95b291e3ed4cb0157bd6",
       "about": {
         "name": "strava",
-        "version": "1.0.42"
+        "version": "1.0.43"
       },
       "origin": "published"
     },
     {
       "kind": "source-declaration",
       "name": "strava-browser",
-      "version": "0.1.61",
+      "version": "0.1.62",
       "url": "https://ghcr.io/v2/pdp-connect/connector/strava-browser/blobs/sha256:623453c316466daa5fe5adc49ced5ab9a0d78fb4462e95b291e3ed4cb0157bd6",
       "digest": "sha256:623453c316466daa5fe5adc49ced5ab9a0d78fb4462e95b291e3ed4cb0157bd6",
       "about": {
         "name": "strava-browser",
-        "version": "0.1.61"
+        "version": "0.1.62"
       },
       "origin": "published"
     },
@@ -650,36 +662,36 @@
     {
       "kind": "source-declaration",
       "name": "usaa",
-      "version": "0.2.35",
-      "url": "https://ghcr.io/v2/pdp-connect/connector/usaa/blobs/sha256:3a40773419b0cd25baf22f194fc85a9e055bb03a8d1654d77b6fd1db6a0bffce",
-      "digest": "sha256:3a40773419b0cd25baf22f194fc85a9e055bb03a8d1654d77b6fd1db6a0bffce",
+      "version": "0.2.38",
+      "url": "https://ghcr.io/v2/pdp-connect/connector/usaa/blobs/sha256:3ca0bddb8a4b67b2e9f4f523449e08b106d989f45077ad454d5def9f5f91bc58",
+      "digest": "sha256:3ca0bddb8a4b67b2e9f4f523449e08b106d989f45077ad454d5def9f5f91bc58",
       "about": {
         "name": "usaa",
-        "version": "0.2.35"
+        "version": "0.2.38"
       },
       "origin": "published"
     },
     {
       "kind": "source-declaration",
       "name": "venmo",
-      "version": "0.2.40",
+      "version": "0.2.42",
       "url": "https://ghcr.io/v2/pdp-connect/connector/venmo/blobs/sha256:6e92722a96f2fc55eeb542de3d11a0c32648c4e7499ca1c64d59090b21804a2b",
       "digest": "sha256:6e92722a96f2fc55eeb542de3d11a0c32648c4e7499ca1c64d59090b21804a2b",
       "about": {
         "name": "venmo",
-        "version": "0.2.40"
+        "version": "0.2.42"
       },
       "origin": "published"
     },
     {
       "kind": "source-declaration",
       "name": "whatsapp",
-      "version": "0.2.37",
+      "version": "0.2.38",
       "url": "https://ghcr.io/v2/pdp-connect/connector/whatsapp/blobs/sha256:d0fadb21a1f343dc8ca86d164aa2281b073fb30066e577bff31a96c17d9a9729",
       "digest": "sha256:d0fadb21a1f343dc8ca86d164aa2281b073fb30066e577bff31a96c17d9a9729",
       "about": {
         "name": "whatsapp",
-        "version": "0.2.37"
+        "version": "0.2.38"
       },
       "origin": "published"
     },
@@ -698,12 +710,12 @@
     {
       "kind": "source-declaration",
       "name": "wholefoods",
-      "version": "0.3.56",
+      "version": "0.3.58",
       "url": "https://ghcr.io/v2/pdp-connect/connector/wholefoods/blobs/sha256:566e5de62aec94c7d3469ff683023654f8a604ee199cb541aebbffccdaf0ea22",
       "digest": "sha256:566e5de62aec94c7d3469ff683023654f8a604ee199cb541aebbffccdaf0ea22",
       "about": {
         "name": "wholefoods",
-        "version": "0.3.56"
+        "version": "0.3.58"
       },
       "origin": "published"
     },
@@ -746,12 +758,12 @@
     {
       "kind": "source-declaration",
       "name": "ynab",
-      "version": "0.3.40",
-      "url": "https://ghcr.io/v2/pdp-connect/connector/ynab/blobs/sha256:e5843b93d9938e66a2868689fe3df9eeddb16709547186522221c7a670576917",
-      "digest": "sha256:e5843b93d9938e66a2868689fe3df9eeddb16709547186522221c7a670576917",
+      "version": "0.3.43",
+      "url": "https://ghcr.io/v2/pdp-connect/connector/ynab/blobs/sha256:73933c4a6bd10f651f6368949a79e93ef97bece465f08594f4fe6452bb85c32d",
+      "digest": "sha256:73933c4a6bd10f651f6368949a79e93ef97bece465f08594f4fe6452bb85c32d",
       "about": {
         "name": "ynab",
-        "version": "0.3.40"
+        "version": "0.3.43"
       },
       "origin": "published"
     },
