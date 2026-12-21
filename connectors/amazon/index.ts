@@ -98,10 +98,98 @@ export interface OrdersStateShape {
 	 *  `fingerprints` is not pruned: a frozen year's entries must stay valid
 	 *  even though that year is no longer (re)visited. */
 	hydratedOrders?: Record<string, string>;
+	/** The item-price parser epoch (`ITEM_PRICE_EPOCH`) this cursor was last
+	 *  written under. Absent: written before item prices were corrected. */
+	item_price_epoch?: number;
 	/** Where the walk continues a year it has never read to the end, keyed
 	 *  by year (see `walkOrderYears`). Absent for a year read to the end. */
 	resume?: Record<string, YearResume>;
 	years?: YearsCursor;
+}
+
+/**
+ * Item-price parser epoch. Whole Foods in-store ("fopo") and grocery
+ * ("ufpo") detail pages produced wrong unit prices and counts before item
+ * prices were corrected; the regular detail page did not. Hydration evidence
+ * written under this epoch is stored with an `ITEM_PRICE_EVIDENCE_PREFIX`
+ * and trusted as it is. Evidence without it (an older cursor) is trusted
+ * for every order except one whose list card reads as Whole Foods or
+ * grocery: that order is read once more into its existing record ids. State
+ * does not record which page shape an order came from, so the list card is
+ * what identifies it. The list page carries no detail link or store badge,
+ * so a grocery order whose card shows none of the cues in `GROCERY_CARD_RE`
+ * keeps its earlier prices until that order changes.
+ * `reopenYearsForItemPriceReplay` makes the walk list the older years again
+ * (without re-reading their ordinary orders).
+ */
+export const ITEM_PRICE_EPOCH = 1;
+const ITEM_PRICE_EVIDENCE_PREFIX = `p${ITEM_PRICE_EPOCH}:`;
+
+export function encodeHydrationEvidence(listFingerprint: string): string {
+	return `${ITEM_PRICE_EVIDENCE_PREFIX}${listFingerprint}`;
+}
+
+export function decodeHydrationEvidence(raw: string): {
+	currentEpoch: boolean;
+	fingerprint: string;
+} {
+	return raw.startsWith(ITEM_PRICE_EVIDENCE_PREFIX)
+		? {
+				currentEpoch: true,
+				fingerprint: raw.slice(ITEM_PRICE_EVIDENCE_PREFIX.length),
+			}
+		: { currentEpoch: false, fingerprint: raw };
+}
+
+const GROCERY_CARD_RE =
+	/\bwhole\s*foods\b|\bamazon\s*fresh\b|\bgrocer(?:y|ies)\b|\/(?:fopo|uff)\/|ref_?=[^&\s"]*(?:wfm|fresh|uff|ufpo|fopo)/i;
+
+/**
+ * A list card that reads as a Whole Foods or grocery order: a link or a
+ * status line on the card names Whole Foods, Amazon Fresh or grocery, or goes
+ * to a fopo or uff page. Product names are not read, so a "Fresh ..." product
+ * does not make an ordinary order look like grocery.
+ */
+export function isGroceryOrderCard(listOrder: ListPageOrder): boolean {
+	const texts = [
+		listOrder.deliveryStatus,
+		...(listOrder.shipments ?? []).map((shipment) => shipment.status),
+		...listOrder.items.map((item) => item.url),
+	];
+	return texts.some((text) => text != null && GROCERY_CARD_RE.test(text));
+}
+
+/**
+ * On the first run after item prices were corrected, make every year that
+ * an earlier run finished listing get listed again, because a frozen or
+ * already-collected year is otherwise never listed and its grocery orders
+ * would keep their old prices. A reopened year keeps its order count (the
+ * proof that Amazon lists orders for it) and loses only `last_scraped` and
+ * `frozen`, so the walk reads it like a year it has not read, and it freezes
+ * again when it completes. Only an order with older evidence and a grocery
+ * card is read in detail; the rest cost list pages only. A cursor already
+ * written under the current epoch, or with no older evidence, is unchanged.
+ */
+export function reopenYearsForItemPriceReplay(
+	years: YearsCursor,
+	hydratedOrders: ReadonlyMap<string, string>,
+	epoch: number | undefined,
+): { reopened: number[]; years: YearsCursor } {
+	const hasOlderEvidence = [...hydratedOrders.values()].some(
+		(raw) => !decodeHydrationEvidence(raw).currentEpoch,
+	);
+	if (epoch === ITEM_PRICE_EPOCH || !hasOlderEvidence) {
+		return { reopened: [], years };
+	}
+	const reopened: number[] = [];
+	const next: YearsCursor = { ...years };
+	for (const [year, state] of Object.entries(years)) {
+		if (state?.last_scraped) {
+			next[year] = { ...state, frozen: false, last_scraped: "" };
+			reopened.push(Number(year));
+		}
+	}
+	return { reopened, years: next };
 }
 
 /** A year the walk stopped in before reading it to the end. */
@@ -1475,7 +1563,9 @@ export async function emitOrderAndItems(
 			if (detail && deps.wantsItems) {
 				deps.hydratedOrders?.set(
 					listOrder.orderId,
-					listSurfaceFingerprint(listOrder, orderDate, deps.emittedAt),
+					encodeHydrationEvidence(
+						listSurfaceFingerprint(listOrder, orderDate, deps.emittedAt),
+					),
 				);
 			}
 		}
@@ -2064,10 +2154,17 @@ export async function processListOrder(
 		orderDate,
 		deps.emittedAt,
 	);
-	const priorFingerprint = deps.hydratedOrders?.get(listOrder.orderId);
+	const priorEvidence = deps.hydratedOrders?.get(listOrder.orderId);
+	const prior = priorEvidence ? decodeHydrationEvidence(priorEvidence) : null;
+	const priorFingerprint = prior?.fingerprint;
+	// Evidence from before item prices were corrected cannot vouch for a
+	// Whole Foods or grocery order's prices; the order is read once more.
+	const needsPriceReplay =
+		prior !== null && !prior.currentEpoch && isGroceryOrderCard(listOrder);
 	const alreadyHydrated =
 		!deps.skipDetail &&
 		!deps.itemResourcesRestricted &&
+		!needsPriceReplay &&
 		priorFingerprint === currentListFingerprint;
 	if (
 		priorFingerprint !== undefined &&
@@ -2232,7 +2329,10 @@ function buildAmazonOrdersStateCursor(
 	ordersFingerprintCursor: FingerprintCursor | undefined,
 	hydratedOrders: ReadonlyMap<string, string>,
 ): OrdersStateShape {
-	const cursor: OrdersStateShape = { years: walked.years ?? {} };
+	const cursor: OrdersStateShape = {
+		item_price_epoch: ITEM_PRICE_EPOCH,
+		years: walked.years ?? {},
+	};
 	if (walked.resume && Object.keys(walked.resume).length > 0) {
 		cursor.resume = walked.resume;
 	}
@@ -2920,7 +3020,20 @@ if (isMainModule(import.meta.url)) {
 			// cursor={years:{...}}, so reads must go through state.orders.
 			const ordersState = (state.orders ?? {}) as OrdersStateShape;
 			const legacyYears = (state as { years?: YearsCursor }).years;
-			const yearsState: YearsCursor = ordersState.years ?? legacyYears ?? {};
+			const priorYears: YearsCursor = ordersState.years ?? legacyYears ?? {};
+			// Years an earlier run finished listing are listed once more when
+			// grocery orders may still carry old item prices.
+			const priceReplay = reopenYearsForItemPriceReplay(
+				priorYears,
+				hydratedOrders,
+				ordersState.item_price_epoch,
+			);
+			const yearsState: YearsCursor = priceReplay.years;
+			if (priceReplay.reopened.length > 0) {
+				connectorDiagnostic("amazon", "item_price_replay_years_reopened", {
+					years: priceReplay.reopened.length,
+				});
+			}
 
 			// Per-order fingerprint cursor (excludes the run-clock `fetched_at`).
 			// One cursor for the whole orders stream — order ids are globally

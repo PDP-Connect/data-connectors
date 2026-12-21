@@ -33,6 +33,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { collect } from "./index.ts";
 import { messagesSchema } from "./schemas.ts";
 
 const ENTRYPOINT = connectorEntrypoint("google_messages");
@@ -383,58 +384,23 @@ test("late rows: a message with an older sent_at than already-seen messages is s
 	);
 });
 
-// ─── Truncation: per-chat limit hit still commits STATE for what was fetched ─
-
-test("truncation: per-chat limit hit still commits a STATE watermark for the fetched window, plus an honest SKIP_RESULT", async () => {
-	const chats = [CHAT_ALICE];
-	const limit = 5;
-	const messages = Array.from({ length: limit }, (_, i) =>
-		msg({
-			message_id: `msg_${String(i)}`,
-			timestamp_ms: 1_754_071_000_000 + i * 1000,
-		}),
+test("crossing a page boundary retains every message fingerprint", async () => {
+	const messages = Array.from({ length: 501 }, (_, i) =>
+		msg({ message_id: `msg_${i}`, timestamp_ms: 1_754_071_000_000 + i * 1000 }),
 	);
-
-	const run1 = await runGoogleMessagesCustom(
-		chats,
+	const run1 = await runGoogleMessagesCustom([CHAT_ALICE], messages, {});
+	assert.equal(records(run1.messages, "messages").length, 501);
+	assert.equal(skips(run1.messages).length, 0);
+	const cursor = stateFor(run1.messages, "messages") as {
+		fingerprints: Record<string, string>;
+	};
+	assert.equal(Object.keys(cursor.fingerprints).length, 501);
+	const run2 = await runGoogleMessagesCustom(
+		[CHAT_ALICE],
 		messages,
-		{},
-		{ GMCLI_MESSAGES_PER_CHAT_LIMIT: String(limit) },
+		projectState(run1.messages),
 	);
-	assert.equal(
-		records(run1.messages, "messages").length,
-		limit,
-		"every fetched (bounded) message is emitted",
-	);
-
-	const truncationSkip = skips(run1.messages).find(
-		(s) => s.reason === "gmcli_per_chat_limit_reached",
-	);
-	assert.ok(
-		truncationSkip,
-		"a per-chat-limit truncation must surface an honest SKIP_RESULT — never silently claim completeness",
-	);
-
-	const cursor = stateFor(run1.messages, "messages") as
-		| { fingerprints?: Record<string, string> }
-		| undefined;
-	assert.ok(
-		cursor,
-		"a bounded-but-honest fetch still commits STATE for the window it did fetch — this fixture's message set is unchanged between run1/run2, so the fetched window is stable across runs regardless of --order direction, and withholding STATE here would only force useless re-emission of the same bounded window forever",
-	);
-	assert.equal(Object.keys(cursor?.fingerprints ?? {}).length, limit);
-
-	// Resuming against the identical (still-truncated) archive must not
-	// re-duplicate the bounded prefix it already committed.
-	const projected = projectState(run1.messages);
-	const run2 = await runGoogleMessagesCustom(chats, messages, projected, {
-		GMCLI_MESSAGES_PER_CHAT_LIMIT: String(limit),
-	});
-	assert.equal(
-		records(run2.messages, "messages").length,
-		0,
-		"the already-committed bounded prefix is not re-emitted on resume",
-	);
+	assert.equal(records(run2.messages, "messages").length, 0);
 });
 
 // ─── Crash before commit: a run that never reaches DONE leaves no partial checkpoint ─
@@ -638,5 +604,120 @@ test("a message the shape check rejects is considered but NOT covered", async ()
 		coverage?.covered,
 		1,
 		"the dropped message must NOT count as covered — this is the shortfall",
+	);
+});
+
+// ─── Streaming: records leave per conversation, not after the whole archive ─
+
+interface StreamEvent {
+	kind: string;
+	value: string;
+}
+
+function streamingChats(): RawChat[] {
+	return [1, 2, 3].map((n) => ({
+		conversation_id: `chat_${String(n)}`,
+		source_platform: "rcs",
+		name: `Chat ${String(n)}`,
+		is_group: false,
+		// Descending recency pins the read order to chat_1, chat_2, chat_3.
+		last_message_time_ms: 1_754_071_605_000 - n * 1000,
+	}));
+}
+
+async function runCollectStreaming(
+	events: StreamEvent[],
+	state: Record<string, unknown>,
+	failChat?: string,
+): Promise<void> {
+	const invoke = async (args: readonly string[]) => {
+		if (args.includes("chats")) {
+			return {
+				exitCode: 0,
+				stderr: "",
+				stdout: JSON.stringify(streamingChats()),
+			};
+		}
+		const chatId = args[args.indexOf("--conv") + 1] ?? "";
+		events.push({ kind: "query", value: chatId });
+		if (chatId === failChat) {
+			throw new Error(`query failed for ${chatId}`);
+		}
+		const n = chatId.slice(-1);
+		return {
+			exitCode: 0,
+			stderr: "",
+			stdout: JSON.stringify([
+				msg({
+					message_id: `stream_msg_${n}`,
+					conversation_id: chatId,
+					timestamp_ms: 1_754_071_452_000,
+				}),
+			]),
+		};
+	};
+	const ctx = {
+		state,
+		requested: new Map([["messages", {}]]),
+		emit: async (message: { cursor?: unknown; type: string }) => {
+			events.push({
+				kind: message.type,
+				value: JSON.stringify(message.cursor ?? ""),
+			});
+		},
+		emitRecord: async (_stream: string, record: { id: string }) => {
+			events.push({ kind: "RECORD", value: record.id });
+		},
+		progress: async () => {},
+	};
+	await collect(ctx as never, invoke);
+}
+
+test("streaming: first conversation's records and STATE are emitted before the last conversation is read", async () => {
+	const events: StreamEvent[] = [];
+	await runCollectStreaming(events, {});
+	const at = (kind: string, value: string) =>
+		events.findIndex((e) => e.kind === kind && e.value === value);
+	assert.ok(at("RECORD", "stream_msg_1") >= 0);
+	assert.ok(
+		at("RECORD", "stream_msg_1") < at("query", "chat_3"),
+		"chat_1 records must leave before chat_3 is queried",
+	);
+	const firstState = events.findIndex((e) => e.kind === "STATE");
+	assert.ok(firstState > at("RECORD", "stream_msg_1"));
+	assert.ok(
+		firstState < at("query", "chat_2"),
+		"chat_1 progress must be saved before chat_2 is queried",
+	);
+	assert.deepEqual(
+		events.filter((e) => e.kind === "RECORD").map((e) => e.value),
+		["stream_msg_1", "stream_msg_2", "stream_msg_3"],
+	);
+});
+
+test("streaming: failure in conversation N keeps earlier records and progress, resume continues at N", async () => {
+	const events: StreamEvent[] = [];
+	await runCollectStreaming(events, {}, "chat_2");
+	assert.deepEqual(
+		events.filter((e) => e.kind === "RECORD").map((e) => e.value),
+		["stream_msg_1"],
+		"the failed conversation and later ones emit no records",
+	);
+	assert.ok(events.some((e) => e.kind === "SKIP_RESULT"));
+	assert.equal(
+		events.some((e) => e.kind === "DETAIL_COVERAGE"),
+		false,
+		"a partial run must not claim full coverage",
+	);
+	const saved = events.filter((e) => e.kind === "STATE").at(-1);
+	assert.ok(saved, "progress before the failure must be saved");
+	const resumed: StreamEvent[] = [];
+	await runCollectStreaming(resumed, {
+		messages: JSON.parse(saved.value) as unknown,
+	});
+	assert.deepEqual(
+		resumed.filter((e) => e.kind === "RECORD").map((e) => e.value),
+		["stream_msg_2", "stream_msg_3"],
+		"resume emits only the conversations that had not been saved",
 	);
 });
