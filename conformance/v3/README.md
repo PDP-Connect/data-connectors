@@ -9,7 +9,9 @@ This template generates one disposable kit per published connector. A generated 
 ## What is collected and what is declaration-only
 
 - Collected: `ical` only, in the run `ical-basic` (`parameters.json` `collect.runs`), on `fixtures/ical-basic`.
-- Declaration-only: the other 59 subjects. The suite checks their published source declarations; none of those connectors runs. Checking 60 declarations does not mean 60 connector binaries ran.
+- Declaration-only: every other generated subject. Inspect `plan.json` for the actual count; reading declarations does not run connector binaries.
+
+See [the four capture-dependent Core records](EVIDENCE-INPUTS.md) for what this kit can measure and who supplies the missing observations.
 
 ## Files
 
