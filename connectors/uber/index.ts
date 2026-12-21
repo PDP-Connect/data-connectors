@@ -357,6 +357,8 @@ export async function fetchAllActivities(
 			hasMorePages: boolean,
 		) => Promise<"continue" | "budget" | "stop">;
 		budget?: RunBudget;
+		/** Head-page trip ids already hydrated by an earlier sync in this cycle. */
+		skipHeadIds?: ReadonlySet<string>;
 	} = {},
 ): Promise<{
 	activities: UberActivity[];
@@ -364,8 +366,10 @@ export async function fetchAllActivities(
 	incomplete: boolean;
 	identityless?: number;
 	resumeToken?: string;
+	/** Trip ids on the first (newest) page read this run. */
+	headIds: string[];
 }> {
-	const { startToken, visitPage, budget } = options;
+	const { startToken, visitPage, budget, skipHeadIds } = options;
 	const seenContinuations = new Set(startToken ? [startToken] : []);
 	let resumeToken: string | undefined;
 	let truncated = false;
@@ -374,11 +378,21 @@ export async function fetchAllActivities(
 	const seenIds = new Set<string>();
 	let rawItemsSeen = 0;
 	let identityless = 0;
-	let nextPageToken = startToken;
+	// Fresh trips first: with a saved backlog position, reserve one bounded
+	// head read (the newest page, no token) before continuing the backlog,
+	// so new trips never wait behind older receipt work. The head page's
+	// own continuation is kept only as the restart point if the saved
+	// backlog token turns out to be dead.
+	let headPending = startToken !== undefined;
+	let headNextToken: string | undefined;
+	let firstPage = true;
+	let headIds: string[] = [];
+	let nextPageToken = headPending ? undefined : startToken;
 	let savedTokenRestarted = false;
 	const stopForBudget = (): false => {
 		truncated = true;
-		resumeToken = nextPageToken;
+		// A budget stop during the head read must not lose the backlog.
+		resumeToken = headPending ? startToken : nextPageToken;
 		return false;
 	};
 	const fetchPage = async (): Promise<boolean> => {
@@ -416,8 +430,12 @@ export async function fetchAllActivities(
 			!savedTokenRestarted
 		) {
 			savedTokenRestarted = true;
-			nextPageToken = undefined;
+			// The head page was already read this run; continue from its
+			// verified continuation rather than re-reading it.
+			nextPageToken = headNextToken;
+			if (!nextPageToken) return false;
 			seenContinuations.clear();
+			seenContinuations.add(nextPageToken);
 			return true;
 		}
 		if (
@@ -496,6 +514,7 @@ export async function fetchAllActivities(
 		incomplete ||= hasErrors;
 		const page = past.activities ?? [];
 		const pageStart = all.length;
+		const pageIds: string[] = [];
 		for (const activity of page) {
 			rawItemsSeen += 1;
 			const id = activityTripId(activity);
@@ -505,12 +524,38 @@ export async function fetchAllActivities(
 			} else if (!seenIds.has(id)) {
 				seenIds.add(id);
 				all.push(activity);
+				pageIds.push(id);
 			}
 		}
-		const outcome = await visitPage?.(all.slice(pageStart), token != null);
+		if (firstPage) {
+			firstPage = false;
+			headIds = pageIds;
+		}
+		// Head trips hydrated by an earlier sync in this cycle are not
+		// hydrated again; that is what lets the backlog make progress even
+		// when a full head page would consume the whole run budget. They
+		// stay in seenIds, so a boundary shift cannot duplicate them.
+		const toVisit =
+			headPending && skipHeadIds
+				? all.slice(pageStart).filter((activity) => {
+						const id = activityTripId(activity);
+						return !id || !skipHeadIds.has(id);
+					})
+				: all.slice(pageStart);
+		const outcome = await visitPage?.(toVisit, token != null);
 		// Replay this page if its details were only partly hydrated.
 		if (outcome === "budget") return stopForBudget();
 		if (outcome === "stop") return false;
+		if (headPending) {
+			headPending = false;
+			// The whole list fit in the head page; the backlog is a subset.
+			if (token == null) return false;
+			headNextToken = token;
+			seenContinuations.add(token);
+			nextPageToken = startToken;
+			await delay(PAGE_DELAY_MS);
+			return true;
+		}
 		if (token == null) {
 			return false;
 		}
@@ -538,6 +583,7 @@ export async function fetchAllActivities(
 		activities: all,
 		truncated,
 		incomplete,
+		headIds,
 		...(resumeToken ? { resumeToken } : {}),
 		...(identityless > 0 ? { identityless } : {}),
 	};
@@ -608,6 +654,13 @@ export async function collectAllStreams(
 		typeof cursor.next_page_token === "string"
 			? cursor.next_page_token
 			: undefined;
+	const skipHeadIds = new Set<string>(
+		startToken && Array.isArray(cursor?.fresh_ids)
+			? cursor.fresh_ids.filter((id): id is string => typeof id === "string")
+			: [],
+	);
+	// Trip ids fully hydrated for every requested stream this run.
+	const completedIds = new Set<string>();
 	const tripsRequired: string[] = [];
 	const tripsHydrated: string[] = [];
 	let tripsGap = false;
@@ -631,6 +684,8 @@ export async function collectAllStreams(
 				if (wantTrips) tripsUnattemptedForBudget = tripIds.length - index;
 				return "budget";
 			}
+			let tripDone = !wantTrips;
+			let receiptDone = !wantReceipts;
 			let getTrip: UberGetTripResult | undefined;
 			if (wantTrips && !tripsPaused) {
 				try {
@@ -658,6 +713,7 @@ export async function collectAllStreams(
 				if (record) {
 					await emitRecord("trips", record);
 					tripsHydrated.push(tripId);
+					tripDone = true;
 					saved = true;
 				}
 			}
@@ -688,9 +744,11 @@ export async function collectAllStreams(
 				const receipt = receiptRecord(tripId, fareBreakdown);
 				if (receipt) {
 					await emitRecord("receipts", receipt);
+					receiptDone = true;
 					saved = true;
 				}
 			}
+			if (tripDone && receiptDone) completedIds.add(tripId);
 
 			const isLast = index === tripIds.length - 1;
 			if (!(wantTrips && !tripsPaused) && !(wantReceipts && !receiptsPaused))
@@ -706,10 +764,12 @@ export async function collectAllStreams(
 		identityless = 0,
 		resumeToken,
 		truncated,
+		headIds,
 	} = await fetchAllActivities(fetchPath, delay, {
 		...(startToken ? { startToken } : {}),
 		visitPage: hydratePage,
 		budget,
+		skipHeadIds,
 	});
 
 	if (failedReceipts > 0) {
@@ -785,6 +845,9 @@ export async function collectAllStreams(
 	}
 	// A budget stop has a verified boundary. Failed reads retry from the
 	// incoming position. An exhausted walk clears any previous position.
+	// fresh_ids carries only head trips proven hydrated (this run or an
+	// earlier one in the cycle); a gap anywhere above suppresses STATE
+	// entirely, so the incoming position and its fresh_ids are retried.
 	if (
 		!incomplete &&
 		!tripsGap &&
@@ -796,7 +859,17 @@ export async function collectAllStreams(
 		await emit({
 			type: "STATE",
 			stream: checkpointStream,
-			cursor: resumeToken ? { next_page_token: resumeToken, streams } : {},
+			cursor: resumeToken
+				? {
+						next_page_token: resumeToken,
+						streams,
+						fresh_ids: headIds.length
+							? headIds.filter(
+									(id) => completedIds.has(id) || skipHeadIds.has(id),
+								)
+							: [...skipHeadIds],
+					}
+				: {},
 		});
 	}
 }
