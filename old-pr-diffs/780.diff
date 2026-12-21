@@ -1,0 +1,1446 @@
+diff --git a/connectors/github/events-contributions.test.ts b/connectors/github/events-contributions.test.ts
+index b0e9b799d9..5364a0ba53 100644
+--- a/connectors/github/events-contributions.test.ts
++++ b/connectors/github/events-contributions.test.ts
+@@ -197,7 +197,7 @@ test("collectEvents: emits one record per well-formed event and a STATE cursor",
+ 	assert.deepEqual(state?.cursor, { last_created_at: "2026-06-02T00:00:00Z" });
+ });
+ 
+-test("collectEvents: stops at the stored cursor without an upstream since param (emit-side incrementality)", async (t: TestContext) => {
++test("collectEvents: keeps a late event at the saved second without an upstream since param (emit-side incrementality)", async (t: TestContext) => {
+ 	installEventsFetch(t, [
+ 		[
+ 			eventItem("3", "WatchEvent", "2026-06-03T00:00:00Z"),
+@@ -212,7 +212,7 @@ test("collectEvents: stops at the stored cursor without an upstream since param
+ 
+ 	assert.deepEqual(
+ 		records.map((r) => r.data.id),
+-		["3"],
++		["3", "2"],
+ 	);
+ });
+ 
+diff --git a/connectors/github/index.ts b/connectors/github/index.ts
+index 52cb836a27..7c7ffa1f3c 100755
+--- a/connectors/github/index.ts
++++ b/connectors/github/index.ts
+@@ -1593,8 +1593,8 @@ async function emitGistsPage(
+  * GitHub.com's public events timeline returns at most 300 events from the
+  * past 30 days; older history is not available from GitHub to any caller.
+  * There is no `since` query param, so incrementality is emit-side: skip any
+- * event whose `created_at` is at or before the stored cursor rather than
+- * asking the API to filter. This limit is stated honestly in the manifest
++ * event whose `created_at` is strictly before the stored cursor. Events at
++ * the saved second keep their stable IDs when re-emitted, preserving late ties. This limit is stated honestly in the manifest
+  * description, not silently truncated.
+  */
+ const GITHUB_EVENTS_MAX_PAGES = 3;
+@@ -1615,7 +1615,7 @@ function emitEventsPage(
+ 	let droppedMalformed = 0;
+ 	const emitted: Promise<void>[] = [];
+ 	for (const e of items) {
+-		if (priorCreatedAt && e.created_at && e.created_at <= priorCreatedAt) {
++		if (priorCreatedAt && e.created_at && e.created_at < priorCreatedAt) {
+ 			return { droppedMalformed, emitted, latest, stop: true };
+ 		}
+ 		const rec = eventRecord(e);
+diff --git a/connectors/github/manifest.json b/connectors/github/manifest.json
+index cd87913df4..fb4cfc7a01 100644
+--- a/connectors/github/manifest.json
++++ b/connectors/github/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "github",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/github",
+-	"version": "0.7.11",
++	"version": "0.7.12",
+ 	"display_name": "GitHub",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/jellyfin/index.ts b/connectors/jellyfin/index.ts
+index 89b8221840..8aa6aad3b6 100644
+--- a/connectors/jellyfin/index.ts
++++ b/connectors/jellyfin/index.ts
+@@ -93,7 +93,9 @@ import {
+ // ─── Configuration ────────────────────────────────────────────────────────
+ 
+ let MAX_JSON_BYTES = 50 * 1024 * 1024; // 50MB per response (streaming byte cap, injectable for testing)
+-let MAX_PAGES_PER_STREAM = 1000; // Guard against infinite pagination (injectable for testing)
++// Jellyfin uses offsets over a mutable library with no stable snapshot. Bound
++// runaway enumeration if reordered results never reach the end.
++let MAX_PAGES_PER_STREAM = 1000;
+ 
+ // A bounded in-run retry budget can still end in a transient provider error.
+ // Keep those errors eligible for the runtime's cross-run recovery path while
+@@ -138,7 +140,7 @@ function validateBaseUrl(urlStr: string): URL {
+ 	const isLoopback =
+ 		url.hostname === "localhost" ||
+ 		url.hostname === "127.0.0.1" ||
+-		url.hostname === "::1";
++		url.hostname === "[::1]";
+ 	if (url.protocol === "http:" && !isLoopback) {
+ 		throw new Error("jellyfin_base_url_requires_https_non_loopback");
+ 	}
+@@ -352,7 +354,7 @@ async function jellyfinRequest<T>(
+ 				if (retryResult.value.status < 200 || retryResult.value.status >= 300) {
+ 					throw new Error(`jellyfin_http_${String(retryResult.value.status)}`);
+ 				}
+-				return JSON.parse(retryResult.value.body) as T;
++				return parseJellyfinJson<T>(retryResult.value.body);
+ 			}
+ 		}
+ 		throw new Error("jellyfin_auth_failed");
+@@ -360,7 +362,19 @@ async function jellyfinRequest<T>(
+ 	if (result.value.status < 200 || result.value.status >= 300) {
+ 		throw new Error(`jellyfin_http_${String(result.value.status)}`);
+ 	}
+-	return JSON.parse(result.value.body) as T;
++	return parseJellyfinJson<T>(result.value.body);
++}
++
++function parseJellyfinJson<T>(body: string): T {
++	try {
++		return JSON.parse(body) as T;
++	} catch {
++		throw createConnectorFailure(
++			"jellyfin_malformed_response",
++			"jellyfin_malformed_response: Jellyfin returned an unreadable response",
++			{ retryable: true },
++		);
++	}
+ }
+ 
+ interface AuthenticateByNameResult {
+@@ -862,15 +876,13 @@ async function fetchLibraries(
+ }
+ 
+ async function collectLibraries(
+-	conn: JellyfinConn,
++	views: readonly Record<string, unknown>[],
+ 	ctx: Pick<CollectContext, "emit" | "emitRecord" | "progress" | "state">,
+ 	now: string,
+ ): Promise<void> {
+ 	const { state, emitRecord, emit, progress } = ctx;
+-	await progress("Fetching Jellyfin libraries", { stream: "libraries" });
+ 
+ 	const libraryCursor = openLibraryCursor(state);
+-	const views = await fetchLibraries(conn);
+ 
+ 	for (const view of views) {
+ 		const rec = libraryRecord(view);
+@@ -911,7 +923,9 @@ async function collectItemsForLibrary(
+ 	let pageCount = 0;
+ 	let priorTotal: number | undefined;
+ 	let lastPageFingerprint: string | undefined; // Full ordered-ID fingerprint of the previous page
+-	let covered = 0;
++	// Repeated IDs can be emitted safely under stable IDs, but they cannot
++	// cover two distinct positions in the source's inventory.
++	const coveredIds = new Set<string>();
+ 
+ 	while (hasMore) {
+ 		// Guard against infinite pagination (max pages configurable for testing)
+@@ -961,15 +975,20 @@ async function collectItemsForLibrary(
+ 
+ 		for (const item of pageItems) {
+ 			const rec = itemRecord(item as Record<string, unknown>, libraryId);
+-			if (validateRecord("items", rec).ok) {
+-				covered += 1;
++			if (typeof rec.id === "string" && validateRecord("items", rec).ok) {
++				coveredIds.add(rec.id);
+ 			}
+ 			await emitRecord("items", rec);
+ 		}
+ 
+ 		lastPageFingerprint = currentPageFingerprint;
+ 
+-		startIndex += pageSize;
++		if (pageItems.length === 0 && startIndex < totalCount) {
++			throw new Error(
++				`jellyfin_pagination_non_advancing: library ${libraryId} returned an empty nonfinal page at offset ${startIndex}`,
++			);
++		}
++		startIndex += pageItems.length;
+ 		hasMore = startIndex < totalCount;
+ 		pageCount += 1;
+ 	}
+@@ -979,22 +998,21 @@ async function collectItemsForLibrary(
+ 	// stop above. A library that paginated at least once always has it; the
+ 	// `?? 0` only covers the unreachable no-page case (the loop runs at least
+ 	// once and throws when the field is missing).
+-	return { considered: priorTotal ?? 0, covered };
++	return { considered: priorTotal ?? 0, covered: coveredIds.size };
+ }
+ 
+ async function collectItems(
+ 	conn: JellyfinConn,
++	views: readonly Record<string, unknown>[],
+ 	ctx: Pick<CollectContext, "emit" | "emitRecord" | "progress" | "state">,
+ 	now: string,
+ ): Promise<void> {
+ 	const { state, emit, progress } = ctx;
+-	await progress("Fetching Jellyfin items", { stream: "items" });
+ 
+ 	if (!state.items || typeof state.items !== "object") {
+ 		state.items = {};
+ 	}
+ 
+-	const views = await fetchLibraries(conn);
+ 	let totalItemsCovered = 0;
+ 	let totalItemsConsidered = 0;
+ 
+@@ -1018,7 +1036,7 @@ async function collectItems(
+ 	// The denominator is the sum of each library's source-reported
+ 	// `TotalRecordCount`, measured at the pagination site and independent of what
+ 	// was emitted. `items` has no unchanged-suppression lane — every paged item is
+-	// emitted — so the schema-valid count is the honest covered numerator, and a
++	// emitted — so the distinct schema-valid count is the covered numerator, and a
+ 	// library that reported more items than it served reads partial rather than
+ 	// complete.
+ 	await emit(
+@@ -1040,7 +1058,7 @@ async function collectItems(
+ 	);
+ }
+ 
+-/** Map a collect() failure to a SKIP_RESULT reason for both streams. */
++/** Map a collect() failure to a SKIP_RESULT reason. */
+ function skipReasonFor(message: string): { reason: string; message: string } {
+ 	if (message === "jellyfin_auth_failed") {
+ 		return {
+@@ -1063,24 +1081,42 @@ function skipReasonFor(message: string): { reason: string; message: string } {
+ 		};
+ 	}
+ 	if (message.startsWith("jellyfin_http_")) {
+-		// HTTP errors during libraries fetch affect both; during items affect only items.
+-		// Since we can't easily distinguish, emit for both conservatively.
+ 		return {
+ 			reason: "jellyfin_http_error",
+ 			message: `Jellyfin HTTP error: ${message}`,
+ 		};
+ 	}
++	if (message.startsWith("jellyfin_malformed_response:")) {
++		return {
++			reason: "jellyfin_malformed_response",
++			message: "Jellyfin returned an unreadable response. Try again.",
++		};
++	}
+ 	return { reason: "jellyfin_error", message: `Jellyfin error: ${message}` };
+ }
+ 
+ async function emitErrorSkipResults(
+ 	emit: CollectContext["emit"],
++	streams: ReadonlySet<string>,
+ 	error: unknown,
+ ): Promise<void> {
+ 	const message = error instanceof Error ? error.message : String(error);
+ 	const { reason, message: skipMessage } = skipReasonFor(message);
+-	for (const stream of ["libraries", "items"]) {
+-		await emit({ type: "SKIP_RESULT", stream, reason, message: skipMessage });
++	for (const stream of streams) {
++		await emit({
++			type: "SKIP_RESULT",
++			stream,
++			reason,
++			message: skipMessage,
++			...(reason === "jellyfin_malformed_response"
++				? {
++						recovery_hint: {
++							action: "retry_by_runtime",
++							retryable: true,
++						} as const,
++					}
++				: {}),
++		});
+ 	}
+ }
+ 
+@@ -1208,6 +1244,9 @@ async function collect(ctx: CollectContext): Promise<void> {
+ 	// it hands to `resolveConnection` is shared run-wide rather than reset per
+ 	// stream/library/page.
+ 	const repairBudget = createRepairBudget();
++	const remaining = new Set(
++		["libraries", "items"].filter((stream) => requested.has(stream)),
++	);
+ 
+ 	try {
+ 		const conn = await resolveConnection(
+@@ -1220,14 +1259,23 @@ async function collect(ctx: CollectContext): Promise<void> {
+ 			repairBudget,
+ 		);
+ 
+-		if (requested.has("libraries")) {
+-			await collectLibraries(conn, ctx, now);
++		if (remaining.size === 0) return;
++		const firstStream = remaining.has("libraries") ? "libraries" : "items";
++		await progress(`Fetching Jellyfin ${firstStream}`, { stream: firstStream });
++		const views = await fetchLibraries(conn);
++		if (remaining.has("libraries")) {
++			await collectLibraries(views, ctx, now);
++			remaining.delete("libraries");
+ 		}
+-		if (requested.has("items")) {
+-			await collectItems(conn, ctx, now);
++		if (remaining.has("items")) {
++			if (firstStream !== "items") {
++				await progress("Fetching Jellyfin items", { stream: "items" });
++			}
++			await collectItems(conn, views, ctx, now);
++			remaining.delete("items");
+ 		}
+ 	} catch (error) {
+-		await emitErrorSkipResults(emit, error);
++		await emitErrorSkipResults(emit, remaining, error);
+ 		throw error;
+ 	}
+ }
+diff --git a/connectors/jellyfin/integration.test.ts b/connectors/jellyfin/integration.test.ts
+index 0be8dce2ec..ca3f71a714 100644
+--- a/connectors/jellyfin/integration.test.ts
++++ b/connectors/jellyfin/integration.test.ts
+@@ -281,10 +281,10 @@ class FakeJellyfinServer {
+ 							}));
+ 							res.writeHead(200);
+ 							res.end(JSON.stringify({ Items: items, TotalRecordCount: 100 }));
+-						} else if (startIndex === 500) {
++						} else if (startIndex === 50) {
+ 							const items = Array.from({ length: 50 }, (_, i) => ({
+-								Id: `item-${500 + i}`,
+-								Name: `Item ${500 + i}`,
++								Id: `item-${50 + i}`,
++								Name: `Item ${50 + i}`,
+ 								Type: "Movie",
+ 								UserData: { PlayCount: 0, Played: false },
+ 							}));
+@@ -421,6 +421,7 @@ test("e2e: items coverage declares the server-reported TotalRecordCount as the d
+ 		// The denominator is the server's own inventory size, not the emit count:
+ 		// the fake server reports 100 and serves 100 across two pages.
+ 		assert.equal(coverage.considered, 100);
++		assert.equal(coverage.covered, 100);
+ 		assert.equal(
+ 			coverage.covered,
+ 			records.filter((r) => r.stream === "items").length,
+diff --git a/connectors/jellyfin/manifest.json b/connectors/jellyfin/manifest.json
+index d6d6135e3a..a8ecdc87cb 100644
+--- a/connectors/jellyfin/manifest.json
++++ b/connectors/jellyfin/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "jellyfin",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
+-	"version": "0.2.27",
++	"version": "0.2.28",
+ 	"display_name": "Jellyfin",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -250,6 +250,7 @@
+ 		"jellyfin_auth_failed": "Your Jellyfin API key or token was rejected",
+ 		"jellyfin_error": "We hit a problem talking to your Jellyfin server",
+ 		"jellyfin_http_error": "We hit a network problem talking to your Jellyfin server",
++		"jellyfin_malformed_response": "Jellyfin returned an unreadable response. Try again.",
+ 		"jellyfin_missing_credentials": "Jellyfin needs a server URL and API key to connect"
+ 	}
+ }
+diff --git a/connectors/jellyfin/mutation.test.ts b/connectors/jellyfin/mutation.test.ts
+index b7cdf97b8b..93529eed78 100644
+--- a/connectors/jellyfin/mutation.test.ts
++++ b/connectors/jellyfin/mutation.test.ts
+@@ -257,8 +257,9 @@ test("mutation: repeated-page detection catches non-advancing pagination", async
+ });
+ 
+ test("mutation: max-pages guard is testable with injected config", async () => {
+-	// Create server that returns empty pages with huge claimed total
+-	const emptyPagingServer = new (class {
++	// Create a server that advances one row per page with a huge reported total
++	const offsets: Array<string | null> = [];
++	const shortPagingServer = new (class {
+ 		private server: any;
+ 		private port = 0;
+ 
+@@ -295,10 +296,19 @@ test("mutation: max-pages guard is testable with injected config", async () => {
+ 						}
+ 
+ 						if (path.includes("/Users/user-123/Items")) {
+-							// Empty items but claim 1 million total (forces pagination loop)
++							// Nonempty short pages advance until the configured cap.
++							const offset = new URL(path, "http://localhost").searchParams.get(
++								"StartIndex",
++							);
++							offsets.push(offset);
+ 							res.writeHead(200);
+ 							res.end(
+-								JSON.stringify({ Items: [], TotalRecordCount: 1_000_000 }),
++								JSON.stringify({
++									Items: [
++										{ Id: `item-${offset}`, Name: "Test", Type: "Movie" },
++									],
++									TotalRecordCount: 1_000_000,
++								}),
+ 							);
+ 							return;
+ 						}
+@@ -328,7 +338,7 @@ test("mutation: max-pages guard is testable with injected config", async () => {
+ 		}
+ 	})();
+ 
+-	const pagingUrl = await emptyPagingServer.start();
++	const pagingUrl = await shortPagingServer.start();
+ 
+ 	try {
+ 		// Set low max pages (3) for fast test
+@@ -348,13 +358,14 @@ test("mutation: max-pages guard is testable with injected config", async () => {
+ 		});
+ 
+ 		assert.ok(threwError, "Max-page guard must fire on excessive pagination");
++		assert.deepEqual(offsets, ["0", "1", "2"]);
+ 		assert.ok(
+ 			errorMsg.includes("max_pages"),
+ 			`Expected max-pages error, got: ${errorMsg}`,
+ 		);
+ 	} finally {
+ 		__setMaxPagesPerStream(1000); // Restore
+-		await emptyPagingServer.stop();
++		await shortPagingServer.stop();
+ 	}
+ });
+ 
+diff --git a/connectors/jellyfin/reauth-budget.test.ts b/connectors/jellyfin/reauth-budget.test.ts
+index 9b440de907..35804651d9 100644
+--- a/connectors/jellyfin/reauth-budget.test.ts
++++ b/connectors/jellyfin/reauth-budget.test.ts
+@@ -120,13 +120,19 @@ class FakeJellyfinRepeatedRevocationServer {
+ 	private revoked = false;
+ 	private readonly libraryCount: number;
+ 	private readonly pagesPerLibrary: number;
++	private readonly rejectInitialViews: boolean;
+ 	private readonly itemsPerPage = 10;
+ 	readonly authCalls: string[] = [];
+ 	readonly itemsRequestOutcomes: Array<{ path: string; status: number }> = [];
+ 
+-	constructor(libraryCount: number, pagesPerLibrary: number) {
++	constructor(
++		libraryCount: number,
++		pagesPerLibrary: number,
++		rejectInitialViews = false,
++	) {
+ 		this.libraryCount = libraryCount;
+ 		this.pagesPerLibrary = pagesPerLibrary;
++		this.rejectInitialViews = rejectInitialViews;
+ 	}
+ 
+ 	start(): Promise<string> {
+@@ -179,7 +185,11 @@ class FakeJellyfinRepeatedRevocationServer {
+ 
+ 		if (path === "/Users/user-alice-1/Views") {
+ 			const presented = headers["x-emby-token"] ?? "";
+-			if (presented !== this.currentToken || this.revoked) {
++			if (
++				presented !== this.currentToken ||
++				this.revoked ||
++				(this.rejectInitialViews && this.tokenCounter === 1)
++			) {
+ 				this.itemsRequestOutcomes.push({ path, status: 401 });
+ 				res.writeHead(401);
+ 				res.end("Unauthorized");
+@@ -316,14 +326,10 @@ test("discriminating oracle: repeated revocation across 3 libraries x 4 pages tr
+ });
+ 
+ test("cross-stream budget: a self-heal spent during the libraries stream is not available again during the items stream", async () => {
+-	// libraryCount=1, pagesPerLibrary=1: Views 401s once (spending the budget's
+-	// one self-heal), succeeds on retry with the fresh token, then that fresh
+-	// token is immediately revoked. The items stream's own fetchLibraries call
+-	// (a second Views request) and its item page request both hit that same
+-	// revoked token — with a per-call (not run-scoped) budget, each of those
+-	// would independently re-authenticate. With the shared budget, they must
+-	// not: they exhaust it and fail.
+-	const server = new FakeJellyfinRepeatedRevocationServer(1, 1);
++	// Reject the first Views request so the recovery budget is spent in
++	// libraries. Revoke the repaired token after Views; the first Items
++	// request must then fail instead of receiving another automated login.
++	const server = new FakeJellyfinRepeatedRevocationServer(1, 1, true);
+ 	const baseUrl = await server.start();
+ 
+ 	try {
+@@ -338,16 +344,13 @@ test("cross-stream budget: a self-heal spent during the libraries stream is not
+ 			streams: [{ name: "libraries" }, { name: "items" }],
+ 		});
+ 
+-		await assert.rejects(() => collect(ctx));
+-
+-		// Sign-in (1) + the single self-heal the shared budget allows (1) = 2.
+-		// If the budget were per-stream or per-call instead of run-scoped, the
+-		// items stream's independent fetchLibraries + item-page 401s would each
+-		// spend their own self-heal, driving this well past 2.
+-		assert.ok(
+-			server.authCalls.length <= 2,
+-			`budget must be shared across streams, not reset per stream (<=2 total logins), got ${server.authCalls.length}`,
++		await assert.rejects(() => collect(ctx), /jellyfin_auth_failed/);
++		assert.deepEqual(
++			server.itemsRequestOutcomes.map(({ status }) => status),
++			[401, 200, 401],
+ 		);
++		assert.match(server.itemsRequestOutcomes.at(-1)?.path ?? "", /\/Items\?/);
++		assert.equal(server.authCalls.length, 2);
+ 	} finally {
+ 		await server.stop();
+ 	}
+diff --git a/connectors/jellyfin/regression.test.ts b/connectors/jellyfin/regression.test.ts
+index 19661ea454..6ff76d7fbd 100644
+--- a/connectors/jellyfin/regression.test.ts
++++ b/connectors/jellyfin/regression.test.ts
+@@ -84,7 +84,9 @@ function startPagedServer(
+ 	pageForStartIndex: (startIndex: number) => {
+ 		items: { Id: string; Name: string }[];
+ 		total: number;
++		raw?: string;
+ 	},
++	options: { onViews?: () => void } = {},
+ ): Promise<{ stop: () => Promise<void>; url: Promise<string> }> {
+ 	let server: any;
+ 	let port = 0;
+@@ -112,6 +114,7 @@ function startPagedServer(
+ 			}
+ 
+ 			if (path === "/Users/user-123/Views") {
++				options.onViews?.();
+ 				res.writeHead(200);
+ 				res.end(JSON.stringify({ Items: [{ Id: "lib1", Name: "Lib1" }] }));
+ 				return;
+@@ -123,9 +126,11 @@ function startPagedServer(
+ 					url.searchParams.get("StartIndex") || "0",
+ 					10,
+ 				);
+-				const { items, total } = pageForStartIndex(startIndex);
++				const { items, total, raw } = pageForStartIndex(startIndex);
+ 				res.writeHead(200);
+-				res.end(JSON.stringify({ Items: items, TotalRecordCount: total }));
++				res.end(
++					raw ?? JSON.stringify({ Items: items, TotalRecordCount: total }),
++				);
+ 				return;
+ 			}
+ 
+@@ -280,7 +285,7 @@ test("regression: distinct pages that happen to share a first item ID must still
+ 		let threwError = false;
+ 		let errorMsg = "";
+ 
+-		const { ctx, records } = makeContext({
++		const { ctx, records, messages } = makeContext({
+ 			credentials: { base_url: baseUrl, secret: "test-key" },
+ 			streams: [{ name: "items" }],
+ 		});
+@@ -300,7 +305,147 @@ test("regression: distinct pages that happen to share a first item ID must still
+ 			1000,
+ 			`Should emit all 1000 items, got ${itemRecords.length}`,
+ 		);
++		const coverage = messages.find(
++			(
++				message,
++			): message is Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }> =>
++				message.type === "DETAIL_COVERAGE" && message.stream === "items",
++		);
++		assert.equal(
++			coverage?.covered,
++			999,
++			"the repeated ID cannot prove a distinct item",
++		);
+ 	} finally {
+ 		await server.stop();
+ 	}
+ });
++
++test("a short nonfinal Jellyfin page advances by rows returned", async () => {
++	const offsets: number[] = [];
++	const server = await startPagedServer((offset) => {
++		offsets.push(offset);
++		return {
++			items: (offset === 0
++				? ["one"]
++				: offset === 1
++					? ["two", "three"]
++					: []
++			).map((id) => ({ Id: id, Name: id })),
++			total: 3,
++		};
++	});
++	try {
++		const { ctx, records } = makeContext({
++			credentials: { base_url: await server.url, secret: "synthetic-test-key" },
++			streams: [{ name: "items" }],
++		});
++		await collect(ctx);
++		assert.deepEqual(offsets, [0, 1]);
++		assert.equal(records.length, 3);
++	} finally {
++		await server.stop();
++	}
++});
++
++test("an empty nonfinal page fails and does not skip already-covered libraries", async () => {
++	const server = await startPagedServer(() => ({ items: [], total: 1 }));
++	try {
++		const { ctx, messages } = makeContext({
++			credentials: { base_url: await server.url, secret: "synthetic-test-key" },
++			streams: [{ name: "libraries" }, { name: "items" }],
++		});
++		await assert.rejects(collect(ctx), /empty nonfinal page/);
++		assert.deepEqual(
++			messages.filter((m) => m.type === "SKIP_RESULT").map((m) => m.stream),
++			["items"],
++		);
++	} finally {
++		await server.stop();
++	}
++});
++
++test("a run shares the Views fetch and only an unreadable items reply is retryable", async () => {
++	let views = 0;
++	const server = await startPagedServer(
++		() => ({ items: [], total: 0, raw: "<unreadable provider fixture>" }),
++		{
++			onViews: () => {
++				views += 1;
++			},
++		},
++	);
++	try {
++		const { ctx, messages } = makeContext({
++			credentials: { base_url: await server.url, secret: "synthetic-test-key" },
++			streams: [{ name: "libraries" }, { name: "items" }],
++		});
++		await assert.rejects(collect(ctx), /jellyfin_malformed_response/);
++		assert.equal(views, 1);
++		const skipped = messages.filter((msg) => msg.type === "SKIP_RESULT");
++		assert.equal(skipped.length, 1);
++		assert.equal(skipped[0]?.stream, "items");
++		assert.equal(skipped[0]?.reason, "jellyfin_malformed_response");
++		assert.deepEqual(skipped[0]?.recovery_hint, {
++			action: "retry_by_runtime",
++			retryable: true,
++		});
++	} finally {
++		await server.stop();
++	}
++});
++
++test("plain HTTP is allowed on the bracketed IPv6 loopback", async (t) => {
++	const fetch = t.mock.method(globalThis, "fetch", async (input: URL) => {
++		const url = new URL(input);
++		assert.equal(url.origin, "http://[::1]:8096");
++		if (url.pathname === "/System/Info")
++			return Response.json({
++				Id: "server",
++				ServerName: "Synthetic",
++				Version: "10.11.11",
++			});
++		if (url.pathname === "/Users")
++			return Response.json([{ Id: "user-123", Name: "Test" }]);
++		if (url.pathname === "/Users/Me") return Response.json({ Id: "user-123" });
++		assert.equal(url.pathname, "/Users/user-123/Views");
++		return Response.json({ Items: [{ Id: "lib1", Name: "Library" }] });
++	});
++	const { ctx, records } = makeContext({
++		credentials: {
++			base_url: "http://[::1]:8096",
++			secret: "synthetic-test-key",
++		},
++		streams: [{ name: "libraries" }],
++	});
++	await collect(ctx);
++	assert.ok(fetch.mock.callCount() >= 2);
++	assert.equal(records.length, 1);
++});
++
++test("malformed Jellyfin sign-in sends credentials once and is not retryable", async (t) => {
++	const fetch = t.mock.method(
++		globalThis,
++		"fetch",
++		async (input: string, init?: RequestInit) => {
++			assert.equal(new URL(input).pathname, "/Users/AuthenticateByName");
++			assert.equal(init?.method, "POST");
++			return new Response("{malformed");
++		},
++	);
++	const { ctx, messages } = makeContext({
++		credentials: {
++			base_url: "http://127.0.0.1:8096",
++			username: "synthetic-test-user",
++			password: "synthetic-test-password",
++		},
++		streams: [{ name: "libraries" }],
++	});
++	await assert.rejects(collect(ctx), {
++		message:
++			/jellyfin_session_failed: jellyfin_authenticate_by_name_response_malformed/,
++		retryable: false,
++	});
++	assert.equal(fetch.mock.callCount(), 1);
++	assert.ok(!messages.some((message) => message.type === "STATE"));
++});
+diff --git a/connectors/youtube/browser-protocol.test.ts b/connectors/youtube/browser-protocol.test.ts
+index 3c7842a14d..a31f4a9aec 100644
+--- a/connectors/youtube/browser-protocol.test.ts
++++ b/connectors/youtube/browser-protocol.test.ts
+@@ -37,6 +37,90 @@ test("mobile history navigation failure does not claim it read a prefix", async
+ 	]);
+ });
+ 
++test("mobile history keeps later pages and original positions after an unreadable row", async () => {
++	const output: Record<string, unknown>[] = [];
++	const records: Record<string, unknown>[] = [];
++	const tokens: string[] = [];
++	const record = (id: string) => ({
++		video_id: id,
++		video_url: `https://www.youtube.com/watch?v=${id}`,
++		watched_date_label: "Today",
++	});
++	const ctx = {
++		requested: new Map([["watch_history", {}]]),
++		page: {
++			goto: async () => undefined,
++			waitForFunction: async () => ({
++				jsonValue: async () => "content",
++				dispose: async () => undefined,
++			}),
++			evaluate: async (
++				fn: { name: string },
++				arg?: { mode?: string; token?: string },
++			) => {
++				if (fn.name === "hasYoutubeSessionOnCurrentPage") return true;
++				if (fn.name === "readListEnd")
++					return { pageBlocked: false, verifiedEmpty: false };
++				if (fn.name !== "readHistoryApiPage") return [2026, 11, 7];
++				const continuation = arg?.mode === "continue";
++				if (continuation && arg?.token) tokens.push(arg.token);
++				return continuation
++					? {
++							ok: true,
++							signedIn: true,
++							evidence: { recognized: true, hasContinuation: false },
++							rows: [record("ccccccccccc")],
++							rowPositions: [0],
++							videoItems: 1,
++							skippedItems: 0,
++						}
++					: {
++							ok: true,
++							signedIn: true,
++							evidence: {
++								recognized: true,
++								hasContinuation: true,
++								nextContinuation: "next-page",
++							},
++							rows: [record("aaaaaaaaaaa"), record("bbbbbbbbbbb")],
++							rowPositions: [0, 2],
++							videoItems: 3,
++							skippedItems: 0,
++						};
++			},
++		},
++		emit: async (message: Record<string, unknown>) => {
++			output.push(message);
++		},
++		emitRecord: async (_stream: string, data: Record<string, unknown>) => {
++			records.push(data);
++		},
++		progress: async () => undefined,
++	} as unknown as Parameters<typeof collectYoutubeHistoryPageShim>[0];
++	await collectYoutubeHistoryPageShim(ctx);
++	assert.deepEqual(tokens, ["next-page"]);
++	assert.deepEqual(
++		records.map((row) => [row.video_id, row.position]),
++		[
++			["aaaaaaaaaaa", 0],
++			["bbbbbbbbbbb", 2],
++			["ccccccccccc", 3],
++		],
++	);
++	assert.equal(
++		output.some((message) => message.type === "STATE"),
++		false,
++	);
++	assert.equal(
++		output.some(
++			(message) =>
++				message.type === "SKIP_RESULT" &&
++				String(message.message).includes("rows_unparsed"),
++		),
++		true,
++	);
++});
++
+ const card =
+ 	'<yt-lockup-view-model class="content-id-abc123XYZ0"><a href="/watch?v=abc123XYZ0"></a><h3 title="Real title"></h3><span aria-label="Go to channel Creator"></span><span class="ytBadgeShapeText">4:30</span></yt-lockup-view-model>';
+ const pages: Record<string, string> = {
+diff --git a/connectors/youtube/history-api.test.ts b/connectors/youtube/history-api.test.ts
+index 88448abe2a..fd071d206d 100644
+--- a/connectors/youtube/history-api.test.ts
++++ b/connectors/youtube/history-api.test.ts
+@@ -432,3 +432,25 @@ test("history video entries outside a dated section are counted, so the walk can
+ 		["aaaaaaaaaaa"],
+ 	);
+ });
++
++test("history page retains source positions around an unreadable video", async () => {
++	const { value } = await inPage(
++		{
++			ytInitialData: initialData([
++				section("Today", [
++					lockup("aaaaaaaaaaa"),
++					videoRenderer("invalid"),
++					videoRenderer("bbbbbbbbbbb"),
++				]),
++				next("t1"),
++			]),
++		},
++		() => readHistoryApiPage({ mode: "bootstrap" }),
++	);
++	assert.deepEqual(
++		value.rows.map((row) => row.video_id),
++		["aaaaaaaaaaa", "bbbbbbbbbbb"],
++	);
++	assert.equal(value.videoItems, 3);
++	assert.deepEqual(value.rowPositions, [0, 2]);
++});
+diff --git a/connectors/youtube/history-api.ts b/connectors/youtube/history-api.ts
+index 0049a651c9..32cf526551 100644
+--- a/connectors/youtube/history-api.ts
++++ b/connectors/youtube/history-api.ts
+@@ -11,8 +11,8 @@
+  * itself sends. The first page is the page-load data (`ytInitialData`).
+  *
+  * Rows and end evidence come from the same response, so every row is
+- * accounted for: a page is usable only when each video entry in its item
+- * sections parsed. The continuation facts come from the shared
++ * accounted for: parsed rows retain their source positions, and a page with
++ * an unreadable video cannot prove complete history. The continuation facts come from the shared
+  * `HISTORY_RESPONSE_EVIDENCE_SOURCE` parser that Desktop uses.
+  *
+  * Like page-evidence.ts, the page code is one string, so the function sent to
+@@ -53,6 +53,8 @@ export interface HistoryApiPage {
+ 	readonly evidence: HistoryResponseEvidence | null;
+ 	/** Parsed videos in page order, each with its section's date label. */
+ 	readonly rows: readonly BrowserVideo[];
++	/** Zero-based source video positions, excluding non-video entries. */
++	readonly rowPositions: readonly number[];
+ 	/** Video entries found in the page's item sections. */
+ 	readonly videoItems: number;
+ 	/** Entries that are not single videos (Shorts shelves, messages). */
+@@ -189,6 +191,7 @@ const HISTORY_API_FUNCTION = String.raw`async (request) => {
+ 	const UNSECTIONED_SKIPPED = new Set(["shortsLockupViewModel", "reelItemRenderer"]);
+ 	const readRows = (root) => {
+ 		const rows = [];
++		const rowPositions = [];
+ 		let videoItems = 0;
+ 		let skippedItems = 0;
+ 		let visited = 0;
+@@ -215,8 +218,11 @@ const HISTORY_API_FUNCTION = String.raw`async (request) => {
+ 						skippedItems += 1;
+ 						continue;
+ 					}
++					if (parsed) {
++						rows.push(parsed);
++						rowPositions.push(videoItems);
++					}
+ 					videoItems += 1;
+-					if (parsed) rows.push(parsed);
+ 				}
+ 				return;
+ 			}
+@@ -236,10 +242,10 @@ const HISTORY_API_FUNCTION = String.raw`async (request) => {
+ 			}
+ 		};
+ 		visit(root);
+-		return { rows, videoItems, skippedItems, bounded: visited <= 20000 };
++		return { rows, rowPositions, videoItems, skippedItems, bounded: visited <= 20000 };
+ 	};
+ 	const failed = (failure, status = null) => ({
+-		ok: false, failure, status, signedIn: false, evidence: null, rows: [], videoItems: 0, skippedItems: 0,
++		ok: false, failure, status, signedIn: false, evidence: null, rows: [], rowPositions: [], videoItems: 0, skippedItems: 0,
+ 	});
+ 	const page = (data, requestedToken, status) => {
+ 		const read = readRows(data);
+@@ -260,6 +266,7 @@ const HISTORY_API_FUNCTION = String.raw`async (request) => {
+ 				new Set(),
+ 			),
+ 			rows: read.rows,
++			rowPositions: read.rowPositions,
+ 			videoItems: read.videoItems,
+ 			skippedItems: read.skippedItems,
+ 		};
+diff --git a/connectors/youtube/index.test.ts b/connectors/youtube/index.test.ts
+index 8edfb1fc9e..2de014887a 100644
+--- a/connectors/youtube/index.test.ts
++++ b/connectors/youtube/index.test.ts
+@@ -862,7 +862,7 @@ test("a parsed suffix cannot checkpoint across a malformed history card", async
+ 	const sourceItems = Array.from({ length: 10 }, (_, index) => ({
+ 		lockupViewModel: { contentId: `v${index}` },
+ 	}));
+-	const { messages } = await collectFromDocuments(
++	const { messages, records } = await collectFromDocuments(
+ 		() =>
+ 			`<ytd-item-section-renderer>${rows}</ytd-item-section-renderer>${pageData(tabbedData({ sectionListRenderer: { contents: sourceItems } }))}`,
+ 		["watch_history"],
+@@ -875,6 +875,11 @@ test("a parsed suffix cannot checkpoint across a malformed history card", async
+ 	const state = messages.find((message) => message.type === "STATE")
+ 		?.cursor as Record<string, unknown>;
+ 	assert.equal(state?.complete, false);
++	assert.equal(state?.position, 4);
++	assert.equal(
++		records.get("watch_history")?.find((record) => record.video_id === "v9")?.position,
++		9,
++	);
+ 	assert.equal(
+ 		state?.backfill_anchor_id,
+ 		`v4|unresolved:${collectionDate}:unknown-section`,
+@@ -885,6 +890,32 @@ test("a parsed suffix cannot checkpoint across a malformed history card", async
+ 	);
+ });
+ 
++test("history salvages later batches after an unreadable first card without checkpointing", async () => {
++	const ids = Array.from({ length: 52 }, (_, index) => `v${index}`);
++	const rows = ids
++		.map((id, index) =>
++			index === 0
++				? `<yt-lockup-view-model><h3>hydrating</h3></yt-lockup-view-model>`
++				: `<yt-lockup-view-model><a href="/watch?v=${id}"></a><h3>${id}</h3></yt-lockup-view-model>`,
++		)
++		.join("");
++	const { messages, records, outcome } = await collectFromDocuments(
++		() =>
++			`<ytd-item-section-renderer>${resolvedHistoryHeader}${rows}</ytd-item-section-renderer>${historyBootstrap(ids)}${END_OF_LIST}`,
++		["watch_history"],
++	);
++
++	assert.deepEqual(
++		records.get("watch_history")?.map((record) => [
++			record.video_id,
++			record.position,
++		]),
++		ids.slice(1).map((id, index) => [id, index + 1]),
++	);
++	assert.deepEqual(outcome("watch_history"), ["stream_collection_failed"]);
++	assert.equal(messages.some((message) => message.type === "STATE"), false);
++});
++
+ test("a complete HTML bootstrap ends a resumed cursor with no unread suffix", async () => {
+ 	const rows = Array.from(
+ 		{ length: 3 },
+diff --git a/connectors/youtube/index.ts b/connectors/youtube/index.ts
+index 4a9d2c02e4..a909e9ad90 100644
+--- a/connectors/youtube/index.ts
++++ b/connectors/youtube/index.ts
+@@ -36,7 +36,8 @@ import {
+ 	type ListKind,
+ 	type ListEndRequest,
+ 	type HistoryResponseEvidence,
+-	readListEnd, requirePlaylistListId,
++	readListEnd,
++	requirePlaylistListId,
+ 	readPageReadiness,
+ } from "./page-evidence.ts";
+ import { validateRecord } from "./schemas.ts";
+@@ -80,8 +81,15 @@ type CoverageFact = {
+ };
+ 
+ export async function youtubeRecordId(value: string): Promise<string> {
+-	const digest = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+-	return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 24);
++	const digest = await globalThis.crypto.subtle.digest(
++		"SHA-256",
++		new TextEncoder().encode(value),
++	);
++	return Array.from(new Uint8Array(digest), (byte) =>
++		byte.toString(16).padStart(2, "0"),
++	)
++		.join("")
++		.slice(0, 24);
+ }
+ 
+ export function videoIdentity(video: BrowserVideo): string {
+@@ -97,10 +105,7 @@ export function historyIdentity(
+ 	dateReference: Date,
+ ): string {
+ 	const label = video.watched_date_label ?? null;
+-	const watchedDate = resolveWatchedDate(
+-		label,
+-		dateReference,
+-	);
++	const watchedDate = resolveWatchedDate(label, dateReference);
+ 	if (watchedDate) return `${videoIdentity(video)}|${watchedDate}`;
+ 	const sectionLabel = label
+ 		?.normalize("NFKC")
+@@ -223,16 +228,15 @@ class HistoryResponseTracker {
+ 	}
+ 
+ 	private enqueue(response: Response, version: number): void {
+-		this.pending = this.pending
+-			.then(async () => {
+-				try {
+-					await this.inspect(response);
+-				} catch {
+-					// Keep the response chain alive when one body cannot be inspected.
+-				} finally {
+-					this.processedVersion = Math.max(this.processedVersion, version);
+-				}
+-			});
++		this.pending = this.pending.then(async () => {
++			try {
++				await this.inspect(response);
++			} catch {
++				// Keep the response chain alive when one body cannot be inspected.
++			} finally {
++				this.processedVersion = Math.max(this.processedVersion, version);
++			}
++		});
+ 	}
+ 
+ 	private async inspect(response: Response): Promise<void> {
+@@ -1081,6 +1085,7 @@ async function readHistoryVideoList(
+ 	let parsedCount = 0;
+ 	let dedupedCount = 0;
+ 	let lastAccounted: BrowserVideo | null = null;
++	let lastAccountedPosition = 0;
+ 	let stopReason = "unproven-end";
+ 	let sourceEnded = false;
+ 	let verifiedEmpty = false;
+@@ -1146,7 +1151,7 @@ async function readHistoryVideoList(
+ 			}
+ 			if (totalRows === 0) {
+ 				const emptyEvidence = exhaustionEvidence(currentEnd, 0, false);
+-				if (emptyEvidence.kind === "page-data-empty") {
++				if (!parseGap && emptyEvidence.kind === "page-data-empty") {
+ 					verifiedEmpty = true;
+ 					sourceEnded = true;
+ 					evidence = emptyEvidence;
+@@ -1156,7 +1161,7 @@ async function readHistoryVideoList(
+ 				stopReason = "empty-unproven";
+ 				break;
+ 			}
+-			if (resumeAnchor && !resumeAnchorFound) {
++			if (!parseGap && resumeAnchor && !resumeAnchorFound) {
+ 				// The saved boundary was deleted or moved out of this traversal.
+ 				// Restart from the head and reconcile every visible row; never treat
+ 				// a missing anchor as permission to skip an unknown prefix.
+@@ -1168,8 +1173,18 @@ async function readHistoryVideoList(
+ 				lastAccounted = null;
+ 				continue;
+ 			}
+-			const end = exhaustionEvidence(currentEnd, parsedCount, false);
+-			if (end.kind !== "unproven" && parsedCount === totalRows) {
++			// The rendered boundary can stop further scrolling, but the walk
++			// cannot prove complete if one of those slots did not parse.
++			const end = exhaustionEvidence(
++				currentEnd,
++				parseGap ? offset : parsedCount,
++				false,
++			);
++			if (parseGap && offset === totalRows && end.kind !== "unproven") {
++				stopReason = "parse-gap";
++				break;
++			}
++			if (!parseGap && end.kind !== "unproven" && parsedCount === totalRows) {
+ 				sourceEnded = true;
+ 				evidence = end;
+ 				stopReason = "source-end";
+@@ -1208,7 +1223,7 @@ async function readHistoryVideoList(
+ 				stopReason = "continuation-cycle";
+ 				break;
+ 			}
+-			if (afterScroll && parsedCount === afterScroll.totalRows) {
++			if (!parseGap && afterScroll && parsedCount === afterScroll.totalRows) {
+ 				const refreshedEnd = exhaustionEvidence(currentEnd, parsedCount, false);
+ 				if (refreshedEnd.kind !== "unproven") {
+ 					sourceEnded = true;
+@@ -1248,12 +1263,15 @@ async function readHistoryVideoList(
+ 			if (!video) {
+ 				parseGap = true;
+ 				stopReason = "parse-gap";
+-				break;
++				scannedCount += 1;
++				offset += 1;
++				continue;
+ 			}
+ 			const position = offset;
+ 			const key = identityForVideo(video);
+ 			const matchesResumeAnchor =
+-				key === resumeAnchor || videoIdentity(video) === resumeAnchor;
++				!parseGap &&
++				(key === resumeAnchor || videoIdentity(video) === resumeAnchor);
+ 			if (resumeAnchor && !resumeAnchorFound && !matchesResumeAnchor) {
+ 				if (rowsSeen.has(key)) {
+ 					dedupedCount += 1;
+@@ -1280,12 +1298,15 @@ async function readHistoryVideoList(
+ 			// Before a movable saved identity is found, every observed row belongs
+ 			// to head reconciliation. Upsert the full prefix; never infer delivery
+ 			// from its position above that identity.
+-			lastAccounted = video;
++			// Preserve the resume checkpoint at the last row before the gap.
++			if (!parseGap) {
++				lastAccounted = video;
++				lastAccountedPosition = position;
++			}
+ 			parsedCount += 1;
+ 			scannedCount += 1;
+ 			offset += 1;
+ 		}
+-		if (parseGap) break;
+ 	}
+ 	let stableEnd = false;
+ 	for (let refresh = 0; refresh < 3; refresh += 1) {
+@@ -1358,7 +1379,7 @@ async function readHistoryVideoList(
+ 				? identityForVideo(lastAccounted)
+ 				: null,
+ 		phase,
+-		...(lastAccounted ? { checkpointPosition: Math.max(0, offset - 1) } : {}),
++		...(lastAccounted ? { checkpointPosition: lastAccountedPosition } : {}),
+ 		headAnchorIds,
+ 		historyDiagnostics: {
+ 			...responseTracker.diagnostics,
+@@ -1975,12 +1996,17 @@ export async function collectYoutubeBrowser(
+ 						playlist.url,
+ 						"playlist_items",
+ 					);
+-					playlistItemsEmptyProven = playlistItemsEmptyProven &&
+-						result !== null && result.exhausted && result.items.length === 0;
++					playlistItemsEmptyProven =
++						playlistItemsEmptyProven &&
++						result !== null &&
++						result.exhausted &&
++						result.items.length === 0;
+ 					if (result) {
+ 						for (const video of result.items) {
+ 							await emit("playlist_items", {
+-								id: await youtubeRecordId(`playlist_item|${playlist.id}|${videoIdentity(video)}`),
++								id: await youtubeRecordId(
++									`playlist_item|${playlist.id}|${videoIdentity(video)}`,
++								),
+ 								playlist_id: playlist.id,
+ 								...videoFields(video),
+ 							});
+@@ -2001,8 +2027,12 @@ export async function collectYoutubeBrowser(
+ 			if (requested.has(stream))
+ 				await emitVerifiedEmptyState(ctx, stream, capturedAt);
+ 	}
+-	if (!playlistIndexVerifiedEmpty && playlistIndexReadable &&
+-		playlistItemsEmptyProven && requested.has("playlist_items"))
++	if (
++		!playlistIndexVerifiedEmpty &&
++		playlistIndexReadable &&
++		playlistItemsEmptyProven &&
++		requested.has("playlist_items")
++	)
+ 		await emitVerifiedEmptyState(ctx, "playlist_items", capturedAt);
+ 	for (const [stream, list] of [
+ 		["likes", "LL"],
+diff --git a/connectors/youtube/manifest.json b/connectors/youtube/manifest.json
+index 75b332a07f..1cc9c2898d 100644
+--- a/connectors/youtube/manifest.json
++++ b/connectors/youtube/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "youtube",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
+-	"version": "0.2.64",
++	"version": "0.2.66",
+ 	"mobile": { "pageshim": { "entry": "youtube.ts", "scope_prefix": "youtube", "login_url": "https://www.youtube.com/" } },
+ 	"display_name": "YouTube",
+ 	"brand": {
+diff --git a/connectors/youtube/pageshim.ts b/connectors/youtube/pageshim.ts
+index 6306751014..da674bad4e 100644
+--- a/connectors/youtube/pageshim.ts
++++ b/connectors/youtube/pageshim.ts
+@@ -11,7 +11,11 @@ import {
+ 	videoIdentity,
+ 	youtubeRecordId,
+ } from "./index.ts";
+-import { type BrowserVideo, type HistoryVideoPage, readVideos } from "./browser-dom.ts";
++import {
++	type BrowserVideo,
++	type HistoryVideoPage,
++	readVideos,
++} from "./browser-dom.ts";
+ import { type HistoryApiPage, readHistoryApiPage } from "./history-api.ts";
+ import { enumerationEnded, readListEnd } from "./page-evidence.ts";
+ 
+@@ -38,18 +42,29 @@ type HistoryStop =
+  * deleted and rewatched video can share. Anything else saves the rows read and
+  * reports inventory_not_proven_complete with no STATE.
+  */
+-export async function collectYoutubeHistoryPageShim(ctx: Parameters<typeof collectYoutubeBrowser>[0]): Promise<void> {
++export async function collectYoutubeHistoryPageShim(
++	ctx: Parameters<typeof collectYoutubeBrowser>[0],
++): Promise<void> {
+ 	const stream = "watch_history";
+ 	if (ctx.requested.get(stream)?.time_range) {
+-		await ctx.emit({ type: "SKIP_RESULT", stream, reason: "scope_not_supported",
+-			message: "Watch history provides dates without watch times, so a time_range cannot be applied.",
+-			recovery_hint: { action: "not_retriable", retryable: false } });
++		await ctx.emit({
++			type: "SKIP_RESULT",
++			stream,
++			reason: "scope_not_supported",
++			message:
++				"Watch history provides dates without watch times, so a time_range cannot be applied.",
++			recovery_hint: { action: "not_retriable", retryable: false },
++		});
+ 		return;
+ 	}
+-	const incomplete = (code: string) => ctx.emit({ type: "SKIP_RESULT", stream,
+-		reason: "inventory_not_proven_complete",
+-		message: `inventory_not_proven_complete: YouTube did not show the end of watch history (${code}); the rows read so far were saved.`,
+-		recovery_hint: { action: "retry_by_runtime", retryable: true } });
++	const incomplete = (code: string) =>
++		ctx.emit({
++			type: "SKIP_RESULT",
++			stream,
++			reason: "inventory_not_proven_complete",
++			message: `inventory_not_proven_complete: YouTube did not show the end of watch history (${code}); the rows read so far were saved.`,
++			recovery_hint: { action: "retry_by_runtime", retryable: true },
++		});
+ 	try {
+ 		await ctx.page.goto("https://www.youtube.com/feed/history");
+ 	} catch {
+@@ -57,51 +72,109 @@ export async function collectYoutubeHistoryPageShim(ctx: Parameters<typeof colle
+ 			type: "SKIP_RESULT",
+ 			stream,
+ 			reason: "inventory_not_proven_complete",
+-			message: "YouTube mobile history could not be opened. No history was read. Reopen YouTube and retry.",
++			message:
++				"YouTube mobile history could not be opened. No history was read. Reopen YouTube and retry.",
+ 			recovery_hint: { action: "retry_by_runtime", retryable: true },
+ 		});
+ 		return;
+ 	}
+ 	try {
+-		if (!(await hasYoutubeSession(ctx.page))) { await incomplete("session_missing"); return; }
+-		const end = await ctx.page.evaluate(readListEnd as never, { kind: "history", sessionPresent: true }) as unknown as ReturnType<typeof readListEnd>;
+-		if (end.pageBlocked) { await incomplete("page_blocked"); return; }
+-		const emptyCandidate = end.verifiedEmpty && enumerationEnded(end, 0)
+-			&& (await ctx.page.evaluate(readVideos as never, { mode: "history", offset: 0, limit: 50 }) as unknown as HistoryVideoPage).totalRows === 0;
++		if (!(await hasYoutubeSession(ctx.page))) {
++			await incomplete("session_missing");
++			return;
++		}
++		const end = (await ctx.page.evaluate(readListEnd as never, {
++			kind: "history",
++			sessionPresent: true,
++		})) as unknown as ReturnType<typeof readListEnd>;
++		if (end.pageBlocked) {
++			await incomplete("page_blocked");
++			return;
++		}
++		const emptyCandidate =
++			end.verifiedEmpty &&
++			enumerationEnded(end, 0) &&
++			(
++				(await ctx.page.evaluate(readVideos as never, {
++					mode: "history",
++					offset: 0,
++					limit: 50,
++				})) as unknown as HistoryVideoPage
++			).totalRows === 0;
+ 		if (emptyCandidate) {
+-			const finalEnd = await ctx.page.evaluate(readListEnd as never, {
+-				kind: "history", sessionPresent: await hasYoutubeSession(ctx.page),
+-			}) as unknown as ReturnType<typeof readListEnd>;
+-			if (!finalEnd.verifiedEmpty || !enumerationEnded(finalEnd, 0)) { await incomplete("empty_not_proven"); return; }
+-			await ctx.emit({ type: "STATE", stream, cursor: { verified_empty_at: new Date().toISOString(), evidence: "youtube_page_data_empty" } });
++			const finalEnd = (await ctx.page.evaluate(readListEnd as never, {
++				kind: "history",
++				sessionPresent: await hasYoutubeSession(ctx.page),
++			})) as unknown as ReturnType<typeof readListEnd>;
++			if (!finalEnd.verifiedEmpty || !enumerationEnded(finalEnd, 0)) {
++				await incomplete("empty_not_proven");
++				return;
++			}
++			await ctx.emit({
++				type: "STATE",
++				stream,
++				cursor: {
++					verified_empty_at: new Date().toISOString(),
++					evidence: "youtube_page_data_empty",
++				},
++			});
+ 			return;
+ 		}
+-		const browserDate = await ctx.page.evaluate(() => { const d = new Date(); return [d.getFullYear(), d.getMonth(), d.getDate()]; });
+-		const date = new Date(browserDate[0]!, browserDate[1]!, browserDate[2]!, 12);
++		const browserDate = await ctx.page.evaluate(() => {
++			const d = new Date();
++			return [d.getFullYear(), d.getMonth(), d.getDate()];
++		});
++		const date = new Date(
++			browserDate[0]!,
++			browserDate[1]!,
++			browserDate[2]!,
++			12,
++		);
+ 		const walk = await walkHistory(ctx, date);
+ 		connectorDiagnostic("youtube", "history_walk", {
+-			stop: walk.stop, pages: walk.pages, rows: walk.rows, skipped: walk.skipped,
+-			failure: walk.failure ?? undefined, status: walk.status ?? undefined,
++			stop: walk.stop,
++			pages: walk.pages,
++			rows: walk.rows,
++			skipped: walk.skipped,
++			failure: walk.failure ?? undefined,
++			status: walk.status ?? undefined,
+ 		});
+-		if (walk.stop !== "source_end") { await incomplete(walk.failure ?? walk.stop); return; }
+-		await ctx.emit({ type: "STATE", stream, cursor: {
+-			version: 2, scope: stream, phase: "head_reconciliation",
+-			head_anchor_ids: walk.headAnchors,
+-			// Desktop's rule: a row whose date could not be resolved keeps the
+-			// next run a full walk.
+-			complete: walk.unresolvedDates === 0,
+-			stop_reason: "source-end",
+-			evidence: "youtube_history_browse_end",
+-		} });
+-	} catch { await incomplete("read_threw"); }
++		if (walk.stop !== "source_end") {
++			await incomplete(walk.failure ?? walk.stop);
++			return;
++		}
++		await ctx.emit({
++			type: "STATE",
++			stream,
++			cursor: {
++				version: 2,
++				scope: stream,
++				phase: "head_reconciliation",
++				head_anchor_ids: walk.headAnchors,
++				// Desktop's rule: a row whose date could not be resolved keeps the
++				// next run a full walk.
++				complete: walk.unresolvedDates === 0,
++				stop_reason: "source-end",
++				evidence: "youtube_history_browse_end",
++			},
++		});
++	} catch {
++		await incomplete("read_threw");
++	}
+ }
+ 
+ async function walkHistory(
+ 	ctx: Parameters<typeof collectYoutubeBrowser>[0],
+ 	date: Date,
+ ): Promise<{
+-	stop: HistoryStop; failure: string | null; status: number | null; pages: number; rows: number;
+-	skipped: number; unresolvedDates: number; headAnchors: string[];
++	stop: HistoryStop;
++	failure: string | null;
++	status: number | null;
++	pages: number;
++	rows: number;
++	skipped: number;
++	unresolvedDates: number;
++	headAnchors: string[];
+ }> {
+ 	const stream = "watch_history";
+ 	const emitted = new Set<string>();
+@@ -109,35 +182,65 @@ async function walkHistory(
+ 	const headAnchors: string[] = [];
+ 	let pages = 0;
+ 	let rows = 0;
++	let sourcePosition = 0;
++	let hasUnparsedRows = false;
+ 	let skipped = 0;
+ 	let unresolvedDates = 0;
+-	let page = await ctx.page.evaluate(readHistoryApiPage as never, { mode: "bootstrap" }) as unknown as HistoryApiPage;
++	let page = (await ctx.page.evaluate(readHistoryApiPage as never, {
++		mode: "bootstrap",
++	})) as unknown as HistoryApiPage;
+ 	const result = (stop: HistoryStop, from: HistoryApiPage | null = null) => ({
+-		stop, failure: from?.failure ?? null, status: from?.status ?? null, pages, rows, skipped, unresolvedDates, headAnchors,
++		stop,
++		failure: from?.failure ?? null,
++		status: from?.status ?? null,
++		pages,
++		rows,
++		skipped,
++		unresolvedDates,
++		headAnchors,
+ 	});
+ 	for (;;) {
+ 		pages += 1;
+ 		if (!page.ok) return result("page_unreadable", page);
+ 		if (!page.signedIn) return result("signed_out_response", page);
+-		if (!page.evidence?.recognized) return result("unrecognized_response", page);
++		if (!page.evidence?.recognized)
++			return result("unrecognized_response", page);
+ 		skipped += page.skippedItems;
+-		for (const video of page.rows) {
++		for (const [index, video] of page.rows.entries()) {
+ 			const identity = historyIdentity(video, date);
+ 			if (headAnchors.length < HISTORY_HEAD_ANCHORS) headAnchors.push(identity);
+-			await emitHistoryRow(ctx, stream, video, rows, date, emitted, () => { unresolvedDates += 1; });
++			await emitHistoryRow(
++				ctx,
++				stream,
++				video,
++				sourcePosition + (page.rowPositions?.[index] ?? index),
++				date,
++				emitted,
++				() => {
++					unresolvedDates += 1;
++				},
++			);
+ 			rows += 1;
+ 		}
+-		// Every video entry on the page must have parsed, or rows are missing.
+-		if (page.rows.length !== page.videoItems) return result("rows_unparsed", page);
+-		if (!page.evidence.hasContinuation) return result("source_end");
++		// Keep following recognized continuations even when this page has a
++		// damaged row. It is never evidence of a complete, checkpointable walk.
++		sourcePosition += page.videoItems;
++		hasUnparsedRows ||= page.rows.length !== page.videoItems;
++		if (!page.evidence.hasContinuation)
++			return result(hasUnparsedRows ? "rows_unparsed" : "source_end", page);
+ 		const token = page.evidence.nextContinuation;
+ 		if (!token) return result("continuation_without_token");
+ 		if (requested.has(token)) return result("repeated_continuation");
+ 		requested.add(token);
+-		await ctx.progress(`YouTube: ${rows} watch history items read`, { stream, count: rows });
+-		page = await ctx.page.evaluate(readHistoryApiPage as never, {
+-			mode: "continue", token, timeoutMs: HISTORY_FETCH_TIMEOUT_MS,
+-		}) as unknown as HistoryApiPage;
++		await ctx.progress(`YouTube: ${rows} watch history items read`, {
++			stream,
++			count: rows,
++		});
++		page = (await ctx.page.evaluate(readHistoryApiPage as never, {
++			mode: "continue",
++			token,
++			timeoutMs: HISTORY_FETCH_TIMEOUT_MS,
++		})) as unknown as HistoryApiPage;
+ 	}
+ }
+ 
+@@ -154,15 +257,23 @@ async function emitHistoryRow(
+ 	const identity = videoIdentity(video);
+ 	if (emitted.has(identity)) return;
+ 	emitted.add(identity);
+-	const watchedDate = resolveWatchedDate(video.watched_date_label ?? null, date);
++	const watchedDate = resolveWatchedDate(
++		video.watched_date_label ?? null,
++		date,
++	);
+ 	if (!watchedDate) unresolved();
+ 	await ctx.emitRecord(stream, {
+-		id: await youtubeRecordId("history|" + identity), position,
++		id: await youtubeRecordId("history|" + identity),
++		position,
+ 		watched_date: watchedDate,
+ 		watched_date_label: video.watched_date_label ?? null,
+-		video_id: video.video_id, video_url: video.video_url, video_title: video.video_title,
+-		channel_title: video.channel_title, channel_url: video.channel_url,
+-		view_count: parseCount(video.views_text), views_text: video.views_text ?? null,
++		video_id: video.video_id,
++		video_url: video.video_url,
++		video_title: video.video_title,
++		channel_title: video.channel_title,
++		channel_url: video.channel_url,
++		view_count: parseCount(video.views_text),
++		views_text: video.views_text ?? null,
+ 		description: video.description,
+ 	});
+ }

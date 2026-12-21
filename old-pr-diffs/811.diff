@@ -1,0 +1,1935 @@
+diff --git a/connectors/amazon/manifest.json b/connectors/amazon/manifest.json
+index e118be871c..9b4788fc16 100644
+--- a/connectors/amazon/manifest.json
++++ b/connectors/amazon/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "amazon",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
+-	"version": "0.2.41",
++	"version": "0.2.42",
+ 	"display_name": "Amazon",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/anthropic/manifest.json b/connectors/anthropic/manifest.json
+index 48f2ace8f6..3af1bd48d2 100644
+--- a/connectors/anthropic/manifest.json
++++ b/connectors/anthropic/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "anthropic",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
+-	"version": "0.2.86",
++	"version": "0.2.87",
+ 	"protocol_capabilities": ["BLOB"],
+ 	"display_name": "Claude (Anthropic)",
+ 	"brand": {
+diff --git a/connectors/anthropic_live/bridge.test.ts b/connectors/anthropic_live/bridge.test.ts
+index e2f6335bd2..dbe9ba0282 100644
+--- a/connectors/anthropic_live/bridge.test.ts
++++ b/connectors/anthropic_live/bridge.test.ts
+@@ -181,6 +181,7 @@ test("a conversation whose full read fails at the bridge is read in the light re
+ 	]);
+ 	assert.deepEqual(h.failures, []);
+ 	assert.deepEqual(h.skips(), []);
++	assert.deepEqual(h.finished, ["conversations"]);
+ });
+ 
+ test("a started full read the host stops polling stays until its expiry, then leaves the page", async () => {
+diff --git a/connectors/anthropic_live/detail-404.test.ts b/connectors/anthropic_live/detail-404.test.ts
+index fce7f56bdc..8fa0f9c639 100644
+--- a/connectors/anthropic_live/detail-404.test.ts
++++ b/connectors/anthropic_live/detail-404.test.ts
+@@ -21,6 +21,7 @@ test("a transient detail 404 stops safely and recovers old messages", async () =
+ 
+ 	assert.deepEqual(first.ids("messages"), [uuid(1001), uuid(1002)]);
+ 	assert.equal(first.failures.length, 2);
++	assert.deepEqual(first.finished, []);
+ 	assert.ok(first.failures.every((failure) => failure.retryable === true));
+ 	const failedState = first.nextState();
+ 	for (const stream of ["conversations", "messages"]) {
+diff --git a/connectors/anthropic_live/finished.test.ts b/connectors/anthropic_live/finished.test.ts
+new file mode 100644
+index 0000000000..88c29f5eee
+--- /dev/null
++++ b/connectors/anthropic_live/finished.test.ts
+@@ -0,0 +1,66 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++
++import assert from "node:assert/strict";
++import test from "node:test";
++import { collectAnthropicLive } from "./index.ts";
++import { at, CAP_ENV, conv, harness, withEnv } from "./test-support.ts";
++
++const CHAT = ["conversations", "messages"];
++
++function conversations() {
++	return [conv(1, 10), conv(2, 20), conv(3, 30)];
++}
++
++test("declare both chat streams finished only after the final checkpoint", async () => {
++	const h = harness(conversations(), { streams: CHAT });
++	const checkpoints: string[] = [];
++	const { emit, declareFinished } = h.ctx;
++	h.ctx.emit = async (message) => {
++		await emit(message);
++		if (message.type === "STATE") {
++			checkpoints.push(message.stream);
++		}
++	};
++	h.ctx.declareFinished = (stream) => {
++		assert.equal(checkpoints.length, 8, "all checkpoints have completed");
++		assert.equal(h.detailReads().length, 3, "all details were read");
++		declareFinished?.(stream);
++	};
++	await collectAnthropicLive(h.ctx);
++	assert.deepEqual(h.finished, CHAT);
++	assert.deepEqual(h.skips(), []);
++});
++
++test("a backlog run makes no declaration until its resumed walk reaches the end", async () => {
++	const convs = conversations();
++	const partial = harness(convs, { streams: CHAT });
++	await withEnv({ [CAP_ENV]: "1" }, () => collectAnthropicLive(partial.ctx));
++	assert.deepEqual(partial.finished, []);
++	assert.equal(partial.skips()[0]?.reason, "anthropic_live_backlog_deferred");
++	assert.equal(partial.detailReads().length, 1);
++
++	const resumed = harness(convs, { streams: CHAT, state: partial.nextState() });
++	await collectAnthropicLive(resumed.ctx);
++	assert.deepEqual(resumed.finished, CHAT);
++	assert.equal(resumed.detailReads().length, 2);
++});
++
++test("an empty walk declares only the requested unbounded chat streams", async () => {
++	const empty = harness([], { streams: ["conversations"] });
++	await collectAnthropicLive(empty.ctx);
++	assert.deepEqual(empty.finished, ["conversations"]);
++
++	for (const scope of [
++		{ time_range: { since: at(10) } },
++		{ resources: ["fixture-conversation"] },
++		{ fields: ["id"] },
++	]) {
++		const bounded = harness(conversations(), {
++			streams: CHAT,
++			scopes: { messages: scope },
++		});
++		await collectAnthropicLive(bounded.ctx);
++		assert.deepEqual(bounded.finished, ["conversations"]);
++	}
++});
+diff --git a/connectors/anthropic_live/index.ts b/connectors/anthropic_live/index.ts
+index 2159b101cf..15e96fa9b4 100644
+--- a/connectors/anthropic_live/index.ts
++++ b/connectors/anthropic_live/index.ts
+@@ -544,6 +544,7 @@ export function selectChatOrganization(orgs: unknown): RawOrganization | null {
+ type Ctx = Pick<
+ 	BrowserCollectContext,
+ 	| "collectionMode"
++	| "declareFinished"
+ 	| "emit"
+ 	| "emitRecord"
+ 	| "page"
+@@ -1581,6 +1582,7 @@ export async function runConversationStreams(
+ 	let changed: ListedConversation[] = [];
+ 	let batch: ListedConversation[] = [];
+ 	let readCount = 0;
++	let completeMessageDetails = true;
+ 	// Anchored before the list read: the budget covers the conversation phase.
+ 	const budget = new RunBudget({ maxWallClockMs: maxRunWallClockMs() });
+ 	budget.tripReason();
+@@ -1621,6 +1623,7 @@ export async function runConversationStreams(
+ 					`${orgPath}/chat_conversations/${item.id}`,
+ 				);
+ 				if (res.status === 200 && res.light) {
++					if (needs(messages, item)) completeMessageDetails = false;
+ 					await ctx.progress(
+ 						`Conversation ${index + 1} of ${batch.length} was read without tool details: the full read did not finish`,
+ 						{ stream: MESSAGES_STREAM },
+@@ -1743,6 +1746,18 @@ export async function runConversationStreams(
+ 			messages.readThrough?.update_time ?? messages.emittedThrough;
+ 	}
+ 	await saveState();
++	// Completion describes the finished walk, not permission to checkpoint a
++	// partial one. A light read lists the conversation but changes message text.
++	if (readCount === changed.length) {
++		for (const { stream } of plans) {
++			if (
++				unrestricted(ctx, stream) &&
++				(stream !== MESSAGES_STREAM || completeMessageDetails)
++			) {
++				ctx.declareFinished?.(stream);
++			}
++		}
++	}
+ }
+ 
+ export async function collectAnthropicLive(ctx: Ctx): Promise<void> {
+@@ -1806,6 +1821,7 @@ export async function collectAnthropicLive(ctx: Ctx): Promise<void> {
+ if (isMainModule(import.meta.url)) {
+ 	runConnector({
+ 		name: "anthropic_live",
++		reportFinished: true,
+ 		browser: { profileName: "anthropic_live" },
+ 		validateRecord,
+ 		retryablePattern:
+diff --git a/connectors/anthropic_live/manifest.json b/connectors/anthropic_live/manifest.json
+index e526ee1aa0..26160e9ede 100644
+--- a/connectors/anthropic_live/manifest.json
++++ b/connectors/anthropic_live/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "anthropic-live",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
+-	"version": "0.4.1",
++	"version": "0.4.2",
+ 	"display_name": "Claude (Live Session)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/anthropic_live/test-support.ts b/connectors/anthropic_live/test-support.ts
+index 6d34999261..ac02ed7775 100644
+--- a/connectors/anthropic_live/test-support.ts
++++ b/connectors/anthropic_live/test-support.ts
+@@ -181,6 +181,7 @@ export interface HarnessOptions {
+ export function harness(convs: Conv[], options: HarnessOptions = {}) {
+ 	const calls: string[] = [];
+ 	const emitted: EmittedMessage[] = [];
++	const finished: string[] = [];
+ 	const records: Array<{ stream: string; data: RecordData }> = [];
+ 	const failures: Array<{ stream: string; retryable: boolean | undefined }> =
+ 		[];
+@@ -320,6 +321,9 @@ export function harness(convs: Conv[], options: HarnessOptions = {}) {
+ 	}
+ 	const ctx = {
+ 		collectionMode: options.collectionMode ?? "incremental",
++		declareFinished: (stream: string) => {
++			finished.push(stream);
++		},
+ 		emit: (message: EmittedMessage) => emit(message),
+ 		emitRecord: (stream: string, data: RecordData) => emitRecord(stream, data),
+ 		page,
+@@ -367,6 +371,7 @@ export function harness(convs: Conv[], options: HarnessOptions = {}) {
+ 		detailReads,
+ 		emitted,
+ 		failures,
++		finished,
+ 		heldStates: () => heldStates,
+ 		ids,
+ 		nextState,
+diff --git a/connectors/apple_contacts/manifest.json b/connectors/apple_contacts/manifest.json
+index 606ddd484f..627b057397 100644
+--- a/connectors/apple_contacts/manifest.json
++++ b/connectors/apple_contacts/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "apple-contacts",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
+-	"version": "0.1.32",
++	"version": "0.1.33",
+ 	"display_name": "Apple Contacts",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/apple_health/manifest.json b/connectors/apple_health/manifest.json
+index c9fa8bc205..f05ec4c2cb 100644
+--- a/connectors/apple_health/manifest.json
++++ b/connectors/apple_health/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "apple-health",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
+-	"version": "0.2.18",
++	"version": "0.2.19",
+ 	"display_name": "Apple Health",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/apple_photos/manifest.json b/connectors/apple_photos/manifest.json
+index 967931cdbc..68b8cfba29 100644
+--- a/connectors/apple_photos/manifest.json
++++ b/connectors/apple_photos/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "apple-photos",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
+-	"version": "0.1.37",
++	"version": "0.1.38",
+ 	"display_name": "Apple Photos",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/character_ai/manifest.json b/connectors/character_ai/manifest.json
+index 52cef9ae69..e61f8e5ce7 100644
+--- a/connectors/character_ai/manifest.json
++++ b/connectors/character_ai/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "character-ai",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
+-	"version": "0.1.20",
++	"version": "0.1.21",
+ 	"display_name": "Character.AI",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/chase/manifest.json b/connectors/chase/manifest.json
+index f61badc6fa..bb03138bbe 100644
+--- a/connectors/chase/manifest.json
++++ b/connectors/chase/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "chase",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
+-	"version": "0.2.36",
++	"version": "0.2.37",
+ 	"display_name": "Chase",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/chatgpt/index.ts b/connectors/chatgpt/index.ts
+index 1ae8769df7..441966c681 100644
+--- a/connectors/chatgpt/index.ts
++++ b/connectors/chatgpt/index.ts
+@@ -2458,6 +2458,7 @@ export interface StreamDeps {
+ 	/** Optional clock seam for deterministic list retry tests. */
+ 	sleep?: (milliseconds: number) => Promise<void>;
+ 	detailGaps?: CollectContext["detailGaps"];
++	declareFinished?: CollectContext["declareFinished"];
+ 	emit: CollectContext["emit"];
+ 	emitRecord: (
+ 		stream: string,
+@@ -3868,6 +3869,8 @@ export async function runSharedConversationsStream(
+  * numeric position is only a hint that is replayed with overlap and confirmed.
+  */
+ interface ConversationListResult {
++	// A verified natural end, not merely an incremental watermark stop.
++	exhausted?: boolean;
+ 	backfill: ConversationBackfill | null;
+ 	backfillItems?: ConversationListItem[];
+ 	// Verified resume progress, including the terminal replay anchor while the head is unfinished.
+@@ -4321,7 +4324,7 @@ async function walkConversationSearch(
+ 	// Every next cursor must be the expected successor of the one before it.
+ 	// A jump leaves the rows between unread, so the walk cannot claim the end.
+ 	let contiguous = true;
+-	const complete = (): ConversationListResult => {
++	const complete = (exhausted = false): ConversationListResult => {
+ 		if (!contiguous) {
+ 			emitConversationListUnstable(
+ 				deps,
+@@ -4366,6 +4369,7 @@ async function walkConversationSearch(
+ 			items: [...conversationsById.values()],
+ 			truncated: false,
+ 			backfill: null,
++			exhausted,
+ 			...(resumeBackfill
+ 				? {
+ 						backfillItems: [...backfillTailById.values()],
+@@ -4606,9 +4610,7 @@ async function walkConversationSearch(
+ 				// An empty response cannot prove a true end: a stable false terminal
+ 				// page from this endpoint is indistinguishable from a real end without
+ 				// an independent source boundary. This is an inherent client limit.
+-				return {
+-					...complete(),
+-				};
++				return complete(true);
+ 			}
+ 			// A delayed re-probe found more data or a continuation. Revisit this
+ 			// cursor on the next iteration so no ids from the probe are lost.
+@@ -5420,6 +5422,7 @@ async function selectConversationListsForRequestedStreams({
+ 	conversationsToSync: ConversationListItem[];
+ 	messageDetailConversations: ConversationListItem[];
+ 	backfill: ConversationBackfill | null;
++	listExhausted: boolean;
+ 	// Whether the list backing THAT stream's selection was truncated by a
+ 	// failed/unreadable page. When `wantsConversations && wantsMessages` share
+ 	// one underlying list call, a truncation of that shared call truncates both
+@@ -5452,6 +5455,7 @@ async function selectConversationListsForRequestedStreams({
+ 					conversationIsAfterCursor(c, priorMessagesCursor),
+ 			),
+ 			backfill: sharedList.backfill,
++			listExhausted: sharedList.exhausted === true,
+ 			conversationsListTruncated: sharedList.truncated,
+ 			messagesListTruncated: sharedList.truncated,
+ 			conversationsBackfillIds: backfillIds,
+@@ -5468,6 +5472,7 @@ async function selectConversationListsForRequestedStreams({
+ 			),
+ 			messageDetailConversations: [],
+ 			backfill: list.backfill,
++			listExhausted: list.exhausted === true,
+ 			conversationsListTruncated: list.truncated,
+ 			messagesListTruncated: false,
+ 			conversationsBackfillIds: backfillIds,
+@@ -5484,6 +5489,7 @@ async function selectConversationListsForRequestedStreams({
+ 					conversationIsAfterCursor(c, priorMessagesCursor),
+ 			),
+ 			backfill: list.backfill,
++			listExhausted: list.exhausted === true,
+ 			conversationsListTruncated: false,
+ 			messagesListTruncated: list.truncated,
+ 			conversationsBackfillIds: new Set(),
+@@ -5493,6 +5499,7 @@ async function selectConversationListsForRequestedStreams({
+ 		conversationsToSync: [],
+ 		messageDetailConversations: [],
+ 		backfill: null,
++		listExhausted: false,
+ 		conversationsListTruncated: false,
+ 		messagesListTruncated: false,
+ 		conversationsBackfillIds: new Set(),
+@@ -7798,10 +7805,9 @@ async function recoverPendingConversationDetailGapPage(
+ }
+ 
+ /**
+- * Run gap recovery before the forward walk. Returns void: recovery stopping with
+- * pending items (a transient source-pressure circuit trip) is NOT a reason to
+- * terminate the run — the un-hydrated recovery items are already durable
+- * `DETAIL_GAP` records and will be re-attempted next run. The caller decides
++ * Run gap recovery before the forward walk. Pending items withhold completion,
++ * but are not a reason to terminate the run: they are already durable
++ * `DETAIL_GAP` records and will be re-attempted next run.
+  * whether to proceed to the forward walk based on the RUN BUDGET, not on
+  * recovery's transient stop (drain-within-budget, recovery-early-exit-diagnosis
+  * §5). The intra-recovery `stoppedWithPending` paging guard inside
+@@ -7816,9 +7822,9 @@ async function recoverPendingMessageDetailGapsBeforeForwardRun(
+ 		detail: ConversationDetail | null,
+ 	) => Promise<void>,
+ 	pacing: ConversationDetailPacingOptions = {},
+-): Promise<void> {
++): Promise<boolean> {
+ 	if (!wantsMessages) {
+-		return;
++		return false;
+ 	}
+ 	const recovery = await recoverPendingConversationDetailGaps(
+ 		deps,
+@@ -7836,6 +7842,7 @@ async function recoverPendingMessageDetailGapsBeforeForwardRun(
+ 				"Some conversations are still pending; they will be fetched next time",
+ 		});
+ 	}
++	return recovery.stoppedWithPending;
+ }
+ 
+ /**
+@@ -7963,9 +7970,11 @@ async function walkConversationsAndMessages(
+ 	} = {},
+ ): Promise<void> {
+ 	let primaryList: ConversationListResult | null = null;
++	let emittedDetailGap = false;
+ 	const deps: StreamDeps = {
+ 		...inputDeps,
+ 		emit: (message) => {
++			if (message.type === "DETAIL_GAP") emittedDetailGap = true;
+ 			if (
+ 				message.type !== "STATE" ||
+ 				(message.stream !== "conversations" && message.stream !== "messages") ||
+@@ -8141,6 +8150,7 @@ async function walkConversationsAndMessages(
+ 			return {
+ 				items: [...merged.values()],
+ 				truncated: forward.truncated || backfill.truncated,
++				exhausted: backfill.exhausted === true,
+ 				backfill: nextBackfill,
+ 				backfillItems: backfill.backfillItems ?? backfill.items,
+ 			};
+@@ -8185,12 +8195,13 @@ async function walkConversationsAndMessages(
+ 		await deps.emitRecord("conversations", buildConversationRecord(c, detail));
+ 	};
+ 
+-	await recoverPendingMessageDetailGapsBeforeForwardRun(
+-		runDeps,
+-		wantsMessages,
+-		emitConversation,
+-		options.detailPacing,
+-	);
++	const recoveryStillPending =
++		await recoverPendingMessageDetailGapsBeforeForwardRun(
++			runDeps,
++			wantsMessages,
++			emitConversation,
++			options.detailPacing,
++		);
+ 	if (shouldSuppressForwardWalkAfterRecovery(deps)) {
+ 		// Forward walk suppressed; persist the learned interval so warm-start
+ 		// survives, then return — deferred work stays durable DETAIL_GAPs for the
+@@ -8236,6 +8247,7 @@ async function walkConversationsAndMessages(
+ 		conversationsToSync,
+ 		messageDetailConversations,
+ 		backfill,
++		listExhausted,
+ 		conversationsListTruncated,
+ 		messagesListTruncated,
+ 		conversationsBackfillIds,
+@@ -8261,6 +8273,8 @@ async function walkConversationsAndMessages(
+ 	}
+ 
+ 	let messageDetailDeferred = false;
++	let messageDetailsComplete = !wantsMessages;
++	let conversationDetailsComplete = false;
+ 	if (wantsMessages) {
+ 		const foundMessageDetailProgressMsg = {
+ 			type: "PROGRESS",
+@@ -8285,6 +8299,14 @@ async function walkConversationsAndMessages(
+ 				})
+ 			: null;
+ 		messageDetailDeferred = coverage.deferred;
++		const hydrated = new Set(coverage.hydratedKeys.map(String));
++		messageDetailsComplete =
++			!coverage.deferred &&
++			coverage.gapKeys.length === 0 &&
++			coverage.sourceUnrepresentableKeys.length === 0 &&
++			coverage.notFoundKeys.length === 0 &&
++			(notFound?.table.length ?? 0) === 0 &&
++			messageDetailConversations.every((c) => hydrated.has(c.id));
+ 		await emitMessagesCoverageAndState(deps, {
+ 			messageDetailConversations,
+ 			coverage,
+@@ -8352,12 +8374,32 @@ async function walkConversationsAndMessages(
+ 		// fabricate completion the same way the malformed-200 defect did upstream.
+ 		// Rows still owed a detail read are considered but not covered.
+ 		if (!conversationsListTruncated) {
++			const covered = countRowsRead(conversationsToSync, progress, settled);
+ 			await deps.emit(
+-				makeConversationListCoverage(
+-					conversationsToSync.length,
+-					countRowsRead(conversationsToSync, progress, settled),
+-				),
++				makeConversationListCoverage(conversationsToSync.length, covered),
+ 			);
++			// The messages pass can leave gaps for rows counted as taken by
++			// conversations. Such a run may be covered, but is not finished.
++			conversationDetailsComplete =
++				messageDetailsComplete &&
++				!outcome.deferred &&
++				outcome.failed.size === 0 &&
++				covered === conversationsToSync.length;
++		}
++	}
++	// The independent primary walk is folded into each stream's truncation
++	// flag. A list watermark, pending suffix, or detail debt is not an end.
++	if (
++		listExhausted &&
++		backfill === null &&
++		!recoveryStillPending &&
++		!emittedDetailGap
++	) {
++		if (wantsMessages && !messagesListTruncated && messageDetailsComplete) {
++			deps.declareFinished?.("messages");
++		}
++		if (wantsConversations && conversationDetailsComplete) {
++			deps.declareFinished?.("conversations");
+ 		}
+ 	}
+ }
+@@ -8519,7 +8561,8 @@ async function emitConversationsWithDetail(
+ 			failed: ReadonlySet<string>,
+ 		) => void;
+ 	},
+-): Promise<{ settled: Set<string>; failed: Set<string> }> {
++): Promise<{ settled: Set<string>; failed: Set<string>; deferred: boolean }> {
++	let deferred = false;
+ 	const settled = new Set<string>();
+ 	const failed = new Set<string>();
+ 	const listOnly = new Set(plan.listOnly.map((c) => c.id));
+@@ -8535,7 +8578,7 @@ async function emitConversationsWithDetail(
+ 	};
+ 	if (fetchDetail && plan.toRead.length > 0) {
+ 		let settledAtCheckpoint = 0;
+-		await runMessagesAndConversationsWithDetail(
++		const coverage = await runMessagesAndConversationsWithDetail(
+ 			conversationDetailOnlyDeps(deps, (c, outcome) => {
+ 				if (outcome === "retry") {
+ 					failed.add(c.id);
+@@ -8555,13 +8598,14 @@ async function emitConversationsWithDetail(
+ 			emitOnce,
+ 			pacing,
+ 		);
++		deferred = coverage.deferred;
+ 	}
+ 	for (const c of plan.listOnly) {
+ 		if (!emitted.has(c.id)) {
+ 			await emitOnce(c, null);
+ 		}
+ 	}
+-	return { settled, failed };
++	return { settled, failed, deferred };
+ }
+ 
+ /**
+@@ -8805,6 +8849,7 @@ export async function collectChatGpt(
+ 		sleep: (milliseconds) =>
+ 			new Promise((resolve) => setTimeout(resolve, milliseconds)),
+ 		detailGaps: ctx.detailGaps,
++		declareFinished: ctx.declareFinished,
+ 		emit,
+ 		emitRecord,
+ 		isRecordSelected: ctx.isRecordSelected,
+@@ -8874,6 +8919,7 @@ export const chatGptUsageHooks: UsageStreamHooks = {
+ if (isMainModule(import.meta.url)) {
+ 	runConnector({
+ 		name: "chatgpt",
++		reportFinished: true,
+ 		validateRecord,
+ 		// See the chase declaration: without this the runtime resolves `{}`, never
+ 		// raises the `credentials` INTERACTION, and the no-credential branch opens
+diff --git a/connectors/chatgpt/integration.test.ts b/connectors/chatgpt/integration.test.ts
+index 10b8dbb749..bb6a0862aa 100644
+--- a/connectors/chatgpt/integration.test.ts
++++ b/connectors/chatgpt/integration.test.ts
+@@ -6188,6 +6188,101 @@ test("runConversationsAndMessagesStreams: one run budget bounds the recovery pas
+ 	);
+ });
+ 
++for (const capped of [false, true]) {
++	test(`finished declares only after natural list exhaustion and no detail deferral (capped=${capped})`, async () => {
++		const harness = makeRecordingEmit(validateRecord);
++		const finished: string[] = [];
++		const items = [
++			makeConvo({ id: "complete-1", update_time: 1_700_000_300 }),
++			makeConvo({ id: "complete-2", update_time: 1_700_000_200 }),
++		];
++		const api: ChatGptApi = {
++			auth: (): Promise<never> => Promise.reject(new Error("auth unused")),
++			fetch: async (path: string): Promise<ChatGptFetchResult> => {
++				const url = new URL(path, "https://example.invalid");
++				if (url.pathname === "/conversations/search") {
++					return {
++						status: 200,
++						json: {
++							items: url.searchParams.get("cursor") === "0" ? items : [],
++						} as ChatGptJson,
++					};
++				}
++				if (url.pathname === "/conversations") {
++					return {
++						status: 200,
++						json: {
++							items: url.searchParams.get("offset") === "0" ? items : [],
++						} as ChatGptJson,
++					};
++				}
++				assert.match(path, /^\/conversation\/complete-[12]$/);
++				return makeDetailOk();
++			},
++		};
++		const deps = {
++			api,
++			emit: harness.emit,
++			emitRecord: harness.emitRecord,
++			sleep: async () => {},
++			progress: async () => {},
++			requested: new Map(["conversations", "messages"].map((name) => [name, { name }])),
++			declareFinished: (stream: string) => { finished.push(stream); },
++			...(capped ? { runBudget: new ChatGptRunBudget({ maxFetches: 1 }) } : {}),
++		} satisfies StreamDeps & { declareFinished: (stream: string) => void };
++		await runConversationsAndMessagesStreams(deps, {}, {
++			detailPacing: { random: () => 0, sleep: () => undefined },
++		});
++		const gaps = harness.protocolMessages.filter((message) => message.type === "DETAIL_GAP");
++		assert.equal(gaps.some((gap) => gap.detail?.class === "run_cap_deferred"), capped);
++		assert.deepEqual(finished.sort(), capped ? [] : ["conversations", "messages"]);
++	});
++}
++
++test("finished does not confuse a clean incremental watermark stop with a natural list end", async () => {
++	const harness = makeRecordingEmit(validateRecord);
++	const finished: string[] = [];
++	const searched: number[] = [];
++	const items = Array.from({ length: 90 }, (_, i) =>
++		makeConvo({ id: "history-" + i, update_time: 1_700_000_100 - i }),
++	);
++	const api: ChatGptApi = {
++		auth: (): Promise<never> => Promise.reject(new Error("auth unused")),
++		fetch: async (path: string): Promise<ChatGptFetchResult> => {
++			const url = new URL(path, "https://example.invalid");
++			if (url.pathname === "/conversations/search") {
++				const offset = Number(url.searchParams.get("cursor"));
++				searched.push(offset);
++				return { status: 200, json: { items: items.slice(offset, offset + 30) } as ChatGptJson };
++			}
++			assert.equal(url.pathname, "/conversations");
++			return {
++				status: 200,
++				json: { items: url.searchParams.get("offset") === "0" ? items : [] } as ChatGptJson,
++			};
++		},
++	};
++	const deps = {
++		api,
++		emit: harness.emit,
++		emitRecord: harness.emitRecord,
++		sleep: async () => {},
++		progress: async () => {},
++		requested: new Map([["messages", { name: "messages" }]]),
++		declareFinished: (stream: string) => { finished.push(stream); },
++	} satisfies StreamDeps & { declareFinished: (stream: string) => void };
++	await runConversationsAndMessagesStreams(deps, {
++		messages: {
++			enumeration_version: 1,
++			last_update_time: new Date(1_700_010_000 * 1000).toISOString(),
++		},
++	});
++	assert.deepEqual(searched, [0, 30, 60], "stopped at the watermark, never read the empty tail");
++	assert.ok(harness.protocolMessages.some((message) => message.type === "DETAIL_COVERAGE"));
++	assert.deepEqual(finished, []);
++});
++
++
+ test("runConversationsAndMessagesStreams: capped forward run covers full listed tail before messages STATE", async () => {
+ 	const harness = makeRecordingEmit(validateRecord);
+ 	const listItems = Array.from({ length: 8 }, (_, index) =>
+diff --git a/connectors/chatgpt/manifest.json b/connectors/chatgpt/manifest.json
+index 7e5553bcf0..3524a83761 100644
+--- a/connectors/chatgpt/manifest.json
++++ b/connectors/chatgpt/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "chatgpt",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
+-	"version": "0.3.35",
++	"version": "0.3.36",
+ 	"protocol_capabilities": ["BLOB"],
+ 	"display_name": "ChatGPT",
+ 	"brand": {
+diff --git a/connectors/claude_code/manifest.json b/connectors/claude_code/manifest.json
+index 915093b59b..6b3154c4da 100644
+--- a/connectors/claude_code/manifest.json
++++ b/connectors/claude_code/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "claude-code",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
+-	"version": "0.3.39",
++	"version": "0.3.40",
+ 	"display_name": "Claude Code",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/codex/manifest.json b/connectors/codex/manifest.json
+index 8e43560f57..6c7e38974a 100644
+--- a/connectors/codex/manifest.json
++++ b/connectors/codex/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "codex",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
+-	"version": "0.3.23",
++	"version": "0.3.24",
+ 	"display_name": "OpenAI Codex CLI",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/coros_browser/manifest.json b/connectors/coros_browser/manifest.json
+index 0c8e94992c..c4ab3c3df7 100644
+--- a/connectors/coros_browser/manifest.json
++++ b/connectors/coros_browser/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "coros-browser",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
+-	"version": "0.1.15",
++	"version": "0.1.16",
+ 	"display_name": "COROS (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/discord_browser/manifest.json b/connectors/discord_browser/manifest.json
+index c88ae67c6f..0dc7303dc7 100644
+--- a/connectors/discord_browser/manifest.json
++++ b/connectors/discord_browser/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "discord-browser",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
+-	"version": "0.1.31",
++	"version": "0.1.32",
+ 	"display_name": "Discord (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/doordash/manifest.json b/connectors/doordash/manifest.json
+index edb45560d6..f279c220c6 100644
+--- a/connectors/doordash/manifest.json
++++ b/connectors/doordash/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "doordash",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
+-	"version": "0.2.40",
++	"version": "0.2.41",
+ 	"display_name": "DoorDash",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/facebook/manifest.json b/connectors/facebook/manifest.json
+index 8fd5d22286..15780450d7 100644
+--- a/connectors/facebook/manifest.json
++++ b/connectors/facebook/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "facebook",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
+-	"version": "0.1.23",
++	"version": "0.1.24",
+ 	"display_name": "Facebook",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/fitbit/manifest.json b/connectors/fitbit/manifest.json
+index 81d90494df..966e1a9c1c 100644
+--- a/connectors/fitbit/manifest.json
++++ b/connectors/fitbit/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "fitbit",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/fitbit",
+-	"version": "0.1.17",
++	"version": "0.1.18",
+ 	"display_name": "Fitbit",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/garmin_browser/manifest.json b/connectors/garmin_browser/manifest.json
+index ee74fc5fd3..10ff101ab9 100644
+--- a/connectors/garmin_browser/manifest.json
++++ b/connectors/garmin_browser/manifest.json
+@@ -7,7 +7,7 @@
+ 	},
+ 	"connector_key": "garmin-browser",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
+-	"version": "0.1.18",
++	"version": "0.1.19",
+ 	"display_name": "Garmin (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/github_browser/manifest.json b/connectors/github_browser/manifest.json
+index 0a3dc80e4b..64dffa7832 100644
+--- a/connectors/github_browser/manifest.json
++++ b/connectors/github_browser/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "github-browser",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
+-	"version": "0.3.34",
++	"version": "0.3.35",
+ 	"display_name": "GitHub (browser session)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/gmail/manifest.json b/connectors/gmail/manifest.json
+index 7c8c534093..8543f1c93b 100644
+--- a/connectors/gmail/manifest.json
++++ b/connectors/gmail/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "gmail",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
+-	"version": "0.2.38",
++	"version": "0.2.39",
+ 	"display_name": "Gmail",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/google_calendar/manifest.json b/connectors/google_calendar/manifest.json
+index b51631d7b6..8434e0e7e0 100644
+--- a/connectors/google_calendar/manifest.json
++++ b/connectors/google_calendar/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "google-calendar",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
+-	"version": "0.1.35",
++	"version": "0.1.36",
+ 	"display_name": "Google Calendar",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/google_contacts/manifest.json b/connectors/google_contacts/manifest.json
+index 6070bcff7f..be0b038abb 100644
+--- a/connectors/google_contacts/manifest.json
++++ b/connectors/google_contacts/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "google-contacts",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
+-	"version": "0.1.31",
++	"version": "0.1.32",
+ 	"display_name": "Google Contacts",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/google_maps/manifest.json b/connectors/google_maps/manifest.json
+index e4a1dceb25..4a3ced60e5 100644
+--- a/connectors/google_maps/manifest.json
++++ b/connectors/google_maps/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "google-maps",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
+-	"version": "0.1.31",
++	"version": "0.1.32",
+ 	"display_name": "Google Maps Timeline Import",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/google_takeout/manifest.json b/connectors/google_takeout/manifest.json
+index 3285cfe6b0..c26cd16301 100644
+--- a/connectors/google_takeout/manifest.json
++++ b/connectors/google_takeout/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "google-takeout",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
+-	"version": "0.1.37",
++	"version": "0.1.38",
+ 	"display_name": "Google Takeout",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/groupme/manifest.json b/connectors/groupme/manifest.json
+index 44cbaf75d9..2bd2c09173 100644
+--- a/connectors/groupme/manifest.json
++++ b/connectors/groupme/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "groupme",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
+-	"version": "0.1.33",
++	"version": "0.1.34",
+ 	"display_name": "GroupMe",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/heb/manifest.json b/connectors/heb/manifest.json
+index 0d6c0a7c9c..0735016366 100644
+--- a/connectors/heb/manifest.json
++++ b/connectors/heb/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "heb",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
+-	"version": "0.6.40",
++	"version": "0.6.41",
+ 	"display_name": "H-E-B",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/ical/manifest.json b/connectors/ical/manifest.json
+index dab8acf30a..ccba1e29c7 100644
+--- a/connectors/ical/manifest.json
++++ b/connectors/ical/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "ical",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
+-	"version": "0.1.34",
++	"version": "0.1.35",
+ 	"display_name": "Calendar (iCal)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/icloud_notes/manifest.json b/connectors/icloud_notes/manifest.json
+index 17b510ca92..ee609fcb04 100644
+--- a/connectors/icloud_notes/manifest.json
++++ b/connectors/icloud_notes/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "icloud-notes",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
+-	"version": "0.1.55",
++	"version": "0.1.56",
+ 	"display_name": "iCloud Notes",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/imessage/manifest.json b/connectors/imessage/manifest.json
+index ec1c1a772e..e9a7dc6b84 100644
+--- a/connectors/imessage/manifest.json
++++ b/connectors/imessage/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "imessage",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
+-	"version": "0.1.35",
++	"version": "0.1.36",
+ 	"display_name": "iMessage (macOS)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/instinct/manifest.json b/connectors/instinct/manifest.json
+index 0f9f79b230..640863e054 100644
+--- a/connectors/instinct/manifest.json
++++ b/connectors/instinct/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "instinct",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
+-	"version": "0.1.20",
++	"version": "0.1.21",
+ 	"display_name": "Instinct",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/jellyfin/manifest.json b/connectors/jellyfin/manifest.json
+index 36af3b185f..f524406d2b 100644
+--- a/connectors/jellyfin/manifest.json
++++ b/connectors/jellyfin/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "jellyfin",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
+-	"version": "0.2.29",
++	"version": "0.2.30",
+ 	"display_name": "Jellyfin",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/linkedin/manifest.json b/connectors/linkedin/manifest.json
+index 2f808492ff..7018648398 100644
+--- a/connectors/linkedin/manifest.json
++++ b/connectors/linkedin/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "linkedin",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/linkedin",
+-	"version": "0.3.55",
++	"version": "0.3.56",
+ 	"display_name": "LinkedIn",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/meta/manifest.json b/connectors/meta/manifest.json
+index 2fb4cca2a2..65fd49a971 100644
+--- a/connectors/meta/manifest.json
++++ b/connectors/meta/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "meta",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
+-	"version": "0.4.52",
++	"version": "0.4.53",
+ 	"display_name": "Instagram (Meta)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/mountain_project/manifest.json b/connectors/mountain_project/manifest.json
+index 1b2a32f63a..cbac119fcd 100644
+--- a/connectors/mountain_project/manifest.json
++++ b/connectors/mountain_project/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "mountain-project",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
+-	"version": "0.1.11",
++	"version": "0.1.12",
+ 	"display_name": "Mountain Project",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/muse/manifest.json b/connectors/muse/manifest.json
+index 1c8897e08a..affde52835 100644
+--- a/connectors/muse/manifest.json
++++ b/connectors/muse/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "muse",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
+-	"version": "0.1.24",
++	"version": "0.1.25",
+ 	"display_name": "Muse (Meta)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/netflix_export/manifest.json b/connectors/netflix_export/manifest.json
+index 9f1f2ff3f4..39c817f446 100644
+--- a/connectors/netflix_export/manifest.json
++++ b/connectors/netflix_export/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "netflix-export",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
+-	"version": "0.1.40",
++	"version": "0.1.41",
+ 	"display_name": "Netflix Export",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/notion/manifest.json b/connectors/notion/manifest.json
+index dd3cfbb536..db71e6fd90 100644
+--- a/connectors/notion/manifest.json
++++ b/connectors/notion/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "notion",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
+-	"version": "0.1.33",
++	"version": "0.1.34",
+ 	"display_name": "Notion",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/oura/manifest.json b/connectors/oura/manifest.json
+index aabb72d46b..c8e4477173 100644
+--- a/connectors/oura/manifest.json
++++ b/connectors/oura/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "oura",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
+-	"version": "0.1.36",
++	"version": "0.1.37",
+ 	"display_name": "Oura",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/oura_browser/manifest.json b/connectors/oura_browser/manifest.json
+index 0bd9fdb04e..c5f5914b81 100644
+--- a/connectors/oura_browser/manifest.json
++++ b/connectors/oura_browser/manifest.json
+@@ -9,7 +9,7 @@
+   },
+   "connector_key": "oura-browser",
+   "manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
+-  "version": "0.1.63",
++  "version": "0.1.64",
+   "display_name": "Oura (Browser Sign-In)",
+   "brand": {
+     "icon": "icon.svg",
+diff --git a/connectors/perplexity/manifest.json b/connectors/perplexity/manifest.json
+index 38f71db2c9..fe0117691f 100644
+--- a/connectors/perplexity/manifest.json
++++ b/connectors/perplexity/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "perplexity",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
+-	"version": "0.1.20",
++	"version": "0.1.21",
+ 	"display_name": "Perplexity (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/polar_flow/manifest.json b/connectors/polar_flow/manifest.json
+index f862b9cce7..b4f4b3297b 100644
+--- a/connectors/polar_flow/manifest.json
++++ b/connectors/polar_flow/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "polar-flow",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
+-	"version": "0.1.12",
++	"version": "0.1.13",
+ 	"display_name": "Polar Flow",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/readwise/manifest.json b/connectors/readwise/manifest.json
+index 120150267e..5b0dd4c27a 100644
+--- a/connectors/readwise/manifest.json
++++ b/connectors/readwise/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "readwise",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/readwise",
+-	"version": "0.1.6",
++	"version": "0.1.7",
+ 	"display_name": "Readwise",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/reddit/manifest.json b/connectors/reddit/manifest.json
+index f8efd22d7e..de892db14e 100644
+--- a/connectors/reddit/manifest.json
++++ b/connectors/reddit/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "reddit",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/reddit",
+-	"version": "0.4.20",
++	"version": "0.4.21",
+ 	"display_name": "Reddit",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/shopify/manifest.json b/connectors/shopify/manifest.json
+index 62d238c063..d65c820b52 100644
+--- a/connectors/shopify/manifest.json
++++ b/connectors/shopify/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "shopify",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
+-	"version": "0.2.50",
++	"version": "0.2.51",
+ 	"display_name": "Shopify Shop",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/slack_browser/manifest.json b/connectors/slack_browser/manifest.json
+index 0b2cb33084..54c0f402a0 100644
+--- a/connectors/slack_browser/manifest.json
++++ b/connectors/slack_browser/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "slack-browser",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
+-	"version": "0.1.19",
++	"version": "0.1.20",
+ 	"display_name": "Slack (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/spotify/manifest.json b/connectors/spotify/manifest.json
+index 6185d8d143..8288fc281c 100644
+--- a/connectors/spotify/manifest.json
++++ b/connectors/spotify/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "spotify",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
+-	"version": "0.1.69",
++	"version": "0.1.70",
+ 	"display_name": "Spotify",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/steam/manifest.json b/connectors/steam/manifest.json
+index a06582d8d8..37135553d5 100644
+--- a/connectors/steam/manifest.json
++++ b/connectors/steam/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "steam",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
+-	"version": "0.1.33",
++	"version": "0.1.34",
+ 	"display_name": "Steam",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/strava/manifest.json b/connectors/strava/manifest.json
+index 2f8aa79c55..67e73916af 100644
+--- a/connectors/strava/manifest.json
++++ b/connectors/strava/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "strava",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
+-	"version": "1.0.41",
++	"version": "1.0.42",
+ 	"display_name": "Strava",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/strava_browser/manifest.json b/connectors/strava_browser/manifest.json
+index 2c486e7ac1..4c6940297e 100644
+--- a/connectors/strava_browser/manifest.json
++++ b/connectors/strava_browser/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "strava-browser",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
+-	"version": "0.1.61",
++	"version": "0.1.62",
+ 	"display_name": "Strava (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/tiktok/manifest.json b/connectors/tiktok/manifest.json
+index c86f426319..ec6a213302 100644
+--- a/connectors/tiktok/manifest.json
++++ b/connectors/tiktok/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "tiktok",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
+-	"version": "0.3.25",
++	"version": "0.3.26",
+ 	"display_name": "TikTok (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/twitter_archive/manifest.json b/connectors/twitter_archive/manifest.json
+index 070f08eacb..979de737d9 100644
+--- a/connectors/twitter_archive/manifest.json
++++ b/connectors/twitter_archive/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "twitter-archive",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
+-	"version": "0.1.34",
++	"version": "0.1.35",
+ 	"display_name": "Twitter/X Archive",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/uber/manifest.json b/connectors/uber/manifest.json
+index 8f9d4fbe43..905f7e610c 100644
+--- a/connectors/uber/manifest.json
++++ b/connectors/uber/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "uber",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
+-	"version": "1.0.43",
++	"version": "1.0.44",
+ 	"display_name": "Uber",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/usaa/manifest.json b/connectors/usaa/manifest.json
+index 8cbed938c1..95e9e72f6b 100644
+--- a/connectors/usaa/manifest.json
++++ b/connectors/usaa/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "usaa",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
+-	"version": "0.2.35",
++	"version": "0.2.36",
+ 	"display_name": "USAA",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/venmo/manifest.json b/connectors/venmo/manifest.json
+index fcdf059d2c..12f0275648 100644
+--- a/connectors/venmo/manifest.json
++++ b/connectors/venmo/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "venmo",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
+-	"version": "0.2.40",
++	"version": "0.2.41",
+ 	"display_name": "Venmo",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/whatsapp/manifest.json b/connectors/whatsapp/manifest.json
+index e65d0141a7..d005cd4612 100644
+--- a/connectors/whatsapp/manifest.json
++++ b/connectors/whatsapp/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "whatsapp",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
+-	"version": "0.2.37",
++	"version": "0.2.38",
+ 	"display_name": "WhatsApp (chat export)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/whatsapp_web/manifest.json b/connectors/whatsapp_web/manifest.json
+index 5b2c1ad4c8..afc94095af 100644
+--- a/connectors/whatsapp_web/manifest.json
++++ b/connectors/whatsapp_web/manifest.json
+@@ -10,7 +10,7 @@
+ 	},
+ 	"connector_key": "whatsapp-web",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
+-	"version": "0.1.21",
++	"version": "0.1.22",
+ 	"display_name": "WhatsApp (web)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/wholefoods/manifest.json b/connectors/wholefoods/manifest.json
+index 1d304faad5..0286a7a63a 100644
+--- a/connectors/wholefoods/manifest.json
++++ b/connectors/wholefoods/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "wholefoods",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
+-	"version": "0.3.56",
++	"version": "0.3.57",
+ 	"display_name": "Whole Foods",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/whoop/manifest.json b/connectors/whoop/manifest.json
+index be476435c9..3e8c3e9ba5 100644
+--- a/connectors/whoop/manifest.json
++++ b/connectors/whoop/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "whoop",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
+-	"version": "0.1.39",
++	"version": "0.1.40",
+ 	"display_name": "WHOOP",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/whoop_browser/manifest.json b/connectors/whoop_browser/manifest.json
+index 00a68e4aed..c4664607f2 100644
+--- a/connectors/whoop_browser/manifest.json
++++ b/connectors/whoop_browser/manifest.json
+@@ -7,7 +7,7 @@
+ 	},
+ 	"connector_key": "whoop-browser",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
+-	"version": "0.1.14",
++	"version": "0.1.15",
+ 	"display_name": "WHOOP (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/x_browser/manifest.json b/connectors/x_browser/manifest.json
+index 4d7cad364a..2910f0d2cf 100644
+--- a/connectors/x_browser/manifest.json
++++ b/connectors/x_browser/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "x-browser",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
+-	"version": "0.1.33",
++	"version": "0.1.34",
+ 	"display_name": "X (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/ynab/manifest.json b/connectors/ynab/manifest.json
+index be4f6e93a4..b0bfab7df7 100644
+--- a/connectors/ynab/manifest.json
++++ b/connectors/ynab/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "ynab",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
+-	"version": "0.3.40",
++	"version": "0.3.41",
+ 	"display_name": "YNAB",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/youtube/manifest.json b/connectors/youtube/manifest.json
+index 446429ba7a..393011b695 100644
+--- a/connectors/youtube/manifest.json
++++ b/connectors/youtube/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "youtube",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
+-	"version": "0.2.67",
++	"version": "0.2.68",
+ 	"mobile": { "pageshim": { "entry": "youtube.ts", "scope_prefix": "youtube", "login_url": "https://www.youtube.com/" } },
+ 	"display_name": "YouTube",
+ 	"brand": {
+diff --git a/packages/polyfill-connectors/src/connector-runtime-done-covered.test.ts b/packages/polyfill-connectors/src/connector-runtime-done-covered.test.ts
+index c55c98c1cb..86a1427e34 100644
+--- a/packages/polyfill-connectors/src/connector-runtime-done-covered.test.ts
++++ b/packages/polyfill-connectors/src/connector-runtime-done-covered.test.ts
+@@ -23,10 +23,17 @@ async function doneFor(
+ 		(name) => ({ name }),
+ 	),
+ 	knownManifest = false,
++	recoveryOnly = false,
++	noTimeField = false,
++	reportFinished = true,
+ ) {
+ 	const result = await runConnectorProtocolSubprocess({
+ 		allowFailedDone: true,
+-		env: { PDPP_TEST_KNOWN_DONE_MANIFEST: String(knownManifest) },
++		env: {
++			PDPP_TEST_KNOWN_DONE_MANIFEST: String(knownManifest),
++			PDPP_TEST_DONE_NO_TIME_FIELD: String(noTimeField),
++			PDPP_TEST_REPORT_FINISHED: String(reportFinished),
++		},
+ 		cwd: fileURLToPath(new URL("..", import.meta.url)),
+ 		entrypoint: fileURLToPath(
+ 			new URL(
+@@ -38,12 +45,16 @@ async function doneFor(
+ 			type: "START",
+ 			scope: { streams },
+ 			...(collectionMode ? { collection_mode: collectionMode } : {}),
++			...(recoveryOnly ? { recovery_only: true } : {}),
+ 		},
+ 	});
+ 	const done = result.messages.findLast((message) => message.type === "DONE");
+ 	assert.ok(done, "the run ends with DONE");
+ 	return {
+ 		done: done as unknown as Record<string, unknown>,
++		doneLine: result.rawStdout
++			.split("\n")
++			.findLast((line) => line.startsWith('{"type":"DONE"')),
+ 		messages: result.messages as unknown as Record<string, unknown>[],
+ 		rowKeys: result.messages.flatMap((message) =>
+ 			message.type === "RECORD" && message.stream === "rows"
+@@ -91,6 +102,7 @@ test("desktop rejects a duplicate that would erase a time bound", async () => {
+ 	]);
+ 	assert.equal(done.status, "failed");
+ 	assert.match(JSON.stringify(done.error), /duplicate requested stream/);
++	assert.equal(Object.hasOwn(done, "finished"), false);
+ 	assert.deepEqual(rowKeys, []);
+ });
+ 
+@@ -98,6 +110,7 @@ test("desktop rejects an unknown name in a shipped manifest", async () => {
+ 	const { done } = await doneFor(undefined, [{ name: "unknown" }], true);
+ 	assert.equal(done.status, "failed");
+ 	assert.match(JSON.stringify(done.error), /unknown requested stream: unknown/);
++	assert.equal(Object.hasOwn(done, "finished"), false);
+ });
+ 
+ test("desktop handles shape, contradictory counts and duplicate claims through DONE", async () => {
+@@ -138,3 +151,139 @@ test("desktop keeps the whole-stream report for an unbounded stream", async () =
+ 	);
+ 	assert.equal(report?.whole_stream, true);
+ });
++
++test("a declaration does not implicitly opt in or change the old DONE bytes", async () => {
++	const { done, doneLine } = await doneFor(
++		undefined,
++		undefined,
++		false,
++		false,
++		false,
++		false,
++	);
++	assert.equal(Object.hasOwn(done, "finished"), false);
++	assert.equal(
++		doneLine,
++		'{"type":"DONE","status":"succeeded","records_emitted":3,"covered":["empty_proven"]}',
++	);
++});
++
++test("a non-opted-in early success keeps the old DONE bytes", async () => {
++	const { done, doneLine } = await doneFor(
++		undefined,
++		[{ name: "rows", time_range: { until: "2026-02-01T00:00:00Z" } }],
++		false,
++		false,
++		true,
++		false,
++	);
++	assert.equal(Object.hasOwn(done, "finished"), false);
++	assert.equal(
++		doneLine,
++		'{"type":"DONE","status":"succeeded","records_emitted":0,"covered":[]}',
++	);
++});
++
++test("succeeded DONE separates declared natural ends from legacy coverage", async () => {
++	const { done } = await doneFor("full_refresh");
++	assert.equal(done.status, "succeeded");
++	assert.deepEqual(done.covered, ["empty_proven"]);
++	assert.deepEqual(done.finished, ["rows"]);
++});
++
++test("succeeded DONE excludes late detail gaps and collection or retryable skips", async () => {
++	const { done, messages } = await doneFor(undefined, [
++		...STREAMS.map((name) => ({ name })),
++		{ name: "late_gap" },
++		{ name: "backlog" },
++		{ name: "retry_skip" },
++	]);
++	assert.equal(done.status, "succeeded");
++	assert.deepEqual(done.covered, ["empty_proven"]);
++	assert.deepEqual(done.finished, ["rows"]);
++	assert.ok(
++		messages.some(
++			(msg) => msg.type === "DETAIL_GAP" && msg.stream === "late_gap",
++		),
++	);
++	assert.ok(
++		messages.some(
++			(msg) =>
++				msg.type === "SKIP_RESULT" &&
++				msg.reason === "stream_collection_deferred",
++		),
++	);
++	assert.ok(
++		messages.some(
++			(msg) => msg.type === "SKIP_RESULT" && msg.stream === "retry_skip",
++		),
++	);
++});
++
++test("succeeded DONE states none finished after a bounded or recovery-only run", async () => {
++	const bounded = await doneFor(undefined, [
++		{ name: "rows", time_range: { until: "2026-02-01T00:00:00Z" } },
++	]);
++	assert.equal(bounded.done.status, "succeeded");
++	assert.deepEqual(bounded.done.covered, []);
++	assert.deepEqual(bounded.done.finished, []);
++
++	const recovery = await doneFor(undefined, undefined, false, true);
++	assert.equal(recovery.done.status, "succeeded");
++	assert.deepEqual(recovery.done.covered, []);
++	assert.deepEqual(recovery.done.finished, []);
++});
++
++test("succeeded DONE explicitly has no finished streams when no declarations qualify", async () => {
++	const { done } = await doneFor(undefined, [{ name: "empty_proven" }]);
++	assert.equal(done.status, "succeeded");
++	assert.deepEqual(done.covered, ["empty_proven"]);
++	assert.deepEqual(done.finished, []);
++});
++
++test("a reported stream failure yields failed DONE without finished or an explicit connector skip", async () => {
++	const { done, messages } = await doneFor(undefined, [
++		{ name: "reported_failure" },
++	]);
++	assert.equal(done.status, "failed");
++	assert.equal(Object.hasOwn(done, "finished"), false);
++	assert.ok(
++		messages.some(
++			(message) =>
++				message.type === "SKIP_RESULT" &&
++				message.stream === "reported_failure" &&
++				message.reason === "stream_collection_failed",
++		),
++		"the runtime supplies the failure receipt",
++	);
++});
++
++test("failed DONE omits finished even after a connector declared an end", async () => {
++	const { done } = await doneFor("full_refresh", [
++		{ name: "terminal_failure" },
++	]);
++	assert.equal(done.status, "failed");
++	assert.match(JSON.stringify(done.error), /synthetic fixture failure/);
++	assert.equal(Object.hasOwn(done, "covered"), false);
++	assert.equal(Object.hasOwn(done, "finished"), false);
++});
++
++test("early success when every scope is withheld explicitly finishes nothing", async () => {
++	const { done, messages } = await doneFor(
++		undefined,
++		[{ name: "rows", time_range: { until: "2026-02-01T00:00:00Z" } }],
++		false,
++		false,
++		true,
++	);
++	assert.equal(done.status, "succeeded");
++	assert.equal(done.records_emitted, 0);
++	assert.deepEqual(done.covered, []);
++	assert.deepEqual(done.finished, []);
++	assert.ok(
++		messages.some(
++			(msg) =>
++				msg.type === "SKIP_RESULT" && msg.reason === "scope_not_supported",
++		),
++	);
++});
+diff --git a/packages/polyfill-connectors/src/connector-runtime.ts b/packages/polyfill-connectors/src/connector-runtime.ts
+index 72f84e56a7..8309da1555 100644
+--- a/packages/polyfill-connectors/src/connector-runtime.ts
++++ b/packages/polyfill-connectors/src/connector-runtime.ts
+@@ -283,6 +283,13 @@ interface BaseCollectContext {
+ 		extra?: { message?: string },
+ 	) => Promise<void>;
+ 	credentials: Credentials;
++	/**
++	 * Report a requested stream whose listing reached its natural end this run.
++	 * Do not call for a bounded, skipped, stopped, or deferred walk. Later
++	 * negative evidence can still withhold this stream. The runtime always
++	 * supplies this; optional for older hand-built collect contexts.
++	 */
++	declareFinished?: (stream: string) => void;
+ 	detailGaps: readonly DetailGapStartEntry[];
+ 	emit: (msg: EmittedMessage) => Promise<void>;
+ 	emitRecord: (
+@@ -435,6 +442,11 @@ interface BaseRunConnectorConfig {
+ 	 * manifest.
+ 	 */
+ 	recordKeyFields?: Readonly<Record<string, readonly string[]>>;
++	/**
++	 * Add DONE.finished for this connector's successful runs, even when empty.
++	 * Declaring a stream finished does not opt in. Omit this for legacy wire.
++	 */
++	reportFinished?: boolean;
+ 	retryablePattern?: RegExp;
+ 	/**
+ 	 * Record field that scope.time_range filters on, for a connector with no
+@@ -1008,6 +1020,7 @@ export function runConnector(config: RunConnectorConfig): void {
+ 		): TerminalErrorDetails => error,
+ 		onDurableCommit,
+ 		recordKeyFields,
++		reportFinished = false,
+ 		retryablePattern = DEFAULT_RETRYABLE_PATTERN,
+ 		timeRangeField,
+ 		isTombstone,
+@@ -1432,7 +1445,9 @@ export function runConnector(config: RunConnectorConfig): void {
+ 		if (requested.size === 0) {
+ 			// Every requested stream was skipped: nothing to collect, so the
+ 			// run ends here without opening a session.
+-			await emit(succeededDone(0, []));
++			await emit(
++				succeededDone(0, { covered: [], finished: [] }, reportFinished),
++			);
+ 			flushAndExit(0);
+ 			return;
+ 		}
+@@ -1513,6 +1528,9 @@ export function runConnector(config: RunConnectorConfig): void {
+ 			state: startMsg.state ?? {},
+ 			requested,
+ 			credentials,
++			declareFinished: (stream) => {
++				if (requested.has(stream)) coverage.declareFinished(stream);
++			},
+ 			emit: emitConnectorMessage,
+ 			emitRecord: emitRecord.emit,
+ 			isRecordSelected: emitRecord.isSelected,
+@@ -1583,9 +1601,10 @@ export function runConnector(config: RunConnectorConfig): void {
+ 		}
+ 		await finalizeRun(
+ 			emitRecord.counters,
+-			coverage.finish(emitRecord.withheldAtOrAfterUntil).covered,
++			coverage.finish(emitRecord.withheldAtOrAfterUntil),
+ 			progress,
+ 			emit,
++			reportFinished,
+ 		);
+ 		flushAndExit(0);
+ 	}
+@@ -2725,19 +2744,27 @@ function attachBrowserDisconnectedDiagnostic(
+ 	};
+ }
+ 
++type RunCoverageLists = Pick<
++	ReturnType<StreamCoverageObserver["finish"]>,
++	"covered" | "finished"
++>;
++
+ /**
+- * The succeeded DONE. `covered` names the requested streams this run covered
+- * (src/stream-coverage.ts); a host holds back every requested stream left out.
++ * The succeeded DONE: covered is the existing whole-stream proof, finished
++ * is the explicit, observed-safe natural end. Neither field fills the other.
+  */
+ function succeededDone(
+ 	recordsEmitted: number,
+-	covered: string[],
+-): Extract<EmittedMessage, { type: "DONE" }> & { covered: string[] } {
++	{ covered, finished }: RunCoverageLists,
++	reportFinished: boolean,
++): Extract<EmittedMessage, { type: "DONE" }> &
++	Pick<RunCoverageLists, "covered"> {
+ 	return {
+ 		type: "DONE",
+ 		status: "succeeded",
+ 		records_emitted: recordsEmitted,
+ 		covered,
++		...(reportFinished === true ? { finished } : {}),
+ 	};
+ }
+ 
+@@ -2748,9 +2775,10 @@ async function finalizeRun(
+ 		totalSkipped: number;
+ 		totalAnomalous?: number;
+ 	},
+-	covered: string[],
++	coverage: RunCoverageLists,
+ 	progress: BaseCollectContext["progress"],
+ 	emit: (msg: EmittedMessage) => Promise<void>,
++	reportFinished: boolean,
+ ): Promise<void> {
+ 	if (counters.totalSkipped > 0) {
+ 		connectorDiagnostic("runtime", "shape_check_skipped", {
+@@ -2769,7 +2797,7 @@ async function finalizeRun(
+ 			records: counters.totalAnomalous,
+ 		});
+ 	}
+-	await emit(succeededDone(counters.totalEmitted, covered));
++	await emit(succeededDone(counters.totalEmitted, coverage, reportFinished));
+ }
+ 
+ // ─── Browser-mode helpers ──────────────────────────────────────────────
+diff --git a/packages/polyfill-connectors/src/stream-coverage.test.ts b/packages/polyfill-connectors/src/stream-coverage.test.ts
+index 3529417860..51d4e169e2 100644
+--- a/packages/polyfill-connectors/src/stream-coverage.test.ts
++++ b/packages/polyfill-connectors/src/stream-coverage.test.ts
+@@ -154,6 +154,7 @@ for (const [label, bounds] of [
+ 	test(`coverage rejects a report from a scoped read: ${label}`, () => {
+ 		assert.deepEqual(read([record, complete], { name: "s", ...bounds }), {
+ 			covered: [],
++			finished: [],
+ 			wholeStreamEvidence: {},
+ 		});
+ 	});
+@@ -173,3 +174,94 @@ test("scope normalization rejects duplicates and unknown names", () => {
+ 		/unknown requested stream: x/,
+ 	);
+ });
++
++test("declared natural completion never substitutes for inferred whole proof", () => {
++	const observer = new StreamCoverageObserver(
++		new Map([
++			["s", { name: "s" }],
++			["silent", { name: "silent" }],
++			["proved", { name: "proved" }],
++		]),
++	);
++	observer.observe(record);
++	observer.observe(state);
++	observer.observe(buildFullScanCoverageMessage("proved", 0));
++	observer.declareFinished?.("s");
++	observer.declareFinished?.("s");
++	observer.declareFinished?.("unrequested");
++	assert.deepEqual(observer.finish().covered, ["proved"]);
++	assert.deepEqual(Object.keys(observer.finish().wholeStreamEvidence), [
++		"proved",
++	]);
++	assert.deepEqual(observer.finish().finished, ["s"]);
++});
++
++const incompleteCases = [
++	["detail gap", gap],
++	["collection skip", skipped],
++	[
++		"reported stream failure",
++		{ ...skipped, reason: "stream_collection_failed" },
++	],
++	["backlog defer", { ...skipped, reason: "stream_collection_deferred" }],
++	[
++		"retryable skip",
++		{ ...skipped, reason: "temporary_unavailable", retryable: true },
++	],
++	["uncovered detail", { ...windowReceipt, considered: 2 }],
++	[
++		"unaccounted inventory",
++		{
++			type: "STREAM_EVIDENCE",
++			stream: "s",
++			considered: 1,
++			outcomes: { emitted: 0, unchanged: 0, gapped: 0, unaccounted: 1 },
++		},
++	],
++	["whole count contradicting retained rows", complete],
++] as const;
++for (const [label, blocker] of incompleteCases) {
++	test("a declared end is withheld after " + label, () => {
++		const observer = new StreamCoverageObserver(
++			new Map([["s", { name: "s" }]]),
++		);
++		observer.declareFinished?.("s");
++		observer.observe(blocker);
++		assert.deepEqual(observer.finish().covered, []);
++		assert.deepEqual(observer.finish().finished, []);
++	});
++}
++
++test("a retained row with a shape notice can still be explicitly finished", () => {
++	const observer = new StreamCoverageObserver(new Map([["s", { name: "s" }]]));
++	observer.observe(record);
++	observer.observe(shape);
++	observer.observe(complete);
++	observer.declareFinished?.("s");
++	assert.deepEqual(observer.finish().covered, ["s"]);
++	assert.deepEqual(observer.finish().finished, ["s"]);
++});
++
++test("natural completion excludes bounded, host-withheld and recovery-only streams", () => {
++	const requested = new Map<string, StreamScope>([
++		["unbounded", { name: "unbounded" }],
++		["bounded", { name: "bounded", resources: ["one"] }],
++		["host_bounded", { name: "host_bounded" }],
++		["host_withheld", { name: "host_withheld" }],
++	]);
++	for (const recoveryOnly of [false, true]) {
++		const observer = new StreamCoverageObserver(
++			requested,
++			recoveryOnly,
++			new Set(["host_bounded"]),
++		);
++		for (const name of requested.keys()) {
++			observer.declareFinished?.(name);
++		}
++		assert.deepEqual(observer.finish().covered, []);
++		assert.deepEqual(
++			observer.finish(new Set(["host_withheld"])).finished,
++			recoveryOnly ? [] : ["unbounded"],
++		);
++	}
++});
+diff --git a/packages/polyfill-connectors/src/stream-coverage.ts b/packages/polyfill-connectors/src/stream-coverage.ts
+index b22c30bf13..041a5bb441 100644
+--- a/packages/polyfill-connectors/src/stream-coverage.ts
++++ b/packages/polyfill-connectors/src/stream-coverage.ts
+@@ -96,6 +96,7 @@ export function normalizeRequestedScopes(
+ 
+ type StreamFacts = {
+ 	bounded: boolean;
++	finished: boolean;
+ 	incomplete: boolean;
+ 	keys: Set<string>;
+ 	wholeStreamCount?: number;
+@@ -155,12 +156,19 @@ export class StreamCoverageObserver {
+ 			this.facts.set(stream, {
+ 				bounded:
+ 					runBounded || hostBounded.has(stream) || isBoundedStreamScope(scope),
++				finished: false,
+ 				incomplete: false,
+ 				keys: new Set(),
+ 				selfReportSeen: false,
+ 			});
+ 	}
+ 
++	/** Record an explicit connector claim; final evidence can still withhold it. */
++	declareFinished(stream: string): void {
++		const facts = this.facts.get(stream);
++		if (facts) facts.finished = true;
++	}
++
+ 	observe(sent: { type: string }): void {
+ 		const message = sent as Message;
+ 		const stream = message.stream;
+@@ -238,18 +246,30 @@ export class StreamCoverageObserver {
+ 
+ 	finish(withheld?: ReadonlySet<string>): {
+ 		covered: string[];
++		finished: string[];
+ 		wholeStreamEvidence: Record<string, WholeStreamEvidence>;
+ 	} {
+ 		const evidence = new Map<string, WholeStreamEvidence>();
++		const finished: string[] = [];
+ 		for (const [stream, facts] of this.facts) {
+ 			const scope = this.requested.get(stream);
+ 			if (!scope || withheld?.has(stream) || isBoundedStreamScope(scope))
+ 				continue;
+ 			const proof = streamCoverage(stream, facts);
+ 			if (proof) evidence.set(stream, proof);
++			// No whole-stream proof is required, but a supplied proof cannot
++			// contradict the observed record keys. Neither a proof nor rows infer an end.
++			if (
++				facts.finished &&
++				!facts.bounded &&
++				!facts.incomplete &&
++				(facts.wholeStreamCount === undefined || proof !== undefined)
++			)
++				finished.push(stream);
+ 		}
+ 		return {
+ 			covered: [...evidence.keys()],
++			finished,
+ 			wholeStreamEvidence: Object.fromEntries(evidence),
+ 		};
+ 	}
+diff --git a/packages/polyfill-connectors/src/test-fixtures/protocol-subprocess-done-covered.ts b/packages/polyfill-connectors/src/test-fixtures/protocol-subprocess-done-covered.ts
+index a4b1d677a1..3dd3ea2ee6 100644
+--- a/packages/polyfill-connectors/src/test-fixtures/protocol-subprocess-done-covered.ts
++++ b/packages/polyfill-connectors/src/test-fixtures/protocol-subprocess-done-covered.ts
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ 
+ import {
++	buildDetailGap,
+ 	buildFullScanCoverageMessage,
+ 	runConnector,
+ } from "../connector-runtime.ts";
+@@ -10,8 +11,17 @@ import {
+ const knownManifest = process.env.PDPP_TEST_KNOWN_DONE_MANIFEST === "true";
+ runConnector({
+ 	name: knownManifest ? "youtube" : "protocol-subprocess-done-covered",
+-	...(knownManifest ? {} : { timeRangeField: "updated_at" }),
+-	async collect({ emit, emitRecord, requested }) {
++	reportFinished: process.env.PDPP_TEST_REPORT_FINISHED === "true",
++	...(knownManifest || process.env.PDPP_TEST_DONE_NO_TIME_FIELD === "true"
++		? {}
++		: { timeRangeField: "updated_at" }),
++	async collect({
++		declareFinished,
++		emit,
++		emitRecord,
++		reportStreamFailure,
++		requested,
++	}) {
+ 		// Rows, no whole-stream report.
+ 		await emitRecord("rows", { id: "r1", updated_at: "2026-01-01T00:00:00Z" });
+ 		await emitRecord("rows", { id: "r2", updated_at: "2026-02-01T00:00:00Z" });
+@@ -69,6 +79,49 @@ runConnector({
+ 			await emit(buildFullScanCoverageMessage("duplicate_proofs", 0));
+ 			await emit(buildFullScanCoverageMessage("duplicate_proofs", 0));
+ 		}
++		for (const stream of ["rows", "uncovered", "skipped", "unrequested"]) {
++			declareFinished?.(stream);
++		}
++		if (requested.has("late_gap")) {
++			declareFinished?.("late_gap");
++			await emit(
++				buildDetailGap({
++					stream: "late_gap",
++					recordKey: "one",
++					reason: "retry_exhausted",
++					locator: { kind: "fixture.item" },
++				}),
++			);
++		}
++		for (const [stream, reason] of [
++			["backlog", "stream_collection_deferred"],
++			["retry_skip", "temporary_unavailable"],
++		] as const) {
++			if (!requested.has(stream)) continue;
++			declareFinished?.(stream);
++			await emit({
++				type: "SKIP_RESULT",
++				stream,
++				reason,
++				message: "This test stream has work left.",
++				recovery_hint: { action: "retry_by_runtime", retryable: true },
++			});
++		}
++		if (requested.has("terminal_failure")) {
++			declareFinished?.("terminal_failure");
++			await reportStreamFailure?.(
++				"terminal_failure",
++				"synthetic fixture failure",
++				{ retryable: true },
++			);
++		}
++		if (requested.has("reported_failure")) {
++			await reportStreamFailure?.(
++				"reported_failure",
++				"synthetic detail read failed",
++				{ retryable: true },
++			);
++		}
+ 		// Skipped.
+ 		await emit({
+ 			type: "SKIP_RESULT",

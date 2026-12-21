@@ -1,0 +1,1885 @@
+diff --git a/connectors/anthropic/manifest.json b/connectors/anthropic/manifest.json
+index 79da35bd9f..d6c26e5962 100644
+--- a/connectors/anthropic/manifest.json
++++ b/connectors/anthropic/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "anthropic",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
+-	"version": "0.2.76",
++	"version": "0.2.77",
+ 	"protocol_capabilities": ["BLOB"],
+ 	"display_name": "Claude (Anthropic)",
+ 	"brand": {
+diff --git a/connectors/anthropic/parsers.test.ts b/connectors/anthropic/parsers.test.ts
+index eb395862b9..1df0e6535a 100644
+--- a/connectors/anthropic/parsers.test.ts
++++ b/connectors/anthropic/parsers.test.ts
+@@ -20,7 +20,11 @@ import {
+ 	type ZipReadPolicy,
+ 	zipBasename,
+ } from "../../packages/polyfill-connectors/src/bounded-zip-archive.ts";
+-import { buildAccountPlanRecord as buildLiveAccountPlanRecord } from "../anthropic_live/parsers.ts";
++import {
++	buildAccountPlanRecord as buildLiveAccountPlanRecord,
++	isoOrNull as liveIsoOrNull,
++} from "../anthropic_live/parsers.ts";
++import { validateRecord as validateLiveRecord } from "../anthropic_live/schemas.ts";
+ import {
+ 	buildAccountPlanRecord,
+ 	classifyManifestPartEntries,
+@@ -1328,6 +1332,58 @@ test("ISO timestamps require a complete valid datetime and preserve valid input"
+ 	}
+ });
+ 
++test("both Claude connectors reject impossible and zone-less datetimes, preserving valid offsets", () => {
++	const valid = "2025-03-01T12:00:00.123456+05:30";
++	assert.equal(isoOrNull(valid), valid);
++	assert.equal(liveIsoOrNull(valid), valid);
++	assert.equal(
++		buildAccountPlanRecord({ uuid: "o", created_at: valid })
++			?.account_created_at,
++		valid,
++	);
++	assert.equal(
++		buildLiveAccountPlanRecord({ uuid: "o", created_at: valid }, null)
++			?.account_created_at,
++		valid,
++	);
++	for (const value of [
++		"2025-02-30T12:00:00Z",
++		"2026-13-40T99:99:99Z",
++		"2025-03-01T12:00:00",
++	]) {
++		assert.equal(isoOrNull(value), null, value);
++		assert.equal(liveIsoOrNull(value), null, value);
++		assert.equal(
++			buildAccountPlanRecord({ uuid: "o", created_at: value })
++				?.account_created_at,
++			null,
++			value,
++		);
++		assert.equal(
++			buildLiveAccountPlanRecord({ uuid: "o", created_at: value }, null)
++				?.account_created_at,
++			null,
++			value,
++		);
++	}
++	const conversation = {
++		id: "c1",
++		title: null,
++		create_time: "2025-02-30T12:00:00Z",
++		update_time: valid,
++		project_id: null,
++		model: null,
++		message_count: null,
++		is_starred: null,
++	};
++	assert.equal(validateLiveRecord("conversations", conversation).ok, false);
++	assert.equal(
++		validateLiveRecord("conversations", { ...conversation, create_time: valid })
++			.ok,
++		true,
++	);
++});
++
+ test("unidentified oversized raw doc counts its omission without double-counting identified docs", () => {
+ 	const content = "x".repeat(INLINE_TEXT_MAX_UNITS + 1);
+ 	const unidentified = parseProject({
+diff --git a/connectors/anthropic/parsers.ts b/connectors/anthropic/parsers.ts
+index 41d88e95fa..f479daf7a4 100644
+--- a/connectors/anthropic/parsers.ts
++++ b/connectors/anthropic/parsers.ts
+@@ -1170,8 +1170,6 @@ export interface RawOrganization {
+ 	created_at?: unknown;
+ }
+ 
+-const PLAN_ISO_DT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+-
+ function nonEmptyString(value: unknown): string | null {
+ 	return typeof value === "string" && value.length > 0 ? value : null;
+ }
+@@ -1207,19 +1205,13 @@ export function buildAccountPlanRecord(
+ ): Record<string, unknown> | null {
+ 	const organizationId = nonEmptyString(org.uuid);
+ 	if (organizationId === null) return null;
+-	const createdAt = nonEmptyString(org.created_at);
+ 	return {
+ 		// Keep the exported/default account at the legacy key.
+ 		id: isDefault ? "account_plan" : `account_plan:${organizationId}`,
+ 		is_default: isDefault,
+ 		account_id: organizationId,
+ 		account_structure: null,
+-		account_created_at:
+-			createdAt !== null &&
+-			PLAN_ISO_DT_RE.test(createdAt) &&
+-			!Number.isNaN(Date.parse(createdAt))
+-				? createdAt
+-				: null,
++		account_created_at: isoOrNull(org.created_at),
+ 		plan_type: planTypeOf(org),
+ 		plan_display_name: null,
+ 		subscription_plan: null,
+@@ -1466,9 +1458,14 @@ export function usablePlanOrganizations(
+ /** A full inventory is safe only when every raw entry can be classified. */
+ export function hasReadablePlanOrganizationInventory(orgs: unknown[]): boolean {
+ 	return orgs.every((value) => {
+-		if (!value || typeof value !== "object" || Array.isArray(value)) return false;
++		if (!value || typeof value !== "object" || Array.isArray(value))
++			return false;
+ 		const org = value as RawOrganization;
+-		return typeof org.uuid === "string" && org.uuid.length > 0 &&
+-			Array.isArray(org.capabilities) && org.capabilities.every((c) => typeof c === "string");
++		return (
++			typeof org.uuid === "string" &&
++			org.uuid.length > 0 &&
++			Array.isArray(org.capabilities) &&
++			org.capabilities.every((c) => typeof c === "string")
++		);
+ 	});
+ }
+diff --git a/connectors/anthropic_live/manifest.json b/connectors/anthropic_live/manifest.json
+index 828278366c..0f5a9becd9 100644
+--- a/connectors/anthropic_live/manifest.json
++++ b/connectors/anthropic_live/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "anthropic-live",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
+-	"version": "0.3.31",
++	"version": "0.3.32",
+ 	"display_name": "Claude (Live Session)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/anthropic_live/parsers.test.ts b/connectors/anthropic_live/parsers.test.ts
+new file mode 100644
+index 0000000000..75e1bb54fb
+--- /dev/null
++++ b/connectors/anthropic_live/parsers.test.ts
+@@ -0,0 +1,15 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++
++import assert from "node:assert/strict";
++import test from "node:test";
++import { isoOrNull } from "./parsers.ts";
++
++test("Claude live drops impossible and zone-less dates but preserves valid offsets", () => {
++	assert.equal(isoOrNull("2026-02-30T13:14:15Z"), null);
++	assert.equal(isoOrNull("2026-02-28T13:14:15"), null);
++	assert.equal(
++		isoOrNull("2024-02-29T13:14:15.123456+05:30"),
++		"2024-02-29T13:14:15.123456+05:30",
++	);
++});
+diff --git a/connectors/anthropic_live/parsers.ts b/connectors/anthropic_live/parsers.ts
+index faf1113b49..f9bb223ec6 100644
+--- a/connectors/anthropic_live/parsers.ts
++++ b/connectors/anthropic_live/parsers.ts
+@@ -21,7 +21,8 @@ import type {
+ 	RawUsageWindow,
+ } from "./types.ts";
+ 
+-const ISO_DT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
++const ISO_DT_RE =
++	/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+ const NON_SLUG_RE = /[^a-z0-9]+/g;
+ const SLUG_TRIM_RE = /^_+|_+$/g;
+ 
+@@ -41,8 +42,33 @@ function num(value: unknown): number | null {
+ 	return typeof value === "number" && Number.isFinite(value) ? value : null;
+ }
+ 
++/** Complete ISO datetime with a valid Gregorian calendar date and clock,
++ * a required zone, and sub-second precision preserved verbatim. Mirrors
++ * connectors/anthropic/parsers.ts `isIsoDateTime` so both Claude connectors
++ * apply one rule. */
++export function isIsoDateTime(value: string): boolean {
++	const match = ISO_DT_RE.exec(value);
++	if (match === null || match[0] !== value) return false;
++	const year = Number(match[1]);
++	const month = Number(match[2]);
++	const day = Number(match[3]);
++	const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
++	const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
++	return (
++		month >= 1 &&
++		month <= 12 &&
++		day >= 1 &&
++		day <= (days[month - 1] ?? 0) &&
++		Number(match[4]) <= 23 &&
++		Number(match[5]) <= 59 &&
++		Number(match[6]) <= 59 &&
++		(match[7] === undefined || Number(match[7]) <= 23) &&
++		(match[8] === undefined || Number(match[8]) <= 59)
++	);
++}
++
+ export function isoOrNull(value: unknown): string | null {
+-	return typeof value === "string" && ISO_DT_RE.test(value) ? value : null;
++	return typeof value === "string" && isIsoDateTime(value) ? value : null;
+ }
+ 
+ function safeText(value: unknown, max: number): string | null {
+@@ -393,9 +419,14 @@ export function usablePlanOrganizations(
+ /** A full inventory is safe only when every raw entry can be classified. */
+ export function hasReadablePlanOrganizationInventory(orgs: unknown[]): boolean {
+ 	return orgs.every((value) => {
+-		if (!value || typeof value !== "object" || Array.isArray(value)) return false;
++		if (!value || typeof value !== "object" || Array.isArray(value))
++			return false;
+ 		const org = value as RawOrganization;
+-		return typeof org.uuid === "string" && org.uuid.length > 0 &&
+-			Array.isArray(org.capabilities) && org.capabilities.every((c) => typeof c === "string");
++		return (
++			typeof org.uuid === "string" &&
++			org.uuid.length > 0 &&
++			Array.isArray(org.capabilities) &&
++			org.capabilities.every((c) => typeof c === "string")
++		);
+ 	});
+ }
+diff --git a/connectors/anthropic_live/schemas.ts b/connectors/anthropic_live/schemas.ts
+index 631c9f5016..9539139446 100644
+--- a/connectors/anthropic_live/schemas.ts
++++ b/connectors/anthropic_live/schemas.ts
+@@ -14,6 +14,7 @@
+ import { pdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
+ import { z } from "zod";
+ import { makeValidateRecord } from "../../packages/polyfill-connectors/src/schema-registry.ts";
++import { isIsoDateTime } from "./parsers.ts";
+ import { INLINE_TEXT_MAX_UNITS } from "./safe-escape.ts";
+ 
+ // Text fields carry the pdpp-safe-escape-v1 encoding (see safe-escape.ts). The
+@@ -21,14 +22,12 @@ import { INLINE_TEXT_MAX_UNITS } from "./safe-escape.ts";
+ // over it is left absent, never cut.
+ const encodedText = pdppSafeText.max(INLINE_TEXT_MAX_UNITS);
+ 
+-// Module-scoped regex (Biome useTopLevelRegex).
+-const ISO_DT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+ const PLAN_TYPE_RE = /^[a-z][a-z_-]{0,39}$/;
+ 
+ const idSchema = z.string().min(1).max(128);
+ const isoDateTimeNullable = z
+ 	.string()
+-	.regex(ISO_DT_RE, "must be an ISO-8601 datetime")
++	.refine(isIsoDateTime, "must be an ISO-8601 datetime")
+ 	.nullable();
+ 
+ export const conversationsSchema = z.object({
+diff --git a/connectors/apple_contacts/carddav-client.ts b/connectors/apple_contacts/carddav-client.ts
+index 00a00b1109..53df21a21d 100644
+--- a/connectors/apple_contacts/carddav-client.ts
++++ b/connectors/apple_contacts/carddav-client.ts
+@@ -349,15 +349,15 @@ export async function syncCollectionReport(args: {
+ 		};
+ 	}
+ 	if (res.status === 507) {
+-		// Insufficient storage / token too old (RFC 6578 §3.6): server wants a
+-		// full resync. Signal via empty sync token so the caller re-derives.
++		// A stale token permits one retry. A 507 without a prior token
++		// cannot prove inventory, so use the addressbook-query fallback.
+ 		return {
+ 			resources: [],
+ 			deletedHrefs: [],
+ 			hrefsMissingBodies: [],
+-			supportsSyncCollection: true,
++			supportsSyncCollection: priorSyncToken !== "",
+ 			truncated: false,
+-			syncToken: "",
++			...(priorSyncToken ? { syncToken: "" } : {}),
+ 		};
+ 	}
+ 	if (res.status < 200 || res.status >= 300) {
+@@ -390,7 +390,9 @@ export async function syncCollectionReport(args: {
+ 		}
+ 		if (status !== null && (status < 200 || status >= 300)) {
+ 			// Do not return the replacement token for an incomplete delta.
+-			throw new Error(`carddav_sync_collection_failed: member status=${String(status)}`);
++			throw new Error(
++				`carddav_sync_collection_failed: member status=${String(status)}`,
++			);
+ 		}
+ 		const absoluteHref = new URL(href, res.finalUrl).toString();
+ 		// The collection's own href appears in the multistatus alongside its
+@@ -486,34 +488,50 @@ export async function addressbookMultiget(args: {
+ 
+ function addressbookSnapshotBlocks(xml: string): string[] {
+ 	const document = xml.trim().replace(/^<\?xml\s[^?]*\?>\s*/, "");
+-	const root = /^<((?:[A-Za-z_][\w.-]*:)?multistatus)(\s[^<>]*)?(?:\/>|>([\s\S]*)<\/\1\s*>)$/.exec(document);
++	const root =
++		/^<((?:[A-Za-z_][\w.-]*:)?multistatus)(\s[^<>]*)?(?:\/>|>([\s\S]*)<\/\1\s*>)$/.exec(
++			document,
++		);
+ 	const prefix = root?.[1]?.split(":") ?? [];
+ 	const attributes = root?.[2] ?? "";
+ 	const namespace = prefix.length === 2 ? "xmlns:" + prefix[0] : "xmlns";
+-	const namespaces = (attrs: string) => new Map(
+-		[...attrs.matchAll(/\s(xmlns(?::[A-Za-z_][\w.-]*)?)\s*=\s*(["'])([^"']*)\2/g)]
+-			.map(([, key, , value]) => [key, value] as const),
+-	);
++	const namespaces = (attrs: string) =>
++		new Map(
++			[
++				...attrs.matchAll(
++					/\s(xmlns(?::[A-Za-z_][\w.-]*)?)\s*=\s*(["'])([^"']*)\2/g,
++				),
++			].map(([, key, , value]) => [key, value] as const),
++		);
+ 	const rootNamespaces = namespaces(attributes);
+ 	if (!root || rootNamespaces.get(namespace) !== "DAV:") {
+ 		throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
+ 	}
+ 	const blocks: string[] = [];
+ 	const body = (root[3] ?? "").replace(/<!--[\s\S]*?-->/g, "");
+-	const unmatched = body.replace(
+-		/<((?:[A-Za-z_][\w.-]*:)?response)(?:\s[^<>]*)?>([\s\S]*?)<\/\1\s*>/g,
+-		(_full, _tag: string, block: string) => {
+-			blocks.push(block);
+-			return "";
+-		},
+-	).trim();
++	const unmatched = body
++		.replace(
++			/<((?:[A-Za-z_][\w.-]*:)?response)(?:\s[^<>]*)?>([\s\S]*?)<\/\1\s*>/g,
++			(_full, _tag: string, block: string) => {
++				blocks.push(block);
++				return "";
++			},
++		)
++		.trim();
+ 	if (unmatched) {
+ 		// A multistatus may end with a single DAV response description.
+-		const description = /^<((?:([A-Za-z_][\w.-]*):)?responsedescription)(\s[^<>]*)?(?:\/>|>[^<]*<\/\1\s*>)$/.exec(unmatched);
++		const description =
++			/^<((?:([A-Za-z_][\w.-]*):)?responsedescription)(\s[^<>]*)?(?:\/>|>[^<]*<\/\1\s*>)$/.exec(
++				unmatched,
++			);
+ 		const key = description?.[2] ? "xmlns:" + description[2] : "xmlns";
+-		const declared = description && (namespaces(description[3] ?? "").get(key) ?? rootNamespaces.get(key));
++		const declared =
++			description &&
++			(namespaces(description[3] ?? "").get(key) ?? rootNamespaces.get(key));
+ 		if (declared !== "DAV:" || !body.trimEnd().endsWith(unmatched)) {
+-			throw new CardDavStructuralError("carddav_invalid_addressbook_multistatus");
++			throw new CardDavStructuralError(
++				"carddav_invalid_addressbook_multistatus",
++			);
+ 		}
+ 	}
+ 	return blocks;
+diff --git a/connectors/apple_contacts/index.test.ts b/connectors/apple_contacts/index.test.ts
+index 2bbe190171..cb4704a44e 100644
+--- a/connectors/apple_contacts/index.test.ts
++++ b/connectors/apple_contacts/index.test.ts
+@@ -6,7 +6,9 @@ import { test } from "node:test";
+ import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+ import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+ import type { DiscoveryFetch, DiscoveryFetchResponse } from "./discovery.ts";
+-import { collectAddressBook } from "./index.ts";
++import { collectAddressBook, deriveGroups } from "./index.ts";
++import { buildVCard } from "./test-carddav-server.ts";
++import { parseVCards } from "./vcard.ts";
+ 
+ const BOOK_URL = "https://contacts.example/addressbooks/owner/card/";
+ const BOOK_KEY = "https://contacts.example/addressbooks/owner/card";
+@@ -134,3 +136,73 @@ test("collectAddressBook: legacy token without an initialization boundary re-enu
+ 		"the initialized follow-up must resume its quiet token",
+ 	);
+ });
++
++for (const prior of [undefined, "stale-token"]) {
++	test(`collectAddressBook: terminal REPORT 507 uses the full snapshot (${prior ?? "initial"})`, async () => {
++		const syncTokens: string[] = [];
++		let snapshots = 0;
++		const fetchImpl: DiscoveryFetch = (_url, init) => {
++			if (init.body?.includes("sync-collection")) {
++				syncTokens.push(
++					/<D:sync-token>(.*?)<\/D:sync-token>/.exec(init.body)?.[1] ?? "",
++				);
++				return Promise.resolve({ ...response(""), status: 507 });
++			}
++			assert.match(init.body ?? "", /addressbook-query/);
++			snapshots++;
++			return Promise.resolve(response(multigetResponse));
++		};
++		const state = prior
++			? {
++					contacts: {
++						[BOOK_KEY]: {
++							fingerprints: {},
++							sync_token: prior,
++							initial_sync_completed: true,
++						},
++					},
++				}
++			: {};
++		const records: RecordData[] = [];
++		const result = await collectAddressBook({
++			authHeader: "Basic fixture",
++			book: { url: BOOK_URL },
++			bookCursor: openFingerprintCursor({ fingerprints: {} }),
++			collectionMode: undefined,
++			emit: () => Promise.resolve(),
++			emitRecord: (_stream, data) => {
++				records.push(data);
++				return Promise.resolve();
++			},
++			fetchImpl,
++			newState: structuredClone(state),
++			progress: () => Promise.resolve(),
++			requested: new Map([["contacts", {}]]),
++			state,
++			trustedOrigins: ["https://contacts.example"],
++		});
++		assert.deepEqual(syncTokens, prior ? [prior, ""] : [""]);
++		assert.equal(snapshots, 1);
++		assert.equal(result.contactsBoundaryEstablished, true);
++		assert.equal(result.contactsConsidered, 3);
++		assert.equal(result.contactsCovered, 3);
++		assert.equal(records.length, 3);
++	});
++}
++
++test("derived categories expose the same provider UID as contacts", () => {
++	const [card] = parseVCards(
++		buildVCard({ uid: "provider-uid", fn: "Example", categories: ["Family"] }),
++	);
++	assert.ok(card);
++	assert.deepEqual(
++		deriveGroups(BOOK_URL, [{ card, uid: "record-id" }])[0]?.member_uids,
++		["provider-uid"],
++	);
++});
++
++test("fixture vCards round trip a display name with backslash and newline", () => {
++	const name = "Back\\slash\nNext";
++	const [card] = parseVCards(buildVCard({ uid: "fixture", fn: name }));
++	assert.equal(card?.fn, name);
++});
+diff --git a/connectors/apple_contacts/index.ts b/connectors/apple_contacts/index.ts
+index 3971820339..9dd97d8a8b 100644
+--- a/connectors/apple_contacts/index.ts
++++ b/connectors/apple_contacts/index.ts
+@@ -312,7 +312,7 @@ export function deriveGroups(
+ 	for (const { card, uid } of contacts) {
+ 		for (const category of categoriesOf(card)) {
+ 			const group = membersByGroup.get(category) ?? { memberUids: [] };
+-			group.memberUids.push(uid);
++			group.memberUids.push(card.uid ?? uid);
+ 			membersByGroup.set(category, group);
+ 		}
+ 	}
+diff --git a/connectors/apple_contacts/manifest.json b/connectors/apple_contacts/manifest.json
+index c8befdcdd7..606ddd484f 100644
+--- a/connectors/apple_contacts/manifest.json
++++ b/connectors/apple_contacts/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "apple-contacts",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
+-	"version": "0.1.31",
++	"version": "0.1.32",
+ 	"display_name": "Apple Contacts",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/apple_contacts/test-carddav-server.ts b/connectors/apple_contacts/test-carddav-server.ts
+index 8187a8b161..6f82a5e2f3 100644
+--- a/connectors/apple_contacts/test-carddav-server.ts
++++ b/connectors/apple_contacts/test-carddav-server.ts
+@@ -16,7 +16,7 @@ import {
+ 	type Server,
+ 	type ServerResponse,
+ } from "node:http";
+-import { unescapeVCardValue } from "./vcard.ts";
++import { escapeVCardValue } from "./vcard.ts";
+ 
+ export interface FakeContact {
+ 	href: string;
+@@ -531,7 +531,7 @@ export function buildVCard(fields: {
+ 		"BEGIN:VCARD",
+ 		"VERSION:3.0",
+ 		`UID:${fields.uid}`,
+-		`FN:${unescapeVCardValue(fields.fn)}`,
++		`FN:${escapeVCardValue(fields.fn)}`,
+ 	];
+ 	if (fields.email) {
+ 		lines.push(`EMAIL;TYPE=HOME:${fields.email}`);
+diff --git a/connectors/apple_health/manifest.json b/connectors/apple_health/manifest.json
+index 7952c5786f..b622ef9092 100644
+--- a/connectors/apple_health/manifest.json
++++ b/connectors/apple_health/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "apple-health",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
+-	"version": "0.2.16",
++	"version": "0.2.17",
+ 	"display_name": "Apple Health",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/apple_health/parsers.test.ts b/connectors/apple_health/parsers.test.ts
+index 4101477646..ff0e9874d8 100644
+--- a/connectors/apple_health/parsers.test.ts
++++ b/connectors/apple_health/parsers.test.ts
+@@ -431,6 +431,63 @@ test("buildWorkoutRecord: a blank total is absent, not zero", () => {
+ 	assert.equal(w.total_distance_km, null);
+ });
+ 
++test("nextTag: a complete record with unsupported attributes stays visible as undecodable", () => {
++	const xml = '<Record com.example:note="x > y"/><Record value="8"/>';
++	const tag = nextTag(xml, 0);
++	assert.equal(tag?.open, "Record");
++	assert.equal(tag?.attrs, null);
++	assert.equal(tag?.selfClosing, true);
++	assert.equal(nextTag(xml, tag?.end ?? 0)?.attrs, ' value="8"');
++});
++
++test("buildWorkoutRecord: nonnumeric legacy totals fall back to measured statistics", () => {
++	const stats = [
++		buildWorkoutStatistics({
++			type: "HKQuantityTypeIdentifierActiveEnergyBurned",
++			unit: "kcal",
++			sum: "12",
++		}),
++		buildWorkoutStatistics({
++			type: "HKQuantityTypeIdentifierDistanceWalkingRunning",
++			unit: "km",
++			sum: "2",
++		}),
++	];
++	const w = buildWorkoutRecord(
++		el(
++			"Workout",
++			{
++				...RUN_WORKOUT,
++				totalEnergyBurned: "N/A",
++				totalDistance: "N/A",
++			},
++			{ workoutStatistics: stats },
++		),
++		newGapCounts(),
++		PROVENANCE,
++	);
++	assert.equal(w?.total_energy_burned_kcal, 12);
++	assert.equal(w?.total_distance_km, 2);
++});
++
++test("buildWorkoutRecord: bare workout and event enum prefixes mean unknown", () => {
++	const event = buildWorkoutEvent(
++		{ type: "HKWorkoutEventType" },
++		newElementGaps(),
++	);
++	const w = buildWorkoutRecord(
++		el(
++			"Workout",
++			{ ...RUN_WORKOUT, workoutActivityType: "HKWorkoutActivityType" },
++			{ workoutEvents: [event] },
++		),
++		newGapCounts(),
++		PROVENANCE,
++	);
++	assert.equal(event.type, null);
++	assert.equal(w?.workout_activity_type, null);
++});
++
+ test("buildHealthRecord: missing startDate → null (skip), tallied as a gap not silently dropped", () => {
+ 	const gaps = newGapCounts();
+ 	assert.equal(
+diff --git a/connectors/apple_health/parsers.ts b/connectors/apple_health/parsers.ts
+index 21db14d18c..7d950f0e5b 100644
+--- a/connectors/apple_health/parsers.ts
++++ b/connectors/apple_health/parsers.ts
+@@ -550,6 +550,26 @@ export function nextTag(buf: string, from: number): ScannedTag | null {
+ 		if (tag !== null) {
+ 			return tag;
+ 		}
++		// Keep fully framed but undecodable elements in the coverage tally.
++		// A > inside an attribute value isn't the end of the tag.
++		let quote: string | undefined;
++		for (let at = headEnd; at < buf.length; at += 1) {
++			const char = buf[at];
++			if (char === "<") break;
++			if (quote !== undefined) {
++				if (char === quote) quote = undefined;
++			} else if (char === '"' || char === "'") {
++				quote = char;
++			} else if (char === ">") {
++				return {
++					attrs: null,
++					close,
++					end: at + 1,
++					open,
++					selfClosing: buf[at - 1] === "/",
++				};
++			}
++		}
+ 		re.lastIndex = m.index + 1;
+ 	}
+ 	return null;
+@@ -829,9 +849,13 @@ function workoutTotal(
+ 	table: Readonly<Record<string, number>>,
+ 	field: string,
+ ): number | null {
+-	if (raw !== undefined && raw.trim() !== "") {
++	const stated = raw !== undefined && raw.trim() !== "";
++	if (stated && Number.isFinite(Number(raw))) {
+ 		return convertQuantity(raw, unit, table, el.pending, field);
+ 	}
++	// A stated total that is not a number falls through to the statistics, but
++	// when they cannot supply it either the figure was stated and unreadable,
++	// so the field is named rather than reported as never stated.
+ 	const p = el.pending;
+ 	const complete =
+ 		p.statisticsTruncated === 0 &&
+@@ -850,6 +874,7 @@ function workoutTotal(
+ 		return null;
+ 	}
+ 	if (statistics.length === 0) {
++		if (stated) noteField(p, field);
+ 		return null;
+ 	}
+ 	let total = 0;
+@@ -952,7 +977,7 @@ export function buildWorkoutEvent(
+ 			? heldForSchema(
+ 					attrs.type.replace(APPLE_HEALTH_WORKOUT_EVENT_PREFIX_RE, ""),
+ 					MAX_TYPE_LENGTH,
+-				)
++				) || null
+ 			: null,
+ 		date: isoDate(attrs.date),
+ 		duration_minutes: convertQuantity(
+@@ -1144,7 +1169,8 @@ export function buildWorkoutRecord(
+ 	const endDate = isoDate(attrs.endDate);
+ 	const published = {
+ 		workout_activity_type: attrs.workoutActivityType
+-			? attrs.workoutActivityType.replace(APPLE_HEALTH_WORKOUT_PREFIX_RE, "")
++			? attrs.workoutActivityType.replace(APPLE_HEALTH_WORKOUT_PREFIX_RE, "") ||
++				null
+ 			: null,
+ 		device: normaliseDevice(attrs.device, el.pending),
+ 		// Bounded at attach time in index.ts, with a tally per kind; nothing is
+diff --git a/connectors/claude_code/manifest.json b/connectors/claude_code/manifest.json
+index 76cee6c72d..915093b59b 100644
+--- a/connectors/claude_code/manifest.json
++++ b/connectors/claude_code/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "claude-code",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
+-	"version": "0.3.38",
++	"version": "0.3.39",
+ 	"display_name": "Claude Code",
+ 	"brand": {
+ 		"icon": "icon.svg",
+diff --git a/connectors/claude_code/parsers.test.ts b/connectors/claude_code/parsers.test.ts
+index 28eb045f20..ab7754e46e 100644
+--- a/connectors/claude_code/parsers.test.ts
++++ b/connectors/claude_code/parsers.test.ts
+@@ -492,3 +492,20 @@ test("buildUsageRecord: malformed daily entries are dropped, not crashed on", ()
+ 		},
+ 	]);
+ });
++
++test("buildUsageRecord: a date that never happened is dropped, a leap day is kept", () => {
++	const rec = buildUsageRecord({
++		dailyActivity: [
++			{ date: "2026-02-30" },
++			{ date: "2026-13-01" },
++			{ date: "2026-02-29" },
++			{ date: "2028-02-29" },
++		],
++		dailyModelTokens: [{ date: "2026-04-31", tokensByModel: { m: 1 } }],
++	});
++	assert.deepEqual(
++		(rec.daily_activity as Array<{ date: string }>).map((row) => row.date),
++		["2028-02-29"],
++	);
++	assert.deepEqual(rec.daily_model_tokens, []);
++});
+diff --git a/connectors/claude_code/parsers.ts b/connectors/claude_code/parsers.ts
+index 828c0e0633..b1eb340dce 100644
+--- a/connectors/claude_code/parsers.ts
++++ b/connectors/claude_code/parsers.ts
+@@ -436,7 +436,20 @@ function buildModelUsageRecords(
+ 	);
+ }
+ 
+-const YMD_RE = /^\d{4}-\d{2}-\d{2}$/;
++const YMD_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
++
++/** A real Gregorian calendar date in YYYY-MM-DD form, not just its shape:
++ * 2026-02-30 is unreadable, not a day activity happened on. */
++function isCalendarDate(value: string): boolean {
++	const match = YMD_RE.exec(value);
++	if (match === null) return false;
++	const year = Number(match[1]);
++	const month = Number(match[2]);
++	const day = Number(match[3]);
++	const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
++	const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
++	return month >= 1 && month <= 12 && day >= 1 && day <= (days[month - 1] ?? 0);
++}
+ 
+ interface RawDailyActivity {
+ 	date?: unknown;
+@@ -455,7 +468,7 @@ function buildDailyActivityRecords(
+ 	for (const raw of dailyActivity) {
+ 		const d = (raw ?? {}) as RawDailyActivity;
+ 		const date = readStr(d.date);
+-		if (!(date && YMD_RE.test(date))) {
++		if (!(date && isCalendarDate(date))) {
+ 			continue;
+ 		}
+ 		out.push({
+@@ -483,7 +496,7 @@ function buildDailyModelTokensRecords(
+ 	for (const raw of dailyModelTokens) {
+ 		const d = (raw ?? {}) as RawDailyModelTokens;
+ 		const date = readStr(d.date);
+-		if (!(date && YMD_RE.test(date))) {
++		if (!(date && isCalendarDate(date))) {
+ 			continue;
+ 		}
+ 		const tokensByModel: Record<string, number> = {};
+diff --git a/connectors/google_calendar/api.test.ts b/connectors/google_calendar/api.test.ts
+index e45713e971..f9a75c8a97 100644
+--- a/connectors/google_calendar/api.test.ts
++++ b/connectors/google_calendar/api.test.ts
+@@ -123,7 +123,7 @@ test("listCalendars rejects a wrong-shaped second page instead of returning the
+ 	assert.equal(transport.calls.length, 2);
+ });
+ 
+-test("listCalendars still resolves empty for an omitted items field and drops entries without an id", async () => {
++test("listCalendars still resolves empty for an omitted items field but rejects entries without an id", async () => {
+ 	for (const body of [{}, { nextPageToken: null }]) {
+ 		const transport = makeFetch([jsonResponse(body)]);
+ 		const client = new GoogleCalendarClient({
+@@ -140,10 +140,9 @@ test("listCalendars still resolves empty for an omitted items field and drops en
+ 		accessToken: "synthetic-token",
+ 		fetch: transport.fetch,
+ 	});
+-	const calendars = await client.listCalendars();
+-	assert.deepEqual(
+-		calendars.map((calendar) => calendar.id),
+-		["cal2"],
++	await assert.rejects(
++		() => client.listCalendars(),
++		CalendarListUnreadableError,
+ 	);
+ });
+ 
+@@ -195,6 +194,7 @@ test("listEventsPage keeps all-day dates distinct from timed values", async () =
+ 					end: { date: "2030-05-02" },
+ 				},
+ 			],
++			nextSyncToken: "sync-next",
+ 		}),
+ 	]);
+ 	const client = new GoogleCalendarClient({
+@@ -226,6 +226,7 @@ test("listEventsPage keeps a timed event's source offset and time zone", async (
+ 					},
+ 				},
+ 			],
++			nextSyncToken: "sync-next",
+ 		}),
+ 	]);
+ 	const client = new GoogleCalendarClient({
+@@ -275,13 +276,47 @@ test("listEventsPage classifies malformed success bodies without echoing them",
+ 	assert.equal(transport.calls.length, 1);
+ });
+ 
+-test("listEventsPage preserves an empty success body", async () => {
+-	const transport = makeFetch([new Response("", { status: 200 })]);
++test("listEventsPage rejects success without trustworthy pagination metadata", async () => {
++	const responses = [
++		new Response("", { status: 200 }),
++		jsonResponse({}),
++		jsonResponse({ items: [] }),
++		jsonResponse({ items: [{ id: "event-without-completion" }] }),
++		jsonResponse({ items: [], nextPageToken: null, nextSyncToken: null }),
++	];
++	await Promise.all(
++		responses.map(async (response) => {
++			const transport = makeFetch([response]);
++			const client = new GoogleCalendarClient({
++				accessToken: "synthetic-calendar-test",
++				fetch: transport.fetch,
++			});
++			await assert.rejects(() => client.listEventsPage("synthetic-calendar"), {
++				name: "CalendarEventsUnreadableError",
++				message: "calendar_events_missing_pagination",
++			});
++		}),
++	);
++});
++
++test("listEventsPage accepts omitted events with a continuation or completion token", async () => {
++	const transport = makeFetch([
++		jsonResponse({ nextPageToken: "page-2" }),
++		jsonResponse({ nextSyncToken: "sync-next" }),
++	]);
+ 	const client = new GoogleCalendarClient({
+ 		accessToken: "synthetic-calendar-test",
+ 		fetch: transport.fetch,
+ 	});
+-	assert.deepEqual((await client.listEventsPage("synthetic-calendar")).events, []);
++	assert.deepEqual(await client.listEventsPage("synthetic-calendar"), {
++		events: [],
++		nextPageToken: "page-2",
++		nextSyncToken: null,
++	});
++	assert.deepEqual(
++		await client.listEventsPage("synthetic-calendar", { pageToken: "page-2" }),
++		{ events: [], nextPageToken: null, nextSyncToken: "sync-next" },
++	);
+ });
+ 
+ test("listEventsPage propagates a rejected transport without retrying", async () => {
+@@ -343,6 +378,7 @@ test("listEventsPage preserves an all-day date and exclusive end as date-only va
+ 					end: { date: "2026-07-11" },
+ 				},
+ 			],
++			nextSyncToken: "sync-next",
+ 		}),
+ 	]);
+ 	const client = new GoogleCalendarClient({
+@@ -372,6 +408,7 @@ test("listEventsPage preserves source order when filtering non-string recurrence
+ 					recurrence: ["RRULE:FREQ=WEEKLY", 23, "EXDATE:20260717", null],
+ 				},
+ 			],
++			nextSyncToken: "sync-next",
+ 		}),
+ 	]);
+ 	const client = new GoogleCalendarClient({
+diff --git a/connectors/google_calendar/api.ts b/connectors/google_calendar/api.ts
+index 2834ee3eaa..44cafc4952 100644
+--- a/connectors/google_calendar/api.ts
++++ b/connectors/google_calendar/api.ts
+@@ -59,12 +59,38 @@ export class CalendarSyncTokenExpiredError extends Error {
+  *  be told apart from a genuinely empty list. The message never echoes
+  *  the response body. */
+ export class CalendarListUnreadableError extends Error {
+-	constructor() {
++	readonly reason:
++		| "calendar_list_malformed_page"
++		| "calendar_list_repeated_page_token";
++
++	constructor(
++		reason: CalendarListUnreadableError["reason"] = "calendar_list_malformed_page",
++	) {
+ 		super("google_calendar_unreadable_calendar_list");
++		this.reason = reason;
+ 		this.name = "CalendarListUnreadableError";
+ 	}
+ }
+ 
++export class CalendarEventsUnreadableError extends Error {
++	readonly reason:
++		| "calendar_events_malformed_page"
++		| "calendar_events_missing_pagination"
++		| "calendar_events_repeated_page_token";
++
++	constructor(
++		reason: CalendarEventsUnreadableError["reason"] = "calendar_events_malformed_page",
++	) {
++		super(reason);
++		this.reason = reason;
++		this.name = "CalendarEventsUnreadableError";
++	}
++}
++
++function isMalformedToken(value: unknown): boolean {
++	return value != null && (typeof value !== "string" || value.trim() === "");
++}
++
+ export interface CalendarListEntry {
+ 	readonly accessRole: string | null;
+ 	readonly id: string;
+@@ -226,6 +252,7 @@ export class GoogleCalendarClient {
+ 	 *  connector fingerprint-gates emit, not this client). */
+ 	async listCalendars(): Promise<CalendarListEntry[]> {
+ 		const out: CalendarListEntry[] = [];
++		const seenTokens = new Set<string>();
+ 		let pageToken: string | undefined;
+ 		do {
+ 			const url = new URL(`${this.baseUrl}/users/me/calendarList`);
+@@ -238,16 +265,25 @@ export class GoogleCalendarClient {
+ 				throw new CalendarListUnreadableError();
+ 			}
+ 			const body = raw as Record<string, unknown>;
+-			if ("items" in body && !Array.isArray(body.items)) {
++			if (
++				("items" in body && !Array.isArray(body.items)) ||
++				isMalformedToken(body.nextPageToken)
++			) {
+ 				throw new CalendarListUnreadableError();
+ 			}
+ 			for (const item of asArray(body.items)) {
+ 				const entry = toCalendarListEntry(item);
+-				if (entry) {
+-					out.push(entry);
+-				}
++				if (!entry) throw new CalendarListUnreadableError();
++				out.push(entry);
+ 			}
+ 			pageToken = asString(body.nextPageToken) ?? undefined;
++			if (pageToken) {
++				if (seenTokens.has(pageToken))
++					throw new CalendarListUnreadableError(
++						"calendar_list_repeated_page_token",
++					);
++				seenTokens.add(pageToken);
++			}
+ 		} while (pageToken);
+ 		return out;
+ 	}
+@@ -286,20 +322,41 @@ export class GoogleCalendarClient {
+ 		}
+ 		let body: Record<string, unknown>;
+ 		try {
+-			body = asObject(await this.request(url));
++			const raw = await this.request(url);
++			if (!raw || typeof raw !== "object" || Array.isArray(raw))
++				throw new CalendarEventsUnreadableError();
++			body = asObject(raw);
+ 		} catch (error) {
+ 			if (error instanceof CalendarApiError && error.status === 410) {
+ 				throw new CalendarSyncTokenExpiredError();
+ 			}
+ 			throw error;
+ 		}
+-		const events = asArray(body.items)
+-			.map(toEvent)
+-			.filter((event): event is CalendarEvent => event !== null);
++		if (
++			("items" in body && !Array.isArray(body.items)) ||
++			isMalformedToken(body.nextPageToken) ||
++			isMalformedToken(body.nextSyncToken)
++		) {
++			throw new CalendarEventsUnreadableError();
++		}
++		const nextPageToken = asString(body.nextPageToken);
++		const nextSyncToken = asString(body.nextSyncToken);
++		// An empty list is authoritative only with a page token or the final
++		// sync token. In particular, a bodyless success cannot prove absence.
++		if (!nextPageToken && !nextSyncToken) {
++			throw new CalendarEventsUnreadableError(
++				"calendar_events_missing_pagination",
++			);
++		}
++		const events = asArray(body.items).map((item) => {
++			const event = toEvent(item);
++			if (!event) throw new CalendarEventsUnreadableError();
++			return event;
++		});
+ 		return {
+ 			events,
+-			nextPageToken: asString(body.nextPageToken),
+-			nextSyncToken: asString(body.nextSyncToken),
++			nextPageToken,
++			nextSyncToken,
+ 		};
+ 	}
+ 
+diff --git a/connectors/google_calendar/index.test.ts b/connectors/google_calendar/index.test.ts
+index 40e53698ca..30cf521ffd 100644
+--- a/connectors/google_calendar/index.test.ts
++++ b/connectors/google_calendar/index.test.ts
+@@ -11,7 +11,11 @@ import type {
+ 	StreamScope,
+ } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+ import type { CalendarEvent, CalendarListEntry, EventsPage } from "./api.ts";
+-import { CalendarApiError, CalendarSyncTokenExpiredError } from "./api.ts";
++import {
++	CalendarApiError,
++	CalendarSyncTokenExpiredError,
++	GoogleCalendarClient,
++} from "./api.ts";
+ import { collectGoogleCalendar } from "./index.ts";
+ import { calendarsSchema } from "./schemas.ts";
+ 
+@@ -885,3 +889,106 @@ test("default getAccessToken path surfaces google_calendar_auth_failed on invali
+ 		globalThis.fetch = originalFetch;
+ 	}
+ });
++
++test("an invalid event continuation emits a skip without publishing state or coverage", async () => {
++	const client = new GoogleCalendarClient({
++		accessToken: "fixture",
++		fetch: async (url) =>
++			Response.json(
++				new URL(url).pathname.endsWith("calendarList")
++					? { items: [{ id: "primary" }] }
++					: { items: [], nextPageToken: 123 },
++			),
++	});
++	const state = { events: { primary: { sync_token: "keep-me" } } };
++	const run = makeContext({ state });
++	await collectGoogleCalendar(run.ctx, {
++		clientFactory: () => client,
++		...FAKE_TOKEN,
++	});
++	assert.ok(
++		run.messages.some(
++			(message) =>
++				message.type === "SKIP_RESULT" &&
++				message.reason === "calendar_events_malformed_page",
++		),
++	);
++	assert.equal(lastStateCursor(run.messages, "events"), undefined);
++	assert.ok(
++		!run.messages.some((message) => message.type === "DETAIL_COVERAGE"),
++	);
++});
++
++test("an expired-token fallback preserves prior fingerprints and gives no coverage when completion is missing", async () => {
++	const client = new GoogleCalendarClient({
++		accessToken: "fixture",
++		fetch: async (url) => {
++			const request = new URL(url);
++			if (request.pathname.endsWith("calendarList")) {
++				return Response.json({
++					items: [{ id: "primary" }, { id: "secondary" }],
++				});
++			}
++			if (request.searchParams.has("syncToken")) {
++				return new Response(null, { status: 410 });
++			}
++			return request.pathname.endsWith("/primary/events")
++				? new Response("", { status: 200 })
++				: Response.json({ nextSyncToken: "confirmed-empty" });
++		},
++	});
++	const primary = { sync_token: "expired", fingerprints: { old: "prior" } };
++	const run = makeContext({ state: { events: { primary } } });
++	await collectGoogleCalendar(run.ctx, {
++		clientFactory: () => client,
++		...FAKE_TOKEN,
++	});
++	assert.ok(
++		run.messages.some(
++			(message) =>
++				message.type === "SKIP_RESULT" &&
++				message.reason === "calendar_events_missing_pagination",
++		),
++	);
++	assert.deepEqual(lastStateCursor(run.messages, "events"), {
++		primary,
++		secondary: { sync_token: "confirmed-empty", fingerprints: {} },
++	});
++	assert.ok(
++		!run.messages.some((message) => message.type === "DETAIL_COVERAGE"),
++	);
++});
++
++test("a repeated calendar list continuation stops before publishing state", async () => {
++	let requests = 0;
++	const client = new GoogleCalendarClient({
++		accessToken: "fixture",
++		fetch: async () => {
++			assert.ok(++requests <= 2, "pagination did not stop");
++			return Response.json({
++				items: [{ id: "primary" }],
++				nextPageToken: "repeat",
++			});
++		},
++	});
++	const run = makeContext();
++	await collectGoogleCalendar(run.ctx, {
++		clientFactory: () => client,
++		...FAKE_TOKEN,
++	});
++	assert.equal(requests, 2);
++	assert.ok(
++		run.messages.some(
++			(message) =>
++				message.type === "SKIP_RESULT" &&
++				message.reason === "calendar_list_repeated_page_token",
++		),
++	);
++	assert.deepEqual(run.records, []);
++	assert.ok(
++		!run.messages.some(
++			(message) =>
++				message.type === "STATE" || message.type === "DETAIL_COVERAGE",
++		),
++	);
++});
+diff --git a/connectors/google_calendar/index.ts b/connectors/google_calendar/index.ts
+index 535c5725b8..a9ccf71a60 100644
+--- a/connectors/google_calendar/index.ts
++++ b/connectors/google_calendar/index.ts
+@@ -52,7 +52,9 @@ import { google_calendarPacingProfile } from "../../packages/polyfill-connectors
+ import {
+ 	CalendarApiError,
+ 	type CalendarEvent,
++	CalendarEventsUnreadableError,
+ 	type CalendarListEntry,
++	CalendarListUnreadableError,
+ 	CalendarSyncTokenExpiredError,
+ 	GoogleCalendarClient,
+ } from "./api.ts";
+@@ -194,6 +196,7 @@ async function pageThroughEvents(args: {
+ }): Promise<Omit<EventsSyncResult, "fullResync">> {
+ 	const { calendarId, client, ctx, cursor, maxPages, syncToken } = args;
+ 	let pageToken = args.startPageToken;
++	const seenTokens = new Set(pageToken ? [pageToken] : []);
+ 	let nextSyncToken: string | null = null;
+ 	const walk = await walkPagesWithCeiling({
+ 		maxPages,
+@@ -223,6 +226,14 @@ async function pageThroughEvents(args: {
+ 						}),
+ 				(value) => ({ status: 200, value }),
+ 			);
++			const nextPageToken = page.value.nextPageToken ?? undefined;
++			if (nextPageToken) {
++				if (seenTokens.has(nextPageToken))
++					throw new CalendarEventsUnreadableError(
++						"calendar_events_repeated_page_token",
++					);
++				seenTokens.add(nextPageToken);
++			}
+ 			await ctx.progress(
+ 				`Fetched Google Calendar events page ${String(pageNumber)}`,
+ 				{
+@@ -236,8 +247,8 @@ async function pageThroughEvents(args: {
+ 					await ctx.emitRecord("events", record);
+ 				}
+ 			}
+-			pageToken = page.value.nextPageToken ?? undefined;
+-			nextSyncToken = page.value.nextSyncToken ?? nextSyncToken;
++			pageToken = nextPageToken;
++			if (!pageToken) nextSyncToken = page.value.nextSyncToken;
+ 			return Boolean(pageToken);
+ 		},
+ 	});
+@@ -374,6 +385,40 @@ interface CalendarCollectOptions {
+ 	readonly maxPagesPerCalendar?: number;
+ }
+ 
++function originalError(error: unknown): unknown {
++	return error instanceof Error && "originalCause" in error
++		? error.originalCause
++		: error;
++}
++
++function unreadableSuccess(error: unknown): boolean {
++	return (
++		error instanceof CalendarApiError &&
++		error.status >= 200 &&
++		error.status < 300
++	);
++}
++
++async function skipUnreadable(
++	ctx: CollectContext,
++	stream: "calendars" | "events",
++	reason:
++		| "calendar_list_malformed_page"
++		| "calendar_list_repeated_page_token"
++		| "calendar_events_malformed_page"
++		| "calendar_events_missing_pagination"
++		| "calendar_events_repeated_page_token",
++): Promise<void> {
++	await ctx.emit({
++		type: "SKIP_RESULT",
++		stream,
++		reason,
++		recovery_hint: { action: "retry_by_runtime", retryable: true },
++		message:
++			"A Google Calendar page could not be read; the previous sync position was kept.",
++	});
++}
++
+ export async function collectGoogleCalendar(
+ 	ctx: CollectContext,
+ 	options: CalendarCollectOptions = {},
+@@ -413,10 +458,27 @@ export async function collectGoogleCalendar(
+ 		: new GoogleCalendarClient({ accessToken });
+ 
+ 	const state = (ctx.state as GoogleCalendarState) ?? {};
+-	const calendars = await httpGovernor.request(
+-		() => client.listCalendars(),
+-		(value) => ({ status: 200, value }),
+-	);
++	const calendars = await httpGovernor
++		.request(
++			() => client.listCalendars(),
++			(value) => ({ status: 200, value }),
++		)
++		.catch(async (error: unknown) => {
++			const cause = originalError(error);
++			if (
++				!(cause instanceof CalendarListUnreadableError) &&
++				!unreadableSuccess(cause)
++			)
++				throw error;
++			const reason =
++				cause instanceof CalendarListUnreadableError
++					? cause.reason
++					: "calendar_list_malformed_page";
++			if (wantsCalendars) await skipUnreadable(ctx, "calendars", reason);
++			if (wantsEvents) await skipUnreadable(ctx, "events", reason);
++			return null;
++		});
++	if (calendars === null) return;
+ 
+ 	const calendarsCursor = openFingerprintCursor(state.calendars);
+ 	if (wantsCalendars) {
+@@ -443,6 +505,7 @@ export async function collectGoogleCalendar(
+ 	};
+ 	const requiredCalendarIds = calendars.value.map((c) => c.id);
+ 	const coveredCalendarIds: string[] = [];
++	let malformedEvents = false;
+ 
+ 	for (const entry of calendars.value) {
+ 		const priorCalendarState = state.events?.[entry.id];
+@@ -458,11 +521,22 @@ export async function collectGoogleCalendar(
+ 			maxPages: maxPagesPerCalendar,
+ 			priorSyncToken: priorCalendarState?.sync_token,
+ 			priorPageToken: priorCalendarState?.next_page_token,
+-		}).catch((error: unknown) => {
+-			const cause =
+-				error instanceof Error && "originalCause" in error
+-					? error.originalCause
+-					: error;
++		}).catch(async (error: unknown) => {
++			const cause = originalError(error);
++			if (
++				cause instanceof CalendarEventsUnreadableError ||
++				unreadableSuccess(cause)
++			) {
++				malformedEvents = true;
++				await skipUnreadable(
++					ctx,
++					"events",
++					cause instanceof CalendarEventsUnreadableError
++						? cause.reason
++						: "calendar_events_malformed_page",
++				);
++				return null;
++			}
+ 			if (
+ 				!(cause instanceof CalendarApiError) ||
+ 				!(
+@@ -499,6 +573,7 @@ export async function collectGoogleCalendar(
+ 		});
+ 	}
+ 
++	if (malformedEvents) return;
+ 	await emitDetailCoverage(ctx, {
+ 		stream: "events",
+ 		stateStream: "events",
+diff --git a/connectors/google_calendar/manifest.json b/connectors/google_calendar/manifest.json
+index 115fab36b0..7086b40bc7 100644
+--- a/connectors/google_calendar/manifest.json
++++ b/connectors/google_calendar/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "google-calendar",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
+-	"version": "0.1.31",
++	"version": "0.1.33",
+ 	"display_name": "Google Calendar",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -266,6 +266,11 @@
+ 		}
+ 	],
+ 	"reason_display_messages": {
++		"calendar_events_malformed_page": "A calendar event page could not be read; your previous sync position was kept",
++		"calendar_events_missing_pagination": "Google didn't confirm whether there are more events to read; your previous sync position was kept",
++		"calendar_events_repeated_page_token": "Google repeated a calendar event page; your previous sync position was kept",
++		"calendar_list_malformed_page": "The list of Google calendars could not be read",
++		"calendar_list_repeated_page_token": "Google repeated a page in its list of calendars",
+ 		"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of this calendar, so older events haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
+ 	}
+ }
+diff --git a/connectors/ical/index.ts b/connectors/ical/index.ts
+index bf6e408f8c..81b5d11880 100644
+--- a/connectors/ical/index.ts
++++ b/connectors/ical/index.ts
+@@ -14,7 +14,6 @@
+  * LOCATION, DESCRIPTION, UID, ORGANIZER, ATTENDEE, RRULE, STATUS.
+  */
+ 
+-import { existsSync } from "node:fs";
+ import { readdir, readFile } from "node:fs/promises";
+ import { homedir } from "node:os";
+ import { join } from "node:path";
+@@ -26,8 +25,7 @@ import {
+ 	advanceCursor,
+ 	buildEventRecord,
+ 	ICS_EXT_RE,
+-	isBeforeCursor,
+-	parseIcs,
++	parseIcsWithStatus,
+ 	RETRYABLE_FETCH_RE,
+ } from "./parsers.ts";
+ import { validateRecord } from "./schemas.ts";
+@@ -41,30 +39,49 @@ async function fetchIcs(url: string): Promise<string> {
+ 	return res.text();
+ }
+ 
+-/**
+- * Read every .ics file inside `dir` (if it exists) into an IcsSource.
+- * Silently swallows read errors — matches the prior inline try/catch
+- * behavior in collect() before decomposition.
+- */
+-async function loadLocalSources(dir: string): Promise<IcsSource[]> {
++interface SourceRead {
++	sources: IcsSource[];
++	incomplete: boolean;
++}
++
++async function loadLocalSources(
++	dir: string,
++	emit: (msg: EmittedMessage) => Promise<void>,
++): Promise<SourceRead> {
+ 	const sources: IcsSource[] = [];
+-	if (!existsSync(dir)) {
+-		return sources;
+-	}
++	let files: string[];
+ 	try {
+-		const files = (await readdir(dir)).filter((f) =>
+-			f.toLowerCase().endsWith(".ics"),
+-		);
+-		for (const f of files) {
++		files = (await readdir(dir)).filter((name) => ICS_EXT_RE.test(name)).sort();
++	} catch (error) {
++		if ((error as NodeJS.ErrnoException).code === "ENOENT")
++			return { sources, incomplete: false };
++		await emit({
++			type: "SKIP_RESULT",
++			stream: "events",
++			reason: "source_incomplete",
++			message:
++				"Could not read the calendar import folder. Check access and sync again.",
++		});
++		return { sources, incomplete: true };
++	}
++	let incomplete = false;
++	for (const file of files) {
++		try {
+ 			sources.push({
+-				name: f.replace(ICS_EXT_RE, ""),
+-				text: await readFile(join(dir, f), "utf8"),
++				name: file.replace(ICS_EXT_RE, ""),
++				text: await readFile(join(dir, file), "utf8"),
++			});
++		} catch {
++			incomplete = true;
++			await emit({
++				type: "SKIP_RESULT",
++				stream: "events",
++				reason: "source_incomplete",
++				message: `Could not read ${JSON.stringify(file)}. Check access and sync again.`,
+ 			});
+ 		}
+-	} catch {
+-		/* ignore — fall through with whatever we collected */
+ 	}
+-	return sources;
++	return { sources, incomplete };
+ }
+ 
+ /**
+@@ -74,23 +91,25 @@ async function loadLocalSources(dir: string): Promise<IcsSource[]> {
+ async function loadSubscriptionSources(
+ 	urls: readonly string[],
+ 	emit: (msg: EmittedMessage) => Promise<void>,
+-): Promise<IcsSource[]> {
++): Promise<SourceRead> {
+ 	const sources: IcsSource[] = [];
++	let incomplete = false;
+ 	for (const url of urls) {
+ 		try {
+ 			const text = await fetchIcs(url);
+ 			sources.push({ name: new URL(url).hostname, text });
+-		} catch (e) {
+-			const msg = e instanceof Error ? e.message : String(e);
++		} catch {
++			incomplete = true;
+ 			await emit({
+ 				type: "SKIP_RESULT",
+ 				stream: "events",
+ 				reason: "ics_fetch_failed",
+-				message: msg,
++				message:
++					"Could not read a calendar subscription. Check its address and sync again.",
+ 			});
+ 		}
+ 	}
+-	return sources;
++	return { sources, incomplete };
+ }
+ 
+ function readSubscriptionUrls(): string[] {
+@@ -103,7 +122,6 @@ function readSubscriptionUrls(): string[] {
+ /** Cursor state mutated while iterating sources. */
+ interface EventCursor {
+ 	latest: string | undefined;
+-	since: string | undefined;
+ }
+ 
+ async function emitEventsFromSource(
+@@ -111,20 +129,22 @@ async function emitEventsFromSource(
+ 	cursor: EventCursor,
+ 	emitRecord: (stream: string, rec: Record<string, unknown>) => Promise<void>,
+ 	progress: (message: string, opts?: { stream?: string }) => Promise<void>,
+-): Promise<void> {
++): Promise<boolean> {
+ 	await progress(`Parsing ${src.name}`, { stream: "events" });
+-	const events = parseIcs(src.text, src.name);
+-	for (const e of events) {
++	const parsed = parseIcsWithStatus(src.text, src.name);
++	let incomplete = parsed.incomplete;
++	for (const e of parsed.events) {
+ 		const rec = buildEventRecord(e, src.name);
+ 		if (!rec) {
+-			continue;
+-		}
+-		if (isBeforeCursor(rec.start, cursor.since)) {
++			incomplete = true;
+ 			continue;
+ 		}
+ 		cursor.latest = advanceCursor(cursor.latest, rec.start);
++		// Re-read the entire input so a later-added older event is not skipped.
++		// Preserve the existing ID formula; a moved start still has a new ID.
+ 		await emitRecord("events", { ...rec });
+ 	}
++	return incomplete;
+ }
+ 
+ runConnector({
+@@ -136,11 +156,13 @@ runConnector({
+ 			process.env.ICAL_IMPORT_DIR || join(homedir(), ".pdpp/imports/ical");
+ 		const subscriptionUrls = readSubscriptionUrls();
+ 
+-		const localSources = await loadLocalSources(dir);
++		const localSources = await loadLocalSources(dir, emit);
+ 		const remoteSources = await loadSubscriptionSources(subscriptionUrls, emit);
+-		const sources = [...localSources, ...remoteSources];
++		const sources = [...localSources.sources, ...remoteSources.sources];
++		const incomplete = localSources.incomplete || remoteSources.incomplete;
+ 
+ 		if (!sources.length) {
++			if (incomplete) return;
+ 			await emit({
+ 				type: "SKIP_RESULT",
+ 				stream: "events",
+@@ -152,14 +174,32 @@ runConnector({
+ 
+ 		const typedState = state as IcalState;
+ 		const cursor: EventCursor = {
+-			since: typedState.events?.latest_start,
+ 			latest: typedState.events?.latest_start,
+ 		};
+ 
++		let malformedEvents = false;
+ 		for (const src of sources) {
+-			await emitEventsFromSource(src, cursor, emitRecord, progress);
++			const sourceIncomplete = await emitEventsFromSource(
++				src,
++				cursor,
++				emitRecord,
++				progress,
++			);
++			if (sourceIncomplete) malformedEvents = true;
++		}
++		if (malformedEvents) {
++			await emit({
++				type: "SKIP_RESULT",
++				stream: "events",
++				reason: "calendar_events_incomplete",
++				recovery_hint: { action: "retry_by_runtime", retryable: true },
++				message:
++					"A calendar source had unreadable events. Export or download it again, then retry sync.",
++			});
++			return;
+ 		}
+ 
++		if (incomplete) return;
+ 		await emit({
+ 			type: "STATE",
+ 			stream: "events",
+diff --git a/connectors/ical/integration.test.ts b/connectors/ical/integration.test.ts
+new file mode 100644
+index 0000000000..fa1c4c21e3
+--- /dev/null
++++ b/connectors/ical/integration.test.ts
+@@ -0,0 +1,153 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++import assert from "node:assert/strict";
++import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import test from "node:test";
++import {
++	connectorEntrypoint,
++	packageRoot,
++} from "../../packages/polyfill-connectors/src/connector-paths.ts";
++import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
++
++function calendar(...events: string[]): string {
++	return [
++		"BEGIN:VCALENDAR",
++		"VERSION:2.0",
++		...events,
++		"END:VCALENDAR",
++		"",
++	].join("\r\n");
++}
++function event(uid: string, start: string): string {
++	return ["BEGIN:VEVENT", `UID:${uid}`, `DTSTART:${start}`, "END:VEVENT"].join(
++		"\r\n",
++	);
++}
++function sync(dir: string, state: Record<string, unknown> = {}) {
++	return runConnectorProtocolSubprocess({
++		cwd: packageRoot,
++		entrypoint: connectorEntrypoint("ical"),
++		env: { ICAL_IMPORT_DIR: dir, ICAL_SUBSCRIPTION_URL: "" },
++		start: { type: "START", scope: { streams: [{ name: "events" }] }, state },
++	});
++}
++test("iCal re-reads later-added earlier and same-day events under the existing cursor", async (t) => {
++	const dir = await mkdtemp(join(tmpdir(), "ical-events-"));
++	t.after(() => rm(dir, { recursive: true, force: true }));
++	await writeFile(join(dir, "a.ics"), calendar(event("A", "20240704T120000Z")));
++	const first = await sync(dir);
++	assert.deepEqual(
++		first.messages.flatMap((msg) =>
++			msg.type === "RECORD" ? [msg.data.uid] : [],
++		),
++		["A"],
++	);
++	const one = first.messages.find((msg) => msg.type === "STATE");
++	assert.ok(one);
++	await writeFile(
++		join(dir, "b.ics"),
++		calendar(
++			event("B", "20240704T120000Z"),
++			event("C", "20240701T120000Z"),
++			event("bad", "20240230T150000Z"),
++			event("bad-extended", "2024-02-30T15:00:00Z"),
++		),
++	);
++	const second = await sync(dir, { events: one.cursor });
++	assert.deepEqual(
++		second.messages
++			.flatMap((msg) => (msg.type === "RECORD" ? [msg.data.uid] : []))
++			.sort(),
++		["A", "B", "C"],
++	);
++	assert.ok(!second.messages.some((msg) => msg.type === "STATE"));
++	assert.ok(
++		second.messages.some(
++			(msg) =>
++				msg.type === "SKIP_RESULT" &&
++				msg.reason === "calendar_events_incomplete",
++		),
++	);
++	const legacy = await sync(dir, {
++		events: { latest_start: "2024-07-04T12:00:00Z" },
++	});
++	assert.deepEqual(
++		legacy.messages
++			.flatMap((msg) => (msg.type === "RECORD" ? [msg.data.uid] : []))
++			.sort(),
++		["A", "B", "C"],
++	);
++});
++test("iCal reports an unreadable file and reads later files without advancing the previous cursor", async (t) => {
++	const dir = await mkdtemp(join(tmpdir(), "ical-partial-"));
++	t.after(() => rm(dir, { recursive: true, force: true }));
++	await mkdir(join(dir, "a.ics"));
++	await writeFile(join(dir, "z.ics"), calendar(event("Z", "20240704T120000Z")));
++	const run = await sync(dir, {
++		events: { latest_start: "2024-07-01T00:00:00Z" },
++	});
++	assert.ok(
++		run.messages.some(
++			(msg) =>
++				msg.type === "SKIP_RESULT" &&
++				msg.reason === "source_incomplete" &&
++				msg.message?.includes("a.ics") &&
++				!msg.message.includes(dir),
++		),
++	);
++	assert.deepEqual(
++		run.messages.flatMap((msg) =>
++			msg.type === "RECORD" ? [msg.data.uid] : [],
++		),
++		["Z"],
++	);
++	const next = run.messages.find((msg) => msg.type === "STATE");
++	assert.equal(next, undefined);
++});
++
++test("iCal keeps complete events but checkpoints only after readable truncated events are corrected", async (t) => {
++	const dir = await mkdtemp(join(tmpdir(), "ical-truncated-event-"));
++	t.after(() => rm(dir, { recursive: true, force: true }));
++	const complete = event("A", "20240704T120000Z");
++	const middle = event("B", "20240702T120000Z");
++	const trailing = event("C", "20240705T120000Z");
++	const withoutEnd = (item: string) => item.replace("\r\nEND:VEVENT", "");
++	const file = join(dir, "sample.ics");
++	const state = { events: { latest_start: "2024-07-01T00:00:00Z" } };
++	await writeFile(
++		file,
++		calendar(withoutEnd(middle), complete, withoutEnd(trailing)),
++	);
++	const partial = await sync(dir, state);
++	assert.deepEqual(
++		partial.messages.flatMap((msg) =>
++			msg.type === "RECORD" ? [msg.data.uid] : [],
++		),
++		["A"],
++	);
++	assert.ok(
++		partial.messages.some(
++			(msg) =>
++				msg.type === "SKIP_RESULT" &&
++				msg.reason === "calendar_events_incomplete",
++		),
++	);
++	assert.ok(!partial.messages.some((msg) => msg.type === "STATE"));
++
++	await writeFile(file, calendar(middle, complete, trailing));
++	const repaired = await sync(dir, state);
++	assert.deepEqual(
++		repaired.messages.flatMap((msg) =>
++			msg.type === "RECORD" ? [msg.data.uid] : [],
++		),
++		["B", "A", "C"],
++	);
++	assert.deepEqual(
++		repaired.messages.find((msg) => msg.type === "STATE")?.cursor,
++		{
++			latest_start: "2024-07-05T12:00:00Z",
++		},
++	);
++});
+diff --git a/connectors/ical/manifest.json b/connectors/ical/manifest.json
+index dc35e81bc0..381c8c1160 100644
+--- a/connectors/ical/manifest.json
++++ b/connectors/ical/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "ical",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
+-	"version": "0.1.32",
++	"version": "0.1.34",
+ 	"display_name": "Calendar (iCal)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -109,7 +109,7 @@
+ 				"fields": true,
+ 				"resources": true
+ 			},
+-			"incremental": true,
++			"incremental": false,
+ 			"query": {
+ 				"search": {
+ 					"lexical_fields": ["summary", "description", "location"],
+@@ -129,7 +129,9 @@
+ 		}
+ 	],
+ 	"reason_display_messages": {
++		"calendar_events_incomplete": "A calendar source had unfinished events; export or download it again, then retry sync",
+ 		"ics_fetch_failed": "We couldn't download the calendar feed",
+-		"no_calendar_sources": "No calendars are configured to import from"
++		"no_calendar_sources": "No calendars are configured to import from",
++		"source_incomplete": "Some calendar files could not be read; check access and sync again"
+ 	}
+ }
+diff --git a/connectors/ical/parsers.ts b/connectors/ical/parsers.ts
+index 70ba74c3f0..0646b2b475 100644
+--- a/connectors/ical/parsers.ts
++++ b/connectors/ical/parsers.ts
+@@ -17,6 +17,7 @@ const RECORD_ID_HASH_LENGTH = 24;
+ // ─── Module-scoped regexes (Biome useTopLevelRegex) ─────────────────────
+ 
+ export const ICAL_LINE_FOLD_RE = /\r?\n[ \t]/g;
++const ICAL_DATE_ONLY_RE = /^\d{8}$/;
+ export const ICAL_DATETIME_UTC_RE = /^\d{8}T\d{6}Z$/;
+ export const ICAL_DATETIME_LOCAL_RE = /^\d{8}T\d{6}$/;
+ export const ICAL_MAILTO_RE = /mailto:([^>]+)/i;
+@@ -45,48 +46,41 @@ export function unescapeIcsText(value: string): string {
+ 	);
+ }
+ 
++/** Validate calendar fields independently of the host time zone. */
++export function isValidCalendarTimestamp(value: string): boolean {
++	const prefix = value.slice(0, 19);
++	const date = new Date(`${prefix}Z`);
++	return (
++		Number.isFinite(date.getTime()) &&
++		date.toISOString().slice(0, 19) === prefix
++	);
++}
++
+ export function parseIcsDate(
+ 	raw: string | undefined,
+ 	isDateOnly: boolean,
+ ): string | null {
+-	if (!raw) {
+-		return null;
+-	}
+-	if (isDateOnly) {
+-		if (!/^\d{8}$/.test(raw)) return null;
+-		const year = Number(raw.slice(0, 4));
+-		const month = Number(raw.slice(4, 6));
+-		const day = Number(raw.slice(6, 8));
+-		const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+-		const monthDays = [
+-			31,
+-			leap ? 29 : 28,
+-			31,
+-			30,
+-			31,
+-			30,
+-			31,
+-			31,
+-			30,
+-			31,
+-			30,
+-			31,
+-		];
+-		if (month < 1 || month > 12 || day < 1 || day > monthDays[month - 1]!)
+-			return null;
+-		return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}T00:00:00Z`;
+-	}
+-	if (ICAL_DATETIME_UTC_RE.test(raw)) {
+-		return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}T${raw.slice(9, 11)}:${raw.slice(11, 13)}:${raw.slice(13, 15)}Z`;
+-	}
+-	if (ICAL_DATETIME_LOCAL_RE.test(raw)) {
+-		return `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}T${raw.slice(9, 11)}:${raw.slice(11, 13)}:${raw.slice(13, 15)}`;
+-	}
+-	const d = new Date(raw);
+-	if (!Number.isNaN(d.getTime())) {
+-		return d.toISOString();
++	if (!raw) return null;
++	if (isDateOnly && !ICAL_DATE_ONLY_RE.test(raw)) return null;
++	if (
++		isDateOnly ||
++		ICAL_DATETIME_UTC_RE.test(raw) ||
++		ICAL_DATETIME_LOCAL_RE.test(raw)
++	) {
++		const date = `${raw.slice(0, 4)}-${raw.slice(4, 6)}-${raw.slice(6, 8)}`;
++		const time = isDateOnly
++			? "00:00:00"
++			: `${raw.slice(9, 11)}:${raw.slice(11, 13)}:${raw.slice(13, 15)}`;
++		const normalized = `${date}T${time}${isDateOnly || raw.endsWith("Z") ? "Z" : ""}`;
++		return isValidCalendarTimestamp(normalized) ? normalized : null;
+ 	}
+-	return null;
++	// Legacy extended ISO dates remain accepted, but Date normalizes invalid
++	// calendar days such as February 30 instead of reporting them.
++	const extendedDay = /^(\d{4}-\d{2}-\d{2})(?:[Tt ]|$)/.exec(raw)?.[1];
++	if (extendedDay && !isValidCalendarTimestamp(`${extendedDay}T00:00:00`))
++		return null;
++	const date = new Date(raw);
++	return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+ }
+ 
+ /**
+@@ -222,19 +216,30 @@ export function applyIcsProperty(event: IcsEvent, line: IcsLine): void {
+  * `applyIcsProperty`.
+  */
+ export function parseIcs(source: string, calendarName: string): IcsEvent[] {
++	return parseIcsWithStatus(source, calendarName).events;
++}
++
++export function parseIcsWithStatus(
++	source: string,
++	calendarName: string,
++): { events: IcsEvent[]; incomplete: boolean } {
+ 	const unfolded = unfoldIcal(source);
+ 	const lines = unfolded.split(ICAL_LINE_SPLIT_RE);
+ 	const events: IcsEvent[] = [];
+ 	let cur: IcsEvent | null = null;
++	let incomplete = false;
+ 	for (const raw of lines) {
+ 		const trimmed = raw.trim();
+ 		if (trimmed === "BEGIN:VEVENT") {
++			if (cur) incomplete = true;
+ 			cur = { calendar_name: calendarName, attendees: [] };
+ 			continue;
+ 		}
+ 		if (trimmed === "END:VEVENT") {
+ 			if (cur) {
+ 				events.push(cur);
++			} else {
++				incomplete = true;
+ 			}
+ 			cur = null;
+ 			continue;
+@@ -242,20 +247,25 @@ export function parseIcs(source: string, calendarName: string): IcsEvent[] {
+ 		if (!cur) {
+ 			continue;
+ 		}
++		if (trimmed === "END:VCALENDAR" || trimmed === "BEGIN:VCALENDAR") {
++			incomplete = true;
++			cur = null;
++			continue;
++		}
+ 		const parsed = parseIcsLine(trimmed);
+ 		if (parsed) {
+ 			applyIcsProperty(cur, parsed);
+ 		}
+ 	}
+-	return events;
++	return { events, incomplete: incomplete || cur !== null };
+ }
+ 
+ // ─── Event record builder + cursor helpers ─────────────────────────────
+ 
+ /**
+  * Build an emittable `events`-stream record from a parsed IcsEvent.
+- * Returns null when UID or start is missing — index.ts skips those
+- * silently since iCal sources sometimes emit half-formed stubs.
++ * Returns null when UID or start is missing; the collector reports the
++ * incomplete input instead of certifying the rest as a complete scan.
+  */
+ export function buildEventRecord(
+ 	event: IcsEvent,
+diff --git a/packages/polyfill-connectors/src/local-source-bounded-file-read.test.ts b/packages/polyfill-connectors/src/local-source-bounded-file-read.test.ts
+index 33f808ba21..88628ad420 100644
+--- a/packages/polyfill-connectors/src/local-source-bounded-file-read.test.ts
++++ b/packages/polyfill-connectors/src/local-source-bounded-file-read.test.ts
+@@ -185,7 +185,7 @@ test("the guard fires when a reviewed exception is removed", () => {
+ 			!(
+ 				exception.connector === "ical" &&
+ 				exception.pattern === "readFile" &&
+-				exception.lineIncludes.includes("await readFile(join(dir, f)")
++				exception.lineIncludes.includes("await readFile(join(dir, file)")
+ 			),
+ 	);
+ 	const findings = findUnapprovedBoundedReads({ exceptions: withoutIcalRead });
+@@ -194,7 +194,7 @@ test("the guard fires when a reviewed exception is removed", () => {
+ 			(finding) =>
+ 				finding.connector === "ical" &&
+ 				finding.pattern === "readFile" &&
+-				finding.text.includes("await readFile(join(dir, f)"),
++				finding.text.includes("await readFile(join(dir, file)"),
+ 		),
+ 		"removing the ical per-calendar read exception must surface the unbounded read",
+ 	);
+diff --git a/packages/polyfill-connectors/src/local-source-bounded-read-guard.ts b/packages/polyfill-connectors/src/local-source-bounded-read-guard.ts
+index 9585dbd694..76bfcc63b2 100644
+--- a/packages/polyfill-connectors/src/local-source-bounded-read-guard.ts
++++ b/packages/polyfill-connectors/src/local-source-bounded-read-guard.ts
+@@ -49,7 +49,7 @@ export const BOUNDED_READ_EXCEPTIONS: readonly BoundedReadException[] = [
+ 		connector: "ical",
+ 		file: "index.ts",
+ 		pattern: "readFile",
+-		lineIncludes: 'await readFile(join(dir, f), "utf8")',
++		lineIncludes: 'await readFile(join(dir, file), "utf8")',
+ 		reason:
+ 			"Reads each ICS calendar file as a per-artifact input. Keep reviewed until a large-calendar fixture proves risk.",
+ 	},

@@ -1,0 +1,375 @@
+diff --git a/connectors/chatgpt/index.ts b/connectors/chatgpt/index.ts
+index 14c5236b11..a12fa5f8e2 100644
+--- a/connectors/chatgpt/index.ts
++++ b/connectors/chatgpt/index.ts
+@@ -40,6 +40,7 @@ import {
+ } from "../../packages/polyfill-connectors/src/adaptive-lane.ts";
+ import {
+ 	CHATGPT_STORED_CREDENTIAL_REJECTED_MESSAGE,
++	checkSessionWithRetry,
+ 	ensureChatGptSession,
+ } from "../../packages/polyfill-connectors/src/auto-login/chatgpt.ts";
+ import {
+@@ -1208,7 +1209,8 @@ export async function chatGptBackendFetchInBrowser({
+ 		const providerFetchStarted = measureProviderFetch ? performance.now() : 0;
+ 		const res = await fetch(`https://chatgpt.com/backend-api${path}`, init);
+ 		const { status } = res;
+-		const retryAfter = res.headers.get("retry-after") ?? undefined;
++		const retryAfter = res.headers.get("retry-after");
++		const mitigated = status === 403 ? res.headers.get("cf-mitigated") : null;
+ 		let json: unknown = null;
+ 		if (parseJson) {
+ 			try {
+@@ -1224,7 +1226,16 @@ export async function chatGptBackendFetchInBrowser({
+ 			...(providerFetchMs === undefined ? {} : { providerFetchMs }),
+ 			status,
+ 			json: json as ChatGptFetchResult["json"],
+-			...(retryAfter ? { headers: { "retry-after": retryAfter } } : {}),
++			...(retryAfter ||
++			(status === 403 && retryAfter !== null) ||
++			mitigated !== null
++				? {
++						headers: {
++							...(retryAfter !== null ? { "retry-after": retryAfter } : {}),
++							...(mitigated !== null ? { "cf-mitigated": mitigated } : {}),
++						},
++					}
++				: {}),
+ 		};
+ 	} catch (err) {
+ 		if (controller.signal.aborted) {
+@@ -2001,7 +2012,16 @@ export function createChatGptApi({
+ 					});
+ 				}
+ 			},
+-			shouldAbort: (result) => result.status === 401 || result.status === 403,
++			// A feature-specific refusal can be classified by the memories stream.
++			// retryHttp does not retry a 403 even when shouldAbort returns false.
++			shouldAbort: (result) =>
++				result.status === 401 ||
++				(result.status === 403 &&
++					!(
++						method === "GET" &&
++						path === MEMORIES_PATH &&
++						isOrdinaryMemoriesRefusal(result)
++					)),
+ 		}).catch((err: unknown) => {
+ 			if (err instanceof TerminalHttpStatusError) {
+ 				throw new Error(
+@@ -2424,6 +2444,7 @@ export {
+ 
+ export interface StreamDeps {
+ 	api: ChatGptApi;
++	checkMemoriesSession?: () => Promise<boolean>;
+ 	/**
+ 	 * The run's `emittedAt` (read once per run), used for every STATE
+ 	 * timestamp. Replay returns recorded clock values in read order, so a fresh
+@@ -2543,6 +2564,37 @@ export function recordChatGptUnlanedRateLimit(
+ 
+ const MEMORIES_PATH = "/memories?include_memory_entries=true";
+ 
++function isOrdinaryMemoriesRefusal(result: ChatGptFetchResult): boolean {
++	if (
++		result.headers?.["retry-after"] !== undefined ||
++		result.headers?.["cf-mitigated"] !== undefined ||
++		!isChatGptJsonObject(result.json)
++	) {
++		return false;
++	}
++	const description = JSON.stringify(result.json).replace(/[_-]+/gu, " ");
++	if (
++		CHATGPT_MANUAL_ACTION_RE.test(description) ||
++		/\b(?:two factor|manual action|verification|authentication|auth required|signed out|security check|unauthori[sz]ed|(?:sign|log) ?in required|(?:invalid|expired|missing) token|token (?:is )?(?:expired|invalid|missing|required)|session (?:has |is )?(?:expired|invalid|required)|throttl\w*|rate limit\w*|too many requests)\b/iu.test(
++			description,
++		)
++	) {
++		return false;
++	}
++
++	const { error } = result.json;
++	const fields = isChatGptJsonObject(error)
++		? [error.code, error.message]
++		: [error];
++	return fields.some(
++		(field) =>
++			typeof field === "string" &&
++			/\b(?:not available|unavailable|not enabled|disabled|(?:memor(?:y|ies)|feature) (?:is |are )?blocked|blocked by (?:workspace|account) (?:security )?policy)\b/iu.test(
++				field.replace(/[_-]+/gu, " "),
++			),
++	);
++}
++
+ /**
+  * Fetch /memories and emit one record per entry.
+  *
+@@ -2588,6 +2640,25 @@ export async function runMemoriesStream(deps: StreamDeps): Promise<void> {
+ 		}
+ 		response = { status: error.httpStatus, json: null };
+ 	}
++	if (response.status === 403) {
++		const stillSignedIn = await deps
++			.checkMemoriesSession?.()
++			.catch(() => false);
++		if (stillSignedIn !== true) {
++			throw new Error(
++				`apiFetch got 403 on GET ${MEMORIES_PATH} (auth - not retryable)`,
++			);
++		}
++		deps.emit({
++			type: "SKIP_RESULT",
++			stream: "memories",
++			reason: "not_available",
++			message: "Memories are unavailable through the current connection",
++			recovery_hint: { action: "retry_by_runtime", retryable: true },
++			diagnostics: { http_status: 403 },
++		});
++		return;
++	}
+ 	const classified = classifyChatGptListPage<RawMemoryEntry>(response, {
+ 		stream: "memories",
+ 		endpointLabel: "memories fetch",
+@@ -8698,6 +8769,15 @@ export async function collectChatGpt(
+ 
+ 	const deps: StreamDeps = {
+ 		api,
++		checkMemoriesSession: async () =>
++			new URL(page.url()).origin === "https://chatgpt.com" &&
++			(
++				await withTimeout(
++					checkSessionWithRetry(page),
++					10_000,
++					"ChatGPT session probe timed out",
++				)
++			).active,
+ 		emittedAt: ctx.emittedAt,
+ 		sleep: (milliseconds) =>
+ 			new Promise((resolve) => setTimeout(resolve, milliseconds)),
+diff --git a/connectors/chatgpt/integration.test.ts b/connectors/chatgpt/integration.test.ts
+index 1faffa8969..b2adb75837 100644
+--- a/connectors/chatgpt/integration.test.ts
++++ b/connectors/chatgpt/integration.test.ts
+@@ -14114,12 +14114,15 @@ async function collectWithOversizeMessage(
+ 		"q".repeat(INLINE_CAP + 5),
+ 		"assistant",
+ 	),
++	memoryRefusal?: { response: Response; sessionResponses: boolean[] },
+ ): Promise<{
+ 	events: Array<{ kind: "BLOB" | "RECORD"; key: string }>;
+ 	records: Array<Record<string, unknown>>;
++	protocol: EmittedMessage[];
+ }> {
+ 	const events: Array<{ kind: "BLOB" | "RECORD"; key: string }> = [];
+ 	const records: Array<Record<string, unknown>> = [];
++	const protocol: EmittedMessage[] = [];
+ 	const detail = {
+ 		title: "Big",
+ 		create_time: 1_700_000_000,
+@@ -14131,14 +14134,28 @@ async function collectWithOversizeMessage(
+ 		},
+ 	};
+ 	const fakePage = {
++		url: () => "https://chatgpt.com/",
+ 		evaluate: ((fn: unknown, arg?: unknown): Promise<unknown> => {
+ 			if (typeof fn === "function" && arg === undefined) {
++				if (memoryRefusal && String(fn).includes("/api/auth/session")) {
++					const signedIn = memoryRefusal.sessionResponses.shift();
++					return Promise.resolve(signedIn ? { user: {} } : {});
++				}
+ 				return Promise.resolve("https://chatgpt.com/");
+ 			}
+ 			if (arg === undefined) {
+ 				return Promise.resolve({ accessToken: "tok", deviceId: "dev" });
+ 			}
+ 			const { path } = arg as { path: string };
++			if (memoryRefusal && path.startsWith("/memories?")) {
++				const originalFetch = globalThis.fetch;
++				globalThis.fetch = () => Promise.resolve(memoryRefusal.response);
++				return chatGptBackendFetchInBrowser(
++					arg as Parameters<typeof chatGptBackendFetchInBrowser>[0],
++				).finally(() => {
++					globalThis.fetch = originalFetch;
++				});
++			}
+ 			if (path.startsWith("/conversations/search?")) {
+ 				const cursor = Number(
+ 					new URLSearchParams(path.split("?")[1]).get("cursor"),
+@@ -14166,13 +14183,16 @@ async function collectWithOversizeMessage(
+ 			return Promise.resolve({ status: 404, json: null });
+ 		}) as Page["evaluate"],
+ 		goto: () => Promise.resolve(null),
++		waitForTimeout: () => Promise.resolve(),
+ 		waitForFunction: () => Promise.resolve(null),
+ 	};
+ 	const requested = new Map([
+ 		["conversations", { name: "conversations" }],
+ 		["messages", messagesScope],
+ 	]);
++	if (memoryRefusal) requested.set("memories", { name: "memories" });
+ 	const emit = (msg: EmittedMessage): Promise<void> => {
++		protocol.push(msg);
+ 		if (msg.type === "BLOB")
+ 			events.push({ kind: "BLOB", key: String(msg.key) });
+ 		if (msg.type === "RECORD" && msg.stream === "messages") {
+@@ -14204,7 +14224,135 @@ async function collectWithOversizeMessage(
+ 		requested,
+ 		state: {},
+ 	} as unknown as Parameters<typeof collectChatGpt>[0]);
+-	return { events, records };
++	return { events, records, protocol };
++}
++
++test("collectChatGpt: a verified memories refusal preserves conversations and messages", async () => {
++	const { protocol } = await collectWithOversizeMessage(
++		{ name: "messages" },
++		userNode("a0", [], "ordinary fixture", "assistant"),
++		{
++			response: Response.json(
++				{ error: { message: "Data is not available" } },
++				{ status: 403 },
++			),
++			sessionResponses: [false, true],
++		},
++	);
++	for (const stream of ["conversations", "messages"]) {
++		assert.ok(
++			protocol.some(
++				(event) => event.type === "RECORD" && event.stream === stream,
++			),
++		);
++		assert.ok(
++			protocol.some(
++				(event) => event.type === "STATE" && event.stream === stream,
++			),
++		);
++	}
++	const skip = protocol.find(
++		(event) => event.type === "SKIP_RESULT" && event.stream === "memories",
++	);
++	assert.ok(skip?.type === "SKIP_RESULT");
++	assert.equal(skip.reason, "not_available");
++	assert.deepEqual(skip.recovery_hint, {
++		action: "retry_by_runtime",
++		retryable: true,
++	});
++	assert.deepEqual(skip.diagnostics, { http_status: 403 });
++	assert.ok(
++		!protocol.some(
++			(event) => event.type === "STATE" && event.stream === "memories",
++		),
++	);
++});
++
++for (const message of [
++	"Memory is blocked for this account",
++	"Blocked by workspace policy",
++	"Memory is disabled by workspace security policy",
++]) {
++	test(`collectChatGpt: a memories policy refusal is retryable (${message})`, async () => {
++		const { protocol } = await collectWithOversizeMessage(
++			{ name: "messages" },
++			userNode("a0", [], "ordinary fixture", "assistant"),
++			{
++				response: Response.json({ error: { message } }, { status: 403 }),
++				sessionResponses: [true],
++			},
++		);
++		assert.ok(
++			protocol.some(
++				(event) => event.type === "SKIP_RESULT" && event.stream === "memories",
++			),
++		);
++		assert.ok(
++			!protocol.some(
++				(event) => event.type === "STATE" && event.stream === "memories",
++			),
++		);
++	});
++}
++
++for (const [reason, response, sessionResponses] of [
++	[
++		"the session has expired",
++		Response.json({ error: "Data is not available" }, { status: 403 }),
++		[],
++	],
++	...[
++		{ error: { code: "cf_challenge" } },
++		{ error: { code: "challenge_required" } },
++		{ error: { code: "token_expired" } },
++		{ error: { message: "Your session has expired" } },
++		{ error: { message: "Login required" } },
++		{ error: { message: "Invalid authentication token" } },
++		{ error: { message: "Please complete verification" } },
++		{ error: { message: "Security challenge" } },
++		{},
++		{ message: "Data is not available" },
++	].map(
++		(body) =>
++			[
++				JSON.stringify(body),
++				Response.json(body, { status: 403 }),
++				[true],
++			] as const,
++	),
++	[
++		"the response carries cf-mitigated",
++		Response.json(
++			{ error: "Data is not available" },
++			{ status: 403, headers: { "cf-mitigated": "challenge" } },
++		),
++		[true],
++	],
++	[
++		"the response carries retry-after",
++		Response.json(
++			{ error: "Data is not available" },
++			{ status: 403, headers: { "retry-after": "5" } },
++		),
++		[true],
++	],
++	[
++		"the response is HTML",
++		new Response("<html>Forbidden</html>", { status: 403 }),
++		[true],
++	],
++] as const) {
++	test(`collectChatGpt: a memories refusal stops the sync when ${reason}`, async () => {
++		await assert.rejects(
++			() =>
++				collectWithOversizeMessage(
++					{ name: "messages" },
++					userNode("a0", [], "ordinary fixture", "assistant"),
++					{ response, sessionResponses: [...sessionResponses] },
++				),
++			/got 403 .*auth - not retryable/u,
++		);
++	});
+ }
+ 
+ test("collectChatGpt: a blob-backed message emits its BLOB event immediately before its RECORD", async () => {
+diff --git a/connectors/chatgpt/manifest.json b/connectors/chatgpt/manifest.json
+index d6d2bf1abe..27e903f132 100644
+--- a/connectors/chatgpt/manifest.json
++++ b/connectors/chatgpt/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "chatgpt",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
+-	"version": "0.3.31",
++	"version": "0.3.32",
+ 	"protocol_capabilities": ["BLOB"],
+ 	"display_name": "ChatGPT",
+ 	"brand": {
+diff --git a/packages/polyfill-connectors/src/auto-login/chatgpt.ts b/packages/polyfill-connectors/src/auto-login/chatgpt.ts
+index 3ace0cebfd..5f24da2f3f 100644
+--- a/packages/polyfill-connectors/src/auto-login/chatgpt.ts
++++ b/packages/polyfill-connectors/src/auto-login/chatgpt.ts
+@@ -378,7 +378,7 @@ async function checkSession(page: Page): Promise<boolean> {
+  * through the existing `page.waitForTimeout` mock instead of real wall-clock
+  * delay.
+  */
+-async function checkSessionWithRetry(
++export async function checkSessionWithRetry(
+ 	page: Page,
+ 	attempts = SESSION_PROBE_RETRY_ATTEMPTS,
+ ): Promise<{ active: boolean; attempts: number }> {

@@ -1,0 +1,2265 @@
+diff --git a/connectors/coros_browser/fake-coros.ts b/connectors/coros_browser/fake-coros.ts
+index 5876fe983b..ea5f063fab 100644
+--- a/connectors/coros_browser/fake-coros.ts
++++ b/connectors/coros_browser/fake-coros.ts
+@@ -23,6 +23,7 @@ export interface SiteData {
+ 	dashboard: unknown;
+ 	/** Activity rows, newest first, each with its local `date`. */
+ 	activities: unknown[];
++	emptyActivityPage?: number;
+ 	/** Day rows (`happenDay`). */
+ 	days: unknown[];
+ 	/** The calendar: entries (`happenDay`) and the workouts they point at. */
+@@ -110,7 +111,10 @@ export function corosApi(
+ 				count: rows.length,
+ 				pageNumber,
+ 				totalPage: Math.ceil(rows.length / size),
+-				dataList: rows.slice(start, start + size),
++				dataList:
++					pageNumber === data.emptyActivityPage
++						? []
++						: rows.slice(start, start + size),
+ 			});
+ 		}
+ 		if (at === "/analyse/dayDetail/query") {
+diff --git a/connectors/coros_browser/index.test.ts b/connectors/coros_browser/index.test.ts
+index 6139c7bb49..8edbe5b48c 100644
+--- a/connectors/coros_browser/index.test.ts
++++ b/connectors/coros_browser/index.test.ts
+@@ -690,7 +690,7 @@ test("collect: rows none of which parse mean COROS changed shape: source_unreada
+ 	]);
+ });
+ 
+-test("collect: one unreadable row among good ones is counted, not emitted", async () => {
++test("collect: one unreadable row among good ones preserves good records without advancing the failed window", async () => {
+ 	const data = fixtureData();
+ 	const base = data.activities[1] as Record<string, unknown>;
+ 	data.activities.push({ ...base, labelId: "476000000000000299", avgHr: 900 });
+@@ -700,7 +700,18 @@ test("collect: one unreadable row among good ones is counted, not emitted", asyn
+ 	assert.equal(idsOf(records, "activities").length, 3);
+ 	const progress = messages.find((m) => m.type === "PROGRESS");
+ 	assert.equal(progress?.type === "PROGRESS" && progress.count, 1);
+-	assert.deepEqual(skipsOf(messages), []);
++	assert.deepEqual(skipsOf(messages), [
++		[
++			"activities",
++			"collection_interrupted",
++			{ action: "retry_by_runtime", retryable: true },
++		],
++	]);
++	assert.deepEqual(statesOf(messages).activities, {
++		v: 1,
++		floor: "2016-01-01",
++		next_day: "2026-11-04",
++	});
+ });
+ 
+ test("collect: the request budget stops the run with source_limit_reached", async () => {
+@@ -714,3 +725,165 @@ test("collect: the request budget stops the run with source_limit_reached", asyn
+ 		"source_limit_reached",
+ 	]);
+ });
++
++test("collect: retries an empty nonterminal page once without advancing the cursor", async () => {
++	const data = fixtureData();
++	const base = data.activities[1] as Record<string, unknown>;
++	data.activities = Array.from({ length: 111 }, (_, i) => ({
++		...base,
++		labelId: `47600000000000${String(1000 + i)}`,
++		startTime: 1794151800 - i * 60,
++	}));
++	data.emptyActivityPage = 2;
++	const { page, paths } = fakePage(corosApi(data));
++	const saved = { v: 1, floor: "2016-01-01", next_day: "2026-11-09" };
++	const { ctx, messages, records } = context(
++		page,
++		{ activities: undefined },
++		{ activities: saved },
++	);
++	await collectCorosBrowser(ctx, FAST, NOW);
++	assert.equal(paths.filter((p) => p.includes("pageNumber=2")).length, 2);
++	assert.ok(
++		skipsOf(messages).some(
++			([stream, reason]) =>
++				stream === "activities" && reason === "collection_interrupted",
++		),
++	);
++	assert.deepEqual(idsOf(records, "activities"), []);
++	assert.deepEqual(statesOf(messages).activities, saved);
++});
++
++test("collect: a shorter total on the retry cannot hide a later activity page", async () => {
++	const data = fixtureData();
++	const base = data.activities[1] as Record<string, unknown>;
++	data.activities = Array.from({ length: 111 }, (_, i) => ({
++		...base,
++		labelId: `47600000000000${String(1000 + i)}`,
++		startTime: 1794151800 - i * 60,
++	}));
++	let pageTwoReads = 0;
++	const api = corosApi(data, (_data, path) => {
++		const url = new URL(path, "https://teamapi.coros.com");
++		if (
++			url.pathname !== "/activity/query" ||
++			url.searchParams.get("pageNumber") !== "2"
++		)
++			return;
++		pageTwoReads += 1;
++		return {
++			status: 200,
++			contentType: "application/json",
++			body: JSON.stringify({
++				result: "0000",
++				data: {
++					pageNumber: 2,
++					totalPage: pageTwoReads === 1 ? 3 : 2,
++					dataList: pageTwoReads === 1 ? [] : data.activities.slice(50, 100),
++				},
++			}),
++		};
++	});
++	const { page, paths } = fakePage(api);
++	const saved = { v: 1, floor: "2016-01-01", next_day: "2026-11-09" };
++	const { ctx, records, messages } = context(
++		page,
++		{ activities: undefined },
++		{ activities: saved },
++	);
++	await collectCorosBrowser(ctx, FAST, NOW);
++	assert.equal(pageTwoReads, 2);
++	assert.ok(paths.some((path) => path.includes("pageNumber=3")));
++	assert.equal(idsOf(records, "activities").length, 111);
++	assert.deepEqual(skipsOf(messages), []);
++});
++
++for (const totalPage of [2, 1, undefined]) {
++	test(`collect: an advertised empty final page with total ${String(totalPage)} retries and holds progress`, async () => {
++		const data = fixtureData();
++		const base = data.activities[1] as Record<string, unknown>;
++		data.activities = Array.from({ length: 51 }, (_, i) => ({
++			...base,
++			labelId: `47600000000000${String(1000 + i)}`,
++			startTime: 1794151800 - i * 60,
++		}));
++		const api = corosApi(data, (_data, path) => {
++			if (
++				!path.startsWith("/activity/query?") ||
++				!path.includes("pageNumber=2")
++			)
++				return;
++			return {
++				status: 200,
++				contentType: "application/json",
++				body: JSON.stringify({
++					result: "0000",
++					data: { pageNumber: 2, totalPage, dataList: [] },
++				}),
++			};
++		});
++		const { page, paths } = fakePage(api);
++		const saved = { v: 1, floor: "2016-01-01", next_day: "2026-11-09" };
++		const { ctx, messages, records } = context(
++			page,
++			{ activities: undefined },
++			{ activities: saved },
++		);
++		await collectCorosBrowser(ctx, FAST, NOW);
++		assert.equal(
++			paths.filter((path) => path.includes("pageNumber=2")).length,
++			2,
++			String(totalPage),
++		);
++		assert.deepEqual(skipsOf(messages), [
++			[
++				"activities",
++				"collection_interrupted",
++				{ action: "retry_by_runtime", retryable: true },
++			],
++		]);
++		assert.deepEqual(idsOf(records, "activities"), []);
++		assert.deepEqual(statesOf(messages).activities, saved);
++	});
++}
++
++for (const [rowCount, omitTotal] of [
++	[0, false],
++	[0, true],
++	[50, true],
++] as const) {
++	test(`collect: unadvertised empty page with ${rowCount} rows and omitted total=${omitTotal} is terminal`, async () => {
++		const data = fixtureData();
++		const base = data.activities[1] as Record<string, unknown>;
++		data.activities = Array.from({ length: rowCount }, (_, i) => ({
++			...base,
++			labelId: `47600000000000${String(1000 + i)}`,
++			startTime: 1794151800 - i * 60,
++		}));
++		const api = corosApi(data);
++		const { page, paths } = fakePage((path) => {
++			const answer = api(path);
++			if (!omitTotal || !path.startsWith("/activity/query?")) return answer;
++			const body = JSON.parse(answer.body) as { data: Record<string, unknown> };
++			delete body.data.totalPage;
++			return { ...answer, body: JSON.stringify(body) };
++		});
++		const { ctx, messages, records } = context(
++			page,
++			{ activities: undefined },
++			{ activities: { v: 1, floor: "2016-01-01", next_day: "2026-11-09" } },
++		);
++		await collectCorosBrowser(ctx, FAST, NOW);
++		assert.equal(
++			paths.filter((path) => path.startsWith("/activity/query?")).length,
++			rowCount === 0 ? 1 : 2,
++		);
++		assert.deepEqual(skipsOf(messages), []);
++		assert.equal(idsOf(records, "activities").length, rowCount);
++		assert.deepEqual(statesOf(messages).activities, {
++			v: 1,
++			floor: "2016-01-01",
++			next_day: "2026-11-12",
++		});
++	});
++}
+diff --git a/connectors/coros_browser/index.ts b/connectors/coros_browser/index.ts
+index 7087968f03..52d92a00f2 100644
+--- a/connectors/coros_browser/index.ts
++++ b/connectors/coros_browser/index.ts
+@@ -689,26 +689,51 @@ async function readWindow(
+ 		return { ok: true, built };
+ 	}
+ 	const built: Array<RecordData | null> = [];
++	let advertisedTotalPage: number | null = null;
++	let populatedTotalPage = 0;
+ 	for (let pageNumber = 1; ; pageNumber += 1) {
+-		const outcome = await fetchData(
+-			ctx.page,
+-			activitiesPath(window, pageNumber),
+-			p,
+-			run,
+-		);
++		const path = activitiesPath(window, pageNumber);
++		const outcome = await fetchData(ctx.page, path, p, run);
+ 		if (!outcome.ok) return outcome;
+-		const listed = activityPage(outcome.data);
++		let listed = activityPage(outcome.data);
+ 		if (listed === null) return SHAPELESS("An activity-list answer");
+-		built.push(...listed.rows.map(activityRecord));
+-		// An empty page is terminal only if it does not contradict the provider's page count.
+-		if (listed.rows.length === 0) {
+-			if (listed.totalPage !== null && pageNumber < listed.totalPage) {
+-				return SHAPELESS("An activity page before the declared end");
++		// A reread can report a smaller or missing total. Keep evidence that
++		// a later page exists so the window cannot finish before reading it.
++		if (listed.totalPage !== null) {
++			advertisedTotalPage = Math.max(
++				advertisedTotalPage ?? 0,
++				listed.totalPage,
++			);
++		}
++		if (
++			listed.rows.length === 0 &&
++			advertisedTotalPage !== null &&
++			(pageNumber < advertisedTotalPage || pageNumber <= populatedTotalPage)
++		) {
++			// Retry an expected page, including the last page advertised by a populated answer.
++			// An unadvertised empty page can still end an empty or exact-multiple window.
++			const reread = await fetchData(ctx.page, path, p, run);
++			if (!reread.ok) return reread;
++			listed = activityPage(reread.data);
++			if (listed === null) return SHAPELESS("An activity-list answer");
++			if (listed.totalPage !== null) {
++				advertisedTotalPage = Math.max(advertisedTotalPage, listed.totalPage);
++			}
++			if (listed.rows.length === 0) {
++				return {
++					ok: false,
++					reason: "collection_interrupted",
++					message:
++						"COROS returned an empty activity page where records were expected. Sync again to complete this period.",
++				};
+ 			}
+-			return { ok: true, built };
+ 		}
+-		if (listed.totalPage !== null) {
+-			if (pageNumber >= listed.totalPage) return { ok: true, built };
++		built.push(...listed.rows.map(activityRecord));
++		if (listed.rows.length === 0) return { ok: true, built };
++		if (listed.totalPage !== null)
++			populatedTotalPage = Math.max(populatedTotalPage, listed.totalPage);
++		if (advertisedTotalPage !== null) {
++			if (pageNumber >= advertisedTotalPage) return { ok: true, built };
+ 		} else if (listed.rows.length < PAGE_SIZE) {
+ 			return { ok: true, built };
+ 		}
+@@ -793,7 +818,7 @@ async function collectDays(
+ 			failure = SHAPELESS(`Every ${stream} row of a window`);
+ 			break;
+ 		}
+-		unreadable += read.built.length - records.length;
++		let unreadableInWindow = read.built.length - records.length;
+ 		for (const record of records) {
+ 			if (Number.isFinite(untilMs)) {
+ 				const startMs = Date.parse(String(record.start_at));
+@@ -808,8 +833,18 @@ async function collectDays(
+ 			}
+ 			const id = String(record.id);
+ 			if (seen.has(id)) continue;
+-			seen.add(id);
+-			if (!(await emitClean(ctx, stream, record))) unreadable += 1;
++			if (await emitClean(ctx, stream, record)) seen.add(id);
++			else unreadableInWindow += 1;
++		}
++		unreadable += unreadableInWindow;
++		if (unreadableInWindow > 0) {
++			failure = {
++				ok: false,
++				reason: "collection_interrupted",
++				message:
++					"Some COROS records for this period could not be read. Sync again to complete this period.",
++			};
++			break;
+ 		}
+ 		readTo = window.to;
+ 	}
+diff --git a/connectors/coros_browser/manifest.json b/connectors/coros_browser/manifest.json
+index 4851f52003..b87c5192e5 100644
+--- a/connectors/coros_browser/manifest.json
++++ b/connectors/coros_browser/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "coros-browser",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
+-	"version": "0.1.10",
++	"version": "0.1.13",
+ 	"display_name": "COROS (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -731,7 +731,7 @@
+ 		}
+ 	],
+ 	"reason_display_messages": {
+-		"collection_interrupted": "COROS Training Hub stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
++		"collection_interrupted": "Some COROS records could not be imported. The next sync retries the incomplete period.",
+ 		"sign_in_required": "COROS Training Hub needs you to sign in again before this can continue.",
+ 		"source_limit_reached": "This run read as much COROS history as one run allows. The next run continues from where this one stopped.",
+ 		"source_unreadable": "COROS Training Hub answered with something this connector doesn't recognise, so nothing more was read. COROS may have changed its site; please report this rather than retrying."
+diff --git a/connectors/oura_browser/api-access.test.ts b/connectors/oura_browser/api-access.test.ts
+index 1d560d13e7..d838ebd16c 100644
+--- a/connectors/oura_browser/api-access.test.ts
++++ b/connectors/oura_browser/api-access.test.ts
+@@ -10,6 +10,85 @@ import { ensureOuraApiAccess, probeOuraCachedApiAccess, probeOuraSignInInProgres
+ const PORTAL = "https://developer.ouraring.com/applications";
+ const ACCOUNT = createHash("sha256").update("synthetic@example.test").digest("hex");
+ 
++test("a signed-out portal with an unavailable cached grant stops mobile login preflight", async () => {
++  const page = syntheticRefreshPage({ probeStatus: 503 });
++  await assert.rejects(probeOuraCachedApiAccess(page), {
++    code: "oura_token_unverifiable",
++    retryable: true,
++  });
++});
++
++
++function syntheticRefreshPage(options: {
++  probeStatus?: number;
++  refreshFailure?: Error | number;
++  saveFailure?: Error;
++}) {
++  const entry = {
++    accessToken: "fixture-access",
++    refreshToken: "fixture-refresh",
++    clientId: "fixture-app",
++    clientSecret: "fixture-app-secret",
++    expiresAt: Date.now() + (options.probeStatus === undefined ? -1_000 : 3_600_000),
++    account: ACCOUNT,
++  };
++  return {
++    evaluate: async (fn: (...args: never[]) => unknown) => {
++      const call = fn.toString();
++      if (call.includes("/api/auth/get-session")) return { status: "signed_out" };
++      if (call.includes("localStorage.getItem")) return entry;
++      if (call.includes("localStorage.setItem")) {
++        if (options.saveFailure) throw options.saveFailure;
++        return undefined;
++      }
++      if (call.includes("/authn/")) return false;
++      if (call.includes("location.origin")) return new URL(PORTAL).origin;
++      throw new Error("unexpected synthetic browser call");
++    },
++    context: () => ({ request: {
++      get: async () => ({ status: () => options.probeStatus ?? 200, dispose: async () => {} }),
++      post: async (_url: string, init: { data: string }) => {
++        assert.equal(new URLSearchParams(init.data).get("grant_type"), "refresh_token");
++        if (options.refreshFailure instanceof Error) throw options.refreshFailure;
++        const status = options.refreshFailure ?? 200;
++        return {
++          status: () => status, ok: () => status === 200,
++          json: async () => status === 200
++            ? { access_token: "fixture-renewed", refresh_token: "fixture-renewed-refresh" }
++            : { error: "invalid_grant" },
++          dispose: async () => {},
++        };
++      },
++    } }),
++  } as unknown as Page;
++}
++
++for (const [name, options] of [
++  ["bridge I/O", { refreshFailure: new Error("Bridge is unavailable") }],
++  ["HTTP 408", { refreshFailure: 408 }],
++  ["HTTP 429", { refreshFailure: 429 }],
++  ["HTTP 503", { refreshFailure: 503 }],
++  ["cache save I/O", { saveFailure: new Error("Storage is unavailable") }],
++] as const) {
++  test(`an Oura refresh that cannot be verified (${name}) does not prompt for credentials`, async () => {
++    let prompts = 0;
++    await assert.rejects(
++      ensureOuraApiAccess(syntheticRefreshPage(options), async () => { prompts++; }),
++      { code: "oura_token_unverifiable", retryable: true },
++    );
++    assert.equal(prompts, 0);
++  });
++}
++
++test("a revoked Oura refresh grant still requires owner authorization", async () => {
++  const page = syntheticRefreshPage({ refreshFailure: 400 });
++  assert.equal(await probeOuraCachedApiAccess(page), null);
++  await assert.rejects(
++    ensureOuraApiAccess(page, async () => { throw new Error("authorization requested"); }),
++    /authorization requested/,
++  );
++});
++
+ test("synthetic 3.1.2 flow registers an owner app, checks OAuth state and caches the scoped token", async () => {
+   const previousLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+   const previousFetch = globalThis.fetch;
+@@ -192,3 +271,37 @@ test("an OTP page survives a cached-token probe during sign-in", async () => {
+     else Reflect.deleteProperty(globalThis, "location");
+   }
+ });
++
++for (const probeStatus of [0, 429, 503]) {
++  test(`an existing Oura grant waits after an unverifiable probe of ${probeStatus} without asking for sign-in`, async () => {
++    const entry = {
++      accessToken: "fixture-access", refreshToken: "fixture-refresh",
++      clientId: "fixture-app", clientSecret: "fixture-app-secret",
++      expiresAt: Date.now() + 3_600_000, account: ACCOUNT,
++    };
++    const page = {
++      evaluate: async (fn: (...args: never[]) => unknown) => {
++        const call = fn.toString();
++        if (call.includes("/api/auth/get-session")) {
++          return {status: "signed_in", email: "synthetic@example.test", account: ACCOUNT};
++        }
++        if (call.includes("localStorage.getItem")) return entry;
++        if (call.includes("/authn/")) return false;
++        if (call.includes("location.origin")) return new URL(PORTAL).origin;
++        throw new Error("unexpected synthetic browser call");
++      },
++      context: () => ({request: {
++        get: async () => {
++          if (!probeStatus) throw new Error("synthetic transport failure");
++          return {status: () => probeStatus, dispose: async () => {}};
++        },
++      }}),
++    } as unknown as Page;
++    let prompts = 0;
++    await assert.rejects(ensureOuraApiAccess(page, async () => { prompts++; }), {
++      code: "oura_token_unverifiable",
++      retryable: true,
++    });
++    assert.equal(prompts, 0);
++  });
++}
+diff --git a/connectors/oura_browser/api-access.ts b/connectors/oura_browser/api-access.ts
+index b28445e79a..fcf6b94675 100644
+--- a/connectors/oura_browser/api-access.ts
++++ b/connectors/oura_browser/api-access.ts
+@@ -3,6 +3,7 @@
+ 
+ /** Oura 3.1.2's owner-app authorization flow, shared by Desktop and PageShim. */
+ import type { Page } from "playwright";
++import { createConnectorFailure } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+ 
+ const PORTAL = "https://developer.ouraring.com";
+ const APPLICATIONS = `${PORTAL}/applications`;
+@@ -135,27 +136,77 @@ async function forgetToken(page: Page): Promise<void> {
+ async function tokenRequest(page: Page, grant: Record<string, string>, clientId: string, clientSecret: string,
+ 	account: string): Promise<TokenEntry> {
+ 	const body = new URLSearchParams({ ...grant, client_id: clientId, client_secret: clientSecret });
+-	const response = await page.context().request.post(TOKEN, {
+-		data: body.toString(),
+-		headers: {
+-			"Content-Type": "application/x-www-form-urlencoded",
+-			Accept: "application/json",
+-			// The mobile host must fall back to native HTTP before the one-use code is spent.
+-			"X-Vana-Connector": "oura",
+-		},
+-	});
++	const refreshing = grant.grant_type === "refresh_token";
++	const response = await (async () => {
++		try {
++			return await page.context().request.post(TOKEN, {
++				data: body.toString(),
++				headers: {
++					"Content-Type": "application/x-www-form-urlencoded",
++					Accept: "application/json",
++					// The mobile host must fall back to native HTTP before the one-use code is spent.
++					"X-Vana-Connector": "oura",
++				},
++			});
++		} catch (error) {
++			if (refreshing) throw tokenUnverifiable();
++			throw error;
++		}
++	})();
+ 	try {
+ 		const value: unknown = await response.json().catch(() => null);
+-		if (!response.ok() || !value || typeof value !== "object") throw new Error(`oura_token_${response.status()}`);
++		if (!response.ok() || !value || typeof value !== "object") {
++			const status = response.status();
++			const rejection = value && typeof value === "object" && "error" in value ? value.error : null;
++			const invalid = status === 401 || status === 403 || (status === 400 &&
++				(rejection === "invalid_grant" || rejection === "invalid_client" || rejection === "unauthorized_client"));
++			if (refreshing && !invalid) throw tokenUnverifiable();
++			throw new Error(`oura_token_${status}`);
++		}
+ 		const token = value as Record<string, unknown>;
+-		if (typeof token.access_token !== "string") throw new Error("oura_token_invalid_payload");
++		if (typeof token.access_token !== "string") {
++			if (refreshing) throw tokenUnverifiable();
++			throw new Error("oura_token_invalid_payload");
++		}
+ 		return {
+ 			accessToken: token.access_token,
+ 			refreshToken: typeof token.refresh_token === "string" ? token.refresh_token : grant.refresh_token ?? null,
+ 			expiresAt: Date.now() + (typeof token.expires_in === "number" ? token.expires_in : 86_400) * 1000,
+ 			clientId, clientSecret, account,
+ 		};
+-	} finally { await response.dispose(); }
++	} finally {
++		// Cleanup cannot turn a definitive refresh answer into reauthorization.
++		if (refreshing) await response.dispose().catch(() => undefined);
++		else await response.dispose();
++	}
++}
++
++export type OuraTokenValidity = "valid" | "invalid" | "unverifiable";
++
++/**
++ * Classify a token-status HTTP status (0 when the request itself failed).
++ * 401/403 mean the token is invalid; a network failure, a 5xx, or any other
++ * non-2xx answer proves nothing either way, so the token is unverifiable
++ * and the caller should retry later instead of reusing or discarding it.
++ */
++export function classifyOuraTokenStatus(status: number): OuraTokenValidity {
++	if (status >= 200 && status < 300) return "valid";
++	if (status === 401 || status === 403) return "invalid";
++	return "unverifiable";
++}
++
++const TOKEN_UNVERIFIABLE = "oura_token_unverifiable";
++
++function tokenUnverifiable(): Error {
++	return createConnectorFailure(
++		TOKEN_UNVERIFIABLE,
++		"oura_token_unverifiable: network or server failure; retryable",
++		{ retryable: true, recoveryHint: { action: "retry_by_runtime", retryable: true } },
++	);
++}
++
++function isTokenUnverifiable(error: unknown): boolean {
++	return error instanceof Error && "code" in error && error.code === TOKEN_UNVERIFIABLE;
+ }
+ 
+ async function tokenStatus(page: Page, accessToken: string): Promise<number> {
+@@ -290,18 +341,25 @@ async function reusableCachedAccess(page: Page, session: PortalSession): Promise
+ 	if (!cached || session.status === "unknown" ||
+ 		(session.status === "signed_in" && session.account !== cached.account)) return null;
+ 	if (cached.expiresAt > Date.now() + 600_000) {
+-		const status = await tokenStatus(page, cached.accessToken).catch(() => 0);
+-		if (status !== 401 && status !== 403) return { accessToken: cached.accessToken, account: cached.account };
++		const validity = classifyOuraTokenStatus(
++			await tokenStatus(page, cached.accessToken).catch(() => 0));
++		if (validity === "valid") return { accessToken: cached.accessToken, account: cached.account };
++		if (validity === "unverifiable") throw tokenUnverifiable();
+ 	}
+ 	if (cached.refreshToken) {
+ 		try {
+ 			const renewed = await tokenRequest(page, {
+ 				grant_type: "refresh_token", refresh_token: cached.refreshToken,
+ 			}, cached.clientId, cached.clientSecret, cached.account);
+-			await saveToken(page, renewed);
+-			const status = await tokenStatus(page, renewed.accessToken).catch(() => 0);
+-			if (status !== 401 && status !== 403) return { accessToken: renewed.accessToken, account: renewed.account };
+-		} catch { /* A revoked grant needs owner authorization. */ }
++			await saveToken(page, renewed).catch(() => { throw tokenUnverifiable(); });
++			const validity = classifyOuraTokenStatus(
++				await tokenStatus(page, renewed.accessToken).catch(() => 0));
++			if (validity === "valid") return { accessToken: renewed.accessToken, account: renewed.account };
++			if (validity === "unverifiable") throw tokenUnverifiable();
++		} catch (error) {
++			if (isTokenUnverifiable(error)) throw error;
++			/* A revoked grant needs owner authorization. */
++		}
+ 	}
+ 	return null;
+ }
+@@ -310,7 +368,12 @@ export async function probeOuraCachedApiAccess(page: Page): Promise<string | nul
+ 	try {
+ 		if ((await page.evaluate(() => location.origin).catch(() => "")) !== PORTAL) return null;
+ 		return (await reusableCachedAccess(page, await settledPortalSession(page)))?.accessToken ?? null;
+-	} catch { return null; }
++	} catch (error) {
++		// PageShim treats a false probe as a reason to open interactive login.
++		// An outage must instead reach its typed terminal handler before that.
++		if (isTokenUnverifiable(error)) throw error;
++		return null;
++	}
+ }
+ 
+ export async function probeOuraSignInInProgress(page: Page): Promise<boolean> {
+@@ -448,12 +511,13 @@ export async function ensureOuraApiAccess(page: Page, interact: Interact): Promi
+ 	}
+ 	const { clientId, clientSecret } = app;
+ 	let entry = await authorizeWithUser(page, interact, owner, clientId, clientSecret, true);
+-	let status = await tokenStatus(page, entry.accessToken);
+-	if (status === 401 || status === 403) {
++	let validity = classifyOuraTokenStatus(await tokenStatus(page, entry.accessToken).catch(() => 0));
++	if (validity === "invalid") {
+ 		entry = await authorizeWithUser(page, interact, owner, clientId, clientSecret, false);
+-		status = await tokenStatus(page, entry.accessToken);
++		validity = classifyOuraTokenStatus(await tokenStatus(page, entry.accessToken).catch(() => 0));
+ 	}
+-	if (status === 401 || status === 403) throw new Error("oura_daily_scope_missing");
++	if (validity === "unverifiable") throw tokenUnverifiable();
++	if (validity === "invalid") throw new Error("oura_daily_scope_missing");
+ 	await saveToken(page, entry);
+ 	return { accessToken: entry.accessToken, account: entry.account };
+ }
+diff --git a/connectors/oura_browser/index.ts b/connectors/oura_browser/index.ts
+index 08ee338967..17ed5a3c74 100644
+--- a/connectors/oura_browser/index.ts
++++ b/connectors/oura_browser/index.ts
+@@ -113,7 +113,7 @@ export async function ensureOuraSession(args: EnsureSessionArgs): Promise<void>
+   });
+ }
+ 
+-type CoverageFailure = "sign_in_required" | "access_denied" | "incomplete";
++type CoverageFailure = "sign_in_required" | "access_denied" | "incomplete" | "transport" | "invalid_json";
+ 
+ interface CollectionResult<T> {
+   rows: T[];
+@@ -136,14 +136,16 @@ async function fetchCollection<T extends { id: string; day: string }>(page: Brow
+         timeout: 30_000,
+       });
+     } catch {
+-      return { rows, complete: false };
++      return { rows, complete: false, failure: "transport" };
+     }
+     try {
+       const status = response.status();
+       if (status === 401) return { rows, complete: false, failure: "sign_in_required" };
+       if (status === 403) return { rows, complete: false, failure: "access_denied" };
+-      if (!response.ok()) return { rows, complete: false };
+-      const value: unknown = await response.json().catch(() => null);
++      if (!response.ok()) return { rows, complete: false, failure: status === 429 || status >= 500 ? "transport" : "incomplete" };
++      let value: unknown;
++      try { value = await response.json(); }
++      catch { return { rows, complete: false, failure: "invalid_json" }; }
+       if (!value || typeof value !== "object" || Array.isArray(value)) return { rows, complete: false };
+       const payload = value as Record<string, unknown>;
+       if (!Array.isArray(payload.data)) return { rows, complete: false };
+@@ -244,10 +246,9 @@ async function fetchWindow(
+           if (!result.complete) failures.add(result.failure ?? "incomplete");
+           data.daily_activities = [...(data.daily_activities ?? []), ...result.rows];
+         }
+-      } catch (error) {
+-        failures.add("incomplete");
+-        connectorDiagnostic("oura_browser", "collection_failed", { stream, endpoint, from, to,
+-          detail: error instanceof Error ? error.message : String(error) });
++      } catch {
++        failures.add("transport");
++        connectorDiagnostic("oura_browser", "collection_failed", { stream, endpoint, from, to, failure: "transport" });
+       }
+     }
+     if (failures.size) failedWindows.push({ start: from, end: to, failures: [...failures] });
+@@ -446,6 +447,7 @@ export async function collectOuraBrowser(ctx: BrowserCollectContext, cachedAcces
+       await ctx.emit({
+         type: "SKIP_RESULT", stream, reason: "inventory_not_proven_complete",
+         message,
++        diagnostics: { failures: [...failures].sort() },
+         recovery_hint: recoveryHint(),
+       });
+       // Desktop needs its runtime failure latch set before DONE; PageShim
+diff --git a/connectors/oura_browser/manifest.json b/connectors/oura_browser/manifest.json
+index 236f650dac..0bd9fdb04e 100644
+--- a/connectors/oura_browser/manifest.json
++++ b/connectors/oura_browser/manifest.json
+@@ -9,7 +9,7 @@
+   },
+   "connector_key": "oura-browser",
+   "manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
+-  "version": "0.1.61",
++  "version": "0.1.63",
+   "display_name": "Oura (Browser Sign-In)",
+   "brand": {
+     "icon": "icon.svg",
+diff --git a/connectors/oura_browser/sign-in-replay.test.ts b/connectors/oura_browser/sign-in-replay.test.ts
+index b96abd77a0..1e247b10c6 100644
+--- a/connectors/oura_browser/sign-in-replay.test.ts
++++ b/connectors/oura_browser/sign-in-replay.test.ts
+@@ -96,7 +96,10 @@ async function withReplay(stale: boolean, run: (page: Page, state: { signOuts: (
+ 				if (property === "context") return () => ({ request: {
+ 					get: async () => ({ status: () => scopeProbeStatuses[Math.min(dailyProbes++, scopeProbeStatuses.length - 1)], dispose: async () => {} }),
+ 					post: async (_url: string, options: { data: string }) => {
+-						const code = new URLSearchParams(options.data).get("code") ?? "";
++						const grant = new URLSearchParams(options.data);
++						if (grant.get("grant_type") === "refresh_token")
++							return { ok: () => false, status: () => 400, json: async () => ({ error: "invalid_grant" }), dispose: async () => {} };
++						const code = grant.get("code") ?? "";
+ 						assert.match(code, /^synthetic-code-\d+$/);
+ 						assert.equal(exchangedCodes.has(code), false, "each authorization uses a fresh code");
+ 						exchangedCodes.add(code);
+diff --git a/connectors/strava/index.test.ts b/connectors/strava/index.test.ts
+index a8af826c05..6fb37b4ecb 100644
+--- a/connectors/strava/index.test.ts
++++ b/connectors/strava/index.test.ts
+@@ -382,31 +382,102 @@ test("a second run resumes from the cursor rather than re-reading everything", a
+ 				| undefined;
+ 			assert.equal(state?.cursor?.last_start_time, "2024-06-01T06:00:00Z");
+ 
+-			// Same archive, second import: everything is at or before the cursor.
++			// Same archive, second import: everything before the cursor collapses.
++			// An activity at the cursor's own instant is read again by id, since a
++			// later export may add a different activity with the same start time.
+ 			const second = await run(dir, {
+ 				activities: { last_start_time: "2024-06-01T06:00:00Z" },
+ 			});
++			const again = recordsOf(second, "activities");
+ 			assert.equal(
+-				recordsOf(second, "activities").length,
+-				0,
+-				"an overlapping re-import must collapse, not double-count",
++				again.length,
++				1,
++				"only the boundary-instant activity repeats",
+ 			);
++			assert.equal(again[0]?.start_time, "2024-06-01T06:00:00Z");
+ 		},
+ 	);
+ });
+ 
+-test("unreadable rows do NOT stall the cursor — they fail identically next run", async () => {
++test("incremental import keeps offset siblings and newly added same-instant activities", async () => {
++	const boundary = ROW_RIDE.replace("11385479491", "11385479492").replace(
++		"2024-06-01T06:00:00Z",
++		"2024-06-01T03:00:00+0200",
++	);
++	const later = ROW_RIDE.replace("11385479491", "11385479493").replace(
++		"2024-06-01T06:00:00Z",
++		"2024-06-01T02:00:00Z",
++	);
++	await withImportDir(
++		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${boundary}\n${later}\n` },
++		async (dir) => {
++			const result = await run(dir, {
++				activities: { last_start_time: "2024-06-01T06:00:00+05:00" },
++			});
++			const rows = recordsOf(result, "activities");
++			assert.equal(rows.length, 2);
++			assert.ok(rows.some((r) => r.start_time === "2024-06-01T02:00:00Z"));
++			assert.ok(
++				rows.some((r) =>
++					String(r.start_time).startsWith("2024-06-01T03:00:00"),
++				),
++			);
++			const state = messagesOf(result, "STATE").at(-1) as {
++				cursor?: Record<string, unknown>;
++			};
++			assert.equal(state.cursor?.last_start_time, "2024-06-01T02:00:00Z");
++		},
++	);
++});
++
++test("an offset-bearing record produces a canonical checkpoint, preserving its source offset", async () => {
++	const offset = ROW_RIDE.replace(
++		"2024-06-01T06:00:00Z",
++		"2024-06-01T06:00:00+05:00",
++	);
++	await withImportDir(
++		{ "activities.csv": `${HEADER}\n${offset}\n` },
++		async (dir) => {
++			const result = await run(dir);
++			assert.equal(
++				recordsOf(result, "activities")[0]?.start_time,
++				"2024-06-01T06:00:00+05:00",
++			);
++			const state = messagesOf(result, "STATE").at(-1) as {
++				cursor?: Record<string, unknown>;
++			};
++			assert.equal(state.cursor?.last_start_time, "2024-06-01T01:00:00Z");
++		},
++	);
++});
++
++test("a repaired older activity is imported after an unreadable row holds the cursor", async () => {
+ 	const broken = "not-an-id,,,,,,,,,,,,,,,,,,";
++	const previous = { last_start_time: "2024-05-01T00:00:00Z" };
+ 	await withImportDir(
+-		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${broken}\n` },
++		{ "activities.csv": `${HEADER}\n${broken}\n${ROW_RIDE}\n` },
+ 		async (dir) => {
+-			const state = messagesOf(await run(dir), "STATE").at(-1) as
+-				| { cursor?: Record<string, unknown> }
++			const first = await run(dir, { activities: previous });
++			assert.equal(recordsOf(first, "activities").length, 1);
++			const skip = messagesOf(first, "SKIP_RESULT")[0];
++			assert.equal(skip?.reason, "records_unreadable");
++			assert.deepEqual(skip?.recovery_hint, {
++				action: "manual_action_required",
++				retryable: false,
++			});
++			const state = messagesOf(first, "STATE").at(-1) as
++				| { cursor?: typeof previous }
+ 				| undefined;
+-			// Holding here would stall for ever: those rows are unreadable on every
+-			// future import too, so the connector would re-read the whole archive
+-			// each time and "the second run resumes" would never be true.
+-			assert.equal(state?.cursor?.last_start_time, "2024-05-20T13:05:32");
++			const resume = state?.cursor ?? previous;
++			assert.deepEqual(resume, previous);
++			await withImportDir(
++				{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${ROW_RIDE}\n` },
++				async (repaired) => {
++					const retried = await run(repaired, { activities: resume });
++					assert.equal(recordsOf(retried, "activities").length, 2);
++					assert.equal(messagesOf(retried, "SKIP_RESULT").length, 0);
++				},
++			);
+ 		},
+ 	);
+ });
+@@ -434,8 +505,8 @@ test("a full refresh ignores the cursor, so edits at source can propagate", asyn
+ 		{ "activities.csv": `${HEADER}\n${ROW_RUN}\n${ROW_RIDE}\n` },
+ 		async (dir) => {
+ 			const state = { activities: { last_start_time: "2024-06-01T06:00:00Z" } };
+-			// Incremental: everything is at or before the cursor, so nothing moves.
+-			assert.equal(recordsOf(await run(dir, state), "activities").length, 0);
++			// Incremental: only the activity at the cursor's own instant is read again.
++			assert.equal(recordsOf(await run(dir, state), "activities").length, 1);
+ 			// Full refresh: the owner is asking for the archive re-read whole,
+ 			// which is the only way a renamed or re-typed activity ever reaches a
+ 			// reader — an edit does not move the activity in time.
+diff --git a/connectors/strava/index.ts b/connectors/strava/index.ts
+index 6b742f3955..38746a7081 100755
+--- a/connectors/strava/index.ts
++++ b/connectors/strava/index.ts
+@@ -71,6 +71,9 @@ import {
+ 	buildActivityRecord,
+ 	type ColumnIndex,
+ 	resolveColumns,
++	canonicalStartCursor,
++	startIsAfter,
++	startIsBefore,
+ 	streamCsvRows,
+ } from "./parsers.ts";
+ import { validateRecord } from "./schemas.ts";
+@@ -226,7 +229,10 @@ async function collectActivities(
+ ): Promise<void> {
+ 	const { emit, emitRecord } = ctx;
+ 	const fullRefresh = ctx.collectionMode === "full_refresh";
+-	const since = fullRefresh ? undefined : state?.last_start_time;
++	// Legacy naked/offset cursors remain usable. An unreadable old cursor cannot withhold a record.
++	const since = fullRefresh
++		? null
++		: canonicalStartCursor(state?.last_start_time);
+ 	const timeRange = ctx.requested.get(ACTIVITIES_STREAM)?.time_range;
+ 
+ 	let canonicalDir: string;
+@@ -339,7 +345,9 @@ async function collectActivities(
+ 			// The cursor makes a re-import of an overlapping archive cheap: Strava's
+ 			// activity ids are stable across exports, so the second archive collapses
+ 			// onto the first rather than double-counting.
+-			if (since && record.start_time <= since) {
++			// Strictly before: an activity at the cursor's own instant may be new
++			// (ids make a re-emit idempotent). Compared as instants, not text.
++			if (since && startIsBefore(record.start_time, since)) {
+ 				return;
+ 			}
+ 			if (timeRange && record.start_date_local === null) {
+@@ -353,14 +361,18 @@ async function collectActivities(
+ 			// this guard so emitted activities obey the requested period.
+ 			await emitRecord(ACTIVITIES_STREAM, { ...record });
+ 			emitted += 1;
+-			if (!earliest || record.start_time < earliest) {
++			if (!earliest || startIsBefore(record.start_time, earliest)) {
+ 				earliest = record.start_time;
+ 			}
+-			if (!coveredLatest || record.start_time > coveredLatest) {
++			if (!coveredLatest || startIsAfter(record.start_time, coveredLatest)) {
+ 				coveredLatest = record.start_time;
+ 			}
+-			if (!cursorLatest || record.start_time > cursorLatest) {
+-				cursorLatest = record.start_time;
++			const checkpoint = canonicalStartCursor(record.start_time);
++			if (
++				checkpoint &&
++				(!cursorLatest || startIsAfter(checkpoint, cursorLatest))
++			) {
++				cursorLatest = checkpoint;
+ 			}
+ 			if (emitted % 250 === 0) {
+ 				connectorDiagnostic("strava", "emit_batch", {
+@@ -422,8 +434,7 @@ async function collectActivities(
+ 	//   truncated     the file stopped mid-row, so activities exist beyond what we
+ 	//                 read. Importing again can recover them.
+ 	//   unreadable>0  the file was read to the end; some rows carried no usable id
+-	//                 or date. Importing the same file again recovers nothing —
+-	//                 those rows will be just as bad next time.
++	//                 or date. The owner can import a corrected export to recover them.
+ 	//   emitted===0   nothing in range. Ordinary, and not a failure at all.
+ 	let reason: CollectionReason | null = null;
+ 	if (truncated) {
+@@ -437,14 +448,11 @@ async function collectActivities(
+ 			type: "SKIP_RESULT",
+ 			stream: ACTIVITIES_STREAM,
+ 			reason: COLLECTION_SKIP_REASON[reason],
+-			// A file that ended mid-row can be imported again in full. Rows with no
+-			// usable id or date stay unreadable in every later import of this file.
+-			recovery_hint: truncated
+-				? { action: "manual_action_required", retryable: false }
+-				: { action: "not_retriable", retryable: false },
++			// Retrying the same bytes cannot recover a cut-off file or bad row.
++			recovery_hint: { action: "manual_action_required", retryable: false },
+ 			message: truncated
+ 				? `${ACTIVITIES_CSV} ended mid-row, so an unknown number of activities were not read.`
+-				: `${String(unreadable)} row(s) in ${ACTIVITIES_CSV} had no usable activity id or date and were not read.`,
++				: `${String(unreadable)} row(s) in ${ACTIVITIES_CSV} had no usable activity id or date. Import a corrected export to recover them.`,
+ 			diagnostics: { unreadable_rows: unreadable, truncated },
+ 		});
+ 	}
+@@ -505,19 +513,16 @@ async function collectActivities(
+ 				: `Finished Strava activities: ${String(emitted)} saved`,
+ 	});
+ 
+-	// Hold the cursor ONLY when the file was truncated, because only then does
+-	// unread history exist beyond it. Holding it for unreadable rows would stall
+-	// the cursor permanently: those rows fail identically on every future
+-	// import, so the connector would re-read the whole archive for ever and
+-	// "the second run resumes" would never be true on a real file.
++	// An unread or unplaced activity may predate the newest good row.
++	// Keep the previous cursor so a corrected export can recover it.
+ 	await emit({
+ 		type: "STATE",
+ 		stream: ACTIVITIES_STREAM,
+ 		cursor: {
+-			// An unplaced row may be older than cursorLatest; keep the cursor so a
+-			// later import still reads it.
+ 			last_start_time:
+-				truncated || unplaced > 0 ? (since ?? null) : cursorLatest,
++				truncated || unreadable > 0 || unplaced > 0
++					? (since ?? null)
++					: cursorLatest,
+ 		},
+ 	});
+ }
+diff --git a/connectors/strava/manifest.json b/connectors/strava/manifest.json
+index f8e2e27336..2f8aa79c55 100644
+--- a/connectors/strava/manifest.json
++++ b/connectors/strava/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "strava",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
+-	"version": "1.0.39",
++	"version": "1.0.41",
+ 	"display_name": "Strava",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -192,7 +192,7 @@
+ 	],
+ 	"reason_display_messages": {
+ 		"collection_interrupted": "Your export file ended earlier than expected, so some activities are missing. Ask Strava for a fresh copy of your account and upload the new download.",
+-		"records_unreadable": "Some entries in your export couldn't be read and were skipped — everything else imported normally. Importing the same file again won't recover them.",
++		"records_unreadable": "Some activities in your export couldn’t be read. Import a corrected export to recover them; importing the same file won’t help.",
+ 		"sign_in_required": "Strava needs you to sign in again before this can continue.",
+ 		"source_limit_reached": "We read up to the limit this import allows, so older activities haven't been collected yet.",
+ 		"source_unreadable": "That file isn't a Strava export we can read. It should be the .zip Strava emails you — not one you've unzipped, and not a single activity file.",
+diff --git a/connectors/strava/parsers.test.ts b/connectors/strava/parsers.test.ts
+index 4dee2bb3db..3f17ca8d30 100644
+--- a/connectors/strava/parsers.test.ts
++++ b/connectors/strava/parsers.test.ts
+@@ -22,6 +22,9 @@ import {
+ 	parseActivityDate,
+ 	parseCsvRows,
+ 	resolveColumns,
++	startInstantMs,
++	startIsAfter,
++	startIsBefore,
+ 	streamCsvRows,
+ } from "./parsers.ts";
+ 
+@@ -199,26 +202,44 @@ test("an unparseable or empty date yields null so the row is counted, not guesse
+ 
+ test("rejects invalid written calendar, clock, and offset values", () => {
+ 	for (const value of [
+-		"2024-02-30T10:00:00Z", "2023-02-29T10:00:00Z",
+-		"2024-13-45T99:99:99Z", "2024-02-29T10:00:00+25:99",
+-		"2024-02-29T10:00:00+0199", "2024-02-29 24:00:00",
+-		"2024-02-29T10:60:00", "2024-02-29T10:00:60Z",
+-		"Aug 32, 2020, 7:30:00 AM", "Apr 31, 2020, 7:30:00 AM",
+-		"Aug 12, 2020, 0:30:00 AM", "Aug 12, 2020, 13:30:00 PM",
+-	]) assert.equal(parseActivityDate(value), null, value);
++		"2024-02-30T10:00:00Z",
++		"2023-02-29T10:00:00Z",
++		"2024-13-45T99:99:99Z",
++		"2024-02-29T10:00:00+25:99",
++		"2024-02-29T10:00:00+0199",
++		"2024-02-29 24:00:00",
++		"2024-02-29T10:60:00",
++		"2024-02-29T10:00:60Z",
++		"Aug 32, 2020, 7:30:00 AM",
++		"Apr 31, 2020, 7:30:00 AM",
++		"Aug 12, 2020, 0:30:00 AM",
++		"Aug 12, 2020, 13:30:00 PM",
++	])
++		assert.equal(parseActivityDate(value), null, value);
+ 	assert.deepEqual(parseActivityDate("2024-02-29T10:00:00Z"), {
+-		iso: "2024-02-29T10:00:00Z", basis: "utc",
++		iso: "2024-02-29T10:00:00Z",
++		basis: "utc",
+ 	});
+ 	assert.deepEqual(parseActivityDate("2024-02-29T23:30:00-0800"), {
+-		iso: "2024-02-29T23:30:00-0800", basis: "utc",
++		iso: "2024-02-29T23:30:00-0800",
++		basis: "utc",
+ 	});
+ });
+ 
+ test("CSV splits bare CR and CRLF without changing quoted carriage returns", () => {
+-	const rows = [["a", "b"], ["1", "2"], ["3", "4"]];
++	const rows = [
++		["a", "b"],
++		["1", "2"],
++		["3", "4"],
++	];
+ 	assert.deepEqual(parseCsvRows("a,b\r1,2\r3,4\r"), { rows });
+ 	assert.deepEqual(parseCsvRows("a,b\r\n1,2\r\n3,4\r\n"), { rows });
+-	assert.deepEqual(parseCsvRows('a,b\r"x\ry",2\r'), { rows: [["a", "b"], ["x\ry", "2"]] });
++	assert.deepEqual(parseCsvRows('a,b\r"x\ry",2\r'), {
++		rows: [
++			["a", "b"],
++			["x\ry", "2"],
++		],
++	});
+ });
+ 
+ test("streamed CSV treats a split CRLF as one break and preserves quoted CRLF", async () => {
+@@ -230,8 +251,17 @@ test("streamed CSV treats a split CRLF as one break and preserves quoted CRLF",
+ 		yield "\n3,4\r";
+ 	}
+ 	const rows: string[][] = [];
+-	assert.deepEqual(await streamCsvRows(chunks(), row => { rows.push(row); }), { rowCount: 3 });
+-	assert.deepEqual(rows, [["a", "b"], ["x\r\ny", "2"], ["3", "4"]]);
++	assert.deepEqual(
++		await streamCsvRows(chunks(), (row) => {
++			rows.push(row);
++		}),
++		{ rowCount: 3 },
++	);
++	assert.deepEqual(rows, [
++		["a", "b"],
++		["x\r\ny", "2"],
++		["3", "4"],
++	]);
+ });
+ 
+ test("a row with no usable id is rejected rather than emitted with a fake one", () => {
+@@ -256,13 +286,19 @@ test("CSV reader reports a truncated quoted field rather than silently closing i
+ test("CSV reader preserves blank columns at either end of a row", () => {
+ 	const result = parseCsvRows("a,b,c\n,middle,\n");
+ 	assert.equal(result.error, undefined);
+-	assert.deepEqual(result.rows, [["a", "b", "c"], ["", "middle", ""]]);
++	assert.deepEqual(result.rows, [
++		["a", "b", "c"],
++		["", "middle", ""],
++	]);
+ });
+ 
+ test("CSV reader flushes a final quoted field without a terminating newline", () => {
+ 	const result = parseCsvRows('a,b\nleft,"right"');
+ 	assert.equal(result.error, undefined);
+-	assert.deepEqual(result.rows, [["a", "b"], ["left", "right"]]);
++	assert.deepEqual(result.rows, [
++		["a", "b"],
++		["left", "right"],
++	]);
+ });
+ 
+ test("a UTF-8 BOM does not corrupt the first header name", () => {
+@@ -568,10 +604,30 @@ test("recorded zero heart rates survive the export record builder", () => {
+ test("export dates preserve the stated clock and distinguish known local offsets", () => {
+ 	const cols = columns();
+ 	for (const [source, start, localDay, basis] of [
+-		["2024-05-20T00:30:00+05:00", "2024-05-20T00:30:00+05:00", "2024-05-20", "utc"],
+-		["2024-05-20T23:30:00-05:00", "2024-05-20T23:30:00-05:00", "2024-05-20", "utc"],
+-		["2024-05-20T00:30:00+00:00", "2024-05-20T00:30:00+00:00", "2024-05-20", "utc"],
+-		["2024-05-20T00:30:00+0000", "2024-05-20T00:30:00+0000", "2024-05-20", "utc"],
++		[
++			"2024-05-20T00:30:00+05:00",
++			"2024-05-20T00:30:00+05:00",
++			"2024-05-20",
++			"utc",
++		],
++		[
++			"2024-05-20T23:30:00-05:00",
++			"2024-05-20T23:30:00-05:00",
++			"2024-05-20",
++			"utc",
++		],
++		[
++			"2024-05-20T00:30:00+00:00",
++			"2024-05-20T00:30:00+00:00",
++			"2024-05-20",
++			"utc",
++		],
++		[
++			"2024-05-20T00:30:00+0000",
++			"2024-05-20T00:30:00+0000",
++			"2024-05-20",
++			"utc",
++		],
+ 		["2024-05-20T00:30:00Z", "2024-05-20T00:30:00Z", null, "utc"],
+ 		["2024-05-20T00:30:00-00:00", "2024-05-20T00:30:00-00:00", null, "utc"],
+ 		["2024-05-20T00:30:00-0000", "2024-05-20T00:30:00-0000", null, "utc"],
+@@ -594,19 +650,56 @@ test("export dates preserve the stated clock and distinguish known local offsets
+ 	}
+ });
+ 
++test("start times compare as instants across offset formats, not as text", () => {
++	// 06:00+05:00 is 01:00Z, so 02:00Z is later even though it sorts earlier as text.
++	assert.equal(
++		startIsBefore("2024-06-01T06:00:00+05:00", "2024-06-01T02:00:00Z"),
++		true,
++	);
++	assert.equal(
++		startIsAfter("2024-06-01T02:00:00Z", "2024-06-01T06:00:00+05:00"),
++		true,
++	);
++	assert.equal(
++		startIsBefore("2024-06-01T06:00:00+0500", "2024-06-01T02:00:00Z"),
++		true,
++	);
++	assert.equal(
++		startIsBefore("2024-06-01T02:00:00Z", "2024-06-01T02:00:00Z"),
++		false,
++	);
++	assert.equal(
++		startIsBefore("2024-06-01T02:00:00", "2024-06-01T02:00:00Z"),
++		false,
++	);
++	assert.equal(startInstantMs("not a date"), null);
++});
++
+ test("streamCsvRows waits for the row consumer before pulling another chunk", async () => {
+ 	const events: string[] = [];
+ 	let release!: () => void;
+ 	let started!: () => void;
+-	const held = new Promise<void>((resolve) => { release = resolve; });
+-	const entered = new Promise<void>((resolve) => { started = resolve; });
+-	const parsing = streamCsvRows((async function* () {
+-		events.push("first chunk"); yield "one\ntwo\n";
+-		events.push("second chunk"); yield "three";
+-	})(), async (row) => {
+-		events.push(row[0] ?? "");
+-		if (row[0] === "one") { started(); await held; }
++	const held = new Promise<void>((resolve) => {
++		release = resolve;
+ 	});
++	const entered = new Promise<void>((resolve) => {
++		started = resolve;
++	});
++	const parsing = streamCsvRows(
++		(async function* () {
++			events.push("first chunk");
++			yield "one\ntwo\n";
++			events.push("second chunk");
++			yield "three";
++		})(),
++		async (row) => {
++			events.push(row[0] ?? "");
++			if (row[0] === "one") {
++				started();
++				await held;
++			}
++		},
++	);
+ 	await entered;
+ 	try {
+ 		assert.deepEqual(events, ["first chunk", "one"]);
+@@ -614,14 +707,33 @@ test("streamCsvRows waits for the row consumer before pulling another chunk", as
+ 		release();
+ 	}
+ 	assert.deepEqual(await parsing, { rowCount: 3 });
+-	assert.deepEqual(events, ["first chunk", "one", "two", "second chunk", "three"]);
++	assert.deepEqual(events, [
++		"first chunk",
++		"one",
++		"two",
++		"second chunk",
++		"three",
++	]);
+ });
+ 
+ test("streamCsvRows reports a truncated final row without losing complete rows", async () => {
+ 	const rows: string[][] = [];
+-	const result = await streamCsvRows((async function* () {
+-		yield "\uFEFFa,b\r"; yield '\n1,ready\r\n2,"unclosed'; yield "";
+-	})(), (row) => { rows.push(row); });
+-	assert.deepEqual(rows, [["a", "b"], ["1", "ready"]]);
+-	assert.deepEqual(result, { rowCount: 2, error: "CSV ended inside a quoted field" });
++	const result = await streamCsvRows(
++		(async function* () {
++			yield "\uFEFFa,b\r";
++			yield '\n1,ready\r\n2,"unclosed';
++			yield "";
++		})(),
++		(row) => {
++			rows.push(row);
++		},
++	);
++	assert.deepEqual(rows, [
++		["a", "b"],
++		["1", "ready"],
++	]);
++	assert.deepEqual(result, {
++		rowCount: 2,
++		error: "CSV ended inside a quoted field",
++	});
+ });
+diff --git a/connectors/strava/parsers.ts b/connectors/strava/parsers.ts
+index 8c29e24457..28234843fc 100644
+--- a/connectors/strava/parsers.ts
++++ b/connectors/strava/parsers.ts
+@@ -369,6 +369,51 @@ export interface ParsedStart {
+ 	readonly basis: "utc" | "local" | "unknown";
+ }
+ 
++const START_ZONE_SUFFIX_RE = /(Z|[+-]\d{2}:?\d{2})$/;
++
++/**
++ * A start time as milliseconds since the epoch, for ordering only. A start
++ * time with a stated zone (`Z`, `+02:00`, `+0200`) is read exactly; one with
++ * no zone is read as UTC so the order is total and repeatable. Null when the
++ * text is not a date at all. String order is wrong across zones: `06:00+05:00`
++ * is 01:00Z, which sorts after `02:00Z` as text but before it in time.
++ */
++export function startInstantMs(iso: string): number | null {
++	const zone = START_ZONE_SUFFIX_RE.exec(iso)?.[1];
++	let text = iso;
++	if (zone === undefined) {
++		text = `${iso}Z`;
++	} else if (zone !== "Z" && !zone.includes(":")) {
++		text = `${iso.slice(0, -2)}:${iso.slice(-2)}`;
++	}
++	const ms = Date.parse(text);
++	return Number.isNaN(ms) ? null : ms;
++}
++/** Store a checkpoint at an unambiguous instant without changing the record's source clock. */
++export function canonicalStartCursor(
++	iso: string | null | undefined,
++): string | null {
++	if (!iso) return null;
++	const ms = startInstantMs(iso);
++	return ms === null
++		? null
++		: new Date(ms).toISOString().replace(/\.000Z$/, "Z");
++}
++
++/** True when `start` is strictly before `cursor` in time. Unreadable times fall back to string order. */
++export function startIsBefore(start: string, cursor: string): boolean {
++	const a = startInstantMs(start);
++	const b = startInstantMs(cursor);
++	return a !== null && b !== null ? a < b : start < cursor;
++}
++
++/** True when `start` is strictly after `cursor` in time. Unreadable times fall back to string order. */
++export function startIsAfter(start: string, cursor: string): boolean {
++	const a = startInstantMs(start);
++	const b = startInstantMs(cursor);
++	return a !== null && b !== null ? a > b : start > cursor;
++}
++
+ function validActivityDay(day: string): boolean {
+ 	const midnight = new Date(day + "T00:00:00Z");
+ 	return (
+diff --git a/connectors/strava_browser/index.test.ts b/connectors/strava_browser/index.test.ts
+index b7995329d1..59afebae4a 100644
+--- a/connectors/strava_browser/index.test.ts
++++ b/connectors/strava_browser/index.test.ts
+@@ -283,14 +283,250 @@ test("training page parser accepts an explicitly empty inventory", () => {
+ });
+ 
+ test("training page parser rejects unusable pagination metadata even with an empty list", () => {
+-	for (const [total, perPage] of [[0, 0], [0.5, 25]]) {
++	for (const [total, perPage] of [
++		[0, 0],
++		[0.5, 25],
++	]) {
+ 		assert.deepEqual(
+-			parseTrainingActivitiesPage(JSON.stringify({ models: [], total, perPage })),
+-			{ ok: false, message: "The activity list had no usable total or perPage." },
++			parseTrainingActivitiesPage(
++				JSON.stringify({ models: [], total, perPage }),
++			),
++			{
++				ok: false,
++				message: "The activity list had no usable total or perPage.",
++			},
+ 		);
+ 	}
+ });
+ 
++test("a short nonfinal page does not complete the Strava inventory", async () => {
++	const models = JSON.parse(syntheticActivityPages(3)["1"] as string).models;
++	const page = (n: number, rows: unknown[]) =>
++		JSON.stringify({ models: rows, page: n, perPage: 20, total: 3 });
++	const h = harness(BOTH);
++	const log: string[] = [];
++	await withStrava(
++		listFetcher(
++			{ "1": page(1, models.slice(0, 1)), "2": page(2, models) },
++			log,
++		),
++		() => collectStravaBrowser(h.ctx, FAST),
++	);
++	assert.equal(log.length, 2);
++	assert.equal(h.of("activities").length, 3);
++	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, true);
++});
++
++test("one duplicate-only page does not hide later Strava activities", async () => {
++	const models = JSON.parse(syntheticActivityPages(5)["1"] as string).models;
++	const h = harness(BOTH);
++	const log: string[] = [];
++	const page = (n: number, rows: unknown[]) =>
++		JSON.stringify({ models: rows, page: n, perPage: 3, total: 5 });
++	await withStrava(
++		listFetcher(
++			{
++				"1": page(1, models.slice(0, 2)),
++				"2": page(2, models.slice(0, 2).reverse()),
++				"3": page(3, models.slice(2)),
++			},
++			log,
++		),
++		() => collectStravaBrowser(h.ctx, FAST),
++	);
++	assert.equal(log.length, 3);
++	assert.equal(h.of("activities").length, 5);
++	assert.equal(h.skips().length, 0);
++	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, true);
++});
++
++test("a reordered page without new Strava IDs retries without checkpointing", async () => {
++	const models = JSON.parse(syntheticActivityPages(2)["1"] as string).models;
++	const h = harness(BOTH);
++	const log: string[] = [];
++	const page = (n: number, rows: unknown[]) =>
++		JSON.stringify({ models: rows, page: n, perPage: 2, total: 5 });
++	await withStrava(
++		listFetcher(
++			{
++				"1": page(1, models),
++				"2": page(2, [...models].reverse()),
++				"3": page(3, models),
++			},
++			log,
++		),
++		() => collectStravaBrowser(h.ctx, FAST),
++	);
++	assert.equal(log.length, 3);
++	assert.equal(h.of("activities").length, 2);
++	assert.equal(h.skips()[0]?.reason, "collection_interrupted");
++	const hint = h.skips()[0]?.recovery_hint;
++	assert.equal(typeof hint === "object" && hint.retryable, true);
++	assert.ok(!h.messages.some((message) => message.type === "STATE"));
++});
++
++test("all unreadable activity rows can reach the provider total without a second page", async () => {
++	const h = harness(BOTH);
++	const listPages: string[] = [];
++	await withStrava(
++		(url) => {
++			const page = url.searchParams.get("page") ?? "";
++			listPages.push(page);
++			// Bound the negative control, rather than letting the old loop hang.
++			if (page !== "1") return json("{}", 503);
++			return json(
++				JSON.stringify({
++					models: [{ id: 1 }, { id: 2, start_time: "yesterday" }],
++					page: 1,
++					perPage: 20,
++					total: 2,
++				}),
++			);
++		},
++		() =>
++			collectStravaBrowser(h.ctx, { ...FAST, failRunOnIncompleteList: true }),
++	);
++	assert.deepEqual(listPages, ["1"]);
++	assert.deepEqual(h.of("activities"), []);
++	assert.equal(h.skips()[0]?.reason, "records_unreadable");
++	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, false);
++});
++
++test("an all-unidentifiable activity page cannot loop or replace the saved list", async () => {
++	const h = harness(BOTH);
++	const listPages: string[] = [];
++	await assert.rejects(
++		() =>
++			withStrava(
++				(url) => {
++					const page = url.searchParams.get("page") ?? "";
++					listPages.push(page);
++					if (page !== "1") return json("{}", 503);
++					return json(
++						JSON.stringify({
++							models: [{}, {}],
++							page: 1,
++							perPage: 20,
++							total: 3,
++						}),
++					);
++				},
++				() =>
++					collectStravaBrowser(h.ctx, {
++						...FAST,
++						failRunOnIncompleteList: true,
++					}),
++			),
++		/without new usable activity identifiers/,
++	);
++	assert.deepEqual(listPages, ["1"]);
++	assert.deepEqual(h.of("activities"), []);
++	assert.ok(!h.messages.some((message) => message.type === "STATE"));
++});
++
++test("a PageShim list failure after one good page still emits no prefix or state", async () => {
++	const h = harness(BOTH);
++	let listReads = 0;
++	await assert.rejects(
++		() =>
++			withStrava(
++				() =>
++					++listReads === 1 ? json(PAGES["1"] as string) : json("{}", 503),
++				() =>
++					collectStravaBrowser(h.ctx, {
++						...FAST,
++						failRunOnIncompleteList: true,
++					}),
++			),
++		/HTTP 503/,
++	);
++	assert.equal(listReads, 2);
++	assert.deepEqual(h.of("activities"), []);
++	assert.ok(!h.messages.some((message) => message.type === "STATE"));
++});
++
++test("an empty page below the distinct advertised count leaves a retryable partial checkpoint", async () => {
++	const models = JSON.parse(syntheticActivityPages(4)["1"] as string).models;
++	const page = (n: number, rows: unknown[]) =>
++		JSON.stringify({ models: rows, page: n, perPage: 2, total: 4 });
++	const h = harness(BOTH);
++	await withStrava(
++		listFetcher({
++			"1": page(1, models.slice(0, 2)),
++			"2": page(2, [models[2]]),
++			"3": page(3, []),
++		}),
++		() => collectStravaBrowser(h.ctx, FAST),
++	);
++	assert.equal(h.of("activities").length, 3);
++	assert.equal((h.cursor() as { list_complete: boolean }).list_complete, false);
++	assert.ok(
++		h
++			.skips()
++			.some(
++				(skip) =>
++					skip.reason === "collection_interrupted" &&
++					typeof skip.recovery_hint === "object" &&
++					skip.recovery_hint.retryable === true,
++			),
++	);
++});
++
++for (const phase of ["detail evaluate", "gear navigation"] as const) {
++	test(`a rejected Strava ${phase} emits a retryable skip and keeps detail work`, async () => {
++		const initial = harness(BOTH);
++		await withStrava(listFetcher(), () =>
++			collectStravaBrowser(initial.ctx, FAST),
++		);
++		const h = harness(BOTH, { activities: initial.cursor() });
++		const page = fakePage();
++		const evaluate = page.evaluate.bind(page);
++		const goto = page.goto.bind(page);
++		h.ctx.page = {
++			...page,
++			evaluate: (fn: unknown, arg: unknown) => {
++				if (
++					phase === "detail evaluate" &&
++					typeof (arg as { pathname?: unknown } | undefined)?.pathname ===
++						"string"
++				) {
++					return Promise.reject(new Error("fixture bridge timed out"));
++				}
++				return (evaluate as (fn: unknown, arg: unknown) => Promise<unknown>)(
++					fn,
++					arg,
++				);
++			},
++			goto: (url: string, opts: unknown) => {
++				if (phase === "gear navigation" && url.endsWith("/settings/gear")) {
++					return Promise.reject(new Error("fixture bridge timed out"));
++				}
++				return (goto as (url: string, opts: unknown) => Promise<unknown>)(
++					url,
++					opts,
++				);
++			},
++		} as unknown as StravaCollectContext["page"];
++		await withStrava(listFetcher(), () => collectStravaBrowser(h.ctx, FAST));
++		const cursor = h.cursor() as {
++			pending_detail_ids: string[];
++			list_complete: boolean;
++		};
++		assert.equal(cursor.list_complete, true);
++		assert.ok(cursor.pending_detail_ids.includes("90000000005"));
++		assert.ok(
++			h
++				.skips()
++				.some(
++					(skip) =>
++						skip.reason === "collection_interrupted" &&
++						typeof skip.recovery_hint === "object" &&
++						skip.recovery_hint.retryable === true,
++				),
++		);
++	});
++}
++
+ test("shares the strava source and its stream names", () => {
+ 	// The contract identity is asserted against the published declaration in
+ 	// packages/connector-installer-core/source-declaration.test.mjs.
+@@ -774,15 +1010,19 @@ for (const issue of ["unreadable", "unplaced"] as const) {
+ 			{ since: "2026-09-01" },
+ 		);
+ 		const lines = await captureDiagnostics(() =>
+-			withStrava(listFetcher({ ...PAGES, "2": JSON.stringify(page) }, log), () =>
+-				collectStravaBrowser(h.ctx, FAST),
++			withStrava(
++				listFetcher({ ...PAGES, "2": JSON.stringify(page) }, log),
++				() => collectStravaBrowser(h.ctx, FAST),
+ 			),
+ 		);
+ 		assert.equal(log.length, 2);
+ 		const coverage = coverageOf(lines);
+ 		assert.equal(coverage.status, "partial");
+ 		assert.equal(coverage.unreadable, issue === "unreadable" ? 1 : 0);
+-		assert.equal((h.cursor() as { requested_since: string | null }).requested_since, priorSince);
++		assert.equal(
++			(h.cursor() as { requested_since: string | null }).requested_since,
++			priorSince,
++		);
+ 	});
+ }
+ 
+diff --git a/connectors/strava_browser/index.ts b/connectors/strava_browser/index.ts
+index 100454d191..8aeb678ca3 100644
+--- a/connectors/strava_browser/index.ts
++++ b/connectors/strava_browser/index.ts
+@@ -44,6 +44,7 @@ import {
+ 	parseHeartRateStream,
+ } from "./details.ts";
+ import {
++	activityModelId,
+ 	buildActivityRecord,
+ 	parseTrainingActivitiesPage,
+ 	startInstant,
+@@ -317,7 +318,29 @@ async function fetchActivityResource(
+ 	pathname: string,
+ 	accept: string,
+ ): Promise<ListResponse> {
+-	const result = await page.evaluate(
++	let result: unknown;
++	try {
++		result = await evaluateActivityResource(page, pathname, accept);
++	} catch {
++		return {
++			kind: "network_error",
++			message: "the browser bridge could not read an activity resource",
++		};
++	}
++	return (
++		(result as ListResponse | null) ?? {
++			kind: "network_error",
++			message: "the page did not return an activity detail result",
++		}
++	);
++}
++
++function evaluateActivityResource(
++	page: StravaCollectContext["page"],
++	pathname: string,
++	accept: string,
++) {
++	return page.evaluate(
+ 		async ({ accept, origin, pathname }) => {
+ 			if (location.origin !== origin) {
+ 				return { kind: "wrong_origin", origin: location.origin };
+@@ -353,12 +376,6 @@ async function fetchActivityResource(
+ 		},
+ 		{ accept, origin: ORIGIN, pathname },
+ 	);
+-	return (
+-		(result as ListResponse | null) ?? {
+-			kind: "network_error",
+-			message: "the page did not return an activity detail result",
+-		}
+-	);
+ }
+ 
+ function classifyActivityResponse(
+@@ -481,6 +498,13 @@ async function fetchActivityRecordFields(
+ 	if (!heartRate.ok) return heartRate;
+ 	const gearId = activityGearId(model);
+ 	const gear = gearId ? await resolveGearName(gearId) : { name: null };
++	if (gear.reason === "gear_bridge_interrupted") {
++		return {
++			ok: false,
++			reason: "collection_interrupted",
++			message: "Strava could not be reached while reading gear settings.",
++		};
++	}
+ 	return {
+ 		ok: true,
+ 		...(gear.reason ? { gearReason: gear.reason } : {}),
+@@ -503,7 +527,13 @@ type GearLookup =
+ async function fetchGearNames(
+ 	page: StravaCollectContext["page"],
+ ): Promise<GearLookup> {
+-	await page.goto(`${ORIGIN}/settings/gear`, { waitUntil: "domcontentloaded" });
++	try {
++		await page.goto(`${ORIGIN}/settings/gear`, {
++			waitUntil: "domcontentloaded",
++		});
++	} catch {
++		return { ok: false, reason: "gear_bridge_interrupted" };
++	}
+ 	const readPaths = () =>
+ 		page.evaluate(() => {
+ 			const found = new Set<string>();
+@@ -521,7 +551,12 @@ async function fetchGearNames(
+ 		});
+ 	const categories = new Map<string, string>();
+ 	for (let attempt = 0; attempt < 20; attempt += 1) {
+-		const paths = await readPaths();
++		let paths: Awaited<ReturnType<typeof readPaths>>;
++		try {
++			paths = await readPaths();
++		} catch {
++			return { ok: false, reason: "gear_bridge_interrupted" };
++		}
+ 		for (const path of paths ?? []) {
+ 			const match = /^\/athletes\/\d+\/gear\/(bikes|shoes)$/.exec(path);
+ 			if (match?.[1]) categories.set(match[1], path);
+@@ -713,7 +748,10 @@ export async function collectStravaBrowser(
+ 	let unplaced = 0;
+ 	let earliest: string | null = null;
+ 	let latest: string | null = null;
+-	let previousFirstId: string | null = null;
++	let consecutiveNoProgress = 0;
++	let advertisedTotal = 0;
++	const sourceIds = new Set<string>();
++	const unreadableSourceIds = new Set<string>();
+ 	let failure: { reason: CoverageReason; message: string } | null = null;
+ 	let listFinished = false;
+ 	let gearLookupPromise: Promise<GearLookup> | null = null;
+@@ -752,30 +790,36 @@ export async function collectStravaBrowser(
+ 			break;
+ 		}
+ 		pagesRead += 1;
++		advertisedTotal = Math.max(advertisedTotal, parsed.total);
+ 		if (parsed.models.length === 0) {
+-			listFinished = true;
++			if (sourceIds.size + unreadableSourceIds.size < advertisedTotal) {
++				failure = {
++					reason: "collection_interrupted",
++					message:
++						"Strava ended the activity list before all reported activities were read.",
++				};
++			} else {
++				listFinished = true;
++			}
+ 			break;
+ 		}
+ 		const records = parsed.models.map((model) => ({
+ 			model,
+ 			record: buildActivityRecord(model),
+ 		}));
+-		const firstId =
+-			records.find(({ record }) => record !== null)?.record?.id ?? null;
+-		if (firstId !== null && firstId === previousFirstId) {
+-			failure = {
+-				reason: "source_unreadable",
+-				message: `Strava returned the same activities for page ${pageNumber} as for the page before it.`,
+-			};
+-			break;
+-		}
+-		previousFirstId = firstId;
++		const previousTraversedCount = sourceIds.size + unreadableSourceIds.size;
+ 		let pageHasKnown = false;
+ 		for (const { model, record } of records) {
+ 			if (!record) {
+ 				unreadable += 1;
++				const id = activityModelId(model);
++				if (id !== null && !sourceIds.has(id)) unreadableSourceIds.add(id);
+ 				continue;
+ 			}
++			// Count source IDs before consent filtering; never use an excluded row as the known boundary.
++			if (sourceIds.has(record.id)) continue;
++			sourceIds.add(record.id);
++			unreadableSourceIds.delete(record.id);
+ 			// The runtime's rule for the consent field start_date_local, applied
+ 			// here too so the coverage record describes the records the run keeps.
+ 			// An activity with no local day cannot be placed in the range.
+@@ -797,6 +841,26 @@ export async function collectStravaBrowser(
+ 				newlyListed.push({ model, record });
+ 			}
+ 		}
++		// A malformed row with a trusted ID can occupy a list position but
++		// cannot prove coverage. One overlapping page can add no new IDs.
++		const traversedCount = sourceIds.size + unreadableSourceIds.size;
++		if (traversedCount === previousTraversedCount) {
++			consecutiveNoProgress += 1;
++			if (traversedCount === 0 || consecutiveNoProgress >= 2) {
++				failure = {
++					reason: "collection_interrupted",
++					message:
++						traversedCount === 0
++							? "Strava returned an activity page without new usable activity identifiers."
++							: "Strava returned consecutive activity pages without new usable activity identifiers.",
++				};
++				break;
++			}
++			// A duplicate page is not evidence of reaching an incremental boundary.
++			pageNumber += 1;
++			continue;
++		}
++		consecutiveNoProgress = 0;
+ 		await ctx.emit({
+ 			type: "PROGRESS",
+ 			stream: ACTIVITIES_STREAM,
+@@ -815,13 +879,16 @@ export async function collectStravaBrowser(
+ 		const detailTargetsFound = detailTargets.every((id) => modelsById.has(id));
+ 		if (
+ 			(!fullListWalk && pageHasKnown && detailTargetsFound) ||
+-			pageNumber * parsed.perPage >= parsed.total
++			traversedCount >= advertisedTotal
+ 		) {
+ 			listFinished = true;
+ 			break;
+ 		}
+ 		pageNumber += 1;
+ 	}
++	// Inventory completion is independent from a later detail/gear failure.
++	const listComplete =
++		listFinished && !failure && unreadable === 0 && unplaced === 0;
+ 
+ 	// Also when nothing was listed: a streaming host would otherwise store an
+ 	// empty `{ activities }` for a list it could not read (sign-in, HTML, a new
+@@ -934,8 +1001,7 @@ export async function collectStravaBrowser(
+ 		await ctx.reportStreamFailure?.(ACTIVITIES_STREAM, message);
+ 	}
+ 
+-	const listComplete = wasInventoryComplete || (listFinished && !failure);
+-	const coveragePartial = Boolean(failure) || unreadable > 0 || unplaced > 0;
++	const coveragePartial = !listComplete || Boolean(failure);
+ 	// An incomplete widening has not earned the new coverage boundary.
+ 	const requestedSince =
+ 		rangeExpanded && (!listFinished || coveragePartial)
+@@ -949,12 +1015,11 @@ export async function collectStravaBrowser(
+ 	};
+ 	const requestedFrom = timeRange?.since ?? "none";
+ 	const requestedTo = timeRange?.until ?? "none";
+-	const coverageStatus =
+-		coveragePartial
+-			? "partial"
+-			: listed.length === 0
+-				? "empty"
+-				: "complete";
++	const coverageStatus = coveragePartial
++		? "partial"
++		: listed.length === 0
++			? "empty"
++			: "complete";
+ 	const gearUnresolved = Object.values(gearUnresolvedReasons).reduce(
+ 		(sum, count) => sum + count,
+ 		0,
+@@ -990,7 +1055,11 @@ export async function collectStravaBrowser(
+ 				? `Finished reading Strava activities: ${emitted} saved, ${pendingIds.length} details still to fetch`
+ 				: `Finished reading Strava activities: ${emitted} saved`,
+ 	});
+-	await ctx.emit({ type: "STATE", stream: ACTIVITIES_STREAM, cursor });
++	// If a duplicate page is followed by a failure instead of progress, do
++	// not commit this inventory: the missing pages can be read on retry.
++	if (!failure || consecutiveNoProgress === 0) {
++		await ctx.emit({ type: "STATE", stream: ACTIVITIES_STREAM, cursor });
++	}
+ }
+ 
+ if (isMainModule(import.meta.url)) {
+diff --git a/connectors/strava_browser/manifest.json b/connectors/strava_browser/manifest.json
+index 46a630de88..2c486e7ac1 100644
+--- a/connectors/strava_browser/manifest.json
++++ b/connectors/strava_browser/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "strava-browser",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
+-	"version": "0.1.58",
++	"version": "0.1.61",
+ 	"display_name": "Strava (Browser Sign-In)",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -23,7 +23,11 @@
+ 			},
+ 			"browser": {
+ 				"required": true,
+-				"features": ["page_script_evaluation", "page_navigation", "host_http_request"]
++				"features": [
++					"page_script_evaluation",
++					"page_navigation",
++					"host_http_request"
++				]
+ 			}
+ 		}
+ 	},
+diff --git a/connectors/strava_browser/parsers.ts b/connectors/strava_browser/parsers.ts
+index 0f3547873e..bf1a4a7af8 100644
+--- a/connectors/strava_browser/parsers.ts
++++ b/connectors/strava_browser/parsers.ts
+@@ -122,6 +122,11 @@ function idOf(value: unknown): string | null {
+ 	return null;
+ }
+ 
++/** Source identity is independent of whether the rest of the row can be read. */
++export function activityModelId(model: unknown): string | null {
++	return isRecord(model) ? idOf(model.id) : null;
++}
++
+ function activityTypeOf(model: Record<string, unknown>): string | null {
+ 	const legacy = model.type;
+ 	if (typeof legacy === "string" && legacy.trim() !== "") {
+@@ -196,7 +201,7 @@ export function buildActivityRecord(model: unknown): ActivityRecord | null {
+ 	if (!isRecord(model)) {
+ 		return null;
+ 	}
+-	const id = idOf(model.id);
++	const id = activityModelId(model);
+ 	const utc = normalizeStartTime(model.start_time);
+ 	if (!id || !utc) {
+ 		return null;
+diff --git a/connectors/whoop/index.ts b/connectors/whoop/index.ts
+index 698f944e32..2f7215e688 100644
+--- a/connectors/whoop/index.ts
++++ b/connectors/whoop/index.ts
+@@ -21,6 +21,7 @@ import {
+ 	profileRecord,
+ 	recoveryRecord,
+ 	sleepRecords,
++	unidentifiedWorkoutCount,
+ 	workoutRecords,
+ } from "./parsers.ts";
+ import { validateRecord } from "./schemas.ts";
+@@ -425,7 +426,7 @@ async function emitAggregateRecord(
+ 	record: WhoopCycleRecord,
+ 	requested: ReadonlySet<string>,
+ 	emitRecord: CollectWhoopArgs["emitRecord"],
+-): Promise<void> {
++): Promise<number> {
+ 	if (requested.has("cycles")) {
+ 		await emitRecord("cycles", cycleRecord(record));
+ 	}
+@@ -444,7 +445,9 @@ async function emitAggregateRecord(
+ 		for (const workout of workoutRecords(record)) {
+ 			await emitRecord("workouts", workout);
+ 		}
++		return unidentifiedWorkoutCount(record);
+ 	}
++	return 0;
+ }
+ 
+ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
+@@ -478,6 +481,7 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
+ 		earliestAggregateCursor(args.state, args.requested),
+ 	);
+ 	let windows = 0;
++	let unidentifiedWorkouts = 0;
+ 	while (start < args.now) {
+ 		if (windows >= MAX_WINDOWS) {
+ 			throw new Error(
+@@ -492,13 +496,31 @@ export async function collectWhoop(args: CollectWhoopArgs): Promise<void> {
+ 			assertSourceResponse(await args.fetchPath(path), "cycles/details"),
+ 		);
+ 		for (const record of records) {
+-			await emitAggregateRecord(record, args.requested, args.emitRecord);
++			unidentifiedWorkouts += await emitAggregateRecord(
++				record,
++				args.requested,
++				args.emitRecord,
++			);
+ 		}
+ 		start = end;
+ 		windows += 1;
+ 	}
+ 
++	if (unidentifiedWorkouts > 0) {
++		await args.emit({
++			type: "SKIP_RESULT",
++			stream: "workouts",
++			reason: "workout_missing_activity_id",
++			message: `WHOOP returned ${unidentifiedWorkouts} ${unidentifiedWorkouts === 1 ? "workout" : "workouts"} without an activity id, so ${unidentifiedWorkouts === 1 ? "it was" : "they were"} not collected. Sync again to retry.`,
++			recovery_hint: { action: "retry_by_runtime", retryable: true },
++		});
++	}
+ 	for (const stream of requestedAggregates) {
++		// Leave the workouts cursor where it was so the next run reads the same
++		// window again instead of moving past the workouts that were left out.
++		if (stream === "workouts" && unidentifiedWorkouts > 0) {
++			continue;
++		}
+ 		await args.emit({
+ 			type: "STATE",
+ 			stream,
+diff --git a/connectors/whoop/integration.test.ts b/connectors/whoop/integration.test.ts
+index dd946bc7e0..de9e565ace 100644
+--- a/connectors/whoop/integration.test.ts
++++ b/connectors/whoop/integration.test.ts
+@@ -169,6 +169,89 @@ test("collectWhoop filters unrequested streams and carries incremental overlap",
+ 	);
+ });
+ 
++test("collectWhoop keeps valid workouts, reports one without an activity id, and holds the workouts cursor", async () => {
++	const cycles = structuredClone(await fixture("cycles.json")) as Array<{
++		workouts?: Array<Record<string, unknown>>;
++	}>;
++	const withWorkouts = cycles.find(
++		(cycle) => (cycle.workouts ?? []).length > 0,
++	);
++	assert.ok(withWorkouts?.workouts);
++	const keptCount = withWorkouts.workouts.length;
++	withWorkouts.workouts.push({ activity_id: null, during: null });
++	const source = scriptedFetch(await fixture("bootstrap.json"), cycles);
++	const harness = makeRecordingEmit(validateRecord);
++	await collectWhoop({
++		emit: harness.emit,
++		emitRecord: harness.emitRecord,
++		fetchPath: source.fetch,
++		now: NOW,
++		requested: new Set(["cycles", "workouts"]),
++		state: {},
++	});
++	assert.ok(keptCount >= 1);
++	assert.equal(
++		harness.emitted.filter((record) => record.stream === "workouts").length,
++		keptCount,
++	);
++	const skip = harness.protocolMessages.find(
++		(message) => message.type === "SKIP_RESULT",
++	);
++	assert.equal(skip?.stream, "workouts");
++	assert.deepEqual(skip?.recovery_hint, {
++		action: "retry_by_runtime",
++		retryable: true,
++	});
++	const stateStreams = harness.protocolMessages
++		.filter((message) => message.type === "STATE")
++		.map((message) => message.stream);
++	assert.equal(stateStreams.includes("workouts"), false);
++	assert.equal(stateStreams.includes("cycles"), true);
++});
++
++test("collectWhoop leaves whitespace-only workout IDs retryable without rekeying usable IDs", async () => {
++	const cycles = structuredClone(await fixture("cycles.json")) as Array<{
++		workouts?: Array<Record<string, unknown>>;
++	}>;
++	const withWorkouts = cycles.find(
++		(cycle) => (cycle.workouts ?? []).length > 0,
++	);
++	assert.ok(withWorkouts?.workouts);
++	const usable = { ...withWorkouts.workouts[0], activity_id: " real-id " };
++	withWorkouts.workouts.push(
++		{ ...usable, activity_id: " " },
++		{ ...usable, activity_id: " " },
++		usable,
++	);
++	const source = scriptedFetch(await fixture("bootstrap.json"), cycles);
++	const harness = makeRecordingEmit(validateRecord);
++	await collectWhoop({
++		emit: harness.emit,
++		emitRecord: harness.emitRecord,
++		fetchPath: source.fetch,
++		now: NOW,
++		requested: new Set(["cycles", "recoveries", "workouts"]),
++		state: {},
++	});
++
++	const ids = emittedData(harness, "workouts").map((record) => record.id);
++	assert.ok(ids.includes(" real-id "));
++	assert.equal(ids.includes(" "), false);
++	const skip = harness.protocolMessages.find(
++		(message) => message.type === "SKIP_RESULT",
++	);
++	assert.equal(skip?.stream, "workouts");
++	assert.match(String(skip?.message), /2 workouts/);
++	assert.deepEqual(skip?.recovery_hint, {
++		action: "retry_by_runtime",
++		retryable: true,
++	});
++	const stateStreams = harness.protocolMessages
++		.filter((message) => message.type === "STATE")
++		.map((message) => message.stream);
++	assert.deepEqual(new Set(stateStreams), new Set(["cycles", "recoveries"]));
++});
++
+ for (const [label, result, pattern] of [
+ 	["401", { status: 401, json: null }, /owner_repair_required/u],
+ 	["403", { status: 403, json: null }, /owner_repair_required/u],
+diff --git a/connectors/whoop/manifest.json b/connectors/whoop/manifest.json
+index a04ff723c9..2496cf82db 100644
+--- a/connectors/whoop/manifest.json
++++ b/connectors/whoop/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "whoop",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
+-	"version": "0.1.37",
++	"version": "0.1.39",
+ 	"display_name": "WHOOP",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -40,6 +40,9 @@
+ 			"rationale": "Live owner testing proved all six streams and checkpointed session reuse; first connection still requires the owner to sign in through the isolated WHOOP browser profile. Promoted to supported by the repository owner for stable parity with the WHOOP connector already shipped in the production desktop app."
+ 		}
+ 	},
++	"reason_display_messages": {
++		"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry."
++	},
+ 	"streams": [
+ 		{
+ 			"name": "profile",
+diff --git a/connectors/whoop/parsers.ts b/connectors/whoop/parsers.ts
+index 3d85ec1c4b..b82581ca33 100644
+--- a/connectors/whoop/parsers.ts
++++ b/connectors/whoop/parsers.ts
+@@ -114,24 +114,37 @@ export function sleepRecords(source: WhoopCycleRecord): RecordData[] {
+ 	}));
+ }
+ 
++function hasWorkoutId(id: string | null | undefined): id is string {
++	return typeof id === "string" && id.trim().length > 0;
++}
++
+ export function workoutRecords(source: WhoopCycleRecord): RecordData[] {
+-	return (source.workouts ?? []).map((workout) => {
+-		if (!workout.activity_id) {
+-			throw new Error(
+-				`whoop_schema_drift: workout in cycle ${String(source.cycle.id)} has no activity_id`,
+-			);
++	// A workout without an activity_id cannot be given a stable record id, so it
++	// is left out here and counted by unidentifiedWorkoutCount; the rest of the
++	// cycle's records are still valid.
++	return (source.workouts ?? []).flatMap((workout) => {
++		if (!hasWorkoutId(workout.activity_id)) {
++			return [];
+ 		}
+-		return {
+-			id: workout.activity_id,
+-			cycle_id: source.cycle.id,
+-			during: workout.during ?? null,
+-			start_at: rangeStart(workout.during),
+-			end_at: rangeEnd(workout.during),
+-			timezone_offset: workout.timezone_offset ?? null,
+-			sport_id: workout.sport_id ?? null,
+-			kilojoules: workout.kilojoules ?? null,
+-			average_heart_rate: workout.average_heart_rate ?? null,
+-			max_heart_rate: workout.max_heart_rate ?? null,
+-		};
++		return [
++			{
++				id: workout.activity_id,
++				cycle_id: source.cycle.id,
++				during: workout.during ?? null,
++				start_at: rangeStart(workout.during),
++				end_at: rangeEnd(workout.during),
++				timezone_offset: workout.timezone_offset ?? null,
++				sport_id: workout.sport_id ?? null,
++				kilojoules: workout.kilojoules ?? null,
++				average_heart_rate: workout.average_heart_rate ?? null,
++				max_heart_rate: workout.max_heart_rate ?? null,
++			},
++		];
+ 	});
+ }
++
++export function unidentifiedWorkoutCount(source: WhoopCycleRecord): number {
++	return (source.workouts ?? []).filter(
++		(workout) => !hasWorkoutId(workout.activity_id),
++	).length;
++}
+diff --git a/scripts/pageshim/pageshim.test.mjs b/scripts/pageshim/pageshim.test.mjs
+index a1ddbf2b4d..7d9c86d606 100644
+--- a/scripts/pageshim/pageshim.test.mjs
++++ b/scripts/pageshim/pageshim.test.mjs
+@@ -1521,14 +1521,29 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
+ 		connector: "oura_browser",
+ 		outfile: join(out, "oura_browser-failed-window.js"),
+ 	});
+-	const resolve = (raw) =>
+-		new URL(raw).origin === "https://api.ouraring.com"
+-			? {
+-					status: 500,
+-					contentType: "application/json",
+-					body: JSON.stringify({ error: "fixture unavailable" }),
+-				}
+-			: resolveFixture(raw);
++	let validations = 0;
++	let failedCollectionReads = 0;
++	const resolve = (raw) => {
++		const url = new URL(raw);
++		if (url.origin !== "https://api.ouraring.com") return resolveFixture(raw);
++		const start = url.searchParams.get("start_date");
++		// The cached-token probe is a zero-width daily-activity window. Let
++		// it validate the credential; only the inventory reads are failing.
++		if (
++			url.pathname === "/v2/usercollection/daily_activity" &&
++			start !== null &&
++			start === url.searchParams.get("end_date")
++		) {
++			validations += 1;
++			return resolveFixture(raw);
++		}
++		failedCollectionReads += 1;
++		return {
++			status: 500,
++			contentType: "application/json",
++			body: JSON.stringify({ error: "fixture unavailable" }),
++		};
++	};
+ 	const r = await runHarness({
+ 		bundle: built.outfile,
+ 		fixtures: { ...c.fixtures, resolve },
+@@ -1536,6 +1551,8 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
+ 	});
+ 	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+ 	assert.match(r.data.status, /^Partial:/);
++	assert.ok(validations > 0, "the credential was verified");
++	assert.ok(failedCollectionReads > 0, "inventory reads exercised the intended failure");
+ 	assert.deepEqual(
+ 		r.result.errors.map((e) => [e.scope, e.disposition]),
+ 		[
+@@ -1544,7 +1561,10 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
+ 			["oura.activity", "omitted"],
+ 		],
+ 	);
+-	for (const e of r.result.errors) assert.match(e.reason, /did not prove complete coverage/);
++	for (const e of r.result.errors) {
++		assert.match(e.reason, /did not prove complete coverage/);
++		assert.equal(r.states?.[e.scope], undefined);
++	}
+ });
+ 
+ test("harness rejects a page member the host does not offer", {
+@@ -2646,20 +2666,38 @@ test("strava_browser: records and fail-closed paths on the PageShim host", {
+ 	await t.test(
+ 		"a list whose activities are all unreadable reports the scope as not answered",
+ 		async () => {
+-			const r = await thinHost(
+-				firstPage({
+-					status: 200,
+-					contentType: "application/json",
+-					body: JSON.stringify({
+-						models: [{ id: 1 }, { id: 2, start_time: "yesterday" }],
+-						page: 1,
+-						perPage: 20,
+-						total: 2,
+-					}),
++			const expectedSinglePage = firstPage({
++				status: 200,
++				contentType: "application/json",
++				body: JSON.stringify({
++					models: [{ id: 1 }, { id: 2, start_time: "yesterday" }],
++					page: 1,
++					perPage: 20,
++					total: 2,
+ 				}),
+-				"strava-page1-unreadable",
+-			);
++			});
++			const requests = [];
++			const r = await thinHost((raw) => {
++				const url = new URL(raw);
++				if (
++					url.pathname === "/athlete/training_activities" &&
++					url.searchParams.get("per_page") !== "1"
++				) {
++					requests.push(url.searchParams.get("page"));
++					// Diagnose an unnecessary next read immediately, rather than
++					// letting a repeated fixture consume the parent timeout.
++					if (requests.length > 1) {
++						return {
++							status: 503,
++							contentType: "text/html",
++							body: "<html>Unexpected page</html>",
++						};
++					}
++				}
++				return expectedSinglePage(raw);
++			}, "strava-page1-unreadable");
+ 			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
++			assert.deepEqual(requests, ["1"]);
+ 			assert.deepEqual(r.data.scopeCounts, {
+ 				"strava.activities": { found: 0, ok: false },
+ 			});
+@@ -3444,6 +3482,28 @@ test("oura_browser: cached API token works after the portal cookie expires", { t
+   assert.deepEqual(r.result.exportSummary, c.exportSummary);
+ });
+ 
++test("oura_browser: a signed-out cached grant outage does not open mobile login", { timeout: 180_000 }, async () => {
++  const { pageshimCase: c, cachedTokenWithoutCookieFixtures } = await import("./fixtures/oura_browser.mjs");
++  const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-cached-outage.js") });
++  const base = cachedTokenWithoutCookieFixtures;
++  const fixtures = {
++    ...base,
++    resolve(raw) {
++      if (new URL(raw).origin === "https://api.ouraring.com")
++        return { status: 503, contentType: "application/json", body: JSON.stringify({ error: "unavailable" }) };
++      return base.resolve(raw);
++    },
++  };
++  const r = await runHarness({ bundle: built.outfile, fixtures, scopes: c.scopes,
++    loginAfterMs: Number.POSITIVE_INFINITY, loginWaitMs: 100 });
++  assert.equal(r.calls.showBrowser, undefined, "an outage must not open interactive login");
++  assert.equal(r.calls.promptUser, undefined, "an outage must not prompt for credentials");
++  assert.match(r.data.error ?? "", /oura_token_unverifiable/);
++  assert.equal(r.result?.errors[0]?.code, "oura_token_unverifiable");
++  assert.deepEqual(r.result?.errors[0]?.recovery_hint, { action: "retry_by_runtime", retryable: true });
++  assert.deepEqual(r.states, {});
++});
++
+ test("oura_browser: an unproven API v2 page upserts read rows without STATE on both hosts", { timeout: 180_000 }, async () => {
+   const { pageshimCase: c, resolveFixture } = await import("./fixtures/oura_browser.mjs");
+   const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-partial.js") });

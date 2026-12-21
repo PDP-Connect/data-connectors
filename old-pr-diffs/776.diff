@@ -1,0 +1,1410 @@
+diff --git a/connectors/apple_photos/blob-hydration-integration.test.ts b/connectors/apple_photos/blob-hydration-integration.test.ts
+index cdb7e7134a..2798723878 100644
+--- a/connectors/apple_photos/blob-hydration-integration.test.ts
++++ b/connectors/apple_photos/blob-hydration-integration.test.ts
+@@ -12,7 +12,15 @@
+ 
+ import assert from "node:assert/strict";
+ import { createHash } from "node:crypto";
+-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
++import {
++	chmod,
++	mkdir,
++	mkdtemp,
++	readFile,
++	rm,
++	stat,
++	writeFile,
++} from "node:fs/promises";
+ import { createServer, type IncomingMessage } from "node:http";
+ import type { AddressInfo } from "node:net";
+ import { tmpdir } from "node:os";
+@@ -158,7 +166,7 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
+ 	}
+ });
+ 
+-test("photos stream marks hydration failed (not fabricated deletion) when blob upload fails", async () => {
++test("photos stream marks hydration failed (not fabricated deletion) and requests a retry when a blob upload fails transiently", async () => {
+ 	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-hydrate-fail-"));
+ 	try {
+ 		await writeFile(join(dir, "IMG_2222.jpg"), TINY_JPEG_A);
+@@ -169,7 +177,7 @@ test("photos stream marks hydration failed (not fabricated deletion) when blob u
+ 				status: 500,
+ 			}),
+ 			async (baseUrl) => {
+-				const { photos } = await runApplePhotos(dir, {
++				const { messages, photos } = await runApplePhotos(dir, {
+ 					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
+ 					PDPP_RS_URL: baseUrl,
+ 				});
+@@ -178,8 +186,45 @@ test("photos stream marks hydration failed (not fabricated deletion) when blob u
+ 					1,
+ 					"the record is still emitted even though hydration failed",
+ 				);
++				const contentSha256 = createHash("sha256")
++					.update(TINY_JPEG_A)
++					.digest("hex");
++				assert.equal(photos[0]?.content_sha256, contentSha256);
++				assert.equal(
++					photos[0]?.id,
++					createHash("sha256")
++						.update(`photo|${contentSha256}`)
++						.digest("hex")
++						.slice(0, 24),
++				);
+ 				assert.equal(photos[0]?.hydration_status, "failed");
+ 				assert.deepEqual(photos[0]?.blob_ref, null);
++				const retry = messages.find(
++					(message) =>
++						message.type === "SKIP_RESULT" &&
++						message.reason === "photo_blob_upload_incomplete",
++				);
++				assert.ok(retry && retry.type === "SKIP_RESULT");
++				assert.deepEqual(retry.recovery_hint, {
++					action: "retry_by_runtime",
++					retryable: true,
++				});
++				assert.equal(
++					messages.some(
++						(message) =>
++							message.type === "STATE" && message.stream === "photos",
++					),
++					false,
++					"retryable hydration must not acknowledge the photos checkpoint",
++				);
++				assert.ok(
++					messages.some(
++						(message) =>
++							message.type === "PROGRESS" &&
++							message.stream === "photos" &&
++							message.message.includes("1 photo still needs upload"),
++					),
++				);
+ 				assert.match(String(photos[0]?.hydration_error), /500/);
+ 				assert.doesNotMatch(String(photos[0]?.hydration_error), /IMG_2222/);
+ 			},
+@@ -263,6 +308,154 @@ test("photos stream skips oversized files without dropping the record", async ()
+ 	}
+ });
+ 
++for (const status of [403, 415]) {
++	test(`photos stream preserves a permanently rejected upload (${status}) without acknowledging STATE`, async () => {
++		const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-rejected-"));
++		try {
++			await writeFile(join(dir, "IMG_rejected.jpg"), TINY_JPEG_A);
++			await withBlobServer(
++				async () => ({ body: { error: "fixture rejection" }, status }),
++				async (baseUrl) => {
++					const { messages, photos } = await runApplePhotos(dir, {
++						PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
++						PDPP_RS_URL: baseUrl,
++					});
++					const digest = createHash("sha256").update(TINY_JPEG_A).digest("hex");
++					assert.equal(photos.length, 1);
++					assert.equal(photos[0]?.content_sha256, digest);
++					assert.equal(
++						photos[0]?.id,
++						createHash("sha256")
++							.update(`photo|${digest}`)
++							.digest("hex")
++							.slice(0, 24),
++					);
++					assert.equal(photos[0]?.hydration_status, "failed");
++					assert.equal(photos[0]?.blob_ref, null);
++					assert.match(
++						String(photos[0]?.hydration_error),
++						new RegExp(String(status)),
++					);
++					assertPhotoGap(messages, "photo_blob_upload_needs_attention", {
++						action: "manual_action_required",
++						retryable: false,
++					});
++					assertPhotoCoverage(
++						messages,
++						"1 photo needs attention before upload",
++					);
++				},
++			);
++		} finally {
++			await rm(dir, { force: true, recursive: true });
++		}
++	});
++}
++
++test("photos stream retries an unreadable file without losing a readable sibling or acknowledging STATE", async (t) => {
++	if (process.platform === "win32" || process.getuid?.() === 0) {
++		t.skip("requires POSIX file mode enforcement on the fixture");
++		return;
++	}
++	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-unreadable-"));
++	try {
++		const unreadableName = "IMG_unreadable.jpg";
++		const unreadable = join(dir, unreadableName);
++		await writeFile(unreadable, TINY_JPEG_A, { mode: 0o600 });
++		await writeFile(join(dir, "IMG_readable.jpg"), TINY_JPEG_A);
++		await chmod(unreadable, 0);
++		const info = await stat(unreadable);
++		await assert.rejects(readFile(unreadable), { code: "EACCES" });
++		await withBlobServer(
++			async (req) => {
++				const body = await readRequestBody(req);
++				const sha256 = createHash("sha256").update(body).digest("hex");
++				return {
++					body: {
++						blob_id: `blob_sha256_${sha256}`,
++						mime_type: "image/jpeg",
++						object: "blob",
++						sha256,
++						size_bytes: body.byteLength,
++					},
++					status: 200,
++				};
++			},
++			async (baseUrl) => {
++				const { messages, photos } = await runApplePhotos(dir, {
++					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
++					PDPP_RS_URL: baseUrl,
++				});
++				assert.equal(photos.length, 2);
++				const failed = photos.find(
++					(photo) => photo.filename === unreadableName,
++				);
++				const sibling = photos.find(
++					(photo) => photo.filename === "IMG_readable.jpg",
++				);
++				assert.equal(failed?.hydration_status, "failed");
++				assert.equal(failed?.content_sha256, null);
++				assert.equal(failed?.blob_ref, null);
++				assert.equal(
++					failed?.id,
++					createHash("sha256")
++						.update(
++							`photo|${unreadableName}|${info.size}|${info.mtime.toISOString()}`,
++						)
++						.digest("hex")
++						.slice(0, 24),
++				);
++				assert.equal(sibling?.hydration_status, "hydrated");
++				assert.equal(
++					sibling?.content_sha256,
++					createHash("sha256").update(TINY_JPEG_A).digest("hex"),
++				);
++				assertPhotoGap(messages, "photo_file_read_incomplete", {
++					action: "retry_by_runtime",
++					retryable: true,
++				});
++				assertPhotoCoverage(messages, "1 photo couldn't be read");
++			},
++		);
++	} finally {
++		await rm(dir, { force: true, recursive: true });
++	}
++});
++
++function assertPhotoGap(
++	messages: readonly EmittedMessage[],
++	reason: string,
++	hint: { action: string; retryable: boolean },
++): void {
++	const gaps = messages.filter(
++		(message) => message.type === "SKIP_RESULT" && message.stream === "photos",
++	);
++	assert.equal(gaps.length, 1);
++	const gap = gaps[0];
++	assert.ok(gap?.type === "SKIP_RESULT");
++	assert.equal(gap.reason, reason);
++	assert.deepEqual(gap.recovery_hint, hint);
++	assert.ok(
++		!messages.some(
++			(message) => message.type === "STATE" && message.stream === "photos",
++		),
++	);
++}
++
++function assertPhotoCoverage(
++	messages: readonly EmittedMessage[],
++	text: string,
++): void {
++	assert.ok(
++		messages.some(
++			(message) =>
++				message.type === "PROGRESS" &&
++				message.stream === "photos" &&
++				message.message.includes(text),
++		),
++	);
++}
++
+ test("photos stream dedupes identical-content files discovered under different names/subdirectories to one record", async () => {
+ 	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-dedup-"));
+ 	try {
+diff --git a/connectors/apple_photos/index.ts b/connectors/apple_photos/index.ts
+index d624fc80ae..2cd3be2490 100644
+--- a/connectors/apple_photos/index.ts
++++ b/connectors/apple_photos/index.ts
+@@ -55,7 +55,7 @@
+  *
+  * BLOB HYDRATION: media bytes are read, sha256-hashed, and (when the
+  * runtime has blob-upload bindings configured) uploaded through
+- * src/local-media-blob-hydration.ts — the SAME shared hydration module
++ * src/photo-local-media-hydration.ts — the same photo hydration module
+  * google_takeout's photos stream uses, so size-cap enforcement, MIME
+  * detection, hydration-status vocabulary, and the reference-blob-uploader
+  * call are implemented exactly once, not duplicated per connector. A
+@@ -74,10 +74,8 @@ import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/sr
+ import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
+ import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+ import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+-import {
+-	hydrateMediaBytes,
+-	resolveMaxMediaBytes,
+-} from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
++import { resolveMaxMediaBytes } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
++import { hydratePhotoMediaBytes } from "../../packages/polyfill-connectors/src/photo-local-media-hydration.ts";
+ import {
+ 	advanceCursor,
+ 	buildPhotoRecord,
+@@ -131,16 +129,24 @@ function hasSupportedExtension(filename: string): boolean {
+ 	return false;
+ }
+ 
++type CoverageReason =
++	| "collected"
++	| "export_dir_empty"
++	| "export_dir_missing"
++	| "blob_upload_incomplete"
++	| "blob_upload_needs_attention"
++	| "file_read_incomplete"
++	| "unsupported_extensions";
++
+ async function emitCoverageProgress(
+ 	emit: CollectContext["emit"],
+ 	input: {
+ 		photosFound?: number;
+ 		filesSkipped?: number;
+-		reason:
+-			| "collected"
+-			| "export_dir_empty"
+-			| "export_dir_missing"
+-			| "unsupported_extensions";
++		retryableUploads?: number;
++		rejectedUploads?: number;
++		unreadableFiles?: number;
++		reason: CoverageReason;
+ 		status: "collected" | "missing" | "partial";
+ 	},
+ ): Promise<void> {
+@@ -155,18 +161,24 @@ async function emitCoverageProgress(
+ 	await emit({
+ 		type: "PROGRESS",
+ 		stream: "photos",
+-		message: coverageMessage(input.reason, photosFound, filesSkipped),
++		message: coverageMessage(
++			input.reason,
++			photosFound,
++			filesSkipped,
++			input.retryableUploads ?? 0,
++			input.rejectedUploads ?? 0,
++			input.unreadableFiles ?? 0,
++		),
+ 	});
+ }
+ 
+ function coverageMessage(
+-	reason:
+-		| "collected"
+-		| "export_dir_empty"
+-		| "export_dir_missing"
+-		| "unsupported_extensions",
++	reason: CoverageReason,
+ 	photosFound: number,
+ 	filesSkipped: number,
++	retryableUploads: number,
++	rejectedUploads: number,
++	unreadableFiles: number,
+ ): string {
+ 	if (reason === "export_dir_missing") {
+ 		return "No photo export folder found";
+@@ -175,9 +187,23 @@ function coverageMessage(
+ 		return "Photo export folder is empty";
+ 	}
+ 	const found = `Found ${photosFound} ${photosFound === 1 ? "photo" : "photos"} in your export`;
+-	return reason === "unsupported_extensions"
+-		? `${found}, ${filesSkipped} skipped (unsupported extensions)`
+-		: found;
++	const skips =
++		filesSkipped > 0
++			? `, ${filesSkipped} skipped (unsupported extensions)`
++			: "";
++	const uploads =
++		retryableUploads > 0
++			? `; ${retryableUploads} ${retryableUploads === 1 ? "photo still needs" : "photos still need"} upload`
++			: "";
++	const rejections =
++		rejectedUploads > 0
++			? `; ${rejectedUploads} ${rejectedUploads === 1 ? "photo needs" : "photos need"} attention before upload`
++			: "";
++	const reads =
++		unreadableFiles > 0
++			? `; ${unreadableFiles} ${unreadableFiles === 1 ? "photo" : "photos"} couldn't be read`
++			: "";
++	return found + skips + uploads + rejections + reads;
+ }
+ 
+ /**
+@@ -275,6 +301,9 @@ runConnector({
+ 		const photosState = (state.photos ?? {}) as ApplePhotosState;
+ 		let latest = photosState.last_modified;
+ 		let fileCount = 0;
++		let retryableUploads = 0;
++		let rejectedUploads = 0;
++		let unreadableFiles = 0;
+ 		const unsupported = new Map<string, number>();
+ 		const maxBytes = resolveMaxMediaBytes(MAX_PHOTO_BYTES_ENV);
+ 
+@@ -293,7 +322,7 @@ runConnector({
+ 		for await (const file of walkDir(dir, unsupported)) {
+ 			fileCount += 1;
+ 			const filename = basename(file.path);
+-			const hydration = await hydrateMediaBytes({
++			const hydration = await hydratePhotoMediaBytes({
+ 				connectorId: CONNECTOR_ID,
+ 				fileName: filename,
+ 				filePath: file.path,
+@@ -303,6 +332,11 @@ runConnector({
+ 			if (hydration.hydrationStatus === "unavailable") {
+ 				await reportBlobUploadGap();
+ 			}
++			if (hydration.hydrationStatus === "failed") {
++				if (hydration.contentSha256 === null) unreadableFiles += 1;
++				else if (hydration.retryable) retryableUploads += 1;
++				else rejectedUploads += 1;
++			}
+ 			const record = buildPhotoRecord(file, filename, hydration);
+ 			latest = advanceCursor(latest, file.mtimeIso);
+ 			await emitRecord("photos", { ...record });
+@@ -323,9 +357,43 @@ runConnector({
+ 			pass: "emit",
+ 			phase: "emit",
+ 		});
++		if (retryableUploads > 0) {
++			await emit({
++				type: "SKIP_RESULT",
++				stream: "photos",
++				reason: "photo_blob_upload_incomplete",
++				message:
++					"Some Apple Photos files could not be uploaded. Retry to upload their bytes.",
++				diagnostics: { retryable_upload_count: retryableUploads },
++				recovery_hint: { action: "retry_by_runtime", retryable: true },
++			});
++		}
++		if (rejectedUploads > 0) {
++			await emit({
++				type: "SKIP_RESULT",
++				stream: "photos",
++				reason: "photo_blob_upload_needs_attention",
++				message:
++					"Some Apple Photos files were rejected during upload and need attention before you retry.",
++				diagnostics: { rejected_upload_count: rejectedUploads },
++				recovery_hint: { action: "manual_action_required", retryable: false },
++			});
++		}
++		if (unreadableFiles > 0) {
++			await emit({
++				type: "SKIP_RESULT",
++				stream: "photos",
++				reason: "photo_file_read_incomplete",
++				message:
++					"Some Apple Photos files could not be read. Retry to import them.",
++				diagnostics: { unreadable_file_count: unreadableFiles },
++				recovery_hint: { action: "retry_by_runtime", retryable: true },
++			});
++		}
++		const hasHydrationGaps =
++			retryableUploads + rejectedUploads + unreadableFiles > 0;
+ 		const count = [...unsupported.values()].reduce((sum, n) => sum + n, 0);
+-		const partial = count > 0;
+-		if (partial) {
++		if (count > 0) {
+ 			const details = [...unsupported.keys()]
+ 				.sort()
+ 				.map((extension) => `${extension} ${unsupported.get(extension)}`);
+@@ -339,10 +407,24 @@ runConnector({
+ 		await emitCoverageProgress(emit, {
+ 			photosFound: fileCount,
+ 			filesSkipped: count,
+-			reason: partial ? "unsupported_extensions" : "collected",
+-			status: partial ? "partial" : "collected",
++			retryableUploads,
++			rejectedUploads,
++			unreadableFiles,
++			reason:
++				rejectedUploads > 0
++					? "blob_upload_needs_attention"
++					: unreadableFiles > 0
++						? "file_read_incomplete"
++						: retryableUploads > 0
++							? "blob_upload_incomplete"
++							: count > 0
++								? "unsupported_extensions"
++								: "collected",
++			status: hasHydrationGaps || count > 0 ? "partial" : "collected",
+ 		});
+ 
++		if (hasHydrationGaps) return;
++
+ 		await emit({
+ 			type: "STATE",
+ 			stream: "photos",
+diff --git a/connectors/apple_photos/manifest.json b/connectors/apple_photos/manifest.json
+index 54cdb92d87..68b8cfba29 100644
+--- a/connectors/apple_photos/manifest.json
++++ b/connectors/apple_photos/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "apple-photos",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
+-	"version": "0.1.35",
++	"version": "0.1.38",
+ 	"display_name": "Apple Photos",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -143,9 +143,12 @@
+ 			},
+ 			"coverage_strategy": "snapshot_import_receipt",
+ 			"freshness_strategy": "manual_as_of"
+-			}
+-		],
++		}
++	],
+ 	"reason_display_messages": {
++		"photo_blob_upload_incomplete": "Some photos could not be uploaded. Retry to upload their bytes.",
++		"photo_blob_upload_needs_attention": "Some photos were rejected during upload and need attention before you retry.",
++		"photo_file_read_incomplete": "Some photo files could not be read. Retry to import them.",
+ 		"export_not_found": "We couldn't find an export to import",
+ 		"source_incomplete": "Some files weren't imported because their file type isn't supported"
+ 	}
+diff --git a/connectors/google_takeout/h0131-defect.test.ts b/connectors/google_takeout/h0131-defect.test.ts
+index 2b839189ed..294cff408d 100644
+--- a/connectors/google_takeout/h0131-defect.test.ts
++++ b/connectors/google_takeout/h0131-defect.test.ts
+@@ -16,7 +16,9 @@ const emitPhotos = runInNewContext(
+ 	{
+ 		makeBlobUploadGapReporter: () => async () => {},
+ 		buildPhotoRecordForFile: async ({ time }: { time: string | null }) =>
+-			time === null ? null : { event_time: time },
++			time === null
++				? null
++				: { record: { event_time: time }, retryableUpload: false },
+ 	},
+ );
+ 
+diff --git a/connectors/google_takeout/index.ts b/connectors/google_takeout/index.ts
+index 44e502460e..0896450e24 100644
+--- a/connectors/google_takeout/index.ts
++++ b/connectors/google_takeout/index.ts
+@@ -37,15 +37,16 @@ import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/conn
+ import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+ import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+ import {
+-	hydrateMediaBytes,
+ 	resolveMaxMediaBytes,
+ 	sanitizeHydrationError,
+ } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
++import { hydratePhotoMediaBytes } from "../../packages/polyfill-connectors/src/photo-local-media-hydration.ts";
+ import {
+ 	buildLocationRecord,
+ 	buildPhotoRecord,
+ 	buildSearchRecord,
+ 	buildWatchHistoryRecord,
++	isUsablePhotoTime,
+ 	locationTimestampMs,
+ 	matchSidecarFilename,
+ 	photoEventTimeMs,
+@@ -91,8 +92,14 @@ async function emitCoverageProgress(
+ 	emit: CollectContext["emit"],
+ 	input: {
+ 		items?: number;
+-		reason: "collected" | "records_not_found";
+-		status: "collected" | "missing";
++		reason:
++			| "collected"
++			| "records_not_found"
++			| "photo_event_time_missing"
++			| "photo_blob_upload_incomplete"
++			| "photo_blob_upload_needs_attention"
++			| "photo_file_read_incomplete";
++		status: "collected" | "missing" | "partial";
+ 		stream: string;
+ 		unsupportedFiles?: number;
+ 	},
+@@ -115,7 +122,7 @@ async function emitCoverageProgress(
+ 		type: "PROGRESS",
+ 		stream: input.stream,
+ 		message:
+-			input.status === "collected"
++			input.status !== "missing"
+ 				? `Found ${items} ${label} in your Takeout export${unsupportedNote}`
+ 				: `No ${label} found in your Takeout export`,
+ 	});
+@@ -397,15 +404,35 @@ async function resolveSidecarMetadata(
+ async function resolvePhotoEventTimeMs(
+ 	file: DiscoveredPhotoFile,
+ 	metadata: PhotoMetadataFile | null,
+-): Promise<number | null> {
++): Promise<number | "unreadable" | null> {
+ 	const fromMetadata = metadata ? photoEventTimeMs(metadata) : null;
+-	if (fromMetadata) {
++	if (fromMetadata !== null) {
+ 		return fromMetadata;
+ 	}
+-	const stats = await stat(join(file.dir, file.name)).catch(() => {
+-		throw new Error("A discovered photo could not be read for its timestamp.");
+-	});
+-	return Number.isFinite(stats.mtimeMs) ? stats.mtimeMs : null;
++	// Only a file-level filesystem failure is skippable; an unrelated
++	// exception or process-wide resource failure must stop the scan.
++	try {
++		const stats = await stat(join(file.dir, file.name));
++		return isUsablePhotoTime(stats.mtimeMs) ? stats.mtimeMs : null;
++	} catch (error) {
++		const code = (error as NodeJS.ErrnoException | null)?.code;
++		if (
++			code &&
++			[
++				"ENOENT",
++				"EACCES",
++				"EPERM",
++				"EIO",
++				"ENOTDIR",
++				"EISDIR",
++				"ELOOP",
++				"ESTALE",
++			].includes(code)
++		) {
++			return "unreadable";
++		}
++		throw error;
++	}
+ }
+ 
+ /**
+@@ -419,20 +446,36 @@ async function buildPhotoRecordForFile(
+ 	jsonFilenamesByDir: Map<string, string[]>,
+ 	maxBytes: number,
+ 	reportBlobUploadGap: () => Promise<void>,
+-): Promise<PhotoRecord | null> {
++): Promise<
++	| {
++			record: PhotoRecord;
++			retryableUpload: boolean;
++			ownerActionUpload: boolean;
++	  }
++	| "unreadable"
++	| null
++> {
+ 	const metadata = await resolveSidecarMetadata(file, jsonFilenamesByDir);
+ 	const tsMs = await resolvePhotoEventTimeMs(file, metadata);
+-	if (tsMs === null) {
+-		return null;
++	if (tsMs === null || tsMs === "unreadable") {
++		return tsMs;
+ 	}
+ 	const ts = new Date(tsMs).toISOString();
+-	const hydration = await hydrateMediaBytes({
++	const hydration = await hydratePhotoMediaBytes({
+ 		connectorId: "https://registry.pdpp.dev/connectors/google-takeout",
+ 		fileName: file.name,
+ 		filePath: join(file.dir, file.name),
+ 		maxBytes,
+ 		stream: "photos",
+ 	});
++	// A valid sidecar can bypass a timestamp stat. If the media disappears
++	// before the hydration read, this is still an incomplete scan.
++	if (
++		hydration.hydrationStatus === "failed" &&
++		hydration.contentSha256 === null
++	) {
++		return "unreadable";
++	}
+ 	if (hydration.hydrationStatus === "unavailable") {
+ 		await reportBlobUploadGap();
+ 	}
+@@ -444,12 +487,17 @@ async function buildPhotoRecordForFile(
+ 		metadata,
+ 	);
+ 	return {
+-		...base,
+-		blob_ref: hydration.blobRef,
+-		content_sha256: hydration.blobRef?.sha256 ?? hydration.contentSha256,
+-		hydration_error: hydration.hydrationError,
+-		hydration_status: hydration.hydrationStatus,
+-		size_bytes: hydration.blobRef?.size_bytes ?? hydration.sizeBytes,
++		retryableUpload: hydration.retryable === true,
++		ownerActionUpload:
++			hydration.hydrationStatus === "failed" && hydration.retryable !== true,
++		record: {
++			...base,
++			blob_ref: hydration.blobRef,
++			content_sha256: hydration.blobRef?.sha256 ?? hydration.contentSha256,
++			hydration_error: hydration.hydrationError,
++			hydration_status: hydration.hydrationStatus,
++			size_bytes: hydration.blobRef?.size_bytes ?? hydration.sizeBytes,
++		},
+ 	};
+ }
+ 
+@@ -459,12 +507,22 @@ async function emitPhotos(
+ 	jsonFilenamesByDir: Map<string, string[]>,
+ 	savedLatest: string | undefined,
+ 	maxBytes: number,
+-): Promise<{ latest: string | undefined; processedItems: number }> {
++): Promise<{
++	latest: string | undefined;
++	processedItems: number;
++	missingTimeCount: number;
++	retryableUploads: number;
++	ownerActionUploads: number;
++	unreadableFiles: number;
++}> {
+ 	const { emit, emitRecord } = ctx;
+ 	const stream = "photos";
+ 	let latest: string | undefined = savedLatest;
+ 	let processedItems = 0;
+ 	let missingTimeCount = 0;
++	let retryableUploads = 0;
++	let ownerActionUploads = 0;
++	let unreadableFiles = 0;
+ 	const reportBlobUploadGap = makeBlobUploadGapReporter({
+ 		connector: "google_takeout",
+ 		emit,
+@@ -473,17 +531,24 @@ async function emitPhotos(
+ 
+ 	for (const file of mediaEntries) {
+ 		processedItems += 1;
+-		const record = await buildPhotoRecordForFile(
++		const result = await buildPhotoRecordForFile(
+ 			file,
+ 			jsonFilenamesByDir,
+ 			maxBytes,
+ 			reportBlobUploadGap,
+ 		);
+-		if (!record) {
++		if (result === "unreadable") {
++			unreadableFiles += 1;
++			continue;
++		}
++		if (!result) {
+ 			missingTimeCount += 1;
+ 			continue;
+ 		}
+ 
++		const { record, retryableUpload, ownerActionUpload } = result;
++		if (retryableUpload) retryableUploads += 1;
++		if (ownerActionUpload) ownerActionUploads += 1;
+ 		await emitRecord(stream, { ...record });
+ 
+ 		if (processedItems % 10_000 === 0) {
+@@ -507,7 +572,14 @@ async function emitPhotos(
+ 			},
+ 		});
+ 	}
+-	return { latest, processedItems };
++	return {
++		latest,
++		processedItems,
++		missingTimeCount,
++		retryableUploads,
++		ownerActionUploads,
++		unreadableFiles,
++	};
+ }
+ 
+ /**
+@@ -600,36 +672,89 @@ async function collectPhotos(
+ 	const savedLatest = streamState?.last_timestamp;
+ 	const maxBytes = maxPhotoBytes();
+ 
++	let discovered: Awaited<ReturnType<typeof discoverPhotoFiles>>;
+ 	try {
+-		const { jsonFilenamesByDir, mediaEntries, unsupportedCount } =
+-			await discoverPhotoFiles(photosDir);
+-		await emitCoverageProgress(emit, {
+-			items: mediaEntries.length,
+-			reason: "collected",
+-			status: "collected",
+-			stream,
+-			unsupportedFiles: unsupportedCount,
+-		});
+-
+-		diagnoseEmitStart(stream, mediaEntries.length, unsupportedCount);
+-
+-		const { latest } = await emitPhotos(
+-			ctx,
+-			mediaEntries,
+-			jsonFilenamesByDir,
+-			savedLatest,
+-			maxBytes,
+-		);
+-		await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
++		discovered = await discoverPhotoFiles(photosDir);
+ 	} catch (err) {
+-		// fs errors (e.g. readdir ENOENT/EACCES) embed the local path; never
+-		// forward err.message verbatim into an operator-facing diagnostic.
++		// Directory errors can contain local paths; never forward them verbatim.
+ 		await emit({
+ 			type: "SKIP_RESULT",
+ 			stream,
+ 			reason: "directory_read_failed",
+ 			message: `Google Takeout Photos directory could not be read: ${sanitizeHydrationError(err instanceof Error ? err.message : String(err))}`,
++			recovery_hint: { action: "retry_by_runtime", retryable: true },
+ 		});
++		return;
++	}
++	const { jsonFilenamesByDir, mediaEntries, unsupportedCount } = discovered;
++	diagnoseEmitStart(stream, mediaEntries.length, unsupportedCount);
++
++	const {
++		latest,
++		missingTimeCount,
++		retryableUploads,
++		ownerActionUploads,
++		unreadableFiles,
++	} = await emitPhotos(
++		ctx,
++		mediaEntries,
++		jsonFilenamesByDir,
++		savedLatest,
++		maxBytes,
++	);
++	if (retryableUploads > 0) {
++		await emit({
++			type: "SKIP_RESULT",
++			stream,
++			reason: "photo_blob_upload_incomplete",
++			message:
++				"Some Google Takeout photos or videos could not be uploaded. Retry to upload their bytes.",
++			diagnostics: { retryable_upload_count: retryableUploads },
++			recovery_hint: { action: "retry_by_runtime", retryable: true },
++		});
++	}
++	if (ownerActionUploads > 0) {
++		await emit({
++			type: "SKIP_RESULT",
++			stream,
++			reason: "photo_blob_upload_needs_attention",
++			message:
++				"Some Google Takeout photos or videos could not be uploaded. Check the upload setup before trying again.",
++			diagnostics: { owner_action_upload_count: ownerActionUploads },
++			recovery_hint: { action: "manual_action_required", retryable: false },
++		});
++	}
++	if (unreadableFiles > 0) {
++		await emit({
++			type: "SKIP_RESULT",
++			stream,
++			reason: "photo_file_read_incomplete",
++			message:
++				"Some Google Takeout photos or videos could not be read. Retry to import them.",
++			diagnostics: { unreadable_file_count: unreadableFiles },
++			recovery_hint: { action: "retry_by_runtime", retryable: true },
++		});
++	}
++	const reason =
++		unreadableFiles > 0
++			? "photo_file_read_incomplete"
++			: retryableUploads > 0
++				? "photo_blob_upload_incomplete"
++				: ownerActionUploads > 0
++					? "photo_blob_upload_needs_attention"
++					: missingTimeCount > 0
++						? "photo_event_time_missing"
++						: "collected";
++	const partial = reason !== "collected";
++	await emitCoverageProgress(emit, {
++		items: mediaEntries.length - missingTimeCount - unreadableFiles,
++		reason,
++		status: partial ? "partial" : "collected",
++		stream,
++		unsupportedFiles: unsupportedCount,
++	});
++	if (!partial) {
++		await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
+ 	}
+ }
+ 
+diff --git a/connectors/google_takeout/manifest.json b/connectors/google_takeout/manifest.json
+index e582a15046..c26cd16301 100644
+--- a/connectors/google_takeout/manifest.json
++++ b/connectors/google_takeout/manifest.json
+@@ -9,7 +9,7 @@
+ 	},
+ 	"connector_key": "google-takeout",
+ 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
+-	"version": "0.1.35",
++	"version": "0.1.38",
+ 	"display_name": "Google Takeout",
+ 	"brand": {
+ 		"icon": "icon.svg",
+@@ -312,12 +312,15 @@
+ 			},
+ 			"coverage_strategy": "snapshot_import_receipt",
+ 			"freshness_strategy": "manual_as_of"
+-			}
+-		],
++		}
++	],
+ 	"reason_display_messages": {
+ 		"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
+ 		"history_not_found": "We couldn't find any history to import",
+ 		"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
++		"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
++		"photo_blob_upload_needs_attention": "Some photos or videos could not be uploaded. Check the upload setup before trying again.",
++		"photo_file_read_incomplete": "Some photos or videos could not be read. Retry to import them.",
+ 		"photo_event_time_missing": "We skipped some photos or videos that have no usable date or time",
+ 		"photos_not_found": "We couldn't find your Google Photos export",
+ 		"records_not_found": "We didn't find any records to import",
+diff --git a/connectors/google_takeout/parsers.ts b/connectors/google_takeout/parsers.ts
+index 61fc8d790c..d6cd303ed3 100644
+--- a/connectors/google_takeout/parsers.ts
++++ b/connectors/google_takeout/parsers.ts
+@@ -161,6 +161,13 @@ export function buildSearchRecord(e: SearchHistoryEntry): SearchRecord | null {
+ 	};
+ }
+ 
++/** Keep event times inside the four-digit RFC 3339 year range. */
++export function isUsablePhotoTime(ms: number): boolean {
++	return (
++		Number.isFinite(ms) && ms >= -62_167_219_200_000 && ms < 253_402_300_800_000
++	);
++}
++
+ /**
+  * Parse one Takeout sidecar time object. Takeout writes `timestamp` as a
+  * string of Unix seconds ("1717600000") beside a human-readable
+@@ -170,16 +177,16 @@ export function buildSearchRecord(e: SearchHistoryEntry): SearchRecord | null {
+ function sidecarTimeMs(
+ 	time: PhotoMetadataFile["photoTakenTime"],
+ ): number | null {
+-	const ts = time?.timestamp?.trim();
++	const ts = typeof time?.timestamp === "string" ? time.timestamp.trim() : "";
+ 	if (!ts) {
+ 		return null;
+ 	}
+ 	if (/^-?\d+$/.test(ts)) {
+ 		const ms = Number(ts) * 1000;
+-		return Number.isSafeInteger(ms) && ms !== 0 ? ms : null;
++		return isUsablePhotoTime(ms) && ms !== 0 ? ms : null;
+ 	}
+ 	const n = Date.parse(ts);
+-	return Number.isNaN(n) ? null : n;
++	return isUsablePhotoTime(n) ? n : null;
+ }
+ 
+ /**
+diff --git a/connectors/google_takeout/photos-integration.test.ts b/connectors/google_takeout/photos-integration.test.ts
+index f91683fcb7..ac3a23c7a2 100644
+--- a/connectors/google_takeout/photos-integration.test.ts
++++ b/connectors/google_takeout/photos-integration.test.ts
+@@ -511,44 +511,170 @@ test("photos stream reports directory-read failures without leaking the local pa
+ 	}
+ });
+ 
+-test("photos do not advance the cursor when a discovered file cannot be stat'd", async () => {
+-	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-stat-"));
+-	try {
+-		const photosDir = join(importRoot, "Photos");
+-		const missingName = "private-fixture-photo.jpg";
+-		const photoPath = join(photosDir, missingName);
+-		const preload = join(importRoot, "stat-fault.mjs");
+-		await mkdir(photosDir);
+-		await writeFile(photoPath, Buffer.from("synthetic photo"));
+-		// The child still sees a genuine Dirent during discovery. Fail only its
+-		// subsequent timestamp stat, with the path-bearing error we must not surface.
+-		await writeFile(preload, `
++for (const withSidecar of [false, true]) {
++	test(`photos do not advance the cursor when a discovered file is unreadable, while healthy siblings still import (sidecar: ${withSidecar})`, async () => {
++		const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-stat-"));
++		try {
++			const photosDir = join(importRoot, "Photos");
++			const missingName = "a-private-fixture-photo.jpg";
++			const sibling = "z-healthy-fixture-photo.jpg";
++			const photoPath = join(photosDir, missingName);
++			const preload = join(importRoot, "stat-fault.mjs");
++			await mkdir(photosDir);
++			await writeFile(photoPath, TINY_JPEG_A);
++			await writeFile(join(photosDir, sibling), TINY_JPEG_B);
++			if (withSidecar) {
++				await writeFile(
++					`${photoPath}.json`,
++					JSON.stringify({
++						photoTakenTime: { timestamp: "1735689600" },
++					}),
++				);
++			}
++			// The child still sees a genuine Dirent during discovery. Fail only its
++			// subsequent timestamp stat, with the path-bearing error we must not surface.
++			await writeFile(
++				preload,
++				`
+ import fs from "node:fs/promises";
+ import { syncBuiltinESMExports } from "node:module";
++const originalReaddir = fs.readdir;
++fs.readdir = async (dir, ...args) => {
++	const entries = await originalReaddir(dir, ...args);
++	if (dir === ${JSON.stringify(photosDir)}) entries.sort((a, b) => a.name.localeCompare(b.name));
++	return entries;
++};
+ const originalStat = fs.stat;
+ fs.stat = async (file, ...args) => {
+ 	if (file === ${JSON.stringify(photoPath)}) {
+-		throw Object.assign(new Error(${JSON.stringify("fixture ENOENT " + photoPath)}), { code: "ENOENT" });
++		throw Object.assign(new Error(${JSON.stringify(`fixture ENOENT ${photoPath}`)}), { code: "ENOENT" });
+ 	}
+ 	return originalStat(file, ...args);
+ };
+ syncBuiltinESMExports();
+-`);
+-		const { messages } = await runTakeoutImport(
+-			importRoot,
+-			["photos"],
+-			{ NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
+-			{ photos: { last_timestamp: "2024-01-01T00:00:00.000Z" } },
+-		);
+-		assert.equal(messages.some((m) => m.type === "STATE" && m.stream === "photos"), false);
+-		const skips = skipResults(messages).filter((m) => m.stream === "photos");
+-		assert.equal(skips.length, 1);
+-		assert.equal(skips[0]?.reason, "directory_read_failed");
+-		assert.ok(skips[0]?.message?.includes("A discovered photo could not be read for its timestamp."));
+-		assert.ok(!skips[0]?.message?.includes(importRoot));
+-		assert.ok(!skips[0]?.message?.includes(missingName));
++`,
++			);
++			const saved = { photos: { last_timestamp: "2024-01-01T00:00:00.000Z" } };
++			const fixture = {
++				NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
++			};
++			const runBroken = () =>
++				runTakeoutImport(importRoot, ["photos"], fixture, saved);
++			const attempts = [await runBroken(), await runBroken()];
++			for (const { messages, stderr } of attempts) {
++				assert.deepEqual(
++					records(messages, "photos").map((row) => row.filename),
++					[sibling],
++				);
++				assert.equal(
++					messages.some((m) => m.type === "STATE" && m.stream === "photos"),
++					false,
++				);
++				const skips = skipResults(messages).filter(
++					(m) =>
++						m.stream === "photos" && m.reason !== "blob_upload_unavailable",
++				);
++				assert.equal(skips.length, 1);
++				assert.equal(skips[0]?.reason, "photo_file_read_incomplete");
++				assert.deepEqual(skips[0]?.recovery_hint, {
++					action: "retry_by_runtime",
++					retryable: true,
++				});
++				assert.deepEqual(skips[0]?.diagnostics, { unreadable_file_count: 1 });
++				assert.match(
++					stderr,
++					/"items":1,"reason":"photo_file_read_incomplete","status":"partial"/,
++				);
++				assert.doesNotMatch(stderr, /"reason":"collected"/);
++				assert.ok(!skips[0]?.message?.includes(importRoot));
++				assert.ok(!skips[0]?.message?.includes(missingName));
++			}
++			const recovered = await runTakeoutImport(
++				importRoot,
++				["photos"],
++				{},
++				saved,
++			);
++			assert.deepEqual(
++				records(recovered.messages, "photos")
++					.map((row) => row.filename)
++					.sort(),
++				[missingName, sibling],
++			);
++			assert.ok(
++				recovered.messages.some(
++					(m) => m.type === "STATE" && m.stream === "photos",
++				),
++			);
++			assert.match(
++				recovered.stderr,
++				/"reason":"collected","status":"collected"/,
++			);
++		} finally {
++			await rm(importRoot, { force: true, recursive: true });
++		}
++	});
++}
++
++test("out-of-range mtime and sidecar times hold the checkpoint, not valid records", async () => {
++	const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-invalid-time-"));
++	try {
++		const photosDir = join(root, "Photos");
++		await mkdir(photosDir);
++		const invalidPath = join(photosDir, "invalid.jpg");
++		await writeFile(invalidPath, TINY_JPEG_A);
++		await writeFile(join(photosDir, "valid.jpg"), TINY_JPEG_B);
++		const sidecarPath = join(photosDir, "expanded-sidecar.jpg");
++		await writeFile(sidecarPath, TINY_JPEG_A);
++		await writeFile(
++			`${sidecarPath}.json`,
++			JSON.stringify({ photoTakenTime: { timestamp: "253402300800" } }),
++		);
++		const preload = join(root, "invalid-mtime.mjs");
++		await writeFile(
++			preload,
++			`
++import fs from "node:fs/promises";
++import { syncBuiltinESMExports } from "node:module";
++const originalStat = fs.stat;
++fs.stat = async (file, ...args) => {
++	const value = await originalStat(file, ...args);
++	if (file === ${JSON.stringify(invalidPath)} || file === ${JSON.stringify(sidecarPath)}) value.mtimeMs = 253_402_300_800_000;
++	return value;
++};
++syncBuiltinESMExports();
++`,
++		);
++		const { photos, messages, stderr } = await runPhotosImport(root, {
++			NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
++		});
++		assert.match(
++			stderr,
++			/"reason":"photo_event_time_missing","status":"partial"/,
++		);
++		assert.deepEqual(
++			photos.map((photo) => photo.filename),
++			["valid.jpg"],
++		);
++		assert.deepEqual(
++			skipResults(messages)
++				.filter((skip) => skip.reason !== "blob_upload_unavailable")
++				.map((skip) => skip.reason),
++			["photo_event_time_missing"],
++		);
++		assert.deepEqual(
++			skipResults(messages).find(
++				(skip) => skip.reason === "photo_event_time_missing",
++			)?.diagnostics,
++			{ missing_time_count: 2 },
++		);
++		assert.ok(
++			!messages.some(
++				(message) => message.type === "STATE" && message.stream === "photos",
++			),
++		);
+ 	} finally {
+-		await rm(importRoot, { force: true, recursive: true });
++		await rm(root, { force: true, recursive: true });
+ 	}
+ });
+ 
+@@ -599,43 +725,71 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
+ 	}
+ });
+ 
+-test("photos stream marks hydration failed (not fabricated deletion) when blob upload fails", async () => {
+-	const importRoot = await mkdtemp(
+-		join(tmpdir(), "pdpp-takeout-hydrate-fail-"),
+-	);
+-	try {
+-		const photosDir = join(importRoot, "Photos", "Photos from 2024");
+-		await mkdir(photosDir, { recursive: true });
+-		await writeFile(join(photosDir, "IMG_2222.jpg"), TINY_JPEG_A);
+-
+-		await withBlobServer(
+-			async () => ({
+-				body: { error: "synthetic upload failure" },
+-				status: 500,
+-			}),
+-			async (baseUrl) => {
+-				const { photos } = await runPhotosImport(importRoot, {
+-					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
+-					PDPP_RS_URL: baseUrl,
+-				});
+-				assert.equal(
+-					photos.length,
+-					1,
+-					"the record is still emitted even though hydration failed",
+-				);
+-				assert.equal(photos[0]?.hydration_status, "failed");
+-				assert.deepEqual(photos[0]?.blob_ref, null);
+-				assert.match(String(photos[0]?.hydration_error), /500/);
+-				assert.doesNotMatch(
+-					String(photos[0]?.hydration_error),
+-					/IMG_2222|Photos from 2024/,
+-				);
+-			},
++for (const status of [500, 415, 403]) {
++	test(`photos stream retains failed upload record and holds STATE on HTTP ${status}`, async () => {
++		const transient = status === 500;
++		const reason = transient
++			? "photo_blob_upload_incomplete"
++			: "photo_blob_upload_needs_attention";
++		const importRoot = await mkdtemp(
++			join(tmpdir(), "pdpp-takeout-hydrate-fail-"),
+ 		);
+-	} finally {
+-		await rm(importRoot, { force: true, recursive: true });
+-	}
+-});
++		try {
++			const photosDir = join(importRoot, "Photos", "Photos from 2024");
++			await mkdir(photosDir, { recursive: true });
++			await writeFile(join(photosDir, "IMG_2222.jpg"), TINY_JPEG_A);
++
++			const preload = join(importRoot, "mock-fetch.mjs");
++			await writeFile(
++				preload,
++				`globalThis.fetch = async () => new Response("synthetic error", { status: ${status} });`,
++			);
++			const { messages, photos, stderr } = await runPhotosImport(importRoot, {
++				NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
++				PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
++				PDPP_RS_URL: "http://fixture.invalid",
++			});
++			assert.equal(photos.length, 1);
++			const contentHash = createHash("sha256")
++				.update(TINY_JPEG_A)
++				.digest("hex");
++			assert.equal(photos[0]?.content_sha256, contentHash);
++			assert.equal(
++				photos[0]?.id,
++				createHash("sha256")
++					.update(`photo|${contentHash}`)
++					.digest("hex")
++					.slice(0, 24),
++			);
++			assert.equal(photos[0]?.hydration_status, "failed");
++			assert.equal(photos[0]?.blob_ref, null);
++			assert.ok(String(photos[0]?.hydration_error).includes(String(status)));
++			const skip = skipResults(messages).find(
++				(message) => message.reason === reason,
++			);
++			assert.deepEqual(skip?.recovery_hint, {
++				action: transient ? "retry_by_runtime" : "manual_action_required",
++				retryable: transient,
++			});
++			assert.deepEqual(
++				skip?.diagnostics,
++				transient
++					? { retryable_upload_count: 1 }
++					: { owner_action_upload_count: 1 },
++			);
++			assert.ok(
++				!messages.some((m) => m.type === "STATE" && m.stream === "photos"),
++			);
++			assert.match(
++				stderr,
++				new RegExp(`"reason":"${reason}","status":"partial"`),
++			);
++			assert.doesNotMatch(stderr, /"reason":"collected"/);
++		} finally {
++			await rm(importRoot, { force: true, recursive: true });
++		}
++	});
++}
+ 
+ test("photos stream reports once per run that bytes were not uploaded when the runtime gave no blob upload credential", async () => {
+ 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-nogap-"));
+diff --git a/connectors/google_takeout/schemas.test.ts b/connectors/google_takeout/schemas.test.ts
+index 109b53b041..4753f3b24e 100644
+--- a/connectors/google_takeout/schemas.test.ts
++++ b/connectors/google_takeout/schemas.test.ts
+@@ -351,3 +351,13 @@ test("Search activity that is not a search builds no search record", () => {
+ 		assert.equal(buildSearchRecord(entry), null, entry.title);
+ 	}
+ });
++
++test("photoEventTimeMs ignores an out-of-range sidecar timestamp in favor of creation time", () => {
++	assert.equal(
++		photoEventTimeMs({
++			photoTakenTime: { timestamp: "8640000000001" },
++			creationTime: { timestamp: "1700000000" },
++		}),
++		1_700_000_000_000,
++	);
++});
+diff --git a/packages/polyfill-connectors/src/photo-local-media-hydration.test.ts b/packages/polyfill-connectors/src/photo-local-media-hydration.test.ts
+new file mode 100644
+index 0000000000..b6994e6931
+--- /dev/null
++++ b/packages/polyfill-connectors/src/photo-local-media-hydration.test.ts
+@@ -0,0 +1,54 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++
++import assert from "node:assert/strict";
++import { mkdtemp, rm, writeFile } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import test from "node:test";
++import { hydratePhotoMediaBytes } from "./photo-local-media-hydration.ts";
++
++for (const status of [500, 408, 429, "transport", 415] as const) {
++	test(`local media classifies blob upload failure ${status}`, async (t) => {
++		const root = await mkdtemp(join(tmpdir(), "local-media-retry-"));
++		const filePath = join(root, "fixture.jpg");
++		const previousToken = process.env.PDPP_BLOB_UPLOAD_TOKEN;
++		const previousUrl = process.env.PDPP_RS_URL;
++		process.env.PDPP_BLOB_UPLOAD_TOKEN = "fixture-token";
++		process.env.PDPP_RS_URL = "https://fixture.example.test";
++		t.after(async () => {
++			if (previousToken === undefined) {
++				delete process.env.PDPP_BLOB_UPLOAD_TOKEN;
++			} else {
++				process.env.PDPP_BLOB_UPLOAD_TOKEN = previousToken;
++			}
++			if (previousUrl === undefined) {
++				delete process.env.PDPP_RS_URL;
++			} else {
++				process.env.PDPP_RS_URL = previousUrl;
++			}
++			await rm(root, { recursive: true, force: true });
++		});
++		await writeFile(filePath, "fixture photo");
++		t.mock.method(globalThis, "fetch", () => {
++			if (status === "transport") {
++				return Promise.reject(new Error("fixture transport failure"));
++			}
++			return Promise.resolve(
++				new Response(JSON.stringify({ error: "fixture failure" }), { status }),
++			);
++		});
++		const result = await hydratePhotoMediaBytes({
++			connectorId: "fixture",
++			filePath,
++			fileName: "fixture.jpg",
++			maxBytes: 1024,
++			stream: "photos",
++		});
++		assert.equal(result.hydrationStatus, "failed");
++		assert.equal(
++			Reflect.get(result, "retryable"),
++			status === 415 ? undefined : true,
++		);
++	});
++}
+diff --git a/packages/polyfill-connectors/src/photo-local-media-hydration.ts b/packages/polyfill-connectors/src/photo-local-media-hydration.ts
+new file mode 100644
+index 0000000000..351eef528f
+--- /dev/null
++++ b/packages/polyfill-connectors/src/photo-local-media-hydration.ts
+@@ -0,0 +1,111 @@
++// Copyright The PDP-Connect Contributors
++// SPDX-License-Identifier: Apache-2.0
++
++import { createHash } from "node:crypto";
++import {
++	contentTypeForFileName,
++	type MediaHydrationResult,
++	readBoundedMediaBytes,
++	sanitizeHydrationError,
++} from "./local-media-blob-hydration.ts";
++import {
++	makeReferenceBlobUploader,
++	ReferenceBlobUploadFailure,
++	runtimeBlobUploadAvailable,
++} from "./reference-blob-uploader.ts";
++
++interface PhotoMediaHydrationResult extends MediaHydrationResult {
++	retryable?: true;
++}
++
++/**
++ * Apple Photos and Google Takeout can retry uploading the same local bytes.
++ * Observe transient HTTP statuses only for this upload: other connectors
++ * keep the shared uploader's existing error codes and runtime behavior.
++ */
++export async function hydratePhotoMediaBytes(args: {
++	connectorId: string;
++	filePath: string;
++	fileName: string;
++	maxBytes: number;
++	stream: string;
++}): Promise<PhotoMediaHydrationResult> {
++	try {
++		const { bytes, sizeBytes, tooLarge } = await readBoundedMediaBytes(
++			args.filePath,
++			args.maxBytes,
++		);
++		if (tooLarge || !bytes) {
++			return {
++				blobRef: null,
++				contentSha256: null,
++				hydrationError: null,
++				hydrationStatus: "skipped_too_large",
++				sizeBytes,
++			};
++		}
++		const contentSha256 = createHash("sha256").update(bytes).digest("hex");
++		const rsUrl = process.env.PDPP_RS_URL || process.env.RS_URL;
++		const uploadToken = process.env.PDPP_BLOB_UPLOAD_TOKEN;
++		let retryableHttp = false;
++		try {
++			const uploader =
++				runtimeBlobUploadAvailable(process.env) && rsUrl && uploadToken
++					? makeReferenceBlobUploader({
++							connectorInstanceId:
++								process.env.PDPP_CONNECTOR_INSTANCE_ID || null,
++							fetchFn: async (input, init) => {
++								const response = await fetch(input, init);
++								retryableHttp =
++									response.status === 408 || response.status === 429;
++								return response;
++							},
++							uploadToken,
++							rsUrl,
++						})
++					: null;
++			const blobRef = uploader
++				? await uploader({
++						connectorId: args.connectorId,
++						content: [bytes],
++						mimeType: contentTypeForFileName(args.fileName),
++						recordKey: contentSha256,
++						stream: args.stream,
++					})
++				: null;
++			return {
++				blobRef,
++				contentSha256,
++				hydrationError: null,
++				hydrationStatus: blobRef ? "hydrated" : "unavailable",
++				sizeBytes,
++			};
++		} catch (err) {
++			const retryable =
++				err instanceof ReferenceBlobUploadFailure &&
++				(err.kind === "transport" ||
++					err.kind === "http_5xx" ||
++					(err.kind === "http_4xx" && retryableHttp));
++			return {
++				blobRef: null,
++				contentSha256,
++				hydrationError: sanitizeHydrationError(
++					err instanceof Error ? err.message : String(err),
++				),
++				hydrationStatus: "failed",
++				...(retryable ? { retryable: true as const } : {}),
++				sizeBytes,
++			};
++		}
++	} catch (err) {
++		return {
++			blobRef: null,
++			contentSha256: null,
++			hydrationError: sanitizeHydrationError(
++				err instanceof Error ? err.message : String(err),
++			),
++			hydrationStatus: "failed",
++			sizeBytes: null,
++		};
++	}
++}
