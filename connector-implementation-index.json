@@ -5067,7 +5067,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.39",
+				"version": "0.3.40",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -6674,7 +6674,8 @@
 					"parse_error": "ChatGPT sent back a response we couldn't read",
 					"shape_check_failed": "The data didn't look like we expected",
 					"owned_list_stalled": "ChatGPT did not finish listing your saved GPTs or shared links, so it will try again",
-					"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again"
+					"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again",
+					"usage_list_deferred": "Your ChatGPT conversation list is not fully read yet, so this summary will finish on a later sync"
 				}
 			}
 		},
