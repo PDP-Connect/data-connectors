@@ -1,0 +1,5 @@
+{
+  "_slot":{"recordId":"5.L877-1","status":"not-ready","reason":"The manifest and entry point do not establish that all summaries are separate or that none are emitted; review the output builders.","evidenceMethod":"signed-statement","coreLine":877,"level":"should","role":"source-declaration","coreText":"A declaration SHOULD put summary records, such as coverage receipts, in their own stream.","sourceDraft":"d63c51a3d4eb26858f8f5e146463adea63e13d2d · instinct@0.1.20 · sha256:f7816ac993c9f3fd7068cbf253a37b588afcafa64097161318ce490d2e2808fe","reviewState":"Read connectors/instinct/manifest.json, connectors/instinct/index.ts; unsigned."},
+  "kind":"self-signed","requirementIds":["5.L877-1"],"signer":"<FILLED_BY sign.mts --signer>","issuedAt":"<FILLED_BY sign.mts>","expiresAt":"<FILLED_BY sign.mts>","subjectSha256":"<FILLED_BY sign.mts>","signature":"<FILLED_BY sign.mts>",
+  "statement":"The declared output streams are profile (L52), agent_contact (L145), connections (L220), devices (L318), trusted_people (L401), vault_entries (L489), chats (L558), chat_events (L631) (connectors/instinct/manifest.json); the collector is at connectors/instinct/index.ts:2084."
+}

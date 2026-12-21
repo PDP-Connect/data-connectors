@@ -1,0 +1,5 @@
+{
+  "_slot":{"recordId":"5.L877-1","status":"ready","reason":"The declaration and collecting code show separate named summary output (or only individual records).","evidenceMethod":"signed-statement","coreLine":877,"level":"should","role":"source-declaration","coreText":"A declaration SHOULD put summary records, such as coverage receipts, in their own stream.","sourceDraft":"d63c51a3d4eb26858f8f5e146463adea63e13d2d · chase@0.2.37 · sha256:0b924ec64ae0f368098602c9cf666da7b1ac0ab50d65ee62e01d41950e4f6622","reviewState":"Read connectors/chase/manifest.json, connectors/chase/index.ts; unsigned."},
+  "kind":"self-signed","requirementIds":["5.L877-1"],"signer":"<FILLED_BY sign.mts --signer>","issuedAt":"<FILLED_BY sign.mts>","expiresAt":"<FILLED_BY sign.mts>","subjectSha256":"<FILLED_BY sign.mts>","signature":"<FILLED_BY sign.mts>",
+  "statement":"Billing-period statements and balance snapshots are emitted under `statements` and `balances`, separately from transaction and current-activity records (connectors/chase/index.ts:1828,1901,1995,2534–2544). The manifest declares `statements`, `balances` separately (connectors/chase/manifest.json:75–522)."
+}

@@ -1,0 +1,5 @@
+{
+  "_slot":{"recordId":"5.L877-1","status":"not-ready","reason":"The manifest and entry point do not establish that all summaries are separate or that none are emitted; review the output builders.","evidenceMethod":"signed-statement","coreLine":877,"level":"should","role":"source-declaration","coreText":"A declaration SHOULD put summary records, such as coverage receipts, in their own stream.","sourceDraft":"d63c51a3d4eb26858f8f5e146463adea63e13d2d · whoop-browser@0.1.14 · sha256:aa03b6ad7101e835e67f842d55178752ad6027e26ccbab376e2f7b64c2501585","reviewState":"Read connectors/whoop_browser/manifest.json, connectors/whoop_browser/index.ts; unsigned."},
+  "kind":"self-signed","requirementIds":["5.L877-1"],"signer":"<FILLED_BY sign.mts --signer>","issuedAt":"<FILLED_BY sign.mts>","expiresAt":"<FILLED_BY sign.mts>","subjectSha256":"<FILLED_BY sign.mts>","signature":"<FILLED_BY sign.mts>",
+  "statement":"The declared output streams are cycles (L39), recoveries (L122), sleeps (L199), workouts (L303) (connectors/whoop_browser/manifest.json); the collector is at connectors/whoop_browser/index.ts:731."
+}

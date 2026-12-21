@@ -1,0 +1,5 @@
+{
+  "_slot":{"recordId":"5.R868-1","status":"ready","reason":"Each declared time boundary has its own key distinct from its ordering declaration; absent boundaries are stated as absent.","evidenceMethod":"signed-statement","coreLine":868,"level":"must","role":"source-declaration","coreText":"The `consent_time_field` may be the same field as `cursor_field`, but they serve different purposes and MUST be declared separately:","sourceDraft":"d63c51a3d4eb26858f8f5e146463adea63e13d2d · ical@0.1.34 · sha256:f6f59f2a67b0c06296fb81b5531ee73dd34b0c7b92b370c3a19908daa268080e","reviewState":"Read connectors/ical/manifest.json, connectors/ical/index.ts; unsigned."},
+  "kind":"self-signed","requirementIds":["5.R868-1"],"signer":"<FILLED_BY sign.mts --signer>","issuedAt":"<FILLED_BY sign.mts>","expiresAt":"<FILLED_BY sign.mts>","subjectSha256":"<FILLED_BY sign.mts>","signature":"<FILLED_BY sign.mts>",
+  "statement":"The manifest declares list order and time-range consent separately: events: order start (L106), consent start (L107) (connectors/ical/manifest.json). A missing consent-time field does not borrow the list order field."
+}

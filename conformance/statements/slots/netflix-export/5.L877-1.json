@@ -1,0 +1,5 @@
+{
+  "_slot":{"recordId":"5.L877-1","status":"not-ready","reason":"The manifest and entry point do not establish that all summaries are separate or that none are emitted; review the output builders.","evidenceMethod":"signed-statement","coreLine":877,"level":"should","role":"source-declaration","coreText":"A declaration SHOULD put summary records, such as coverage receipts, in their own stream.","sourceDraft":"d63c51a3d4eb26858f8f5e146463adea63e13d2d · netflix-export@0.1.40 · sha256:66b288cbe733635176a83d7f76be3014e6d6f30e59825b99221206c28e02328d","reviewState":"Read connectors/netflix_export/manifest.json, connectors/netflix_export/index.ts; unsigned."},
+  "kind":"self-signed","requirementIds":["5.L877-1"],"signer":"<FILLED_BY sign.mts --signer>","issuedAt":"<FILLED_BY sign.mts>","expiresAt":"<FILLED_BY sign.mts>","subjectSha256":"<FILLED_BY sign.mts>","signature":"<FILLED_BY sign.mts>",
+  "statement":"The declared output streams are viewing_activity (L84) (connectors/netflix_export/manifest.json); the collector is at connectors/netflix_export/index.ts:428."
+}

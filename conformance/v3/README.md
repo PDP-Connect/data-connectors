@@ -62,6 +62,12 @@ The older run reported in the pull request reached the placeholder health check 
 
 The fixture can populate every declared `events` field across its four events. The override supplies `RECURRENCE-ID`, but the current connector reads it as another event with the same UID and a different DTSTART (`PRODUCT-FINDINGS.md`, item 3). This fixture does not establish recurrence expansion or stable occurrence identity.
 
+## Unsigned maker statement drafts
+
+`../statements/README.md` and `../statements/slots/` hold one unsigned draft for each of five maker-evidence records per published connector. They do not change the measured result and the pinned declaration executor does not consume them.
+
+Use only `ready` entries for maintainer review. Verify the actual declaration bytes and exact subject binding before signing. Never send this entire tree of placeholders and `not-ready` entries to a signer.
+
 ## Older kit
 
 PR #860's how-to-run page is folded in as conformance/HOW-TO-RUN.md, rewritten to the one run command. Its older kit files are dropped, not carried: run.sh, target.json, answers.json, expected-results.json, MEASURED.md, PREDICTION.md, ROLE-MAP.md, conformance/README.md, statements/drafts/*.

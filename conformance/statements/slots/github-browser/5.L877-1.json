@@ -1,0 +1,5 @@
+{
+  "_slot":{"recordId":"5.L877-1","status":"not-ready","reason":"The manifest and entry point do not establish that all summaries are separate or that none are emitted; review the output builders.","evidenceMethod":"signed-statement","coreLine":877,"level":"should","role":"source-declaration","coreText":"A declaration SHOULD put summary records, such as coverage receipts, in their own stream.","sourceDraft":"d63c51a3d4eb26858f8f5e146463adea63e13d2d · github-browser@0.3.34 · sha256:e8a7b57a52140dbc0fca2e06174eb75f7ff99f4d6784410eb4a7654c42afd9f9","reviewState":"Read connectors/github_browser/manifest.json, connectors/github_browser/index.ts; unsigned."},
+  "kind":"self-signed","requirementIds":["5.L877-1"],"signer":"<FILLED_BY sign.mts --signer>","issuedAt":"<FILLED_BY sign.mts>","expiresAt":"<FILLED_BY sign.mts>","subjectSha256":"<FILLED_BY sign.mts>","signature":"<FILLED_BY sign.mts>",
+  "statement":"The declared output streams are profile (L60), repositories (L234), starred (L320), events (L397), contributions (L506), history (L632) (connectors/github_browser/manifest.json); the collector is at connectors/github_browser/index.ts:222."
+}

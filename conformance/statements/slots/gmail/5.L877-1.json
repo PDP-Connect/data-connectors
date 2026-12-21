@@ -1,0 +1,5 @@
+{
+  "_slot":{"recordId":"5.L877-1","status":"not-ready","reason":"The manifest and entry point do not establish that all summaries are separate or that none are emitted; review the output builders.","evidenceMethod":"signed-statement","coreLine":877,"level":"should","role":"source-declaration","coreText":"A declaration SHOULD put summary records, such as coverage receipts, in their own stream.","sourceDraft":"d63c51a3d4eb26858f8f5e146463adea63e13d2d · gmail@0.2.39 · sha256:712f4d82d066a10eae777ad538c7928f04b8c4f820b74e1b61ad8d4f09f4f816","reviewState":"Read connectors/gmail/manifest.json, connectors/gmail/index.ts; unsigned."},
+  "kind":"self-signed","requirementIds":["5.L877-1"],"signer":"<FILLED_BY sign.mts --signer>","issuedAt":"<FILLED_BY sign.mts>","expiresAt":"<FILLED_BY sign.mts>","subjectSha256":"<FILLED_BY sign.mts>","signature":"<FILLED_BY sign.mts>",
+  "statement":"The declared output streams are messages (L85), threads (L298), labels (L378), message_bodies (L426), attachments (L509) (connectors/gmail/manifest.json); the collector is at connectors/gmail/index.ts:2404."
+}

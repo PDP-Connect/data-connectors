@@ -1,0 +1,5 @@
+{
+  "_slot":{"recordId":"5.L877-1","status":"ready","reason":"The declaration and collecting code show separate named summary output (or only individual records).","evidenceMethod":"signed-statement","coreLine":877,"level":"should","role":"source-declaration","coreText":"A declaration SHOULD put summary records, such as coverage receipts, in their own stream.","sourceDraft":"d63c51a3d4eb26858f8f5e146463adea63e13d2d · coros-browser@0.1.15 · sha256:4d6ff48bfc366ece600403026f40ce85b328ebb37e7e63f1c833dc5deb586016","reviewState":"Read connectors/coros_browser/manifest.json, connectors/coros_browser/index.ts; unsigned."},
+  "kind":"self-signed","requirementIds":["5.L877-1"],"signer":"<FILLED_BY sign.mts --signer>","issuedAt":"<FILLED_BY sign.mts>","expiresAt":"<FILLED_BY sign.mts>","subjectSha256":"<FILLED_BY sign.mts>","signature":"<FILLED_BY sign.mts>",
+  "statement":"Day aggregate records use `daily_metrics` and its daily builder, separately from individual activities (connectors/coros_browser/index.ts:652–673,743–752). The manifest declares `daily_metrics` separately (connectors/coros_browser/manifest.json:47–610)."
+}

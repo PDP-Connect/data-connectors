@@ -1,0 +1,5 @@
+{
+  "_slot":{"recordId":"5.L877-1","status":"ready","reason":"The declaration and collecting code show separate named summary output (or only individual records).","evidenceMethod":"signed-statement","coreLine":877,"level":"should","role":"source-declaration","coreText":"A declaration SHOULD put summary records, such as coverage receipts, in their own stream.","sourceDraft":"d63c51a3d4eb26858f8f5e146463adea63e13d2d · apple-health@0.2.18 · sha256:1790ece4f701a0fd74ee2df56a149fecc81fdd338dd31ac5e882c7f7a0d0e873","reviewState":"Read connectors/apple_health/manifest.json, connectors/apple_health/index.ts; unsigned."},
+  "kind":"self-signed","requirementIds":["5.L877-1"],"signer":"<FILLED_BY sign.mts --signer>","issuedAt":"<FILLED_BY sign.mts>","expiresAt":"<FILLED_BY sign.mts>","subjectSha256":"<FILLED_BY sign.mts>","signature":"<FILLED_BY sign.mts>",
+  "statement":"The collection builds a receipt per requested data lane and emits it on `coverage_diagnostics`, not on the measurement lane (connectors/apple_health/index.ts:120,1175–1192). The manifest declares `coverage_diagnostics` separately (connectors/apple_health/manifest.json:78–1504)."
+}

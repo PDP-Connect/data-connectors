@@ -1,0 +1,5 @@
+{
+  "_slot":{"recordId":"5.3-10","status":"not-ready","reason":"Published declaration digest is shared with oura-browser; establish which published bytes represent this connector before signing.","evidenceMethod":"signed-statement","coreLine":802,"level":"must","role":"source-declaration","coreText":"A publisher MUST list a top-level field in the root `required` array if the field must be included in every disclosed record.","sourceDraft":"d63c51a3d4eb26858f8f5e146463adea63e13d2d · oura@0.1.37 · sha256:64f0482ee6456ee72c9129cb4136f902c5be6d609adea5a5ea1efcc502f54a39","reviewState":"Read connectors/oura/manifest.json, connectors/oura/index.ts; unsigned."},
+  "kind":"self-signed","requirementIds":["5.3-10"],"signer":"<FILLED_BY sign.mts --signer>","issuedAt":"<FILLED_BY sign.mts>","expiresAt":"<FILLED_BY sign.mts>","subjectSha256":"<FILLED_BY sign.mts>","signature":"<FILLED_BY sign.mts>",
+  "statement":"The manifest’s root schema disclosure floor is sleep (L157): id, day; readiness (L217): id, day; activity (L304): id, day (connectors/oura/manifest.json)."
+}

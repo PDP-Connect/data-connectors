@@ -1,0 +1,5 @@
+{
+  "_slot":{"recordId":"5.L877-1","status":"ready","reason":"The declaration and collecting code show separate named summary output (or only individual records).","evidenceMethod":"signed-statement","coreLine":877,"level":"should","role":"source-declaration","coreText":"A declaration SHOULD put summary records, such as coverage receipts, in their own stream.","sourceDraft":"d63c51a3d4eb26858f8f5e146463adea63e13d2d · apple-photos@0.1.38 · sha256:d3c46a1919a0b76f3ce6e47a734128eb71af2dc04cadeb637cc5d6fdef0635f1","reviewState":"Read connectors/apple_photos/manifest.json, connectors/apple_photos/index.ts; unsigned."},
+  "kind":"self-signed","requirementIds":["5.L877-1"],"signer":"<FILLED_BY sign.mts --signer>","issuedAt":"<FILLED_BY sign.mts>","expiresAt":"<FILLED_BY sign.mts>","subjectSha256":"<FILLED_BY sign.mts>","signature":"<FILLED_BY sign.mts>",
+  "statement":"The sole declared `photos` stream emits one media record through the photo record path, rather than a summary or receipt record (connectors/apple_photos/index.ts:336–363). The manifest declares one ordinary-record stream (connectors/apple_photos/manifest.json:42–44)."
+}

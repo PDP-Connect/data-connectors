@@ -1,0 +1,5 @@
+{
+  "_slot":{"recordId":"5.3-10","status":"not-ready","reason":"Root required arrays show the declared floor, not whether the publisher intends any optional field to be mandatory in every disclosure.","evidenceMethod":"signed-statement","coreLine":802,"level":"must","role":"source-declaration","coreText":"A publisher MUST list a top-level field in the root `required` array if the field must be included in every disclosed record.","sourceDraft":"d63c51a3d4eb26858f8f5e146463adea63e13d2d · venmo@0.2.42 · sha256:6e92722a96f2fc55eeb542de3d11a0c32648c4e7499ca1c64d59090b21804a2b","reviewState":"Read connectors/venmo/manifest.json, connectors/venmo/index.ts; unsigned."},
+  "kind":"self-signed","requirementIds":["5.3-10"],"signer":"<FILLED_BY sign.mts --signer>","issuedAt":"<FILLED_BY sign.mts>","expiresAt":"<FILLED_BY sign.mts>","subjectSha256":"<FILLED_BY sign.mts>","signature":"<FILLED_BY sign.mts>",
+  "statement":"The manifest’s root schema disclosure floor is profile (L136): id; friends (L215): id; transactions (L337): id, date_created, payment_type, amount_cents, is_owner_actor (connectors/venmo/manifest.json)."
+}

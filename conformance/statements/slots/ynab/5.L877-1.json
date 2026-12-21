@@ -1,0 +1,5 @@
+{
+  "_slot":{"recordId":"5.L877-1","status":"ready","reason":"The declaration and collecting code show separate named summary output (or only individual records).","evidenceMethod":"signed-statement","coreLine":877,"level":"should","role":"source-declaration","coreText":"A declaration SHOULD put summary records, such as coverage receipts, in their own stream.","sourceDraft":"d63c51a3d4eb26858f8f5e146463adea63e13d2d · ynab@0.3.43 · sha256:73933c4a6bd10f651f6368949a79e93ef97bece465f08594f4fe6452bb85c32d","reviewState":"Read connectors/ynab/manifest.json, connectors/ynab/index.ts; unsigned."},
+  "kind":"self-signed","requirementIds":["5.L877-1"],"signer":"<FILLED_BY sign.mts --signer>","issuedAt":"<FILLED_BY sign.mts>","expiresAt":"<FILLED_BY sign.mts>","subjectSha256":"<FILLED_BY sign.mts>","signature":"<FILLED_BY sign.mts>",
+  "statement":"Account observations are projected into `account_stats` rather than mixed into the owner’s account entities; the code validates and emits them separately (connectors/ynab/index.ts:774–779,1192–1195,2762–2778). The manifest declares `account_stats` separately (connectors/ynab/manifest.json:75–1125)."
+}

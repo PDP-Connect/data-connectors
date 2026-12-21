@@ -1,0 +1,5 @@
+{
+  "_slot":{"recordId":"5.3-10","status":"not-ready","reason":"Root required arrays show the declared floor, not whether the publisher intends any optional field to be mandatory in every disclosure.","evidenceMethod":"signed-statement","coreLine":802,"level":"must","role":"source-declaration","coreText":"A publisher MUST list a top-level field in the root `required` array if the field must be included in every disclosed record.","sourceDraft":"d63c51a3d4eb26858f8f5e146463adea63e13d2d · whoop-browser@0.1.14 · sha256:aa03b6ad7101e835e67f842d55178752ad6027e26ccbab376e2f7b64c2501585","reviewState":"Read connectors/whoop_browser/manifest.json, connectors/whoop_browser/index.ts; unsigned."},
+  "kind":"self-signed","requirementIds":["5.3-10"],"signer":"<FILLED_BY sign.mts --signer>","issuedAt":"<FILLED_BY sign.mts>","expiresAt":"<FILLED_BY sign.mts>","subjectSha256":"<FILLED_BY sign.mts>","signature":"<FILLED_BY sign.mts>",
+  "statement":"The manifest’s root schema disclosure floor is cycles (L98): id, start_at; recoveries (L176): id, start_at; sleeps (L280): id, cycle_id, start_at; workouts (L365): id, cycle_id, start_at (connectors/whoop_browser/manifest.json)."
+}
