@@ -41,8 +41,8 @@ function batch([kits, index, suite, scratch, output]) {
       const run = spawnSync(process.execPath, [
         "--import", "tsx", "src/cli.ts", "run", "--product", resolve(kits, name),
         "--pin", "product=" + product, "--executor", "suite", "--suite-arg=--assessment-public",
-        "--pass-env", "PDPP_CONNECTORS_REPO", "--out", raw,
-      ], { cwd: suite, env: { ...process.env, PDPP_CONNECTORS_REPO: repo }, stdio: ["ignore", descriptor, descriptor] });
+        "--pass-env", "DATA_CONNECTORS_CHECKOUT", "--out", raw,
+      ], { cwd: suite, env: { ...process.env, DATA_CONNECTORS_CHECKOUT: repo }, stdio: ["ignore", descriptor, descriptor] });
       exit = run.status ?? 70;
     } finally {
       closeSync(descriptor);

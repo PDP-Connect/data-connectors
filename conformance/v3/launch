@@ -3,7 +3,7 @@
 # It runs one connector (ical) on the suite's inputs. Its only process is the health responder that `up` starts.
 set -euo pipefail
 kit=$(cd "$(dirname "$0")" && pwd)
-repo=$(cd "${PDPP_CONNECTORS_REPO:-$kit/../..}" && pwd -P)
+repo=$(cd "${DATA_CONNECTORS_CHECKOUT:-$kit/../..}" && pwd -P)
 verb=${1:-}
 [[ $# -gt 0 ]] && shift
 lock_hash() {
