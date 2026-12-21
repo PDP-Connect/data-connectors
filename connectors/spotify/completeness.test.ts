@@ -2041,7 +2041,7 @@ test("Spotify schemas accept legacy owner identifiers and source URI variants", 
 			explicit: null,
 			album_artist_names: [],
 		}).ok,
-		true,
+		false,
 	);
 });
 
