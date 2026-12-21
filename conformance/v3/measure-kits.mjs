@@ -116,7 +116,6 @@ function result([kits, parts]) {
   lines.push("", "No collect fixture: " + (plan.connectors.filter(({ collects }) => !collects).map(({ name }) => name).join(", ") || "none"));
   lines.push("", "Lagging published subjects: " + (plan.problems.missing.map(({ connector_key, version }) => connector_key + " (manifest " + version + ")").join(", ") || "none"));
   lines.push("", "Shared declaration digests: " + (plan.problems.shared.map(({ connector_keys, digest }) => connector_keys.join(" / ") + " (" + digest + ")").join("; ") || "none"));
-  lines.push("", "At the pinned suite, iCal's collect executor does not measure its source-declaration or declaration-publisher roles. No fixture or observed role verdict is inferred.", "");
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n"));
   return priority(statuses);
 }
