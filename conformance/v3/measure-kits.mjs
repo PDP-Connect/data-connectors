@@ -63,7 +63,7 @@ function batch([kits, index, suite, scratch, output]) {
       const run = found(join(raw, "run.json"));
       const records = found(join(raw, "records.json"));
       receipt = run && { status: run.status, executor: run.executor, suite: run.suite?.revision,
-        product: run.subject?.pins?.product, built: run.built?.product, cleanup: run.cleanup?.ok === true };
+        product: run.subject?.pins?.product, built: run.built?.reported?.product, cleanup: run.cleanup?.ok === true };
       if (Array.isArray(records?.rows)) {
         const rows = records.rows.map(({ id, role, verdict, reasons, cases }) => ({ id, role, verdict, reasons, cases }));
         counts = tally(rows);
