@@ -19,7 +19,6 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
-const PRODUCT_NAME = "pdp-connect-data-connectors";
 const BLOB_BASE = "https://ghcr.io/v2/pdp-connect/connector";
 const DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 
@@ -65,7 +64,7 @@ export function subjectFor(key, version, digest) {
 		version,
 		url: `${BLOB_BASE}/${key}/blobs/${digest}`,
 		digest,
-		about: { name: PRODUCT_NAME, version },
+		about: { name: key, version },
 		origin: "published",
 	};
 }
@@ -81,7 +80,7 @@ export function buildSubjects({ manifests, declarations, current = [] }) {
 	const keep = (key) => {
 		const kept = current.find((subject) => subject.name === key);
 		if (kept) {
-			subjects.push(kept);
+			subjects.push({ ...kept, about: { name: key, version: kept.version } });
 		}
 	};
 	for (const key of keys) {

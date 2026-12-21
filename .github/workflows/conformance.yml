@@ -3,32 +3,122 @@ on:
   pull_request:
     paths: ["connectors/**", "conformance/**", ".github/workflows/conformance.yml"]
   schedule:
-    - cron: "17 6 * * 1"   # weekly
+    - cron: "17 6 * * 1"
   workflow_dispatch:
 permissions: { contents: read }
+
 jobs:
-  measure:
+  plan:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 25
+    outputs:
+      batches: ${{ steps.plan.outputs.batches }}
+      product: ${{ steps.plan.outputs.product }}
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch the suite at the kit pin (outside the product checkout)
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+      - name: Fetch the exact suite
         id: suite
         run: |
+          set -euo pipefail
           . conformance/suite.env
           suite="$(curl -fsSL "https://raw.githubusercontent.com/PDP-Connect/pdpp/$PDPP_SUITE_COMMIT/packages/conformance-suite/scripts/fetch.sh" | bash -s -- "$GITHUB_WORKSPACE/conformance/suite.env")"
-          echo "path=$suite" >> "$GITHUB_OUTPUT"
-      - name: Check the kit (its own tests)
-        run: cd "${{ steps.suite.outputs.path }}" && node --import tsx src/cli.ts check-kit "$GITHUB_WORKSPACE/conformance/v3"
-      - name: Measure every published declaration
+          printf 'path=%s\n' "$suite" >> "$GITHUB_OUTPUT"
+      - name: Generate and check each connector kit
+        id: plan
+        env:
+          SUITE: ${{ steps.suite.outputs.path }}
         run: |
-          cd "${{ steps.suite.outputs.path }}"
-          node --import tsx src/cli.ts run \
-            --product "$GITHUB_WORKSPACE/conformance/v3" \
-            --pin "product=$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" \
-            --executor suite --instances 4 --out "$RUNNER_TEMP/assessment"
+          set -euo pipefail
+          kits="$RUNNER_TEMP/connector-kits"
+          node conformance/v3/generate-subjects.mjs --check-equal
+          node conformance/v3/generate-kits.mjs "$kits"
+          printf 'product=%s\n' "$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          (cd "$SUITE" && node --import tsx src/cli.ts check-kit "$GITHUB_WORKSPACE/conformance/v3")
+          for kit in "$kits"/*/; do
+            (cd "$SUITE" && node --import tsx src/cli.ts check-kit "$kit")
+          done
+          node -e 'const p=require(process.argv[1]); console.log("batches="+JSON.stringify(p.batches.map((_,i)=>i)))' \
+            "$kits/plan.json" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: connector-kits
+          path: ${{ runner.temp }}/connector-kits/
+          if-no-files-found: error
+
+  measure:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: ${{ fromJSON(needs.plan.outputs.batches) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.product }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+      - uses: actions/download-artifact@v4
+        with:
+          name: connector-kits
+          path: ${{ runner.temp }}/connector-kits
+      - name: Fetch the exact suite
+        id: suite
+        run: |
+          set -euo pipefail
+          . conformance/suite.env
+          suite="$(curl -fsSL "https://raw.githubusercontent.com/PDP-Connect/pdpp/$PDPP_SUITE_COMMIT/packages/conformance-suite/scripts/fetch.sh" | bash -s -- "$GITHUB_WORKSPACE/conformance/suite.env")"
+          printf 'path=%s\n' "$suite" >> "$GITHUB_OUTPUT"
+      - name: Measure each connector in this batch
+        env:
+          BATCH: ${{ matrix.batch }}
+          SUITE: ${{ steps.suite.outputs.path }}
+          PRODUCT: ${{ needs.plan.outputs.product }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$PRODUCT" ]]
+          # Artifact transport restores files without executable mode.
+          chmod 755 "$RUNNER_TEMP"/connector-kits/*/launch
+          node conformance/v3/measure-kits.mjs batch "$RUNNER_TEMP/connector-kits" "$BATCH" "$SUITE" \
+            "$RUNNER_TEMP/connector-private" "$RUNNER_TEMP/connector-results"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: conformance-assessment, path: "${{ runner.temp }}/assessment" }
-# --instances 4 is the suite-native slice/join (run-command.md); raise/lower from
-# first-run timings, split matrix only if a slice still exceeds 30 minutes.
+        with:
+          name: conformance-batch-${{ matrix.batch }}
+          path: ${{ runner.temp }}/connector-results/
+          if-no-files-found: error
+
+  result:
+    needs: [plan, measure]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.product }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+      - uses: actions/download-artifact@v4
+        with:
+          name: connector-kits
+          path: ${{ runner.temp }}/connector-kits
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: conformance-batch-*
+          path: ${{ runner.temp }}/connector-parts
+      - name: Summarize planned and missing measurements
+        env:
+          MEASURE: ${{ needs.measure.result }}
+        run: |
+          rc=0
+          node conformance/v3/measure-kits.mjs result "$RUNNER_TEMP/connector-kits" "$RUNNER_TEMP/connector-parts" || rc=$?
+          if (( rc == 0 )) && [[ "$MEASURE" != success ]]; then exit 70; fi
+          exit "$rc"

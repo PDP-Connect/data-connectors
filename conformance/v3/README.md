@@ -1,6 +1,6 @@
 # Conformance kit, contract `/3`
 
-This kit gives the PDPP conformance suite 60 published connector declarations to check, and runs one connector, `ical`, so the suite can judge what it collects. It supplies files only; the suite owns cases, peers and verdicts.
+This template generates one disposable kit per published connector. A generated declaration identifies the published connector key and the exact declaration version, not the repository package. Only the iCal kit offers collection. The suite owns cases, peers and verdicts; its pinned iCal collect executor leaves iCal's other roles not run.
 
 ## Role
 
@@ -13,7 +13,7 @@ This kit gives the PDPP conformance suite 60 published connector declarations to
 
 ## Files
 
-- `declaration.json`: roles, product, and the two capability answers (no processing permissions, no extension profiles). `product.version` is the repository version, the `version` in the root `package.json`; a test checks that they match.
+- `declaration.json`: roles, product, and the two capability answers (no processing permissions, no extension profiles). `product.version` in this template is the repository version. The generated kit replaces both name and version with the subject's published identity.
 - `parameters.json`: pins, the subjects, and one collect run. The subjects are generated; do not edit them by hand.
 - `published-declarations.json`: the record of published source-declaration digests, one entry per connector version (`connector_key`, `version`, `digest`). It was seeded from the subjects measured for #860; this repository has no other committed record of them (the publish workflow reports each digest only in its run output). Add an entry when a version is published.
 - `generate-subjects.mjs`: builds the subjects from each `connectors/<folder>/manifest.json` (`connector_key`, `version`) and the record. It never invents a digest. `--write` rewrites `parameters.json`; `--check` fails unless `parameters.json` equals the output and every subject has a recorded digest for its manifest version with no digest shared by two connectors; `--check-equal` checks only equality.

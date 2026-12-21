@@ -3,7 +3,7 @@
 # It runs one connector (ical) on the suite's inputs. Its only process is the health responder that `up` starts.
 set -euo pipefail
 kit=$(cd "$(dirname "$0")" && pwd)
-repo=$(cd "$kit/../.." && pwd)
+repo=$(cd "${PDPP_CONNECTORS_REPO:-$kit/../..}" && pwd -P)
 verb=${1:-}
 [[ $# -gt 0 ]] && shift
 lock_hash() {
@@ -19,7 +19,7 @@ case "$verb" in
     [[ -z "$(git -C "$repo" ls-files --others --exclude-standard -- .)" ]] ||
       { printf 'untracked product or kit files are present\n' >&2; exit 1; }
     # The subjects must be what the generator builds from the manifests and the digest record.
-    if ! check="$(node "$kit/generate-subjects.mjs" --check-equal 2>&1 >/dev/null)"; then
+    if ! check="$(node "$repo/conformance/v3/generate-subjects.mjs" --check-equal 2>&1 >/dev/null)"; then
       printf '%s\nparameters.json subjects differ from generate-subjects.mjs output\n' "$check" >&2; exit 1
     fi
     # Dependencies come from the repository root; prepare may fetch (section 6.7).
@@ -53,6 +53,7 @@ case "$verb" in
     ;;
   collect)
     : "${PDPP_STATE_DIR:?}" "${PDPP_PEER_UPSTREAM_URL:?}"
+    node -e 'const p=require(process.argv[1]); if (p.subjects.length!==1 || p.subjects[0].name!=="ical" || !p.collect?.runs.some(r=>r.declaration==="ical")) process.exit(3)' "$kit/parameters.json"
     mkdir -p "$PDPP_STATE_DIR/ical-import"
     export ICAL_IMPORT_DIR="$PDPP_STATE_DIR/ical-import"
     export ICAL_SUBSCRIPTION_URL="${PDPP_PEER_UPSTREAM_URL%/}/calendar.ics"
