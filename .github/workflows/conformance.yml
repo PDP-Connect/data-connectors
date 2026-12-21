@@ -1,0 +1,34 @@
+name: conformance
+on:
+  pull_request:
+    paths: ["connectors/**", "conformance/**", ".github/workflows/conformance.yml"]
+  schedule:
+    - cron: "17 6 * * 1"   # weekly
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the suite at the kit pin (outside the product checkout)
+        id: suite
+        run: |
+          . conformance/suite.env
+          suite="$(curl -fsSL "https://raw.githubusercontent.com/PDP-Connect/pdpp/$PDPP_SUITE_COMMIT/packages/conformance-suite/scripts/fetch.sh" | bash -s -- "$GITHUB_WORKSPACE/conformance/suite.env")"
+          echo "path=$suite" >> "$GITHUB_OUTPUT"
+      - name: Check the kit (its own tests)
+        run: cd "${{ steps.suite.outputs.path }}" && node --import tsx src/cli.ts check-kit "$GITHUB_WORKSPACE/conformance/v3"
+      - name: Measure every published declaration
+        run: |
+          cd "${{ steps.suite.outputs.path }}"
+          node --import tsx src/cli.ts run \
+            --product "$GITHUB_WORKSPACE/conformance/v3" \
+            --pin "product=$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" \
+            --executor suite --instances 4 --out "$RUNNER_TEMP/assessment"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: conformance-assessment, path: "${{ runner.temp }}/assessment" }
+# --instances 4 is the suite-native slice/join (run-command.md); raise/lower from
+# first-run timings, split matrix only if a slice still exceeds 30 minutes.

@@ -4,7 +4,7 @@ This kit gives the PDPP conformance suite 60 published connector declarations to
 
 ## Role
 
-`collection-runtime` plus `source-declaration`. A connector in this repository reads a platform's interface and writes RECORD envelopes. It is not an authorization server, resource server or client. The contract (section 4.10) gives that role a `collect` verb, an upstream peer serving recorded responses, and a published source declaration as the subject.
+`collection-runtime`, `declaration-publisher` and `source-declaration`. A connector in this repository reads a platform's interface and writes RECORD envelopes. It is not an authorization server, resource server or client. The contract (section 4.10) gives that role a `collect` verb, an upstream peer serving recorded responses, and a published source declaration as the subject.
 
 ## What is collected and what is declaration-only
 
@@ -63,4 +63,4 @@ The fixture can populate every declared `events` field across its four events. T
 
 ## Older kit
 
-The earlier file-input kit (PRs #860, #861, unmerged) is a separate runner invocation against an older suite pin. Its how-to describes that runner and does not apply to `/3`, so it is not folded in.
+PR #860's how-to-run page is folded in as conformance/HOW-TO-RUN.md, rewritten to the one run command. Its older kit files are dropped, not carried: run.sh, target.json, answers.json, expected-results.json, MEASURED.md, PREDICTION.md, ROLE-MAP.md, conformance/README.md, statements/drafts/*.

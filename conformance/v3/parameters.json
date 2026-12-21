@@ -5,7 +5,7 @@
   "subject": {
     "id": "pdp-connect-data-connectors",
     "pins": {
-      "suite": "e84e3b887d3a6c1090224f1c3c52d80fa69e6996",
+      "suite": "4824ab8decfe714c1b7f06896aaeb69110580346",
       "product": "a40f0cbcbd7f9a44ccac6244064fc7f27d61beae"
     }
   },
@@ -19,6 +19,7 @@
     "verbs": [
       "prepare",
       "up",
+      "down",
       "collect",
       "release"
     ]

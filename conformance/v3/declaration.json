@@ -9,7 +9,7 @@
     "publisher": "PDP-Connect",
     "repository": "https://github.com/PDP-Connect/data-connectors"
   },
-  "roles": ["source-declaration", "collection-runtime"],
+  "roles": ["source-declaration", "declaration-publisher", "collection-runtime"],
   "items": {
     "processing-permissions": {
       "answer": false,
