@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.43",
+				"version": "0.2.44",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -272,13 +272,48 @@
 									"type": ["string", "null"]
 								},
 								"unit_price": {
-									"type": ["string", "null"]
+									"type": ["string", "null"],
+									"description": "Price of one counted unit, as shown or derived exactly from the line total; null when the page gives no way to derive it without guessing, and for items sold by weight."
 								},
 								"unit_price_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
 								},
+								"line_total": {
+									"type": ["string", "null"],
+									"description": "Amount paid for the whole line, as shown or implied by unit price times quantity; null when unknown."
+								},
+								"line_total_cents": {
+									"x_pdpp_role": "amount",
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
+									"type": ["integer", "null"]
+								},
+								"price_per_weight_unit": {
+									"type": ["string", "null"],
+									"description": "Price per weight_unit for items sold by weight; null otherwise."
+								},
+								"price_per_weight_unit_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
+									"type": ["integer", "null"]
+								},
+								"weight_quantity": {
+									"type": ["number", "null"],
+									"description": "Weight bought (for example 1.5) for items sold by weight; null otherwise."
+								},
+								"weight_unit": {
+									"type": ["string", "null"],
+									"description": "Unit weight_quantity is in: lb, oz, kg or g; null otherwise."
+								},
+								"currency": {
+									"type": ["string", "null"],
+									"description": "ISO 4217 currency of the item prices, from the Amazon store; null when unknown."
+								},
 								"quantity": {
-									"type": "integer"
+									"type": "integer",
+									"description": "Counted units bought. An item sold by weight is one unit; its weight is in weight_quantity and weight_unit."
 								},
 								"seller": {
 									"type": ["string", "null"],
@@ -320,6 +355,7 @@
 							"range_filters": {
 								"order_date": ["gte", "gt", "lte", "lt"],
 								"unit_price_cents": ["gte", "gt", "lte", "lt"],
+								"line_total_cents": ["gte", "gt", "lte", "lt"],
 								"quantity": ["gte", "gt", "lte", "lt"]
 							},
 							"aggregations": {
@@ -431,7 +467,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.87",
+				"version": "0.2.89",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -1152,7 +1188,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.4",
+				"version": "0.4.6",
 				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
@@ -4139,7 +4175,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.20",
+				"version": "0.1.22",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -5030,7 +5066,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.37",
+				"version": "0.3.39",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -7756,7 +7792,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.24",
+				"version": "0.3.25",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -9154,7 +9190,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.31",
+				"version": "0.1.33",
 				"display_name": "Discord (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9834,7 +9870,7 @@
 				},
 				"connector_key": "facebook",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-				"version": "0.1.23",
+				"version": "0.1.25",
 				"display_name": "Facebook",
 				"brand": {
 					"icon": "icon.svg",
@@ -10632,7 +10668,7 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.19",
+				"version": "0.1.20",
 				"display_name": "Garmin (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -10659,7 +10695,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "high",
 						"background_safe": false,
-						"rationale": "Collection reads the daily summaries, sleep, HRV, training status, activities and daily heart rate that connect.garmin.com loads for the owner's own signed-in session, from inside that page, with the page's own request token; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Garmin's own sign-in page. The first run reads from the start of the grant, or the last 90 days when the grant sets no start, oldest first. Each later run first re-reads recent days and then continues from where the last run stopped. It re-reads the last week of daily summaries, training status and daily heart rate, which Garmin may still be scoring or a watch may still be syncing. It re-reads sleep, HRV and activities from four weeks before the last run's day, so a night or an activity that a watch syncs up to four weeks late is still collected. Days whose records did not read cleanly are kept and read again on later runs until they do, up to 366 such days per stream: past that, the oldest are no longer kept, and the run reports how many. For sleep, HRV and activities, the whole four-week window that held such a record is kept. A run stops re-reading kept days for a stream once a week of them, or one four-week window, still fails. One run reads at most 90 days per daily stream and 40 four-week windows per range stream, re-reads included. A window holding more activities than one request returns is read again in smaller parts. Requests go one at a time with pauses."
+						"rationale": "Collection reads the daily summaries, sleep, HRV, training status, activities and daily heart rate that connect.garmin.com loads for the owner's own signed-in session, from inside that page, with the page's own request token; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Garmin's own sign-in page. The first run reads from the start of the grant, or, when the grant sets no start, the last 90 days first and then the owner's whole older history: it walks backwards in 28-day chunks, newest chunk first, across as many runs as pacing allows, until it reaches 1 January 2008, the year Garmin Connect launched; empty chunks do not end it, so an owner who took a long break from their watch still gets the records from before it. The 2008 floor is this connector's assumption, not a limit Garmin enforces. A stream is incomplete until that walk reaches 2008, a chunk that fails is read again on a later run, and a cursor saved before the walk existed starts it below its floor on the next run with no grant start. A grant start bounds the history read instead. Sleep, HRV and activities are read in windows of at most 28 days because Garmin's sleep range refuses wider windows (29 days answers 400). Each later run first re-reads recent days and then continues from where the last run stopped; once the history walk has ended, a run reads only recent days and new data. It re-reads the last week of daily summaries, training status and daily heart rate, which Garmin may still be scoring or a watch may still be syncing. It re-reads sleep, HRV and activities from four weeks before the last run's day, so a night or an activity that a watch syncs up to four weeks late is still collected. Days whose records did not read cleanly are kept and read again on later runs until they do, up to 366 such days per stream: past that, the oldest are no longer kept, and the run reports how many. For sleep, HRV and activities, the whole four-week window that held such a record is kept. A run stops re-reading kept days for a stream once a week of them, or one four-week window, still fails. One run reads at most 90 days per daily stream and 40 four-week windows per range stream, re-reads included. A window holding more activities than one request returns is read again in smaller parts. Requests go one at a time with pauses."
 					},
 					"public_listing": {
 						"tier": "development"
@@ -10761,7 +10797,7 @@
 					{
 						"name": "sleep",
 						"required": false,
-						"description": "Garmin's record of each night's sleep, dated by the day the owner woke: when sleep began and ended, time in deep, light and REM sleep and awake, the sleep score and its rating, breathing rate and, on watches with Pulse Ox, blood oxygen. A night the watch did not record has no record.",
+						"description": "Garmin's record of each night's sleep, dated by the day the owner woke: when sleep began and ended, time in deep, light and REM sleep and awake, the sleep score and its rating, breathing rate and, on watches with Pulse Ox, blood oxygen. A night the watch did not record has no record. Read in windows of at most 28 days, the widest Garmin's sleep range accepts (29 days answers 400).",
 						"display": {
 							"label": "Your Garmin sleep",
 							"detail": "Bedtime and wake time, sleep stages, sleep score, breathing rate and blood oxygen for each night."
@@ -10887,7 +10923,7 @@
 					{
 						"name": "hrv",
 						"required": false,
-						"description": "Garmin's overnight heart rate variability for each night a watch with HRV Status measured it, dated by the day the owner woke: last night's average, the seven-day average and the HRV status Garmin assigns. Watches without HRV Status have no records here.",
+						"description": "Garmin's overnight heart rate variability for each night a watch with HRV Status measured it, dated by the day the owner woke: last night's average, the seven-day average and the HRV status Garmin assigns. Watches without HRV Status have no records here. Read in windows of at most 28 days, the widest Garmin's sleep range accepts (29 days answers 400).",
 						"display": {
 							"label": "Your Garmin HRV status",
 							"detail": "Last night's HRV, its seven-day average and Garmin's HRV status for each night."
@@ -11030,7 +11066,7 @@
 					{
 						"name": "activities",
 						"required": false,
-						"description": "Activities recorded in Garmin Connect: the sport, when each started (UTC) and on which local day, elapsed and moving time, distance, calories and heart rate. Activity names, routes, coordinates, places and device details are not read.",
+						"description": "Activities recorded in Garmin Connect: the sport, when each started (UTC) and on which local day, elapsed and moving time, distance, calories and heart rate. Activity names, routes, coordinates, places and device details are not read. Read in windows of at most 28 days, the widest Garmin's sleep range accepts (29 days answers 400).",
 						"display": {
 							"label": "Your Garmin activities",
 							"detail": "Sport, start time, duration, distance, calories and heart rate for each activity. No names, routes or locations."
@@ -12395,7 +12431,7 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.34",
+				"version": "0.3.36",
 				"display_name": "GitHub (browser session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -13796,7 +13832,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.36",
+				"version": "0.1.37",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -14849,7 +14885,7 @@
 				},
 				"connector_key": "google-messages",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-				"version": "0.1.3",
+				"version": "0.1.6",
 				"display_name": "Google Messages (via gmcli)",
 				"brand": {
 					"icon": "icon.svg",
@@ -14897,10 +14933,10 @@
 					{
 						"name": "messages",
 						"required": true,
-						"description": "Google Messages read from the paired Android device's local gmcli archive: `gmcli --json --full chats list --limit <M>` enumerates conversations (M = GMCLI_MAX_CHATS + 1 — an explicit --limit is always passed, never left to gmcli's own default of 50, which would otherwise silently cap enumeration upstream of this connector's own bounding), then `gmcli messages list --conv <id> --json --full --limit <N> --order desc` fetches each conversation's NEWEST messages, up to the bound (Message rows — verified from github.com/johnlindquist/gmkit's internal/store/messages.go source: message_id, conversation_id, source_platform, sender_id, body, timestamp_ms, is_from_me). `--order desc` (not asc): with a flat --limit and no pagination cursor, a full page always drops whatever falls outside the fetched N — newest-first keeps a growing conversation's new activity observable on every run, at the cost of older history beyond the fetched window (a `gmcli_per_chat_limit_reached` SKIP_RESULT surfaces that honestly; it is not a claim of eventual historical convergence). This is a different, complete-listing command from `messages search` (which requires a query term and returns a different struct meant for keyword search) — this connector never uses search for archive collection. No exotic fields (reactions, media, reply-threading, RCS-vs-SMS transport distinction) are claimed. Media attachments are not downloaded (gmcli media download is out of scope). BOUNDED: gmcli's CLI exposes only a flat --limit (no pagination cursor) — this connector caps messages per conversation (GMCLI_MESSAGES_PER_CHAT_LIMIT, default 500) and conversations scanned per run (GMCLI_MAX_CHATS, default 200). gmcli's own `chats list` already returns conversations sorted newest-active-first server-side (`last_message_ts DESC, updated_at DESC`); this connector re-sorts by last_message_time_ms descending with a conversation_id tie-break for a documented total order it does not have to trust gmcli's own secondary-sort behavior to guarantee. A conversation that returns a full page is flagged via a `gmcli_per_chat_limit_reached` SKIP_RESULT, and a chat-list truncation (the probed M+1-th row present) is flagged via a separate `gmcli_chat_scan_limit_reached` SKIP_RESULT that reports only a lower-bound total ('at least N conversations exist') — neither is ever silently presented as complete history. Resume is best-effort only — gmcli's exact resume-cursor semantics were not independently verified from source.",
+						"description": "Copies messages already present in the paired Google Messages helper's local archive. The connector reads the whole requested date range and saves only new or changed messages; it cannot copy messages that have not reached the helper archive.",
 						"display": {
 							"label": "Your Google Messages",
-							"detail": "Message id, conversation id/name, sender identifier, body text, sent timestamp, and direction (from/to you) for each message in the gmcli-synced archive, bounded per conversation. Requires the Android device to have been QR-paired via `gmcli auth` (run manually by you) and to remain online for gmcli to sync."
+							"detail": "Message id, conversation id/name, sender identifier, body text, sent timestamp, and direction (from/to you) for each message in the gmcli-synced archive. Requires the Android device to have been QR-paired via `gmcli auth` (run manually by you) and to remain online for gmcli to sync."
 						},
 						"semantics": "append_only",
 						"schema": {
@@ -14962,10 +14998,8 @@
 					}
 				],
 				"reason_display_messages": {
-					"gmcli_chat_scan_limit_reached": "You have more conversations than we could scan in this run; the most recently active ones were kept",
 					"gmcli_not_installed": "The Google Messages helper tool isn't installed on this device",
 					"gmcli_not_paired": "Your Android device isn't paired with the Google Messages helper tool",
-					"gmcli_per_chat_limit_reached": "Some conversations had more messages than we could fetch in this run",
 					"gmcli_query_failed": "We couldn't read your Google Messages data from the helper tool",
 					"gmcli_schema_drift": "The Google Messages helper tool returned data in a format we didn't expect"
 				},
@@ -14973,20 +15007,6 @@
 					"type": "object",
 					"description": "Owner tuning knobs for the Google Messages connector, resolved from the connector_instance_config_revisions spine. declared_option_kind is this connector's CLAIM only; the platform registry in packages/polyfill-connectors/src/connector-config-option-kind-registry.ts decides what actually gates self-activation, and an option the registry does not classify is enforced as collection_scope.",
 					"properties": {
-						"GMCLI_MAX_CHATS": {
-							"type": "integer",
-							"description": "How many conversations to scan per run. Chats are sorted most-recently-active first, so a lower value collects fewer conversations.",
-							"default": 200,
-							"minimum": 1,
-							"declared_option_kind": "collection_scope"
-						},
-						"GMCLI_MESSAGES_PER_CHAT_LIMIT": {
-							"type": "integer",
-							"description": "How many messages to fetch from each conversation per run. A lower value collects less history per chat.",
-							"default": 500,
-							"minimum": 1,
-							"declared_option_kind": "collection_scope"
-						},
 						"GMCLI_TIMEOUT_MS": {
 							"type": "integer",
 							"description": "How long to wait for a single helper-tool invocation before giving up (does not change which chats or messages are collected).",
@@ -15813,7 +15833,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.42",
+				"version": "0.6.43",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -16561,7 +16581,7 @@
 				},
 				"connector_key": "icloud-notes",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
-				"version": "0.1.55",
+				"version": "0.1.57",
 				"display_name": "iCloud Notes",
 				"brand": {
 					"icon": "icon.svg",
@@ -17032,7 +17052,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.20",
+				"version": "0.1.22",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -17946,7 +17966,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.33",
+				"version": "0.2.34",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -18077,10 +18097,10 @@
 					},
 					{
 						"name": "items",
-						"description": "Items (content) across all Jellyfin libraries. Includes movies, TV episodes, music tracks, photos, etc. One record per item with current playback state (LastPlayedDate, PlayCount, and Played when UserData is available; null means unavailable). Does not include session-level watch history—use PlaybackReporting plugin for that if available on your instance.",
+						"description": "Every item in each Jellyfin library, at every level: movies, series, seasons, TV episodes, music folders, albums, tracks, photos, etc. One record per item, copied once even when more than one library or view contains it, with the parent links Jellyfin reports (parent_id, series_id, season_id, album_id) and current playback state (LastPlayedDate, PlayCount, and Played when UserData is available; null means unavailable). Does not include session-level watch history—use PlaybackReporting plugin for that if available on your instance.",
 						"display": {
 							"label": "Your Jellyfin items",
-							"detail": "Item names, types, library, playback state (LastPlayedDate, PlayCount, Played when available), genres, release date, and external provider IDs (IMDb, TVDB, TMDB). Includes a relative cover-art URL when Jellyfin provides a primary-image tag; this connector does not upload media blobs."
+							"detail": "Everything in your libraries, including films, series, episodes, albums and tracks, with what you have watched or played."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -18128,6 +18148,22 @@
 								},
 								"production_year": {
 									"type": ["integer", "null"]
+								},
+								"parent_id": {
+									"type": ["string", "null"],
+									"description": "Id of the item's immediate parent in Jellyfin (for example an episode's season, a track's album, or a top-level item's library), or null when Jellyfin does not report one."
+								},
+								"series_id": {
+									"type": ["string", "null"],
+									"description": "Id of the series an episode or season belongs to, or null for items that are not part of a series or when Jellyfin does not report one."
+								},
+								"season_id": {
+									"type": ["string", "null"],
+									"description": "Id of the season an episode belongs to, or null for items that are not episodes or when Jellyfin does not report one."
+								},
+								"album_id": {
+									"type": ["string", "null"],
+									"description": "Id of the album a track belongs to, or null for items that are not tracks or when Jellyfin does not report one."
 								}
 							},
 							"required": ["id", "name", "library_id", "played", "play_count"]
@@ -18207,7 +18243,7 @@
 				},
 				"connector_key": "linkedin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/linkedin",
-				"version": "0.3.55",
+				"version": "0.3.57",
 				"display_name": "LinkedIn",
 				"brand": {
 					"icon": "icon.svg",
@@ -18837,7 +18873,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.52",
+				"version": "0.4.55",
 				"display_name": "Instagram (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -19034,7 +19070,7 @@
 							"type": "object",
 							"properties": {
 								"liker_ordinal": {
-									"type": "integer"
+									"type": "string"
 								},
 								"post_id": {
 									"type": "string"
@@ -19197,7 +19233,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.11",
+				"version": "0.1.13",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",
@@ -19622,7 +19658,7 @@
 				},
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-				"version": "0.1.24",
+				"version": "0.1.26",
 				"display_name": "Muse (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -20971,7 +21007,7 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.64",
+				"version": "0.1.66",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
@@ -21306,7 +21342,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.20",
+				"version": "0.1.22",
 				"display_name": "Perplexity (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -21707,7 +21743,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.14",
+				"version": "0.1.16",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -22829,7 +22865,7 @@
 				},
 				"connector_key": "reddit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/reddit",
-				"version": "0.4.22",
+				"version": "0.4.24",
 				"display_name": "Reddit",
 				"brand": {
 					"icon": "icon.svg",
@@ -25676,7 +25712,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.19",
+				"version": "0.1.21",
 				"display_name": "Slack (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -26872,7 +26908,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.70",
+				"version": "0.1.73",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
@@ -27072,7 +27108,7 @@
 							"type": "object",
 							"properties": {
 								"id": {
-									"type": ["string", "null"]
+									"type": "string"
 								},
 								"identity_unresolved": {
 									"type": "boolean"
@@ -27377,7 +27413,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.36",
+				"version": "0.1.37",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -27689,10 +27725,19 @@
 							"fields": true,
 							"resources": true
 						},
-						"consent_time_field": "friend_since",
+						"consent_time_field": "friend_since_at",
 						"required": false,
 						"coverage_strategy": "full_inventory",
 						"freshness_strategy": "scheduled_window",
+						"query": {
+							"aggregations": {
+								"count": true,
+								"group_by_time": ["friend_since_at"]
+							},
+							"range_filters": {
+								"friend_since_at": ["gte", "gt", "lte", "lt"]
+							}
+						},
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -27711,9 +27756,14 @@
 									"x_pdpp_role": "secondary"
 								},
 								"friend_since": {
+									"type": ["integer", "null"],
+									"description": "Unix epoch seconds, as returned by Steam's GetFriendList. Not named *_at because it is raw epoch seconds, not ISO-8601 (see the profile stream's timecreated/lastlogoff for the same convention). Null when Steam sends no value."
+								},
+								"friend_since_at": {
 									"x_pdpp_role": "event-time",
-									"type": "integer",
-									"description": "Unix epoch seconds, as returned by Steam's GetFriendList. Not named *_at because it is raw epoch seconds, not ISO-8601 (see the profile stream's timecreated/lastlogoff for the same convention)."
+									"type": ["string", "null"],
+									"format": "date-time",
+									"description": "When the friendship began, as an RFC 3339 time derived from friend_since. Null when Steam reports 0 or no value."
 								},
 								"persona_name": {
 									"type": ["string", "null"],
@@ -27995,7 +28045,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.62",
+				"version": "0.1.64",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -28195,7 +28245,7 @@
 				},
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-				"version": "0.3.25",
+				"version": "0.3.27",
 				"display_name": "TikTok (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -29347,7 +29397,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.37",
+				"version": "0.2.38",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -29419,7 +29469,7 @@
 						},
 						"display": {
 							"label": "Your USAA accounts",
-							"detail": "Account names, types, last-four, and open/closed status. Current and historical balances are in the daily `account_stats` stream."
+							"detail": "Your account names, types, last four digits, and whether each account is open or closed."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -29464,7 +29514,7 @@
 						"description": "Daily balance snapshot for each USAA account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
 						"display": {
 							"label": "Your USAA account balances (daily)",
-							"detail": "Daily snapshot of balance and available balance (cents). Each record covers one calendar day for one account."
+							"detail": "A daily record of the balance and available balance for each of your accounts."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -29533,7 +29583,7 @@
 						},
 						"display": {
 							"label": "Your USAA transactions",
-							"detail": "Date, signed amount in cents, cleaned payee name, original statement description, USAA-assigned category, check number (parsed from original description), and running balance when available. Pending transactions included if visible."
+							"detail": "The date, amount, payee, category, and running balance for money moving in and out of your accounts."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -29668,7 +29718,7 @@
 						},
 						"display": {
 							"label": "Your USAA statements",
-							"detail": "Monthly statements across all accounts: document title, delivery date, and account reference. PDF download URL, local path, and content hash are populated when blob hydration has run; otherwise null."
+							"detail": "Your monthly statements and, when a copy has been downloaded, the saved statement file for each one."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -29750,13 +29800,13 @@
 					{
 						"name": "inbox_messages",
 						"required": true,
-						"description": "Bank-generated messages in the USAA secure inbox.",
+						"description": "Messages in your USAA secure inbox, stored as subject, date, status and preview only; full message bodies are not stored.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
 						"display": {
 							"label": "Your USAA inbox",
-							"detail": "Messages from USAA (statement alerts, new documents, service notices). Read/unread status and previews captured; full message bodies deferred."
+							"detail": "The subject, date, read or unread status, and a short preview of each message in your USAA inbox, without the full message."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -29815,7 +29865,7 @@
 						},
 						"display": {
 							"label": "Your credit card billing details",
-							"detail": "For each USAA-issued credit card: nickname, credit limit, APRs, and card holder names. Current and historical balances, available credit, rewards, and minimum-payment status are in the daily `credit_card_billing_stats` stream."
+							"detail": "For each of your USAA credit cards, its nickname, credit limit, interest rates, and card holder names."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -29878,7 +29928,7 @@
 						"description": "Daily per-cycle billing snapshot for each credit card, keyed by {card_id}:{YYYY-MM-DD} (UTC). One record per card per calendar day; re-running on the same day with the same values is idempotent. Preserves a balance/rewards/billing-status time series without creating false entity-version churn on the credit_card_billing stream.",
 						"display": {
 							"label": "Your credit card balances (daily)",
-							"detail": "Daily snapshot of current balance, available credit, cash rewards (cents), and the cycle billing status / minimum-payment-met flag. Each record covers one calendar day for one card."
+							"detail": "A daily record of each credit card's balance, available credit, cash rewards, and payment status."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -30758,7 +30808,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.21",
+				"version": "0.1.23",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
@@ -32519,7 +32569,7 @@
 				},
 				"connector_key": "x-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-				"version": "0.1.33",
+				"version": "0.1.35",
 				"display_name": "X (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -34642,7 +34692,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.67",
+				"version": "0.2.69",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",

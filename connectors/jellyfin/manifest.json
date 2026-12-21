@@ -9,7 +9,7 @@
 	},
 	"connector_key": "jellyfin",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-	"version": "0.2.33",
+	"version": "0.2.34",
 	"display_name": "Jellyfin",
 	"brand": {
 		"icon": "icon.svg",
@@ -140,10 +140,10 @@
 		},
 		{
 			"name": "items",
-			"description": "Items (content) across all Jellyfin libraries. Includes movies, TV episodes, music tracks, photos, etc. One record per item with current playback state (LastPlayedDate, PlayCount, and Played when UserData is available; null means unavailable). Does not include session-level watch history—use PlaybackReporting plugin for that if available on your instance.",
+			"description": "Every item in each Jellyfin library, at every level: movies, series, seasons, TV episodes, music folders, albums, tracks, photos, etc. One record per item, copied once even when more than one library or view contains it, with the parent links Jellyfin reports (parent_id, series_id, season_id, album_id) and current playback state (LastPlayedDate, PlayCount, and Played when UserData is available; null means unavailable). Does not include session-level watch history—use PlaybackReporting plugin for that if available on your instance.",
 			"display": {
 				"label": "Your Jellyfin items",
-				"detail": "Item names, types, library, playback state (LastPlayedDate, PlayCount, Played when available), genres, release date, and external provider IDs (IMDb, TVDB, TMDB). Includes a relative cover-art URL when Jellyfin provides a primary-image tag; this connector does not upload media blobs."
+				"detail": "Everything in your libraries, including films, series, episodes, albums and tracks, with what you have watched or played."
 			},
 			"semantics": "mutable_state",
 			"schema": {
@@ -191,6 +191,22 @@
 					},
 					"production_year": {
 						"type": ["integer", "null"]
+					},
+					"parent_id": {
+						"type": ["string", "null"],
+						"description": "Id of the item's immediate parent in Jellyfin (for example an episode's season, a track's album, or a top-level item's library), or null when Jellyfin does not report one."
+					},
+					"series_id": {
+						"type": ["string", "null"],
+						"description": "Id of the series an episode or season belongs to, or null for items that are not part of a series or when Jellyfin does not report one."
+					},
+					"season_id": {
+						"type": ["string", "null"],
+						"description": "Id of the season an episode belongs to, or null for items that are not episodes or when Jellyfin does not report one."
+					},
+					"album_id": {
+						"type": ["string", "null"],
+						"description": "Id of the album a track belongs to, or null for items that are not tracks or when Jellyfin does not report one."
 					}
 				},
 				"required": ["id", "name", "library_id", "played", "play_count"]
