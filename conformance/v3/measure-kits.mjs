@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { baselineFormat, compareToBaseline, connectorOutputs, readJson, recordBaseline } from "./connector-baseline.mjs";
+import { baselineFormat, compareToBaseline, connectorOutputs, readJson, recordBaseline, runReceiptProblem } from "./connector-baseline.mjs";
 
 const baselinePath = fileURLToPath(new URL("../connector-baseline.json", import.meta.url));
 
@@ -22,16 +22,36 @@ export function tally(rows) {
   return result;
 }
 
-export function refusalLines(log) {
-  const out = [];
-  let block = false;
-  for (const line of log.split("\n")) {
-    if (/^Refused /u.test(line) || / is refused/u.test(line)) { out.push(line); block = /^Refused /u.test(line); continue; }
-    if (block && /^  - /u.test(line)) { out.push(line); continue; }
-    block = false;
-  }
-  return out.slice(0, 40);
+const known = (value, choices) => choices.includes(value) ? value : undefined;
+const pin = (value) => typeof value === "string" && /^[0-9a-f]{40}$/u.test(value) ? value : undefined;
+
+export function publicRunReceipt(run, planned) {
+  if (!run) return undefined;
+  const declarationDigest = typeof run.digests?.declaration === "string" &&
+    /^sha256:[0-9a-f]{64}$/u.test(run.digests.declaration) ? run.digests.declaration : undefined;
+  return {
+    format: known(run.format, ["pdpp-run/1"]),
+    status: known(run.status, ["complete", "failed", "refused", "running"]),
+    executor: known(run.executor, ["declaration", "collection-and-declarations"]),
+    exit: Number.isSafeInteger(run.exit) ? run.exit : undefined,
+    partial: typeof run.partial === "boolean" ? run.partial : undefined,
+    suite: pin(run.suite?.revision),
+    product: pin(run.subject?.pins?.product),
+    built: pin(run.built?.reported?.product),
+    cleanup: run.cleanup?.ok === true,
+    declarationDigest,
+    subject: {
+      id: typeof run.subject?.id === "string" && /^[a-z0-9][a-z0-9-]*$/u.test(run.subject.id) ? run.subject.id : undefined,
+      // Version comes from the plan only after the suite's exact declaration digest binds it.
+      version: declarationDigest && declarationDigest === planned.declarationDigest ? planned.version : undefined,
+    },
+  };
 }
+
+export function refusalReason(exit) {
+  return exit === 64 ? { code: "suite-intake-refused", exit } : undefined;
+}
+
 
 function batch([kits, index, suite, scratch, output]) {
   const plan = read(join(kits, "plan.json"));
@@ -44,7 +64,10 @@ function batch([kits, index, suite, scratch, output]) {
   const status = [];
   mkdirSync(scratch, { recursive: true });
   mkdirSync(output, { recursive: true });
+  const connectors = new Map(plan.connectors.map((planned) => [planned.name, planned]));
   for (const name of names) {
+    const planned = connectors.get(name);
+    if (!planned) throw new Error("Connector missing from batch plan");
     if (!/^[a-z0-9][a-z0-9-]*$/u.test(name)) throw new Error("Unexpected connector key");
     const raw = join(scratch, name);
     const publicDir = join(output, name);
@@ -61,35 +84,33 @@ function batch([kits, index, suite, scratch, output]) {
     } finally {
       closeSync(descriptor);
     }
-    let counts, roles, receipt;
+    let counts, roles, receipt, complete = false;
     try {
       const run = found(join(raw, "run.json"));
-      const records = found(join(raw, "records.json"));
-      receipt = run && { status: run.status, executor: run.executor, suite: run.suite?.revision,
-        product: run.subject?.pins?.product, built: run.built?.reported?.product, cleanup: run.cleanup?.ok === true };
-      if (Array.isArray(records?.rows)) {
-        const rows = records.rows.map(({ id, role, verdict, reasons, cases }) => ({ id, role, verdict, reasons, cases }));
-        counts = tally(rows);
-        roles = Object.fromEntries([...new Set(rows.map(({ role }) => role))].map((role) =>
-          [role, tally(rows.filter((row) => row.role === role))]));
-        write(join(publicDir, "records.json"), { format: records.format, counts, rows });
-      }
-      const assessment = join(raw, "executor", "assessment.json");
-      if (existsSync(assessment)) copyFileSync(assessment, join(publicDir, "assessment.json"));
-      const collect = found(join(raw, "executor", "collect", "summary.json"));
-      if (Array.isArray(collect)) {
-        write(join(publicDir, "collect-summary.json"), collect.map(({ run, clean }) =>
-          ({ run, clean: clean && { exit: clean.exit, status: clean.status, records: clean.records } })));
+      receipt = publicRunReceipt(run, planned);
+      if ([0, 1, 2].includes(exit) && !runReceiptProblem(receipt, exit, planned) && receipt.product === product) {
+        const records = found(join(raw, "records.json"));
+        if (Array.isArray(records?.rows)) {
+          const rows = records.rows.map(({ id, role, verdict, reasons, cases }) => ({ id, role, verdict, reasons, cases }));
+          counts = tally(rows);
+          roles = Object.fromEntries([...new Set(rows.map(({ role }) => role))].map((role) =>
+            [role, tally(rows.filter((row) => row.role === role))]));
+          write(join(publicDir, "records.json"), { format: records.format, counts, rows });
+          const assessment = join(raw, "executor", "assessment.json");
+          if (existsSync(assessment)) copyFileSync(assessment, join(publicDir, "assessment.json"));
+          const collect = found(join(raw, "executor", "collect", "summary.json"));
+          if (Array.isArray(collect)) {
+            write(join(publicDir, "collect-summary.json"), collect.map(({ run, clean }) =>
+              ({ run, clean: clean && { exit: clean.exit, status: clean.status, records: clean.records } })));
+          }
+          complete = true;
+        }
       }
     } catch {
       // A corrupt or incomplete output is not evidence of a pass; still publish this connector's receipt.
     }
-    const complete = receipt?.status === "complete" && receipt?.cleanup === true &&
-      receipt?.product === product && receipt?.built === product &&
-      receipt?.suite === read(join(kits, name, "parameters.json")).subject.pins.suite && counts !== undefined;
-    // Only the suite's own refusal lines are public; the rest of the log stays on the runner.
-    const refused = exit === 64 ? refusalLines(readFileSync(join(scratch, name + ".log"), "utf8")) : undefined;
-    write(join(publicDir, "receipt.json"), { name, exit, complete, counts, roles, receipt, refused });
+    // Mixed stdout/stderr is runner-private; expose only the structured exit classification.
+    write(join(publicDir, "receipt.json"), { name, exit, complete, counts, roles, receipt, refusal: refusalReason(exit) });
     status.push(exit <= 2 && !complete ? 70 : exit);
   }
   return priority(status);
@@ -112,10 +133,10 @@ export function result([kits, parts, baseline = baselinePath]) {
     lines.push(`| ${name} | ${version} | ${code ?? "—"} | ${state}${row?.complete ? "" : " (no complete receipt)"} | ${row?.counts?.pass ?? "—"} | ${row?.counts?.fail ?? "—"} | ${row?.counts?.["not-run"] ?? "—"} | ${row?.receipt?.executor ?? "—"} |`);
   }
   const refusals = plan.connectors.flatMap(({ name }) => {
-    const refused = outputs.get(name)?.receipt?.refused;
-    return Array.isArray(refused) ? refused.map((line) => name + ": " + line) : [];
+    const refusal = refusalReason(outputs.get(name)?.receipt?.exit);
+    return refusal ? [name + ": " + refusal.code + " (exit " + refusal.exit + ")"] : [];
   });
-  if (refusals.length) lines.push("", "Suite refusals:", "", "```", ...refusals.slice(0, 200), "```");
+  if (refusals.length) lines.push("", "Suite refusals:", "", ...refusals.map((line) => "- " + line));
   lines.push("", "No collect fixture: " + (plan.connectors.filter(({ collects }) => !collects).map(({ name }) => name).join(", ") || "none"));
   lines.push("", "Lagging published subjects: " + (plan.problems.missing.map(({ connector_key, version }) => connector_key + " (manifest " + version + ")").join(", ") || "none"));
   lines.push("", "Shared declaration digests: " + (plan.problems.shared.map(({ connector_keys, digest }) => connector_keys.join(" / ") + " (" + digest + ")").join("; ") || "none"));

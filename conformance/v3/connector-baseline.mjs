@@ -24,6 +24,27 @@ function index(rows, { allowed = verdicts, allowEmpty = false } = {}) {
   return value;
 }
 
+export function runReceiptProblem(run, exit, planned) {
+  if (run?.format !== "pdpp-run/1") return "missing or unsupported run receipt";
+  if (run.exit !== exit) return "recorded run exit does not match suite exit";
+  if (run.partial !== false) return "recorded run is partial or does not say";
+  if (run.status !== "complete" || run.cleanup !== true) return "recorded run or cleanup is incomplete";
+  const executor = planned.collects ? "collection-and-declarations" : "declaration";
+  if (run.executor !== executor) return "recorded run executor does not match the planned connector kit";
+  if (typeof planned.version !== "string" || !planned.version ||
+      !/^sha256:[0-9a-f]{64}$/u.test(planned.declarationDigest ?? "") ||
+      run.subject?.id !== planned.name || run.subject?.version !== planned.version ||
+      run.declarationDigest !== planned.declarationDigest) {
+    return "recorded run subject does not match the planned connector and version";
+  }
+  if (!/^[0-9a-f]{40}$/u.test(planned.suite ?? "") || run.suite !== planned.suite) {
+    return "recorded run suite does not match the plan";
+  }
+  if (!/^[0-9a-f]{40}$/u.test(run.product ?? "") || run.built !== run.product) {
+    return "recorded run build does not match its product pin";
+  }
+}
+
 export function connectorOutputs(plan, parts) {
   const names = new Set(plan.connectors.map(({ name }) => name));
   const results = new Map();
@@ -35,7 +56,8 @@ export function connectorOutputs(plan, parts) {
       batchOf.set(name, i);
     }
   }
-  for (const { name } of plan.connectors) {
+  for (const planned of plan.connectors) {
+    const { name } = planned;
     let receipt;
     try {
       if (!batchOf.has(name)) throw new Error("no planned batch");
@@ -44,6 +66,8 @@ export function connectorOutputs(plan, parts) {
       if (receipt?.name !== name) throw new Error("receipt connector does not match");
       if (![0, 1, 2].includes(receipt.exit)) throw new Error("unexpected suite exit " + receipt.exit);
       if (receipt.complete !== true) throw new Error("incomplete receipt");
+      const problem = runReceiptProblem(receipt.receipt, receipt.exit, planned);
+      if (problem) throw new Error(problem);
       const { rows } = readJson(join(dir, "records.json"));
       const records = index(rows);
       const counts = { pass: 0, fail: 0, "not-run": 0 };

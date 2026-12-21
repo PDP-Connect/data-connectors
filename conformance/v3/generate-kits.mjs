@@ -1,5 +1,6 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
+import { createHash } from "node:crypto";
 import { chmodSync, cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,7 +55,10 @@ function generatedKit(out, subject, baseDeclaration, parameters) {
     mkdirSync(dirname(join(dir, inputs)), { recursive: true });
     cpSync(join(baseDir, inputs), join(dir, inputs), { recursive: true });
   }
-  return { name: subject.name, version: subject.version, digest: subject.digest, collects: !!kit.parameters.collect };
+  // The suite records the SHA-256 of these exact declaration bytes, including product.version.
+  const declarationDigest = "sha256:" + createHash("sha256").update(readFileSync(join(dir, "declaration.json"))).digest("hex");
+  return { name: subject.name, version: subject.version, digest: subject.digest, declarationDigest,
+    suite: kit.parameters.subject.pins.suite, collects: !!kit.parameters.collect };
 }
 
 function main([destination, connector, ...extra]) {
