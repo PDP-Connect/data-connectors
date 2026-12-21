@@ -18,6 +18,6 @@ The CI gate compares each connector's public records with the reviewed `conforma
 
 To record or refresh the baseline, download and extract `connector-kits` and all `conformance-batch-*` artifacts from the **same trusted full run** into `kits` and `parts/conformance-batch-*` respectively. Run the command below (replace the example run ID), review the changes and existing failures, then move the file to `conformance/connector-baseline.json` and commit it. The recorder never overwrites a file or accepts partial results. Do not re-record from a pull request to hide an unexplained regression; CI never records baselines.
 
-    node conformance/v3/measure-kits.mjs record-baseline kits parts connector-baseline.next.json 50728297055
+    node conformance/v3/measure-kits.mjs record-baseline kits parts connector-baseline.next.json 50730115934
 
-For initial rollout, commit the recorded baseline with the gate; without it the check deliberately fails closed.
+This command also writes `RESULTS.md` beside the candidate JSON, using the same checked receipts. Review the pair, then commit the JSON as `conformance/connector-baseline.json` and the generated Markdown as `conformance/RESULTS.md`. Use a fresh output directory when regenerating so neither file is overwritten. For first publication, use a complete run with the current receipt format, then remove the first-publication note in the repository README. Do not hand-write the result. Without a baseline, the check deliberately fails closed.

@@ -1,6 +1,6 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -11,6 +11,9 @@ const recordPart = (value) => typeof value === "string" && value.trim().length >
 
 // The gate reads only passes and fails, so the baseline keeps only those (an absent record is neither).
 const baselineVerdicts = new Set(["pass", "fail"]);
+// Public protocol reason codes only; never render a diagnostic or raw log line.
+const reasonCode = /^[a-z][a-z0-9-]*(?::[a-zA-Z0-9._-]+)*$/u;
+const coreRevisionPattern = /^v[0-9]+\.[0-9]+\.[0-9]+$/u;
 
 function index(rows, { allowed = verdicts, allowEmpty = false } = {}) {
   if (!Array.isArray(rows) || (rows.length === 0 && !allowEmpty)) throw new Error("missing or empty records");
@@ -75,7 +78,10 @@ export function connectorOutputs(plan, parts) {
       if (Object.keys(counts).some((key) => receipt.counts?.[key] !== counts[key])) {
         throw new Error("receipt counts do not match record rows");
       }
-      results.set(name, { receipt, records });
+      const notRunReasons = [...new Set(rows.filter(({ verdict }) => verdict === "not-run")
+        .flatMap(({ reasons }) => Array.isArray(reasons) ? reasons : [])
+        .filter((code) => typeof code === "string" && code.length <= 100 && reasonCode.test(code)))].sort();
+      results.set(name, { receipt, records, notRunReasons });
     } catch (error) {
       const reason = error.code === "ENOENT" ? (receipt ? "missing records" : "missing receipt") :
         error instanceof SyntaxError ? "malformed receipt or records JSON" : error.message;
@@ -93,7 +99,44 @@ function recordsFor(rows) {
   });
 }
 
-export function recordBaseline(outputs, destination, sourceRun) {
+function renderResults(outputs, { suite, sourceRun, coreRevision }) {
+  if (!coreRevisionPattern.test(coreRevision ?? "")) throw new Error("one generated kit Core text revision is required");
+  const rows = [], totals = { pass: 0, fail: 0, "not-run": 0 };
+  const finished = [];
+  for (const [name, { receipt, notRunReasons }] of [...outputs].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+    const run = receipt.receipt;
+    const { pass, fail, "not-run": notRun } = receipt.counts;
+    totals.pass += pass;
+    totals.fail += fail;
+    totals["not-run"] += notRun;
+    if (run.finished && Number.isFinite(Date.parse(run.finished))) finished.push(run.finished);
+    const reasonList = notRunReasons?.length ? notRunReasons.map((code) => "\u0060" + code + "\u0060").join(", ") :
+      notRun ? "No reason code recorded" : "—";
+    const version = /^[a-zA-Z0-9.+-]+$/u.test(run.subject.version) ? run.subject.version : "Version not displayable";
+    rows.push("| " + name + " | " + version + " | " + pass + " | " + fail + " | " + notRun + " | " + reasonList + " |");
+  }
+  const source = "[CI run " + sourceRun + "](https://github.com/PDP-Connect/data-connectors/actions/runs/" + sourceRun + ")";
+  const dates = finished.map((time) => new Date(time).toISOString().slice(0, 10)).sort();
+  const date = dates.length === outputs.size ? (dates[0] === dates.at(-1) ? dates[0] + " UTC" :
+    dates[0] + " to " + dates.at(-1) + " UTC") : "See " + source + " (older receipts omit timestamps)";
+  return [
+    "# Measured PDPP connector conformance", "",
+    "- Suite revision: `" + suite + "`",
+    "- Core text: [" + coreRevision + " frozen text](https://github.com/PDP-Connect/pdpp/blob/" + suite + "/packages/conformance-suite/spec/spec-core.md)",
+    "- Source: " + source,
+    "- Measurement completed: " + date,
+    "",
+    "Across " + outputs.size + " connector kits: **" + totals.pass + " pass, " + totals.fail + " fail, " + totals["not-run"] + " not run.**",
+    "",
+    "These are scoped observations, chiefly about published declarations. Not-run and not-applicable records are not passes; roles outside the kit are not assessed. A declaration check does not mean the connector ran.",
+    "",
+    "| Connector | Published version | Pass | Fail | Not run | Not-run reason codes |",
+    "| --- | --- | ---: | ---: | ---: | --- |",
+    ...rows, "",
+  ].join("\n");
+}
+
+export function recordBaseline(outputs, destination, sourceRun, report) {
   if (!/^[0-9]+$/u.test(sourceRun ?? "")) throw new Error("expected the GitHub Actions source run ID");
   const entries = [];
   const suites = new Set();
@@ -104,9 +147,21 @@ export function recordBaseline(outputs, destination, sourceRun) {
   }
   const [suite] = suites;
   if (suites.size !== 1 || !/^[0-9a-f]{40}$/u.test(suite ?? "")) throw new Error("receipts must name one suite revision");
-  writeFileSync(destination, JSON.stringify({
+  const baseline = JSON.stringify({
     format: baselineFormat, sourceRun, suite, connectors: Object.fromEntries(entries),
-  }, null, 2) + "\n", { flag: "wx" });
+  }, null, 2) + "\n";
+  const markdown = report && renderResults(outputs, { suite, sourceRun, coreRevision: report.coreRevision });
+  if (report && existsSync(report.path)) throw new Error("Results file already exists: choose a fresh output directory");
+  writeFileSync(destination, baseline, { flag: "wx" });
+  if (report) {
+    try {
+      writeFileSync(report.path, markdown, { flag: "wx" });
+    } catch (error) {
+      // Do not leave a newly recorded baseline without its paired report.
+      unlinkSync(destination);
+      throw error;
+    }
+  }
 }
 
 export function compareToBaseline(outputs, baseline) {

@@ -1,8 +1,9 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { baselineFormat, compareToBaseline, connectorOutputs, readJson, recordBaseline, runReceiptProblem } from "./connector-baseline.mjs";
 
@@ -39,6 +40,8 @@ export function publicRunReceipt(run, planned) {
     product: pin(run.subject?.pins?.product),
     built: pin(run.built?.reported?.product),
     cleanup: run.cleanup?.ok === true,
+    finished: typeof run.finished === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u.test(run.finished) ?
+      run.finished : undefined,
     declarationDigest,
     subject: {
       id: typeof run.subject?.id === "string" && /^[a-z0-9][a-z0-9-]*$/u.test(run.subject.id) ? run.subject.id : undefined,
@@ -157,12 +160,31 @@ export function result([kits, parts, baseline = baselinePath]) {
   else process.stdout.write(summary);
   return comparison.errors.length ? 70 : comparison.regressions.length ? 1 : 0;
 }
+export function captureBaseline(kits, parts, destination, sourceRun) {
+  const plan = read(join(kits, "plan.json"));
+  const outputs = connectorOutputs(plan, parts);
+  const coreRevisions = new Set();
+  for (const [name, { records, reason }] of outputs) {
+    if (!records) throw new Error(name + ": " + reason);
+    const planned = plan.connectors.find((entry) => entry.name === name);
+    const declaration = readFileSync(join(kits, name, "declaration.json"), "utf8");
+    const digest = "sha256:" + createHash("sha256").update(declaration).digest("hex");
+    if (digest !== planned.declarationDigest) throw new Error("Generated declaration does not match receipt for " + name);
+    coreRevisions.add(JSON.parse(declaration).coreRevision);
+  }
+  if (coreRevisions.size !== 1) throw new Error("connector kit declarations must name one Core text");
+  recordBaseline(outputs, destination, sourceRun, {
+    path: join(dirname(resolve(destination)), "RESULTS.md"),
+    coreRevision: [...coreRevisions][0],
+  });
+}
+
 const [mode, ...args] = process.argv.slice(2);
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   if (mode === "record-baseline") {
     const [kits, parts, destination, sourceRun] = args;
     if (args.length !== 4) throw new Error("usage: record-baseline <kits> <parts> <new-baseline-path> <source-run-id>");
-    recordBaseline(connectorOutputs(read(join(kits, "plan.json")), parts), destination, sourceRun);
+    captureBaseline(kits, parts, destination, sourceRun);
   } else {
     process.exitCode = mode === "batch" ? batch(args) : mode === "result" ? result(args) : 64;
   }

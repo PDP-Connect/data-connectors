@@ -2,6 +2,10 @@
 
 This repository holds connectors that collect a person's own data from a platform, such as an API, a signed-in website or an exported file, and emit it as records in the format of the [PDPP Collection Profile](docs/spec/collection-profile.md). Each connector is a directory in `connectors/`. The runtime and tools they share are in `packages/polyfill-connectors/`.
 
+## PDPP conformance
+
+The suite measures each published connector's declaration separately. A published-declaration check does not mean the connector collected records, and not-run rules are not passes. See the [measured results](conformance/RESULTS.md) or [run the checks](conformance/HOW-TO-RUN.md). The results page is added from the next complete CI run; the run instructions work before that first publication.
+
 ## Contribute a connector
 
 1. Follow [AUTHORING.md](AUTHORING.md). It takes you from install to an open PR, step by step, and says how to choose each manifest setting.
