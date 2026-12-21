@@ -5075,3 +5075,47 @@ test("tiktok: a videos list longer than one run keeps its checkpoint and the nex
 	assert.ok(!all.includes(tail[0]) && all.length === 200);
 	assert.deepEqual(second.result.errors, []);
 });
+
+test("tiktok: a collection longer than one run keeps its checkpoint and the next run resumes below it", {
+	timeout: 300_000,
+}, async () => {
+	const fx = await import("./fixtures/tiktok.mjs");
+	const built = await buildPageshim({
+		connector: "tiktok",
+		outfile: join(out, "tiktok-collections-resume.js"),
+	});
+	const scopes = ["tiktok.favorite_collections", "tiktok.collection_items"];
+	const ids = (scope) => (scope?.records ?? []).map((record) => record.id);
+	const first = await runHarness({
+		bundle: built.outfile,
+		fixtures: fx.tiktokLongCollectionFixtures,
+		scopes,
+		timerScale: 0.01,
+		gotoDelayMs: 20,
+	});
+	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+	assert.equal(ids(first.result["tiktok.collection_items"]).length, 200);
+	// The cut is a partial collection, and its checkpoint is kept because the
+	// stop is a _deferred retry_by_runtime skip.
+	assert.deepEqual(first.result.errors.map((e) => e.scope), ["tiktok.collection_items"]);
+	assert.equal(first.result.errors[0].errorClass, "partial");
+	assert.ok(first.states["tiktok.collection_items"]?.resume?.collections);
+	const second = await runHarness({
+		bundle: built.outfile,
+		fixtures: fx.tiktokLongCollectionFixtures,
+		scopes,
+		initialState: first.states,
+		timerScale: 0.01,
+		gotoDelayMs: 20,
+	});
+	assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+	// Run 2 reads the newest page again (same stable id), then continues
+	// below run 1's last page: nothing else repeats, nothing is skipped.
+	const all = ids(first.result["tiktok.collection_items"]);
+	const more = ids(second.result["tiktok.collection_items"]);
+	const tail = [];
+	for (let i = 200; i < fx.LONG_COLLECTION_PAGES; i += 1) tail.push(String(800000 + i));
+	assert.deepEqual(more.map((id) => id.split(":").at(-1)), [all[0].split(":").at(-1), ...tail]);
+	assert.deepEqual(second.result.errors, []);
+	assert.equal(second.states["tiktok.collection_items"]?.resume, undefined);
+});

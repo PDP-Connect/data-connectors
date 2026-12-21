@@ -1755,38 +1755,273 @@ export async function collectTikTok(
 	 * MAX_STABLE_READS. A single page is one consistent answer, unless TikTok
 	 * counts more videos than it listed: then it too must read the same twice.
 	 */
+	const collectionPosition = (
+		collection: Collection,
+		cursor: string,
+		headIds: string[],
+		boundaryIds: string[],
+	): TikTokResumePosition => ({
+		v: 1,
+		account: account.id,
+		list: COLLECTION_ITEMS,
+		collection: collection.collectionId,
+		cursor,
+		headIds,
+		boundaryIds,
+	});
+	/** Unreadable entries must fail, never defer past them (walkSaved). */
+	const assertDeferredReadable = (d: ListDeferred): void => {
+		assertComplete(COLLECTION_ITEMS, {
+			read: d.read,
+			total: null,
+			unreadable: d.unreadable,
+			failedFields: d.failedFields,
+		});
+	};
+
+	/**
+	 * Read one collection's videos, resuming a saved per-collection
+	 * position when given (mirrors walkSaved): fresh head first (new
+	 * videos surface, stop at the saved head), then the saved deep
+	 * cursor with the remaining page budget; a rejected deep cursor
+	 * restarts only this collection from the top once. Page-cap or
+	 * request-budget stops return `deferred` with the next position
+	 * and the items read so far instead of throwing. Stable re-reads
+	 * and count settling apply only to a whole-list-from-top complete
+	 * walk; a resumed/deferred walk read its middle in earlier runs.
+	 */
 	const readCollectionItems = async (
 		collection: Collection,
+		prior: TikTokResumePosition | null,
 	): Promise<{
 		confirmed: boolean;
 		entries: number;
 		items: Item[];
 		total: number | null;
+		deferred: TikTokResumePosition | null;
+		resumed: boolean;
 	}> => {
 		let total = collectionItemCount(collection);
+		const path = "/api/collection/item_list/" as const;
+		const base = { collectionId: collection.collectionId };
+		if (prior) {
+			const items: Item[] = [];
+			const have = new Set<string>();
+			const collect = async (item: Item): Promise<void> => {
+				if (have.has(item.id)) return;
+				have.add(item.id);
+				items.push(item);
+			};
+			const seenIds = new Set<string>();
+			let head: WalkResult;
+			try {
+				head = await walkItemList(
+					api,
+					path,
+					base,
+					maxPages,
+					collect,
+					undefined,
+					{
+						seenIds,
+						stopAtIds: new Set(prior.headIds),
+					},
+				);
+			} catch (error) {
+				if (!(error instanceof ListDeferred)) throw error;
+				assertDeferredReadable(error);
+				return {
+					confirmed: false,
+					entries: error.read,
+					items,
+					total,
+					resumed: true,
+					deferred:
+						error.pages === 0
+							? prior
+							: collectionPosition(
+									collection,
+									error.nextCursor,
+									error.headIds.length > 0 ? error.headIds : prior.headIds,
+									error.boundaryIds.length > 0
+										? error.boundaryIds
+										: prior.boundaryIds,
+								),
+				};
+			}
+			assertComplete(COLLECTION_ITEMS, { ...head, total: null });
+			if (head.total !== null) total = Math.max(total ?? 0, head.total);
+			if (!head.stopped) {
+				// Head reached hasMore:false: whole list read, clear position.
+				return {
+					confirmed: false,
+					entries: head.entries,
+					items,
+					total,
+					deferred: null,
+					resumed: false,
+				};
+			}
+			const headIds = head.headIds ?? prior.headIds;
+			const remaining = maxPages - head.pages;
+			if (remaining <= 0) {
+				return {
+					confirmed: false,
+					entries: head.entries,
+					items,
+					total,
+					resumed: true,
+					deferred: collectionPosition(
+						collection,
+						prior.cursor,
+						headIds,
+						prior.boundaryIds,
+					),
+				};
+			}
+			try {
+				const deep = await walkItemList(
+					api,
+					path,
+					base,
+					remaining,
+					collect,
+					undefined,
+					{
+						seenIds,
+						startCursor: prior.cursor,
+					},
+				);
+				assertComplete(COLLECTION_ITEMS, { ...deep, total: null });
+				return {
+					confirmed: false,
+					entries: head.entries + deep.entries,
+					items,
+					total,
+					deferred: null,
+					resumed: true,
+				};
+			} catch (error) {
+				if (error instanceof ListDeferred) {
+					assertDeferredReadable(error);
+					return {
+						confirmed: false,
+						entries: head.entries + error.read,
+						items,
+						total,
+						resumed: true,
+						deferred: collectionPosition(
+							collection,
+							error.nextCursor,
+							headIds,
+							error.boundaryIds.length > 0
+								? error.boundaryIds
+								: prior.boundaryIds,
+						),
+					};
+				}
+				const rejected =
+					error instanceof TikTokStop &&
+					(error.stop === "status_error" || error.stop === "unreadable");
+				if (!rejected) throw error;
+				// Rejected saved cursor: restart only this collection
+				// from the top once; other collections' entries untouched.
+				try {
+					const again = await walkItemList(
+						api,
+						path,
+						base,
+						remaining,
+						collect,
+						undefined,
+						{
+							seenIds: new Set<string>(),
+						},
+					);
+					assertComplete(COLLECTION_ITEMS, { ...again, total: null });
+					return {
+						confirmed: false,
+						entries: again.entries,
+						items,
+						total,
+						deferred: null,
+						resumed: true,
+					};
+				} catch (restartError) {
+					if (!(restartError instanceof ListDeferred)) throw restartError;
+					assertDeferredReadable(restartError);
+					return {
+						confirmed: false,
+						entries: restartError.read,
+						items,
+						total,
+						resumed: true,
+						deferred: collectionPosition(
+							collection,
+							restartError.nextCursor,
+							restartError.headIds.length > 0 ? restartError.headIds : headIds,
+							restartError.boundaryIds,
+						),
+					};
+				}
+			}
+		}
 		let previous: string[] | null = null;
 		for (let attempt = 0; attempt < MAX_STABLE_READS; attempt += 1) {
 			const items: Item[] = [];
-			const walk = await walkItemList(
-				api,
-				"/api/collection/item_list/",
-				{ collectionId: collection.collectionId },
-				maxPages,
-				async (item) => {
-					items.push(item);
-				},
-			);
-			// Validate shape and stability before retaining partial records. Totals
-			// are reconciled after safe records are emitted, before hydration.
+			let walk: WalkResult;
+			try {
+				walk = await walkItemList(
+					api,
+					path,
+					base,
+					maxPages,
+					async (item) => {
+						items.push(item);
+					},
+					undefined,
+					{ seenIds: new Set<string>() },
+				);
+			} catch (error) {
+				if (!(error instanceof ListDeferred)) throw error;
+				assertDeferredReadable(error);
+				return {
+					confirmed: false,
+					entries: error.read,
+					items,
+					total,
+					resumed: false,
+					deferred: collectionPosition(
+						collection,
+						error.nextCursor,
+						error.headIds,
+						error.boundaryIds,
+					),
+				};
+			}
 			assertComplete(COLLECTION_ITEMS, { ...walk, total: null });
 			if (walk.total !== null) total = Math.max(total ?? 0, walk.total);
 			const ids = items.map((item) => item.id);
 			const short = total !== null && items.length < total;
 			const entries = walk.entries;
 			if (walk.pages <= 1 && !short)
-				return { confirmed: false, entries, items, total };
+				return {
+					confirmed: false,
+					entries,
+					items,
+					total,
+					deferred: null,
+					resumed: false,
+				};
 			if (previous !== null && sameIds(previous, ids))
-				return { confirmed: true, entries, items, total };
+				return {
+					confirmed: true,
+					entries,
+					items,
+					total,
+					deferred: null,
+					resumed: false,
+				};
 			previous = ids;
 		}
 		throw new TikTokStop(
@@ -1796,12 +2031,17 @@ export async function collectTikTok(
 	};
 
 	/**
-	 * Read, validate, then emit one collection's videos: nothing is emitted for
-	 * a collection whose list is unreadable or carries unsafe text.
+	 * Read, validate, then emit one collection's videos (including the
+	 * part read before a deferral): nothing is emitted for a collection
+	 * whose list is unreadable or carries unsafe text. Returns the
+	 * count emitted and the deferred position, if any.
 	 */
-	const hydrateCollection = async (collection: Collection): Promise<number> => {
-		const { confirmed, entries, items, total } =
-			await readCollectionItems(collection);
+	const hydrateCollection = async (
+		collection: Collection,
+		prior: TikTokResumePosition | null,
+	): Promise<{ count: number; deferred: TikTokResumePosition | null }> => {
+		const { confirmed, entries, items, total, deferred, resumed } =
+			await readCollectionItems(collection, prior);
 		const before = notes.replaced;
 		const records = items.map((item) =>
 			buildCollectionItemRecord(collection.collectionId, item, notes),
@@ -1814,15 +2054,16 @@ export async function collectTikTok(
 		}
 		for (const record of records)
 			await ctx.emitRecord(COLLECTION_ITEMS, record);
-		// A count above the videos read is accepted only for a confirmed walk
-		// (see settleCount); anything else keeps the durable gap.
-		settleCount(COLLECTION_ITEMS, {
-			confirmed,
-			entries,
-			read: items.length,
-			total,
-		});
-		return items.length;
+		// No settle for a deferred or resumed walk: its middle was read
+		// by earlier runs, so this count is not the list's size.
+		if (!deferred && !resumed)
+			settleCount(COLLECTION_ITEMS, {
+				confirmed,
+				entries,
+				read: items.length,
+				total,
+			});
+		return { count: items.length, deferred };
 	};
 
 	interface CollectionsOutcome {
@@ -1943,6 +2184,21 @@ export async function collectTikTok(
 		const gapKeys: string[] = [];
 		const failures: TikTokStop[] = [];
 		let items = 0;
+		// Per-collection resume map, seeded from every validated saved
+		// entry (even collections this run does not target) and merged,
+		// never overwritten: an entry is set on deferral and deleted
+		// only when that collection drains complete.
+		const resumeMap = new Map<string, TikTokResumePosition>();
+		if (ctx.collectionMode !== "full_refresh") {
+			const saved = (ctx.state ?? {})[COLLECTION_ITEMS] as
+				| { resume?: { collections?: Record<string, unknown> } }
+				| undefined;
+			for (const id of Object.keys(saved?.resume?.collections ?? {})) {
+				const entry = parseCollectionResume(ctx.state ?? {}, account.id, id);
+				if (entry) resumeMap.set(id, entry);
+			}
+		}
+		const deferredKeys: string[] = [];
 		if (
 			targets.length > 0 &&
 			!(await ensureCollectionSource(targets, inventory))
@@ -1987,7 +2243,30 @@ export async function collectTikTok(
 				return;
 			}
 			try {
-				items += await hydrateCollection(collection);
+				const prior =
+					ctx.collectionMode === "full_refresh"
+						? null
+						: parseCollectionResume(
+								ctx.state ?? {},
+								account.id,
+								collection.collectionId,
+							);
+				const outcome = await hydrateCollection(collection, prior);
+				items += outcome.count;
+				if (outcome.deferred) {
+					// Deferred is not hydrated and not a DETAIL_GAP. It is
+					// left out of the coverage's required keys too: a
+					// coverage that lists it as uncovered makes the phone
+					// host drop the checkpoint, and the resume entry below
+					// is the only thing that lets the next run continue.
+					// The stream ends deferred (a partial, retryable skip),
+					// which is what keeps it from being called complete.
+					resumeMap.set(collection.collectionId, outcome.deferred);
+					deferredKeys.push(collection.collectionId);
+					requiredKeys.splice(requiredKeys.indexOf(collection.collectionId), 1);
+					return;
+				}
+				resumeMap.delete(collection.collectionId);
 				hydratedKeys.push(collection.collectionId);
 				await recoverGaps(collection.collectionId);
 			} catch (error) {
@@ -2011,7 +2290,12 @@ export async function collectTikTok(
 				await recoverGaps(id);
 				return;
 			}
-			if (requiredKeys.includes(id) || !extraTarget) return;
+			if (
+				requiredKeys.includes(id) ||
+				deferredKeys.includes(id) ||
+				!extraTarget
+			)
+				return;
 			const collection = await extraTarget(id);
 			if (collection instanceof TikTokStop) {
 				requiredKeys.push(id);
@@ -2046,8 +2330,24 @@ export async function collectTikTok(
 		await ctx.emit({
 			type: "STATE",
 			stream: COLLECTION_ITEMS,
-			cursor: { collections: hydratedKeys.length, items },
+			cursor: {
+				collections: hydratedKeys.length,
+				items,
+				...(resumeMap.size > 0
+					? { resume: { collections: Object.fromEntries(resumeMap) } }
+					: {}),
+			},
 		});
+		if (deferredKeys.length > 0) {
+			await ctx.emit({
+				type: "SKIP_RESULT",
+				stream: COLLECTION_ITEMS,
+				reason: "tiktok_list_deferred",
+				message: TIKTOK_LIST_DEFERRED.message,
+				recovery_hint: TIKTOK_LIST_DEFERRED.recovery_hint,
+			});
+			finished.add(COLLECTION_ITEMS);
+		}
 		return null;
 	};
 

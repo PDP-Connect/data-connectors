@@ -232,6 +232,43 @@ export const tiktokLongVideosFixtures = {
 	},
 };
 
+/**
+ * The same page, but the person's one collection holds more videos than one
+ * run reads (the connector reads 200 pages of a list per run): 205 pages of
+ * one video each.
+ */
+export const LONG_COLLECTION_PAGES = 205;
+const longCollectionPage = (index) => ({
+	...collectionItems,
+	itemList: renumber(collectionItems.itemList.slice(0, 1), 800000 + index),
+	hasMore: index < LONG_COLLECTION_PAGES - 1,
+	cursor: String(1781900000000 - (index + 1) * 1000),
+});
+export const tiktokLongCollectionFixtures = {
+	...tiktokFixtures,
+	resolve(raw) {
+		const url = new URL(raw);
+		if (url.pathname === "/api/collection/item_list/") {
+			const q = url.searchParams;
+			if (
+				q.get("aid") === "1988" &&
+				q.get("sourceType") === SOURCE_TYPE &&
+				q.get("collectionId") === COLLECTION.collectionId
+			) {
+				apiRequests.push(`${url.pathname}${url.search}`);
+				const cursor = q.get("cursor");
+				const index =
+					cursor === "0"
+						? 0
+						: Math.round((1781900000000 - Number(cursor)) / 1000);
+				if (index >= 0 && index < LONG_COLLECTION_PAGES)
+					return json(longCollectionPage(index));
+			}
+		}
+		return resolveFixture(raw);
+	},
+};
+
 const STREAMS = [
 	"profile",
 	"videos",
