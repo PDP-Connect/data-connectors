@@ -73,7 +73,8 @@
 		"manifest": {
 			"connector_key": "apple-contacts",
 			"reason_display_messages": {
-				"group_inventory_short": "Your address book has contact groups we couldn't save"
+				"group_inventory_short": "Your address book has contact groups we couldn't save",
+				"contact_unreadable": "One contact could not be read and will be tried again on the next sync."
 			}
 		}
 	},
