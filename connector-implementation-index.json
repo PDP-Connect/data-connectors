@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.39",
+				"version": "0.2.44",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -272,13 +272,48 @@
 									"type": ["string", "null"]
 								},
 								"unit_price": {
-									"type": ["string", "null"]
+									"type": ["string", "null"],
+									"description": "Price of one counted unit, as shown or derived exactly from the line total; null when the page gives no way to derive it without guessing, and for items sold by weight."
 								},
 								"unit_price_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
 									"type": ["integer", "null"]
 								},
+								"line_total": {
+									"type": ["string", "null"],
+									"description": "Amount paid for the whole line, as shown or implied by unit price times quantity; null when unknown."
+								},
+								"line_total_cents": {
+									"x_pdpp_role": "amount",
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
+									"type": ["integer", "null"]
+								},
+								"price_per_weight_unit": {
+									"type": ["string", "null"],
+									"description": "Price per weight_unit for items sold by weight; null otherwise."
+								},
+								"price_per_weight_unit_cents": {
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency_field": "currency",
+									"type": ["integer", "null"]
+								},
+								"weight_quantity": {
+									"type": ["number", "null"],
+									"description": "Weight bought (for example 1.5) for items sold by weight; null otherwise."
+								},
+								"weight_unit": {
+									"type": ["string", "null"],
+									"description": "Unit weight_quantity is in: lb, oz, kg or g; null otherwise."
+								},
+								"currency": {
+									"type": ["string", "null"],
+									"description": "ISO 4217 currency of the item prices, from the Amazon store; null when unknown."
+								},
 								"quantity": {
-									"type": "integer"
+									"type": "integer",
+									"description": "Counted units bought. An item sold by weight is one unit; its weight is in weight_quantity and weight_unit."
 								},
 								"seller": {
 									"type": ["string", "null"],
@@ -320,6 +355,7 @@
 							"range_filters": {
 								"order_date": ["gte", "gt", "lte", "lt"],
 								"unit_price_cents": ["gte", "gt", "lte", "lt"],
+								"line_total_cents": ["gte", "gt", "lte", "lt"],
 								"quantity": ["gte", "gt", "lte", "lt"]
 							},
 							"aggregations": {
@@ -395,24 +431,24 @@
 					}
 				],
 				"reason_display_messages": {
-					"amazon_empty_history_after_prior_orders": "Amazon reported no order history for a year in which we previously collected orders. Your stored orders are retained and untouched. We stopped this run instead of recording an empty history, because a page showing no orders can't prove those orders are gone",
+					"amazon_empty_history_after_prior_orders": "Amazon showed no orders for a year that had orders before, so this run stopped and kept your stored orders",
 					"empty_first_page_without_diagnostics": "The first page came back empty and we couldn't tell why",
 					"item_count_shortfall": "An order lists more items than we could save",
 					"list_page_order_id_not_found": "We skipped some order cards on this page because we couldn't find their order IDs",
 					"empty_first_page_without_terminal_signal": "The first page came back empty with no sign it was really the end",
 					"list_page_navigation_failed": "We couldn't load an orders page, so we stopped before advancing",
-					"list_page_readiness_timeout": "The orders page took too long to load. Try again.",
+					"list_page_readiness_timeout": "The orders page took too long to load, so try again.",
 					"list_page_shape_check_failed": "The page didn't look like we expected",
 					"no_orders_text": "This account shows no orders to import",
-					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages for one year, so some older orders from that year haven't been collected yet. Nothing was lost — that year stays open so a later run can finish it",
+					"older_pages_deferred_page_budget": "Some older orders from one year are not collected yet, and a later run will finish them",
 					"pagination_exhausted": "We reached the end of the available pages",
 					"profile_page_read_failed": "We couldn't read the page to get your account profile",
 					"renderer_diagnostics_failed": "We couldn't inspect an empty orders page, so we stopped before advancing",
 					"selector_drift": "The page layout changed and we couldn't find what we needed",
 					"source_auth_or_challenge": "We need you to sign in or pass a verification check to continue",
 					"unparseable_order_date": "We skipped some orders because their dates couldn't be read",
-					"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read. If you shop on another Amazon store, pick that store and connect again",
-					"amazon_stopped_early": "Amazon stopped showing older orders part way. We kept the orders read so far; connect again later to read the rest"
+					"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read, so pick the store where you shop and connect again",
+					"amazon_stopped_early": "Amazon stopped showing older orders part way, so connect again later to read the rest"
 				}
 			}
 		},
@@ -431,7 +467,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.76",
+				"version": "0.2.89",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -513,7 +549,7 @@
 								},
 								"name_source": {
 									"type": "string",
-									"enum": ["browser_menu", "users_json", "none"]
+									"enum": ["browser_menu", "users_json", "account_api", "none"]
 								},
 								"metadata_status": {
 									"type": "string",
@@ -1105,14 +1141,17 @@
 					}
 				],
 				"reason_display_messages": {
+					"account_profile_unverified": "The exported user could not be matched to the signed-in Claude account. A later run can retry the profile.",
 					"export_pending": "Claude is still preparing your data export. This will finish automatically on a later run.",
+					"export_pending_deferred": "Claude is still preparing your data export. This will finish automatically on a later run.",
 					"no_chat_organization": "No Claude organization with chat access could be found for this account.",
 					"export_request_failed": "Claude couldn't start preparing your data export. This will retry automatically.",
 					"export_rate_limited": "Claude is limiting export requests for this account. No new export is requested before the time Claude gave, or for 24 hours if Claude gave no time.",
 					"export_auth_rejected": "Claude rejected the export request. Sign in to Claude again, then retry.",
+					"export_verification_required": "Claude needs to confirm it's you. Try again, tap Export data, and enter the code Claude emails you.",
 					"export_response_unrecognized": "Claude answered the export request in a format this connector does not recognize. Your existing data was not changed.",
-					"export_part_download_failed": "Part of your Claude data export could not be downloaded (the link may have already been used or expired). A later run downloads the same export again when it can, or requests a new one after 24 hours.",
-					"export_layout_unrecognized": "Your Claude data export arrived in a format this connector does not recognize, so nothing was imported. Your existing data was not changed.",
+					"export_part_download_failed": "Part of your Claude data export could not be downloaded or read. A later run downloads the same export again when it can, or requests a new one after 24 hours.",
+					"export_layout_unrecognized": "Your Claude data export arrived in an unfamiliar format. We couldn't import the archive.",
 					"export_recently_requested": "A Claude data export was requested less than 24 hours ago. To avoid sending you another email, a new export will be requested later.",
 					"export_items_unparseable": "Some items in your Claude data export could not be read and were not imported.",
 					"export_conversation_incomplete": "Some conversations or messages in your Claude data export could not be fully read. Affected data has not been marked as fully imported.",
@@ -1149,8 +1188,8 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.3.31",
-				"display_name": "Claude (Live Session)",
+				"version": "0.4.6",
+				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#D97757"
@@ -1195,7 +1234,7 @@
 				},
 				"mobile": {
 					"pageshim": {
-						"scope_prefix": "claude_live",
+						"scope_prefix": "claude",
 						"login_url": "https://claude.ai/login",
 						"login_message": "Sign in to Claude, then return here.",
 						"collect_export": "collectAnthropicLive",
@@ -1587,6 +1626,316 @@
 						},
 						"coverage_strategy": "full_inventory",
 						"freshness_strategy": "scheduled_window"
+					},
+					{
+						"name": "account_profile",
+						"description": "Claude account name from the signed-in account, the organization's plan label, and the organization read.",
+						"required": false,
+						"display": {
+							"label": "Your Claude account",
+							"detail": "Account name, plan label, and organization identity."
+						},
+						"semantics": "mutable_state",
+						"schema": {
+							"type": "object",
+							"properties": {
+								"id": {
+									"type": "string"
+								},
+								"organization_id": {
+									"type": "string"
+								},
+								"full_name": {
+									"type": ["string", "null"],
+									"x_pdpp_role": "primary-title",
+									"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
+									"description": "Encoded as pdpp-safe-escape-v1: each code unit in U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F-009F or a lone surrogate (U+D800-DFFF not part of a valid pair) is written as a six-character \\uXXXX escape with uppercase hex. A source backslash that starts a \\uXXXX whose code unit is in that set or is U+005C is written \\u005C. All other text, including noncharacters and valid surrogate pairs, is unchanged. To decode, replace each \\uXXXX whose code unit is U+005C or in the escaped set with that code unit. Claude account holder name."
+								},
+								"plan": {
+									"type": ["string", "null"],
+									"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
+									"description": "Encoded as pdpp-safe-escape-v1: each code unit in U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F-009F or a lone surrogate (U+D800-DFFF not part of a valid pair) is written as a six-character \\uXXXX escape with uppercase hex. A source backslash that starts a \\uXXXX whose code unit is in that set or is U+005C is written \\u005C. All other text, including noncharacters and valid surrogate pairs, is unchanged. To decode, replace each \\uXXXX whose code unit is U+005C or in the escaped set with that code unit. Plan label."
+								},
+								"name_source": {
+									"type": "string",
+									"enum": ["browser_menu", "users_json", "account_api", "none"]
+								},
+								"metadata_status": {
+									"type": "string",
+									"enum": [
+										"valid",
+										"absent",
+										"malformed",
+										"ambiguous",
+										"mismatch"
+									]
+								}
+							},
+							"required": [
+								"id",
+								"organization_id",
+								"full_name",
+								"plan",
+								"name_source",
+								"metadata_status"
+							]
+						},
+						"primary_key": ["id"],
+						"query": {
+							"search": {
+								"lexical_fields": ["full_name"]
+							}
+						},
+						"selection": {
+							"fields": true,
+							"resources": false
+						},
+						"incremental": false,
+						"coverage_strategy": "full_inventory",
+						"freshness_strategy": "scheduled_window"
+					},
+					{
+						"name": "projects",
+						"description": "Claude Projects in the signed-in account's chat organization, read live with their documents.",
+						"required": false,
+						"display": {
+							"label": "Your Claude projects",
+							"detail": "Project names, descriptions, create times, associated conversation counts."
+						},
+						"semantics": "mutable_state",
+						"schema": {
+							"type": "object",
+							"properties": {
+								"id": {
+									"type": "string"
+								},
+								"name": {
+									"type": "string",
+									"x_pdpp_role": "primary-title",
+									"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
+									"description": "Encoded as pdpp-safe-escape-v1: each code unit in U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F-009F or a lone surrogate (U+D800-DFFF not part of a valid pair) is written as a six-character \\uXXXX escape with uppercase hex. A source backslash that starts a \\uXXXX whose code unit is in that set or is U+005C is written \\u005C. All other text, including noncharacters and valid surrogate pairs, is unchanged. To decode, replace each \\uXXXX whose code unit is U+005C or in the escaped set with that code unit. Project name. Never truncated. Absent only when the escaped name is over 10000000 characters (the project is still delivered, and the run reports an exceeds_inline_cap count). A project with no name in the source carries the placeholder Untitled project."
+								},
+								"description": {
+									"type": ["string", "null"],
+									"x_pdpp_role": "secondary",
+									"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
+									"description": "Encoded as pdpp-safe-escape-v1: each code unit in U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F-009F or a lone surrogate (U+D800-DFFF not part of a valid pair) is written as a six-character \\uXXXX escape with uppercase hex. A source backslash that starts a \\uXXXX whose code unit is in that set or is U+005C is written \\u005C. All other text, including noncharacters and valid surrogate pairs, is unchanged. To decode, replace each \\uXXXX whose code unit is U+005C or in the escaped set with that code unit. Project description. Never truncated: when the escaped text is over 10000000 characters the field is absent from the record and the run reports an exceeds_inline_cap count."
+								},
+								"create_time": {
+									"type": ["string", "null"],
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
+								},
+								"update_time": {
+									"type": ["string", "null"],
+									"format": "date-time"
+								},
+								"is_archived": {
+									"type": ["boolean", "null"]
+								},
+								"prompt_template": {
+									"type": ["string", "null"],
+									"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
+									"description": "Encoded as pdpp-safe-escape-v1: each code unit in U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F-009F or a lone surrogate (U+D800-DFFF not part of a valid pair) is written as a six-character \\uXXXX escape with uppercase hex. A source backslash that starts a \\uXXXX whose code unit is in that set or is U+005C is written \\u005C. All other text, including noncharacters and valid surrogate pairs, is unchanged. To decode, replace each \\uXXXX whose code unit is U+005C or in the escaped set with that code unit. Project prompt template. Never truncated: when the escaped text is over 10000000 characters the field is absent from the record and the run reports an exceeds_inline_cap count."
+								},
+								"creator": {
+									"type": ["object", "null"],
+									"properties": {
+										"uuid": {
+											"type": "string"
+										},
+										"full_name": {
+											"type": "string",
+											"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
+											"description": "Encoded as pdpp-safe-escape-v1: each code unit in U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F-009F or a lone surrogate (U+D800-DFFF not part of a valid pair) is written as a six-character \\uXXXX escape with uppercase hex. A source backslash that starts a \\uXXXX whose code unit is in that set or is U+005C is written \\u005C. All other text, including noncharacters and valid surrogate pairs, is unchanged. To decode, replace each \\uXXXX whose code unit is U+005C or in the escaped set with that code unit. Creator name. Never truncated: when the escaped text is over 10000000 characters the field is absent from the record and the run reports an exceeds_inline_cap count."
+										}
+									},
+									"additionalProperties": false
+								},
+								"is_private": {
+									"type": ["boolean", "null"]
+								},
+								"is_starter_project": {
+									"type": ["boolean", "null"]
+								},
+								"archived_at": {
+									"type": ["string", "null"],
+									"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
+									"description": "Encoded as pdpp-safe-escape-v1: each code unit in U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F-009F or a lone surrogate (U+D800-DFFF not part of a valid pair) is written as a six-character \\uXXXX escape with uppercase hex. A source backslash that starts a \\uXXXX whose code unit is in that set or is U+005C is written \\u005C. All other text, including noncharacters and valid surrogate pairs, is unchanged. To decode, replace each \\uXXXX whose code unit is U+005C or in the escaped set with that code unit. Archive timestamp as exported. Never truncated: when the escaped text is over 10000000 characters the field is absent from the record and the run reports an exceeds_inline_cap count."
+								},
+								"raw_docs": {
+									"type": "array",
+									"items": {
+										"type": "object",
+										"properties": {
+											"uuid": {
+												"type": "string",
+												"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
+												"description": "Encoded as pdpp-safe-escape-v1: each code unit in U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F-009F or a lone surrogate (U+D800-DFFF not part of a valid pair) is written as a six-character \\uXXXX escape with uppercase hex. A source backslash that starts a \\uXXXX whose code unit is in that set or is U+005C is written \\u005C. All other text, including noncharacters and valid surrogate pairs, is unchanged. To decode, replace each \\uXXXX whose code unit is U+005C or in the escaped set with that code unit. Document id as exported."
+											},
+											"filename": {
+												"type": "string",
+												"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
+												"description": "Encoded as pdpp-safe-escape-v1: each code unit in U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F-009F or a lone surrogate (U+D800-DFFF not part of a valid pair) is written as a six-character \\uXXXX escape with uppercase hex. A source backslash that starts a \\uXXXX whose code unit is in that set or is U+005C is written \\u005C. All other text, including noncharacters and valid surrogate pairs, is unchanged. To decode, replace each \\uXXXX whose code unit is U+005C or in the escaped set with that code unit. Document file name."
+											},
+											"content": {
+												"type": "string",
+												"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
+												"description": "Encoded as pdpp-safe-escape-v1: each code unit in U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F-009F or a lone surrogate (U+D800-DFFF not part of a valid pair) is written as a six-character \\uXXXX escape with uppercase hex. A source backslash that starts a \\uXXXX whose code unit is in that set or is U+005C is written \\u005C. All other text, including noncharacters and valid surrogate pairs, is unchanged. To decode, replace each \\uXXXX whose code unit is U+005C or in the escaped set with that code unit. Document text copy; left out (not cut) when over the inline cap, since the document record holds the full text."
+											},
+											"created_at": {
+												"type": "string",
+												"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
+												"description": "Encoded as pdpp-safe-escape-v1: each code unit in U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F-009F or a lone surrogate (U+D800-DFFF not part of a valid pair) is written as a six-character \\uXXXX escape with uppercase hex. A source backslash that starts a \\uXXXX whose code unit is in that set or is U+005C is written \\u005C. All other text, including noncharacters and valid surrogate pairs, is unchanged. To decode, replace each \\uXXXX whose code unit is U+005C or in the escaped set with that code unit. Created timestamp as exported."
+											},
+											"updated_at": {
+												"type": "string",
+												"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
+												"description": "Encoded as pdpp-safe-escape-v1: each code unit in U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F-009F or a lone surrogate (U+D800-DFFF not part of a valid pair) is written as a six-character \\uXXXX escape with uppercase hex. A source backslash that starts a \\uXXXX whose code unit is in that set or is U+005C is written \\u005C. All other text, including noncharacters and valid surrogate pairs, is unchanged. To decode, replace each \\uXXXX whose code unit is U+005C or in the escaped set with that code unit. Updated timestamp as exported."
+											}
+										},
+										"additionalProperties": false
+									}
+								},
+								"blob_ref": {
+									"type": "object",
+									"description": "The raw source envelope as a Core blob. Absent when the envelope is over the host blob cap (33554432 bytes); the typed record and its children are still complete.",
+									"properties": {
+										"blob_id": {
+											"type": "string"
+										},
+										"mime_type": {
+											"type": "string"
+										},
+										"size_bytes": {
+											"type": "integer"
+										},
+										"sha256": {
+											"type": "string"
+										}
+									},
+									"required": ["blob_id", "mime_type", "size_bytes", "sha256"]
+								}
+							},
+							"required": ["id"]
+						},
+						"primary_key": ["id"],
+						"consent_time_field": "create_time",
+						"selection": {
+							"fields": true,
+							"resources": true
+						},
+						"incremental": false,
+						"query": {
+							"search": {
+								"lexical_fields": ["name", "description"],
+								"semantic_fields": ["description"]
+							},
+							"range_filters": {
+								"create_time": ["gte", "gt", "lte", "lt"],
+								"update_time": ["gte", "gt", "lte", "lt"]
+							},
+							"aggregations": {
+								"count": true,
+								"group_by_time": ["create_time"]
+							}
+						},
+						"coverage_strategy": "full_inventory",
+						"freshness_strategy": "scheduled_window"
+					},
+					{
+						"name": "project_documents",
+						"description": "Documents attached to Claude Projects (project knowledge files), read live. Text too large for this connector to store is left out, never cut.",
+						"required": false,
+						"display": {
+							"label": "Your Claude project documents",
+							"detail": "Filenames and content of documents attached to your Claude projects."
+						},
+						"semantics": "mutable_state",
+						"schema": {
+							"type": "object",
+							"properties": {
+								"id": {
+									"type": "string"
+								},
+								"project_id": {
+									"type": "string"
+								},
+								"filename": {
+									"type": ["string", "null"],
+									"x_pdpp_role": "primary-title",
+									"x_pdpp_text_encoding": "pdpp-safe-escape-v1",
+									"description": "Encoded as pdpp-safe-escape-v1: each code unit in U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F-009F or a lone surrogate (U+D800-DFFF not part of a valid pair) is written as a six-character \\uXXXX escape with uppercase hex. A source backslash that starts a \\uXXXX whose code unit is in that set or is U+005C is written \\u005C. All other text, including noncharacters and valid surrogate pairs, is unchanged. To decode, replace each \\uXXXX whose code unit is U+005C or in the escaped set with that code unit. Document file name. Never truncated: when the escaped text is over 10000000 characters the field is absent from the record and the run reports an exceeds_inline_cap count."
+								},
+								"content": {
+									"type": ["string", "null"],
+									"description": "Encoded as pdpp-safe-escape-v1: each code unit in U+0000-0008, U+000B, U+000C, U+000E-001F, U+007F-009F or a lone surrogate (U+D800-DFFF not part of a valid pair) is written as a six-character \\uXXXX escape with uppercase hex. A source backslash that starts a \\uXXXX whose code unit is in that set or is U+005C is written \\u005C. All other text, including noncharacters and valid surrogate pairs, is unchanged. To decode, replace each \\uXXXX whose code unit is U+005C or in the escaped set with that code unit. Full document text. When the escaped text is over 10000000 characters it is not truncated: content is null and blob_ref holds the full text. When the text cannot be stored (the host has no blob store, or its JSON encoding exceeds 33554432 bytes) content and blob_ref are both absent from the record; the run reports an aggregate count.",
+									"x_pdpp_text_encoding": "pdpp-safe-escape-v1"
+								},
+								"blob_ref": {
+									"type": "object",
+									"description": "Present only when content is null because the document text is over the inline cap. The blob (application/json) is the JSON string of the exact source text, with no pdpp-safe-escape-v1 escaping: JSON.parse(bytes) returns the source text for the content field.",
+									"properties": {
+										"blob_id": {
+											"type": "string"
+										},
+										"mime_type": {
+											"type": "string"
+										},
+										"size_bytes": {
+											"type": "integer"
+										},
+										"sha256": {
+											"type": "string"
+										}
+									},
+									"required": ["blob_id", "mime_type", "size_bytes", "sha256"],
+									"x_pdpp_blob_projects_field": "content",
+									"x_pdpp_blob_codec": "json-string-v1"
+								},
+								"create_time": {
+									"type": ["string", "null"],
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
+								},
+								"update_time": {
+									"type": ["string", "null"],
+									"format": "date-time"
+								}
+							},
+							"required": ["id", "project_id"]
+						},
+						"primary_key": ["id"],
+						"consent_time_field": "create_time",
+						"selection": {
+							"fields": true,
+							"resources": true
+						},
+						"incremental": false,
+						"relationships": [
+							{
+								"name": "project",
+								"stream": "projects",
+								"foreign_key": "project_id",
+								"cardinality": "has_one"
+							}
+						],
+						"query": {
+							"search": {
+								"lexical_fields": ["filename", "content"],
+								"semantic_fields": ["content"]
+							},
+							"range_filters": {
+								"create_time": ["gte", "gt", "lte", "lt"],
+								"update_time": ["gte", "gt", "lte", "lt"]
+							},
+							"aggregations": {
+								"count": true,
+								"group_by_time": ["create_time"]
+							}
+						},
+						"coverage_strategy": "full_inventory",
+						"freshness_strategy": "scheduled_window"
 					}
 				]
 			}
@@ -1606,7 +1955,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.31",
+				"version": "0.1.33",
 				"display_name": "Apple Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -2016,7 +2365,7 @@
 				},
 				"connector_key": "apple-health",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
-				"version": "0.2.16",
+				"version": "0.2.18",
 				"display_name": "Apple Health",
 				"brand": {
 					"icon": "icon.svg",
@@ -3661,7 +4010,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.35",
+				"version": "0.1.38",
 				"display_name": "Apple Photos",
 				"brand": {
 					"icon": "icon.svg",
@@ -3803,6 +4152,9 @@
 					}
 				],
 				"reason_display_messages": {
+					"photo_blob_upload_incomplete": "Some photos could not be uploaded. Retry to upload their bytes.",
+					"photo_blob_upload_needs_attention": "Some photos were rejected during upload and need attention before you retry.",
+					"photo_file_read_incomplete": "Some photo files could not be read. Retry to import them.",
 					"export_not_found": "We couldn't find an export to import",
 					"source_incomplete": "Some files weren't imported because their file type isn't supported"
 				}
@@ -3823,7 +4175,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.18",
+				"version": "0.1.22",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -4098,7 +4450,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.34",
+				"version": "0.2.37",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -4714,7 +5066,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.30",
+				"version": "0.3.39",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -6320,6 +6672,7 @@
 					"pagination_cap_truncated": "There were more ChatGPT results than we could safely page through in one run, so we stopped early",
 					"parse_error": "ChatGPT sent back a response we couldn't read",
 					"shape_check_failed": "The data didn't look like we expected",
+					"owned_list_stalled": "ChatGPT did not finish listing your saved GPTs or shared links, so it will try again",
 					"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again"
 				}
 			}
@@ -6339,7 +6692,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.38",
+				"version": "0.3.41",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -6530,6 +6883,10 @@
 									"type": ["string", "null"],
 									"x_pdpp_role": "primary-title"
 								},
+								"prose": {
+									"type": ["string", "null"],
+									"description": "The text a person would search for: the user's typed prompt or the assistant's text reply. Null for tool calls, tool results, meta and system entries, and compaction summaries."
+								},
 								"timestamp": {
 									"type": ["string", "null"],
 									"format": "date-time",
@@ -6584,7 +6941,7 @@
 									"user_type",
 									"agent_id"
 								],
-								"semantic_fields": ["content"]
+								"semantic_fields": ["prose"]
 							},
 							"range_filters": {
 								"timestamp": ["gte", "gt", "lte", "lt"]
@@ -6696,12 +7053,7 @@
 						],
 						"query": {
 							"search": {
-								"lexical_fields": [
-									"event_type",
-									"hook_name",
-									"content_preview"
-								],
-								"semantic_fields": ["content_preview"]
+								"lexical_fields": ["event_type", "hook_name", "content_preview"]
 							},
 							"range_filters": {
 								"timestamp": ["gte", "gt", "lte", "lt"],
@@ -7440,7 +7792,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.23",
+				"version": "0.3.25",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -7748,8 +8100,7 @@
 						],
 						"query": {
 							"search": {
-								"lexical_fields": ["name", "arguments", "output_preview"],
-								"semantic_fields": ["arguments", "output_preview"]
+								"lexical_fields": ["name", "arguments", "output_preview"]
 							},
 							"range_filters": {
 								"timestamp": ["gte", "gt", "lte", "lt"]
@@ -8318,7 +8669,7 @@
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.10",
+				"version": "0.1.15",
 				"display_name": "COROS (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -8817,7 +9168,7 @@
 					}
 				],
 				"reason_display_messages": {
-					"collection_interrupted": "COROS Training Hub stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
+					"collection_interrupted": "Some COROS records could not be imported. The next sync retries the incomplete period.",
 					"sign_in_required": "COROS Training Hub needs you to sign in again before this can continue.",
 					"source_limit_reached": "This run read as much COROS history as one run allows. The next run continues from where this one stopped.",
 					"source_unreadable": "COROS Training Hub answered with something this connector doesn't recognise, so nothing more was read. COROS may have changed its site; please report this rather than retrying."
@@ -8839,7 +9190,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.28",
+				"version": "0.1.33",
 				"display_name": "Discord (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -9261,7 +9612,7 @@
 					"discord_client_request_not_seen": "The Discord app didn't make a request of its own in time, so nothing could be read safely. Nothing was collected. Discord may have changed its site; please report this if it keeps happening.",
 					"discord_run_limit_reached": "This run reached its safety limit of about 1,000 messages and 25 servers. Everything collected is saved; the next run reads the range again from your newest message and the host skips what it already has.",
 					"discord_servers_skipped": "Some of your servers couldn't be searched this time, usually because search is switched off there or Discord's search index wasn't ready. Everything else was collected normally.",
-					"discord_source_unreadable": "Discord answered in a form this connector doesn't recognise, so nothing more was read. Discord may have changed its site; please report this rather than retrying.",
+					"discord_source_unreadable": "Some Discord data could not be read. If the problem persists, please report it.",
 					"discord_records_unreadable": "Some entries in Discord's answer couldn't be read and were skipped. Everything else was collected normally.",
 					"discord_collection_interrupted": "Discord stopped answering partway through, so some data is missing. What was collected is saved, and the next run reads the range again from your newest message."
 				},
@@ -9298,7 +9649,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.37",
+				"version": "0.2.41",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -9497,6 +9848,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"doordash_orders_response_unreadable": "We couldn't read part of your DoorDash order history, so some orders may be missing. Sync again to retry.",
 					"doordash_orders_response_not_observed": "We couldn't read your DoorDash order history this time. This can mean your account has no orders yet, or that DoorDash changed something on their end — we'll try again on the next scheduled run.",
 					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your DoorDash order history, so older orders haven't been collected yet. Nothing was lost — the next run picks up more history.",
 					"shape_check_failed": "The data didn't look like we expected"
@@ -9518,7 +9870,7 @@
 				},
 				"connector_key": "facebook",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-				"version": "0.1.20",
+				"version": "0.1.25",
 				"display_name": "Facebook",
 				"brand": {
 					"icon": "icon.svg",
@@ -10311,12 +10663,12 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/garmin_browser",
 					"display": {
-						"name": "Garmin (Browser Sign-In)"
+						"name": "Garmin"
 					}
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.17",
+				"version": "0.1.20",
 				"display_name": "Garmin (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -10343,7 +10695,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "high",
 						"background_safe": false,
-						"rationale": "Collection reads the daily summaries, sleep, HRV, training status, activities and daily heart rate that connect.garmin.com loads for the owner's own signed-in session, from inside that page, with the page's own request token; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Garmin's own sign-in page. The first run reads from the start of the grant, or the last 90 days when the grant sets no start, oldest first. Each later run first re-reads recent days and then continues from where the last run stopped. It re-reads the last week of daily summaries, training status and daily heart rate, which Garmin may still be scoring or a watch may still be syncing. It re-reads sleep, HRV and activities from four weeks before the last run's day, so a night or an activity that a watch syncs up to four weeks late is still collected. Days whose records did not read cleanly are kept and read again on later runs until they do, up to 366 such days per stream: past that, the oldest are no longer kept, and the run reports how many. For sleep, HRV and activities, the whole four-week window that held such a record is kept. A run stops re-reading kept days for a stream once a week of them, or one four-week window, still fails. One run reads at most 90 days per daily stream and 40 four-week windows per range stream, re-reads included. A window holding more activities than one request returns is read again in smaller parts. Requests go one at a time with pauses."
+						"rationale": "Collection reads the daily summaries, sleep, HRV, training status, activities and daily heart rate that connect.garmin.com loads for the owner's own signed-in session, from inside that page, with the page's own request token; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Garmin's own sign-in page. The first run reads from the start of the grant, or, when the grant sets no start, the last 90 days first and then the owner's whole older history: it walks backwards in 28-day chunks, newest chunk first, across as many runs as pacing allows, until it reaches 1 January 2008, the year Garmin Connect launched; empty chunks do not end it, so an owner who took a long break from their watch still gets the records from before it. The 2008 floor is this connector's assumption, not a limit Garmin enforces. A stream is incomplete until that walk reaches 2008, a chunk that fails is read again on a later run, and a cursor saved before the walk existed starts it below its floor on the next run with no grant start. A grant start bounds the history read instead. Sleep, HRV and activities are read in windows of at most 28 days because Garmin's sleep range refuses wider windows (29 days answers 400). Each later run first re-reads recent days and then continues from where the last run stopped; once the history walk has ended, a run reads only recent days and new data. It re-reads the last week of daily summaries, training status and daily heart rate, which Garmin may still be scoring or a watch may still be syncing. It re-reads sleep, HRV and activities from four weeks before the last run's day, so a night or an activity that a watch syncs up to four weeks late is still collected. Days whose records did not read cleanly are kept and read again on later runs until they do, up to 366 such days per stream: past that, the oldest are no longer kept, and the run reports how many. For sleep, HRV and activities, the whole four-week window that held such a record is kept. A run stops re-reading kept days for a stream once a week of them, or one four-week window, still fails. One run reads at most 90 days per daily stream and 40 four-week windows per range stream, re-reads included. A window holding more activities than one request returns is read again in smaller parts. Requests go one at a time with pauses."
 					},
 					"public_listing": {
 						"tier": "development"
@@ -10445,7 +10797,7 @@
 					{
 						"name": "sleep",
 						"required": false,
-						"description": "Garmin's record of each night's sleep, dated by the day the owner woke: when sleep began and ended, time in deep, light and REM sleep and awake, the sleep score and its rating, breathing rate and, on watches with Pulse Ox, blood oxygen. A night the watch did not record has no record.",
+						"description": "Garmin's record of each night's sleep, dated by the day the owner woke: when sleep began and ended, time in deep, light and REM sleep and awake, the sleep score and its rating, breathing rate and, on watches with Pulse Ox, blood oxygen. A night the watch did not record has no record. Read in windows of at most 28 days, the widest Garmin's sleep range accepts (29 days answers 400).",
 						"display": {
 							"label": "Your Garmin sleep",
 							"detail": "Bedtime and wake time, sleep stages, sleep score, breathing rate and blood oxygen for each night."
@@ -10571,7 +10923,7 @@
 					{
 						"name": "hrv",
 						"required": false,
-						"description": "Garmin's overnight heart rate variability for each night a watch with HRV Status measured it, dated by the day the owner woke: last night's average, the seven-day average and the HRV status Garmin assigns. Watches without HRV Status have no records here.",
+						"description": "Garmin's overnight heart rate variability for each night a watch with HRV Status measured it, dated by the day the owner woke: last night's average, the seven-day average and the HRV status Garmin assigns. Watches without HRV Status have no records here. Read in windows of at most 28 days, the widest Garmin's sleep range accepts (29 days answers 400).",
 						"display": {
 							"label": "Your Garmin HRV status",
 							"detail": "Last night's HRV, its seven-day average and Garmin's HRV status for each night."
@@ -10714,7 +11066,7 @@
 					{
 						"name": "activities",
 						"required": false,
-						"description": "Activities recorded in Garmin Connect: the sport, when each started (UTC) and on which local day, elapsed and moving time, distance, calories and heart rate. Activity names, routes, coordinates, places and device details are not read.",
+						"description": "Activities recorded in Garmin Connect: the sport, when each started (UTC) and on which local day, elapsed and moving time, distance, calories and heart rate. Activity names, routes, coordinates, places and device details are not read. Read in windows of at most 28 days, the widest Garmin's sleep range accepts (29 days answers 400).",
 						"display": {
 							"label": "Your Garmin activities",
 							"detail": "Sport, start time, duration, distance, calories and heart rate for each activity. No names, routes or locations."
@@ -10941,7 +11293,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.11",
+				"version": "0.7.13",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -12059,7 +12411,8 @@
 					"github_pinned_item_missing_identity": "We skipped a pinned repository whose identity was unavailable",
 					"pr_detail_fetch_failed": "We saved these pull requests but couldn't load every detail",
 					"pr_search_cap_truncated": "There were more results than the service will return, so the oldest couldn't be collected",
-					"starred_entry_missing_repo": "We skipped a starred entry whose repository was unavailable"
+					"starred_entry_missing_repo": "We skipped a starred entry whose repository was unavailable",
+					"stream_collection_failed": "We couldn’t read all of this GitHub data. Other available data was saved, and we’ll retry this part."
 				}
 			}
 		},
@@ -12078,7 +12431,7 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.32",
+				"version": "0.3.36",
 				"display_name": "GitHub (browser session)",
 				"brand": {
 					"icon": "icon.svg",
@@ -12125,6 +12478,10 @@
 						"name": "profile",
 						"required": true,
 						"description": "Legacy GitHub profile, pinned repositories, organization links, achievements, and displayed contribution count, collected from the signed-in profile page.",
+						"display": {
+							"label": "Your GitHub profile",
+							"detail": "Username, name, bio, company, location, pinned repositories, organizations, achievements and your contribution count, as shown on your profile page."
+						},
 						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
@@ -12261,6 +12618,10 @@
 						"name": "repositories",
 						"required": true,
 						"description": "Repositories displayed in the signed-in user's repositories tab.",
+						"display": {
+							"label": "Your GitHub repositories",
+							"detail": "The repositories listed on your profile's repositories tab."
+						},
 						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
@@ -12332,6 +12693,10 @@
 						"name": "starred",
 						"required": true,
 						"description": "Repositories displayed in the signed-in user's starred list.",
+						"display": {
+							"label": "Your starred GitHub repositories",
+							"detail": "The repositories you have starred."
+						},
 						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
@@ -12394,6 +12759,10 @@
 						"name": "events",
 						"required": true,
 						"description": "One legacy aggregate snapshot of public events. A full 300-event cap is partial and never advances completion.",
+						"display": {
+							"label": "Your public GitHub events",
+							"detail": "A snapshot of your recent public activity. GitHub shows at most 300 events, so this can be partial."
+						},
 						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
@@ -12471,6 +12840,10 @@
 						"name": "contributions",
 						"required": true,
 						"description": "One legacy aggregate of contribution days and available summaries. Missing or blocked year views retain readable days without completion; completion requires all four views.",
+						"display": {
+							"label": "Your GitHub contributions",
+							"detail": "Your contribution days and yearly summaries, as shown on your profile page."
+						},
 						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
@@ -12566,6 +12939,10 @@
 						"name": "history",
 						"required": true,
 						"description": "One legacy aggregate snapshot of authored issues and pull requests. Each type completes after exactly min(stable total_count, 1000) valid distinct items; totals above 1000 describe a bounded search window. Otherwise the snapshot and checkpoint are withheld.",
+						"display": {
+							"label": "Your GitHub issues and pull requests",
+							"detail": "A snapshot of the issues and pull requests you have written. GitHub search shows at most 1000 of each type."
+						},
 						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
@@ -12777,7 +13154,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.41",
+				"version": "0.2.42",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -13434,8 +13811,8 @@
 					}
 				],
 				"reason_display_messages": {
-					"historical_backfill_pending": "This bounded sync page completed; more historical Gmail data remains and will be collected automatically",
-					"historical_message_unaccounted": "A historical message could not be represented; its UID was recorded as a permanent coverage gap",
+					"historical_backfill_pending": "This sync page finished, and the rest of your older Gmail will be collected automatically",
+					"historical_message_unaccounted": "One older message could not be copied, so it is recorded as a permanent gap",
 					"schema_validation_failed": "Some data didn't match the expected format and was skipped"
 				}
 			}
@@ -13455,7 +13832,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.31",
+				"version": "0.1.37",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -13712,6 +14089,13 @@
 					}
 				],
 				"reason_display_messages": {
+					"calendar_events_access_denied": "Google denied access to events in some calendars. Those calendars kept their previous sync positions.",
+					"calendar_events_rate_limited": "Google slowed some calendar reads. Those calendars kept their previous sync positions.",
+					"calendar_events_malformed_page": "A calendar event page could not be read; your previous sync position was kept",
+					"calendar_events_missing_pagination": "Google didn't confirm whether there are more events to read; your previous sync position was kept",
+					"calendar_events_repeated_page_token": "Google repeated a calendar event page; your previous sync position was kept",
+					"calendar_list_malformed_page": "The list of Google calendars could not be read",
+					"calendar_list_repeated_page_token": "Google repeated a page in its list of calendars",
 					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of this calendar, so older events haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
 				}
 			}
@@ -13731,7 +14115,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.30",
+				"version": "0.1.31",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -13954,6 +14338,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"contact_groups_fetch_incomplete": "We couldn’t read your contact groups. Your contacts can still be collected, and we’ll retry the groups.",
 					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your contacts, so some contacts haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
 				}
 			}
@@ -13968,12 +14353,12 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/google_maps",
 					"display": {
-						"name": "Google Maps Timeline Import"
+						"name": "Google Maps"
 					}
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.30",
+				"version": "0.1.31",
 				"display_name": "Google Maps Timeline Import",
 				"brand": {
 					"icon": "icon.svg",
@@ -14500,7 +14885,7 @@
 				},
 				"connector_key": "google-messages",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-				"version": "0.1.3",
+				"version": "0.1.6",
 				"display_name": "Google Messages (via gmcli)",
 				"brand": {
 					"icon": "icon.svg",
@@ -14548,10 +14933,10 @@
 					{
 						"name": "messages",
 						"required": true,
-						"description": "Google Messages read from the paired Android device's local gmcli archive: `gmcli --json --full chats list --limit <M>` enumerates conversations (M = GMCLI_MAX_CHATS + 1 — an explicit --limit is always passed, never left to gmcli's own default of 50, which would otherwise silently cap enumeration upstream of this connector's own bounding), then `gmcli messages list --conv <id> --json --full --limit <N> --order desc` fetches each conversation's NEWEST messages, up to the bound (Message rows — verified from github.com/johnlindquist/gmkit's internal/store/messages.go source: message_id, conversation_id, source_platform, sender_id, body, timestamp_ms, is_from_me). `--order desc` (not asc): with a flat --limit and no pagination cursor, a full page always drops whatever falls outside the fetched N — newest-first keeps a growing conversation's new activity observable on every run, at the cost of older history beyond the fetched window (a `gmcli_per_chat_limit_reached` SKIP_RESULT surfaces that honestly; it is not a claim of eventual historical convergence). This is a different, complete-listing command from `messages search` (which requires a query term and returns a different struct meant for keyword search) — this connector never uses search for archive collection. No exotic fields (reactions, media, reply-threading, RCS-vs-SMS transport distinction) are claimed. Media attachments are not downloaded (gmcli media download is out of scope). BOUNDED: gmcli's CLI exposes only a flat --limit (no pagination cursor) — this connector caps messages per conversation (GMCLI_MESSAGES_PER_CHAT_LIMIT, default 500) and conversations scanned per run (GMCLI_MAX_CHATS, default 200). gmcli's own `chats list` already returns conversations sorted newest-active-first server-side (`last_message_ts DESC, updated_at DESC`); this connector re-sorts by last_message_time_ms descending with a conversation_id tie-break for a documented total order it does not have to trust gmcli's own secondary-sort behavior to guarantee. A conversation that returns a full page is flagged via a `gmcli_per_chat_limit_reached` SKIP_RESULT, and a chat-list truncation (the probed M+1-th row present) is flagged via a separate `gmcli_chat_scan_limit_reached` SKIP_RESULT that reports only a lower-bound total ('at least N conversations exist') — neither is ever silently presented as complete history. Resume is best-effort only — gmcli's exact resume-cursor semantics were not independently verified from source.",
+						"description": "Copies messages already present in the paired Google Messages helper's local archive. The connector reads the whole requested date range and saves only new or changed messages; it cannot copy messages that have not reached the helper archive.",
 						"display": {
 							"label": "Your Google Messages",
-							"detail": "Message id, conversation id/name, sender identifier, body text, sent timestamp, and direction (from/to you) for each message in the gmcli-synced archive, bounded per conversation. Requires the Android device to have been QR-paired via `gmcli auth` (run manually by you) and to remain online for gmcli to sync."
+							"detail": "Message id, conversation id/name, sender identifier, body text, sent timestamp, and direction (from/to you) for each message in the gmcli-synced archive. Requires the Android device to have been QR-paired via `gmcli auth` (run manually by you) and to remain online for gmcli to sync."
 						},
 						"semantics": "append_only",
 						"schema": {
@@ -14613,10 +14998,8 @@
 					}
 				],
 				"reason_display_messages": {
-					"gmcli_chat_scan_limit_reached": "You have more conversations than we could scan in this run; the most recently active ones were kept",
 					"gmcli_not_installed": "The Google Messages helper tool isn't installed on this device",
 					"gmcli_not_paired": "Your Android device isn't paired with the Google Messages helper tool",
-					"gmcli_per_chat_limit_reached": "Some conversations had more messages than we could fetch in this run",
 					"gmcli_query_failed": "We couldn't read your Google Messages data from the helper tool",
 					"gmcli_schema_drift": "The Google Messages helper tool returned data in a format we didn't expect"
 				},
@@ -14624,20 +15007,6 @@
 					"type": "object",
 					"description": "Owner tuning knobs for the Google Messages connector, resolved from the connector_instance_config_revisions spine. declared_option_kind is this connector's CLAIM only; the platform registry in packages/polyfill-connectors/src/connector-config-option-kind-registry.ts decides what actually gates self-activation, and an option the registry does not classify is enforced as collection_scope.",
 					"properties": {
-						"GMCLI_MAX_CHATS": {
-							"type": "integer",
-							"description": "How many conversations to scan per run. Chats are sorted most-recently-active first, so a lower value collects fewer conversations.",
-							"default": 200,
-							"minimum": 1,
-							"declared_option_kind": "collection_scope"
-						},
-						"GMCLI_MESSAGES_PER_CHAT_LIMIT": {
-							"type": "integer",
-							"description": "How many messages to fetch from each conversation per run. A lower value collects less history per chat.",
-							"default": 500,
-							"minimum": 1,
-							"declared_option_kind": "collection_scope"
-						},
 						"GMCLI_TIMEOUT_MS": {
 							"type": "integer",
 							"description": "How long to wait for a single helper-tool invocation before giving up (does not change which chats or messages are collected).",
@@ -14664,7 +15033,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.35",
+				"version": "0.1.37",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -14978,6 +15347,9 @@
 					"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
 					"history_not_found": "We couldn't find any history to import",
 					"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
+					"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
+					"photo_blob_upload_needs_attention": "Some photos or videos could not be uploaded. Check the upload setup before trying again.",
+					"photo_file_read_incomplete": "Some photos or videos could not be read. Retry to import them.",
 					"photo_event_time_missing": "We skipped some photos or videos that have no usable date or time",
 					"photos_not_found": "We couldn't find your Google Photos export",
 					"records_not_found": "We didn't find any records to import",
@@ -15000,7 +15372,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.32",
+				"version": "0.1.34",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -15442,7 +15814,7 @@
 				"reason_display_messages": {
 					"group_message_count_unanchored": "GroupMe didn't report a message count for some groups, so we can't confirm their history is complete",
 					"provider_reports_more_messages_than_walked": "GroupMe reports more messages than we collected, so some group history may be missing",
-					"history_ended_before_provider_count": "Some older group conversations stop partway: GroupMe's total for the group is higher than the history it will actually hand back, which usually means the oldest messages are no longer stored on GroupMe's side. Everything we did collect is saved. There is nothing for you to do, and we retry in case the rest becomes available."
+					"history_ended_before_provider_count": "Some older group conversations stop partway because GroupMe will not hand back its oldest messages, and everything collected is saved"
 				}
 			}
 		},
@@ -15461,7 +15833,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.40",
+				"version": "0.6.43",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -16066,7 +16438,7 @@
 				},
 				"connector_key": "ical",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
-				"version": "0.1.32",
+				"version": "0.1.34",
 				"display_name": "Calendar (iCal)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16166,7 +16538,7 @@
 							"fields": true,
 							"resources": true
 						},
-						"incremental": true,
+						"incremental": false,
 						"query": {
 							"search": {
 								"lexical_fields": ["summary", "description", "location"],
@@ -16186,8 +16558,11 @@
 					}
 				],
 				"reason_display_messages": {
+					"calendar_events_incomplete": "A calendar source had unfinished events; export or download it again, then retry sync",
 					"ics_fetch_failed": "We couldn't download the calendar feed",
-					"no_calendar_sources": "No calendars are configured to import from"
+					"no_calendar_sources": "No calendars are configured to import from",
+					"source_incomplete": "Some calendar files could not be read; check access and sync again",
+					"invalid_record": "We skipped calendar events without a usable start time or UID"
 				}
 			}
 		},
@@ -16206,7 +16581,7 @@
 				},
 				"connector_key": "icloud-notes",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
-				"version": "0.1.54",
+				"version": "0.1.57",
 				"display_name": "iCloud Notes",
 				"brand": {
 					"icon": "icon.svg",
@@ -16430,7 +16805,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.33",
+				"version": "0.1.35",
 				"display_name": "iMessage (macOS)",
 				"brand": {
 					"icon": "icon.svg",
@@ -16657,6 +17032,7 @@
 				"reason_display_messages": {
 					"attachment_tables_missing": "Your Messages database is missing attachment data we need",
 					"chat_handle_join_table_missing": "Your Messages database is missing chat-participant data we need",
+					"chat_message_join_table_missing": "Your Messages database is missing conversation links we need",
 					"message_date_unusable": "We skipped a message with a date we couldn't read"
 				}
 			}
@@ -16676,7 +17052,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.18",
+				"version": "0.1.22",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -17485,6 +17861,7 @@
 					"instinct_request_rejected": "Instinct refused one of the requests, so collection stopped.",
 					"instinct_source_unreadable": "Instinct answered in a form this connector does not recognise. Instinct may have changed its app; please report this.",
 					"instinct_stream_incomplete": "Instinct did not show the end of this list, so it was not saved as complete.",
+					"text_withheld_unsafe": "Some chat text was hidden because it contained unsafe content.",
 					"scope_not_supported": "This part of your Instinct data cannot be collected with the selection you made: account details have no date to limit by, and chat events are collected only together with your chats.",
 					"stream_collection_failed": "Instinct did not show all of this part of your account, so it was not saved as complete. Try again later."
 				},
@@ -17589,7 +17966,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.27",
+				"version": "0.2.34",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -17607,55 +17984,55 @@
 					"credential_capture": {
 						"kind": "username_password",
 						"label": "Jellyfin sign-in details",
-						"description": "Sign in with your normal Jellyfin username and password — you do not need to be a server admin. An admin API key is also accepted as an advanced/secondary option below, but a personal account cannot create one, so username+password is the option almost everyone should use.",
+						"description": "Sign in with the username and password you use for Jellyfin. You do not need to be a server administrator. A server administrator can use an API key instead.",
 						"submit_label": "Create Jellyfin connection and start first sync",
 						"fields": [
 							{
 								"name": "base_url",
-								"label": "Jellyfin Server Base URL",
+								"label": "Jellyfin server address",
 								"type": "text",
 								"required": true,
 								"autocomplete": "off",
-								"help_text": "The base URL of your Jellyfin instance (e.g., https://jellyfin.example.com or http://192.168.1.100:8096).",
+								"help_text": "Your Jellyfin server's base address, for example https://jellyfin.example.com or http://192.168.1.100:8096. If your server uses a path prefix, include it, but leave off anything after it, such as the sign-in page.",
 								"env": ["JELLYFIN_BASE_URL"]
 							},
 							{
 								"name": "username",
-								"label": "Jellyfin Username",
+								"label": "Jellyfin username",
 								"type": "text",
 								"required": false,
 								"secret": true,
 								"autocomplete": "username",
-								"help_text": "Your normal Jellyfin sign-in username — the same one you use at /web/#/login on your server. Any account works, not just an admin. Leave both this and Password blank only if you're using the advanced API Key option below instead.",
+								"help_text": "The username you sign in to Jellyfin with. Any account that can sign in works, not only an administrator's. Leave this and the password empty only if you use an API key instead.",
 								"env": ["JELLYFIN_USERNAME"]
 							},
 							{
 								"name": "password",
-								"label": "Jellyfin Password",
+								"label": "Jellyfin password",
 								"type": "password",
 								"required": false,
 								"secret": true,
 								"autocomplete": "current-password",
-								"help_text": "Your normal Jellyfin sign-in password. Sealed as a secret and used only to obtain a per-user access token — never logged or stored in plain text.",
+								"help_text": "The password you sign in to Jellyfin with. It is kept as a secret and used only to sign in to your server.",
 								"env": ["JELLYFIN_PASSWORD"]
 							},
 							{
 								"name": "secret",
-								"label": "Jellyfin API Key (advanced, admin-only)",
+								"label": "Jellyfin API key (administrators only)",
 								"type": "password",
 								"required": false,
 								"secret": true,
 								"autocomplete": "off",
-								"help_text": "Advanced/secondary option: only a server administrator can generate this, under Dashboard > Advanced > API Keys (path: /web/#/dashboard/keys on your server). Most owners should use Username/Password above instead — a non-admin account cannot create an API key at all.",
+								"help_text": "Only a server administrator can create an API key, in the Jellyfin dashboard under Advanced, then API Keys. Most people should use their username and password instead.",
 								"env": ["JELLYFIN_API_KEY"]
 							},
 							{
 								"name": "jellyfin_user_id",
-								"label": "Jellyfin User ID or Username (advanced API Key option only)",
+								"label": "Jellyfin user to collect (API key only)",
 								"type": "text",
 								"required": false,
 								"autocomplete": "off",
-								"help_text": "Only needed with the advanced API Key option: an API key authenticates to your server but does not identify a user, so if your server has more than one account you must say which one to collect as. Find your user id or username under Dashboard > Users (path: /web/#/dashboard/users on your server), or in your own profile page's URL. Not needed when signing in with Username/Password above — that already identifies you.",
+								"help_text": "Needed only with an API key: a key belongs to the server, not to a person, so on a server with more than one account, enter the username or user ID whose data to collect. An administrator can see both in the Jellyfin dashboard under Users. Not needed when you sign in with a username and password.",
 								"env": ["JELLYFIN_USER_ID"]
 							}
 						]
@@ -17720,10 +18097,10 @@
 					},
 					{
 						"name": "items",
-						"description": "Items (content) across all Jellyfin libraries. Includes movies, TV episodes, music tracks, photos, etc. One record per item with current playback state (LastPlayedDate, PlayCount, and Played when UserData is available; null means unavailable). Does not include session-level watch history—use PlaybackReporting plugin for that if available on your instance.",
+						"description": "Every item in each Jellyfin library, at every level: movies, series, seasons, TV episodes, music folders, albums, tracks, photos, etc. One record per item, copied once even when more than one library or view contains it, with the parent links Jellyfin reports (parent_id, series_id, season_id, album_id) and current playback state (LastPlayedDate, PlayCount, and Played when UserData is available; null means unavailable). Does not include session-level watch history—use PlaybackReporting plugin for that if available on your instance.",
 						"display": {
 							"label": "Your Jellyfin items",
-							"detail": "Item names, types, library, playback state (LastPlayedDate, PlayCount, Played when available), genres, release date, and external provider IDs (IMDb, TVDB, TMDB). Includes a relative cover-art URL when Jellyfin provides a primary-image tag; this connector does not upload media blobs."
+							"detail": "Everything in your libraries, including films, series, episodes, albums and tracks, with what you have watched or played."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -17771,6 +18148,22 @@
 								},
 								"production_year": {
 									"type": ["integer", "null"]
+								},
+								"parent_id": {
+									"type": ["string", "null"],
+									"description": "Id of the item's immediate parent in Jellyfin (for example an episode's season, a track's album, or a top-level item's library), or null when Jellyfin does not report one."
+								},
+								"series_id": {
+									"type": ["string", "null"],
+									"description": "Id of the series an episode or season belongs to, or null for items that are not part of a series or when Jellyfin does not report one."
+								},
+								"season_id": {
+									"type": ["string", "null"],
+									"description": "Id of the season an episode belongs to, or null for items that are not episodes or when Jellyfin does not report one."
+								},
+								"album_id": {
+									"type": ["string", "null"],
+									"description": "Id of the album a track belongs to, or null for items that are not tracks or when Jellyfin does not report one."
 								}
 							},
 							"required": ["id", "name", "library_id", "played", "play_count"]
@@ -17830,6 +18223,7 @@
 					"jellyfin_auth_failed": "Your Jellyfin API key or token was rejected",
 					"jellyfin_error": "We hit a problem talking to your Jellyfin server",
 					"jellyfin_http_error": "We hit a network problem talking to your Jellyfin server",
+					"jellyfin_malformed_response": "Jellyfin returned an unreadable response, so try again",
 					"jellyfin_missing_credentials": "Jellyfin needs a server URL and API key to connect"
 				}
 			}
@@ -17849,7 +18243,7 @@
 				},
 				"connector_key": "linkedin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/linkedin",
-				"version": "0.3.54",
+				"version": "0.3.57",
 				"display_name": "LinkedIn",
 				"brand": {
 					"icon": "icon.svg",
@@ -18479,7 +18873,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.50",
+				"version": "0.4.55",
 				"display_name": "Instagram (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -18676,7 +19070,7 @@
 							"type": "object",
 							"properties": {
 								"liker_ordinal": {
-									"type": "integer"
+									"type": "string"
 								},
 								"post_id": {
 									"type": "string"
@@ -18839,7 +19233,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.9",
+				"version": "0.1.13",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",
@@ -19259,12 +19653,12 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/muse",
 					"display": {
-						"name": "Muse (Meta)"
+						"name": "Muse"
 					}
 				},
 				"connector_key": "muse",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/muse",
-				"version": "0.1.21",
+				"version": "0.1.26",
 				"display_name": "Muse (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -19876,12 +20270,12 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/netflix_export",
 					"display": {
-						"name": "Netflix Export"
+						"name": "Netflix"
 					}
 				},
 				"connector_key": "netflix-export",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
-				"version": "0.1.38",
+				"version": "0.1.40",
 				"display_name": "Netflix Export",
 				"brand": {
 					"icon": "icon.svg",
@@ -20056,7 +20450,7 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-				"version": "0.1.32",
+				"version": "0.1.34",
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
@@ -20275,11 +20669,11 @@
 				},
 				"connector_key": "oura",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura",
-				"version": "0.1.35",
+				"version": "0.1.37",
 				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
-					"background_color": "#2F4A73"
+					"background_color": "#000000"
 				},
 				"runtime_requirements": {
 					"bindings": {
@@ -20593,7 +20987,8 @@
 					}
 				],
 				"reason_display_messages": {
-					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
+					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped",
+					"stream_collection_failed": "We couldn’t read all of this Oura data. Other available data was saved, and we’ll retry this part."
 				}
 			}
 		},
@@ -20612,11 +21007,11 @@
 				},
 				"connector_key": "oura-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/oura-browser",
-				"version": "0.1.61",
-				"display_name": "Oura (Browser Sign-In)",
+				"version": "0.1.66",
+				"display_name": "Oura",
 				"brand": {
 					"icon": "icon.svg",
-					"background_color": "#2F4A73"
+					"background_color": "#000000"
 				},
 				"runtime_requirements": {
 					"bindings": {
@@ -20947,7 +21342,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.18",
+				"version": "0.1.22",
 				"display_name": "Perplexity (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -21348,7 +21743,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.10",
+				"version": "0.1.14",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -22469,7 +22864,7 @@
 				},
 				"connector_key": "reddit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/reddit",
-				"version": "0.4.18",
+				"version": "0.4.24",
 				"display_name": "Reddit",
 				"brand": {
 					"icon": "icon.svg",
@@ -23266,7 +23661,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.48",
+				"version": "0.2.51",
 				"display_name": "Shopify Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -23696,6 +24091,7 @@
 				],
 				"reason_display_messages": {
 					"backfill_check_unproven_legacy_cursor": "We couldn't check for older messages this run; the next run will check properly",
+					"invalid_record": "We skipped reactions without a readable emoji or sender",
 					"message_date_unusable": "We skipped a message with a date we couldn't read",
 					"no_attachments_exported": "sigtop found no attachments to export for this account",
 					"source_rows_below_watermark_unreachable": "Signal has older messages we haven't saved — run a full refresh to collect them"
@@ -25315,7 +25711,7 @@
 				},
 				"connector_key": "slack-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack-browser",
-				"version": "0.1.18",
+				"version": "0.1.21",
 				"display_name": "Slack (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -26511,7 +26907,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.66",
+				"version": "0.1.73",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
@@ -26711,7 +27107,7 @@
 							"type": "object",
 							"properties": {
 								"id": {
-									"type": ["string", "null"]
+									"type": "string"
 								},
 								"identity_unresolved": {
 									"type": "boolean"
@@ -27016,7 +27412,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.32",
+				"version": "0.1.37",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -27034,28 +27430,28 @@
 					"credential_capture": {
 						"kind": "api_key",
 						"label": "Steam API key",
-						"description": "Use a free Steam Web API key for your Steam account.",
+						"description": "Steam needs two things from you, and both are required: your Steam profile number or custom name, and a free Steam Web API key.",
 						"submit_label": "Create Steam connection and start first sync",
 						"fields": [
 							{
 								"name": "steamid",
-								"label": "Steam identity",
+								"label": "Steam profile number or custom name",
 								"type": "text",
 								"required": true,
 								"secret": false,
 								"help_url": "https://steamcommunity.com/my/profile",
-								"help_text": "Enter your 17-digit SteamID64, or the custom profile name from your Steam profile URL. Use https://steamcommunity.com/my/profile while logged in: copy the number after '/profiles/', or the name after '/id/'. Do not enter your Steam login username or display name.",
+								"help_text": "Open your Steam profile from the link while you are signed in to Steam. The end of that page's address, without the final slash, is either a 17-digit number such as 76561197960435530 or the custom name you chose for your profile; enter it here. Your sign-in name and your display name will not work.",
 								"env": ["STEAM_USER_ID"]
 							},
 							{
 								"name": "secret",
-								"label": "Steam API Key",
+								"label": "Steam Web API key",
 								"type": "password",
 								"required": true,
 								"secret": true,
 								"autocomplete": "off",
 								"help_url": "https://steamcommunity.com/dev/apikey",
-								"help_text": "Generate a free Web API key, then paste it here.",
+								"help_text": "Open the link while you are signed in to Steam, fill in the domain name that Steam asks for, then copy the key that Steam shows and paste it here. Steam gives keys only to accounts that are not limited: an account stops being limited once it has spent or added at least US$5 on Steam.",
 								"env": ["STEAM_API_KEY"]
 							}
 						]
@@ -27063,8 +27459,8 @@
 				},
 				"reason_display_messages": {
 					"steam_optional_resource_unavailable": "Steam did not make this optional account data available",
-					"steam_response_malformed": "Steam sent an unreadable answer, so this data was skipped; a later sync retries",
-					"steam_friend_persona_batch_incomplete": "Some friend names and avatars could not be refreshed from Steam; a later sync retries"
+					"steam_response_malformed": "Steam sent an unreadable answer, so this data was skipped and a later sync retries",
+					"steam_friend_persona_batch_incomplete": "Some friend names and avatars could not be refreshed from Steam, and a later sync retries"
 				},
 				"capabilities": {
 					"human_interaction": [],
@@ -27174,13 +27570,16 @@
 							"fields": true,
 							"resources": true
 						},
-						"consent_time_field": "rtime_last_played",
+						"consent_time_field": "last_played_at",
 						"required": false,
 						"coverage_strategy": "full_inventory",
 						"freshness_strategy": "scheduled_window",
 						"query": {
 							"search": {
 								"lexical_fields": ["name"]
+							},
+							"range_filters": {
+								"last_played_at": ["gte", "gt", "lte", "lt"]
 							}
 						},
 						"schema": {
@@ -27223,6 +27622,11 @@
 								"rtime_last_played": {
 									"type": ["integer", "null"]
 								},
+								"last_played_at": {
+									"type": ["string", "null"],
+									"format": "date-time",
+									"description": "When the game was last played, as an RFC 3339 time derived from rtime_last_played. Null when Steam reports 0 (never played) or no value."
+								},
 								"content_descriptorids": {
 									"type": ["array", "null"],
 									"items": {
@@ -27235,10 +27639,10 @@
 					},
 					{
 						"name": "recently_played_games",
-						"description": "Recently played games returned by Steam for the provider-defined recent-play window.",
+						"description": "Games Steam lists as played in the last two weeks.",
 						"display": {
 							"label": "Your recently played games",
-							"detail": "Steam-returned recent games: name, 2-week and provider-reported total playtime, platform playtimes, and last-played timestamp. Visibility limits are preserved as provider response semantics."
+							"detail": "Games you played on Steam in the last two weeks: the name, playtime in those two weeks and in total, playtime on each platform, and when you last played. Games your Steam privacy settings hide do not appear."
 						},
 						"semantics": "mutable_state",
 						"primary_key": ["id"],
@@ -27246,13 +27650,15 @@
 							"fields": true,
 							"resources": true
 						},
-						"consent_time_field": "rtime_last_played",
 						"required": false,
 						"coverage_strategy": "full_inventory",
 						"freshness_strategy": "scheduled_window",
 						"query": {
 							"search": {
 								"lexical_fields": ["name"]
+							},
+							"range_filters": {
+								"last_played_at": ["gte", "gt", "lte", "lt"]
 							}
 						},
 						"schema": {
@@ -27295,6 +27701,11 @@
 								"rtime_last_played": {
 									"x_pdpp_role": "event-time",
 									"type": ["integer", "null"]
+								},
+								"last_played_at": {
+									"type": ["string", "null"],
+									"format": "date-time",
+									"description": "When the game was last played, as an RFC 3339 time derived from rtime_last_played. Null when Steam reports 0 (never played) or no value."
 								}
 							},
 							"required": ["id", "steamid", "appid", "name", "playtime_forever"]
@@ -27313,10 +27724,19 @@
 							"fields": true,
 							"resources": true
 						},
-						"consent_time_field": "friend_since",
+						"consent_time_field": "friend_since_at",
 						"required": false,
 						"coverage_strategy": "full_inventory",
 						"freshness_strategy": "scheduled_window",
+						"query": {
+							"aggregations": {
+								"count": true,
+								"group_by_time": ["friend_since_at"]
+							},
+							"range_filters": {
+								"friend_since_at": ["gte", "gt", "lte", "lt"]
+							}
+						},
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -27335,9 +27755,14 @@
 									"x_pdpp_role": "secondary"
 								},
 								"friend_since": {
+									"type": ["integer", "null"],
+									"description": "Unix epoch seconds, as returned by Steam's GetFriendList. Not named *_at because it is raw epoch seconds, not ISO-8601 (see the profile stream's timecreated/lastlogoff for the same convention). Null when Steam sends no value."
+								},
+								"friend_since_at": {
 									"x_pdpp_role": "event-time",
-									"type": "integer",
-									"description": "Unix epoch seconds, as returned by Steam's GetFriendList. Not named *_at because it is raw epoch seconds, not ISO-8601 (see the profile stream's timecreated/lastlogoff for the same convention)."
+									"type": ["string", "null"],
+									"format": "date-time",
+									"description": "When the friendship began, as an RFC 3339 time derived from friend_since. Null when Steam reports 0 or no value."
 								},
 								"persona_name": {
 									"type": ["string", "null"],
@@ -27412,7 +27837,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.39",
+				"version": "1.0.43",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -27438,7 +27863,7 @@
 								"label": "Request your account export from Strava",
 								"platform": "web",
 								"posture": "primary",
-								"detail": "On strava.com go to Settings, My Account, 'Download or Delete Your Account', and choose Request Your Archive under Download Request. Strava emails a download link when the archive is ready — usually within a day, sometimes longer for a large history. Upload the ZIP here, or upload just activities.csv from inside it. Don't unzip it first unless the file is too large to upload.",
+								"detail": "On strava.com go to Settings, My Account, “Download or Delete Your Account”, and choose Request Your Archive under Download Request. Strava emails a download link when the archive is ready — usually within a day, sometimes longer for a large history. Upload the ZIP here, or upload just activities.csv from inside it. Don't unzip it first unless the file is too large to upload.",
 								"help_url": "https://support.strava.com/hc/en-us/articles/216918437-Exporting-your-Data-and-Bulk-Export"
 							}
 						],
@@ -27595,7 +28020,7 @@
 				],
 				"reason_display_messages": {
 					"collection_interrupted": "Your export file ended earlier than expected, so some activities are missing. Ask Strava for a fresh copy of your account and upload the new download.",
-					"records_unreadable": "Some entries in your export couldn't be read and were skipped — everything else imported normally. Importing the same file again won't recover them.",
+					"records_unreadable": "Some activities in your export couldn’t be read. Import a corrected export to recover them; importing the same file won’t help.",
 					"sign_in_required": "Strava needs you to sign in again before this can continue.",
 					"source_limit_reached": "We read up to the limit this import allows, so older activities haven't been collected yet.",
 					"source_unreadable": "That file isn't a Strava export we can read. It should be the .zip Strava emails you — not one you've unzipped, and not a single activity file.",
@@ -27619,8 +28044,8 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.58",
-				"display_name": "Strava (Browser Sign-In)",
+				"version": "0.1.64",
+				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#FC4C02"
@@ -27819,7 +28244,7 @@
 				},
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-				"version": "0.3.23",
+				"version": "0.3.27",
 				"display_name": "TikTok (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -28568,7 +28993,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.32",
+				"version": "0.1.34",
 				"display_name": "Twitter/X Archive",
 				"brand": {
 					"icon": "icon.svg",
@@ -28730,7 +29155,10 @@
 					}
 				],
 				"reason_display_messages": {
-					"archive_not_found": "We couldn't find an export archive to read"
+					"archive_malformed": "The export archive could not be read",
+					"archive_unreadable_rows": "Some export entries could not be read",
+					"archive_not_found": "We couldn't find an export archive to read",
+					"invalid_record": "We skipped archive entries that could not be read"
 				}
 			}
 		},
@@ -28749,7 +29177,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.39",
+				"version": "1.0.43",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",
@@ -28852,7 +29280,7 @@
 							"fields": true,
 							"resources": true
 						},
-						"incremental": false,
+						"incremental": true,
 						"query": {
 							"search": {
 								"lexical_fields": ["driver_name"]
@@ -28867,7 +29295,7 @@
 								"group_by": ["status", "product_type"]
 							}
 						},
-						"coverage_strategy": "full_inventory",
+						"coverage_strategy": "checkpoint_window",
 						"freshness_strategy": "manual_as_of"
 					},
 					{
@@ -28923,7 +29351,7 @@
 							"fields": true,
 							"resources": true
 						},
-						"incremental": false,
+						"incremental": true,
 						"relationships": [
 							{
 								"name": "trip",
@@ -28942,13 +29370,12 @@
 							}
 						},
 						"coverage_strategy": "checkpoint_window",
-						"state_stream": "trips",
 						"freshness_strategy": "manual_as_of"
 					}
 				],
 				"reason_display_messages": {
-					"trips_deferred_page_budget": "Uber trip history stopped early to stay within a safety limit",
-					"trips_deferred_detail_budget": "Uber trip detail stopped early to stay within a safety limit",
+					"receipt_hydration_failed": "Some Uber receipts could not be read. Run again to retry them.",
+					"trips_run_budget_reached": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
 					"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",
 					"trips_detail_interrupted": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
 				}
@@ -28969,7 +29396,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.34",
+				"version": "0.2.38",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -29041,7 +29468,7 @@
 						},
 						"display": {
 							"label": "Your USAA accounts",
-							"detail": "Account names, types, last-four, and open/closed status. Current and historical balances are in the daily `account_stats` stream."
+							"detail": "Your account names, types, last four digits, and whether each account is open or closed."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -29086,7 +29513,7 @@
 						"description": "Daily balance snapshot for each USAA account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
 						"display": {
 							"label": "Your USAA account balances (daily)",
-							"detail": "Daily snapshot of balance and available balance (cents). Each record covers one calendar day for one account."
+							"detail": "A daily record of the balance and available balance for each of your accounts."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -29155,7 +29582,7 @@
 						},
 						"display": {
 							"label": "Your USAA transactions",
-							"detail": "Date, signed amount in cents, cleaned payee name, original statement description, USAA-assigned category, check number (parsed from original description), and running balance when available. Pending transactions included if visible."
+							"detail": "The date, amount, payee, category, and running balance for money moving in and out of your accounts."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -29290,7 +29717,7 @@
 						},
 						"display": {
 							"label": "Your USAA statements",
-							"detail": "Monthly statements across all accounts: document title, delivery date, and account reference. PDF download URL, local path, and content hash are populated when blob hydration has run; otherwise null."
+							"detail": "Your monthly statements and, when a copy has been downloaded, the saved statement file for each one."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -29372,13 +29799,13 @@
 					{
 						"name": "inbox_messages",
 						"required": true,
-						"description": "Bank-generated messages in the USAA secure inbox.",
+						"description": "Messages in your USAA secure inbox, stored as subject, date, status and preview only; full message bodies are not stored.",
 						"compaction_fingerprint": {
 							"exclude_keys": ["fetched_at"]
 						},
 						"display": {
 							"label": "Your USAA inbox",
-							"detail": "Messages from USAA (statement alerts, new documents, service notices). Read/unread status and previews captured; full message bodies deferred."
+							"detail": "The subject, date, read or unread status, and a short preview of each message in your USAA inbox, without the full message."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -29437,7 +29864,7 @@
 						},
 						"display": {
 							"label": "Your credit card billing details",
-							"detail": "For each USAA-issued credit card: nickname, credit limit, APRs, and card holder names. Current and historical balances, available credit, rewards, and minimum-payment status are in the daily `credit_card_billing_stats` stream."
+							"detail": "For each of your USAA credit cards, its nickname, credit limit, interest rates, and card holder names."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -29500,7 +29927,7 @@
 						"description": "Daily per-cycle billing snapshot for each credit card, keyed by {card_id}:{YYYY-MM-DD} (UTC). One record per card per calendar day; re-running on the same day with the same values is idempotent. Preserves a balance/rewards/billing-status time series without creating false entity-version churn on the credit_card_billing stream.",
 						"display": {
 							"label": "Your credit card balances (daily)",
-							"detail": "Daily snapshot of current balance, available credit, cash rewards (cents), and the cycle billing status / minimum-payment-met flag. Each record covers one calendar day for one card."
+							"detail": "A daily record of each credit card's balance, available credit, cash rewards, and payment status."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -29605,12 +30032,12 @@
 					"csv_no_data_rows": "The transactions file had no rows to import",
 					"csv_no_usable_transactions": "We couldn't find any usable transactions in that file",
 					"csv_partial_parse": "We couldn't read some transaction rows, so the checkpoint hasn't moved forward",
-					"export_affordance_missing": "We couldn't find the export controls on this page — the site may have changed",
+					"export_affordance_missing": "We couldn't find the export controls on this page",
 					"export_error": "The export couldn't be downloaded",
 					"export_no_download": "The export didn't produce a downloadable file",
 					"export_window_incomplete": "The export did not cover all of the requested transaction history",
 					"hydrate_crashed": "Something went wrong while loading the page",
-					"inbox_rows_unresolved": "We found inbox messages but couldn't read them — the site may have changed",
+					"inbox_rows_unresolved": "We found inbox messages but couldn't read them",
 					"pdf_download_click_failed": "We couldn't click the download option for a statement PDF",
 					"pdf_download_direct_link_failed": "We couldn't download a statement PDF from its direct link",
 					"pdf_download_empty": "A statement PDF download didn't produce any file",
@@ -29644,7 +30071,7 @@
 				},
 				"connector_key": "venmo",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/venmo",
-				"version": "0.2.39",
+				"version": "0.2.42",
 				"display_name": "Venmo",
 				"brand": {
 					"icon": "icon.svg",
@@ -29892,6 +30319,15 @@
 								"id": {
 									"type": "string"
 								},
+								"title": {
+									"type": ["string", "null"],
+									"description": "Who the payment was with, then the note, joined by a colon: the counterparty name and the note, or only the one that is present. Absent when the counterparty cannot be told and there is no note.",
+									"x_pdpp_role": "primary-title"
+								},
+								"counterparty_name": {
+									"type": ["string", "null"],
+									"description": "Name of the person on the other side of the payment from the owner: their display name, or their username when there is none. Absent when the owner or the counterparty cannot be told."
+								},
 								"payment_id": {
 									"type": ["string", "null"]
 								},
@@ -29913,7 +30349,10 @@
 									"enum": ["pay", "charge"]
 								},
 								"amount_cents": {
-									"type": ["integer", "null"]
+									"type": ["integer", "null"],
+									"x_pdpp_role": "amount",
+									"x_pdpp_type": "currency_minor_units",
+									"x_pdpp_currency": "USD"
 								},
 								"audience": {
 									"type": ["string", "null"],
@@ -29987,12 +30426,14 @@
 						"query": {
 							"search": {
 								"lexical_fields": [
+									"title",
+									"counterparty_name",
 									"note",
 									"status",
 									"payment_type",
 									"device_used"
 								],
-								"semantic_fields": ["note"]
+								"semantic_fields": ["title", "note"]
 							},
 							"range_filters": {
 								"date_created": ["gte", "gt", "lte", "lt"],
@@ -30040,7 +30481,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.35",
+				"version": "0.2.38",
 				"display_name": "WhatsApp (chat export)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30366,7 +30807,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.19",
+				"version": "0.1.23",
 				"display_name": "WhatsApp (web)",
 				"brand": {
 					"icon": "icon.svg",
@@ -30845,7 +31286,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.56",
+				"version": "0.3.58",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",
@@ -31209,7 +31650,7 @@
 				},
 				"connector_key": "whoop",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop",
-				"version": "0.1.37",
+				"version": "0.1.39",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -31243,6 +31684,10 @@
 						"tier": "supported",
 						"rationale": "Live owner testing proved all six streams and checkpointed session reuse; first connection still requires the owner to sign in through the isolated WHOOP browser profile. Promoted to supported by the repository owner for stable parity with the WHOOP connector already shipped in the production desktop app."
 					}
+				},
+				"reason_display_messages": {
+					"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry.",
+					"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
 				},
 				"streams": [
 					{
@@ -32123,7 +32568,7 @@
 				},
 				"connector_key": "x-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-				"version": "0.1.31",
+				"version": "0.1.35",
 				"display_name": "X (Browser Sign-In)",
 				"brand": {
 					"icon": "icon.svg",
@@ -32823,7 +33268,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.34",
+				"version": "0.3.43",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
@@ -32882,6 +33327,9 @@
 					"public_listing": {
 						"tier": "supported"
 					}
+				},
+				"reason_display_messages": {
+					"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets, so try syncing again to finish"
 				},
 				"streams": [
 					{
@@ -33001,7 +33449,7 @@
 						"required": true,
 						"description": "Accounts within each budget (checking, savings, credit cards, loans, etc.).",
 						"compaction_class": "point_in_time_real_field",
-						"compaction_class_note": "balance/cleared_balance/uncleared_balance are point-in-time samples carried on this record; retained history is never compactable.",
+						"compaction_class_note": "An account's balances are a snapshot taken at the time of each sync. Earlier versions of the account show how the balances changed over time, so they are all kept and never merged into one.",
 						"display": {
 							"label": "Your accounts",
 							"detail": "Account names, types, on-budget status, balances, last reconciliation, direct-import status, and loan-specific details (interest rates, minimum payments, escrow). No individual transactions."
@@ -33130,9 +33578,10 @@
 					},
 					{
 						"name": "account_stats",
+						"required": true,
 						"description": "Daily balance snapshot for each account, keyed by {account_id}:{YYYY-MM-DD} (UTC). One record per account per calendar day; re-running on the same day with the same balances is idempotent. Preserves a balance time series without creating false entity-version churn on the accounts stream.",
 						"display": {
-							"label": "Account balances (daily)",
+							"label": "Your daily account balances",
 							"detail": "Daily snapshot of balance, cleared_balance, and uncleared_balance (YNAB milliunits). Each record covers one calendar day for one account."
 						},
 						"semantics": "mutable_state",
@@ -33144,6 +33593,11 @@
 								},
 								"account_id": {
 									"type": "string"
+								},
+								"account_name": {
+									"type": ["string", "null"],
+									"description": "Name of the account at the time of the snapshot, from the same run's account list. Null when YNAB returned no name.",
+									"x_pdpp_role": "primary-title"
 								},
 								"budget_id": {
 									"type": "string"
@@ -33442,7 +33896,7 @@
 							"exclude_keys": []
 						},
 						"display": {
-							"label": "Payee GPS locations",
+							"label": "Your payee locations",
 							"detail": "Latitude/longitude coordinates linked to payees, typically added via the YNAB mobile app. Useful for matching transactions to merchant locations."
 						},
 						"semantics": "mutable_state",
@@ -33490,6 +33944,7 @@
 					},
 					{
 						"name": "transactions",
+						"required": true,
 						"description": "Transactions across all selected budgets and accounts. Amounts in YNAB milliunits (1000 milliunits = 1 currency unit).",
 						"display": {
 							"label": "Your transactions",
@@ -33510,7 +33965,7 @@
 								},
 								"account_name": {
 									"type": ["string", "null"],
-									"x_pdpp_role": "primary-title"
+									"x_pdpp_role": "secondary"
 								},
 								"account_type": {
 									"type": ["string", "null"]
@@ -33529,7 +33984,8 @@
 									"type": ["string", "null"]
 								},
 								"payee_name": {
-									"type": ["string", "null"]
+									"type": ["string", "null"],
+									"x_pdpp_role": "primary-title"
 								},
 								"category_id": {
 									"type": ["string", "null"]
@@ -33538,8 +33994,7 @@
 									"type": ["string", "null"]
 								},
 								"memo": {
-									"type": ["string", "null"],
-									"x_pdpp_role": "secondary"
+									"type": ["string", "null"]
 								},
 								"cleared": {
 									"type": "string"
@@ -33770,13 +34225,14 @@
 								},
 								"account_name": {
 									"type": ["string", "null"],
-									"x_pdpp_role": "primary-title"
+									"x_pdpp_role": "secondary"
 								},
 								"payee_id": {
 									"type": ["string", "null"]
 								},
 								"payee_name": {
-									"type": ["string", "null"]
+									"type": ["string", "null"],
+									"x_pdpp_role": "primary-title"
 								},
 								"category_id": {
 									"type": ["string", "null"]
@@ -33785,8 +34241,7 @@
 									"type": ["string", "null"]
 								},
 								"memo": {
-									"type": ["string", "null"],
-									"x_pdpp_role": "secondary"
+									"type": ["string", "null"]
 								},
 								"transfer_account_id": {
 									"type": ["string", "null"]
@@ -33861,7 +34316,7 @@
 						"required": true,
 						"description": "Monthly budget aggregates (income, budgeted, activity, age of money).",
 						"display": {
-							"label": "Monthly budget summaries",
+							"label": "Your monthly budget summaries",
 							"detail": "For each budget month: income received, total assigned, activity (spending), to-be-budgeted, and age of money. Useful for budget analytics and trend analysis."
 						},
 						"semantics": "mutable_state",
@@ -33940,7 +34395,7 @@
 						"required": true,
 						"description": "Per-month snapshot of every category's budgeted/activity/balance and goal progress. This is the real budget history matrix — historical months are frozen in YNAB, the current month mutates. Amounts in YNAB milliunits (1000 milliunits = 1 currency unit).",
 						"display": {
-							"label": "Monthly category history",
+							"label": "Your monthly category history",
 							"detail": "For each (budget, month, category): how much was assigned (budgeted), how much was spent (activity), leftover balance, and goal progress (type, target, percent complete, underfunding) as it stood in that month. Useful for budget trend analysis and answering 'what did I budget for groceries last March?'."
 						},
 						"semantics": "mutable_state",
@@ -34236,7 +34691,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.64",
+				"version": "0.2.69",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",

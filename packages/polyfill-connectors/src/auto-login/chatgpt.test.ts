@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import type { InteractionResponse } from "../connector-runtime.ts";
+import { isOnePlainSentence } from "../plain-stop.ts";
 import {
 	CHATGPT_BROWSER_LOGIN_ASSISTANCE_MESSAGE,
 	CHATGPT_PUSH_APPROVAL_ASSISTANCE_MESSAGE,
@@ -105,18 +106,22 @@ test("isLikelyChatGptPushApprovalText requires supporting push-approval copy", (
 });
 
 test("ChatGPT push approval copy separates external approval from browser control", () => {
-	assert.match(
-		CHATGPT_PUSH_APPROVAL_PROGRESS_MESSAGE,
-		/continues automatically once ChatGPT confirms/i,
-	);
+	assert.match(CHATGPT_PUSH_APPROVAL_PROGRESS_MESSAGE, /in the ChatGPT app/i);
 	assert.doesNotMatch(
 		CHATGPT_PUSH_APPROVAL_PROGRESS_MESSAGE,
 		/streaming companion|run interaction controls/i,
 	);
 	assert.match(
 		CHATGPT_PUSH_APPROVAL_FALLBACK_MESSAGE,
-		/open the ChatGPT app to approve it/i,
+		/open the ChatGPT app to approve/i,
 	);
+	for (const message of [
+		CHATGPT_PUSH_APPROVAL_PROGRESS_MESSAGE,
+		CHATGPT_PUSH_APPROVAL_FALLBACK_MESSAGE,
+		CHATGPT_BROWSER_LOGIN_ASSISTANCE_MESSAGE,
+	]) {
+		assert.ok(isOnePlainSentence(message), message);
+	}
 });
 
 test("chatGptPushApprovalAssistance emits nonblocking external approval shape", () => {
@@ -629,13 +634,10 @@ test("ChatGPT manual auth repair can use the secure browser without storing a pa
 			});
 
 			assert.equal(ok, true);
-			// The assistance copy now LEADS with the credential naming — no
-			// `credentials` was passed, so the owner must be told plainly that no
-			// stored username/password reached this run, before the (still-valid)
-			// fallback offer to sign in in the secure browser instead.
+			// No `credentials` was passed, so the one sentence says plainly that no
+			// saved sign-in reached this run and what to do instead.
 			assert.deepEqual(assistanceMessages, [
-				"No saved ChatGPT sign-in is available for this connection. Automated sign-in was skipped. " +
-					"ChatGPT could not finish sign-in automatically; open the browser to continue. The import resumes when sign-in succeeds.",
+				"No saved ChatGPT sign-in is available, so sign in to ChatGPT in the secure browser.",
 			]);
 
 			const inactivePage = {

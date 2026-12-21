@@ -511,44 +511,170 @@ test("photos stream reports directory-read failures without leaking the local pa
 	}
 });
 
-test("photos do not advance the cursor when a discovered file cannot be stat'd", async () => {
-	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-stat-"));
-	try {
-		const photosDir = join(importRoot, "Photos");
-		const missingName = "private-fixture-photo.jpg";
-		const photoPath = join(photosDir, missingName);
-		const preload = join(importRoot, "stat-fault.mjs");
-		await mkdir(photosDir);
-		await writeFile(photoPath, Buffer.from("synthetic photo"));
-		// The child still sees a genuine Dirent during discovery. Fail only its
-		// subsequent timestamp stat, with the path-bearing error we must not surface.
-		await writeFile(preload, `
+for (const withSidecar of [false, true]) {
+	test(`photos do not advance the cursor when a discovered file is unreadable, while healthy siblings still import (sidecar: ${withSidecar})`, async () => {
+		const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-stat-"));
+		try {
+			const photosDir = join(importRoot, "Photos");
+			const missingName = "a-private-fixture-photo.jpg";
+			const sibling = "z-healthy-fixture-photo.jpg";
+			const photoPath = join(photosDir, missingName);
+			const preload = join(importRoot, "stat-fault.mjs");
+			await mkdir(photosDir);
+			await writeFile(photoPath, TINY_JPEG_A);
+			await writeFile(join(photosDir, sibling), TINY_JPEG_B);
+			if (withSidecar) {
+				await writeFile(
+					`${photoPath}.json`,
+					JSON.stringify({
+						photoTakenTime: { timestamp: "1735689600" },
+					}),
+				);
+			}
+			// The child still sees a genuine Dirent during discovery. Fail only its
+			// subsequent timestamp stat, with the path-bearing error we must not surface.
+			await writeFile(
+				preload,
+				`
 import fs from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
+const originalReaddir = fs.readdir;
+fs.readdir = async (dir, ...args) => {
+	const entries = await originalReaddir(dir, ...args);
+	if (dir === ${JSON.stringify(photosDir)}) entries.sort((a, b) => a.name.localeCompare(b.name));
+	return entries;
+};
 const originalStat = fs.stat;
 fs.stat = async (file, ...args) => {
 	if (file === ${JSON.stringify(photoPath)}) {
-		throw Object.assign(new Error(${JSON.stringify("fixture ENOENT " + photoPath)}), { code: "ENOENT" });
+		throw Object.assign(new Error(${JSON.stringify(`fixture ENOENT ${photoPath}`)}), { code: "ENOENT" });
 	}
 	return originalStat(file, ...args);
 };
 syncBuiltinESMExports();
-`);
-		const { messages } = await runTakeoutImport(
-			importRoot,
-			["photos"],
-			{ NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` },
-			{ photos: { last_timestamp: "2024-01-01T00:00:00.000Z" } },
+`,
+			);
+			const saved = { photos: { last_timestamp: "2024-01-01T00:00:00.000Z" } };
+			const fixture = {
+				NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+			};
+			const runBroken = () =>
+				runTakeoutImport(importRoot, ["photos"], fixture, saved);
+			const attempts = [await runBroken(), await runBroken()];
+			for (const { messages, stderr } of attempts) {
+				assert.deepEqual(
+					records(messages, "photos").map((row) => row.filename),
+					[sibling],
+				);
+				assert.equal(
+					messages.some((m) => m.type === "STATE" && m.stream === "photos"),
+					false,
+				);
+				const skips = skipResults(messages).filter(
+					(m) =>
+						m.stream === "photos" && m.reason !== "blob_upload_unavailable",
+				);
+				assert.equal(skips.length, 1);
+				assert.equal(skips[0]?.reason, "photo_file_read_incomplete");
+				assert.deepEqual(skips[0]?.recovery_hint, {
+					action: "retry_by_runtime",
+					retryable: true,
+				});
+				assert.deepEqual(skips[0]?.diagnostics, { unreadable_file_count: 1 });
+				assert.match(
+					stderr,
+					/"items":1,"reason":"photo_file_read_incomplete","status":"partial"/,
+				);
+				assert.doesNotMatch(stderr, /"reason":"collected"/);
+				assert.ok(!skips[0]?.message?.includes(importRoot));
+				assert.ok(!skips[0]?.message?.includes(missingName));
+			}
+			const recovered = await runTakeoutImport(
+				importRoot,
+				["photos"],
+				{},
+				saved,
+			);
+			assert.deepEqual(
+				records(recovered.messages, "photos")
+					.map((row) => row.filename)
+					.sort(),
+				[missingName, sibling],
+			);
+			assert.ok(
+				recovered.messages.some(
+					(m) => m.type === "STATE" && m.stream === "photos",
+				),
+			);
+			assert.match(
+				recovered.stderr,
+				/"reason":"collected","status":"collected"/,
+			);
+		} finally {
+			await rm(importRoot, { force: true, recursive: true });
+		}
+	});
+}
+
+test("out-of-range mtime and sidecar times hold the checkpoint, not valid records", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pdpp-takeout-invalid-time-"));
+	try {
+		const photosDir = join(root, "Photos");
+		await mkdir(photosDir);
+		const invalidPath = join(photosDir, "invalid.jpg");
+		await writeFile(invalidPath, TINY_JPEG_A);
+		await writeFile(join(photosDir, "valid.jpg"), TINY_JPEG_B);
+		const sidecarPath = join(photosDir, "expanded-sidecar.jpg");
+		await writeFile(sidecarPath, TINY_JPEG_A);
+		await writeFile(
+			`${sidecarPath}.json`,
+			JSON.stringify({ photoTakenTime: { timestamp: "253402300800" } }),
 		);
-		assert.equal(messages.some((m) => m.type === "STATE" && m.stream === "photos"), false);
-		const skips = skipResults(messages).filter((m) => m.stream === "photos");
-		assert.equal(skips.length, 1);
-		assert.equal(skips[0]?.reason, "directory_read_failed");
-		assert.ok(skips[0]?.message?.includes("A discovered photo could not be read for its timestamp."));
-		assert.ok(!skips[0]?.message?.includes(importRoot));
-		assert.ok(!skips[0]?.message?.includes(missingName));
+		const preload = join(root, "invalid-mtime.mjs");
+		await writeFile(
+			preload,
+			`
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+const originalStat = fs.stat;
+fs.stat = async (file, ...args) => {
+	const value = await originalStat(file, ...args);
+	if (file === ${JSON.stringify(invalidPath)} || file === ${JSON.stringify(sidecarPath)}) value.mtimeMs = 253_402_300_800_000;
+	return value;
+};
+syncBuiltinESMExports();
+`,
+		);
+		const { photos, messages, stderr } = await runPhotosImport(root, {
+			NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+		});
+		assert.match(
+			stderr,
+			/"reason":"photo_event_time_missing","status":"partial"/,
+		);
+		assert.deepEqual(
+			photos.map((photo) => photo.filename),
+			["valid.jpg"],
+		);
+		assert.deepEqual(
+			skipResults(messages)
+				.filter((skip) => skip.reason !== "blob_upload_unavailable")
+				.map((skip) => skip.reason),
+			["photo_event_time_missing"],
+		);
+		assert.deepEqual(
+			skipResults(messages).find(
+				(skip) => skip.reason === "photo_event_time_missing",
+			)?.diagnostics,
+			{ missing_time_count: 2 },
+		);
+		assert.ok(
+			!messages.some(
+				(message) => message.type === "STATE" && message.stream === "photos",
+			),
+		);
 	} finally {
-		await rm(importRoot, { force: true, recursive: true });
+		await rm(root, { force: true, recursive: true });
 	}
 });
 
@@ -599,43 +725,71 @@ test("photos stream hydrates bytes through the reference blob endpoint", async (
 	}
 });
 
-test("photos stream marks hydration failed (not fabricated deletion) when blob upload fails", async () => {
-	const importRoot = await mkdtemp(
-		join(tmpdir(), "pdpp-takeout-hydrate-fail-"),
-	);
-	try {
-		const photosDir = join(importRoot, "Photos", "Photos from 2024");
-		await mkdir(photosDir, { recursive: true });
-		await writeFile(join(photosDir, "IMG_2222.jpg"), TINY_JPEG_A);
-
-		await withBlobServer(
-			async () => ({
-				body: { error: "synthetic upload failure" },
-				status: 500,
-			}),
-			async (baseUrl) => {
-				const { photos } = await runPhotosImport(importRoot, {
-					PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
-					PDPP_RS_URL: baseUrl,
-				});
-				assert.equal(
-					photos.length,
-					1,
-					"the record is still emitted even though hydration failed",
-				);
-				assert.equal(photos[0]?.hydration_status, "failed");
-				assert.deepEqual(photos[0]?.blob_ref, null);
-				assert.match(String(photos[0]?.hydration_error), /500/);
-				assert.doesNotMatch(
-					String(photos[0]?.hydration_error),
-					/IMG_2222|Photos from 2024/,
-				);
-			},
+for (const status of [500, 415, 403]) {
+	test(`photos stream retains failed upload record and holds STATE on HTTP ${status}`, async () => {
+		const transient = status === 500;
+		const reason = transient
+			? "photo_blob_upload_incomplete"
+			: "photo_blob_upload_needs_attention";
+		const importRoot = await mkdtemp(
+			join(tmpdir(), "pdpp-takeout-hydrate-fail-"),
 		);
-	} finally {
-		await rm(importRoot, { force: true, recursive: true });
-	}
-});
+		try {
+			const photosDir = join(importRoot, "Photos", "Photos from 2024");
+			await mkdir(photosDir, { recursive: true });
+			await writeFile(join(photosDir, "IMG_2222.jpg"), TINY_JPEG_A);
+
+			const preload = join(importRoot, "mock-fetch.mjs");
+			await writeFile(
+				preload,
+				`globalThis.fetch = async () => new Response("synthetic error", { status: ${status} });`,
+			);
+			const { messages, photos, stderr } = await runPhotosImport(importRoot, {
+				NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+				PDPP_BLOB_UPLOAD_TOKEN: "upload-token",
+				PDPP_RS_URL: "http://fixture.invalid",
+			});
+			assert.equal(photos.length, 1);
+			const contentHash = createHash("sha256")
+				.update(TINY_JPEG_A)
+				.digest("hex");
+			assert.equal(photos[0]?.content_sha256, contentHash);
+			assert.equal(
+				photos[0]?.id,
+				createHash("sha256")
+					.update(`photo|${contentHash}`)
+					.digest("hex")
+					.slice(0, 24),
+			);
+			assert.equal(photos[0]?.hydration_status, "failed");
+			assert.equal(photos[0]?.blob_ref, null);
+			assert.ok(String(photos[0]?.hydration_error).includes(String(status)));
+			const skip = skipResults(messages).find(
+				(message) => message.reason === reason,
+			);
+			assert.deepEqual(skip?.recovery_hint, {
+				action: transient ? "retry_by_runtime" : "manual_action_required",
+				retryable: transient,
+			});
+			assert.deepEqual(
+				skip?.diagnostics,
+				transient
+					? { retryable_upload_count: 1 }
+					: { owner_action_upload_count: 1 },
+			);
+			assert.ok(
+				!messages.some((m) => m.type === "STATE" && m.stream === "photos"),
+			);
+			assert.match(
+				stderr,
+				new RegExp(`"reason":"${reason}","status":"partial"`),
+			);
+			assert.doesNotMatch(stderr, /"reason":"collected"/);
+		} finally {
+			await rm(importRoot, { force: true, recursive: true });
+		}
+	});
+}
 
 test("photos stream reports once per run that bytes were not uploaded when the runtime gave no blob upload credential", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-nogap-"));

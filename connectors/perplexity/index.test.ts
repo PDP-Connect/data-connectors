@@ -1099,25 +1099,85 @@ test("each conversation is emitted before its messages and before its gap", asyn
 	});
 });
 
-test("a rate limit or server error stops the run instead of gapping every thread", async () => {
-	for (const status of [429, 500]) {
-		const library = perplexityLibrary({
-			total: 3,
-			failingSlugs: [threadSlug(1)],
-			failStatus: status,
-		});
-		await withBrowser(library.serve, async () => {
-			const h = harness(ALL_STREAMS, page());
-			await assert.rejects(
-				collectPerplexity(h.ctx, { threadDelayMs: 0 }),
-				new RegExp(`perplexity_internal_api_${String(status)}`),
-			);
-			assert.equal(
-				h.messages.some((m) => m.type === "STATE"),
-				false,
-			);
-		});
-	}
+test("a single thread's server error leaves a retryable gap and later records", async () => {
+	const library = perplexityLibrary({
+		total: 3,
+		failingSlugs: [threadSlug(2)],
+	});
+	await withBrowser(library.serve, async () => {
+		const h = harness(ALL_STREAMS, page());
+		await collectPerplexity(h.ctx, { threadDelayMs: 0 });
+		const conversations = h.records.filter(
+			(record) => record.stream === "conversations",
+		);
+		const messages = h.records.filter((record) => record.stream === "messages");
+		assert.deepEqual(
+			conversations.map(({ data }) => data.id),
+			[1, 2, 3].map(threadId),
+		);
+		assert.deepEqual(
+			messages.map(({ data }) => data.conversation_id),
+			[1, 1, 3, 3].map(threadId),
+		);
+		assert.deepEqual(
+			h.messages
+				.filter((message) => message.type === "DETAIL_GAP")
+				.map((message) => message.record_key),
+			[threadId(2)],
+		);
+		assert.deepEqual(h.failures, [{ stream: "messages", retryable: true }]);
+		assert.equal(
+			h.messages.some((m) => m.type === "STATE" && m.stream === "messages"),
+			false,
+		);
+		assert.equal(
+			library.requests.filter(({ method }) => method === "GET").length,
+			3,
+		);
+	});
+});
+
+test("a rate limit stops the run instead of gapping every thread", async () => {
+	const library = perplexityLibrary({
+		total: 3,
+		failingSlugs: [threadSlug(1)],
+		failStatus: 429,
+	});
+	await withBrowser(library.serve, async () => {
+		const h = harness(ALL_STREAMS, page());
+		await assert.rejects(
+			collectPerplexity(h.ctx, { threadDelayMs: 0 }),
+			/perplexity_internal_api_429/,
+		);
+		assert.equal(
+			h.messages.some((m) => m.type === "STATE" || m.type === "DETAIL_GAP"),
+			false,
+		);
+		assert.equal(
+			library.requests.filter(({ method }) => method === "GET").length,
+			1,
+		);
+	});
+});
+
+test("a server error on the shared library list still stops both streams", async () => {
+	const library = perplexityLibrary({ total: 3, listStatus: 500 });
+	await withBrowser(library.serve, async () => {
+		const h = harness(ALL_STREAMS, page());
+		await assert.rejects(
+			collectPerplexity(h.ctx, { threadDelayMs: 0 }),
+			/perplexity_internal_api_500/,
+		);
+		assert.deepEqual(h.records, []);
+		assert.equal(
+			h.messages.some((m) => m.type === "STATE" || m.type === "DETAIL_GAP"),
+			false,
+		);
+		assert.equal(
+			library.requests.filter(({ method }) => method === "GET").length,
+			0,
+		);
+	});
 });
 
 test("a Cloudflare page instead of JSON is a challenge, not a schema failure", async () => {

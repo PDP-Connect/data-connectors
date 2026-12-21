@@ -87,6 +87,7 @@ Run time grows with the size of the account. The app shows true progress only if
 1. Call `ctx.progress(message, { stream, count, total })`, with `total` only when the site tells you.
 2. Report progress on each page of results, not once at the end.
 3. Continue after a failure on one item and report it, as a detail gap or with `ctx.reportStreamFailure`. Do not stop the whole run for it.
+4. When one request fails, skip only the streams that depend on it, and end the run only when no remaining stream can be read. See [the authoring guide](packages/polyfill-connectors/docs/connector-authoring-guide.md#when-one-step-fails-give-up-only-what-depends-on-it).
 
 ---
 

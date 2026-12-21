@@ -16,7 +16,7 @@ import {
 	type Server,
 	type ServerResponse,
 } from "node:http";
-import { unescapeVCardValue } from "./vcard.ts";
+import { escapeVCardValue } from "./vcard.ts";
 
 export interface FakeContact {
 	href: string;
@@ -531,7 +531,7 @@ export function buildVCard(fields: {
 		"BEGIN:VCARD",
 		"VERSION:3.0",
 		`UID:${fields.uid}`,
-		`FN:${unescapeVCardValue(fields.fn)}`,
+		`FN:${escapeVCardValue(fields.fn)}`,
 	];
 	if (fields.email) {
 		lines.push(`EMAIL;TYPE=HOME:${fields.email}`);

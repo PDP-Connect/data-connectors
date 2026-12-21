@@ -120,13 +120,19 @@ class FakeJellyfinRepeatedRevocationServer {
 	private revoked = false;
 	private readonly libraryCount: number;
 	private readonly pagesPerLibrary: number;
+	private readonly rejectInitialViews: boolean;
 	private readonly itemsPerPage = 10;
 	readonly authCalls: string[] = [];
 	readonly itemsRequestOutcomes: Array<{ path: string; status: number }> = [];
 
-	constructor(libraryCount: number, pagesPerLibrary: number) {
+	constructor(
+		libraryCount: number,
+		pagesPerLibrary: number,
+		rejectInitialViews = false,
+	) {
 		this.libraryCount = libraryCount;
 		this.pagesPerLibrary = pagesPerLibrary;
+		this.rejectInitialViews = rejectInitialViews;
 	}
 
 	start(): Promise<string> {
@@ -179,7 +185,11 @@ class FakeJellyfinRepeatedRevocationServer {
 
 		if (path === "/Users/user-alice-1/Views") {
 			const presented = headers["x-emby-token"] ?? "";
-			if (presented !== this.currentToken || this.revoked) {
+			if (
+				presented !== this.currentToken ||
+				this.revoked ||
+				(this.rejectInitialViews && this.tokenCounter === 1)
+			) {
 				this.itemsRequestOutcomes.push({ path, status: 401 });
 				res.writeHead(401);
 				res.end("Unauthorized");
@@ -316,14 +326,10 @@ test("discriminating oracle: repeated revocation across 3 libraries x 4 pages tr
 });
 
 test("cross-stream budget: a self-heal spent during the libraries stream is not available again during the items stream", async () => {
-	// libraryCount=1, pagesPerLibrary=1: Views 401s once (spending the budget's
-	// one self-heal), succeeds on retry with the fresh token, then that fresh
-	// token is immediately revoked. The items stream's own fetchLibraries call
-	// (a second Views request) and its item page request both hit that same
-	// revoked token — with a per-call (not run-scoped) budget, each of those
-	// would independently re-authenticate. With the shared budget, they must
-	// not: they exhaust it and fail.
-	const server = new FakeJellyfinRepeatedRevocationServer(1, 1);
+	// Reject the first Views request so the recovery budget is spent in
+	// libraries. Revoke the repaired token after Views; the first Items
+	// request must then fail instead of receiving another automated login.
+	const server = new FakeJellyfinRepeatedRevocationServer(1, 1, true);
 	const baseUrl = await server.start();
 
 	try {
@@ -338,16 +344,13 @@ test("cross-stream budget: a self-heal spent during the libraries stream is not 
 			streams: [{ name: "libraries" }, { name: "items" }],
 		});
 
-		await assert.rejects(() => collect(ctx));
-
-		// Sign-in (1) + the single self-heal the shared budget allows (1) = 2.
-		// If the budget were per-stream or per-call instead of run-scoped, the
-		// items stream's independent fetchLibraries + item-page 401s would each
-		// spend their own self-heal, driving this well past 2.
-		assert.ok(
-			server.authCalls.length <= 2,
-			`budget must be shared across streams, not reset per stream (<=2 total logins), got ${server.authCalls.length}`,
+		await assert.rejects(() => collect(ctx), /jellyfin_auth_failed/);
+		assert.deepEqual(
+			server.itemsRequestOutcomes.map(({ status }) => status),
+			[401, 200, 401],
 		);
+		assert.match(server.itemsRequestOutcomes.at(-1)?.path ?? "", /\/Items\?/);
+		assert.equal(server.authCalls.length, 2);
 	} finally {
 		await server.stop();
 	}

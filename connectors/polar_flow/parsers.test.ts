@@ -132,6 +132,26 @@ test("profile: a country not in ISO alpha-2 form is null, not a lost profile", (
 	}
 });
 
+test("profile: only civil UTC offsets are retained", () => {
+	const user = fixtureData().user as {
+		localizationInfo: Record<string, unknown>;
+	};
+	const withZone = (timeZone: string) => ({
+		...user,
+		localizationInfo: { ...user.localizationInfo, timeZone },
+	});
+	for (const [zone, expected] of [
+		["-14:00", null],
+		["-13:30", null],
+		["-12:01", null],
+		["-12:00", "-12:00"],
+		["+14:00", "+14:00"],
+		["+14:01", null],
+	] as const) {
+		assert.equal(utcOffset(withZone(zone)), expected, zone);
+	}
+});
+
 test("daily activity: fractional calories are rounded, not a lost day", () => {
 	const { activity } = fixtureData();
 	const day = structuredClone(activity["2026-11-03"]) as {

@@ -147,11 +147,25 @@ test("parseDurationSeconds recognises receipt abbreviations", () => {
 });
 
 test("parseIsoDateTime rejects impossible clock and offset components", () => {
-	for (const value of ["24:00:00+01:30", "25:00:00+01:30", "12:59:60+01:30", "12:59:00+24:00", "12:59:00+99:99", "12:59:00+01:60", "12:59:00-24:00"]) {
+	for (const value of [
+		"24:00:00+01:30",
+		"25:00:00+01:30",
+		"12:59:60+01:30",
+		"12:59:00+24:00",
+		"12:59:00+99:99",
+		"12:59:00+01:60",
+		"12:59:00-24:00",
+	]) {
 		assert.equal(parseIsoDateTime(`2026-04-15T${value}`), null, value);
 	}
-	assert.equal(parseIsoDateTime("2026-04-15T23:59:59+01:30"), "2026-04-15T22:29:59.000Z");
-	assert.equal(parseIsoDateTime("2026-04-15T00:30:00+01:30"), "2026-04-14T23:00:00.000Z");
+	assert.equal(
+		parseIsoDateTime("2026-04-15T23:59:59+01:30"),
+		"2026-04-15T22:29:59.000Z",
+	);
+	assert.equal(
+		parseIsoDateTime("2026-04-15T00:30:00+01:30"),
+		"2026-04-14T23:00:00.000Z",
+	);
 });
 
 test("parseDurationSeconds: returns null for empty/unparseable input", () => {
@@ -403,6 +417,23 @@ test("receiptRecord: returns null with no fare-breakdown evidence at all", () =>
 	assert.equal(receiptRecord("trip-3", []), null);
 });
 
+test("tripRecord: a single waypoint is the pickup only, not also the drop-off", () => {
+	const record = tripRecord(
+		"trip-wp",
+		{ waypoints: ["12 Main St"] },
+		undefined,
+	);
+	assert.ok(record);
+	assert.equal(record.pickup_address, "12 Main St");
+	assert.equal(record.dropoff_address, null);
+	const two = tripRecord(
+		"trip-wp2",
+		{ waypoints: ["12 Main St", "99 Oak Ave"] },
+		undefined,
+	);
+	assert.ok(two);
+	assert.equal(two.dropoff_address, "99 Oak Ave");
+});
 test("parseDistanceMeters: preserves an explicit zero in a supported unit", () => {
 	assert.equal(parseDistanceMeters("0", "kilometers"), 0);
 	assert.equal(parseDistanceMeters("0", "miles"), 0);

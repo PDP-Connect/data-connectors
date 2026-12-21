@@ -36,6 +36,8 @@ import {
 
 /** Set by build.mjs: the connector directory whose manifest declares the streams. */
 declare const PAGESHIM_CONNECTOR_MANIFEST: string | undefined;
+/** Set by build.mjs: streams whose manifest declares coverage_strategy === "full_inventory". */
+declare const PAGESHIM_FULL_INVENTORY_STREAMS: readonly string[] | undefined;
 
 /** The subset of the PageShim page API this adapter calls. */
 export interface ShimPage {
@@ -102,6 +104,20 @@ declare const PAGESHIM_BRIDGE_CALL_TIMEOUT_MS: number;
 // its own login wait, so the per-call bridge timeout does not apply.
 const USER_WAIT_CALLS = new Set<PropertyKey>(["promptUser"]);
 
+// Result messages the host answers only after it has saved the finished scope.
+// A stream-sync host saves the previous scope before it acknowledges
+// result:scope-done, and a large scope can take longer than one bridge call is
+// allowed. The host bounds each save with its own write timeout and answers
+// even when the save fails, so the per-call bridge timeout does not apply.
+const HOST_PACED_RESULT_KEYS = new Set<unknown>(["result:scope-done"]);
+
+function waitsOnHostPacing(property: PropertyKey, args: unknown[]): boolean {
+	return (
+		USER_WAIT_CALLS.has(property) ||
+		(property === "setData" && HOST_PACED_RESULT_KEYS.has(args[0]))
+	);
+}
+
 export function bridgeCallTimeoutFor(
 	property: PropertyKey,
 	baseTimeoutMs: number,
@@ -138,7 +154,7 @@ export function withBridgeCallTimeout(
 				let timer: ReturnType<typeof setTimeout> | undefined;
 				let result: unknown;
 				try {
-					if (USER_WAIT_CALLS.has(property)) {
+					if (waitsOnHostPacing(property, args)) {
 						result = await value.apply(target, args);
 						return result;
 					}
@@ -183,6 +199,21 @@ export function withBridgeCallTimeout(
 function hostAcceptsStreamedResults(page: ShimPage): boolean {
 	try {
 		return typeof (page as { input?: unknown }).input === "function";
+	} catch {
+		return false;
+	}
+}
+
+// A host that reads result:done.covered drops a stream left out of it unless it
+// says it keeps that stream's records. Vana Mobile 2.1.27 (Personal Server
+// 1.50.24) drops them, so a run with no whole-stream attestation saved nothing.
+// A host opts in with a page member that returns true synchronously. Any other
+// host gets no covered list and settles every stream the run finished, as
+// before covered existed.
+function hostKeepsUncoveredStreams(page: ShimPage): boolean {
+	try {
+		const keeps = (page as { keepsUncoveredStreams?: unknown }).keepsUncoveredStreams;
+		return typeof keeps === "function" && keeps.call(page) === true;
 	} catch {
 		return false;
 	}
@@ -681,6 +712,7 @@ async function runOnPageShim(
 	const streamedStreams = new Set<string>();
 	// A thin host accepts streamed results only (mobile-host-v1 amendment A6).
 	const streamingHost = hostAcceptsStreamedResults(pageShim);
+	const reportsCovered = hostKeepsUncoveredStreams(pageShim);
 	const streamConfig =
 		connector.streamScopeRecords && streamingHost
 			? connector.streamScopeRecords
@@ -1186,10 +1218,16 @@ async function runOnPageShim(
 		const outcomesByStream = new Map(
 			finalized.streams.map((stream) => [stream.stream, stream]),
 		);
+		const fullInventoryStreams =
+			typeof PAGESHIM_FULL_INVENTORY_STREAMS !== "undefined"
+				? new Set(PAGESHIM_FULL_INVENTORY_STREAMS)
+				: null;
 		const wholeStreamEvidence: Record<string, WholeStreamEvidence> =
-			Object.fromEntries(Object.entries(evidence).map(
-				([stream, proof]) => [`${prefix}${stream}`, proof],
-			));
+			Object.fromEntries(
+				Object.entries(evidence)
+					.filter(([stream]) => fullInventoryStreams === null || fullInventoryStreams.has(stream))
+					.map(([stream, proof]) => [`${prefix}${stream}`, proof]),
+			);
 		const sendDone = (
 			scopeCount: number,
 			exportSummary: unknown,
@@ -1198,7 +1236,7 @@ async function runOnPageShim(
 				scopeCount,
 				exportSummary,
 				errors,
-				covered,
+				...(reportsCovered ? { covered } : {}),
 				wholeStreamEvidence,
 			});
 		const completionStatus = (summary: { count: number; label: string }) =>

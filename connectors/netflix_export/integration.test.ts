@@ -810,6 +810,42 @@ test("Netflix direct_history after a full_export imports every row, including da
 	}
 });
 
+test("rows that cannot build a record are reported in a skip result before STATE", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pdpp-netflix-unreadable-"));
+	try {
+		const file = join(root, "NetflixViewingHistory.csv");
+		await writeFile(
+			file,
+			`${DIRECT_HISTORY_CSV}\n"Bad date",not a date\n`,
+			"utf8",
+		);
+		const { messages } = await runNetflixImport(root);
+		assert.equal(records(messages, "viewing_activity").length, 2);
+		const skipped = messages.findIndex(
+			(m) =>
+				m.type === "SKIP_RESULT" &&
+				m.stream === "viewing_activity" &&
+				/1 of 3 Netflix viewing history rows/.test(m.message ?? ""),
+		);
+		const state = messages.findIndex(
+			(m) => m.type === "STATE" && m.stream === "viewing_activity",
+		);
+		assert.ok(
+			skipped >= 0 && state > skipped,
+			"one skipped row must be reported before STATE",
+		);
+		await writeFile(file, DIRECT_HISTORY_CSV, "utf8");
+		const clean = await runNetflixImport(root);
+		assert.equal(records(clean.messages, "viewing_activity").length, 2);
+		assert.equal(
+			clean.messages.some((m) => m.type === "SKIP_RESULT"),
+			false,
+		);
+	} finally {
+		await rm(root, { force: true, recursive: true });
+	}
+});
+
 test("Netflix full_export re-imports a row at its emitted cursor under the same id", async () => {
 	const importRoot = await mkdtemp(
 		join(tmpdir(), "pdpp-netflix-exact-cursor-"),

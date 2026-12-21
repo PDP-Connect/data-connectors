@@ -60,6 +60,10 @@ export interface StatementCoverageRow {
 	id: string;
 	isCandidate: boolean;
 	pointers: StatementHydration;
+	/** True when this run attempted the statement download and it failed.
+	 *  A carried-forward pointer keeps the record body stable, but the run
+	 *  still missed that statement, so coverage must read incomplete. */
+	downloadFailed?: boolean;
 }
 
 /** The coverage decision for a run: the params for one DETAIL_COVERAGE plus the
@@ -126,7 +130,7 @@ export function computeStatementCoverage(
 			seen.add(row.id);
 			requiredOrder.push(row.id);
 		}
-		if (isHydrated(row.pointers)) {
+		if (isHydrated(row.pointers) && !row.downloadFailed) {
 			hydratedIds.add(row.id);
 			// A present artifact for this id supersedes a gap recorded for an
 			// earlier duplicate occurrence: do not report a gap for something we

@@ -47,18 +47,34 @@ function assertSafeRecognisableSvg(source, filename) {
 //   character_ai  https://character.ai/icon.svg
 //   coros_browser https://www.coros.com/public/images/COROS.svg, the site
 //                 favicon
-//   heb           https://www.heb.com/ header logo
+//   garmin_browser
+//                 https://share-assets.fe.garmin.com/safari-pinned-tab.svg,
+//                 Garmin's delta triangle (vector, simplified to a polygon of
+//                 49 points)
 //   instinct      https://instinct.com/redesign/wordmark.svg, the "I" glyph
 //                 that app.instinct.com/favicon.ico shows
 //   mountain_project
 //                 https://www.mountainproject.com/img/climb/logoHex2.svg, the
 //                 climber tile that /img/climb/favicons/favicon-180.png shows
-//   oura*         https://static.ouraring.com/pdfs/Oura_BrandGuidelines_v1.pdf
 //   usaa          https://www.usaa.com/favicon.svg
 //   wholefoods    https://www.wholefoodsmarket.com/ header logo, the leaf O
 //                 that the site favicon shows
 //   whoop*        https://developer.whoop.com/docs/developing/design-guidelines
 //   ynab          https://www.ynab.com/press, Tree Logo
+// No vector exists for three brands' small marks, so these were traced from the
+// owner's own raster icon, keeping only the white shape:
+//   heb           the "H" of the H-E-B app icon, from its App Store listing
+//                 https://apps.apple.com/us/app/my-h-e-b/id1477891300
+//                 (512 px JPEG artwork); traced from the PNG/JPEG as a 12-point polygon
+//                 measured from the shape's edges
+//   oura*         the ring with a bar above it ("Ō") of the Oura app icon,
+//                 https://ouraring.com/assets/icons/apple-touch-icon.png;
+//                 traced from the PNG as a ring and a bar measured from its
+//                 edges (the brand-guidelines PDF carries only the wordmark)
+//   venmo         the "V" of Venmo's favicon,
+//                 https://www.paypalobjects.com/venmocmsnodeweb/brand-assets/favicons/favicon_144x144.png;
+//                 traced from the PNG's antialiased outline, simplified to 30
+//                 points
 // A connector with no legitimately available mark is listed here and declares
 // no `brand`, so consumers fall back to the monogram instead of an invented logo.
 const CONNECTORS_WITHOUT_A_BRAND_MARK = new Set([]);

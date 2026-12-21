@@ -29,7 +29,13 @@ import { validateRecord as validateExportRecord } from "../connectors/anthropic/
 import { validateRecord as validateLiveRecord } from "../connectors/anthropic_live/schemas.ts";
 
 const SOURCE = "https://registry.pdpp.dev/sources/claude";
-const SHARED = ["conversations", "messages"];
+const SHARED = [
+  "conversations",
+  "messages",
+  "account_profile",
+  "projects",
+  "project_documents",
+];
 
 const readJson = (path) => JSON.parse(readFileSync(new URL(`../${path}`, import.meta.url), "utf8"));
 const readJsonl = (path) =>
@@ -168,6 +174,16 @@ describe("claude source: anthropic + anthropic-live publication pair", () => {
     assert.ok(liveMessages.some((record) => record.model_source === "conversation"));
   });
 
+  it("lets the live artifact name its own account_profile name source in the shared contract", () => {
+    const declaration = buildSourceDeclaration(candidateMembers());
+    const profile = declaration.streams.find((s) => s.name === "account_profile").schema;
+    assert.ok(profile.properties.name_source.enum.includes("account_api"));
+    const liveProfiles = readJsonl("connectors/anthropic_live/fixtures/scrubbed/pilot-real-shape/records/account_profile.jsonl");
+    assert.ok(liveProfiles.every((record) => record.name_source === "account_api" || record.name_source === "none"));
+    const liveDocuments = readJsonl("connectors/anthropic_live/fixtures/scrubbed/pilot-real-shape/records/project_documents.jsonl");
+    assert.ok(liveDocuments.every((record) => !("blob_ref" in record)));
+  });
+
   it("still rejects a conversation whose blob_ref is present but malformed", () => {
     const validators = sharedValidators(buildSourceDeclaration(candidateMembers()));
     assert.equal(validators.conversations({ id: "c1", blob_ref: { blob_id: "x" } }), false);
@@ -181,11 +197,14 @@ describe("claude source: anthropic + anthropic-live publication pair", () => {
       (m) => delete m.streams.find((s) => s.name === "messages").schema.properties.model_source,
       (m) => (m.streams.find((s) => s.name === "messages").query.search.lexical_fields = ["content", "model"]),
       (m) => (m.streams.find((s) => s.name === "conversations").cursor_field = "update_time"),
+      (m) => m.streams.find((s) => s.name === "account_profile").schema.properties.name_source.enum.pop(),
+      (m) => (m.streams.find((s) => s.name === "projects").schema.required = ["id", "name"]),
+      (m) => delete m.streams.find((s) => s.name === "project_documents").relationships,
     ];
     for (const mutate of conflicts) {
       const drifted = structuredClone(b);
       mutate(drifted);
-      assert.throws(() => buildSourceDeclaration([a, drifted]), /stream "(conversations|messages)" differs/);
+      assert.throws(() => buildSourceDeclaration([a, drifted]), /stream "(conversations|messages|account_profile|projects|project_documents)" differs/);
     }
   });
 

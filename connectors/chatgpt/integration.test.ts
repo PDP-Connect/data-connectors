@@ -63,11 +63,13 @@ import {
 import type { Page } from "playwright";
 import type { AdaptiveLaneRunContext } from "../../packages/polyfill-connectors/src/adaptive-lane.ts";
 import { CHATGPT_STORED_CREDENTIAL_REJECTED_MESSAGE } from "../../packages/polyfill-connectors/src/auto-login/chatgpt.ts";
+import { setConnectorDiagnosticSink } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	type CollectContext,
 	type EmittedMessage,
 	makeEmitRecord as makeRuntimeEmitRecord,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { isOnePlainSentence } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { ProviderBudgetController } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import {
 	type EmittedRecord,
@@ -77,8 +79,8 @@ import {
 } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	emptyConversationDetail,
-	readConversationDetail,
 	NO_DETAIL_WAITS,
+	readConversationDetail,
 	withEmptyConversationDetails,
 } from "./__fixtures__/empty-conversation-details.ts";
 import { withEmptyPrimaryList } from "./__fixtures__/empty-primary-list.ts";
@@ -111,12 +113,12 @@ import {
 	resolveChatGptProviderBudget,
 	resolveChatGptRateLimitDensityStop,
 	runAccountPlanStream,
-	runConversationsAndMessagesStreams as runUnionStreams,
 	runCustomGptsStream,
 	runCustomInstructionsStream,
 	runMemoriesStream,
 	runMessagesAndConversationsWithDetail,
 	runSharedConversationsStream,
+	runConversationsAndMessagesStreams as runUnionStreams,
 	type StreamDeps,
 	setChatGptDiagnosticSink,
 	shouldKeepRetryingChatGptDetail,
@@ -431,7 +433,7 @@ test("normalizeChatGptTerminalError maps pre-progress auth failures to refresh_c
 		}),
 		{
 			code: "credential_rejected",
-			message: `chatgpt_preprogress_failure: refresh_credentials: ${CHATGPT_STORED_CREDENTIAL_REJECTED_MESSAGE}`,
+			message: "ChatGPT did not accept the saved sign-in, so sign in again.",
 			recovery_hint: "refresh_credentials",
 			retryable: false,
 		},
@@ -443,8 +445,7 @@ test("normalizeChatGptTerminalError maps pre-progress auth failures to refresh_c
 			retryable: true,
 		}),
 		{
-			message:
-				"chatgpt_preprogress_failure: refresh_credentials: chatgpt_session_failed: apiFetch got 401 on GET [redacted-path] (auth - not retryable)",
+			message: "Sign in to ChatGPT again.",
 			recovery_hint: "refresh_credentials",
 			retryable: false,
 		},
@@ -456,8 +457,7 @@ test("normalizeChatGptTerminalError maps pre-progress auth failures to refresh_c
 			retryable: false,
 		}),
 		{
-			message:
-				"chatgpt_preprogress_failure: refresh_credentials: chatgpt_session_failed: chatgpt_session_required: ChatGPT session is not active; start an owner-attended manual refresh to repair authentication.",
+			message: "Sign in to ChatGPT again.",
 			recovery_hint: "refresh_credentials",
 			retryable: false,
 		},
@@ -475,7 +475,7 @@ for (const code of CHATGPT_MANUAL_ACTION_ERROR_CODES) {
 		assert.deepEqual(
 			normalizeChatGptTerminalError({ message: code, retryable: false }),
 			{
-				message: `chatgpt_preprogress_failure: manual_action_required: ${code}`,
+				message: "Finish the ChatGPT check in the secure browser.",
 				recovery_hint: "manual_action_required",
 				retryable: false,
 			},
@@ -494,7 +494,10 @@ test("normalizeChatGptTerminalError does not read the runtime's session_failed p
 		retryable: false,
 	});
 	assert.equal(unexpectedUi.recovery_hint, "manual_action_required");
-	assert.doesNotMatch(unexpectedUi.message, /refresh_credentials/u);
+	assert.equal(
+		unexpectedUi.message,
+		"Finish the ChatGPT check in the secure browser.",
+	);
 
 	// The pre-fix shape of the same incident: a fill on a hidden input timed
 	// out. A timeout says nothing about the credential.
@@ -504,7 +507,7 @@ test("normalizeChatGptTerminalError does not read the runtime's session_failed p
 		retryable: false,
 	});
 	assert.notEqual(fillTimeout.recovery_hint, "refresh_credentials");
-	assert.doesNotMatch(fillTimeout.message, /refresh_credentials/u);
+	assert.ok(isOnePlainSentence(fillTimeout.message));
 });
 
 test("normalizeChatGptTerminalError maps a generic visible challenge to manual action", () => {
@@ -516,52 +519,57 @@ test("normalizeChatGptTerminalError maps a generic visible challenge to manual a
 	assert.equal(normalized.retryable, false);
 });
 
-test("normalizeChatGptTerminalError bounds and redacts parser/runtime diagnostics", () => {
-	const normalized = normalizeChatGptTerminalError({
-		message: `parser error for user@example.com with access_token=secret-token and {"access_token":"json-secret"} at https://chatgpt.com/backend-api/conversation/abc ${"x".repeat(400)}`,
-		retryable: false,
+/** Runs `body` and returns the technical run-log lines it wrote. */
+function stopDiagnostics(body: () => void): string[] {
+	const lines: string[] = [];
+	setConnectorDiagnosticSink((line) => {
+		lines.push(line);
 	});
-	assert.equal(normalized.retryable, false);
-	assert.equal(normalized.recovery_hint, "retry_on_connector_upgrade");
+	try {
+		body();
+	} finally {
+		setConnectorDiagnosticSink(undefined);
+	}
+	return lines;
+}
+
+test("normalizeChatGptTerminalError keeps the owner's words plain and puts bounded, redacted detail in the run log", () => {
+	let normalized: ReturnType<typeof normalizeChatGptTerminalError> | undefined;
+	const lines = stopDiagnostics(() => {
+		normalized = normalizeChatGptTerminalError({
+			message: `parser error for user@example.com with access_token=secret-token and {"access_token":"json-secret"} at https://chatgpt.com/backend-api/conversation/abc ${"x".repeat(400)}`,
+			retryable: false,
+		});
+	});
+	assert.equal(normalized?.retryable, false);
+	assert.equal(normalized?.recovery_hint, "retry_on_connector_upgrade");
 	assert.equal(
-		"code" in normalized,
+		normalized !== undefined && "code" in normalized,
 		false,
-		"runtime_exception fallback must not invent a code",
+		"the fallback must not invent a code",
 	);
-	assert.match(
-		normalized.message,
-		/^chatgpt_preprogress_failure: runtime_exception: /,
-	);
-	assert.ok(!normalized.message.includes("user@example.com"));
-	assert.ok(!normalized.message.includes("secret-token"));
-	assert.ok(!normalized.message.includes("json-secret"));
-	assert.ok(!normalized.message.includes("https://chatgpt.com"));
-	assert.ok(
-		normalized.message.length <=
-			"chatgpt_preprogress_failure: runtime_exception: ".length + 240,
-	);
+	assert.equal(normalized?.message, "ChatGPT could not finish this sync.");
+	const log = lines.join("\n");
+	assert.match(log, /chatgpt-diagnostic\] stopped/u);
+	assert.ok(!log.includes("user@example.com"));
+	assert.ok(!log.includes("secret-token"));
+	assert.ok(!log.includes("json-secret"));
+	assert.ok(!log.includes("https://chatgpt.com"));
 });
 
-test("normalizeChatGptTerminalError redacts relative provider paths, IDs, queries, and cursors but keeps structure", () => {
-	const normalized = normalizeChatGptTerminalError({
-		message:
-			"apiFetch got 404 on /conversation/private-conversation-id?cursor=secret-cursor&query=private-query " +
-			"request_id=private-request-id conversation_id=private-conversation-id",
-		retryable: false,
+test("normalizeChatGptTerminalError redacts relative provider paths, IDs, queries, and cursors in the run log but keeps structure", () => {
+	const lines = stopDiagnostics(() => {
+		normalizeChatGptTerminalError({
+			message:
+				"apiFetch got 404 on /conversation/private-conversation-id?cursor=secret-cursor&query=private-query " +
+				"request_id=private-request-id conversation_id=private-conversation-id",
+			retryable: false,
+		});
 	});
-
-	assert.equal(normalized.recovery_hint, "retry_on_connector_upgrade");
-	assert.match(
-		normalized.message,
-		/apiFetch got 404/u,
-		"status and recovery facts remain visible",
-	);
-	assert.match(normalized.message, /\[redacted-path\]/u);
-	assert.doesNotMatch(
-		normalized.message,
-		/\$1/u,
-		"redaction replacements must not leak capture placeholders",
-	);
+	const log = lines.join("\n");
+	assert.match(log, /apiFetch got 404/u, "status facts remain visible");
+	assert.match(log, /\[redacted-path\]/u);
+	assert.doesNotMatch(log, /\$1/u, "redaction must not leak placeholders");
 	for (const secret of [
 		"private-conversation-id",
 		"secret-cursor",
@@ -569,24 +577,33 @@ test("normalizeChatGptTerminalError redacts relative provider paths, IDs, querie
 		"private-request-id",
 	]) {
 		assert.equal(
-			normalized.message.includes(secret),
+			log.includes(secret),
 			false,
 			`diagnostic must redact ${secret}`,
 		);
 	}
 });
 
-test("normalizeChatGptTerminalError omits recovery_hint when the runtime_exception fallback is retryable", () => {
+test("normalizeChatGptTerminalError gives a retryable fallback the reason DataConnect knows for a try-again stop", () => {
 	const normalized = normalizeChatGptTerminalError({
 		message: "some transient parser hiccup",
 		retryable: true,
 	});
 	assert.equal(normalized.retryable, true);
-	assert.equal("recovery_hint" in normalized, false);
-	assert.match(
-		normalized.message,
-		/^chatgpt_preprogress_failure: runtime_exception: /,
-	);
+	assert.equal(normalized.recovery_hint, "retry_by_runtime");
+	assert.ok(isOnePlainSentence(normalized.message));
+});
+
+test("normalizeChatGptTerminalError words the session-required stop as one sentence about signing in", () => {
+	// The raw message the owner saw: a compound of internal codes.
+	const normalized = normalizeChatGptTerminalError({
+		message:
+			"chatgpt_session_failed: chatgpt_session_required: ChatGPT session is not active; start an owner-attended manual refresh to repair authentication.",
+		retryable: false,
+	});
+	assert.equal(normalized.recovery_hint, "refresh_credentials");
+	assert.equal(normalized.message, "Sign in to ChatGPT again.");
+	assert.ok(isOnePlainSentence(normalized.message));
 });
 
 test("shouldKeepRetryingChatGptDetail fast-opens on bare 429 but keeps honest waits", () => {
@@ -2306,7 +2323,9 @@ test("partial search resumes its backfill after collecting new arrivals", async 
 		"the replayed overlap was read in run 1, so run 2 does not emit it again",
 	);
 	const finalRun = await completePrimaryAfterSearch(
-		secondDeps, second, firstCursor.last_update_time,
+		secondDeps,
+		second,
+		firstCursor.last_update_time,
 	);
 	// The detail pass checkpoints every 25 settled rows; the last STATE is final.
 	const finalState = finalRun.protocolMessages
@@ -2484,6 +2503,66 @@ test("runMemoriesStream: 500 → SKIP_RESULT('http_error') with status diagnosti
 	);
 });
 
+test("an exhausted memories server error allows custom instructions to finish", async () => {
+	const { deps, emitted, messages } = makeHarness();
+	const paths: string[] = [];
+	deps.api.fetch = async (path) => {
+		paths.push(path);
+		if (path.startsWith("/memories?")) {
+			throw new ChatGptRecoverableRetryExhaustedError("Fixture server error", {
+				class: "temporary_unavailable",
+				httpStatus: 503,
+				hasStructuredResponse: true,
+			});
+		}
+		assert.equal(path, "/user_system_messages");
+		return { status: 200, json: {} };
+	};
+	// This is the same ordered pair of helpers in collectChatGpt, shared by
+	// PageShim and the desktop collector.
+	await runMemoriesStream(deps);
+	await runCustomInstructionsStream(deps);
+	assert.equal(paths.length, 2);
+	assert.equal(
+		emitted.some((record) => record.stream === "memories"),
+		false,
+	);
+	assert.equal(
+		emitted.some((record) => record.stream === "custom_instructions"),
+		true,
+	);
+	const skip = messages.find((event) => event.type === "SKIP_RESULT");
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.equal(skip.stream, "memories");
+	assert.equal(skip.reason, "http_error");
+	const hint = skip.recovery_hint;
+	assert.ok(hint && typeof hint === "object");
+	assert.equal(hint.retryable, true);
+	const states = messages.filter((event) => event.type === "STATE");
+	assert.deepEqual(
+		states.map((event) => event.stream),
+		["custom_instructions"],
+	);
+});
+
+test("an unclassified memories server response still ends the collection", async () => {
+	const { deps, messages } = makeHarness();
+	const original = new ChatGptRecoverableRetryExhaustedError(
+		"Fixture unclassified response",
+		{ class: "temporary_unavailable", httpStatus: 503 },
+	);
+	deps.api.fetch = async () => {
+		throw original;
+	};
+	await assert.rejects(
+		() => runMemoriesStream(deps),
+		(error) => error === original,
+	);
+	assert.equal(
+		messages.some((event) => event.type === "SKIP_RESULT"),
+		false,
+	);
+});
 function memoriesCoverage(
 	messages: readonly EmittedMessage[],
 ): Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }> | undefined {
@@ -3615,14 +3694,21 @@ test("runMessagesAndConversationsWithDetail: capped batch requests hold the same
 	const ids = (from: number, to: number) =>
 		Array.from({ length: to - from }, (_, i) => `convo-${from + i}`);
 	// The second batch answers last, after the lane has hydrated the first.
-	for (const delaysMs of [[0, 0, 0, 0], [0, 30, 0, 0]]) {
+	for (const delaysMs of [
+		[0, 0, 0, 0],
+		[0, 30, 0, 0],
+	]) {
 		const run = await runWithBatchDelays(delaysMs);
 		assert.deepEqual(
 			run.batchCalls,
 			[ids(0, 10), ids(10, 20), ids(20, 30), ids(30, 35)],
 			`batch ids with batch response delays ${delaysMs.join(",")} ms`,
 		);
-		assert.deepEqual(run.fetches, [], "every hydrated conversation came from a batch");
+		assert.deepEqual(
+			run.fetches,
+			[],
+			"every hydrated conversation came from a batch",
+		);
 		assert.deepEqual(run.hydrated, ids(0, 35));
 	}
 });
@@ -6296,7 +6382,10 @@ test("runConversationsAndMessagesStreams: empty forward poll emits zero coverage
 		[
 			[
 				"messages",
-				{ enumeration_version: 1, last_update_time: "2026-06-15T00:00:00.000Z" },
+				{
+					enumeration_version: 1,
+					last_update_time: "2026-06-15T00:00:00.000Z",
+				},
 			],
 			[
 				"conversations",
@@ -6471,7 +6560,9 @@ test("runConversationsAndMessagesStreams: a shifted list re-confirms its update-
 		"a conversation reordered by update is collected",
 	);
 	const finalRun = await completePrimaryAfterSearch(
-		second.deps, second.harness, firstCursor.last_update_time,
+		second.deps,
+		second.harness,
+		firstCursor.last_update_time,
 	);
 	const secondState = finalRun.protocolMessages.find(
 		(message) => message.type === "STATE" && message.stream === "conversations",
@@ -6699,7 +6790,9 @@ test("runConversationsAndMessagesStreams: equal-time rows moved before the resum
 		"the unseen equal-time row is collected after moving before the saved boundary ID",
 	);
 	const finalRun = await completePrimaryAfterSearch(
-		second.deps, second.harness, firstCursor.last_update_time,
+		second.deps,
+		second.harness,
+		firstCursor.last_update_time,
 	);
 	assert.ok(
 		finalRun.protocolMessages.some(
@@ -6895,7 +6988,11 @@ test("runConversationsAndMessagesStreams: CURSOR SAFETY — a truncated walk lea
 		);
 	}
 
-	const finalRun = await completePrimaryAfterSearch(run2Deps, run2, priorCursorIso);
+	const finalRun = await completePrimaryAfterSearch(
+		run2Deps,
+		run2,
+		priorCursorIso,
+	);
 	const finalListCoverage = finalRun.protocolMessages.find(
 		(m): m is Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }> =>
 			m.type === "DETAIL_COVERAGE" && m.stream === "conversations",
@@ -6930,7 +7027,8 @@ test("runConversationsAndMessagesStreams: CURSOR SAFETY — a truncated walk lea
 		"older backfill items do not move the newest-seen watermark backwards",
 	);
 	assert.equal(
-		(finalStates.at(-1)?.cursor as { backfill?: unknown } | undefined)?.backfill,
+		(finalStates.at(-1)?.cursor as { backfill?: unknown } | undefined)
+			?.backfill,
 		undefined,
 		"the completed backfill clears its continuation",
 	);
@@ -7308,19 +7406,25 @@ test("runConversationsAndMessagesStreams: hitting the PAGINATION_SAFETY_LIMIT mi
 	);
 	assert.ok(skip);
 	assert.equal(skip.reason, "pagination_cap_truncated");
-	assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
+	assert.deepEqual(skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
 });
 
 test("conversation search slices resume past 5000 while a truncated head still leaves coverage open", async () => {
 	const prior = "2000-01-01T00:00:00.000Z";
-	const row = (index: number) => makeConvo({
-		id: `synthetic-history-${index}`,
-		update_time: 1_700_100_000 - index,
-	});
+	const row = (index: number) =>
+		makeConvo({
+			id: `synthetic-history-${index}`,
+			update_time: 1_700_100_000 - index,
+		});
 	const total = 17_100; // 12,000 older rows after the initial boundary.
 	const start = {
 		position_hint: 5100,
-		oldest_update_time: new Date(Number(row(5099).update_time) * 1000).toISOString(),
+		oldest_update_time: new Date(
+			Number(row(5099).update_time) * 1000,
+		).toISOString(),
 		boundary_ids: [row(5099).id],
 	};
 	const run = async (backfill: typeof start, stallSuffix = false) => {
@@ -7330,40 +7434,70 @@ test("conversation search slices resume past 5000 while a truncated head still l
 			auth: (): Promise<never> => Promise.reject(new Error("unused")),
 			fetch: async (path: string): Promise<ChatGptFetchResult> => {
 				if (path.startsWith("/conversations/search?")) {
-					const cursor = Number(new URLSearchParams(path.split("?")[1]).get("cursor"));
+					const cursor = Number(
+						new URLSearchParams(path.split("?")[1]).get("cursor"),
+					);
 					cursors.push(cursor);
 					if (stallSuffix && cursor >= backfill.position_hint - 30) {
 						return { status: 503, json: null };
 					}
-					return { status: 200, json: {
-						items: Array.from({ length: Math.min(30, Math.max(0, total - cursor)) }, (_, i) => row(cursor + i)),
-						next_cursor: cursor + 30 < total ? cursor + 30 : null,
-					} };
+					return {
+						status: 200,
+						json: {
+							items: Array.from(
+								{ length: Math.min(30, Math.max(0, total - cursor)) },
+								(_, i) => row(cursor + i),
+							),
+							next_cursor: cursor + 30 < total ? cursor + 30 : null,
+						},
+					};
 				}
-				if (path.startsWith("/conversation/")) return emptyConversationDetail(path);
+				if (path.startsWith("/conversation/"))
+					return emptyConversationDetail(path);
 				throw new Error(`unexpected fetch ${path}`);
 			},
 		};
-		await runConversationsAndMessagesStreams({
-			api, emit: harness.emit, emitRecord: harness.emitRecord,
-			sleep: () => Promise.resolve(), progress: () => Promise.resolve(),
-			requested: new Map([["conversations", { name: "conversations" }]]),
-		}, { conversations: {
-			enumeration_version: 1, last_update_time: prior,
-			detail_version: 2, detail_frontier: null, backfill,
-		} } as CollectContext["state"],
-		{ detailPacing: { random: () => 0, sleep: () => undefined } });
+		await runConversationsAndMessagesStreams(
+			{
+				api,
+				emit: harness.emit,
+				emitRecord: harness.emitRecord,
+				sleep: () => Promise.resolve(),
+				progress: () => Promise.resolve(),
+				requested: new Map([["conversations", { name: "conversations" }]]),
+			},
+			{
+				conversations: {
+					enumeration_version: 1,
+					last_update_time: prior,
+					detail_version: 2,
+					detail_frontier: null,
+					backfill,
+				},
+			} as CollectContext["state"],
+			{ detailPacing: { random: () => 0, sleep: () => undefined } },
+		);
 		const states = harness.protocolMessages.filter(
 			(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
 				m.type === "STATE" && m.stream === "conversations",
 		);
 		assert.ok(states.length);
-		const cursor = states.at(-1)?.cursor as { last_update_time: string; backfill: typeof start };
+		const cursor = states.at(-1)?.cursor as {
+			last_update_time: string;
+			backfill: typeof start;
+		};
 		assert.equal(cursor.last_update_time, prior);
-		assert.ok(harness.protocolMessages.some(
-			(m) => m.type === "SKIP_RESULT" && m.reason === "pagination_cap_truncated",
-		), "head still truncates");
-		assert.equal(harness.protocolMessages.some((m) => m.type === "DETAIL_COVERAGE"), false);
+		assert.ok(
+			harness.protocolMessages.some(
+				(m) =>
+					m.type === "SKIP_RESULT" && m.reason === "pagination_cap_truncated",
+			),
+			"head still truncates",
+		);
+		assert.equal(
+			harness.protocolMessages.some((m) => m.type === "DETAIL_COVERAGE"),
+			false,
+		);
 		return { cursors, backfill: cursor.backfill };
 	};
 	const first = await run(start);
@@ -7372,9 +7506,16 @@ test("conversation search slices resume past 5000 while a truncated head still l
 	const second = await run(first.backfill);
 	assert.equal(second.backfill.position_hint, 15060);
 	const third = await run(second.backfill);
-	assert.ok(third.cursors.includes(total), "third suffix reads the provider's terminal probe");
+	assert.ok(
+		third.cursors.includes(total),
+		"third suffix reads the provider's terminal probe",
+	);
 	assert.equal(third.backfill.position_hint, total);
-	assert.deepEqual((await run(start, true)).backfill, start, "a stalled suffix cannot replace its saved boundary");
+	assert.deepEqual(
+		(await run(start, true)).backfill,
+		start,
+		"a stalled suffix cannot replace its saved boundary",
+	);
 });
 
 // ─── task 16: bounded cap-tail deferral materialization ──────────────────────
@@ -10358,12 +10499,7 @@ test("runCustomGptsStream: paginates gizmos/mine and emits STATE when complete",
 	);
 });
 
-test("runCustomGptsStream: hitting the GIZMO_MAX_PAGES safety cap with a cursor still present is truncation — no coverage, no STATE", async () => {
-	// An account with more gizmos than 50 full pages can list. Every page
-	// returns a fresh cursor (the source genuinely has more), so the cap fires
-	// WHILE there is still more to walk — the exact scenario the review's
-	// Finding 1 named as previously invisible to this fix's own
-	// coverage/cursor machinery.
+test("custom GPTs reach the provider end beyond the former cap", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	let calls = 0;
 	const api: ChatGptApi = {
@@ -10375,7 +10511,7 @@ test("runCustomGptsStream: hitting the GIZMO_MAX_PAGES safety cap with a cursor 
 			return {
 				status: 200,
 				json: {
-					cursor: `page-${calls + 1}`,
+					cursor: calls < 52 ? `page-${calls + 1}` : null,
 					items: [{ id: `g-${calls}`, display_name: `GPT ${calls}` }],
 				},
 			};
@@ -10391,34 +10527,12 @@ test("runCustomGptsStream: hitting the GIZMO_MAX_PAGES safety cap with a cursor 
 
 	await runCustomGptsStream(deps);
 
-	assert.ok(
-		calls > 50,
-		"sanity: the walk actually reached past the 50-page cap",
-	);
-	assert.equal(
-		harness.emitted.filter((r) => r.stream === "custom_gpts").length > 0,
-		true,
-		"gizmos genuinely listed before the cap still emit — only the coverage CLAIM is withheld",
-	);
+	assert.equal(calls, 52);
 	const coverage = customGptsCoverage(harness.protocolMessages);
-	assert.equal(
-		coverage,
-		undefined,
-		"a cap-truncated scan must not claim coverage over its partial prefix",
+	assert.equal(coverage?.covered, 52);
+	assert.ok(
+		harness.protocolMessages.some((message) => message.type === "STATE"),
 	);
-	assert.equal(
-		harness.protocolMessages.filter(
-			(m) => m.type === "STATE" && m.stream === "custom_gpts",
-		).length,
-		0,
-		"a cap-truncated scan must not commit STATE",
-	);
-	const skip = harness.protocolMessages.find(
-		(m): m is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
-			m.type === "SKIP_RESULT",
-	);
-	assert.ok(skip);
-	assert.equal(skip.reason, "pagination_cap_truncated");
 });
 
 test("runCustomGptsStream: hitting the GIZMO_MAX_PAGES cap exactly when the source also runs out (no next cursor) is honest completion", async () => {
@@ -10629,11 +10743,7 @@ test("runCustomGptsStream: COUNTERWEIGHT — a populated scan still emits record
 	assert.equal(coverage.covered, 2);
 });
 
-test("runCustomGptsStream: considered counts enumerated items, and covered excludes a rejected one (bounded shape_check_failed diagnostic)", async () => {
-	// A raw item `buildGizmoRecord` rejects is still an item the source listed
-	// (`considered`), but it was neither emitted nor fingerprint-suppressed, so
-	// it must NOT inflate `covered` — this run reads 1-of-2 (`partial`), not a
-	// falsely-complete 1-of-1 or a falsely-complete 2-of-2.
+test("runCustomGptsStream: rejected custom GPT leaves the scan unproven and diagnosable", async () => {
 	const { deps, emitted, messages } = makeHarness({
 		fetchQueue: [
 			{
@@ -10656,16 +10766,15 @@ test("runCustomGptsStream: considered counts enumerated items, and covered exclu
 		1,
 		"the unusable item yields no record",
 	);
-	const coverage = customGptsCoverage(messages);
-	assert.ok(coverage);
-	assert.equal(coverage.considered, 2, "both listed items were weighed");
-	assert.equal(coverage.covered, 1, "covered excludes the rejected item");
-
-	assert.equal(
-		messages.filter((m) => m.type === "SKIP_RESULT").length,
-		0,
-		"a rejected item must not emit a stream-level SKIP_RESULT",
+	assert.ok(
+		!messages.some((m) => m.type === "STATE" || m.type === "DETAIL_COVERAGE"),
 	);
+	const skip = messages.find((m) => m.type === "SKIP_RESULT");
+	assert.equal(skip?.reason, "owned_list_stalled");
+	assert.deepEqual(skip?.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
 	const shapeCheck = recordDiagnostic(
 		messages,
 		"shape_check_failed: ",
@@ -11073,12 +11182,7 @@ test("runSharedConversationsStream: a short last page that overlaps the previous
 	assert.equal(coverage.covered, 101);
 });
 
-test("runSharedConversationsStream: hitting the PAGINATION_SAFETY_LIMIT with more full pages remaining is truncation — no coverage, no STATE, no fingerprint pruning", async () => {
-	// 51 full (100-item) pages so offset crosses the 5000-item safety cap while
-	// every page is still full — unambiguous proof there was more to list.
-	// Finding 1's concrete scenario: this must not (a) prune fingerprint
-	// carry-forward entries the walk never observed, or (b) emit a false
-	// considered===covered proof of completeness.
+test("shared links reach the provider end beyond the former cap", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	let calls = 0;
 	const api: ChatGptApi = {
@@ -11093,7 +11197,7 @@ test("runSharedConversationsStream: hitting the PAGINATION_SAFETY_LIMIT with mor
 				title: `Share ${calls}-${idx}`,
 				create_time: 1_700_000_000,
 			}));
-			return { status: 200, json: { items } };
+			return { status: 200, json: { items: calls <= 52 ? items : [] } };
 		},
 	};
 	const deps: StreamDeps = {
@@ -11108,36 +11212,12 @@ test("runSharedConversationsStream: hitting the PAGINATION_SAFETY_LIMIT with mor
 
 	await runSharedConversationsStream(deps);
 
-	assert.ok(
-		calls > 50,
-		"sanity: the walk actually paged past the 5000-item cap",
-	);
-	assert.equal(
-		harness.emitted.filter((r) => r.stream === "shared_conversations").length >
-			0,
-		true,
-		"shares genuinely listed before the cap still emit — only the coverage CLAIM is withheld",
-	);
+	assert.equal(calls, 53);
 	const coverage = sharedConversationsCoverage(harness.protocolMessages);
-	assert.equal(
-		coverage,
-		undefined,
-		"a cap-truncated scan must not claim coverage over its partial prefix",
+	assert.equal(coverage?.covered, 5200);
+	assert.ok(
+		harness.protocolMessages.some((message) => message.type === "STATE"),
 	);
-	const states = harness.protocolMessages.filter(
-		(m) => m.type === "STATE" && m.stream === "shared_conversations",
-	);
-	assert.equal(
-		states.length,
-		0,
-		"a cap-truncated scan must not commit STATE (and therefore never prunes fingerprints)",
-	);
-	const skip = harness.protocolMessages.find(
-		(m): m is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
-			m.type === "SKIP_RESULT",
-	);
-	assert.ok(skip);
-	assert.equal(skip.reason, "pagination_cap_truncated");
 });
 
 test("runSharedConversationsStream: 404 → SKIP_RESULT('not_available'), no record", async () => {
@@ -11256,13 +11336,7 @@ test("runSharedConversationsStream: successful EMPTY enumeration proves zero cov
 	assert.equal(coverage.covered, 0);
 });
 
-test("runSharedConversationsStream: a rejected record counts toward considered but NOT covered, and gets a bounded shape_check_failed diagnostic", async () => {
-	// buildSharedConversationRecord returning null for a malformed item must not
-	// shrink `considered` — the source still listed it — but it is ALSO not
-	// emitted or fingerprint-suppressed-as-unchanged, so it must not inflate
-	// `covered` either. considered > covered here is the run correctly reading
-	// `partial` rather than fabricating `complete` over a silently-dropped item
-	// (`DetailCoverageParams.covered`'s documented contract).
+test("runSharedConversationsStream: rejected shared conversation leaves the scan unproven and diagnosable", async () => {
 	const { deps, emitted, messages } = makeHarness({
 		fetchQueue: [
 			{
@@ -11292,24 +11366,15 @@ test("runSharedConversationsStream: a rejected record counts toward considered b
 
 	const shares = emitted.filter((r) => r.stream === "shared_conversations");
 	assert.equal(shares.length, 1, "only the well-formed record emits");
-	const coverage = sharedConversationsCoverage(messages);
-	assert.ok(coverage);
-	assert.equal(
-		coverage.considered,
-		2,
-		"considered counts both listed items, not just the emitted one",
+	assert.ok(
+		!messages.some((m) => m.type === "STATE" || m.type === "DETAIL_COVERAGE"),
 	);
-	assert.equal(
-		coverage.covered,
-		1,
-		"covered excludes the rejected item — it was neither emitted nor suppressed",
-	);
-
-	assert.equal(
-		messages.filter((m) => m.type === "SKIP_RESULT").length,
-		0,
-		"a rejected record must not emit a stream-level SKIP_RESULT",
-	);
+	const skip = messages.find((m) => m.type === "SKIP_RESULT");
+	assert.equal(skip?.reason, "owned_list_stalled");
+	assert.deepEqual(skip?.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
 	const shapeCheck = recordDiagnostic(
 		messages,
 		"shape_check_failed: ",
@@ -11669,22 +11734,25 @@ test("a shared link row without an id does not prune known shares", async () => 
 	await runSharedConversationsStream(malformed.deps, {
 		shared_conversations: priorCursor,
 	});
-	const malformedCursor = lastStateCursor(
-		malformed.messages,
-		"shared_conversations",
-	);
 	assert.ok(
-		"share-a" in (malformedCursor.fingerprints as Record<string, unknown>),
-		"a malformed row leaves earlier share fingerprints in saved state",
+		!malformed.messages.some(
+			(m) => m.type === "STATE" || m.type === "DETAIL_COVERAGE",
+		),
+		"the malformed scan must not replace prior fingerprints or prove coverage",
 	);
-	const malformedCoverage = sharedConversationsCoverage(malformed.messages);
-	assert.ok(malformedCoverage);
-	const covered = malformedCoverage.covered;
-	const considered = malformedCoverage.considered;
-	assert.ok(typeof covered === "number" && typeof considered === "number");
-	assert.ok(
-		covered < considered,
-		"a malformed row must not claim full coverage",
+	const skip = malformed.messages.find((m) => m.type === "SKIP_RESULT");
+	assert.equal(skip?.reason, "owned_list_stalled");
+	const recovered = makeHarness({
+		fetchQueue: [{ status: 200, json: { items: [shareA] } }],
+		requested: ["shared_conversations"],
+	});
+	await runSharedConversationsStream(recovered.deps, {
+		shared_conversations: priorCursor,
+	});
+	assert.equal(
+		recovered.emitted.length,
+		0,
+		"prior unchanged share stays suppressed",
 	);
 
 	const cleanEmpty = makeHarness({
@@ -14054,12 +14122,15 @@ async function collectWithOversizeMessage(
 		"q".repeat(INLINE_CAP + 5),
 		"assistant",
 	),
+	memoryRefusal?: { response: Response; sessionResponses: boolean[] },
 ): Promise<{
 	events: Array<{ kind: "BLOB" | "RECORD"; key: string }>;
 	records: Array<Record<string, unknown>>;
+	protocol: EmittedMessage[];
 }> {
 	const events: Array<{ kind: "BLOB" | "RECORD"; key: string }> = [];
 	const records: Array<Record<string, unknown>> = [];
+	const protocol: EmittedMessage[] = [];
 	const detail = {
 		title: "Big",
 		create_time: 1_700_000_000,
@@ -14071,14 +14142,28 @@ async function collectWithOversizeMessage(
 		},
 	};
 	const fakePage = {
+		url: () => "https://chatgpt.com/",
 		evaluate: ((fn: unknown, arg?: unknown): Promise<unknown> => {
 			if (typeof fn === "function" && arg === undefined) {
+				if (memoryRefusal && String(fn).includes("/api/auth/session")) {
+					const signedIn = memoryRefusal.sessionResponses.shift();
+					return Promise.resolve(signedIn ? { user: {} } : {});
+				}
 				return Promise.resolve("https://chatgpt.com/");
 			}
 			if (arg === undefined) {
 				return Promise.resolve({ accessToken: "tok", deviceId: "dev" });
 			}
 			const { path } = arg as { path: string };
+			if (memoryRefusal && path.startsWith("/memories?")) {
+				const originalFetch = globalThis.fetch;
+				globalThis.fetch = () => Promise.resolve(memoryRefusal.response);
+				return chatGptBackendFetchInBrowser(
+					arg as Parameters<typeof chatGptBackendFetchInBrowser>[0],
+				).finally(() => {
+					globalThis.fetch = originalFetch;
+				});
+			}
 			if (path.startsWith("/conversations/search?")) {
 				const cursor = Number(
 					new URLSearchParams(path.split("?")[1]).get("cursor"),
@@ -14106,13 +14191,16 @@ async function collectWithOversizeMessage(
 			return Promise.resolve({ status: 404, json: null });
 		}) as Page["evaluate"],
 		goto: () => Promise.resolve(null),
+		waitForTimeout: () => Promise.resolve(),
 		waitForFunction: () => Promise.resolve(null),
 	};
 	const requested = new Map([
 		["conversations", { name: "conversations" }],
 		["messages", messagesScope],
 	]);
+	if (memoryRefusal) requested.set("memories", { name: "memories" });
 	const emit = (msg: EmittedMessage): Promise<void> => {
+		protocol.push(msg);
 		if (msg.type === "BLOB")
 			events.push({ kind: "BLOB", key: String(msg.key) });
 		if (msg.type === "RECORD" && msg.stream === "messages") {
@@ -14144,7 +14232,188 @@ async function collectWithOversizeMessage(
 		requested,
 		state: {},
 	} as unknown as Parameters<typeof collectChatGpt>[0]);
-	return { events, records };
+	return { events, records, protocol };
+}
+
+test("collectChatGpt: a verified memories refusal preserves conversations and messages", async () => {
+	const { protocol } = await collectWithOversizeMessage(
+		{ name: "messages" },
+		userNode("a0", [], "ordinary fixture", "assistant"),
+		{
+			response: Response.json(
+				{ error: { message: "Blocked by workspace policy" } },
+				{ status: 403 },
+			),
+			sessionResponses: [false, true],
+		},
+	);
+	for (const stream of ["conversations", "messages"]) {
+		assert.ok(
+			protocol.some(
+				(event) => event.type === "RECORD" && event.stream === stream,
+			),
+		);
+		assert.ok(
+			protocol.some(
+				(event) => event.type === "STATE" && event.stream === stream,
+			),
+		);
+	}
+	const skip = protocol.find(
+		(event) => event.type === "SKIP_RESULT" && event.stream === "memories",
+	);
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.equal(skip.reason, "not_available");
+	assert.deepEqual(skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+	assert.deepEqual(skip.diagnostics, { http_status: 403 });
+	assert.ok(
+		!protocol.some(
+			(event) => event.type === "STATE" && event.stream === "memories",
+		),
+	);
+});
+
+for (const error of [
+	{ message: "Memory is blocked for this account" },
+	{ message: "Blocked by workspace policy" },
+	{ message: "Memory is disabled by workspace security policy" },
+	{ code: "memories_disabled" },
+	{
+		code: "memories_disabled",
+		message:
+			"Memory is disabled by workspace policy. Ask an admin for permission.",
+	},
+	{ message: "Memory is blocked for this account. You can still open chats." },
+	{ type: "invalid_request_error", message: "Blocked by workspace policy" },
+]) {
+	test(`collectChatGpt: a memories policy refusal is retryable (${error.message ?? error.code})`, async () => {
+		const { protocol } = await collectWithOversizeMessage(
+			{ name: "messages" },
+			userNode("a0", [], "ordinary fixture", "assistant"),
+			{
+				response: Response.json({ error }, { status: 403 }),
+				sessionResponses: [true],
+			},
+		);
+		assert.ok(
+			protocol.some(
+				(event) => event.type === "SKIP_RESULT" && event.stream === "memories",
+			),
+		);
+		assert.ok(
+			!protocol.some(
+				(event) => event.type === "STATE" && event.stream === "memories",
+			),
+		);
+	});
+}
+
+for (const [reason, response, sessionResponses] of [
+	[
+		"the session has expired",
+		Response.json({ error: "Blocked by workspace policy" }, { status: 403 }),
+		[],
+	],
+	...[
+		{ error: { message: "Data is not available" } },
+		{ error: { code: "insufficient_scope", message: "Data is unavailable" } },
+		{ error: { code: "unknown_code", message: "Blocked by workspace policy" } },
+		{
+			error: {
+				type: "insufficient_scope",
+				message: "Blocked by workspace policy",
+			},
+		},
+		{
+			error: {
+				details: { error_code: "insufficient_scope" },
+				message: "Blocked by workspace policy",
+			},
+		},
+		{
+			error: {
+				message:
+					"Memories are blocked because this credential does not have permission",
+			},
+		},
+		{
+			error: {
+				type: "unknown_refusal_type",
+				message: "Blocked by workspace policy",
+			},
+		},
+		{
+			details: { error_code: "unknown_nested_code" },
+			error: { code: "memories_disabled" },
+		},
+		{
+			error: { type: "invalid_token", code: "memories_disabled" },
+		},
+		{ error: { code: "cf_challenge" } },
+		{ error: { code: "challenge_required" } },
+		{ error: { code: "token_expired" } },
+		{ error: { message: "Your session has expired" } },
+		{ error: { message: "Login required" } },
+		{ error: { message: "Invalid authentication token" } },
+		{ error: { message: "Please complete verification" } },
+		{ error: { message: "Security challenge" } },
+		{},
+		{ message: "Data is not available" },
+	].map(
+		(body) =>
+			[
+				JSON.stringify(body),
+				Response.json(body, { status: 403 }),
+				[true],
+			] as const,
+	),
+	[
+		"the response carries a Bearer challenge",
+		Response.json(
+			{ error: { message: "Blocked by workspace policy" } },
+			{
+				status: 403,
+				headers: { "www-authenticate": 'Bearer error="insufficient_scope"' },
+			},
+		),
+		[true],
+	],
+	[
+		"the response carries cf-mitigated",
+		Response.json(
+			{ error: "Blocked by workspace policy" },
+			{ status: 403, headers: { "cf-mitigated": "challenge" } },
+		),
+		[true],
+	],
+	[
+		"the response carries retry-after",
+		Response.json(
+			{ error: "Blocked by workspace policy" },
+			{ status: 403, headers: { "retry-after": "5" } },
+		),
+		[true],
+	],
+	[
+		"the response is HTML",
+		new Response("<html>Forbidden</html>", { status: 403 }),
+		[true],
+	],
+] as const) {
+	test(`collectChatGpt: a memories refusal stops the sync when ${reason}`, async () => {
+		await assert.rejects(
+			() =>
+				collectWithOversizeMessage(
+					{ name: "messages" },
+					userNode("a0", [], "ordinary fixture", "assistant"),
+					{ response, sessionResponses: [...sessionResponses] },
+				),
+			/got 403 .*auth - not retryable/u,
+		);
+	});
 }
 
 test("collectChatGpt: a blob-backed message emits its BLOB event immediately before its RECORD", async () => {

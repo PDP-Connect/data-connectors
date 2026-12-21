@@ -26,9 +26,23 @@ const HEADER_FORM =
 const LAST_PAGE = (header: string, extra = "") =>
 	`<!doctype html><html lang="en-ca"><head><title>Your Orders</title></head><body>${header}<div class="your-orders-content-container"><span class="num-orders">0 orders</span> placed in 2026</div>${extra}</body></html>`;
 
-async function scrape(
-	html: string,
-): Promise<{ orders: number; error: string | null }> {
+function recoveryHintOf(
+	error: unknown,
+): { action: string; retryable?: boolean } | undefined {
+	return error instanceof Error
+		? (
+				error as Error & {
+					recoveryHint?: { action: string; retryable?: boolean };
+				}
+			).recoveryHint
+		: undefined;
+}
+
+async function scrape(html: string): Promise<{
+	orders: number;
+	error: string | null;
+	recoveryHint?: { action: string; retryable?: boolean };
+}> {
 	const browser = await chromium.launch(OFFLINE);
 	try {
 		const page = await browser.newPage();
@@ -52,9 +66,11 @@ async function scrape(
 			);
 			return { orders: orders.length, error: null };
 		} catch (error) {
+			const recoveryHint = recoveryHintOf(error);
 			return {
 				orders: 0,
 				error: error instanceof Error ? error.message : String(error),
+				...(recoveryHint === undefined ? {} : { recoveryHint }),
 			};
 		}
 	} finally {
@@ -74,4 +90,8 @@ test("a sign-in form the person can see still stops the walk as a lost sign-in",
 		'<form name="signIn" method="post" action="/ap/signin"><label>Email<input type="email" name="email"></label><input type="submit" value="Continue"></form>';
 	const result = await scrape(LAST_PAGE(HEADER_FORM, visible));
 	assert.equal(result.error, "amazon_empty_list_page_source_auth_or_challenge");
+	assert.deepEqual(result.recoveryHint, {
+		action: "refresh_credentials",
+		retryable: false,
+	});
 });

@@ -113,7 +113,7 @@ export async function ensureOuraSession(args: EnsureSessionArgs): Promise<void> 
   });
 }
 
-type CoverageFailure = "sign_in_required" | "access_denied" | "incomplete";
+type CoverageFailure = "sign_in_required" | "access_denied" | "incomplete" | "transport" | "invalid_json";
 
 interface CollectionResult<T> {
   rows: T[];
@@ -136,14 +136,16 @@ async function fetchCollection<T extends { id: string; day: string }>(page: Brow
         timeout: 30_000,
       });
     } catch {
-      return { rows, complete: false };
+      return { rows, complete: false, failure: "transport" };
     }
     try {
       const status = response.status();
       if (status === 401) return { rows, complete: false, failure: "sign_in_required" };
       if (status === 403) return { rows, complete: false, failure: "access_denied" };
-      if (!response.ok()) return { rows, complete: false };
-      const value: unknown = await response.json().catch(() => null);
+      if (!response.ok()) return { rows, complete: false, failure: status === 429 || status >= 500 ? "transport" : "incomplete" };
+      let value: unknown;
+      try { value = await response.json(); }
+      catch { return { rows, complete: false, failure: "invalid_json" }; }
       if (!value || typeof value !== "object" || Array.isArray(value)) return { rows, complete: false };
       const payload = value as Record<string, unknown>;
       if (!Array.isArray(payload.data)) return { rows, complete: false };
@@ -244,10 +246,9 @@ async function fetchWindow(
           if (!result.complete) failures.add(result.failure ?? "incomplete");
           data.daily_activities = [...(data.daily_activities ?? []), ...result.rows];
         }
-      } catch (error) {
-        failures.add("incomplete");
-        connectorDiagnostic("oura_browser", "collection_failed", { stream, endpoint, from, to,
-          detail: error instanceof Error ? error.message : String(error) });
+      } catch {
+        failures.add("transport");
+        connectorDiagnostic("oura_browser", "collection_failed", { stream, endpoint, from, to, failure: "transport" });
       }
     }
     if (failures.size) failedWindows.push({ start: from, end: to, failures: [...failures] });
@@ -446,6 +447,7 @@ export async function collectOuraBrowser(ctx: BrowserCollectContext, cachedAcces
       await ctx.emit({
         type: "SKIP_RESULT", stream, reason: "inventory_not_proven_complete",
         message,
+        diagnostics: { failures: [...failures].sort() },
         recovery_hint: recoveryHint(),
       });
       // Desktop needs its runtime failure latch set before DONE; PageShim

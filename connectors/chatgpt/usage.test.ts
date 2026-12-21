@@ -1378,6 +1378,18 @@ test("one failing profile endpoint leaves its fields null and names it, the rest
 	assert.equal(p.geography_source, "network");
 	assert.equal(p.billing_currency, "USD");
 	assert.equal(p.project_count, 2);
+	const profileSkip = harness.protocolMessages.find(
+		(message) => message.type === "SKIP_RESULT" && message.stream === "account_profile",
+	);
+	assert.ok(profileSkip?.type === "SKIP_RESULT");
+	const hint = profileSkip.recovery_hint;
+	assert.ok(hint && typeof hint === "object");
+	assert.equal(hint.retryable, true);
+	assert.equal(harness.protocolMessages.some(
+		(message) =>
+			(message.type === "STATE" || message.type === "DETAIL_COVERAGE") &&
+			message.stream === "account_profile",
+	), false);
 	assertNoLeak(harness.protocolMessages, "protocol messages");
 });
 

@@ -26,7 +26,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Page } from "playwright";
 import { REDDIT_JSON_ORIGIN } from "../../packages/polyfill-connectors/src/auto-login/reddit.ts";
+import { setConnectorDiagnosticSink } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { isOnePlainSentence } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { createRepairBudget } from "../../packages/polyfill-connectors/src/repair-budget.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
@@ -46,31 +48,42 @@ import type { RedditChild, RedditFetchResult, RedditListing } from "./types.ts";
 const EMITTED_AT = "2026-04-24T12:00:00.000Z";
 const USER_PATH = "/user/anon";
 
-test("normalizeRedditTerminalError maps auth failures to credential recovery and redacts account paths", () => {
-	const normalized = normalizeRedditTerminalError({
-		message:
-			"reddit_auth_failed: 401 on /user/private-account/submitted.json?after=private-cursor&query=private-query " +
-			"id=private-id",
-		retryable: false,
+/** Runs `body` and returns the technical run-log lines it wrote. */
+function stopDiagnostics(body: () => void): string[] {
+	const lines: string[] = [];
+	setConnectorDiagnosticSink((line) => {
+		lines.push(line);
+	});
+	try {
+		body();
+	} finally {
+		setConnectorDiagnosticSink(undefined);
+	}
+	return lines;
+}
+
+test("normalizeRedditTerminalError maps auth failures to a sign-in reason and keeps account paths out of every channel", () => {
+	let normalized: ReturnType<typeof normalizeRedditTerminalError> | undefined;
+	const lines = stopDiagnostics(() => {
+		normalized = normalizeRedditTerminalError({
+			message:
+				"reddit_auth_failed: 401 on /user/private-account/submitted.json?after=private-cursor&query=private-query " +
+				"id=private-id",
+			retryable: false,
+		});
 	});
 
-	assert.equal(normalized.recovery_hint, "refresh_credentials");
-	assert.equal(normalized.retryable, false);
-	assert.match(
-		normalized.message,
-		/reddit_preprogress_failure: refresh_credentials/u,
-	);
-	assert.match(normalized.message, /\/user\/\[redacted\]\/submitted\.json/u);
-	assert.doesNotMatch(normalized.message, /private-account/u);
+	assert.equal(normalized?.recovery_hint, "refresh_credentials");
+	assert.equal(normalized?.retryable, false);
+	assert.equal(normalized?.message, "Sign in to Reddit again.");
+	assert.ok(isOnePlainSentence(normalized?.message ?? ""));
+	const log = lines.join("\n");
+	assert.match(log, /\/user\/\[redacted\]\/submitted\.json/u);
 	assert.doesNotMatch(
-		normalized.message,
-		/private-cursor|private-query|private-id/u,
+		log,
+		/private-account|private-cursor|private-query|private-id/u,
 	);
-	assert.doesNotMatch(
-		normalized.message,
-		/\$1/u,
-		"redaction replacements must not leak capture placeholders",
-	);
+	assert.doesNotMatch(log, /\$1/u, "redaction must not leak placeholders");
 });
 
 const REDDIT_MANUAL_ACTION_ERROR_CODES = [
@@ -86,7 +99,7 @@ for (const code of REDDIT_MANUAL_ACTION_ERROR_CODES) {
 		assert.deepEqual(
 			normalizeRedditTerminalError({ message: code, retryable: false }),
 			{
-				message: `reddit_preprogress_failure: manual_action_required: ${code}`,
+				message: "Finish the Reddit sign-in in the secure browser.",
 				recovery_hint: "manual_action_required",
 				retryable: false,
 			},
@@ -104,14 +117,19 @@ test("normalizeRedditTerminalError maps a generic Cloudflare challenge to manual
 });
 
 test("normalizeRedditTerminalError does not turn retryable rate limits into reconnects", () => {
-	const normalized = normalizeRedditTerminalError({
-		message: "reddit_rate_limited: 429 on /user/private-account/submitted.json",
-		retryable: true,
+	let normalized: ReturnType<typeof normalizeRedditTerminalError> | undefined;
+	const lines = stopDiagnostics(() => {
+		normalized = normalizeRedditTerminalError({
+			message:
+				"reddit_rate_limited: 429 on /user/private-account/submitted.json",
+			retryable: true,
+		});
 	});
 
-	assert.equal(normalized.retryable, true);
-	assert.equal("recovery_hint" in normalized, false);
-	assert.doesNotMatch(normalized.message, /private-account/u);
+	assert.equal(normalized?.retryable, true);
+	assert.equal(normalized?.recovery_hint, "retry_by_runtime");
+	assert.ok(isOnePlainSentence(normalized?.message ?? ""));
+	assert.doesNotMatch(lines.join("\n"), /private-account/u);
 });
 
 // ─── Synthetic fixture helpers ─────────────────────────────────────────
@@ -554,7 +572,7 @@ test("paginate: progress reports cursor presence without raw cursor values", asy
 
 // ─── Invariant 5: empty page terminates pagination gracefully ───────────
 
-test("paginate: empty listing children → returns empty, no further fetches", async () => {
+test("paginate: empty page with no after token terminates", async () => {
 	const { fetch, calls } = makeScriptedFetch({
 		[`${USER_PATH}/hidden.json`]: [okResult(listing([], null))],
 	});
@@ -2025,4 +2043,67 @@ test("redditFetch does not re-navigate when the page is already on the JSON orig
 		0,
 		"an already-correct origin must not be re-navigated on every listing page",
 	);
+});
+
+// ─── Empty page that still carries a continuation cursor ────────────────
+
+test("paginate follows the after cursor past an empty page instead of ending the listing", async () => {
+	const harness = makeRecordingEmit(validateRecord);
+	const { fetch, calls } = makeScriptedFetch({
+		[`${USER_PATH}/submitted.json`]: [
+			okResult(listing([], "t3_x")),
+			okResult(listing([makePost("t3_afterempty", 100)], null)),
+		],
+	});
+	const stream = buildStreamTable(USER_PATH, EMITTED_AT).find(
+		(s) => s.name === "submitted",
+	);
+	assert.ok(stream, "submitted stream must exist");
+
+	await collectStream({
+		stream,
+		fetchPath: fetch,
+		state: {},
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		progress: async () => undefined,
+		capture: null,
+		delay: NO_DELAY,
+	});
+
+	assert.deepEqual(
+		harness.emitted.map((e) => e.data.id),
+		["t3_afterempty"],
+		"the child after the empty page must be emitted",
+	);
+	assert.equal(calls.length, 2, "the empty page must not end the listing");
+	assert.ok(
+		calls[1]?.includes("after=t3_x"),
+		"page 2 must carry the empty page's after cursor",
+	);
+});
+
+test("paginate ends the listing on an empty page with no after cursor (control)", async () => {
+	const harness = makeRecordingEmit(validateRecord);
+	const { fetch, calls } = makeScriptedFetch({
+		[`${USER_PATH}/submitted.json`]: [okResult(listing([], null))],
+	});
+	const stream = buildStreamTable(USER_PATH, EMITTED_AT).find(
+		(s) => s.name === "submitted",
+	);
+	assert.ok(stream, "submitted stream must exist");
+
+	await collectStream({
+		stream,
+		fetchPath: fetch,
+		state: {},
+		emit: harness.emit,
+		emitRecord: harness.emitRecord,
+		progress: async () => undefined,
+		capture: null,
+		delay: NO_DELAY,
+	});
+
+	assert.deepEqual(harness.emitted, []);
+	assert.equal(calls.length, 1, "no continuation means no further fetches");
 });

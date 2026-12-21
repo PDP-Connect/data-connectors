@@ -116,6 +116,7 @@ import {
 	chatReadPlan,
 	chatRecord,
 	connectionRecords,
+	deliveredAll,
 	deviceRecords,
 	eventEpochSeconds,
 	hasSubSecondTime,
@@ -127,7 +128,6 @@ import {
 	shouldEmitEvent,
 	stopBelowSecond,
 	toIso,
-	deliveredAll,
 	trustedPeopleRecords,
 	vaultEntryRecords,
 } from "./parsers.ts";
@@ -1758,6 +1758,7 @@ async function hydrateChats(
 	const hydrated: string[] = [];
 	const delivered: string[] = [];
 	const gaps: string[] = [];
+	let withheldFields = 0;
 	const readChat = async (chatId: string): Promise<void> => {
 		required.push(chatId);
 		await args.progress(`Reading chat ${String(required.length)}`, {
@@ -1782,10 +1783,15 @@ async function hydrateChats(
 			keepMark();
 			return;
 		}
+		let withheldInChat = 0;
 		const records = outcome.events
 			.filter((event) => shouldEmitEvent(event, mark, plan))
 			.sort(byCreatedAt)
-			.map((event) => chatEventRecord(chatId, event));
+			.map((event) =>
+				chatEventRecord(chatId, event, () => {
+					withheldInChat += 1;
+				}),
+			);
 		const problems = schemaProblems("chat_events", records);
 		if (problems !== null) {
 			// Emitting the rest and advancing would leave the failed events
@@ -1803,6 +1809,7 @@ async function hydrateChats(
 		for (const record of records) {
 			await args.emitRecord("chat_events", record);
 		}
+		withheldFields += withheldInChat;
 		const advanced = nextCheckpoint(mark, outcome.events, plan, outcome.ended);
 		if (advanced !== null) {
 			next[chatId] = advanced;
@@ -1845,6 +1852,15 @@ async function hydrateChats(
 			}
 		}
 	});
+	if (withheldFields > 0) {
+		await args.emit({
+			type: "SKIP_RESULT",
+			stream: "chat_events",
+			reason: "text_withheld_unsafe",
+			message: `Instinct withheld ${String(withheldFields)} unsafe chat text field(s).`,
+			diagnostics: { withheld_fields: withheldFields },
+		});
+	}
 	if (required.length > 0 || args.recoveryOnly !== true) {
 		await emitDetailCoverage(args, {
 			gapKeys: gaps,

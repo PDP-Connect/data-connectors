@@ -100,6 +100,8 @@
  *     exemption rule).
  *
  * CHANGES
+ *   v0.4.53 — post_likes liker_ordinal is a decimal string, as the
+ *     primary-key string rule requires; the value is unchanged.
  *   v0.4.32 — scrape legacy targeting categories before advertiser pagination
  *     so slow advertiser expansion cannot consume their collection window.
  *   v0.4.25 — restores legacy profile capture, stream-gap reporting, initial
@@ -1009,7 +1011,7 @@ export async function fetchAllPosts(
 		try {
 			for (const like of postLikeRecords(edge, () => { likesReadable = false; })) {
 				if (!postLikesSchema.safeParse(like).success) { likesReadable = false; continue; }
-				likers.push(edge.node.facepile_top_likers![like.liker_ordinal]!);
+				likers.push(edge.node.facepile_top_likers![Number(like.liker_ordinal)]!);
 			}
 		} catch { likesReadable = false; }
 		if (!readable || !likesReadable) conflictingVersions = true;
@@ -1031,7 +1033,7 @@ export async function fetchAllPosts(
 		for (const candidate of [previous, { node: { ...edge.node, facepile_top_likers: likers } }]) {
 			for (const like of postLikeRecords(candidate)) {
 				if (!postLikesSchema.safeParse(like).success) continue;
-				const liker = candidate.node.facepile_top_likers![like.liker_ordinal]!;
+				const liker = candidate.node.facepile_top_likers![Number(like.liker_ordinal)]!;
 				const existing = union.findIndex(item => like.user_id
 					? (item.id || item.pk) === like.user_id
 					: isDeepStrictEqual(item, liker));
@@ -1768,7 +1770,12 @@ export function classifyAdsDialogInPage(args: {
 		for (const row of visibleRows) {
 			if (hasHiddenRealText(row)) return loading;
 			const fullText = visibleText(row);
-			if (!fullText) continue;
+			if (!fullText) {
+				// A visible semantic row without a readable label is not
+				// evidence that the list was fully read.
+				sawUnknownList = true;
+				continue;
+			}
 			const hasControl = Array.from(row.querySelectorAll(controlSelector)).some(
 				visible,
 			);

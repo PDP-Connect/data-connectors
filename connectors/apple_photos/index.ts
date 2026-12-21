@@ -55,7 +55,7 @@
  *
  * BLOB HYDRATION: media bytes are read, sha256-hashed, and (when the
  * runtime has blob-upload bindings configured) uploaded through
- * src/local-media-blob-hydration.ts — the SAME shared hydration module
+ * src/photo-local-media-hydration.ts — the same photo hydration module
  * google_takeout's photos stream uses, so size-cap enforcement, MIME
  * detection, hydration-status vocabulary, and the reference-blob-uploader
  * call are implemented exactly once, not duplicated per connector. A
@@ -74,10 +74,8 @@ import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/sr
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import {
-	hydrateMediaBytes,
-	resolveMaxMediaBytes,
-} from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
+import { resolveMaxMediaBytes } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
+import { hydratePhotoMediaBytes } from "../../packages/polyfill-connectors/src/photo-local-media-hydration.ts";
 import {
 	advanceCursor,
 	buildPhotoRecord,
@@ -131,16 +129,24 @@ function hasSupportedExtension(filename: string): boolean {
 	return false;
 }
 
+type CoverageReason =
+	| "collected"
+	| "export_dir_empty"
+	| "export_dir_missing"
+	| "blob_upload_incomplete"
+	| "blob_upload_needs_attention"
+	| "file_read_incomplete"
+	| "unsupported_extensions";
+
 async function emitCoverageProgress(
 	emit: CollectContext["emit"],
 	input: {
 		photosFound?: number;
 		filesSkipped?: number;
-		reason:
-			| "collected"
-			| "export_dir_empty"
-			| "export_dir_missing"
-			| "unsupported_extensions";
+		retryableUploads?: number;
+		rejectedUploads?: number;
+		unreadableFiles?: number;
+		reason: CoverageReason;
 		status: "collected" | "missing" | "partial";
 	},
 ): Promise<void> {
@@ -155,18 +161,24 @@ async function emitCoverageProgress(
 	await emit({
 		type: "PROGRESS",
 		stream: "photos",
-		message: coverageMessage(input.reason, photosFound, filesSkipped),
+		message: coverageMessage(
+			input.reason,
+			photosFound,
+			filesSkipped,
+			input.retryableUploads ?? 0,
+			input.rejectedUploads ?? 0,
+			input.unreadableFiles ?? 0,
+		),
 	});
 }
 
 function coverageMessage(
-	reason:
-		| "collected"
-		| "export_dir_empty"
-		| "export_dir_missing"
-		| "unsupported_extensions",
+	reason: CoverageReason,
 	photosFound: number,
 	filesSkipped: number,
+	retryableUploads: number,
+	rejectedUploads: number,
+	unreadableFiles: number,
 ): string {
 	if (reason === "export_dir_missing") {
 		return "No photo export folder found";
@@ -175,9 +187,30 @@ function coverageMessage(
 		return "Photo export folder is empty";
 	}
 	const found = `Found ${photosFound} ${photosFound === 1 ? "photo" : "photos"} in your export`;
-	return reason === "unsupported_extensions"
-		? `${found}, ${filesSkipped} skipped (unsupported extensions)`
-		: found;
+	const skips =
+		filesSkipped > 0
+			? `, ${filesSkipped} skipped (unsupported extensions)`
+			: "";
+	const uploads =
+		retryableUploads > 0
+			? `; ${retryableUploads} ${retryableUploads === 1 ? "photo still needs" : "photos still need"} upload`
+			: "";
+	const rejections =
+		rejectedUploads > 0
+			? `; ${rejectedUploads} ${rejectedUploads === 1 ? "photo needs" : "photos need"} attention before upload`
+			: "";
+	const reads =
+		unreadableFiles > 0
+			? `; ${unreadableFiles} ${unreadableFiles === 1 ? "photo" : "photos"} couldn't be read`
+			: "";
+	return found + skips + uploads + rejections + reads;
+}
+
+const FILE_LOCAL_STAT_ERRORS = new Set(["ENOENT", "EACCES", "EPERM"]);
+
+function isFileLocalStatError(error: unknown): boolean {
+	const code = (error as NodeJS.ErrnoException | null)?.code;
+	return typeof code === "string" && FILE_LOCAL_STAT_ERRORS.has(code);
 }
 
 /**
@@ -188,12 +221,13 @@ function coverageMessage(
 async function* walkDir(
 	dir: string,
 	unsupported: Map<string, number>,
+	unreadable: { count: number },
 ): AsyncGenerator<DiscoveredFile> {
 	const handle = await opendir(dir);
 	for await (const entry of handle) {
 		const entryPath = join(dir, entry.name);
 		if (entry.isDirectory()) {
-			yield* walkDir(entryPath, unsupported);
+			yield* walkDir(entryPath, unsupported, unreadable);
 			continue;
 		}
 		if (!entry.isFile()) {
@@ -217,7 +251,18 @@ async function* walkDir(
 			unsupported.set(bucket, (unsupported.get(bucket) ?? 0) + 1);
 			continue;
 		}
-		const st = await stat(entryPath);
+		let st: Awaited<ReturnType<typeof stat>>;
+		try {
+			st = await stat(entryPath);
+		} catch (error) {
+			// A file that vanished or cannot be statted must not stop its
+			// siblings; it is reported as unreadable so the run stays retryable.
+			if (isFileLocalStatError(error)) {
+				unreadable.count += 1;
+				continue;
+			}
+			throw error;
+		}
 		yield {
 			path: entryPath,
 			sizeBytes: st.size,
@@ -275,6 +320,10 @@ runConnector({
 		const photosState = (state.photos ?? {}) as ApplePhotosState;
 		let latest = photosState.last_modified;
 		let fileCount = 0;
+		let retryableUploads = 0;
+		let rejectedUploads = 0;
+		const unreadableStats = { count: 0 };
+		let unreadableFiles = 0;
 		const unsupported = new Map<string, number>();
 		const maxBytes = resolveMaxMediaBytes(MAX_PHOTO_BYTES_ENV);
 
@@ -290,10 +339,10 @@ runConnector({
 		});
 		await progress("Reading your exported photos");
 
-		for await (const file of walkDir(dir, unsupported)) {
+		for await (const file of walkDir(dir, unsupported, unreadableStats)) {
 			fileCount += 1;
 			const filename = basename(file.path);
-			const hydration = await hydrateMediaBytes({
+			const hydration = await hydratePhotoMediaBytes({
 				connectorId: CONNECTOR_ID,
 				fileName: filename,
 				filePath: file.path,
@@ -302,6 +351,11 @@ runConnector({
 			});
 			if (hydration.hydrationStatus === "unavailable") {
 				await reportBlobUploadGap();
+			}
+			if (hydration.hydrationStatus === "failed") {
+				if (hydration.contentSha256 === null) unreadableFiles += 1;
+				else if (hydration.retryable) retryableUploads += 1;
+				else rejectedUploads += 1;
 			}
 			const record = buildPhotoRecord(file, filename, hydration);
 			latest = advanceCursor(latest, file.mtimeIso);
@@ -317,15 +371,50 @@ runConnector({
 			}
 		}
 
+		unreadableFiles += unreadableStats.count;
 		connectorDiagnostic("apple_photos", "emit_scan", {
 			files_scanned: fileCount,
 			final: true,
 			pass: "emit",
 			phase: "emit",
 		});
+		if (retryableUploads > 0) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "photos",
+				reason: "photo_blob_upload_incomplete",
+				message:
+					"Some Apple Photos files could not be uploaded. Retry to upload their bytes.",
+				diagnostics: { retryable_upload_count: retryableUploads },
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			});
+		}
+		if (rejectedUploads > 0) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "photos",
+				reason: "photo_blob_upload_needs_attention",
+				message:
+					"Some Apple Photos files were rejected during upload and need attention before you retry.",
+				diagnostics: { rejected_upload_count: rejectedUploads },
+				recovery_hint: { action: "manual_action_required", retryable: false },
+			});
+		}
+		if (unreadableFiles > 0) {
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "photos",
+				reason: "photo_file_read_incomplete",
+				message:
+					"Some Apple Photos files could not be read. Retry to import them.",
+				diagnostics: { unreadable_file_count: unreadableFiles },
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			});
+		}
+		const hasHydrationGaps =
+			retryableUploads + rejectedUploads + unreadableFiles > 0;
 		const count = [...unsupported.values()].reduce((sum, n) => sum + n, 0);
-		const partial = count > 0;
-		if (partial) {
+		if (count > 0) {
 			const details = [...unsupported.keys()]
 				.sort()
 				.map((extension) => `${extension} ${unsupported.get(extension)}`);
@@ -339,9 +428,23 @@ runConnector({
 		await emitCoverageProgress(emit, {
 			photosFound: fileCount,
 			filesSkipped: count,
-			reason: partial ? "unsupported_extensions" : "collected",
-			status: partial ? "partial" : "collected",
+			retryableUploads,
+			rejectedUploads,
+			unreadableFiles,
+			reason:
+				rejectedUploads > 0
+					? "blob_upload_needs_attention"
+					: unreadableFiles > 0
+						? "file_read_incomplete"
+						: retryableUploads > 0
+							? "blob_upload_incomplete"
+							: count > 0
+								? "unsupported_extensions"
+								: "collected",
+			status: hasHydrationGaps || count > 0 ? "partial" : "collected",
 		});
+
+		if (hasHydrationGaps) return;
 
 		await emit({
 			type: "STATE",

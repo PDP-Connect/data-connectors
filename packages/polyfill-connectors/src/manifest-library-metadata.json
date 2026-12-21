@@ -4,24 +4,24 @@
 		"manifest": {
 			"connector_key": "amazon",
 			"reason_display_messages": {
-				"amazon_empty_history_after_prior_orders": "Amazon reported no order history for a year in which we previously collected orders. Your stored orders are retained and untouched. We stopped this run instead of recording an empty history, because a page showing no orders can't prove those orders are gone",
+				"amazon_empty_history_after_prior_orders": "Amazon showed no orders for a year that had orders before, so this run stopped and kept your stored orders",
 				"empty_first_page_without_diagnostics": "The first page came back empty and we couldn't tell why",
 				"item_count_shortfall": "An order lists more items than we could save",
 				"list_page_order_id_not_found": "We skipped some order cards on this page because we couldn't find their order IDs",
 				"empty_first_page_without_terminal_signal": "The first page came back empty with no sign it was really the end",
 				"list_page_navigation_failed": "We couldn't load an orders page, so we stopped before advancing",
-				"list_page_readiness_timeout": "The orders page took too long to load. Try again.",
+				"list_page_readiness_timeout": "The orders page took too long to load, so try again.",
 				"list_page_shape_check_failed": "The page didn't look like we expected",
 				"no_orders_text": "This account shows no orders to import",
-				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages for one year, so some older orders from that year haven't been collected yet. Nothing was lost — that year stays open so a later run can finish it",
+				"older_pages_deferred_page_budget": "Some older orders from one year are not collected yet, and a later run will finish them",
 				"pagination_exhausted": "We reached the end of the available pages",
 				"profile_page_read_failed": "We couldn't read the page to get your account profile",
 				"renderer_diagnostics_failed": "We couldn't inspect an empty orders page, so we stopped before advancing",
 				"selector_drift": "The page layout changed and we couldn't find what we needed",
 				"source_auth_or_challenge": "We need you to sign in or pass a verification check to continue",
 				"unparseable_order_date": "We skipped some orders because their dates couldn't be read",
-				"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read. If you shop on another Amazon store, pick that store and connect again",
-				"amazon_stopped_early": "Amazon stopped showing older orders part way. We kept the orders read so far; connect again later to read the rest"
+				"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read, so pick the store where you shop and connect again",
+				"amazon_stopped_early": "Amazon stopped showing older orders part way, so connect again later to read the rest"
 			}
 		}
 	},
@@ -30,14 +30,17 @@
 		"manifest": {
 			"connector_key": "anthropic",
 			"reason_display_messages": {
+				"account_profile_unverified": "The exported user could not be matched to the signed-in Claude account. A later run can retry the profile.",
 				"export_pending": "Claude is still preparing your data export. This will finish automatically on a later run.",
+				"export_pending_deferred": "Claude is still preparing your data export. This will finish automatically on a later run.",
 				"no_chat_organization": "No Claude organization with chat access could be found for this account.",
 				"export_request_failed": "Claude couldn't start preparing your data export. This will retry automatically.",
 				"export_rate_limited": "Claude is limiting export requests for this account. No new export is requested before the time Claude gave, or for 24 hours if Claude gave no time.",
 				"export_auth_rejected": "Claude rejected the export request. Sign in to Claude again, then retry.",
+				"export_verification_required": "Claude needs to confirm it's you. Try again, tap Export data, and enter the code Claude emails you.",
 				"export_response_unrecognized": "Claude answered the export request in a format this connector does not recognize. Your existing data was not changed.",
-				"export_part_download_failed": "Part of your Claude data export could not be downloaded (the link may have already been used or expired). A later run downloads the same export again when it can, or requests a new one after 24 hours.",
-				"export_layout_unrecognized": "Your Claude data export arrived in a format this connector does not recognize, so nothing was imported. Your existing data was not changed.",
+				"export_part_download_failed": "Part of your Claude data export could not be downloaded or read. A later run downloads the same export again when it can, or requests a new one after 24 hours.",
+				"export_layout_unrecognized": "Your Claude data export arrived in an unfamiliar format. We couldn't import the archive.",
 				"export_recently_requested": "A Claude data export was requested less than 24 hours ago. To avoid sending you another email, a new export will be requested later.",
 				"export_items_unparseable": "Some items in your Claude data export could not be read and were not imported.",
 				"export_conversation_incomplete": "Some conversations or messages in your Claude data export could not be fully read. Affected data has not been marked as fully imported.",
@@ -97,6 +100,9 @@
 		"manifest": {
 			"connector_key": "apple-photos",
 			"reason_display_messages": {
+				"photo_blob_upload_incomplete": "Some photos could not be uploaded. Retry to upload their bytes.",
+				"photo_blob_upload_needs_attention": "Some photos were rejected during upload and need attention before you retry.",
+				"photo_file_read_incomplete": "Some photo files could not be read. Retry to import them.",
 				"export_not_found": "We couldn't find an export to import",
 				"source_incomplete": "Some files weren't imported because their file type isn't supported"
 			}
@@ -152,6 +158,7 @@
 				"pagination_cap_truncated": "There were more ChatGPT results than we could safely page through in one run, so we stopped early",
 				"parse_error": "ChatGPT sent back a response we couldn't read",
 				"shape_check_failed": "The data didn't look like we expected",
+				"owned_list_stalled": "ChatGPT did not finish listing your saved GPTs or shared links, so it will try again",
 				"shared_conversations_page_repeated": "ChatGPT kept sending back shared links we had already read, so we stopped early and will try again"
 			}
 		}
@@ -212,7 +219,7 @@
 		"manifest": {
 			"connector_key": "coros-browser",
 			"reason_display_messages": {
-				"collection_interrupted": "COROS Training Hub stopped answering partway through, so some records are missing. The next run continues from where this one stopped.",
+				"collection_interrupted": "Some COROS records could not be imported. The next sync retries the incomplete period.",
 				"sign_in_required": "COROS Training Hub needs you to sign in again before this can continue.",
 				"source_limit_reached": "This run read as much COROS history as one run allows. The next run continues from where this one stopped.",
 				"source_unreadable": "COROS Training Hub answered with something this connector doesn't recognise, so nothing more was read. COROS may have changed its site; please report this rather than retrying."
@@ -230,7 +237,7 @@
 				"discord_client_request_not_seen": "The Discord app didn't make a request of its own in time, so nothing could be read safely. Nothing was collected. Discord may have changed its site; please report this if it keeps happening.",
 				"discord_run_limit_reached": "This run reached its safety limit of about 1,000 messages and 25 servers. Everything collected is saved; the next run reads the range again from your newest message and the host skips what it already has.",
 				"discord_servers_skipped": "Some of your servers couldn't be searched this time, usually because search is switched off there or Discord's search index wasn't ready. Everything else was collected normally.",
-				"discord_source_unreadable": "Discord answered in a form this connector doesn't recognise, so nothing more was read. Discord may have changed its site; please report this rather than retrying.",
+				"discord_source_unreadable": "Some Discord data could not be read. If the problem persists, please report it.",
 				"discord_records_unreadable": "Some entries in Discord's answer couldn't be read and were skipped. Everything else was collected normally.",
 				"discord_collection_interrupted": "Discord stopped answering partway through, so some data is missing. What was collected is saved, and the next run reads the range again from your newest message."
 			}
@@ -241,6 +248,7 @@
 		"manifest": {
 			"connector_key": "doordash",
 			"reason_display_messages": {
+				"doordash_orders_response_unreadable": "We couldn't read part of your DoorDash order history, so some orders may be missing. Sync again to retry.",
 				"doordash_orders_response_not_observed": "We couldn't read your DoorDash order history this time. This can mean your account has no orders yet, or that DoorDash changed something on their end — we'll try again on the next scheduled run.",
 				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your DoorDash order history, so older orders haven't been collected yet. Nothing was lost — the next run picks up more history.",
 				"shape_check_failed": "The data didn't look like we expected"
@@ -298,7 +306,8 @@
 				"github_pinned_item_missing_identity": "We skipped a pinned repository whose identity was unavailable",
 				"pr_detail_fetch_failed": "We saved these pull requests but couldn't load every detail",
 				"pr_search_cap_truncated": "There were more results than the service will return, so the oldest couldn't be collected",
-				"starred_entry_missing_repo": "We skipped a starred entry whose repository was unavailable"
+				"starred_entry_missing_repo": "We skipped a starred entry whose repository was unavailable",
+				"stream_collection_failed": "We couldn’t read all of this GitHub data. Other available data was saved, and we’ll retry this part."
 			}
 		}
 	},
@@ -317,8 +326,8 @@
 		"manifest": {
 			"connector_key": "gmail",
 			"reason_display_messages": {
-				"historical_backfill_pending": "This bounded sync page completed; more historical Gmail data remains and will be collected automatically",
-				"historical_message_unaccounted": "A historical message could not be represented; its UID was recorded as a permanent coverage gap",
+				"historical_backfill_pending": "This sync page finished, and the rest of your older Gmail will be collected automatically",
+				"historical_message_unaccounted": "One older message could not be copied, so it is recorded as a permanent gap",
 				"schema_validation_failed": "Some data didn't match the expected format and was skipped"
 			}
 		}
@@ -328,6 +337,13 @@
 		"manifest": {
 			"connector_key": "google-calendar",
 			"reason_display_messages": {
+				"calendar_events_access_denied": "Google denied access to events in some calendars. Those calendars kept their previous sync positions.",
+				"calendar_events_rate_limited": "Google slowed some calendar reads. Those calendars kept their previous sync positions.",
+				"calendar_events_malformed_page": "A calendar event page could not be read; your previous sync position was kept",
+				"calendar_events_missing_pagination": "Google didn't confirm whether there are more events to read; your previous sync position was kept",
+				"calendar_events_repeated_page_token": "Google repeated a calendar event page; your previous sync position was kept",
+				"calendar_list_malformed_page": "The list of Google calendars could not be read",
+				"calendar_list_repeated_page_token": "Google repeated a page in its list of calendars",
 				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of this calendar, so older events haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
 			}
 		}
@@ -337,6 +353,7 @@
 		"manifest": {
 			"connector_key": "google-contacts",
 			"reason_display_messages": {
+				"contact_groups_fetch_incomplete": "We couldn’t read your contact groups. Your contacts can still be collected, and we’ll retry the groups.",
 				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your contacts, so some contacts haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
 			}
 		}
@@ -372,20 +389,6 @@
 				"type": "object",
 				"description": "Owner tuning knobs for the Google Messages connector, resolved from the connector_instance_config_revisions spine. declared_option_kind is this connector's CLAIM only; the platform registry in packages/polyfill-connectors/src/connector-config-option-kind-registry.ts decides what actually gates self-activation, and an option the registry does not classify is enforced as collection_scope.",
 				"properties": {
-					"GMCLI_MAX_CHATS": {
-						"type": "integer",
-						"description": "How many conversations to scan per run. Chats are sorted most-recently-active first, so a lower value collects fewer conversations.",
-						"default": 200,
-						"minimum": 1,
-						"declared_option_kind": "collection_scope"
-					},
-					"GMCLI_MESSAGES_PER_CHAT_LIMIT": {
-						"type": "integer",
-						"description": "How many messages to fetch from each conversation per run. A lower value collects less history per chat.",
-						"default": 500,
-						"minimum": 1,
-						"declared_option_kind": "collection_scope"
-					},
 					"GMCLI_TIMEOUT_MS": {
 						"type": "integer",
 						"description": "How long to wait for a single helper-tool invocation before giving up (does not change which chats or messages are collected).",
@@ -396,10 +399,8 @@
 				}
 			},
 			"reason_display_messages": {
-				"gmcli_chat_scan_limit_reached": "You have more conversations than we could scan in this run; the most recently active ones were kept",
 				"gmcli_not_installed": "The Google Messages helper tool isn't installed on this device",
 				"gmcli_not_paired": "Your Android device isn't paired with the Google Messages helper tool",
-				"gmcli_per_chat_limit_reached": "Some conversations had more messages than we could fetch in this run",
 				"gmcli_query_failed": "We couldn't read your Google Messages data from the helper tool",
 				"gmcli_schema_drift": "The Google Messages helper tool returned data in a format we didn't expect"
 			}
@@ -413,6 +414,9 @@
 				"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
 				"history_not_found": "We couldn't find any history to import",
 				"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
+				"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
+				"photo_blob_upload_needs_attention": "Some photos or videos could not be uploaded. Check the upload setup before trying again.",
+				"photo_file_read_incomplete": "Some photos or videos could not be read. Retry to import them.",
 				"photo_event_time_missing": "We skipped some photos or videos that have no usable date or time",
 				"photos_not_found": "We couldn't find your Google Photos export",
 				"records_not_found": "We didn't find any records to import",
@@ -427,7 +431,7 @@
 			"reason_display_messages": {
 				"group_message_count_unanchored": "GroupMe didn't report a message count for some groups, so we can't confirm their history is complete",
 				"provider_reports_more_messages_than_walked": "GroupMe reports more messages than we collected, so some group history may be missing",
-				"history_ended_before_provider_count": "Some older group conversations stop partway: GroupMe's total for the group is higher than the history it will actually hand back, which usually means the oldest messages are no longer stored on GroupMe's side. Everything we did collect is saved. There is nothing for you to do, and we retry in case the rest becomes available."
+				"history_ended_before_provider_count": "Some older group conversations stop partway because GroupMe will not hand back its oldest messages, and everything collected is saved"
 			}
 		}
 	},
@@ -465,8 +469,11 @@
 		"manifest": {
 			"connector_key": "ical",
 			"reason_display_messages": {
+				"calendar_events_incomplete": "A calendar source had unfinished events; export or download it again, then retry sync",
 				"ics_fetch_failed": "We couldn't download the calendar feed",
-				"no_calendar_sources": "No calendars are configured to import from"
+				"no_calendar_sources": "No calendars are configured to import from",
+				"source_incomplete": "Some calendar files could not be read; check access and sync again",
+				"invalid_record": "We skipped calendar events without a usable start time or UID"
 			}
 		}
 	},
@@ -494,6 +501,7 @@
 			"reason_display_messages": {
 				"attachment_tables_missing": "Your Messages database is missing attachment data we need",
 				"chat_handle_join_table_missing": "Your Messages database is missing chat-participant data we need",
+				"chat_message_join_table_missing": "Your Messages database is missing conversation links we need",
 				"message_date_unusable": "We skipped a message with a date we couldn't read"
 			}
 		}
@@ -511,6 +519,7 @@
 				"instinct_request_rejected": "Instinct refused one of the requests, so collection stopped.",
 				"instinct_source_unreadable": "Instinct answered in a form this connector does not recognise. Instinct may have changed its app; please report this.",
 				"instinct_stream_incomplete": "Instinct did not show the end of this list, so it was not saved as complete.",
+				"text_withheld_unsafe": "Some chat text was hidden because it contained unsafe content.",
 				"scope_not_supported": "This part of your Instinct data cannot be collected with the selection you made: account details have no date to limit by, and chat events are collected only together with your chats.",
 				"stream_collection_failed": "Instinct did not show all of this part of your account, so it was not saved as complete. Try again later."
 			}
@@ -524,6 +533,7 @@
 				"jellyfin_auth_failed": "Your Jellyfin API key or token was rejected",
 				"jellyfin_error": "We hit a problem talking to your Jellyfin server",
 				"jellyfin_http_error": "We hit a network problem talking to your Jellyfin server",
+				"jellyfin_malformed_response": "Jellyfin returned an unreadable response, so try again",
 				"jellyfin_missing_credentials": "Jellyfin needs a server URL and API key to connect"
 			}
 		}
@@ -667,7 +677,8 @@
 		"manifest": {
 			"connector_key": "oura",
 			"reason_display_messages": {
-				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
+				"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of your Oura history, so some earlier days haven't been collected yet. Nothing was lost — the next run picks up where this one stopped",
+				"stream_collection_failed": "We couldn’t read all of this Oura data. Other available data was saved, and we’ll retry this part."
 			}
 		}
 	},
@@ -741,6 +752,7 @@
 			"connector_key": "signal",
 			"reason_display_messages": {
 				"backfill_check_unproven_legacy_cursor": "We couldn't check for older messages this run; the next run will check properly",
+				"invalid_record": "We skipped reactions without a readable emoji or sender",
 				"message_date_unusable": "We skipped a message with a date we couldn't read",
 				"no_attachments_exported": "sigtop found no attachments to export for this account",
 				"source_rows_below_watermark_unreachable": "Signal has older messages we haven't saved — run a full refresh to collect them"
@@ -843,8 +855,8 @@
 			"connector_key": "steam",
 			"reason_display_messages": {
 				"steam_optional_resource_unavailable": "Steam did not make this optional account data available",
-				"steam_response_malformed": "Steam sent an unreadable answer, so this data was skipped; a later sync retries",
-				"steam_friend_persona_batch_incomplete": "Some friend names and avatars could not be refreshed from Steam; a later sync retries"
+				"steam_response_malformed": "Steam sent an unreadable answer, so this data was skipped and a later sync retries",
+				"steam_friend_persona_batch_incomplete": "Some friend names and avatars could not be refreshed from Steam, and a later sync retries"
 			}
 		}
 	},
@@ -854,7 +866,7 @@
 			"connector_key": "strava",
 			"reason_display_messages": {
 				"collection_interrupted": "Your export file ended earlier than expected, so some activities are missing. Ask Strava for a fresh copy of your account and upload the new download.",
-				"records_unreadable": "Some entries in your export couldn't be read and were skipped — everything else imported normally. Importing the same file again won't recover them.",
+				"records_unreadable": "Some activities in your export couldn’t be read. Import a corrected export to recover them; importing the same file won’t help.",
 				"sign_in_required": "Strava needs you to sign in again before this can continue.",
 				"source_limit_reached": "We read up to the limit this import allows, so older activities haven't been collected yet.",
 				"source_unreadable": "That file isn't a Strava export we can read. It should be the .zip Strava emails you — not one you've unzipped, and not a single activity file.",
@@ -904,7 +916,10 @@
 		"manifest": {
 			"connector_key": "twitter-archive",
 			"reason_display_messages": {
-				"archive_not_found": "We couldn't find an export archive to read"
+				"archive_malformed": "The export archive could not be read",
+				"archive_unreadable_rows": "Some export entries could not be read",
+				"archive_not_found": "We couldn't find an export archive to read",
+				"invalid_record": "We skipped archive entries that could not be read"
 			}
 		}
 	},
@@ -913,8 +928,8 @@
 		"manifest": {
 			"connector_key": "uber",
 			"reason_display_messages": {
-				"trips_deferred_page_budget": "Uber trip history stopped early to stay within a safety limit",
-				"trips_deferred_detail_budget": "Uber trip detail stopped early to stay within a safety limit",
+				"receipt_hydration_failed": "Some Uber receipts could not be read. Run again to retry them.",
+				"trips_run_budget_reached": "This sync reached its time limit. Sync again to continue reading older Uber trips.",
 				"trips_source_incomplete": "Uber returned only part of the trip history; the next run tries again",
 				"trips_detail_interrupted": "Uber slowed, refused, or dropped trip detail requests; the next run tries again"
 			}
@@ -929,12 +944,12 @@
 				"csv_no_data_rows": "The transactions file had no rows to import",
 				"csv_no_usable_transactions": "We couldn't find any usable transactions in that file",
 				"csv_partial_parse": "We couldn't read some transaction rows, so the checkpoint hasn't moved forward",
-				"export_affordance_missing": "We couldn't find the export controls on this page — the site may have changed",
+				"export_affordance_missing": "We couldn't find the export controls on this page",
 				"export_error": "The export couldn't be downloaded",
 				"export_no_download": "The export didn't produce a downloadable file",
 				"export_window_incomplete": "The export did not cover all of the requested transaction history",
 				"hydrate_crashed": "Something went wrong while loading the page",
-				"inbox_rows_unresolved": "We found inbox messages but couldn't read them — the site may have changed",
+				"inbox_rows_unresolved": "We found inbox messages but couldn't read them",
 				"pdf_download_click_failed": "We couldn't click the download option for a statement PDF",
 				"pdf_download_direct_link_failed": "We couldn't download a statement PDF from its direct link",
 				"pdf_download_empty": "A statement PDF download didn't produce any file",
@@ -1000,6 +1015,16 @@
 		}
 	},
 	{
+		"file": "whoop.json",
+		"manifest": {
+			"connector_key": "whoop",
+			"reason_display_messages": {
+				"workout_missing_activity_id": "WHOOP did not identify some workouts, so they were not saved. Sync again to retry.",
+				"whoop_history_unreadable": "WHOOP history could not be read completely. The next run will try again."
+			}
+		}
+	},
+	{
 		"file": "whoop_browser.json",
 		"manifest": {
 			"connector_key": "whoop-browser",
@@ -1024,6 +1049,15 @@
 				"sign_in_required": "X needs you to sign in again before this can continue.",
 				"source_rate_limited": "X asked this connector to slow down, so the run stopped straight away. What was already read is saved. Wait a day before running it again.",
 				"source_unreadable": "X showed a page this connector doesn't recognise, so this part wasn't read. X may have changed its site. Please report this rather than retrying."
+			}
+		}
+	},
+	{
+		"file": "ynab.json",
+		"manifest": {
+			"connector_key": "ynab",
+			"reason_display_messages": {
+				"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets, so try syncing again to finish"
 			}
 		}
 	},

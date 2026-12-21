@@ -161,6 +161,13 @@ export function buildSearchRecord(e: SearchHistoryEntry): SearchRecord | null {
 	};
 }
 
+/** Keep event times inside the four-digit RFC 3339 year range. */
+export function isUsablePhotoTime(ms: number): boolean {
+	return (
+		Number.isFinite(ms) && ms >= -62_167_219_200_000 && ms < 253_402_300_800_000
+	);
+}
+
 /**
  * Parse one Takeout sidecar time object. Takeout writes `timestamp` as a
  * string of Unix seconds ("1717600000") beside a human-readable
@@ -170,16 +177,16 @@ export function buildSearchRecord(e: SearchHistoryEntry): SearchRecord | null {
 function sidecarTimeMs(
 	time: PhotoMetadataFile["photoTakenTime"],
 ): number | null {
-	const ts = time?.timestamp?.trim();
+	const ts = typeof time?.timestamp === "string" ? time.timestamp.trim() : "";
 	if (!ts) {
 		return null;
 	}
 	if (/^-?\d+$/.test(ts)) {
 		const ms = Number(ts) * 1000;
-		return Number.isSafeInteger(ms) && ms !== 0 ? ms : null;
+		return isUsablePhotoTime(ms) && ms !== 0 ? ms : null;
 	}
 	const n = Date.parse(ts);
-	return Number.isNaN(n) ? null : n;
+	return isUsablePhotoTime(n) ? n : null;
 }
 
 /**

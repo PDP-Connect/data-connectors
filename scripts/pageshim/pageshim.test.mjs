@@ -61,6 +61,29 @@ const manifestScopes = (name) => {
 	);
 };
 
+/**
+ * Manifest streams still omitted from a connector's PageShim fixture case.
+ * Shrink-only: adding a new stream to a connector manifest must also add
+ * fixture coverage; once a listed stream is added to `pageshimCase.scopes`,
+ * the test fails until it is removed here.
+ */
+const PARTIAL_FIXTURE_SCOPES = {
+	chatgpt: [
+		"chatgpt.memories",
+		"chatgpt.custom_gpts",
+		"chatgpt.custom_instructions",
+		"chatgpt.shared_conversations",
+		"chatgpt.account_plan",
+		"chatgpt.account_profile",
+		"chatgpt.usage_summary",
+	],
+	meta: [
+		"instagram.posts",
+		"instagram.post_likes",
+		"instagram.ads",
+	],
+};
+
 function assertCleanRun(run) {
 	assert.deepEqual(
 		run.stubHits,
@@ -134,6 +157,26 @@ for (const name of pageShimConnectors(
 			assert.fail(`${name} has no fixtures/${name}.mjs: ${error.message}`);
 		}
 		assert.ok(c, `fixtures/${name}.mjs must export pageshimCase`);
+		await t.test("fixture covers every manifest stream", () => {
+			const expected = manifestScopes(name);
+			const allowed = new Set(PARTIAL_FIXTURE_SCOPES[name] ?? []);
+			const missing = expected.filter(
+				(scope) => !c.scopes.includes(scope) && !allowed.has(scope),
+			);
+			assert.deepEqual(
+				missing,
+				[],
+				`fixtures/${name}.mjs pageshimCase.scopes omits manifest scopes: ${missing.join(", ")}`,
+			);
+			const stale = [...allowed].filter(
+				(scope) => c.scopes.includes(scope) || !expected.includes(scope),
+			);
+			assert.deepEqual(
+				stale,
+				[],
+				`PARTIAL_FIXTURE_SCOPES.${name} has covered or removed scopes; delete them: ${stale.join(", ")}`,
+			);
+		});
 		const suppliedBundle =
 			process.env.PAGESHIM_CONNECTOR === name
 				? process.env.PAGESHIM_BUNDLE
@@ -1521,14 +1564,29 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 		connector: "oura_browser",
 		outfile: join(out, "oura_browser-failed-window.js"),
 	});
-	const resolve = (raw) =>
-		new URL(raw).origin === "https://api.ouraring.com"
-			? {
-					status: 500,
-					contentType: "application/json",
-					body: JSON.stringify({ error: "fixture unavailable" }),
-				}
-			: resolveFixture(raw);
+	let validations = 0;
+	let failedCollectionReads = 0;
+	const resolve = (raw) => {
+		const url = new URL(raw);
+		if (url.origin !== "https://api.ouraring.com") return resolveFixture(raw);
+		const start = url.searchParams.get("start_date");
+		// The cached-token probe is a zero-width daily-activity window. Let
+		// it validate the credential; only the inventory reads are failing.
+		if (
+			url.pathname === "/v2/usercollection/daily_activity" &&
+			start !== null &&
+			start === url.searchParams.get("end_date")
+		) {
+			validations += 1;
+			return resolveFixture(raw);
+		}
+		failedCollectionReads += 1;
+		return {
+			status: 500,
+			contentType: "application/json",
+			body: JSON.stringify({ error: "fixture unavailable" }),
+		};
+	};
 	const r = await runHarness({
 		bundle: built.outfile,
 		fixtures: { ...c.fixtures, resolve },
@@ -1536,6 +1594,8 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 	});
 	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 	assert.match(r.data.status, /^Partial:/);
+	assert.ok(validations > 0, "the credential was verified");
+	assert.ok(failedCollectionReads > 0, "inventory reads exercised the intended failure");
 	assert.deepEqual(
 		r.result.errors.map((e) => [e.scope, e.disposition]),
 		[
@@ -1544,7 +1604,10 @@ test("oura_browser: failed API v2 pages report incomplete inventory instead of C
 			["oura.activity", "omitted"],
 		],
 	);
-	for (const e of r.result.errors) assert.match(e.reason, /did not prove complete coverage/);
+	for (const e of r.result.errors) {
+		assert.match(e.reason, /did not prove complete coverage/);
+		assert.equal(r.states?.[e.scope], undefined);
+	}
 });
 
 test("harness rejects a page member the host does not offer", {
@@ -1581,6 +1644,79 @@ test("anthropic shim copies the desktop ZIP entry-name regexes exactly", () => {
 	}
 });
 
+test("anthropic: verification uncovers the settings and saves the streamed plan", {
+	timeout: 60_000,
+}, async () => {
+	const fx = await import("./fixtures/anthropic.mjs");
+	const { fixtures, scopes } = fx.pageshimCase;
+	const planScope = "claude.account_plan";
+	const privacyUrl = "https://claude.ai/settings/data-privacy-controls";
+	const instruction =
+		"Claude needs to confirm it's you. Tap Export data, then enter the code Claude emails you.";
+	const built = await buildPageshim({
+		connector: "anthropic",
+		outfile: join(out, "anthropic-verification.js"),
+	});
+	const cover = [];
+	const coverAtPosts = [];
+	const prompts = [];
+	let exportRequests = 0;
+	fx.reset();
+	const r = await runHarness({
+		bundle: built.outfile,
+		fixtures: {
+			...fixtures,
+			resolve(url, request) {
+				if (
+					new URL(url).pathname === `/api/organizations/${fx.ORG}/export_data`
+				) {
+					assert.equal(request.method, "POST");
+					coverAtPosts.push(cover.at(-1));
+					exportRequests += 1;
+					if (exportRequests <= 2)
+						return {
+							status: 403,
+							contentType: "application/json",
+							body: JSON.stringify({
+								error: {
+									details: { error_code: "action_verification_required" },
+								},
+							}),
+						};
+				}
+				return fixtures.resolve(url);
+			},
+		},
+		scopes,
+		resultStreaming: true,
+		coverSupport: true,
+		resultSpoolDirectory: join(out, "anthropic-verification"),
+		fixtureReady: true,
+		timerScale: 0.02,
+		observeBridge(method, args) {
+			if (method === "setCover") cover.push(args[0].screen);
+			if (method === "setProgress" && args[0].message === instruction)
+				prompts.push(args[0].message);
+		},
+	});
+	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+	assertCleanRun(r);
+	assert.equal(exportRequests, 3);
+	assert.ok(r.pageNavigations.includes(privacyUrl));
+	assert.deepEqual(prompts, [instruction]);
+	assert.equal(r.calls.promptUser, undefined);
+	assert.deepEqual(cover, ["hidden", "waiting", "hidden", "waiting", "hidden"]);
+	assert.deepEqual(coverAtPosts, ["waiting", "hidden", "hidden"]);
+	assert.equal(r.streamResult?.completed, true);
+	assert.deepEqual(r.streamDone.errors, []);
+	const { records } = JSON.parse(
+		await readFile(r.streamScopeFiles[planScope], "utf8"),
+	);
+	assert.equal(records.length, 1);
+	assert.equal(records[0].account_id, fx.ORG);
+	assert.equal(records[0].plan_type, "pro");
+});
+
 test("anthropic: export paths on the PageShim host", {
 	timeout: 300_000,
 }, async (t) => {
@@ -1610,6 +1746,8 @@ test("anthropic: export paths on the PageShim host", {
 	};
 
 	const streams = c.scopes.map((scope) => scope.replace(/^claude\./, ""));
+	const planScope = "claude.account_plan";
+	const exportScopes = c.scopes.filter((scope) => scope !== planScope);
 	const pageshimRecords = (r) =>
 		Object.fromEntries(
 			c.scopes.map((scope) => [
@@ -1671,9 +1809,8 @@ test("anthropic: export paths on the PageShim host", {
 		}
 	});
 
-	// An account with no projects: the thin host must still get both project
-	// scopes, empty, or it cannot tell "none" from "not collected".
-	await t.test("streamed result sends confirmed-empty project scopes", async () => {
+	// A flat archive with no project entries does not establish empty inventory.
+	await t.test("streamed result skips absent project scopes", async () => {
 		const streamBundle = await buildPageshim({
 			connector: "anthropic",
 			outfile: join(out, "anthropic-streamed-no-projects.js"),
@@ -1699,7 +1836,10 @@ test("anthropic: export paths on the PageShim host", {
 			});
 			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 			assert.equal(r.streamResult?.completed, true);
-			assert.deepEqual(r.streamDone.errors, []);
+			assert.deepEqual(
+				r.streamDone.errors.filter(({ code }) => code === "export_projects_missing").map(({ scope }) => scope),
+				["claude.projects", "claude.project_documents"],
+			);
 			const streamed = Object.fromEntries(
 				Object.entries(r.streamScopeFiles).map(([scope, path]) => [
 					scope,
@@ -1711,8 +1851,6 @@ test("anthropic: export paths on the PageShim host", {
 				"claude.account_plan": 1,
 				"claude.conversations": 1,
 				"claude.messages": 0,
-				"claude.projects": 0,
-				"claude.project_documents": 0,
 			});
 		} finally {
 			rmSync(spool, { recursive: true, force: true });
@@ -1736,14 +1874,12 @@ test("anthropic: export paths on the PageShim host", {
 				resultSpoolDirectory: spool,
 			});
 			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-			// A thin host gets the skipped scope as a placeholder that carries its
-			// error; it is never a checkpointed empty scope.
-			assert.ok(r.streamScopeFiles?.["claude.conversations"], "claude.conversations");
-			for (const scope of ["claude.conversations", "claude.messages"]) {
-				const file = r.streamScopeFiles?.[scope];
-				if (file !== undefined) assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { records: [] }, scope);
-				assert.equal(r.states?.[scope], undefined, scope);
-			}
+			assert.deepEqual(Object.keys(r.streamScopeFiles), [planScope]);
+			assert.deepEqual(
+				r.streamDone.errors.map(({ scope, code }) => [scope, code]),
+				exportScopes.map((scope) => [scope, "export_layout_unrecognized"]),
+			);
+			assert.equal(r.states?.["claude.conversations"]?.synced_at, undefined);
 		} finally {
 			rmSync(spool, { recursive: true, force: true });
 		}
@@ -1774,7 +1910,7 @@ test("anthropic: export paths on the PageShim host", {
 			assertFatalReason(await run({ zip }), /./);
 		});
 
-	await t.test("layout not recognized: fail closed, no records", async () => {
+	await t.test("layout not recognized: save only the account plan", async () => {
 		const r = await run({
 			zip: fx.zipOf({
 				"memories.json": [{ id: "m1" }],
@@ -1784,14 +1920,16 @@ test("anthropic: export paths on the PageShim host", {
 		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 		assertCleanRun(r);
 		assert.equal(r.data.error, undefined);
-		for (const scope of c.scopes) assert.equal(r.result[scope], undefined);
+		for (const scope of exportScopes) assert.equal(r.result[scope], undefined);
+		assert.equal(r.result[planScope].records.length, 1);
 		assert.deepEqual(
-			r.result.errors.map((e) => [e.scope, e.disposition]),
-			c.scopes.map((s) => [s, "omitted"]),
+			r.result.errors.map((e) => [e.scope, e.code, e.disposition]),
+			exportScopes.map((s) => [s, "export_layout_unrecognized", "omitted"]),
 		);
-		for (const e of r.result.errors)
-			assert.match(e.reason, /does not claim the account is empty/);
-		assert.deepEqual(r.result.exportSummary, c.emptyExportSummary);
+		assert.deepEqual(r.result.exportSummary, {
+			...c.emptyExportSummary,
+			details: { ...c.emptyExportSummary.details, account_plan: 1 },
+		});
 	});
 
 	for (const [label, value] of [
@@ -1804,17 +1942,16 @@ test("anthropic: export paths on the PageShim host", {
 			async () => {
 				const zip = fx.zipOf({ "conversations.json": value });
 				const desktop = await desktopRecords(zip, streams);
-				assert.ok(
-					Object.values(desktop).every((records) => records.length === 0),
-				);
+				assert.ok(exportScopes.every((scope) => desktop[scope].length === 0));
+				assert.equal(desktop[planScope].length, 1);
 				const r = await run({ zip });
 				assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
 				assertCleanRun(r);
 				assert.deepEqual(
-					r.result.errors.map((e) => e.disposition),
-					c.scopes.map(() => "omitted"),
+					r.result.errors.map((e) => [e.scope, e.disposition]),
+					exportScopes.map((scope) => [scope, "omitted"]),
 				);
-				for (const scope of c.scopes) assert.equal(r.result[scope], undefined);
+				assert.deepEqual(pageshimRecords(r), desktop);
 			},
 		);
 	}
@@ -1917,9 +2054,241 @@ test("anthropic: export paths on the PageShim host", {
 	});
 });
 
+test("anthropic: host-merged eight-part export", {
+	timeout: 120_000,
+}, async (t) => {
+	const fx = await import("./fixtures/anthropic.mjs");
+	const c = fx.pageshimCase;
+	const built = await buildPageshim({
+		connector: "anthropic",
+		outfile: join(out, "anthropic-host-merged.js"),
+	});
+	const time = "2026-01-20T00:00:00.000Z";
+	const accountId = "merged-account";
+	const parts = {
+		light_metadata: {
+			"users.json": [{ uuid: accountId, full_name: "Sample User" }],
+			"login_history.json": [],
+			"future_metadata.json": {},
+		},
+		conversations: {
+			"conversations.json": [
+				{
+					uuid: "merged-conversation",
+					name: "Synthetic conversation",
+					created_at: time,
+					updated_at: time,
+					chat_messages: [
+						{
+							uuid: "merged-message",
+							sender: "human",
+							created_at: time,
+							content: [{ type: "text", text: "Synthetic message" }],
+						},
+					],
+				},
+			],
+		},
+		projects: Object.fromEntries(
+			Array.from({ length: 6 }, (_, i) => [
+				`projects/project-${i}.json`,
+				{
+					uuid: `merged-project-${i}`,
+					name: "Synthetic project",
+					updated_at: time,
+					docs: [
+						{
+							uuid: `merged-document-${i}`,
+							filename: "synthetic.md",
+							content: "Synthetic document",
+							updated_at: time,
+						},
+					],
+				},
+			]),
+		),
+		...Object.fromEntries(
+			[
+				"memories",
+				"design_chats",
+				"frames",
+				"artifact_data",
+				"claude_code_cloud",
+			].map((category, index) => [
+				category,
+				Object.fromEntries(
+					Array.from({ length: index === 0 ? 2 : 3 }, (_, i) => [
+						`${category}/entry-${i}.json`,
+						{},
+					]),
+				),
+			]),
+		),
+	};
+	const manifest = JSON.parse(
+		readFileSync(
+			new URL(
+				"../../connectors/anthropic/__fixtures__/split-export/manifest-live-shape.json",
+				import.meta.url,
+			),
+			"utf8",
+		),
+	);
+	for (const part of manifest.data_files) {
+		part.export_url = `https://claude.ai/export/${fx.ORG}/download/${part.category}`;
+	}
+	const json = (value) => ({
+		status: 200,
+		contentType: "application/json",
+		body: JSON.stringify(value),
+	});
+	const spool = mkdtempSync(join(out, "anthropic-host-merged-"));
+	t.after(() => rmSync(spool, { recursive: true, force: true }));
+	const expectedCounts = c.scopes.map((scope) =>
+		scope.startsWith("claude.project") ? 6 : 1,
+	);
+	for (const merged of [true, false]) {
+		for (const resultStreaming of [true, false]) {
+			const modeName = `${merged ? "merged ZIP" : "manifest parts"}, ${resultStreaming ? "streamed" : "one message"}`;
+			await t.test(modeName, async (mode) => {
+				fx.reset({ zip: fx.zipOf(Object.assign({}, ...Object.values(parts))) });
+				const run = await runHarness({
+					bundle: built.outfile,
+					scopes: c.scopes,
+					fixtures: {
+						...c.fixtures,
+						resolve(raw) {
+							const { pathname, hostname } = new URL(raw);
+							if (pathname === "/api/account") return json({ uuid: accountId });
+							if (!merged) {
+								if (pathname === `/api/organizations/${fx.ORG}/export_data`)
+									return json(manifest);
+								const token = pathname.match(
+									/\/export_signed_url\/(\w+)$/,
+								)?.[1];
+								if (token)
+									return json({
+										signed_url: `https://storage.claude-export.test/${token}.zip`,
+									});
+								if (hostname === "storage.claude-export.test") {
+									const category = pathname.slice(1, -".zip".length);
+									return {
+										status: 200,
+										contentType: "application/zip",
+										body: fx.zipOf(parts[category]),
+									};
+								}
+							}
+							return c.fixtures.resolve(raw);
+						},
+					},
+					resultStreaming,
+					keepsUncoveredStreams: true,
+					resultSpoolDirectory: spool,
+				});
+				assert.deepEqual(run.ret, { ok: true }, run.log.slice(-20).join("\n"));
+				assertCleanRun(run);
+				assert.equal(run.calls.captureDownload, merged ? 1 : 3);
+				assert.equal(run.calls.extractZipEntries, merged ? 1 : 3);
+				if (merged) {
+					assert.equal(run.archiveStats.entries, 24);
+					assert.equal(run.archiveStats.selected, 24);
+				}
+				assert.ok(run.calls.readZipEntryChunk > 0);
+				const errors = resultStreaming
+					? run.streamDone.errors
+					: run.result.errors;
+				const counts = c.scopes.map(
+					(scope) =>
+						(resultStreaming
+							? JSON.parse(readFileSync(run.streamScopeFiles[scope], "utf8"))
+							: run.result[scope]
+						).records.length,
+				);
+				assert.deepEqual(counts, expectedCounts);
+				if (resultStreaming) {
+					for (const [i, scope] of c.scopes.entries()) {
+						const stream = scope.slice("claude.".length);
+						const outcome = run.streamDone.covered.includes(stream)
+							? "finished"
+							: "uncovered";
+						const code =
+							errors.find((error) => error.scope === scope)?.code ?? "none";
+						mode.diagnostic(
+							`stream=${stream} outcome=${outcome} code=${code} records=${counts[i]}`,
+						);
+					}
+					assert.deepEqual(
+						run.streamDone.covered.toSorted(),
+						c.scopes.map((scope) => scope.slice("claude.".length)).toSorted(),
+					);
+					assert.deepEqual(
+						run.streamDone.wholeStreamEvidence,
+						Object.fromEntries(
+							c.scopes.map((scope, i) => [
+								scope,
+								{
+									state_stream: scope.slice("claude.".length),
+									considered: counts[i],
+									covered: counts[i],
+									required_keys: [],
+									hydrated_keys: [],
+								},
+							]),
+						),
+					);
+				}
+				assert.deepEqual(errors, []);
+				assert.match(run.data.status, /^Complete!/);
+			});
+		}
+	}
+
+	await t.test("a part timeout keeps readable records and leaves the merged export incomplete", async () => {
+		const { projects: _missingPart, ...readableParts } = parts;
+		fx.reset({ zip: fx.zipOf(Object.assign({}, ...Object.values(readableParts))) });
+		const synced_at = "2026-01-01T00:00:00.000Z";
+		const pending_export = {
+			organization_id: fx.ORG,
+			nonce: fx.NONCE,
+			requested_at: time,
+		};
+		const prior = { synced_at, pending_export };
+		const run = await runHarness({
+			bundle: built.outfile,
+			scopes: c.scopes,
+			fixtures: c.fixtures,
+			initialState: { "claude.conversations": prior },
+			archivePartialErrors: [{
+				part: String(manifest.data_files.findIndex(({ category }) => category === "projects") + 1),
+				reason: "timeout",
+			}],
+			resultStreaming: true,
+			keepsUncoveredStreams: true,
+			resultSpoolDirectory: spool,
+		});
+
+		assertCleanRun(run);
+		assert.deepEqual(run.ret, { ok: true });
+		assert.equal(run.calls.captureDownload, 1);
+		assert.equal(run.calls.extractZipEntries, 1);
+		assert.ok(run.calls.readZipEntryChunk > 0);
+		assert.deepEqual(run.states["claude.conversations"], prior);
+		assert.deepEqual(run.stateMessages, []);
+		assert.ok(run.streamScopeFiles["claude.conversations"]);
+		assert.ok(run.streamScopeFiles["claude.messages"]);
+		assert.equal(run.streamScopeFiles["claude.projects"], undefined);
+		assert.equal(run.streamScopeFiles["claude.project_documents"], undefined);
+		assert.deepEqual(run.streamDone.covered, ["account_plan"]);
+		assert.deepEqual(run.streamDone.errors.map(({ scope }) => scope).sort(),
+			c.scopes.filter((scope) => scope !== "claude.account_plan").sort());
+		assert.ok(run.streamDone.errors.every(({ recovery_hint }) => recovery_hint?.retryable === true));
+	});
+});
+
 // resultStreaming models the thin host, which offers page.input.
 for (const resultStreaming of [false, true])
-test(`anthropic: five-part metadata-only shell contract reads part entries through bounded chunks (${resultStreaming ? "streamed" : "one message"})`, {
+test(`anthropic: eight-part split export reads only supported parts through bounded chunks (${resultStreaming ? "streamed" : "one message"})`, {
 	timeout: 300_000,
 }, async () => {
 	const fx = await import("./fixtures/anthropic.mjs");
@@ -1938,10 +2307,10 @@ test(`anthropic: five-part metadata-only shell contract reads part entries throu
 		built.outfile,
 		`"use strict";\n${readFileSync(built.outfile, "utf8")}`,
 	);
+	const accountId = "multipart-fixture-account";
 	const partData = [
 		{
 			category: "conversations",
-			filename: "conversations-1.zip",
 			entry: [
 				"conversations.json",
 				[
@@ -1963,7 +2332,6 @@ test(`anthropic: five-part metadata-only shell contract reads part entries throu
 		},
 		{
 			category: "projects",
-			filename: "projects-1.zip",
 			entry: [
 				"projects/project-multipart.json",
 				{
@@ -1983,41 +2351,33 @@ test(`anthropic: five-part metadata-only shell contract reads part entries throu
 		},
 		{
 			category: "light_metadata",
-			filename: "light-metadata-1.zip",
-			entry: ["users.json", [{ full_name: "Sample User" }]],
-		},
-		{
-			category: "memories",
-			filename: "memories-1.zip",
-			entry: ["memories.json", [{ uuid: "out-of-scope-memory" }]],
-		},
-		{
-			category: "design_chats",
-			filename: "design-chats-1.zip",
-			entry: ["design_chats.json", [{ uuid: "out-of-scope-chat" }]],
+			entry: ["users.json", [{ uuid: accountId, full_name: "Sample User" }]],
 		},
 	];
+	const manifest = JSON.parse(readFileSync(
+		new URL("../../connectors/anthropic/__fixtures__/split-export/manifest-live-shape.json", import.meta.url),
+		"utf8",
+	));
+	// The replay's fake host mints part-specific signed URLs by numeric token.
+	const entries = new Map(partData.map(({ category, entry }) => [category, entry]));
 	const archives = new Map(
-		partData.map((part, index) => [
-			`part-${index + 1}`,
-			fx.zipOf([part.entry]),
-		]),
+		manifest.data_files.map((part, index) => {
+			const token = `part-${index + 1}`;
+			part.export_url = `https://claude.ai/export/${fx.ORG}/download/${token}`;
+			return [token, fx.zipOf([entries.get(part.category) ?? ["unconsumed.json", []]])];
+		}),
 	);
-	const manifest = {
-		version: "1",
-		total_files: partData.length,
-		data_files: partData.map((part, index) => ({
-			batch_index: 0,
-			category: part.category,
-			part: index + 1,
-			filename: part.filename,
-			export_url: `https://claude.ai/export/org-syn-0000-0000-0000-000000000001/download/part-${index + 1}`,
-		})),
-	};
 	const shellFixtures = {
 		...c.fixtures,
 		resolve(raw) {
 			const url = new URL(raw);
+			if (url.pathname === "/api/account") {
+				return {
+					status: 200,
+					contentType: "application/json",
+					body: JSON.stringify({ uuid: accountId }),
+				};
+			}
 			if (
 				url.pathname ===
 				"/api/organizations/org-syn-0000-0000-0000-000000000001/export_data"
@@ -2056,6 +2416,7 @@ test(`anthropic: five-part metadata-only shell contract reads part entries throu
 	});
 	assert.deepEqual(run.ret, { ok: true }, run.log.slice(-20).join("\n"));
 	assertCleanRun(run);
+	assert.deepEqual(resultStreaming ? run.streamDone.errors : run.result.errors, []);
 	if (resultStreaming) {
 		assert.equal(run.streamResult?.completed, true, run.data.error);
 		run.result = Object.fromEntries(
@@ -2066,8 +2427,10 @@ test(`anthropic: five-part metadata-only shell contract reads part entries throu
 		);
 	}
 	rmSync(spool, { recursive: true, force: true });
-	assert.equal(run.calls.captureDownload, 5);
-	assert.equal(run.calls.extractZipEntries, 5);
+	assert.equal(run.calls.captureDownload, 3);
+	assert.equal(run.calls.extractZipEntries, 3);
+	assert.equal(run.result["claude.account_profile"]?.records?.length, 1);
+	assert.equal(run.result["claude.account_plan"]?.records?.length, 1);
 	assert.ok(
 		run.calls.readZipEntryChunk > 0,
 		"part JSON must be read through the shell chunk API",
@@ -2646,20 +3009,38 @@ test("strava_browser: records and fail-closed paths on the PageShim host", {
 	await t.test(
 		"a list whose activities are all unreadable reports the scope as not answered",
 		async () => {
-			const r = await thinHost(
-				firstPage({
-					status: 200,
-					contentType: "application/json",
-					body: JSON.stringify({
-						models: [{ id: 1 }, { id: 2, start_time: "yesterday" }],
-						page: 1,
-						perPage: 20,
-						total: 2,
-					}),
+			const expectedSinglePage = firstPage({
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({
+					models: [{ id: 1 }, { id: 2, start_time: "yesterday" }],
+					page: 1,
+					perPage: 20,
+					total: 2,
 				}),
-				"strava-page1-unreadable",
-			);
+			});
+			const requests = [];
+			const r = await thinHost((raw) => {
+				const url = new URL(raw);
+				if (
+					url.pathname === "/athlete/training_activities" &&
+					url.searchParams.get("per_page") !== "1"
+				) {
+					requests.push(url.searchParams.get("page"));
+					// Diagnose an unnecessary next read immediately, rather than
+					// letting a repeated fixture consume the parent timeout.
+					if (requests.length > 1) {
+						return {
+							status: 503,
+							contentType: "text/html",
+							body: "<html>Unexpected page</html>",
+						};
+					}
+				}
+				return expectedSinglePage(raw);
+			}, "strava-page1-unreadable");
 			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+			assert.deepEqual(requests, ["1"]);
 			assert.deepEqual(r.data.scopeCounts, {
 				"strava.activities": { found: 0, ok: false },
 			});
@@ -3444,6 +3825,28 @@ test("oura_browser: cached API token works after the portal cookie expires", { t
   assert.deepEqual(r.result.exportSummary, c.exportSummary);
 });
 
+test("oura_browser: a signed-out cached grant outage does not open mobile login", { timeout: 180_000 }, async () => {
+  const { pageshimCase: c, cachedTokenWithoutCookieFixtures } = await import("./fixtures/oura_browser.mjs");
+  const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-cached-outage.js") });
+  const base = cachedTokenWithoutCookieFixtures;
+  const fixtures = {
+    ...base,
+    resolve(raw) {
+      if (new URL(raw).origin === "https://api.ouraring.com")
+        return { status: 503, contentType: "application/json", body: JSON.stringify({ error: "unavailable" }) };
+      return base.resolve(raw);
+    },
+  };
+  const r = await runHarness({ bundle: built.outfile, fixtures, scopes: c.scopes,
+    loginAfterMs: Number.POSITIVE_INFINITY, loginWaitMs: 100 });
+  assert.equal(r.calls.showBrowser, undefined, "an outage must not open interactive login");
+  assert.equal(r.calls.promptUser, undefined, "an outage must not prompt for credentials");
+  assert.match(r.data.error ?? "", /oura_token_unverifiable/);
+  assert.equal(r.result?.errors[0]?.code, "oura_token_unverifiable");
+  assert.deepEqual(r.result?.errors[0]?.recovery_hint, { action: "retry_by_runtime", retryable: true });
+  assert.deepEqual(r.states, {});
+});
+
 test("oura_browser: an unproven API v2 page upserts read rows without STATE on both hosts", { timeout: 180_000 }, async () => {
   const { pageshimCase: c, resolveFixture } = await import("./fixtures/oura_browser.mjs");
   const built = await buildPageshim({ connector: "oura_browser", outfile: join(out, "oura-v2-partial.js") });
@@ -4157,15 +4560,26 @@ test("meta: rejected streamed completion never commits following STATE", {timeou
 test("spotify: seven mobile streams read to their end export clean and checkpointed on both hosts", { timeout: 180_000 }, async () => {
 	const { pageshimCase: c } = await import("./fixtures/spotify.mjs");
 	const built = await buildPageshim({ connector: "spotify", outfile: join(out, "spotify-seven-streams.js") });
-	for (const resultStreaming of [false, true]) {
-		const r = await runHarness({ bundle: built.outfile, fixtures: c.fixtures,
-			scopes: c.scopes, resultStreaming, gotoDelayMs: 0,
-			resultSpoolDirectory: join(out, "spotify-seven-" + resultStreaming) });
+	const fullInventoryScopes = new Set(["spotify.playlist_items", "spotify.playlists", "spotify.saved_tracks"]);
+	for (const host of [
+		{ resultStreaming: false, keepsUncoveredStreams: false },
+		{ resultStreaming: true, keepsUncoveredStreams: false },
+		{ resultStreaming: true, keepsUncoveredStreams: true },
+	]) {
+		const r = await runHarness({
+			bundle: built.outfile,
+			fixtures: c.fixtures,
+			scopes: c.scopes,
+			resultStreaming: host.resultStreaming,
+			keepsUncoveredStreams: host.keepsUncoveredStreams,
+			gotoDelayMs: 0,
+			resultSpoolDirectory: join(out, `spotify-seven-${host.resultStreaming}-${host.keepsUncoveredStreams}`),
+		});
 		assert.deepEqual(r.ret, { ok: true });
 		assertCleanRun(r);
 		assert.equal(r.data.error, undefined);
 		assert.doesNotMatch(r.data.status, /^Partial:/);
-		const result = resultStreaming ? r.streamDone : r.result;
+		const result = host.resultStreaming ? r.streamDone : r.result;
 		assert.deepEqual(result.exportSummary, c.exportSummary);
 		assert.deepEqual(result.errors, []);
 		// Rankings read to Spotify's total and a recent list Spotify ended are
@@ -4175,9 +4589,19 @@ test("spotify: seven mobile streams read to their end export clean and checkpoin
 			assert.equal(r.states["spotify." + stream].completion.rows, r.states["spotify." + stream].completion.total);
 		}
 		assert.equal(r.states["spotify.saved_tracks"].completion.rows, 1);
-		if (resultStreaming) {
+		if (host.resultStreaming) {
 			assert.equal(r.streamResult.completed, true);
 			assert.equal(r.streamResult.scopeCount, 7);
+			// Only full_inventory streams emit wire wholeStreamEvidence (singleton_presence
+			// streams like profile are stripped on the wire so older cores do not hold them),
+			// while hosts that keep uncovered streams still receive profile in result:done.covered.
+			assert.deepEqual(
+				Object.keys(r.streamDone.wholeStreamEvidence).sort(),
+				c.scopes.filter((scope) => fullInventoryScopes.has(scope)).sort(),
+			);
+			if (host.keepsUncoveredStreams) {
+				assert.ok(r.streamDone.covered.includes("profile"));
+			}
 		}
 	}
 });
@@ -4282,7 +4706,12 @@ test("spotify: every requested scope is produced or omitted when the library, a 
 		assertEveryScopeAccounted(r.result, scopes);
 		assert.equal(r.result["spotify.playlist_items"].records.length, 1);
 		assert.equal(r.result["spotify.playlist_items"].records[0].position, 1);
-		assert.ok(r.result.errors.some((e) => e.scope === "spotify.playlist_items" && e.disposition === "degraded"));
+		// The connector's own reason and its non-retryable hint reach the
+		// result: only a connector upgrade reads that row type.
+		assert.ok(r.result.errors.some((e) => e.scope === "spotify.playlist_items" && e.disposition === "degraded" &&
+			e.code === "spotify_playlist_rows_unsupported" &&
+			e.recovery_hint?.action === "retry_on_connector_upgrade" && e.recovery_hint?.retryable === false));
+		assert.equal(r.result.errors.some((e) => e.code === "stream_collection_failed" || e.code === "inventory_not_proven_complete"), false);
 		assert.equal(r.result["spotify.playlists"].records.length, 1);
 		assert.equal(r.states["spotify.playlist_items"], undefined);
 	});
@@ -4354,7 +4783,7 @@ test("spotify: bounded pagination, source gaps, and acknowledged STATE", { timeo
 		assertCleanRun(r);
 		assert.equal(r.result[scope].records.length, 1);
 		assert.match(r.data.status, /^Partial:/);
-		assert.ok(r.result.errors.some((error) => /inventory completeness is unproven/.test(error.reason)));
+		assert.ok(r.result.errors.some((error) => error.scope === scope && error.errorClass === "partial"));
 		assert.equal(r.states[scope], undefined);
 	});
 	await t.test("unbound pagination totals never commit STATE", async () => {

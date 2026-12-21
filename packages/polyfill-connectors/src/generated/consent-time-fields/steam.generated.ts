@@ -16,8 +16,8 @@ export const CONSENT_TIME_FIELDS: Readonly<
 	Record<string, Readonly<Record<string, ConsentTimeField | null>>>
 > = {
 	steam: {
-		friends: null,
-		owned_games: null,
+		friends: { field: "friend_since_at", format: "date-time" },
+		owned_games: { field: "last_played_at", format: "date-time" },
 		profile: null,
 		recently_played_games: null,
 		steam_level: null,

@@ -196,6 +196,7 @@ async function collectSavedTracks(
 				body.operationName,
 				body.variables,
 			);
+			if (authored instanceof Response) return authored;
 			const response =
 				options.completeFixtures === false
 					? authored
@@ -295,6 +296,65 @@ function savedResponse(
 		},
 	};
 }
+
+/** Each self-coverage report for `stream`, and whether it attests the whole stream. */
+function selfCoverage(
+	messages: EmittedMessage[],
+	stream: string,
+): Array<{ considered: unknown; covered: unknown; whole: boolean }> {
+	return messages.flatMap((message) => {
+		const m = message as unknown as Record<string, unknown>;
+		return m.type === "DETAIL_COVERAGE" && m.stream === stream
+			? [{ considered: m.considered, covered: m.covered, whole: m.whole_stream === true }]
+			: [];
+	});
+}
+
+async function captureDiagnostics<T>(
+	run: () => Promise<T>,
+): Promise<{ result: T; diagnostics: string[] }> {
+	const diagnostics: string[] = [];
+	setConnectorDiagnosticSink((line) => diagnostics.push(line));
+	try {
+		return { result: await run(), diagnostics };
+	} finally {
+		setConnectorDiagnosticSink(undefined);
+	}
+}
+
+test("hash discovery reads the main web-player bundle before the other loaded scripts", async () => {
+	const cdn = "https://open.spotifycdn.com/cdn/build/web-player";
+	const player = `${cdn}/web-player.5c1d2e3f.js`;
+	const result = await collectSavedTracks(() => savedResponse([], 0), {
+		bundle: () => "",
+		extraScripts: [`${cdn}/vendor~web-player.0a1b.js`, player],
+		chunks: {
+			[`${cdn}/vendor~web-player.0a1b.js`]: "unrelated",
+			[player]: bundleFor(["fetchLibraryTracks"]),
+		},
+	});
+	assert.deepEqual(result.chunkRequests, [player]);
+	assert.equal(result.bundleRequests, 0);
+	assert.deepEqual(result.requests, [0]);
+});
+
+test("a bundle fetch that fails is counted by source in the query_hashes diagnostic", async () => {
+	const cdn = "https://open.spotifycdn.com/cdn/build/web-player";
+	const { result, diagnostics } = await captureDiagnostics(() =>
+		collectSavedTracks(() => savedResponse([], 0), {
+			bundle: () => "",
+			// Not served by the fixture, so its fetch throws.
+			extraScripts: [`${cdn}/broken.0a1b.js?token=secret`, `${cdn}/late.2c3d.js`],
+			chunks: { [`${cdn}/late.2c3d.js`]: bundleFor(["fetchLibraryTracks"]) },
+		}),
+	);
+	assert.deepEqual(result.requests, [0]);
+	const line = diagnostics.find((entry) => entry.includes("query_hashes")) ?? "";
+	assert.match(line, /"scanErrors":"scripts:Error:1"/);
+	assert.match(line, /"scanErrorCount":1/);
+	assert.match(line, /"bundlesBySource":"precache:0,scripts:2,sw-manifest:0"/);
+	assert.doesNotMatch(line, /broken|secret|https?:/);
+});
 
 test("requested saved-track hash discovery retries until that operation is ready", async () => {
 	const originalSetTimeout = globalThis.setTimeout;
@@ -484,6 +544,9 @@ test("a verified empty playlist inventory gives exact zero coverage for both str
 		);
 		assert.equal(coverage?.type === "DETAIL_COVERAGE" ? coverage.considered : null, 0);
 		assert.equal(coverage?.type === "DETAIL_COVERAGE" ? coverage.covered : null, 0);
+		assert.deepEqual(selfCoverage(result.messages, stream), [
+			{ considered: 0, covered: 0, whole: true },
+		]);
 	}
 });
 
@@ -1027,6 +1090,10 @@ test("a fully covered nonempty saved-track scan emits STATE after exact coverage
 		result.messages.filter((message) => message.type === "STATE" && message.stream === "saved_tracks").length,
 		1,
 	);
+	// A host counts the stream covered only from one whole-stream attestation.
+	assert.deepEqual(selfCoverage(result.messages, "saved_tracks"), [
+		{ considered: 1, covered: 1, whole: true },
+	]);
 });
 
 test("a verified empty saved-track scan emits exact zero coverage and STATE", async () => {
@@ -1267,6 +1334,12 @@ test("unknown library row types and folders are skipped and reported as a covera
 	assert.deepEqual(coverage("playlists"), { considered: 5, covered: 1 });
 	assert.deepEqual(coverage("playlist_items"), { considered: 5, covered: 1 });
 	for (const stream of ["playlists", "playlist_items"]) {
+		assert.deepEqual(
+			selfCoverage(result.messages, stream).map((report) => report.whole),
+			[false],
+		);
+	}
+	for (const stream of ["playlists", "playlist_items"]) {
 		assert.equal(
 			result.messages.some(
 				(message) =>
@@ -1406,6 +1479,14 @@ test("playlist item rows of an unrecognized type are skipped as uncovered rows, 
 	// No full-scan checkpoint for a stream with a skipped row; playlists keeps one.
 	const states = result.messages.filter((message) => message.type === "STATE").map((message) => message.stream);
 	assert.deepEqual(states, ["playlists"]);
+	// The skipped row withholds the whole-stream attestation from
+	// playlist_items; the playlist list itself was read whole and still attests.
+	assert.deepEqual(selfCoverage(result.messages, "playlist_items"), [
+		{ considered: 2, covered: 1, whole: false },
+	]);
+	assert.deepEqual(selfCoverage(result.messages, "playlists"), [
+		{ considered: 1, covered: 1, whole: true },
+	]);
 	const skipped = diagnostics.find((line) => line.includes("playlist_rows_skipped"));
 	assert.ok(skipped);
 	assert.match(skipped, /FutureType:1/);
@@ -1746,6 +1827,10 @@ test("unavailable mapped saved-track fields withhold the whole row and reduce co
 				message.type === "STATE" && message.stream === "saved_tracks",
 		),
 	);
+	assert.deepEqual(
+		selfCoverage(result.messages, "saved_tracks").map((report) => report.whole),
+		[false],
+	);
 });
 
 test("saved-track traversal continues after a nonempty short page while totalCount remains", async () => {
@@ -1956,7 +2041,7 @@ test("Spotify schemas accept legacy owner identifiers and source URI variants", 
 			explicit: null,
 			album_artist_names: [],
 		}).ok,
-		true,
+		false,
 	);
 });
 
@@ -1992,6 +2077,71 @@ test("Spotify datetime schema rejects impossible calendar values and trailing ga
 	);
 });
 
+test("a profile request failure skips both dependents and keeps independent Spotify records and checkpoints", async () => {
+	const independent = ["playlists", "playlist_items", "saved_tracks", "top_artists", "top_tracks"];
+	const requested = ["profile", "recently_played_contexts", ...independent];
+	const bundle = () => `${bundleFor()};new a.b("userTopContent","query","${"e".repeat(64)}")`;
+	const collect = (failure: () => Response | object, streams = requested) => collectSavedTracks(
+		(offset, _request, operation, variables) => {
+			switch (operation) {
+				case "profileAttributes": return failure();
+				case "libraryV3": return playlistLibraryResponse();
+				case "fetchPlaylist":
+					return playlistDetailResponse("spotify:playlist:pl1", offset, [completePlaylistTrackItem()]);
+				case "fetchLibraryTracks": return savedResponse([complete("saved")], 1, offset);
+				case "userTopContent": {
+					const artists = variables?.includeTopArtists === true;
+					const page = artists ? "topArtists" : "topTracks";
+					const type = artists ? "artist" : "track";
+					return { data: { me: { profile: { [page]: { totalCount: 1, items: [{
+						id: `top${type}`,
+						uri: `spotify:${type}:top${type}`,
+						name: "Fixture ranking",
+						artists: { items: [] },
+						albumOfTrack: { name: "Fixture album" },
+					}] } } } } };
+				}
+				default: throw new Error(`unexpected fixture operation: ${operation}`);
+			}
+		},
+		{ requested: streams, bundle }
+	);
+	const healthy = await collect(() => { throw new Error("unrequested profile operation"); }, independent);
+	const assertRecovered = async (failure: () => Response | object, attempts: number) => {
+		const result = await collect(failure);
+		assert.equal(result.operations.filter(({name}) => name === "profileAttributes").length, attempts);
+		for (const stream of ["profile", "recently_played_contexts"]) {
+			const skipped = result.messages.filter(message => message.type === "SKIP_RESULT" && message.stream === stream);
+			assert.equal(skipped.length, 1, stream);
+			const receipt = skipped[0];
+			assert.ok(receipt?.type === "SKIP_RESULT");
+			assert.equal(receipt.reason, "stream_collection_failed");
+			assert.deepEqual(receipt.recovery_hint, { action: "retry_by_runtime", retryable: true });
+			assert.ok(!result.messages.some(message => message.type === "STATE" && message.stream === stream));
+			assert.ok(!result.emittedRecords.some(record => record.stream === stream));
+		}
+		for (const stream of independent) {
+			assert.ok(result.emittedRecords.some(record => record.stream === stream), `no ${stream} record`);
+			assert.ok(result.messages.some(message => message.type === "STATE" && message.stream === stream), `no ${stream} STATE`);
+		}
+		assert.deepEqual(result.emittedRecords, healthy.emittedRecords);
+		const completions = (messages: EmittedMessage[]) =>
+			messages.filter((message) => message.type === "STATE").map(({ stream, cursor }) => {
+				assert.ok(cursor && typeof cursor === "object" && "completion" in cursor);
+				return [stream, cursor.completion];
+			});
+		assert.deepEqual(completions(result.messages), completions(healthy.messages));
+	};
+	await assertRecovered(() => new Response("", { status: 503, headers: { "retry-after": "0" } }), 3);
+	await assertRecovered(() => new Response("{", { status: 200 }), 1);
+	await assertRecovered(() => ({ errors: [{ message: "fixture operation unavailable" }] }), 1);
+	await assert.rejects(() => collect(() => new Response("", { status: 401 })), /profileAttributes_401/);
+	await assert.rejects(() => collect(() => new Response("", { status: 403 })), /profileAttributes_403/);
+	await assert.rejects(() => collect(() => new Response("", {
+		status: 429, headers: { "retry-after": "0" },
+	})), /retryable_status_429/);
+});
+
 test("profile collection preserves an explicitly empty source image URL", async () => {
 	const result = await collectSavedTracks(
 		(_offset, _index, operationName) => {
@@ -2021,6 +2171,9 @@ test("profile collection preserves an explicitly empty source image URL", async 
 	);
 	assert.deepEqual(result.emittedRecords[0]?.data.images, [
 		{ url: "", width: null, height: null },
+	]);
+	assert.deepEqual(selfCoverage(result.messages, "profile"), [
+		{ considered: 1, covered: 1, whole: true },
 	]);
 });
 
@@ -2118,6 +2271,10 @@ test("malformed profile image data withholds the whole row and coverage", async 
 	assert.equal(
 		coverage?.type === "DETAIL_COVERAGE" ? coverage.covered : null,
 		0,
+	);
+	assert.deepEqual(
+		selfCoverage(result.messages, "profile").map((report) => report.whole),
+		[false],
 	);
 });
 
@@ -3049,6 +3206,84 @@ test("a terminal boundary rejects an impossible discarded count", () => {
 			hasSpotifyTerminalBoundary({ ...evidence, discardedCount }, emptyFixture),
 			false,
 			label,
+		);
+	}
+});
+
+test("counts an Episode playlist row as uncovered and withholds the full-scan STATE", async () => {
+	for (const kind of ["Episode", "PodcastEpisode", "Track"]) {
+		const result = await collectSavedTracks(
+			(_offset, _index, operationName, variables) => {
+				if (operationName === "libraryV3") {
+					return {
+						data: {
+							me: {
+								libraryV3: {
+									offset: 0,
+									totalCount: 1,
+									items: [
+										{
+											item: {
+												data: {
+													__typename: "Playlist",
+													uri: "spotify:playlist:pl1",
+												},
+											},
+										},
+									],
+								},
+							},
+						},
+					};
+				}
+				return {
+					data: {
+						playlistV2: {
+							uri: String(variables?.uri),
+							name: "List",
+							content: {
+								totalCount: 1,
+								offset: variables?.offset,
+								items: [
+									{
+										itemV2: {
+											data: {
+												__typename: kind,
+												uri: "spotify:track:t1",
+												name: "Title",
+												artists: { items: [] },
+											},
+										},
+									},
+								],
+							},
+						},
+					},
+				};
+			},
+			{ requested: ["playlist_items"] },
+		);
+		const coverage = result.messages.find(
+			(m) => m.type === "DETAIL_COVERAGE" && m.stream === "playlist_items",
+		) as { considered?: number; covered?: number } | undefined;
+		assert.deepEqual(
+			[coverage?.considered, coverage?.covered],
+			[1, kind === "Track" ? 1 : 0],
+		);
+		assert.equal(
+			result.messages.some(
+				(m) => m.type === "STATE" && m.stream === "playlist_items",
+			),
+			kind === "Track",
+		);
+		assert.equal(
+			result.messages.some(
+				(m) =>
+					m.type === "SKIP_RESULT" &&
+					m.stream === "playlist_items" &&
+					m.reason === "spotify_playlist_rows_unsupported",
+			),
+			kind !== "Track",
 		);
 	}
 });

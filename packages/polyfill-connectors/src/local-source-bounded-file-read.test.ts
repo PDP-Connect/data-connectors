@@ -185,7 +185,7 @@ test("the guard fires when a reviewed exception is removed", () => {
 			!(
 				exception.connector === "ical" &&
 				exception.pattern === "readFile" &&
-				exception.lineIncludes.includes("await readFile(join(dir, f)")
+				exception.lineIncludes.includes("await readFile(join(dir, file)")
 			),
 	);
 	const findings = findUnapprovedBoundedReads({ exceptions: withoutIcalRead });
@@ -194,7 +194,7 @@ test("the guard fires when a reviewed exception is removed", () => {
 			(finding) =>
 				finding.connector === "ical" &&
 				finding.pattern === "readFile" &&
-				finding.text.includes("await readFile(join(dir, f)"),
+				finding.text.includes("await readFile(join(dir, file)"),
 		),
 		"removing the ical per-calendar read exception must surface the unbounded read",
 	);

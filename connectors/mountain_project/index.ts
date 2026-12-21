@@ -546,8 +546,11 @@ async function emitInventory(
 	}
 	const unreadable = details.unreadable + invalid;
 	const kept = records.length - invalid;
-	const short =
-		details.expectedCount !== null && details.rows < details.expectedCount;
+	const comparableCount = stream === SAVED_ROUTES ? kept : details.rows;
+	const missing =
+		details.expectedCount === null
+			? 0
+			: Math.max(0, details.expectedCount - comparableCount);
 	await ctx.emit({
 		type: "PROGRESS",
 		stream,
@@ -573,13 +576,17 @@ async function emitInventory(
 		});
 		return;
 	}
-	if (short) {
+	if (missing > 0) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream,
 			reason: "export_shorter_than_profile_count",
-			message: `The Mountain Project export has ${details.rows} rows but the profile counts ${details.expectedCount}; the list is not claimed complete.`,
-			diagnostics: { rows: details.rows, expected: details.expectedCount },
+			message: `The Mountain Project export has ${comparableCount} ${stream === SAVED_ROUTES ? "distinct usable routes" : "rows"} but the profile counts ${details.expectedCount}; the list is not claimed complete.`,
+			diagnostics: {
+				rows: details.rows,
+				expected: details.expectedCount,
+				missing,
+			},
 		});
 		return;
 	}
