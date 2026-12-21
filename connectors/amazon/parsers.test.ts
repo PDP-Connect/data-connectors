@@ -20,6 +20,8 @@ import {
 	parseOrderDetailDom,
 	parseOrdersListDom,
 } from "./parsers.ts";
+import { validateRecord } from "./schemas.ts";
+import { AMAZON_STORES } from "./stores.ts";
 import type { DetailItem, ListPageOrder, OrderDetail } from "./types.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -500,9 +502,35 @@ test("parseOrderDetailDom: synthetic-minimal fixture parses full OrderDetail", (
 	assert.equal(item.url, "https://www.amazon.com/dp/B01ABCDEFG?ref=fake");
 	assert.equal(item.seller, "Fictional Seller Inc");
 	assert.equal(item.unit_price, "$39.99");
+	assert.equal(item.line_total, "$39.99");
+	assert.equal(item.price_per_weight_unit, null);
+	assert.equal(item.weight_quantity, null);
+	assert.equal(item.weight_unit, null);
+	assert.equal(item.currency, "USD");
 	assert.equal(item.quantity, 1);
 	assert.equal(item.item_image_url, "https://example.com/img.jpg");
 	assert.equal(item.refund_status, null);
+	const rec = buildOrderItemRecord("111-2222222-3333333", "2024-01-15", {
+		...item,
+	});
+	assert.equal(rec.unit_price_cents, 3999);
+	assert.equal(rec.line_total_cents, 3999);
+});
+
+test("buildOrderItemRecord: line total and weight fields pass through; inexact unit stays null", () => {
+	const rec = buildOrderItemRecord("111-2222222-3333333", "2024-01-15", {
+		name: "Widget",
+		unit_price: null,
+		line_total: "$10.00",
+		price_per_weight_unit: null,
+		weight_quantity: null,
+		weight_unit: null,
+		currency: "USD",
+		quantity: 3,
+	});
+	assert.equal(rec.unit_price_cents, null);
+	assert.equal(rec.line_total_cents, 1000);
+	assert.equal(rec.currency, "USD");
 });
 
 test("parseOrderDetailDom: fopo Whole Foods detail fixture parses alternate detail shape", () => {
@@ -522,26 +550,55 @@ test("parseOrderDetailDom: fopo Whole Foods detail fixture parses alternate deta
 	assert.equal(d.gift_order, false);
 	assert.equal(d.digital_order, false);
 	assert.equal(d.items.length, 2);
+	// Weighed: 1.5 lb at $3.00/lb, $4.50 for the line. The per-pound price
+	// is not a unit price and 1.5 is not a counted quantity.
 	assert.deepEqual(d.items[0], {
 		asin: "B01FOPO001",
 		name: "Fictional Market Apples",
 		url: "https://www.amazon.com/dp/B01FOPO001?ref_=wfmInStore_food_od_product_details",
-		unit_price: "$3.00",
-		quantity: 1.5,
+		unit_price: null,
+		line_total: "$4.50",
+		price_per_weight_unit: "$3.00",
+		weight_quantity: 1.5,
+		weight_unit: "lb",
+		currency: "USD",
+		quantity: 1,
 		seller: null,
 		item_image_url: "https://example.com/fopo-a.jpg",
 		refund_status: null,
 	});
+	// Counted: Qty 2 beside $6.00 is the line total, so one unit is $3.00.
 	assert.deepEqual(d.items[1], {
 		asin: null,
 		name: "Fictional Bulk Peaches",
 		url: null,
-		unit_price: "$6.00",
+		unit_price: "$3.00",
+		line_total: "$6.00",
+		price_per_weight_unit: null,
+		weight_quantity: null,
+		weight_unit: null,
+		currency: "USD",
 		quantity: 2,
 		seller: null,
 		item_image_url: "https://example.com/fopo-b.jpg",
 		refund_status: null,
 	});
+	const weighed = buildOrderItemRecord("111-2222222-3333333", "2024-01-15", {
+		...d.items[0],
+	});
+	assert.equal(weighed.unit_price_cents, null);
+	assert.equal(weighed.line_total_cents, 450);
+	assert.equal(weighed.price_per_weight_unit_cents, 300);
+	assert.equal(weighed.weight_quantity, 1.5);
+	assert.equal(weighed.weight_unit, "lb");
+	assert.equal(weighed.quantity, 1);
+	assert.equal(weighed.currency, "USD");
+	const counted = buildOrderItemRecord("111-2222222-3333333", "2024-01-15", {
+		...d.items[1],
+	});
+	assert.equal(counted.unit_price_cents, 300);
+	assert.equal(counted.line_total_cents, 600);
+	assert.equal(counted.quantity, 2);
 });
 
 test("parseOrderDetailDom: ufpo grocery detail fixture parses current alternate detail shape", () => {
@@ -562,16 +619,27 @@ test("parseOrderDetailDom: ufpo grocery detail fixture parses current alternate 
 		name: "Fictional Grocery Apples",
 		url: "https://www.amazon.com/gp/product/B01UFPO001?ref_=uff_od_product",
 		unit_price: "$3.00",
+		line_total: "$3.00",
+		price_per_weight_unit: null,
+		weight_quantity: null,
+		weight_unit: null,
+		currency: "USD",
 		quantity: 1,
 		seller: null,
 		item_image_url: "https://example.com/ufpo-a.jpg",
 		refund_status: "Delivered",
 	});
+	// The total column is the line total: Qty 2, $6.00 line, $3.00 a unit.
 	assert.deepEqual(d.items[1], {
 		asin: "B02UFPO002",
 		name: "Fictional Grocery Peaches",
 		url: "https://www.amazon.com/dp/B02UFPO002?ref_=uff_od_product",
-		unit_price: null,
+		unit_price: "$3.00",
+		line_total: "$6.00",
+		price_per_weight_unit: null,
+		weight_quantity: null,
+		weight_unit: null,
+		currency: "USD",
 		quantity: 2,
 		seller: null,
 		item_image_url: "https://example.com/ufpo-b.jpg",
@@ -593,6 +661,11 @@ test("parseOrderDetailDom: uff order-card detail fixture parses alternate detail
 		name: "Synthetic Widget Model A",
 		url: "https://www.amazon.com/dp/B01ABCDEFG?ref=fake",
 		unit_price: null,
+		line_total: null,
+		price_per_weight_unit: null,
+		weight_quantity: null,
+		weight_unit: null,
+		currency: "USD",
 		quantity: 1,
 		seller: null,
 		item_image_url: null,
@@ -914,6 +987,7 @@ test("buildOrderItemRecord: builds emit-ready shape with cents, returned flag, a
 		name: "Widget",
 		url: "https://www.amazon.com/dp/B01ABCDEFG",
 		unit_price: "$9.99",
+		currency: "USD",
 		quantity: 3,
 		seller: "Amazon.com",
 		item_image_url: "https://img",
@@ -926,6 +1000,11 @@ test("buildOrderItemRecord: builds emit-ready shape with cents, returned flag, a
 	assert.equal(rec.name, "Widget");
 	assert.equal(rec.unit_price, "$9.99");
 	assert.equal(rec.unit_price_cents, 999);
+	assert.equal(rec.line_total, null);
+	assert.equal(rec.line_total_cents, null);
+	assert.equal(rec.price_per_weight_unit_cents, null);
+	assert.equal(rec.weight_quantity, null);
+	assert.equal(rec.currency, "USD");
 	assert.equal(rec.quantity, 3);
 	assert.equal(rec.seller, "Amazon.com");
 	assert.equal(rec.returned, true);
@@ -1141,8 +1220,12 @@ for (const labels of [
 		["Total", "$10.50"],
 		["Total", "$1.20"],
 	],
-		[["Subtotal", "$8.00"], ["Order Total:", "$10.50"], ["Total savings", "$1.20"]],
-		[["ORDER   TOTAL", "$10.50"]],
+	[
+		["Subtotal", "$8.00"],
+		["Order Total:", "$10.50"],
+		["Total savings", "$1.20"],
+	],
+	[["ORDER   TOTAL", "$10.50"]],
 ]) {
 	test(`parseOrderDetailDom: finds the first exact total after ${labels[0]?.[0]}`, () => {
 		const rows = labels
@@ -1158,3 +1241,399 @@ for (const labels of [
 		assert.equal(parseOrderDetailDom(fixture)?.grand_total, "$10.50");
 	});
 }
+
+// ─── Item prices: currency exponent, weights, evidence ───────────────────
+
+function storeNamed(name: string) {
+	const found = AMAZON_STORES.find((candidate) => candidate.name === name);
+	assert.ok(found, name);
+	return found;
+}
+
+const REGULAR_UNIT_PRICE_RE =
+	/(<div data-component="unitPrice">)[^<]*(<\/div>)/;
+
+function regularDetailWithPrice(priceText: string, quantity?: string): string {
+	let html = readFixture("order-detail-minimal.html").replace(
+		REGULAR_UNIT_PRICE_RE,
+		(_m, open, close) => open + priceText + close,
+	);
+	if (quantity !== undefined) {
+		html = html.replace(
+			'<div data-component="unitPrice">',
+			`<div class="od-item-view-qty"><span>${quantity}</span></div><div data-component="unitPrice">`,
+		);
+	}
+	return html;
+}
+
+function firstItem(html: string, store = storeNamed("amazon.com")) {
+	const detail = parseOrderDetailDom(html, store);
+	assert.ok(detail);
+	const item = detail.items[0];
+	assert.ok(item);
+	return item;
+}
+
+function itemRecord(item: DetailItem) {
+	return buildOrderItemRecord("111-2222222-3333333", "2024-01-15", { ...item });
+}
+
+test("Japanese store: a whole-yen detail price is read, and its minor units are yen, not hundredths", () => {
+	const store = storeNamed("amazon.co.jp");
+	const item = firstItem(regularDetailWithPrice("￥1,234 ￥1,234"), store);
+	assert.equal(item.unit_price, "￥1,234");
+	assert.equal(item.currency, "JPY");
+	const rec = itemRecord(item);
+	assert.equal(rec.unit_price_cents, 1234);
+	assert.equal(rec.line_total_cents, 1234);
+});
+
+test("Japanese store: a counted line divides in whole yen and refuses an inexact split", () => {
+	const store = storeNamed("amazon.co.jp");
+	const ufpo = (total: string) =>
+		readFixture("order-detail-ufpo-minimal.html").replace(
+			'<span id="B02UFPO002-item-total-price">$6.00</span>',
+			`<span id="B02UFPO002-item-total-price">${total}</span>`,
+		);
+	const even = parseOrderDetailDom(ufpo("￥1,234"), store)?.items[1];
+	assert.equal(even?.line_total, "￥1,234");
+	assert.equal(even?.unit_price, "￥617");
+	assert.equal(itemRecord(even as DetailItem).unit_price_cents, 617);
+	const odd = parseOrderDetailDom(ufpo("￥1,235"), store)?.items[1];
+	assert.equal(odd?.unit_price, null, "1235 yen does not split between two");
+	assert.equal(itemRecord(odd as DetailItem).line_total_cents, 1235);
+});
+
+test("a price in a currency the store does not use leaves the currency and its minor units unknown", () => {
+	const item = firstItem(regularDetailWithPrice("€5.00 €5.00"));
+	assert.equal(item.unit_price, "€5.00");
+	assert.equal(item.currency, null);
+	assert.equal(itemRecord(item).unit_price_cents, null);
+	assert.equal(itemRecord(item).currency, null);
+	// A symbol the store does use keeps its currency.
+	assert.equal(
+		firstItem(regularDetailWithPrice("$5.00 $5.00")).currency,
+		"USD",
+	);
+	assert.equal(
+		firstItem(regularDetailWithPrice("CDN$ 5.00"), storeNamed("amazon.ca"))
+			.currency,
+		"CAD",
+	);
+});
+
+test("a European line total keeps its comma decimal when the unit price is derived", () => {
+	const store = storeNamed("amazon.de");
+	const html = readFixture("order-detail-ufpo-minimal.html").replace(
+		'<span id="B02UFPO002-item-total-price">$6.00</span>',
+		'<span id="B02UFPO002-item-total-price">6,00 €</span>',
+	);
+	const item = parseOrderDetailDom(html, store)?.items[1];
+	assert.equal(item?.line_total, "6,00 €");
+	assert.equal(item?.unit_price, "3,00 €");
+	assert.equal(itemRecord(item as DetailItem).unit_price_cents, 300);
+	assert.equal(item?.currency, "EUR");
+});
+
+test("fopo: bought weight with no displayed quantity leaves the weight unknown, not one", () => {
+	const html = readFixture("order-detail-fopo-minimal.html").replace(
+		'<span class="a-size-small">Qty: 1.5 lb</span>',
+		"",
+	);
+	const item = firstItem(html);
+	assert.equal(item.weight_quantity, null);
+	assert.equal(item.weight_unit, "lb");
+	assert.equal(item.price_per_weight_unit, "$3.00");
+	assert.equal(item.line_total, "$4.50");
+	assert.equal(item.quantity, 1);
+	assert.equal(item.unit_price, null);
+});
+
+test("fopo: an at-price with no per-weight suffix is not a price per weight", () => {
+	const html = readFixture("order-detail-fopo-minimal.html").replace(
+		'<span class="a-size-small">$3.00/lb</span>',
+		'<span class="a-size-small">$3.00</span>',
+	);
+	const item = firstItem(html);
+	assert.equal(item.weight_quantity, 1.5);
+	assert.equal(item.weight_unit, "lb");
+	assert.equal(item.price_per_weight_unit, null);
+});
+
+test("ufpo: a decimal-comma weight is read as a decimal and a bare amount is not a price per weight", () => {
+	const withCells = (quantity: string, weightCell: string) =>
+		readFixture("order-detail-ufpo-minimal.html")
+			.replace(
+				'<div class="a-column a-span1 a-text-center" role="gridcell" tabindex="0">1</div>',
+				`<div class="a-column a-span1 a-text-center" role="gridcell" tabindex="0">${quantity}</div>`,
+			)
+			.replace(
+				'<span id="B01UFPO001-item-priced-by-quantity">$3.00</span>',
+				weightCell,
+			);
+	const metric = firstItem(
+		withCells(
+			"1,5 kg",
+			'<span id="B01UFPO001-item-priced-by-quantity">$3.00/kg</span>',
+		),
+	);
+	assert.equal(metric.weight_quantity, 1.5);
+	assert.equal(metric.weight_unit, "kg");
+	assert.equal(metric.price_per_weight_unit, "$3.00");
+	const bare = firstItem(
+		withCells(
+			"1.5 lb",
+			'<span id="B01UFPO001-item-priced-by-quantity">$4.50</span>',
+		),
+	);
+	assert.equal(bare.weight_quantity, 1.5);
+	assert.equal(bare.weight_unit, "lb");
+	assert.equal(
+		bare.price_per_weight_unit,
+		null,
+		"an amount with no per-weight suffix is not a rate",
+	);
+});
+
+test("a weight of ten thousand grams is a valid item", () => {
+	const item = firstItem(readFixture("order-detail-fopo-minimal.html"));
+	const rec = {
+		...itemRecord(item),
+		weight_quantity: 10_000,
+		weight_unit: "g",
+	};
+	assert.equal(validateRecord("order_items", rec).ok, true);
+});
+
+function ufpoWithCells(quantity: string, weightCellText: string): string {
+	return readFixture("order-detail-ufpo-minimal.html")
+		.replace(
+			'<div class="a-column a-span1 a-text-center" role="gridcell" tabindex="0">1</div>',
+			`<div class="a-column a-span1 a-text-center" role="gridcell" tabindex="0">${quantity}</div>`,
+		)
+		.replace(
+			'<span id="B01UFPO001-item-priced-by-quantity">$3.00</span>',
+			`<span id="B01UFPO001-item-priced-by-quantity">${weightCellText}</span>`,
+		);
+}
+
+test("ufpo: the rate is the amount joined to its per-weight unit, not another amount in the cell", () => {
+	const item = firstItem(ufpoWithCells("1.5 kg", "Savings $1.00; $4.00/kg"));
+	assert.equal(item.weight_unit, "kg");
+	assert.equal(item.price_per_weight_unit, "$4.00");
+	const two = firstItem(ufpoWithCells("1.5 kg", "$4.00/kg or $2.00/lb"));
+	assert.equal(
+		two.price_per_weight_unit,
+		null,
+		"two rates leave the rate unknown",
+	);
+	const none = firstItem(ufpoWithCells("1.5 kg", "Savings $1.00 per kg"));
+	assert.equal(none.price_per_weight_unit, null);
+});
+
+test("a regular detail row with two amounts takes the one joined to its unit as the rate", () => {
+	const item = firstItem(
+		regularDetailWithPrice("Savings $1.00; $4.00/kg", "1.5"),
+	);
+	assert.equal(item.weight_unit, "kg");
+	assert.equal(item.price_per_weight_unit, "$4.00");
+	const two = firstItem(regularDetailWithPrice("$4.00/kg $2.00/lb", "1.5"));
+	assert.equal(two.price_per_weight_unit, null);
+});
+
+test("an ISO code and a symbol that disagree with the store leave the currency unknown", () => {
+	const item = firstItem(regularDetailWithPrice("USD €1.00 USD €1.00"));
+	assert.equal(item.currency, null);
+	assert.equal(itemRecord(item).unit_price_cents, null);
+	assert.equal(
+		firstItem(regularDetailWithPrice("USD $1.00 USD $1.00")).currency,
+		"USD",
+	);
+	assert.equal(
+		firstItem(regularDetailWithPrice("EUR $1.00 EUR $1.00")).currency,
+		null,
+	);
+});
+
+function fopoWithRateText(rateSpans: string): string {
+	return readFixture("order-detail-fopo-minimal.html").replace(
+		'<span class="a-size-small">$3.00/lb</span>',
+		rateSpans,
+	);
+}
+
+test("fopo: two per-weight amounts after the quantity leave the rate unknown", () => {
+	const item = firstItem(
+		fopoWithRateText(
+			'<span class="a-size-small">$3.00/lb</span> <span class="a-size-small">@</span> <span class="a-size-small">$2.00/lb</span>',
+		),
+	);
+	assert.equal(item.weight_unit, "lb");
+	assert.equal(item.price_per_weight_unit, null);
+});
+
+test("fopo: an amount with an ISO code before its symbol is still the rate", () => {
+	const item = firstItem(
+		fopoWithRateText('<span class="a-size-small">USD $3.00/lb</span>'),
+	);
+	assert.equal(item.weight_unit, "lb");
+	assert.equal(item.price_per_weight_unit, "USD $3.00");
+	assert.equal(item.currency, "USD");
+	assert.equal(
+		firstItem(readFixture("order-detail-fopo-minimal.html"))
+			.price_per_weight_unit,
+		"$3.00",
+	);
+});
+
+test("ufpo: a conflicting code shown after the price leaves the currency and the unit price unknown", () => {
+	const withTotal = (total: string) =>
+		parseOrderDetailDom(
+			readFixture("order-detail-ufpo-minimal.html").replace(
+				'<span id="B02UFPO002-item-total-price">$6.00</span>',
+				`<span id="B02UFPO002-item-total-price">${total}</span>`,
+			),
+			storeNamed("amazon.com"),
+		)?.items[1];
+	const conflict = withTotal("USD $6.00 EUR");
+	assert.equal(conflict?.currency, null);
+	assert.equal(conflict?.unit_price, null);
+	assert.equal(itemRecord(conflict as DetailItem).unit_price_cents, null);
+	for (const total of ["USD $6.00", "$6.00"]) {
+		const ok = withTotal(total);
+		assert.equal(ok?.currency, "USD", total);
+		assert.equal(ok?.unit_price?.endsWith("$3.00"), true, total);
+	}
+});
+
+test("fopo: a currency code after the unit in the quantity text leaves the rate and the currency unknown", () => {
+	const item = firstItem(
+		fopoWithRateText(
+			'<span class="a-size-small">$3.00/lb</span> <span class="a-size-small">EUR</span>',
+		),
+	);
+	assert.equal(item.weight_unit, "lb");
+	assert.equal(item.price_per_weight_unit, null);
+	assert.equal(item.currency, null);
+	assert.equal(itemRecord(item).line_total_cents, null);
+});
+
+test('fopo: "Qty: 1.5 lb @ $3.00/lb EUR" in one span leaves the rate and the currency unknown on a US store', () => {
+	const item = firstItem(
+		readFixture("order-detail-fopo-minimal.html").replace(
+			/<span class="a-size-small">Qty: 1\.5 lb<\/span>\s*<span class="a-size-small">@<\/span>\s*<span class="a-size-small">\$3\.00\/lb<\/span>/,
+			'<span class="a-size-small">Qty: 1.5 lb @ $3.00/lb EUR</span>',
+		),
+	);
+	assert.equal(item.weight_quantity, 1.5);
+	assert.equal(item.price_per_weight_unit, null);
+	assert.equal(item.currency, null);
+});
+
+test("fopo: another amount and unit in the item title does not hide the rate shown with the quantity", () => {
+	const item = firstItem(
+		readFixture("order-detail-fopo-minimal.html").replace(
+			"Fictional Market Apples",
+			"Fictional Market Apples $2.00/kg bag",
+		),
+	);
+	assert.equal(item.weight_quantity, 1.5);
+	assert.equal(item.weight_unit, "lb");
+	assert.equal(item.price_per_weight_unit, "$3.00");
+	assert.equal(item.currency, "USD");
+});
+
+function peachesItem(html: string) {
+	const item = parseOrderDetailDom(html, storeNamed("amazon.com"))?.items[1];
+	assert.ok(item);
+	return item;
+}
+
+const FOPO_PEACHES_ROW = `<div class="a-row a-spacing-none">
+            <div class="a-column a-span10">
+              <span class="a-size-small">Fictional Bulk Peaches</span>
+            </div>
+            <div class="a-column a-span2 a-span-last">
+              <div class="a-section a-text-right">
+                <span class="a-size-small">$6.00</span>
+              </div>
+            </div>
+          </div>
+          <div class="a-row a-spacing-none">
+            <span class="a-size-small">Qty: 2</span>
+          </div>`;
+
+function fopoPeachesWith(rows: string): string {
+	const html = readFixture("order-detail-fopo-minimal.html");
+	assert.ok(html.includes(FOPO_PEACHES_ROW));
+	return html.replace(FOPO_PEACHES_ROW, rows);
+}
+
+test("fopo: an unlinked title row before the Qty line is never read as the quantity", () => {
+	const item = peachesItem(
+		fopoPeachesWith(`<div class="a-row a-spacing-none">
+            <div class="a-column a-span10">
+              <span class="a-size-small">Fictional Bulk Peaches</span>
+            </div>
+          </div>
+          <div class="a-row a-spacing-none">
+            <div class="a-column a-span2 a-span-last">
+              <div class="a-section a-text-right">
+                <span class="a-size-small">$6.00</span>
+              </div>
+            </div>
+          </div>
+          <div class="a-row a-spacing-none">
+            <span class="a-size-small">Qty: 2</span>
+          </div>`),
+	);
+	assert.equal(item.name, "Fictional Bulk Peaches");
+	assert.equal(item.quantity, 2);
+	assert.equal(item.line_total, "$6.00");
+	assert.equal(item.unit_price, "$3.00");
+});
+
+test("fopo: with no Qty line the quantity is unknown and no unit price is invented", () => {
+	const item = peachesItem(
+		fopoPeachesWith(`<div class="a-row a-spacing-none">
+            <div class="a-column a-span10">
+              <span class="a-size-small">Fictional Bulk Peaches</span>
+            </div>
+            <div class="a-column a-span2 a-span-last">
+              <div class="a-section a-text-right">
+                <span class="a-size-small">$6.00</span>
+              </div>
+            </div>
+          </div>
+          <div class="a-row a-spacing-none">
+            <span class="a-size-small">Fictional Bulk Peaches</span>
+          </div>`),
+	);
+	assert.equal(item.line_total, "$6.00");
+	assert.equal(item.unit_price, null);
+});
+
+test("fopo: a rate on its own subline under the Qty line is the rate", () => {
+	const item = peachesItem(
+		fopoPeachesWith(`<div class="a-row a-spacing-none">
+            <div class="a-column a-span10">
+              <span class="a-size-small">Fictional Bulk Peaches</span>
+            </div>
+            <div class="a-column a-span2 a-span-last">
+              <div class="a-section a-text-right">
+                <span class="a-size-small">$6.00</span>
+              </div>
+            </div>
+          </div>
+          <div class="a-row a-spacing-none">
+            <span class="a-size-small">Qty: 1.5 lb</span>
+          </div>
+          <div class="a-row a-spacing-none">
+            <span class="a-size-small">@ $4.00/lb</span>
+          </div>`),
+	);
+	assert.equal(item.weight_unit, "lb");
+	assert.equal(item.price_per_weight_unit, "$4.00");
+	assert.equal(item.line_total, "$6.00");
+});

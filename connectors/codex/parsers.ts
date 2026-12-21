@@ -330,7 +330,7 @@ export function buildRuleRecord(args: {
 	return {
 		id: `rules:${args.ruleset}:${args.index}`,
 		ruleset: args.ruleset,
-		rule_text: textPreview(args.line, 3999),
+		rule_text: args.line,
 		rule_index: args.index,
 		path: args.path,
 		mtime_epoch: args.mtime,
@@ -349,7 +349,7 @@ export function buildPromptRecord(args: {
 		id: `prompts:${args.fileName}`,
 		name,
 		description: args.meta.description || null,
-		content: textPreview(args.body, 20_000),
+		content: args.body,
 		path: args.path,
 		mtime_epoch: Math.floor(args.mtimeMs / 1000),
 	};
@@ -366,7 +366,7 @@ export function buildSkillRecord(args: {
 		id: `skills:${args.dirName}`,
 		name: args.meta.name || args.dirName,
 		description: args.meta.description || null,
-		content: textPreview(args.body, 20_000),
+		content: args.body,
 		path: args.path,
 		mtime_epoch: Math.floor(args.mtimeMs / 1000),
 	};

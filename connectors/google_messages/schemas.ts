@@ -68,7 +68,7 @@ const isoDateTimeSchema = z
 
 /**
  * messages stream: one record per gmcli Message row (`gmcli messages list
- * --conv <id> --json --full`, bounded by GMCLI_MESSAGES_PER_CHAT_LIMIT
+ * --conv <id> --json --full`, with date-window paging
  * per conversation). Cursor: a connector-side per-message-id content
  * fingerprint (index.ts's STATE section) — best-effort de-duplication, not
  * a gmcli-side incremental cursor; gmcli exposes no "since" pagination
