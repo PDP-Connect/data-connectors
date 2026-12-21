@@ -3771,6 +3771,7 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 
 	await t.test("an error body on the first list stops the run before the others", async () => {
 		const { fixtures, requests } = observed({
+			profileBeforeOriginals: true,
 			graphql: ({ operation }) =>
 				operation === "UserOriginalsTimeline"
 					? {
@@ -3785,6 +3786,7 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 		assertCleanRun(r);
 		assert.match(r.data.status, /^Partial: 0 items/);
 		assert.equal(r.result["x.profile"].records.length, 1);
+		assert.ok(requests.includes("UserOriginalsTimeline"));
 		assert.deepEqual(
 			r.result.errors.map((error) => [error.scope, error.disposition]),
 			[
