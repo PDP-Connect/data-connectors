@@ -1,0 +1,117 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+export const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
+export const baselineFormat = "connector-conformance-baseline/v1";
+const verdicts = new Set(["pass", "fail", "not-run", "not-applicable"]);
+const connectorKey = /^[a-z0-9][a-z0-9-]*$/u;
+const recordPart = (value) => typeof value === "string" && value.trim().length > 0;
+
+// The gate reads only passes and fails, so the baseline keeps only those (an absent record is neither).
+const baselineVerdicts = new Set(["pass", "fail"]);
+
+function index(rows, { allowed = verdicts, allowEmpty = false } = {}) {
+  if (!Array.isArray(rows) || (rows.length === 0 && !allowEmpty)) throw new Error("missing or empty records");
+  const value = new Map();
+  for (const { id, role, verdict } of rows) {
+    if (!recordPart(id) || !recordPart(role) || !allowed.has(verdict)) throw new Error("invalid record identity or verdict");
+    const key = JSON.stringify([role, id]);
+    if (value.has(key)) throw new Error("duplicate record " + key);
+    value.set(key, verdict);
+  }
+  return value;
+}
+
+export function connectorOutputs(plan, parts) {
+  const names = new Set(plan.connectors.map(({ name }) => name));
+  const results = new Map();
+  const batchOf = new Map();
+  if (!names.size || names.size !== plan.connectors.length) throw new Error("invalid connector plan");
+  for (const [i, batch] of plan.batches.entries()) {
+    for (const name of batch) {
+      if (!names.has(name) || !connectorKey.test(name) || batchOf.has(name)) throw new Error("invalid batch assignment: " + name);
+      batchOf.set(name, i);
+    }
+  }
+  for (const { name } of plan.connectors) {
+    let receipt;
+    try {
+      if (!batchOf.has(name)) throw new Error("no planned batch");
+      const dir = join(parts, "conformance-batch-" + batchOf.get(name), name);
+      receipt = readJson(join(dir, "receipt.json"));
+      if (receipt?.name !== name) throw new Error("receipt connector does not match");
+      if (![0, 1, 2].includes(receipt.exit)) throw new Error("unexpected suite exit " + receipt.exit);
+      if (receipt.complete !== true) throw new Error("incomplete receipt");
+      const { rows } = readJson(join(dir, "records.json"));
+      const records = index(rows);
+      const counts = { pass: 0, fail: 0, "not-run": 0 };
+      for (const verdict of records.values()) if (Object.hasOwn(counts, verdict)) counts[verdict] += 1;
+      if (Object.keys(counts).some((key) => receipt.counts?.[key] !== counts[key])) {
+        throw new Error("receipt counts do not match record rows");
+      }
+      results.set(name, { receipt, records });
+    } catch (error) {
+      const reason = error.code === "ENOENT" ? (receipt ? "missing records" : "missing receipt") :
+        error instanceof SyntaxError ? "malformed receipt or records JSON" : error.message;
+      results.set(name, { receipt, reason });
+    }
+  }
+  return results;
+}
+
+function recordsFor(rows) {
+  // The JSON tuple key keeps (role,id) opaque and distinct, even for IDs reused across roles.
+  return [...rows].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, verdict]) => {
+    const [role, id] = JSON.parse(key);
+    return { role, id, verdict };
+  });
+}
+
+export function recordBaseline(outputs, destination, sourceRun) {
+  if (!/^[0-9]+$/u.test(sourceRun ?? "")) throw new Error("expected the GitHub Actions source run ID");
+  const entries = [];
+  for (const [name, { records, reason }] of [...outputs].sort()) {
+    if (!records) throw new Error(name + ": " + reason);
+    entries.push([name, recordsFor([...records].filter(([, verdict]) => baselineVerdicts.has(verdict)))]);
+  }
+  writeFileSync(destination, JSON.stringify({
+    format: baselineFormat, sourceRun, connectors: Object.fromEntries(entries),
+  }, null, 2) + "\n", { flag: "wx" });
+}
+
+export function compareToBaseline(outputs, baseline) {
+  if (baseline?.format !== baselineFormat || !baseline.connectors ||
+      typeof baseline.connectors !== "object" || Array.isArray(baseline.connectors)) {
+    throw new Error("invalid connector baseline format");
+  }
+  const errors = [], regressions = [], gains = [], knownFails = [];
+  for (const [name, { records, reason }] of outputs) {
+    if (!Object.hasOwn(baseline.connectors, name)) errors.push(name + ": no committed baseline row");
+    if (!records) errors.push(name + ": " + reason);
+    if (!records || !Object.hasOwn(baseline.connectors, name)) continue;
+    let base;
+    try {
+      base = index(baseline.connectors[name], { allowed: baselineVerdicts, allowEmpty: true });
+    } catch (error) {
+      errors.push(name + ": invalid baseline rows (" + error.message + ")");
+      continue;
+    }
+    for (const key of new Set([...base.keys(), ...records.keys()])) {
+      const before = base.get(key) ?? "neither pass nor fail";
+      const after = records.get(key) ?? "missing";
+      const [role, id] = JSON.parse(key);
+      const label = name + " / " + role + " / " + id;
+      const change = label + ": " + before + " -> " + after;
+      if ((before === "pass" && after !== "pass") || (after === "fail" && before !== "fail")) {
+        regressions.push(change);
+      } else if (before === "fail" && after === "fail") {
+        knownFails.push(label);
+      } else if (after === "pass" && before !== "pass") {
+        gains.push(change);
+      }
+    }
+  }
+  return { errors, regressions, gains, knownFails };
+}

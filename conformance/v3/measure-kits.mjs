@@ -4,6 +4,9 @@ import { spawnSync } from "node:child_process";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { baselineFormat, compareToBaseline, connectorOutputs, readJson, recordBaseline } from "./connector-baseline.mjs";
+
+const baselinePath = fileURLToPath(new URL("../connector-baseline.json", import.meta.url));
 
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
 const write = (path, value) => writeFileSync(path, JSON.stringify(value, null, 2) + "\n");
@@ -92,34 +95,54 @@ function batch([kits, index, suite, scratch, output]) {
   return priority(status);
 }
 
-function result([kits, parts]) {
+export function result([kits, parts, baseline = baselinePath]) {
   const plan = read(join(kits, "plan.json"));
-  const batchOf = new Map(plan.batches.flatMap((names, i) => names.map((name) => [name, i])));
+  const outputs = connectorOutputs(plan, parts);
   const lines = [
     "## Connector conformance",
     "",
     "| Connector | Published version | Suite exit | Receipt | Pass | Fail | Not run | Executor |",
     "|---|---|---:|---|---:|---:|---:|---|",
   ];
-  const statuses = [];
   for (const { name, version } of plan.connectors) {
-    const row = found(join(parts, "conformance-batch-" + batchOf.get(name), name, "receipt.json"));
+    const row = outputs.get(name)?.receipt;
     const code = row?.exit;
     const state = !row ? "missing output" : code === 64 ? "intake refused" : code === 2 ? "evidence incomplete" :
       code === 1 ? "measured failure" : code === 0 ? "measured pass" : "runner failure";
     lines.push(`| ${name} | ${version} | ${code ?? "—"} | ${state}${row?.complete ? "" : " (no complete receipt)"} | ${row?.counts?.pass ?? "—"} | ${row?.counts?.fail ?? "—"} | ${row?.counts?.["not-run"] ?? "—"} | ${row?.receipt?.executor ?? "—"} |`);
-    statuses.push(row && row.name === name && !(code <= 2 && !row.complete) ? code : 70);
   }
-  const refusals = plan.connectors.flatMap(({ name }) =>
-    (found(join(parts, "conformance-batch-" + batchOf.get(name), name, "receipt.json"))?.refused ?? []).map((line) => name + ": " + line));
+  const refusals = plan.connectors.flatMap(({ name }) => {
+    const refused = outputs.get(name)?.receipt?.refused;
+    return Array.isArray(refused) ? refused.map((line) => name + ": " + line) : [];
+  });
   if (refusals.length) lines.push("", "Suite refusals:", "", "```", ...refusals.slice(0, 200), "```");
   lines.push("", "No collect fixture: " + (plan.connectors.filter(({ collects }) => !collects).map(({ name }) => name).join(", ") || "none"));
   lines.push("", "Lagging published subjects: " + (plan.problems.missing.map(({ connector_key, version }) => connector_key + " (manifest " + version + ")").join(", ") || "none"));
   lines.push("", "Shared declaration digests: " + (plan.problems.shared.map(({ connector_keys, digest }) => connector_keys.join(" / ") + " (" + digest + ")").join("; ") || "none"));
-  appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n"));
-  return priority(statuses);
+  let comparison;
+  try {
+    comparison = compareToBaseline(outputs, readJson(baseline));
+  } catch (error) {
+    const reason = error.code === "ENOENT" ? "Missing committed connector baseline; see conformance/HOW-TO-RUN.md." : error.message;
+    comparison = compareToBaseline(outputs, { format: baselineFormat, connectors: {} });
+    comparison.errors = [reason, ...comparison.errors.filter((entry) => !entry.endsWith(": no committed baseline row"))];
+  }
+  for (const [title, entries] of Object.entries({ "Receipt or baseline problems": comparison.errors,
+    Regressions: comparison.regressions, Gains: comparison.gains, "Known failures": comparison.knownFails })) {
+    lines.push("", "### " + title, "", ...(entries.length ? entries.map((entry) => "- " + entry) : ["None."]));
+  }
+  const summary = lines.join("\n") + "\n";
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+  else process.stdout.write(summary);
+  return comparison.errors.length ? 70 : comparison.regressions.length ? 1 : 0;
 }
 const [mode, ...args] = process.argv.slice(2);
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  process.exitCode = mode === "batch" ? batch(args) : mode === "result" ? result(args) : 64;
+  if (mode === "record-baseline") {
+    const [kits, parts, destination, sourceRun] = args;
+    if (args.length !== 4) throw new Error("usage: record-baseline <kits> <parts> <new-baseline-path> <source-run-id>");
+    recordBaseline(connectorOutputs(read(join(kits, "plan.json")), parts), destination, sourceRun);
+  } else {
+    process.exitCode = mode === "batch" ? batch(args) : mode === "result" ? result(args) : 64;
+  }
 }

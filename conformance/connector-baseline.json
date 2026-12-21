@@ -1,0 +1,2388 @@
+{
+  "format": "connector-conformance-baseline/v1",
+  "sourceRun": "50728297055",
+  "connectors": {
+    "amazon": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.8-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "anthropic": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "anthropic-live": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "apple-contacts": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.8-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      }
+    ],
+    "apple-health": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "apple-photos": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "character-ai": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "chase": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.8-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "chatgpt": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "claude-code": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "codex": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "coros-browser": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "discord-browser": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "doordash": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "facebook": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "fitbit": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "garmin-browser": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "github-browser": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      }
+    ],
+    "gmail": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.8-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "google-calendar": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "google-contacts": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "google-maps": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "google-takeout": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "groupme": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "heb": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.8-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "ical": [
+      {
+        "role": "collection-runtime",
+        "id": "4.6-2",
+        "verdict": "pass"
+      },
+      {
+        "role": "collection-runtime",
+        "id": "4.6-9a",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "icloud-notes": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      }
+    ],
+    "imessage": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "instinct": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "jellyfin": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "linkedin": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      }
+    ],
+    "meta": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "mountain-project": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "muse": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "netflix-export": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "notion": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "oura": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "oura-browser": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "perplexity": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "polar-flow": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "readwise": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      }
+    ],
+    "reddit": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "shopify": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "slack-browser": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "spotify": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "steam": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "strava": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "strava-browser": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "tiktok": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "twitter-archive": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "uber": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "usaa": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.8-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "venmo": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "whatsapp": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "whatsapp-web": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "wholefoods": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "whoop": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-2",
+        "verdict": "pass"
+      }
+    ],
+    "whoop-browser": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "x-browser": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "ynab": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-5",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.8-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R875-1",
+        "verdict": "pass"
+      }
+    ],
+    "youtube": [
+      {
+        "role": "source-declaration",
+        "id": "4.6-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "4.6-4",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.3-3",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.4-1",
+        "verdict": "pass"
+      },
+      {
+        "role": "source-declaration",
+        "id": "5.R798-4",
+        "verdict": "pass"
+      }
+    ]
+  }
+}
