@@ -30028,6 +30028,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"stream_collection_failed": "USAA listed different statements with the same details, so some statements were not saved.",
 					"credit_card_export_unverified": "We couldn't confirm the credit card export",
 					"csv_no_data_rows": "The transactions file had no rows to import",
 					"csv_no_usable_transactions": "We couldn't find any usable transactions in that file",
