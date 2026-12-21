@@ -66,6 +66,9 @@ export const pageshimCase = {
 	scopes: ["oura.sleep", "oura.readiness", "oura.activity"],
 	exportSummary: { count: 4, label: "records", details: { sleep: 2, readiness: 1, activity: 1 } },
 	emptyExportSummary: { count: 0, label: "records", details: { sleep: 0, readiness: 0, activity: 0 } },
+	// An open grant starts in 2015, which is more days than one run's history budget reads, so the
+	// fixture's day would never be reached. The gate asks for the month that holds it instead.
+	grants: ["oura.sleep", "oura.readiness", "oura.activity"].map((name) => ({ name, time_range: { since: "2026-09-01", until: "2026-10-01" } })),
 };
 
 /** Deterministic API v2 replay, with an optional incomplete endpoint window. */
