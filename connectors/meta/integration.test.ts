@@ -1557,7 +1557,7 @@ test("collectAllStreams: following accepts the record builder's id fallback when
 	assert.deepEqual(streamFailures(harness), []);
 });
 
-test("collectAllStreams: following hitting the page ceiling keeps its rows and is not proven complete instead of silently truncating", async () => {
+test("collectAllStreams: following hitting the page ceiling keeps its rows and defers the rest instead of silently truncating", async () => {
 	const harness = makeRecordingEmit(validateRecord);
 	const fetchScript: Record<string, ScriptedFetch[]> = {};
 	// Every page reports a next cursor forever — forces the FOLLOWING_MAX_PAGES ceiling.
@@ -1586,11 +1586,14 @@ test("collectAllStreams: following hitting the page ceiling keeps its rows and i
 	);
 
 	const skip = harness.protocolMessages.find(
-		(m) =>
-			m.type === "SKIP_RESULT" && m.reason === "inventory_not_proven_complete",
+		(m) => m.type === "SKIP_RESULT" && m.reason === "inventory_resume_deferred",
 	);
-	assert.ok(skip, "expected an inventory_not_proven_complete SKIP_RESULT");
+	assert.ok(skip, "expected an inventory_resume_deferred SKIP_RESULT");
 	assert.equal((skip as { stream: string }).stream, "following");
+	assert.deepEqual((skip as { recovery_hint?: unknown }).recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
 	assert.ok(
 		harness.emitted.some((e) => e.stream === "following"),
 		"records read before the cap are kept",
@@ -4109,3 +4112,91 @@ for (const [label, envelope, complete] of [
 		}
 	});
 }
+
+
+test("collectAllStreams: cap+1 following arrive over two runs with a new follow between them", async () => {
+	const followingPage = (n: number, next: string | null, alsoShown: number[] = []) => ({
+		json: {
+			owner: { id: "u1", username: "testuser" },
+			has_more: next !== null,
+			next_max_id: next,
+			users: [n, ...alsoShown].map((id) => ({ pk: `f${id}`, username: `followed${id}` })),
+		},
+		status: 200,
+	});
+	const run = async (
+		pages: ReturnType<typeof followingPage>[],
+		state: Record<string, unknown>,
+	) => {
+		const harness = makeRecordingEmit(validateRecord);
+		const { calls, ctx } = makeCtx({
+			fetchScript: { "/api/v1/friendships/u1/following/": pages },
+			harness,
+			requestedStreams: ["following"],
+		});
+		ctx.state = state;
+		await collectAllStreams(ctx, NO_DELAY, TEST_POSTS_CLOCK, makeVirtualAdsClock(), TEST_PROFILE_CLOCK);
+		return { calls, harness };
+	};
+	// Run 1 reads the 200-page budget of a 201-page history, stays
+	// incomplete with a deferred skip, and saves its frontier cursor.
+	const run1 = await run(
+		Array.from({ length: 200 }, (_, i) => followingPage(i + 1, `m${i + 1}`)),
+		{},
+	);
+	assert.equal(run1.harness.emitted.filter((e) => e.stream === "following").length, 200);
+	const skip = run1.harness.protocolMessages.find(
+		(m) => m.type === "SKIP_RESULT" && m.stream === "following",
+	) as { reason?: string; recovery_hint?: unknown } | undefined;
+	assert.equal(skip?.reason, "inventory_resume_deferred");
+	assert.deepEqual(skip?.recovery_hint, { action: "retry_by_runtime", retryable: true });
+	const saved = run1.harness.protocolMessages.find(
+		(m) => m.type === "STATE" && m.stream === "following",
+	) as { cursor?: unknown } | undefined;
+	assert.deepEqual(saved?.cursor, { resume_cursor: "m200", head_ids: ["f1"] });
+	// A new follow lands at the head between runs. Run 2 re-reads the head,
+	// still sees the follow it saw at the head last time, so it seeks
+	// straight to the saved cursor and reaches the 201st follow.
+	const run2 = await run(
+		[followingPage(0, "m0", [1]), followingPage(201, null)],
+		{ following: saved?.cursor },
+	);
+	assert.deepEqual(
+		run2.harness.emitted.filter((e) => e.stream === "following").map((f) => f.data.username),
+		["followed0", "followed1", "followed201"],
+	);
+	const followingCalls = run2.calls.filter((c) => c.includes("/following/"));
+	assert.equal(followingCalls.length, 2);
+	assert.ok(followingCalls[1]?.includes("max_id=m200"), String(followingCalls[1]));
+	assert.equal(
+		run2.harness.protocolMessages.some((m) => m.type === "SKIP_RESULT" && m.stream === "following"),
+		false,
+	);
+	const cleared = run2.harness.protocolMessages.find(
+		(m) => m.type === "STATE" && m.stream === "following",
+	) as { cursor?: unknown } | undefined;
+	assert.deepEqual(cleared?.cursor, {});
+	// More than a page of new follows arrived: the head page no longer shows
+	// the follow saved at the head, so nothing proves the pages in between
+	// are unchanged. Run 3 must not seek; it walks on page by page.
+	const run3 = await run(
+		[followingPage(-1, "m-1", [0]), followingPage(5, "m5"), followingPage(201, null)],
+		{ following: saved?.cursor },
+	);
+	const run3Calls = run3.calls.filter((c) => c.includes("/following/"));
+	assert.equal(run3Calls.length, 3);
+	assert.ok(
+		run3Calls.every((c) => !c.includes("max_id=m200")),
+		run3Calls.join("\n"),
+	);
+	// An old saved state ({}) still works: no resume, head walk completes.
+	const old = await run([followingPage(1, null)], { following: {} });
+	assert.deepEqual(
+		old.harness.emitted.filter((e) => e.stream === "following").map((f) => f.data.username),
+		["followed1"],
+	);
+	assert.equal(
+		old.harness.protocolMessages.some((m) => m.type === "SKIP_RESULT" && m.stream === "following"),
+		false,
+	);
+});
