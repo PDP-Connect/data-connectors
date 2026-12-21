@@ -117,7 +117,7 @@ export const messagesSchema = z.object({
 		.regex(SESSION_ID_RE, "session_id must be uuid or ulid"),
 	role: pdppSafeText.nullable(),
 	type: pdppSafeText.nullable(),
-	content: pdppSafeText.max(10_000_000).nullable(),
+	content: pdppSafeText.nullable(),
 	timestamp: isoDateTimeSchema,
 });
 
@@ -133,7 +133,7 @@ export const functionCallsSchema = z.object({
 		.regex(SESSION_ID_RE, "session_id must be uuid or ulid"),
 	call_id: pdppSafeText.nullable(),
 	name: pdppSafeText.nullable(),
-	arguments: pdppSafeText.max(10_000_000).nullable(),
+	arguments: pdppSafeText.nullable(),
 	// output_preview keeps its bespoke refine for the +1-for-ellipsis bound;
 	// semantically equivalent to pdppSafeText (same safeTextPreview check).
 	output_preview: z
@@ -155,7 +155,7 @@ export const functionCallsSchema = z.object({
 export const rulesSchema = z.object({
 	id: pdppSafeText,
 	ruleset: pdppSafeText,
-	rule_text: pdppSafeText.max(4000),
+	rule_text: pdppSafeText,
 	rule_index: z.number().int().min(0),
 	path: pdppSafeText.nullable(),
 	mtime_epoch: z.number().int().nullable(),
@@ -165,7 +165,7 @@ export const promptsSchema = z.object({
 	id: pdppSafeText,
 	name: pdppSafeText,
 	description: pdppSafeText.nullable(),
-	content: pdppSafeText.max(10_000_000).nullable(),
+	content: pdppSafeText.nullable(),
 	path: pdppSafeText.nullable(),
 	mtime_epoch: z.number().int().nullable(),
 });
@@ -174,7 +174,7 @@ export const skillsSchema = z.object({
 	id: pdppSafeText,
 	name: pdppSafeText,
 	description: pdppSafeText.nullable(),
-	content: pdppSafeText.max(10_000_000).nullable(),
+	content: pdppSafeText.nullable(),
 	path: pdppSafeText.nullable(),
 	mtime_epoch: z.number().int().nullable(),
 });
