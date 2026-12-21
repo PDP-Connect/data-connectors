@@ -1,80 +1,7 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
-/**
- * Closes red-team findings against the STATE-watermark change in
- * state-checkpoint.test.ts, across two review passes:
- *
- * (1) The per-chat fetch used `--order asc` (oldest-first). With a flat
- *     `--limit` and no pagination cursor, a conversation that ever hit its
- *     limit would fetch and permanently re-fetch the SAME oldest-N-message
- *     prefix forever — any newer message never entered a fetch at all, so
- *     the fingerprint cursor had nothing to evaluate it against and could
- *     never surface it. Fixed by switching to `--order desc` (newest-first)
- *     so a growing conversation's new activity stays inside the fetched
- *     window on every run. This is bounded monotonic tracking of the
- *     newest N messages, NOT historical convergence: older history beyond
- *     the newest N in a limit-hitting conversation is still never fetched
- *     by this connector on its own.
- *
- * (2) `GMCLI_MAX_CHATS` sliced `chats list`'s raw response order. Sorting
- *     chats by `last_message_time_ms` descending (ties broken by
- *     `conversation_id`) BEFORE the `GMCLI_MAX_CHATS` slice, plus a new
- *     `messages` SKIP_RESULT (`gmcli_chat_scan_limit_reached`) whenever
- *     that slice actually drops chats, so a run that silently scanned only
- *     a subset of conversations cannot read as complete coverage. NOTE:
- *     an earlier version of this fix's rationale wrongly claimed gmcli's
- *     `chats list` has "no ordering guarantee" — verified against gmkit's
- *     real Go source, it DOES sort server-side (`ORDER BY last_message_ts
- *     DESC, updated_at DESC`). This connector's own sort is a determinism/
- *     tie-break improvement on top of an already-recency-sorted response,
- *     not a correction of an unordered one (see sortChatsByRecency's doc
- *     comment in index.ts).
- *
- * (3) An independent second-pass red-team review (see
- *     /tmp/google-messages-tail-redteam-0810.md) found that (2)'s fix was
- *     itself silently defeated: `fetchAndParseGmcliMessages` never passed
- *     `--limit` to `gmcli chats list` at all. Verified against gmkit's real
- *     Go source (`internal/cmd/chats.go`'s `chatsListCmd`,
- *     `IntVar(&limit, "limit", 50, ...)`, and `internal/store/
- *     conversations.go`'s `ListConversations`, `if limit <= 0 { limit = 50
- *     }`): an unset `--limit` silently caps the response at 50 chats
- *     UPSTREAM of this connector's own `GMCLI_MAX_CHATS` (default 200)
- *     bookkeeping. `orderedChats.length > maxChats` could never be true
- *     when the fetch itself never returned more than 50 rows, so
- *     `gmcli_chat_scan_limit_reached` — the entire deliverable of fix
- *     (2) — never fired for any real archive with more than 50
- *     conversations, and the SKIP_RESULT's own "increase GMCLI_MAX_CHATS"
- *     recovery instruction had zero effect. Fixed by passing an explicit
- *     `--limit` of `maxChats + 1` to `chats list` — the `+1`, not exactly
- *     `maxChats`, is what makes "the archive has exactly maxChats
- *     conversations" distinguishable from "the archive has more, but the
- *     probe fetch itself got capped at maxChats" (see
- *     fetchAndParseGmcliMessages's doc comment in index.ts for the full
- *     rationale, which mirrors the same "exact cap vs. truncation is
- *     unknowable without one extra row" logic this connector already
- *     applies to the per-chat message limit).
- *
- * (4) A reason-ownership coordination pass (packages/polyfill-connectors/
- *     src/reason-emission-scan.ts, on the reason-messages-current-0809
- *     lane) proved that `collect()`'s `await emit({ type: "SKIP_RESULT",
- *     stream: "messages", ...outcome.skip })` silently evaded the bounded,
- *     AST-based reason-completeness scanner: a SpreadElement in a
- *     SKIP_RESULT construction is opaque to that scanner's dataflow
- *     resolution, so every reason code this connector emits (gmcli_not_
- *     installed, gmcli_not_paired, gmcli_query_failed, gmcli_schema_drift)
- *     would have gone unchecked for manifest display-copy completeness. An
- *     initial fix destructured `outcome.skip.reason`/`outcome.skip.message`
- *     into explicit emit-site properties — still opaque to the scanner,
- *     since a nested `x.y.reason` member chain needs resolution depth
- *     beyond its deliberately bounded one-hop scope, same as a spread.
- *     Closed at the source instead: `GmcliFetchOutcome` carries `reason`/
- *     `message` as flat top-level fields (no `skip` nesting at all), so the
- *     emit-site `reason: outcome.reason` is a plain one-hop `x.reason`
- *     MemberExpression the scanner's existing same-file-call-result
- *     resolution already handles — no generalized spread or member-chain
- *     dataflow was added to the scanner itself.
- */
+// Archive pagination, stable recency, and owner-visible error contracts.
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -88,6 +15,7 @@ import {
 import type { EmittedMessage } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
+	collect,
 	fetchAndParseGmcliMessages,
 	GmcliError,
 	type GmcliInvoker,
@@ -121,6 +49,16 @@ function skips(
 	return messages.filter(
 		(m): m is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
 			m.type === "SKIP_RESULT",
+	);
+}
+
+function projectState(
+	messages: readonly EmittedMessage[],
+): Record<string, unknown> {
+	return Object.fromEntries(
+		messages.flatMap((message) =>
+			message.type === "STATE" ? [[message.stream, message.cursor]] : [],
+		),
 	);
 }
 
@@ -203,115 +141,112 @@ function runGoogleMessagesCustom(
 	});
 }
 
-// ─── Finding 1: growing conversation stays observable with --order desc ───
+test("an archive larger than either old cap is fully enumerated, including a timestamp tie", async () => {
+	const newest = 1_754_071_000_000;
+	const chats = Array.from({ length: 250 }, (_, i) =>
+		chat({ conversation_id: `chat_${i}`, last_message_time_ms: newest }),
+	);
+	const archive = chats.flatMap(({ conversation_id }, i) =>
+		Array.from({ length: i === 0 ? 1200 : 1 }, (_, n) =>
+			msg({
+				conversation_id,
+				message_id: `${conversation_id}_${n}`,
+				timestamp_ms: newest - (n < 600 ? 0 : n),
+			}),
+		),
+	);
+	const calls: string[][] = [];
+	const fixture: GmcliInvoker = (argv) => {
+		calls.push([...argv]);
+		const value = (key: string) =>
+			argv.includes(key) ? argv[argv.indexOf(key) + 1] : undefined;
+		const limit = Number(value("--limit") ?? 50);
+		const since =
+			Date.parse(value("--since") ?? "") || Number.NEGATIVE_INFINITY;
+		const until =
+			Date.parse(value("--until") ?? "") || Number.POSITIVE_INFINITY;
+		const result = argv.includes("chats")
+			? chats
+			: archive
+					.filter(
+						(row) =>
+							row.conversation_id === value("--conv") &&
+							row.timestamp_ms >= since &&
+							row.timestamp_ms <= until,
+					)
+					.sort((a, b) => b.timestamp_ms - a.timestamp_ms);
+		return Promise.resolve({
+			exitCode: 0,
+			stderr: "",
+			stdout: JSON.stringify(result.slice(0, limit)),
+		});
+	};
+	const full = await fetchAndParseGmcliMessages(fixture);
+	assert.equal(full.reason, undefined);
+	assert.equal(full.parsed?.length, 1449);
+	assert.equal(new Set(full.parsed?.map((row) => row.chat_id)).size, 250);
+	assert.deepEqual(
+		new Set(full.parsed?.map((row) => row.id)),
+		new Set(archive.map((row) => row.message_id)),
+	);
+	assert.deepEqual(
+		calls.filter((call) => call.includes("chats")).map((call) => call.at(-1)),
+		["200", "400"],
+	);
 
-test("finding 1 — growing conversation: a conversation past its per-chat limit still surfaces brand-new messages on the next run", async () => {
-	const chats = [
-		chat({ conversation_id: "chat_alice", last_message_time_ms: 2_000_000 }),
-	];
-	const limit = 5;
-
-	// Run 1: the conversation already has exactly `limit` messages — a
-	// realistic "already at the cap" starting point.
-	const run1Messages = Array.from({ length: limit }, (_, i) =>
-		msg({
-			message_id: `m${String(i)}`,
-			conversation_id: "chat_alice",
-			timestamp_ms: 1_000_000 + i * 1000,
-		}),
-	);
-	const run1 = await runGoogleMessagesCustom(
-		chats,
-		run1Messages,
-		{},
-		{ GMCLI_MESSAGES_PER_CHAT_LIMIT: String(limit) },
-	);
-	const run1Emitted = records(run1.messages, "messages");
-	assert.equal(
-		run1Emitted.length,
-		limit,
-		"run 1 emits every message in the (already full) window",
-	);
-	assert.ok(
-		idsOf(run1Emitted).has("m4"),
-		"run 1's fetched window is the newest `limit` messages, so the most recent one (m4) is present",
-	);
-
-	// Project STATE the way the real runtime does (per-stream last-wins).
-	const stateMsg = run1.messages.find(
-		(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
-			m.type === "STATE" && m.stream === "messages",
-	);
-	assert.ok(stateMsg, "run 1 commits a STATE watermark");
-	const projected = { messages: stateMsg?.cursor };
-
-	// The conversation keeps growing: three brand-new messages arrive, newer
-	// than everything in run 1. The archive itself now has limit+3 messages
-	// for this chat — gmcli's `--limit` still only returns `limit` of them,
-	// but WHICH `limit` depends entirely on --order.
-	const run2Messages = [
-		...run1Messages,
-		msg({
-			message_id: "m5",
-			conversation_id: "chat_alice",
-			timestamp_ms: 1_005_000,
-		}),
-		msg({
-			message_id: "m6",
-			conversation_id: "chat_alice",
-			timestamp_ms: 1_006_000,
-		}),
-		msg({
-			message_id: "m7",
-			conversation_id: "chat_alice",
-			timestamp_ms: 1_007_000,
-		}),
-	];
-	const run2 = await runGoogleMessagesCustom(chats, run2Messages, projected, {
-		GMCLI_MESSAGES_PER_CHAT_LIMIT: String(limit),
+	const scoped = await fetchAndParseGmcliMessages(fixture, {
+		since: newest - 750,
+		until: newest,
 	});
-	const run2Emitted = records(run2.messages, "messages");
-	const run2Ids = idsOf(run2Emitted);
-
-	// This is the behavioral proof, not a literal argv assertion: the
-	// connector's real output must contain the conversation's actual newest
-	// messages, and must NOT be stuck re-observing only the original oldest
-	// window forever.
+	assert.equal(scoped.reason, undefined);
+	assert.equal(scoped.parsed?.length, 151);
 	assert.ok(
-		run2Ids.has("m5") && run2Ids.has("m6") && run2Ids.has("m7"),
-		"the three brand-new messages are emitted",
-	);
-	assert.ok(
-		!(run2Ids.has("m0") || run2Ids.has("m1")),
-		"the oldest messages in this still-truncated conversation are correctly NOT re-observed — they fell outside the newest-N window",
-	);
-
-	const truncationSkip = skips(run2.messages).find(
-		(s) => s.reason === "gmcli_per_chat_limit_reached",
-	);
-	assert.ok(
-		truncationSkip,
-		"the conversation is still over its per-chat limit, so the existing honest per-chat SKIP_RESULT must still fire",
-	);
-
-	// A third run with no further growth must be a clean no-op — idempotency
-	// is preserved by the fingerprint cursor regardless of fetch direction.
-	const stateMsg2 = run2.messages.find(
-		(m): m is Extract<EmittedMessage, { type: "STATE" }> =>
-			m.type === "STATE" && m.stream === "messages",
-	);
-	const projected2 = { messages: stateMsg2?.cursor };
-	const run3 = await runGoogleMessagesCustom(chats, run2Messages, projected2, {
-		GMCLI_MESSAGES_PER_CHAT_LIMIT: String(limit),
-	});
-	assert.equal(
-		records(run3.messages, "messages").length,
-		0,
-		"re-fetching the same (still-truncated) newest window a third time emits no duplicates",
+		scoped.parsed?.every(
+			(row) =>
+				Date.parse(row.sent_at) >= newest - 750 &&
+				Date.parse(row.sent_at) < newest,
+		),
 	);
 });
 
-// ─── Finding 2: sortChatsByRecency (unit) ──────────────────────────────────
+test("after a full history read, a later message is emitted once", async () => {
+	const chats = [
+		chat({ conversation_id: "chat_alice", last_message_time_ms: 2000 }),
+	];
+	const initial = [
+		msg({
+			conversation_id: "chat_alice",
+			message_id: "first",
+			timestamp_ms: 1000,
+		}),
+	];
+	const next = msg({
+		conversation_id: "chat_alice",
+		message_id: "next",
+		timestamp_ms: 2000,
+	});
+	const run1 = await runGoogleMessagesCustom(chats, initial, {});
+	assert.deepEqual(
+		idsOf(records(run1.messages, "messages")),
+		new Set(["first"]),
+	);
+	const run2 = await runGoogleMessagesCustom(
+		chats,
+		[...initial, next],
+		projectState(run1.messages),
+	);
+	assert.deepEqual(
+		idsOf(records(run2.messages, "messages")),
+		new Set(["next"]),
+	);
+	const run3 = await runGoogleMessagesCustom(
+		chats,
+		[...initial, next],
+		projectState(run2.messages),
+	);
+	assert.deepEqual(idsOf(records(run3.messages, "messages")), new Set());
+	assert.equal(skips(run3.messages).length, 0);
+});
 
 test("finding 2 — sortChatsByRecency: orders chats by last_message_time_ms descending", () => {
 	const chats = [
@@ -367,319 +302,6 @@ test("finding 2 — sortChatsByRecency: missing/null last_message_time_ms sorts 
 });
 
 // ─── Finding 2: chat-scan truncation behavior (subprocess, end-to-end) ────
-
-test("finding 2 — exact cap, no gap: chat count equal to GMCLI_MAX_CHATS scans everything, no truncation SKIP_RESULT", async () => {
-	const maxChats = 3;
-	const chats = [
-		chat({ conversation_id: "chat_a", last_message_time_ms: 300 }),
-		chat({ conversation_id: "chat_b", last_message_time_ms: 200 }),
-		chat({ conversation_id: "chat_c", last_message_time_ms: 100 }),
-	];
-	const messages = chats.map((c, i) =>
-		msg({
-			message_id: `msg_${c.conversation_id}`,
-			conversation_id: c.conversation_id,
-			timestamp_ms: 1000 + i,
-		}),
-	);
-	const run = await runGoogleMessagesCustom(
-		chats,
-		messages,
-		{},
-		{ GMCLI_MAX_CHATS: String(maxChats) },
-	);
-	const emitted = records(run.messages, "messages");
-	assert.equal(
-		emitted.length,
-		3,
-		"all three chats' messages are fetched — the count exactly meets the cap",
-	);
-	assert.ok(
-		!skips(run.messages).some(
-			(s) => s.reason === "gmcli_chat_scan_limit_reached",
-		),
-		"no chat-scan truncation SKIP_RESULT when the chat count does not exceed the cap",
-	);
-});
-
-test("finding 2 — over cap, gap: chat count exceeding GMCLI_MAX_CHATS keeps the most recently active chats and emits a truncation SKIP_RESULT", async () => {
-	const maxChats = 2;
-	const chats = [
-		chat({ conversation_id: "chat_oldest", last_message_time_ms: 100 }),
-		chat({ conversation_id: "chat_newest", last_message_time_ms: 300 }),
-		chat({ conversation_id: "chat_mid", last_message_time_ms: 200 }),
-	];
-	const messages = chats.map((c) =>
-		msg({
-			message_id: `msg_${c.conversation_id}`,
-			conversation_id: c.conversation_id,
-			timestamp_ms: 1000,
-		}),
-	);
-	const run = await runGoogleMessagesCustom(
-		chats,
-		messages,
-		{},
-		{ GMCLI_MAX_CHATS: String(maxChats) },
-	);
-	const emitted = records(run.messages, "messages");
-	const emittedChatIds = new Set(emitted.map((r) => r.chat_id));
-
-	assert.deepEqual(
-		emittedChatIds,
-		new Set(["chat_newest", "chat_mid"]),
-		"the two most recently active chats are kept; the oldest is dropped from this run's scan entirely",
-	);
-
-	const chatScanSkip = skips(run.messages).find(
-		(s) => s.reason === "gmcli_chat_scan_limit_reached",
-	);
-	assert.ok(
-		chatScanSkip,
-		"a chat-list truncation must surface its own SKIP_RESULT, distinct from the per-chat message limit",
-	);
-	// The chats-list probe fetches GMCLI_MAX_CHATS + 1 (here 3), which
-	// happens to equal the true archive size in this fixture, so the
-	// "at least" lower bound is exact here — but the message is phrased as a
-	// lower bound ("at least N"), never a precise total, because the probe
-	// itself is bounded and a larger real archive would not be fully seen
-	// (see GmcliFetchOutcome's chatsTruncated doc comment).
-	assert.match(
-		chatScanSkip?.message ?? "",
-		/Only the 2 most recently active conversations were scanned/,
-	);
-	assert.match(
-		chatScanSkip?.message ?? "",
-		/at least 3 conversation\(s\) exist/,
-	);
-
-	// This must never be framed as historical convergence.
-	assert.doesNotMatch(
-		chatScanSkip?.message ?? "",
-		/eventually|will (be )?(caught up|converge)|all history/i,
-		"the chat-scan-limit message must not claim eventual convergence — it only reports what was scanned this run",
-	);
-});
-
-// ─── Finding 3: chats-list --limit must be explicit, sized past gmcli's own hidden 50-default ─
-
-test("finding 3 — chats list always carries an explicit --limit argv, never relies on gmcli's own default", async () => {
-	const seenInvocations: string[][] = [];
-	const invoker: GmcliInvoker = (args) => {
-		seenInvocations.push([...args]);
-		if (args[0] === "--json") {
-			return Promise.resolve({ exitCode: 0, stderr: "", stdout: "[]" });
-		}
-		return Promise.resolve({ exitCode: 0, stderr: "", stdout: "[]" });
-	};
-	const priorMaxChats = process.env.GMCLI_MAX_CHATS;
-	process.env.GMCLI_MAX_CHATS = "200";
-	try {
-		await fetchAndParseGmcliMessages(invoker);
-	} finally {
-		if (priorMaxChats === undefined) {
-			delete process.env.GMCLI_MAX_CHATS;
-		} else {
-			process.env.GMCLI_MAX_CHATS = priorMaxChats;
-		}
-	}
-	const chatsListInvocation = seenInvocations.find(
-		(a) => a[2] === "chats" && a[3] === "list",
-	);
-	assert.ok(chatsListInvocation, "expected a chats list invocation");
-	const limitIdx = chatsListInvocation?.indexOf("--limit") ?? -1;
-	assert.ok(
-		limitIdx >= 0,
-		"chats list MUST always pass an explicit --limit — gmcli's own default (50, verified from gmkit source) would silently cap the response upstream of GMCLI_MAX_CHATS if omitted",
-	);
-	assert.equal(
-		chatsListInvocation?.[limitIdx + 1],
-		"201",
-		"the probe limit must be GMCLI_MAX_CHATS + 1 (here 200 + 1), not exactly GMCLI_MAX_CHATS, so exact-cap and over-cap are distinguishable",
-	);
-});
-
-test("finding 3 — behavioral: an archive with more chats than gmcli's own hidden 50-default is fully scanned when GMCLI_MAX_CHATS is set above 50", async () => {
-	// This is the exact scenario the independent red-team report identified:
-	// a real archive with more than 50 conversations, and a GMCLI_MAX_CHATS
-	// set well above 50 (60 here — deliberately > gmcli's own hidden
-	// default so the old defect, if reintroduced, would silently truncate
-	// at 50 and never reach this test's chats). Before the fix, the
-	// connector's own `chats list` invocation carried no --limit, so gmcli
-	// itself would return only its default 50 rows — 5 real conversations
-	// would vanish with zero signal, and `orderedChats.length > maxChats`
-	// (50 > 60) would be false, suppressing the truncation SKIP_RESULT that
-	// should never have needed to fire here at all (55 <= 60, genuinely no
-	// truncation).
-	const chatCount = 55;
-	const maxChats = 60;
-	const chats = Array.from({ length: chatCount }, (_, i) =>
-		chat({
-			conversation_id: `chat_${String(i).padStart(3, "0")}`,
-			last_message_time_ms: 1_000_000 + i * 1000,
-		}),
-	);
-	const messages = chats.map((c) =>
-		msg({
-			message_id: `msg_${c.conversation_id}`,
-			conversation_id: c.conversation_id,
-			timestamp_ms: 1000,
-		}),
-	);
-	const run = await runGoogleMessagesCustom(
-		chats,
-		messages,
-		{},
-		{ GMCLI_MAX_CHATS: String(maxChats) },
-		60_000,
-	);
-	const emitted = records(run.messages, "messages");
-	const emittedChatIds = new Set(emitted.map((r) => r.chat_id));
-
-	assert.equal(
-		emittedChatIds.size,
-		chatCount,
-		`all ${String(chatCount)} conversations must be scanned — none may be silently dropped by gmcli's own hidden default limit`,
-	);
-	for (const c of chats) {
-		assert.ok(
-			emittedChatIds.has(c.conversation_id),
-			`${c.conversation_id} must have been scanned`,
-		);
-	}
-
-	assert.ok(
-		!skips(run.messages).some(
-			(s) => s.reason === "gmcli_chat_scan_limit_reached",
-		),
-		"55 <= 60 is genuinely not truncated — no chat-scan SKIP_RESULT should fire",
-	);
-});
-
-test("finding 3 — behavioral: an archive genuinely exceeding GMCLI_MAX_CHATS past the 50-row hidden default is still correctly detected as truncated", async () => {
-	// Complements the test above: here the archive (70 chats) exceeds
-	// GMCLI_MAX_CHATS (60) AND exceeds gmcli's own hidden 50-default. The
-	// fixed probe (--limit 61) must still see enough of the archive (61 of
-	// 70 rows) to correctly detect truncation and keep the 60 most recently
-	// active — not silently cap at 50 and miss the truncation signal
-	// entirely (the pre-fix defect), and not silently cap at 50 and
-	// incorrectly retain only 50 recently-active chats instead of 60.
-	const chatCount = 70;
-	const maxChats = 60;
-	const chats = Array.from({ length: chatCount }, (_, i) =>
-		chat({
-			conversation_id: `chat_${String(i).padStart(3, "0")}`,
-			last_message_time_ms: 1_000_000 + i * 1000,
-		}),
-	);
-	const messages = chats.map((c) =>
-		msg({
-			message_id: `msg_${c.conversation_id}`,
-			conversation_id: c.conversation_id,
-			timestamp_ms: 1000,
-		}),
-	);
-	const run = await runGoogleMessagesCustom(
-		chats,
-		messages,
-		{},
-		{ GMCLI_MAX_CHATS: String(maxChats) },
-		60_000,
-	);
-	const emitted = records(run.messages, "messages");
-	const emittedChatIds = new Set(emitted.map((r) => r.chat_id));
-
-	assert.equal(
-		emittedChatIds.size,
-		maxChats,
-		`exactly the ${String(maxChats)}-chat cap should be scanned, not gmcli's hidden 50`,
-	);
-	// The 60 kept must be the 60 MOST RECENT (indices 10..69 — last_message_time_ms
-	// ascends with index), not an arbitrary or gmcli-default-order subset.
-	for (let i = 0; i < 10; i += 1) {
-		assert.ok(
-			!emittedChatIds.has(`chat_${String(i).padStart(3, "0")}`),
-			`chat_${String(i).padStart(3, "0")} is among the 10 oldest and must be dropped, not kept in place of a more recent chat`,
-		);
-	}
-	for (let i = 10; i < chatCount; i += 1) {
-		assert.ok(
-			emittedChatIds.has(`chat_${String(i).padStart(3, "0")}`),
-			`chat_${String(i).padStart(3, "0")} is among the 60 most recently active and must be kept`,
-		);
-	}
-
-	const chatScanSkip = skips(run.messages).find(
-		(s) => s.reason === "gmcli_chat_scan_limit_reached",
-	);
-	assert.ok(
-		chatScanSkip,
-		"70 > 60 must be detected as truncated, even though gmcli's own hidden default (50) is also exceeded",
-	);
-	assert.match(
-		chatScanSkip?.message ?? "",
-		/Only the 60 most recently active conversations were scanned/,
-	);
-	// The probe fetches maxChats + 1 = 61 rows; the archive has 70. The
-	// connector can only honestly claim "at least 61 exist", NOT the true 70
-	// — it has no visibility past its own bounded probe.
-	assert.match(
-		chatScanSkip?.message ?? "",
-		/at least 61 conversation\(s\) exist/,
-	);
-});
-
-// ─── Finding 3: exact-boundary determinism ─────────────────────────────────
-
-test("finding 3 — exact boundary: archive size exactly GMCLI_MAX_CHATS + 1 is correctly detected as truncated by exactly one chat", async () => {
-	const maxChats = 5;
-	const chatCount = maxChats + 1;
-	const chats = Array.from({ length: chatCount }, (_, i) =>
-		chat({
-			conversation_id: `chat_${String(i).padStart(2, "0")}`,
-			last_message_time_ms: 1_000_000 + i * 1000,
-		}),
-	);
-	const messages = chats.map((c) =>
-		msg({
-			message_id: `msg_${c.conversation_id}`,
-			conversation_id: c.conversation_id,
-			timestamp_ms: 1000,
-		}),
-	);
-	const run = await runGoogleMessagesCustom(
-		chats,
-		messages,
-		{},
-		{ GMCLI_MAX_CHATS: String(maxChats) },
-	);
-	const emitted = records(run.messages, "messages");
-	const emittedChatIds = new Set(emitted.map((r) => r.chat_id));
-
-	assert.equal(
-		emittedChatIds.size,
-		maxChats,
-		"exactly maxChats chats are scanned when the archive has one more than the cap",
-	);
-	assert.ok(
-		!emittedChatIds.has("chat_00"),
-		"the single oldest chat (index 0, the one beyond the cap) must be the one dropped",
-	);
-
-	const chatScanSkip = skips(run.messages).find(
-		(s) => s.reason === "gmcli_chat_scan_limit_reached",
-	);
-	assert.ok(
-		chatScanSkip,
-		"one chat over the cap must still be detected — the +1 probe margin exists precisely for this boundary",
-	);
-	assert.match(
-		chatScanSkip?.message ?? "",
-		new RegExp(`at least ${String(chatCount)} conversation\\(s\\) exist`),
-	);
-});
-
-// ─── Finding 4: SKIP_RESULT emission must never spread a connector-owned shape ─
 
 test("finding 4 — collect() never spreads outcome.skip into the emitted SKIP_RESULT (opaque to the reason-emission scanner)", () => {
 	// A SpreadElement inside `emit({ type: "SKIP_RESULT", ... })` is exactly
@@ -740,23 +362,238 @@ test("finding 4 — behavioral: distinct reason code paths still surface their c
 	);
 });
 
-test("finding 2 — the chat-scan-limit reason has vetted display copy declared in this connector's own manifest, not in RI", async () => {
-	const manifestModule = await import("./manifest.json", {
+test("archive read failures retain connector-owned display copy", async () => {
+	const { default: manifest } = await import("./manifest.json", {
 		with: { type: "json" },
 	});
-	const manifest = manifestModule.default as {
-		reason_display_messages?: Record<string, string>;
+	assert.ok(manifest.reason_display_messages?.gmcli_query_failed);
+	assert.ok(manifest.reason_display_messages?.gmcli_schema_drift);
+});
+
+// ─── Grants, failures and old state against the full-archive read ────────
+
+/** gmcli's archive queries, as gmkit answers them: inclusive ms bounds, newest first, a limit. */
+function archiveInvoker(
+	chats: RawChat[],
+	archive: RawMessage[],
+	failConversation?: string,
+): GmcliInvoker {
+	return (argv) => {
+		const value = (key: string) =>
+			argv.includes(key) ? argv[argv.indexOf(key) + 1] : undefined;
+		if (!argv.includes("chats") && value("--conv") === failConversation) {
+			return Promise.reject(new GmcliError("boom", "query_failed"));
+		}
+		const limit = Number(value("--limit") ?? 50);
+		const since = value("--since")
+			? Date.parse(String(value("--since")))
+			: Number.NEGATIVE_INFINITY;
+		const until = value("--until")
+			? Date.parse(String(value("--until")))
+			: Number.POSITIVE_INFINITY;
+		const rows = argv.includes("chats")
+			? chats
+			: archive
+					.filter(
+						(row) =>
+							row.conversation_id === value("--conv") &&
+							row.timestamp_ms >= since &&
+							row.timestamp_ms <= until,
+					)
+					.sort((a, b) => b.timestamp_ms - a.timestamp_ms);
+		return Promise.resolve({
+			exitCode: 0,
+			stderr: "",
+			stdout: JSON.stringify(rows.slice(0, limit)),
+		});
 	};
-	assert.ok(
-		manifest.reason_display_messages,
-		"manifest must declare a reason_display_messages map",
+}
+
+async function collectOnce(
+	invoke: GmcliInvoker,
+	state: Record<string, unknown> = {},
+	timeRange?: { since?: string; until?: string },
+): Promise<EmittedMessage[]> {
+	const emitted: EmittedMessage[] = [];
+	await collect(
+		{
+			state,
+			requested: new Map([
+				[
+					"messages",
+					{ name: "messages", ...(timeRange ? { time_range: timeRange } : {}) },
+				],
+			]),
+			emit: async (message: EmittedMessage) => {
+				emitted.push(message);
+			},
+			emitRecord: async (stream: string, data: Record<string, unknown>) => {
+				emitted.push({ type: "RECORD", stream, data } as EmittedMessage);
+			},
+			progress: async () => {},
+		} as never,
+		invoke,
 	);
-	assert.ok(
-		manifest.reason_display_messages?.gmcli_chat_scan_limit_reached,
-		"gmcli_chat_scan_limit_reached must have vetted display copy in the manifest",
+	return emitted;
+}
+
+const T0 = 1_754_000_000_000;
+const rowsAt = (conversation: string, offsets: number[]) =>
+	offsets.map((offset) =>
+		msg({
+			conversation_id: conversation,
+			message_id: `${conversation}_${offset}`,
+			timestamp_ms: T0 + offset,
+		}),
 	);
-	assert.ok(
-		manifest.reason_display_messages?.gmcli_per_chat_limit_reached,
-		"gmcli_per_chat_limit_reached must also have vetted display copy in the manifest",
+
+test("an until-only grant reads its older messages, up to but not including the until", async () => {
+	const chats = [
+		chat({ conversation_id: "a", last_message_time_ms: T0 + 5000 }),
+	];
+	const archive = rowsAt("a", [0, 1000, 2000, 3000, 3500, 4000, 5000]);
+	const out = await collectOnce(
+		archiveInvoker(chats, archive),
+		{},
+		{
+			until: new Date(T0 + 3500).toISOString(),
+		},
 	);
+	assert.deepEqual(
+		idsOf(records(out, "messages")),
+		new Set(["a_0", "a_1000", "a_2000", "a_3000"]),
+	);
+	assert.equal(skips(out).length, 0);
+});
+
+test("a since grant keeps a message exactly at its start", async () => {
+	const chats = [
+		chat({ conversation_id: "a", last_message_time_ms: T0 + 5000 }),
+	];
+	const archive = rowsAt("a", [0, 999, 1000, 2000]);
+	const out = await collectOnce(
+		archiveInvoker(chats, archive),
+		{},
+		{
+			since: new Date(T0 + 1000).toISOString(),
+		},
+	);
+	assert.deepEqual(
+		idsOf(records(out, "messages")),
+		new Set(["a_1000", "a_2000"]),
+	);
+});
+
+test("a failed conversation read keeps earlier conversations and their state, reports no coverage; the retry delivers only the rest", async () => {
+	const chats = [
+		chat({ conversation_id: "a", last_message_time_ms: T0 + 2000 }),
+		chat({ conversation_id: "b", last_message_time_ms: T0 + 1000 }),
+	];
+	const archive = [...rowsAt("a", [1000, 2000]), ...rowsAt("b", [0, 1000])];
+	const failed = await collectOnce(archiveInvoker(chats, archive, "b"));
+	assert.equal(records(failed, "messages").length, 2);
+	assert.equal(failed.filter((m) => m.type === "STATE").length, 1);
+	assert.equal(failed.filter((m) => m.type === "DETAIL_COVERAGE").length, 0);
+	assert.equal(skips(failed).length, 1);
+	const retry = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(failed),
+	);
+	assert.equal(records(retry, "messages").length, 2);
+	assert.equal(skips(retry).length, 0);
+});
+
+test("state saved while only the newest 500 messages were read still works: only the older ones are new", async () => {
+	const chats = [
+		chat({ conversation_id: "a", last_message_time_ms: T0 + 600 }),
+	];
+	const archive = rowsAt(
+		"a",
+		Array.from({ length: 600 }, (_, n) => n),
+	);
+	// What an earlier run saw: the newest 500 of the same conversation.
+	const earlier = await collectOnce(archiveInvoker(chats, archive.slice(100)));
+	assert.equal(records(earlier, "messages").length, 500);
+	const later = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(earlier),
+	);
+	assert.deepEqual(
+		idsOf(records(later, "messages")),
+		new Set(archive.slice(0, 100).map((row) => row.message_id)),
+	);
+});
+test("a full scan prunes deleted fingerprints and the reappearing message is not gated", async () => {
+	const chats = [chat({ conversation_id: "a" })];
+	const [kept, deleted] = rowsAt("a", [1000, 2000]) as [RawMessage, RawMessage];
+	const first = await collectOnce(archiveInvoker(chats, [kept, deleted]));
+	const pruned = await collectOnce(
+		archiveInvoker(chats, [kept]),
+		projectState(first),
+	);
+	const fingerprints = (
+		projectState(pruned).messages as { fingerprints: Record<string, string> }
+	).fingerprints;
+	assert.deepEqual(Object.keys(fingerprints), [kept.message_id]);
+	const after = await collectOnce(
+		archiveInvoker(chats, [kept, deleted]),
+		projectState(pruned),
+	);
+	assert.deepEqual(
+		idsOf(records(after, "messages")),
+		new Set([deleted.message_id]),
+	);
+});
+
+test("a failed conversation carries forward fingerprints even for earlier rows not seen this time", async () => {
+	const chats = [
+		chat({ conversation_id: "a", last_message_time_ms: T0 + 5000 }),
+		chat({ conversation_id: "b", last_message_time_ms: T0 + 4000 }),
+		chat({ conversation_id: "c", last_message_time_ms: T0 + 1000 }),
+	];
+	const earlier = [
+		...rowsAt("a", [1000, 2000]),
+		...rowsAt("b", [0]),
+		...rowsAt("c", [0]),
+	];
+	const first = await collectOnce(archiveInvoker(chats, earlier));
+	const next = msg({
+		conversation_id: "a",
+		message_id: "new-a",
+		timestamp_ms: T0 + 5000,
+	});
+	const another = msg({
+		conversation_id: "b",
+		message_id: "new-b",
+		timestamp_ms: T0 + 4000,
+	});
+	const failed = await collectOnce(
+		archiveInvoker(
+			chats,
+			[earlier[0], next, another, earlier[3]] as RawMessage[],
+			"c",
+		),
+		projectState(first),
+	);
+	const fingerprints = (
+		projectState(failed).messages as { fingerprints: Record<string, string> }
+	).fingerprints;
+	assert.deepEqual(
+		new Set(Object.keys(fingerprints)),
+		new Set([
+			...earlier.map((row) => row.message_id),
+			next.message_id,
+			another.message_id,
+		]),
+	);
+});
+
+test("the manifest no longer describes a per-conversation bound or the removed caps", () => {
+	const text = readFileSync(
+		join(connectorDir("google_messages"), "manifest.json"),
+		"utf8",
+	);
+	assert.doesNotMatch(text, /bounded per conversation/i);
+	assert.doesNotMatch(text, /GMCLI_MAX_CHATS|GMCLI_MESSAGES_PER_CHAT_LIMIT/);
+	assert.doesNotMatch(text, /per_chat_limit_reached|chat_scan_limit_reached/);
 });

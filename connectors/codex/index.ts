@@ -55,12 +55,20 @@
  */
 
 import { createHash } from "node:crypto";
-import { createReadStream, type Dirent, type Stats, statSync } from "node:fs";
+import {
+	createReadStream,
+	type Dirent,
+	mkdtempSync,
+	rmSync,
+	type Stats,
+	statSync,
+} from "node:fs";
 import { lstat, readdir, readlink, stat } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
+import { StringDecoder } from "node:string_decoder";
 import {
 	type EmittedMessage,
 	isMainModule,
@@ -75,7 +83,6 @@ import {
 	type OpenedArtifactCapture,
 	openArtifactCapture,
 } from "../../packages/polyfill-connectors/src/artifact-capture.ts";
-import { readBoundedFilePreview } from "../../packages/polyfill-connectors/src/bounded-file-preview.ts";
 import {
 	dateDirectoryInRange,
 	type EnumerationScope,
@@ -155,9 +162,11 @@ const ACTIVE_ROLLOUT_QUIET_MS_ENV = "PDPP_CODEX_ACTIVE_ROLLOUT_QUIET_MS";
 const GUARD_PREFIX_BYTES = 64 * 1024;
 // Enrollment / connector-version upgrades can arrive with only legacy file_mtimes
 // state, and rotated/truncated/replaced rollout files fail the prefix-integrity
-// guard. Both paths force a parse from byte offset 0, so keep unmatched
-// function-call state bounded across full replay.
-const MAX_PENDING_FUNCTION_CALLS = 1024;
+// guard. Both paths force a parse from byte offset 0, so unmatched
+// function-call state must stay bounded in memory across full replay WITHOUT
+// dropping the join: at most this many pending calls live in memory and the
+// rest spill to keyed on-disk storage (see PendingCallStore).
+const MAX_PENDING_FUNCTION_CALLS_IN_MEMORY = 1024;
 
 // Validates a persisted `captured_sha256` before it is trusted as proof that a
 // body is already held (Biome useTopLevelRegex).
@@ -719,14 +728,35 @@ interface LoadedFile {
 	text: string;
 }
 
+/**
+ * Stream a static source file (rules / prompts / skills) in full and decode
+ * it as UTF-8. A StringDecoder carries a multibyte character split across
+ * chunk boundaries (including at 64 KiB) over to the next chunk instead of
+ * corrupting it, and no prefix window cuts long contents to a preview: the
+ * record a person reads is the complete file. Returns null on any read
+ * error, matching the callers' coverage-incomplete handling.
+ */
+export async function readFullTextFile(path: string): Promise<string | null> {
+	try {
+		const decoder = new StringDecoder("utf8");
+		let text = "";
+		for await (const chunk of createReadStream(path)) {
+			text += decoder.write(chunk as Buffer);
+		}
+		text += decoder.end();
+		return text;
+	} catch {
+		return null;
+	}
+}
+
 async function statAndRead(path: string): Promise<LoadedFile | null> {
 	try {
 		const st = await stat(path);
-		const preview = await readBoundedFilePreview(path);
-		if (preview === null) {
+		const text = await readFullTextFile(path);
+		if (text === null) {
 			return null;
 		}
-		const text = preview.buffer.toString("utf8");
 		return { mtimeMs: Number(st.mtimeMs), size: Number(st.size), text };
 	} catch {
 		return null;
@@ -891,7 +921,7 @@ export interface RolloutParseState {
 	lastTimestamp: string | null;
 	lineCount: number;
 	messageCount: number;
-	pendingCalls: Map<string, PendingCall>;
+	pendingCalls: PendingCallStore;
 	sessionId: string | null;
 	sessionMeta: RolloutPayload | null;
 }
@@ -921,9 +951,154 @@ export function makeRolloutParseState(
 		lastTimestamp: seed?.lastTimestamp ?? null,
 		messageCount: seed?.messageCount ?? 0,
 		functionCallCount: seed?.functionCallCount ?? 0,
-		pendingCalls: new Map(),
+		pendingCalls: new PendingCallStore(),
 		lineCount: seed?.lineCount ?? 0,
 	};
+}
+
+/**
+ * Unresolved function-call joins, keyed by call identity.
+ *
+ * At most MAX_PENDING_FUNCTION_CALLS_IN_MEMORY calls are held in memory; older
+ * unresolved calls spill to a temporary SQLite database keyed by call_id
+ * (insertion sequence preserved for the EOF flush) instead of being evicted.
+ * Eviction used to emit the oldest call unpaired and turn its late output
+ * into a separate output-only record, losing the pairing whenever more than
+ * 1,024 calls were waiting. Spilling keeps memory bounded by a constant
+ * while every call still pairs with its output however late it arrives.
+ * If the spill store cannot be opened, calls stay in memory: correct
+ * pairing wins over the memory bound. The temp directory is removed on
+ * clear() (the EOF flush).
+ */
+export class PendingCallStore {
+	#memory = new Map<string, PendingCall>();
+	#db: DatabaseSync | null = null;
+	#dbDir: string | null = null;
+	#dbCount = 0;
+	#seq = 0;
+	#spillFailed = false;
+
+	get size(): number {
+		return this.#memory.size + this.#dbCount;
+	}
+
+	/** Calls currently resident in memory (the bounded part). */
+	get inMemorySize(): number {
+		return this.#memory.size;
+	}
+
+	#openDb(): DatabaseSync | null {
+		if (this.#db !== null || this.#spillFailed) {
+			return this.#db;
+		}
+		try {
+			this.#dbDir = mkdtempSync(join(tmpdir(), "pdpp-codex-pending-"));
+			this.#db = new DatabaseSync(join(this.#dbDir, "pending.sqlite"));
+			this.#db.exec(
+				"CREATE TABLE pending (call_id TEXT PRIMARY KEY, seq INTEGER NOT NULL, record TEXT NOT NULL)",
+			);
+		} catch {
+			this.#spillFailed = true;
+			this.#db = null;
+		}
+		return this.#db;
+	}
+
+	#dbHas(callId: string): boolean {
+		if (this.#db === null) {
+			return false;
+		}
+		return (
+			this.#db
+				.prepare("SELECT 1 AS found FROM pending WHERE call_id = ?")
+				.get(callId) !== undefined
+		);
+	}
+
+	set(callId: string, call: PendingCall): void {
+		if (this.#memory.has(callId)) {
+			this.#memory.set(callId, call);
+			return;
+		}
+		if (this.#dbHas(callId) && this.#db !== null) {
+			this.#db
+				.prepare("UPDATE pending SET record = ? WHERE call_id = ?")
+				.run(JSON.stringify(call), callId);
+			return;
+		}
+		if (this.#memory.size >= MAX_PENDING_FUNCTION_CALLS_IN_MEMORY) {
+			const oldest = this.#memory.entries().next();
+			const db = oldest.done ? null : this.#openDb();
+			if (db !== null && !oldest.done) {
+				const [oldestId, oldestCall] = oldest.value;
+				db.prepare(
+					"INSERT INTO pending (call_id, seq, record) VALUES (?, ?, ?)",
+				).run(oldestId, this.#seq, JSON.stringify(oldestCall));
+				this.#seq += 1;
+				this.#dbCount += 1;
+				this.#memory.delete(oldestId);
+			}
+		}
+		this.#memory.set(callId, call);
+	}
+
+	get(callId: string): PendingCall | undefined {
+		const resident = this.#memory.get(callId);
+		if (resident !== undefined || this.#db === null) {
+			return resident;
+		}
+		const row = this.#db
+			.prepare("SELECT record FROM pending WHERE call_id = ?")
+			.get(callId) as { record: string } | undefined;
+		return row === undefined
+			? undefined
+			: (JSON.parse(row.record) as PendingCall);
+	}
+
+	delete(callId: string): boolean {
+		if (this.#memory.delete(callId)) {
+			return true;
+		}
+		if (this.#db === null) {
+			return false;
+		}
+		const result = this.#db
+			.prepare("DELETE FROM pending WHERE call_id = ?")
+			.run(callId) as { changes: number };
+		if (result.changes > 0) {
+			this.#dbCount -= 1;
+			return true;
+		}
+		return false;
+	}
+
+	/** Every unresolved call in registration order (spilled oldest first). */
+	*values(): IterableIterator<PendingCall> {
+		if (this.#db !== null) {
+			// Stream the spilled rows: loading them all at once would put every
+			// call past the memory bound back in memory. Callers read only and
+			// do not change the store while iterating.
+			for (const row of this.#db
+				.prepare("SELECT record FROM pending ORDER BY seq")
+				.iterate() as IterableIterator<{ record: string }>) {
+				yield JSON.parse(row.record) as PendingCall;
+			}
+		}
+		yield* this.#memory.values();
+	}
+
+	clear(): void {
+		this.#memory.clear();
+		this.#dbCount = 0;
+		if (this.#db !== null) {
+			this.#db.close();
+			this.#db = null;
+		}
+		if (this.#dbDir !== null) {
+			rmSync(this.#dbDir, { recursive: true, force: true });
+			this.#dbDir = null;
+		}
+	}
 }
 
 // ─── Per-payload record builders (stateful over RolloutParseState) ──────
@@ -953,28 +1128,22 @@ function registerFunctionCall(
 	state: RolloutParseState,
 	payload: RolloutPayload,
 	ts: string | null,
-	emitRecord: (stream: string, data: RecordData) => void,
 ): void {
 	const { sessionId } = state;
 	if (!sessionId) {
 		return;
 	}
 	const callId = payload.call_id || `${sessionId}:${state.lineCount}`;
-	while (state.pendingCalls.size >= MAX_PENDING_FUNCTION_CALLS) {
-		const oldestEntry = state.pendingCalls.entries().next();
-		if (oldestEntry.done) {
-			break;
-		}
-		const [oldestCallId, oldest] = oldestEntry.value;
-		emitRecord("function_calls", oldest);
-		state.pendingCalls.delete(oldestCallId);
-	}
+	// No eviction: PendingCallStore spills older unresolved calls to keyed
+	// on-disk storage, so a late output still pairs with its call.
 	state.pendingCalls.set(callId, {
 		id: callId,
 		session_id: sessionId,
 		call_id: callId,
 		name: payload.name || null,
-		arguments: textPreview(payload.arguments || null, 2000),
+		// Complete arguments, not a preview: output_preview is the labelled
+		// display column, arguments is the content a person reads.
+		arguments: payload.arguments || null,
 		output_preview: null,
 		timestamp: ts,
 	});
@@ -1060,7 +1229,7 @@ export function processResponseItem({
 	if (payload.type === "function_call") {
 		state.functionCallCount += 1;
 		if (deps.requested.has("function_calls")) {
-			registerFunctionCall(state, payload, ts, deps.emitRecord);
+			registerFunctionCall(state, payload, ts);
 		}
 		return;
 	}
@@ -3368,7 +3537,9 @@ function releaseArtifactStore(
 
 type RolloutBodyCapture = (
 	input: Parameters<typeof captureFileArtifact>[0],
-) => Promise<Pick<Awaited<ReturnType<typeof captureFileArtifact>>, "status" | "sha256">>;
+) => Promise<
+	Pick<Awaited<ReturnType<typeof captureFileArtifact>>, "status" | "sha256">
+>;
 
 async function captureProof(
 	path: string,
