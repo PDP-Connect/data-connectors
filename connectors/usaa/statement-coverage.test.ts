@@ -211,3 +211,30 @@ test("redaction: no title or account text ever appears in coverage or gap output
 	);
 	assert.match(serialized, /OPAQUE-HASH-1/);
 });
+
+test("failed statement download reads incomplete even with carried-forward pointers", () => {
+	const result = computeStatementCoverage([
+		candidate("s1", HYDRATED),
+		{ ...candidate("s2", HYDRATED), downloadFailed: true },
+	]);
+	assert.equal(result.coverage.considered, 2);
+	assert.equal(result.coverage.covered, 1);
+	assert.deepEqual(result.coverage.hydratedKeys, ["s1"]);
+	assert.deepEqual(result.coverage.gapKeys, ["s2"]);
+	assert.equal(result.gaps.length, 1);
+});
+
+test("a failed download on a repeated id does not undo a copy this run already has, and a later good copy upgrades a failed one", () => {
+	const haveThenFailed = computeStatementCoverage([
+		candidate("s1", HYDRATED),
+		{ ...candidate("s1", HYDRATED), downloadFailed: true },
+	]);
+	assert.equal(haveThenFailed.coverage.covered, 1);
+	assert.deepEqual(haveThenFailed.coverage.gapKeys ?? [], []);
+	const failedThenHave = computeStatementCoverage([
+		{ ...candidate("s2", HYDRATED), downloadFailed: true },
+		candidate("s2", HYDRATED),
+	]);
+	assert.equal(failedThenHave.coverage.covered, 1);
+	assert.deepEqual(failedThenHave.coverage.gapKeys ?? [], []);
+});

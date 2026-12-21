@@ -462,3 +462,21 @@ test("emitTransactionsDetailCoverage: required_keys is the union of hydrated + g
 		"only hydrated + no-activity outcomes are covered",
 	);
 });
+
+test("emitTransactionsDetailCoverage: unreached accounts after session death read incomplete, not suppressed", async () => {
+	const { deps, messages } = makeHarness();
+	await emitTransactionsDetailCoverage(
+		deps,
+		[
+			{ accountId: "ACCT-OK", kind: "hydrated" },
+			{ accountId: "ACCT-UNREACHED", kind: "unaccounted" },
+		],
+		false,
+	);
+	const coverage = coverageOf(messages);
+	assert.ok(coverage, "incomplete run must still report coverage");
+	assert.equal(coverage.considered, 2);
+	assert.equal(coverage.covered, 1);
+	assert.deepEqual(coverage.required_keys, ["ACCT-OK", "ACCT-UNREACHED"]);
+	assert.deepEqual(coverage.hydrated_keys, ["ACCT-OK"]);
+});

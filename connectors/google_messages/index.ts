@@ -27,98 +27,21 @@
  * GMCLI_BIN to its absolute path.
  *
  * NEVER SEND-CAPABLE: this connector NEVER invokes `gmcli auth`, `gmcli serve`,
- * `gmcli mcp`, `gmcli sync --follow`, or any send-capable/streaming
- * subcommand. It only calls two read-only, single-invocation, bounded
- * subcommands: `gmcli --json --full chats list` (enumerate conversations)
- * and, per conversation, `gmcli messages list --conv <id> --json --full
- * --limit <N> --order desc` (that conversation's NEWEST N messages, up to
- * the bound — see BOUNDING below for why newest-first, not oldest-first).
- * Both open the local SQLite archive, run one query, print,
- * and exit — there is no daemon/streaming mode for reads; `--follow` exists
- * only on the separate `gmcli sync` ingest command, which this connector
- * never invokes. Initial QR pairing (`gmcli auth`) is interactive and MUST
- * be run by the user outside this connector — this connector cannot
- * perform it and will not attempt to.
+ * `gmcli mcp`, `gmcli sync --follow`, or any send-capable or streaming
+ * subcommand. It invokes only the read-only local archive queries
+ * (`chats list` and `messages list`). The owner pairs (`gmcli auth`) and syncs
+ * gmcli separately; rows not in its archive cannot be copied.
  *
- * COMMAND CONTRACT (verified from gmkit source, not guessed): global flags
- * (`--json`, `--full`, `--store`, `--log-level`, `--read-only`) are Cobra
- * root persistent flags — this connector places them before the
- * subcommand for clarity, though Cobra accepts them after too.
- * `messages search` requires a query term (cobra.MinimumNArgs(1)) and
- * returns a different struct (RichHit) meant for keyword search, NOT a
- * complete per-conversation archive — this connector deliberately does
- * NOT use it for that reason. `messages list --conv <id>` is the correct
- * complete-listing command and has no query-term requirement.
+ * gmkit's internal/cmd/messages.go and internal/store/messages.go expose
+ * inclusive millisecond --since/--until bounds ordered by timestamp, not an
+ * offset. A full page is continued after separately completing its boundary
+ * timestamp. Conversation listing has only a positive LIMIT, so read a
+ * growing prefix until the command returns fewer rows than requested.
+ * The cursor remembers delivered record fingerprints, not a sent-time high
+ * water mark: the local archive can receive old or changed messages, and
+ * gmcli supplies no archive-change cursor. Repeat runs re-read the archive
+ * and emit only records whose contents are new or changed.
  *
- * BOUNDING: `messages list` exposes only `--limit` (no offset/cursor flag
- * exists in gmkit's CLI) — there is no built-in pagination beyond a flat
- * count cap. This connector treats `--limit` as a hard per-conversation
- * cap (GMCLI_MESSAGES_PER_CHAT_LIMIT, default below) and fetches with
- * `--order desc` (newest-first, see fetchChatMessages's doc comment) so a
- * conversation that keeps hitting the cap always has its NEWEST activity
- * inside the fetched window on every run — new messages remain observable
- * indefinitely, not just up to whatever a fixed oldest-first prefix once
- * captured. The cost moves to the OTHER end: history older than the newest
- * N in a limit-hitting conversation is not fetched. This connector emits a
- * dedicated SKIP_RESULT diagnostic when any conversation hits that cap,
- * rather than silently returning a partial history as if it were complete. Similarly, the
- * number of conversations scanned per run is capped (GMCLI_MAX_CHATS).
- * `chats list` is always called with an explicit `--limit` sized to
- * `GMCLI_MAX_CHATS + 1` — never left unset, since gmcli's own `chats list`
- * defaults `--limit` to 50 server-side (verified from gmkit's Go source),
- * which would otherwise silently cap enumeration to 50 UPSTREAM of this
- * connector's own bounding, defeating GMCLI_MAX_CHATS entirely for any
- * archive over 50 conversations. When that probe fetch confirms truncation
- * (more than GMCLI_MAX_CHATS chats returned), the chats kept are the
- * GMCLI_MAX_CHATS most-recently-active ones (sorted by
- * `last_message_time_ms` descending, ties broken by `conversation_id` for
- * a documented total order — see sortChatsByRecency), and a `messages`
- * SKIP_RESULT documents that a lower bound of chats exist beyond what was
- * scanned this run (an honest "at least N", never a precise total the
- * connector cannot actually see past its own bounded probe).
- *
- * HONEST LIMITATIONS (also surfaced in the manifest):
- *   - The paired Android phone must stay online and reachable for gmcli to
- *     sync; this is not a headless cloud-API connector.
- *   - Session/pairing tokens require full re-pairing (`gmcli auth`, run by
- *     the user) after roughly 14 days of inactivity.
- *   - gmkit is beta software from a single maintainer with no numbered
- *     release tags (pre-1.0, git-describe-injected version) — treat its
- *     behavior and CLI surface as subject to change without notice.
- *   - Resume/incremental semantics are best-effort only: gmcli exposes no
- *     "since" cursor (see BOUNDING above — `--limit` is a flat cap, not a
- *     pagination token), so every run re-fetches a bounded window per
- *     conversation from scratch. This connector's own STATE cursor (see
- *     STATE below) is therefore a connector-side, not gmcli-side,
- *     de-duplication courtesy: it makes NO exactly-once/gapless resume
- *     claim, only "don't re-emit a message whose fetched content is
- *     byte-identical to what a prior run already emitted." It does NOT
- *     provide historical convergence: a conversation that has ever hit its
- *     per-chat limit has a permanent gap between the newest N messages
- *     (fetched every run) and whatever came before them — that gap is never
- *     backfilled by this connector on its own. Raising
- *     GMCLI_MESSAGES_PER_CHAT_LIMIT and re-running is the only way to widen
- *     the fetched window and recover more of a truncated conversation's
- *     older history, per the existing `gmcli_per_chat_limit_reached`
- *     SKIP_RESULT's own guidance.
- *
- * STATE: `state.messages` carries a per-message-id content fingerprint
- * (`openFingerprintCursor`, shared with groupme/slack/gmail/ynab) seeded
- * from the prior run's cursor. A re-fetched message whose fingerprint is
- * unchanged is NOT re-emitted as a RECORD this run — this is what stops
- * every run from duplicating the same bounded per-chat window into
- * downstream storage. The cursor is carry-forward only (no `dropUnseenIds`):
- * gmcli gives no deletion signal for messages that scroll out of the
- * `--limit` window or a conversation gmcli stops returning, so an id once
- * seen stays remembered rather than being dropped and re-emitted as "new"
- * later. STATE is written after every message in this run's fetch has been
- * evaluated by the cursor and queued for emission — never before — and the
- * local-collector runtime itself only durably commits a buffered STATE
- * cursor after the record batches emitted in the same run have been
- * enqueued (see collector-runner.ts's flushPendingBatch-before-checkpoint
- * ordering), so a crash or interruption before that point leaves the prior
- * checkpoint (or none) in place rather than a checkpoint claiming coverage
- * this run never durably queued.
  *   - Media attachments are NOT downloaded. gmcli has a `gmcli media
  *     download` subcommand; it is explicitly out of scope for this cut.
  *
@@ -227,11 +150,11 @@ export function runGmcli(
 		const child = spawn(bin, [...args], { stdio: ["ignore", "pipe", "pipe"] });
 		let stdout = "";
 		let stderr = "";
-		child.stdout?.on("data", (d: Buffer) => {
-			stdout += d.toString();
+		child.stdout?.setEncoding("utf8").on("data", (text: string) => {
+			stdout += text;
 		});
-		child.stderr?.on("data", (d: Buffer) => {
-			stderr += d.toString();
+		child.stderr?.setEncoding("utf8").on("data", (text: string) => {
+			stderr += text;
 		});
 		const timer = setTimeout(() => {
 			child.kill();
@@ -242,7 +165,7 @@ export function runGmcli(
 				),
 			);
 		}, timeoutMs);
-		child.on("exit", (code) => {
+		child.on("close", (code) => {
 			clearTimeout(timer);
 			if (code === 0) {
 				resolve({ stdout, stderr, exitCode: code });
@@ -252,7 +175,7 @@ export function runGmcli(
 			if (NOT_PAIRED_OUTPUT_RE.test(combined)) {
 				reject(
 					new GmcliError(
-						`gmcli reports the device is not paired (exit ${String(code)}). Run \`gmcli auth\` yourself to pair — this connector cannot do it for you. Detail: ${combined}`,
+						"Pair your phone with Google Messages for web, then try again.",
 						"not_paired",
 					),
 				);
@@ -444,53 +367,18 @@ export function parseGmcliMessagesJson(
 	return parsed.map((row) => parseGmcliMessageRow(row, chatName));
 }
 
-// ─── Bounding ────────────────────────────────────────────────────────────
-//
-// gmkit's `messages list` exposes only a flat `--limit` — no offset/cursor
-// pagination flag exists in the CLI. These caps bound total subprocess
-// output/runtime per run; a chat that returns exactly the limit is treated
-// as POSSIBLY truncated (gmcli gives no "there were more" signal), and a
-// dedicated SKIP_RESULT diagnostic surfaces that honestly rather than silently
-// presenting a partial history as complete.
+// Page size, not a history or run bound.
+const MESSAGE_PAGE_SIZE = 500;
+const INITIAL_CHAT_PROBE = 200;
 
-const DEFAULT_MESSAGES_PER_CHAT_LIMIT = 500;
-const DEFAULT_MAX_CHATS = 200;
-
-function resolveMessagesPerChatLimit(): number {
-	const raw = Number(process.env.GMCLI_MESSAGES_PER_CHAT_LIMIT);
-	return Number.isFinite(raw) && raw > 0
-		? Math.floor(raw)
-		: DEFAULT_MESSAGES_PER_CHAT_LIMIT;
+function growLimit(limit: number): number {
+	const next = limit * 2;
+	if (!Number.isSafeInteger(next))
+		throw new Error("Could not prove the end of the local archive");
+	return next;
 }
 
-function resolveMaxChats(): number {
-	const raw = Number(process.env.GMCLI_MAX_CHATS);
-	return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : DEFAULT_MAX_CHATS;
-}
-
-/**
- * Deterministic recency ordering for `chats list` output, applied BEFORE the
- * `GMCLI_MAX_CHATS` slice. gmcli's own `chats list` already returns
- * conversations in `last_message_ts DESC, updated_at DESC` order server-side
- * (verified from gmkit's Go source: `internal/store/conversations.go`'s
- * `ListConversations` — the query is genuinely `ORDER BY c.last_message_ts
- * DESC, c.updated_at DESC LIMIT ?`), so this connector is NOT correcting an
- * unordered or arbitrarily-ordered response. What this sort adds on top:
- * (1) a documented, connector-owned contract this code does not have to
- * trust gmcli's exact secondary-sort tie-breaking behavior to satisfy — the
- * `updated_at DESC` secondary key is not guaranteed to be a total order
- * (two conversations can share both `last_message_ts` and `updated_at`),
- * whereas this connector's own `conversation_id` tie-break IS a documented
- * total order; and (2) resilience to gmcli response order in the face of a
- * schema/behavior change in a beta, single-maintainer CLI this connector
- * does not control — re-deriving the same guarantee locally rather than
- * assuming an external, unversioned contract holds forever. Re-sorting an
- * already-recency-sorted list is a cheap no-op in the common case; it only
- * changes anything at a tie gmcli's own ordering left ambiguous. A
- * missing/invalid `last_message_time_ms` sorts as the OLDEST possible value
- * (last), never treated as "most recent" — an absent signal must never win
- * priority over a chat with a real, verified recent-activity timestamp.
- */
+/** Deterministic order for the local archive's conversation inventory. */
 function compareChatIdAscending(
 	a: ParsedGmcliChat,
 	b: ParsedGmcliChat,
@@ -520,33 +408,14 @@ export function sortChatsByRecency(
 // ─── Fetch + classify (extracted so `collect()` stays a thin dispatcher) ──
 
 interface GmcliFetchOutcome {
-	/** Present when the chat list itself was cut to GMCLI_MAX_CHATS — distinct
-	 *  from `truncated` (per-chat message-limit truncation). `collect()` turns
-	 *  this into its own `messages` SKIP_RESULT so a run that silently
-	 *  dropped whole conversations cannot read as complete coverage.
-	 *
-	 *  `atLeastTotalCount` is a LOWER BOUND, not the true total: the
-	 *  `chats list --limit` probe (see fetchAndParseGmcliMessages's doc
-	 *  comment) only fetches `maxChats + 1` rows, so once truncation is
-	 *  detected the real archive could hold far more conversations than that
-	 *  — this connector has no way to learn the exact true count without an
-	 *  unbounded fetch, which would defeat the whole purpose of the cap. */
-	readonly chatsTruncated?: { atLeastTotalCount: number; scannedCount: number };
-	/**
-	 * Flat `reason`/`message` fields (not a nested `skip: { reason, message
-	 * }` object) so the emission call site in `collect()` can write a
-	 * literal `reason:` property whose value is `outcome.reason` — a plain
-	 * one-hop `x.reason` MemberExpression the reason-code completeness
-	 * scanner already resolves via its existing same-file-call-result bound
-	 * — instead of `outcome.skip.reason`/`...outcome.skip`, both of which
-	 * need resolution depth beyond that deliberately bounded one hop (see
-	 * `reason-emission-scan.ts`'s doc comment on why this scanner does not
-	 * chase nested member chains or spreads).
-	 */
 	readonly message?: string;
 	readonly parsed?: ParsedGmcliMessage[];
 	readonly reason?: string;
-	readonly truncated?: readonly string[];
+}
+
+interface ArchiveScope {
+	readonly since?: number;
+	readonly until?: number;
 }
 
 function classifyGmcliFetchError(err: unknown): GmcliFetchOutcome {
@@ -569,33 +438,14 @@ function classifyGmcliFetchError(err: unknown): GmcliFetchOutcome {
 	};
 }
 
-/**
- * Fetch one conversation's messages, bounded by `limit`. Returns the parsed
- * rows plus whether this chat hit the bound (rows.length === limit) —
- * gmcli's `--limit` gives no "there were more" signal, so a full page is
- * the only detectable proxy for "this conversation may have more history
- * than we fetched."
- *
- * `--order desc` (newest-first), not `asc`: with a flat `--limit` and no
- * pagination cursor, a full page always drops whatever falls outside the
- * fetched N. `asc` would fetch and permanently re-fetch the OLDEST N
- * messages every run — a conversation that grows past the limit would never
- * surface a single new message, forever, since the newest activity always
- * falls in the untouched tail beyond the fixed oldest-N window. `desc`
- * fetches the NEWEST N instead, so new activity is always inside the
- * fetched window on the very next run; the truncation cost moves to the
- * OLDER end (older history beyond the newest N goes unfetched), which is
- * what `gmcli_per_chat_limit_reached` below already communicates. Record
- * order downstream is not semantically load-bearing (storage keys by `id`
- * and reads sort by each record's own `sent_at`), so this is a pure
- * fetch-boundary change, not a display-order change.
- */
-async function fetchChatMessages(
+async function messagePage(
 	invoke: GmcliInvoker,
 	chat: ParsedGmcliChat,
+	since: number | undefined,
+	until: number | undefined,
 	limit: number,
-): Promise<{ messages: ParsedGmcliMessage[]; possiblyTruncated: boolean }> {
-	const result = await invoke([
+): Promise<ParsedGmcliMessage[]> {
+	const args = [
 		"messages",
 		"list",
 		"--conv",
@@ -606,145 +456,221 @@ async function fetchChatMessages(
 		String(limit),
 		"--order",
 		"desc",
-	]);
+	];
+	if (since !== undefined)
+		args.push("--since", new Date(Math.max(since, 1)).toISOString());
+	if (until !== undefined) args.push("--until", new Date(until).toISOString());
+	const result = await invoke(args);
 	const messages = parseGmcliMessagesJson(result.stdout, chat.name);
-	return { messages, possiblyTruncated: messages.length >= limit };
+	for (const row of messages) {
+		const at = Date.parse(row.sent_at);
+		if (
+			row.chat_id !== chat.id ||
+			(since !== undefined && at < since) ||
+			(until !== undefined && at > until)
+		) {
+			throw new Error(
+				"The local archive did not honor the requested conversation and time range",
+			);
+		}
+	}
+	return messages;
+}
+
+async function fetchChatMessages(
+	invoke: GmcliInvoker,
+	chat: ParsedGmcliChat,
+	range: ArchiveScope,
+): Promise<ParsedGmcliMessage[]> {
+	const since = range.since;
+	// gmcli's bounds are inclusive; the grant's end is exclusive.
+	let until = range.until === undefined ? undefined : range.until - 1;
+	const messages = new Map<string, ParsedGmcliMessage>();
+	while (until === undefined || until >= (since ?? 1)) {
+		const page = await messagePage(
+			invoke,
+			chat,
+			since,
+			until,
+			MESSAGE_PAGE_SIZE,
+		);
+		for (const row of page) {
+			messages.set(row.id, row);
+		}
+		if (page.length < MESSAGE_PAGE_SIZE) break;
+		let boundary = Number.POSITIVE_INFINITY;
+		for (const row of page)
+			boundary = Math.min(boundary, Date.parse(row.sent_at));
+		// SQLite does not promise a stable secondary order at the same ms.
+		// Prove that the entire boundary bucket was read before moving past it.
+		for (let limit = MESSAGE_PAGE_SIZE; ; limit = growLimit(limit)) {
+			const tied = await messagePage(invoke, chat, boundary, boundary, limit);
+			for (const row of tied) messages.set(row.id, row);
+			if (tied.length < limit) break;
+		}
+		until = boundary - 1;
+	}
+	return [...messages.values()];
 }
 
 /**
- * Enumerate chats (`gmcli --json --full chats list`), then fetch each
- * chat's messages (`gmcli messages list --conv <id> ...`), bounded by
- * GMCLI_MAX_CHATS/GMCLI_MESSAGES_PER_CHAT_LIMIT. Collapses every failure
- * mode (binary missing, not paired, query failure, schema drift) into one
- * discriminated outcome. `collect()` only has to branch on `outcome.reason`
- * vs `outcome.parsed` — the fine-grained SKIP_RESULT reason lives here.
- *
- * `chats list` is called with an explicit `--limit`, sized to `maxChats + 1`
- * — NOT left unset. gmcli's own `chats list` defaults `--limit` to 50
- * server-side when the flag is absent (verified from gmkit's Go source:
- * `internal/cmd/chats.go`'s `chatsListCmd`, `IntVar(&limit, "limit", 50,
- * ...)`, clamped again in `internal/store/conversations.go`'s
- * `ListConversations` if `<= 0`). An unset `--limit` would silently cap the
- * chat enumeration at 50 UPSTREAM of this connector's own
- * `GMCLI_MAX_CHATS` bookkeeping — for any archive with more than 50
- * conversations and the default `GMCLI_MAX_CHATS` (200), the fetch would
- * never see chats 51+ at all, so `orderedChats.length > maxChats` could
- * never be true and the `gmcli_chat_scan_limit_reached` truncation signal
- * below would never fire, even though real conversations were silently
- * dropped from the scan.
- *
- * The probe is `maxChats + 1`, not `maxChats`, because fetching exactly
- * `maxChats` rows is indistinguishable between "the archive has exactly
- * `maxChats` conversations" (no truncation) and "the archive has more, but
- * gmcli's own `--limit` cut the response at exactly `maxChats`" (silent
- * truncation) — the same "exact cap vs. truncation" ambiguity this
- * connector already refuses to accept for the per-chat message limit (see
- * `fetchChatMessages`'s `possiblyTruncated: messages.length >= limit`).
- * Fetching one extra row resolves the ambiguity: exactly `maxChats + 1`
- * rows back means "at least one more exists beyond the cap" (truncated);
- * `maxChats` or fewer means "this is the true, complete count" (not
- * truncated). The 1 extra row is used only for this detection — it is
- * never scanned for messages; the connector still retains only the
- * `maxChats` most recently active chats (see sortChatsByRecency below).
- * gmcli's `--limit` has no documented upper clamp beyond the `<= 0` case
- * (verified from the same store source), so `maxChats + 1` is honored as a
- * literal SQL `LIMIT`, not silently re-capped to 50 by passing it explicitly.
+ * Read conversations one at a time, handing each conversation's messages
+ * to `onConversation` (and awaiting it) before querying the next one, so
+ * peak memory is bounded by the largest single conversation rather than
+ * the whole archive. A conversation is fetched in full before the
+ * callback runs: if its query fails, no records or state for that
+ * conversation have been emitted, while earlier conversations' emissions
+ * stand. Errors from the callback itself propagate to the caller.
  */
-export async function fetchAndParseGmcliMessages(
-	invoke: GmcliInvoker = runGmcli,
+export async function streamGmcliConversations(
+	invoke: GmcliInvoker,
+	range: ArchiveScope,
+	onConversation: (
+		chat: ParsedGmcliChat,
+		messages: ParsedGmcliMessage[],
+	) => Promise<void>,
 ): Promise<GmcliFetchOutcome> {
-	const maxChats = resolveMaxChats();
-	const chatsListProbeLimit = maxChats + 1;
-
-	let chatsResult: GmcliResult;
-	try {
-		chatsResult = await invoke([
-			"--json",
-			"--full",
-			"chats",
-			"list",
-			"--limit",
-			String(chatsListProbeLimit),
-		]);
-	} catch (err) {
-		return classifyGmcliFetchError(err);
-	}
-
-	let chats: ParsedGmcliChat[];
-	try {
-		chats = parseGmcliChatsJson(chatsResult.stdout);
-	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return {
-			reason: "gmcli_schema_drift",
-			message,
-		};
-	}
-
-	const perChatLimit = resolveMessagesPerChatLimit();
-	// Sort by recency BEFORE slicing: a truncated run must keep the most
-	// recently active chats, not an arbitrary gmcli-response-order prefix
-	// (see sortChatsByRecency's doc comment).
-	const orderedChats = sortChatsByRecency(chats);
-	const boundedChats = orderedChats.slice(0, maxChats);
-	// `orderedChats.length` is bounded above by `chatsListProbeLimit`
-	// (`maxChats + 1`) — it is the true total ONLY when the archive has
-	// `maxChats` or fewer conversations. When the fetch itself returned the
-	// full `maxChats + 1` probe, the real total may be far larger; this
-	// connector deliberately does NOT claim to know the real total in that
-	// case (see the `chatsTruncated` result below), only that at least one
-	// conversation beyond `maxChats` exists.
-	const chatsTruncated = orderedChats.length > maxChats;
-
-	const parsed: ParsedGmcliMessage[] = [];
-	const truncatedChatIds: string[] = [];
-	for (const chat of boundedChats) {
-		let outcome: { messages: ParsedGmcliMessage[]; possiblyTruncated: boolean };
+	let chats: ParsedGmcliChat[] = [];
+	for (let limit = INITIAL_CHAT_PROBE; ; limit = growLimit(limit)) {
+		let result: GmcliResult;
 		try {
-			outcome = await fetchChatMessages(invoke, chat, perChatLimit);
+			result = await invoke([
+				"--json",
+				"--full",
+				"chats",
+				"list",
+				"--limit",
+				String(limit),
+			]);
 		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
+			return classifyGmcliFetchError(err);
+		}
+		try {
+			chats = parseGmcliChatsJson(result.stdout);
+		} catch (err) {
 			return {
-				reason: "gmcli_query_failed",
-				message,
+				reason: "gmcli_schema_drift",
+				message: err instanceof Error ? err.message : String(err),
 			};
 		}
-		parsed.push(...outcome.messages);
-		if (outcome.possiblyTruncated) {
-			truncatedChatIds.push(chat.id);
-		}
+		if (chats.length < limit) break;
 	}
 
-	// `orderedChats.length` here is exactly `chatsListProbeLimit`
-	// (`maxChats + 1`) whenever truncated — it is a LOWER BOUND on the real
-	// total, not the true count (see GmcliFetchOutcome's chatsTruncated doc).
+	for (const chat of sortChatsByRecency(chats)) {
+		let messages: ParsedGmcliMessage[];
+		try {
+			messages = await fetchChatMessages(invoke, chat, range);
+		} catch (err) {
+			return {
+				reason: "gmcli_query_failed",
+				message: err instanceof Error ? err.message : String(err),
+			};
+		}
+		await onConversation(chat, messages);
+	}
+	return {};
+}
 
-	return {
-		...(chatsTruncated
-			? {
-					chatsTruncated: {
-						atLeastTotalCount: orderedChats.length,
-						scannedCount: boundedChats.length,
-					},
-				}
-			: {}),
-		parsed,
-		truncated: truncatedChatIds,
-	};
+/** Fetch all local archive conversations, then read each message range. */
+export async function fetchAndParseGmcliMessages(
+	invoke: GmcliInvoker = runGmcli,
+	range: ArchiveScope = {},
+): Promise<GmcliFetchOutcome> {
+	const parsed: ParsedGmcliMessage[] = [];
+	const outcome = await streamGmcliConversations(
+		invoke,
+		range,
+		async (_chat, messages) => {
+			for (const row of messages) parsed.push(row);
+		},
+	);
+	if (outcome.reason) return outcome;
+	return { parsed };
 }
 
 // ─── Connector ─────────────────────────────────────────────────────────
 
 export type GmcliInvoker = (args: readonly string[]) => Promise<GmcliResult>;
 
-export async function collect({
-	state,
-	requested,
-	emit,
-	emitRecord,
-	progress,
-}: CollectContext): Promise<void> {
-	const outcome = await fetchAndParseGmcliMessages();
+export async function collect(
+	{ state, requested, emit, emitRecord, progress }: CollectContext,
+	invoke: GmcliInvoker = runGmcli,
+): Promise<void> {
+	const selection = requested.get("messages");
+	if (!selection) return;
+	const since =
+		selection.time_range?.since == null
+			? undefined
+			: Date.parse(selection.time_range.since);
+	const until =
+		selection.time_range?.until == null
+			? undefined
+			: Date.parse(selection.time_range.until);
+	const scope = {
+		...(since === undefined ? {} : { since }),
+		...(until === undefined ? {} : { until }),
+	};
+	const valid = (x: unknown): x is number =>
+		typeof x === "number" &&
+		Number.isSafeInteger(x) &&
+		Math.abs(x) < 8_640_000_000_000_000;
+	if (
+		(since !== undefined && !valid(since)) ||
+		(until !== undefined && !valid(until))
+	) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "messages",
+			reason: "gmcli_query_failed",
+			message: "The requested Google Messages time range could not be read.",
+		});
+		return;
+	}
+	// Stream conversation by conversation: each conversation's records
+	// are emitted, then a STATE covering exactly the records emitted so
+	// far, before the next conversation is even queried. The cursor is
+	// seeded from the prior STATE and grows during the run (carry-forward;
+	// pruning happens only at the end of a full scan), so each per-conversation STATE is a superset of the last
+	// and the runtime's last-wins projection keeps the furthest progress.
+	// If conversation N fails, conversations before N keep their records
+	// and saved progress, N emits nothing, and the next run resumes by
+	// re-reading the archive with those fingerprints already saved.
+	const cursor = openFingerprintCursor(state.messages);
+	let considered = 0;
+	let covered = 0;
+	let emitted = 0;
+	const outcome = await streamGmcliConversations(
+		invoke,
+		scope,
+		async (_chat, messages) => {
+			considered += messages.length;
+			let chatEmitted = 0;
+			for (const message of messages) {
+				const record = { ...message };
+				if (!validateRecord("messages", record).ok) {
+					continue;
+				}
+				covered += 1;
+				if (cursor.shouldEmit(record)) {
+					await emitRecord("messages", record);
+					emitted += 1;
+					chatEmitted += 1;
+				}
+			}
+			// Records always precede the STATE that covers them. A
+			// conversation with nothing new needs no STATE: the prior
+			// checkpoint already covers its unchanged records, and
+			// skipping it avoids re-serializing the whole fingerprint
+			// map for every unchanged conversation.
+			if (chatEmitted > 0) {
+				await emit({
+					type: "STATE",
+					stream: "messages",
+					cursor: { fingerprints: cursor.toState() },
+				});
+			}
+		},
+	);
 
 	if (outcome.reason) {
 		// outcome.reason/outcome.message are flat fields on GmcliFetchOutcome
@@ -761,58 +687,13 @@ export async function collect({
 			type: "SKIP_RESULT",
 			stream: "messages",
 			reason: outcome.reason,
-			message: outcome.message ?? outcome.reason,
+			message:
+				outcome.message ?? "Google Messages could not be read this time.",
 		});
 		return;
 	}
 
-	const parsed = outcome.parsed ?? [];
-	if (outcome.truncated && outcome.truncated.length > 0) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "messages",
-			reason: "gmcli_per_chat_limit_reached",
-			message: `${String(outcome.truncated.length)} conversation(s) reached the per-chat message limit; older history in those conversations was not fetched this run. Increase GMCLI_MESSAGES_PER_CHAT_LIMIT and re-run to fetch more.`,
-		});
-	}
-	// Whole conversations dropped by the GMCLI_MAX_CHATS cap are a distinct
-	// gap from a per-chat message-limit truncation above: those chats
-	// contributed ZERO messages this run, not a partial history. This must
-	// surface its own SKIP_RESULT — without it, a run that silently dropped
-	// entire conversations would look identical to one that scanned
-	// everything, and health/coverage could read complete when it is not.
-	// `reason` is a generic, connector-authored code (not gmcli jargon) so it
-	// can carry vetted end-user display copy from this connector's own
-	// manifest (`reason_display_messages`), never RI-side connector-specific
-	// copy. This does NOT claim historical convergence — it only says which
-	// chats were left unscanned this run and how to recover them.
-	// `atLeastTotalCount` is a lower bound (see GmcliFetchOutcome's doc
-	// comment) — the message is phrased "at least N", never a precise count,
-	// since the chats-list probe itself is bounded and cannot see past it.
-	if (outcome.chatsTruncated) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "messages",
-			reason: "gmcli_chat_scan_limit_reached",
-			message: `Only the ${String(outcome.chatsTruncated.scannedCount)} most recently active conversations were scanned this run; at least ${String(outcome.chatsTruncated.atLeastTotalCount)} conversation(s) exist in total. Increase GMCLI_MAX_CHATS and re-run to scan more.`,
-		});
-	}
-	if (!requested.has("messages")) {
-		return;
-	}
-
-	// Per-message-id content fingerprint, seeded from the prior run's
-	// STATE cursor (see the file header's STATE section). gmcli returns
-	// the same bounded per-conversation window every run (no server-side
-	// "since" cursor exists to narrow the re-fetch) — this gate is what
-	// stops that repeated fetch from re-emitting a RECORD for a message
-	// this run already durably queued in a prior run. A message whose
-	// fingerprint changed (or is new) is always emitted; `considered`/
-	// `covered` below still count every fetched message regardless of
-	// whether the gate emitted it, since a fetched-but-unchanged message
-	// was genuinely considered and is already durably covered from its
-	// prior emission.
-	const cursor = openFingerprintCursor(state.messages);
+	const parsed = { length: considered };
 
 	connectorDiagnostic("google_messages", "emit_started", {
 		phase: "emit",
@@ -826,19 +707,6 @@ export async function collect({
 	// drops a record that fails its shape check, so a message the validator
 	// rejects was weighed but never accounted for — counting it would let a
 	// schema drift that discards every message still report full coverage.
-	let covered = 0;
-	let emitted = 0;
-	for (const message of parsed) {
-		const record = { ...message };
-		if (!validateRecord("messages", record).ok) {
-			continue;
-		}
-		covered += 1;
-		if (cursor.shouldEmit(record)) {
-			await emitRecord("messages", record);
-			emitted += 1;
-		}
-	}
 	connectorDiagnostic("google_messages", "emit_finished", {
 		phase: "emit",
 		pass: "emit",
@@ -860,6 +728,15 @@ export async function collect({
 	// interruption between here and that commit leaves the prior
 	// checkpoint (or none, on a first run) in place rather than a
 	// checkpoint claiming coverage this run never durably queued.
+	// Only a full, unbounded scan where every record validated proves an
+	// unseen id is gone; prune then so the saved map tracks live messages.
+	if (
+		selection.time_range?.since == null &&
+		selection.time_range?.until == null &&
+		covered === considered
+	) {
+		cursor.dropUnseenIds();
+	}
 	await emit({
 		type: "STATE",
 		stream: "messages",
@@ -875,9 +752,6 @@ export async function collect({
 	// (its prior emission already durably queued it), but one the shape
 	// check rejects does not, because the runtime drops it. Counting both
 	// from `parsed.length` made a shortfall unreportable by construction.
-	// A truncated run's SKIP_RESULT (emitted above) already outranks this in
-	// the coverage precedence order, so this always-emit is safe even when
-	// the fetch was bounded.
 	await emitDetailCoverage(
 		{ emit },
 		{
