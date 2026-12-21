@@ -12,11 +12,18 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { META_RECORD_KEY_FIELDS } from "./index.ts";
-import { followingRecord, postRecord } from "./parsers.ts";
+import { followingRecord, postLikeRecords, postRecord } from "./parsers.ts";
+import { validateRecord } from "./schemas.ts";
 
 const manifest = JSON.parse(
 	readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
-) as { streams: { name: string; primary_key: string[] }[] };
+) as {
+	streams: {
+		name: string;
+		primary_key: string[];
+		schema: { properties: Record<string, { type: unknown }> };
+	}[];
+};
 
 test("profile enrichment does not certify missing counts as zero", async () => {
 	const { profileEnrichmentIsComplete } = await import("./parsers.ts");
@@ -74,4 +81,29 @@ test("following rows need both an identity and a visible username", () => {
 		followingRecord({ id: "fixture-id", username: "fixture-user" })?.id,
 		"fixture-id",
 	);
+});
+
+test("post_likes emitted key fields are strings matching the declaration", () => {
+	const stream = manifest.streams.find((s) => s.name === "post_likes");
+	assert.ok(stream);
+	for (const field of stream.primary_key) {
+		assert.equal(stream.schema.properties[field]?.type, "string", field);
+	}
+	const records = postLikeRecords({
+		node: {
+			id: "post1",
+			facepile_top_likers: [
+				{ id: "u1", username: "alice" },
+				{ id: "u2", username: "bob" },
+			],
+		},
+	});
+	assert.deepEqual(
+		records.map((record) => record.liker_ordinal),
+		["0", "1"],
+	);
+	for (const record of records) {
+		assert.equal(typeof record.liker_ordinal, "string");
+		assert.equal(validateRecord("post_likes", record).ok, true);
+	}
 });

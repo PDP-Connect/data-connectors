@@ -43,7 +43,19 @@ export interface DetailItem {
 	asin: string | null;
 	item_image_url: string | null;
 	name: string;
+	/** Counted units bought. A weighed item is one unit; see weight_quantity. */
 	quantity: number;
+	/** Amount paid for the whole line, as shown or implied; null when unknown. */
+	line_total?: string | null;
+	/** Price per weight_unit for items sold by weight; null otherwise. */
+	price_per_weight_unit?: string | null;
+	/** Weight bought (e.g. 1.5) for items sold by weight; null otherwise. */
+	weight_quantity?: number | null;
+	/** Unit weight_quantity is in (`lb`, `oz`, `kg`, `g`); null otherwise. */
+	weight_unit?: string | null;
+	/** ISO 4217 currency of the prices, from the store; null when unknown. */
+	currency?: string | null;
+
 	refund_status: string | null;
 	seller: string | null;
 	unit_price: string | null;
@@ -70,6 +82,17 @@ export interface MergedItem {
 	item_image_url?: string | null;
 	name: string;
 	quantity?: number | null;
+	/** Amount paid for the whole line, as shown or implied; null when unknown. */
+	line_total?: string | null;
+	/** Price per weight_unit for items sold by weight; null otherwise. */
+	price_per_weight_unit?: string | null;
+	/** Weight bought (e.g. 1.5) for items sold by weight; null otherwise. */
+	weight_quantity?: number | null;
+	/** Unit weight_quantity is in (`lb`, `oz`, `kg`, `g`); null otherwise. */
+	weight_unit?: string | null;
+	/** ISO 4217 currency of the prices, from the store; null when unknown. */
+	currency?: string | null;
+
 	refund_status?: string | null;
 	seller?: string | null;
 	unit_price?: string | null;
@@ -111,9 +134,21 @@ export interface OrderItemRecord {
 	order_date: string;
 	order_id: string;
 	quantity: number;
+	/** Amount paid for the whole line; null when the page does not show or imply it. */
+	line_total: string | null;
+	line_total_cents: number | null;
+	/** Price per weight_unit for items sold by weight; null otherwise. */
+	price_per_weight_unit: string | null;
+	price_per_weight_unit_cents: number | null;
+	/** Weight bought (e.g. 1.5) for items sold by weight; null otherwise. */
+	weight_quantity: number | null;
+	weight_unit: string | null;
+	/** ISO 4217 currency of the prices, from the store; null when unknown. */
+	currency: string | null;
 	refund_status: string | null;
 	returned: boolean;
 	seller: string | null;
+	/** Price of one counted unit; null when it cannot be derived without guessing. */
 	unit_price: string | null;
 	unit_price_cents: number | null;
 	url: string | null;

@@ -55,8 +55,6 @@ import {
 	AMAZON_NO_ORDERS_TEXT_PATTERN,
 	AMAZON_WALK_BUDGET_MS,
 	AMAZON_WALK_PAGE_BUDGET,
-	LIST_PAGE_READY_SELECTOR,
-	LIST_PAGE_WAIT_MS,
 	type AmazonRecoveryClass,
 	applyYearCompletionState,
 	buildOrderDetailGap,
@@ -65,11 +63,16 @@ import {
 	classifyDetailOutcome,
 	classifyEmptyListPageDiagnostics,
 	collectAmazonProfile,
+	decodeHydrationEvidence,
 	detailPaceMs,
 	type EmitDeps,
 	emitOrderAndItems,
 	emitOrderItemsCoverage,
 	emitOrdersCoverage,
+	encodeHydrationEvidence,
+	ITEM_PRICE_EPOCH,
+	LIST_PAGE_READY_SELECTOR,
+	LIST_PAGE_WAIT_MS,
 	listSurfaceFingerprint,
 	newOrderItemsCoverage,
 	newOrdersCoverage,
@@ -86,6 +89,7 @@ import {
 	recoverPendingOrderItemDetailGaps,
 	recoverPendingOrderItemDetailGapsBeforeForwardRun,
 	redactAmazonListPageDiagnostics,
+	reopenYearsForItemPriceReplay,
 	runYear,
 	safeUrlPath,
 	scrapeListPage,
@@ -2375,7 +2379,7 @@ test("processListOrder: a genuinely new detail hydration adds the order id to hy
 	);
 	assert.equal(
 		hydratedOrders.get("ord-new"),
-		expectedFingerprint,
+		encodeHydrationEvidence(expectedFingerprint),
 		"a real hydration this run joins the durable known-hydrated map, keyed to the list surface observed THIS run",
 	);
 });
@@ -4174,4 +4178,135 @@ test("collectAmazonProfile: a page-read failure emits SKIP_RESULT with zero cove
 		assert.equal(coverage.considered, 1);
 		assert.equal(coverage.covered, 0);
 	}
+});
+
+// ── Item prices: re-reading orders hydrated before the price fields ─────
+//
+// Before item prices were corrected, the Whole Foods in-store ("fopo") and
+// grocery ("ufpo") detail pages produced wrong unit prices and counts. State
+// does not say which page shape an order came from, so an order hydrated
+// before the change is re-read once only when its list card reads as Whole
+// Foods or grocery; ordinary orders keep their evidence.
+
+const WHOLE_FOODS_CARD = {
+	deliveryStatus: "Purchased at Whole Foods Market",
+	items: [
+		{
+			asin: "B01FOPO001",
+			name: "Fictional Market Apples",
+			url: "https://www.amazon.com/dp/B01FOPO001",
+		},
+	],
+};
+
+test("processListOrder: an order hydrated before item prices were corrected, from a Whole Foods card, is read once more into its existing ids", async () => {
+	const listOrder = makeListOrder({
+		orderId: "ord-fopo-old",
+		...WHOLE_FOODS_CARD,
+	});
+	const emittedAt = "2026-04-22T12:00:00.000Z";
+	const legacyEvidence = listSurfaceFingerprint(
+		listOrder,
+		orderDateFor(listOrder),
+		emittedAt,
+	);
+	const hydratedOrders = new Map([["ord-fopo-old", legacyEvidence]]);
+	const coverage = newOrderItemsCoverage();
+	const { deps, emitted } = makeRecordingDeps({
+		emittedAt,
+		hydratedOrders,
+		orderItemsCoverage: coverage,
+	});
+	const page = makeDetailPageStub(
+		readFileSync(AMAZON_FOPO_DETAIL_FIXTURE, "utf8"),
+		"https://www.amazon.com/fopo/order-details/ref=ppx_hzod_rd_dt_b_fresh_fopo_rd?_encoding=UTF8&orderID=fixture",
+	);
+
+	await processListOrder(page, deps, makeRunFlags(), listOrder);
+
+	const apples = emitted.find(
+		(r) => r.stream === "order_items" && r.data.asin === "B01FOPO001",
+	);
+	assert.ok(apples, "the order is read again");
+	assert.equal(
+		apples.data.id,
+		"ord-fopo-old|B01FOPO001",
+		"into its existing id",
+	);
+	assert.equal(apples.data.quantity, 1);
+	assert.equal(apples.data.weight_quantity, 1.5);
+	assert.equal(apples.data.unit_price, null);
+	assert.deepEqual(coverage.hydrated, ["ord-fopo-old"]);
+
+	// Hydrated under the current parser now: the next run leaves it alone.
+	const second = makeRecordingDeps({
+		emittedAt,
+		hydratedOrders,
+		orderItemsCoverage: newOrderItemsCoverage(),
+	});
+	await processListOrder(
+		NEVER_CALLED_PAGE,
+		second.deps,
+		makeRunFlags(),
+		listOrder,
+	);
+	assert.deepEqual(second.emitted, []);
+});
+
+test("processListOrder: an ordinary order hydrated before item prices were corrected is not read again", async () => {
+	const listOrder = makeListOrder({ orderId: "ord-regular-old" });
+	const emittedAt = "2026-04-22T12:00:00.000Z";
+	const hydratedOrders = new Map([
+		[
+			"ord-regular-old",
+			listSurfaceFingerprint(listOrder, orderDateFor(listOrder), emittedAt),
+		],
+	]);
+	const { deps, emitted } = makeRecordingDeps({
+		emittedAt,
+		hydratedOrders,
+		orderItemsCoverage: newOrderItemsCoverage(),
+	});
+	await processListOrder(NEVER_CALLED_PAGE, deps, makeRunFlags(), listOrder);
+	assert.deepEqual(emitted, []);
+});
+
+test("reopenYearsForItemPriceReplay: an old frozen year is listed again once, and only while older evidence exists", () => {
+	const years = {
+		"2019": {
+			frozen: true,
+			last_scraped: "2024-01-01T00:00:00Z",
+			order_count: 12,
+		},
+		"2024": {
+			frozen: false,
+			last_scraped: "2026-12-01T00:00:00Z",
+			order_count: 3,
+		},
+	};
+	const older = new Map([["ord-1", "fp-old"]]);
+	const reopened = reopenYearsForItemPriceReplay(years, older, undefined);
+	assert.deepEqual(reopened.reopened.sort(), [2019, 2024]);
+	assert.equal(reopened.years["2019"]?.frozen, false);
+	assert.equal(reopened.years["2019"]?.last_scraped, "");
+	assert.equal(
+		reopened.years["2019"]?.order_count,
+		12,
+		"the count that proves the year has orders is kept",
+	);
+	// a cursor already under the current epoch is left alone
+	assert.deepEqual(
+		reopenYearsForItemPriceReplay(years, older, ITEM_PRICE_EPOCH).reopened,
+		[],
+	);
+	// no older evidence at all: nothing to replay
+	const current = new Map([["ord-1", encodeHydrationEvidence("fp")]]);
+	assert.deepEqual(
+		reopenYearsForItemPriceReplay(years, current, undefined).reopened,
+		[],
+	);
+	assert.deepEqual(decodeHydrationEvidence(encodeHydrationEvidence("fp")), {
+		currentEpoch: true,
+		fingerprint: "fp",
+	});
 });

@@ -84,8 +84,9 @@ function startPagedServer(
 	pageForStartIndex: (
 		startIndex: number,
 		libraryId: string,
+		params: URLSearchParams,
 	) => {
-		items: { Id: string; Name: string }[];
+		items: ({ Id: string; Name: string } & Record<string, unknown>)[];
 		total: number;
 		raw?: string;
 	},
@@ -138,6 +139,7 @@ function startPagedServer(
 				const { items, total, raw } = pageForStartIndex(
 					startIndex,
 					url.searchParams.get("ParentId") ?? "",
+					url.searchParams,
 				);
 				res.writeHead(200);
 				res.end(
@@ -220,7 +222,7 @@ test("regression: two distinct full pages of equal size must succeed (normal pag
 	}
 });
 
-test("regression: repeated identical page must fail (pagination doesn't advance)", async () => {
+test("regression: repeated identical page ends incomplete and retryable", async () => {
 	const server = await startPagedServer(() => ({
 		// Always return the SAME 100 items regardless of StartIndex; claims a huge total.
 		items: Array.from({ length: 100 }, (_, i) => ({
@@ -232,24 +234,20 @@ test("regression: repeated identical page must fail (pagination doesn't advance)
 	const baseUrl = await server.url;
 
 	try {
-		let threwError = false;
-		let errorMsg = "";
-
-		const { ctx } = makeContext({
+		const { ctx, messages } = makeContext({
 			credentials: { base_url: baseUrl, secret: "test-key" },
 			streams: [{ name: "items" }],
 		});
 
-		await collect(ctx).catch((e) => {
-			threwError = true;
-			errorMsg = (e as any).message || String(e);
-		});
+		await collect(ctx);
 
-		assert.ok(threwError, "Must fail when pagination returns identical pages");
-		assert.ok(
-			errorMsg.includes("non_advancing"),
-			`Expected non-advancing error, got: ${errorMsg}`,
-		);
+		const { state, skip } = itemsStateOrSkip(messages);
+		assert.equal(state, false);
+		assert.ok(skip?.type === "SKIP_RESULT");
+		assert.deepEqual(skip.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
 	} finally {
 		await server.stop();
 	}
@@ -314,8 +312,8 @@ test("regression: distinct pages that happen to share a first item ID must still
 		const itemRecords = records.filter((r) => r.stream === "items");
 		assert.equal(
 			itemRecords.length,
-			1000,
-			`Should emit all 1000 items, got ${itemRecords.length}`,
+			999,
+			`Should emit each distinct item once (the shared first item is one item), got ${itemRecords.length}`,
 		);
 		const coverage = messages.find(
 			(
@@ -363,7 +361,7 @@ test("a short library keeps items partial even when another returns extra IDs", 
 		await collect(ctx);
 		assert.deepEqual(
 			records.map(({ data }) => data.id),
-			["a", "a", "b", "c"],
+			["a", "b", "c"],
 		);
 		assert.ok(
 			messages.every(
@@ -518,4 +516,225 @@ test("malformed Jellyfin sign-in sends credentials once and is not retryable", a
 	});
 	assert.equal(fetch.mock.callCount(), 1);
 	assert.ok(!messages.some((message) => message.type === "STATE"));
+});
+
+function itemsStateOrSkip(messages: readonly EmittedMessage[]) {
+	return {
+		state: messages.some((m) => m.type === "STATE" && m.stream === "items"),
+		skip: messages.find(
+			(m) => m.type === "SKIP_RESULT" && m.stream === "items",
+		),
+	};
+}
+
+test("a total that grows with every page ends at the first page's bound and is retryable", async () => {
+	let requests = 0;
+	const server = await startPagedServer((offset) => {
+		requests += 1;
+		// One item per page; the total is always one past what has been read.
+		// After 30 requests the fake server gives up so a loop cannot hang.
+		return {
+			items: [{ Id: `i${offset}`, Name: `i${offset}` }],
+			total: requests > 30 ? offset + 1 : offset + 2,
+		};
+	});
+	try {
+		const { ctx, messages, records } = makeContext({
+			credentials: { base_url: await server.url, secret: "synthetic-test-key" },
+			streams: [{ name: "items" }],
+		});
+		await collect(ctx);
+		assert.equal(requests, 2, "stops at the first page's total of 2");
+		assert.equal(records.length, 2);
+		const { state, skip } = itemsStateOrSkip(messages);
+		assert.equal(state, false, "growth must not earn a checkpoint");
+		assert.ok(skip?.type === "SKIP_RESULT");
+		assert.deepEqual(skip.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
+	} finally {
+		await server.stop();
+	}
+});
+
+test("pages that alternate between two item sets end incomplete and retryable", async () => {
+	let requests = 0;
+	const server = await startPagedServer((offset) => {
+		requests += 1;
+		if (requests > 40) {
+			return { items: [], total: 0 };
+		}
+		return {
+			items: [{ Id: offset % 2 === 0 ? "A" : "B", Name: "x" }],
+			total: 1000 + requests,
+		};
+	});
+	try {
+		const { ctx, messages } = makeContext({
+			credentials: { base_url: await server.url, secret: "synthetic-test-key" },
+			streams: [{ name: "items" }],
+		});
+		await collect(ctx).catch(() => undefined);
+		assert.ok(requests <= 4, `walk must end at the repeat, made ${requests}`);
+		const { state, skip } = itemsStateOrSkip(messages);
+		assert.equal(state, false);
+		assert.ok(skip?.type === "SKIP_RESULT");
+		assert.deepEqual(skip.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
+	} finally {
+		await server.stop();
+	}
+});
+
+test("an item two libraries disagree on is saved the same whichever library the server lists first", async () => {
+	async function run(order: readonly string[]) {
+		const server = await startPagedServer(
+			(_offset, libraryId) => ({
+				items: [
+					{
+						Id: "m1",
+						Name: "Movie",
+						ParentId: libraryId === "lib-a" ? "folder-a" : "folder-b",
+					},
+				],
+				total: 1,
+			}),
+			{ libraryIds: order },
+		);
+		try {
+			const { ctx, records } = makeContext({
+				credentials: {
+					base_url: await server.url,
+					secret: "synthetic-test-key",
+				},
+				streams: [{ name: "items" }],
+			});
+			await collect(ctx);
+			return records.filter((r) => r.stream === "items").at(-1)?.data;
+		} finally {
+			await server.stop();
+		}
+	}
+	const ab = await run(["lib-a", "lib-b"]);
+	const ba = await run(["lib-b", "lib-a"]);
+	assert.deepEqual(ab, ba);
+	assert.equal(ab?.parent_id, "folder-a");
+});
+
+test("the item listing asks for ParentId, which a server only sends on request", async () => {
+	const server = await startPagedServer((_offset, _lib, params) => ({
+		items: [
+			{
+				Id: "ep1",
+				Name: "Episode",
+				...((params.get("Fields") ?? "").split(",").includes("ParentId")
+					? { ParentId: "season-1" }
+					: {}),
+			},
+		],
+		total: 1,
+	}));
+	try {
+		const { ctx, records } = makeContext({
+			credentials: { base_url: await server.url, secret: "synthetic-test-key" },
+			streams: [{ name: "items" }],
+		});
+		await collect(ctx);
+		assert.equal(records.at(-1)?.data.parent_id, "season-1");
+	} finally {
+		await server.stop();
+	}
+});
+
+async function runItemsWalk(
+	page: (offset: number) => {
+		items: { Id: string; Name: string }[];
+		total: number;
+	},
+) {
+	const server = await startPagedServer((offset) => page(offset));
+	try {
+		const { ctx, messages } = makeContext({
+			credentials: { base_url: await server.url, secret: "synthetic-test-key" },
+			streams: [{ name: "items" }],
+		});
+		let threw: string | undefined;
+		await collect(ctx).catch((e) => {
+			threw = String((e as Error).message ?? e);
+		});
+		const coverage = messages.find(
+			(m) => m.type === "DETAIL_COVERAGE" && m.stream === "items",
+		);
+		return {
+			threw,
+			coverage:
+				coverage?.type === "DETAIL_COVERAGE"
+					? { considered: coverage.considered, covered: coverage.covered }
+					: undefined,
+			...itemsStateOrSkip(messages),
+		};
+	} finally {
+		await server.stop();
+	}
+}
+
+const A = { Id: "A", Name: "A" };
+const B = { Id: "B", Name: "B" };
+
+for (const [name, deleted] of [
+	["an item not yet read is deleted", "C"],
+	["an item already read is deleted", "A"],
+] as const) {
+	test(`${name} while the library is read: the walk ends incomplete and retryable with no checkpoint`, async () => {
+		// A server lists [A, B, C]; after the first page the item named here is
+		// deleted. The replies are the same either way: [] at offset 2 with a
+		// total of 2. Deleting A moves the unread C to offset 1, behind the
+		// offset, so a lower total cannot prove that C was read.
+		let inventory = [A, B, { Id: "C", Name: "C" }];
+		const run = await runItemsWalk((offset) => {
+			const items = inventory.slice(offset, offset + 2);
+			const reply = { items, total: inventory.length };
+			if (offset === 0) {
+				inventory = inventory.filter((item) => item.Id !== deleted);
+			}
+			return reply;
+		});
+		assert.equal(run.threw, undefined);
+		assert.equal(run.state, false);
+		assert.ok(run.skip?.type === "SKIP_RESULT");
+		assert.deepEqual(run.skip.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
+		// The first page said 3 items; a shrunken total never lowers that
+		// denominator, so two items read of three reported is not complete.
+		assert.deepEqual(run.coverage, { considered: 3, covered: 2 });
+	});
+}
+
+test("a library that shrinks and leaves a real gap ends incomplete and retryable with no checkpoint", async () => {
+	const run = await runItemsWalk((offset) =>
+		offset === 0 ? { items: [A, B], total: 4 } : { items: [], total: 3 },
+	);
+	assert.equal(run.threw, undefined);
+	assert.equal(run.state, false);
+	assert.ok(run.skip?.type === "SKIP_RESULT");
+	assert.deepEqual(run.skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
+});
+
+test("an identical page at the next offset ends incomplete and retryable with no checkpoint", async () => {
+	const run = await runItemsWalk(() => ({ items: [A, B], total: 3 }));
+	assert.equal(run.threw, undefined);
+	assert.equal(run.state, false);
+	assert.ok(run.skip?.type === "SKIP_RESULT");
+	assert.deepEqual(run.skip.recovery_hint, {
+		action: "retry_by_runtime",
+		retryable: true,
+	});
 });
