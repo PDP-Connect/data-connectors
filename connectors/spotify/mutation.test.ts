@@ -195,8 +195,8 @@ test("bounded Spotify streams emit typed gaps and never claim full-scan STATE", 
 		gaps.map((message) => message.type === "SKIP_RESULT" ? [message.stream, message.reason] : null),
 		[
 			["recently_played_contexts", "spotify_recent_context_boundary_unverified"],
-			["top_artists", "spotify_ranked_list_capped"],
-			["top_tracks", "spotify_ranked_list_capped"],
+			["top_artists", "spotify_ranked_list_partial_deferred"],
+			["top_tracks", "spotify_ranked_list_partial_deferred"],
 		],
 	);
 	assert.deepEqual(
@@ -287,7 +287,7 @@ test("ranked-list query hash is discovered, a short page continues to the report
 	assert.deepEqual(selfCoverage(result.messages, "top_artists"), [{ considered: 6, covered: 6, whole: false }]);
 });
 
-test("a ranking whose total is above the 100-row bound stays capped", async () => {
+test("a ranking whose total is above 100 rows is read to its total", async () => {
 	const result = await collectWithInPageFetch(["top_artists"], (_operationName, variables) => {
 		const { offset, limit } = variables.topArtistsInput as { offset: number; limit: number };
 		const items = Array.from({ length: limit }, (_, index) => ({
@@ -295,8 +295,14 @@ test("a ranking whose total is above the 100-row bound stays capped", async () =
 		}));
 		return { data: { me: { profile: { topArtists: { items, totalCount: 150 } } } } };
 	});
-	assert.equal(result.messages.some((message) => message.type === "STATE" && message.stream === "top_artists"), false);
-	assert.ok(result.messages.some((message) => message.type === "SKIP_RESULT" && message.reason === "spotify_ranked_list_capped"));
+	const state = result.messages.find((message) => message.type === "STATE" && message.stream === "top_artists");
+	assert.deepEqual(state?.type === "STATE" ? (state.cursor as { completion: unknown }).completion : undefined, {
+		operation: "userTopContent",
+		rows: 300,
+		total: 300,
+		time_ranges: ["short_term", "long_term"],
+	});
+	assert.equal(result.messages.some((message) => message.type === "SKIP_RESULT"), false);
 	assert.deepEqual(selfCoverage(result.messages, "top_artists").map((report) => report.whole), [false]);
 });
 
