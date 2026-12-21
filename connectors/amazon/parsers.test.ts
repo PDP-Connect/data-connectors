@@ -601,6 +601,36 @@ test("parseOrderDetailDom: fopo Whole Foods detail fixture parses alternate deta
 	assert.equal(counted.quantity, 2);
 });
 
+for (const linked of [false, true]) {
+	test(`fopo distinguishes real quantity from Qty in ${linked ? "a linked title" : "an unlinked title"}`, () => {
+		const base = readFixture("order-detail-fopo-minimal.html");
+		const title = "Qty: 12 Bulk Peaches";
+		const label = `<span class="a-size-small">${title}</span>`;
+		const itemTitle = linked ? `<a href="/dp/B02FOPO002">${label}</a>` : label;
+		const html = base
+			.replace(
+				'<span class="a-size-small">Fictional Bulk Peaches</span>',
+				itemTitle,
+			)
+			.replace(
+				/(<div class="a-column a-span2 a-span-last">\s*<div class="a-section a-text-right">\s*<span class="a-size-small">\$6\.00<\/span>)/,
+				'</div><div class="a-row a-spacing-none">$1',
+			)
+			.replace(
+				'<span class="a-size-small">Qty: 2</span>',
+				'<span class="a-size-small">Package says Qty: 12</span></div><div class="a-row a-spacing-none"><span class="a-size-small">Qty: 2</span>',
+			);
+		assert.notEqual(html, base);
+		const item = parseOrderDetailDom(html)?.items.find(
+			(value) => value.name === title,
+		);
+		assert.ok(item);
+		assert.equal(item.quantity, 2);
+		assert.equal(item.unit_price, "$3.00");
+		assert.equal(item.line_total, "$6.00");
+	});
+}
+
 test("parseOrderDetailDom: ufpo grocery detail fixture parses current alternate detail shape", () => {
 	const html = readFixture("order-detail-ufpo-minimal.html");
 	const d = parseOrderDetailDom(html);
