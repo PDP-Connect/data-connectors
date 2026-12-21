@@ -11,7 +11,9 @@ import { result, tally } from "./measure-kits.mjs";
 const record = (verdict, role = "source-declaration", id = "4.6-3") => ({ id, role, verdict });
 const json = (path, value) => writeFileSync(path, JSON.stringify(value));
 
-function fixture(t, { before, rows, exit = 2, complete = true, writeReceipt = true, writeRows = true }) {
+const SUITE = "a".repeat(40);
+
+function fixture(t, { before, rows, exit = 2, complete = true, writeReceipt = true, writeRows = true, suite = SUITE, baselineSuite = SUITE, extra = {} }) {
   const root = mkdtempSync(join(tmpdir(), "connector-baseline-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
   const kits = join(root, "kits"), parts = join(root, "parts");
@@ -22,8 +24,8 @@ function fixture(t, { before, rows, exit = 2, complete = true, writeReceipt = tr
   mkdirSync(dir, { recursive: true });
   json(join(kits, "plan.json"), plan);
   const baseline = join(root, "baseline.json");
-  json(baseline, { format: baselineFormat, sourceRun: "123", connectors: before === undefined ? {} : { ical: before } });
-  if (writeReceipt) json(join(dir, "receipt.json"), { name: "ical", exit, complete, counts: tally(rows) });
+  json(baseline, { format: baselineFormat, sourceRun: "123", suite: baselineSuite, connectors: { ...(before === undefined ? {} : { ical: before }), ...extra } });
+  if (writeReceipt) json(join(dir, "receipt.json"), { name: "ical", exit, complete, counts: tally(rows), receipt: { suite } });
   if (writeRows) json(join(dir, "records.json"), { rows });
   return { plan, root, parts, run: () => {
     const previous = process.env.GITHUB_STEP_SUMMARY;
@@ -108,4 +110,16 @@ test("maintainer records only complete evidence and never overwrites a baseline"
   const missing = join(root, "not-created.json");
   assert.throws(() => recordBaseline(connectorOutputs(plan, missing), missing, "123"), /missing receipt/u);
   assert.throws(() => readFileSync(missing), { code: "ENOENT" });
+});
+
+test("a baseline connector that is no longer measured is red", (t) => {
+  const { status, text } = fixture(t, { before: [record("pass")], rows: [record("pass")], extra: { steam: [record("pass")] } }).run();
+  assert.notEqual(status, 0);
+  assert.match(text, /steam: in the baseline but not measured/u);
+});
+
+test("a baseline from another suite revision is refused", (t) => {
+  const { status, text } = fixture(t, { before: [record("pass")], rows: [record("pass")], baselineSuite: "b".repeat(40) }).run();
+  assert.notEqual(status, 0);
+  assert.match(text, /record a new baseline with the pin change/u);
 });

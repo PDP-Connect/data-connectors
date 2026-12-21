@@ -1,6 +1,7 @@
 {
   "format": "connector-conformance-baseline/v1",
   "sourceRun": "50728297055",
+  "suite": "b45b5f08cfc81e353ea83111e79b61ea413b7dfe",
   "connectors": {
     "amazon": [
       {

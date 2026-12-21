@@ -72,12 +72,16 @@ function recordsFor(rows) {
 export function recordBaseline(outputs, destination, sourceRun) {
   if (!/^[0-9]+$/u.test(sourceRun ?? "")) throw new Error("expected the GitHub Actions source run ID");
   const entries = [];
-  for (const [name, { records, reason }] of [...outputs].sort()) {
+  const suites = new Set();
+  for (const [name, { receipt, records, reason }] of [...outputs].sort()) {
     if (!records) throw new Error(name + ": " + reason);
+    suites.add(receipt?.receipt?.suite);
     entries.push([name, recordsFor([...records].filter(([, verdict]) => baselineVerdicts.has(verdict)))]);
   }
+  const [suite] = suites;
+  if (suites.size !== 1 || !/^[0-9a-f]{40}$/u.test(suite ?? "")) throw new Error("receipts must name one suite revision");
   writeFileSync(destination, JSON.stringify({
-    format: baselineFormat, sourceRun, connectors: Object.fromEntries(entries),
+    format: baselineFormat, sourceRun, suite, connectors: Object.fromEntries(entries),
   }, null, 2) + "\n", { flag: "wx" });
 }
 
@@ -87,6 +91,15 @@ export function compareToBaseline(outputs, baseline) {
     throw new Error("invalid connector baseline format");
   }
   const errors = [], regressions = [], gains = [], knownFails = [];
+  // A baseline from another suite revision has another record set: record a new one with the pin change.
+  for (const [name, { receipt }] of outputs) {
+    const suite = receipt?.receipt?.suite;
+    if (suite && suite !== baseline.suite) errors.push(name + ": measured by suite " + suite + ", baseline is from " + (baseline.suite ?? "no recorded suite") + "; record a new baseline with the pin change");
+  }
+  // A connector dropped from the plan must not take its passes with it unnoticed.
+  for (const name of Object.keys(baseline.connectors)) {
+    if (!outputs.has(name)) errors.push(name + ": in the baseline but not measured; retire it by recording a new baseline");
+  }
   for (const [name, { records, reason }] of outputs) {
     if (!Object.hasOwn(baseline.connectors, name)) errors.push(name + ": no committed baseline row");
     if (!records) errors.push(name + ": " + reason);
