@@ -382,3 +382,91 @@ test("anonymous records (no id) emit unconditionally and do not touch the cursor
 		"stale prior ID pruned despite id-less emits",
 	);
 });
+
+for (const stream of FINGERPRINTED_STREAMS) {
+	test(`narrow then wide: a ${stream} record the selection leaves out arrives once it is included`, async () => {
+		const prior = (state: Record<string, string>) =>
+			({ [stream]: state }) as Partial<
+				Record<(typeof FINGERPRINTED_STREAMS)[number], Record<string, string>>
+			>;
+		const kept = { id: "A1", name: "kept" };
+		const skipped = { id: "B2", name: "skipped" };
+
+		// Narrow run: the runtime withholds B2, so only A1 is delivered.
+		const narrow = makeHarness({}, [stream]);
+		narrow.deps.isRecordSelected = (_stream, record) => record.id !== "B2";
+		await emitWithFingerprint(narrow.deps, stream, kept);
+		await emitWithFingerprint(narrow.deps, stream, skipped);
+		const delivered = narrow.emitted.filter((e) => e.data.id !== "B2");
+		assert.deepEqual(
+			delivered.map((e) => e.data.id),
+			["A1"],
+			`${stream}: narrow run delivers only the selected record`,
+		);
+		pruneRequested(narrow);
+		const narrowState = narrow.cursors.get(stream)?.toState() ?? {};
+		assert.deepEqual(
+			Object.keys(narrowState),
+			["A1"],
+			`${stream}: withheld record leaves no fingerprint behind`,
+		);
+
+		// Wide run, unchanged source: B2 arrives, A1 is not sent again.
+		const wide = makeHarness(prior(narrowState), [stream]);
+		await emitWithFingerprint(wide.deps, stream, kept);
+		await emitWithFingerprint(wide.deps, stream, skipped);
+		assert.deepEqual(
+			wide.emitted.map((e) => e.data.id),
+			["B2"],
+			`${stream}: widened run delivers the skipped record once only`,
+		);
+		pruneRequested(wide);
+		const wideState = wide.cursors.get(stream)?.toState() ?? {};
+
+		// A further wide run sends nothing again.
+		const again = makeHarness(prior(wideState), [stream]);
+		await emitWithFingerprint(again.deps, stream, kept);
+		await emitWithFingerprint(again.deps, stream, skipped);
+		assert.equal(
+			again.emitted.length,
+			0,
+			`${stream}: steady state re-emits nothing`,
+		);
+	});
+}
+
+test("delivered, then narrow with a change, then wide: the older fingerprint is kept, not pruned or refreshed", async () => {
+	const kept = { id: "A1", name: "kept" };
+	const before = { id: "B2", name: "before" };
+	const after = { id: "B2", name: "after" };
+
+	const wide = makeHarness({}, ["users"]);
+	await emitWithFingerprint(wide.deps, "users", kept);
+	await emitWithFingerprint(wide.deps, "users", before);
+	pruneRequested(wide);
+	const deliveredState = wide.cursors.get("users")?.toState() ?? {};
+
+	// Narrow run: B2 changed at the source but is outside the selection.
+	const narrow = makeHarness({ users: deliveredState }, ["users"]);
+	narrow.deps.isRecordSelected = (_stream, record) => record.id !== "B2";
+	await emitWithFingerprint(narrow.deps, "users", kept);
+	await emitWithFingerprint(narrow.deps, "users", after);
+	pruneRequested(narrow);
+	const narrowState = narrow.cursors.get("users")?.toState() ?? {};
+	assert.equal(
+		narrowState.B2,
+		deliveredState.B2,
+		"withheld record keeps its older fingerprint through the prune",
+	);
+	assert.equal(narrowState.A1, deliveredState.A1);
+
+	// Wide again: the change that happened while narrow now arrives once.
+	const widened = makeHarness({ users: narrowState }, ["users"]);
+	await emitWithFingerprint(widened.deps, "users", kept);
+	await emitWithFingerprint(widened.deps, "users", after);
+	assert.deepEqual(
+		widened.emitted.map((e) => e.data.id),
+		["B2"],
+		"changed-while-narrow record arrives on widening, kept record does not repeat",
+	);
+});

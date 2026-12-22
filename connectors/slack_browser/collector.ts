@@ -48,6 +48,7 @@
 
 import type { ZodType } from "zod";
 import {
+	type BrowserCollectContext,
 	buildFullScanCoverageMessage,
 	type DetailGapStartEntry,
 	type EmittedMessage,
@@ -177,6 +178,12 @@ export interface SlackBrowserCollectContext {
 	emit: (msg: EmittedMessage) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	emittedAt: string;
+	/**
+	 * The runtime's selection predicate: `false` means the grant leaves
+	 * this record out and the runtime will withhold it. Such a record is
+	 * handed over without being fingerprinted (see `emitFingerprinted`).
+	 */
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>;
 	/** The next page of pending detail gaps; absent when the host offers none. */
 	requestDetailGapPage?: (req?: {
@@ -413,12 +420,101 @@ function searchDay(seconds: number): string {
 	return new Date(seconds * 1000).toISOString().slice(0, 10);
 }
 
+/**
+ * A fingerprint cursor that also remembers records the runtime withheld
+ * this run. A withheld record must leave no new fingerprint — or a later
+ * sync that includes it would skip it as already sent — but an older
+ * fingerprint it already had must survive the end-of-run prune: the record
+ * did not vanish from the source, it was only outside this run's
+ * selection, and pruning it would re-send an already delivered record
+ * unchanged when the selection widens again.
+ */
+interface WithheldAwareCursor extends FingerprintCursor {
+	withhold: (record: RecordData) => void;
+}
+
+const withheldAwareCursors = new WeakSet<FingerprintCursor>();
+
+function recordId(record: RecordData): string | null {
+	if (record.id === null || record.id === undefined) {
+		return null;
+	}
+	const id = String(record.id);
+	return id.length === 0 ? null : id;
+}
+
+function wrapWithheldAware(cursor: FingerprintCursor): WithheldAwareCursor {
+	const withheld = new Map<string, string>();
+	const noted = new Set<string>();
+	const mergedState = (): Record<string, string> => ({
+		...Object.fromEntries(withheld),
+		...cursor.toState(),
+	});
+	const wrapped: WithheldAwareCursor = {
+		withhold(record: RecordData): void {
+			const id = recordId(record);
+			if (id === null || noted.has(id)) {
+				return;
+			}
+			const prior = cursor.priorFingerprint(id);
+			if (prior !== undefined) {
+				withheld.set(id, prior);
+			}
+		},
+		shouldEmit(record: RecordData): boolean {
+			const id = recordId(record);
+			if (id !== null) {
+				noted.add(id);
+				withheld.delete(id);
+			}
+			return cursor.shouldEmit(record);
+		},
+		priorFingerprint: (id: string) => cursor.priorFingerprint(id),
+		dropUnseenIds: () => cursor.dropUnseenIds(),
+		toState: mergedState,
+		size: () => Object.keys(mergedState()).length,
+	};
+	withheldAwareCursors.add(wrapped);
+	return wrapped;
+}
+
+/**
+ * Note a withheld record on its stream's cursor, wrapping the cursor on
+ * first use so the prune and STATE write keep any older fingerprint.
+ */
+function withholdUnselected(
+	run: Run,
+	stream: FingerprintedStream,
+	cursor: FingerprintCursor,
+	record: RecordData,
+): void {
+	if (!withheldAwareCursors.has(cursor)) {
+		const wrapped = wrapWithheldAware(cursor);
+		run.cursors.set(stream, wrapped);
+		wrapped.withhold(record);
+		return;
+	}
+	(cursor as WithheldAwareCursor).withhold(record);
+}
+
 async function emitFingerprinted(
 	run: Run,
 	stream: FingerprintedStream,
 	record: RecordData,
 ): Promise<void> {
 	const cursor = run.cursors.get(stream);
+	// The runtime withholds a record the grant leaves out. Hand it over
+	// without fingerprinting it, or a later sync that includes it would
+	// skip it as already sent; any older fingerprint is kept through the
+	// prune so an already delivered record is not sent again unchanged.
+	const selected = run.ctx.isRecordSelected?.(stream, record) ?? true;
+	if (!selected) {
+		if (cursor) {
+			withholdUnselected(run, stream, cursor, record);
+		}
+		await run.ctx.emitRecord(stream, record);
+		return;
+	}
 	if (cursor && !cursor.shouldEmit(record)) {
 		return;
 	}

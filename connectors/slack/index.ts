@@ -2604,6 +2604,12 @@ export interface StreamDeps {
 	 * coverage, prune fingerprints, or checkpoint STATE in this run. */
 	failedStreams: Set<string>;
 	fingerprintCursors: Map<string, FingerprintCursor>;
+	/**
+	 * The runtime's selection predicate: `false` means the grant leaves
+	 * this record out and the runtime will withhold it. Such a record is
+	 * handed over without being fingerprinted (see `emitWithFingerprint`).
+	 */
+	isRecordSelected?: CollectContext["isRecordSelected"];
 	progress: CollectContext["progress"];
 	requested: CollectContext["requested"];
 }
@@ -2809,6 +2815,83 @@ export const FINGERPRINT_EXCLUDE: Record<
 };
 
 /**
+ * A fingerprint cursor that also remembers records the runtime withheld
+ * this run. A withheld record must leave no new fingerprint — or a later
+ * sync that includes it would skip it as already sent — but an older
+ * fingerprint it already had must survive the end-of-run prune: the record
+ * did not vanish from the source, it was only outside this run's
+ * selection, and pruning it would re-send an already delivered record
+ * unchanged when the selection widens again.
+ */
+interface WithheldAwareCursor extends FingerprintCursor {
+	withhold: (record: RecordData) => void;
+}
+
+const withheldAwareCursors = new WeakSet<FingerprintCursor>();
+
+function recordId(record: RecordData): string | null {
+	if (record.id === null || record.id === undefined) {
+		return null;
+	}
+	const id = String(record.id);
+	return id.length === 0 ? null : id;
+}
+
+function wrapWithheldAware(cursor: FingerprintCursor): WithheldAwareCursor {
+	const withheld = new Map<string, string>();
+	const noted = new Set<string>();
+	const mergedState = (): Record<string, string> => ({
+		...Object.fromEntries(withheld),
+		...cursor.toState(),
+	});
+	const wrapped: WithheldAwareCursor = {
+		withhold(record: RecordData): void {
+			const id = recordId(record);
+			if (id === null || noted.has(id)) {
+				return;
+			}
+			const prior = cursor.priorFingerprint(id);
+			if (prior !== undefined) {
+				withheld.set(id, prior);
+			}
+		},
+		shouldEmit(record: RecordData): boolean {
+			const id = recordId(record);
+			if (id !== null) {
+				noted.add(id);
+				withheld.delete(id);
+			}
+			return cursor.shouldEmit(record);
+		},
+		priorFingerprint: (id: string) => cursor.priorFingerprint(id),
+		dropUnseenIds: () => cursor.dropUnseenIds(),
+		toState: mergedState,
+		size: () => Object.keys(mergedState()).length,
+	};
+	withheldAwareCursors.add(wrapped);
+	return wrapped;
+}
+
+/**
+ * Note a withheld record on its stream's cursor, wrapping the cursor on
+ * first use so the prune and STATE write keep any older fingerprint.
+ */
+function withholdUnselected(
+	deps: StreamDeps,
+	stream: FingerprintedStream,
+	cursor: FingerprintCursor,
+	record: RecordData,
+): void {
+	if (!withheldAwareCursors.has(cursor)) {
+		const wrapped = wrapWithheldAware(cursor);
+		deps.fingerprintCursors.set(stream, wrapped);
+		wrapped.withhold(record);
+		return;
+	}
+	(cursor as WithheldAwareCursor).withhold(record);
+}
+
+/**
  * Per-stream fingerprint gate. Computes the record's fingerprint against
  * the prior cursor (with `FINGERPRINT_EXCLUDE[stream]` removed from the
  * input) and emits only when the fingerprint moved or there is no prior.
@@ -2829,6 +2912,16 @@ export async function emitWithFingerprint(
 		// Programmer error: the collect() bootstrap opens a cursor for every
 		// fingerprinted stream regardless of whether it was requested, so this
 		// branch shouldn't fire. Fall back to a raw emit rather than throw.
+		await deps.emitRecord(stream, record);
+		return true;
+	}
+	// The runtime withholds a record the grant leaves out. Hand it over
+	// without fingerprinting it, or a later sync that includes it would
+	// skip it as already sent; any older fingerprint is kept through the
+	// prune so an already delivered record is not sent again unchanged.
+	const selected = deps.isRecordSelected?.(stream, record) ?? true;
+	if (!selected) {
+		withholdUnselected(deps, stream, cursor, record);
 		await deps.emitRecord(stream, record);
 		return true;
 	}
@@ -4120,6 +4213,7 @@ if (isMainModule(import.meta.url)) {
 				emittedAt: ctx.emittedAt,
 				failedStreams: new Set(),
 				fingerprintCursors,
+				isRecordSelected: ctx.isRecordSelected,
 				progress,
 				requested,
 			};
