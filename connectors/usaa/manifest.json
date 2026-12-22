@@ -9,7 +9,7 @@
 	},
 	"connector_key": "usaa",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-	"version": "0.2.39",
+	"version": "0.2.40",
 	"display_name": "USAA",
 	"brand": {
 		"icon": "icon.svg",
@@ -666,6 +666,7 @@
 		"scrape_failed": "We couldn't read the page contents",
 		"selectors_pending": "Support for this part of the connector isn't complete yet",
 		"session_dead_reauth_failed": "Your sign-in expired and we couldn't refresh it",
-		"statement_unreconciled": "A statement's transactions don't add up to its printed balances"
+		"statement_unreconciled": "A statement's transactions don't add up to its printed balances",
+		"usaa_sign_in_form_missing": "USAA's sign-in form didn't load, so sign-in couldn't start"
 	}
 }
