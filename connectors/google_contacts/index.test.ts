@@ -1114,6 +1114,46 @@ test("an expired saved page token restarts the walk from the beginning", async (
 	assert.equal(cursor?.walk_resume, undefined);
 });
 
+test("a contact group left out by a narrow choice arrives once included, and nothing is sent twice", async () => {
+	const groups = ["family", "work"].map((name) => ({
+		resourceName: `contactGroups/${name}`,
+		name,
+		memberCount: 1,
+	}));
+	const run = async (
+		state: GoogleContactsState,
+		isRecordSelected?: CollectContext["isRecordSelected"],
+	) => {
+		const made = makeContext({
+			state,
+			...(isRecordSelected ? { isRecordSelected } : {}),
+			streams: [{ name: "contact_groups" }],
+		});
+		await collectGoogleContacts(made.ctx, {
+			clientFactory: () => new FakePeopleClient({ groups }),
+			env: ENV,
+			now: () => FIXED_NOW,
+			...FAKE_TOKEN,
+		});
+		return {
+			sent: made.records.map((r) => r.data.id),
+			state: {
+				contact_groups: lastStateCursor(made.messages, "contact_groups"),
+			} as GoogleContactsState,
+		};
+	};
+	const onlyFamily = (_stream: string, record: RecordData) =>
+		record.id === "contactGroups/family";
+
+	const narrow = await run({}, onlyFamily);
+	const wide = await run(narrow.state);
+	assert.deepEqual(wide.sent, ["contactGroups/work"]);
+	// Narrowing and widening again keeps what was already delivered.
+	const narrowAgain = await run(wide.state, onlyFamily);
+	const wideAgain = await run(narrowAgain.state);
+	assert.deepEqual(wideAgain.sent, []);
+});
+
 test("a person withheld by a narrow grant arrives on the next full resync after widening, without re-sending the delivered person", async () => {
 	const people = [
 		makePerson({ resourceName: "people/c1" }),

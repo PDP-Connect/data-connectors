@@ -517,9 +517,20 @@ export async function collectGoogleContacts(
 	}
 	if (groups !== undefined) {
 		const groupsCursor = openFingerprintCursor(state.contact_groups);
+		const withheldGroups: Record<string, string> = {};
 		for (const group of groups) {
 			const record = contactGroupRecord(group);
-			if (groupsCursor.shouldEmit(record)) {
+			// A withheld group is handed over without a new fingerprint and
+			// keeps any older one, as for people below.
+			const selected =
+				ctx.isRecordSelected?.("contact_groups", record) ?? true;
+			if (!selected) {
+				const prior = groupsCursor.priorFingerprint(group.resourceName);
+				if (prior !== undefined) {
+					withheldGroups[group.resourceName] = prior;
+				}
+			}
+			if (!selected || groupsCursor.shouldEmit(record)) {
 				await ctx.emitRecord("contact_groups", record);
 			}
 		}
@@ -527,7 +538,9 @@ export async function collectGoogleContacts(
 		await ctx.emit({
 			type: "STATE",
 			stream: "contact_groups",
-			cursor: { fingerprints: groupsCursor.toState() },
+			cursor: {
+				fingerprints: { ...groupsCursor.toState(), ...withheldGroups },
+			},
 		});
 	}
 
