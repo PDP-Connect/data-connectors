@@ -903,6 +903,16 @@ function readOrderDetail(html: string): OrderDetail {
 		: detail;
 }
 
+// The positional resume state is separate from these carry-forward fingerprints.
+export function openWholeFoodsCursor(
+	prior: unknown, stream: "orders" | "nutrition", selected: BrowserCollectContext["isRecordSelected"],
+) {
+	const cursor = openFingerprintCursor(prior);
+	return { ...cursor, shouldEmit(record: Parameters<typeof cursor.shouldEmit>[0]): boolean {
+		return !(selected?.(stream, record) ?? true) || cursor.shouldEmit(record);
+	} };
+}
+
 /** Fetch, verify and emit every discovered order. Auth failures still end the
  *  run. A detail that is unreadable or not the requested order's is skipped
  *  and counted as unreadable. A detail whose item count cannot be reconciled
@@ -920,7 +930,9 @@ async function collectOrderStubs({
 	wantsItems,
 	wantsNutrition,
 	wantsOrders,
+	isRecordSelected,
 }: {
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
 	ordersCursor: ReturnType<typeof openFingerprintCursor>;
@@ -946,7 +958,7 @@ async function collectOrderStubs({
 	};
 	const unreadCauses = new Map<string, number>();
 	const nutritionCursor = wantsNutrition
-		? openFingerprintCursor(state.nutrition)
+		? openWholeFoodsCursor(state.nutrition, "nutrition", isRecordSelected)
 		: null;
 	const tileOffsets = parseTileOffsets(state.nutrition);
 
@@ -1199,7 +1211,7 @@ const ORDER_DERIVED_STREAMS = ["orders", "order_items", "nutrition"] as const;
 async function collectOrders(
 	ctx: Pick<
 		BrowserCollectContext,
-		"emit" | "emitRecord" | "page" | "progress" | "requested" | "state"
+		"emit" | "emitRecord" | "page" | "progress" | "requested" | "state" | "isRecordSelected"
 	> & {
 		reportStreamFailure:
 			| BrowserCollectContext["reportStreamFailure"]
@@ -1207,7 +1219,7 @@ async function collectOrders(
 	},
 ): Promise<void> {
 	const { requested, reportStreamFailure } = ctx;
-	const ordersCursor = openFingerprintCursor(ctx.state.orders);
+	const ordersCursor = openWholeFoodsCursor(ctx.state.orders, "orders", ctx.isRecordSelected);
 	const priorResume = parseSearchResume(ctx.state.orders);
 	let searchReachedEnd = false;
 	try {
@@ -1222,6 +1234,7 @@ async function collectOrders(
 		const outcome = await collectOrderStubs({
 			emit: ctx.emit,
 			emitRecord: ctx.emitRecord,
+			isRecordSelected: ctx.isRecordSelected,
 			ordersCursor,
 			page: ctx.page,
 			progress: ctx.progress,
@@ -1341,6 +1354,7 @@ async function deliverPartialStubs(
 	return collectOrderStubs({
 		emit: ctx.emit,
 		emitRecord: ctx.emitRecord,
+		isRecordSelected: ctx.isRecordSelected,
 		ordersCursor,
 		page: ctx.page,
 		progress: ctx.progress,
@@ -1406,6 +1420,7 @@ if (isMainModule(import.meta.url)) {
 		async collect({
 			emit,
 			emitRecord,
+			isRecordSelected,
 			page,
 			progress,
 			reportStreamFailure,
@@ -1428,6 +1443,7 @@ if (isMainModule(import.meta.url)) {
 			await collectOrders({
 				emit,
 				emitRecord,
+				...(isRecordSelected ? { isRecordSelected } : {}),
 				page,
 				progress,
 				reportStreamFailure,

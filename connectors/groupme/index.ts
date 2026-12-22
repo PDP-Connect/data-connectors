@@ -2712,6 +2712,17 @@ function parseSinceEpochSeconds(
 	return Number.isNaN(parsed) ? null : Math.floor(parsed / 1000);
 }
 
+// These streams carry fingerprints forward, never prune unseen IDs; an
+// excluded record must reach the emitter without changing its fingerprint.
+export function groupMeFingerprintCursor(
+	prior: unknown, stream: string, isSelected: CollectContext["isRecordSelected"],
+) {
+	const cursor = openFingerprintCursor(prior);
+	return { ...cursor, shouldEmit(record: RecordData): boolean {
+		return !(isSelected?.(stream, record) ?? true) || cursor.shouldEmit(record);
+	} };
+}
+
 /**
  * `collect()` writes each stream's fingerprint cursor under that stream's OWN
  * top-level `state.<stream>` key — `state.groups`, `state.group_messages`,
@@ -2732,6 +2743,7 @@ export async function collect(
 		credentials,
 		emit,
 		emitRecord,
+		isRecordSelected,
 		progress,
 		reportStreamFailure,
 		collectionMode,
@@ -2752,13 +2764,11 @@ export async function collect(
 	const uploader =
 		"uploader" in testDependencies ? testDependencies.uploader : makeUploader();
 
-	const groupCursor = openFingerprintCursor(state.groups);
-	const groupMessageCursor = openFingerprintCursor(state.group_messages);
-	const directChatCursor = openFingerprintCursor(state.direct_messages);
-	const directChatMessageCursor = openFingerprintCursor(
-		state.direct_chat_messages,
-	);
-	const attachmentCursor = openFingerprintCursor(state.attachments);
+	const groupCursor = groupMeFingerprintCursor(state.groups, "groups", isRecordSelected);
+	const groupMessageCursor = groupMeFingerprintCursor(state.group_messages, "group_messages", isRecordSelected);
+	const directChatCursor = groupMeFingerprintCursor(state.direct_messages, "direct_messages", isRecordSelected);
+	const directChatMessageCursor = groupMeFingerprintCursor(state.direct_chat_messages, "direct_chat_messages", isRecordSelected);
+	const attachmentCursor = groupMeFingerprintCursor(state.attachments, "attachments", isRecordSelected);
 
 	const attachmentsRequested = requested.has("attachments");
 	const attachmentCoverageByParent: Record<

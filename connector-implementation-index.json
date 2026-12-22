@@ -15378,7 +15378,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.34",
+				"version": "0.1.35",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -15839,7 +15839,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.43",
+				"version": "0.6.44",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -31291,7 +31291,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.59",
+				"version": "0.3.60",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",

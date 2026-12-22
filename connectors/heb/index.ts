@@ -2010,6 +2010,15 @@ async function emitValidatedItem(
 	return true;
 }
 
+// Orders use a carry-forward cursor. Passing an excluded row to the normal
+// emitter accounts for its selection without marking it delivered.
+export function openHebOrdersCursor(prior: unknown, selected: BrowserCollectContext["isRecordSelected"]) {
+	const cursor = openFingerprintCursor(prior, { excludeFromFingerprint: ["fetched_at"] });
+	return { ...cursor, shouldEmit(record: Parameters<typeof cursor.shouldEmit>[0]): boolean {
+		return !(selected?.("orders", record) ?? true) || cursor.shouldEmit(record);
+	} };
+}
+
 /** Emit the order record + per-item detail records for a single list-page order. */
 async function emitOrderAndItems(
 	deps: EmitDeps,
@@ -3162,9 +3171,7 @@ export const hebConnector: BrowserConnectorConfig = {
 		const priorOrdersEvidence = priorOrdersEvidenceFromState(ordersState);
 
 		const ordersFingerprintCursor = wantsOrders
-			? openFingerprintCursor(state.orders, {
-					excludeFromFingerprint: ["fetched_at"],
-				})
+			? openHebOrdersCursor(state.orders, ctx.isRecordSelected)
 			: undefined;
 		const orderItemsCoverage = collectItemEvidence
 			? newOrderItemsCoverage()
