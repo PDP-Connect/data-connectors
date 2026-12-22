@@ -1104,11 +1104,14 @@ interface Drained {
  * the buffer is local to the page: it sends nothing to X. Every response's
  * post count is applied to the run's budget as it is drained, wanted or not,
  * so a run stops as soon as the posts X sent reach the cap. Wanted responses
- * accumulate in `run.pending` until the current view reads them.
+ * accumulate in `run.pending` until the current view reads them. When X refuses
+ * a list, the rest of the buffer is still read, but only for the owner's
+ * profile: X may have answered it after the refusal.
  */
 async function drain(run: Run): Promise<Drained> {
 	let atBottom = false;
-	while (run.stop === null) {
+	let listRefused = false;
+	while (run.stop === null || listRefused) {
 		const reading = await readPage(run.ctx.page);
 		if (reading === null) {
 			run.pageReadFailures += 1;
@@ -1125,7 +1128,13 @@ async function drain(run: Run): Promise<Drained> {
 		atBottom = reading.atBottom;
 		for (const entry of reading.entries) {
 			if (run.stop !== null) {
-				break;
+				// Count the posts, but neither save them nor move a timeline
+				// cursor after the stop.
+				run.postsSeen += entry.postCount;
+				if (listRefused && canKeepBufferedProfile(run, reading, entry)) {
+					takeProfile(run, entry);
+				}
+				continue;
 			}
 			if (
 				entry.replay === true &&
@@ -1144,6 +1153,8 @@ async function drain(run: Run): Promise<Drained> {
 			}
 			const answered = checkStatus(run, entry) && checkRefusal(run, entry);
 			if (!answered) {
+				listRefused =
+					run.stop !== null && entry.wanted && isTimelineOperation(entry.operation);
 				continue;
 			}
 			// Every post X sent spends the owner's allowance, whichever view
@@ -1155,6 +1166,9 @@ async function drain(run: Run): Promise<Drained> {
 		}
 		checkSession(run, reading);
 		if (run.stop !== null) {
+			if (listRefused && run.profile === null && reading.remaining > 0) {
+				continue;
+			}
 			break;
 		}
 		if (postBudgetReached(run)) {
@@ -1225,6 +1239,24 @@ async function runAction(run: Run, script: string): Promise<string> {
 	const parsed = navigationSchema.safeParse(result);
 	await settleAction(run, actionEffect(result));
 	return parsed.success ? parsed.data.via : "none";
+}
+
+/** A post-stop drain never trusts a different session, a partial buffer, or a refusal. */
+function canKeepBufferedProfile(run: Run, reading: PageReading, entry: Observed): boolean {
+	return (
+		run.stop?.reason !== "sign_in_required" &&
+		reading.origin === ORIGIN &&
+		!SIGN_IN_PATH_RE.test(reading.path) &&
+		reading.userId === run.ownerId &&
+		reading.hasCsrfCookie &&
+		reading.observerAlive &&
+		reading.dropped === 0 &&
+		entry.operation === PROFILE_OPERATION &&
+		entry.wanted &&
+		entry.status === 200 &&
+		!entry.refused &&
+		entry.replay !== true
+	);
 }
 
 /** Keep the owner's own `UserByScreenName` response; ignore anyone else's. */

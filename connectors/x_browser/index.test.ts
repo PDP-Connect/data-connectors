@@ -1508,6 +1508,29 @@ test("an HTTP 200 refusal for a timeline the view did not ask for stops the run"
 	});
 });
 
+test("a first posts refusal keeps the owner profile already buffered behind it", async () => {
+	const app = new FakeWebApp({
+		respond: ({ operation, cursor }) =>
+			operation === "UserOriginalsTimeline" && cursor === ""
+				? { status: 403, body: fixture("error-body.json") }
+				: undefined,
+	});
+	// FakeWebApp answers the nested request before it finishes the outer profile response.
+	app.onRequest = ({ operation }) => {
+		if (operation === "UserByScreenName") {
+			app.request("UserOriginalsTimeline", { userId: OWNER_ID, count: 20 });
+		}
+	};
+	const h = harness(app);
+	await collectXBrowser(h.ctx, FAST);
+	assert.deepEqual(h.ids("profile"), [OWNER_ID]);
+	assert.deepEqual(h.ids("posts"), []);
+	assert.equal(h.skips().posts, "collection_interrupted");
+	assert.equal(h.states().posts, undefined);
+	assert.ok(!app.clicks.includes("/i/history"));
+	assert.ok(!requestLog(app).some((request) => /^(?:Bookmarks|Likes)/u.test(request)));
+});
+
 test("a refusal while opening a view stops the run before the next link", async () => {
 	const app = new FakeWebApp({
 		respond: ({ operation, cursor }) =>
