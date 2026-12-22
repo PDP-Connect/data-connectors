@@ -675,8 +675,11 @@ export async function collect(
 						withheldFingerprints.set(record.id, prior);
 					}
 				}
-				if (!selected || cursor.shouldEmit(record)) {
+				const changed = selected && cursor.shouldEmit(record);
+				if (!selected || changed) {
 					await emitRecord("messages", record);
+				}
+				if (changed) {
 					emitted += 1;
 					chatEmitted += 1;
 				}

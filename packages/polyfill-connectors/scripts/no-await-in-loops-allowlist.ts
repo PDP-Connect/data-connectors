@@ -3199,7 +3199,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_messages/index.ts",
-			line: 679,
+			line: 680,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "collect(): Collection Profile protocol emission requiring in-order delivery",

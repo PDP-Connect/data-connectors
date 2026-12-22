@@ -431,7 +431,9 @@ async function collectOnce(
 			emitRecord: async (stream: string, data: Record<string, unknown>) => {
 				emitted.push({ type: "RECORD", stream, data } as EmittedMessage);
 			},
-			progress: async () => {},
+			progress: async (message: string) => {
+				emitted.push({ type: "PROGRESS", message } as EmittedMessage);
+			},
 			...(isRecordSelected ? { isRecordSelected } : {}),
 		} as never,
 		invoke,
@@ -632,6 +634,14 @@ test("a message withheld by a narrow grant arrives once widened, without re-send
 	);
 	assert.equal(narrowCoverage?.considered, 2);
 	assert.equal(narrowCoverage?.covered, 2);
+	assert.ok(
+		narrow.some(
+			(m) =>
+				m.type === "PROGRESS" &&
+				m.message === "Saved 1 new or changed message from Google Messages",
+		),
+		"the withheld message is not counted as saved",
+	);
 
 	// Wide, unchanged archive: the archive is re-read every run, so the
 	// skipped message arrives once and the delivered one is not resent.
