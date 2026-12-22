@@ -26,6 +26,8 @@ jobs:
           . conformance/suite.env
           suite="$(curl -fsSL "https://raw.githubusercontent.com/PDP-Connect/pdpp/$PDPP_SUITE_COMMIT/packages/conformance-suite/scripts/fetch.sh" | bash -s -- "$GITHUB_WORKSPACE/conformance/suite.env")"
           printf 'path=%s\n' "$suite" >> "$GITHUB_OUTPUT"
+      - name: Test the kit's own scripts
+        run: node --test conformance/v3/connector-baseline.test.mjs conformance/v3/generate-kits.test.mjs conformance/v3/generate-subjects.test.mjs conformance/v3/generated-kit.test.mjs conformance/v3/measure-kits.test.mjs conformance/v3/record-baseline-results.test.mjs
       - name: Generate and check each connector kit
         id: plan
         env:

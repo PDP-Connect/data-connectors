@@ -47,12 +47,3 @@ fixture that binds each context and observed derived output name to its
 returned declaration. For genuinely native-only connectors, an explicit
 future suite rule for verified absence needs its own proof and must not
 hide the separate mandatory no-dynamic-names record.
-
-## Separate release concern
-
-[Run 50756522972, result job](https://github.com/PDP-Connect/data-connectors/actions/runs/50756522972/job/156627812097)
-checked the synthetic merge of the pinned connector head. The six
-measurement jobs finished successfully (513 pass, 0 fail, 556 not run). The
-aggregate result job exited 70 because the suite pin changed: the stored
-baseline comes from an earlier suite revision, so the comparison refuses
-until a new baseline is recorded with the pin change.
