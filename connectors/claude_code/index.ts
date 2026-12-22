@@ -2725,13 +2725,20 @@ async function emitGatedInventoryStream(input: {
 	coverage: LocalCollectionCoverage;
 	emit: CollectContext["emit"];
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	isSelected?: CollectContext["isRecordSelected"];
 	priorState: unknown;
 	records: readonly RecordData[];
 	stream: string;
 }): Promise<void> {
 	const cursor = openInventoryFingerprintCursor(input.priorState);
+	const retained = new Map<string, string>();
 	for (const record of input.records) {
-		if (cursor.shouldEmit(record)) {
+		if (!(input.isSelected?.(input.stream, record) ?? true)) {
+			const id = String(record.id);
+			const previous = cursor.priorFingerprint(id);
+			if (previous !== undefined) retained.set(id, previous);
+			await input.emitRecord(input.stream, record);
+		} else if (cursor.shouldEmit(record)) {
 			await input.emitRecord(input.stream, record);
 		} else {
 			input.coverage.unchanged(input.stream, record);
@@ -2739,8 +2746,9 @@ async function emitGatedInventoryStream(input: {
 	}
 	cursor.dropUnseenIds();
 	const inventoryCursor: Record<string, unknown> = { fetched_at: nowIso() };
-	if (cursor.size() > 0) {
-		inventoryCursor.fingerprints = cursor.toState();
+	const fingerprints = { ...Object.fromEntries(retained), ...cursor.toState() };
+	if (Object.keys(fingerprints).length > 0) {
+		inventoryCursor.fingerprints = fingerprints;
 	}
 	await input.emit({
 		type: "STATE",
@@ -2754,6 +2762,7 @@ async function emitLocalInventoryStreams(input: {
 	claudeHome: string;
 	emit: CollectContext["emit"];
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	isSelected?: CollectContext["isRecordSelected"];
 	inventory: Awaited<ReturnType<typeof buildLocalSourceInventory>>;
 	requested: Map<string, StreamScope>;
 	state: ClaudeCodeState;
@@ -2769,6 +2778,7 @@ async function emitLocalInventoryStreams(input: {
 			coverage: input.coverage,
 			emit: input.emit,
 			emitRecord: input.emitRecord,
+			isSelected: input.isSelected,
 			priorState: input.state[stream],
 			records,
 			stream,
@@ -2787,6 +2797,7 @@ async function emitLocalInventoryStreams(input: {
 			coverage: input.coverage,
 			emit: input.emit,
 			emitRecord: input.emitRecord,
+			isSelected: input.isSelected,
 			priorState: input.state.file_history,
 			records: [
 				...(input.inventory.recordsByStream.get("file_history") ?? []),
@@ -3231,6 +3242,7 @@ if (isMainModule(import.meta.url)) {
 					claudeHome,
 					emit,
 					emitRecord,
+					isSelected: isRecordSelected,
 					inventory,
 					requested,
 					state: typedState,

@@ -192,6 +192,20 @@ test("codex inventory: unchanged history store does not re-version across runs",
 	);
 });
 
+test("codex inventory: a wider selection emits the unchanged withheld history once", async () => {
+	const home = DEVICE_A_HOME;
+	const narrow = await runFixtureConnector({ home, streams: [{ name: "history", resources: ["not-listed"] }] });
+	assert.equal(narrow.exitCode, 0);
+	assert.deepEqual(records(narrow.messages).filter((item) => item.stream === "history"), []);
+	const wide = await runFixtureConnector({ home, streams: [{ name: "history" }],
+		state: { history: statesFor(narrow.messages, "history").at(-1)?.cursor } });
+	assert.equal(wide.exitCode, 0);
+	assert.equal(records(wide.messages).filter((item) => item.stream === "history").length, 1);
+	const again = await runFixtureConnector({ home, streams: [{ name: "history" }],
+		state: { history: statesFor(wide.messages, "history").at(-1)?.cursor } });
+	assert.deepEqual(records(again.messages).filter((item) => item.stream === "history"), []);
+});
+
 test("codex fixture homes: two device homes inventory independently", async () => {
 	const a = await runFixtureConnector({
 		home: DEVICE_A_HOME,
@@ -221,7 +235,7 @@ test("codex fixture homes: two device homes inventory independently", async () =
 async function runFixtureConnector(input: {
 	home: string;
 	state?: Record<string, unknown>;
-	streams: Array<{ name: string }>;
+	streams: Array<{ name: string; resources?: string[] }>;
 }): Promise<{ exitCode: number | null; messages: EmittedMessage[] }> {
 	const result = await runConnectorProtocolSubprocess({
 		allowFailedDone: true,

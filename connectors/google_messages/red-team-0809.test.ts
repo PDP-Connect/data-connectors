@@ -413,6 +413,7 @@ async function collectOnce(
 	invoke: GmcliInvoker,
 	state: Record<string, unknown> = {},
 	timeRange?: { since?: string; until?: string },
+	isRecordSelected?: (stream: string, record: Record<string, unknown>) => boolean,
 ): Promise<EmittedMessage[]> {
 	const emitted: EmittedMessage[] = [];
 	await collect(
@@ -431,6 +432,7 @@ async function collectOnce(
 				emitted.push({ type: "RECORD", stream, data } as EmittedMessage);
 			},
 			progress: async () => {},
+			...(isRecordSelected ? { isRecordSelected } : {}),
 		} as never,
 		invoke,
 	);
@@ -596,4 +598,69 @@ test("the manifest no longer describes a per-conversation bound or the removed c
 	assert.doesNotMatch(text, /bounded per conversation/i);
 	assert.doesNotMatch(text, /GMCLI_MAX_CHATS|GMCLI_MESSAGES_PER_CHAT_LIMIT/);
 	assert.doesNotMatch(text, /per_chat_limit_reached|chat_scan_limit_reached/);
+});
+
+test("a message withheld by a narrow grant arrives once widened, without re-sending the delivered message", async () => {
+	const chats = [chat({ conversation_id: "a", last_message_time_ms: T0 + 2000 })];
+	const archive = rowsAt("a", [1000, 2000]);
+	const onlyFirst = (_stream: string, record: Record<string, unknown>) =>
+		record.id === "a_1000";
+	const fingerprintsOf = (out: EmittedMessage[]) =>
+		(projectState(out).messages as { fingerprints: Record<string, string> })
+			.fingerprints;
+
+	// Narrow: a_2000 is handed to the runtime, which withholds it.
+	const narrow = await collectOnce(
+		archiveInvoker(chats, archive),
+		{},
+		undefined,
+		onlyFirst,
+	);
+	assert.deepEqual(
+		idsOf(records(narrow, "messages").filter((r) => onlyFirst("messages", r))),
+		new Set(["a_1000"]),
+		"only the selected message is delivered",
+	);
+	assert.deepEqual(
+		Object.keys(fingerprintsOf(narrow)),
+		["a_1000"],
+		"the withheld message leaves no fingerprint",
+	);
+	const narrowCoverage = narrow.find(
+		(m): m is Extract<EmittedMessage, { type: "DETAIL_COVERAGE" }> =>
+			m.type === "DETAIL_COVERAGE" && m.stream === "messages",
+	);
+	assert.equal(narrowCoverage?.considered, 2);
+	assert.equal(narrowCoverage?.covered, 2);
+
+	// Wide, unchanged archive: the archive is re-read every run, so the
+	// skipped message arrives once and the delivered one is not resent.
+	const wide = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(narrow),
+	);
+	assert.deepEqual(idsOf(records(wide, "messages")), new Set(["a_2000"]));
+	assert.deepEqual(
+		new Set(Object.keys(fingerprintsOf(wide))),
+		new Set(["a_1000", "a_2000"]),
+	);
+
+	// Narrowing again must not prune a_2000's older fingerprint in the
+	// full-scan prune, or widening once more would re-send it.
+	const narrowAgain = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(wide),
+		undefined,
+		onlyFirst,
+	);
+	assert.equal(
+		fingerprintsOf(narrowAgain).a_2000,
+		fingerprintsOf(wide).a_2000,
+		"the withheld message keeps its older fingerprint",
+	);
+	const wideAgain = await collectOnce(
+		archiveInvoker(chats, archive),
+		projectState(narrowAgain),
+	);
+	assert.deepEqual(records(wideAgain, "messages"), []);
 });

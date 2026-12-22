@@ -593,7 +593,14 @@ export async function fetchAndParseGmcliMessages(
 export type GmcliInvoker = (args: readonly string[]) => Promise<GmcliResult>;
 
 export async function collect(
-	{ state, requested, emit, emitRecord, progress }: CollectContext,
+	{
+		state,
+		requested,
+		emit,
+		emitRecord,
+		progress,
+		isRecordSelected,
+	}: CollectContext,
 	invoke: GmcliInvoker = runGmcli,
 ): Promise<void> {
 	const selection = requested.get("messages");
@@ -636,6 +643,11 @@ export async function collect(
 	// and saved progress, N emits nothing, and the next run resumes by
 	// re-reading the archive with those fingerprints already saved.
 	const cursor = openFingerprintCursor(state.messages);
+	// Prior fingerprints of records the runtime will withhold this run.
+	// They are merged back after the full-scan prune below so a withheld
+	// record is not pruned as if it had vanished (which would re-send an
+	// already-delivered message once the grant includes it again).
+	const withheldFingerprints = new Map<string, string>();
 	let considered = 0;
 	let covered = 0;
 	let emitted = 0;
@@ -651,7 +663,19 @@ export async function collect(
 					continue;
 				}
 				covered += 1;
-				if (cursor.shouldEmit(record)) {
+				// The runtime withholds a message the grant leaves out. Hand it
+				// over without fingerprinting it, or a later sync that includes
+				// it would skip it as already sent. The archive is re-read
+				// every run, so it arrives on the first sync that includes it.
+				const selected =
+					isRecordSelected?.("messages", record) ?? true;
+				if (!selected) {
+					const prior = cursor.priorFingerprint(record.id);
+					if (prior !== undefined) {
+						withheldFingerprints.set(record.id, prior);
+					}
+				}
+				if (!selected || cursor.shouldEmit(record)) {
 					await emitRecord("messages", record);
 					emitted += 1;
 					chatEmitted += 1;
@@ -740,7 +764,12 @@ export async function collect(
 	await emit({
 		type: "STATE",
 		stream: "messages",
-		cursor: { fingerprints: cursor.toState() },
+		cursor: {
+			fingerprints: {
+				...cursor.toState(),
+				...Object.fromEntries(withheldFingerprints),
+			},
+		},
 	});
 
 	// `messages` is this connector's only required stream and previously
