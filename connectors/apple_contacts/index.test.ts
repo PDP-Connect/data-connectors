@@ -273,3 +273,237 @@ test("collectAddressBook: a malformed middle contact is a named gap and no check
 	assert.equal(saved[BOOK_KEY]?.initial_sync_completed, false);
 	assert.equal(saved[BOOK_KEY]?.sync_token, undefined);
 });
+
+async function runBook(args: {
+	bookCursor?: ReturnType<typeof openFingerprintCursor>;
+	collectionMode?: "full_refresh" | "incremental" | undefined;
+	isRecordSelected?: (stream: string, record: RecordData) => boolean;
+	requested: readonly string[];
+	snapshot?: boolean;
+	state: Record<string, unknown>;
+}) {
+	const syncTokens: string[] = [];
+	const fetchImpl: DiscoveryFetch = (_url, init) => {
+		if (args.snapshot && init.body?.includes("sync-collection")) {
+			return Promise.resolve({ ...response(""), status: 507 });
+		}
+		if (
+			init.body?.includes("addressbook-multiget") ||
+			init.body?.includes("addressbook-query")
+		) {
+			return Promise.resolve(response(multigetResponse));
+		}
+		const token =
+			/<D:sync-token>(.*?)<\/D:sync-token>/.exec(init.body ?? "")?.[1] ?? "";
+		syncTokens.push(token);
+		return Promise.resolve(
+			response(token ? quietSyncResponse : initialSyncResponse),
+		);
+	};
+	const newState: Record<string, unknown> = structuredClone(args.state);
+	const records: Array<{ data: RecordData; stream: string }> = [];
+	const bookCursor =
+		args.bookCursor ?? openFingerprintCursor({ fingerprints: {} });
+	const result = await collectAddressBook({
+		authHeader: "Basic fixture",
+		book: { url: BOOK_URL },
+		bookCursor,
+		collectionMode: args.collectionMode,
+		emit: () => Promise.resolve(),
+		emitRecord: (stream, data) => {
+			records.push({ data, stream });
+			return Promise.resolve();
+		},
+		fetchImpl,
+		...(args.isRecordSelected
+			? { isRecordSelected: args.isRecordSelected }
+			: {}),
+		newState,
+		progress: () => Promise.resolve(),
+		requested: new Map(args.requested.map((name) => [name, {}])),
+		state: args.state,
+		trustedOrigins: ["https://contacts.example"],
+	});
+	return { bookCursor, newState, records, result, syncTokens };
+}
+
+function savedContacts(state: Record<string, unknown>) {
+	return (
+		state.contacts as Record<
+			string,
+			{
+				fingerprints?: Record<string, string>;
+				initial_sync_completed?: boolean;
+				sync_token?: string;
+			}
+		>
+	)[BOOK_KEY];
+}
+
+test("collectAddressBook: contacts withheld by a narrow grant arrive at the next full boundary after widening", async () => {
+	const onlyAlice = (stream: string, record: RecordData) =>
+		stream !== "contacts" || record.uid === "alice";
+
+	// Narrow initial sync: bob and carol are handed to the runtime,
+	// which withholds them.
+	const narrow = await runBook({
+		isRecordSelected: onlyAlice,
+		requested: ["contacts"],
+		state: {},
+	});
+	assert.deepEqual(
+		narrow.records
+			.filter((r) => onlyAlice(r.stream, r.data))
+			.map((r) => r.data.uid),
+		["alice"],
+		"only the selected contact is delivered",
+	);
+	assert.equal(narrow.result.contactsConsidered, 3);
+	assert.equal(narrow.result.contactsCovered, 3);
+	assert.equal(
+		Object.keys(savedContacts(narrow.newState)?.fingerprints ?? {}).length,
+		1,
+	);
+	assert.equal(savedContacts(narrow.newState)?.sync_token, "next-token");
+	assert.equal(savedContacts(narrow.newState)?.initial_sync_completed, true);
+
+	// Widened, but the saved sync token only reads changes: bob and
+	// carol are not re-read, so they cannot arrive yet.
+	const wideDelta = await runBook({
+		requested: ["contacts"],
+		state: narrow.newState,
+	});
+	assert.deepEqual(wideDelta.syncTokens, ["next-token"]);
+	assert.deepEqual(wideDelta.records, []);
+	assert.equal(
+		Object.keys(savedContacts(wideDelta.newState)?.fingerprints ?? {}).length,
+		1,
+	);
+
+	// The next full boundary reads the book again: the skipped contacts
+	// arrive once and alice is not sent again.
+	const wideFull = await runBook({
+		collectionMode: "full_refresh",
+		requested: ["contacts"],
+		state: wideDelta.newState,
+	});
+	assert.deepEqual(
+		wideFull.records.map((r) => r.data.uid),
+		["bob", "carol"],
+	);
+	assert.equal(
+		Object.keys(savedContacts(wideFull.newState)?.fingerprints ?? {}).length,
+		3,
+	);
+	assert.equal(savedContacts(wideFull.newState)?.sync_token, "next-token");
+
+	// Narrowing again keeps bob's and carol's older fingerprints, so
+	// widening once more does not re-send them.
+	const narrowAgain = await runBook({
+		collectionMode: "full_refresh",
+		isRecordSelected: onlyAlice,
+		requested: ["contacts"],
+		state: wideFull.newState,
+	});
+	assert.deepEqual(
+		savedContacts(narrowAgain.newState)?.fingerprints,
+		savedContacts(wideFull.newState)?.fingerprints,
+		"withheld contacts keep their older fingerprints",
+	);
+	const wideAgain = await runBook({
+		collectionMode: "full_refresh",
+		requested: ["contacts"],
+		state: narrowAgain.newState,
+	});
+	assert.deepEqual(wideAgain.records, []);
+});
+
+test("collectAddressBook: an address book withheld by a narrow grant arrives on the next sync after widening", async () => {
+	const noBooks = (stream: string) => stream !== "address_books";
+
+	const narrow = await runBook({
+		isRecordSelected: noBooks,
+		requested: ["address_books", "contacts"],
+		state: {},
+	});
+	assert.equal(
+		narrow.records.filter((r) => r.stream === "address_books").length,
+		1,
+		"the book is handed to the runtime, which withholds it",
+	);
+	assert.deepEqual(
+		narrow.bookCursor.toState(),
+		{},
+		"the withheld book leaves no fingerprint",
+	);
+
+	// Books are listed every run, so widening delivers it on the next
+	// sync even though contacts resume from the saved sync token.
+	const wide = await runBook({
+		bookCursor: openFingerprintCursor({
+			fingerprints: narrow.bookCursor.toState(),
+		}),
+		requested: ["address_books", "contacts"],
+		state: narrow.newState,
+	});
+	assert.deepEqual(
+		wide.records
+			.filter((r) => r.stream === "address_books")
+			.map((r) => r.data.id),
+		[BOOK_KEY],
+	);
+	const wideFingerprint = wide.bookCursor.toState()[BOOK_KEY];
+	assert.ok(wideFingerprint);
+
+	// Narrowing again: the book's older fingerprint is reported for
+	// merging back after the caller's prune, not dropped as vanished.
+	const narrowAgain = await runBook({
+		bookCursor: openFingerprintCursor({
+			fingerprints: wide.bookCursor.toState(),
+		}),
+		isRecordSelected: noBooks,
+		requested: ["address_books", "contacts"],
+		state: wide.newState,
+	});
+	assert.equal(
+		narrowAgain.result.withheldBookFingerprints.get(BOOK_KEY),
+		wideFingerprint,
+	);
+	narrowAgain.bookCursor.dropUnseenIds();
+	assert.deepEqual(
+		{
+			...narrowAgain.bookCursor.toState(),
+			...Object.fromEntries(narrowAgain.result.withheldBookFingerprints),
+		},
+		{ [BOOK_KEY]: wideFingerprint },
+	);
+});
+
+test("collectAddressBook: the full-snapshot fallback does not prune withheld contacts", async () => {
+	const onlyAlice = (stream: string, record: RecordData) =>
+		stream !== "contacts" || record.uid === "alice";
+	const wide = await runBook({
+		requested: ["contacts"],
+		snapshot: true,
+		state: {},
+	});
+	assert.equal(wide.records.length, 3);
+	// The snapshot re-reads the whole book and prunes unseen ids; bob and
+	// carol are seen but withheld, so their fingerprints must survive.
+	const narrow = await runBook({
+		isRecordSelected: onlyAlice,
+		requested: ["contacts"],
+		snapshot: true,
+		state: wide.newState,
+	});
+	assert.deepEqual(
+		savedContacts(narrow.newState)?.fingerprints,
+		savedContacts(wide.newState)?.fingerprints,
+	);
+	const wideAgain = await runBook({
+		requested: ["contacts"],
+		snapshot: true,
+		state: narrow.newState,
+	});
+	assert.deepEqual(wideAgain.records, []);
+});

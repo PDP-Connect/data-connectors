@@ -242,6 +242,10 @@ interface SyncPeopleResult {
 	readonly resumed: boolean;
 	/** Every contact this walk has enumerated, across all its segments. */
 	readonly seenIds: readonly string[];
+	/** Prior fingerprints of people the runtime withheld this run, keyed by
+	 *  record id. Merged back after pruning so a withheld person is not
+	 *  pruned as if they had vanished. */
+	readonly withheldFingerprints: ReadonlyMap<string, string>;
 }
 
 async function syncPeoplePages(args: {
@@ -257,6 +261,7 @@ async function syncPeoplePages(args: {
 	let nextSyncToken: string | null = null;
 	let considered = 0;
 	let covered = 0;
+	const withheldFingerprints = new Map<string, string>();
 	pageToken = resume?.page_token;
 	const seenIds = new Set<string>(resume?.seen_ids ?? []);
 	const walk = await walkPagesWithCeiling({
@@ -289,7 +294,21 @@ async function syncPeoplePages(args: {
 				if (validateRecord("people", record).ok) {
 					covered += 1;
 				}
-				if (cursor.shouldEmit(record)) {
+				// The runtime withholds a person the grant leaves out. Hand
+				// them over without fingerprinting them, or a later sync
+				// that includes them would skip them as already sent. Note
+				// the sync token still advances past them: this connector
+				// has no signal that a later request is wider, so a withheld
+				// person only arrives when a full resync next reads them
+				// (the proactive stale-token resync or a 410 expiry).
+				const selected = ctx.isRecordSelected?.("people", record) ?? true;
+				if (!selected) {
+					const prior = cursor.priorFingerprint(person.resourceName);
+					if (prior !== undefined) {
+						withheldFingerprints.set(person.resourceName, prior);
+					}
+				}
+				if (!selected || cursor.shouldEmit(record)) {
 					await ctx.emitRecord("people", record);
 				}
 			}
@@ -307,6 +326,7 @@ async function syncPeoplePages(args: {
 		resumePageToken: walk.truncated ? (pageToken ?? null) : null,
 		resumed: Boolean(resume),
 		seenIds: [...seenIds],
+		withheldFingerprints,
 	};
 }
 
@@ -536,14 +556,18 @@ export async function collectGoogleContacts(
 		peopleCursor.dropUnseenIds();
 	}
 	const walkSeenIds = new Set(result.seenIds);
-	const peopleFingerprints =
-		result.fullResync && result.resumed
+	const peopleFingerprints = {
+		...(result.fullResync && result.resumed
 			? Object.fromEntries(
 					Object.entries(peopleCursor.toState()).filter(([id]) =>
 						walkSeenIds.has(id),
 					),
 				)
-			: peopleCursor.toState();
+			: peopleCursor.toState()),
+		// A person the runtime withheld keeps any older fingerprint: pruning
+		// it would re-send an already-delivered person once included again.
+		...Object.fromEntries(result.withheldFingerprints),
+	};
 	if (result.truncated) {
 		await ctx.emit({
 			type: "SKIP_RESULT",

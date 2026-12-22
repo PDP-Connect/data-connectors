@@ -43,6 +43,7 @@ import { isMainModule } from "@pdpp/connector-protocol";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	buildFullScanCoverageMessage,
+	type CollectContext,
 	createConnectorFailure,
 	emitDetailCoverage,
 	type NormalizeTerminalError,
@@ -354,6 +355,7 @@ interface AddressBookCollectionCtx {
 	}) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	fetchImpl: DiscoveryFetch;
+	isRecordSelected?: CollectContext["isRecordSelected"];
 	newState: Record<string, unknown>;
 	progress: (
 		message: string,
@@ -413,15 +415,38 @@ async function emitAddressBookRecordIfRequested(args: {
 	book: { url: string; displayName?: string };
 	bookCursor: FingerprintCursor;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	isRecordSelected?: CollectContext["isRecordSelected"];
 	requested: Map<string, unknown>;
 	supportsSync: boolean;
+	/** Prior fingerprints of address books the runtime withheld, keyed by
+	 *  record id; the caller merges them back after pruning. */
+	withheldBookFingerprints: Map<string, string>;
 }): Promise<boolean> {
-	const { book, bookCursor, emitRecord, requested, supportsSync } = args;
+	const {
+		book,
+		bookCursor,
+		emitRecord,
+		isRecordSelected,
+		requested,
+		supportsSync,
+		withheldBookFingerprints,
+	} = args;
 	if (!requested.has("address_books")) {
 		return false;
 	}
 	const bookRecord = addressBookRecord(book, supportsSync);
-	if (bookCursor.shouldEmit(bookRecord)) {
+	// The runtime withholds a book the grant leaves out. Hand it over
+	// without fingerprinting it, or a later sync that includes it would
+	// skip it as already sent. Books are listed every run, so it arrives
+	// on the first sync that includes it.
+	const selected = isRecordSelected?.("address_books", bookRecord) ?? true;
+	if (!selected) {
+		const prior = bookCursor.priorFingerprint(String(bookRecord.id));
+		if (prior !== undefined) {
+			withheldBookFingerprints.set(String(bookRecord.id), prior);
+		}
+	}
+	if (!selected || bookCursor.shouldEmit(bookRecord)) {
 		await emitRecord("address_books", bookRecord);
 	}
 	return true;
@@ -650,6 +675,9 @@ export async function collectAddressBook(
 	groupsEmitted: number;
 	groupsBoundaryEstablished: boolean;
 	hadUnparseableResource: boolean;
+	/** Prior fingerprints of address books the runtime withheld this run,
+	 *  keyed by record id; merge back after pruning the book cursor. */
+	withheldBookFingerprints: ReadonlyMap<string, string>;
 }> {
 	const {
 		book,
@@ -663,6 +691,7 @@ export async function collectAddressBook(
 		requested,
 		emit,
 		emitRecord,
+		isRecordSelected,
 		progress,
 	} = ctx;
 	const bookKey = addressBookId(book.url);
@@ -721,12 +750,15 @@ export async function collectAddressBook(
 	// withhold the claim rather than overstate it.
 	const contactsBoundaryEstablished = !supportsSync || fullBoundary;
 	let groupsBoundaryEstablished = contactsBoundaryEstablished;
+	const withheldBookFingerprints = new Map<string, string>();
 	const bookCovered = await emitAddressBookRecordIfRequested({
 		book,
 		bookCursor,
+		isRecordSelected,
 		requested,
 		emitRecord,
 		supportsSync,
+		withheldBookFingerprints,
 	});
 
 	const fingerprintState =
@@ -737,6 +769,10 @@ export async function collectAddressBook(
 			>
 		)?.[bookKey] ?? {};
 	const entityCursor = openFingerprintCursor(fingerprintState);
+	// Prior fingerprints of contacts the runtime withholds this run,
+	// merged back into the saved state so the full-snapshot prune does
+	// not drop them as if those contacts had vanished.
+	const withheldContactFingerprints = new Map<string, string>();
 	const seenCards: Array<{ card: ParsedVCard; uid: string }> = [];
 	let contactCount = 0;
 	let resourcesEnumerated = 0;
@@ -766,12 +802,27 @@ export async function collectAddressBook(
 		// read it), and it still counts as enumerated — it simply is not a
 		// person, so it must not enter the `contacts` stream.
 		const isGroup = isGroupVCard(card);
-		if (
-			!isGroup &&
-			requested.has("contacts") &&
-			entityCursor.shouldEmit(record)
-		) {
-			await emitRecord("contacts", record);
+		if (!isGroup && requested.has("contacts")) {
+			// The runtime withholds a contact the grant leaves out. Hand
+			// it over without fingerprinting it, or a later sync that
+			// includes it would skip it as already sent. The sync token
+			// still advances past it and this connector has no signal
+			// that a later request is wider, so on the sync-collection
+			// path a withheld contact only arrives when a full boundary
+			// next reads it (full_refresh, a stale-token resync, or the
+			// full-snapshot fallback, which re-reads the book each run).
+			const selected = isRecordSelected?.("contacts", record) ?? true;
+			if (!selected) {
+				const prior = entityCursor.priorFingerprint(
+					String(record.id),
+				);
+				if (prior !== undefined) {
+					withheldContactFingerprints.set(String(record.id), prior);
+				}
+			}
+			if (!selected || entityCursor.shouldEmit(record)) {
+				await emitRecord("contacts", record);
+			}
 		}
 		if (!isGroup) {
 			contactCount += 1;
@@ -931,7 +982,10 @@ export async function collectAddressBook(
 			? priorSync?.sync_token
 			: resolvedSyncResult.syncToken;
 	contactsState[bookKey] = {
-		fingerprints: entityCursor.toState(),
+		fingerprints: {
+			...entityCursor.toState(),
+			...Object.fromEntries(withheldContactFingerprints),
+		},
 		initial_sync_completed: initialSyncCompleted,
 		...(supportsSync && safeSyncToken ? { sync_token: safeSyncToken } : {}),
 	};
@@ -963,6 +1017,7 @@ export async function collectAddressBook(
 		contactsCovered: contactCount,
 		contactGaps,
 		hadUnparseableResource: unparseableResources > 0,
+		withheldBookFingerprints,
 		covered: bookCovered,
 		groupsEmitted,
 		groupsBoundaryEstablished,
@@ -1039,6 +1094,7 @@ if (isMainModule(import.meta.url)) {
 			credentials,
 			emit,
 			emitRecord,
+			isRecordSelected,
 			progress,
 			collectionMode,
 		}) {
@@ -1108,6 +1164,7 @@ if (isMainModule(import.meta.url)) {
 			let contactsCovered = 0;
 			let contactsBoundaryEstablished = true;
 			let anyUnparseableResource = false;
+			const withheldBookFingerprintsAll = new Map<string, string>();
 
 			for (const book of books) {
 				considered += 1;
@@ -1121,6 +1178,7 @@ if (isMainModule(import.meta.url)) {
 					groupsEmitted,
 					groupsBoundaryEstablished: bookGroupsBoundaryEstablished,
 					hadUnparseableResource,
+					withheldBookFingerprints,
 				} = await collectAddressBook({
 					book,
 					bookCursor,
@@ -1133,8 +1191,12 @@ if (isMainModule(import.meta.url)) {
 					requested,
 					emit,
 					emitRecord,
+					isRecordSelected,
 					progress,
 				});
+				for (const [id, fingerprint] of withheldBookFingerprints) {
+					withheldBookFingerprintsAll.set(id, fingerprint);
+				}
 				if (bookCovered) {
 					covered += 1;
 				}
@@ -1252,7 +1314,13 @@ if (isMainModule(import.meta.url)) {
 			if (requested.has("address_books")) {
 				bookCursor.dropUnseenIds();
 				newState.address_books = {
-					fingerprints: bookCursor.toState(),
+					// A book the runtime withheld keeps any older
+					// fingerprint: pruning it would re-send an
+					// already-delivered book once included again.
+					fingerprints: {
+						...bookCursor.toState(),
+						...Object.fromEntries(withheldBookFingerprintsAll),
+					},
 					fetched_at: nowIso(),
 				};
 				await emit({

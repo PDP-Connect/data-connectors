@@ -87,9 +87,11 @@ function makePerson(
 }
 
 function makeContext({
+	isRecordSelected,
 	state = {},
 	streams = [{ name: "people" }, { name: "contact_groups" }],
 }: {
+	readonly isRecordSelected?: CollectContext["isRecordSelected"];
 	readonly state?: GoogleContactsState;
 	readonly streams?: readonly StreamScope[];
 } = {}): {
@@ -128,6 +130,7 @@ function makeContext({
 				return Promise.resolve();
 			},
 			emittedAt: "2026-08-07T00:00:00.000Z",
+			...(isRecordSelected ? { isRecordSelected } : {}),
 			progress: (message) => {
 				progressMessages.push(message);
 				return Promise.resolve();
@@ -1109,4 +1112,127 @@ test("an expired saved page token restarts the walk from the beginning", async (
 	) as GoogleContactsState["people"];
 	assert.equal(cursor?.sync_token, "sync-2");
 	assert.equal(cursor?.walk_resume, undefined);
+});
+
+test("a person withheld by a narrow grant arrives on the next full resync after widening, without re-sending the delivered person", async () => {
+	const people = [
+		makePerson({ resourceName: "people/c1" }),
+		makePerson({ resourceName: "people/c2" }),
+	];
+	const run = async (args: {
+		state?: GoogleContactsState;
+		isRecordSelected?: CollectContext["isRecordSelected"];
+		syncTokenPage: (syncToken: string | undefined) => ConnectionsPage;
+	}) => {
+		const client = new FakePeopleClient({
+			onListConnections: (options) => args.syncTokenPage(options.syncToken),
+		});
+		const made = makeContext({
+			...(args.state ? { state: args.state } : {}),
+			...(args.isRecordSelected
+				? { isRecordSelected: args.isRecordSelected }
+				: {}),
+			streams: [{ name: "people" }],
+		});
+		await collectGoogleContacts(made.ctx, {
+			clientFactory: () => client,
+			env: ENV,
+			now: () => FIXED_NOW,
+			...FAKE_TOKEN,
+		});
+		return made;
+	};
+	const fullPage =
+		(nextSyncToken: string) =>
+		(syncToken: string | undefined): ConnectionsPage => {
+			assert.equal(syncToken, undefined, "expected a full listing");
+			return { people, nextPageToken: null, nextSyncToken };
+		};
+	const onlyC1 = (_stream: string, record: RecordData) =>
+		record.id === "people/c1";
+
+	// Narrow full sync: c2 is handed to the runtime, which withholds it.
+	const narrow = await run({
+		isRecordSelected: onlyC1,
+		syncTokenPage: fullPage("sync-1"),
+	});
+	assert.deepEqual(
+		narrow.records.map((r) => r.data.id),
+		["people/c1", "people/c2"],
+		"both people are handed to the runtime",
+	);
+	const narrowState = lastStateCursor(
+		narrow.messages,
+		"people",
+	) as GoogleContactsState["people"];
+	assert.equal(narrowState?.sync_token, "sync-1");
+	assert.deepEqual(
+		Object.keys(narrowState?.fingerprints ?? {}),
+		["people/c1"],
+		"the withheld person leaves no fingerprint",
+	);
+	const narrowCoverage = peopleCoverage(narrow.messages);
+	assert.equal(narrowCoverage?.considered, 2);
+	assert.equal(narrowCoverage?.covered, 2);
+
+	// Widened, but the saved sync token only reads changes: c2 is not
+	// re-read, so it cannot arrive yet. Its absence from the fingerprints
+	// is what lets the next full resync deliver it.
+	const wideDelta = await run({
+		state: { people: narrowState },
+		syncTokenPage: (syncToken) => {
+			assert.equal(syncToken, "sync-1");
+			return { people: [], nextPageToken: null, nextSyncToken: "sync-2" };
+		},
+	});
+	assert.deepEqual(wideDelta.records, []);
+	const wideDeltaState = lastStateCursor(
+		wideDelta.messages,
+		"people",
+	) as GoogleContactsState["people"];
+	assert.equal(wideDeltaState?.sync_token, "sync-2");
+	assert.deepEqual(Object.keys(wideDeltaState?.fingerprints ?? {}), [
+		"people/c1",
+	]);
+
+	// The next full resync (here the proactive stale-token path) reads
+	// both people again: c2 arrives once, c1 is not sent again.
+	const wideFull = await run({
+		state: {
+			people: { ...wideDeltaState, synced_at: "2026-07-01T00:00:00Z" },
+		},
+		syncTokenPage: fullPage("sync-3"),
+	});
+	assert.deepEqual(
+		wideFull.records.map((r) => r.data.id),
+		["people/c2"],
+	);
+	const wideFullState = lastStateCursor(
+		wideFull.messages,
+		"people",
+	) as GoogleContactsState["people"];
+	assert.equal(wideFullState?.sync_token, "sync-3");
+	assert.deepEqual(
+		Object.keys(wideFullState?.fingerprints ?? {}).sort(),
+		["people/c1", "people/c2"],
+	);
+
+	// Narrowing again must not prune c2's older fingerprint on a full
+	// resync, or widening once more would re-send them.
+	const narrowAgain = await run({
+		isRecordSelected: onlyC1,
+		state: {
+			people: { ...wideFullState, synced_at: "2026-07-01T00:00:00Z" },
+		},
+		syncTokenPage: fullPage("sync-4"),
+	});
+	const narrowAgainState = lastStateCursor(
+		narrowAgain.messages,
+		"people",
+	) as GoogleContactsState["people"];
+	assert.equal(
+		narrowAgainState?.fingerprints?.["people/c2"],
+		wideFullState?.fingerprints?.["people/c2"],
+		"the withheld person keeps their older fingerprint",
+	);
 });
