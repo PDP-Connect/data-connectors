@@ -1105,9 +1105,9 @@ interface Drained {
  * post count is applied to the run's budget as it is drained, wanted or not,
  * so a run stops as soon as the posts X sent reach the cap. Wanted responses
  * accumulate in `run.pending` until the current view reads them. When X refuses
- * a list, the answers already buffered behind the refusal are still read, but
- * only for the owner's profile. Answers that arrive later are left alone, and
- * one read from an untrusted page ends it.
+ * a list, the buffer is still read for the owner's profile, for at most as many
+ * answers as were waiting then (the last read may include a few newer ones).
+ * One read from an untrusted page ends it.
  */
 async function drain(run: Run): Promise<Drained> {
 	let atBottom = false;
