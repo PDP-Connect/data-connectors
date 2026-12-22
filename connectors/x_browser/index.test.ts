@@ -1531,6 +1531,53 @@ test("a first posts refusal keeps the owner profile already buffered behind it",
 	assert.ok(!requestLog(app).some((request) => /^(?:Bookmarks|Likes)/u.test(request)));
 });
 
+test("after a refusal the search for a buffered profile ends when the page keeps answering or signs out", async () => {
+	for (const signsOut of [false, true]) {
+		const app = new FakeWebApp({
+			respond: ({ operation, cursor }) => {
+				if (operation === "UserOriginalsTimeline" && cursor === "") {
+					return { status: 403, body: fixture("error-body.json") };
+				}
+				// A profile that cannot be read never satisfies the search.
+				return operation === "UserByScreenName" && !signsOut
+					? { status: 200, body: "not json" }
+					: undefined;
+			},
+		});
+		let refused = false;
+		app.onRequest = ({ operation }) => {
+			if (operation === "UserByScreenName") {
+				app.request("UserOriginalsTimeline", { userId: OWNER_ID, count: 20 });
+				refused = true;
+				if (signsOut) {
+					app.signOut();
+				}
+			}
+		};
+		let readsAfterRefusal = 0;
+		const page = app.page;
+		const evaluate = page.evaluate.bind(page) as (...args: unknown[]) => Promise<unknown>;
+		const h = harness(app);
+		const ctx = {
+			...h.ctx,
+			page: {
+				...page,
+				evaluate: (async (...args: unknown[]) => {
+					if (refused && readsAfterRefusal < 50) {
+						readsAfterRefusal += 1;
+						app.request("Likes", { userId: OWNER_ID, count: 20 });
+					}
+					return evaluate(...args);
+				}) as XCollectContext["page"]["evaluate"],
+			},
+		} as XCollectContext;
+		await collectXBrowser(ctx, FAST);
+		assert.deepEqual(h.ids("profile"), []);
+		assert.equal(h.states().posts, undefined);
+		assert.ok(readsAfterRefusal < 6, `${readsAfterRefusal} page reads after the refusal`);
+	}
+});
+
 test("a refusal while opening a view stops the run before the next link", async () => {
 	const app = new FakeWebApp({
 		respond: ({ operation, cursor }) =>

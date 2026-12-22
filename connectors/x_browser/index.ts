@@ -1105,13 +1105,15 @@ interface Drained {
  * post count is applied to the run's budget as it is drained, wanted or not,
  * so a run stops as soon as the posts X sent reach the cap. Wanted responses
  * accumulate in `run.pending` until the current view reads them. When X refuses
- * a list, the rest of the buffer is still read, but only for the owner's
- * profile: X may have answered it after the refusal.
+ * a list, the answers already buffered behind the refusal are still read, but
+ * only for the owner's profile. Answers that arrive later are left alone, and
+ * one read from an untrusted page ends it.
  */
 async function drain(run: Run): Promise<Drained> {
 	let atBottom = false;
 	let listRefused = false;
-	while (run.stop === null || listRefused) {
+	let bufferedAtRefusal = 0;
+	while (run.stop === null || bufferedAtRefusal > 0) {
 		const reading = await readPage(run.ctx.page);
 		if (reading === null) {
 			run.pageReadFailures += 1;
@@ -1131,7 +1133,7 @@ async function drain(run: Run): Promise<Drained> {
 				// Count the posts, but neither save them nor move a timeline
 				// cursor after the stop.
 				run.postsSeen += entry.postCount;
-				if (listRefused && canKeepBufferedProfile(run, reading, entry)) {
+				if (listRefused && isTrustedPage(run, reading) && isAnsweredProfile(entry)) {
 					takeProfile(run, entry);
 				}
 				continue;
@@ -1166,10 +1168,14 @@ async function drain(run: Run): Promise<Drained> {
 		}
 		checkSession(run, reading);
 		if (run.stop !== null) {
-			if (listRefused && run.profile === null && reading.remaining > 0) {
-				continue;
+			if (!listRefused || run.profile !== null || !isTrustedPage(run, reading)) {
+				break;
 			}
-			break;
+			bufferedAtRefusal =
+				bufferedAtRefusal === 0
+					? reading.remaining
+					: Math.min(bufferedAtRefusal - reading.entries.length, reading.remaining);
+			continue;
 		}
 		if (postBudgetReached(run)) {
 			const capped = run.postsSeen >= run.maxPosts + MAX_KNOWN_REREADS_PER_RUN;
@@ -1241,8 +1247,8 @@ async function runAction(run: Run, script: string): Promise<string> {
 	return parsed.success ? parsed.data.via : "none";
 }
 
-/** A post-stop drain never trusts a different session, a partial buffer, or a refusal. */
-function canKeepBufferedProfile(run: Run, reading: PageReading, entry: Observed): boolean {
+/** Whether this read came from the owner's signed-in page with its buffer intact. */
+function isTrustedPage(run: Run, reading: PageReading): boolean {
 	return (
 		run.stop?.reason !== "sign_in_required" &&
 		reading.origin === ORIGIN &&
@@ -1250,7 +1256,13 @@ function canKeepBufferedProfile(run: Run, reading: PageReading, entry: Observed)
 		reading.userId === run.ownerId &&
 		reading.hasCsrfCookie &&
 		reading.observerAlive &&
-		reading.dropped === 0 &&
+		reading.dropped === 0
+	);
+}
+
+/** Whether X itself answered this profile request with a usable body. */
+function isAnsweredProfile(entry: Observed): boolean {
+	return (
 		entry.operation === PROFILE_OPERATION &&
 		entry.wanted &&
 		entry.status === 200 &&
