@@ -1531,8 +1531,8 @@ test("a first posts refusal keeps the owner profile already buffered behind it",
 	assert.ok(!requestLog(app).some((request) => /^(?:Bookmarks|Likes)/u.test(request)));
 });
 
-test("after a refusal the search for a buffered profile ends when the page keeps answering or signs out", async () => {
-	for (const signsOut of [false, true]) {
+for (const signsOut of [false, true]) {
+	test(`after a refusal the search for a buffered profile ends when the page ${signsOut ? "signs out" : "keeps answering"}`, async () => {
 		const app = new FakeWebApp({
 			respond: ({ operation, cursor }) => {
 				if (operation === "UserOriginalsTimeline" && cursor === "") {
@@ -1575,8 +1575,8 @@ test("after a refusal the search for a buffered profile ends when the page keeps
 		assert.deepEqual(h.ids("profile"), []);
 		assert.equal(h.states().posts, undefined);
 		assert.ok(readsAfterRefusal < 6, `${readsAfterRefusal} page reads after the refusal`);
-	}
-});
+	});
+}
 
 test("a refusal while opening a view stops the run before the next link", async () => {
 	const app = new FakeWebApp({
