@@ -5068,7 +5068,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.40",
+				"version": "0.3.41",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -11297,7 +11297,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.14",
+				"version": "0.7.15",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -13159,7 +13159,7 @@
 				},
 				"connector_key": "gmail",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-				"version": "0.2.39",
+				"version": "0.2.40",
 				"display_name": "Gmail",
 				"brand": {
 					"icon": "icon.svg",
@@ -16587,7 +16587,7 @@
 				},
 				"connector_key": "icloud-notes",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/icloud-notes",
-				"version": "0.1.57",
+				"version": "0.1.58",
 				"display_name": "iCloud Notes",
 				"brand": {
 					"icon": "icon.svg",
@@ -19240,7 +19240,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.14",
+				"version": "0.1.15",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",

@@ -28,7 +28,7 @@ import {
 	openFingerprintCursor,
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
-import { readPriorLabelFingerprints } from "./index.ts";
+import { emitLabelsStream, makeEmitRecord, readPriorLabelFingerprints } from "./index.ts";
 
 /** The stored `labels` record body — exactly what lands in record_json.
  *  No `id`, no run-clock field. */
@@ -200,4 +200,31 @@ test("readPriorLabelFingerprints: tolerates missing / legacy / malformed state",
 	});
 	assert.equal(ok.size, 1, "non-string entries dropped, valid entries kept");
 	assert.equal(ok.get("INBOX"), "fp-1");
+});
+
+test("labels: widening delivers an unchanged withheld mailbox once and preserves older fingerprints", async () => {
+	const client = {
+		list: async () => ["INBOX", "Work", "Travel"].map((path) => ({ path })),
+	} as Parameters<typeof emitLabelsStream>[0];
+	let state: Record<string, unknown> = {};
+	const pass = async (resources: Set<string> | null) => {
+		const delivered: string[] = [];
+		const filters = new Map<string, Set<string> | null>([["labels", resources]]);
+		await emitLabelsStream(
+			client,
+			makeEmitRecord(filters, "2026-06-01T00:00:00.000Z", () => {}, async (message) => {
+				if (message.type === "RECORD") delivered.push(String(message.key));
+			}),
+			state,
+			resources,
+			async (message) => {
+				if (message.type === "STATE") state = { labels: message.cursor };
+			},
+		);
+		return delivered;
+	};
+	assert.deepEqual(await pass(new Set(["INBOX", "Work"])), ["INBOX", "Work"]);
+	assert.deepEqual(await pass(new Set(["INBOX"])), []);
+	assert.deepEqual(await pass(null), ["Travel"]);
+	assert.deepEqual(await pass(null), []);
 });

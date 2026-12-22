@@ -242,6 +242,18 @@ test("collectUser: user-only scope emits only user entity records and state", as
 	assert.equal("followers" in (records[0]?.data ?? {}), false);
 });
 
+test("collectUser: a profile withheld by selection is not fingerprinted", async (t: TestContext) => {
+	installUserFetch(t);
+	const narrow = makeCtx(["user"]);
+	await collectUser({ ...narrow.ctx, isRecordSelected: () => false, emitRecord: async () => {} });
+	const wide = makeCtx(["user"], { user: narrow.states[0]?.cursor });
+	await collectUser(wide.ctx);
+	assert.deepEqual(wide.records.map((r) => r.data.id), ["42"]);
+	const again = makeCtx(["user"], { user: wide.states[0]?.cursor });
+	await collectUser(again.ctx);
+	assert.deepEqual(again.records, []);
+});
+
 test("collectUser: records the user cursor on ctx.userCursor as the warm-start carrier", async (t: TestContext) => {
 	installUserFetch(t);
 	const { ctx, states } = makeCtx(["user"]);

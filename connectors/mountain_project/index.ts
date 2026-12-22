@@ -658,7 +658,9 @@ export async function collectMountainProject(
 		if (profile && validateRecord(PROFILE, { ...profile }).ok) {
 			const cursor = openFingerprintCursor(ctx.state?.[PROFILE]);
 			const data = { ...profile };
-			if (cursor.shouldEmit(data)) await ctx.emitRecord(PROFILE, data);
+			if (!(ctx.isRecordSelected?.(PROFILE, data) ?? true) || cursor.shouldEmit(data)) {
+				await ctx.emitRecord(PROFILE, data);
+			}
 			await ctx.emit(buildFullScanCoverageMessage(PROFILE, 1));
 			await ctx.emit({
 				type: "STATE",

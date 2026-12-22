@@ -2011,10 +2011,12 @@ export function readPriorLabelFingerprints(
  * each run, accumulating ~269 versions per label of byte-identical
  * history.
  */
-async function emitLabelsStream(
-	client: ImapFlow,
+export async function emitLabelsStream(
+	client: Pick<ImapFlow, "list">,
 	emitRecord: EmitRecordFn,
 	state: Record<string, unknown>,
+	resources: ReadonlySet<string> | null,
+	write: (message: EmittedMessage) => Promise<void> = emit,
 ): Promise<void> {
 	// `labels` is keyed by `name`, not `id`, and the stored record body has
 	// no `id` field. The fingerprint cursor keys on `data.id`, so we pass a
@@ -2028,14 +2030,20 @@ async function emitLabelsStream(
 		priorFingerprints: readPriorLabelFingerprints(state),
 	});
 	const mailboxes: ListResponse[] = await client.list();
-	// The full mailbox list is the stream's boundary, measured here before the
-	// fingerprint gate below decides what to emit. Every mailbox is either
-	// emitted or suppressed as unchanged — none is dropped — so `considered` and
-	// `covered` are equal and a steady-state run reads covered rather than a
-	// false partial.
-	const consideredLabels = mailboxes.length;
+	// The scan lists every mailbox, but coverage counts only the selected ones:
+	// each is either emitted or suppressed as unchanged, so `considered` and
+	// `covered` are equal. A listed mailbox outside the selection keeps its old
+	// fingerprint, if any, and gets no new one, so it is sent once selected.
+	const retainedFingerprints = new Map<string, string>();
+	let consideredLabels = 0;
 	for (const mb of mailboxes) {
 		const name = mb.path;
+		if (resources !== null && !resources.has(name)) {
+			const previous = cursor.priorFingerprint(name);
+			if (previous !== undefined) retainedFingerprints.set(name, previous);
+			continue;
+		}
+		consideredLabels += 1;
 		const record = {
 			name,
 			canonical_name: canonicalLabelName(name),
@@ -2052,15 +2060,16 @@ async function emitLabelsStream(
 	// re-creation re-emits. `labels` is always a full scan.
 	cursor.dropUnseenIds();
 	const labelsCursor: Record<string, unknown> = { fetched_at: nowIso() };
-	if (cursor.size() > 0) {
-		labelsCursor.fingerprints = cursor.toState();
+	const fingerprints = { ...Object.fromEntries(retainedFingerprints), ...cursor.toState() };
+	if (Object.keys(fingerprints).length > 0) {
+		labelsCursor.fingerprints = fingerprints;
 	}
-	await emit({
+	await write({
 		type: "STATE",
 		stream: "labels",
 		cursor: labelsCursor,
 	});
-	await emit(buildFullScanCoverageMessage("labels", consideredLabels));
+	await write(buildFullScanCoverageMessage("labels", consideredLabels));
 }
 
 // ─── All Mail resolution + cursor ───────────────────────────────────────
@@ -5502,7 +5511,7 @@ async function main(): Promise<void> {
 		});
 
 		if (requested.has("labels") && !recoveryOnly) {
-			await emitLabelsStream(client, emitRecord, state);
+			await emitLabelsStream(client, emitRecord, state, resFilters.get("labels") ?? null);
 		}
 
 		const allMail = await findAllMailbox(client);

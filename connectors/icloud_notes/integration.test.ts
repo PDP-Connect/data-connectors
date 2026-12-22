@@ -419,6 +419,29 @@ test("collectAllStreams: two runs, second run's fingerprint cursor suppresses an
 	);
 });
 
+for (const stream of ["profile", "folders", "notes"]) {
+	test(`collectAllStreams: widening delivers the previously withheld unchanged ${stream} record`, async () => {
+		const page = () => makeFakePage([folderQueryResponse(), noteQueryResponse()]);
+		const narrow = makeRecordingEmit(validateRecord);
+		await collectAllStreams({
+			...makeCtx(page(), narrow, [stream]),
+			isRecordSelected: () => false,
+			emitRecord: async () => {},
+		});
+		const prior = narrow.protocolMessages.find((m) => m.type === "STATE" && m.stream === stream);
+		assert.ok(prior?.type === "STATE");
+		const wide = makeRecordingEmit(validateRecord);
+		await collectAllStreams(makeCtx(page(), wide, [stream], { [stream]: prior.cursor }));
+		assert.equal(wide.emitted.length, 1);
+		assert.equal(wide.emitted[0]?.stream, stream);
+		const next = wide.protocolMessages.find((m) => m.type === "STATE" && m.stream === stream);
+		assert.ok(next?.type === "STATE");
+		const again = makeRecordingEmit(validateRecord);
+		await collectAllStreams(makeCtx(page(), again, [stream], { [stream]: next.cursor }));
+		assert.equal(again.emitted.length, 0);
+	});
+}
+
 test("collectAllStreams: a note whose content changed between runs re-emits", async () => {
 	const firstHarness = makeRecordingEmit(validateRecord);
 	const firstPage = makeNotePage([noteQueryResponse()]);

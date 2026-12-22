@@ -2797,7 +2797,7 @@ export async function runCustomInstructionsStream(
 	const record = buildCustomInstructionsRecord(
 		res.json as RawCustomInstructionsBody,
 	);
-	if (fingerprintCursor.shouldEmit(record)) {
+	if (!(deps.isRecordSelected?.("custom_instructions", record) ?? true) || fingerprintCursor.shouldEmit(record)) {
 		await deps.emitRecord("custom_instructions", record);
 	}
 	deps.emit({
@@ -2920,7 +2920,7 @@ export async function runAccountPlanStream(
 	// field, so the fingerprint suppresses a byte-identical re-emit.
 	const fingerprintCursor = openFingerprintCursor(state.account_plan);
 	for (const record of records) {
-		if (fingerprintCursor.shouldEmit(record))
+		if (!(deps.isRecordSelected?.("account_plan", record) ?? true) || fingerprintCursor.shouldEmit(record))
 			await deps.emitRecord("account_plan", record);
 	}
 	deps.emit({
@@ -3734,6 +3734,7 @@ export async function runSharedConversationsStream(
 	// the user deleted on the source) are pruned from the carry-forward map
 	// after a clean pass.
 	const fingerprintCursor = openFingerprintCursor(state.shared_conversations);
+	const retainedFingerprints = new Map<string, string>();
 	let offset = 0;
 	const limit = 100;
 	let sawError = false;
@@ -3810,7 +3811,11 @@ export async function runSharedConversationsStream(
 			}
 			seenShareIds.add(id);
 			fresh += 1;
-			if (fingerprintCursor.shouldEmit(rec)) {
+			if (!(deps.isRecordSelected?.("shared_conversations", rec) ?? true)) {
+				const previous = fingerprintCursor.priorFingerprint(id);
+				if (previous !== undefined) retainedFingerprints.set(id, previous);
+				await deps.emitRecord("shared_conversations", rec);
+			} else if (fingerprintCursor.shouldEmit(rec)) {
 				await deps.emitRecord("shared_conversations", rec);
 			}
 		}
@@ -3854,7 +3859,10 @@ export async function runSharedConversationsStream(
 			stream: "shared_conversations",
 			cursor: {
 				fetched_at: stateFetchedAt(deps),
-				fingerprints: fingerprintCursor.toState(),
+				fingerprints: {
+					...Object.fromEntries(retainedFingerprints),
+					...fingerprintCursor.toState(),
+				},
 			},
 		});
 		// An unchanged fingerprint is still evidence that the ID was seen.

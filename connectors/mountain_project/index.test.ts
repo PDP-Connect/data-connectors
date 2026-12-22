@@ -271,6 +271,17 @@ test("a second run over an unchanged account re-emits nothing but still proves e
 	);
 });
 
+test("a wider account scope emits an unchanged profile withheld on the earlier run", async () => {
+	const narrow = harness(fakePage({}), ["profile"]);
+	await collectMountainProject({ ...narrow.ctx, isRecordSelected: () => false, emitRecord: async () => {} }, { requestDelayMs: 0 });
+	const wide = harness(fakePage({}), ["profile"], stateAfter(narrow));
+	await collectMountainProject(wide.ctx, { requestDelayMs: 0 });
+	assert.deepEqual(of(wide, "profile").map((r) => r.data.id), [USER_ID]);
+	const again = harness(fakePage({}), ["profile"], stateAfter(wide));
+	await collectMountainProject(again.ctx, { requestDelayMs: 0 });
+	assert.deepEqual(of(again, "profile"), []);
+});
+
 test("a second run emits only the changed record and drops a removed one from the cursor", async () => {
 	const first = harness(fakePage({}), ["ticks", "saved_routes"]);
 	await collectMountainProject(first.ctx, { requestDelayMs: 0 });

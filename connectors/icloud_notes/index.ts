@@ -1199,6 +1199,28 @@ function withFieldOmissions(
 			: { omittedRowDiagnostics: mergedFailure.omittedRowDiagnostics }),
 	};
 }
+function openScopedNotesFingerprint(
+	prior: unknown,
+	stream: "profile" | "folders" | "notes",
+	isSelected: BrowserCollectContext["isRecordSelected"],
+) {
+	const cursor = openFingerprintCursor(prior, { excludeFromFingerprint: [] });
+	const retained = new Map<string, string>();
+	return {
+		...cursor,
+		shouldEmit(record: Parameters<typeof cursor.shouldEmit>[0]) {
+			if (isSelected?.(stream, record) ?? true) return cursor.shouldEmit(record);
+			const id = String(record.id);
+			const fingerprint = cursor.priorFingerprint(id);
+			if (fingerprint !== undefined) retained.set(id, fingerprint);
+			return true; // The runtime still accounts for its own scope exclusion.
+		},
+		toState() {
+			return { ...Object.fromEntries(retained), ...cursor.toState() };
+		},
+	};
+}
+
 
 export async function collectAllStreams(
 	ctx: BrowserCollectContext,
@@ -1231,9 +1253,7 @@ export async function collectAllStreams(
 			id: config.dsid,
 			...(config.userName === undefined ? {} : { user_name: config.userName }),
 		};
-		const cursor = openFingerprintCursor(state.profile, {
-			excludeFromFingerprint: [],
-		});
+		const cursor = openScopedNotesFingerprint(state.profile, "profile", ctx.isRecordSelected);
 		if (cursor.shouldEmit(profile)) await emitRecord("profile", profile);
 		if (remainsInICloudNotes(await readPageUrl(page), pageUrl)) {
 			cursor.dropUnseenIds();
@@ -1344,9 +1364,7 @@ export async function collectAllStreams(
 		);
 
 		if (requested.has("folders")) {
-			const cursor = openFingerprintCursor(state.folders, {
-				excludeFromFingerprint: [],
-			});
+			const cursor = openScopedNotesFingerprint(state.folders, "folders", ctx.isRecordSelected);
 			let covered = 0;
 			for (const record of folderWalk.records) {
 				const recordType = readCloudKitRecordType(record);
@@ -1415,12 +1433,8 @@ export async function collectAllStreams(
 			noteQueryBody,
 			progress,
 		);
-		const cursor = openFingerprintCursor(state.notes, {
-			// text_content is deterministically re-derived from the same
-			// TextDataEncrypted bytes each run — not a run-clock field — so it
-			// participates in the fingerprint like every other field.
-			excludeFromFingerprint: [],
-		});
+		// The stable body, including text derived from the same encrypted bytes, remains fingerprinted.
+		const cursor = openScopedNotesFingerprint(state.notes, "notes", ctx.isRecordSelected);
 		let covered = 0;
 		let omitted = 0;
 		let noteRowIndex = 0;

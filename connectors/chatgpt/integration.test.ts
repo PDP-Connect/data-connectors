@@ -13127,6 +13127,42 @@ function makeAccountPlanHarness(result: ChatGptFetchResult): RecordingHarness {
 	return harness;
 }
 
+for (const [stream, collect, make] of [
+	["custom_instructions", runCustomInstructionsStream, () => makeHarness({ fetchQueue: [
+		{ status: 200, json: { about_user_message: "synthetic context", enabled: true } },
+	] })],
+	["account_plan", runAccountPlanStream, () => makeAccountPlanHarness({ status: 200, json: ACCOUNT_PLAN_BODY })],
+] as const) {
+	test(`widening delivers unchanged ${stream} withheld by the first scope`, async () => {
+		const narrow = make();
+		await collect({ ...narrow.deps, isRecordSelected: () => false, emitRecord: async () => {} }, {});
+		const wide = make();
+		await collect(wide.deps, { [stream]: lastStateCursor(narrow.messages, stream) });
+		assert.equal(wide.emitted.filter((r) => r.stream === stream).length, 1);
+		const again = make();
+		await collect(again.deps, { [stream]: lastStateCursor(wide.messages, stream) });
+		assert.equal(again.emitted.length, 0);
+	});
+}
+
+test("widening shared links delivers only the previously withheld unchanged link", async () => {
+	const stream = "shared_conversations";
+	const items = [1, 2].map((n) => ({ share_id: `s-${n}`, conversation_id: `c-${n}`, title: `Share ${n}`, create_time: 1700000000 + n }));
+	const make = () => makeHarness({ requested: [stream], fetchQueue: [{ status: 200, json: { items } }] });
+	const narrow = make();
+	await runSharedConversationsStream({
+		...narrow.deps,
+		isRecordSelected: (_stream, record) => record.id === "s-1",
+		emitRecord: async (stream, record) => {
+			if (record.id === "s-1") await narrow.deps.emitRecord(stream, record);
+		},
+	}, {});
+	assert.deepEqual(narrow.emitted.map((r) => r.data.id), ["s-1"]);
+	const wide = make();
+	await runSharedConversationsStream(wide.deps, { [stream]: lastStateCursor(narrow.messages, stream) });
+	assert.deepEqual(wide.emitted.map((r) => r.data.id), ["s-2"]);
+});
+
 test("runAccountPlanStream: 200 → one record, STATE, and singleton coverage", async () => {
 	const { deps, emitted, messages } = makeAccountPlanHarness({
 		status: 200,
