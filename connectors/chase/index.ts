@@ -3160,6 +3160,29 @@ export async function runStatements(
 // Guarded so `import "./index.ts"` in tests doesn't spin up the runtime
 // and block the Node event loop on stdin. Only fires when this module
 // IS the process entry point (i.e. `tsx connectors/chase/index.ts`).
+export function openScopedFingerprintCursor(
+	priorState: unknown,
+	options: Parameters<typeof openFingerprintCursor>[1],
+	stream: string,
+	isSelected: BrowserCollectContext["isRecordSelected"],
+): FingerprintCursor {
+	const cursor = openFingerprintCursor(priorState, options);
+	const kept = new Map<string, string>();
+	const toState = () => ({ ...Object.fromEntries(kept), ...cursor.toState() });
+	return {
+		...cursor,
+		shouldEmit(record) {
+			if (isSelected?.(stream, record) ?? true) return cursor.shouldEmit(record);
+			const id = String(record.id);
+			const previous = cursor.priorFingerprint(id);
+			if (previous !== undefined) kept.set(id, previous);
+			return true; // Let the normal emitter account for its own exclusion.
+		},
+		toState,
+		size: () => Object.keys(toState()).length,
+	};
+}
+
 if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "chase",
@@ -3240,10 +3263,10 @@ if (isMainModule(import.meta.url)) {
 			// transactions is a partial incremental scan (see
 			// emitTransactionsForAccount).
 			const transactionsFingerprintCursor = requested.has("transactions")
-				? openFingerprintCursor(startState.transactions, {
+				? openScopedFingerprintCursor(startState.transactions, {
 						excludeFromFingerprint: ["fetched_at", "source"],
 						priorFingerprints: readPriorTransactionFingerprints(startState),
-					})
+					}, "transactions", ctx.isRecordSelected)
 				: undefined;
 
 			// Per-row fingerprint cursor for `current_activity` (excludes the
@@ -3253,10 +3276,10 @@ if (isMainModule(import.meta.url)) {
 			// requested. NOT pruned: the dashboard overview is a partial
 			// (recent-rows) scan (see emitCurrentActivityForAccount).
 			const currentActivityFingerprintCursor = requested.has("current_activity")
-				? openFingerprintCursor(startState.current_activity, {
+				? openScopedFingerprintCursor(startState.current_activity, {
 						excludeFromFingerprint: ["fetched_at"],
 						priorFingerprints: readPriorCurrentActivityFingerprints(startState),
-					})
+					}, "current_activity", ctx.isRecordSelected)
 				: undefined;
 
 			const deps: EmitDeps = {
@@ -3370,12 +3393,14 @@ if (isMainModule(import.meta.url)) {
 				// directly — stable, no hashing needed. Keeps transactions.account_id
 				// aligned with the download URL param.
 				if (deps.wantsAccounts) {
-					const accountsFingerprintCursor = openFingerprintCursor(
+					const accountsFingerprintCursor = openScopedFingerprintCursor(
 						startState.accounts,
 						{
 							excludeFromFingerprint: ["fetched_at"],
 							priorFingerprints: readPriorAccountFingerprints(startState),
 						},
+						"accounts",
+						ctx.isRecordSelected,
 					);
 					await emitAccountsStream(
 						deps,
@@ -3409,12 +3434,14 @@ if (isMainModule(import.meta.url)) {
 				// unchanged content is a no-op; when absent (legacy/index-only) only
 				// `fetched_at` is excluded (conservative fallback).
 				if (deps.wantsStatements) {
-					const statementsFingerprintCursor = openFingerprintCursor(
+					const statementsFingerprintCursor = openScopedFingerprintCursor(
 						startState.statements,
 						{
 							resolveExcludeFromFingerprint: statementFingerprintExcludeKeys,
 							priorFingerprints: readPriorStatementFingerprints(startState),
 						},
+						"statements",
+						ctx.isRecordSelected,
 					);
 					// Carry-forward of prior hydrated PDF pointers: seeded from the
 					// prior statements STATE so a transient re-download failure re-emits

@@ -242,6 +242,30 @@ export type EmitFn = BrowserCollectContext["emit"];
 export type EmitRecordFn = BrowserCollectContext["emitRecord"];
 export type RequestedScopes = BrowserCollectContext["requested"];
 
+export function openScopedFingerprintCursor(
+	priorState: unknown,
+	options: Parameters<typeof openFingerprintCursor>[1],
+	stream: string,
+	isSelected: BrowserCollectContext["isRecordSelected"],
+): FingerprintCursor {
+	const cursor = openFingerprintCursor(priorState, options);
+	const kept = new Map<string, string>();
+	const toState = () => ({ ...Object.fromEntries(kept), ...cursor.toState() });
+	return {
+		...cursor,
+		shouldEmit(record) {
+			if (isSelected?.(stream, record) ?? true) return cursor.shouldEmit(record);
+			const id = String(record.id);
+			const previous = cursor.priorFingerprint(id);
+			if (previous !== undefined) kept.set(id, previous);
+			return true; // Let the normal emitter account for its own exclusion.
+		},
+		toState,
+		size: () => Object.keys(toState()).length,
+	};
+}
+
+
 // Module-scope regexes (Biome useTopLevelRegex). CREDIT_CARD_TYPE_RE is
 // defined above in the existing regex block; reuse it here rather than
 // redeclare to avoid a lint collision.
@@ -257,6 +281,7 @@ export interface EmitDeps {
 	credentials?: Readonly<Record<string, string>>;
 	emit: EmitFn;
 	emitRecord: EmitRecordFn;
+	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
 	reauthenticate?: (input: {
 		context: BrowserContext;
 		page: Page;
@@ -493,10 +518,10 @@ async function maybeRunAccountsStreams(
 		return;
 	}
 	const accountsFingerprintCursor = wantsAccounts
-		? openFingerprintCursor(state.accounts, {
+		? openScopedFingerprintCursor(state.accounts, {
 				excludeFromFingerprint: ["fetched_at"],
 				priorFingerprints: readPriorAccountFingerprints(state),
-			})
+			}, "accounts", deps.isRecordSelected)
 		: undefined;
 	await emitAccountsStream(
 		deps,
@@ -3666,10 +3691,10 @@ export async function runInboxStream(
 		// `fetched_at`. A genuine read → unread / unread → read status flip is
 		// a fingerprint boundary and re-emits; only a byte-identical re-scrape
 		// modulo `fetched_at` is suppressed.
-		const fingerprintCursor = openFingerprintCursor(state.inbox_messages, {
+		const fingerprintCursor = openScopedFingerprintCursor(state.inbox_messages, {
 			excludeFromFingerprint: ["fetched_at"],
 			priorFingerprints: readPriorInboxMessageFingerprints(state),
-		});
+		}, "inbox_messages", deps.isRecordSelected);
 		const year = new Date().getFullYear();
 		const resolvedRows: InboxCoverageRow[] = [];
 		for (const m of msgs) {
@@ -4174,10 +4199,10 @@ async function maybeRunCreditCardBillingStreams(
 		return;
 	}
 	const billingFingerprintCursor = wantsCardBilling
-		? openFingerprintCursor(state.credit_card_billing, {
+		? openScopedFingerprintCursor(state.credit_card_billing, {
 				excludeFromFingerprint: ["fetched_at"],
 				priorFingerprints: readPriorCreditCardBillingFingerprints(state),
-			})
+			}, "credit_card_billing", deps.isRecordSelected)
 		: undefined;
 	await runCreditCardBillingStream(
 		deps,
@@ -4326,6 +4351,7 @@ export async function collectUsaa(ctx: BrowserCollectContext): Promise<void> {
 		credentials: ctx.credentials,
 		emit,
 		emitRecord,
+		isRecordSelected: ctx.isRecordSelected,
 		servedAccountTransactionGaps: buildServedAccountTransactionGapLookup(
 			ctx.detailGaps,
 		),
@@ -4370,10 +4396,10 @@ export async function collectUsaa(ctx: BrowserCollectContext): Promise<void> {
 	// same id. Only opened when transactions are requested. NOT pruned:
 	// transactions is a partial scan (see emitCsvTransactions).
 	const transactionsFingerprintCursor = requested.has("transactions")
-		? openFingerprintCursor(state.transactions, {
+		? openScopedFingerprintCursor(state.transactions, {
 				excludeFromFingerprint: ["fetched_at"],
 				priorFingerprints: readPriorTransactionFingerprints(state),
-			})
+			}, "transactions", deps.isRecordSelected)
 		: undefined;
 
 	// TRANSACTIONS — drive Export per account where applicable. Capture
@@ -4407,7 +4433,7 @@ export async function collectUsaa(ctx: BrowserCollectContext): Promise<void> {
 		!streamState.sessionDeadMidRun
 	) {
 		const statementsFingerprintCursor = requested.has("statements")
-			? openFingerprintCursor(state.statements, {
+			? openScopedFingerprintCursor(state.statements, {
 					// Content-gated: when the record carries a positive content
 					// fingerprint (pdf_text_sha256 + pdf_page_count), the blob/
 					// acquisition-identity fields are excluded too, so an RC4-style
@@ -4416,7 +4442,7 @@ export async function collectUsaa(ctx: BrowserCollectContext): Promise<void> {
 					// `fetched_at` is excluded (conservative fallback).
 					resolveExcludeFromFingerprint: statementFingerprintExcludeKeys,
 					priorFingerprints: readPriorStatementFingerprints(state),
-				})
+				}, "statements", deps.isRecordSelected)
 			: undefined;
 		// Carry-forward of prior hydrated PDF pointers: seeded from the prior
 		// statements STATE so a transient re-download failure re-emits the

@@ -4452,7 +4452,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.37",
+				"version": "0.2.38",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -29400,7 +29400,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.39",
+				"version": "0.2.40",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
