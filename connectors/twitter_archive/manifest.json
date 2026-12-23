@@ -113,12 +113,13 @@
 		},
 		{
 			"name": "direct_messages",
+			"required": true,
 			"description": "Direct messages to/from the user.",
 			"display": {
 				"label": "Your DMs",
 				"detail": "Sender, recipient, timestamp, text per DM."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {

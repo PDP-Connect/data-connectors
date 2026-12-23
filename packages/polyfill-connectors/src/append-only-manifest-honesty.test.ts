@@ -9,14 +9,10 @@ import { connectorsDir, manifestPath } from "./connector-paths.ts";
 
 /** The streams whose records never change once collected, each with the reason. A server refuses a changed copy of these. */
 const IMMUTABLE_EVENTS: Record<string, string> = {
-	"claude_code/messages": "one line of a session log",
-	"codex/messages": "one line of a session log",
-	"github/events": "an entry in GitHub's event feed",
 	"gmail/message_bodies": "the body of a message already sent",
-	"google_takeout/search_history": "one past search",
-	"signal/reactions": "one reaction as recorded",
-	"twitter_archive/direct_messages": "one message in a downloaded archive",
-	"whatsapp/messages": "one message in an exported chat",
+	"signal/reactions": "the ID is made of every field",
+	"whatsapp/messages":
+		"the ID covers every field, so an edit gives a new record",
 };
 
 interface Manifest {

@@ -295,7 +295,6 @@ const KNOWN_MISSING_REQUIRED = new Map([
 	// sibling `timeline_segments`. A Timeline export can contain points
 	// without segments or vice versa, so neither is load-bearing.
 	["google_maps_data_portability.archive_jobs", "69e4ca6b73821cff"], // re-frozen: event-time role edit only
-	["google_takeout.search_history", "d7b77b2dd865f3a5"],
 	["heb.orders", "e101aa13608ba531"],
 	["heb.order_items", "fce890eedac84f8b"],
 	["imessage.messages", "d3da2aabba2487c9"],
@@ -343,7 +342,6 @@ const KNOWN_MISSING_REQUIRED = new Map([
 	["spotify.saved_tracks", "2c05bac3705c2f52"],
 	["spotify.top_artists", "56f6aedaf8d2dc5d"],
 	["spotify.recently_played", "cb5cb7f10b08629a"],
-	["twitter_archive.direct_messages", "2b3c295be264d6ac"],
 	["uber.trips", "e5a6e4ab2ce5e2f6"],
 	["usaa.accounts", "e84b330b3528e79a"],
 	["usaa.account_stats", "0d666fc52e4d1396"], // re-frozen: currency declarations and event-time role edit only

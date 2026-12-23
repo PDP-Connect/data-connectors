@@ -6860,7 +6860,7 @@
 							"label": "Your Claude Code messages",
 							"detail": "Role (user/assistant), text content, timestamp, parent message (for threading), session reference, subagent id when the message came from a sidechain run."
 						},
-						"semantics": "append_only",
+						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -7979,7 +7979,7 @@
 							"label": "Your Codex messages",
 							"detail": "Role (user/assistant), text content, timestamp, session reference. Reasoning traces are referenced but content is encrypted and not stored."
 						},
-						"semantics": "append_only",
+						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -11294,7 +11294,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.13",
+				"version": "0.7.14",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -12127,7 +12127,7 @@
 							"label": "Your recent activity",
 							"detail": "Event type, timestamp, and repository for each public activity event, limited to at most 300 events from the past 30 days."
 						},
-						"semantics": "append_only",
+						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -15193,12 +15193,13 @@
 					},
 					{
 						"name": "search_history",
+						"required": true,
 						"description": "Google search queries from My Activity. Only entries that are searches are imported; visited result pages, notification digests and other notices in the same Search activity file are left out.",
 						"display": {
 							"label": "Your Google search history",
 							"detail": "Search queries with timestamps and products (Search, Maps, Images, etc.). Pages you visited from results and Search notifications are not included."
 						},
-						"semantics": "append_only",
+						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
 							"properties": {
@@ -29101,12 +29102,13 @@
 					},
 					{
 						"name": "direct_messages",
+						"required": true,
 						"description": "Direct messages to/from the user.",
 						"display": {
 							"label": "Your DMs",
 							"detail": "Sender, recipient, timestamp, text per DM."
 						},
-						"semantics": "append_only",
+						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
 							"properties": {
