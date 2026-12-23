@@ -40,6 +40,7 @@
 	"streams": [
 		{
 			"name": "tweets",
+			"required": true,
 			"description": "Tweets (posts) authored by the user.",
 			"display": {
 				"label": "Your tweets",

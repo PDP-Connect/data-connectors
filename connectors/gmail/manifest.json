@@ -507,6 +507,7 @@
 		},
 		{
 			"name": "attachments",
+			"required": true,
 			"description": "Attachment metadata and, when hydrated, a blob reference for the attachment file bytes.",
 			"display": {
 				"label": "Your attachments",

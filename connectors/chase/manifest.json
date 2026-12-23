@@ -520,6 +520,7 @@
 		},
 		{
 			"name": "balances",
+			"required": true,
 			"description": "Point-in-time balance snapshots per account. One record per QFX response per account. Useful for reconstructing historical balances between statement dates.",
 			"display": {
 				"label": "Your Chase balance snapshots",

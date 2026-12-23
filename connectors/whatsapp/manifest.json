@@ -219,6 +219,7 @@
 		},
 		{
 			"name": "attachments",
+			"required": true,
 			"description": "Media files included in WhatsApp chat export zip files.",
 			"display": {
 				"label": "Your WhatsApp media attachments",
