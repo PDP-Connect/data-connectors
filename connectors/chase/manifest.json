@@ -9,7 +9,7 @@
 	},
 	"connector_key": "chase",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-	"version": "0.2.37",
+	"version": "0.2.38",
 	"display_name": "Chase",
 	"brand": {
 		"icon": "icon.svg",
@@ -168,7 +168,7 @@
 				"label": "Your Chase transactions",
 				"detail": "Date, signed amount in cents, cleaned payee name, original memo, Chase-assigned transaction type (DEBIT/CREDIT/CHECK/XFER/PAYMENT/FEE/etc.), check number, and FITID (Chase's stable transaction identifier). Pending transactions are not included — QFX delivers posted transactions only."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
@@ -525,7 +525,7 @@
 				"label": "Your Chase balance snapshots",
 				"detail": "Ledger and available balance per account, timestamped to the QFX response's balance-as-of date. Each run produces one snapshot per account; snapshots accumulate rather than replace, preserving the history."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {

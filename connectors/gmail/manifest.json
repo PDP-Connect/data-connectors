@@ -9,7 +9,7 @@
 	},
 	"connector_key": "gmail",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/gmail",
-	"version": "0.2.39",
+	"version": "0.2.40",
 	"display_name": "Gmail",
 	"brand": {
 		"icon": "icon.svg",
@@ -512,7 +512,7 @@
 				"label": "Your attachments",
 				"detail": "Filename, content-type, size, inline/attached disposition, and hydration status. When `blob_ref` is granted, clients can fetch the actual attachment file bytes through the blob endpoint."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {

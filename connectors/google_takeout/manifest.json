@@ -9,7 +9,7 @@
 	},
 	"connector_key": "google-takeout",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-	"version": "0.1.37",
+	"version": "0.1.38",
 	"display_name": "Google Takeout",
 	"brand": {
 		"icon": "icon.svg",
@@ -51,7 +51,7 @@
 				"label": "Your Google location history",
 				"detail": "Places you've been with timestamps, lat/lon, accuracy, activity type when available. Parsed from Google Takeout Records.json."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
@@ -111,7 +111,7 @@
 				"label": "Your YouTube watch history",
 				"detail": "Videos watched with watch time, video URL, title, channel name."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
@@ -223,7 +223,7 @@
 				"label": "Your Google photos and videos",
 				"detail": "Photos/videos with metadata: timestamps, title, description, geolocation when available. Full-resolution media. Parsed from the Google Takeout Google Photos/ directory (Photos/ in older exports)."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {

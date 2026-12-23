@@ -9,7 +9,7 @@
 	},
 	"connector_key": "twitter-archive",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-	"version": "0.1.34",
+	"version": "0.1.35",
 	"display_name": "Twitter/X Archive",
 	"brand": {
 		"icon": "icon.svg",
@@ -45,7 +45,7 @@
 				"label": "Your tweets",
 				"detail": "Tweet text, timestamps, reply/retweet/quote relationships, media counts."
 			},
-			"semantics": "append_only",
+			"semantics": "mutable_state",
 			"schema": {
 				"type": "object",
 				"properties": {
