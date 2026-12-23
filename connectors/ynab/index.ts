@@ -993,10 +993,15 @@ function scheduledTransactionRecord(
 	};
 }
 
-function monthRecord(m: YnabMonth, budgetId: string): RecordData {
+export function monthRecord(
+	m: YnabMonth,
+	budgetId: string,
+	currencyIsoCode?: string,
+): RecordData {
 	return {
 		id: `${budgetId}|${m.month}`,
 		budget_id: budgetId,
+		...currencyFields(currencyIsoCode),
 		month: m.month,
 		income: m.income,
 		budgeted: m.budgeted,
@@ -1795,6 +1800,7 @@ const TRANSACTION_HISTORY_FLOOR = "1900-01-01";
 interface YnabTransactionCursor {
 	server_knowledge?: number;
 	scope_fingerprint?: string;
+	currency_annotation?: string;
 	history_backfilled?: true;
 	hidden_match_reconciled?: true;
 	pending_hidden_check?: string[];
@@ -1829,7 +1835,7 @@ function stopTransactionDetails(error: unknown): boolean {
 	);
 }
 
-async function collectTransactions(
+export async function collectTransactions(
 	ctx: BudgetCtx,
 	accounts: readonly YnabAccount[],
 ): Promise<CoverageFact> {
@@ -1875,8 +1881,12 @@ async function collectTransactions(
 	// passes a row a wider sync would need.
 	const fingerprint = scopeFingerprint(stream, false);
 	const priorKnowledge = prior?.server_knowledge;
+	const currencyReplay =
+		currencyIsoCode !== undefined &&
+		prior?.currency_annotation !== currencyIsoCode;
 	const scopeChanged =
-		priorKnowledge !== undefined && prior?.scope_fingerprint !== fingerprint;
+		priorKnowledge !== undefined &&
+		(prior?.scope_fingerprint !== fingerprint || currencyReplay);
 	const knowledge = scopeChanged ? undefined : priorKnowledge;
 	const inScope = (row: YnabTransaction) =>
 		withinTimeRange(row.date, timeRange);
@@ -2122,9 +2132,13 @@ async function collectTransactions(
 		(newState.transactions as
 			| Record<string, YnabTransactionCursor>
 			| undefined) ?? {};
+	const currencyAnnotation = currencyIsoCode ?? prior?.currency_annotation;
 	txns[budgetId] = {
 		server_knowledge: cursor,
 		scope_fingerprint: fingerprint,
+		...(currencyAnnotation !== undefined
+			? { currency_annotation: currencyAnnotation }
+			: {}),
 		...(reconciled ? { hidden_match_reconciled: true } : {}),
 		...(pending.size
 			? {
@@ -2294,6 +2308,7 @@ async function fetchMonthsIfNeeded(
 		return null;
 	}
 	const {
+		currencyIsoCode,
 		budgetId,
 		budgetOrdinal = 0,
 		request,
@@ -2351,7 +2366,9 @@ async function fetchMonthsIfNeeded(
 		total: monthList.length,
 	});
 	if (requested.has("months")) {
-		const records = monthList.map((month) => monthRecord(month, budgetId));
+		const records = monthList.map((month) =>
+			monthRecord(month, budgetId, currencyIsoCode),
+		);
 		for (const record of records) {
 			await trackAndEmit("months", record);
 		}
@@ -2392,7 +2409,9 @@ async function collectMonthStreams(ctx: BudgetCtx): Promise<MonthStreamFacts> {
 	if (monthsStream) {
 		facts.months = coverageForRecords(
 			"months",
-			monthList.map((month) => monthRecord(month, ctx.budgetId)),
+			monthList.map((month) =>
+				monthRecord(month, ctx.budgetId, ctx.currencyIsoCode),
+			),
 			enumeratedFresh,
 		);
 	}

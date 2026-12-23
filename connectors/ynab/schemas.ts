@@ -288,6 +288,7 @@ export const monthsSchema = z
 	.object({
 		id: z.string(),
 		budget_id: z.string().regex(UUID_RE, "budget_id must be UUID v4"),
+		currency_iso_code: currencyIsoCodeSchema,
 		month: z.string().regex(ISO_DATE_RE, "month must be ISO-8601 date"),
 		income: z.number().int(),
 		budgeted: z.number().int(),

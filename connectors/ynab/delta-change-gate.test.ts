@@ -13,6 +13,7 @@ import {
 	type BudgetCtx,
 	collectCategoriesAndGroups,
 	collectPayees,
+	collectTransactions,
 	createYnabRequest,
 } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
@@ -118,6 +119,61 @@ function makeCtx(
 function streamsEmitted(emitted: EmittedRecord[]): string[] {
 	return emitted.map((record) => record.stream).sort();
 }
+
+test("legacy transactions are reread once for a budget currency, then resume their delta", async () => {
+	const legacy = {
+		transactions: {
+			[BUDGET_ID]: {
+				server_knowledge: 100,
+				scope_fingerprint: "[null,null]",
+				history_backfilled: true,
+				hidden_match_reconciled: true,
+			},
+		},
+	};
+	const record = {
+		id: CATEGORY_ID,
+		account_id: GROUP_ID,
+		date: "2026-02-01",
+		amount: -1000,
+		cleared: "cleared",
+		approved: true,
+		subtransactions: [],
+		deleted: false,
+	};
+	const original = globalThis.fetch;
+	const reads: (string | null)[] = [];
+	globalThis.fetch = ((input: RequestInfo | URL) => {
+		const url = new URL(input instanceof Request ? input.url : String(input));
+		const knowledge = url.searchParams.get(DELTA_PARAM);
+		reads.push(knowledge);
+		return Promise.resolve(
+			new Response(
+				JSON.stringify({
+					data: {
+						server_knowledge: 100,
+						transactions: knowledge === "1" ? [record] : [],
+					},
+				}),
+				{ status: 200 },
+			),
+		);
+	}) as typeof globalThis.fetch;
+	try {
+		const first = makeCtx(["transactions"], legacy);
+		await collectTransactions({ ...first.ctx, currencyIsoCode: "CAD" }, []);
+		assert.equal(first.emitted.length, 1);
+		assert.equal(first.emitted[0]?.data.currency_iso_code, "CAD");
+		const second = makeCtx(["transactions"], first.ctx.newState);
+		await collectTransactions({ ...second.ctx, currencyIsoCode: "CAD" }, []);
+		assert.deepEqual(second.emitted, []);
+		const missing = makeCtx(["transactions"], legacy);
+		await collectTransactions(missing.ctx, []);
+		assert.deepEqual(reads, ["1", "100", "100"]);
+	} finally {
+		globalThis.fetch = original;
+	}
+});
 
 test("categories and groups: an unchanged second sync emits nothing, a changed category is emitted alone", async () => {
 	const streams = ["categories", "category_groups"];

@@ -33713,11 +33713,6 @@
 								},
 								"deleted": {
 									"type": "boolean"
-								},
-								"currency_iso_code": {
-									"type": "string",
-									"pattern": "^[A-Z]{3}$",
-									"description": "ISO currency code reported by the owning budget."
 								}
 							},
 							"required": ["id", "budget_id", "name"]
@@ -33839,6 +33834,11 @@
 								"goal_snoozed_at": {
 									"type": ["string", "null"],
 									"format": "date-time"
+								},
+								"currency_iso_code": {
+									"type": "string",
+									"pattern": "^[A-Z]{3}$",
+									"description": "ISO currency code reported by the owning budget."
 								},
 								"deleted": {
 									"type": "boolean"
@@ -34424,17 +34424,30 @@
 									"type": "string",
 									"format": "date"
 								},
+								"currency_iso_code": {
+									"type": "string",
+									"pattern": "^[A-Z]{3}$",
+									"description": "ISO currency code reported by the owning budget."
+								},
 								"income": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"budgeted": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"activity": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"to_be_budgeted": {
-									"type": "integer"
+									"type": "integer",
+									"x_pdpp_type": "currency_milliunits",
+									"x_pdpp_currency_field": "currency_iso_code"
 								},
 								"age_of_money": {
 									"type": ["integer", "null"]
