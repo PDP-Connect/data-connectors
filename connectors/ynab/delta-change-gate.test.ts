@@ -175,6 +175,66 @@ test("legacy transactions are reread once for a budget currency, then resume the
 	}
 });
 
+test("transactions saved while YNAB left the currency out get it once it returns", async () => {
+	const row = (id: string) => ({
+		id,
+		account_id: GROUP_ID,
+		date: "2026-02-01",
+		amount: -1000,
+		cleared: "cleared",
+		approved: true,
+		subtransactions: [],
+		deleted: false,
+	});
+	let state: Record<string, unknown> = {
+		transactions: {
+			[BUDGET_ID]: {
+				server_knowledge: 100,
+				scope_fingerprint: "[null,null]",
+				currency_annotation: "CAD",
+				history_backfilled: true,
+				hidden_match_reconciled: true,
+			},
+		},
+	};
+	const original = globalThis.fetch;
+	const reads: (string | null)[] = [];
+	let delta: unknown[] = [];
+	globalThis.fetch = ((input: RequestInfo | URL) => {
+		const url = new URL(input instanceof Request ? input.url : String(input));
+		const knowledge = url.searchParams.get(DELTA_PARAM);
+		reads.push(knowledge);
+		const transactions = knowledge === "1" ? [row(CATEGORY_ID)] : delta;
+		return Promise.resolve(
+			new Response(
+				JSON.stringify({ data: { server_knowledge: 100, transactions } }),
+				{ status: 200 },
+			),
+		);
+	}) as typeof globalThis.fetch;
+	const sync = async (currencyIsoCode?: string) => {
+		const run = makeCtx(["transactions"], state);
+		await collectTransactions({ ...run.ctx, currencyIsoCode }, []);
+		state = run.ctx.newState;
+		return run.emitted.map((record) => record.data.currency_iso_code);
+	};
+	try {
+		// Nothing new while the currency is missing: the earlier rows still have it.
+		assert.deepEqual(await sync(), []);
+		assert.deepEqual(await sync("CAD"), []);
+		assert.deepEqual(reads, ["100", "100"]);
+		// A new row arrives without a currency; when it is back, one re-read.
+		delta = [row(CATEGORY_ID)];
+		assert.deepEqual(await sync(), [undefined]);
+		delta = [];
+		assert.deepEqual(await sync("CAD"), ["CAD"]);
+		assert.deepEqual(await sync("CAD"), []);
+		assert.deepEqual(reads, ["100", "100", "100", "1", "100"]);
+	} finally {
+		globalThis.fetch = original;
+	}
+});
+
 test("categories and groups: an unchanged second sync emits nothing, a changed category is emitted alone", async () => {
 	const streams = ["categories", "category_groups"];
 	const restoreFirst = stubYnab(EMPTY_CATEGORY_DELTA, categoriesBody(1000));

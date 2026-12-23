@@ -2762,3 +2762,111 @@ test("ynabCollect: an account-wide failure is not treated as a retryable account
 		}),
 	);
 });
+
+test("ynabCollect: rows saved before the currency was known get it in one re-read", async () => {
+	const streams = [
+		"categories",
+		"months",
+		"month_categories",
+		"scheduled_transactions",
+	];
+	const category = {
+		id: ACCOUNT_1,
+		name: "Rent",
+		hidden: false,
+		budgeted: 1000,
+		activity: 0,
+		balance: 1000,
+		deleted: false,
+	};
+	const month = (day: string) => ({
+		month: day,
+		income: 1000,
+		budgeted: 1000,
+		activity: 0,
+		to_be_budgeted: 0,
+		deleted: false,
+	});
+	const allMonths = ["2026-03-01", "2026-04-01", "2026-05-01", "2026-06-01"];
+	const sync = async (state: Record<string, unknown>, currency?: string) => {
+		const request = <T>(
+			path: string,
+			_token: string,
+			options?: { knowledge?: number },
+		): Promise<T> => {
+			// The latest delta holds the newest month only; a replay holds all.
+			const delta = (options?.knowledge ?? 0) > 1;
+			const [, , , resource, day] = path.split("/");
+			const data =
+				path === "/budgets"
+					? {
+							budgets: [
+								{
+									...budgetSummary(BUDGET_A),
+									...(currency
+										? { currency_format: { iso_code: currency } }
+										: {}),
+								},
+							],
+						}
+					: day
+						? { month: { ...month(day), categories: [category] } }
+						: resource === "months"
+							? {
+									months: (delta ? allMonths.slice(-1) : allMonths).map(month),
+								}
+							: resource === "categories"
+								? {
+										category_groups: [
+											{
+												id: ACCOUNT_2,
+												name: "Bills",
+												hidden: false,
+												deleted: false,
+												categories: [category],
+											},
+										],
+									}
+								: { scheduled_transactions: [scheduledTxn(SCHEDULED_1)] };
+			return Promise.resolve({
+				data: { ...data, server_knowledge: 100 },
+			} as T);
+		};
+		const { ctx, emitted, messages } = makeCtx(streams, state);
+		await ynabCollect(ctx, request);
+		const next = { ...state };
+		for (const m of messages)
+			if (m.type === "STATE" && m.stream) next[m.stream] = m.cursor;
+		return { emitted, state: next };
+	};
+
+	const before = await sync({});
+	assert.ok(before.emitted.every((r) => !r.data.currency_iso_code));
+
+	const known = await sync(before.state, "CAD");
+	assert.deepEqual(
+		streams.map((stream) => {
+			const rows = known.emitted.filter((r) => r.stream === stream);
+			return [
+				stream,
+				rows.length,
+				rows.every((r) => r.data.currency_iso_code === "CAD"),
+			];
+		}),
+		[
+			["categories", 1, true],
+			["months", 4, true],
+			["month_categories", 4, true],
+			["scheduled_transactions", 1, true],
+		],
+	);
+
+	const settled = await sync(known.state, "CAD");
+	const oldMonth = settled.emitted.filter(
+		(r) => r.stream === "months" && r.data.month === "2026-03-01",
+	);
+	assert.deepEqual(oldMonth, [], "the re-read does not repeat");
+	assert.ok(
+		settled.emitted.filter((r) => r.stream === "month_categories").length < 4,
+	);
+});

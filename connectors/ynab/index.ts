@@ -559,6 +559,50 @@ interface ScopedKnowledge {
 	fingerprints?: Record<string, string>;
 	server_knowledge?: number;
 	scope_fingerprint?: string;
+	/** The budget currency every committed row carries; see `currencyAnnotation`. */
+	currency_annotation?: string;
+}
+
+/** Streams read through a scoped `server_knowledge` cursor whose rows hold money. */
+const CURRENCY_CURSOR_STREAMS: ReadonlySet<string> = new Set([
+	"categories",
+	"months",
+	"month_categories",
+	"scheduled_transactions",
+]);
+
+/**
+ * True when committed rows may lack the budget's currency: they were read
+ * before the connector sent it, while YNAB left it out, or under another one.
+ * The stream is then read again once. A budget that reports no currency has
+ * nothing to add, so it never causes a re-read.
+ */
+function rowsLackCurrency(
+	currencyIsoCode: string | undefined,
+	cursor: { currency_annotation?: string } | undefined,
+): boolean {
+	return (
+		currencyIsoCode !== undefined &&
+		cursor?.currency_annotation !== currencyIsoCode
+	);
+}
+
+/**
+ * The currency to record beside a committed cursor. When YNAB left the
+ * currency out of this read, live rows just emitted have none, so the earlier
+ * mark no longer holds; with no such rows it still does.
+ */
+function currencyAnnotation(
+	currencyIsoCode: string | undefined,
+	cursor: { currency_annotation?: string } | undefined,
+	rows: Iterable<RecordData | YnabTransaction>,
+): { currency_annotation?: string } {
+	const mark =
+		currencyIsoCode ??
+		([...rows].some((row) => row.deleted !== true)
+			? undefined
+			: cursor?.currency_annotation);
+	return mark === undefined ? {} : { currency_annotation: mark };
 }
 
 type YnabStreamScope = {
@@ -594,7 +638,10 @@ function scopedKnowledgeWindow(ctx: BudgetCtx, streams: readonly string[]) {
 		if (cursor?.server_knowledge === undefined) {
 			fresh = true;
 		} else if (
-			cursor.scope_fingerprint !== scopeFingerprint(ctx.requested.get(stream))
+			cursor.scope_fingerprint !==
+				scopeFingerprint(ctx.requested.get(stream)) ||
+			(CURRENCY_CURSOR_STREAMS.has(stream) &&
+				rowsLackCurrency(ctx.currencyIsoCode, cursor))
 		) {
 			replay = true;
 		} else {
@@ -680,6 +727,15 @@ async function checkpointScopedRows(
 	cursors[ctx.budgetId] = {
 		server_knowledge: serverKnowledge,
 		scope_fingerprint: scopeFingerprint(ctx.requested.get(stream)),
+		...(CURRENCY_CURSOR_STREAMS.has(stream)
+			? currencyAnnotation(
+					ctx.currencyIsoCode,
+					(ctx.state[stream] as Record<string, ScopedKnowledge> | undefined)?.[
+						ctx.budgetId
+					],
+					records,
+				)
+			: {}),
 		...(fingerprints === undefined ? {} : { fingerprints }),
 	};
 	ctx.newState[stream] = cursors;
@@ -1881,12 +1937,10 @@ export async function collectTransactions(
 	// passes a row a wider sync would need.
 	const fingerprint = scopeFingerprint(stream, false);
 	const priorKnowledge = prior?.server_knowledge;
-	const currencyReplay =
-		currencyIsoCode !== undefined &&
-		prior?.currency_annotation !== currencyIsoCode;
 	const scopeChanged =
 		priorKnowledge !== undefined &&
-		(prior?.scope_fingerprint !== fingerprint || currencyReplay);
+		(prior?.scope_fingerprint !== fingerprint ||
+			rowsLackCurrency(currencyIsoCode, prior));
 	const knowledge = scopeChanged ? undefined : priorKnowledge;
 	const inScope = (row: YnabTransaction) =>
 		withinTimeRange(row.date, timeRange);
@@ -2132,13 +2186,10 @@ export async function collectTransactions(
 		(newState.transactions as
 			| Record<string, YnabTransactionCursor>
 			| undefined) ?? {};
-	const currencyAnnotation = currencyIsoCode ?? prior?.currency_annotation;
 	txns[budgetId] = {
 		server_knowledge: cursor,
 		scope_fingerprint: fingerprint,
-		...(currencyAnnotation !== undefined
-			? { currency_annotation: currencyAnnotation }
-			: {}),
+		...currencyAnnotation(currencyIsoCode, prior, rows.values()),
 		...(reconciled ? { hidden_match_reconciled: true } : {}),
 		...(pending.size
 			? {
@@ -2578,6 +2629,7 @@ export async function collectMonthCategories(
 	const cutoffToStore = highestMonth ? rewindOneMonth(highestMonth) : undefined;
 	mcNew[budgetId] = {
 		scope_fingerprint: fingerprint,
+		...currencyAnnotation(currencyIsoCode, prior, records),
 		...(serverKnowledge === undefined
 			? {}
 			: { server_knowledge: serverKnowledge }),
