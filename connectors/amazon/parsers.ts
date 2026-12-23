@@ -1699,17 +1699,25 @@ export function buildOrderItemRecord(
  */
 /**
  * True when the list card shows fewer products than the order has: a shipment
- * box links a product no title names, or shows no product at all while every
- * title belongs to another box. Amazon titles the items of a small shipment
- * and collapses a larger one, so the titles of a two-shipment order can be one
- * shipment's items only.
+ * box links a product no title names, or shows no product while another box
+ * does. Amazon titles the items of a small shipment and collapses a larger
+ * one, so the titles of a two-shipment order can be one shipment's items only.
+ * A card whose boxes link no product at all lists its items outside them, so
+ * the boxes say nothing about what is missing.
  */
 function listCardHidesItems(listOrder: ListPageOrder): boolean {
+	const shipments = listOrder.shipments ?? [];
+	const boxesHoldItems = shipments.some((s) => s.asins.length > 0);
 	const titled = new Set(listOrder.items.map((item) => item.asin));
-	return (listOrder.shipments ?? []).some((shipment) =>
-		shipment.asins.length > 0
-			? shipment.asins.some((asin) => !titled.has(asin))
-			: !titled.has(null),
+	// An item titled without a link is in the box that links nothing.
+	const hasUnlinkedTitle = titled.has(null);
+	return (
+		boxesHoldItems &&
+		shipments.some((shipment) =>
+			shipment.asins.length > 0
+				? shipment.asins.some((asin) => !titled.has(asin))
+				: !hasUnlinkedTitle,
+		)
 	);
 }
 

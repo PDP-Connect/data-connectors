@@ -1222,24 +1222,48 @@ function newestOrderFirst(
 	return [...gaps].sort((a, b) => dateOf(b).localeCompare(dateOf(a)));
 }
 
-/** Emit one recovered order: complete when its list card was saved, else its items. */
+/**
+ * Emit one recovered order: complete when its list card was saved, else its
+ * items. True when every item the run's scope selects was emitted; false
+ * leaves the order waiting, because an acknowledged gap is not retried.
+ */
 async function emitRecoveredOrder(
 	deps: AmazonDetailRecoveryDeps,
 	orderId: string,
 	orderDate: string,
 	detail: OrderDetail,
-): Promise<void> {
+): Promise<boolean> {
 	const listOrder = deps.orderDeps?.waitingOrders?.get(orderId);
 	if (deps.orderDeps && listOrder) {
-		await emitOrderAndItems(deps.orderDeps, listOrder, detail, orderDate);
-		return;
-	}
-	for (const item of detail.items) {
-		await deps.emitRecord(
-			"order_items",
-			buildOrderItemRecord(orderId, orderDate, item),
+		// The accounting the forward walk reports: nothing required when the
+		// scope excludes every item, "hydrated" when all the others were emitted.
+		const coverage = newOrderItemsCoverage();
+		await emitOrderAndItems(
+			{ ...deps.orderDeps, orderItemsCoverage: coverage },
+			listOrder,
+			detail,
+			orderDate,
 		);
+		return coverage.hydrated.length === coverage.required.length;
 	}
+	let complete = true;
+	for (const item of detail.items) {
+		const record = buildOrderItemRecord(orderId, orderDate, item);
+		if (
+			deps.orderDeps &&
+			isLegitimatelyExcluded(deps.orderDeps, "order_items", record)
+		) {
+			continue;
+		}
+		let emitted = false;
+		await deps.emitRecord("order_items", record, {
+			beforeEmit: async () => {
+				emitted = true;
+			},
+		});
+		complete = complete && emitted;
+	}
+	return complete;
 }
 
 async function recoverPendingOrderItemDetailGapPage(
@@ -1278,12 +1302,24 @@ async function recoverPendingOrderItemDetailGapPage(
 			await politeDelay(detailPaceMs());
 		}
 		if (result.status === "hydrated") {
-			await emitRecoveredOrder(
+			const complete = await emitRecoveredOrder(
 				deps,
 				locator.orderId,
 				locator.orderDate,
 				result.detail,
 			);
+			if (!complete) {
+				await deps.emit(
+					buildOrderDetailGap(
+						locator.orderId,
+						reasonForDetailFailure("parse_missing"),
+						"parse_missing",
+						locator.orderDate,
+					),
+				);
+				reDeferred += 1;
+				continue;
+			}
 			await deps.emit({
 				type: "DETAIL_GAP_RECOVERED",
 				reference_only: true,

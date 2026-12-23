@@ -12,6 +12,7 @@
  */
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { Page } from "playwright";
 import type { BrowserCollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -307,6 +308,64 @@ test("a recovered order keeps the return its card shows", async () => {
 		[[TOWELS, true], ...SECOND_BOX.map((asin) => [asin, false])],
 	);
 });
+
+for (const [name, waitingOrders] of [
+	["with its saved card", new Map([[ORDER_ID, twoShipments()]])],
+	["without a saved card", new Map<string, ListPageOrder>()],
+] as const) {
+	test(`a recovered order ${name} keeps waiting when an item is rejected`, async () => {
+		const run = newRun({ waitingOrders });
+		const { emitRecord } = run.deps;
+		run.deps.emitRecord = async (stream, data, options) => {
+			if (data.asin === SECOND_BOX[0]) return;
+			await emitRecord(stream, data, options);
+		};
+		const cards = waitingOrders.size;
+		const result = await recover(
+			run,
+			detailPage(detailHtml([[TOWELS], SECOND_BOX])).page,
+			[gapFor(ORDER_ID)],
+		);
+		assert.equal(result.recovered, 0);
+		assert.equal(run.messages("DETAIL_GAP_RECOVERED").length, 0);
+		assert.equal(run.messages("DETAIL_GAP").length, 1);
+		assert.equal(run.deps.hydratedOrders?.size, 0);
+		assert.equal(run.deps.waitingOrders?.size, cards);
+	});
+
+	test(`a recovered order ${name} is done when the person chose only some items`, async () => {
+		const run = newRun({
+			isRecordSelected: (_stream, data) => data.asin !== SECOND_BOX[0],
+			waitingOrders: new Map(waitingOrders),
+		});
+		const result = await recover(
+			run,
+			detailPage(detailHtml([[TOWELS], SECOND_BOX])).page,
+			[gapFor(ORDER_ID)],
+		);
+		assert.equal(result.recovered, 1);
+		assert.equal(run.rows("order_items").length, 4);
+	});
+}
+
+for (const fixture of [
+	"orders-list-current-year-ten-orders",
+	"orders-list-returns-real-shape",
+	"orders-list-subscription-charge-real-shape",
+]) {
+	test(`${fixture}: a card that titles every product keeps its count`, () => {
+		const html = readFileSync(
+			new URL(`./__fixtures__/${fixture}.html`, import.meta.url),
+			"utf8",
+		);
+		const orders = parseOrdersListDom(html);
+		assert.ok(orders.length > 0);
+		assert.deepEqual(
+			orders.map((o) => buildOrderRecord(o, null, ORDER_DATE, "").item_count),
+			orders.map((o) => o.items.length || null),
+		);
+	});
+}
 
 test("an order without a saved card still gets its items, and is listed again", async () => {
 	const run = newRun();
