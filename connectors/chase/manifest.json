@@ -298,7 +298,7 @@
 		{
 			"name": "current_activity",
 			"required": true,
-			"description": "Chase UI-visible account activity at scrape time. This mutable freshness stream can include pending rows and recently posted current-cycle rows from the signed-in Chase activity UI. It is not the settled QFX ledger; a pending record is deleted when Chase stops showing the charge as pending, and the charge may later post under a different amount or QFX FITID.",
+			"description": "Chase UI-visible account activity at scrape time. This mutable freshness stream can include pending rows and recently posted current-cycle rows from the signed-in Chase activity UI. It is not the settled QFX ledger; the charge may later post under a different amount or QFX FITID. A pending record without a UI id is deleted when Chase's own count of pending charges shows that it is gone, when the same purchase appears as posted, or when a complete transactions export reaches 31 days past the last day it was shown as pending. Until then it is kept, so it can stay for some time after the charge is gone. A record with a UI id is never deleted.",
 			"compaction_fingerprint": {
 				"exclude_keys": ["fetched_at"]
 			},
@@ -312,7 +312,7 @@
 				"properties": {
 					"id": {
 						"type": "string",
-						"description": "${account_id}|${ui_transaction_id} when Chase exposes a UI id; otherwise ${account_id}|fallback:${hash(status|date Chase shows|posted_date|amount as shown|description)}, with a number added for the second and later identical rows. A fallback-keyed pending record does not become the posted one: it is deleted, and the posted row is a new record."
+						"description": "${account_id}|${ui_transaction_id} when Chase exposes a UI id; otherwise ${account_id}|fallback:${hash(status|date Chase shows|posted_date|amount as shown|description)}, with a number added for the second and later identical rows. A fallback-keyed pending record does not become the posted one: the posted row is a new record, and the pending record is deleted once the charge is known to be gone."
 					},
 					"account_id": {
 						"type": "string"

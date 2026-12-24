@@ -91,6 +91,7 @@ import {
 	type StatementHydration,
 	type StatementHydrationCursor,
 } from "../../packages/polyfill-connectors/src/statement-hydration-carry-forward.ts";
+import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	ACTIVITY_LABELS,
 	accountSlug,
@@ -1875,6 +1876,8 @@ interface PendingCharge {
 	activity_date: string;
 	amount: number;
 	description: string;
+	/** The last day the dashboard showed it as pending. */
+	last_seen: string;
 }
 
 /** Pending charges by record id. Null when the position does not have them yet. */
@@ -1939,8 +1942,8 @@ function findDatedPendingActivity(
 	rows: readonly CurrentActivityRow[],
 	cursor: FingerprintCursor | undefined,
 	today: string,
-): Map<string, string> {
-	const found = new Map<string, string>();
+): Map<string, PendingCharge> {
+	const found = new Map<string, PendingCharge>();
 	for (const row of rows.filter((r) => !r.ui_transaction_id)) {
 		for (let back = 0; back <= PENDING_LOOKBACK_DAYS; back += 1) {
 			const day = addDays(today, -back);
@@ -1952,7 +1955,12 @@ function findDatedPendingActivity(
 				status: "pending",
 			});
 			if (cursor?.priorFingerprint(id)) {
-				found.set(id, day);
+				found.set(id, {
+					activity_date: day,
+					amount: row.amount_cents,
+					description: row.description,
+					last_seen: day,
+				});
 			}
 		}
 	}
@@ -1960,9 +1968,10 @@ function findDatedPendingActivity(
 }
 
 /**
- * Emit each row, and return the ids by status. `priorPending` gives a pending
- * charge that Chase shows without a date the day it was first seen, so an
- * unchanged charge is an unchanged record.
+ * Emit each row the request's dates cover, and return what the page shows.
+ * `priorPending` gives a pending charge that Chase shows without a date the day
+ * it was first seen, so an unchanged charge is an unchanged record.
+ * `afterEnd` is true when a row is dated at or after the request's end.
  */
 export async function emitCurrentActivityForAccount(
 	deps: EmitDeps,
@@ -1970,7 +1979,13 @@ export async function emitCurrentActivityForAccount(
 	rows: readonly CurrentActivityRow[],
 	fingerprintCursor?: FingerprintCursor,
 	priorPending: ReadonlyMap<string, PendingCharge> = new Map(),
-): Promise<{ ids: Set<string>; pending: Map<string, PendingCharge> }> {
+): Promise<{
+	afterEnd: boolean;
+	ids: Set<string>;
+	pending: Map<string, PendingCharge>;
+}> {
+	const range = deps.requested.get("current_activity")?.time_range ?? {};
+	let afterEnd = false;
 	const ids = new Set<string>();
 	const pending = new Map<string, PendingCharge>();
 	for (const row of rows) {
@@ -1985,7 +2000,14 @@ export async function emitCurrentActivityForAccount(
 				activity_date: activityDate,
 				amount: row.amount_cents,
 				description: row.description,
+				last_seen: deps.emittedAt.slice(0, 10),
 			});
+		}
+		if (isOutsideTimeRange(range, activityDate, "date")) {
+			// The runtime would withhold this record. Don't mark it as sent, so a
+			// later sync whose dates cover it sends it.
+			afterEnd ||= range.until !== undefined && activityDate >= range.until;
+			continue;
 		}
 		const record = {
 			id,
@@ -2019,7 +2041,7 @@ export async function emitCurrentActivityForAccount(
 			await deps.emitRecord("current_activity", record);
 		}
 	}
-	return { ids, pending };
+	return { afterEnd, ids, pending };
 }
 
 /**
@@ -3009,7 +3031,7 @@ export async function runCurrentActivity(
 	const priorPending = pending ?? new Map<string, PendingCharge>();
 	// Copies of the rows on this page under an older id.
 	const outdated = pending
-		? new Map<string, string>()
+		? new Map<string, PendingCharge>()
 		: findDatedPendingActivity(account, rows, fingerprintCursor, today);
 	const shown = await emitCurrentActivityForAccount(
 		deps,
@@ -3033,15 +3055,21 @@ export async function runCurrentActivity(
 	}
 	const notShown = [...priorPending].filter(([id]) => !shown.ids.has(id));
 	pending = new Map([...notShown, ...shown.pending]);
-	// Another account's charges are not on this dashboard.
+	const range = deps.requested.get("current_activity")?.time_range ?? {};
+	// Another account's charges are not on this dashboard. A charge with Chase's
+	// own id posts under the same id, and the sync that stored it as posted may
+	// have ended before it saved its position. So such a record is never removed.
 	const hidden = new Map(
-		notShown.filter(([id]) => id.startsWith(`${account.internal_id}|`)),
+		notShown.filter(([id]) =>
+			id.startsWith(`${account.internal_id}|fallback:`),
+		),
 	);
 	const posted = findPostedCharges(
 		hidden,
 		rows.filter(
 			(row) =>
 				row.status === "posted" &&
+				!isOutsideTimeRange(range, row.activity_date, "date") &&
 				!fingerprintCursor?.priorFingerprint(
 					currentActivityId(account.internal_id, row),
 				),
@@ -3052,18 +3080,28 @@ export async function runCurrentActivity(
 	// one of these says it is gone: Chase's own count of pending charges, its
 	// posted row, or a complete export of all the days it could post on.
 	const ledger = deps.maxSeenByAccount[account.internal_id];
-	const exportedTo = ledger?.no_gaps ? ledger.max_seen_date : null;
-	for (const [id, { activity_date: day }] of hidden) {
+	const exportedTo = (ledger?.no_gaps && ledger.max_seen_date) || "";
+	for (const [id, charge] of hidden) {
+		// An export can hold a transaction dated in the future. That does not
+		// prove it has the days up to then.
+		const lastDay = addDays(charge.last_seen, PENDING_LOOKBACK_DAYS);
 		if (
 			pendingComplete ||
 			posted.has(id) ||
-			(exportedTo && addDays(day, PENDING_LOOKBACK_DAYS) <= exportedTo)
+			(lastDay <= exportedTo && lastDay <= today)
 		) {
-			pending.delete(id);
-			outdated.set(id, day);
+			outdated.set(id, charge);
 		}
 	}
-	for (const [id, activityDate] of outdated) {
+	for (const [id, charge] of outdated) {
+		const { activity_date: activityDate } = charge;
+		// The request's dates can withhold this delete, or the posted record that
+		// takes the charge's place. Keep it in the position for a later sync.
+		if (shown.afterEnd || isOutsideTimeRange(range, activityDate, "date")) {
+			pending.set(id, charge);
+			continue;
+		}
+		pending.delete(id);
 		await deps.emitRecord("current_activity", {
 			id,
 			activity_date: activityDate,

@@ -39,14 +39,15 @@ const CHECKING: ChaseAccount = {
 	type: "checking",
 };
 
-type Row = [date: string, description: string, amount: string];
+/** `id` is Chase's own id for the row, which most tests leave out. */
+type Row = [date: string, description: string, amount: string, id?: string];
 
 /** The overview's recent-activity table, one tbody. */
 function overview(...rows: Row[]): string {
 	return `<table class="mds-activity-table"><tbody>${rows
 		.map(
-			([date, description, amount], i) =>
-				`<tr id="ovd-recent-activity-table-dataTableId-row-${i + 1}" class="mds-activity-table__row" data-values="${date},${description},${amount},"></tr>`,
+			([date, description, amount, id], i) =>
+				`<tr id="ovd-recent-activity-table-dataTableId-row-${i + 1}"${id ? ` data-transaction-id="${id}"` : ""} class="mds-activity-table__row" data-values="${date},${description},${amount},"></tr>`,
 		)
 		.join("")}</tbody></table>`;
 }
@@ -63,10 +64,14 @@ function openStore(state: Record<string, unknown> = {}) {
 		accountsFound = 1,
 		/** What the account's exports of posted transactions reach. */
 		exported?: { max_seen_date: string; no_gaps: boolean },
+		time_range?: StreamScope["time_range"],
 	): Promise<void> => {
 		const emittedAt = `${day}T18:00:00.000Z`;
 		const requested = new Map<string, StreamScope>([
-			["current_activity", { name: "current_activity" }],
+			[
+				"current_activity",
+				{ name: "current_activity", ...(time_range ? { time_range } : {}) },
+			],
 		]);
 		const emit = (message: EmittedMessage): Promise<void> => {
 			if (message.type === "RECORD") {
@@ -78,12 +83,15 @@ function openStore(state: Record<string, unknown> = {}) {
 			if (message.type === "SKIP_RESULT") {
 				skips.push([message.reason, message.message]);
 			}
-			if (message.type === "STATE") {
+			if (
+				message.type === "STATE" &&
+				runtime.withheldAtOrAfterUntil.size === 0
+			) {
 				state.current_activity = JSON.parse(JSON.stringify(message.cursor));
 			}
 			return Promise.resolve();
 		};
-		const { emit: emitRecord } = makeEmitRecord({
+		const runtime = makeEmitRecord({
 			emit,
 			emittedAt,
 			isTombstone: (_stream, data) => data.deleted === true,
@@ -99,7 +107,7 @@ function openStore(state: Record<string, unknown> = {}) {
 			),
 			currentActivityState: state.current_activity,
 			emit,
-			emitRecord,
+			emitRecord: runtime.emit,
 			emittedAt,
 			maxSeenByAccount: exported ? { [account.internal_id]: exported } : {},
 			progress: (): Promise<void> => Promise.resolve(),
@@ -327,6 +335,172 @@ test("a charge too old to be pending leaves once a complete export has its days"
 	assert.deepEqual(store.rows(), [["posted", "2026-05-10", "GROCER", -2000]]);
 });
 
+test("a charge still shown as pending lately is not too old to be pending", async () => {
+	// A daily fare: one pending record, first seen on May 15 and last on Jun 19.
+	const store = openStore();
+	const fare = overview(["Pending (1)", "TRANSIT FARE", "$3.00"]);
+	await store.sync("2026-05-15", fare);
+	await store.sync("2026-06-19", fare);
+	const page = overview(["May 10, 2026", "GROCER", "$20.00"]);
+	const pending = () => store.rows().filter((row) => row[0] === "pending");
+	for (const [day, left] of [
+		["2026-06-20", 1],
+		["2026-07-19", 1],
+		["2026-07-20", 0],
+	] as const) {
+		await store.sync(day, page, CARD, 1, { max_seen_date: day, no_gaps: true });
+		assert.equal(pending().length, left, day);
+	}
+});
+
+test("a transaction dated in the future does not make a charge too old", async () => {
+	const store = openStore();
+	await store.sync("2026-05-15", overview(["Pending (1)", "HOTEL", "$200.00"]));
+	await store.sync(
+		"2026-05-20",
+		overview(["May 10, 2026", "GROCER", "$20.00"]),
+		CARD,
+		1,
+		{ max_seen_date: "2026-07-01", no_gaps: true },
+	);
+	assert.ok(store.rows().some((row) => row[2] === "HOTEL"));
+});
+
+test("a posted purchase with Chase's own id stays when the sync that stored it saved no position", async () => {
+	const store = openStore();
+	const older: Row = ["May 10, 2026", "GROCER", "$20.00"];
+	await store.sync(
+		"2026-05-15",
+		overview(
+			["Pending (1)", "FUEL STATION", "$50.00", "txn_20260515_A1"],
+			older,
+		),
+	);
+	const posted: Row = [
+		"May 16, 2026",
+		"FUEL STATION",
+		"$50.00",
+		"txn_20260515_A1",
+	];
+	// One row can't be read, so this sync saves no position.
+	await store.sync(
+		"2026-05-16",
+		overview(posted, ["May 16, 2026", "NO AMOUNT", ""], older),
+	);
+	// The purchase has left the short list, and another one is pending.
+	await store.sync(
+		"2026-05-17",
+		overview(["Pending (1)", "CAFE", "$4.00"], older),
+	);
+	assert.deepEqual(store.rows(), [
+		["posted", "2026-05-16", "FUEL STATION", -5000],
+		["posted", "2026-05-10", "GROCER", -2000],
+		["pending", "2026-05-17", "CAFE", -400],
+	]);
+});
+
+test("a pending charge from before the start date is removed by a later sync", async () => {
+	const store = openStore();
+	await store.sync(
+		"2026-05-10",
+		overview(["Pending (1)", "FUEL STATION", "$50.00"]),
+	);
+	const posted: Row = ["May 13, 2026", "FUEL STATION", "$50.00"];
+	await store.sync("2026-05-14", overview(posted), CARD, 1, undefined, {
+		since: "2026-05-12",
+	});
+	await store.sync(
+		"2026-05-15",
+		overview(["Pending (1)", "CAFE", "$4.00"], posted),
+	);
+	assert.deepEqual(store.rows(), [
+		["posted", "2026-05-13", "FUEL STATION", -5000],
+		["pending", "2026-05-15", "CAFE", -400],
+	]);
+});
+
+test("a row outside the dates of one sync is stored by a later one", async () => {
+	const page = overview(
+		["Pending (1)", "CAFE", "$4.00"],
+		["May 13, 2026", "FUEL STATION", "$50.00"],
+		["May 10, 2026", "GROCER", "$20.00"],
+	);
+	for (const [time_range, first] of [
+		[{ since: "2026-05-12" }, ["CAFE", "FUEL STATION"]],
+		[{ until: "2026-05-12" }, ["GROCER"]],
+	] as const) {
+		const store = openStore();
+		const stored = () => store.rows().map((row) => row[2]);
+		await store.sync("2026-05-14", page, CARD, 1, undefined, time_range);
+		assert.deepEqual(stored(), first);
+		await store.sync("2026-05-15", page);
+		assert.deepEqual(stored().sort(), ["CAFE", "FUEL STATION", "GROCER"]);
+	}
+});
+
+test("a purchase from before the start date is not the posted form of a pending charge", async () => {
+	const store = openStore();
+	const older: Row = ["May 10, 2026", "CAFE", "$4.00"];
+	const since = { since: "2026-05-12" };
+	const sync = (day: string, ...rows: Row[]) =>
+		store.sync(day, overview(...rows), CARD, 1, undefined, since);
+	await sync("2026-05-15", ["Pending (1)", "CAFE", "$4.00"], older);
+	await sync("2026-05-16", older);
+	assert.deepEqual(store.rows(), [["pending", "2026-05-15", "CAFE", -400]]);
+});
+
+test("a sync whose end date leaves out a row removes no pending charge", async () => {
+	const older: Row = ["May 9, 2026", "GROCER", "$20.00"];
+	const grocer = ["posted", "2026-05-09", "GROCER", -2000];
+	const until = { until: "2026-05-12" };
+	const open = async () => {
+		const store = openStore();
+		await store.sync(
+			"2026-05-10",
+			overview(["Pending (1)", "FUEL STATION", "$50.00"], older),
+		);
+		return store;
+	};
+	const stillPending = ["pending", "2026-05-10", "FUEL STATION", -5000];
+
+	// It posted, but its posted row is after the end.
+	const gone = await open();
+	const page = overview(
+		["Pending (1)", "CAFE", "$4.00"],
+		["May 13, 2026", "FUEL STATION", "$50.00"],
+		older,
+	);
+	await gone.sync("2026-05-14", page, CARD, 1, undefined, until);
+	assert.deepEqual(gone.rows(), [stillPending, grocer]);
+	await gone.sync("2026-05-15", page);
+	assert.deepEqual(gone.rows().slice(1), [
+		["pending", "2026-05-14", "CAFE", -400],
+		["posted", "2026-05-13", "FUEL STATION", -5000],
+	]);
+	assert.deepEqual(gone.rows()[0], grocer);
+
+	// Another purchase at the same shop posted, and this one is still pending.
+	const kept = await open();
+	const other: Row = ["May 13, 2026", "FUEL STATION", "$31.00"];
+	await kept.sync(
+		"2026-05-14",
+		overview(other, older),
+		CARD,
+		1,
+		undefined,
+		until,
+	);
+	await kept.sync(
+		"2026-05-15",
+		overview(["Pending (1)", "FUEL STATION", "$50.00"], other, older),
+	);
+	assert.deepEqual(kept.rows(), [
+		stillPending,
+		grocer,
+		["posted", "2026-05-13", "FUEL STATION", -3100],
+	]);
+});
+
 test("a pending charge of another account stays", async () => {
 	const store = openStore();
 	await store.sync(
@@ -505,6 +679,27 @@ test("records stored by the earlier connector are corrected, not doubled", async
 	assert.equal(store.records.get(posted)?.amount, -2000, "same id, new sign");
 	assert.ok(store.records.has(scrolledAway), "history is not deleted");
 	assert.equal(store.records.size, 4);
+});
+
+test("an old copy outside the dates of the first sync is deleted by a later one", async () => {
+	// The earlier connector stored a pending charge again on each day.
+	const copy = `1001|fallback:${shortHash("pending|2026-05-10||5000|fuel station")}`;
+	const page = overview(["Pending (1)", "FUEL STATION", "$50.00"]);
+	for (const time_range of [{ since: "2026-05-12" }, { until: "2026-05-12" }]) {
+		const store = openStore({
+			current_activity: {
+				fetched_at: "2026-05-10T18:00:00.000Z",
+				fingerprints: { [copy]: "earlier" },
+			},
+		});
+		store.records.set(copy, { id: copy });
+		await store.sync("2026-05-14", page, CARD, 1, undefined, time_range);
+		assert.ok(store.records.has(copy));
+		await store.sync("2026-05-15", page);
+		assert.deepEqual(store.rows(), [
+			["pending", "2026-05-14", "FUEL STATION", -5000],
+		]);
+	}
 });
 
 test("activity is not given to the one shared account when the dashboard has more", async () => {
