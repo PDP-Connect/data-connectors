@@ -3189,6 +3189,56 @@ test("a stored note or folder that is no longer listed is deleted only when iClo
 	]);
 });
 
+for (const [name, savedBy] of [
+	["another Apple account", "67890"],
+	["an earlier version, which did not note the account", undefined],
+] as const) {
+	test(`nothing is deleted for being missing when the position was saved by ${name}`, async () => {
+		const first = await syncOnce(
+			[{ records: [listedFolder("folder-a", "A")] }],
+			[{ records: [listedNote("note-1"), listedNote("note-2")] }],
+		);
+		const saved = Object.fromEntries(
+			Object.entries(first.state).map(([stream, cursor]) => [
+				stream,
+				{ ...(cursor as object), dsid: savedBy },
+			]),
+		);
+		// CloudKit answers NOT_FOUND for the rows of any other account.
+		const notFound = {
+			onLookup: (ids: string[]) => ({
+				status: 200,
+				json: {
+					records: ids.map((recordName) => ({
+						recordName,
+						serverErrorCode: "NOT_FOUND",
+					})),
+				},
+			}),
+		};
+		const folders = [{ records: [listedFolder("folder-x", "X")] }];
+		const second = await syncOnce(
+			folders,
+			[{ records: [listedNote("note-3"), listedNote("note-4")] }],
+			saved,
+			notFound,
+		);
+		assert.deepEqual(second.deleted, []);
+		assert.equal(second.sent.length, 3, "this account's rows arrive");
+		const third = await syncOnce(
+			folders,
+			[{ records: [listedNote("note-3")] }],
+			second.state,
+			notFound,
+		);
+		assert.deepEqual(
+			third.deleted,
+			["notes/note-4"],
+			"only a row that this account listed before is deleted",
+		);
+	});
+}
+
 test("a partial notes listing deletes nothing that is only missing", async () => {
 	const first = await syncOnce(
 		[{ records: [] }],

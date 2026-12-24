@@ -3500,7 +3500,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/icloud_notes/index.ts",
-			line: 1534,
+			line: 1543,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "collectAllStreams(): folder RECORD emission follows source order",
@@ -3514,21 +3514,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/icloud_notes/index.ts",
-			line: 1348,
+			line: 1357,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "Deletions follow source order and precede the saved position.",
 		},
 		{
 			path: "connectors/icloud_notes/index.ts",
-			line: 1517,
+			line: 1526,
 			column: 7,
 			category: "ordered_protocol_emission",
 			note: "collectAllStreams(): folder deletions precede the saved position.",
 		},
 		{
 			path: "connectors/icloud_notes/index.ts",
-			line: 1618,
+			line: 1626,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "Deletions follow source order and precede the saved position.",

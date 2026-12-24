@@ -1322,19 +1322,28 @@ async function confirmDeleted(
 	return gone;
 }
 
-/** After a complete listing: delete the stored rows that it lacks and that
- *  CloudKit confirms gone, and return the position to save. The others stay in
- *  the position, so the next run asks again. */
+/** The position to save after a complete listing. Stored rows that the listing
+ *  lacks and that CloudKit confirms gone are deleted. The others stay in the
+ *  position, so the next run asks again.
+ *
+ *  Both the listing and the confirmation speak only for the signed-in account:
+ *  asked about another account's rows, CloudKit answers NOT_FOUND. So nothing
+ *  is compared unless this account saved the position, and the new position
+ *  then keeps only the rows that this account listed. */
 async function settleUnlisted(
 	ctx: Pick<BrowserCollectContext, "emitRecord" | "page">,
 	stream: "folders" | "notes",
 	config: CloudKitConfigLive,
 	cursor: FingerprintCursor,
+	saved: unknown,
 	listed: ReadonlySet<string>,
 	sendsDeletes: boolean,
-): Promise<Record<string, string>> {
+): Promise<{ dsid: string; fingerprints: Record<string, string> }> {
+	const { dsid } = config;
+	const sameAccount = (saved as { dsid?: unknown } | undefined)?.dsid === dsid;
+	if (!sameAccount) cursor.dropUnseenIds();
 	const fingerprints = cursor.toState();
-	if (!sendsDeletes) return fingerprints;
+	if (!(sameAccount && sendsDeletes)) return { dsid, fingerprints };
 	const unlisted: string[] = [];
 	for (const [id, fingerprint] of Object.entries(fingerprints)) {
 		if (listed.has(id)) continue;
@@ -1348,7 +1357,7 @@ async function settleUnlisted(
 		await ctx.emitRecord(stream, deletionOf(id));
 		delete fingerprints[id];
 	}
-	return fingerprints;
+	return { dsid, fingerprints };
 }
 
 export async function collectAllStreams(
@@ -1561,16 +1570,15 @@ export async function collectAllStreams(
 				await emit({
 					type: "STATE",
 					stream: "folders",
-					cursor: {
-						fingerprints: await settleUnlisted(
-							ctx,
-							"folders",
-							config,
-							cursor,
-							listed,
-							sendsDeletes,
-						),
-					},
+					cursor: await settleUnlisted(
+						ctx,
+						"folders",
+						config,
+						cursor,
+						state.folders,
+						listed,
+						sendsDeletes,
+					),
 				});
 			}
 			await progress("Emitted iCloud Notes folders", {
@@ -1762,16 +1770,15 @@ export async function collectAllStreams(
 			await emit({
 				type: "STATE",
 				stream: "notes",
-				cursor: {
-					fingerprints: await settleUnlisted(
-						ctx,
-						"notes",
-						config,
-						cursor,
-						listed,
-						sendsDeletes,
-					),
-				},
+				cursor: await settleUnlisted(
+					ctx,
+					"notes",
+					config,
+					cursor,
+					state.notes,
+					listed,
+					sendsDeletes,
+				),
 			});
 		}
 		await progress("Emitted iCloud Notes", {
