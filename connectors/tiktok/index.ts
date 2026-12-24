@@ -147,6 +147,7 @@ import {
 	emitDetailGap,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	isOutsideTimeRange,
 	parseIsoInstant,
@@ -2520,20 +2521,34 @@ export async function collectTikTok(
 	 * End one list deferred: STATE carrying its resume first, then the
 	 * retryable SKIP_RESULT, bypassing fail() so no failure is reported and
 	 * the checkpoint keeps the position. Other lists still run.
+	 * Only a run that read items and moved the deep cursor has more to come; a
+	 * run that keeps the position it started from sends the plain skip.
 	 */
 	const emitDeferred = async (
 		stream: Stream,
 		count: number,
 		resume: TikTokResumePosition,
 	): Promise<void> => {
+		const movedOn = count > 0 && resume.cursor !== savedResume(stream)?.cursor;
 		await ctx.emit({ type: "STATE", stream, cursor: { count, resume } });
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream,
-			reason: "tiktok_list_deferred",
-			message: TIKTOK_LIST_DEFERRED.message,
-			recovery_hint: TIKTOK_LIST_DEFERRED.recovery_hint,
-		});
+		await ctx.emit(
+			movedOn
+				? moreToCome({
+						stream,
+						reason: "tiktok_list_deferred",
+						message: TIKTOK_LIST_DEFERRED.message,
+						boundary: "list items",
+						positionSaved: true,
+						read: count,
+					})
+				: {
+						type: "SKIP_RESULT",
+						stream,
+						reason: "tiktok_list_deferred",
+						message: TIKTOK_LIST_DEFERRED.message,
+						recovery_hint: TIKTOK_LIST_DEFERRED.recovery_hint,
+					},
+		);
 		finished.add(stream);
 	};
 	/**

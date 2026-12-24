@@ -3011,6 +3011,15 @@ test("resume: a likes list stopped by the page cap defers with its position, the
 	assert.equal(skip1?.type, "SKIP_RESULT");
 	assert.ok(skip1 && "reason" in skip1);
 	assert.equal(skip1.reason, "tiktok_list_deferred");
+	assert.deepEqual(skip1.continuation, {
+		boundary: "list items",
+		considered: 3,
+		covered: 3,
+		owner: "runtime",
+		remaining: true,
+		slice_end: 3,
+		slice_start: 0,
+	});
 
 	// Second run: a new head item, then the deep page the first run saved.
 	const head = {
@@ -3041,6 +3050,11 @@ test("resume: a likes list stopped by the page cap defers with its position, the
 	assert.ok(ids2.includes("24"), ids2.join(","));
 	assert.ok(ids2.includes("23"), ids2.join(","));
 	assert.equal(new Set(ids2).size, ids2.length);
+	assert.deepEqual(
+		[...new Set([...h1.records.map((r) => r.data.id), ...ids2])].sort(),
+		["20", "21", "22", "23", "24"],
+		"the two runs hold the whole list",
+	);
 	assert.ok(
 		second.calls.some(
 			(c) =>
@@ -3051,6 +3065,39 @@ test("resume: a likes list stopped by the page cap defers with its position, the
 	const state2 = h2.messages.filter((m) => m.type === "STATE").at(-1);
 	assert.ok(state2 && "cursor" in state2);
 	assert.equal("resume" in (state2.cursor as Record<string, unknown>), false);
+});
+
+test("resume: a run whose page budget ends at the new head keeps the position and does not say more is to come", async () => {
+	const [i1, i2] = LIKED.itemList as Json[];
+	const page = {
+		...LIKED,
+		hasMore: true,
+		cursor: "1781900000000",
+		itemList: [
+			{ ...i1, id: "21" },
+			{ ...i2, id: "20" },
+		],
+	};
+	const answer = () =>
+		fakePage((call) =>
+			call.path === "/api/favorite/item_list/"
+				? ok(page)
+				: standardAnswer(call),
+		).page;
+	const positionOf = (h: ReturnType<typeof harness>) => {
+		const state = h.messages.filter((m) => m.type === "STATE").at(-1);
+		assert.ok(state && "cursor" in state);
+		return state.cursor as { resume?: { cursor?: string } };
+	};
+	const h1 = harness(["likes"], answer());
+	await collectTikTok(h1.ctx, { ...noDelay, maxPages: 1 });
+	const h2 = harness(["likes"], answer(), { likes: positionOf(h1) });
+	await collectTikTok(h2.ctx, { ...noDelay, maxPages: 1 });
+	assert.equal(positionOf(h2).resume?.cursor, "1781900000000");
+	const skip = h2.messages.at(-1);
+	assert.ok(skip?.type === "SKIP_RESULT");
+	assert.equal(skip.reason, "tiktok_list_deferred");
+	assert.equal(skip.continuation, undefined);
 });
 
 test("resume: a saved position for another account or list is ignored, not followed", async () => {
