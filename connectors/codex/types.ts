@@ -6,7 +6,10 @@
 // entry point.
 
 import type { ArtifactCaptureStatus } from "../../packages/polyfill-connectors/src/artifact-capture.ts";
-import type { RecordData, StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import type {
+	RecordData,
+	StreamScope,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 
 /**
  * Per-thread fingerprint carried across runs. `updated_at` is the
@@ -46,6 +49,9 @@ export interface ThreadFingerprint {
  * the file was truncated/replaced and the offset is no longer trustworthy.
  */
 export interface RolloutFileCursor {
+	/** This file's tool calls were read by 0.3.28 or newer. Earlier versions
+	 *  dropped custom tool calls, and calls with an ID over 29 characters. */
+	all_calls_sent?: true;
 	/** Physical newline count, separate from the historical record-key counter. */
 	source_line_count?: number;
 	/**
@@ -136,6 +142,8 @@ export interface RolloutPayload {
 		repository_url?: string;
 	};
 	id?: string;
+	/** What a custom tool call was given, as free text. */
+	input?: string;
 	model_provider?: string;
 	name?: string;
 	originator?: string;

@@ -161,6 +161,15 @@ const JSONL_GAP_SKIP_REASON: Record<RolloutJsonlGap["reason"], string> = {
 const DEFAULT_ACTIVE_ROLLOUT_QUIET_MS = 120_000;
 const ACTIVE_ROLLOUT_QUIET_MS_ENV = "PDPP_CODEX_ACTIVE_ROLLOUT_QUIET_MS";
 
+// The position is saved only at the end of a run, and a local collector stops a
+// run at 10,000 batches of 100 records. A long history has more, so its first
+// sync would start over forever. After this many records a run starts no new
+// file, and the next run goes on from there. The default is about what the
+// collector sends in one pass. The file being read is always finished; the
+// largest one seen has 284,000 records.
+const DEFAULT_MAX_RECORDS_PER_RUN = 100_000;
+const MAX_RECORDS_PER_RUN_ENV = "PDPP_CODEX_MAX_RECORDS_PER_RUN";
+
 // Bytes of file prefix covered by the rollout cursor integrity guard. Rollout
 // files are append-only, so a changed first 64 KiB means the file was
 // truncated/rotated/replaced and the stored byte offset is no longer valid.
@@ -963,6 +972,8 @@ export interface LineEmitDeps {
 // ─── Per-file parse state ───────────────────────────────────────────────
 
 export interface RolloutParseState {
+	/** See `ParseRolloutFileArgs`. */
+	messagesSentThroughLine?: number;
 	firstTimestamp: string | null;
 	functionCallCount: number;
 	lastTimestamp: string | null;
@@ -1190,7 +1201,7 @@ function registerFunctionCall(
 		name: payload.name || null,
 		// Complete arguments, not a preview: output_preview is the labelled
 		// display column, arguments is the content a person reads.
-		arguments: payload.arguments || null,
+		arguments: payload.arguments || payload.input || null,
 		output_preview: null,
 		timestamp: ts,
 	});
@@ -1249,6 +1260,17 @@ export interface ProcessResponseItemArgs {
 	ts: string | null;
 }
 
+// Codex writes most commands as custom tool calls: the same as a function call,
+// but with free text in `input` instead of JSON in `arguments`.
+const CALL_TYPES: ReadonlySet<unknown> = new Set([
+	"function_call",
+	"custom_tool_call",
+]);
+const CALL_OUTPUT_TYPES: ReadonlySet<unknown> = new Set([
+	"function_call_output",
+	"custom_tool_call_output",
+]);
+
 /**
  * Dispatch one response_item payload. Each branch is gated by the matching
  * stream in `requested.has(...)`: a message payload only emits when
@@ -1268,12 +1290,15 @@ export function processResponseItem({
 }: ProcessResponseItemArgs): void {
 	if (payload.type === "message") {
 		state.messageCount += 1;
-		if (deps.requested.has("messages")) {
+		if (
+			deps.requested.has("messages") &&
+			state.lineCount > (state.messagesSentThroughLine ?? 0)
+		) {
 			emitMessageRecord(state, payload, ts, deps.emitRecord);
 		}
 		return;
 	}
-	if (payload.type === "function_call") {
+	if (CALL_TYPES.has(payload.type)) {
 		state.functionCallCount += 1;
 		if (deps.requested.has("function_calls")) {
 			registerFunctionCall(state, payload, ts);
@@ -1281,7 +1306,7 @@ export function processResponseItem({
 		return;
 	}
 	if (
-		payload.type === "function_call_output" &&
+		CALL_OUTPUT_TYPES.has(payload.type) &&
 		deps.requested.has("function_calls")
 	) {
 		applyFunctionCallOutput(state, payload, ts, deps.emitRecord);
@@ -1695,6 +1720,8 @@ function emitSessionsFromRows({
 // rolloutAggregates write-back.
 
 interface ParseRolloutFileArgs {
+	/** Messages up to this line are already sent; count them, no more. */
+	messagesSentThroughLine: number;
 	priorCursor: RolloutFileCursor | undefined;
 	emitRecord: (stream: string, data: RecordData) => void;
 	file: string;
@@ -1727,6 +1754,7 @@ async function parseRolloutFile(
 	args: ParseRolloutFileArgs,
 ): Promise<ParseRolloutFileResult> {
 	const state = makeRolloutParseState(args.seed);
+	state.messagesSentThroughLine = args.messagesSentThroughLine;
 	const jsonlGaps = (args.priorCursor?.jsonl_gaps ?? []).filter(
 		(gap) => gap.byte_offset < args.startOffset,
 	);
@@ -1894,6 +1922,10 @@ interface RolloutRoot {
 }
 
 interface ScanRolloutsArgs {
+	/** See `DEFAULT_MAX_RECORDS_PER_RUN`. */
+	maxRecordsPerRun?: number;
+	/** Messages and tool calls sent so far in this scan. */
+	recordsSent: () => number;
 	/** Paths in `sourceGaps` from earlier runs, by cursor key: a file can fail at
 	 *  one path and then be archived or compressed to another. */
 	priorGapPaths: ReadonlyMap<string, string[]>;
@@ -2047,13 +2079,10 @@ async function resolveRolloutAction(
 	st: Stats,
 	cursor: RolloutFileCursor | undefined,
 ): Promise<RolloutAction> {
+	if (!cursor) return { kind: "full" };
 	const sizeBytes = await plainRolloutSize(path, st, cursor);
 	let guardMatches = false;
-	if (
-		cursor &&
-		sizeBytes > cursor.size_bytes &&
-		cursor.offset_bytes <= sizeBytes
-	) {
+	if (sizeBytes > cursor.size_bytes && cursor.offset_bytes <= sizeBytes) {
 		const head = await hashFilePrefix(path, cursor.guard_bytes);
 		guardMatches = head !== null && head === cursor.head_sha256;
 	}
@@ -2075,7 +2104,9 @@ async function processRolloutEntry(
 	},
 	args: ScanRolloutsArgs,
 	rolloutOrdinal: number,
-): Promise<"missing" | "parsed" | "skipped" | "duplicate" | "deferred"> {
+): Promise<
+	"missing" | "parsed" | "skipped" | "duplicate" | "deferred" | "postponed"
+> {
 	let st: Stats;
 	try {
 		st = statSync(entry.path);
@@ -2149,6 +2180,18 @@ async function processRolloutEntry(
 
 	let action = await resolveRolloutAction(entry.path, st, cursor);
 	if (gapPaths.length > 0 && action.kind === "skip") action = { kind: "full" };
+	// Earlier versions dropped most tool calls. Read each of their files once
+	// more for the calls, without sending its messages again.
+	const callsScope = args.requested.get("function_calls");
+	const callsRequested =
+		callsScope !== undefined && !callsScope.resources?.length;
+	const allCallsSent = !cursor || cursor.all_calls_sent === true;
+	let messagesSentThroughLine = 0;
+	if (cursor && callsRequested && !allCallsSent) {
+		if (action.kind === "skip" || action.kind === "append")
+			messagesSentThroughLine = cursor.line_count;
+		if (action.kind !== "unsafe_full") action = { kind: "full" };
+	}
 	if (action.kind === "skip") {
 		// An unchanged file is normally settled work. It is NOT settled when its
 		// body is still owed: the prior run parsed the lines but did not durably
@@ -2187,6 +2230,14 @@ async function processRolloutEntry(
 		if (cursor) args.newFileCursors[cursorKey] = { ...cursor, ...measured };
 		args.newMtimes[entry.path] = mtime;
 		return "skipped";
+	}
+
+	if (
+		args.recordsSent() >= (args.maxRecordsPerRun ?? DEFAULT_MAX_RECORDS_PER_RUN)
+	) {
+		// As below: keep the prior cursor and leave the mtime unstamped.
+		if (cursor) args.newFileCursors[cursorKey] = cursor;
+		return "postponed";
 	}
 
 	if (
@@ -2234,6 +2285,7 @@ async function processRolloutEntry(
 	await waitForEmitDrain();
 
 	const result = await parseRolloutFile({
+		messagesSentThroughLine,
 		priorCursor: isAppend ? cursor : undefined,
 		path: entry.path,
 		file: entry.file,
@@ -2266,6 +2318,9 @@ async function processRolloutEntry(
 	);
 	args.newFileCursors[cursorKey] = {
 		...builtCursor,
+		...(callsRequested && (!isAppend || allCallsSent)
+			? { all_calls_sent: true as const }
+			: {}),
 		...measured,
 		...(await captureProof(entry.path, builtCursor.size_bytes, marker)),
 	};
@@ -2371,14 +2426,20 @@ async function rootExists(
  * turn and folds the counts together.
  */
 export async function scanRollouts(
-	input: Omit<ScanRolloutsArgs, "priorGapPaths">,
+	input: Omit<ScanRolloutsArgs, "priorGapPaths" | "recordsSent">,
 ): Promise<ScanRolloutsResult> {
 	const priorGapPaths = new Map<string, string[]>();
 	for (const path of Object.keys(input.sourceGaps)) {
 		const key = cursorKeyForEntry({ path, file: basename(path) });
 		priorGapPaths.set(key, [...(priorGapPaths.get(key) ?? []), path]);
 	}
-	const args: ScanRolloutsArgs = { ...input, priorGapPaths };
+	let messagesEmitted = 0;
+	let functionCallsEmitted = 0;
+	const args: ScanRolloutsArgs = {
+		...input,
+		priorGapPaths,
+		recordsSent: () => messagesEmitted + functionCallsEmitted,
+	};
 	const reportedCursorKeys = new Set<string>();
 	const priorPaths = new Set([
 		...Object.keys(args.fileMtimes),
@@ -2486,8 +2547,6 @@ export async function scanRollouts(
 
 	// Local wrapper to track emissions without mutating args
 	const originalEmit = args.emitRecord;
-	let messagesEmitted = 0;
-	let functionCallsEmitted = 0;
 	const countingEmit = (stream: string, data: RecordData): void => {
 		if (stream === "messages") {
 			messagesEmitted += 1;
@@ -2501,6 +2560,7 @@ export async function scanRollouts(
 	let totalRollouts = 0;
 	let parsedRollouts = 0;
 	let deferredFiles = 0;
+	let postponedFiles = 0;
 	let scanOutcome: "complete" | "unreadable" | "parse_error" = anyUnreadable
 		? "unreadable"
 		: "complete";
@@ -2526,6 +2586,7 @@ export async function scanRollouts(
 						totalRollouts,
 					);
 					if (result === "deferred") deferredFiles += 1;
+					if (result === "postponed") postponedFiles += 1;
 					if (result === "parsed") {
 						parsedRollouts += 1;
 					}
@@ -2538,13 +2599,14 @@ export async function scanRollouts(
 					if (
 						result === "parsed" ||
 						result === "skipped" ||
-						result === "deferred"
+						result === "deferred" ||
+						result === "postponed"
 					) {
 						const gaps =
 							args.newFileCursors[cursorKeyForEntry(entry)]?.jsonl_gaps ?? [];
 						if (gaps.length > 0) {
 							scanOutcome = "parse_error";
-							if (result === "skipped" || result === "deferred") {
+							if (result !== "parsed") {
 								for (const gap of gaps)
 									await reportMalformedRolloutGap(args.requested, gap);
 							}
@@ -2593,6 +2655,9 @@ export async function scanRollouts(
 		scanOutcome = "unreadable";
 		await reportRolloutSourceGap(args.requested, gap);
 	}
+	if (postponedFiles > 0) {
+		await reportPostponedRollouts(args.requested, postponedFiles);
+	}
 	connectorDiagnostic("codex", "rollout_scan_summary", {
 		parsed_items: parsedRollouts,
 		total_items: totalRollouts,
@@ -2604,7 +2669,7 @@ export async function scanRollouts(
 	await waitForEmitDrain();
 
 	return {
-		deferredFiles,
+		deferredFiles: deferredFiles + postponedFiles,
 		parsedFiles: parsedRollouts,
 		messagesEmitted,
 		messagesExamined,
@@ -2639,6 +2704,23 @@ async function reportRolloutSourceGap(
 						: "Codex could not read a rollout source; it will retry while other files continue",
 				diagnostics: { ...gap },
 			});
+	}
+	await waitForEmitDrain();
+}
+
+async function reportPostponedRollouts(
+	requested: Map<string, StreamScope>,
+	files: number,
+): Promise<void> {
+	for (const stream of ["sessions", "messages", "function_calls"] as const) {
+		if (!requested.has(stream)) continue;
+		emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "run_cap_deferred",
+			message: `Your Codex history is too long for one sync. The next syncs read the other ${files} sessions.`,
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
 	}
 	await waitForEmitDrain();
 }
@@ -2876,6 +2958,7 @@ function coerceRolloutFileCursor(value: unknown): RolloutFileCursor | null {
 		sourceLines >= 0
 			? { source_line_count: sourceLines }
 			: {}),
+		...(v.all_calls_sent === true ? { all_calls_sent: true as const } : {}),
 		...(capturedSha !== null ? { captured_sha256: capturedSha } : {}),
 		...(v.jsonl_gaps !== undefined ? { jsonl_gaps: gaps } : {}),
 		...(compressedBytes !== null ? { compressed_bytes: compressedBytes } : {}),
@@ -2938,6 +3021,13 @@ function resolveActiveRolloutQuietMs(
 	return Number.isFinite(parsed) && parsed >= 0
 		? parsed
 		: DEFAULT_ACTIVE_ROLLOUT_QUIET_MS;
+}
+
+function resolveMaxRecordsPerRun(): number {
+	const parsed = Number(process.env[MAX_RECORDS_PER_RUN_ENV]);
+	return Number.isInteger(parsed) && parsed > 0
+		? parsed
+		: DEFAULT_MAX_RECORDS_PER_RUN;
 }
 
 function buildRequestedMap(startMsg: StartMessage): Map<string, StreamScope> {
@@ -3459,6 +3549,7 @@ async function collect({
 		rolloutScan = await scanRollouts({
 			sourceGaps,
 			activeQuietMs: resolveActiveRolloutQuietMs(),
+			maxRecordsPerRun: resolveMaxRecordsPerRun(),
 			captureContext,
 			captureLedger,
 			roots: [
