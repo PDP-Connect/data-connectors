@@ -14,6 +14,7 @@ import {
 	type EnsureSessionArgs,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	type BrowserVideo,
 	CHANNEL_TITLE_SELECTOR,
@@ -1612,8 +1613,25 @@ async function readableVideos(
 			historyIdentityForVideo,
 		);
 		// A budget stop keeps a resume checkpoint, but the list is still not
-		// proven complete.
-		if (!result.exhausted) await streams.fail(stream);
+		// proven complete. It is more to come only when this run got past the
+		// saved row: a run that ended there again would repeat itself forever.
+		if (
+			result.partialCheckpointAllowed &&
+			result.checkpointAnchor &&
+			result.checkpointAnchor !== historyCursor?.backfill_anchor_id
+		)
+			await ctx.emit(
+				moreToCome({
+					stream,
+					reason: "youtube_history_deferred",
+					message:
+						"Part of your watch history is not copied yet, and the rest will come on the next syncs.",
+					boundary: "watch history",
+					positionSaved: true,
+					read: result.parsedCount ?? 0,
+				}),
+			);
+		else if (!result.exhausted) await streams.fail(stream);
 		return result;
 	} catch (error) {
 		const preciseReason =

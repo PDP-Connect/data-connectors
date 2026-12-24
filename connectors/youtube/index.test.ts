@@ -3468,8 +3468,19 @@ async function runHistory(page: FixturePage, state: Record<string, unknown> = {}
 		},
 	});
 	const states = messages.filter((message) => message.type === "STATE").map((message) => message.cursor as Record<string, unknown>);
-	return { records, states, failures, progress };
+	const continuations = messages.filter((message) => message.type === "SKIP_RESULT").map((message) => message.continuation);
+	return { records, states, failures, progress, continuations };
 }
+
+const historyMoreToCome = (read: number) => ({
+	boundary: "watch history",
+	considered: read,
+	covered: read,
+	owner: "runtime",
+	remaining: true,
+	slice_end: read,
+	slice_start: 0,
+});
 
 const completeHistoryCursor = (count: number) => ({
 	version: 2,
@@ -3541,10 +3552,11 @@ test("after a complete run, history that runs out of time keeps its rows and is 
 		return base(fn, arg);
 	};
 	try {
-		const { records, states, failures } = await runHistory(page, { watch_history: completeHistoryCursor(3) });
+		const { records, states, failures, continuations } = await runHistory(page, { watch_history: completeHistoryCursor(3) });
 		// Rows read before the deadline: 200 of the 250 rendered.
 		assert.equal(records.length, 200);
-		assert.equal(failures.length, 1);
+		assert.deepEqual(failures, []);
+		assert.deepEqual(continuations, [historyMoreToCome(200)]);
 		assert.deepEqual(states, [{
 			version: 2,
 			scope: "watch_history",
@@ -3559,6 +3571,29 @@ test("after a complete run, history that runs out of time keeps its rows and is 
 	} finally {
 		delete (performance as unknown as { now?: unknown }).now;
 	}
+});
+
+test("a run whose time ends at the saved history row again is a failure, not more to come", async (t) => {
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	const page = historyFixturePage(historyVideos(4));
+	const messages: Record<string, unknown>[] = [];
+	const failures: string[] = [];
+	await collectYoutubeBrowser({
+		page: page as never,
+		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
+		state: { watch_history: { ...completeHistoryCursor(2), complete: false } },
+		emitRecord: async (_stream, data) => {
+			if (data.video_id === "video1") now = 180_100;
+		},
+		emit: async (message) => { messages.push(message as Record<string, unknown>); },
+		reportStreamFailure: async (_stream, message) => { failures.push(message); },
+		progress: async () => undefined,
+	});
+	assert.equal(failures.length, 1);
+	assert.deepEqual(messages.filter((message) => message.type === "SKIP_RESULT"), []);
+	const cursor = messages.find((message) => message.type === "STATE")?.cursor as Record<string, unknown>;
+	assert.equal(cursor.backfill_anchor_id, VIDEO_HISTORY_KEY("video1"));
 });
 
 test("resuming after a deleted history anchor keeps new rows above and between existing rows", async () => {
@@ -3624,7 +3659,8 @@ test("history needing cap+1 scroll loads resumes across runs with a new watch be
 	const videos = historyVideos(403);
 	const first = await runHistory(growingHistoryPage(videos, { loaded: 1, perScroll: 1 }));
 	assert.equal(first.records.length, 401);
-	assert.equal(first.failures.length, 1);
+	assert.deepEqual(first.failures, []);
+	assert.deepEqual(first.continuations, [historyMoreToCome(401)]);
 	assert.equal(first.states.length, 1);
 	assert.equal(first.states[0]?.complete, false);
 	assert.equal(first.states[0]?.stop_reason, "scroll-budget");
@@ -3636,8 +3672,13 @@ test("history needing cap+1 scroll loads resumes across runs with a new watch be
 		{ watch_history: first.states[0] },
 	);
 	assert.deepEqual(second.failures, []);
-	assert.equal(second.records[0]?.video_id, "new-watch");
-	assert.ok(second.records.some((record) => record.video_id === "video402"));
+	assert.deepEqual(second.continuations, []);
+	// YouTube has no way to start lower, so each run copies the rows from the
+	// top again. A row keeps its id, so nothing is stored twice.
+	assert.deepEqual(second.records.map((record) => record.video_id), updated.map((video) => video.video_id));
+	const idOf = new Map(second.records.map((record) => [record.video_id, record.id]));
+	assert.ok(first.records.every((record) => idOf.get(record.video_id) === record.id));
+	assert.equal(new Set(idOf.values()).size, updated.length);
 	assert.equal(second.states.length, 1);
 	assert.equal(second.states[0]?.complete, true);
 	assert.equal(second.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video402"));
@@ -3662,7 +3703,8 @@ test("an old bare last_seen_video_id cursor backfills older history across the s
 		{ watch_history: { last_seen_video_id: "video2" } },
 	);
 	// Two scrolls reach the old cursor's video; 400 more use the budget.
-	assert.equal(first.failures.length, 1);
+	assert.deepEqual(first.failures, []);
+	assert.equal(first.continuations.length, 1);
 	assert.equal(first.states[0]?.complete, false);
 	assert.equal(first.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video402"));
 	const second = await runHistory(
