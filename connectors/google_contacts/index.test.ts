@@ -352,8 +352,8 @@ test("a page cap with a continuation token discloses truncation instead of claim
 	assert.equal(skip.reason, "older_pages_deferred_page_budget");
 	assert.match(
 		skip.message,
-		/1-page limit/,
-		"the disclosed ceiling must be the one actually enforced",
+		/still waiting to be read/,
+		"the disclosure says contacts remain for the next run",
 	);
 	// Coverage IS emitted on a truncated walk — suppressing it would leave the
 	// stream with no denominator at all. What must never happen is a COMPLETE
@@ -409,7 +409,14 @@ test("a capped incremental run preserves the age of the retained sync point", as
 		(message) => message.type === "STATE" && message.stream === "people",
 	);
 	assert.ok(state?.type === "STATE");
-	assert.deepEqual(state.cursor, {
+	const cursor = { ...(state.cursor as GoogleContactsState["people"]) };
+	assert.ok(
+		cursor.walk_resume?.page_token,
+		"a capped incremental walk saves where it stopped",
+	);
+	assert.equal(cursor.walk_resume?.sync_token, cursor.sync_token);
+	delete cursor.walk_resume;
+	assert.deepEqual(cursor, {
 		sync_token: "sync-old",
 		synced_at: syncedAt,
 		fingerprints: {},
@@ -889,4 +896,217 @@ test("an incremental syncToken run counts only what it enumerated, not the carry
 		"a delta run enumerated exactly one contact",
 	);
 	assert.equal(coverage?.covered, 1, "and accounted for it");
+});
+
+test("a truncated walk saves the page token so the next run can resume", async () => {
+	const fakeClient = new FakePeopleClient({
+		connectionPages: [
+			{
+				people: [makePerson({ resourceName: "people/c1" })],
+				nextPageToken: "page-2",
+				nextSyncToken: null,
+			},
+		],
+	});
+	const { ctx, messages } = makeContext({ streams: [{ name: "people" }] });
+	await collectGoogleContacts(ctx, {
+		clientFactory: () => fakeClient,
+		env: ENV,
+		maxPages: 1,
+		...FAKE_TOKEN,
+	});
+	const cursor = lastStateCursor(
+		messages,
+		"people",
+	) as GoogleContactsState["people"];
+	assert.equal(cursor?.walk_resume?.page_token, "page-2");
+	assert.deepEqual(cursor?.walk_resume?.seen_ids, ["people/c1"]);
+	assert.equal(cursor?.sync_token, undefined);
+});
+
+test("the next run resumes from the saved page token and completes the walk", async () => {
+	const firstClient = new FakePeopleClient({
+		connectionPages: [
+			{
+				people: [makePerson({ resourceName: "people/c1" })],
+				nextPageToken: "page-2",
+				nextSyncToken: null,
+			},
+		],
+	});
+	const first = makeContext({ streams: [{ name: "people" }] });
+	await collectGoogleContacts(first.ctx, {
+		clientFactory: () => firstClient,
+		env: ENV,
+		maxPages: 1,
+		...FAKE_TOKEN,
+	});
+	const saved = lastStateCursor(
+		first.messages,
+		"people",
+	) as GoogleContactsState["people"];
+	const seenOptions: Array<{ pageToken?: string; syncToken?: string }> = [];
+	const secondClient = new FakePeopleClient({
+		onListConnections: (options) => {
+			seenOptions.push(options);
+			return {
+				people: [makePerson({ resourceName: "people/c2" })],
+				nextPageToken: null,
+				nextSyncToken: "sync-2",
+			};
+		},
+	});
+	const second = makeContext({
+		state: saved ? { people: saved } : {},
+		streams: [{ name: "people" }],
+	});
+	await collectGoogleContacts(second.ctx, {
+		clientFactory: () => secondClient,
+		env: ENV,
+		...FAKE_TOKEN,
+	});
+	assert.deepEqual(seenOptions, [{ pageToken: "page-2" }]);
+	assert.deepEqual(
+		second.records.map((record) => record.data.id),
+		["people/c2"],
+	);
+	const cursor = lastStateCursor(
+		second.messages,
+		"people",
+	) as GoogleContactsState["people"];
+	assert.equal(cursor?.sync_token, "sync-2");
+	assert.equal(cursor?.walk_resume, undefined);
+});
+
+test("prune waits for the full walk and keeps contacts seen in earlier segments", async () => {
+	const firstClient = new FakePeopleClient({
+		connectionPages: [
+			{
+				people: [makePerson({ resourceName: "people/c1" })],
+				nextPageToken: "page-2",
+				nextSyncToken: null,
+			},
+		],
+	});
+	const first = makeContext({
+		state: {
+			people: {
+				fingerprints: {
+					"people/c-gone": "gone",
+					"people/c1": "old-c1",
+					"people/c2": "old-c2",
+				},
+			},
+		},
+		streams: [{ name: "people" }],
+	});
+	await collectGoogleContacts(first.ctx, {
+		clientFactory: () => firstClient,
+		env: ENV,
+		maxPages: 1,
+		...FAKE_TOKEN,
+	});
+	const saved = lastStateCursor(
+		first.messages,
+		"people",
+	) as GoogleContactsState["people"];
+	assert.ok(
+		saved?.fingerprints?.["people/c-gone"],
+		"a partial walk must not prune",
+	);
+	assert.equal(saved?.walk_resume?.page_token, "page-2");
+	const secondClient = new FakePeopleClient({
+		connectionPages: [
+			{
+				people: [makePerson({ resourceName: "people/c2" })],
+				nextPageToken: null,
+				nextSyncToken: "sync-2",
+			},
+		],
+	});
+	const second = makeContext({
+		state: { people: saved },
+		streams: [{ name: "people" }],
+	});
+	await collectGoogleContacts(second.ctx, {
+		clientFactory: () => secondClient,
+		env: ENV,
+		...FAKE_TOKEN,
+	});
+	const cursor = lastStateCursor(
+		second.messages,
+		"people",
+	) as GoogleContactsState["people"];
+	assert.deepEqual(Object.keys(cursor?.fingerprints ?? {}).sort(), [
+		"people/c1",
+		"people/c2",
+	]);
+});
+
+test("an expired saved page token restarts the walk from the beginning", async () => {
+	const firstClient = new FakePeopleClient({
+		connectionPages: [
+			{
+				people: [makePerson({ resourceName: "people/c1" })],
+				nextPageToken: "page-2",
+				nextSyncToken: null,
+			},
+		],
+	});
+	const first = makeContext({ streams: [{ name: "people" }] });
+	await collectGoogleContacts(first.ctx, {
+		clientFactory: () => firstClient,
+		env: ENV,
+		maxPages: 1,
+		...FAKE_TOKEN,
+	});
+	const saved = lastStateCursor(
+		first.messages,
+		"people",
+	) as GoogleContactsState["people"];
+	assert.ok(saved?.walk_resume);
+	const staleState: GoogleContactsState = {
+		people: {
+			...saved,
+			walk_resume: { ...saved.walk_resume, page_token: "page-stale" },
+		},
+	};
+	const seenPageTokens: Array<string | undefined> = [];
+	const secondClient = new FakePeopleClient({
+		onListConnections: (options) => {
+			seenPageTokens.push(options.pageToken);
+			if (options.pageToken === "page-stale") {
+				throw new PeopleApiError(400, "stale page token");
+			}
+			return {
+				people: [
+					makePerson({ resourceName: "people/c1" }),
+					makePerson({ resourceName: "people/c2" }),
+				],
+				nextPageToken: null,
+				nextSyncToken: "sync-2",
+			};
+		},
+	});
+	const second = makeContext({
+		state: staleState,
+		streams: [{ name: "people" }],
+	});
+	await collectGoogleContacts(second.ctx, {
+		clientFactory: () => secondClient,
+		env: ENV,
+		...FAKE_TOKEN,
+	});
+	assert.deepEqual(seenPageTokens, ["page-stale", undefined]);
+	assert.deepEqual(
+		second.records.map((record) => record.data.id),
+		["people/c2"],
+		"the restarted walk re-reads c1 but fingerprint suppression keeps it from re-emitting",
+	);
+	const cursor = lastStateCursor(
+		second.messages,
+		"people",
+	) as GoogleContactsState["people"];
+	assert.equal(cursor?.sync_token, "sync-2");
+	assert.equal(cursor?.walk_resume, undefined);
 });
