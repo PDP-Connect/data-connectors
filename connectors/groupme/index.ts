@@ -82,6 +82,10 @@ import {
 	type ReferenceBlobRef,
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
+import {
+	planRead,
+	type ReadSince,
+} from "../../packages/polyfill-connectors/src/start-date.ts";
 import { validateRecord } from "./schemas.ts";
 
 let httpGovernor = createConnectorHttpGovernor({
@@ -1674,6 +1678,7 @@ async function collectGroupMessagesForwardFromCursor(
 	emitAttachmentRecord: AttachmentRecordEmitter | undefined,
 	progressWithSignals: ProgressFn,
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
+	sinceEpochSeconds: number | null,
 	saved: SavedAttachments,
 ): Promise<PerConversationWalkResult> {
 	let afterId = startAfterId;
@@ -1760,7 +1765,7 @@ async function collectGroupMessagesForwardFromCursor(
 		});
 
 		await emitInScopeGroupMessages(
-			messages,
+			applySinceBoundToPage(messages, sinceEpochSeconds).inScope,
 			group.id,
 			cursor,
 			uploader,
@@ -1834,6 +1839,7 @@ async function collectGroupMessagesBackwardToNaturalEnd(
 	emitRecord: (stream: string, data: RecordData) => Promise<void>,
 	sinceEpochSeconds: number | null,
 	saved: SavedAttachments,
+	wanted: (msg: GroupMeMessage) => boolean = () => true,
 ): Promise<PerConversationWalkResult> {
 	let beforeId: string | undefined;
 	let totalSeen = 0;
@@ -1900,7 +1906,7 @@ async function collectGroupMessagesBackwardToNaturalEnd(
 		});
 
 		await emitInScopeGroupMessages(
-			inScope,
+			inScope.filter(wanted),
 			group.id,
 			cursor,
 			uploader,
@@ -2592,6 +2598,7 @@ async function collectOneGroupMessages(
 				emitAttachmentRecord,
 				progressWithSignals,
 				emitRecord,
+				sinceEpochSeconds,
 				saved,
 			);
 			const reread = await rereadRecentGroupMessages(
@@ -2637,6 +2644,12 @@ async function collectOneGroupMessages(
 		emitRecord,
 		sinceEpochSeconds,
 		saved,
+		// No position, but messages were sent: a start date had left out others.
+		// Sending the stored ones again would download every picture again, and
+		// lose the ones GroupMe no longer has.
+		priorCursor === undefined && !bypassCursor
+			? (msg) => cursor.priorFingerprint(msg.id) === undefined
+			: undefined,
 	);
 }
 
@@ -2927,9 +2940,20 @@ export async function collect(
 	const uploader =
 		"uploader" in testDependencies ? testDependencies.uploader : makeUploader();
 
-	const groupCursor = openFingerprintCursor(state.groups);
+	// Without their position, groups and direct chats are sent again, because
+	// they were remembered as sent although the start date held them back. The
+	// messages of a group are walked again, and only the missing ones are sent.
+	const planOf = (stream: string) =>
+		planRead(
+			state[stream] as ReadSince | undefined,
+			requested.get(stream)?.time_range?.since,
+		);
+	const groupsPlan = planOf("groups");
+	const groupMessagesPlan = planOf("group_messages");
+	const directChatsPlan = planOf("direct_messages");
+	const groupCursor = openFingerprintCursor(groupsPlan.prior);
 	const groupMessageCursor = openFingerprintCursor(state.group_messages);
-	const directChatCursor = openFingerprintCursor(state.direct_messages);
+	const directChatCursor = openFingerprintCursor(directChatsPlan.prior);
 	const directChatMessageCursor = openFingerprintCursor(
 		state.direct_chat_messages,
 	);
@@ -2969,6 +2993,11 @@ export async function collect(
 	let groupMessagesOutcome: GroupMessagesCollectionOutcome | undefined;
 	const savedAttachments = openSavedAttachments(state.group_messages);
 	if (requested.has("group_messages")) {
+		if (groupMessagesPlan.readAgain) {
+			await progress(groupMessagesPlan.readAgain, { stream: "group_messages" });
+			// The walk passes over stored messages, so keep what is known of them.
+			savedAttachments.next = { ...savedAttachments.prior };
+		}
 		groupMessagesOutcome = await collectGroupMessages(
 			token,
 			groupMessageCursor,
@@ -2977,7 +3006,7 @@ export async function collect(
 			progressWithSignals,
 			emitRecord,
 			parseSinceEpochSeconds(requested, "group_messages"),
-			decodeGroupMessageCursors(state.group_messages),
+			decodeGroupMessageCursors(groupMessagesPlan.prior),
 			effectiveCollectionMode,
 			reportStreamFailure,
 			savedAttachments,
@@ -3022,7 +3051,7 @@ export async function collect(
 		await emit({
 			type: "STATE",
 			stream: "groups",
-			cursor: { fingerprints: groupCursor.toState() },
+			cursor: { fingerprints: groupCursor.toState(), ...groupsPlan.finished },
 		});
 		await emit(
 			buildFullScanCoverageMessage("groups", groupsOutcome.considered),
@@ -3040,6 +3069,7 @@ export async function collect(
 				fingerprints: groupMessageCursor.toState(),
 				cursors: groupMessagesOutcome.nextCursors,
 				saved_attachments: savedAttachments.next,
+				...groupMessagesPlan.finished,
 			},
 		});
 		await emit(
@@ -3057,7 +3087,10 @@ export async function collect(
 		await emit({
 			type: "STATE",
 			stream: "direct_messages",
-			cursor: { fingerprints: directChatCursor.toState() },
+			cursor: {
+				fingerprints: directChatCursor.toState(),
+				...directChatsPlan.finished,
+			},
 		});
 		await emit(
 			buildFullScanCoverageMessage(

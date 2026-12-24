@@ -15377,7 +15377,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.36",
+				"version": "0.1.37",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
