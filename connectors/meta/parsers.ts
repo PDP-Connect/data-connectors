@@ -254,7 +254,11 @@ export function postRecord(edge: InstagramTimelineEdge): PostRecord | null {
 		media_url: mediaUrlOf(node),
 		like_count: node.like_count ?? null,
 		comment_count: nonNegativeIntOrNull(node.comment_count),
-		location_name: nullIfEmpty(node.location?.name),
+		// A longer name would fail the record check and cost the whole post.
+		location_name:
+			(node.location?.name?.length ?? 0) > 500
+				? null
+				: nullIfEmpty(node.location?.name),
 		taken_at: isoFromTakenAt(node.taken_at, node.taken_at_timestamp),
 	};
 }

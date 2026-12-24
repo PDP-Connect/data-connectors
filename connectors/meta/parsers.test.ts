@@ -19,6 +19,7 @@ import {
 	profileRecord,
 	stableAdId,
 } from "./parsers.ts";
+import { validateRecord } from "./schemas.ts";
 import type { InstagramTimelineEdge, InstagramWebInfoUser } from "./types.ts";
 
 for (const field of ["full_name", "biography", "profile_pic_url", "external_url"] as const) {
@@ -394,6 +395,15 @@ test("postRecord: a post without a comment count or a place has null for both", 
 		assert.equal(record?.location_name, null);
 	}
 	assert.equal(postRecord(makeEdge({ comment_count: 0 }))?.comment_count, 0);
+});
+
+test("postRecord: a place name too long to save costs only the place, not the post", () => {
+	for (const [length, saved] of [[500, true], [501, false]] as const) {
+		const name = "p".repeat(length);
+		const record = postRecord(makeEdge({ location: { name } }));
+		assert.equal(record?.location_name, saved ? name : null);
+		assert.equal(validateRecord("posts", record ?? {}).ok, true);
+	}
 });
 
 test("postRecord: returns null when no id-like field is present", () => {
