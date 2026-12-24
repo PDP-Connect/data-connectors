@@ -8,7 +8,7 @@
  */
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -131,7 +131,7 @@ test("calls dropped by an earlier version arrive once, without the messages", as
 	const home = await homeWithTwoSessions();
 	const { state } = await collect(home);
 	for (const cursor of Object.values(state.file_cursors))
-		delete cursor.all_calls_sent;
+		delete cursor.calls_complete;
 
 	const second = await collect(home, state);
 	assert.deepEqual(second.records, [
@@ -168,4 +168,186 @@ test("a history too long for one run is finished by the next, with nothing sent 
 	const second = await collect(home, first.state, limit);
 	assert.deepEqual(second.skips, []);
 	assert.deepEqual(second.records, [`messages ${WITHOUT_CALL}`]);
+});
+
+const PARENT = "039d922d-c38b-7e11-ae99-9187af386150";
+const FORK = "049d922d-c38b-7e11-ae99-9187af386151";
+
+const call = (id: string, more: Record<string, unknown> = {}) => ({
+	type: "custom_tool_call",
+	call_id: id,
+	name: "exec",
+	input: `run ${id}`,
+	...more,
+});
+const answer = (id: string, output = `did ${id}`) => ({
+	type: "custom_tool_call_output",
+	call_id: id,
+	output,
+});
+
+/** A session file; the lines are numbered as Codex numbers them, from 0. */
+async function session(
+	home: string,
+	id: string,
+	meta: Record<string, unknown>,
+	items: unknown[],
+): Promise<string> {
+	const folder = join(home, "sessions/2026/10/15");
+	await mkdir(folder, { recursive: true });
+	const path = join(folder, `rollout-2026-10-15T12-26-06-${id}.jsonl`);
+	const lines = [
+		{ type: "session_meta", payload: { id, cwd: "/repo", ...meta } },
+		...items.map((payload) => ({ type: "response_item", payload })),
+	].map((entry, ordinal) =>
+		JSON.stringify({
+			ordinal,
+			timestamp: "2026-10-15T17:34:00.000Z",
+			...entry,
+		}),
+	);
+	await writeFile(path, `${lines.join("\n")}\n`);
+	return path;
+}
+
+type Run = Awaited<ReturnType<typeof collect>>;
+const rows = (...runs: Run[]) =>
+	new Map(
+		runs
+			.flatMap((run) => run.calls)
+			.map((c) => [c.id, `${c.session_id} ${c.name} ${c.output_preview}`]),
+	);
+
+test("a call still running at one sync gets its output at a later one", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	const path = await session(home, WITH_CALL, {}, [
+		call("call_never"),
+		call("call_slow"),
+	]);
+	const first = await collect(home);
+	assert.equal(rows(first).get("call_slow"), `${WITH_CALL} exec null`);
+
+	// Something else is written first; the open calls are not sent again.
+	await appendFile(path, line("event_msg", {}));
+	const second = await collect(home, first.state);
+	assert.deepEqual(second.calls, []);
+
+	await appendFile(path, line("response_item", answer("call_slow")));
+	const third = await collect(home, second.state);
+	assert.deepEqual(
+		third.calls.map((c) => [c.id, c.arguments, c.output_preview]),
+		[["call_slow", "run call_slow", "did call_slow"]],
+	);
+	assert.deepEqual((await collect(home, third.state)).records, []);
+});
+
+test("a call that uses the ID of an open call again is sent", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	const path = await session(home, WITH_CALL, {}, [call("call_slow")]);
+	const first = await collect(home);
+	const again = call("call_slow", { input: "again" });
+	await appendFile(path, line("response_item", again));
+	const second = await collect(home, first.state);
+	assert.deepEqual(
+		second.calls.map((c) => [c.id, c.arguments]),
+		[["call_slow", "again"]],
+	);
+	await appendFile(path, line("response_item", answer("call_slow")));
+	assert.deepEqual(
+		(await collect(home, second.state)).calls.map((c) => c.arguments),
+		["again"],
+	);
+});
+
+test("an output that an earlier version stored apart reaches its call", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	await session(home, WITH_CALL, {}, [call("call_slow"), answer("call_slow")]);
+	const { state } = await collect(home);
+	for (const cursor of Object.values(state.file_cursors)) {
+		delete cursor.calls_complete;
+		cursor.all_calls_sent = true;
+	}
+	assert.deepEqual(
+		rows(await collect(home, state)),
+		new Map([["call_slow", `${WITH_CALL} exec did call_slow`]]),
+	);
+});
+
+test("a forked session keeps its copy of a call apart from the original", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	await session(home, PARENT, {}, [
+		call("call_done"),
+		answer("call_done"),
+		call("call_spawn"),
+		answer("call_spawn"),
+	]);
+	// The fork is made while `call_spawn` runs, so its copy has no output.
+	const fork = await session(
+		home,
+		FORK,
+		{ forked_from_id: PARENT, subagent_history_start_ordinal: 4 },
+		[
+			call("call_done"),
+			answer("call_done"),
+			call("call_spawn"),
+			call("call_own"),
+		],
+	);
+	const first = await collect(home);
+	assert.deepEqual(
+		rows(first),
+		new Map([
+			["call_done", `${PARENT} exec did call_done`],
+			["call_spawn", `${PARENT} exec did call_spawn`],
+			[`${FORK}:call_done`, `${FORK} exec did call_done`],
+			[`${FORK}:call_spawn`, `${FORK} exec null`],
+			["call_own", `${FORK} exec null`],
+		]),
+	);
+
+	await appendFile(fork, line("response_item", answer("call_spawn")));
+	await appendFile(fork, line("response_item", answer("call_own")));
+	assert.deepEqual(
+		rows(await collect(home, first.state)),
+		new Map([
+			[`${FORK}:call_spawn`, `${FORK} exec did call_spawn`],
+			["call_own", `${FORK} exec did call_own`],
+		]),
+	);
+});
+
+test("a fork without a mark for the copied part keeps all its calls apart", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	await session(home, PARENT, {}, [call("call_done"), answer("call_done")]);
+	await session(home, FORK, { forked_from_id: PARENT }, [
+		call("call_done"),
+		answer("call_done"),
+	]);
+	assert.deepEqual([...rows(await collect(home)).keys()].sort(), [
+		`${FORK}:call_done`,
+		"call_done",
+	]);
+});
+
+test("such a fork keeps the key of a call it adds later", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	const fork = await session(home, FORK, { forked_from_id: PARENT }, [
+		call("call_done"),
+		answer("call_done"),
+	]);
+	const first = await collect(home);
+	await appendFile(fork, line("response_item", call("call_new")));
+	const second = await collect(home, first.state);
+	const whole = await collect(home);
+	assert.deepEqual(rows(first, second), rows(whole));
+});
+
+test("a fork that only points to its history has no copied calls", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pdpp-codex-calls-"));
+	const base = { thread_id: PARENT, end_ordinal_exclusive: 4 };
+	await session(home, FORK, { forked_from_id: PARENT, history_base: base }, [
+		call("call_own"),
+		answer("call_own"),
+	]);
+	assert.deepEqual([...rows(await collect(home)).keys()], ["call_own"]);
 });

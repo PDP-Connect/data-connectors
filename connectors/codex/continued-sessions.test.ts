@@ -4,18 +4,13 @@
 /**
  * When a person goes back to an earlier turn, Codex continues the session in a
  * second file. Up to 0.3.28 both files used the session's line numbers as
- * message keys, so their messages replaced each other.
+ * message keys, so their messages replaced each other. Nobody can tell from a
+ * saved position whose text such a row holds now, so the repair may add rows
+ * but never touch one.
  */
 
 import assert from "node:assert/strict";
-import {
-	mkdir,
-	mkdtemp,
-	readFile,
-	rename,
-	rm,
-	writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -26,6 +21,7 @@ const A = "019d922d-c38b-7e11-ae99-9187af386148";
 const B = "029d922d-c38b-7e11-ae99-9187af386149";
 const FIRST = `sessions/2026/10/15/rollout-2026-10-15T17-34-00-${A}.jsonl`;
 const LATER = `sessions/2026/10/15/rollout-2026-10-15T18-00-00-${A}_${B}.jsonl`;
+const THIRD = `sessions/2026/10/16/rollout-2026-10-16T09-00-00-${A}_${B.replace("029", "039")}.jsonl`;
 
 const line = (type: string, payload: unknown) =>
 	`${JSON.stringify({ type, timestamp: "2026-10-15T17:34:00.000Z", payload })}\n`;
@@ -94,10 +90,6 @@ async function collect(
 		sent: ofMessages.flatMap((r) =>
 			r.op === "delete" ? [] : [`${r.data.id} ${r.data.content}`],
 		),
-		// Deletions must come after everything they rely on.
-		deletedLast: ofMessages
-			.slice(ofMessages.findIndex((r) => r.op === "delete"))
-			.every((r) => r.op === "delete"),
 		skips: messages.flatMap((m) => (m.type === "SKIP_RESULT" ? [m] : [])),
 		state: structuredClone(next.cursor) as State,
 	};
@@ -106,13 +98,14 @@ async function collect(
 /** The position 0.3.28 saved: it named a later file by its path. */
 async function positionOfOldVersion(home: string): Promise<State> {
 	const { state } = await collect(home);
-	const { [B]: later, ...cursors } = state.file_cursors;
-	assert.ok(later);
-	delete later.old_keys;
-	return {
-		...state,
-		file_cursors: { ...cursors, [join(home, LATER)]: later },
-	};
+	const cursors = Object.entries(state.file_cursors).map(([key, cursor]) => {
+		const { shared_lines: _, old_keys: __, ...old } = cursor;
+		const path = Object.keys(state.file_mtimes).find((p) =>
+			p.endsWith(`_${key}.jsonl`),
+		);
+		return [path ?? key, old] as const;
+	});
+	return { ...state, file_cursors: Object.fromEntries(cursors) };
 }
 
 test("a new sync keeps the messages of both files", async () => {
@@ -141,90 +134,201 @@ test("a later file with a damaged first line still belongs to its session", asyn
 	assert.deepEqual((await collect(home)).sent, [`${A}:${B}:2 later`]);
 });
 
-test("messages an earlier version overwrote come back, and none is doubled", async () => {
-	const home = await splitSession();
-	const repair = await collect(home, await positionOfOldVersion(home));
-	// What an app held: the later file's messages, under the first file's keys.
-	const held = new Map([
-		[`${A}:2`, "a"],
-		[`${A}:3`, "b"],
-		[`${A}:4`, "c"],
-	]);
-	for (const sent of repair.sent) {
+/** What each line after the first says; null is a line without a message. */
+type Files = Record<string, (string | null)[]>;
+
+const DAMAGED = "{damaged";
+const fileText = (lines: (string | null)[]) =>
+	META +
+	lines
+		.map((text) => {
+			if (text === DAMAGED) return `${text}\n`;
+			return text === null ? NO_MESSAGE : says(text);
+		})
+		.join("");
+
+const texts = (files: Files) =>
+	Object.values(files)
+		.flat()
+		.flatMap((text) => (text === null || text === DAMAGED ? [] : [text]));
+
+/** What 0.3.28 left stored after these syncs. It read a grown file from where
+ *  it had stopped, any other changed file whole, and used one set of keys. */
+function storedByOldVersion(syncs: Files[]): Map<string, string> {
+	const held = new Map<string, string>();
+	let before: Files = {};
+	for (const files of syncs) {
+		for (const file of Object.keys(files).sort()) {
+			const lines = files[file] ?? [];
+			const known = before[file] ?? [];
+			const grown = known.every((text, i) => text === lines[i]);
+			lines.forEach((text, i) => {
+				if (text !== null && text !== DAMAGED && !(grown && i < known.length))
+					held.set(`${A}:${i + 2}`, text);
+			});
+		}
+		before = files;
+	}
+	return held;
+}
+
+function receive(
+	held: Map<string, string>,
+	run: { deleted: unknown[]; sent: string[] },
+): void {
+	for (const sent of run.sent) {
 		const [id = "", text = ""] = sent.split(" ");
 		held.set(id, text);
 	}
-	for (const id of repair.deleted) held.delete(String(id));
-	assert.deepEqual(
-		[...held].sort(),
-		[
-			[`${A}:2`, "first"],
-			[`${A}:${B}:2`, "a"],
-			[`${A}:${B}:3`, "b"],
-			[`${A}:${B}:4`, "c"],
-		].sort(),
-	);
-	assert.equal(repair.deletedLast, true);
-	assert.deepEqual(repair.counts, [4]);
-	const next = await collect(home, repair.state);
-	assert.deepEqual([next.sent, next.deleted], [[], []]);
-});
+	for (const id of run.deleted) held.delete(String(id));
+}
 
-for (const missing of [FIRST, LATER]) {
-	test(`nothing is deleted without ${missing}`, async () => {
-		const home = await splitSession();
-		const old = await positionOfOldVersion(home);
-		const third = LATER.replace(B, B.replace("029", "039"));
-		await put(home, third, META + says("x") + says("y"));
-		const { state } = await collect(home, old);
-		await rm(join(home, missing));
-		for (const cursor of Object.values(state.file_cursors))
-			delete cursor.old_keys;
-		const run = await collect(home, state);
-		assert.deepEqual([run.sent, run.deleted], [[], []]);
+const ALL = ["f1", null, "f3", null, "f5"];
+const CONTINUED = ["a1", "a2", "a3", "a4"];
+const OVERLAPS: Record<string, { old: Files[]; now?: Files; gone?: string[] }> =
+	{
+		"the later file is longer": {
+			old: [
+				{ [FIRST]: ["f1", null] },
+				{ [FIRST]: ["f1", null], [LATER]: CONTINUED },
+			],
+		},
+		"the first file is longer": {
+			old: [{ [FIRST]: ALL }, { [FIRST]: ALL, [LATER]: ["a1", "a2"] }],
+		},
+		"no line has a message in both": {
+			old: [{ [FIRST]: ["f1", null], [LATER]: [null, "a2"] }],
+		},
+		"three files": {
+			old: [
+				{ [FIRST]: ALL, [LATER]: CONTINUED },
+				{ [FIRST]: ALL, [LATER]: CONTINUED, [THIRD]: ["b1", null, "b3"] },
+			],
+		},
+		"the first file was shortened after the later one was read": {
+			old: [
+				{ [FIRST]: ["f1"], [LATER]: CONTINUED },
+				{ [FIRST]: ["x1", "x2", "x3"], [LATER]: CONTINUED },
+				{ [FIRST]: ["x1"], [LATER]: CONTINUED },
+			],
+		},
+		"the first file was replaced by another text": {
+			old: [
+				{ [FIRST]: ALL, [LATER]: CONTINUED },
+				{ [FIRST]: ["y1", "y2", null, "y4", "y5", "y6"], [LATER]: CONTINUED },
+				{ [FIRST]: [null, null, "z3"], [LATER]: CONTINUED },
+			],
+		},
+		"the first file is replaced just before the update": {
+			old: [{ [FIRST]: ALL, [LATER]: CONTINUED }],
+			now: { [FIRST]: ["y1", "y2", "y3", "y4"], [LATER]: CONTINUED },
+		},
+		"the later file was rewritten": {
+			old: [
+				{ [FIRST]: ALL, [LATER]: CONTINUED },
+				{ [FIRST]: ALL, [LATER]: [null, "c2", null, null] },
+			],
+		},
+		"both files grew just before the update": {
+			old: [{ [FIRST]: ["f1"], [LATER]: CONTINUED }],
+			now: { [FIRST]: ["f1", "f2", "f3"], [LATER]: [...CONTINUED, "a5", "a6"] },
+		},
+		"the first file grew after the later one was deleted": {
+			old: [{ [FIRST]: ["f1"], [LATER]: CONTINUED }],
+			now: { [FIRST]: ["f1", "f2", "f3"] },
+			gone: [LATER],
+		},
+		"the first file is gone": {
+			old: [{ [FIRST]: ALL, [LATER]: CONTINUED, [THIRD]: ["b1", "b2"] }],
+			now: { [LATER]: CONTINUED, [THIRD]: ["b1", "b2"] },
+			gone: [FIRST],
+		},
+		"a line of the first file is damaged": {
+			old: [{ [FIRST]: ["f1", DAMAGED, "f3"], [LATER]: CONTINUED }],
+		},
+	};
+
+for (const [name, { old, now, gone = [] }] of Object.entries(OVERLAPS)) {
+	/** Disk, stored rows and saved position just before the first new sync. */
+	const setUp = async () => {
+		const home = await mkdtemp(join(tmpdir(), "pdpp-codex-continued-"));
+		const write = async (files: Files) => {
+			for (const [file, lines] of Object.entries(files))
+				await put(home, file, fileText(lines));
+		};
+		const last = old.at(-1) ?? {};
+		await write(last);
+		const state = await positionOfOldVersion(home);
+		await write(now ?? {});
+		for (const file of gone) await rm(join(home, file));
+		const held = storedByOldVersion(old);
+		return { before: new Map(held), files: now ?? last, held, home, state };
+	};
+	const assertWhole = (
+		held: Map<string, string>,
+		{ before, files }: { before: Map<string, string>; files: Files },
+	) => {
+		for (const [id, text] of before)
+			assert.equal(held.get(id), text, `the stored row ${id} was touched`);
+		const all = new Set(held.values());
+		assert.deepEqual(
+			texts(files).filter((text) => !all.has(text)),
+			[],
+			"a message on disk is not stored",
+		);
+	};
+
+	test(`nothing stored is lost when ${name}`, async () => {
+		const start = await setUp();
+		const run = await collect(start.home, start.state);
+		receive(start.held, run);
+		assertWhole(start.held, start);
+		// Then the session is settled, also when its files are touched.
+		const next = await collect(start.home, run.state);
+		assert.deepEqual([next.sent, next.deleted], [[], []]);
+		const settled = new Map(start.held);
+		for (const [file, lines] of Object.entries(start.files))
+			await put(start.home, file, fileText(lines));
+		receive(settled, await collect(start.home, next.state));
+		assert.deepEqual(settled, start.held);
+	});
+
+	test(`nor when the first sync is cut off or split, and ${name}`, async () => {
+		const start = await setUp();
+		const whole = await collect(start.home, start.state);
+		const uncut = new Map(start.held);
+		receive(uncut, whole);
+		// Cut off at any record: what was sent is stored, the position is not.
+		for (let sent = 0; sent <= whole.sent.length; sent += 1) {
+			const held = new Map(start.held);
+			receive(held, { deleted: [], sent: whole.sent.slice(0, sent) });
+			for (const [id, text] of start.before) assert.equal(held.get(id), text);
+			receive(held, whole);
+			assert.deepEqual(held, uncut);
+		}
+		// Split over several runs by the limit of records for one run.
+		const held = new Map(start.held);
+		let state = start.state;
+		for (let runs = 0; runs < 4; runs += 1) {
+			const run = await collect(start.home, state, {
+				PDPP_CODEX_MAX_RECORDS_PER_RUN: "1",
+			});
+			receive(held, run);
+			for (const [id, text] of start.before) assert.equal(held.get(id), text);
+			state = run.state;
+		}
+		assert.deepEqual(held, uncut);
 	});
 }
 
-test("nothing is deleted when the files name another session inside", async () => {
+test("a session repaired by 0.3.29 or 0.3.30 is not sent again", async () => {
 	const home = await splitSession();
-	await Promise.all(
-		[FIRST, LATER].map(async (file) => {
-			const text = await readFile(join(home, file), "utf8");
-			await put(home, file, text.replaceAll(A, A.replace("019", "059")));
-		}),
-	);
-	const run = await collect(home, await positionOfOldVersion(home));
-	assert.deepEqual(run.deleted, []);
-});
-
-test("nothing is deleted without a saved position", async () => {
-	// Nobody can tell then whether another file of the session was stored.
-	const home = await splitSession();
-	await collect(home);
-	const run = await collect(home);
-	assert.deepEqual([run.sent.length, run.deleted], [4, []]);
-});
-
-test("nothing is deleted, then or later, once a file was rewritten", async () => {
-	const home = await splitSession();
-	const old = await positionOfOldVersion(home);
-	await put(home, FIRST, META + says("rewritten"));
-	const run = await collect(home, old);
-	assert.deepEqual([run.sent, run.deleted], [[`${A}:2 rewritten`], []]);
-	const next = await collect(home, run.state);
-	assert.deepEqual([next.sent, next.deleted], [[], []]);
-});
-
-test("the move waits for the next run when this one has sent enough", async () => {
-	const home = await splitSession();
-	const old = await positionOfOldVersion(home);
-	const other = "049d922d-c38b-7e11-ae99-9187af386149";
-	await put(home, FIRST.replace(A, other), META.replace(A, other) + says("z"));
-	const limited = await collect(home, old, {
-		PDPP_CODEX_MAX_RECORDS_PER_RUN: "1",
-	});
-	assert.deepEqual([limited.sent, limited.deleted], [[`${other}:2 z`], []]);
-	assert.ok(limited.skips.some((s) => s.reason === "run_cap_deferred"));
-	const next = await collect(home, limited.state);
-	assert.deepEqual(next.deleted.sort(), [`${A}:3`, `${A}:4`]);
+	const { state } = await collect(home);
+	for (const [key, cursor] of Object.entries(state.file_cursors)) {
+		delete cursor.shared_lines;
+		if (key === B) cursor.old_keys = "moved";
+	}
+	const run = await collect(home, state);
+	assert.deepEqual([run.sent, run.deleted], [[], []]);
+	assert.deepEqual((await collect(home, run.state)).sent, []);
 });

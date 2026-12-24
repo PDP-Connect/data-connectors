@@ -49,13 +49,17 @@ export interface ThreadFingerprint {
  * the file was truncated/replaced and the offset is no longer trustworthy.
  */
 export interface RolloutFileCursor {
-	/** This file's tool calls were read by 0.3.28 or newer. Earlier versions
-	 *  dropped custom tool calls, and calls with an ID over 29 characters. */
-	all_calls_sent?: true;
-	/** Messages of a file that continues a session, sent by 0.3.28 or older under
-	 *  the keys of the first file: "moved" when none is left there, "kept" when a
-	 *  file was rewritten, so that what is there can no longer be told apart. */
-	old_keys?: "moved" | "kept";
+	/** This file's tool calls were read whole by 0.3.32 or newer. Earlier
+	 *  versions dropped some, saved a late output apart from its call, and let a
+	 *  forked session take the place of the original's calls. */
+	calls_complete?: true;
+	/** Calls without an output so far: the ID of the stored record and where in
+	 *  the file the call is, by `call_id`. */
+	open_calls?: Record<string, OpenCall>;
+	/** Up to 0.3.28 all files of a session used the keys `<session>:<line>`, so
+	 *  up to this line such a row can hold a message of another file. This file's
+	 *  messages up to here were sent again under its own ID. */
+	shared_lines?: number;
 	/** Physical newline count, separate from the historical record-key counter. */
 	source_line_count?: number;
 	/**
@@ -85,6 +89,11 @@ export interface RolloutFileCursor {
 	offset_bytes: number;
 	session_id: string | null;
 	size_bytes: number;
+}
+
+export interface OpenCall {
+	id: string;
+	offset: number;
 }
 
 export interface RolloutJsonlGap {
@@ -124,6 +133,7 @@ export interface StartMessage {
 }
 
 export interface RolloutObject {
+	ordinal?: number;
 	payload?: RolloutPayload;
 	timestamp?: string;
 	type?: string;
@@ -140,11 +150,15 @@ export interface RolloutPayload {
 	// parts whose `text` is an empty string — is represented accurately.
 	content?: Array<{ type?: string; text?: string }>;
 	cwd?: string;
+	/** The session this one was forked from. */
+	forked_from_id?: string;
 	git?: {
 		commit_hash?: string;
 		branch?: string;
 		repository_url?: string;
 	};
+	/** Set when the file points to the earlier history instead of copying it. */
+	history_base?: object | null;
 	id?: string;
 	/** What a custom tool call was given, as free text. */
 	input?: string;
@@ -153,6 +167,8 @@ export interface RolloutPayload {
 	originator?: string;
 	output?: string | object;
 	role?: string;
+	/** In a fork, the `ordinal` of the first line that is not a copy. */
+	subagent_history_start_ordinal?: number | null;
 	timestamp?: string;
 	type?: string;
 }
