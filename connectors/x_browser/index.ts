@@ -70,6 +70,7 @@ import type {
 	EnsureSessionArgs,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	DRAWER_OPEN_SELECTORS,
 	drawerProfileSelector,
@@ -2528,9 +2529,6 @@ async function finishStream(
 		rp: counts["replay_pages"],
 		rf: counts["replay_fallbacks"],
 	});
-	if (failure !== null) {
-		await emitSkip(run.ctx, stream, failure, counts);
-	}
 	// STATE is emitted on a budget/scroll/page-read stop that saved
 	// progress, not only on success: it carries the new head ids and the
 	// per-view resume anchor, so the next run reads new posts at the top,
@@ -2569,6 +2567,35 @@ async function finishStream(
 					storedWalk !== outcome.furthestKnownId
 				);
 			}));
+	if (failure !== null) {
+		// Only a budget stop whose cursor moves on is "more to come". A view that
+		// failed beside it, or a lost anchor (the next run reads the same posts
+		// again), keeps the plain skip.
+		const moreIsSaved =
+			failure.reason === "run_budget_reached" &&
+			(resumableStop || checkpointAdvanced) &&
+			outcomes.every(
+				(outcome) =>
+					(outcome.failure === null ||
+						outcome.failure.reason === "run_budget_reached") &&
+					!missingResumeAnchor(plan, outcome),
+			);
+		if (moreIsSaved) {
+			await run.ctx.emit(
+				moreToCome({
+					stream,
+					reason: "run_budget_deferred",
+					message: failure.message,
+					boundary: "posts",
+					positionSaved: true,
+					read: counts.saved ?? 0,
+					diagnostics: counts,
+				}),
+			);
+		} else {
+			await emitSkip(run.ctx, stream, failure, counts);
+		}
+	}
 	if (
 		failure === null ||
 		resumableStop ||
