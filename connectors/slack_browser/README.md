@@ -46,6 +46,16 @@ Not declared: channel_stats, channel_memberships, canvases, dm_read_states.
 Each would cost one call per conversation for little the other streams do
 not already say.
 
+Slack shortens the list of people on a popular reaction. For such a message
+`reactions.get` is asked for the full list; if Slack refuses it, the message
+is not counted as covered in `reactions`.
+
+A thread parent that Slack reports as deleted is deleted here too. Any other
+deleted message, and a reaction taken back, stays stored: Slack only leaves
+it out of a later answer, and a partial re-read must not turn an absence into
+a deletion ([collection profile](../../docs/spec/collection-profile.md)). An
+edit reaches a message for as long as the re-read week covers it.
+
 ## Options (environment)
 
 | variable | default | meaning |

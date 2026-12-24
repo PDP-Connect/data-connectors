@@ -69,6 +69,7 @@ import {
 	buildUser,
 	buildUserGroup,
 	buildWorkspace,
+	hasUnlistedReactions,
 	isThreadParent,
 	slackTsSeconds,
 	threadActiveSince,
@@ -78,6 +79,7 @@ import {
 	conversationsListSchema,
 	historySchema,
 	messagesCursorSchema,
+	reactionsGetSchema,
 	remindersListSchema,
 	searchMessagesSchema,
 	starsListSchema,
@@ -217,6 +219,8 @@ interface Run {
 	/** Pending messages gaps by conversation, read once per run; null until the first workspace asks. */
 	pendingGaps: Map<string, PendingGap[]> | null;
 	fullRefresh: boolean;
+	/** Messages whose reactions name fewer people than Slack counts, after asking for the full list. */
+	reactionsShort: Set<string>;
 	/** Message ids read this run, in read order, deduplicated: the parent boundary the derived detail streams account for. */
 	messagesRead: string[];
 	messagesSeen: Set<string>;
@@ -897,15 +901,55 @@ async function searchSinceFloor(
 
 // ─── Messages: the walk ─────────────────────────────────────────────────
 
-async function emitMessage(
+/**
+ * The message with every reaction's full list of people. Slack shortens that
+ * list on a popular reaction, but not its count. When Slack refuses the full
+ * list the message comes back as it was; an unanswered call is thrown, so the
+ * conversation is read again.
+ */
+async function withAllReactions(
 	run: Run,
+	team: SignedInTeam,
 	channelId: string,
 	message: SlackMessageObject,
+): Promise<SlackMessageObject> {
+	try {
+		const answer = parseAnswer(
+			reactionsGetSchema,
+			"reactions.get",
+			await run.api.call(team.id, "reactions.get", {
+				channel: channelId,
+				full: "true",
+				timestamp: message.ts,
+			}),
+		);
+		const reactions = answer.message?.reactions;
+		return reactions === undefined ? message : { ...message, reactions };
+	} catch (error) {
+		if (error instanceof SlackApiError && error.refusedBySlack) {
+			return message;
+		}
+		throw error;
+	}
+}
+
+async function emitMessage(
+	run: Run,
+	team: SignedInTeam,
+	channelId: string,
+	served: SlackMessageObject,
 ): Promise<void> {
 	// Whatever Slack served, nothing outside the grant's window is emitted.
-	if (!inGrant(run.grant, message.ts)) {
+	if (!inGrant(run.grant, served.ts)) {
 		return;
 	}
+	if (run.messagesSeen.has(`${channelId}:${served.ts}`)) {
+		return;
+	}
+	const message =
+		wants(run, "reactions") && hasUnlistedReactions(served)
+			? await withAllReactions(run, team, channelId, served)
+			: served;
 	// The record carries source times only: parseMessageRow's sent_at comes
 	// from the message's own ts, and the connector's clock answers only when
 	// Slack served a ts that cannot be parsed. The emitted_at on the record
@@ -917,11 +961,11 @@ async function emitMessage(
 	);
 	const messageKey = family.message.id;
 	if (typeof messageKey === "string" && messageKey !== "") {
-		if (run.messagesSeen.has(messageKey)) {
-			return;
-		}
 		run.messagesSeen.add(messageKey);
 		run.messagesRead.push(messageKey);
+		if (hasUnlistedReactions(message)) {
+			run.reactionsShort.add(messageKey);
+		}
 		if (family.fileGaps > 0) {
 			run.fileGaps.set(messageKey, { channelId, ts: message.ts });
 		}
@@ -1058,7 +1102,7 @@ async function emitThread(
 				continue;
 			}
 			if (reply.ts !== parentTs || (includeParent && pageNo === 0)) {
-				await emitMessage(run, channelId, reply);
+				await emitMessage(run, team, channelId, reply);
 			}
 			if (
 				reply.ts !== parentTs &&
@@ -1178,7 +1222,7 @@ async function walkHistory(
 			if (window.threadsOnly && !active) {
 				continue;
 			}
-			await emitMessage(run, conversation.id, message);
+			await emitMessage(run, team, conversation.id, message);
 			if (active && !fetchedThreads.has(message.ts)) {
 				fetchedThreads.add(message.ts);
 				const capped = await emitThread(
@@ -2067,14 +2111,17 @@ async function emitRunCoverage(
 	});
 	// message_attachments and reactions hang off each message read: their
 	// parent boundary is the messages this run read, and their details ride
-	// on the message object, so no message can be read without them.
+	// on the message object, so no message can be read without them. Only
+	// people behind a reaction can be missing: that message is not covered.
 	for (const stream of ["message_attachments", "reactions"] as const) {
 		if (!wants(run, stream)) {
 			continue;
 		}
 		await emitDetailCoverage(run.ctx, {
 			considered: run.messagesRead.length,
-			covered: run.messagesRead.length,
+			covered:
+				run.messagesRead.length -
+				(stream === "reactions" ? run.reactionsShort.size : 0),
 			hydratedKeys: run.messagesRead,
 			requiredKeys: run.messagesRead,
 			stateStream: "messages",
@@ -2385,6 +2432,7 @@ export async function collectSlackBrowser(
 		},
 		pendingGaps: null,
 		fullRefresh: ctx.collectionMode === "full_refresh",
+		reactionsShort: new Set(),
 		messagesRead: [],
 		messagesSeen: new Set<string>(),
 		messagesEmitted: 0,

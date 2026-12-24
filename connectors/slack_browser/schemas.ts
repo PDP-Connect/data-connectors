@@ -353,6 +353,12 @@ export const historySchema = envelopeSchema.extend({
 	has_more: z.boolean().optional(),
 });
 
+export const reactionsGetSchema = envelopeSchema.extend({
+	message: z
+		.looseObject({ reactions: z.array(z.unknown()).optional() })
+		.optional(),
+});
+
 export const userGroupObjectSchema = z.object({
 	id: z.string(),
 	team_id: z.string().optional(),

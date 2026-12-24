@@ -53,6 +53,7 @@ import {
 	type BrowserCollectContext,
 	type EnsureSessionArgs,
 	politeDelay,
+	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { collectSlackBrowser } from "./collector.ts";
@@ -392,6 +393,10 @@ export async function collect(
 export const CONNECTOR_CONFIG = {
 	name: "slack_browser",
 	validateRecord,
+	// Slack marks a deleted thread parent itself. A message that is merely
+	// absent from a later read is not evidence of a deletion.
+	isTombstone: (stream: string, data: RecordData) =>
+		stream === "messages" && data.is_tombstone === true,
 	retryablePattern: /ECONN|ETIMEDOUT|fetch failed|network_error|ratelimited/i,
 	browser: { profileName: "slack_browser" },
 	ensureSession: ensureSlackSession,
