@@ -27842,7 +27842,7 @@
 				},
 				"connector_key": "strava",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava",
-				"version": "1.0.44",
+				"version": "1.0.45",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
