@@ -403,7 +403,7 @@ const INT_RE = /^\d+$/;
 const FOPO_BR_RE = /<br\s*\/?>/i;
 const FOPO_CARD_TAIL_PREFIX_RE = /^\*/;
 const HTML_TAG_RE = /<[^>]*>/g;
-const FOPO_QTY_RE = /\bQty:\s*(\d+(?:[.,]\d+)?)(?:\s*(lb|oz|kg|g)\b)?/i;
+const FOPO_QTY_RE = /^Qty:\s*(\d+(?:[.,]\d+)?)(?:\s*(lb|oz|kg|g)\b)?/i;
 const WEIGHT_NUMBER_RE = /\d+(?:[.,]\d+)*/;
 const WEIGHT_UNIT_WORD_RE = /\b(lb|oz|kg|g)\b/i;
 const YEN_NUMBER_RE = /\d+(?:,\d{3})*/;
@@ -898,7 +898,8 @@ function parseFopoDetailItem(
 	);
 	const titleFallback =
 		nameBox?.querySelector<HTMLElement>("span.a-size-small") ?? null;
-	const name = normText(titleLink ?? titleFallback);
+	const titleElement = titleLink ?? titleFallback;
+	const name = normText(titleElement);
 	if (!name) {
 		return null;
 	}
@@ -924,7 +925,14 @@ function parseFopoDetailItem(
 	const plainLines = [
 		...row.querySelectorAll<HTMLElement>(".a-row.a-spacing-none"),
 	]
-		.filter((el) => !el.querySelector(".a-text-right, a[href]"))
+		.filter(
+			(el) =>
+				!el.querySelector(".a-text-right, a[href]") &&
+				!(
+					titleElement &&
+					(el.contains(titleElement) || titleElement.contains(el))
+				),
+		)
 		.map((el) => normText(el))
 		.filter((text) => text !== "");
 	// With no "Qty" label, only a line that shows a per-weight rate (and is not
