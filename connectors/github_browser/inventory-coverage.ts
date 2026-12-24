@@ -8,6 +8,10 @@ import type { EmittedMessage } from "../../packages/polyfill-connectors/src/conn
  * Full-inventory authority is supplied by the connector's source enumeration.
  * Counts alone never establish the complete flag. An incomplete aggregate must
  * be withheld by the caller before invoking this helper.
+ *
+ * A complete read is marked `whole_stream`, the only claim a host counts as
+ * covering the stream. `sourceCapped` keeps the plain counts for a snapshot of
+ * a window that the source may have cut off: it is saved, but it is not whole.
  */
 export function fullInventoryCoverage(
 	stream: string,
@@ -16,6 +20,7 @@ export function fullInventoryCoverage(
 		complete: boolean;
 		considered: number;
 		covered: number;
+		sourceCapped?: boolean;
 	},
 	reason?: string,
 ): EmittedMessage {
@@ -28,8 +33,9 @@ export function fullInventoryCoverage(
 		Number.isSafeInteger(covered) &&
 		covered === considered
 	) {
-		// Same shape as the runtime's buildFullScanCoverageMessage. Built here so
-		// the host-portable collector imports no runtime value.
+		// Same shape as the runtime's buildFullScanCoverageMessage, and without
+		// whole_stream as its buildDetailCoverageMessage. Built here so the
+		// host-portable collector imports no runtime value.
 		return {
 			type: "DETAIL_COVERAGE",
 			reference_only: true,
@@ -39,6 +45,7 @@ export function fullInventoryCoverage(
 			hydrated_keys: [],
 			considered,
 			covered: considered,
+			...(enumeration.sourceCapped === true ? {} : { whole_stream: true }),
 		};
 	}
 	return {
