@@ -1031,3 +1031,24 @@ test("timestamps accept the inclusive source range and reject adjacent seconds",
 	assert.equal(secondsToIso(946_684_799), null);
 	assert.equal(secondsToIso(7_258_118_401), null);
 });
+
+test("the in-page mapper reads event names and the cards of a shared contact list", async () => {
+	const key = new StubKey("peer-one@lid", 1);
+	const models = [
+		stubMsg(key, 1_700_000_001, {
+			type: "multi_vcard",
+			body: null,
+			eventName: "Sample event",
+			vcardList: [{ vcard: "BEGIN:VCARD" }, {}],
+		}),
+	];
+	const stub = stubChat({ chatId: "peer-one@lid", total: 0, inMemory: 0 });
+	const chat = stub.modules.WAWebCollections.Chat.get("peer-one@lid");
+	assert.ok(chat !== undefined);
+	Object.assign(chat, { msgs: { getModelsArray: () => models } });
+	const walk = parseChatWalk(
+		await readChatMessages(vmRunner(stub.modules), "peer-one@lid"),
+	);
+	assert.equal(walk?.memory[0]?.event_name, "Sample event");
+	assert.deepEqual(walk?.memory[0]?.vcards, ["BEGIN:VCARD", null]);
+});

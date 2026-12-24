@@ -36,7 +36,7 @@
  *     activity is older than `since` is not walked at all; under `resources`
  *     only the chats the requested message ids name are walked, each until
  *     its requested ids are found. A chat whose walk cannot complete, or whose history state
- *     still says messages remain on the phone after its one on-demand
+ *     still says messages remain on the phone after this run's on-demand
  *     history request (0, 2 or 4) or can never be answered (state 5, no
  *     access), then gets a visible DETAIL_GAP for that remainder, never a
  *     silent omission.
@@ -67,6 +67,7 @@ import {
 	buildContact,
 	buildGroup,
 	buildMessage,
+	canRequestHistory,
 	chatKind,
 	END_OF_HISTORY_TRANSFER_NAMES,
 	historyRemainsOnPhone,
@@ -249,7 +250,9 @@ const MESSAGE_ROW_MAPPER = `const mapRow = (m) => ({
 	lat: m.lat ?? null,
 	lng: m.lng ?? null,
 	loc: m.loc ?? null,
+	event_name: m.eventName ?? null,
 	vcard_name: m.vcardFormattedName ?? null,
+	vcards: Array.isArray(m.vcardList) ? m.vcardList.map((c) => (c && c.vcard) ?? null) : null,
 	title: m.title ?? null,
 	description: m.description ?? null,
 	url: null,
@@ -976,16 +979,23 @@ export async function waitForStores(
 
 // ─── Errors ─────────────────────────────────────────────────────────────
 
-/** A schema check's issues, as one readable line. */
-function issuesText(
-	issues: ReadonlyArray<{ path: string; message: string }>,
-): string {
-	return issues.map((i) => `${i.path}: ${i.message}`).join("; ");
+/**
+ * Whether a record passes its own schema. One that does not is withheld and
+ * reported by its stream, so one odd value never ends the run; the log names
+ * the fields, not their values.
+ */
+function isStorable(stream: string, record: RecordData): boolean {
+	const checked = validateRecord(stream, record);
+	if (checked.ok) return true;
+	console.error(
+		`whatsapp_web: one ${stream} record failed its check and was not imported (${checked.issues.map((i) => i.path).join(", ")})`,
+	);
+	return false;
 }
 
 /**
  * A failure only a newer connector can clear: the page answered in a shape
- * the connector cannot read, or a record failed its own schema. It carries
+ * the connector cannot read. It carries
  * its code and a portable hint instead of reaching the runtime as an
  * untyped error with no recovery hint.
  */
@@ -1063,7 +1073,6 @@ interface ChatItem {
 	id: string;
 	kind: "user" | "group" | "other";
 	record: RecordData;
-	needsHistory: boolean;
 	t: number;
 	/** The chat's last activity (its `last_activity_at`), epoch ms; null when unknown. */
 	lastActivityMs: number | null;
@@ -1292,7 +1301,7 @@ async function failStream(
 ): Promise<void> {
 	// A portable hint, never the runtime's default `retry_by_runtime` with
 	// `retryable: false`: what a retry can clear goes back to the runtime,
-	// and what it cannot (text that cannot be stored) needs a newer connector.
+	// and what it cannot (a value that cannot be stored) needs a newer connector.
 	const recoveryHint = retryable ? RETRY_BY_RUNTIME : RETRY_ON_UPGRADE;
 	if (!ctx.reportStreamFailure) {
 		throw createConnectorFailure("whatsapp_web_stream_incomplete", message, {
@@ -1440,7 +1449,6 @@ async function settleGroups(
 	return { groups, missing };
 }
 
-/** The one history request a chat may get, and the state it leaves the chat in. */
 /**
  * A chat's history state after its one on-demand request, and whether the
  * request was sent. `notSent` is the page's reason when it was not (the gate
@@ -1460,6 +1468,9 @@ function historyGapText(history: HistoryOutcome): string {
 	}
 	if (history.notSent === "history_sync_on_demand_disabled") {
 		return "WhatsApp Web has on-demand history turned off for this client, so the phone was not asked for older messages; a retry will not fetch them while it stays off";
+	}
+	if (history.notSent === PHONE_NOT_ANSWERING) {
+		return "the phone did not answer the requests for other chats, so it was not asked for this one; the next run asks again";
 	}
 	if (history.requested) return "after this run's on-demand history request";
 	return `no on-demand history request was sent this run${history.notSent ? ` (${history.notSent})` : ""}`;
@@ -1484,21 +1495,41 @@ function historyReason(reason: string | undefined): string | null {
 		: "history_sync_on_demand_send_failed";
 }
 
+/** Set by the connector itself when it stops asking a phone that is silent. */
+const PHONE_NOT_ANSWERING = "phone_not_answering";
+/** After this many requests in a row without an answer, the phone is silent. */
+const MAX_UNANSWERED_REQUESTS = 3;
+
+/** How many of this run's latest history requests the phone left unanswered. */
+interface PhoneAnswers {
+	unanswered: number;
+}
+
 async function requestHistory(
 	stores: WhatsAppWebStores,
 	item: ChatItem,
 	timings: CollectionTimings,
+	phone: PhoneAnswers,
 ): Promise<HistoryOutcome> {
 	let state = item.history_state;
-	if (!item.needsHistory) return { state, requested: false };
-	// The chat says it has not yet asked for the history that remains on
-	// the phone: one on-demand history request, what the UI's "get older
-	// messages from your phone" button does, then a bounded wait for it to
-	// settle.
+	if (!canRequestHistory(state)) return { state, requested: false };
+	// A chat asked before stays in this state for as long as the phone holds
+	// more, so there can be many of them: a silent phone is not waited for
+	// once per chat.
+	if (
+		!needsHistoryRequest(state) &&
+		phone.unanswered >= MAX_UNANSWERED_REQUESTS
+	)
+		return { state, requested: false, notSent: PHONE_NOT_ANSWERING };
+	// One on-demand history request, what the UI's "get older messages from
+	// your phone" button does, then a bounded wait for it to settle. A first
+	// request settles when the state changes. A repeated one may leave the
+	// state as it was, so the chat is read once more and what arrives later
+	// is read by the next run.
 	const ack = parseHistoryAck(await stores.sendHistorySyncOnDemand(item.id));
 	if (ack === null) {
 		console.error(
-			`whatsapp_web: the on-demand history request for chat ${item.id} answered in an unexpected shape; treating it as not sent`,
+			"whatsapp_web: an on-demand history request answered in an unexpected shape; treating it as not sent",
 		);
 	}
 	if (ack?.sent !== true) {
@@ -1526,6 +1557,8 @@ async function requestHistory(
 		state = row.history_state;
 		if (!needsHistoryRequest(state)) break;
 	}
+	const silent = ack.acknowledged === false && state === item.history_state;
+	phone.unanswered = silent ? phone.unanswered + 1 : 0;
 	return { state, requested: true };
 }
 
@@ -1586,10 +1619,10 @@ export async function collectWith(
 		);
 	}
 
-	// Every chat's record, built once. A chat whose text cannot be stored is
-	// not emitted with that text silently emptied: it is withheld, and the
-	// chats stream (and the messages under it) are not checkpointed, unless
-	// the scope excludes that chat anyway.
+	// Every chat's record, built once. A chat with a value that cannot be
+	// stored is not emitted with that value silently emptied: it is withheld,
+	// and the chats stream (and the messages under it) are not checkpointed,
+	// unless the scope excludes that chat anyway.
 	const items = new Map<string, ChatItem>();
 	const unsafeChatIds = new Set<string>();
 	const lastActivityById = new Map<string, number | null>();
@@ -1597,22 +1630,14 @@ export async function collectWith(
 		const lastActivityMs = isoMs(secondsToIso(chat.t));
 		lastActivityById.set(chat.id, lastActivityMs);
 		const built = buildChat(chat, tally);
-		if (built.replaced > 0) {
+		if (built.replaced > 0 || !isStorable(CHATS, built.record)) {
 			unsafeChatIds.add(chat.id);
 			continue;
-		}
-		const checked = validateRecord(CHATS, built.record);
-		if (!checked.ok) {
-			throw upgradeFailure(
-				"whatsapp_web_invalid_record",
-				`chats record failed schema validation: ${issuesText(checked.issues)}`,
-			);
 		}
 		items.set(chat.id, {
 			id: chat.id,
 			kind: chatKind(chat.id, chat.server),
 			record: built.record,
-			needsHistory: needsHistoryRequest(chat.history_state ?? null),
 			t: typeof chat.t === "number" ? chat.t : 0,
 			lastActivityMs,
 			history_state: chat.history_state ?? null,
@@ -1665,6 +1690,7 @@ export async function collectWith(
 		string,
 		"hydrated" | "window" | "gapped" | "unselected"
 	>();
+	const phone: PhoneAnswers = { unanswered: 0 };
 	const hydrateChat = async (
 		item: ChatItem,
 		wanted: ReadonlySet<string> | undefined,
@@ -1701,8 +1727,8 @@ export async function collectWith(
 				walkState,
 				walkOptions,
 			);
-			if (walk.reached === "end" && askPhone && item.needsHistory) {
-				history = await requestHistory(stores, item, timings);
+			if (walk.reached === "end" && askPhone) {
+				history = await requestHistory(stores, item, timings, phone);
 				if (history.requested) {
 					walk = await walkMessagesForChat(
 						ctx,
@@ -1715,7 +1741,8 @@ export async function collectWith(
 				}
 			}
 		} else {
-			if (askPhone) history = await requestHistory(stores, item, timings);
+			if (askPhone)
+				history = await requestHistory(stores, item, timings, phone);
 			walk = await walkMessagesForChat(
 				ctx,
 				stores,
@@ -1745,7 +1772,7 @@ export async function collectWith(
 				? {
 						reason: "retry_exhausted" as const,
 						class: "history_remains_on_phone",
-						message: `history state ${String(history.state)}; ${historyGapText(history)}`,
+						message: `history state ${String(history.state)}; ${historyGapText(history)}. To get all of this chat's messages now, export the chat on your phone and import it with WhatsApp (chat export).`,
 					}
 				: null);
 		if (gap !== null) {
@@ -1850,7 +1877,7 @@ export async function collectWith(
 			await failStream(
 				ctx,
 				MESSAGES,
-				`${unsafeForMessages} chats could not be imported (their text holds characters that cannot be stored), so their messages were not read and messages are not checkpointed as complete.`,
+				`${unsafeForMessages} chats could not be imported (they hold a value that cannot be stored), so their messages were not read and messages are not checkpointed as complete.`,
 				false,
 			);
 		} else if (blockedPending.size > 0) {
@@ -1860,7 +1887,7 @@ export async function collectWith(
 			await failStream(
 				ctx,
 				MESSAGES,
-				`${blockedPending.size} chats with pending message gaps are not readable this run (${blockedPending.size - unstorable} not in the chat inventory, ${unstorable} with text that cannot be stored); their gaps stay pending and messages are not checkpointed as complete.`,
+				`${blockedPending.size} chats with pending message gaps are not readable this run (${blockedPending.size - unstorable} not in the chat inventory, ${unstorable} with a value that cannot be stored); their gaps stay pending and messages are not checkpointed as complete.`,
 				unstorable < blockedPending.size,
 			);
 		} else if (!ctx.recoveryOnly || requiredKeys.length > 0) {
@@ -1946,7 +1973,7 @@ export async function collectWith(
 				await failStream(
 					ctx,
 					GROUPS,
-					`${unsafeGroups} groups hold text that cannot be stored and were not imported; groups are not checkpointed as complete.`,
+					`${unsafeGroups} groups hold a value that cannot be stored and were not imported; groups are not checkpointed as complete.`,
 					false,
 				);
 			} else {
@@ -2027,7 +2054,7 @@ export async function collectWith(
 			await failStream(
 				ctx,
 				CONTACTS,
-				`${unsafeContacts} contacts hold text that cannot be stored and were not imported; contacts are not checkpointed as complete.`,
+				`${unsafeContacts} contacts hold a value that cannot be stored and were not imported; contacts are not checkpointed as complete.`,
 				false,
 			);
 		} else {
@@ -2063,7 +2090,7 @@ export async function collectWith(
 }
 
 function unsafeChatsMessage(count: number): string {
-	return `${count} chats hold text that cannot be stored and were not imported; chats are not checkpointed as complete.`;
+	return `${count} chats hold a value that cannot be stored and were not imported; chats are not checkpointed as complete.`;
 }
 
 /** Why a chat's walk did not cover its local store, for its DETAIL_GAP. */
@@ -2202,7 +2229,7 @@ async function walkMessagesForChat(
 			? {
 					reason: "retry_exhausted",
 					class: "unsafe_text",
-					message: `${state.unsafe.size} messages hold text that cannot be stored and were not imported`,
+					message: `${state.unsafe.size} messages hold a value that cannot be stored and were not imported`,
 				}
 			: null;
 	const allWanted = (): boolean =>
@@ -2214,9 +2241,10 @@ async function walkMessagesForChat(
 			raw = await stores.readChatMessages(chatId, token, options.sinceMs);
 		} catch (error) {
 			if (isRunLevelFailure(error)) throw error;
+			// The error text can quote the page script, which names the chat, and
+			// a chat's id holds a phone number: only the error's kind is logged.
 			console.error(
-				`whatsapp_web: failed to read messages of chat ${chatId}:`,
-				error,
+				`whatsapp_web: failed to read the messages of one chat (${error instanceof Error ? error.name : typeof error})`,
 			);
 			if (token !== null) await releaseWalk(stores, chatId, token);
 			return {
@@ -2256,20 +2284,13 @@ async function walkMessagesForChat(
 				kind: item.kind,
 				meId: parsed.me_id,
 			});
-			if (built.replaced > 0) {
-				// Text that cannot be stored is not emitted as an empty value:
+			if (built.replaced > 0 || !isStorable(MESSAGES, built.record)) {
+				// A value that cannot be stored is not emitted as an empty one:
 				// the message is withheld and, when the scope selects it, the
 				// chat gaps visibly below.
 				if (mayBeSelected(options.bounds, row.id, isoMs(built.record.sent_at)))
 					state.unsafe.add(row.id);
 				continue;
-			}
-			const checked = validateRecord(MESSAGES, built.record);
-			if (!checked.ok) {
-				throw upgradeFailure(
-					"whatsapp_web_invalid_record",
-					`messages record failed schema validation: ${issuesText(checked.issues)}`,
-				);
 			}
 			await ctx.emitRecord(MESSAGES, built.record);
 		}
