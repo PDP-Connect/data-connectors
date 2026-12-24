@@ -4,7 +4,10 @@
 import { readFileSync } from "node:fs";
 
 const manifest = JSON.parse(
-	readFileSync(new URL("../../../connectors/chatgpt/manifest.json", import.meta.url), "utf8"),
+	readFileSync(
+		new URL("../../../connectors/chatgpt/manifest.json", import.meta.url),
+		"utf8",
+	),
 );
 /** Export-summary details: one count per manifest stream, zero unless given. */
 export const chatgptDetails = (counts) => ({
@@ -15,7 +18,10 @@ export const chatgptDetails = (counts) => ({
 // The connector's own accounts/check fixture: a real response shape with ids
 // and dates replaced by placeholders.
 const accountsCheck = readFileSync(
-	new URL("../../../connectors/chatgpt/__fixtures__/accounts-check.json", import.meta.url),
+	new URL(
+		"../../../connectors/chatgpt/__fixtures__/accounts-check.json",
+		import.meta.url,
+	),
 	"utf8",
 );
 
@@ -100,6 +106,12 @@ export const setEmptySession = (value) => {
 export const setAccountsCheckStatus = (value) => {
 	accountsCheckStatus = value;
 };
+// A synthetic shared-link list of this length, newest first, paged by offset.
+// Zero keeps the single fixed share the other tests read.
+let sharedCount = 0;
+export const useSharedCount = (value) => {
+	sharedCount = value;
+};
 export const requestedPaths = [];
 
 export function resolveFixture(raw) {
@@ -140,7 +152,10 @@ export function resolveFixture(raw) {
 					resource: {
 						gizmo: {
 							id: "g-fixture-1",
-							display: { name: "Fixture planner", description: "Plans fixture work" },
+							display: {
+								name: "Fixture planner",
+								description: "Plans fixture work",
+							},
 							tools: [{ type: "browser" }],
 							sharing: "private",
 						},
@@ -150,7 +165,27 @@ export function resolveFixture(raw) {
 		});
 	}
 	if (path === "/backend-api/user_system_messages") {
-		return json({ about_user_message: "Synthetic fixture user", enabled: true });
+		return json({
+			about_user_message: "Synthetic fixture user",
+			enabled: true,
+		});
+	}
+	if (path === "/backend-api/shared_conversations" && sharedCount > 0) {
+		const offset = Number(url.searchParams.get("offset") ?? "0");
+		const limit = Number(url.searchParams.get("limit") ?? "100");
+		const end = Math.min(sharedCount, offset + limit);
+		return json({
+			items: Array.from({ length: Math.max(0, end - offset) }, (_, i) => {
+				const n = sharedCount - 1 - (offset + i);
+				return {
+					share_id: `share-${n}`,
+					conversation_id: `shared-conv-${n}`,
+					title: `Shared ${n}`,
+					create_time: 1780000000 + n,
+				};
+			}),
+			total: sharedCount,
+		});
 	}
 	if (path === "/backend-api/shared_conversations") {
 		return json({
@@ -167,11 +202,15 @@ export function resolveFixture(raw) {
 	if (path === "/backend-api/accounts/check/v4-2023-04-27") {
 		return accountsCheckStatus === 200
 			? {
-				status: 200,
-				contentType: "application/json; charset=utf-8",
-				body: accountsCheck,
-			}
-			: { status: accountsCheckStatus, contentType: "application/json", body: "{}" };
+					status: 200,
+					contentType: "application/json; charset=utf-8",
+					body: accountsCheck,
+				}
+			: {
+					status: accountsCheckStatus,
+					contentType: "application/json",
+					body: "{}",
+				};
 	}
 	if (
 		path === "/backend-api/conversations" ||
@@ -181,19 +220,17 @@ export function resolveFixture(raw) {
 		const offset = Number(
 			url.searchParams.get(search ? "cursor" : "offset") ?? "0",
 		);
-		const limit = search
-			? 30
-			: Number(url.searchParams.get("limit") ?? "100");
+		const limit = search ? 30 : Number(url.searchParams.get("limit") ?? "100");
 		const visible = conversations.slice(0, conversationCount);
 		return json({
 			items: visible.slice(offset, offset + limit),
 			total: visible.length,
 			...(search
 				? {
-					has_more: offset + limit < visible.length,
-					next_cursor:
-						offset + limit < visible.length ? offset + limit : null,
-				}
+						has_more: offset + limit < visible.length,
+						next_cursor:
+							offset + limit < visible.length ? offset + limit : null,
+					}
 				: {}),
 		});
 	}
@@ -211,20 +248,28 @@ export function resolveFixture(raw) {
 // /conversations/batch. Answer a batch from the per-conversation responses of
 // `resolve`, so a test that rewrites /conversation/{id} responses rewrites the
 // batched ones too.
-export const withConversationBatch = (resolve) => (raw, init = {}) => {
-	const url = new URL(raw);
-	if (url.pathname !== "/backend-api/conversations/batch") return resolve(raw, init);
-	if (!loggedIn) return { status: 401, contentType: "application/json", body: "{}" };
-	let ids = [];
-	try {
-		ids = JSON.parse(init.postData ?? "{}").conversation_ids ?? [];
-	} catch {}
-	const items = (Array.isArray(ids) ? ids : [])
-		.map((id) => resolve(`${url.origin}/backend-api/conversation/${encodeURIComponent(id)}`))
-		.filter((response) => response.status === 200)
-		.map((response) => JSON.parse(response.body));
-	return json(items);
-};
+export const withConversationBatch =
+	(resolve) =>
+	(raw, init = {}) => {
+		const url = new URL(raw);
+		if (url.pathname !== "/backend-api/conversations/batch")
+			return resolve(raw, init);
+		if (!loggedIn)
+			return { status: 401, contentType: "application/json", body: "{}" };
+		let ids = [];
+		try {
+			ids = JSON.parse(init.postData ?? "{}").conversation_ids ?? [];
+		} catch {}
+		const items = (Array.isArray(ids) ? ids : [])
+			.map((id) =>
+				resolve(
+					`${url.origin}/backend-api/conversation/${encodeURIComponent(id)}`,
+				),
+			)
+			.filter((response) => response.status === 200)
+			.map((response) => JSON.parse(response.body));
+		return json(items);
+	};
 
 export const chatgptFixtures = {
 	hosts: /^https:\/\/chatgpt\.com\//,
