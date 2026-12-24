@@ -903,6 +903,15 @@ function harness(
 				.filter((m) => m.type === "SKIP_RESULT")
 				.map((m) => [m.stream, (m as { reason?: string }).reason]),
 		);
+	/** How many posts each stream says it read before more is to come. */
+	const moreToCome = () =>
+		Object.fromEntries(
+			messages.flatMap((m) =>
+				m.type === "SKIP_RESULT" && m.continuation
+					? [[m.stream, m.continuation.considered]]
+					: [],
+			),
+		);
 	const states = (): Record<string, unknown> =>
 		Object.fromEntries(
 			messages
@@ -913,7 +922,16 @@ function harness(
 		const last = messages.at(-1);
 		return last?.type === "PROGRESS" ? last.message : undefined;
 	};
-	return { ctx, ids, lastProgress, messages, records, skips, states };
+	return {
+		ctx,
+		ids,
+		lastProgress,
+		messages,
+		moreToCome,
+		records,
+		skips,
+		states,
+	};
 }
 
 async function captureDiagnostics(fn: () => Promise<void>): Promise<string[]> {
@@ -2277,6 +2295,7 @@ test("cap+1 across two runs, with a new post between them, has no repeats or gap
 	await collectXBrowser(first.ctx, { ...FAST, viewPostCaps: { likes: cap } });
 	assert.deepEqual(first.ids("likes"), LIKE_IDS.slice(0, cap));
 	assert.deepEqual(first.skips(), { likes: "run_budget_deferred" });
+	assert.deepEqual(first.moreToCome(), { likes: cap });
 
 	// One new like arrives at the top before the next run.
 	const pages = fixturePages();
@@ -2308,12 +2327,19 @@ test("cap+1 across two runs, with a new post between them, has no repeats or gap
 	// That page also spent the budget, so one more run confirms the end:
 	// it emits nothing and only then reports the history complete.
 	assert.deepEqual(second.skips(), { likes: "run_budget_deferred" });
+	assert.ok(second.moreToCome().likes, "the second run moved on as well");
 	const third = harness(new FakeWebApp({ pages }), ["likes"], {
 		state: second.states(),
 	});
 	await collectXBrowser(third.ctx, { ...FAST, viewPostCaps: { likes: cap } });
 	assert.deepEqual(third.ids("likes"), []);
 	assert.deepEqual(third.skips(), {});
+	const all = [first, second, third].flatMap((run) => run.ids("likes"));
+	assert.deepEqual(
+		[...all].sort(),
+		["1990000000000000999", ...LIKE_IDS].sort(),
+		"every like once: nothing twice, nothing missing",
+	);
 	const cursor = third.states()["likes"] as {
 		history: { likes: { complete: boolean } };
 	};
