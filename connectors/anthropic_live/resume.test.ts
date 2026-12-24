@@ -58,6 +58,7 @@ test("a resumed run keeps the unread history of a conversation that failed after
 		{ stream: "conversations", retryable: true },
 		{ stream: "messages", retryable: true },
 	]);
+	assert.deepEqual(first.skips(), [], "a failed read is not more to come");
 
 	const resumed = harness([a, b], { streams: CHAT, state: first.nextState() });
 	await collectAnthropicLive(resumed.ctx);

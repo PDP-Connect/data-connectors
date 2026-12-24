@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.44",
+				"version": "0.2.45",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -446,8 +446,8 @@
 					"renderer_diagnostics_failed": "We couldn't inspect an empty orders page, so we stopped before advancing",
 					"selector_drift": "The page layout changed and we couldn't find what we needed",
 					"source_auth_or_challenge": "We need you to sign in or pass a verification check to continue",
-					"unparseable_order_date": "We skipped some orders because their dates couldn't be read",
 					"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read, so pick the store where you shop and connect again",
+					"order_history_deferred": "Your Amazon order history is too long for one sync, so the next syncs read the rest",
 					"amazon_stopped_early": "Amazon stopped showing older orders part way, so connect again later to read the rest"
 				}
 			}
@@ -1188,7 +1188,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.7",
+				"version": "0.4.8",
 				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
@@ -7793,7 +7793,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.30",
+				"version": "0.3.31",
 				"display_name": "OpenAI Codex CLI",
 				"brand": {
 					"icon": "icon.svg",
@@ -13834,7 +13834,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.37",
+				"version": "0.1.38",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -14098,7 +14098,7 @@
 					"calendar_events_repeated_page_token": "Google repeated a calendar event page; your previous sync position was kept",
 					"calendar_list_malformed_page": "The list of Google calendars could not be read",
 					"calendar_list_repeated_page_token": "Google repeated a page in its list of calendars",
-					"older_pages_deferred_page_budget": "We stopped after reading a set number of pages of this calendar, so older events haven't been collected yet. Nothing was lost — the next run picks up where this one stopped"
+					"page_budget_deferred": "Part of your calendar history is not copied yet, and the rest will come on the next syncs"
 				}
 			}
 		},

@@ -314,16 +314,10 @@
 		},
 		{
 			"dir": "google_calendar",
-			"gaps": [
-				{
-					"detail": "calendars, events listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
-					"name": "coverage",
-					"verdict": "UNKNOWN"
-				}
-			],
+			"gaps": [],
 			"id": "google-calendar",
 			"isKnownScaffold": false,
-			"staticPassed": false,
+			"staticPassed": true,
 			"tier": "development"
 		},
 		{

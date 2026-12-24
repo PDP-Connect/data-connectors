@@ -1260,6 +1260,11 @@ export const CONNECTOR_DRIVERS: Record<string, ConnectorDriver> = {
 		coveredStreams: ["address_books", "contacts", "contact_groups"],
 		run: driveAppleContacts,
 	},
+	google_calendar: {
+		coveredStreams: ["calendars", "events"],
+		run: async () =>
+			(await import("../google_calendar/coverage-driver.ts")).runCoverageDriver(),
+	},
 	google_messages: { coveredStreams: ["messages"], run: driveGoogleMessages },
 	groupme: GROUPME_ALL_STREAMS_DRIVER,
 	jellyfin: { coveredStreams: ["libraries", "items"], run: driveJellyfin },
@@ -1407,8 +1412,6 @@ export const KNOWN_UNEXERCISED_COVERAGE: ReadonlySet<string> = new Set([
 	"gmail.threads",
 	"gmail.labels",
 	"gmail.attachments",
-	"google_calendar.calendars",
-	"google_calendar.events",
 	"google_contacts.people",
 	"google_contacts.contact_groups",
 	// google_maps.timeline_points is no longer listed: it now declares
