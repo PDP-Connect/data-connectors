@@ -71,8 +71,11 @@ function makePerson(
 	return {
 		addresses: [],
 		biography: null,
+		birthday: null,
 		deleted: false,
 		emailAddresses: [],
+		events: [],
+		imClients: [],
 		memberships: [],
 		names: [
 			{ displayName: "Ada Lovelace", familyName: "Lovelace", givenName: "Ada" },
@@ -82,6 +85,7 @@ function makePerson(
 		phoneNumbers: [],
 		photoUrl: null,
 		updated: "2026-08-01T00:00:00Z",
+		urls: [],
 		...overrides,
 	};
 }
@@ -392,7 +396,12 @@ test("a capped incremental run preserves the age of the retained sync point", as
 	});
 	const { ctx, messages } = makeContext({
 		state: {
-			people: { sync_token: "sync-old", synced_at: syncedAt, fingerprints: {} },
+			people: {
+				sync_token: "sync-old",
+				synced_at: syncedAt,
+				fingerprints: {},
+				updated: {},
+			},
 		},
 		streams: [{ name: "people" }],
 	});
@@ -420,6 +429,7 @@ test("a capped incremental run preserves the age of the retained sync point", as
 		sync_token: "sync-old",
 		synced_at: syncedAt,
 		fingerprints: {},
+		updated: {},
 	});
 });
 
@@ -438,6 +448,7 @@ test("carries forward the prior syncToken cursor on an incremental run", async (
 			sync_token: "sync-1",
 			synced_at: "2026-08-06T00:00:00Z",
 			fingerprints: {},
+			updated: {},
 		},
 	};
 	const { ctx } = makeContext({
@@ -509,6 +520,7 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 			sync_token: "sync-expired",
 			synced_at: "2026-08-06T00:00:00Z",
 			fingerprints: { stale: "abc" },
+			updated: {},
 		},
 	};
 	const { ctx, messages, progressMessages, records } = makeContext({
@@ -529,7 +541,13 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 		setConnectorDiagnosticSink(undefined);
 	}
 
-	assert.equal(records.filter((r) => r.stream === "people").length, 1);
+	assert.deepEqual(
+		records.map(({ data }) => [data.id, data.deleted]),
+		[
+			["people/c-full", false],
+			["stale", true],
+		],
+	);
 	const cursor = lastStateCursor(messages, "people") as {
 		sync_token?: string;
 		fingerprints?: Record<string, string>;
@@ -545,7 +563,7 @@ test("falls back to a full resync when the syncToken has expired (HTTP 410)", as
 		progressMessages.map((message) => ({ type: "PROGRESS", message })),
 	);
 	assert.deepEqual(diagnostics, [
-		'[google_contacts-diagnostic] sync_token_rejected {"action":"full_resync","http_status":410,"stream":"people"}',
+		'[google_contacts-diagnostic] sync_token_rejected {"action":"full_resync","stream":"people"}',
 	]);
 });
 
@@ -568,6 +586,7 @@ test("proactively forces a full resync when the syncToken is past its 7-day wind
 			sync_token: "sync-old",
 			synced_at: eightDaysAgo,
 			fingerprints: {},
+			updated: {},
 		},
 	};
 	const { ctx, progressMessages } = makeContext({
@@ -621,6 +640,7 @@ test("does not force a full resync when the syncToken is still within its validi
 			sync_token: "sync-recent",
 			synced_at: oneDayAgo,
 			fingerprints: {},
+			updated: {},
 		},
 	};
 	const { ctx } = makeContext({
@@ -866,6 +886,7 @@ test("an incremental syncToken run counts only what it enumerated, not the carry
 				"people/c2": "bbb",
 				"people/c3": "ccc",
 			},
+			updated: {},
 		},
 	};
 	const fakeClient = new FakePeopleClient({

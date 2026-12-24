@@ -53,9 +53,10 @@ export class PeopleApiError extends Error {
 	}
 }
 
-/** Thrown when Google reports the syncToken is no longer valid (HTTP 410
- *  GONE) — the documented behavior once a token ages past its 7-day
- *  validity window. */
+/** Thrown when Google reports the syncToken is no longer valid, which it does
+ *  once a token ages past its 7-day validity window. The reference names the
+ *  error by its reason, `EXPIRED_SYNC_TOKEN`, and gives no HTTP status; Google's
+ *  own sample checks for 410. Either one counts. */
 export class PeopleSyncTokenExpiredError extends Error {
 	constructor() {
 		super("google_people_sync_token_expired");
@@ -85,6 +86,26 @@ export interface PersonAddress {
 	readonly type: string | null;
 }
 
+/** A date as ISO 8601 writes it: `1990-05-07`, `--05-07` without a year,
+ *  `1990-05` or `1990` when Google has no more than that. */
+export type PartialDate = string;
+
+export interface PersonEvent {
+	readonly date: PartialDate | null;
+	readonly type: string | null;
+}
+
+export interface PersonUrl {
+	readonly type: string | null;
+	readonly value: string | null;
+}
+
+export interface PersonImClient {
+	readonly protocol: string | null;
+	readonly type: string | null;
+	readonly username: string | null;
+}
+
 export interface PersonOrganization {
 	readonly name: string | null;
 	readonly title: string | null;
@@ -93,8 +114,12 @@ export interface PersonOrganization {
 export interface Person {
 	readonly addresses: readonly PersonAddress[];
 	readonly biography: string | null;
+	/** Google's free text when the birthday has no structured date. */
+	readonly birthday: PartialDate | null;
 	readonly deleted: boolean;
 	readonly emailAddresses: readonly PersonEmail[];
+	readonly events: readonly PersonEvent[];
+	readonly imClients: readonly PersonImClient[];
 	readonly memberships: readonly string[];
 	readonly names: readonly PersonName[];
 	readonly nickname: string | null;
@@ -103,6 +128,7 @@ export interface Person {
 	readonly photoUrl: string | null;
 	readonly resourceName: string;
 	readonly updated: string | null;
+	readonly urls: readonly PersonUrl[];
 }
 
 export interface ConnectionsPage {
@@ -168,6 +194,45 @@ function toOrganization(value: unknown): PersonOrganization {
 	return { name: asString(obj.name), title: asString(obj.title) };
 }
 
+function toPartialDate(value: unknown): PartialDate | null {
+	const obj = asObject(value);
+	const digits = (part: unknown, length: number): string =>
+		asNumber(part) > 0 ? String(part).padStart(length, "0") : "";
+	const [year, month, day] = [
+		digits(obj.year, 4),
+		digits(obj.month, 2),
+		digits(obj.day, 2),
+	];
+	if (year) {
+		return [year, month, month && day].filter(Boolean).join("-");
+	}
+	return month && day ? `--${month}-${day}` : null;
+}
+
+function firstBirthday(value: unknown): string | null {
+	const first = asObject(asArray(value)[0]);
+	return toPartialDate(first.date) ?? asString(first.text);
+}
+
+function toEvent(value: unknown): PersonEvent {
+	const obj = asObject(value);
+	return { date: toPartialDate(obj.date), type: asString(obj.type) };
+}
+
+function toUrl(value: unknown): PersonUrl {
+	const obj = asObject(value);
+	return { type: asString(obj.type), value: asString(obj.value) };
+}
+
+function toImClient(value: unknown): PersonImClient {
+	const obj = asObject(value);
+	return {
+		protocol: asString(obj.protocol),
+		type: asString(obj.type),
+		username: asString(obj.username),
+	};
+}
+
 function firstPhotoUrl(value: unknown): string | null {
 	const first = asObject(asArray(value)[0]);
 	return asString(first.url);
@@ -211,8 +276,11 @@ function toPerson(value: unknown): Person {
 	return {
 		addresses: asArray(obj.addresses).map(toAddress),
 		biography: firstBiography(obj.biographies),
+		birthday: firstBirthday(obj.birthdays),
 		deleted: metadata.deleted === true,
 		emailAddresses: asArray(obj.emailAddresses).map(toEmail),
+		events: asArray(obj.events).map(toEvent),
+		imClients: asArray(obj.imClients).map(toImClient),
 		memberships: membershipGroupIds(obj.memberships),
 		names: asArray(obj.names).map(toName),
 		nickname: firstNickname(obj.nicknames),
@@ -225,14 +293,17 @@ function toPerson(value: unknown): Person {
 				? asObject(asArray(metadata.sources)[0]).updateTime
 				: null,
 		),
+		urls: asArray(obj.urls).map(toUrl),
 	};
 }
 
-function toContactGroup(value: unknown): ContactGroup | null {
+function toContactGroup(value: unknown): ContactGroup {
 	const obj = asObject(value);
 	const resourceName = asString(obj.resourceName);
 	if (!resourceName) {
-		return null;
+		// Without its name the list cannot say which groups are gone. The caller
+		// treats a SyntaxError as a group list it could not read.
+		throw new SyntaxError("google_people_invalid_contact_group");
 	}
 	return {
 		memberCount: asNumber(obj.memberCount),
@@ -263,8 +334,8 @@ export class GooglePeopleClient {
 	 * GET /people/me/connections, one page. `syncToken` requests an
 	 * incremental delta (deleted contacts surface with `PersonMetadata.deleted:
 	 * true`); its absence requests a full listing. Throws
-	 * `PeopleSyncTokenExpiredError` on HTTP 410 — Google's documented signal
-	 * that the (up-to-7-day-old) syncToken is no longer valid.
+	 * `PeopleSyncTokenExpiredError` when the (up-to-7-day-old) syncToken is no
+	 * longer valid.
 	 */
 	async listConnectionsPage(
 		options: { pageToken?: string; syncToken?: string } = {},
@@ -283,15 +354,7 @@ export class GooglePeopleClient {
 		if (options.pageToken) {
 			url.searchParams.set("pageToken", options.pageToken);
 		}
-		let body: Record<string, unknown>;
-		try {
-			body = asObject(await this.request(url));
-		} catch (error) {
-			if (error instanceof PeopleApiError && error.status === 410) {
-				throw new PeopleSyncTokenExpiredError();
-			}
-			throw error;
-		}
+		const body = asObject(await this.request(url));
 		if (body.connections !== undefined && !Array.isArray(body.connections)) {
 			throw new Error("google_people_invalid_connections");
 		}
@@ -316,10 +379,7 @@ export class GooglePeopleClient {
 			}
 			const body = asObject(await this.request(url));
 			for (const item of asArray(body.contactGroups)) {
-				const group = toContactGroup(item);
-				if (group) {
-					out.push(group);
-				}
+				out.push(toContactGroup(item));
 			}
 			pageToken = asString(body.nextPageToken) ?? undefined;
 		} while (pageToken);
@@ -333,6 +393,9 @@ export class GooglePeopleClient {
 		});
 		const text = await response.text();
 		if (!response.ok) {
+			if (response.status === 410 || text.includes('"EXPIRED_SYNC_TOKEN"')) {
+				throw new PeopleSyncTokenExpiredError();
+			}
 			throw new PeopleApiError(response.status, text.slice(0, 500));
 		}
 		return text ? JSON.parse(text) : {};

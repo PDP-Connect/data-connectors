@@ -19,16 +19,20 @@
  * `PersonMetadata.deleted: true`. Google documents sync tokens as expiring 7
  * days after the full sync that produced them, so this connector tracks the
  * token's age explicitly and forces a full resync BEFORE that boundary,
- * defense-in-depth alongside the reactive HTTP 410 handler (Calendar's
+ * defense-in-depth alongside the reactive expired-token handler (Calendar's
  * syncToken expiry is unconfirmed to have the same fixed window, so it relies
  * on 410 alone; Contacts' 7-day window is confirmed, so a proactive check is
  * warranted here) — mirroring YNAB's existing incremental-fallback shape.
  *
  * State shape:
  *   {
- *     people: { sync_token?: string, synced_at?: string, fingerprints: { [resourceName]: sha1 } },
+ *     people: { sync_token?: string, synced_at?: string, fingerprints: { [resourceName]: sha1 }, updated: { [resourceName]: time } },
  *     contact_groups: { fingerprints: { [resourceName]: sha1 } }
  *   }
+ *
+ * Google does not name what was deleted while a sync token was expired, and
+ * never names a deleted contact group. The server keeps a row until it gets a
+ * delete, so a complete listing deletes every stored row it does not show.
  *
  * Auth: GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET (shared Google app
  * registration) + GOOGLE_CONTACTS_REFRESH_TOKEN (this connector's own consent
@@ -44,10 +48,7 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import {
-	type FingerprintCursor,
-	openFingerprintCursor,
-} from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type GoogleAccessToken,
 	isGoogleOAuthGrantInvalid,
@@ -55,6 +56,7 @@ import {
 	resolveGoogleOAuthCredentials,
 } from "../../packages/polyfill-connectors/src/google-oauth.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
+import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { google_contactsPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import type { ConnectionsPage, ContactGroup, Person } from "./api.ts";
 import {
@@ -67,6 +69,19 @@ import { validateRecord } from "./schemas.ts";
 
 const REFRESH_TOKEN_ENV_VAR = "GOOGLE_CONTACTS_REFRESH_TOKEN";
 const MAX_PAGES = 500;
+
+export const normalizeGoogleContactsTerminalError = plainStops(
+	"google_contacts",
+	[
+		{
+			hint: "refresh_credentials",
+			match: /\bgoogle_contacts_auth_failed\b/i,
+			retryable: false,
+			sentence: "Your Google Contacts sign-in has expired, so sign in again.",
+		},
+	],
+);
+
 /** Google documents syncToken validity as 7 days from the full sync that
  *  produced it (reconciliation report §5). Force a resync one day early so a
  *  run landing exactly on day 7 does not race the boundary. */
@@ -123,6 +138,11 @@ function isStalePageToken(error: unknown): boolean {
  */
 export interface PeopleState {
 	readonly fingerprints?: Record<string, string>;
+	/** The time each stored contact was sent with. A delete under a time limit
+	 *  must carry it. A position without it was read by a version that left out
+	 *  birthdays, events, web addresses and chat names, so all contacts are read
+	 *  once more. */
+	readonly updated?: Record<string, string>;
 	readonly sync_token?: string;
 	readonly synced_at?: string;
 	readonly walk_resume?: PeopleWalkResume;
@@ -132,8 +152,8 @@ export interface PeopleState {
  * run continues the same walk instead of re-reading its first pages.
  * `sync_token` is the token the walk was started with (absent for a full
  * walk): the saved page token is only resumed for that same walk, and
- * `seen_ids` carries every contact the walk has enumerated so far so
- * pruning, when the walk finally completes, covers the whole walk. */
+ * `seen_ids` carries every contact the walk has enumerated so far so that
+ * the deletes, when the walk finally completes, cover the whole walk. */
 export interface PeopleWalkResume {
 	readonly page_token: string;
 	readonly request_identity: string;
@@ -150,7 +170,7 @@ function displayName(person: Person): string | null {
 	return person.names[0]?.displayName ?? null;
 }
 
-function personRecord(person: Person): RecordData {
+function personRecord(person: Person): RecordData & { id: string } {
 	return {
 		id: person.resourceName,
 		resource_name: person.resourceName,
@@ -178,6 +198,14 @@ function personRecord(person: Person): RecordData {
 			name: o.name,
 			title: o.title,
 		})),
+		birthday: person.birthday,
+		events: person.events.map((e) => ({ date: e.date, type: e.type })),
+		urls: person.urls.map((u) => ({ type: u.type, value: u.value })),
+		im_clients: person.imClients.map((i) => ({
+			protocol: i.protocol,
+			type: i.type,
+			username: i.username,
+		})),
 		biography: person.biography,
 		nickname: person.nickname,
 		photo_url: person.photoUrl,
@@ -187,7 +215,7 @@ function personRecord(person: Person): RecordData {
 	};
 }
 
-function contactGroupRecord(group: ContactGroup): RecordData {
+function contactGroupRecord(group: ContactGroup): RecordData & { id: string } {
 	return {
 		id: group.resourceName,
 		resource_name: group.resourceName,
@@ -201,6 +229,83 @@ function contactGroupRecord(group: ContactGroup): RecordData {
  *  recent source; like Calendar's event `updated`, it can move without a
  *  human-visible content change, so it is excluded from the change signal. */
 const PERSON_FINGERPRINT_EXCLUDE = ["updated"] as const;
+
+/** The runtime sends these as deletes. */
+export function isContactsTombstone(
+	_stream: string,
+	data: RecordData,
+): boolean {
+	return data.deleted === true;
+}
+
+/** One stream's stored rows: what this sync sends, deletes and saves. */
+interface StoredRows {
+	/** Delete a stored row. One outside today's time limit cannot be deleted
+	 *  under it; it stays named here for the next complete listing. */
+	readonly remove: (id: string) => Promise<void>;
+	/** Delete every stored row a complete listing did not show. */
+	readonly removeUnlisted: (listed: ReadonlySet<string>) => Promise<void>;
+	readonly take: (record: RecordData & { id: string }) => Promise<void>;
+	readonly toState: () => Required<
+		Pick<PeopleState, "fingerprints" | "updated">
+	>;
+}
+
+function openStoredRows(
+	ctx: CollectContext,
+	stream: "contact_groups" | "people",
+	prior: Pick<PeopleState, "fingerprints" | "updated"> | undefined,
+): StoredRows {
+	const fingerprints = new Map(Object.entries(prior?.fingerprints ?? {}));
+	const updated = new Map(Object.entries(prior?.updated ?? {}));
+	const timeRange = ctx.requested.get(stream)?.time_range;
+	const selected = (record: RecordData): boolean =>
+		ctx.isRecordSelected?.(stream, record) ?? true;
+
+	async function remove(id: string): Promise<void> {
+		const row = { id, updated: updated.get(id) ?? null, deleted: true };
+		if (timeRange && !(row.updated && selected(row))) {
+			return;
+		}
+		fingerprints.delete(id);
+		updated.delete(id);
+		await ctx.emitRecord(stream, row);
+	}
+
+	return {
+		remove,
+		async removeUnlisted(listed) {
+			for (const id of [...fingerprints.keys()]) {
+				if (!listed.has(id)) {
+					await remove(id);
+				}
+			}
+		},
+		async take(record) {
+			const { id } = record;
+			if (!selected(record)) {
+				// The runtime withholds a contact the grant leaves out. Do not
+				// fingerprint it, or a later sync that includes it would skip it as
+				// already sent.
+				await ctx.emitRecord(stream, record);
+				return;
+			}
+			const fingerprint = recordFingerprint(record, PERSON_FINGERPRINT_EXCLUDE);
+			if (fingerprints.get(id) === fingerprint) {
+				return;
+			}
+			await ctx.emitRecord(stream, record);
+			fingerprints.set(id, fingerprint);
+			if (typeof record.updated === "string") {
+				updated.set(id, record.updated);
+			}
+		},
+		toState: () => ({
+			fingerprints: Object.fromEntries(fingerprints),
+			updated: Object.fromEntries(updated),
+		}),
+	};
+}
 
 function syncTokenIsStale(
 	state: PeopleState | undefined,
@@ -233,13 +338,10 @@ interface SyncPeopleResult {
 	 *  check would reject is NOT counted, so a schema drift that silently
 	 *  drops contacts reads as a shortfall instead of a full green run. */
 	readonly covered: number;
-	readonly fullResync: boolean;
 	readonly nextSyncToken: string | null;
 	readonly truncated: boolean;
 	/** The page token to resume from when the walk was truncated. */
 	readonly resumePageToken: string | null;
-	/** Whether this walk continued a saved walk from an earlier run. */
-	readonly resumed: boolean;
 	/** Every contact this walk has enumerated, across all its segments. */
 	readonly seenIds: readonly string[];
 }
@@ -247,12 +349,12 @@ interface SyncPeopleResult {
 async function syncPeoplePages(args: {
 	readonly client: PeopleClientLike;
 	readonly ctx: CollectContext;
-	readonly cursor: FingerprintCursor;
+	readonly stored: StoredRows;
 	readonly resume?: PeopleWalkResume | undefined;
 	readonly maxPages: number;
 	readonly syncToken: string | undefined;
 }): Promise<SyncPeopleResult> {
-	const { client, ctx, cursor, maxPages, resume, syncToken } = args;
+	const { client, ctx, maxPages, resume, stored, syncToken } = args;
 	let pageToken: string | undefined;
 	let nextSyncToken: string | null = null;
 	let considered = 0;
@@ -289,23 +391,24 @@ async function syncPeoplePages(args: {
 				if (validateRecord("people", record).ok) {
 					covered += 1;
 				}
-				if (cursor.shouldEmit(record)) {
-					await ctx.emitRecord("people", record);
-				}
+				await (person.deleted ? stored.remove(record.id) : stored.take(record));
 			}
 			pageToken = page.value.nextPageToken ?? undefined;
 			nextSyncToken = page.value.nextSyncToken ?? nextSyncToken;
 			return Boolean(pageToken);
 		},
 	});
+	// Google ends a complete listing with a sync token. An answer without one
+	// does not show that the contacts it leaves out are gone.
+	if (!(syncToken || walk.truncated) && nextSyncToken) {
+		await stored.removeUnlisted(seenIds);
+	}
 	return {
-		fullResync: !(syncToken || walk.truncated),
 		nextSyncToken: walk.truncated ? (syncToken ?? null) : nextSyncToken,
 		considered: considered + (walk.truncated ? 1 : 0),
 		covered,
 		truncated: walk.truncated,
 		resumePageToken: walk.truncated ? (pageToken ?? null) : null,
-		resumed: Boolean(resume),
 		seenIds: [...seenIds],
 	};
 }
@@ -313,12 +416,13 @@ async function syncPeoplePages(args: {
 async function syncPeopleWithFallback(args: {
 	readonly client: PeopleClientLike;
 	readonly ctx: CollectContext;
-	readonly cursor: FingerprintCursor;
+	readonly stored: StoredRows;
 	readonly maxPages: number;
 	readonly priorState: PeopleState | undefined;
 	readonly now: () => number;
 }): Promise<SyncPeopleResult> {
-	const { client, ctx, cursor, maxPages, priorState, now } = args;
+	const { client, ctx, maxPages, now, stored } = args;
+	const priorState = args.priorState?.updated ? args.priorState : undefined;
 	const tokenIsStale = syncTokenIsStale(priorState, now);
 	const syncToken = tokenIsStale ? undefined : priorState?.sync_token;
 	if (tokenIsStale) {
@@ -356,7 +460,7 @@ async function syncPeopleWithFallback(args: {
 		return await syncPeoplePages({
 			client,
 			ctx,
-			cursor,
+			stored,
 			maxPages,
 			resume,
 			syncToken,
@@ -365,8 +469,8 @@ async function syncPeopleWithFallback(args: {
 		if (resume && isStalePageToken(error)) {
 			// Google rejected the saved page token: restart the same walk once
 			// without it. Contacts already emitted are fingerprint-suppressed
-			// on the restart, and its seen set starts fresh, so pruning still
-			// waits for one complete walk.
+			// on the restart, and its seen set starts fresh, so deletes still
+			// wait for one complete walk.
 			connectorDiagnostic("google_contacts", "page_token_rejected", {
 				action: "restart_walk",
 				stream: "people",
@@ -379,7 +483,7 @@ async function syncPeopleWithFallback(args: {
 				return await syncPeoplePages({
 					client,
 					ctx,
-					cursor,
+					stored,
 					maxPages,
 					syncToken,
 				});
@@ -394,7 +498,6 @@ async function syncPeopleWithFallback(args: {
 		}
 		connectorDiagnostic("google_contacts", "sync_token_rejected", {
 			action: "full_resync",
-			http_status: 410,
 			stream: "people",
 		});
 		await ctx.progress(
@@ -406,7 +509,7 @@ async function syncPeopleWithFallback(args: {
 		return await syncPeoplePages({
 			client,
 			ctx,
-			cursor,
+			stored,
 			maxPages,
 			syncToken: undefined,
 		});
@@ -496,18 +599,18 @@ export async function collectGoogleContacts(
 		}
 	}
 	if (groups !== undefined) {
-		const groupsCursor = openFingerprintCursor(state.contact_groups);
+		const stored = openStoredRows(ctx, "contact_groups", state.contact_groups);
 		for (const group of groups) {
-			const record = contactGroupRecord(group);
-			if (groupsCursor.shouldEmit(record)) {
-				await ctx.emitRecord("contact_groups", record);
-			}
+			await stored.take(contactGroupRecord(group));
 		}
-		groupsCursor.dropUnseenIds();
+		// Every account has Google's own groups, so an empty list is not one.
+		if (groups.length > 0) {
+			await stored.removeUnlisted(new Set(groups.map((g) => g.resourceName)));
+		}
 		await ctx.emit({
 			type: "STATE",
 			stream: "contact_groups",
-			cursor: { fingerprints: groupsCursor.toState() },
+			cursor: { fingerprints: stored.toState().fingerprints },
 		});
 	}
 
@@ -515,35 +618,15 @@ export async function collectGoogleContacts(
 		return;
 	}
 
-	const peopleCursor = openFingerprintCursor(state.people, {
-		excludeFromFingerprint: [...PERSON_FINGERPRINT_EXCLUDE],
-	});
+	const storedPeople = openStoredRows(ctx, "people", state.people);
 	const result = await syncPeopleWithFallback({
 		client,
 		ctx,
-		cursor: peopleCursor,
+		stored: storedPeople,
 		maxPages,
 		priorState: state.people,
 		now,
 	});
-	// A syncToken response is a PARTIAL delta; only a full resync (no
-	// syncToken, or the fallback path) may prune stale fingerprints — matching
-	// the Calendar connector's identical rule.
-	// A resumed full walk enumerated its earlier segments in previous runs,
-	// so pruning covers the union of every segment’s seen ids; a partial
-	// (truncated or incremental) walk never prunes.
-	if (result.fullResync && !result.resumed) {
-		peopleCursor.dropUnseenIds();
-	}
-	const walkSeenIds = new Set(result.seenIds);
-	const peopleFingerprints =
-		result.fullResync && result.resumed
-			? Object.fromEntries(
-					Object.entries(peopleCursor.toState()).filter(([id]) =>
-						walkSeenIds.has(id),
-					),
-				)
-			: peopleCursor.toState();
 	if (result.truncated) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
@@ -569,7 +652,7 @@ export async function collectGoogleContacts(
 						: { synced_at: new Date(now()).toISOString() }),
 				}
 			: {}),
-		fingerprints: peopleFingerprints,
+		...storedPeople.toState(),
 		// Persist where a truncated walk stopped so the next run resumes it;
 		// the sync token above only advances on the terminal page, and a
 		// completed walk carries no resume state.
@@ -588,10 +671,9 @@ export async function collectGoogleContacts(
 	};
 	await ctx.emit({ type: "STATE", stream: "people", cursor: nextPeopleState });
 
-	// Counted at the page loop, not from the cursor. `peopleCursor.size()` is
-	// the carry-forward map — it is seeded from prior state, so on a syncToken
-	// delta run it includes every contact this run never even looked at, and
-	// using it for both counts made coverage report 100% by construction.
+	// Counted at the page loop, not from the stored rows: on a syncToken delta
+	// run those include every contact this run never even looked at, and using
+	// them for both counts made coverage report 100% by construction.
 	// `covered` omits any person the shape check would reject, so a drop shows
 	// up as a shortfall rather than a silent green.
 	await emitDetailCoverage(ctx, {
@@ -610,7 +692,8 @@ if (isMainModule(import.meta.url)) {
 		validateRecord,
 		retryablePattern:
 			/429|5\d\d|timeout|temporar|rate|unavailable|google_people_api_error/i,
-		isTombstone: (stream, data) => stream === "people" && data.deleted === true,
+		isTombstone: isContactsTombstone,
+		normalizeTerminalError: normalizeGoogleContactsTerminalError,
 		auth: {
 			kind: "env",
 			required: [
