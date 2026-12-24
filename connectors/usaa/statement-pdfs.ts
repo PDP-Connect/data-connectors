@@ -13,7 +13,8 @@
  * Phase B: run each PDF through pdf-parse, split the transaction table by
  * known USAA statement templates, and emit transactions with
  *   source: "pdf_statement_<YYYY-MM>"
- * and an id hash compatible with the CSV path so rows de-dupe cleanly.
+ * The same transaction has another id in the CSV export, because USAA words it
+ * differently there. `emitPdfStatementTransactions` keeps the two apart by day.
  *
  * Selector strategy (live capture deferred — see design-notes/usaa-historical-
  * coverage-gap.md). The /my/documents UI on 2026-04-19 showed a table of rows
@@ -853,8 +854,10 @@ function runEraParsers(
 		era: string;
 		fn: (t: string, c: { closing: StatementClosing }) => ParsedStatementTxn[];
 	}> = [
-		{ era: "modern_checking", fn: parseModernCheckingEra },
+		// First, so that it wins a tie: the checking parser also matches a card
+		// row, and takes its second date for the start of the description.
 		{ era: "credit_card", fn: parseCreditCardEra },
+		{ era: "modern_checking", fn: parseModernCheckingEra },
 	];
 	let chosen: string | null = null;
 	let best: ParsedStatementTxn[] = [];
@@ -868,7 +871,7 @@ function runEraParsers(
 	return { chosen, best };
 }
 
-/** Shape parsed transactions into emitted records, hashing ids compatibly with CSV path. */
+/** Shape parsed transactions into emitted records. */
 function buildStatementRecords(
 	best: ParsedStatementTxn[],
 	{
@@ -879,9 +882,6 @@ function buildStatementRecords(
 ): StatementTxnRecord[] {
 	const provenance = `pdf_statement_${period || "unknown"}`;
 	return best.map((t) => ({
-		// Hash input is intentionally identical in shape to the CSV path so
-		// the same logical transaction from both sources collapses to the same
-		// id on ingest. See rowsToTransactions in parsers.ts.
 		id: hashId(`${accountId}|${t.tupleKey}|#${t.ord}`),
 		account_id: accountId,
 		account_name: accountName,
@@ -920,6 +920,10 @@ export async function parsePdfStatement({
 	txns: StatementTxnRecord[];
 	parseMeta: ParseMeta;
 	reconciliation: StatementReconciliation;
+	/** Records an earlier version made from this statement that `txns` does not
+	 *  repeat: card amounts with the opposite sign, and card rows read by the
+	 *  checking parser. */
+	superseded: StatementTxnRecord[];
 }> {
 	const text = await extractPdfText(buffer);
 	const closing = resolveClosing(text, period);
@@ -941,15 +945,25 @@ export async function parsePdfStatement({
 				year: closing.closingYear,
 			},
 			reconciliation,
+			superseded: [],
 		};
 	}
 
-	const records = buildStatementRecords(best, {
-		accountId,
-		accountName,
-		period,
-	});
+	const owner = { accountId, accountName, period };
+	const records = buildStatementRecords(best, owner);
+	const superseded =
+		chosen === "credit_card"
+			? [
+					...best.map((t) => ({
+						...t,
+						amount: -t.amount,
+						tupleKey: `${t.iso}|${-t.amount}|${t.description}`,
+					})),
+					...parseModernCheckingEra(text, { closing }),
+				]
+			: [];
 	return {
+		superseded: buildStatementRecords(superseded, owner),
 		txns: records,
 		parseMeta: {
 			era: chosen ?? "unknown",

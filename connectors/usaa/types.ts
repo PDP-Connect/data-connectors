@@ -235,15 +235,21 @@ export interface BillingKv {
 
 /** Per-account incremental watermark entry in the transactions cursor. */
 export interface TransactionsAccountCursor {
+	/** The days the CSV export has been read for. The export is the source for
+	 *  these days; statements add the days outside them. */
+	export_read?: { from: string; to: string };
 	last_date: string | null;
+	/** Date of the oldest row that was still pending. It is not stored until it
+	 *  posts, so the next export starts no later than this. */
+	pending_since?: string;
 }
 
 /** The transactions STATE cursor is a flat map of `accountKey ->
- *  { last_date }`, plus a reserved `fingerprints` key carrying the
+ *  TransactionsAccountCursor`, plus a reserved `fingerprints` key carrying the
  *  per-transaction fingerprint map (keyed by the record `id`
  *  `hashId(accountId|date|amount|original|#ord)`). `fingerprints` is read
  *  and written through casts at the boundary so the per-account index
- *  signature stays a clean `{ last_date }` for the incremental loop —
+ *  signature stays clean for the incremental loop —
  *  mirroring how chase keeps `per_account` separate from `fingerprints`. */
 export interface TransactionsStreamCursor {
 	[accountKey: string]: TransactionsAccountCursor | undefined;

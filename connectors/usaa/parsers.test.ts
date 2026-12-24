@@ -570,16 +570,16 @@ FEES CHARGED
 test("parseCreditCardEra: extracts rows from PURCHASES / PAYMENTS AND CREDITS sections", () => {
 	const closing: StatementClosing = { closingMonth: 1, closingYear: 2026 };
 	const txns = parseCreditCardEra(CREDIT_FIXTURE, { closing });
-	// 1 credit (trailing-minus) + 2 purchases
+	// 1 credit (trailing minus, money in) + 2 purchases (money out)
 	assert.equal(txns.length, 3);
 	const credit = txns.find((t) => t.description === "REF9 AUTOPAY THANK YOU");
 	assert.ok(credit);
-	assert.equal(credit.amount, -50_000);
+	assert.equal(credit.amount, 50_000);
 	// Jan closing, Dec txn → prior year 2025.
 	assert.equal(credit.iso, "2025-12-28");
 	const coffee = txns.find((t) => t.description === "REF1 COFFEE SHOP");
 	assert.ok(coffee);
-	assert.equal(coffee.amount, 450);
+	assert.equal(coffee.amount, -450);
 	assert.equal(coffee.iso, "2025-12-15");
 });
 

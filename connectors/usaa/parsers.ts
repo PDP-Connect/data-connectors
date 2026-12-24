@@ -40,6 +40,8 @@ const ORIGINAL_HEADER_RE = /original/i;
 const CATEGORY_HEADER_RE = /category/i;
 const AMOUNT_HEADER_RE = /amount/i;
 const BALANCE_HEADER_RE = /balance/i;
+const STATUS_HEADER_RE = /^\s*status\s*$/i;
+const PENDING_STATUS_RE = /^\s*pending\s*$/i;
 
 const SLUG_SAFE_RE = /^[A-Za-z0-9_-]+$/;
 const CREDIT_CARD_CLOSING_RE =
@@ -546,6 +548,27 @@ export function rowsToTransactions(
 	return out;
 }
 
+/**
+ * Split an export's rows, header first in both, by whether the Status column
+ * says Pending. An export without that column has no pending rows.
+ */
+export function splitPendingRows(rows: string[][]): {
+	pending: string[][];
+	posted: string[][];
+} {
+	const [header, ...data] = rows;
+	if (!header) {
+		return { pending: [], posted: [] };
+	}
+	const status = header.findIndex((h) => STATUS_HEADER_RE.test(h));
+	const isPending = (row: string[]): boolean =>
+		PENDING_STATUS_RE.test(row[status] ?? "");
+	return {
+		pending: [header, ...data.filter(isPending)],
+		posted: [header, ...data.filter((row) => !isPending(row))],
+	};
+}
+
 // ─── Statement-PDF transaction parsers ───────────────────────────────────
 
 interface EraParseArgs {
@@ -736,10 +759,13 @@ function parseCreditTxnLine(
 		return null;
 	}
 	const description = descRaw.replace(WS_RUN_2PLUS_RE, " ").trim();
-	const amount = currencyToCentsFromStatement(amountRaw);
-	if (amount === null) {
+	const owed = currencyToCentsFromStatement(amountRaw);
+	if (owed === null) {
 		return null;
 	}
+	// A card statement lists what the owner owes: a purchase has no sign and a
+	// payment has a minus. Money out is negative in `transactions`.
+	const amount = owed === 0 ? 0 : -owed;
 	const tupleKey = `${iso}|${amount}|${description}`;
 	const ord = tupleOrd.get(tupleKey) || 0;
 	tupleOrd.set(tupleKey, ord + 1);
@@ -749,7 +775,8 @@ function parseCreditTxnLine(
 /**
  * Era C parser for credit-card statements. Credit-card tables surface
  * "Trans Date | Post Date | Description | Amount" with "MM/DD" dates and
- * amounts (trailing minus = credit) in the rightmost column.
+ * amounts (trailing minus = credit) in the rightmost column. The result has
+ * the sign of `transactions`: a purchase is negative.
  */
 export function parseCreditCardEra(
 	text: string,

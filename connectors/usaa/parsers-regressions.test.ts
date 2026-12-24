@@ -23,7 +23,7 @@ test("a card statement table counts an unreadable dated transaction line", () =>
 	const rejected = (rows: ReturnType<typeof parseCreditCardEra>) =>
 		(rows as typeof rows & { rejected?: number }).rejected;
 	assert.equal(mixed.length, 1);
-	assert.equal(mixed[0]?.amount, 1234);
+	assert.equal(mixed[0]?.amount, -1234);
 	assert.equal(rejected(mixed), 1);
 	const headings = parseCreditCardEra(lines.filter((_, i) => i < 2 || i === 4).join("\n"), { closing });
 	assert.equal(headings.length, 0);
