@@ -60,6 +60,7 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	isOutsideTimeRange,
 	parseIsoInstant,
@@ -666,6 +667,33 @@ async function deferStreams(
 			message,
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
+	}
+}
+
+/**
+ * The same page-budget stop where the next run goes on after what this run
+ * read: every item is stored and STATE holds the place. `read` counts the
+ * items of `boundary` per stream. Use deferStreams when an item is missing or
+ * the next run starts over.
+ */
+async function deferMoreToCome(
+	ctx: MuseCtx,
+	boundary: string,
+	message: string,
+	read: Readonly<Record<string, number>>,
+): Promise<void> {
+	for (const [stream, count] of Object.entries(read)) {
+		connectorDiagnostic("muse", "stream_deferred", { stream });
+		await ctx.emit(
+			moreToCome({
+				stream,
+				reason: "page_budget_deferred",
+				message,
+				boundary,
+				positionSaved: true,
+				read: count,
+			}),
+		);
 	}
 }
 
@@ -1647,6 +1675,8 @@ export async function runChatStreams(
 	// Chats read again this run, and the transcript revision of each one read
 	// completely (absent for a gapped chat).
 	const changedIds = new Set<string>();
+	// Chats whose messages this run read, or null when one of them left a gap.
+	let chatsRead: number | null = 0;
 	let revisions = new Map<string, number | null>();
 	const messagesWindow = requestedWindow(ctx, MESSAGES);
 	if (wantMessages) {
@@ -1696,7 +1726,12 @@ export async function runChatStreams(
 				historyResume,
 				historyDeferred,
 			);
+			chatsRead =
+				revisions.size + historyDeferred.size === required.length
+					? required.length
+					: null;
 		} catch (error) {
+			chatsRead = null;
 			if (
 				revisionProbe !== null &&
 				inventory.proven &&
@@ -1727,6 +1762,20 @@ export async function runChatStreams(
 		);
 		return;
 	}
+	const deferChats = async (message: string): Promise<void> => {
+		if (chatsRead === null) {
+			await deferStreams(
+				ctx,
+				[CONVERSATIONS, MESSAGES].filter((s) => ctx.requested.has(s)),
+				message,
+			);
+			return;
+		}
+		await deferMoreToCome(ctx, "chats", message, {
+			[CONVERSATIONS]: listed.length,
+			...(wantMessages ? { [MESSAGES]: chatsRead } : {}),
+		});
+	};
 	if (!inventory.proven) {
 		if (inventory.resume) {
 			// A view stopped at its page budget: checkpoint where it
@@ -1743,9 +1792,7 @@ export async function runChatStreams(
 						: {}),
 				},
 			});
-			await deferStreams(
-				ctx,
-				[CONVERSATIONS, MESSAGES].filter((s) => ctx.requested.has(s)),
+			await deferChats(
 				"Some chats have not been copied yet and will continue on the next sync.",
 			);
 			return;
@@ -1820,11 +1867,7 @@ export async function runChatStreams(
 		},
 	});
 	if (historyDeferred.size > 0) {
-		await deferStreams(
-			ctx,
-			[CONVERSATIONS, MESSAGES],
-			"Some chat messages still need to be copied.",
-		);
+		await deferChats("Some chat messages still need to be copied.");
 	}
 }
 
@@ -2003,6 +2046,7 @@ export async function runActivities(
 	const ceiling = activityBound(window.until);
 	await ctx.progress("Reading activity", { stream: ACTIVITIES });
 	const seen = new Set<string>();
+	let emitted = 0;
 	let newest = prior;
 	let before: string | null = ceiling;
 	// A bounded run never checkpoints resume state it cannot prove covers
@@ -2044,6 +2088,7 @@ export async function runActivities(
 				seen.add(id);
 				freshCount += 1;
 				await emitBuilt(ctx, tally, ACTIVITIES, buildActivityRecord(a));
+				emitted += 1;
 			}
 			// The oldest activity across all days of the page.
 			let oldestRaw: string | null = null;
@@ -2114,10 +2159,11 @@ export async function runActivities(
 				resume: pendingResume,
 			},
 		});
-		await deferStreams(
+		await deferMoreToCome(
 			ctx,
-			[ACTIVITIES],
+			"activities",
 			"Some older activity has not been copied yet and will continue on the next sync.",
+			{ [ACTIVITIES]: emitted },
 		);
 		return;
 	}
@@ -2160,6 +2206,7 @@ export async function runGoals(
 		const seen = new Set<string>();
 		const budget = pageBudget(budgets.goals, MAX_GOAL_PAGES);
 		let pagesUsed = 0;
+		let emitted = 0;
 		let pendingResume: {
 			variant: number;
 			cursor: string | number;
@@ -2229,6 +2276,7 @@ export async function runGoals(
 						GOALS,
 						buildGoalRecord(goal, variant.source ?? null),
 					);
+					emitted += 1;
 				}
 				if (!page.hasNextPage) break;
 				if (headOnly) break; // earlier variant: head re-read for new goals
@@ -2279,10 +2327,11 @@ export async function runGoals(
 				stream: GOALS,
 				cursor: { version: CURSOR_VERSION, resume: pendingResume },
 			});
-			await deferStreams(
+			await deferMoreToCome(
 				ctx,
-				[GOALS],
+				"goals",
 				"Some goals have not been copied yet and will continue on the next sync.",
+				{ [GOALS]: emitted },
 			);
 			return;
 		}
@@ -2518,10 +2567,12 @@ export async function runFiles(
 					},
 				},
 			});
+			// Not more to come: walkLibrary starts at the top on every run and
+			// does not use this offset, so the next run reads the same files.
 			await deferStreams(
 				ctx,
 				[FILES],
-				"Some files could not be read, so the file library is still incomplete.",
+				"The file library is longer than one sync reads, so it is still incomplete.",
 			);
 			return;
 		}

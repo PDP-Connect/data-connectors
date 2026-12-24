@@ -3274,6 +3274,15 @@ test("standalone: one retryable failure keeps the run retryable beside a non-ret
 	});
 });
 
+/** The boundary and item count of each "more to come" a run sent. */
+const moreToCome = (h: ReturnType<typeof harness>, stream: string) =>
+	h.of("SKIP_RESULT", stream).flatMap(({ m }) => {
+		const slice = m.continuation as
+			| { boundary: string; considered: number }
+			| undefined;
+		return slice ? [[slice.boundary, slice.considered]] : [];
+	});
+
 test("resume: activity budget stop checkpoints, next run re-reads head and drains", async () => {
 	const day = (fixture("activity").days as Json[])[0] ?? {};
 	const template = ((day.activities as Json[]) ?? [])[0] ?? {};
@@ -3307,6 +3316,9 @@ test("resume: activity budget stop checkpoints, next run re-reads head and drain
 			.map(({ m }) => [m.reason, m.recovery_hint]),
 		[["page_budget_deferred", { action: "retry_by_runtime", retryable: true }]],
 	);
+	assert.deepEqual(moreToCome(first, "activities"), [
+		["activities", ACTIVITY_LIMIT],
+	]);
 	const resume = first.states("activities")[0]?.resume as Json;
 	// The boundary is the activity's own id (message id, time and type).
 	assert.ok(
@@ -3383,6 +3395,7 @@ test("resume: goals budget stop checkpoints, next run re-reads head and drains",
 			.map(({ m }) => [m.reason, m.recovery_hint]),
 		[["page_budget_deferred", { action: "retry_by_runtime", retryable: true }]],
 	);
+	assert.deepEqual(moreToCome(first, "goals"), [["goals", 1]]);
 	assert.deepEqual(first.states("goals")[0]?.resume, {
 		variant: 0,
 		cursor: "g2",
@@ -3436,6 +3449,8 @@ test("a capped library defers until a complete current walk can be verified", as
 			.map(({ m }) => [m.reason, m.recovery_hint]),
 		[["page_budget_deferred", { action: "retry_by_runtime", retryable: true }]],
 	);
+	// The next run starts from the top again, so this is not "more to come".
+	assert.deepEqual(moreToCome(first, "files"), []);
 	assert.deepEqual(first.states("files")[0]?.resume, {
 		cursor: LIBRARY_LIMIT,
 		boundary_id: `notes/file-${LIBRARY_LIMIT - 1}.md`,
@@ -3540,6 +3555,7 @@ test("resume: sessions budget stop checkpoints, next run re-reads head and drain
 			.map(({ m }) => [m.reason, m.recovery_hint]),
 		[["page_budget_deferred", { action: "retry_by_runtime", retryable: true }]],
 	);
+	assert.deepEqual(moreToCome(first, "conversations"), [["chats", 1]]);
 	assert.deepEqual((first.states("conversations")[0]?.resume as Json)?.active, {
 		cursor: "c1",
 		boundary_id: MAIN_CHAT,
@@ -3577,6 +3593,7 @@ test("resume: history budget stop checkpoints, next run re-reads head and drains
 			action: "retry_by_runtime",
 			retryable: true,
 		});
+		assert.deepEqual(moreToCome(first, stream), [["chats", 2]]);
 	}
 	const historyResume = first.states("conversations")[0]
 		?.history_resume as Json;
