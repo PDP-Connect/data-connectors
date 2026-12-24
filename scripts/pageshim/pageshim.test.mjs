@@ -3668,7 +3668,7 @@ test("discord_browser: the session token never crosses the bridge", {
 	const guilds = run.result["discord.servers"].records.map((r) => r.id);
 	const owner = run.result["discord.profile"].records[0].id;
 	const search = (id) =>
-		`GET /guilds/${id}/messages/search?author_id=${owner}&sort_by=timestamp&sort_order=desc&offset=0`;
+		`GET /guilds/${id}/messages/search?author_id=${owner}&sort_by=timestamp&sort_order=desc&include_nsfw=true&offset=0`;
 	assert.deepEqual(apiRequests.filter((r) => !clientOwn.test(r)), [
 		"GET /users/@me",
 		"GET /users/@me/guilds",
@@ -3714,7 +3714,12 @@ test("discord_browser: saved STATE stops each server at the collected messages",
 	assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
 	assertCleanRun(second);
 	assert.deepEqual(second.result.errors, []);
-	assert.equal(second.result["discord.messages"], undefined);
+	// Recent messages are read again for edits; the position does not move.
+	assert.deepEqual(
+		second.result["discord.messages"].records.map((r) => r.id),
+		first.result["discord.messages"].records.map((r) => r.id),
+	);
+	assert.deepEqual(second.states["discord.messages"].servers, cursor.servers);
 	assert.equal(second.result["discord.profile"].records.length, 1);
 });
 

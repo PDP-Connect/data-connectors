@@ -119,6 +119,14 @@ export const LOGIN_URL = `${DISCORD_ORIGIN}/login`;
 export const MAX_MESSAGES_PER_RUN = 1000;
 /** Most servers searched in one run; the rest wait in the STATE queue. */
 export const MAX_SERVERS_PER_RUN = 25;
+/**
+ * A finished server is read again this far below its newest stored message, so
+ * an edit made after collection replaces the stored text. The page that reaches
+ * the stored messages is always re-read in full, since it is already here.
+ */
+export const REREAD_MS = 7 * 86_400_000;
+/** No further page is asked for once this many stored messages were re-read. */
+export const MAX_REREAD_MESSAGES = 100;
 /** Hard stop on requests in one run, whatever the other limits allow. */
 export const MAX_REQUESTS_PER_RUN = 100;
 /** Shortest pause between two requests. */
@@ -211,6 +219,11 @@ interface ResumeGap {
 }
 
 interface ServerCursor {
+	/**
+	 * The walk asked for age-restricted channels too. A cursor without this
+	 * proves nothing about them, so it is not trusted.
+	 */
+	age_restricted: true;
 	/** Lower bound of the walk that proved (or is proving) this coverage. */
 	floor_ms: number;
 	/** Newest collected message id; a later run stops there. */
@@ -219,6 +232,8 @@ interface ServerCursor {
 	until_ms: number | null;
 	/** Unread ranges left by a budget-limited walk; absent when complete. */
 	resume?: ResumeGap[];
+	/** Part of the unfinished walk was read while Discord was still indexing. */
+	indexing?: true;
 }
 
 /** The `messages` cursor. Ids, instants and offsets only. */
@@ -514,6 +529,11 @@ type ServerOutcome =
 	| { kind: "complete"; cursor: ServerCursor }
 	/** The run's message limit was reached part way through. */
 	| { kind: "limit"; cursor?: ServerCursor }
+	/**
+	 * The walk reached the end, but Discord was still indexing the server, so
+	 * hits may be absent anywhere. `restart` drops the unfinished walk's cursor.
+	 */
+	| { kind: "indexing"; restart: boolean }
 	/** This server could not be fully read now; the run goes on. */
 	| { kind: "skipped"; refused: boolean }
 	| { kind: "stop"; stop: RunStop; cursor?: ServerCursor };
@@ -522,6 +542,8 @@ interface ServerWalk {
 	api: Api;
 	budget: { messagesLeft: number };
 	emitMessage: (record: RecordData) => Promise<void>;
+	/** Re-read of a message an earlier run stored: replaced in place by its id. */
+	emitStored: (record: RecordData) => Promise<void>;
 	/** Messages sent before this instant are outside the window. */
 	floorMs: number;
 	ownerId: string;
@@ -623,8 +645,9 @@ function reportUnreadable(
  * Read the owner's messages in one server, newest first.
  *
  * A stored cursor is trusted only when a completed walk proved its bounds and
- * the current request is equal to or narrower. It is then safe to stop at the
- * known head. Any other cursor is ignored for stopping: the walk covers the
+ * the current request is equal to or narrower. It is then safe to stop a
+ * little below the known head, after re-reading recent messages for edits. Any
+ * other cursor is ignored for stopping: the walk covers the
  * whole requested range again, skipping only instants the cursor already
  * proved.
  *
@@ -666,6 +689,10 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 	});
 	let newestEmitted: string | null = null;
 	let sawUnreadable = false;
+	let indexing = resume.length > 0 && prior?.indexing === true;
+	// Set once a covered walk is below the known head: nothing new can follow.
+	let belowHead = false;
+	let reread = 0;
 
 	const newestId = (): string | null => {
 		if (newestEmitted === null) return priorNewest;
@@ -675,17 +702,19 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			: priorNewest;
 	};
 
-	const finish = (): ServerOutcome =>
-		sawUnreadable
-			? { kind: "skipped", refused: false }
-			: {
-					kind: "complete",
-					cursor: {
-						newest_id: newestId(),
-						floor_ms: floorMs,
-						until_ms: untilMs,
-					},
-				};
+	const finish = (): ServerOutcome => {
+		if (indexing) return { kind: "indexing", restart: resume.length > 0 };
+		if (sawUnreadable) return { kind: "skipped", refused: false };
+		return {
+			kind: "complete",
+			cursor: {
+				age_restricted: true,
+				newest_id: newestId(),
+				floor_ms: floorMs,
+				until_ms: untilMs,
+			},
+		};
+	};
 
 	/** Partial cursor for a budget stop; undefined if nothing is proven yet. */
 	const partial = (gaps: ResumeGap[]): ServerCursor | undefined => {
@@ -701,10 +730,12 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			return undefined;
 		}
 		return {
+			age_restricted: true,
 			newest_id: newestId(),
 			floor_ms: floorMs,
 			until_ms: untilMs,
 			resume: gaps,
+			...(indexing ? { indexing: true } : {}),
 		};
 	};
 
@@ -740,10 +771,20 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 		let segmentDone = false;
 		while (!segmentDone) {
 			const query =
-				`author_id=${ownerId}&sort_by=timestamp&sort_order=desc&offset=${offset}` +
+				`author_id=${ownerId}&sort_by=timestamp&sort_order=desc&include_nsfw=true&offset=${offset}` +
 				windowBounds(anchor, floorMs, untilMs);
 			const path = `/guilds/${server.id}/messages/search?${query}`;
+			const rereading = belowHead;
 			let outcome = await api.get(path);
+			// Everything new is already read; only the check for edits is cut short.
+			if (
+				rereading &&
+				(outcome.kind === "stop"
+					? outcome.stop === "request_limit"
+					: outcome.status !== 200)
+			) {
+				return finish();
+			}
 			if (outcome.kind === "response" && outcome.status === 202) {
 				if (
 					outcome.waitMs === null ||
@@ -770,8 +811,9 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			}
 			const page = parseSearchPage(outcome.json, server);
 			if (!page.ok) return { kind: "stop", stop: "source_unreadable" };
+			if (page.indexing) indexing = true;
 			if (page.unreadable > 0) {
-				sawUnreadable = true;
+				sawUnreadable ||= !rereading;
 				reportUnreadable(page.unreadable, page.unreadablePositions, offset);
 			}
 			for (const hit of page.hits) {
@@ -793,6 +835,22 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 					segmentDone = true;
 					break;
 				}
+				if (
+					covered &&
+					priorNewest !== null &&
+					compareSnowflakes(hit.id, priorNewest) <= 0
+				) {
+					// A new message can still follow within the head's own millisecond.
+					belowHead ||= hitMs < idMs(priorNewest);
+					reread += 1;
+					if (
+						isOwnMessage(hit, ownerId) &&
+						(untilMs === null || hit.timestampMs < untilMs)
+					) {
+						await walk.emitStored(hit.record);
+					}
+					continue;
+				}
 				if (segment.after_id !== null) {
 					if (hitMs < idMs(segment.after_id)) {
 						segmentDone = true;
@@ -804,16 +862,10 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 					seg === 0 &&
 					resume.length === 0 &&
 					priorNewest !== null &&
-					compareSnowflakes(hit.id, priorNewest) <= 0
+					compareSnowflakes(hit.id, priorNewest) <= 0 &&
+					cursorCollected(prior, hit.timestampMs)
 				) {
-					if (covered) {
-						if (hitMs < idMs(priorNewest)) {
-							segmentDone = true;
-							break;
-						}
-						continue;
-					}
-					if (cursorCollected(prior, hit.timestampMs)) continue;
+					continue;
 				}
 				if (!isOwnMessage(hit, ownerId)) continue;
 				if (untilMs !== null && hit.timestampMs >= untilMs) continue;
@@ -833,6 +885,14 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			}
 			if (segmentDone) break;
 			if (offset + page.groups >= page.total) break;
+			if (
+				belowHead &&
+				(reread >= MAX_REREAD_MESSAGES ||
+					page.groups === 0 ||
+					idMs(oldestSeen ?? "0") < idMs(priorNewest ?? "0") - REREAD_MS)
+			) {
+				break;
+			}
 			if (page.groups === 0) return { kind: "skipped", refused: false };
 			if (offset + page.groups > MAX_SEARCH_OFFSET) {
 				// Slice by id instead of passing Discord's offset ceiling.
@@ -943,6 +1003,8 @@ function readMessagesState(value: unknown): Required<MessagesState> {
 				"until_ms" in cursor &&
 				(cursor.until_ms === null || validInstant(cursor.until_ms) !== null);
 			if (floor === null || !hasUntil || "backfill" in cursor) continue;
+			// Walked without the age-restricted channels: read the server afresh.
+			if (cursor.age_restricted !== true) continue;
 			const resumeRaw = (cursor as ServerCursor).resume;
 			const resume: ResumeGap[] = [];
 			let resumeOk = resumeRaw === undefined;
@@ -990,11 +1052,15 @@ function readMessagesState(value: unknown): Required<MessagesState> {
 			}
 			if (!resumeOk) continue;
 			servers[id] = {
+				age_restricted: true,
 				newest_id: snowflake(cursor.newest_id),
 				floor_ms: floor,
 				until_ms:
 					cursor.until_ms === null ? null : validInstant(cursor.until_ms),
 				...(resume.length > 0 ? { resume } : {}),
+				...(resume.length > 0 && cursor.indexing === true
+					? { indexing: true }
+					: {}),
 			};
 		}
 	}
@@ -1291,6 +1357,7 @@ export async function collectDiscordBrowser(
 	const searched: string[] = [];
 	let saved = 0;
 	let skippedServers = 0;
+	let indexingServers = 0;
 	const skippedIds = new Set<string>();
 	let refusals = 0;
 	let limitReached = false;
@@ -1314,6 +1381,7 @@ export async function collectDiscordBrowser(
 				await ctx.emitRecord(MESSAGES, record);
 				saved += 1;
 			},
+			emitStored: (record) => ctx.emitRecord(MESSAGES, record),
 			floorMs,
 			ownerId,
 			prior: cursors[serverId] ?? null,
@@ -1331,6 +1399,11 @@ export async function collectDiscordBrowser(
 			outcome.cursor
 		) {
 			cursors[serverId] = outcome.cursor;
+		}
+		if (outcome.kind === "indexing") {
+			indexingServers += 1;
+			skippedIds.add(serverId);
+			if (outcome.restart) delete cursors[serverId];
 		}
 		if (outcome.kind === "stop") {
 			if (outcome.stop === "request_limit") limitReached = true;
@@ -1376,9 +1449,13 @@ export async function collectDiscordBrowser(
 		await stopRun(stop);
 	} else if (limitReached || waiting > 0) {
 		const unattempted = queue.length - searched.length;
+		const indexingNote =
+			indexingServers > 0
+				? ` Discord is still preparing the search of ${plural(indexingServers, "server", "servers")}, so messages from there may be missing until a later run reads it again.`
+				: "";
 		await emitDeferred(
 			ctx,
-			limitReached || unattempted > 0
+			(limitReached || unattempted > 0
 				? waiting > 0
 					? `This run saved ${plural(saved, "message", "messages")} and reached its limit, so ${plural(waiting, "server is", "servers are")} left for the next run.`
 					: `This run saved ${plural(saved, "message", "messages")} and reached its limit, so the next run continues where this one stopped.`
@@ -1386,7 +1463,8 @@ export async function collectDiscordBrowser(
 					? waiting > skippedServers
 						? `${plural(skippedServers, "server", "servers")} could not be searched this time and ${plural(waiting, "server is", "servers are")} left for the next run.`
 						: `${plural(skippedServers, "server", "servers")} could not be searched this time, so a later run tries again.`
-					: `${plural(waiting, "server", "servers")} ${waiting === 1 ? "still has" : "still have"} messages left to search in the next run.`,
+					: `${plural(waiting, "server", "servers")} ${waiting === 1 ? "still has" : "still have"} messages left to search in the next run.`) +
+				indexingNote,
 		);
 	}
 

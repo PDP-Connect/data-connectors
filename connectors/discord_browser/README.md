@@ -8,7 +8,7 @@ Runs on desktop and on the mobile PageShim host.
 | `profile` | `GET /users/@me` | Username, display name, avatar and banner hashes, bio, locale, Nitro level. |
 | `servers` | `GET /users/@me/guilds` | Each server's name, icon hash, features, and the owner's permissions in it. |
 | `connections` | `GET /users/@me/connections` | Linked third-party accounts: service, account name and id, visibility. |
-| `messages` | `GET /guilds/{id}/messages/search?author_id={owner}&sort_by=timestamp&sort_order=desc&offset={n}` | Messages the owner wrote in servers, with the server's id and name. |
+| `messages` | `GET /guilds/{id}/messages/search?author_id={owner}&sort_by=timestamp&sort_order=desc&include_nsfw=true&offset={n}` | Messages the owner wrote in servers, with the server's id and name. |
 
 Not collected: direct messages, group DMs, the friends list, other people's
 messages, attachment contents or links, the owner's email address, phone
@@ -89,8 +89,8 @@ Constants in `index.ts`:
 
 - The `messages` STATE holds a queue of server ids and, per server, the newest
   collected message id plus the since and until bounds of the completed walk
-  that proved its coverage. A later run stops a server at the first message
-  already collected only when those recorded bounds exist and the current
+  that proved its coverage. A later run stops a server near the first message
+  already collected (see the re-read below) only when those recorded bounds exist and the current
   request is equal to or narrower; any other cursor is ignored for stopping,
   and the requested range is walked afresh, skipping only instants an earlier
   completed walk already proved. A server's cursor is written only when a
@@ -109,6 +109,23 @@ Constants in `index.ts`:
   While any resume gap remains, that server's coverage is incomplete and the
   messages stream stays incomplete. The newest id never moves backward.
   STATE holds ids, instants and offsets only.
+- Each search sends `include_nsfw=true`, because Discord's public API
+  documentation gives false as the default. A stored cursor records that its
+  walk asked for age-restricted channels (`age_restricted`); one without that
+  record proves nothing about them, so the server is walked again once. Its
+  messages keep their ids, so the host replaces them in place.
+- A search answer with `doing_deep_historical_index: true` comes from a server
+  Discord is still indexing, so messages may be absent anywhere in it. What it
+  holds is saved, but the server is not recorded as complete: the run says so
+  and a later run reads the server again. An unfinished walk that met such an
+  answer keeps its resume gaps, and starts over once it reaches the end.
+- For edits, a run also re-reads what is already stored: the rest of the page
+  that reaches the newest stored message, then further pages while they are
+  within 7 days of that message (`REREAD_MS`) and fewer than 100 messages were
+  re-read (`MAX_REREAD_MESSAGES`). Re-read messages do not count against the
+  1,000, and a re-read cut short does not leave the server unfinished. Edits
+  to older messages are not seen. A deleted message stays stored: its absence
+  from a partial re-read proves nothing. A full refresh reads all edits.
 - A server whose walk cannot finish inside one run's budget resumes from its
   saved gaps on later runs (above), so a channel or server longer than one
   run's budget completes across runs; there is no date window, and the walk
@@ -213,7 +230,12 @@ reason, and nothing is guessed.
   documentation.
 - Search past the first page: the 25-per-page size and the offset ceiling
   (9,975).
-- Whether a search without `include_nsfw` leaves out age-restricted channels.
+- Whether the web client's search leaves out age-restricted channels without
+  `include_nsfw`, as the documentation of the bot API says, and whether it
+  returns them with it.
+- Whether answers really lack messages while `doing_deep_historical_index` is
+  true, and how long Discord keeps it true. A server where it never turned
+  false would be read again on every run and never reported complete.
 - The status and code a server returns when its search is refused.
 - Whether `/users/@me/guilds` returns every server in one answer for an
   account in more than 200.
@@ -229,5 +251,5 @@ reason, and nothing is guessed.
   seconds they are in place.
 - On desktop, Patchright's main-world evaluation on discord.com.
 - Whether the mobile host merges a scope's records across runs or replaces
-  them. An unchanged or narrower run emits only new messages; a wider range
+  them. An unchanged or narrower run emits new and recent messages; a wider range
   can re-emit messages the host already stored.
