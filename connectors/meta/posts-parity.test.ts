@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Page } from "playwright";
-import { collectAllStreams, fetchAllPosts } from "./index.ts";
+import { collectAllStreams, fetchAllPosts, parseResumeCursor } from "./index.ts";
 
 const NO_DELAY = (): Promise<void> => Promise.resolve();
 const FAST_POSTS_CLOCK = { sleep: async (): Promise<void> => undefined };
@@ -1250,3 +1250,58 @@ for (const kind of ["changed", "unreadable", "failed", "identical"] as const) {
 		}
 	});
 }
+
+
+test("fetchAllPosts: cap+1 posts arrive over two runs with a new post between them", async () => {
+	const page = (id: string, after: string | null, endCursor: string | null) => ({
+		after,
+		json: timelineEnvelope(
+			[{ node: { id, taken_at: 1_700_000_000 } }],
+			endCursor === null
+				? { has_next_page: false }
+				: { has_next_page: true, end_cursor: endCursor },
+		),
+		status: 200,
+	});
+	// Run 1 reads the 100-page budget of a 101-page history and saves the
+	// frontier cursor instead of re-walking the same pages next sync.
+	const run1 = await fetchAllPosts(
+		makePostsPage({
+			postsScript: Array.from({ length: 100 }, (_, i) =>
+				page(`p${i + 1}`, i === 0 ? null : `c${i}`, `c${i + 1}`)),
+		}),
+		"testuser", null, async () => undefined, NO_DELAY, FAST_POSTS_CLOCK, "u1",
+	);
+	assert.equal(run1.edges.length, 100);
+	assert.equal(run1.truncated, true);
+	assert.equal(run1.sourceEnd, false);
+	assert.equal(run1.nextCursor, "c100");
+	// A new post lands at the head between runs. Run 2 re-reads the head,
+	// re-scrolls to the saved frontier, and reaches the 101st post.
+	const run2 = await fetchAllPosts(
+		makePostsPage({
+			postsScript: [
+				page("p0", null, "c0"),
+				...Array.from({ length: 100 }, (_, i) =>
+					page(`p${i + 1}`, i === 0 ? "c0" : `c${i}`, `c${i + 1}`)),
+				page("p101", "c100", null),
+			],
+		}),
+		"testuser", null, async () => undefined, NO_DELAY, FAST_POSTS_CLOCK, "u1",
+		run1.nextCursor,
+	);
+	assert.equal(run2.resumed, true);
+	assert.equal(run2.sourceEnd, true);
+	assert.equal(run2.truncated, false);
+	assert.equal(run2.nextCursor, null);
+	assert.equal(run2.edges[0]?.node.id, "p0");
+	assert.ok(run2.edges.some((edge) => edge.node.id === "p101"));
+});
+
+test("parseResumeCursor: an old saved state still works as no resume", () => {
+	assert.equal(parseResumeCursor({}), null);
+	assert.equal(parseResumeCursor({ old: true }), null);
+	assert.equal(parseResumeCursor(null), null);
+	assert.equal(parseResumeCursor({ resume_cursor: 42 }), null);
+	assert.equal(parseResumeCursor({ resume_cursor: "c100" }), "c100");
+});

@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.45",
+				"version": "0.2.46",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -18880,7 +18880,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.56",
+				"version": "0.4.57",
 				"display_name": "Instagram (Meta)",
 				"brand": {
 					"icon": "icon.svg",
@@ -18918,6 +18918,7 @@
 					}
 				},
 				"reason_display_messages": {
+					"inventory_resume_deferred": "Instagram did not finish this list in one sync, so the rest will be read next time.",
 					"stream_collection_failed": "Instagram did not show that this list was read in full, so it will be read again next time."
 				},
 				"streams": [

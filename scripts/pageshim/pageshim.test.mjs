@@ -5255,3 +5255,42 @@ test("chatgpt: a phone run saves its checkpoints and the next run resumes from t
 		"nothing changed since the saved checkpoint, so nothing is collected again",
 	);
 });
+
+
+test("meta: following past the page budget resumes on the next PageShim run", {timeout: 180_000}, async () => {
+ const {createMetaFixtures, owner} = await import("./fixtures/meta.mjs");
+ const built = await buildPageshim({connector: "meta", outfile: join(out, "meta-following-resume.js")});
+ const page = (n, next) => ({owner, users: [{pk: "f" + n, username: "followed" + n}],
+  has_more: next !== null, next_max_id: next});
+ // 201 one-row pages: run 1 stops at the 200-page budget, deferred, with
+ // the frontier cursor saved as the following checkpoint.
+ const byMaxId = {"": page(1, "m1")};
+ for (let i = 1; i < 200; i++) byMaxId["m" + i] = page(i + 1, "m" + (i + 1));
+ byMaxId.m200 = page(201, null);
+ const fixtures1 = createMetaFixtures({total: 201, followingByMaxId: byMaxId});
+ const r1 = await runHarness({bundle: built.outfile, fixtures: fixtures1,
+  scopes: ["instagram.following"], initialState: {"instagram.following": {}}, timerScale: 0.01, gotoDelayMs: 100});
+ assertCleanRun(r1);
+ assert.equal(r1.data.error, undefined);
+ assert.match(r1.data.status, /^Partial:/);
+ assert.equal(r1.result["instagram.following"].records.length, 200);
+ assert.deepEqual(r1.states["instagram.following"], {resume_cursor: "m200", head_ids: ["f1"]});
+ assert.equal(r1.result.errors.length, 1);
+ assert.equal(r1.result.errors[0].scope, "instagram.following");
+ // A new follow lands at the head between runs. Run 2 re-reads the head,
+ // seeks to the saved cursor, reaches the last follow, and completes.
+ const head2 = {...page(0, "m0"), users: [{pk: "f0", username: "followed0"}, {pk: "f1", username: "followed1"}]};
+ const fixtures2 = createMetaFixtures({total: 202, followingByMaxId: {
+  "": head2, m200: page(201, null)}});
+ const r2 = await runHarness({bundle: built.outfile, fixtures: fixtures2,
+  scopes: ["instagram.following"], initialState: r1.states, timerScale: 0.01, gotoDelayMs: 100});
+ assertCleanRun(r2);
+ assert.equal(r2.data.error, undefined);
+ assert.match(r2.data.status, /^Complete!/);
+ assert.deepEqual(
+  r2.result["instagram.following"].records.map(record => record.username),
+  ["followed0", "followed1", "followed201"]);
+ assert.ok(fixtures2.requests.some(request => request.includes("max_id=m200")),
+  fixtures2.requests.join("\n"));
+ assert.deepEqual(r2.states["instagram.following"], {});
+});
