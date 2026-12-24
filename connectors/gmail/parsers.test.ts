@@ -21,17 +21,13 @@ import {
 	decodeBodyPart,
 	decodeBodystructureForAttachments,
 	envelopeParticipants,
-	findFirstPartByType,
-	findLeafByPath,
-	findTextHtmlPart,
-	findTextPlainPart,
 	isGmailSystemLabel,
 	isInTimeRange,
 	labelParentName,
-	makeSnippet,
 	parseReferencesHeader,
 	sanitizeForJsonl,
 	selectBodyParts,
+	snippetFromText,
 	stripHtmlToText,
 	toFlagsArray,
 	toLabelsArray,
@@ -384,24 +380,6 @@ test("decodeBodystructureForAttachments: drops inline non-text leaves without Co
 	assert.equal(items.length, 0);
 });
 
-test("findFirstPartByType / findTextPlainPart / findTextHtmlPart: locate leaf parts", () => {
-	const tree = readBodystructureFixture();
-	assert.equal(findTextPlainPart(tree), "1.1");
-	assert.equal(findTextHtmlPart(tree), "1.2");
-	assert.equal(findFirstPartByType(tree, "application/pdf"), "3");
-	assert.equal(findFirstPartByType(tree, "text/nonexistent"), null);
-});
-
-test("findLeafByPath: returns the node at a given IMAP path", () => {
-	const tree = readBodystructureFixture();
-	const plain = findLeafByPath(tree, "1.1");
-	assert.ok(plain);
-	assert.equal(plain.type, "text/plain");
-	assert.equal(plain.parameters?.charset, "utf-8");
-	// Missing path returns null
-	assert.equal(findLeafByPath(tree, "9.9"), null);
-});
-
 // ─── decodeBodyPart ─────────────────────────────────────────────────────
 
 test("decodeBodyPart: plain utf8 passthrough", () => {
@@ -542,6 +520,14 @@ test("parseReferencesHeader: missing header / empty / null → []", () => {
 	assert.deepEqual(parseReferencesHeader(null), []);
 	assert.deepEqual(parseReferencesHeader(undefined), []);
 });
+
+/** A snippet as the connector makes it: from one fetched part. */
+const makeSnippet = (
+	buffer: Buffer | null,
+	encoding: string | null,
+	charset: string | null,
+	maxChars?: number,
+) => snippetFromText(decodeBodyPart(buffer, encoding, charset), maxChars);
 
 // ─── makeSnippet ────────────────────────────────────────────────────────
 
@@ -837,32 +823,21 @@ test("buildThreadRecord: serializes ThreadAggregate to the emit shape", () => {
 
 // ─── selectBodyParts ────────────────────────────────────────────────────
 
-test("selectBodyParts: resolves plain + html when wantBodies=true", () => {
-	const tree = readBodystructureFixture();
-	const sel = selectBodyParts(tree, true);
-	assert.equal(sel.plainPart, "1.1");
-	assert.equal(sel.htmlPart, "1.2");
-	assert.ok(sel.plainLeaf);
-	assert.ok(sel.htmlLeaf);
-	assert.equal(sel.plainCharset, "utf-8");
-	assert.equal(sel.htmlCharset, "utf-8");
+test("selectBodyParts: names the plain and HTML leaves with their encoding and charset", () => {
+	const sel = selectBodyParts(readBodystructureFixture());
+	assert.deepEqual(
+		[sel.textParts, sel.htmlParts].map((parts) =>
+			parts.map((p) => [p.type, p.part, p.charset]),
+		),
+		[[["text/plain", "1.1", "utf-8"]], [["text/html", "1.2", "utf-8"]]],
+	);
 });
 
-test("selectBodyParts: skips html lookup when wantBodies=false (snippet-only path)", () => {
-	const tree = readBodystructureFixture();
-	const sel = selectBodyParts(tree, false);
-	assert.equal(sel.plainPart, "1.1");
-	assert.equal(sel.htmlPart, null);
-	assert.equal(sel.htmlLeaf, null);
-	assert.equal(sel.htmlEncoding, null);
-});
-
-test("selectBodyParts: undefined structure → all null", () => {
-	const sel = selectBodyParts(undefined, true);
-	assert.equal(sel.plainPart, null);
-	assert.equal(sel.htmlPart, null);
-	assert.equal(sel.plainEncoding, null);
-	assert.equal(sel.plainCharset, null);
+test("selectBodyParts: undefined structure has no parts", () => {
+	assert.deepEqual(selectBodyParts(undefined), {
+		htmlParts: [],
+		textParts: [],
+	});
 });
 
 // ─── classifyBodySource ─────────────────────────────────────────────────

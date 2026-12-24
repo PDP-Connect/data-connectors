@@ -735,8 +735,7 @@ test("a retried attachment UID never overwrites a hydrated sibling with a failed
 });
 
 test("the attachments inventory claim waits for forward work the ledger could not account", async () => {
-	const row = attachmentMessage(201, "c9");
-	(row.envelope as { date?: unknown }).date = "malformed provider date";
+	const { bodyStructure: _unavailable, ...row } = attachmentMessage(201, "c9");
 	const m = mailbox([row], 202);
 	const state = ledgerState(
 		{

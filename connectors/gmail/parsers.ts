@@ -292,88 +292,6 @@ export function decodeBodystructureForAttachments(
 	return items;
 }
 
-/**
- * Find the first leaf of a given MIME type in a BODYSTRUCTURE tree and
- * return its IMAP part number (e.g. "1" or "1.2"), or null if none.
- */
-export function findFirstPartByType(
-	structure: MessageStructureObject | undefined,
-	mimeType: string,
-	path = "",
-): string | null {
-	if (!structure) {
-		return null;
-	}
-	const walk = (
-		node: MessageStructureObject | undefined,
-		p: string,
-	): string | null => {
-		if (!node) {
-			return null;
-		}
-		if (Array.isArray(node.childNodes) && node.childNodes.length > 0) {
-			for (let i = 0; i < node.childNodes.length; i += 1) {
-				const found = walk(
-					node.childNodes[i],
-					p ? `${p}.${i + 1}` : String(i + 1),
-				);
-				if (found) {
-					return found;
-				}
-			}
-			return null;
-		}
-		if (node.type === mimeType) {
-			return p || "1";
-		}
-		return null;
-	};
-	return walk(structure, path);
-}
-
-export function findTextPlainPart(
-	structure: MessageStructureObject | undefined,
-	path = "",
-): string | null {
-	return findFirstPartByType(structure, "text/plain", path);
-}
-
-export function findTextHtmlPart(
-	structure: MessageStructureObject | undefined,
-	path = "",
-): string | null {
-	return findFirstPartByType(structure, "text/html", path);
-}
-
-/** Locate a leaf in a BODYSTRUCTURE tree by its IMAP part number. */
-export function findLeafByPath(
-	structure: MessageStructureObject | undefined,
-	targetPath: string,
-): MessageStructureObject | null {
-	const walk = (
-		node: MessageStructureObject | undefined,
-		p: string,
-	): MessageStructureObject | null => {
-		if (!node) {
-			return null;
-		}
-		if (Array.isArray(node.childNodes) && node.childNodes.length > 0) {
-			for (let i = 0; i < node.childNodes.length; i += 1) {
-				const found = walk(
-					node.childNodes[i],
-					p ? `${p}.${i + 1}` : String(i + 1),
-				);
-				if (found) {
-					return found;
-				}
-			}
-			return null;
-		}
-		return (p || "1") === targetPath ? node : null;
-	};
-	return walk(structure, "");
-}
-
 // ─── Body decoding helpers ──────────────────────────────────────────────
 
 function decodeQuotedPrintableBytes(buffer: Buffer): Buffer {
@@ -519,20 +437,13 @@ export function parseReferencesHeader(
 }
 
 /**
- * Decode a body part buffer according to its MIME transfer encoding, then
- * extract a plain-text snippet: strip quoted reply blocks and collapse
- * whitespace. Returns a trimmed string up to `maxChars`.
+ * Extract a snippet from decoded plain text: strip quoted reply blocks and
+ * collapse whitespace. Returns a trimmed string up to `maxChars`.
  */
-export function makeSnippet(
-	buffer: Buffer | null | undefined,
-	encoding: string | null,
-	charset: string | null,
+export function snippetFromText(
+	decoded: string,
 	maxChars: number = SNIPPET_MAX_CHARS,
 ): string | null {
-	if (!buffer?.length) {
-		return null;
-	}
-	const decoded = decodeBodyPart(buffer, encoding, charset);
 	// Drop lines that are obviously quoted replies ("> ...") and signature separators
 	const collapsed = decoded
 		.split(NEWLINE_SPLIT_RE)
@@ -669,58 +580,181 @@ export function buildThreadFingerprint(agg: ThreadAggregate): string {
 
 // ─── Body selection + record builders ───────────────────────────────────
 
-/**
- * Resolved body-part metadata pulled from a BODYSTRUCTURE tree. Used by the
- * connector's body-fetch branch to decide which IMAP parts to request and
- * how to decode the returned buffers. Pure: no IMAP IO.
- */
+/** One leaf of a message whose content is part of the message body. */
+export interface BodyPart {
+	charset: string | null;
+	encoding: string | null;
+	/** IMAP part number, for example "1" or "1.2". */
+	part: string;
+	type: "text/html" | "text/plain";
+}
+
+/** The leaves that together make a message body, each list in reading order. */
 export interface BodyPartSelection {
-	htmlCharset: string | null;
-	htmlEncoding: string | null;
-	htmlLeaf: MessageStructureObject | null;
-	htmlPart: string | null;
-	plainCharset: string | null;
-	plainEncoding: string | null;
-	plainLeaf: MessageStructureObject | null;
-	plainPart: string | null;
+	htmlParts: BodyPart[];
+	/** An HTML leaf is listed here only where it has no plain alternative. */
+	textParts: BodyPart[];
+}
+
+function bodyPartOf(
+	node: MessageStructureObject,
+	part: string,
+): BodyPart | null {
+	if (node.type !== "text/plain" && node.type !== "text/html") return null;
+	return {
+		charset: node.parameters?.charset ?? null,
+		encoding: node.encoding ?? null,
+		part,
+		type: node.type,
+	};
 }
 
 /**
- * Given a BODYSTRUCTURE and the caller's intent (wantBodies/wantMessages),
- * locate the text/plain and text/html leaves and return their encodings +
- * charsets. htmlPart is only resolved when wantBodies is true because we
- * otherwise skip the HTML fetch entirely (the snippet comes from text/plain).
+ * Choose the leaves that make the body, by the algorithm of RFC 8621
+ * section 4.1.4: read every inline text leaf in order, take one version of
+ * each multipart/alternative, and leave attached files out. A message can
+ * hold its text in several leaves, for example around a picture. Unlike the
+ * RFC, an unnamed text leaf late in a multipart/related is body text too: it
+ * is not an attachment record either, so it would be lost.
+ *
+ * `intoForwarded` also reads the text of an encapsulated message.
+ */
+function collectBodyParts(
+	structure: MessageStructureObject,
+	intoForwarded: boolean,
+): BodyPartSelection {
+	const walk = (
+		nodes: readonly MessageStructureObject[],
+		prefix: string,
+		container: string,
+		inAlternative: boolean,
+		text: BodyPart[] | null,
+		html: BodyPart[] | null,
+	): void => {
+		const textStart = text?.length ?? 0;
+		const htmlStart = html?.length ?? 0;
+		const isAlternative = container === "multipart/alternative";
+		// Inside one branch of an alternative, a leaf of one type closes the list
+		// of the other type for the rest of that branch.
+		let openText = text;
+		let openHtml = html;
+		nodes.forEach((node, i) => {
+			const part = prefix ? `${prefix}.${i + 1}` : String(i + 1);
+			if (node.type === "message/rfc822") {
+				const inner = node.childNodes?.[0];
+				if (!(intoForwarded && inner)) return;
+				// The leaves of a forwarded multipart count on from the forwarded
+				// message's own number; a forwarded single leaf is its ".1".
+				if (inner.childNodes?.length) {
+					walk(inner.childNodes, part, inner.type, false, openText, openHtml);
+				} else {
+					walk([inner], part, "", false, openText, openHtml);
+				}
+				return;
+			}
+			if (node.childNodes?.length) {
+				walk(
+					node.childNodes,
+					part,
+					node.type,
+					inAlternative || node.type === "multipart/alternative",
+					openText,
+					openHtml,
+				);
+				return;
+			}
+			const leaf = bodyPartOf(node, part);
+			const named =
+				node.dispositionParameters?.filename ?? node.parameters?.name;
+			const inline = node.disposition !== "attachment" && (i === 0 || !named);
+			// An empty leaf adds nothing, and a server may answer it with NIL.
+			if (!(leaf && inline) || node.size === 0) return;
+			if (isAlternative) {
+				(leaf.type === "text/plain" ? text : html)?.push(leaf);
+				return;
+			}
+			if (inAlternative) {
+				if (leaf.type === "text/plain") openHtml = null;
+				else openText = null;
+			}
+			openText?.push(leaf);
+			if (leaf.type === "text/html") openHtml?.push(leaf);
+		});
+		// An alternative without a plain version is read from its HTML.
+		if (isAlternative && text && html && text.length === textStart) {
+			text.push(...html.slice(htmlStart));
+		}
+	};
+	const selection: BodyPartSelection = { htmlParts: [], textParts: [] };
+	const { htmlParts, textParts } = selection;
+	if (structure.childNodes?.length && structure.type !== "message/rfc822") {
+		walk(
+			structure.childNodes,
+			"",
+			structure.type,
+			structure.type === "multipart/alternative",
+			textParts,
+			htmlParts,
+		);
+	} else {
+		walk([structure], "", "", false, textParts, htmlParts);
+	}
+	return selection;
+}
+
+/**
+ * The body leaves of a message. The text of a forwarded message is not the
+ * text of the message that carries it, except when there is no other text:
+ * no other record would hold it.
  */
 export function selectBodyParts(
 	structure: MessageStructureObject | undefined,
-	wantBodies: boolean,
 ): BodyPartSelection {
-	const plainPart = findTextPlainPart(structure);
-	const htmlPart = wantBodies ? findTextHtmlPart(structure) : null;
-	const plainLeaf = plainPart ? findLeafByPath(structure, plainPart) : null;
-	const htmlLeaf = htmlPart ? findLeafByPath(structure, htmlPart) : null;
+	if (!structure) return { htmlParts: [], textParts: [] };
+	const own = collectBodyParts(structure, false);
+	return own.textParts.length > 0 || own.htmlParts.length > 0
+		? own
+		: collectBodyParts(structure, true);
+}
+
+/** The leaves a snippet is made from: none when the message opens with HTML. */
+export function snippetParts(selection: BodyPartSelection): BodyPart[] {
+	return selection.textParts[0]?.type === "text/plain"
+		? selection.textParts.filter((p) => p.type === "text/plain")
+		: [];
+}
+
+/**
+ * Join the decoded body leaves, in reading order. `bodyTextFull` is null when
+ * no leaf is plain text: `classifyBodySource` then reads the HTML.
+ */
+export function joinBodyParts(
+	selection: BodyPartSelection,
+	decoded: (part: BodyPart) => string,
+): { bodyHtmlFull: string | null; bodyTextFull: string | null } {
+	const { htmlParts, textParts } = selection;
+	const texts = textParts.map((p) =>
+		p.type === "text/plain" ? decoded(p) : (stripHtmlToText(decoded(p)) ?? ""),
+	);
+	const filled = texts.filter((t) => t.trim());
 	return {
-		plainPart,
-		htmlPart,
-		plainLeaf,
-		htmlLeaf,
-		plainEncoding: plainLeaf?.encoding ?? null,
-		htmlEncoding: htmlLeaf?.encoding ?? null,
-		plainCharset: plainLeaf?.parameters?.charset ?? null,
-		htmlCharset: htmlLeaf?.parameters?.charset ?? null,
+		bodyHtmlFull:
+			htmlParts.length > 0 ? htmlParts.map(decoded).join("\n") : null,
+		bodyTextFull: textParts.some((p) => p.type === "text/plain")
+			? (filled.length > 0 ? filled : texts).join("\n")
+			: null,
 	};
 }
 
 /**
  * Classify the final body_text + body_source we'll emit on message_bodies,
- * falling back to html_stripped when text/plain is absent. Mirrors the
- * original in-loop branching exactly so the record shape is unchanged.
+ * falling back to html_stripped when text/plain is absent or blank.
  */
 export function classifyBodySource(
 	bodyTextFull: string | null,
 	bodyHtmlFull: string | null,
 ): ClassifiedBody {
-	if (bodyTextFull?.length) {
+	if (bodyTextFull?.trim()) {
 		return { bodyText: bodyTextFull, bodySource: "text_plain" };
 	}
 	if (bodyHtmlFull?.length) {
@@ -729,6 +763,9 @@ export function classifyBodySource(
 			return { bodyText: stripped, bodySource: "html_stripped" };
 		}
 		return { bodyText: null, bodySource: "text_html" };
+	}
+	if (bodyTextFull?.length) {
+		return { bodyText: bodyTextFull, bodySource: "text_plain" };
 	}
 	return { bodyText: null, bodySource: "empty" };
 }
