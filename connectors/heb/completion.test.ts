@@ -847,6 +847,112 @@ test("recorded source shape: recent prior orders prevent empty-history completio
 	assertPartial(ctx);
 });
 
+/** Two syncs of one account. The first lists orders; the host then holds back
+ *  the `orders` position, because the list's end was not proven, and keeps each
+ *  order's unfinished items. The second gets H-E-B's empty page. `orderDate`
+ *  replaces the fixture's fixed dates so the test does not age. */
+async function collectEmptyPageAfterListedOrders(
+	orderDate: string | undefined,
+): Promise<TestContext> {
+	const streams = ["orders", "order_items", "nutrition"];
+	const first = makeContext(
+		streams,
+		makeCollectPage({
+			detailHtml: WIDGET_DETAIL_HTML,
+			listHtml: singleItemOrdersList(),
+		}),
+	);
+	const restoreTimers = collapseTimers();
+	try {
+		await hebConnector.collect(first);
+	} finally {
+		restoreTimers();
+	}
+	assert.equal(findMessages(first.protocolMessages, "STATE").length, 0);
+	const gaps = findMessages(first.protocolMessages, "DETAIL_GAP");
+	assert.equal(gaps.length, LISTED_ORDER_IDS.length);
+	const second = makeContext(
+		streams,
+		makeCollectPage({
+			detailHtml: WIDGET_DETAIL_HTML,
+			listHtml: fixture("orders-empty-nextdata-synthetic.html"),
+		}),
+		{
+			detailGaps: gaps.map((gap, index) => {
+				const { order_date: _fixtureDate, ...locator } =
+					gap.detail_locator as Record<string, unknown>;
+				return {
+					detail_locator: {
+						...locator,
+						...(orderDate === undefined ? {} : { order_date: orderDate }),
+					},
+					gap_id: `gap_${index}`,
+					record_key: gap.record_key ?? null,
+					reference_only: true,
+					status: "pending",
+					stream: "order_items",
+				} as const;
+			}) as BrowserCollectContext["detailGaps"],
+		},
+	);
+	await hebConnector.collect(second);
+	return second;
+}
+
+test("collect: an empty page after a sync that listed orders is not a proven empty history", async () => {
+	assertPartial(
+		await collectEmptyPageAfterListedOrders(
+			new Date().toISOString().slice(0, 10),
+		),
+	);
+});
+
+test("collect: an earlier order of unknown age still contradicts an empty page", async () => {
+	assertPartial(await collectEmptyPageAfterListedOrders(undefined));
+});
+
+test("collect: an empty page is expected once every earlier order is past H-E-B's retention", async () => {
+	const ctx = await collectEmptyPageAfterListedOrders("2020-01-15");
+	assert.deepEqual(
+		findMessages(ctx.protocolMessages, "STATE").map((m) => m.stream),
+		["orders"],
+	);
+});
+
+test("collect: an order card that fails its check is reported without its content", async () => {
+	const privateText = "123 Example Street, Example City, TX 00000";
+	const ctx = makeContext(
+		["orders"],
+		makeCollectPage({
+			listHtml: `<html><body><main><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(
+				{
+					props: {
+						pageProps: {
+							orders: [
+								{
+									orderId: "HEB1029384756",
+									store: { name: privateText.repeat(8) },
+								},
+							],
+						},
+					},
+				},
+			)}</script></main></body></html>`,
+		}),
+	);
+	await hebConnector.collect(ctx);
+	const skip = findMessages(ctx.protocolMessages, "SKIP_RESULT").find(
+		(message) => message.reason === "list_page_shape_check_failed",
+	);
+	assert.ok(skip, JSON.stringify(ctx.protocolMessages));
+	assert.doesNotMatch(
+		JSON.stringify(ctx.protocolMessages),
+		/Example Street|HEB1029384756/,
+	);
+	assert.match(skip.message, /^list card: /);
+	assert.ok(Array.isArray((skip.diagnostics as { issues: unknown }).issues));
+});
+
 test("recorded source shape: rendered continuation contradicts empty server payload", async () => {
 	const html = fixture("orders-empty-nextdata-synthetic.html").replace(
 		"</main>",

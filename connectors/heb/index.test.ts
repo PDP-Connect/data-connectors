@@ -51,6 +51,7 @@ import {
 	emitOrderItemsCoverage,
 	emitOrdersCoverage,
 	fetchOrderDetail,
+	findPriorOrdersEvidence,
 	HEB_HYDRATION_WAIT_MAX_MS,
 	HEB_HYDRATION_WAIT_MIN_MS,
 	HEB_ORDER_RETENTION_FLOOR_DAYS,
@@ -66,7 +67,6 @@ import {
 	type OrderItemsCoverage,
 	type OrdersCoverage,
 	priorOrdersAreBeyondRetention,
-	priorOrdersEvidenceFromState,
 	processListOrder,
 	type RepairDeps,
 	type RunFlags,
@@ -2595,11 +2595,11 @@ test("classifyEmptyListPage: prior orders do not relabel a page that never claim
 	);
 });
 
-test("priorOrdersEvidenceFromState: a committed orders checkpoint is what arms the guard", () => {
+test("findPriorOrdersEvidence: a committed orders checkpoint is what arms the guard", () => {
 	// Pins the checkpoint-to-evidence link that collect() depends on. Without
 	// this test, hardcoding `hasPriorOrders: false` in collect() would disarm
 	// the guard for every connection while every other test still passed.
-	assert.deepEqual(priorOrdersEvidenceFromState({ checkpoint: "2026-08-17" }), {
+	assert.deepEqual(findPriorOrdersEvidence({ checkpoint: "2026-08-17" }, []), {
 		hasPriorOrders: true,
 		// The checkpoint date rides along so the retention exception can ask how
 		// OLD the prior evidence is, not merely whether it exists.
@@ -2608,7 +2608,7 @@ test("priorOrdersEvidenceFromState: a committed orders checkpoint is what arms t
 	// A never-collected connection stores no checkpoint at all. `exactOptional
 	// PropertyTypes` makes an explicitly-undefined checkpoint unrepresentable,
 	// so the absent-property case is the only "no prior orders" shape there is.
-	assert.deepEqual(priorOrdersEvidenceFromState({}), {
+	assert.deepEqual(findPriorOrdersEvidence({}, []), {
 		hasPriorOrders: false,
 		newestPriorOrderDate: undefined,
 	});
@@ -2774,18 +2774,18 @@ test("priorOrdersAreBeyondRetention: the floor is a strict boundary measured in 
 	);
 });
 
-test("priorOrdersEvidenceFromState: the checkpoint date is carried, not just its existence", () => {
+test("findPriorOrdersEvidence: the checkpoint date is carried, not just its existence", () => {
 	// The retention exception is only reachable if the checkpoint DATE survives
 	// the state->evidence hop. A mutation dropping the date here would disarm the
 	// exception for every connection while the pure classifier tests still passed.
 	assert.deepEqual(
-		priorOrdersEvidenceFromState({ checkpoint: AGED_OUT_CHECKPOINT }),
+		findPriorOrdersEvidence({ checkpoint: AGED_OUT_CHECKPOINT }, []),
 		{
 			hasPriorOrders: true,
 			newestPriorOrderDate: AGED_OUT_CHECKPOINT,
 		},
 	);
-	assert.deepEqual(priorOrdersEvidenceFromState({}), {
+	assert.deepEqual(findPriorOrdersEvidence({}, []), {
 		hasPriorOrders: false,
 		newestPriorOrderDate: undefined,
 	});

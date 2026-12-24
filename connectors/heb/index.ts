@@ -1081,6 +1081,10 @@ async function extractAndShapeCheckOrders(
 		if (parsed.success) {
 			orders.push({ ...(parsed.data as ListPageOrder), source: r.source });
 		} else {
+			const issues = parsed.error.issues.map((issue) => ({
+				code: issue.code,
+				field: issue.path.join("."),
+			}));
 			await emit({
 				type: "SKIP_RESULT",
 				stream: "orders",
@@ -1089,8 +1093,10 @@ async function extractAndShapeCheckOrders(
 					action: "retry_on_connector_upgrade",
 					retryable: false,
 				},
-				message: `list card ${r.orderId}: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
-				diagnostics: { card: r, issues: parsed.error.issues, source: r.source },
+				// Field names and issue codes only: the card holds the owner's
+				// address, store and total, and an issue can quote its value.
+				message: `list card: ${issues.map((i) => `${i.field}: ${i.code}`).join("; ")}`,
+				diagnostics: { issues, source: r.source },
 			});
 		}
 	}
@@ -1205,16 +1211,16 @@ interface EmptyListPageClassification {
  * What this connection already knows about its own order history, threaded
  * explicitly into the otherwise-pure empty-page classifier.
  *
- * `hasPriorOrders` is true when a prior run committed an `orders` checkpoint —
- * the in-connector proof that H-E-B once listed orders for this account. It is
- * durable evidence about the CONNECTION, which no single page render can
- * retract.
+ * `hasPriorOrders` is true when a prior run committed an `orders` checkpoint or
+ * left an order's items pending — the in-connector proof that H-E-B once listed
+ * orders for this account. It is durable evidence about the CONNECTION, which no
+ * single page render can retract.
  */
 export interface PriorOrdersEvidence {
 	hasPriorOrders: boolean;
 	/**
-	 * The `orders` checkpoint date (`YYYY-MM-DD`) behind `hasPriorOrders`, when
-	 * there is one — the newest order date this connection ever recorded.
+	 * The newest order date (`YYYY-MM-DD`) behind `hasPriorOrders`, when every
+	 * piece of that evidence carries one.
 	 *
 	 * Carried so the classifier can ask HOW OLD the prior evidence is, not merely
 	 * whether it exists. Absent/unparseable is treated as "age unknown", which
@@ -1230,8 +1236,8 @@ export interface PriorOrdersEvidence {
  *
  * Pure, and deliberately strict in the safe direction — it answers "yes" only on
  * positive proof of age:
- *   - no checkpoint date, or one that does not parse -> NO (age unknown)
- *   - a checkpoint newer than the floor              -> NO (still in-window)
+ *   - no newest date, or one that does not parse -> NO (age unknown)
+ *   - a date newer than the floor                -> NO (still in-window)
  * Both fall through to the escalating branch. The only way to reach `true` is a
  * parseable date strictly older than the floor.
  */
@@ -1299,10 +1305,10 @@ export function classifyEmptyListPage(
 		return { action: "abort", reason: "source_auth_or_challenge" };
 	}
 	// A connection that has already collected orders can never prove itself
-	// empty. `hasPriorOrders` is this connection's own prior `orders` checkpoint
-	// — durable evidence that H-E-B previously listed orders for this account —
-	// threaded in explicitly by `collect()` rather than read from ambient state,
-	// so this branch stays pure and unit-testable.
+	// empty. `hasPriorOrders` is this connection's own durable evidence that
+	// H-E-B previously listed orders for this account, threaded in explicitly by
+	// `collect()` rather than read from ambient state, so this branch stays pure
+	// and unit-testable.
 	//
 	// Without this check, a connection holding 41 orders could complete a run as
 	// "succeeded, considered:0, covered:0, checkpoint committed", replacing a
@@ -2642,22 +2648,34 @@ export interface OrdersStateShape {
 }
 
 /**
- * Derive the prior-orders evidence from this connection's stored `orders`
- * state.
+ * What this connection already knows about earlier orders, from the two things
+ * the host hands back at the start of a run.
  *
- * Any committed checkpoint counts, including one recorded by a run that
- * emitted no new records: the checkpoint's existence is the claim that H-E-B
- * once listed orders for this account.
+ * - The committed `orders` checkpoint. Its existence is the claim that H-E-B
+ *   once listed orders for this account, and it is the newest order date
+ *   recorded (`buildOrdersStateCursor`).
+ * - The pending `order_items` gaps, one per listed order whose items were not
+ *   proven complete. The host commits no checkpoint for a list whose end was
+ *   not proven, so for most accounts these are the only evidence there is.
+ *
+ * The newest date is what the retention window is tested against. One gap
+ * without a date leaves the age unknown.
  */
-export function priorOrdersEvidenceFromState(ordersState: {
-	checkpoint?: string;
-}): PriorOrdersEvidence {
+export function findPriorOrdersEvidence(
+	ordersState: Pick<OrdersStateShape, "checkpoint">,
+	detailGaps: BrowserCollectContext["detailGaps"],
+): PriorOrdersEvidence {
+	const orderDates = detailGaps
+		.filter((gap) => gap.stream === "order_items" && gap.status === "pending")
+		.map((gap) => readRecoverableHebOrderDetailGap(gap)?.orderDate);
+	if (ordersState.checkpoint) {
+		orderDates.push(ordersState.checkpoint);
+	}
 	return {
-		hasPriorOrders: Boolean(ordersState.checkpoint),
-		// The checkpoint IS the newest order date this connection ever recorded
-		// (`buildOrdersStateCursor` advances it to `newestOrderDate`), so it is the
-		// right age to test the retention window against.
-		newestPriorOrderDate: ordersState.checkpoint,
+		hasPriorOrders: orderDates.length > 0,
+		newestPriorOrderDate: orderDates.includes(undefined)
+			? undefined
+			: orderDates.sort().at(-1),
 	};
 }
 
@@ -3154,12 +3172,11 @@ export const hebConnector: BrowserConnectorConfig = {
 			collectionMode === "full_refresh"
 				? null
 				: resumeBoundary(ordersState.checkpoint);
-		// A committed `orders` checkpoint is this connection's own record that
-		// H-E-B has listed orders for this account before. It is what makes a
-		// later "no order history" page a contradiction to escalate rather than
-		// a result to trust. Read here, next to the checkpoint it derives from,
-		// and passed down explicitly.
-		const priorOrdersEvidence = priorOrdersEvidenceFromState(ordersState);
+		// This connection's own record that H-E-B has listed orders for this
+		// account before. It is what makes a later "no order history" page a
+		// contradiction to escalate rather than a result to trust. Read here,
+		// before gap recovery can settle a gap, and passed down explicitly.
+		const priorOrders = findPriorOrdersEvidence(ordersState, ctx.detailGaps);
 
 		const ordersFingerprintCursor = wantsOrders
 			? openFingerprintCursor(state.orders, {
@@ -3271,7 +3288,7 @@ export const hebConnector: BrowserConnectorConfig = {
 				deps,
 				flags,
 				boundary,
-				priorOrdersEvidence,
+				priorOrders,
 			);
 		} catch (error) {
 			if (!(error instanceof HebEnumerationUnprovenError)) throw error;
