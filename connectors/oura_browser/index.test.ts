@@ -449,11 +449,38 @@ test("a run that only runs out of its history budget says so with a deferred rea
   assert.equal(skip.reason, "oura_browser_window_deferred");
   assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
   // PageShim keeps the checkpoint only for a `_deferred` skip with no uncovered-inventory counts.
-  assert.deepEqual(Object.keys(skip.diagnostics ?? {}), ["failures"]);
+  assert.equal(skip.diagnostics, undefined);
+  // 2015-01-01 up to the saved 2015-04-01 is 90 days, and today is one more.
+  assert.deepEqual(skip.continuation, {
+    boundary: "days", considered: 91, covered: 91, owner: "runtime", remaining: true, slice_end: 91, slice_start: 0,
+  });
   assert.equal(h.messages.filter(message => message.type === "STATE").length, 1);
 });
 
-test("a budget stop on the desktop host still sets the stream failure latch", async t => {
+test("a history longer than one run is complete after several, with every row once", async t => {
+  t.mock.method(Date, "now", () => Date.parse("2017-09-23T12:00:00Z"));
+  // One row on the first of each month, 2015-01 to 2017-09.
+  const rows = Array.from({ length: 33 }, (_, n) => ({
+    ...replay.daily_readiness[0], id: id(2000 + n),
+    day: new Date(Date.UTC(2015, n, 1)).toISOString().slice(0, 10),
+  }));
+  const got: unknown[] = [];
+  let state: Record<string, unknown> = {};
+  let runs = 0;
+  for (let more = true; more; runs += 1) {
+    assert.ok(runs < 20, "the walk does not end");
+    const h = harness({ streams: ["readiness"], openRange: true, answers: inclusiveWindow(rows), state });
+    await collectOuraBrowser(h.ctx, ACCESS, 5);
+    got.push(...h.records.map(record => record.data.id));
+    more = h.messages.some(message => message.type === "SKIP_RESULT" && message.continuation !== undefined);
+    if (!more) noSkip(h);
+    state = savedReadiness(h);
+  }
+  assert.ok(runs > 2, `${runs} runs`);
+  assert.deepEqual(got, rows.map(row => row.id));
+});
+
+test("a budget stop with days read is no failure on the desktop host; one without still is", async t => {
   t.mock.method(Date, "now", () => Date.parse("2026-09-23T12:00:00Z"));
   const h = harness({ streams: ["readiness"], openRange: true, answers: () => ({ data: [], next_token: null }) });
   const failures: Array<{ stream: string; retryable: unknown }> = [];
@@ -462,8 +489,17 @@ test("a budget stop on the desktop host still sets the stream failure latch", as
     reportStreamFailure: async (stream: string, _message: string, options?: { retryable?: boolean }) => { failures.push({ stream, retryable: options?.retryable }); },
   });
   await collectOuraBrowser(ctx, ACCESS, 3);
-  assert.deepEqual(failures, [{ stream: "readiness", retryable: true }]);
+  assert.deepEqual(failures, []);
   assert.equal(h.messages.filter(message => message.type === "STATE").length, 1);
+  // Today is already read, and no request is left for history: nothing new.
+  const stuck = harness({ streams: ["readiness"], openRange: true, state: savedReadiness(h),
+    answers: () => ({ data: [], next_token: null }) });
+  await collectOuraBrowser(Object.assign(Object.create(stuck.ctx) as BrowserCollectContext, {
+    browserSurface: "desktop" as never, reportStreamFailure: ctx.reportStreamFailure,
+  }), ACCESS, 0);
+  assert.deepEqual(failures, [{ stream: "readiness", retryable: true }]);
+  assert.equal(stuck.messages.some(message => message.type === "STATE"), false);
+  assert.ok(stuck.messages.every(message => message.type !== "SKIP_RESULT" || message.continuation === undefined));
 });
 
 test("a budget stop together with a real read failure stays an unproven enumeration", async t => {

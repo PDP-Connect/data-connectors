@@ -13,6 +13,7 @@ import type {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { validateRecord } from "./schemas.ts";
 import { ensureOuraApiAccess, type OuraApiAccess, probeOuraPortalSession, probeOuraSignInInProgress, readOuraCachedAccess } from "./api-access.ts";
 
@@ -195,6 +196,10 @@ function requestedUtcDay(value: string | undefined): string | undefined {
 
 export function initialStartDate(): string {
   return HISTORY_START;
+}
+
+function daysBetween(from: string, to: string): number {
+  return Math.round((day(to).getTime() - day(from).getTime()) / 86_400_000);
 }
 
 function addDays(value: string, days: number): string {
@@ -493,6 +498,14 @@ export async function collectOuraBrowser(
           // progress and the next run continues from it. The `_deferred` reason is what lets the phone
           // host keep that cursor; every other cause stays an unproven enumeration and drops it.
           const budgetOnly = failures.size === 1 && failures.has("run_budget");
+          const daysRead = daysBetween(historyStart, historyNext) + daysBetween(forwardStart, forwardNext);
+          if (budgetOnly && daysRead > 0) {
+            await ctx.emit(moreToCome({
+              stream, reason: "oura_browser_window_deferred", message, boundary: "days", positionSaved: true, read: daysRead,
+            }));
+            return;
+          }
+          // A budget too small for one whole window read nothing new: the next run would ask for the same days again.
           await ctx.emit({
             type: "SKIP_RESULT", stream, reason: budgetOnly ? "oura_browser_window_deferred" : "inventory_not_proven_complete",
             message,
