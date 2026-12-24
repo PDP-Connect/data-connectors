@@ -721,6 +721,10 @@ test("collectAllStreams: profile stream emits only with complete profile-page en
 	assert.equal(harness.emitted[0]?.data.follower_count, 12);
 	assert.equal(harness.emitted[0]?.data.is_verified, false);
 	assert.equal(harness.skipped.length, 0);
+	// The run says that it read the profile: a host that sees a failed run can
+	// then tell this stream from one the run never reached.
+	const counts = harness.protocolMessages.filter((message) => message.type === "DETAIL_COVERAGE");
+	assert.deepEqual(counts.map((message) => ("considered" in message ? [message.stream, message.considered, message.covered] : [])), [["profile", 1, 1]]);
 });
 
 test("collectAllStreams: missing profile enrichment emits a partial record with a stream gap", async () => {

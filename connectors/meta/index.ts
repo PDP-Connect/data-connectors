@@ -2923,6 +2923,10 @@ export async function collectAllStreams(
 				if (!readableSources || !validProfile || !profileEnrichmentIsComplete(trustedProfileUser)) {
 					await queueInventoryResult(ctx, "profile", validProfile ? 1 : 0, "unproven",
 						"Instagram profile enrichment was incomplete; the emitted profile is a partial record");
+				} else {
+					// Say that the profile was read, so a host can tell it from a
+					// stream that a failed run left silent.
+					await queueInventoryResult(ctx, "profile", 1, "read_to_end");
 				}
 			}
 		}
