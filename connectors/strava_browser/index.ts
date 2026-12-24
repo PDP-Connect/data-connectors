@@ -149,6 +149,15 @@ export interface StravaCollectOptions {
 }
 
 const MAX_DETAIL_ATTEMPTS = 3;
+/** The whole list is read again after this long: a run's first pages show no
+ * edit further back, and no older activity that took a deleted one's place. */
+const LIST_WALK_EVERY_MS = 30 * 86_400_000;
+
+/** True for a time at most `LIST_WALK_EVERY_MS` away, so a wrong clock cannot
+ * put the next walk off for longer. */
+const isRecentWalk = (at: unknown): boolean =>
+	typeof at === "string" &&
+	Math.abs(Date.now() - Date.parse(at)) < LIST_WALK_EVERY_MS;
 
 function chooseDetails(
 	owed: string[],
@@ -180,6 +189,11 @@ interface ActivitiesState {
 	list_complete?: boolean;
 	/** Strava's own count when the list was last known whole. Absent while a row in it is unreadable, so every run reads the whole list until it is not. */
 	list_total?: number;
+	/** When the last read of the whole list began. */
+	list_walked_at?: string;
+	/** A read of the whole list still owed: every page before `page` was read
+	 * since `started_at`, when Strava counted `total` activities. */
+	list_walk?: { page: number; started_at: string; total: number };
 	/** The list row of each known activity, as last saved: a changed one is saved again. */
 	fingerprints?: Record<string, string>;
 	/** Earliest requested full-date represented by known_ids, when range-limited. */
@@ -839,6 +853,7 @@ export async function collectStravaBrowser(
 		// The first list read reports where the page is, and retries.
 	}
 
+	const startedAt = new Date().toISOString();
 	let pageNumber = 1;
 	let pagesRead = 0;
 	let emitted = 0;
@@ -854,8 +869,17 @@ export async function collectStravaBrowser(
 	let advertisedTotal = 0;
 	const sourceIds = new Set<string>();
 	const unreadableSourceIds = new Set<string>();
-	let failure: { reason: CoverageReason; message: string } | null = null;
-	let listFinished = false;
+	type Stop = { reason: CoverageReason; message: string };
+	let failure = null as Stop | null;
+	/** Why the list could not be read past the pages that show what is new. */
+	let interrupted = null as Stop | null;
+	let knownReached = false;
+	let reachedEnd = false;
+	let resumed = false;
+	const stopList = (stop: Stop): void => {
+		if (knownReached) interrupted = stop;
+		else failure = stop;
+	};
 	let gearLookupPromise: Promise<GearLookup> | null = null;
 	const modelsById = new Map<string, unknown>();
 	const listed: Array<{
@@ -865,6 +889,9 @@ export async function collectStravaBrowser(
 	const newlyListed: typeof listed = [];
 	/** New or changed since it was last saved: its details are owed. */
 	const toDetail: typeof listed = [];
+	/** Edited in Strava since they were last saved. */
+	const changed = new Set<string>();
+	const savedIds = new Set<string>();
 	const gearUnresolvedReasons: Record<string, number> = {};
 	const resolveGearName = async (gearId: string): Promise<GearResolution> => {
 		gearLookupPromise ??= fetchGearNames(ctx.page);
@@ -876,149 +903,159 @@ export async function collectStravaBrowser(
 		return name ? { name } : { name: null, reason: "gear_id_unmatched" };
 	};
 
-	while (true) {
-		if (pagesRead > 0) {
-			await delay(pageDelayMs);
-		}
-		const outcome = await fetchPageWithRetry(
-			ctx,
-			pageNumber,
-			rateLimitDelayMs,
-			transientRetryDelayMs,
-		);
-		if (!outcome.ok) {
-			failure = outcome;
-			break;
-		}
-		const parsed = parseTrainingActivitiesPage(outcome.body);
-		if (!parsed.ok) {
-			failure = { reason: "source_unreadable", message: parsed.message };
-			break;
-		}
-		pagesRead += 1;
-		advertisedTotal = Math.max(advertisedTotal, parsed.total);
-		if (parsed.models.length === 0) {
-			if (sourceIds.size + unreadableSourceIds.size < advertisedTotal) {
-				failure = {
-					reason: "collection_interrupted",
-					message:
-						"Strava ended the activity list before all reported activities were read.",
-				};
-			} else {
-				listFinished = true;
+	/** How many of the listed activities the pages read so far account for. */
+	const listPosition = (onPage: number): number =>
+		resumed
+			? (pageNumber - 1) * PER_PAGE + onPage
+			: sourceIds.size + unreadableSourceIds.size;
+	/** Reads on until `enough`, the end of the list or a page it cannot read. */
+	const readList = async (enough: () => boolean): Promise<void> => {
+		while (true) {
+			if (pagesRead > 0) {
+				await delay(pageDelayMs);
 			}
-			break;
-		}
-		const records = parsed.models.map((model) => ({
-			model,
-			record: buildActivityRecord(model),
-		}));
-		const previousTraversedCount = sourceIds.size + unreadableSourceIds.size;
-		let pageHasKnown = false;
-		for (const { model, record } of records) {
-			if (!record) {
-				unreadable += 1;
-				const id = activityModelId(model);
-				if (id === null) unidentified += 1;
-				else if (!sourceIds.has(id)) unreadableSourceIds.add(id);
+			const outcome = await fetchPageWithRetry(
+				ctx,
+				pageNumber,
+				rateLimitDelayMs,
+				transientRetryDelayMs,
+			);
+			if (!outcome.ok) {
+				stopList(outcome);
+				return;
+			}
+			const parsed = parseTrainingActivitiesPage(outcome.body);
+			if (!parsed.ok) {
+				stopList({ reason: "source_unreadable", message: parsed.message });
+				return;
+			}
+			pagesRead += 1;
+			advertisedTotal = Math.max(advertisedTotal, parsed.total);
+			if (parsed.models.length === 0) {
+				reachedEnd = listPosition(0) >= advertisedTotal;
+				if (!reachedEnd) {
+					stopList({
+						reason: "collection_interrupted",
+						message:
+							"Strava ended the activity list before all reported activities were read.",
+					});
+				}
+				return;
+			}
+			const records = parsed.models.map((model) => ({
+				model,
+				record: buildActivityRecord(model),
+			}));
+			const previousTraversedCount = sourceIds.size + unreadableSourceIds.size;
+			let pageHasKnown = false;
+			for (const { model, record } of records) {
+				if (!record) {
+					unreadable += 1;
+					const id = activityModelId(model);
+					if (id === null) unidentified += 1;
+					else if (!sourceIds.has(id)) unreadableSourceIds.add(id);
+					continue;
+				}
+				// Count source IDs before consent filtering; never use an excluded row as the known boundary.
+				if (sourceIds.has(record.id)) continue;
+				sourceIds.add(record.id);
+				unreadableSourceIds.delete(record.id);
+				// The runtime's rule for the consent field start_date_local, applied
+				// here too so the coverage record describes the records the run keeps.
+				// An activity with no local day cannot be placed in the range.
+				if (timeRange && record.start_date_local === null) {
+					unplaced += 1;
+					continue;
+				}
+				const inRequestedRange =
+					!timeRange ||
+					!isOutsideTimeRange(timeRange, record.start_date_local, "date");
+				if (!inRequestedRange) {
+					continue;
+				}
+				modelsById.set(record.id, model);
+				listed.push({ model, record });
+				const rowChanged = rows.shouldEmit({
+					...record,
+					gear_id: activityGearId(model),
+				});
+				if (!priorKnownIds.has(record.id)) {
+					newlyListed.push({ model, record });
+					toDetail.push({ model, record });
+					continue;
+				}
+				pageHasKnown = true;
+				// Without a prior row there is nothing to compare: it is the baseline.
+				if (rowChanged && rows.priorFingerprint(record.id) !== undefined) {
+					toDetail.push({ model, record });
+					changed.add(record.id);
+					// Still owed, it keeps its count of failed tries.
+					if (!debt.has(record.id)) unavailable.delete(record.id);
+				}
+			}
+			// A malformed row with a trusted ID can occupy a list position but
+			// cannot prove coverage. One overlapping page can add no new IDs.
+			const traversedCount = sourceIds.size + unreadableSourceIds.size;
+			if (traversedCount === previousTraversedCount) {
+				consecutiveNoProgress += 1;
+				if (traversedCount === 0 || consecutiveNoProgress >= 2) {
+					stopList({
+						reason: "collection_interrupted",
+						message:
+							traversedCount === 0
+								? "Strava returned an activity page without new usable activity identifiers."
+								: "Strava returned consecutive activity pages without new usable activity identifiers.",
+					});
+					return;
+				}
+				// A duplicate page is not evidence of reaching an incremental boundary.
+				pageNumber += 1;
 				continue;
 			}
-			// Count source IDs before consent filtering; never use an excluded row as the known boundary.
-			if (sourceIds.has(record.id)) continue;
-			sourceIds.add(record.id);
-			unreadableSourceIds.delete(record.id);
-			// The runtime's rule for the consent field start_date_local, applied
-			// here too so the coverage record describes the records the run keeps.
-			// An activity with no local day cannot be placed in the range.
-			if (timeRange && record.start_date_local === null) {
-				unplaced += 1;
-				continue;
-			}
-			const inRequestedRange =
-				!timeRange ||
-				!isOutsideTimeRange(timeRange, record.start_date_local, "date");
-			if (!inRequestedRange) {
-				continue;
-			}
-			modelsById.set(record.id, model);
-			listed.push({ model, record });
-			const rowChanged = rows.shouldEmit({
-				...record,
-				gear_id: activityGearId(model),
+			consecutiveNoProgress = 0;
+			await ctx.emit({
+				type: "PROGRESS",
+				stream: ACTIVITIES_STREAM,
+				message: `Strava activity list page ${pageNumber} read`,
+				count: listed.length,
+				...(parsed.total > 0 ? { total: parsed.total } : {}),
 			});
-			if (!priorKnownIds.has(record.id)) {
-				newlyListed.push({ model, record });
-				toDetail.push({ model, record });
-				continue;
-			}
-			pageHasKnown = true;
-			// Without a prior row there is nothing to compare: it is the baseline.
-			if (rowChanged && rows.priorFingerprint(record.id) !== undefined) {
-				toDetail.push({ model, record });
-				unavailable.delete(record.id);
-				retryCounts.delete(record.id);
-			}
-		}
-		// A malformed row with a trusted ID can occupy a list position but
-		// cannot prove coverage. One overlapping page can add no new IDs.
-		const traversedCount = sourceIds.size + unreadableSourceIds.size;
-		if (traversedCount === previousTraversedCount) {
-			consecutiveNoProgress += 1;
-			if (traversedCount === 0 || consecutiveNoProgress >= 2) {
-				failure = {
-					reason: "collection_interrupted",
-					message:
-						traversedCount === 0
-							? "Strava returned an activity page without new usable activity identifiers."
-							: "Strava returned consecutive activity pages without new usable activity identifiers.",
-				};
-				break;
-			}
-			// A duplicate page is not evidence of reaching an incremental boundary.
+			knownReached ||= !fullListWalk && pageHasKnown;
+			reachedEnd = listPosition(parsed.models.length) >= advertisedTotal;
+			if (reachedEnd || enough()) return;
 			pageNumber += 1;
-			continue;
 		}
-		consecutiveNoProgress = 0;
-		await ctx.emit({
-			type: "PROGRESS",
-			stream: ACTIVITIES_STREAM,
-			message: `Strava activity list page ${pageNumber} read`,
-			count: listed.length,
-			...(parsed.total > 0 ? { total: parsed.total } : {}),
-		});
-		if (failure) break;
-		const detailTargets = wasInventoryComplete
-			? chooseDetails(
-					orderedBacklog,
-					freshIds(fullRefresh ? listed : toDetail),
-					maxDetails,
-				)
-			: [];
-		const detailTargetsFound = detailTargets.every((id) => modelsById.has(id));
-		// The known activities start here, and the total has grown by the new ones
-		// alone. Any other total: one was added further back, or removed.
-		const reachedKnown =
-			!fullListWalk &&
-			pageHasKnown &&
-			advertisedTotal === (stored.list_total ?? 0) + newlyListed.length;
-		if (
-			(reachedKnown && detailTargetsFound) ||
-			traversedCount >= advertisedTotal
-		) {
-			listFinished = true;
-			break;
-		}
-		pageNumber += 1;
-	}
-	// Inventory completion is independent from a later detail/gear failure.
-	// A row Strava gave an id is accounted for, and reported when unreadable; a
-	// list of nothing but unreadable rows is a changed shape, not a read list.
-	const listComplete =
-		listFinished &&
-		!failure &&
-		unidentified === 0 &&
-		(unreadable === 0 || sourceIds.size > 0) &&
-		unplaced === 0;
+	};
+
+	// First the pages that show what is new, and those with the details owed.
+	await readList(
+		() =>
+			knownReached &&
+			(!wasInventoryComplete ||
+				chooseDetails(orderedBacklog, freshIds(toDetail), maxDetails).every(
+					(id) => modelsById.has(id),
+				)),
+	);
+	const listFailed = failure !== null;
+	if (interrupted?.reason === "sign_in_required") failure = interrupted;
+	// The rest of the list is owed when the last whole read is too old or was
+	// stopped, or when the total did not grow by the new activities alone: one
+	// was added further back, or removed.
+	const walkDue =
+		stored.list_walk !== undefined || !isRecentWalk(stored.list_walked_at);
+	const totalFits = (): boolean =>
+		advertisedTotal === (stored.list_total ?? 0) + newlyListed.length;
+	let walkOwed =
+		!(reachedEnd || listFailed) &&
+		(interrupted !== null || walkDue || !totalFits());
+	// New activities push the others to later pages, so the saved page still
+	// follows the ones read. After any other change the walk starts again.
+	const resume =
+		stored.list_walk &&
+		isRecentWalk(stored.list_walk.started_at) &&
+		stored.list_walk.total + newlyListed.length === advertisedTotal
+			? stored.list_walk
+			: null;
 
 	// Also when nothing was listed: a streaming host would otherwise store an
 	// empty `{ activities }` for a list it could not read (sign-in, HTML, a new
@@ -1032,30 +1069,22 @@ export async function collectStravaBrowser(
 
 	// A changed activity is saved once, with its details: its summary alone would
 	// blank the details already saved. A host that reads no details has none.
-	const summaryRecords = fullRefresh
-		? listed
-		: maxDetails > 0
-			? newlyListed
-			: toDetail;
-	for (const { record } of summaryRecords) {
-		await ctx.emitRecord(ACTIVITIES_STREAM, { ...record });
-		emitted += 1;
-		const instant = startInstant(record);
-		earliest = earlier(earliest, instant);
-		latest = later(latest, instant);
-	}
+	let summaryRecords = 0;
+	const saveSummaries = async (entries: typeof listed): Promise<void> => {
+		for (const { record } of entries) {
+			await ctx.emitRecord(ACTIVITIES_STREAM, { ...record });
+			savedIds.add(record.id);
+			summaryRecords += 1;
+			emitted += 1;
+			const instant = startInstant(record);
+			earliest = earlier(earliest, instant);
+			latest = later(latest, instant);
+		}
+	};
+	await saveSummaries(
+		fullRefresh ? listed : maxDetails > 0 ? newlyListed : toDetail,
+	);
 
-	const fresh = freshIds(fullRefresh ? listed : toDetail);
-	let pendingIds = [...backlog, ...fresh];
-	const knownIds = new Set(priorKnownIds);
-	for (const { record } of listed) knownIds.add(record.id);
-
-	// The initial inventory run only emits summaries. Start detail work after
-	// Desktop has committed that complete inventory and its queue checkpoint.
-	const canBackfill = wasInventoryComplete && !failure && maxDetails > 0;
-	const detailCandidates = canBackfill
-		? chooseDetails(orderedBacklog, fresh, maxDetails)
-		: [];
 	const completedDetails = new Set<string>();
 	let newlyUnavailable = 0;
 	const defer = (id: string) => {
@@ -1069,12 +1098,18 @@ export async function collectStravaBrowser(
 			newlyUnavailable += 1;
 		}
 	};
-	if (canBackfill) {
-		for (const id of detailCandidates) {
+	const saveDetails = async (ids: string[]): Promise<void> => {
+		for (const id of ids) {
 			const model = modelsById.get(id);
 			if (model === undefined) {
 				// A bounded inventory may have excluded this model by date.
-				if (listComplete && !timeRange && !sourceIds.has(id)) defer(id);
+				if (
+					reachedEnd &&
+					unidentified === 0 &&
+					!timeRange &&
+					!sourceIds.has(id)
+				)
+					defer(id);
 				continue;
 			}
 			if (detailAttempts > 0) await delay(activityDelayMs);
@@ -1083,7 +1118,9 @@ export async function collectStravaBrowser(
 				model,
 				id,
 				resolveGearName,
-				(retryCounts.get(id) ?? 0) + 1 >= MAX_DETAIL_ATTEMPTS,
+				// An edited one has its gear saved: null would take its place.
+				!changed.has(id) &&
+					(retryCounts.get(id) ?? 0) + 1 >= MAX_DETAIL_ATTEMPTS,
 			);
 			detailAttempts += 1;
 			if (detail.gearReason) {
@@ -1105,6 +1142,7 @@ export async function collectStravaBrowser(
 			const record = buildActivityRecord(model);
 			if (!record) continue;
 			await ctx.emitRecord(ACTIVITIES_STREAM, { ...record, ...detail.fields });
+			savedIds.add(id);
 			if (detail.gearUnread) {
 				defer(id);
 			} else {
@@ -1117,16 +1155,74 @@ export async function collectStravaBrowser(
 			earliest = earlier(earliest, instant);
 			latest = later(latest, instant);
 		}
+	};
+	// The initial inventory run only emits summaries. Start detail work after
+	// Desktop has committed that complete inventory and its queue checkpoint.
+	const canBackfill = wasInventoryComplete && maxDetails > 0;
+	if (canBackfill && !failure) {
+		await saveDetails(
+			chooseDetails(
+				// Behind a page Strava refuses, owed details must not take the turn
+				// of those within reach.
+				interrupted
+					? orderedBacklog.filter((id) => modelsById.has(id))
+					: orderedBacklog,
+				freshIds(fullRefresh ? listed : toDetail),
+				maxDetails,
+			),
+		);
 	}
-	// Keep cursor order for old readers; attempts let healthy debt go first.
-	pendingIds = pendingIds.filter(
-		(id) => !completedDetails.has(id) && !unavailable.has(id),
+	// What is new is saved. Now the rest of the list, from the page the last run
+	// reached.
+	if (walkOwed && !interrupted && !failure) {
+		const next = pageNumber + 1;
+		pageNumber = Math.max(next, resume?.page ?? next);
+		resumed = pageNumber > next;
+		const foundBefore = newlyListed.length;
+		const owedBefore = toDetail.length;
+		await readList(() => !walkDue && totalFits());
+		const stop = interrupted as Stop | null;
+		const found = toDetail.slice(owedBefore);
+		await saveSummaries(
+			maxDetails > 0 ? newlyListed.slice(foundBefore) : found,
+		);
+		if (stop === null) {
+			walkOwed = false;
+			if (canBackfill) {
+				await saveDetails(
+					chooseDetails([], freshIds(found), maxDetails - detailAttempts),
+				);
+			}
+		} else if (stop.reason === "sign_in_required") {
+			failure = stop;
+		}
+	}
+	// The saved position is right as far as it goes when every row on the pages
+	// read has an id: the rest of the list is owed, and noted. A row Strava gave
+	// an id is accounted for, and reported when unreadable; a list of nothing but
+	// unreadable rows is a changed shape, not a read list.
+	const positionKnown =
+		!listFailed &&
+		unidentified === 0 &&
+		(unreadable === 0 || sourceIds.size > 0) &&
+		unplaced === 0;
+	const listComplete = positionKnown && !walkOwed;
+	const knownIds = new Set(priorKnownIds);
+	for (const { record } of listed) knownIds.add(record.id);
+	const walkPage = Math.max(
+		interrupted ? pageNumber : pageNumber + 1,
+		resume?.page ?? 0,
 	);
+	// Keep cursor order for old readers; attempts let healthy debt go first.
+	const pendingIds = [
+		...backlog,
+		...freshIds(fullRefresh ? listed : toDetail),
+	].filter((id) => !completedDetails.has(id) && !unavailable.has(id));
 
 	const unreadableMessage = `${unreadable} ${unreadable === 1 ? "activity" : "activities"} in the Strava list had no usable id, start time or local start day.`;
 	// Details a later run will fetch come first: only that skip keeps the saved
 	// position on every host.
-	if (failure || (unreadable > 0 && pendingIds.length === 0)) {
+	if (failure || (unreadable > 0 && pendingIds.length === 0 && !walkOwed)) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream: ACTIVITIES_STREAM,
@@ -1157,24 +1253,38 @@ export async function collectStravaBrowser(
 		});
 	} else if (
 		maxDetails > 0 &&
-		(pendingIds.length > 0 || unavailable.size > 0)
+		(pendingIds.length > 0 || unavailable.size > 0 || walkOwed)
 	) {
 		// Owed details that a later run will fetch are a deferred skip: the phone
 		// host keeps a skipped stream's cursor only for a `_deferred` reason with a
 		// retry-by-runtime hint and no uncovered counts. Details given up on after
 		// MAX_DETAIL_ATTEMPTS, with nothing left to fetch, are not a later run's work.
-		const deferred = pendingIds.length > 0;
+		const deferred = pendingIds.length > 0 || walkOwed;
+		const owedMessages = [
+			...(pendingIds.length > 0
+				? ["Some Strava activity details still need to be collected."]
+				: []),
+			...(walkOwed
+				? [
+						`The older part of your Strava list still has to be checked for changes; the next run goes on from page ${walkPage}.${interrupted ? ` ${interrupted.message}` : ""}`,
+					]
+				: []),
+			...(unreadable > 0 ? [unreadableMessage] : []),
+		];
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream: ACTIVITIES_STREAM,
-			reason: deferred
-				? "strava_browser_details_deferred"
-				: "records_unreadable",
+			reason:
+				pendingIds.length > 0
+					? "strava_browser_details_deferred"
+					: walkOwed
+						? "strava_browser_list_deferred"
+						: "records_unreadable",
 			...(deferred
 				? { recovery_hint: { action: "retry_by_runtime", retryable: true } }
 				: {}),
 			message: deferred
-				? `Some Strava activity details still need to be collected.${unreadable > 0 ? ` ${unreadableMessage}` : ""}`
+				? owedMessages.join(" ")
 				: "Some Strava activity details could not be collected.",
 			diagnostics: {
 				...(unreadable > 0 ? { unreadable } : {}),
@@ -1214,9 +1324,37 @@ export async function collectStravaBrowser(
 		...(unavailable.size > 0
 			? { unavailable_detail_ids: [...unavailable] }
 			: {}),
-		list_complete: listComplete,
-		...(unreadable === 0 ? { list_total: advertisedTotal } : {}),
-		fingerprints: rows.toState(),
+		list_complete: true,
+		...(unreadable > 0
+			? {}
+			: !walkOwed
+				? { list_total: advertisedTotal }
+				: stored.list_total === undefined
+					? {}
+					: { list_total: stored.list_total + newlyListed.length }),
+		...(reachedEnd
+			? { list_walked_at: resumed && resume ? resume.started_at : startedAt }
+			: stored.list_walked_at
+				? { list_walked_at: stored.list_walked_at }
+				: {}),
+		...(walkOwed
+			? {
+					list_walk: {
+						page: walkPage,
+						started_at: resume?.started_at ?? startedAt,
+						total: advertisedTotal,
+					},
+				}
+			: {}),
+		// An edit not saved yet keeps its old row, so the next run sees it again.
+		fingerprints: {
+			...rows.toState(),
+			...Object.fromEntries(
+				[...changed]
+					.filter((id) => !savedIds.has(id))
+					.map((id) => [id, rows.priorFingerprint(id) ?? ""]),
+			),
+		},
 		requested_since: requestedSince,
 	};
 	const requestedFrom = timeRange?.since ?? "none";
@@ -1235,7 +1373,7 @@ export async function collectStravaBrowser(
 		status: coverageStatus,
 		pages_read: pagesRead,
 		unreadable,
-		summary_records: summaryRecords.length,
+		summary_records: summaryRecords,
 		details_updated: detailsUpdated,
 		details_deferred: detailsDeferred,
 		details_pending: pendingIds.length,
@@ -1261,11 +1399,13 @@ export async function collectStravaBrowser(
 				? `Finished reading Strava activities: ${emitted} saved. Some activity details still need to be collected.`
 				: unavailable.size > 0
 					? `Finished reading Strava activities: ${emitted} saved. Some activity details could not be collected.`
-					: `Finished reading Strava activities: ${emitted} saved`,
+					: walkOwed
+						? `Finished reading Strava activities: ${emitted} saved. The older part of the list still has to be checked for changes.`
+						: `Finished reading Strava activities: ${emitted} saved`,
 	});
-	// An incomplete list keeps the prior cursor. After a complete list,
-	// detail interruptions can still checkpoint the retry queue.
-	if (listComplete) {
+	// A list that shows not even what is new keeps the prior cursor. Otherwise
+	// owed details and an owed walk are checkpointed for the next run.
+	if (positionKnown) {
 		await ctx.emit({ type: "STATE", stream: ACTIVITIES_STREAM, cursor });
 	}
 }

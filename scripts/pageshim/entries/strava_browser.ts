@@ -58,6 +58,8 @@ function compactCursor(cursor: unknown): unknown {
 		known_ids: _knownIds,
 		fingerprints: _fingerprints,
 		list_total: _listTotal,
+		list_walked_at: _listWalkedAt,
+		list_walk: _listWalk,
 		pending_detail_ids: _pendingIds,
 		pending_detail_order: _pendingOrder,
 		detail_attempts: _detailAttempts,

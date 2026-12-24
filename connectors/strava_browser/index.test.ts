@@ -555,6 +555,7 @@ test("incremental discovery emits new summaries and stops at a known boundary", 
 			pending_detail_ids: [],
 			list_complete: true,
 			list_total: 3,
+			list_walked_at: new Date().toISOString(),
 			requested_since: null,
 		},
 	});
@@ -566,9 +567,11 @@ test("incremental discovery emits new summaries and stops at a known boundary", 
 		[...new Set(h.of("activities").map((a) => a.id))],
 		["90000000005", "90000000004"],
 	);
-	const { fingerprints, ...cursor } = h.cursor() as {
+	const { fingerprints, list_walked_at, ...cursor } = h.cursor() as {
 		fingerprints: Record<string, string>;
+		list_walked_at: string;
 	};
+	assert.ok(Date.now() - Date.parse(list_walked_at) < 60_000);
 	assert.deepEqual(Object.keys(fingerprints).sort(), [
 		"90000000003",
 		"90000000004",
@@ -695,6 +698,159 @@ test("an activity edited in Strava is saved again with its details", async () =>
 		collectStravaBrowser(again.ctx, FAST),
 	);
 	assert.deepEqual(again.of("activities"), []);
+});
+
+/** The position as it would be this many days later. */
+function daysLater(cursor: unknown, days: number): unknown {
+	const state = cursor as { list_walked_at: string };
+	const at = Date.parse(state.list_walked_at) - days * 86_400_000;
+	return { ...state, list_walked_at: new Date(at).toISOString() };
+}
+
+test("an older activity that took a deleted one's place is found when the last whole read is a month old", async () => {
+	const state = await settle(syntheticActivityPages(60));
+	const replaced = editedPages(60, (models) => {
+		models[45] = {
+			...models[45],
+			id: 95000000001,
+			start_time: "2026-09-22T12:15:30Z",
+		};
+	});
+	const run = async (cursor: unknown) => {
+		const log: string[] = [];
+		const h = harness(BOTH, { activities: cursor });
+		await withStrava(listFetcher(replaced, log), () =>
+			collectStravaBrowser(h.ctx, FAST),
+		);
+		return { h, pages: log.length };
+	};
+	const soon = await run(state);
+	assert.deepEqual([soon.pages, soon.h.of("activities")], [1, []]);
+	const later = await run(daysLater(soon.h.cursor(), 31));
+	assert.deepEqual(
+		[...new Set(later.h.of("activities").map((record) => record.id))],
+		["95000000001"],
+	);
+	assert.equal(later.pages, 3);
+	const next = await run(later.h.cursor());
+	assert.deepEqual([next.pages, next.h.of("activities")], [1, []]);
+});
+
+test("a page Strava refuses holds back only the rest of the list, which goes on from there", async () => {
+	const {
+		list_total: _total,
+		list_walked_at: _at,
+		...old
+	} = (await settle(syntheticActivityPages(140))) as Record<string, unknown>;
+	// Two new ones on top; the old position has no total, so the whole list is owed.
+	const pages = syntheticActivityPages(142);
+	const run = async (cursor: unknown, refused: boolean) => {
+		const log: number[] = [];
+		const h = harness(BOTH, { activities: cursor });
+		const list = listFetcher(pages);
+		await withStrava(
+			(url, init) => {
+				const page = Number(url.searchParams.get("page"));
+				if (log.at(-1) !== page) log.push(page);
+				return refused && page === 6 ? json("", 429) : list(url, init);
+			},
+			() => collectStravaBrowser(h.ctx, FAST),
+		);
+		return { h, log };
+	};
+	const first = await run(old, true);
+	const details = first.h
+		.of("activities")
+		.filter((record) => record.average_heartrate !== null)
+		.map((record) => record.id);
+	assert.deepEqual(details, ["91000000141", "91000000142"]);
+	assert.deepEqual(first.log, [1, 2, 3, 4, 5, 6]);
+	const skip = first.h.skips()[0] as { reason: string; message: string };
+	assert.equal(skip.reason, "strava_browser_list_deferred");
+	assert.match(skip.message, /goes on from page 6.*HTTP 429/);
+
+	const second = await run(first.h.cursor(), true);
+	assert.deepEqual(second.log, [1, 6], "no page is read twice");
+	assert.deepEqual(second.h.of("activities"), []);
+
+	const third = await run(second.h.cursor(), false);
+	assert.deepEqual(third.log, [1, 6, 7, 8]);
+	const { list_walk, list_total } = third.h.cursor() as {
+		list_walk?: unknown;
+		list_total: number;
+	};
+	assert.deepEqual([list_walk, list_total], [undefined, 142]);
+	assert.deepEqual(third.h.skips(), []);
+});
+
+test("a walk of the whole list finds an edit far back, and starts again when an activity went meanwhile", async () => {
+	const state = await settle(syntheticActivityPages(140));
+	const walk = {
+		...(daysLater(state, 31) as object),
+		list_walk: {
+			page: 6,
+			started_at: new Date().toISOString(),
+			total: 140,
+		},
+	};
+	const run = async (count: number) => {
+		const log: number[] = [];
+		const h = harness(BOTH, { activities: walk });
+		const pages = editedPages(140, (models) => {
+			models[139] = { ...models[139], sport_type: "Hike" };
+			models.splice(50, 140 - count);
+		});
+		await withStrava(
+			(url, init) => {
+				log.push(Number(url.searchParams.get("page")));
+				return listFetcher(pages)(url, init);
+			},
+			() => collectStravaBrowser(h.ctx, FAST),
+		);
+		assert.deepEqual(
+			h.of("activities").map((record) => record.id),
+			["91000000001"],
+		);
+		return log;
+	};
+	assert.deepEqual(await run(140), [1, 6, 7]);
+	assert.deepEqual(await run(139), [1, 2, 3, 4, 5, 6, 7]);
+});
+
+test("an edit whose details fail three times is not lost, and never saved without its details or gear", async () => {
+	const state = await settle(syntheticActivityPages(60));
+	const pages = editedPages(60, (models) => {
+		models[3] = { ...models[3], distance_raw: 7000, bike_id: 987654 };
+	});
+	for (const [bikes, status] of [
+		[GEAR_BIKES, 404],
+		["{}", 200],
+	] as const) {
+		let cursor = state;
+		for (let attempt = 0; attempt < 4; attempt += 1) {
+			const failed = harness(BOTH, { activities: cursor });
+			await withStrava(
+				listFetcher(pages),
+				() => collectStravaBrowser(failed.ctx, FAST),
+				ORIGIN,
+				bikes,
+				() => status,
+			);
+			assert.deepEqual(failed.of("activities"), []);
+			assert.equal(failed.skips().length, 1, "said in every run");
+			cursor = failed.cursor();
+		}
+		const read = harness(BOTH, { activities: cursor });
+		await withStrava(listFetcher(pages), () =>
+			collectStravaBrowser(read.ctx, FAST),
+		);
+		const rows = read.of("activities");
+		assert.deepEqual(
+			rows.map((row) => [row.id, row.distance_m, row.gear]),
+			[["91000000057", 7000, "Synthetic Test Bike"]],
+		);
+		assert.notEqual(rows[0]?.average_heartrate, null);
+	}
 });
 
 test("an activity whose gear list could not be read waits for a run that reads it", async () => {
@@ -1334,6 +1490,7 @@ test("a since moved one day earlier re-walks the full list", async () => {
 					pending_detail_ids: [],
 					list_complete: true,
 					list_total: 5,
+					list_walked_at: new Date().toISOString(),
 					requested_since: requestedSince,
 				},
 			},
