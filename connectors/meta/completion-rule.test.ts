@@ -904,7 +904,10 @@ async function sourceRun(options: {
    ? Promise.resolve(challenge) : evaluate(fn as never, arg as never);
  }) as Page["evaluate"];
  let pending: ((response: Response) => void) | null = null;
- ctx.page.waitForResponse = (() => new Promise<Response>(resolve => { pending = resolve; })) as Page["waitForResponse"];
+ // Only the first page is ever answered: a walk that asks for more times out.
+ let answered = false;
+ ctx.page.waitForResponse = (() => answered ? Promise.reject(new Error("no response"))
+  : new Promise<Response>(resolve => { pending = resolve; })) as Page["waitForResponse"];
  ctx.page.goto = (() => {
   emitNavigation();
   if (options.total !== undefined) emitResponse({
@@ -924,7 +927,7 @@ async function sourceRun(options: {
     ...(options.pageInfo !== undefined ? {page_info: options.pageInfo} : {}),
    }}});
    emitRequest(response.request());
-   pending(response); pending = null;
+   pending(response); pending = null; answered = true;
   }
   return Promise.resolve(null);
  }) as Page["goto"];
@@ -963,6 +966,8 @@ for (const stream of ["posts", "following"] as const) {
 
 for (const {name, count, complete} of [
  {name: "exact per-post like total", count: 1, complete: true},
+ // The declared stream is Instagram's bounded sample, so a smaller sample is
+ // counted but never checkpointed as a full list.
  {name: "sample smaller than like total", count: 2, complete: false},
  {name: "no like total", count: undefined, complete: false},
 ]) {
@@ -971,12 +976,57 @@ for (const {name, count, complete} of [
    pageInfo: {has_next_page: false}, likeCount: count});
   assert.equal(harness.emitted.length, 1);
   assert.equal(harness.emitted[0]?.data.profile_pic_url, "", "retain actual empty source value");
-  assert.equal(harness.protocolMessages.some(m => m.type === "DETAIL_COVERAGE"), complete);
+  assertPlainCounts(harness.protocolMessages, "post_likes", 1);
   assert.equal(harness.protocolMessages.some(m => m.type === "STATE"), complete);
-  assert.equal(harness.protocolMessages.some(m => m.type === "SKIP_RESULT" &&
-   m.reason === "inventory_not_proven_complete"), !complete);
  });
 }
+
+/** One plain count for `stream`: no skip and no whole-stream claim. */
+function assertPlainCounts(messages: readonly unknown[], stream: string, read: number): void {
+ const own = (messages as Array<Record<string, unknown>>).filter(m => m.stream === stream);
+ assert.deepEqual(own.filter(m => m.type === "SKIP_RESULT"), []);
+ const reports = own.filter(m => m.type === "DETAIL_COVERAGE");
+ assert.deepEqual(reports.map(m => [m.considered, m.covered, "whole_stream" in m]), [[read, read, false]]);
+}
+
+// Instagram showed its last page and nothing says a row is missing: counts
+// only, with no checkpoint. Anything else about the walk stays a skip.
+for (const {name, stream, options, plain, reason} of [
+ {name: "posts whose response names no owner", stream: "posts", options: {owner: null, total: 1, pageInfo: {has_next_page: false}}, plain: true},
+ {name: "posts with an unknown total and no owner", stream: "posts", options: {owner: null, pageInfo: {has_next_page: false}}, plain: true},
+ {name: "posts above the profile total", stream: "posts", options: {total: 0, pageInfo: {has_next_page: false}}, plain: true},
+ {name: "posts below the profile total", stream: "posts", options: {total: 2, pageInfo: {has_next_page: false}}, plain: false, reason: "source_total_above_rows_read"},
+ {name: "posts that stopped paging", stream: "posts", options: {total: 2, pageInfo: {has_next_page: true, end_cursor: "next"}}, plain: false, reason: "source_end_not_seen"},
+ {name: "posts without page info", stream: "posts", options: {owner: null, total: 1}, plain: false, reason: "source_end_not_seen"},
+ {name: "posts with an unreadable date", stream: "posts", options: {owner: null, total: 1, nodes: [{id: "p1", taken_at: 1e20}], pageInfo: {has_next_page: false}}, plain: false, reason: "posts_timeline_contradictory"},
+ {name: "likes under posts that stopped paging", stream: "post_likes", options: {total: 2, pageInfo: {has_next_page: true, end_cursor: "next"}}, plain: false, reason: "source_end_not_seen"},
+ {name: "likes with no sample although the post has likes", stream: "post_likes", options: {total: 1, nodes: [{id: "p1", like_count: 3, facepile_top_likers: []}], pageInfo: {has_next_page: false}}, plain: false, reason: "no_liker_sample"},
+ {name: "following above the profile total", stream: "following", options: {total: 0, followingEnd: false}, plain: true},
+ {name: "following below the profile total", stream: "following", options: {total: 2, followingEnd: false}, plain: false, reason: "source_total_above_rows_read"},
+] as const) {
+ test(`read to the source's end: ${name}`, async () => {
+  const harness = await sourceRun({stream, ...options} as Parameters<typeof sourceRun>[0]);
+  assert.equal(harness.protocolMessages.some(m => m.type === "STATE"), false);
+  if (plain) {
+   assert.equal(harness.emitted.length, 1);
+   assertPlainCounts(harness.protocolMessages, stream, 1);
+   return;
+  }
+  assert.equal(harness.protocolMessages.some(m => m.type === "DETAIL_COVERAGE"), false);
+  const skips = harness.protocolMessages.filter(m => m.type === "SKIP_RESULT");
+  assert.deepEqual(skips.map(m => [m.stream, m.reason, isRetryable(m)]), [[stream, "inventory_not_proven_complete", true]]);
+  const diagnostics = (skips[0] as {diagnostics?: {source_reason?: string; enumeration?: Record<string, unknown>}}).diagnostics;
+  assert.equal(diagnostics?.source_reason, reason);
+  assert.equal(typeof diagnostics?.enumeration?.source_end, "boolean");
+ });
+}
+
+test("a run whose lists were read to the end reports no failed stream", async () => {
+ const harness = await sourceRun({stream: "posts", extraStreams: ["post_likes", "following"], owner: null,
+  likeCount: 9, pageInfo: {has_next_page: false}, followingEnd: false});
+ for (const stream of ["posts", "post_likes", "following"]) assertPlainCounts(harness.protocolMessages, stream, 1);
+ assert.equal(harness.protocolMessages.some(m => m.type === "STATE"), false);
+});
 
 for (const completeLooking of [true, false, undefined]) {
  test(`ads stays upsert-only without genuine source evidence: diagnostic=${completeLooking}`, async () => {
@@ -1009,7 +1059,8 @@ for (const stream of ["posts", "following"] as const) {
     assert.equal(harness.emitted.length, owner === null ? 1 : 0);
     const complete = stream === "following" && owner === null && exact;
     assert.equal(harness.protocolMessages.some(m => m.type === "STATE"), complete);
-    assert.equal(harness.protocolMessages.some(m => m.type === "DETAIL_COVERAGE"), complete);
+    // A response that names nobody can be counted, never checkpointed on that alone.
+    assert.equal(harness.protocolMessages.some(m => m.type === "DETAIL_COVERAGE"), owner === null);
    });
   }
  }
@@ -1074,10 +1125,10 @@ test("matching envelope cannot override mismatched media owner", async () => {
  assert.equal(harness.emitted.length, 0);
 });
 
-for (const {name, total, identity, challenge, complete} of [
+for (const {name, total, identity, challenge, complete, counted = complete} of [
  {name: "matching distinct total", total: 1, complete: true},
  {name: "mismatching total", total: 2, complete: false},
- {name: "missing total despite terminal response", complete: false},
+ {name: "missing total despite terminal response", complete: false, counted: true},
  {name: "different user id", total: 1, identity: {user_id: "other"}, complete: false},
  {name: "different user object", total: 1, identity: {user: {id: "other"}}, complete: false},
  {name: "challenge latched", total: 1, challenge: "late" as const, complete: false},
@@ -1087,9 +1138,9 @@ for (const {name, total, identity, challenge, complete} of [
    followingIdentity: identity, challenge, duplicate: true, followingEnd: false});
   assert.equal(harness.emitted.length, identity ? 0 : 1, "only non-conflicting rows retained");
   assert.equal(harness.protocolMessages.some(m => m.type === "STATE"), complete);
-  assert.equal(harness.protocolMessages.some(m => m.type === "DETAIL_COVERAGE"), complete);
+  assert.equal(harness.protocolMessages.some(m => m.type === "DETAIL_COVERAGE"), counted);
   assert.equal(harness.protocolMessages.some(m => m.type === "SKIP_RESULT" &&
-   m.reason === "inventory_not_proven_complete" && isRetryable(m)), !complete && !challenge);
+   m.reason === "inventory_not_proven_complete" && isRetryable(m)), !counted && !challenge);
   assert.equal(harness.sessionFailure !== null, Boolean(challenge));
  });
 }
