@@ -659,6 +659,34 @@ test("ratchet: every unexercised required stream is a deliberate, checked-in ent
 // or the ENVELOPE DERIVATION are broken, independent of whether any one
 // connector currently passes the aggregate gate above.
 
+test("capability: calendar paging proves complete events, but a deferred page is not complete", async () => {
+	const happy = await runAndEvaluate(
+		CONNECTOR_DRIVERS.google_calendar,
+		"events",
+		"google_calendar",
+	);
+	assert.equal(happy.verdict.proven, true);
+	assert.equal(happy.envelope.considered, 2);
+	assert.equal(happy.envelope.covered, 2);
+	const { runCoverageDriver } = await import(
+		"../google_calendar/coverage-driver.ts"
+	);
+	const deferred = await runAndEvaluate(
+		{
+			coveredStreams: ["calendars", "events"],
+			run: () => runCoverageDriver(1),
+		},
+		"events",
+		"google_calendar",
+	);
+	assert.equal(deferred.verdict.proven, false);
+	assert.deepEqual(deferred.envelope.skipped, {
+		reason: "page_budget_deferred",
+	});
+	assert.equal(deferred.envelope.considered, 2);
+	assert.equal(deferred.envelope.covered, 1);
+});
+
 test("capability: Amazon's real emitOrdersCoverage path proves under the shared oracle for a nonzero 'orders' run", async () => {
 	const { envelope, verdict } = await runAndEvaluate(
 		CONNECTOR_DRIVERS.amazon,
