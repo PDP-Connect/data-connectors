@@ -232,6 +232,139 @@ test("photos stream discovers files, matches sidecars, and skips unsupported fil
 	}
 });
 
+test("iPhone, raw and older video types are imported, and the rest is named with counts", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-types-"));
+	try {
+		const photosDir = join(importRoot, "Google Photos", "Photos from 2024");
+		await mkdir(photosDir, { recursive: true });
+		const imported = [
+			"IMG_0001.HEIC",
+			"IMG_0002.heif",
+			"IMG_0003.dng",
+			"IMG_0004.tif",
+			"IMG_0005.TIFF",
+			"IMG_0006.avif",
+			"IMG_0007.mpg",
+			"IMG_0008.mpeg",
+		];
+		const others = [
+			"clip one.MP",
+			"clip two.mp",
+			"notes.txt",
+			"no type",
+			"private name.private words",
+		];
+		await Promise.all(
+			[...imported, ...others].map((name) =>
+				writeFile(join(photosDir, name), name),
+			),
+		);
+
+		const { messages, photos } = await runPhotosImport(importRoot);
+
+		assert.deepEqual(photos.map(({ filename }) => filename).sort(), imported);
+		const skip = skipResults(messages).find(
+			({ reason }) => reason === "photo_file_type_unsupported",
+		);
+		assert.equal(
+			skip?.message,
+			"5 files in your Google Photos export were not imported because their type is not supported: mp (2), other (2), txt (1).",
+		);
+		assert.deepEqual(skip?.diagnostics, {
+			file_types: { mp: 2, other: 2, txt: 1 },
+		});
+		assert.doesNotMatch(JSON.stringify(messages), /private/);
+		assert.ok(
+			messages.some((m) => m.type === "STATE" && m.stream === "photos"),
+			"an unsupported file does not hold the import back",
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("a cut-off history file is reported as damaged, not as missing", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-damaged-"));
+	try {
+		const files: Record<string, string[]> = {
+			location_history: ["Location History", "Records.json"],
+			search_history: ["My Activity", "Search", "MyActivity.json"],
+			youtube_watch_history: [
+				"YouTube and YouTube Music",
+				"history",
+				"watch-history.json",
+			],
+		};
+		await Promise.all(
+			Object.values(files).map(async (path) => {
+				await mkdir(join(importRoot, ...path.slice(0, -1)), {
+					recursive: true,
+				});
+				await writeFile(join(importRoot, ...path), '[{"title":"Watched an inv');
+			}),
+		);
+		const { messages } = await runTakeoutImport(importRoot, Object.keys(files));
+		assert.deepEqual(
+			skipResults(messages)
+				.map(({ stream, reason, message }) => [stream, reason, message])
+				.sort(),
+			Object.keys(files).map((stream) => [
+				stream,
+				"export_file_damaged",
+				"This file is damaged or incomplete. Download the export again.",
+			]),
+		);
+		assert.equal(
+			messages.some((m) => m.type === "STATE" || m.type === "RECORD"),
+			false,
+		);
+		assert.equal(messages.at(-1)?.type, "DONE");
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("the Takeout folder that Google's zip unpacks to is found inside the import folder", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-parent-"));
+	try {
+		const time = "2026-01-15T12:00:00.000Z";
+		const write = async (path: string[], value: unknown) => {
+			await mkdir(join(importRoot, "Takeout", ...path.slice(0, -1)), {
+				recursive: true,
+			});
+			await writeFile(
+				join(importRoot, "Takeout", ...path),
+				Buffer.isBuffer(value) ? value : JSON.stringify(value),
+			);
+		};
+		await write(["Location History", "Records.json"], {
+			locations: [{ timestamp: time, latitudeE7: 1, longitudeE7: 2 }],
+		});
+		await write(
+			["YouTube and YouTube Music", "history", "watch-history.json"],
+			[{ time, title: "Watched an invented video" }],
+		);
+		await write(
+			["My Activity", "Search", "MyActivity.json"],
+			[{ time, title: "Searched for example flowers" }],
+		);
+		await write(["Google Photos", "Trip", "IMG_1.jpg"], TINY_JPEG_A);
+		const streams = [
+			"location_history",
+			"youtube_watch_history",
+			"search_history",
+			"photos",
+		];
+		const { messages } = await runTakeoutImport(importRoot, streams);
+		assert.deepEqual(
+			streams.map((stream) => records(messages, stream).length),
+			[1, 1, 1, 1],
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
 test("requested missing Takeout stores emit redacted coverage progress", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-missing-"));
 	try {
@@ -286,7 +419,7 @@ test("a malformed location store skips its stream without advancing its cursor o
 
 		assert.deepEqual(
 			skipResults(messages).map(({ stream, reason }) => [stream, reason]),
-			[["location_history", "records_not_found"]],
+			[["location_history", "export_file_damaged"]],
 		);
 		assert.deepEqual(records(messages, "location_history"), []);
 		assert.equal(
@@ -320,10 +453,9 @@ test("an unreadable photo sidecar preserves the photo and uses its file timestam
 
 		const { messages, photos } = await runPhotosImport(importRoot);
 
-		// No upload credential is given, so the run reports its blob gap; the sidecar itself adds no skip.
 		assert.deepEqual(
 			skipResults(messages).map(({ reason }) => reason),
-			["blob_upload_unavailable"],
+			["blob_upload_unavailable", "photo_details_damaged"],
 		);
 		assert.equal(photos.length, 1);
 		assert.equal(photos[0]?.filename, "sample.jpg");

@@ -36,14 +36,29 @@ export function hashId(s: string): string {
 		.slice(0, RECORD_ID_HASH_LENGTH);
 }
 
+/** An export file that is there but gave no data: cut off, or not readable. */
+export class ExportFileError extends Error {
+	readonly damaged: boolean;
+
+	constructor(damaged: boolean) {
+		super(
+			damaged
+				? "This file is damaged or incomplete. Download the export again."
+				: "This file is in the export but could not be read, so nothing from it was imported.",
+		);
+		this.damaged = damaged;
+	}
+}
+
+/** The file's JSON, or null when there is no such file. Throws ExportFileError for a file that is there but can't be read. */
 export async function readJsonIf(path: string): Promise<unknown> {
 	if (!existsSync(path)) {
 		return null;
 	}
 	try {
 		return JSON.parse(await readFile(path, "utf8")) as unknown;
-	} catch {
-		return null;
+	} catch (error) {
+		throw new ExportFileError(error instanceof SyntaxError);
 	}
 }
 
@@ -249,49 +264,80 @@ export function buildPhotoRecord(
 	};
 }
 
-// Google Takeout sidecar naming is inconsistent across export vintages and
-// truncates long filenames (see connector-primary-reconcile-0807.md §2):
-// legacy `<file>.json`, newer `<file>.supplemental-metadata.json`, and both
-// families can be truncated mid-suffix. Exact-name matching misses real
-// sidecars, so match by longest shared prefix among candidate JSON files in
-// the same directory instead of constructing one expected path.
+// Google Takeout names a photo's sidecar in several ways. For `X.jpg`:
+// `X.jpg.json` (older exports) or `X.jpg.supplemental-metadata.json`. The
+// name before `.json` is cut at 46 characters, which can cut through
+// "supplemental-metadata" or through the photo's own name. A numbered copy
+// `X(1).jpg` has its number at the end: `X.jpg(1).json`,
+// `X.jpg.supplemental-metadata(1).json`. An edited copy (`X-edited.jpg`, the
+// word is in the account's language) and the video half of a live photo have
+// no sidecar of their own and belong to the original's. A photo uploaded
+// without a file type has `X.json`.
 const SIDECAR_JSON_RE = /\.json$/i;
+const COPY_NUMBER_RE = /\((\d+)\)$/;
+const EDITED_COPY_RE = /-\p{L}[\p{L}\p{M} ]*(?=(?:\(\d+\))?$)/u;
+const FILE_TYPE_RE = /\.[^.]*$/;
+const SUPPLEMENTAL_SUFFIX = "supplemental-metadata";
+const SIDECAR_NAME_LIMIT = 46;
+
+/** Split `X(1)` into its name and copy number. */
+function splitCopyNumber(name: string): { copy: string; name: string } {
+	return {
+		copy: COPY_NUMBER_RE.exec(name)?.[1] ?? "",
+		name: name.replace(COPY_NUMBER_RE, ""),
+	};
+}
+
+/** The photo names a sidecar's file name can stand for, and its copy number. */
+function parseSidecarName(file: string) {
+	const { copy, name } = splitCopyNumber(
+		file.normalize("NFC").replace(SIDECAR_JSON_RE, ""),
+	);
+	const dot = name.lastIndexOf(".");
+	const names =
+		dot > 0 && SUPPLEMENTAL_SUFFIX.startsWith(name.slice(dot + 1))
+			? [name, name.slice(0, dot)]
+			: [name];
+	return {
+		copy,
+		// Google counts to 46; a name in another script can reach it in bytes.
+		cutNames: Buffer.byteLength(name) >= SIDECAR_NAME_LIMIT ? names : [],
+		file,
+		names,
+		stems: names.flatMap((n) => [n, n.replace(FILE_TYPE_RE, "")]),
+	};
+}
 
 /**
- * Pick the best-matching sidecar JSON filename for a media file from the
- * list of JSON filenames present in the same directory. Returns null when
- * no plausible candidate exists (a missing sidecar is expected, not an
- * error — see connector-primary-reconcile-0807.md §2).
+ * Pick the sidecar JSON that belongs to a media file from the JSON file names
+ * in the same folder. Returns null when none does: a missing sidecar is
+ * expected, and another photo's date and place are worse than none.
  */
 export function matchSidecarFilename(
 	mediaFilename: string,
 	jsonFilenamesInDir: readonly string[],
 ): string | null {
-	const exact = `${mediaFilename}.json`;
-	if (jsonFilenamesInDir.includes(exact)) {
-		return exact;
-	}
-	// Truncated `.supplemental-metadata.json` variants and duplicate-marker
-	// reordering (`file.jpg(1).json`) both preserve the media file's own
-	// extension as a substring near the start of the sidecar name. Match the
-	// sidecar whose name starts with the longest prefix of `mediaFilename`.
-	let best: string | null = null;
-	let bestLen = 0;
-	for (const candidate of jsonFilenamesInDir) {
-		if (!SIDECAR_JSON_RE.test(candidate)) {
-			continue;
-		}
-		let shared = 0;
-		const max = Math.min(mediaFilename.length, candidate.length);
-		while (shared < max && mediaFilename[shared] === candidate[shared]) {
-			shared += 1;
-		}
-		// Require a meaningful prefix match (not just a shared leading char) to
-		// avoid pairing unrelated files that happen to start the same way.
-		if (shared > bestLen && shared >= Math.min(8, mediaFilename.length)) {
-			bestLen = shared;
-			best = candidate;
-		}
-	}
-	return best;
+	const sidecars = jsonFilenamesInDir
+		.filter((name) => SIDECAR_JSON_RE.test(name))
+		.map(parseSidecarName);
+	const fullName = mediaFilename.normalize("NFC");
+	const type = FILE_TYPE_RE.exec(fullName)?.[0] ?? "";
+	const fullStem = fullName.replace(FILE_TYPE_RE, "");
+	const { copy, name: stem } = splitCopyNumber(fullStem);
+	const original = splitCopyNumber(fullStem.replace(EDITED_COPY_RE, ""));
+
+	const match =
+		sidecars.find((s) => !s.copy && s.names[0] === fullName) ??
+		sidecars.find((s) => !s.copy && s.names.includes(fullName)) ??
+		sidecars.find((s) => s.copy === copy && s.names.includes(stem + type)) ??
+		sidecars.find(
+			(s) =>
+				s.copy === copy &&
+				s.cutNames.some((cut) => (stem + type).startsWith(cut)),
+		) ??
+		sidecars.find((s) => s.copy === copy && s.stems.includes(stem)) ??
+		sidecars.find(
+			(s) => s.copy === original.copy && s.stems.includes(original.name),
+		);
+	return match?.file ?? null;
 }

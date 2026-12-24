@@ -52,6 +52,7 @@ import {
 	buildPhotoRecord,
 	buildSearchRecord,
 	buildWatchHistoryRecord,
+	ExportFileError,
 	isUsablePhotoTime,
 	locationTimestampMs,
 	matchSidecarFilename,
@@ -72,7 +73,17 @@ import type {
 
 // Module-scoped regex (Biome useTopLevelRegex).
 const PHOTO_EXTENSIONS_RE =
-	/\.(jpg|jpeg|png|gif|bmp|webp|mp4|mov|mts|m4v|3gp|3g2|wmv|avi|mkv|flv|webm)$/i;
+	/\.(jpg|jpeg|png|gif|bmp|webp|heic|heif|avif|tif|tiff|dng|mp4|mov|mts|m4v|3gp|3g2|wmv|avi|mkv|flv|webm|mpg|mpeg)$/i;
+// Types the shared media table doesn't name.
+const EXTRA_MEDIA_TYPES: Record<string, string> = {
+	avif: "image/avif",
+	dng: "image/x-adobe-dng",
+	mpeg: "video/mpeg",
+	mpg: "video/mpeg",
+	tif: "image/tiff",
+	tiff: "image/tiff",
+};
+const FILE_TYPE_RE = /\.([a-z0-9]{1,5})$/i;
 const SIDECAR_JSON_SUFFIX_RE = /\.json$/i;
 
 const STREAM_LABELS: Record<string, string> = {
@@ -81,6 +92,11 @@ const STREAM_LABELS: Record<string, string> = {
 	search_history: "search history entries",
 	youtube_watch_history: "YouTube watch history entries",
 };
+
+/** A file's type for a report: its ending when that looks like a type, never other parts of its name. */
+function fileType(name: string): string {
+	return FILE_TYPE_RE.exec(name)?.[1]?.toLowerCase() ?? "other";
+}
 
 function streamLabel(stream: string): string {
 	return STREAM_LABELS[stream] ?? "items";
@@ -160,16 +176,24 @@ async function emitImportStep(
 	});
 }
 
+/**
+ * Find a file or folder of the export. Google's zip unpacks to a `Takeout`
+ * folder, so the person's import folder can hold that folder or its contents.
+ * With both there, `Takeout` is the later download.
+ */
+function findInExport(importDir: string, ...path: string[]): string | null {
+	return (
+		[join(importDir, "Takeout", ...path), join(importDir, ...path)].find(
+			(candidate) => existsSync(candidate),
+		) ?? null
+	);
+}
+
 function resolveLocationFile(importDir: string): string | null {
-	const path = join(importDir, "Location History (Timeline)", "Records.json");
-	if (existsSync(path)) {
-		return path;
-	}
-	const alt = join(importDir, "Location History", "Records.json");
-	if (existsSync(alt)) {
-		return alt;
-	}
-	return null;
+	return (
+		findInExport(importDir, "Location History (Timeline)", "Records.json") ??
+		findInExport(importDir, "Location History", "Records.json")
+	);
 }
 
 async function collectLocationHistory(
@@ -181,7 +205,7 @@ async function collectLocationHistory(
 	const stream = "location_history";
 	const file = resolveLocationFile(importDir);
 	const json = (file ? await readJsonIf(file) : null) as LocationFile | null;
-	if (!file && existsSync(join(importDir, "Timeline"))) {
+	if (!file && findInExport(importDir, "Timeline")) {
 		// Google moved Timeline to the owner's phone: Maps keeps the data on
 		// the device, with only an optional encrypted backup on Google's
 		// servers. Takeout's Timeline folder then holds Timeline settings
@@ -271,13 +295,15 @@ async function collectYoutubeWatchHistory(
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
 	const stream = "youtube_watch_history";
-	const path = join(
+	const path = findInExport(
 		importDir,
 		"YouTube and YouTube Music",
 		"history",
 		"watch-history.json",
 	);
-	const json = (await readJsonIf(path)) as WatchHistoryEntry[] | null;
+	const json = (path ? await readJsonIf(path) : null) as
+		| WatchHistoryEntry[]
+		| null;
 	if (!Array.isArray(json)) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
@@ -326,8 +352,15 @@ async function collectSearchHistory(
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
 	const stream = "search_history";
-	const path = join(importDir, "My Activity", "Search", "MyActivity.json");
-	const json = (await readJsonIf(path)) as SearchHistoryEntry[] | null;
+	const path = findInExport(
+		importDir,
+		"My Activity",
+		"Search",
+		"MyActivity.json",
+	);
+	const json = (path ? await readJsonIf(path) : null) as
+		| SearchHistoryEntry[]
+		| null;
 	if (!Array.isArray(json)) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
@@ -392,15 +425,22 @@ interface DiscoveredPhotoFile {
 async function resolveSidecarMetadata(
 	file: DiscoveredPhotoFile,
 	jsonFilenamesByDir: Map<string, string[]>,
-): Promise<PhotoMetadataFile | null> {
+): Promise<PhotoMetadataFile | "damaged" | null> {
 	const jsonInDir = jsonFilenamesByDir.get(file.dir) ?? [];
 	const sidecarName = matchSidecarFilename(file.name, jsonInDir);
 	if (!sidecarName) {
 		return null;
 	}
-	return (await readJsonIf(
-		join(file.dir, sidecarName),
-	)) as PhotoMetadataFile | null;
+	try {
+		return (await readJsonIf(
+			join(file.dir, sidecarName),
+		)) as PhotoMetadataFile | null;
+	} catch (error) {
+		if (error instanceof ExportFileError) {
+			return "damaged";
+		}
+		throw error;
+	}
 }
 
 /**
@@ -506,7 +546,9 @@ async function hydratePhotoOriginal(args: {
 						content: createReadStream(args.filePath, {
 							highWaterMark: 1024 * 1024,
 						}),
-						mimeType: contentTypeForFileName(args.fileName),
+						mimeType:
+							EXTRA_MEDIA_TYPES[fileType(args.fileName)] ??
+							contentTypeForFileName(args.fileName),
 						recordKey: contentSha256,
 						stream: "photos",
 					})
@@ -562,6 +604,7 @@ async function buildPhotoRecordForFile(
 	reportBlobUploadGap: () => Promise<void>,
 ): Promise<
 	| {
+			detailsDamaged: boolean;
 			record: PhotoRecord;
 			retryableUpload: boolean;
 			ownerActionUpload: boolean;
@@ -570,7 +613,8 @@ async function buildPhotoRecordForFile(
 	| "unreadable"
 	| null
 > {
-	const metadata = await resolveSidecarMetadata(file, jsonFilenamesByDir);
+	const sidecar = await resolveSidecarMetadata(file, jsonFilenamesByDir);
+	const metadata = sidecar === "damaged" ? null : sidecar;
 	const tsMs = await resolvePhotoEventTimeMs(file, metadata);
 	if (tsMs === null || tsMs === "unreadable") {
 		return tsMs;
@@ -600,6 +644,7 @@ async function buildPhotoRecordForFile(
 		metadata,
 	);
 	return {
+		detailsDamaged: sidecar === "damaged",
 		retryableUpload:
 			hydration.retryable === true && hydration.sizeRefused !== true,
 		ownerActionUpload:
@@ -631,6 +676,7 @@ async function emitPhotos(
 	ownerActionUploads: number;
 	sizeRefusedIds: string[];
 	unreadableFiles: number;
+	damagedDetails: number;
 }> {
 	const { emit, emitRecord } = ctx;
 	const stream = "photos";
@@ -641,6 +687,7 @@ async function emitPhotos(
 	let ownerActionUploads = 0;
 	const sizeRefusedIds: string[] = [];
 	let unreadableFiles = 0;
+	let damagedDetails = 0;
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "google_takeout",
 		emit,
@@ -664,6 +711,7 @@ async function emitPhotos(
 		}
 
 		const { record, retryableUpload, ownerActionUpload, sizeRefused } = result;
+		if (result.detailsDamaged) damagedDetails += 1;
 		if (retryableUpload) retryableUploads += 1;
 		if (ownerActionUpload) ownerActionUploads += 1;
 		if (sizeRefused) sizeRefusedIds.push(record.id);
@@ -698,6 +746,7 @@ async function emitPhotos(
 		ownerActionUploads,
 		sizeRefusedIds,
 		unreadableFiles,
+		damagedDetails,
 	};
 }
 
@@ -705,13 +754,13 @@ async function emitPhotos(
  * Enumerate the Photos/ tree once, splitting entries into candidate
  * photo/video files and per-directory JSON filename lists (sidecars).
  * Non-media, non-JSON files (e.g. per-album metadata.json is included in the
- * JSON list; genuinely unsupported extensions are dropped with a bounded
- * count, never per-file diagnostics that could carry a real filename).
+ * JSON list; genuinely unsupported extensions are counted by type, never
+ * per-file diagnostics that could carry a real filename).
  */
 async function discoverPhotoFiles(photosDir: string): Promise<{
 	jsonFilenamesByDir: Map<string, string[]>;
 	mediaEntries: DiscoveredPhotoFile[];
-	unsupportedCount: number;
+	unsupportedTypes: Record<string, number>;
 }> {
 	const entries = await readdir(photosDir, {
 		recursive: true,
@@ -719,7 +768,7 @@ async function discoverPhotoFiles(photosDir: string): Promise<{
 	});
 	const mediaEntries: DiscoveredPhotoFile[] = [];
 	const jsonFilenamesByDir = new Map<string, string[]>();
-	let unsupportedCount = 0;
+	const unsupportedTypes: Record<string, number> = {};
 
 	for (const entry of entries) {
 		if (!entry.isFile()) {
@@ -741,11 +790,12 @@ async function discoverPhotoFiles(photosDir: string): Promise<{
 		if (PHOTO_EXTENSIONS_RE.test(entry.name)) {
 			mediaEntries.push({ dir: parentPath, name: entry.name });
 		} else {
-			unsupportedCount += 1;
+			const type = fileType(entry.name);
+			unsupportedTypes[type] = (unsupportedTypes[type] ?? 0) + 1;
 		}
 	}
 
-	return { jsonFilenamesByDir, mediaEntries, unsupportedCount };
+	return { jsonFilenamesByDir, mediaEntries, unsupportedTypes };
 }
 
 /**
@@ -754,13 +804,10 @@ async function discoverPhotoFiles(photosDir: string): Promise<{
  * are not handled: this change has no evidence for them.
  */
 function resolvePhotosDir(importDir: string): string | null {
-	for (const name of ["Google Photos", "Photos"]) {
-		const dir = join(importDir, name);
-		if (existsSync(dir)) {
-			return dir;
-		}
-	}
-	return null;
+	return (
+		findInExport(importDir, "Google Photos") ??
+		findInExport(importDir, "Photos")
+	);
 }
 
 async function collectPhotos(
@@ -804,7 +851,11 @@ async function collectPhotos(
 		});
 		return;
 	}
-	const { jsonFilenamesByDir, mediaEntries, unsupportedCount } = discovered;
+	const { jsonFilenamesByDir, mediaEntries, unsupportedTypes } = discovered;
+	const unsupportedCount = Object.values(unsupportedTypes).reduce(
+		(sum, count) => sum + count,
+		0,
+	);
 	diagnoseEmitStart(stream, mediaEntries.length, unsupportedCount);
 
 	const {
@@ -814,7 +865,34 @@ async function collectPhotos(
 		ownerActionUploads,
 		sizeRefusedIds,
 		unreadableFiles,
+		damagedDetails,
 	} = await emitPhotos(ctx, mediaEntries, jsonFilenamesByDir, savedLatest);
+	if (unsupportedCount > 0) {
+		const types = Object.entries(unsupportedTypes)
+			.sort(([a, x], [b, y]) => y - x || a.localeCompare(b))
+			.map(([type, count]) => `${type} (${count})`)
+			.join(", ");
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "photo_file_type_unsupported",
+			message:
+				unsupportedCount === 1
+					? `1 file in your Google Photos export was not imported because its type is not supported: ${types}.`
+					: `${unsupportedCount} files in your Google Photos export were not imported because their type is not supported: ${types}.`,
+			diagnostics: { file_types: unsupportedTypes },
+		});
+	}
+	if (damagedDetails > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "photo_details_damaged",
+			message:
+				"Some photos or videos were imported without their date taken, place and description, because the file with these details is damaged. Download the export again.",
+			diagnostics: { damaged_details_count: damagedDetails },
+		});
+	}
 	const pendingPhotoIds = [...new Set(sizeRefusedIds)].sort();
 	if (pendingPhotoIds.length > 0) {
 		await emit({
@@ -907,6 +985,30 @@ async function collectPhotos(
 	}
 }
 
+/** Run one stream's import; a file that is there but can't be read is said so, and the other streams go on. */
+async function collectStream(
+	ctx: CollectContext,
+	stream: string,
+	collect: () => Promise<void>,
+): Promise<void> {
+	if (!ctx.requested.has(stream)) {
+		return;
+	}
+	try {
+		await collect();
+	} catch (error) {
+		if (!(error instanceof ExportFileError)) {
+			throw error;
+		}
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: error.damaged ? "export_file_damaged" : "export_file_unreadable",
+			message: error.message,
+		});
+	}
+}
+
 runConnector({
 	name: "google_takeout",
 	validateRecord,
@@ -914,22 +1016,18 @@ runConnector({
 		const importDir =
 			process.env.GOOGLE_TAKEOUT_DIR ||
 			join(homedir(), ".pdpp/imports/google_takeout");
-		const typedState = ctx.state as GoogleTakeoutState;
-		if (ctx.requested.has("location_history")) {
-			await collectLocationHistory(ctx, importDir, typedState.location_history);
-		}
-		if (ctx.requested.has("youtube_watch_history")) {
-			await collectYoutubeWatchHistory(
-				ctx,
-				importDir,
-				typedState.youtube_watch_history,
-			);
-		}
-		if (ctx.requested.has("search_history")) {
-			await collectSearchHistory(ctx, importDir, typedState.search_history);
-		}
-		if (ctx.requested.has("photos")) {
-			await collectPhotos(ctx, importDir, typedState.photos);
-		}
+		const state = ctx.state as GoogleTakeoutState;
+		await collectStream(ctx, "location_history", () =>
+			collectLocationHistory(ctx, importDir, state.location_history),
+		);
+		await collectStream(ctx, "youtube_watch_history", () =>
+			collectYoutubeWatchHistory(ctx, importDir, state.youtube_watch_history),
+		);
+		await collectStream(ctx, "search_history", () =>
+			collectSearchHistory(ctx, importDir, state.search_history),
+		);
+		await collectStream(ctx, "photos", () =>
+			collectPhotos(ctx, importDir, state.photos),
+		);
 	},
 });
