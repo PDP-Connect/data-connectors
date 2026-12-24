@@ -213,6 +213,8 @@ export interface BrowserData {
 	 * "collected, none".
 	 */
 	topProvenComplete?: Partial<Record<"top_artists" | "top_tracks", { rows: number; total: number }>>;
+	/** Why a ranked list ended before Spotify's total. Its earlier rows are kept. */
+	topStopped?: Partial<Record<"top_artists" | "top_tracks", string>>;
 	diagnostics?: SpotifyCollectorDiagnostics;
 }
 
@@ -2933,61 +2935,63 @@ export const spotifyPageCollector = async (
 
 		if (wanted.has("top_artists") || wanted.has("top_tracks")) {
 			const pageSize = 50;
+			// A stop for a total that never ends: 40 pages are 2,000 rows in one
+			// window. A ranking past it is reported unfinished.
+			const maxPages = 40;
 			for (const stream of ["top_artists", "top_tracks"] as const) {
 				if (!wanted.has(stream) || result.streamFailures?.[stream]) continue;
+				const key = stream === "top_artists" ? "topArtists" : "topTracks";
 				const pages = stream === "top_artists" ? result.top_artist_pages : result.top_track_pages;
+				// A page Spotify refuses or cuts short ends the read. The pages
+				// before it hold valid rows, so they stay, and the ranking is
+				// reported unfinished. Only a ranking with no page at all fails.
+				let firstStop: unknown = null;
 				try {
-			for (const timeRange of ["SHORT_TERM", "LONG_TERM"] as const) {
-				{
-					const key = stream === "top_artists" ? "topArtists" : "topTracks";
-					const seenPages = new Set<string>();
-					let offset = 0;
-					let expectedTotal: number | null = null;
-					// Page until Spotify's own total: that total, not a local
-					// bound, is the end of the ranking.
-					while (true) {
-						const limit = pageSize;
-						const data = await gql("userTopContent", {
-							includeTopArtists: stream === "top_artists",
-							topArtistsInput: { offset, limit, sortBy: "AFFINITY", timeRange },
-							includeTopTracks: stream === "top_tracks",
-							topTracksInput: { offset, limit, sortBy: "AFFINITY", timeRange },
-						});
-						const page = data?.data?.me?.profile?.[key];
-						const items = page?.items;
-						const total = count(page?.totalCount);
-						if (!Array.isArray(items) || total === null) {
-							throw new Error(`spotify_top_content_${stream}_malformed`);
-						}
-						if (expectedTotal !== null && total !== expectedTotal) {
-							throw new Error(`spotify_top_content_${stream}_count_changed`);
-						}
-						expectedTotal = total;
-						if (items.length > limit || items.length > Math.max(0, total - offset)) {
-							throw new Error(`spotify_top_content_${stream}_invalid_page_size`);
-						}
-						const signature = pageSignature(items);
-						if (items.length > 0 && seenPages.has(signature)) {
-							throw new Error(`spotify_top_content_${stream}_pagination_no_progress`);
-						}
-						seenPages.add(signature);
-						pages.push({ timeRange, payload: data });
-						const nextOffset = offset + items.length;
-						if (nextOffset >= total) break;
-						if (items.length === 0) {
-							throw new Error(`spotify_top_content_${stream}_pagination_stalled`);
-						}
-						if (nextOffset <= offset) {
-							throw new Error(`spotify_top_content_${stream}_pagination_no_progress`);
-						}
-						offset = nextOffset;
+					for (const timeRange of ["SHORT_TERM", "LONG_TERM"] as const) {
+						const seenPages = new Set<string>();
+						let offset = 0;
+						let expectedTotal: number | null = null;
+						// Page until Spotify's own total: that total, not a local
+						// bound, is the end of the ranking.
+						const stop = async (): Promise<string | null> => {
+							while (seenPages.size < maxPages) {
+								const data = await gql("userTopContent", {
+									includeTopArtists: stream === "top_artists",
+									topArtistsInput: { offset, limit: pageSize, sortBy: "AFFINITY", timeRange },
+									includeTopTracks: stream === "top_tracks",
+									topTracksInput: { offset, limit: pageSize, sortBy: "AFFINITY", timeRange },
+								});
+								const page = data?.data?.me?.profile?.[key];
+								const items = page?.items;
+								const total = count(page?.totalCount);
+								if (!Array.isArray(items) || total === null) return "malformed";
+								if (expectedTotal !== null && total !== expectedTotal) return "count_changed";
+								expectedTotal = total;
+								if (items.length > pageSize || items.length > Math.max(0, total - offset)) return "invalid_page_size";
+								const signature = pageSignature(items);
+								if (items.length > 0 && seenPages.has(signature)) return "pagination_no_progress";
+								seenPages.add(signature);
+								pages.push({ timeRange, payload: data });
+								offset += items.length;
+								if (offset >= total) return null;
+								if (items.length === 0) return "pagination_stalled";
+							}
+							return "page_limit";
+						};
+						const reason = await stop();
+						if (reason) firstStop ??= new Error(`spotify_top_content_${stream}_${reason}`);
 					}
-				}
-			}
 				} catch (error) {
-					pages.splice(0);
-					failStream(stream, error);
+					firstStop ??= error;
 				}
+				if (firstStop === null) continue;
+				failStream(stream, firstStop);
+				if (pages.length === 0) continue;
+				result.topStopped = {
+					...result.topStopped,
+					[stream]: result.streamFailures?.[stream]?.code ?? "spotify_stream_failed",
+				};
+				delete result.streamFailures?.[stream];
 			}
 		}
 
@@ -3212,6 +3216,8 @@ async function collectSpotifyWebDataObserved(
 			const failure = again?.streamFailures?.[stream];
 			if (again && !failure) {
 				delete evaluated.streamFailures[stream];
+				const stopped = again.topStopped?.[stream];
+				if (stopped) evaluated.topStopped = { ...evaluated.topStopped, [stream]: stopped };
 				if (stream === "top_artists") evaluated.top_artist_pages = again.top_artist_pages ?? [];
 				else evaluated.top_track_pages = again.top_track_pages ?? [];
 			} else if (failure) {
@@ -3350,12 +3356,7 @@ async function reportIsolatedStreamFailure(
 	emit: (msg: EmittedMessage) => Promise<void>,
 	reportStreamFailure: BrowserCollectContext["reportStreamFailure"],
 ): Promise<void> {
-	// A ranking Spotify refused (401/403/GraphQL errors) or cut short
-	// without reaching its total is partial, not final: retry it later.
-	const rankingPartial =
-		(stream === "top_artists" || stream === "top_tracks") &&
-		/^spotify_(graphql_userTopContent_(?:401|403|errors)|top_content_top_(?:artists|tracks)_(?:pagination_stalled|pagination_no_progress|count_changed|count_unverified|malformed|invalid_page_size))$/.test(failure.code);
-	const retryable = rankingPartial || spotifyRetryablePattern.test(failure.code);
+	const retryable = spotifyRetryablePattern.test(failure.code);
 	const what: Record<SpotifyIsolatedStream, string> = {
 		profile: "your profile",
 		playlists: "your playlists",
@@ -3783,7 +3784,8 @@ export async function spotifyCollect({
 				stream,
 				reason: "spotify_source_row_unavailable",
 				message: "One or more rows had unavailable mapped fields; each affected row was withheld whole.",
-				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				// Spotify returns the same row next time, so a retry reads nothing new.
+				recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
 			});
 		}
 		if (stream === "recently_played_contexts") {
@@ -3850,13 +3852,19 @@ export async function spotifyCollect({
 					},
 				},
 			});
-		} else {
+		} else if (data.topStopped?.[stream] || counts.covered === counts.considered) {
+			// The rows read before the stop are exported above. Every sync reads
+			// the ranking from its first row, so there is no work for a host to
+			// resume: a retryable hint would hold the whole import as unfinished.
 			await emit({
 				type: "SKIP_RESULT",
 				stream,
-				reason: "spotify_ranked_list_partial_deferred",
-				message: "Spotify did not return the whole ranking this time, so it will be read again.",
-				recovery_hint: { action: "retry_by_runtime", retryable: true },
+				reason: "spotify_ranked_list_incomplete",
+				message: "Spotify did not return this whole ranking. The entries it returned were saved.",
+				recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
+				diagnostics: {
+					source_reason: data.topStopped?.[stream] ?? "spotify_top_content_total_not_reached",
+				},
 			});
 		}
 	}

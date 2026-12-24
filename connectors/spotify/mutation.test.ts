@@ -195,8 +195,8 @@ test("bounded Spotify streams emit typed gaps and never claim full-scan STATE", 
 		gaps.map((message) => message.type === "SKIP_RESULT" ? [message.stream, message.reason] : null),
 		[
 			["recently_played_contexts", "spotify_recent_context_boundary_unverified"],
-			["top_artists", "spotify_ranked_list_partial_deferred"],
-			["top_tracks", "spotify_ranked_list_partial_deferred"],
+			["top_artists", "spotify_ranked_list_incomplete"],
+			["top_tracks", "spotify_ranked_list_incomplete"],
 		],
 	);
 	assert.deepEqual(

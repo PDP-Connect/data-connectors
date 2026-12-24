@@ -3304,7 +3304,7 @@ function topPage(variables: Record<string, unknown> | undefined, total: number, 
 	} } } } };
 }
 
-test("rankings page to Spotify's total (99, 100 and 101) in each window", async () => {
+test("rankings page to Spotify's total (99, 100, 101, 146 and 200) in each window", async () => {
 	const readsTotal = async (total: number) => {
 		const result = await collectSavedTracks(
 			(_o, _i, operation, variables) => {
@@ -3328,9 +3328,25 @@ test("rankings page to Spotify's total (99, 100 and 101) in each window", async 
 	await readsTotal(99);
 	await readsTotal(100);
 	await readsTotal(101);
+	await readsTotal(146);
+	await readsTotal(200);
 });
 
-test("a short non-terminal ranking page continues, and an empty page before the total is a retryable partial", async () => {
+type TopRun = Awaited<ReturnType<typeof collectSavedTracks>>;
+/** Rows kept, one receipt, no checkpoint, no whole-stream claim, nothing for a host to retry. */
+function assertUnfinishedRanking(result: TopRun, stream: "top_artists" | "top_tracks", rows: number, cause: string) {
+	assert.equal(result.emittedRecords.filter((r) => r.stream === stream).length, rows);
+	const skips = result.messages.flatMap((m) => (m.type === "SKIP_RESULT" && m.stream === stream ? [m] : []));
+	assert.deepEqual(skips.map(({ reason, recovery_hint, diagnostics }) => ({ reason, recovery_hint, diagnostics })), [{
+		reason: "spotify_ranked_list_incomplete",
+		recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
+		diagnostics: { source_reason: cause },
+	}]);
+	assert.ok(!result.messages.some((m) => m.type === "STATE" && m.stream === stream));
+	assert.ok(!result.messages.some((m) => m.type === "DETAIL_COVERAGE" && m.stream === stream && "whole_stream" in m));
+}
+
+test("a short non-terminal ranking page continues, and an empty page before the total keeps the rows without a checkpoint", async () => {
 	const short = await collectSavedTracks(
 		(_o, _i, _op, variables) => topPage(variables, 60, (offset, limit) =>
 			offset === 0 ? Array.from({ length: 10 }, (_, i) => i)
@@ -3344,24 +3360,28 @@ test("a short non-terminal ranking page continues, and an empty page before the 
 			offset === 0 ? Array.from({ length: limit }, (_, i) => i) : []),
 		{ requested: ["top_artists", "top_tracks"], bundle: topBundle },
 	);
-	const skip = stalled.messages.find((m) => m.type === "SKIP_RESULT" && m.stream === "top_artists");
-	assert.ok(skip?.type === "SKIP_RESULT");
-	assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
-	assert.ok(!stalled.messages.some((m) => m.type === "STATE" && m.stream === "top_artists"));
+	assertUnfinishedRanking(stalled, "top_artists", 100, "spotify_top_content_top_artists_pagination_stalled");
 });
 
-test("a provider denial of a ranking is a retryable partial, other rankings still complete", async () => {
-	const result = await collectSavedTracks(
-		(_o, _i, _op, variables) => variables?.includeTopArtists === true
-			? new Response("", { status: 403 }) : topPage(variables, 1),
-		{ requested: ["top_artists", "top_tracks"], bundle: topBundle },
-	);
-	const skip = result.messages.find((m) => m.type === "SKIP_RESULT" && m.stream === "top_artists");
-	assert.ok(skip?.type === "SKIP_RESULT");
-	assert.deepEqual(skip.recovery_hint, { action: "retry_by_runtime", retryable: true });
-	assert.ok(!result.messages.some((m) => m.type === "STATE" && m.stream === "top_artists"));
-	assert.ok(!result.emittedRecords.some((r) => r.stream === "top_artists"));
-	assert.ok(result.messages.some((m) => m.type === "STATE" && m.stream === "top_tracks"));
+test("a ranking Spotify refuses from its first page fails alone, as before", async () => {
+	const refused = async (status: number, retryable: boolean) => {
+		const result = await collectSavedTracks(
+			(_o, _i, _op, variables) => variables?.includeTopArtists === true
+				? new Response("", { status, headers: { "retry-after": "0" } }) : topPage(variables, 1),
+			{ requested: ["top_artists", "top_tracks"], bundle: topBundle },
+		);
+		const skip = result.messages.find((m) => m.type === "SKIP_RESULT" && m.stream === "top_artists");
+		assert.ok(skip?.type === "SKIP_RESULT");
+		assert.equal(skip.reason, "stream_collection_failed");
+		assert.deepEqual(skip.recovery_hint, {
+			action: retryable ? "retry_by_runtime" : "retry_on_connector_upgrade", retryable,
+		});
+		assert.ok(!result.emittedRecords.some((r) => r.stream === "top_artists"));
+		assert.ok(result.messages.some((m) => m.type === "STATE" && m.stream === "top_tracks"));
+	};
+	await refused(401, false);
+	await refused(403, false);
+	await refused(503, true);
 });
 
 /** A library whose default list holds one playlist and a folder. `flat` is what
@@ -3448,3 +3468,61 @@ for (const [name, flat] of [
 		}
 	});
 }
+
+test("a ranking that stops on page 3 keeps the first two pages of each window", async () => {
+	const collect = (page3: (variables: Record<string, unknown> | undefined) => unknown) =>
+		collectSavedTracks(
+			(_o, _i, _op, variables) => {
+				const artists = variables?.includeTopArtists === true;
+				const input = (artists ? variables?.topArtistsInput : variables?.topTracksInput) as { offset: number };
+				return artists && input.offset === 100 ? page3(variables) : topPage(variables, 200);
+			},
+			{ requested: ["top_artists", "top_tracks"], bundle: topBundle },
+		);
+	const tracksWhole = (result: TopRun) => {
+		assert.equal(result.emittedRecords.filter((r) => r.stream === "top_tracks").length, 400);
+		assert.ok(result.messages.some((m) => m.type === "STATE" && m.stream === "top_tracks"));
+	};
+	const stopped = await collect((variables) => topPage(variables, 200, () => []));
+	assertUnfinishedRanking(stopped, "top_artists", 200, "spotify_top_content_top_artists_pagination_stalled");
+	tracksWhole(stopped);
+	const changed = await collect((variables) => topPage(variables, 199));
+	assertUnfinishedRanking(changed, "top_artists", 200, "spotify_top_content_top_artists_count_changed");
+	tracksWhole(changed);
+	// A refusal is about the request, so the second window is not tried.
+	const refused = await collect(() => new Response("", { status: 403 }));
+	assertUnfinishedRanking(refused, "top_artists", 100, "spotify_graphql_userTopContent_403");
+	tracksWhole(refused);
+});
+
+test("a ranking with an endless total stops at the page limit and keeps its rows", async () => {
+	let requests = 0;
+	const result = await collectSavedTracks(
+		(_o, _i, _op, variables) => { requests += 1; return topPage(variables, 1_000_000); },
+		{ requested: ["top_artists"], bundle: topBundle },
+	);
+	assert.equal(requests, 80);
+	assertUnfinishedRanking(result, "top_artists", 4_000, "spotify_top_content_top_artists_page_limit");
+});
+
+test("an unreadable or repeated ranking row withholds that row only and asks for no retry", async () => {
+	const withRow = (change: (items: Record<string, unknown>[]) => void) => collectSavedTracks(
+		(_o, _i, _op, variables) => {
+			const page = topPage(variables, 60);
+			const input = variables?.topArtistsInput as { offset: number };
+			if (input.offset === 0) change(page.data.me.profile.topArtists!.items);
+			return page;
+		},
+		{ requested: ["top_artists"], bundle: topBundle },
+	);
+	const check = (result: TopRun) => {
+		assert.equal(result.emittedRecords.length, 118);
+		const skips = result.messages.flatMap((m) => (m.type === "SKIP_RESULT" ? [m] : []));
+		assert.deepEqual(skips.map((m) => [m.reason, m.recovery_hint]), [[
+			"spotify_source_row_unavailable", { action: "retry_on_connector_upgrade", retryable: false },
+		]]);
+		assert.ok(!result.messages.some((m) => m.type === "STATE"));
+	};
+	check(await withRow((items) => { items[3]!.name = null; }));
+	check(await withRow((items) => { items[3] = { ...items[2]! }; }));
+});
