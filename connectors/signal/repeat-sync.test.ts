@@ -218,6 +218,71 @@ test("a reaction stays when its message is gone or no longer lists reactions at 
 	);
 });
 
+test("reactions that cannot be read any more delete nothing, and the run says so", async (t) => {
+	const person = await Person.create(t);
+	const streams = ["reactions"];
+	await person.sync(
+		{ messages: [message(FIRST, { json: reactedWith("👍", "❤️") })] },
+		{ streams },
+	);
+	for (const reactions of [
+		[
+			{ emoji: "👍", from: FRIEND },
+			{ emoji: "❤️", from: FRIEND },
+		],
+		[
+			{ fromId: FRIEND, symbol: "👍" },
+			{ fromId: FRIEND, symbol: "❤️" },
+		],
+		// One can be read: the other may be the unreadable one.
+		[
+			{ emoji: "👍", fromId: FRIEND },
+			{ emoji: "❤️", from: FRIEND },
+		],
+	]) {
+		const messages = await person.sync(
+			{ messages: [message(FIRST, { json: JSON.stringify({ reactions }) })] },
+			{ streams },
+		);
+		assert.equal(person.stored("reactions").size, 2);
+		assert.deepEqual(skipReasons(messages), ["invalid_record"]);
+	}
+	// Still remembered: once readable, a real withdrawal arrives.
+	await person.sync(
+		{ messages: [message(FIRST, { json: reactedWith("👍") })] },
+		{ streams },
+	);
+	assert.deepEqual(
+		[...person.stored("reactions").values()].map((r) => r.emoji),
+		["👍"],
+	);
+});
+
+test("a reaction taken back during a narrower request goes at the next full one", async (t) => {
+	const person = await Person.create(t);
+	const both = (first: string) => ({
+		messages: [
+			message(FIRST, { json: first }),
+			message(SECOND, { json: reactedWith("👍") }),
+		],
+	});
+	await person.sync(both(reactedWith("👍", "❤️")), { streams: ["reactions"] });
+	const narrow = { name: "reactions", resources: [`${SECOND}:👍:${FRIEND}`] };
+	await person.sync(both(reactedWith("👍")), { streams: [narrow] });
+	assert.equal(person.stored("reactions").size, 3);
+	await person.sync(both(reactedWith("👍")), { streams: ["reactions"] });
+	assert.deepEqual(
+		[...person.stored("reactions").values()].map((r) => [
+			r.message_id,
+			r.emoji,
+		]),
+		[
+			[FIRST, "👍"],
+			[SECOND, "👍"],
+		],
+	);
+});
+
 // ─── Messages ───────────────────────────────────────────────────────────
 
 test("an edited message and one deleted for everyone are brought up to date, and nothing else is sent", async (t) => {
@@ -616,4 +681,32 @@ test("copies left by earlier syncs are deleted, and the doubled records with the
 		"pdpp-signal-nowRun",
 		"pdpp-signal-other-tool",
 	]);
+});
+
+test("a narrower request leaves the copies of earlier syncs for a full one", async (t) => {
+	const person = await Person.create(t);
+	const longAgo = new Date(Date.now() - TWO_DAYS_MS);
+	const folder = join(
+		person.tmp,
+		"pdpp-signal-attachments-88888888-8888-4888-8888-888888888881",
+	);
+	const file = join(folder, "Alex", "image.jpg");
+	mkdirSync(dirname(file), { recursive: true });
+	writeFileSync(file, PICTURE);
+	utimesSync(folder, longAgo, longAgo);
+	const old = sha256(file);
+	person.stored("attachments").set(old, { id: old });
+	const attachments = [exported(PICTURE, T0, "image.jpg")];
+	// The new record is outside this request, so the old one is the only copy.
+	const narrow = { name: "attachments", resources: [old] };
+	await person.sync(TWO_PICTURES, { streams: [narrow] }, { attachments });
+	assert.deepEqual([...person.stored("attachments").keys()], [old]);
+	await person.sync(
+		TWO_PICTURES,
+		{ streams: ["attachments"] },
+		{ attachments },
+	);
+	assert.equal(person.stored("attachments").size, 1);
+	assert.ok(!person.stored("attachments").has(old));
+	assert.deepEqual(person.folders(), []);
 });

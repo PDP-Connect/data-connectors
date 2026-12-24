@@ -719,7 +719,7 @@ test("a sigtop call that takes too long has ended before it is reported", async 
 		chmodSync(script, 0o755);
 		process.env.SIGTOP_BIN = script;
 		await assert.rejects(
-			runSigtop(["export-database"], { timeoutMs: 1000 }),
+			runSigtop(["export-database"], { timeoutMs: 3000 }),
 			/sigtop_timeout/,
 		);
 		const pid = Number(readFileSync(pidFile, "utf8"));

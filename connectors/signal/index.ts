@@ -556,7 +556,9 @@ class MessageSync {
 /**
  * Sends reactions that are new since the last sync, and deletes those that
  * were changed or taken back. A reaction is only deleted when its message is
- * there and lists its reactions without it; one whose message is gone stays.
+ * there and lists its reactions without it, every one of them readable: the
+ * unreadable one may be the one that seems to be missing. Every reaction that
+ * is not deleted, or whose deletion this request leaves out, is remembered.
  */
 class ReactionSync {
 	readonly #ctx: CollectContext;
@@ -575,11 +577,15 @@ class ReactionSync {
 		const prior = new Set<unknown>(Array.isArray(saved) ? saved : []);
 		const json = parseMessageJson(rawJson);
 		const kept = new Set<string>();
+		const listed = new Set<string>();
 		const reactions = extractReactionsFromMessageJson(messageId, json);
+		const listIsReadable =
+			Array.isArray(json.reactions) && reactions.droppedCount === 0;
 		this.unreadable += reactions.droppedCount;
 		for (const reaction of reactions) {
 			const record = buildReactionRecord(reaction);
 			const id = String(record.id);
+			listed.add(id);
 			if (!(isRecordSelected?.("reactions", record) ?? true)) continue;
 			if (collectionMode === "full_refresh" || !prior.has(id)) {
 				await emitRecord("reactions", record);
@@ -588,8 +594,13 @@ class ReactionSync {
 		}
 		for (const id of prior) {
 			if (typeof id !== "string" || kept.has(id)) continue;
-			if (Array.isArray(json.reactions)) {
-				await emitRecord("reactions", { id, removed: true });
+			const deletion = { id, removed: true };
+			if (
+				listIsReadable &&
+				!listed.has(id) &&
+				(isRecordSelected?.("reactions", deletion) ?? true)
+			) {
+				await emitRecord("reactions", deletion);
 			} else {
 				kept.add(id);
 			}
@@ -1183,9 +1194,14 @@ async function collectAttachmentsInto(
 			message: "sigtop export-attachments produced no files for this account.",
 		});
 	}
-	const leftovers = await leftoverFolders(KEPT_ATTACHMENTS_FOLDER);
-	await deleteDoubledCopies(leftovers, stored, emitRecord);
-	foldersToDelete.push(...leftovers);
+	const scope = ctx.requested.get("attachments");
+	if (!(scope?.resources || scope?.time_range)) {
+		// A narrower request may leave out the new record or the old one's
+		// deletion, so the folders wait for a full one.
+		const leftovers = await leftoverFolders(KEPT_ATTACHMENTS_FOLDER);
+		await deleteDoubledCopies(leftovers, stored, emitRecord);
+		foldersToDelete.push(...leftovers);
+	}
 	await emit({
 		type: "STATE",
 		stream: "attachments",
@@ -1252,7 +1268,7 @@ async function collectMessagesAndReactions(
 				type: "SKIP_RESULT",
 				stream: "reactions",
 				reason: "invalid_record",
-				message: `Skipped ${reactions.unreadable} Signal reaction(s) with a missing emoji or sender.`,
+				message: `Skipped ${reactions.unreadable} Signal reaction(s) with a missing emoji or sender. No stored reaction to the same messages was deleted.`,
 			});
 		}
 		await emit({
