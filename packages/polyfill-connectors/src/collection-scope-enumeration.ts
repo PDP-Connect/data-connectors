@@ -29,10 +29,10 @@
  *   decidable property of the path itself, so a non-matching subtree is skipped
  *   with certainty and no data can be missed inside a selected root.
  *
- * - **Date-encoded paths (`since`)** — only where the SOURCE LAYOUT itself
- *   encodes the date (e.g. Codex's `sessions/yyyy/mm/dd/`). Such a date tells
- *   when a file was begun. That excludes the file only if the source never adds
- *   to it on a later day; Codex does, so it also checks the last change.
+ * - **Date-encoded paths (`since`)** — EXACT, but only where the SOURCE LAYOUT
+ *   itself encodes the date (e.g. Codex's `sessions/yyyy/mm/dd/`). A calendar
+ *   day strictly before the boundary day cannot contain a record at or after
+ *   the boundary, so pruning that subtree is sound by construction.
  *
  * Deliberately NOT supported: skipping a file because its mtime precedes
  * `since`. mtime is not a sound upper bound on the timestamps a file's CONTENTS
@@ -41,8 +41,8 @@
  * still hold in-range records if the clock moved or the writer back-dated. Using
  * it as proof would mean silently not reading owner data while still reporting
  * the stream as covered, which is exactly the fabricated watermark this contract
- * forbids. A source whose writer proves that mtime IS an upper bound can opt in
- * explicitly, as Codex does — it must not be the default.
+ * forbids. If a future source proves mtime IS an upper bound for its layout, it
+ * can opt in explicitly — it must not be the default.
  *
  * Pure and connector-agnostic: no connector identifiers, no I/O. Connectors call
  * these helpers from their own walk; the runtime never learns a connector name.
