@@ -75,6 +75,7 @@ import {
 	politeDelay,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
@@ -671,6 +672,7 @@ export async function collectAllStreams(
 	let sessionExpired = false;
 	let failedReceipts = 0;
 	let tripsUnattemptedForBudget = 0;
+	let receiptsSaved = 0;
 	const hydratePage = async (
 		activities: UberActivity[],
 		hasMorePages: boolean,
@@ -745,6 +747,7 @@ export async function collectAllStreams(
 				if (receipt) {
 					await emitRecord("receipts", receipt);
 					receiptDone = true;
+					receiptsSaved += 1;
 					saved = true;
 				}
 			}
@@ -782,6 +785,28 @@ export async function collectAllStreams(
 			diagnostics: { failed_count: failedReceipts },
 		});
 	}
+
+	const tripsAttempted = tripsRequired.length - tripsUnattemptedForBudget;
+	// Every trip this run got to is stored; a budget stop is all that is left.
+	const everyReadSaved =
+		!incomplete &&
+		!tripsGap &&
+		!receiptsGap &&
+		failedReceipts === 0 &&
+		tripsHydrated.length === tripsAttempted;
+	const freshIds = headIds.length
+		? headIds.filter((id) => completedIds.has(id) || skipHeadIds.has(id))
+		: [...skipHeadIds];
+	// A partly read page is read again, so a run that neither reached a later
+	// page nor finished a new head trip would only repeat itself.
+	const moreIsSaved =
+		truncated &&
+		everyReadSaved &&
+		resumeToken !== undefined &&
+		(resumeToken !== startToken || freshIds.some((id) => !skipHeadIds.has(id)));
+	// Trips the budget left out belong to the next run, which reads them from
+	// the saved page; as required keys they would hold that page back.
+	if (moreIsSaved) tripsRequired.length = tripsAttempted;
 
 	// Both streams depend on the Activities list; detail gaps are independent.
 	const emitStoppedShortSkips = async (
@@ -831,17 +856,30 @@ export async function collectAllStreams(
 		await emitStoppedShortSkips("receipts");
 	}
 	if (truncated) {
-		const emitBudgetSkip = (stream: string) =>
-			emit({
-				type: "SKIP_RESULT",
-				stream,
-				reason: "trips_run_budget_reached",
-				message:
-					"This sync reached its time limit. Sync again to continue reading older Uber trips.",
-				recovery_hint: { action: "retry_by_runtime", retryable: true },
-			});
-		if (wantTrips) await emitBudgetSkip("trips");
-		if (wantReceipts) await emitBudgetSkip("receipts");
+		const message =
+			"This sync reached its time limit. Sync again to continue reading older Uber trips.";
+		const emitBudgetSkip = (stream: "trips" | "receipts", read: number) =>
+			emit(
+				moreIsSaved
+					? moreToCome({
+							stream,
+							reason: "trips_run_budget_deferred",
+							message,
+							boundary: stream,
+							positionSaved: true,
+							read,
+						})
+					: {
+							type: "SKIP_RESULT",
+							stream,
+							reason: "trips_run_budget_deferred",
+							message,
+							recovery_hint: { action: "retry_by_runtime", retryable: true },
+						},
+			);
+		// With both streams, the one position is in the trips STATE.
+		if (wantTrips) await emitBudgetSkip("trips", tripsHydrated.length);
+		if (wantReceipts) await emitBudgetSkip("receipts", receiptsSaved);
 	}
 	// A budget stop has a verified boundary. Failed reads retry from the
 	// incoming position. An exhausted walk clears any previous position.
@@ -849,11 +887,7 @@ export async function collectAllStreams(
 	// earlier one in the cycle); a gap anywhere above suppresses STATE
 	// entirely, so the incoming position and its fresh_ids are retried.
 	if (
-		!incomplete &&
-		!tripsGap &&
-		!receiptsGap &&
-		failedReceipts === 0 &&
-		tripsHydrated.length === tripsRequired.length - tripsUnattemptedForBudget &&
+		everyReadSaved &&
 		(resumeToken || (!truncated && cursor?.next_page_token))
 	) {
 		await emit({
@@ -863,11 +897,7 @@ export async function collectAllStreams(
 				? {
 						next_page_token: resumeToken,
 						streams,
-						fresh_ids: headIds.length
-							? headIds.filter(
-									(id) => completedIds.has(id) || skipHeadIds.has(id),
-								)
-							: [...skipHeadIds],
+						fresh_ids: freshIds,
 					}
 				: {},
 		});

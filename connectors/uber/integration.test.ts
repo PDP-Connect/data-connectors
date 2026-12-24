@@ -1274,12 +1274,23 @@ test("a budgeted Uber sync resumes at the next unread page, then clears the posi
 	});
 	assert.deepEqual(
 		first.messages.flatMap((m) =>
-			m.type === "SKIP_RESULT" ? [[m.reason, m.recovery_hint]] : [],
+			m.type === "SKIP_RESULT"
+				? [[m.reason, m.recovery_hint, m.continuation]]
+				: [],
 		),
 		[
 			[
-				"trips_run_budget_reached",
+				"trips_run_budget_deferred",
 				{ action: "retry_by_runtime", retryable: true },
+				{
+					boundary: "trips",
+					considered: 1,
+					covered: 1,
+					owner: "runtime",
+					remaining: true,
+					slice_end: 1,
+					slice_start: 0,
+				},
 			],
 		],
 	);
@@ -1355,6 +1366,91 @@ test("an Uber receipts-only budget stop saves an in-scope continuation", async (
 		second.emitted.map(({ data }) => data.id),
 		["older"],
 	);
+});
+
+test("seven Uber trips over a budget of three are complete after several syncs, with their receipts", async () => {
+	const pages = [["t1", "t2", "t3"], ["t4", "t5"], ["t6", "t7"]];
+	let elapsed = 0;
+	const fetchPath: UberPageFetch = async (name, _query, vars) => {
+		if (name === "Activities") {
+			const index = Number(vars.nextPageToken ?? 0);
+			return {
+				status: 200,
+				body: activitiesBody(
+					(pages[index] ?? []).map((uuid) => ({ uuid })),
+					index + 1 < pages.length ? String(index + 1) : undefined,
+				),
+			};
+		}
+		if (name === "GetReceipt")
+			return { status: 200, body: getReceiptBody(RECEIPT_HTML("$10.00")) };
+		elapsed += 10;
+		return { status: 200, body: getTripBody({ status: "COMPLETED" }) };
+	};
+	const got: Record<string, string[]> = { trips: [], receipts: [] };
+	let state: Record<string, unknown> = {};
+	let runs = 0;
+	for (let more = true; more; runs += 1) {
+		assert.ok(runs < 10, "the walk does not end");
+		elapsed = 0;
+		const run = makeCtx(["trips", "receipts"]);
+		await collectAllStreams(
+			{ ...run.ctx, state },
+			fetchPath,
+			NO_DELAY,
+			new RunBudget({ maxWallClockMs: 30, now: () => elapsed }),
+		);
+		for (const { stream, data } of run.emitted)
+			got[stream]?.push(String(data.id));
+		const skips = run.messages.filter((m) => m.type === "SKIP_RESULT");
+		more = skips.length > 0;
+		if (more) {
+			assert.deepEqual(
+				skips.map((m) => [m.stream, m.continuation?.remaining]),
+				[
+					["trips", true],
+					["receipts", true],
+				],
+			);
+			// No trip left for the next run is a required key of this one.
+			const coverage = run.messages.find((m) => m.type === "DETAIL_COVERAGE");
+			assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
+			assert.deepEqual(coverage.required_keys, coverage.hydrated_keys);
+			assert.equal(coverage.considered, coverage.covered);
+		}
+		const saved = run.messages.find((m) => m.type === "STATE");
+		assert.ok(saved && saved.type === "STATE");
+		state = { trips: saved.cursor };
+	}
+	assert.ok(runs > 1);
+	assert.deepEqual([...new Set(got.trips)], pages.flat());
+	assert.equal(new Set(got.receipts).size, pages.flat().length);
+});
+
+test("an Uber budget stop beside a failed trip is a plain skip and saves no position", async () => {
+	let elapsed = 0;
+	const fetchPath: UberPageFetch = async (name, _query, vars) => {
+		if (name === "Activities")
+			return {
+				status: 200,
+				body: activitiesBody([{ uuid: "bad" }, { uuid: "good" }], "next"),
+			};
+		elapsed += 10;
+		return vars.tripUUID === "bad"
+			? { status: 500, body: "no" }
+			: { status: 200, body: getTripBody({ status: "COMPLETED" }) };
+	};
+	const run = makeCtx(["trips"]);
+	await collectAllStreams(
+		run.ctx,
+		fetchPath,
+		NO_DELAY,
+		new RunBudget({ maxWallClockMs: 20, now: () => elapsed }),
+	);
+	const skips = run.messages.filter((m) => m.type === "SKIP_RESULT");
+	assert.ok(skips.length > 0);
+	assert.ok(skips.every((m) => m.continuation === undefined));
+	assert.ok(run.messages.every((m) => m.type !== "STATE"));
 });
 
 test("an Uber sync reads the head first, and a rejected saved token continues from the head continuation", async () => {
