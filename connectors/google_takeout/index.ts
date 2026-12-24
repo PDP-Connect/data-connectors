@@ -59,6 +59,7 @@ import {
 	photoEventTimeMs,
 	readJsonIf,
 	searchQuery,
+	sidecarNeedsTitle,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import type {
@@ -422,12 +423,50 @@ interface DiscoveredPhotoFile {
 	name: string;
 }
 
+/** One folder's sidecar files, with the titles that their names don't tell. */
+interface FolderSidecars {
+	names: string[];
+	titles?: Map<string, string | null>;
+}
+
+/** The title inside each sidecar whose name was cut; null for a damaged file. */
+async function readCutSidecarTitles(
+	dir: string,
+	names: readonly string[],
+): Promise<Map<string, string | null>> {
+	const titles = new Map<string, string | null>();
+	// One file at a time: a folder can hold thousands, and opening them all at
+	// once runs out of file handles.
+	for (const name of names.filter(sidecarNeedsTitle)) {
+		try {
+			const sidecar = (await readJsonIf(
+				join(dir, name),
+			)) as PhotoMetadataFile | null;
+			titles.set(name, String(sidecar?.title ?? ""));
+		} catch (error) {
+			if (!(error instanceof ExportFileError)) {
+				throw error;
+			}
+			titles.set(name, null);
+		}
+	}
+	return titles;
+}
+
 async function resolveSidecarMetadata(
 	file: DiscoveredPhotoFile,
-	jsonFilenamesByDir: Map<string, string[]>,
+	sidecarsByDir: Map<string, FolderSidecars>,
 ): Promise<PhotoMetadataFile | "damaged" | null> {
-	const jsonInDir = jsonFilenamesByDir.get(file.dir) ?? [];
-	const sidecarName = matchSidecarFilename(file.name, jsonInDir);
+	const folder = sidecarsByDir.get(file.dir);
+	if (!folder) {
+		return null;
+	}
+	folder.titles ??= await readCutSidecarTitles(file.dir, folder.names);
+	const sidecarName = matchSidecarFilename(
+		file.name,
+		folder.names,
+		folder.titles,
+	);
 	if (!sidecarName) {
 		return null;
 	}
@@ -600,11 +639,12 @@ async function hydratePhotoOriginal(args: {
  */
 async function buildPhotoRecordForFile(
 	file: DiscoveredPhotoFile,
-	jsonFilenamesByDir: Map<string, string[]>,
+	sidecarsByDir: Map<string, FolderSidecars>,
 	reportBlobUploadGap: () => Promise<void>,
 ): Promise<
 	| {
 			detailsDamaged: boolean;
+			hasDetails: boolean;
 			record: PhotoRecord;
 			retryableUpload: boolean;
 			ownerActionUpload: boolean;
@@ -613,7 +653,7 @@ async function buildPhotoRecordForFile(
 	| "unreadable"
 	| null
 > {
-	const sidecar = await resolveSidecarMetadata(file, jsonFilenamesByDir);
+	const sidecar = await resolveSidecarMetadata(file, sidecarsByDir);
 	const metadata = sidecar === "damaged" ? null : sidecar;
 	const tsMs = await resolvePhotoEventTimeMs(file, metadata);
 	if (tsMs === null || tsMs === "unreadable") {
@@ -645,6 +685,7 @@ async function buildPhotoRecordForFile(
 	);
 	return {
 		detailsDamaged: sidecar === "damaged",
+		hasDetails: metadata !== null,
 		retryableUpload:
 			hydration.retryable === true && hydration.sizeRefused !== true,
 		ownerActionUpload:
@@ -666,7 +707,7 @@ async function buildPhotoRecordForFile(
 async function emitPhotos(
 	ctx: CollectContext,
 	mediaEntries: DiscoveredPhotoFile[],
-	jsonFilenamesByDir: Map<string, string[]>,
+	sidecarsByDir: Map<string, FolderSidecars>,
 	savedLatest: string | undefined,
 ): Promise<{
 	latest: string | undefined;
@@ -688,6 +729,8 @@ async function emitPhotos(
 	const sizeRefusedIds: string[] = [];
 	let unreadableFiles = 0;
 	let damagedDetails = 0;
+	// An album holds a second copy of a photo, often without the details file.
+	const idsWithDetails = new Set<string>();
 	const reportBlobUploadGap = makeBlobUploadGapReporter({
 		connector: "google_takeout",
 		emit,
@@ -698,7 +741,7 @@ async function emitPhotos(
 		processedItems += 1;
 		const result = await buildPhotoRecordForFile(
 			file,
-			jsonFilenamesByDir,
+			sidecarsByDir,
 			reportBlobUploadGap,
 		);
 		if (result === "unreadable") {
@@ -711,6 +754,11 @@ async function emitPhotos(
 		}
 
 		const { record, retryableUpload, ownerActionUpload, sizeRefused } = result;
+		if (result.hasDetails) {
+			idsWithDetails.add(record.id);
+		} else if (idsWithDetails.has(record.id)) {
+			continue;
+		}
 		if (result.detailsDamaged) damagedDetails += 1;
 		if (retryableUpload) retryableUploads += 1;
 		if (ownerActionUpload) ownerActionUploads += 1;
@@ -758,8 +806,8 @@ async function emitPhotos(
  * per-file diagnostics that could carry a real filename).
  */
 async function discoverPhotoFiles(photosDir: string): Promise<{
-	jsonFilenamesByDir: Map<string, string[]>;
 	mediaEntries: DiscoveredPhotoFile[];
+	sidecarsByDir: Map<string, FolderSidecars>;
 	unsupportedTypes: Record<string, number>;
 }> {
 	const entries = await readdir(photosDir, {
@@ -767,7 +815,7 @@ async function discoverPhotoFiles(photosDir: string): Promise<{
 		withFileTypes: true,
 	});
 	const mediaEntries: DiscoveredPhotoFile[] = [];
-	const jsonFilenamesByDir = new Map<string, string[]>();
+	const sidecarsByDir = new Map<string, FolderSidecars>();
 	const unsupportedTypes: Record<string, number> = {};
 
 	for (const entry of entries) {
@@ -779,11 +827,11 @@ async function discoverPhotoFiles(photosDir: string): Promise<{
 		// photosDir is absolute) — joining it onto photosDir again doubles it.
 		const parentPath = entry.parentPath || photosDir;
 		if (SIDECAR_JSON_SUFFIX_RE.test(entry.name)) {
-			const list = jsonFilenamesByDir.get(parentPath);
-			if (list) {
-				list.push(entry.name);
+			const folder = sidecarsByDir.get(parentPath);
+			if (folder) {
+				folder.names.push(entry.name);
 			} else {
-				jsonFilenamesByDir.set(parentPath, [entry.name]);
+				sidecarsByDir.set(parentPath, { names: [entry.name] });
 			}
 			continue;
 		}
@@ -795,7 +843,7 @@ async function discoverPhotoFiles(photosDir: string): Promise<{
 		}
 	}
 
-	return { jsonFilenamesByDir, mediaEntries, unsupportedTypes };
+	return { mediaEntries, sidecarsByDir, unsupportedTypes };
 }
 
 /**
@@ -851,7 +899,7 @@ async function collectPhotos(
 		});
 		return;
 	}
-	const { jsonFilenamesByDir, mediaEntries, unsupportedTypes } = discovered;
+	const { sidecarsByDir, mediaEntries, unsupportedTypes } = discovered;
 	const unsupportedCount = Object.values(unsupportedTypes).reduce(
 		(sum, count) => sum + count,
 		0,
@@ -866,7 +914,7 @@ async function collectPhotos(
 		sizeRefusedIds,
 		unreadableFiles,
 		damagedDetails,
-	} = await emitPhotos(ctx, mediaEntries, jsonFilenamesByDir, savedLatest);
+	} = await emitPhotos(ctx, mediaEntries, sidecarsByDir, savedLatest);
 	if (unsupportedCount > 0) {
 		const types = Object.entries(unsupportedTypes)
 			.sort(([a, x], [b, y]) => y - x || a.localeCompare(b))

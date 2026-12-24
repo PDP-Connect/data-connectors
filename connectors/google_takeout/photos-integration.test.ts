@@ -166,7 +166,10 @@ test("photos stream discovers files, matches sidecars, and skips unsupported fil
 		await writeFile(join(photosDir, "IMG_0001-edited.jpg"), TINY_JPEG_B);
 		// Genuinely sidecar-less file (no other JSON in the directory shares a
 		// meaningful prefix with it) — must still produce a record, not an error.
-		await writeFile(join(photosDir, "zzz_no_sidecar.png"), TINY_JPEG_B);
+		await writeFile(
+			join(photosDir, "zzz_no_sidecar.png"),
+			Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+		);
 		// Unsupported file type alongside real media.
 		await writeFile(join(photosDir, "notes.txt"), "not a photo");
 		// Per-album metadata.json must not be treated as a media sidecar match target for unrelated files.
@@ -581,26 +584,100 @@ test("photos stream collapses duplicate album copies of the same photo to one re
 	}
 });
 
-test("photos stream matches a truncated supplemental-metadata sidecar by prefix", async () => {
+test("photos stream matches a sidecar whose name was cut", async () => {
 	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-truncated-"));
 	try {
 		const photosDir = join(importRoot, "Photos", "Photos from 2024");
 		await mkdir(photosDir, { recursive: true });
 		const longName = "a_very_long_original_filename_from_a_phone_camera.jpg";
 		await writeFile(join(photosDir, longName), TINY_JPEG_A);
-		// Simulates Google's real truncation of the newer sidecar suffix.
+		// Google cuts the sidecar's name at 46 characters.
 		await writeFile(
-			join(
-				photosDir,
-				"a_very_long_original_filename_from_a_ph.supplemental-m.json",
-			),
-			JSON.stringify({ title: "Truncated sidecar match" }),
+			join(photosDir, `${longName.slice(0, 46)}.json`),
+			JSON.stringify({ title: longName }),
 		);
 
 		const { photos } = await runPhotosImport(importRoot);
 
 		assert.equal(photos.length, 1);
-		assert.equal(photos[0]?.title, "Truncated sidecar match");
+		assert.equal(photos[0]?.title, longName);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("photos whose long names start alike each keep their own details", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-long-names-"));
+	try {
+		const photosDir = join(importRoot, "Photos", "Photos from 1998");
+		await mkdir(photosDir, { recursive: true });
+		const start = "Family vacation photos from the summer of 1998";
+		const details = (number: string, timestamp: string) =>
+			JSON.stringify({
+				title: `${start} - ${number}.jpg`,
+				photoTakenTime: { timestamp },
+			});
+		await writeFile(join(photosDir, `${start} - 001.jpg`), TINY_JPEG_A);
+		await writeFile(join(photosDir, `${start} - 002.jpg`), TINY_JPEG_B);
+		await writeFile(
+			join(photosDir, `${start}.json`),
+			details("001", "899280000"),
+		);
+		await writeFile(
+			join(photosDir, `${start}(1).json`),
+			details("002", "901958400"),
+		);
+
+		const { photos } = await runPhotosImport(importRoot);
+
+		assert.deepEqual(
+			photos
+				.map((p) => [p.filename, p.title, p.event_time])
+				.sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+			[
+				[
+					`${start} - 001.jpg`,
+					`${start} - 001.jpg`,
+					"1998-07-01T08:00:00.000Z",
+				],
+				[
+					`${start} - 002.jpg`,
+					`${start} - 002.jpg`,
+					"1998-08-01T08:00:00.000Z",
+				],
+			],
+		);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("an album copy without details does not replace the photo's record", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-takeout-album-"));
+	try {
+		// The same bytes in two albums without details and in the year folder
+		// with them; names that sort on both sides of the year folder.
+		await Promise.all(
+			["A trip", "Photos from 2020", "Trip"].map(async (folder) => {
+				const dir = join(importRoot, "Photos", folder);
+				await mkdir(dir, { recursive: true });
+				await writeFile(join(dir, "IMG_0042.jpg"), TINY_JPEG_A);
+			}),
+		);
+		await writeFile(
+			join(importRoot, "Photos", "Photos from 2020", "IMG_0042.jpg.json"),
+			JSON.stringify({
+				title: "IMG_0042.jpg",
+				description: "At the lake",
+				photoTakenTime: { timestamp: "1593590400" },
+			}),
+		);
+
+		const { photos } = await runPhotosImport(importRoot);
+
+		assert.equal(new Set(photos.map((p) => p.id)).size, 1);
+		assert.equal(photos.at(-1)?.description, "At the lake");
+		assert.equal(photos.at(-1)?.event_time, "2020-07-01T08:00:00.000Z");
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}

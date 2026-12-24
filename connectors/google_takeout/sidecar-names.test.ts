@@ -14,11 +14,19 @@ import { test } from "node:test";
 import { matchSidecarFilename } from "./parsers.ts";
 
 const LONG = "original_00000000-1111-2222-3333-444444444444_"; // 46 characters
+const TRIP = "Family vacation photos from the summer of 1998";
+const TRIP46 = TRIP.slice(0, 46);
+const TRIP_TITLES = {
+	[`${TRIP46}.json`]: `${TRIP} - 001.jpg`,
+	[`${TRIP46}(1).json`]: `${TRIP} - 002.jpg`,
+};
 
 const cases: Array<{
 	name: string;
 	media: string;
 	json: string[];
+	/** The title inside a file whose name was cut; null for a damaged file. */
+	titles?: Record<string, string | null>;
 	expected: string | null;
 }> = [
 	{
@@ -86,7 +94,53 @@ const cases: Array<{
 		name: "a long name cut at Google's limit",
 		media: `${LONG}P.jpg`,
 		json: ["original_00000000.jpg.json", `${LONG}.json`],
+		titles: { [`${LONG}.json`]: `${LONG}PXL_camera.jpg` },
 		expected: `${LONG}.json`,
+	},
+	{
+		name: "a long name that starts like another photo's takes its own file",
+		media: `${TRIP} - 002.jpg`,
+		json: [`${TRIP46}.json`, `${TRIP46}(1).json`],
+		titles: TRIP_TITLES,
+		expected: `${TRIP46}(1).json`,
+	},
+	{
+		name: "a long name without its own file does not take another photo's",
+		media: `${TRIP} - 003.jpg`,
+		json: [`${TRIP46}.json`, `${TRIP46}(1).json`],
+		titles: TRIP_TITLES,
+		expected: null,
+	},
+	{
+		name: "an edited copy of a photo with a long name",
+		media: `${TRIP} - 002-edited.jpg`,
+		json: [`${TRIP46}.json`, `${TRIP46}(1).json`],
+		titles: TRIP_TITLES,
+		expected: `${TRIP46}(1).json`,
+	},
+	{
+		name: "a numbered copy of a photo with a long name",
+		media: `${LONG}P(1).jpg`,
+		json: [`${LONG}.json`, `${LONG}(1).json`],
+		titles: {
+			[`${LONG}.json`]: `${LONG}PXL.jpg`,
+			[`${LONG}(1).json`]: `${LONG}PXL.jpg`,
+		},
+		expected: `${LONG}(1).json`,
+	},
+	{
+		name: "a title with characters that a file name can't hold",
+		media: `${TRIP} _ day 1_.jpg`,
+		json: [`${TRIP46}.json`],
+		titles: { [`${TRIP46}.json`]: `${TRIP} / day 1?.jpg` },
+		expected: `${TRIP46}.json`,
+	},
+	{
+		name: "a damaged file with a cut name is found, so that it is reported",
+		media: `${TRIP} - 001.jpg`,
+		json: [`${TRIP46}.json`],
+		titles: { [`${TRIP46}.json`]: null },
+		expected: `${TRIP46}.json`,
 	},
 	{
 		name: "an edited copy takes the original's file",
@@ -129,11 +183,12 @@ const cases: Array<{
 	},
 ];
 
-for (const { name, media, json, expected } of cases) {
+for (const { name, media, json, titles = {}, expected } of cases) {
+	const known = new Map(Object.entries(titles));
 	test(`sidecar: ${name}`, () => {
-		assert.equal(matchSidecarFilename(media, json), expected);
+		assert.equal(matchSidecarFilename(media, json, known), expected);
 		assert.equal(
-			matchSidecarFilename(media, [...json].reverse()),
+			matchSidecarFilename(media, [...json].reverse(), known),
 			expected,
 			"the order of the folder listing does not matter",
 		);

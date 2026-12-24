@@ -189,31 +189,34 @@ test("buildPhotoRecord falls back to filename+event_time identity when content h
 });
 
 test("matchSidecarFilename finds the exact legacy sidecar", () => {
-	const match = matchSidecarFilename("IMG_1234.jpg", [
-		"IMG_1234.jpg.json",
-		"other.json",
-	]);
+	const match = matchSidecarFilename(
+		"IMG_1234.jpg",
+		["IMG_1234.jpg.json", "other.json"],
+		new Map(),
+	);
 	assert.equal(match, "IMG_1234.jpg.json");
 });
 
-test("matchSidecarFilename finds a truncated supplemental-metadata sidecar by prefix", () => {
-	const match = matchSidecarFilename(
-		"a_very_long_original_filename_from_a_phone.jpg",
-		["a_very_long_original_filename_from_a_ph.supplemental-m.json"],
-	);
+test("matchSidecarFilename finds a sidecar whose name was cut", () => {
+	const photo = "a_very_long_original_filename_from_a_phone_camera.jpg";
+	const sidecar = `${photo.slice(0, 46)}.json`;
 	assert.equal(
-		match,
-		"a_very_long_original_filename_from_a_ph.supplemental-m.json",
+		matchSidecarFilename(photo, [sidecar], new Map([[sidecar, photo]])),
+		sidecar,
 	);
 });
 
 test("matchSidecarFilename returns null when no sidecar is present (edited variant, missing sidecar)", () => {
-	const match = matchSidecarFilename("IMG_1234-edited.jpg", []);
+	const match = matchSidecarFilename("IMG_1234-edited.jpg", [], new Map());
 	assert.equal(match, null);
 });
 
 test("matchSidecarFilename does not pair unrelated short-prefix files", () => {
-	const match = matchSidecarFilename("a.jpg", ["b.json", "metadata.json"]);
+	const match = matchSidecarFilename(
+		"a.jpg",
+		["b.json", "metadata.json"],
+		new Map(),
+	);
 	assert.equal(match, null);
 });
 
@@ -293,10 +296,14 @@ test("photos schema rejects an unrecognized hydration_status", () => {
 test("an exact photo sidecar wins even when a plausible supplemental copy appears first", () => {
 	const filename = "synthetic-image.jpg";
 	assert.equal(
-		matchSidecarFilename(filename, [
-			"synthetic-image.jpg.supplemental-metadata.json",
-			"synthetic-image.jpg.json",
-		]),
+		matchSidecarFilename(
+			filename,
+			[
+				"synthetic-image.jpg.supplemental-metadata.json",
+				"synthetic-image.jpg.json",
+			],
+			new Map(),
+		),
 		"synthetic-image.jpg.json",
 	);
 });

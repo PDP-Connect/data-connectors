@@ -272,13 +272,18 @@ export function buildPhotoRecord(
 // `X.jpg.supplemental-metadata(1).json`. An edited copy (`X-edited.jpg`, the
 // word is in the account's language) and the video half of a live photo have
 // no sidecar of their own and belong to the original's. A photo uploaded
-// without a file type has `X.json`.
+// without a file type has `X.json`. Photos whose names start with the same 46
+// characters get sidecars that differ only in a number, which then says
+// nothing about the photo: only the `title` inside, the photo's full name,
+// tells them apart. The photo's own name on disk can be cut too, at 51.
 const SIDECAR_JSON_RE = /\.json$/i;
 const COPY_NUMBER_RE = /\((\d+)\)$/;
 const EDITED_COPY_RE = /-\p{L}[\p{L}\p{M} ]*(?=(?:\(\d+\))?$)/u;
 const FILE_TYPE_RE = /\.[^.]*$/;
+const MEDIA_TYPE_RE = /\.[a-z0-9]{1,5}$/i;
 const SUPPLEMENTAL_SUFFIX = "supplemental-metadata";
 const SIDECAR_NAME_LIMIT = 46;
+const MEDIA_NAME_LIMIT = 51;
 
 /** Split `X(1)` into its name and copy number. */
 function splitCopyNumber(name: string): { copy: string; name: string } {
@@ -288,7 +293,10 @@ function splitCopyNumber(name: string): { copy: string; name: string } {
 	};
 }
 
-/** The photo names a sidecar's file name can stand for, and its copy number. */
+/**
+ * The photo names a sidecar's file name can stand for, and its copy number.
+ * `cut` is the name when the photo's name may go on after it.
+ */
 function parseSidecarName(file: string) {
 	const { copy, name } = splitCopyNumber(
 		file.normalize("NFC").replace(SIDECAR_JSON_RE, ""),
@@ -301,21 +309,70 @@ function parseSidecarName(file: string) {
 	return {
 		copy,
 		// Google counts to 46; a name in another script can reach it in bytes.
-		cutNames: Buffer.byteLength(name) >= SIDECAR_NAME_LIMIT ? names : [],
+		cut:
+			names.length === 1 && Buffer.byteLength(name) >= SIDECAR_NAME_LIMIT
+				? name
+				: null,
 		file,
 		names,
 		stems: names.flatMap((n) => [n, n.replace(FILE_TYPE_RE, "")]),
 	};
 }
 
+type Sidecar = ReturnType<typeof parseSidecarName>;
+
+/** Whether only the `title` inside a sidecar can say which photo it is for. */
+export function sidecarNeedsTitle(file: string): boolean {
+	return parseSidecarName(file).cut !== null;
+}
+
+/** A file name can't hold every character of a title; Takeout writes `_`. */
+function comparableName(name: string): string {
+	return name.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}]/gu, "_");
+}
+
+/** Among the sidecars with a cut name, the one whose title is this photo's name. */
+function matchByTitle(
+	photo: { copy: string; stem: string; type: string },
+	sidecars: readonly Sidecar[],
+	titles: ReadonlyMap<string, string | null>,
+): Sidecar | undefined {
+	const name = photo.stem + photo.type;
+	const group = sidecars.filter(
+		(s) =>
+			s.cut !== null &&
+			(name.startsWith(s.cut) || s.stems.includes(photo.stem)),
+	);
+	const wanted = comparableName(photo.stem);
+	const titleStem = (s: Sidecar) =>
+		comparableName((titles.get(s.file) ?? "").replace(MEDIA_TYPE_RE, ""));
+	let matches = group.filter((s) => titleStem(s) === wanted);
+	if (
+		matches.length === 0 &&
+		Buffer.byteLength(photo.stem) >= SIDECAR_NAME_LIMIT &&
+		name.length <= MEDIA_NAME_LIMIT
+	) {
+		matches = group.filter((s) => titleStem(s).startsWith(wanted));
+	}
+	// The numbers count the photos of one name only when no other name shares
+	// the group.
+	if (matches.length === group.length) {
+		return matches.find((s) => s.copy === photo.copy);
+	}
+	return matches.length === 1 && photo.copy === "" ? matches[0] : undefined;
+}
+
 /**
  * Pick the sidecar JSON that belongs to a media file from the JSON file names
  * in the same folder. Returns null when none does: a missing sidecar is
- * expected, and another photo's date and place are worse than none.
+ * expected, and another photo's date and place are worse than none. `titles`
+ * holds the title inside each sidecar that sidecarNeedsTitle names, or null
+ * when it can't be read.
  */
 export function matchSidecarFilename(
 	mediaFilename: string,
 	jsonFilenamesInDir: readonly string[],
+	titles: ReadonlyMap<string, string | null>,
 ): string | null {
 	const sidecars = jsonFilenamesInDir
 		.filter((name) => SIDECAR_JSON_RE.test(name))
@@ -325,19 +382,28 @@ export function matchSidecarFilename(
 	const fullStem = fullName.replace(FILE_TYPE_RE, "");
 	const { copy, name: stem } = splitCopyNumber(fullStem);
 	const original = splitCopyNumber(fullStem.replace(EDITED_COPY_RE, ""));
+	const whole = sidecars.filter((s) => s.cut === null);
 
 	const match =
 		sidecars.find((s) => !s.copy && s.names[0] === fullName) ??
 		sidecars.find((s) => !s.copy && s.names.includes(fullName)) ??
 		sidecars.find((s) => s.copy === copy && s.names.includes(stem + type)) ??
+		matchByTitle({ copy, stem, type }, sidecars, titles) ??
+		whole.find((s) => s.copy === copy && s.stems.includes(stem)) ??
+		matchByTitle(
+			{ copy: original.copy, stem: original.name, type },
+			sidecars,
+			titles,
+		) ??
+		whole.find(
+			(s) => s.copy === original.copy && s.stems.includes(original.name),
+		) ??
+		// Damaged, so nobody can say whose it is; returned to be reported.
 		sidecars.find(
 			(s) =>
-				s.copy === copy &&
-				s.cutNames.some((cut) => (stem + type).startsWith(cut)),
-		) ??
-		sidecars.find((s) => s.copy === copy && s.stems.includes(stem)) ??
-		sidecars.find(
-			(s) => s.copy === original.copy && s.stems.includes(original.name),
+				s.cut !== null &&
+				titles.get(s.file) === null &&
+				fullName.startsWith(s.cut),
 		);
 	return match?.file ?? null;
 }
