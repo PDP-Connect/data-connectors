@@ -267,6 +267,10 @@ function harness(
 	return { ctx, messages, of, cursor, skips };
 }
 
+/** What each skip says a later run may go on with; undefined for a plain skip. */
+const continuations = (h: { messages: EmittedMessage[] }) =>
+	h.messages.flatMap((m) => (m.type === "SKIP_RESULT" ? [m.continuation] : []));
+
 const FAST = {
 	pageDelayMs: 0,
 	activityDelayMs: 0,
@@ -810,6 +814,18 @@ test("101 activities finish their details across two runs, oldest owed first, wi
 	const firstCoverage = coverageOf(firstLines);
 	assert.equal(firstCoverage.status, "partial");
 	assert.equal(firstCoverage.details_pending, 1);
+	// The app may run again by itself: all 101 summaries are stored.
+	assert.deepEqual(continuations(first), [
+		{
+			boundary: "activities",
+			considered: 101,
+			covered: 101,
+			owner: "runtime",
+			remaining: true,
+			slice_end: 101,
+			slice_start: 0,
+		},
+	]);
 
 	// A new activity arrives at the top before the next run: its summary is
 	// read, but it does not jump ahead of the activity already owed.
@@ -828,6 +844,7 @@ test("101 activities finish their details across two runs, oldest owed first, wi
 		[],
 	);
 	assert.equal(coverageOf(secondLines).status, "complete");
+	assert.deepEqual(continuations(second), []);
 	// No repeats and no gaps across the cut between runs.
 	assert.equal(new Set([...firstDetailIds, id(101)]).size, 101);
 });

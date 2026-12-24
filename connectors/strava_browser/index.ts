@@ -37,6 +37,7 @@ import {
 	createConnectorFailure,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	activityGearId,
@@ -1093,26 +1094,52 @@ export async function collectStravaBrowser(
 		// retry-by-runtime hint and no uncovered counts. Details given up on after
 		// MAX_DETAIL_ATTEMPTS, with nothing left to fetch, are not a later run's work.
 		const deferred = pendingIds.length > 0;
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: ACTIVITIES_STREAM,
-			reason: deferred
-				? "strava_browser_details_deferred"
-				: "records_unreadable",
-			...(deferred
-				? { recovery_hint: { action: "retry_by_runtime", retryable: true } }
+		const pendingMessage =
+			"Some Strava activity details still need to be collected.";
+		const diagnostics = {
+			details_pending: pendingIds.length,
+			details_unavailable: unavailable.size,
+			...(newlyUnavailable > 0
+				? { details_newly_unavailable: newlyUnavailable }
 				: {}),
-			message: deferred
-				? "Some Strava activity details still need to be collected."
-				: "Some Strava activity details could not be collected.",
-			diagnostics: {
-				details_pending: pendingIds.length,
-				details_unavailable: unavailable.size,
-				...(newlyUnavailable > 0
-					? { details_newly_unavailable: newlyUnavailable }
-					: {}),
-			},
-		});
+		};
+		// Only this run's own detail limit left work: every listed activity is
+		// stored, no detail read failed, and the saved queue is shorter or new.
+		const stoppedAtOwnLimit =
+			listComplete &&
+			detailsDeferred === 0 &&
+			(completedDetails.size > 0 || summaryRecords.length > 0);
+		await ctx.emit(
+			deferred && stoppedAtOwnLimit
+				? moreToCome({
+						stream: ACTIVITIES_STREAM,
+						reason: "strava_browser_details_deferred",
+						message: pendingMessage,
+						boundary: "activities",
+						positionSaved: true,
+						read: listed.length,
+						diagnostics,
+					})
+				: {
+						type: "SKIP_RESULT",
+						stream: ACTIVITIES_STREAM,
+						reason: deferred
+							? "strava_browser_details_deferred"
+							: "records_unreadable",
+						...(deferred
+							? {
+									recovery_hint: {
+										action: "retry_by_runtime",
+										retryable: true,
+									},
+								}
+							: {}),
+						message: deferred
+							? pendingMessage
+							: "Some Strava activity details could not be collected.",
+						diagnostics,
+					},
+		);
 	}
 
 	if (unplaced > 0) {
