@@ -4664,9 +4664,11 @@ if (isMainModule(import.meta.url)) {
 				otherAccountData,
 				owedReactions: deps.owedReactions ?? new Set(),
 				readChunkIds,
-				readSince: messagesPlan?.finished ?? {
-					read_since: messagesState?.read_since,
-				},
+				readSince:
+					messagesPlan?.finished ??
+					(messagesState?.read_since === undefined
+						? {}
+						: { read_since: messagesState.read_since }),
 				requested,
 				scopedArchiveResumedAt: reconciledSourceCache.scopedArchiveResumedAt,
 			});
