@@ -444,7 +444,7 @@ export async function collectAllStreams(
 
 		if (wantsItems) {
 			const { items, unread } = orderItems(node);
-			// An unread item list holds at least one unknown item.
+			// An order with an unread item list counts as one unread item.
 			itemsConsidered += items.length + (unread ? 1 : 0);
 			if (unread) ordersWithUnreadItems += 1;
 			for (const item of orderItemRecords(order.id, items, order.currency)) {

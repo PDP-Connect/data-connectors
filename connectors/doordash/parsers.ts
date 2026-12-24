@@ -105,7 +105,9 @@ export function orderId(node: DoorDashOrderNode): string | null {
 }
 
 /** The items of every cart in the order. `unread` is true when the order, or
- *  one of its carts, came without an item list. */
+ *  one of its carts, came without an item list. Such an order gives no items:
+ *  item ids count across the carts, so the items of the readable carts would
+ *  take the ids, and overwrite the stored records, of others. */
 export function orderItems(node: DoorDashOrderNode): {
 	items: DoorDashOrderItem[];
 	unread: boolean;
@@ -113,10 +115,9 @@ export function orderItems(node: DoorDashOrderNode): {
 	const carts = Array.isArray(node.orders)
 		? node.orders.map((cart) => cart?.items)
 		: [node.orderItems];
-	return {
-		items: carts.flatMap((items) => (Array.isArray(items) ? items : [])),
-		unread: carts.length === 0 || !carts.every(Array.isArray),
-	};
+	const read = carts.filter((items) => Array.isArray(items));
+	const unread = carts.length === 0 || read.length < carts.length;
+	return { items: unread ? [] : read.flat(), unread };
 }
 
 const CURRENCY_RE = /^[A-Z]{3}$/;

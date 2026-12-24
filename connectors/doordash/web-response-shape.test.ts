@@ -181,6 +181,33 @@ for (const [name, orders] of [
 	});
 }
 
+for (const [name, first] of [
+	["null", null],
+	["missing", undefined],
+] as const) {
+	test(`no item is written for an order whose first cart has a ${name} item list`, async () => {
+		const [, second] = webOrder().orders;
+		const run = await sync([
+			envelope([
+				webOrder({ orders: [{ id: "3", items: first }, second] }),
+				webOrder({ orderUuid: "order-2" }),
+			]),
+			envelope([]),
+		]);
+		// Item ids count across the carts: "Gyoza" would take the id under which
+		// an earlier sync saved "Noodles".
+		assert.deepEqual(
+			run.records("order_items").map((i) => i.id),
+			["order-2-item-0", "order-2-item-1"],
+		);
+		assert.deepEqual(
+			run.records("orders").map((o) => o.item_count),
+			[null, 2],
+		);
+		assert.deepEqual(run.coverage("order_items"), [2, 3]);
+	});
+}
+
 test("an item without a name counts as unread instead of vanishing", async () => {
 	const run = await sync([
 		envelope([
