@@ -7210,8 +7210,8 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/polar_flow/index.ts",
-			line: 1237,
-			column: 4,
+			line: 1359,
+			column: 20,
 			category: "dependent_pagination",
 			note: "walkStream(): revisit owed samples before older history and stop on a failed read.",
 		},
@@ -7238,7 +7238,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/polar_flow/index.ts",
-			line: 1120,
+			line: 1236,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "readActivity(): emit each day's record in day order; the window's unreadable count decides the cursor.",
