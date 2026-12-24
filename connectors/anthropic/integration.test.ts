@@ -3864,6 +3864,142 @@ for (const [mode, failedCategory] of [
 	});
 }
 
+/** Serve an export's download only for `nonce`. Any other link is dead, which
+ * in the browser is a page without a download. */
+function serveOnlyExport(
+	page: ReturnType<typeof makeContext>["page"],
+	nonce: string,
+	zipBytes: Buffer,
+): string[] {
+	const opened: string[] = [];
+	const originalGoto = page.goto.bind(page);
+	page.goto = async (url: string): Promise<null> => {
+		const result = await originalGoto(url);
+		if (url.includes("/export/")) {
+			opened.push(url.slice(url.lastIndexOf("/") + 1));
+			if (url.endsWith(nonce)) {
+				const { download } = makeFakeDownload(zipBytes);
+				queueMicrotask(() => page.emit("download", download));
+			}
+		}
+		return result;
+	};
+	return opened;
+}
+
+test("collectAnthropic: a saved export whose link expired is replaced by a new export", async () => {
+	const counter = { exportRequests: 0 };
+	const requestedAt = new Date(Date.now() - 49 * 60 * 60 * 1000).toISOString();
+	const { ctx, emitted, page, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		state: {
+			conversations: {
+				last_export_requested_at: requestedAt,
+				pending_export: {
+					organization_id: "org-1",
+					nonce: "expired-nonce",
+					requested_at: requestedAt,
+				},
+			},
+		},
+		fetchStub: oldFormatFetchStub(counter),
+	});
+	const opened = serveOnlyExport(page, "nonce-layout", await buildZipBytes());
+
+	await collectAnthropic(ctx);
+
+	assert.deepEqual(opened, ["expired-nonce", "nonce-layout"]);
+	assert.equal(counter.exportRequests, 1);
+	assert.equal(recordCounts(emitted).conversations, 1);
+	assert.deepEqual(skipsOf(protocolMessages), []);
+});
+
+test("collectAnthropic: a saved export younger than its link's life is not replaced", async () => {
+	const counter = { exportRequests: 0 };
+	const requestedAt = new Date(Date.now() - 23 * 60 * 60 * 1000).toISOString();
+	const { ctx, page, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		state: {
+			conversations: {
+				last_export_requested_at: requestedAt,
+				pending_export: {
+					organization_id: "org-1",
+					nonce: "young-nonce",
+					requested_at: requestedAt,
+				},
+			},
+		},
+		fetchStub: oldFormatFetchStub(counter),
+	});
+	serveOnlyExport(page, "none", Buffer.alloc(0));
+
+	await collectAnthropic(ctx);
+
+	assert.equal(counter.exportRequests, 0);
+	assert.deepEqual(
+		skipsOf(protocolMessages).map(({ reason }) => reason),
+		["export_pending"],
+	);
+});
+
+for (const { status, reason, hint } of [
+	{
+		status: 403,
+		reason: "session_expired",
+		hint: { action: "refresh_credentials", retryable: false },
+	},
+	...[0, 429, 503].map((failure) => ({
+		status: failure,
+		reason: "organizations_unavailable",
+		hint: { action: "retry_by_runtime", retryable: true },
+	})),
+]) {
+	test(`collectAnthropic: an organization list that answers ${String(status)} is reported as ${reason}`, async () => {
+		const { ctx, protocolMessages } = makeContext({
+			streams: ["conversations", "projects"],
+			fetchStub: () =>
+				status === 0
+					? Promise.reject(new TypeError("fetch failed"))
+					: Promise.resolve(jsonResponse(status, {})),
+		});
+		await collectAnthropic(ctx);
+		assert.deepEqual(
+			skipsOf(protocolMessages).map((skip) => [
+				skip.stream,
+				skip.reason,
+				skip.recovery_hint,
+			]),
+			[
+				["conversations", reason, hint],
+				["projects", reason, hint],
+			],
+		);
+	});
+}
+
+test("collectAnthropic: a signed-out run does not wait for a saved export", async () => {
+	const pending = {
+		organization_id: "org-1",
+		nonce: "young-nonce",
+		requested_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+	};
+	const { ctx, page, protocolMessages } = makeContext({
+		streams: ["conversations"],
+		state: { conversations: { pending_export: pending } },
+		fetchStub: () => Promise.resolve(jsonResponse(401, {})),
+	});
+	const opened = serveOnlyExport(page, "none", Buffer.alloc(0));
+
+	await collectAnthropic(ctx);
+
+	assert.deepEqual(opened, []);
+	assert.deepEqual(statesOf(protocolMessages), [], "the export stays saved");
+	assert.deepEqual(
+		skipsOf(protocolMessages).map(({ reason }) => reason),
+		["session_expired"],
+	);
+});
+
 test("collectAnthropic: within 24 h of a consumed export, downloads that export again instead of skipping", async () => {
 	const downloads = await splitExportDownloads();
 	const counter = { exportRequests: 0 };

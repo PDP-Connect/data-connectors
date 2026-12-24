@@ -251,18 +251,46 @@ export const ANTHROPIC_BROWSER_LOGIN_ASSISTANCE_MESSAGE =
 	"Sign in to Claude in the secure browser. The import continues automatically once Claude confirms you're signed in.";
 
 /**
- * Probe the browser's Claude session. A dead cookie probe also opens Claude's
- * sign-in origin so the runtime's manual-action handoff has a useful page.
- * Navigation errors intentionally propagate; a blank-page handoff is not a
- * successful recovery path.
+ * Probe the browser's Claude session. A cookie is not proof: an expired one
+ * stays in the profile, and only Claude's API says whether it still works.
+ * Claude failing (no answer, 429, 5xx) is not Claude refusing, so the session
+ * then counts as live and collect() reports the failure. A dead session also
+ * leaves Claude's sign-in origin open so the runtime's manual-action handoff
+ * has a useful page. Navigation errors intentionally propagate; a blank-page
+ * handoff is not a successful recovery path.
  */
 export async function probeAnthropicSession({
 	context,
 	page,
 }: ProbeSessionArgs): Promise<boolean> {
-	if (await hasAnthropicSessionCookie(context)) return true;
-	await page.goto(CLAUDE_HOME_URL, { waitUntil: "domcontentloaded" });
-	return false;
+	const hasCookie = await hasAnthropicSessionCookie(context);
+	if (!hasCookie || !(await isOnClaude(page))) {
+		await page.goto(CLAUDE_HOME_URL, { waitUntil: "domcontentloaded" });
+	}
+	return hasCookie && !isSessionRefused(await fetchOrganizations(page));
+}
+
+/** Whether the owner finished signing in. Never navigates: the owner is using
+ * the page, which may be another site's sign-in form at that moment. */
+async function isAnthropicSignInDone(
+	context: BrowserContext,
+	page: BrowserCollectContext["page"],
+): Promise<boolean> {
+	return (
+		(await hasAnthropicSessionCookie(context)) &&
+		(await isOnClaude(page)) &&
+		(await fetchOrganizations(page)).status === 200
+	);
+}
+
+async function isOnClaude(
+	page: BrowserCollectContext["page"],
+): Promise<boolean> {
+	try {
+		return (await page.evaluate(() => location.origin)) === CLAUDE_ORIGIN;
+	} catch {
+		return false;
+	}
 }
 
 async function hasAnthropicSessionCookie(
@@ -308,7 +336,8 @@ export async function ensureAnthropicSession({
 		...(now ? { now } : {}),
 		page,
 		probe: () => probeAnthropicSession({ context, page }),
-		readinessProbe: () => hasAnthropicSessionCookie(context),
+		readinessProbe: (handoffPage) =>
+			isAnthropicSignInDone(context, handoffPage),
 		readinessProbeOnHandoffPage: true,
 		sendInteraction,
 		timeoutSeconds: 1800,
@@ -478,6 +507,10 @@ interface AnthropicCursorState {
 	synced_at?: string;
 }
 
+/** Claude's export links expire 24 h after they are created
+ * (https://support.claude.com/en/articles/9450526-export-your-claude-data). */
+const EXPORT_LINK_LIFETIME_MS = 24 * 60 * 60 * 1000;
+
 /** Claude emails the user for every export request, so request at most
  * once per 24 h. A pending export is still resumed at any time. */
 const EXPORT_REQUEST_MIN_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -556,32 +589,42 @@ interface ClaudeOrganization extends RawOrganization {
 	capabilities?: string[];
 }
 
+/** Claude's answer to "which organizations can this session use". */
+interface OrganizationsRead {
+	/** HTTP status; 0 when Claude did not answer. */
+	status: number;
+	/** Null when the answer holds no organization list. */
+	organizations: ClaudeOrganization[] | null;
+}
+
 async function fetchOrganizations(
 	page: BrowserCollectContext["page"],
-): Promise<ClaudeOrganization[]> {
-	const result = await page.evaluate(async () => {
-		try {
-			const res = await fetch("https://claude.ai/api/organizations", {
-				credentials: "include",
-				headers: { accept: "application/json" },
-			});
-			if (!res.ok) {
-				return { ok: false as const, status: res.status };
+): Promise<OrganizationsRead> {
+	const result = await page
+		.evaluate(async () => {
+			try {
+				const res = await fetch("https://claude.ai/api/organizations", {
+					credentials: "include",
+					headers: { accept: "application/json" },
+				});
+				const json = res.ok ? ((await res.json()) as unknown) : null;
+				return { status: res.status, json };
+			} catch {
+				return { status: 0, json: null };
 			}
-			const json = (await res.json()) as unknown;
-			return { ok: true as const, json };
-		} catch (err) {
-			return {
-				ok: false as const,
-				status: 0,
-				error: err instanceof Error ? err.message : String(err),
-			};
-		}
-	});
-	if (!result.ok || !Array.isArray(result.json)) {
-		return [];
-	}
-	return result.json as ClaudeOrganization[];
+		})
+		.catch(() => ({ status: 0, json: null }));
+	return {
+		status: result.status,
+		organizations: Array.isArray(result.json)
+			? (result.json as ClaudeOrganization[])
+			: null,
+	};
+}
+
+/** Claude refused the session itself: only signing in again helps. */
+function isSessionRefused({ status }: OrganizationsRead): boolean {
+	return status === 401 || status === 403;
 }
 
 async function fetchAccountId(
@@ -727,7 +770,9 @@ async function requestExport(
 		expiresAt: number | undefined;
 	}): Promise<RequestExportResult> => {
 		const remaining =
-			expiresAt === undefined ? undefined : expiresAt - (performance.timeOrigin + performance.now());
+			expiresAt === undefined
+				? undefined
+				: expiresAt - (performance.timeOrigin + performance.now());
 		if (remaining !== undefined && remaining <= 0)
 			return { ok: false, status: 0, format: null };
 		const controller = new AbortController();
@@ -844,7 +889,10 @@ async function requestExport(
 	};
 	return page.evaluate(performRequest, {
 		orgId: organizationId,
-		expiresAt: timeoutMs === undefined ? undefined : performance.timeOrigin + performance.now() + timeoutMs,
+		expiresAt:
+			timeoutMs === undefined
+				? undefined
+				: performance.timeOrigin + performance.now() + timeoutMs,
 	});
 }
 
@@ -1625,16 +1673,14 @@ export async function collectAnthropic({
 	// One read of the signed-in account's organizations, shared by the
 	// account_plan stream (plan family, creation time) and the export request
 	// (which organization to export). It runs here, on the claude.ai page and
-	// before any download navigation, and only when the plan stream was asked for.
-	let organizationsRead: Promise<ClaudeOrganization[]> | undefined;
-	const readOrganizations = (): Promise<ClaudeOrganization[]> => {
-		organizationsRead ??= fetchOrganizations(page);
-		return organizationsRead;
-	};
-	const [organizations, accountId] = await Promise.all([
-		requested.has(ACCOUNT_PLAN_STREAM) ? readOrganizations() : [],
+	// before any download navigation. It also says whether Claude still accepts
+	// the session: without one a saved export never downloads, which looks the
+	// same as an export that is not ready yet.
+	const [organizationsRead, accountId] = await Promise.all([
+		fetchOrganizations(page),
 		requested.has(ACCOUNT_PROFILE_STREAM) ? fetchAccountId(page) : null,
 	]);
+	const organizations = organizationsRead.organizations ?? [];
 	const matchesExportRoster = (userFiles: readonly unknown[]): boolean => {
 		if (accountId === null || userFiles.length !== 1) return false;
 		const roster = userFiles[0];
@@ -2897,16 +2943,27 @@ export async function collectAnthropic({
 	// NEW manifest format has no equivalent resume path (see module header)
 	// — STATE only ever holds an old-format pending reference.
 	//
-	// A resumed export whose link Claude reports as already used is dropped,
-	// and the run requests a fresh export below. The 24 h request interval
-	// does not apply then: without a fresh export the run has nothing to
-	// import. Claude's own 429 back-off still applies.
+	// A resumed export whose link Claude reports as already used, or whose link
+	// has expired, is dropped, and the run requests a fresh export below. The
+	// 24 h request interval does not apply then: without a fresh export the run
+	// has nothing to import. Claude's own 429 back-off still applies.
 	const pending = readPendingExport(state);
-	let resumedLinkSpent = false;
+	let resumedLinkDead = false;
+
+	if (isSessionRefused(organizationsRead)) {
+		await skipEveryStream({
+			reason: "session_expired",
+			message:
+				"Claude no longer accepts this sign-in. Sign in to Claude again.",
+			recovery_hint: { action: "refresh_credentials", retryable: false },
+			diagnostics: { http_status: organizationsRead.status },
+		});
+		return;
+	}
 
 	if (pending) {
 		if ((await pollAndEmitOldFormat(pending, false)) === "done") return;
-		resumedLinkSpent = true;
+		resumedLinkDead = true;
 	}
 
 	const retryNotBefore = priorCursor.export_retry_not_before;
@@ -2930,7 +2987,7 @@ export async function collectAnthropic({
 	}
 
 	const lastRequestedAt = priorCursor.last_export_requested_at;
-	if (lastRequestedAt && !resumedLinkSpent) {
+	if (lastRequestedAt && !resumedLinkDead) {
 		const elapsedMs = Date.now() - Date.parse(lastRequestedAt);
 		const minIntervalMs = exportRequestMinIntervalMs();
 		if (elapsedMs >= 0 && elapsedMs < minIntervalMs) {
@@ -2964,24 +3021,23 @@ export async function collectAnthropic({
 		}
 	}
 
-	const orgs = await readOrganizations();
-	const org = selectChatOrganization(orgs);
+	if (organizationsRead.organizations === null) {
+		await skipEveryStream({
+			reason: "organizations_unavailable",
+			message: "Claude did not give your account's organizations.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			diagnostics: { http_status: organizationsRead.status },
+		});
+		return;
+	}
+	const org = selectChatOrganization(organizations);
 	if (!org) {
-		// Every export-derived stream is skipped: a stream with no record and
-		// no skip counts as complete and empty.
-		for (const stream of ALL_STREAMS) {
-			if (!requested.has(stream)) {
-				continue;
-			}
-			await emit({
-				type: "SKIP_RESULT",
-				stream,
-				reason: "no_chat_organization",
-				message:
-					"No chat-capable Claude organization could be resolved from the session.",
-				recovery_hint: { action: "refresh_credentials", retryable: false },
-			});
-		}
+		await skipEveryStream({
+			reason: "no_chat_organization",
+			message:
+				"No chat-capable Claude organization could be resolved from the session.",
+			recovery_hint: { action: "refresh_credentials", retryable: false },
+		});
 		return;
 	}
 	const organizationId = org.uuid;
@@ -3071,6 +3127,21 @@ export async function collectAnthropic({
 		true,
 		false,
 	);
+
+	/** Every requested stream is skipped: a stream with no record and no skip
+	 * counts as complete and empty. */
+	async function skipEveryStream(skip: {
+		reason: string;
+		message: string;
+		recovery_hint: { action: string; retryable: boolean };
+		diagnostics?: Record<string, unknown>;
+	}): Promise<void> {
+		for (const stream of ALL_STREAMS) {
+			if (requested.has(stream)) {
+				await emit({ type: "SKIP_RESULT", stream, ...skip });
+			}
+		}
+	}
 
 	async function requestExportWithVerification(
 		orgId: string,
@@ -3228,7 +3299,13 @@ export async function collectAnthropic({
 					entered &&
 					(await budget.wait(
 						(timeout) =>
-							postExportChallenge(page, challengeId, "verify", timeout, entered),
+							postExportChallenge(
+								page,
+								challengeId,
+								"verify",
+								timeout,
+								entered,
+							),
 						signal,
 					))
 				) {
@@ -3270,17 +3347,24 @@ export async function collectAnthropic({
 		}
 	}
 
-	/** Returns "link_spent" when a resumed export can no longer be
+	/** Returns "link_dead" when a resumed export can no longer be
 	 * downloaded and the caller should request a fresh one. */
 	async function pollAndEmitOldFormat(
 		pendingExport: PendingExportState,
 		pendingExportWasCreatedThisRun: boolean,
-	): Promise<"done" | "link_spent"> {
+	): Promise<"done" | "link_dead"> {
 		const downloadUrl = exportDownloadUrl(
 			pendingExport.organization_id,
 			pendingExport.nonce,
 		);
 		const waitStart = Date.now();
+		// An expired link and an export that is not ready look the same in the
+		// browser. The link is only created once the export is ready, so an old
+		// request is still tried, but once: there is nothing to wait for.
+		const linkExpired =
+			!pendingExportWasCreatedThisRun &&
+			waitStart - Date.parse(pendingExport.requested_at) >=
+				EXPORT_LINK_LIFETIME_MS;
 		let attempt: ExportAttemptResult = { ready: false };
 		for (;;) {
 			const elapsedSeconds = Math.round((Date.now() - waitStart) / 1000);
@@ -3291,7 +3375,7 @@ export async function collectAnthropic({
 				{ stream: CONVERSATIONS_STREAM },
 			);
 			attempt = await attemptDownload(page, downloadUrl);
-			if (attempt.ready || attempt.linkSpent) {
+			if (attempt.ready || attempt.linkSpent || linkExpired) {
 				break;
 			}
 			if (Date.now() - waitStart > MAX_POLL_WAIT_MS) {
@@ -3300,7 +3384,7 @@ export async function collectAnthropic({
 			await politeDelay(POLL_INTERVAL_MS);
 		}
 
-		if (attempt.linkSpent) {
+		if (attempt.linkSpent || (linkExpired && !attempt.ready)) {
 			// Retrying this nonce can never succeed, so drop it from STATE.
 			await persistExportRequest({
 				...cursorWithoutExportRefs(priorCursor),
@@ -3312,11 +3396,14 @@ export async function collectAnthropic({
 			// from, so the run fails as before.
 			if (pendingExportWasCreatedThisRun) throw attempt.linkSpent;
 			await progress(
-				"Claude already gave out the download link for the saved export. " +
-					"Requesting a new export...",
+				attempt.linkSpent
+					? "Claude already gave out the download link for the saved export. " +
+							"Requesting a new export..."
+					: "The download link for the saved export expired. " +
+							"Requesting a new export...",
 				{ stream: CONVERSATIONS_STREAM },
 			);
-			return "link_spent";
+			return "link_dead";
 		}
 		if (requested.has(ACCOUNT_PLAN_STREAM)) {
 			await emitAccountPlan(pendingExport.organization_id);
