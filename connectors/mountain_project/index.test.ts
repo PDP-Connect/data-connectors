@@ -362,29 +362,148 @@ test("one of three same-day ticks removed leaves two climbs", async () => {
 	);
 });
 
-test("nothing is deleted without the profile's count, and the delete follows later", async () => {
-	const first = harness(fakePage({}), ["ticks"]);
-	await collectMountainProject(first.ctx, { requestDelayMs: 0 });
-	const empty = `${TICK_CSV.split("\n")[0]}\n`;
-	const uncounted = harness(
+/** The tick export without its last `n` rows. */
+const ticksWithout = (n: number) =>
+	`${TICK_CSV.trimEnd().split("\n").slice(0, -n).join("\n")}\n`;
+const run = async (page: FakePage, state?: Record<string, unknown>) => {
+	const h = harness(page, ["ticks"], state);
+	await collectMountainProject(h.ctx, { requestDelayMs: 0 });
+	return h;
+};
+const deletedIds = (h: Harness) =>
+	of(h, "ticks")
+		.filter((r) => r.data.deleted === true)
+		.map((r) => r.data.id);
+const keptMessages = (h: Harness) =>
+	typed(h, "PROGRESS", "ticks")
+		.map((m) => (m as { message: string }).message)
+		.filter((message) => message.startsWith("Kept "));
+
+test("nothing is deleted without a count equal to the list, the run says so, and the delete follows later", async () => {
+	const first = await run(fakePage({}));
+	const pageWith = (profile: MpResponse, ticks = ticksWithout(2)) =>
 		fakePage({
 			route: (path) =>
-				path === `/user/${USER_ID}`
-					? html("", `${ORIGIN}${PROFILE_PATH}`, 500)
-					: csv(empty, `${ORIGIN}${path}`),
-		}),
-		["ticks"],
-		stateAfter(first),
+				path === `/user/${USER_ID}` ? profile : csv(ticks, `${ORIGIN}${path}`),
+		});
+	const counting = (text: string) =>
+		html(PROFILE_HTML.replace("View All 7", text), `${ORIGIN}${PROFILE_PATH}`);
+	const cases: Array<[string, FakePage, RegExp]> = [
+		[
+			"no profile",
+			pageWith(html("", `${ORIGIN}${PROFILE_PATH}`, 500)),
+			/did not show how many/,
+		],
+		["a lower count", pageWith(counting("View All 3")), /counts 3 .* has 5/],
+		[
+			"the last few of all",
+			pageWith(counting("Last 5 of 7")),
+			/did not show how many/,
+		],
+		[
+			"a rounded count",
+			pageWith(counting("View All 1.2K")),
+			/did not show how many/,
+		],
+		[
+			"an emptied list",
+			pageWith(counting("View All 0"), `${TICK_CSV.split("\n")[0]}\n`),
+			/came back empty/,
+		],
+	];
+	for (const [label, page, reason] of cases) {
+		const doubtful = await run(page, stateAfter(first));
+		assert.deepEqual(tickIds(doubtful), [], label);
+		assert.equal(keptMessages(doubtful).length, 1, label);
+		assert.match(keptMessages(doubtful)[0] ?? "", reason, label);
+		const counted = await run(
+			pageWith(counting("View All 5")),
+			stateAfter(doubtful),
+		);
+		assert.equal(deletedIds(counted).length, 2, label);
+		assert.deepEqual(keptMessages(counted), [], label);
+	}
+});
+
+test("a row cut inside its URL is not saved and deletes nothing", async () => {
+	const first = await run(fakePage({}));
+	const lines = TICK_CSV.trimEnd().split("\n");
+	const last = lines.at(-1) ?? "";
+	const url = last.indexOf("/route/") + "/route/".length;
+	const cut = [...lines.slice(0, -1), last.slice(0, url + 6)].join("\n");
+	const second = await run(siteWithTicks(cut), stateAfter(first));
+	assert.deepEqual(tickIds(second), []);
+	assert.equal(
+		(typed(second, "SKIP_RESULT", "ticks")[0] as { reason?: string }).reason,
+		"records_unreadable",
 	);
-	await collectMountainProject(uncounted.ctx, { requestDelayMs: 0 });
-	assert.deepEqual(tickIds(uncounted), []);
-	const counted = harness(
-		siteWithTicks(empty, 0),
-		["ticks"],
-		stateAfter(uncounted),
+	assert.deepEqual(stateAfter(second), {}, "the old position stays");
+});
+
+test("a tick removed while the range was narrower is deleted when the range includes it again", async () => {
+	const first = await run(fakePage({}));
+	const gone = "105700005:2025-07-01:1";
+	assert.ok(fingerprintIds(stateAfter(first), "ticks").includes(gone));
+	const without = TICK_CSV.split("\n")
+		.filter((line) => !line.startsWith("2025-07-01"))
+		.join("\n");
+	const narrow = async (page: FakePage, state: Record<string, unknown>) => {
+		const h = harness(page, ["ticks"], state);
+		h.ctx.isRecordSelected = (_stream, data) =>
+			String(data.date) >= "2026-01-01";
+		await collectMountainProject(h.ctx, { requestDelayMs: 0 });
+		return h;
+	};
+	const listed = await narrow(fakePage({}), stateAfter(first));
+	const removed = await narrow(siteWithTicks(without, 6), stateAfter(listed));
+	assert.deepEqual(deletedIds(removed), []);
+	const wide = await run(siteWithTicks(without, 6), stateAfter(removed));
+	assert.deepEqual(tickIds(wide), [[gone, "2025-07-01", true]]);
+});
+
+test("each account's ticks are deleted only by its own list", async () => {
+	const other = "999000000002";
+	const site = (id: string, ticks: string, count: number) =>
+		fakePage({
+			config: { isLoggedIn: 1, userId: Number(id) },
+			route: (path) =>
+				path === `/user/${id}`
+					? html(
+							PROFILE_HTML.replaceAll(USER_ID, id).replace(
+								"View All 7",
+								`View All ${count}`,
+							),
+							`${ORIGIN}/user/${id}/alex-example`,
+						)
+					: csv(ticks, `${ORIGIN}${path}`),
+		});
+	const first = await run(site(USER_ID, TICK_CSV, 7));
+	const second = await run(site(other, ticksWithout(3), 4), stateAfter(first));
+	assert.deepEqual(tickIds(second), []);
+	assert.match(keptMessages(second)[0] ?? "", /Kept 7 .* another/);
+	// Back in the first account, two climbs lighter: one of them is in both lists.
+	const lines = TICK_CSV.trimEnd().split("\n");
+	const fewer = `${[lines[0], ...lines.slice(2, -1)].join("\n")}\n`;
+	const third = await run(site(USER_ID, fewer, 5), stateAfter(second));
+	assert.equal(deletedIds(third).length, 1, "the other account still has one");
+	const fourth = await run(site(other, ticksWithout(3), 4), stateAfter(third));
+	assert.deepEqual(deletedIds(fourth), []);
+});
+
+test("climbs saved before the account was noted are kept and the run says so", async () => {
+	const first = await run(fakePage({}));
+	const { ticks } = stateAfter(first) as {
+		ticks: { fingerprints: Record<string, string> };
+	};
+	const old = { ticks: { rows: 7, fingerprints: ticks.fingerprints } };
+	const second = await run(siteWithTicks(ticksWithout(2), 5), old);
+	assert.deepEqual(tickIds(second), []);
+	assert.match(keptMessages(second)[0] ?? "", /Kept 2 .* not noted/);
+	const third = await run(
+		siteWithTicks(ticksWithout(3), 4),
+		stateAfter(second),
 	);
-	await collectMountainProject(counted.ctx, { requestDelayMs: 0 });
-	assert.equal(tickIds(counted).filter(([, , deleted]) => deleted).length, 7);
+	assert.equal(deletedIds(third).length, 1);
 });
 
 test("signing in to another account deletes nothing of the first one", async () => {

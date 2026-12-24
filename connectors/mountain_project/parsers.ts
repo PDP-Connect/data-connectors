@@ -29,7 +29,8 @@ const NUMBER_RE = /^-?\d+(?:\.\d+)?$/;
 const CONTROL_RE = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
 const LINE_BREAK_RE = /\r\n?/g;
 const USER_PATH_RE = /^\/user\/(\d{1,12})\/([^/?#]+)\/?$/;
-const COUNT_RE = /(\d[\d,]*)/;
+// One whole number and no other: "1.2K", "99+" and "Last 5 of 10" are no count.
+const COUNT_RE = /^\D*(\d[\d,]*)(?![\dkm+])\D*$/i;
 const MEMBER_SINCE_RE = /^([A-Z][a-z]{2})[a-z]*\.?\s+(\d{1,2}),\s+(\d{4})$/;
 const CONFIG_LOGGED_IN_RE = /['"]isLoggedIn['"]\s*:\s*(\d+)/;
 const CONFIG_USER_ID_RE = /['"]userId['"]\s*:\s*['"]?(\d{1,12})['"]?\s*,/;
@@ -149,7 +150,9 @@ export type CsvTable =
 /**
  * Parse an export into rows keyed by header name. An empty body is an empty
  * table (the export of an account with nothing in it). A header without one
- * of the required columns, or a body that is not CSV, fails.
+ * of the required columns, or a body that is not CSV, fails. A row that ends
+ * before one of the required columns was cut off, and its last cell may be
+ * cut too: it comes back without any value, which no record is built from.
  */
 export function parseExportTable(
 	text: string,
@@ -175,8 +178,10 @@ export function parseExportTable(
 			message: `The export header lacks ${missing.join(", ")}.`,
 		};
 	}
+	const width = Math.max(...required.map((name) => header.indexOf(name))) + 1;
 	const rows = table.slice(1).map((cells) => {
 		const row: Record<string, string> = {};
+		if (cells.length < width) return row;
 		header.forEach((name, index) => {
 			row[name] = cells[index] ?? "";
 		});

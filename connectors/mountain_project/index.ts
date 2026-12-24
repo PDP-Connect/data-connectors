@@ -505,6 +505,15 @@ async function landOnMountainProject(page: PageHandle): Promise<void> {
 	}
 }
 
+/** A list stream's position. */
+interface InventoryState {
+	/** The ids saved from each account; absent while there was only `user_id`. */
+	accounts?: Record<string, string[]>;
+	/** What was last saved for each id, whichever account it came from. */
+	fingerprints?: Record<string, string>;
+	user_id?: string;
+}
+
 /**
  * Emit one export's records and, when the list is proven whole, its
  * coverage and STATE. `expectedCount` is the profile's own count, when known.
@@ -527,9 +536,14 @@ async function emitInventory(
 		userId: string;
 	},
 ): Promise<void> {
-	const prior = ctx.state?.[stream] as { user_id?: unknown } | undefined;
+	const prior = ctx.state?.[stream] as InventoryState | undefined;
 	const cursor = openFingerprintCursor(prior);
 	const saved = Object.keys(cursor.toState());
+	const accounts = new Map(
+		Object.entries(
+			prior?.accounts ?? (prior?.user_id ? { [prior.user_id]: saved } : {}),
+		),
+	);
 	let considered = 0;
 	let invalid = 0;
 	let emitted = 0;
@@ -595,24 +609,71 @@ async function emitInventory(
 	}
 	await ctx.emit(buildFullScanCoverageMessage(stream, considered));
 	// A saved record the whole list no longer carries was removed on Mountain
-	// Project, or its tick was moved to another day and now has another id.
-	// Only the same account's list can show that, and only one that matches the
-	// profile's own count; without the count the ids are kept for the next run.
+	// Project, or its tick was moved to another day and now has another id. Only
+	// a list of the same account that has exactly as many entries as the profile
+	// counts shows that. Until then the record and its id are both kept.
+	const noun = stream === TICKS ? "ticks" : "saved routes";
 	const listed = new Set(
 		records.map((record) => (record as { id: string }).id),
 	);
-	const gone =
-		prior?.user_id === details.userId
-			? saved.filter((id) => !listed.has(id))
-			: [];
-	if (gone.length === 0 || details.expectedCount !== null) {
-		for (const id of gone) {
-			// The runtime needs the date to match a delete to the selected range.
-			const date = stream === TICKS ? { date: id.split(":")[1] } : {};
-			await ctx.emitRecord(stream, { id, ...date, deleted: true });
+	const gone = (accounts.get(details.userId) ?? []).filter(
+		(id) => !listed.has(id),
+	);
+	accounts.delete(details.userId);
+	const inOtherAccounts = new Set([...accounts.values()].flat());
+	const doubt =
+		details.expectedCount === null
+			? "the profile did not show how many there are"
+			: comparableCount !== details.expectedCount
+				? `the profile counts ${details.expectedCount} and the export has ${comparableCount}`
+				: comparableCount === 0
+					? "the export came back empty"
+					: null;
+	const keptIds: string[] = [];
+	const settled = new Set<string>();
+	for (const id of gone) {
+		// The runtime needs the date to match a delete to the selected range.
+		const date = stream === TICKS ? { date: id.split(":")[1] } : {};
+		const tombstone = { id, ...date, deleted: true };
+		if (
+			doubt !== null ||
+			!(ctx.isRecordSelected?.(stream, tombstone) ?? true)
+		) {
+			keptIds.push(id);
+			continue;
 		}
-		cursor.dropUnseenIds();
+		settled.add(id);
+		if (!inOtherAccounts.has(id)) await ctx.emitRecord(stream, tombstone);
 	}
+	const unowned = saved.filter(
+		(id) =>
+			!(
+				listed.has(id) ||
+				settled.has(id) ||
+				keptIds.includes(id) ||
+				inOtherAccounts.has(id)
+			),
+	);
+	const switched =
+		prior?.user_id !== undefined && prior.user_id !== details.userId;
+	for (const [count, reason] of [
+		[doubt === null ? 0 : gone.length, doubt],
+		[unowned.length, "the app had not noted which account they are from"],
+		[
+			switched ? inOtherAccounts.size : 0,
+			"they are from another Mountain Project account",
+		],
+	] as const) {
+		if (count === 0) continue;
+		await ctx.emit({
+			type: "PROGRESS",
+			stream,
+			message: `Kept ${count} ${noun} saved before that this export does not account for: ${reason}.`,
+		});
+	}
+	const own = Object.keys(cursor.toState()).filter((id) => listed.has(id));
+	accounts.set(details.userId, [...own, ...keptIds]);
+	const owned = new Set([...accounts.values()].flat());
 	await ctx.emit({
 		type: "STATE",
 		stream,
@@ -620,7 +681,10 @@ async function emitInventory(
 			full_scan_at: nowIso(),
 			user_id: details.userId,
 			rows: details.rows,
-			fingerprints: cursor.toState(),
+			fingerprints: Object.fromEntries(
+				Object.entries(cursor.toState()).filter(([id]) => owned.has(id)),
+			),
+			...(accounts.size > 1 ? { accounts: Object.fromEntries(accounts) } : {}),
 		},
 	});
 }
