@@ -81,6 +81,7 @@ import {
 	type BrowserCollectContext,
 	buildFullScanCoverageMessage,
 	type EnsureSessionArgs,
+	emitDetailCoverage,
 	nowIso,
 	type ProbeSessionArgs,
 	politeDelay,
@@ -132,6 +133,13 @@ const LIST_PAGE_SIZE = 50;
 const MAX_LIST_PAGES = 400;
 /** Reads of the whole list per run before a changing list fails the run. */
 const LIST_PASSES = 4;
+/** This many conversations in a row that cannot be read mean that Claude is
+ *  failing, not the conversations: the run stops. */
+const UNREADABLE_IN_A_ROW = 10;
+/** The most conversations a cursor remembers as passed; it must stay small. */
+const UNREAD_MAX = 50;
+/** Conversations of earlier runs that one run tries to read again. */
+const UNREAD_RETRIES = 10;
 // Per-run budget (see the header). Read per call so tests can shorten them
 // (the repo's timeout-override convention; see connectors/anthropic/index.ts).
 const positiveEnv = (name: string, fallback: number): number => {
@@ -275,11 +283,19 @@ export async function ensureAnthropicLiveSession({
 	EnsureSessionArgs,
 	"assist" | "capture" | "completeAssistance" | "page" | "sendInteraction"
 >): Promise<void> {
-	const session = await readSessionOnPage(page);
+	let session = await readSessionOnPage(page);
+	// No answer can also be a page that was still on its way to the sign-in
+	// form; the second read then gets Claude's refusal.
+	if (session === 0) session = await readSessionOnPage(page);
 	if (session === "live") return;
-	// Claude failing, not refusing: signing in again would not help. The
-	// message matches the runtime's retryable pattern.
-	if (session === 429 || session >= 500) {
+	// Claude failing or not answering, not refusing: signing in again would
+	// not help. The message matches the runtime's retryable pattern. On
+	// another site (a company sign-in) the owner still has to act.
+	if (
+		session === 429 ||
+		session >= 500 ||
+		(session === 0 && (await isOnClaude(page)))
+	) {
 		throw new Error(`anthropic_live_organizations_failed: http ${session}`);
 	}
 	await page.goto(CLAUDE_LOGIN_URL, { waitUntil: "domcontentloaded" });
@@ -1206,6 +1222,9 @@ function covers(prior: ChatScope, current: ChatScope): boolean {
  *   advances on drain completion, so messages of conversations read during
  *   the drain may be emitted again by a later run (duplicate upserts).
  *
+ * - unread (messages only): conversations read_through passed although their
+ *   messages could not be read (see UnreadConversation).
+ *
  * Holds no record content and no credential.
  */
 interface ChatCursor {
@@ -1215,6 +1234,28 @@ interface ChatCursor {
 	read_through: ListKey | null;
 	emitted_through?: string | null;
 	list_resume?: ListResume | null;
+	unread?: UnreadConversation[];
+}
+
+/**
+ * A conversation whose messages could not be read while others could. It must
+ * not hold back everything newer, so the cursors pass it and later runs try
+ * it again until it is read, or until Claude no longer lists it.
+ */
+interface UnreadConversation extends ListKey {
+	/** The stream's emitted_through when the conversation was first passed: its
+	 *  messages changed after this instant are not collected. */
+	emitted_through: string | null;
+	/** Claude answered "not found" and still lists the conversation. */
+	listed?: true;
+}
+
+function isUnreadConversation(value: unknown): value is UnreadConversation {
+	return (
+		isListKey(value) &&
+		"emitted_through" in value &&
+		(value.emitted_through === null || isInstant(value.emitted_through))
+	);
 }
 
 function parseCursor(value: unknown): ChatCursor | null {
@@ -1233,6 +1274,10 @@ function parseCursor(value: unknown): ChatCursor | null {
 		return null;
 	}
 	if (emitted !== null && !isInstant(emitted)) return null;
+	const unread = value.unread ?? [];
+	if (!Array.isArray(unread) || !unread.every(isUnreadConversation)) {
+		return null;
+	}
 	const resume = value.list_resume ?? null;
 	if (
 		resume !== null &&
@@ -1290,6 +1335,11 @@ function parseCursor(value: unknown): ChatCursor | null {
 								: copyKey(resume.segment_read_through as ListKey),
 						drain_through: copyKey(resume.drain_through as ListKey),
 					},
+		unread: unread.map((entry) => ({
+			...copyKey(entry),
+			emitted_through: entry.emitted_through,
+			...(entry.listed === true ? { listed: true } : {}),
+		})),
 	};
 }
 
@@ -1301,6 +1351,7 @@ interface StreamPlan {
 	readThrough: ListKey | null;
 	emittedThrough: string | null;
 	listResume: ListResume | null;
+	unread: UnreadConversation[];
 }
 
 /**
@@ -1323,6 +1374,7 @@ function planStream(
 		readThrough: null,
 		emittedThrough: null,
 		listResume: null,
+		unread: [],
 	};
 	const prior = parseCursor(ctx.state[stream]);
 	if (
@@ -1338,11 +1390,16 @@ function planStream(
 		// the ceiling would restart (and re-read its newest segment) on
 		// every refresh and never finish.
 		plan.listResume = prior.list_resume ?? null;
+		plan.unread = (prior.unread ?? []).map((entry) => ({
+			...entry,
+			emitted_through: null,
+		}));
 		return plan;
 	}
 	plan.readThrough = prior.read_through;
 	plan.emittedThrough = prior.emitted_through ?? null;
 	plan.listResume = prior.list_resume ?? null;
+	plan.unread = prior.unread ?? [];
 	const priorUntil = prior.scope.until;
 	if (
 		priorUntil !== null &&
@@ -1362,6 +1419,12 @@ function planStream(
 		) {
 			plan.emittedThrough = before;
 		}
+		plan.unread = plan.unread.map((entry) =>
+			entry.emitted_through !== null &&
+			compareInstants(entry.emitted_through, before) > 0
+				? { ...entry, emitted_through: before }
+				: entry,
+		);
 		// The window widened: a drain checkpointed under the old window
 		// does not cover the newly included records.
 		plan.listResume = null;
@@ -1425,6 +1488,7 @@ function cursorOf(plan: StreamPlan, organizationId: string): ChatCursor {
 			? { emitted_through: plan.emittedThrough }
 			: {}),
 		...(plan.listResume ? { list_resume: plan.listResume } : {}),
+		...(plan.unread.length > 0 ? { unread: plan.unread } : {}),
 	};
 }
 
@@ -1625,6 +1689,7 @@ interface ParsedMessage {
 }
 
 interface ConversationDetail {
+	raw: Record<string, unknown>;
 	model: string | null;
 	messages: ParsedMessage[];
 }
@@ -1636,7 +1701,7 @@ interface ConversationDetail {
  */
 function readDetail(
 	json: unknown,
-	item: ListedConversation,
+	listedModel: unknown,
 ): ConversationDetail | null {
 	if (!isRecord(json) || !Array.isArray(json.chat_messages)) return null;
 	const messages: ParsedMessage[] = [];
@@ -1661,10 +1726,61 @@ function readDetail(
 	const model =
 		typeof json.model === "string" && json.model
 			? json.model
-			: typeof item.raw.model === "string" && item.raw.model
-				? item.raw.model
+			: typeof listedModel === "string" && listedModel
+				? listedModel
 				: null;
-	return { model, messages };
+	return { raw: json, model, messages };
+}
+
+/** Why one conversation's messages could not be read. */
+interface UnreadableDetail {
+	problem: string;
+	notFound: boolean;
+}
+
+/**
+ * Read one conversation's messages. A refused session or a rate limit ends
+ * the run; any other answer may concern only this conversation.
+ */
+async function readMessagesOf(
+	ctx: Ctx,
+	orgPath: string,
+	id: string,
+	listedModel: unknown,
+	label: string,
+): Promise<ConversationDetail | UnreadableDetail> {
+	await ctx.progress(`Reading ${label}`, { stream: MESSAGES_STREAM });
+	const res = await readConversation(
+		ctx.page,
+		`${orgPath}/chat_conversations/${id}`,
+	);
+	if (res.status === 200 && res.light) {
+		await ctx.progress(
+			`${label[0]?.toUpperCase()}${label.slice(1)} was read without tool details: the full read did not finish`,
+			{ stream: MESSAGES_STREAM },
+		);
+	}
+	if (res.status === 401 || res.status === 403) {
+		throw new AuthError(res.status);
+	}
+	if (res.status === 429) {
+		throw new ChatCollectionFailure(
+			`Claude conversation read failed with http 429 at ${label}; the next run resumes there.`,
+			true,
+		);
+	}
+	if (res.status !== 200) {
+		return {
+			problem: `http ${res.status}`,
+			notFound: res.status === 404,
+		};
+	}
+	return (
+		readDetail(res.json, listedModel) ?? {
+			problem: "no readable messages",
+			notFound: false,
+		}
+	);
 }
 
 /**
@@ -1675,7 +1791,8 @@ function readDetail(
  * stream's cursor moves past a conversation only after it was read. A changed
  * conversation emits only the messages changed after `emitted_through`, so a
  * message keeps the model it was first collected with unless a selection
- * change makes the run reread it.
+ * change makes the run reread it. A conversation that cannot be read is
+ * passed and remembered (see UnreadConversation).
  */
 export async function runConversationStreams(
 	ctx: Ctx,
@@ -1725,6 +1842,118 @@ export async function runConversationStreams(
 	const omitted = {
 		conversationFields: 0,
 		messageText: 0,
+	};
+	const emitMessages = async (
+		plan: StreamPlan,
+		conversationId: string,
+		detail: ConversationDetail,
+		emittedThrough: string | null,
+	) => {
+		for (const message of detail.messages) {
+			if (
+				emittedThrough !== null &&
+				compareInstants(message.changedAt, emittedThrough) <= 0
+			) {
+				continue;
+			}
+			const record = buildMessageRecord(
+				message.raw,
+				conversationId,
+				detail.model,
+			);
+			if (record && inWindow(plan, record)) {
+				omitted.messageText += omissionsOf(record).noBlobStore;
+				await ctx.emitRecord(MESSAGES_STREAM, record);
+			}
+		}
+	};
+	const emitConversation = async (
+		plan: StreamPlan,
+		raw: RawConversation,
+		messageCount: number | null,
+	) => {
+		const record = buildConversationRecord(raw, messageCount);
+		if (record && inWindow(plan, record)) {
+			omitted.conversationFields += omissionsOf(record).exceedsInlineCap;
+			await ctx.emitRecord(CONVERSATIONS_STREAM, record);
+		}
+	};
+	const unreadEntry = (plan: StreamPlan, id: string) =>
+		plan.unread.find((entry) => entry.id === id);
+	const forget = (plan: StreamPlan, id: string) => {
+		plan.unread = plan.unread.filter((entry) => entry.id !== id);
+	};
+	// Last in the list, so a run that tries only some starts with the others.
+	const remember = (plan: StreamPlan, item: ListKey) => {
+		const prior = unreadEntry(plan, item.id);
+		forget(plan, item.id);
+		plan.unread.push({
+			...(prior ?? { emitted_through: plan.emittedThrough }),
+			update_time: item.update_time,
+			id: item.id,
+		});
+	};
+	const notFound = new Set<string>();
+	let unreadableInARow = 0;
+	let anyRead = false;
+	/** Listed conversations without a record yet: their messages failed. */
+	const passed: ListedConversation[] = [];
+	/** Try conversations that earlier runs passed. */
+	const retryUnread = async (plan: StreamPlan) => {
+		const tried = new Set(batch.map((item) => item.id));
+		const waiting = plan.unread.filter((entry) => !tried.has(entry.id));
+		unreadableInARow = 0;
+		for (const entry of waiting.slice(0, UNREAD_RETRIES)) {
+			if (budget.shouldStop() || unreadableInARow === UNREADABLE_IN_A_ROW) {
+				return;
+			}
+			await politeDelay(detailDelayMs());
+			const read = await readMessagesOf(
+				ctx,
+				orgPath,
+				entry.id,
+				null,
+				"a conversation that an earlier run could not read",
+			);
+			if ("problem" in read) {
+				unreadableInARow += 1;
+				if (read.notFound) notFound.add(entry.id);
+				remember(plan, entry);
+				continue;
+			}
+			unreadableInARow = 0;
+			// Its record was saved without a message count. Replace it only with
+			// one that has every value the list gave.
+			if (
+				conversations &&
+				["name", "created_at", "updated_at", "is_starred"].every(
+					(field) => (read.raw[field] ?? null) !== null,
+				) &&
+				read.raw.uuid === entry.id &&
+				"project_uuid" in read.raw
+			) {
+				await emitConversation(conversations, read.raw, read.messages.length);
+			}
+			await emitMessages(plan, entry.id, read, entry.emitted_through);
+			forget(plan, entry.id);
+			await saveState();
+		}
+	};
+	/** "Not found" is no proof of a deletion; leaving the list is. */
+	const dropDeleted = async (plan: StreamPlan) => {
+		const missing = plan.unread.filter(
+			(entry) => notFound.has(entry.id) && !entry.listed,
+		);
+		if (missing.length === 0) return;
+		const oldest = missing.reduce((a, b) => (compareKeys(a, b) < 0 ? a : b));
+		const list = await listSegment(ctx, orgPath, oldest.update_time, 0);
+		if (!list.complete) return;
+		const ids = new Set(list.items.map((item) => item.id));
+		plan.unread = plan.unread
+			.filter((entry) => !missing.includes(entry) || ids.has(entry.id))
+			.map((entry) =>
+				missing.includes(entry) ? { ...entry, listed: true } : entry,
+			);
 	};
 	try {
 		const resumes = plans
@@ -1907,70 +2136,60 @@ export async function runConversationStreams(
 			let detail: ConversationDetail | null = null;
 			if (messages) {
 				if (index > 0) await politeDelay(detailDelayMs());
-				await ctx.progress(
-					`Reading conversation ${index + 1} of ${batch.length}`,
-					{ stream: MESSAGES_STREAM },
+				const read = await readMessagesOf(
+					ctx,
+					orgPath,
+					item.id,
+					item.raw.model,
+					`conversation ${index + 1} of ${batch.length}`,
 				);
-				const res = await readConversation(
-					ctx.page,
-					`${orgPath}/chat_conversations/${item.id}`,
-				);
-				if (res.status === 200 && res.light) {
-					await ctx.progress(
-						`Conversation ${index + 1} of ${batch.length} was read without tool details: the full read did not finish`,
-						{ stream: MESSAGES_STREAM },
-					);
-				}
-				if (res.status === 401 || res.status === 403) {
-					throw new AuthError(res.status);
-				}
-				// A detail 404 does not prove deletion: it can be temporary. Stop
-				// before advancing either stream cursor so the next run relists it.
-				if (res.status === 404) {
-					throw new ChatCollectionFailure(
-						`Claude conversation read failed with http 404 after ${index} of ${batch.length}; the next run relists it.`,
-						true,
-					);
-				}
-				if (res.status !== 200) {
-					throw new ChatCollectionFailure(
-						`Claude conversation read failed with http ${res.status} after ${index} of ${batch.length}; the next run resumes there.`,
-						isRetryableStatus(res.status),
-					);
-				}
-				detail = readDetail(res.json, item);
-				if (detail === null) {
-					throw new ChatCollectionFailure(
-						`Claude conversation ${index + 1} of ${batch.length} came back without readable messages; the next run resumes there.`,
-						true,
-					);
-				}
-			}
-			if (conversations && needs(conversations, item)) {
-				const record = buildConversationRecord(
-					item.raw,
-					detail ? detail.messages.length : null,
-				);
-				if (record && inWindow(conversations, record)) {
-					omitted.conversationFields += omissionsOf(record).exceedsInlineCap;
-					await ctx.emitRecord(CONVERSATIONS_STREAM, record);
-				}
-			}
-			if (detail && messages && needs(messages, item)) {
-				const { emittedThrough } = messages;
-				for (const message of detail.messages) {
+				if ("problem" in read) {
+					unreadableInARow += 1;
 					if (
-						emittedThrough !== null &&
-						compareInstants(message.changedAt, emittedThrough) <= 0
+						unreadableInARow === UNREADABLE_IN_A_ROW ||
+						messages.unread.length >= UNREAD_MAX
 					) {
-						continue;
+						throw new ChatCollectionFailure(
+							`Claude could not give conversation ${index + 1} of ${batch.length} (${read.problem}), after too many others; the next run reads them again.`,
+							true,
+						);
 					}
-					const record = buildMessageRecord(message.raw, item.id, detail.model);
-					if (record && inWindow(messages, record)) {
-						omitted.messageText += omissionsOf(record).noBlobStore;
-						await ctx.emitRecord(MESSAGES_STREAM, record);
+					if (read.notFound) notFound.add(item.id);
+					if (needs(messages, item)) remember(messages, item);
+					if (conversations && needs(conversations, item)) passed.push(item);
+				} else {
+					unreadableInARow = 0;
+					anyRead = true;
+					detail = read;
+				}
+			}
+			if (conversations) {
+				// Without its messages a conversation has no message count. While
+				// Claude gives nothing at all, keep the stored count instead.
+				if (anyRead) {
+					for (const { raw } of passed.splice(0)) {
+						await emitConversation(conversations, raw, null);
 					}
 				}
+				if ((detail || !messages) && needs(conversations, item)) {
+					await emitConversation(
+						conversations,
+						item.raw,
+						detail ? detail.messages.length : null,
+					);
+				}
+			}
+			if (detail && messages) {
+				const entry = unreadEntry(messages, item.id);
+				if (entry || needs(messages, item)) {
+					await emitMessages(
+						messages,
+						item.id,
+						detail,
+						entry ? entry.emitted_through : messages.emittedThrough,
+					);
+				}
+				forget(messages, item.id);
 			}
 			if (drain) {
 				// Mid-drain, read_through must not advance: this segment is
@@ -2006,7 +2225,18 @@ export async function runConversationStreams(
 				}
 			}
 			readCount = index + 1;
-			await saveState();
+			if (anyRead || !messages) await saveState();
+		}
+		if (unreadableInARow > 0 && !anyRead) {
+			// Nothing shows that Claude can give any conversation now.
+			throw new ChatCollectionFailure(
+				`Claude could not give any of ${readCount} changed ${readCount === 1 ? "conversation" : "conversations"}; the next run reads them again.`,
+				true,
+			);
+		}
+		if (messages && readCount === changed.length) {
+			await retryUnread(messages);
+			await dropDeleted(messages);
 		}
 	} catch (error) {
 		if (!(error instanceof ChatCollectionFailure)) throw error;
@@ -2122,6 +2352,26 @@ export async function runConversationStreams(
 		// newest one read is left unemitted.
 		messages.emittedThrough =
 			messages.readThrough?.update_time ?? messages.emittedThrough;
+	}
+	if (messages && messages.unread.length > 0 && readCount === changed.length) {
+		// Not a SKIP_RESULT: the server would drop the position, and every run
+		// would start again before the conversations it can read.
+		const unread = messages.unread.length;
+		const considered = new Set(
+			[...batch, ...messages.unread].map((item) => item.id),
+		).size;
+		await ctx.progress(
+			`${unread} ${unread === 1 ? "conversation" : "conversations"} could not be read; the next run tries again`,
+			{ stream: MESSAGES_STREAM, count: unread },
+		);
+		await emitDetailCoverage(ctx, {
+			stream: MESSAGES_STREAM,
+			stateStream: MESSAGES_STREAM,
+			requiredKeys: [],
+			hydratedKeys: [],
+			considered,
+			covered: considered - unread,
+		});
 	}
 	await saveState();
 }

@@ -53,11 +53,8 @@ test("a resumed run keeps the unread history of a conversation that failed after
 			url.pathname.endsWith(uuid(2)) ? { status: 503 } : undefined,
 	});
 	await collectAnthropicLive(first.ctx);
-	assert.deepEqual(first.ids("conversations"), [uuid(1)]);
-	assert.deepEqual(first.failures, [
-		{ stream: "conversations", retryable: true },
-		{ stream: "messages", retryable: true },
-	]);
+	assert.deepEqual(first.ids("messages"), [uuid(1001), uuid(1002)]);
+	assert.deepEqual(first.failures, []);
 
 	const resumed = harness([a, b], { streams: CHAT, state: first.nextState() });
 	await collectAnthropicLive(resumed.ctx);
@@ -136,7 +133,7 @@ test("update times that differ below a millisecond stay distinct", async () => {
 	assert.deepEqual(next.ids("messages"), [uuid(2003)]);
 });
 
-test("an HTTP 200 detail without a message array fails instead of reading as empty", async () => {
+test("an HTTP 200 detail without a message array is read again instead of counting as empty", async () => {
 	const x = conv(1, 10);
 	const y = conv(2, 20);
 	y.chat_messages = [];
@@ -148,22 +145,19 @@ test("an HTTP 200 detail without a message array fails instead of reading as emp
 				: undefined,
 	});
 	await collectAnthropicLive(broken.ctx);
-	assert.deepEqual(broken.of("conversations"), []);
-	assert.deepEqual(broken.states("conversations"), []);
-	assert.deepEqual(broken.states("messages"), []);
-	assert.deepEqual(broken.failures, [
-		{ stream: "conversations", retryable: true },
-		{ stream: "messages", retryable: true },
-	]);
+	assert.deepEqual(
+		broken.of("conversations").map((r) => [r.id, r.message_count]),
+		[
+			[uuid(1), null],
+			[uuid(2), 0],
+		],
+	);
 
 	const fixed = harness([x, y], { streams: CHAT, state: broken.nextState() });
 	await collectAnthropicLive(fixed.ctx);
 	assert.deepEqual(
 		fixed.of("conversations").map((r) => [r.id, r.message_count]),
-		[
-			[uuid(1), 2],
-			[uuid(2), 0],
-		],
+		[[uuid(1), 2]],
 	);
 	assert.deepEqual(fixed.ids("messages"), [uuid(1001), uuid(1002)]);
 });
