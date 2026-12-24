@@ -130,6 +130,15 @@ function skips(
 	);
 }
 
+/** What the run says about messages it could not take over whole. */
+function messageNotices(messages: readonly EmittedMessage[]): string[] {
+	return messages.flatMap((m) =>
+		m.type === "PROGRESS" && /^(?:Skipped|Saved) /.test(m.message ?? "")
+			? [m.message ?? ""]
+			: [],
+	);
+}
+
 function states(
 	messages: readonly EmittedMessage[],
 ): Extract<EmittedMessage, { type: "STATE" }>[] {
@@ -401,12 +410,9 @@ test("a zero-date message is counted in the unusable-date skip", async () => {
 			records(result.messages, "messages").map((row) => row.id),
 			["DATED"],
 		);
-		const missing = skips(result.messages).filter(
-			(m) => m.reason === "message_date_unusable",
-		);
-		assert.equal(missing.length, 1);
-		assert.match(missing[0]?.message ?? "", /Skipped 1 message/);
-		assert.ok(states(result.messages).every((s) => s.stream !== "messages"));
+		assert.deepEqual(messageNotices(result.messages), [
+			"Skipped 1 message without a usable date",
+		]);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -455,12 +461,9 @@ test("scan progress counts only emitted messages", async () => {
 		);
 		assert.equal(progress.at(-1)?.message, `Imported ${msgs.length} messages`);
 
-		const skip = skips(result.messages).find((s) => s.stream === "messages");
-		assert.ok(skip, "expected a messages SKIP_RESULT for the null-date row");
-		assert.equal(skip?.reason, "message_date_unusable");
-		assert.match(skip?.message ?? "", /Skipped 1 message/);
-
-		assert.ok(states(result.messages).every((s) => s.stream !== "messages"));
+		assert.deepEqual(messageNotices(result.messages), [
+			"Skipped 1 message without a usable date",
+		]);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -1779,11 +1782,7 @@ test("iMessage reads tied and adjacent nanoseconds then a newer seconds-format d
 			})),
 		});
 		const fresh = await runImessage(dbPath, ["messages"]);
-		assert.ok(
-			skips(fresh.messages).some(
-				(row) => row.reason === "message_date_unusable",
-			),
-		);
+		assert.equal(messageNotices(fresh.messages).length, 1);
 		const { messages } = await runImessage(
 			dbPath,
 			["messages"],
@@ -1799,7 +1798,10 @@ test("iMessage reads tied and adjacent nanoseconds then a newer seconds-format d
 			records(messages, "messages").map((row) => row.id),
 			["message-0", "message-1", "message-2"],
 		);
-		assert.ok(states(messages).every((row) => row.stream !== "messages"));
+		assert.deepEqual(states(messages).at(-1)?.cursor, {
+			last_apple_date: "800000001",
+			last_rowid: "4",
+		});
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -1830,14 +1832,9 @@ test("an undated message in two chats is counted once", async () => {
 			{ messages: { last_apple_date: saved } },
 		);
 		assert.deepEqual(records(result.messages, "messages"), []);
-		const unusable = skips(result.messages).filter(
-			(row) => row.reason === "message_date_unusable",
-		);
-		assert.equal(unusable.length, 1);
-		assert.match(unusable[0]?.message ?? "", /Skipped 1 message/);
-		assert.ok(
-			states(result.messages).every((row) => row.stream !== "messages"),
-		);
+		assert.deepEqual(messageNotices(result.messages), [
+			"Skipped 1 message without a usable date",
+		]);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
 	}
@@ -1883,7 +1880,11 @@ async function syncMessages(
 			{},
 			position ? { messages: position } : {},
 		);
+		assertUserFacingProgress(run.messages);
+		const coverage = run.messages.find((m) => m.type === "DETAIL_COVERAGE");
 		return {
+			covered: coverage && [coverage.covered, coverage.considered],
+			notices: messageNotices(run.messages),
 			skipped: skips(run.messages),
 			position: states(run.messages)[0]?.cursor as
 				| Record<string, unknown>
@@ -1915,19 +1916,43 @@ test("a message whose text is only in attributedBody arrives with its text", asy
 });
 
 test("a message whose text cannot be read is saved and reported", async () => {
-	const { skipped, texts } = await syncMessages([
+	const run = await syncMessages([
 		message(1, "broken", 1, {
 			text: null,
 			attributedBody: Buffer.from("not a known format"),
 		}),
 	]);
-	assert.deepEqual(texts, { broken: null });
-	assert.deepEqual(
-		skipped.map(({ reason }) => reason),
-		["message_text_unreadable"],
-	);
-	assert.match(skipped[0]?.message ?? "", /Saved 1 message/);
+	assert.deepEqual(run.texts, { broken: null });
+	assert.deepEqual(run.notices, [
+		"Saved 1 message without its text, because the text could not be read",
+	]);
+	assert.deepEqual(run.covered, [0, 1]);
 });
+
+for (const [name, odd] of [
+	["an undated message", { dateAppleSec: 0 }],
+	[
+		"an unreadable text",
+		{ text: null, attributedBody: Buffer.from("not a known format") },
+	],
+] as const) {
+	test(`${name} does not make every sync read everything again`, async () => {
+		const messages = [
+			message(1, "odd", 50, odd),
+			message(2, "old", 40),
+			message(3, "newest", 0),
+		];
+		// The server keeps a position only from a run without a SKIP_RESULT.
+		const keep = (run: Awaited<ReturnType<typeof syncMessages>>) =>
+			run.skipped.length === 0 ? run.position : undefined;
+		const saved = { last_apple_date: String(NOON) };
+		const first = await syncMessages(messages, saved);
+		const second = await syncMessages(messages, keep(first) ?? saved);
+		assert.deepEqual(second.texts, { newest: "newest" });
+		assert.equal(first.notices.length, 1);
+		assert.deepEqual(first.covered, [2, 3]);
+	});
+}
 
 test("messages that arrive late or change later are collected; old known ones are not read again", async () => {
 	const before = [

@@ -80,6 +80,7 @@ import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/sr
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	type EmittedMessage,
+	emitDetailCoverage,
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
@@ -405,7 +406,7 @@ function* mergeByTimeAndId(
 // The `unusable` group is deliberate: SQLite's `NULL > ?` is NULL (falsy), so
 // a plain `WHERE m.date > ?` silently excludes null-date rows from every
 // run — the caller would never even see them to report a diagnostic. Making
-// them visible here lets emitMessageRows() surface a SKIP_RESULT instead of
+// them visible here lets emitMessageRows() report them instead of
 // the row vanishing from the connector's output with no trace. The
 // tradeoff: a null-date row is re-selected (and re-skipped) on every run,
 // since there's no date value to gate it out of a future `since` window —
@@ -503,7 +504,7 @@ async function emitMessageRows({
 	progress: (message: string, extra?: Record<string, unknown>) => Promise<void>;
 	latest: bigint;
 	rows: Iterable<MessageRow>;
-}): Promise<bigint | null> {
+}): Promise<bigint> {
 	let latestApple = latest;
 	let itemOrdinal = 0;
 	const skippedNullDate = new Set<number>();
@@ -561,23 +562,37 @@ async function emitMessageRows({
 	if (itemOrdinal > 0 && lastProgress !== emitted) {
 		await progress(`Imported ${emitted} messages`, { stream: "messages" });
 	}
-	if (unreadableText.size > 0) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "messages",
-			reason: "message_text_unreadable",
-			message: `Saved ${unreadableText.size} message(s) without their text, because the text could not be read.`,
-			recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
-		});
+	// Not a SKIP_RESULT: the server would drop the position, and every run would
+	// read the whole history again. Undated rows are not lost: every run reads
+	// all of them, wherever it starts.
+	const undated = skippedNullDate.size;
+	const noText = unreadableText.size;
+	if (noText > 0) {
+		await progress(
+			noText === 1
+				? "Saved 1 message without its text, because the text could not be read"
+				: `Saved ${noText} messages without their text, because the text could not be read`,
+			{ stream: "messages" },
+		);
 	}
-	if (skippedNullDate.size > 0) {
-		await emit({
-			type: "SKIP_RESULT",
-			stream: "messages",
-			reason: "message_date_unusable",
-			message: `Skipped ${skippedNullDate.size} message(s) with a missing or unusable date; they cannot be placed on the date cursor without fabricating a timestamp.`,
-		});
-		return null;
+	if (undated > 0) {
+		await progress(
+			`Skipped ${undated} ${undated === 1 ? "message" : "messages"} without a usable date`,
+			{ stream: "messages" },
+		);
+	}
+	if (undated + noText > 0) {
+		await emitDetailCoverage(
+			{ emit },
+			{
+				stream: "messages",
+				stateStream: "messages",
+				requiredKeys: [],
+				hydratedKeys: [],
+				considered: emitted + undated,
+				covered: emitted - noText,
+			},
+		);
 	}
 	return latestApple;
 }
@@ -968,7 +983,7 @@ if (isMainModule(import.meta.url)) {
 				// Row iteration is lazy: query errors surface while stepping the iterator,
 				// so the emit loop runs inside the failure boundary that maps any query
 				// failure to `imessage_db_query_failed` (and leaves STATE unemitted).
-				let latestApple: bigint | null;
+				let latestApple: bigint;
 				let newestRowid: bigint;
 				try {
 					// Read before the rows: a row that is added meanwhile stays new.
@@ -1015,7 +1030,7 @@ if (isMainModule(import.meta.url)) {
 
 				// Rows read without their conversation link carry a null chat_id. The
 				// cursor stays put so a later run, with the table back, re-reads them.
-				if (latestApple !== null && canReadConversationLinks()) {
+				if (canReadConversationLinks()) {
 					await emit({
 						type: "STATE",
 						stream: "messages",

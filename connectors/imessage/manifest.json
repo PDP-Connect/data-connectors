@@ -227,8 +227,6 @@
 	"reason_display_messages": {
 		"attachment_tables_missing": "Your Messages database is missing attachment data we need",
 		"chat_handle_join_table_missing": "Your Messages database is missing chat-participant data we need",
-		"chat_message_join_table_missing": "Your Messages database is missing conversation links we need",
-		"message_text_unreadable": "We saved some messages without their text, because we couldn't read it",
-		"message_date_unusable": "We skipped a message with a date we couldn't read"
+		"chat_message_join_table_missing": "Your Messages database is missing conversation links we need"
 	}
 }
