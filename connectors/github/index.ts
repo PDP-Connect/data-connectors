@@ -1184,7 +1184,7 @@ interface StarredPageResult {
 async function emitStarredPage(
 	ctx: StreamCtx,
 	entries: GitHubStarredEntry[],
-	priorStarred: string | undefined,
+	priorStarred: string | null | undefined,
 	latestIn: string | null | undefined,
 ): Promise<StarredPageResult> {
 	let latest = latestIn;
@@ -1948,7 +1948,7 @@ const GITHUB_EVENTS_PER_PAGE = 100;
 function emitEventsPage(
 	ctx: StreamCtx,
 	items: GitHubEvent[],
-	priorCreatedAt: string | undefined,
+	priorCreatedAt: string | null | undefined,
 	latestIn: string | null | undefined,
 ): {
 	droppedMalformed: number;
