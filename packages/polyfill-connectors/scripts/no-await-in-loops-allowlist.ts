@@ -1316,10 +1316,17 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/mountain_project/index.ts",
-			line: 545,
+			line: 548,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "Emit each export row's RECORD in export order, before the stream's coverage and STATE, which must follow every record they account for.",
+		},
+		{
+			path: "connectors/mountain_project/index.ts",
+			line: 612,
+			column: 4,
+			category: "ordered_protocol_emission",
+			note: "An entry gone from the export: its delete is emitted in order, before the stream's STATE that forgets it.",
 		},
 		{
 			path: "connectors/character_ai/index.ts",
