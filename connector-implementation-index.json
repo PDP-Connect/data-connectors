@@ -25258,6 +25258,7 @@
 					"channel_history_never_requested": "Some channels you're in have never been collected at all, because the archive stopped before reaching them",
 					"channel_history_not_finalized": "Some channels you're in have unproven history, so their messages may be incomplete",
 					"channel_history_out_of_member_scope": "Some public channels weren't collected because you're not a member of them. Set the Slack option MEMBER_ONLY to false to collect every channel your workspace lists, including ones you've left and ones that are archived",
+					"other_account_data_stored": "This connection also holds messages from a different Slack account. New syncs save only yours. To remove the others, delete this Slack connection with its saved data, then connect again",
 					"optional_stream_failed": "We couldn't collect one part of your Slack data, so we skipped it",
 					"source_partition_missing": "Some previously seen Slack channels are missing from this export, so message coverage is incomplete"
 				},
