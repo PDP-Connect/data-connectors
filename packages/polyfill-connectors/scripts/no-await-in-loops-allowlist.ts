@@ -5107,7 +5107,8 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 16,
 			category: "provider_pacing_backpressure",
 			note: "collectAllStreams(): trip and receipt detail requests share one politely paced loop, and records are emitted in trip order.",
-		},		{
+		},
+		{
 			path: "connectors/uber/index.ts",
 			line: 806,
 			column: 11,
@@ -7298,7 +7299,8 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each non-restart status (401, 403, 429) is driven through its own run before asserting the saved token is not retried.",
-		},		{
+		},
+		{
 			path: "connectors/uber/integration.test.ts",
 			line: 1727,
 			column: 3,
