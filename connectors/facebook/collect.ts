@@ -46,6 +46,7 @@ import {
 	type BrowserCollectContext,
 	buildFullScanCoverageMessage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	ACTIVITY_CATEGORIES,
 	ACTIVITY_OPERATION,
@@ -879,21 +880,30 @@ function rejectedError(stream: string, rejected: number): Error {
 	);
 }
 
-/** A bounded page walk remains incomplete while the next cursor is usable. */
+/**
+ * A bounded page walk remains incomplete while the next cursor is usable. An
+ * unreadable or rejected item has already failed the stream before this point,
+ * so `saved`, the walk's distinct items, are all stored. It can be 0: pages
+ * with nothing the grant covers still move the cursor.
+ */
 async function emitListState(
 	ctx: CollectorContext,
 	stream: string,
 	cursor: Record<string, unknown>,
+	saved: number,
 ): Promise<void> {
 	if (cursor.incomplete === true) {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream,
-			reason: "facebook_list_deferred",
-			message:
-				"I saved part of this Facebook list and will pick up where I left off.",
-			recovery_hint: { action: "retry_by_runtime", retryable: true },
-		});
+		await ctx.emit(
+			moreToCome({
+				stream,
+				reason: "facebook_list_deferred",
+				message:
+					"I saved part of this Facebook list and will pick up where I left off.",
+				boundary: "list items",
+				positionSaved: true,
+				read: saved,
+			}),
+		);
 	}
 	await ctx.emit({ type: "STATE", stream, cursor });
 }
@@ -1022,7 +1032,7 @@ async function collectPosts(run: StreamRun): Promise<void> {
 			`posts: ${unreadable} timeline item(s) could not be read`,
 		);
 	if (rejected > 0) throw rejectedError("posts", rejected);
-	await emitListState(run.ctx, "posts", trusted.cursor);
+	await emitListState(run.ctx, "posts", trusted.cursor, handled.size);
 }
 
 async function collectInventory(
@@ -1076,7 +1086,7 @@ async function collectInventory(
 	// seen the whole list, so neither is a full inventory scan.
 	if (grant.resources === null && walked.complete && walked.fullScan)
 		await run.ctx.emit(buildFullScanCoverageMessage(stream, seen.size));
-	await emitListState(run.ctx, stream, walked.cursor);
+	await emitListState(run.ctx, stream, walked.cursor, seen.size);
 }
 
 /**
@@ -1131,7 +1141,7 @@ async function collectActivity(
 			`${stream}: ${unreadable} entry(ies) could not be read`,
 		);
 	if (rejected > 0) throw rejectedError(stream, rejected);
-	await emitListState(run.ctx, stream, walked.cursor);
+	await emitListState(run.ctx, stream, walked.cursor, seen.size);
 }
 
 // ─── Run ────────────────────────────────────────────────────────────────

@@ -2068,6 +2068,12 @@ describe("read ownership regressions", () => {
 describe("resumable list walks", () => {
 	const cursorOf = (h: Harness): Record<string, unknown> =>
 		(stateFor(h, "friends") as { cursor: Record<string, unknown> }).cursor;
+	const continuationsOf = (h: Harness): unknown[] =>
+		h.emitted.flatMap((entry) =>
+			entry.type === "SKIP_RESULT"
+				? [(entry.message as { continuation?: unknown }).continuation]
+				: [],
+		);
 	const runFriends = async (args: {
 		budget: number;
 		head?: JsonRecord;
@@ -2123,6 +2129,18 @@ describe("resumable list walks", () => {
 		assert.deepEqual(first.failures, []);
 		assert.equal(first.calls.length, 1);
 		assert.equal(first.records.length, 6);
+		// The app may run again by itself: six friends are read and saved.
+		assert.deepEqual(continuationsOf(first), [
+			{
+				boundary: "list items",
+				considered: 6,
+				covered: 6,
+				owner: "runtime",
+				remaining: true,
+				slice_end: 6,
+				slice_start: 0,
+			},
+		]);
 		assert.equal(cursorOf(first).incomplete, true);
 		assert.equal(cursorOf(first).next_cursor, "cursor-2");
 		assert.ok(cursorOf(first).newest_id);
@@ -2163,6 +2181,7 @@ describe("resumable list walks", () => {
 			"cursor-3",
 		);
 		assert.deepEqual(cursorOf(third), {});
+		assert.deepEqual(continuationsOf(third), []);
 		assert.ok(!third.emitted.some((entry) => entry.type === "DETAIL_COVERAGE"));
 		const ids = new Set(
 			[...first.records, ...second.records, ...third.records].map(
