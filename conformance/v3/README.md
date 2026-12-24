@@ -4,8 +4,8 @@ This kit lets the PDPP conformance suite (`packages/conformance-suite` in PDP-Co
 
 ## What is checked
 
-- **Source declarations:** the published declaration of the newest version of every connector, as people install it. Two connectors for one service can publish the same declaration; it is checked once.
-- **Collection:** one connector, `ical`, runs against `fixtures/ical-basic`. No other connector runs here.
+- **Source declarations:** the published declaration of the newest version of every connector, as people install it. Two connectors for one service can publish the same declaration; it is checked once. A change to a connector is therefore checked after it is published, not in its own pull request, and a repaired declaration turns the check green once it is published.
+- **Collection:** one connector, `ical`, runs against `fixtures/ical-basic` from this checkout, and its records are compared with its published declaration. No other connector runs here.
 
 A connector reads a platform and writes records. It is not an authorization server, a resource server or a client, so the rules for those roles do not apply.
 
@@ -38,7 +38,7 @@ node "$product/conformance/v3/check-result.mjs" /path/to/new-empty-dir
 
 ## Read the result
 
-- The run ends with exit code 2 while some rules have no result. Those rules need a signed statement, a test server that stores records, or data that `ical` never sends (deletes, keys of several parts).
+- The run ends with exit code 2 while some rules have no result. Those rules need a signed statement, or something this run does not have: a test server that stores records, a consent screen, a platform to compare field names with, or data that `ical` never sends (deletes, keys of several parts).
 - `run.json` has two notes about `ical` that are not verdicts. Its record keys are hashes, so the suite cannot find them in the calendar file. When the calendar cannot be read, it reports the skipped stream and an empty `covered` list, and ends with exit code 0.
 
 ## When the suite moves on

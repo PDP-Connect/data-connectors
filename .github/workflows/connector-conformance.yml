@@ -10,6 +10,8 @@ on:
       - "conformance/**"
       - "connectors/ical/**"
       - "packages/connector-installer-core/**"
+      - "packages/connector-protocol/**"
+      - "packages/polyfill-connectors/src/**"
       - "package-lock.json"
       - ".github/workflows/connector-conformance.yml"
   schedule:
