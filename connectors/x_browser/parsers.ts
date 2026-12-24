@@ -28,6 +28,7 @@
  * guesses.
  */
 
+const REPOST_OPENING_RE = /^RT @\w+: /;
 const NUMERIC_ID_RE = /^\d{1,30}$/;
 const HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
 /** `Mon Mar 10 20:19:52 +0000 2025`. `Date.parse` does not read it on every engine. */
@@ -303,13 +304,13 @@ function parseData(body: string, operation: string): DataParse {
 }
 
 function entityStrings(
-	entities: unknown,
+	sources: readonly unknown[],
 	key: string,
 	field: string,
 	accept: (value: unknown) => string | null,
 ): string[] {
 	const out: string[] = [];
-	for (const entry of list(dig(entities, key))) {
+	for (const entry of sources.flatMap((source) => list(dig(source, key)))) {
 		const value = accept(dig(entry, field));
 		if (value !== null && !out.includes(value)) {
 			out.push(value);
@@ -366,6 +367,24 @@ function postKind(legacy: unknown): PostKind {
 	return dig(legacy, "is_quote_status") === true ? "quote" : "post";
 }
 
+/** The full version of a post over 280 characters; X cuts the plain one. */
+function longVersion(post: unknown): unknown {
+	return dig(post, "note_tweet", "note_tweet_results", "result");
+}
+
+/** The text a person wrote. X escapes these three characters in it. */
+function postText(post: Record<string, unknown>): string | null {
+	const raw =
+		text(dig(longVersion(post), "text")) ??
+		text(dig(post, "legacy", "full_text"));
+	return (
+		raw
+			?.replaceAll("&lt;", "<")
+			.replaceAll("&gt;", ">")
+			.replaceAll("&amp;", "&") ?? null
+	);
+}
+
 /** One post record, or null when the id, author id or creation time is unusable. */
 export function buildPostRecord(
 	post: Record<string, unknown>,
@@ -381,22 +400,26 @@ export function buildPostRecord(
 		return null;
 	}
 	const authorHandle = handle(dig(author, "core", "screen_name"));
-	const entities = dig(legacy, "entities");
-	const noteText = dig(
-		post,
-		"note_tweet",
-		"note_tweet_results",
-		"result",
-		"text",
+	const ownText = postText(post);
+	// X cuts a repost's own text ("RT @name: …"); the original has all of it.
+	const reposted = unwrapPostResult(
+		dig(legacy, "retweeted_status_result", "result"),
 	);
+	const original = typeof reposted === "string" ? null : reposted.post;
+	const originalText = original && postText(original);
+	const entities = [post, original].flatMap((source) => [
+		dig(source, "legacy", "entities"),
+		dig(longVersion(source), "entity_set"),
+	]);
 	return {
 		id,
 		url: authorHandle ? `https://x.com/${authorHandle}/status/${id}` : null,
 		kind: postKind(legacy),
 		created_at: createdAt,
-		// A long post's full text is in note_tweet; legacy.full_text is its
-		// truncated head.
-		text: text(noteText) ?? text(dig(legacy, "full_text")),
+		text:
+			originalText === null
+				? ownText
+				: `${REPOST_OPENING_RE.exec(ownText ?? "")?.[0] ?? ""}${originalText}`,
 		lang: text(dig(legacy, "lang")),
 		author_id: authorId,
 		author_handle: authorHandle,
